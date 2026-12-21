@@ -53,6 +53,22 @@ pub struct ThreadFacts {
     pub members: usize,
 }
 
+/// Why a private thread move was refused: either the mover lacks authority on the room or thread
+/// (`start_seeded` membership check or `footing`), or an independent rule refused the move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadMoveRefusal {
+    Authority(Refusal),
+    Other(Refusal),
+}
+
+impl ThreadMoveRefusal {
+    pub fn into_refusal(self) -> Refusal {
+        match self {
+            Self::Authority(r) | Self::Other(r) => r,
+        }
+    }
+}
+
 const PURPOSE_THREAD: Purpose = Purpose::new("scope.thread.id");
 
 /// One thing being in a private thread lets a member see, with the id of the thread beside the
@@ -162,6 +178,17 @@ impl PrivateThread {
         Self::start_seeded(room, place, starter, standing, at, None)
     }
 
+    /// [`Self::start_in`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn start_in_checked(
+        room: &RoomRoster,
+        place: Place,
+        starter: &Actor,
+        standing: VaultStanding,
+        at: Moment,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        Self::start_seeded_checked(room, place, starter, standing, at, None)
+    }
+
     /// [`Self::start`], checked, of the thread whose id is the fingerprint of its start and of
     /// `seed` (the id of the body's call, as for [`RoomRoster::make_seeded`]): the call a body
     /// makes, and the one the fold of `scope.thread.started` judges a start by. `room` is
@@ -171,16 +198,50 @@ impl PrivateThread {
     /// show the thread to the room, and a place that covers the room's would show the room's rows
     /// to someone in the thread who is not in the room.
     pub fn start_seeded(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment, seed: Option<Id>) -> Result<Changed<PrivateThread>, Refusal> {
+        Self::start_seeded_checked(room, place, starter, standing, at, seed)
+            .map_err(ThreadMoveRefusal::into_refusal)
+    }
+
+    /// [`Self::start_seeded`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn start_seeded_checked(
+        room: &RoomRoster,
+        place: Place,
+        starter: &Actor,
+        standing: VaultStanding,
+        at: Moment,
+        seed: Option<Id>,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
         if room.log().is_empty() {
-            return Err(Refusal::new(words::LOG_INCOMPLETE, format!("a thread is started in the room {}, which the start was written after no act of", room.room())));
+            return Err(ThreadMoveRefusal::Other(Refusal::new(
+                words::LOG_INCOMPLETE,
+                format!(
+                    "a thread is started in the room {}, which the start was written after no act of",
+                    room.room()
+                ),
+            )));
         }
         if standing != VaultStanding::Owner && room.state_of(&starter.who) != RoomState::In {
-            return Err(Refusal::new(words::NOT_A_MEMBER, format!("{} is not in the room {} and starts no thread there", starter.who, room.room())));
+            return Err(ThreadMoveRefusal::Authority(Refusal::new(
+                words::NOT_A_MEMBER,
+                format!(
+                    "{} is not in the room {} and starts no thread there",
+                    starter.who,
+                    room.room()
+                ),
+            )));
         }
         if place.stricter(room.place()).is_some() {
-            return Err(Refusal::new(words::THREAD_PLACE_IN_ROOM, format!("the place of a thread shares rows with the place of its room {}", room.room())));
+            return Err(ThreadMoveRefusal::Other(Refusal::new(
+                words::THREAD_PLACE_IN_ROOM,
+                format!(
+                    "the place of a thread shares rows with the place of its room {}",
+                    room.room()
+                ),
+            )));
         }
-        let started = Self::start(Self::id_seeded(&room.room(), &place, &starter.who, at, seed.as_ref()), room.room(), place, starter, at)?;
+        let thread_id = Self::id_seeded(&room.room(), &place, &starter.who, at, seed.as_ref());
+        let started = Self::start(thread_id, room.room(), place, starter, at)
+            .map_err(ThreadMoveRefusal::Other)?;
         Ok(Changed { roster: PrivateThread { seed, ..started.roster }, line: started.line })
     }
 
@@ -253,22 +314,69 @@ impl PrivateThread {
     /// Adds `who`, at any time, with the history the adder picks. An Admin who is not in the thread
     /// gives "from now" only. The Owner gives either.
     pub fn add_by(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        let on = self.footing(actor, standing, history == History::Full)?;
+        self.add_by_checked(actor, standing, who, history, at)
+            .map_err(ThreadMoveRefusal::into_refusal)
+    }
+
+    /// [`Self::add_by`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn add_by_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        history: History,
+        at: Moment,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        let on = self
+            .footing(actor, standing, history == History::Full)
+            .map_err(ThreadMoveRefusal::Authority)?;
         self.added(actor.who, on, who, history, at, false)
+            .map_err(ThreadMoveRefusal::Other)
     }
 
     /// [`Self::add_by`] of a person this thread's log holds erased and whom People let back in, as the act knew it
     /// (as [`crate::room::RoomRoster::add_let_back_in`]): the Gate calls it only on People's answer. It can NOT bring
     /// back a window from before the erasure, nor add anyone People still holds out.
     pub fn add_let_back_in(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        let on = self.footing(actor, standing, history == History::Full)?;
+        self.add_let_back_in_checked(actor, standing, who, history, at)
+            .map_err(ThreadMoveRefusal::into_refusal)
+    }
+
+    /// [`Self::add_let_back_in`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn add_let_back_in_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        history: History,
+        at: Moment,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        let on = self
+            .footing(actor, standing, history == History::Full)
+            .map_err(ThreadMoveRefusal::Authority)?;
         self.added(actor.who, on, who, history, at, true)
+            .map_err(ThreadMoveRefusal::Other)
     }
 
     /// Removes `who`: access ends from that moment (SP-3).
     pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<PrivateThread>, Refusal> {
-        let on = self.footing(actor, standing, false)?;
+        self.remove_by_checked(actor, standing, who, at)
+            .map_err(ThreadMoveRefusal::into_refusal)
+    }
+
+    /// [`Self::remove_by`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn remove_by_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        at: Moment,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        let on = self
+            .footing(actor, standing, false)
+            .map_err(ThreadMoveRefusal::Authority)?;
         self.removed(actor.who, on, who, at)
+            .map_err(ThreadMoveRefusal::Other)
     }
 
     /// Adds `who`, by the thread's starter (the old signature; see [`Self::add_by`]).
@@ -501,5 +609,71 @@ mod tests {
         assert_eq!(t.state_of(&id("second")), ThreadState::In);
         assert_eq!(t.state_of(&id("fourth")), ThreadState::NotIn);
         assert_eq!(PrivateThread::from_bytes(&t.to_bytes()).unwrap(), t);
+    }
+
+    #[test]
+    fn checked_moves_separate_mover_authority_from_other_refusals() {
+        use VaultStanding::{Admin, Other, Owner};
+        let world = Place::whole_world(id("world"));
+        let room_place = Place { relationship: Axis::One(id("checked-room")), ..world };
+        let own = Place { relationship: Axis::One(id("checked-thread")), ..world };
+        let first = human(id("first"));
+        let outsider = human(id("outsider"));
+        let admin = human(id("admin"));
+        let roles = crate::roles::RoomRoles::shipped();
+        let room = RoomRoster::make_at(room_place, roles, &first, Moment(1))
+            .unwrap()
+            .roster;
+
+        let empty = room.as_known_by(&[]);
+        assert!(matches!(
+            PrivateThread::start_in_checked(&empty, own, &outsider, Other, Moment(2)),
+            Err(ThreadMoveRefusal::Other(ref e)) if e.word == words::LOG_INCOMPLETE
+        ));
+        assert!(matches!(
+            PrivateThread::start_in_checked(&room, own, &outsider, Other, Moment(2)),
+            Err(ThreadMoveRefusal::Authority(ref e)) if e.word == words::NOT_A_MEMBER
+        ));
+        assert!(matches!(
+            PrivateThread::start_in_checked(&room, room_place, &first, Other, Moment(2)),
+            Err(ThreadMoveRefusal::Other(ref e)) if e.word == words::THREAD_PLACE_IN_ROOM
+        ));
+
+        let t = PrivateThread::start_in_checked(&room, own, &first, Other, Moment(2))
+            .unwrap()
+            .roster;
+        let erased = t.erase(id("erased"), first.who, Moment(3)).roster;
+
+        assert!(matches!(
+            t.add_by_checked(&outsider, Other, id("guest"), History::FromNow, Moment(4)),
+            Err(ThreadMoveRefusal::Authority(ref e)) if e.word == words::NOT_A_MEMBER
+        ));
+        assert!(matches!(
+            t.add_by_checked(&admin, Admin, id("guest"), History::Full, Moment(4)),
+            Err(ThreadMoveRefusal::Authority(ref e)) if e.word == words::FULL_HISTORY_FROM_OUTSIDE
+        ));
+        assert!(matches!(
+            t.remove_by_checked(&outsider, Other, first.who, Moment(4)),
+            Err(ThreadMoveRefusal::Authority(ref e)) if e.word == words::NOT_A_MEMBER
+        ));
+        assert!(matches!(
+            erased.add_by_checked(&first, Other, id("erased"), History::FromNow, Moment(4)),
+            Err(ThreadMoveRefusal::Other(ref e)) if e.word == words::PERSON_ERASED
+        ));
+        assert!(
+            erased
+                .add_let_back_in_checked(&first, Other, id("erased"), History::FromNow, Moment(4))
+                .is_ok()
+        );
+        assert!(matches!(
+            t.add_by_checked(&first, Other, first.who, History::FromNow, Moment(4)),
+            Err(ThreadMoveRefusal::Other(ref e)) if e.word == WORD_NO_SUCH_MOVE
+        ));
+        assert!(matches!(
+            t.remove_by_checked(&admin, Admin, id("absent"), Moment(4)),
+            Err(ThreadMoveRefusal::Other(ref e)) if e.word == WORD_NO_SUCH_MOVE
+        ));
+        assert!(t.add_by_checked(&admin, Admin, id("guest"), History::FromNow, Moment(4)).is_ok());
+        assert!(t.add_by_checked(&outsider, Owner, id("guest"), History::Full, Moment(4)).is_ok());
     }
 }

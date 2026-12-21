@@ -580,6 +580,62 @@ fn proved_signer(
     .filter(|s| s.person == person)
 }
 
+/// The mover's vault standing together with whether an Owner opening would actually open this call.
+/// An `Owner` standing can never be `eligible_closed`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckedStanding {
+    Owner,
+    Admin { eligible_closed: bool },
+    Other { eligible_closed: bool },
+}
+
+impl CheckedStanding {
+    fn standing(self) -> VaultStanding {
+        match self {
+            Self::Owner => VaultStanding::Owner,
+            Self::Admin { .. } => VaultStanding::Admin,
+            Self::Other { .. } => VaultStanding::Other,
+        }
+    }
+
+    fn eligible_closed(self) -> bool {
+        match self {
+            Self::Owner => false,
+            Self::Admin { eligible_closed } | Self::Other { eligible_closed } => eligible_closed,
+        }
+    }
+
+    fn deny_if_eligible(self, facts: &CoreFacts<'_>, refusal: Refusal) -> Refusal {
+        if self.eligible_closed() {
+            facts.deny_opening(refusal)
+        } else {
+            refusal
+        }
+    }
+}
+
+fn map_room_move(
+    checked: CheckedStanding,
+    facts: &CoreFacts<'_>,
+    err: core_scope::room::RoomMoveRefusal,
+) -> Refusal {
+    match err {
+        core_scope::room::RoomMoveRefusal::Authority(r) => checked.deny_if_eligible(facts, r),
+        core_scope::room::RoomMoveRefusal::Other(r) => r,
+    }
+}
+
+fn map_thread_move(
+    checked: CheckedStanding,
+    facts: &CoreFacts<'_>,
+    err: core_scope::thread::ThreadMoveRefusal,
+) -> Refusal {
+    match err {
+        core_scope::thread::ThreadMoveRefusal::Authority(r) => checked.deny_if_eligible(facts, r),
+        core_scope::thread::ThreadMoveRefusal::Other(r) => r,
+    }
+}
+
 fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
     if facts.owner_access().is_open() { VaultStanding::Owner } else { VaultStanding::Other }
 }
@@ -587,26 +643,48 @@ fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
 fn standing_for_proved(
     proved: core_people::SignerProves,
     facts: &CoreFacts<'_>,
-) -> VaultStanding {
+) -> CheckedStanding {
     let (can_direct, can_open) = (proved.owner_grade(), proved.how().more_than_a_sign_in());
     if !can_direct && !can_open {
-        return VaultStanding::Other;
+        return CheckedStanding::Other { eligible_closed: false };
     }
-    let allowed = match facts.owner_access() {
-        core_decls::grant::OwnerAccess::Direct => can_direct,
+    match facts.owner_access() {
+        core_decls::grant::OwnerAccess::Direct => {
+            if can_direct {
+                CheckedStanding::Owner
+            } else {
+                CheckedStanding::Other { eligible_closed: false }
+            }
+        }
         core_decls::grant::OwnerAccess::Named { .. }
-        | core_decls::grant::OwnerAccess::SettingOpen => can_open,
-        core_decls::grant::OwnerAccess::Closed => false,
-    };
-    if allowed { VaultStanding::Owner } else { VaultStanding::Other }
+        | core_decls::grant::OwnerAccess::SettingOpen => {
+            if can_open {
+                CheckedStanding::Owner
+            } else {
+                CheckedStanding::Other { eligible_closed: false }
+            }
+        }
+        core_decls::grant::OwnerAccess::Closed => {
+            CheckedStanding::Other { eligible_closed: can_open }
+        }
+    }
 }
 
-fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
-    let Some(person) = cx.actor.as_person() else { return VaultStanding::Other };
+fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
+    let Some(person) = cx.actor.as_person() else {
+        return CheckedStanding::Other { eligible_closed: false };
+    };
     if !facts.folded.rooted {
-        return read_standing(facts);
+        return if facts.owner_access().is_open() {
+            CheckedStanding::Owner
+        } else {
+            CheckedStanding::Other { eligible_closed: true }
+        };
     }
-    proved_signer(facts, person).map_or(VaultStanding::Other, |proved| standing_for_proved(proved, facts))
+    proved_signer(facts, person).map_or(
+        CheckedStanding::Other { eligible_closed: false },
+        |proved| standing_for_proved(proved, facts),
+    )
 }
 
 /// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
@@ -614,10 +692,12 @@ fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
 /// says a Grant of the Admin role over the whole vault gives the mover one of that role's powers now. So a Grant that ran
 /// out, was narrowed or taken back, and a Delegate whose parent Grant has ended, make no Admin.
 // TRIAL[join-admin-1]: Grant has no judgement of a role on use; asked power by power of the Admin role, and Grant names the first Grant that gives a power, so an Admin whose every power an earlier Grant of theirs also gives is not seen as one.
-fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
-    if owner_standing(cx, facts) == VaultStanding::Owner {
-        return VaultStanding::Owner;
+fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
+    let owner = owner_standing(cx, facts);
+    if owner == CheckedStanding::Owner {
+        return CheckedStanding::Owner;
     }
+    let eligible_closed = owner.eligible_closed();
     let (grant, people, table) = (&facts.folded.grant, &facts.folded.people, facts.folded.role_table());
     let of_the_admin_role = |id: core_grant::GrantId| {
         grant.grant(&id).is_some_and(|(g, _)| g.role == Some(core_decls::grant::roles::ADMIN) && g.reach == core_grant::Reach::Vault)
@@ -628,7 +708,11 @@ fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
             .is_ok_and(|yes| yes.under.iter().any(|u| matches!(u.basis, core_grant::Basis::Grant(id) if of_the_admin_role(id))))
     };
     let admin = table.ok().and_then(|t| t.powers_of(&core_decls::grant::roles::ADMIN)).is_some_and(|powers| powers.iter().any(given_now));
-    if admin { VaultStanding::Admin } else { VaultStanding::Other }
+    if admin {
+        CheckedStanding::Admin { eligible_closed }
+    } else {
+        CheckedStanding::Other { eligible_closed }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -680,14 +764,18 @@ fn link_room_project(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
-    if !facts.folded.rooted
-        || owner_standing(cx, facts) != VaultStanding::Owner
-        || actor(cx, facts)?.kind != ActorKind::Human
-    {
-        return Err(Refusal::new(
+    let not_the_owner = || {
+        Refusal::new(
             core_scope::words::NOT_THE_OWNER,
             "only the Owner of a rooted vault links a room",
-        ));
+        )
+    };
+    if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
+        return Err(not_the_owner());
+    }
+    let checked = owner_standing(cx, facts);
+    if checked.standing() != VaultStanding::Owner {
+        return Err(checked.deny_if_eligible(facts, not_the_owner()));
     }
     read_room(view, cx, pair.room)?;
     if core_project::read_in_force(view, core_project::ProjectId(pair.project)).is_none() {
@@ -734,24 +822,36 @@ pub(crate) fn add_reaches(verb: &Name, cx: &ActContext, input: &[u8], facts: &Co
 fn add_to_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
+    let mover = actor(cx, facts)?;
+    let checked = owner_standing(cx, facts);
+    let standing = checked.standing();
     let changed = match let_back_in(facts, a.who) {
-        true => roster.add_let_back_in(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?,
-        false => roster.add_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.history, a.role, cx.at)?,
-    };
+        true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, a.role, cx.at),
+        false => roster.add_by_checked(&mover, standing, a.who, a.history, a.role, cx.at),
+    }
+    .map_err(|err| map_room_move(checked, facts, err))?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
 fn set_room_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
-    let changed = roster.set_role_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, a.role, cx.at)?;
+    let mover = actor(cx, facts)?;
+    let checked = owner_standing(cx, facts);
+    let changed = roster
+        .set_role_by_checked(&mover, checked.standing(), a.who, a.role, cx.at)
+        .map_err(|err| map_room_move(checked, facts, err))?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
 fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
-    let changed = roster.remove_by(&actor(cx, facts)?, owner_standing(cx, facts), a.who, cx.at)?;
+    let mover = actor(cx, facts)?;
+    let checked = owner_standing(cx, facts);
+    let changed = roster
+        .remove_by_checked(&mover, checked.standing(), a.who, cx.at)
+        .map_err(|err| map_room_move(checked, facts, err))?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -770,9 +870,9 @@ fn start_thread_standing(
     starter: &Actor,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
-) -> VaultStanding {
+) -> CheckedStanding {
     if room.state_of(&starter.who) == RoomState::In {
-        VaultStanding::Other
+        CheckedStanding::Other { eligible_closed: false }
     } else {
         owner_standing(cx, facts)
     }
@@ -783,8 +883,15 @@ fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     let starter = actor(cx, facts)?;
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
     let room_roster = RoomRoster::from_bytes(&row.body)?;
-    let standing = start_thread_standing(&room_roster, &starter, cx, facts);
-    let started = PrivateThread::start_in(&room_roster, cx.place, &starter, standing, cx.at)?;
+    let checked = start_thread_standing(&room_roster, &starter, cx, facts);
+    let started = PrivateThread::start_in_checked(
+        &room_roster,
+        cx.place,
+        &starter,
+        checked.standing(),
+        cx.at,
+    )
+    .map_err(|err| map_thread_move(checked, facts, err))?;
     let thread = started.roster.thread();
     if view.get(&thread_key(thread)).is_some() {
         return Ok(answer(&thread, Batch::new()));
@@ -799,11 +906,13 @@ fn add_to_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
     let mover = actor(cx, facts)?;
     // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
     // on another standing (Outside against Roster) would count for nothing.
-    let standing = vault_standing(cx, facts);
+    let checked = vault_standing(cx, facts);
+    let standing = checked.standing();
     let changed = match let_back_in(facts, a.who) {
-        true => roster.add_let_back_in(&mover, standing, a.who, a.history, cx.at)?,
-        false => roster.add_by(&mover, standing, a.who, a.history, cx.at)?,
-    };
+        true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, cx.at),
+        false => roster.add_by_checked(&mover, standing, a.who, a.history, cx.at),
+    }
+    .map_err(|err| map_thread_move(checked, facts, err))?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
@@ -813,8 +922,11 @@ fn remove_from_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Co
     let mover = actor(cx, facts)?;
     // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
     // on another standing (Outside against Roster) would count for nothing.
-    let standing = vault_standing(cx, facts);
-    let changed = roster.remove_by(&mover, standing, a.who, cx.at)?;
+    let checked = vault_standing(cx, facts);
+    let standing = checked.standing();
+    let changed = roster
+        .remove_by_checked(&mover, standing, a.who, cx.at)
+        .map_err(|err| map_thread_move(checked, facts, err))?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
@@ -831,8 +943,10 @@ fn leave_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
 fn give_contact_scope(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ContactSights = args(&give_contact_scope_decl(), cx, input)?;
     let (person, _) = person_of(cx, facts)?;
-    let is_owner = owner_standing(cx, facts) == VaultStanding::Owner;
-    let given = ContactScope::give(a.contact, a.sights, &Giver { who: person.0, is_owner }, cx.at)?;
+    let checked = owner_standing(cx, facts);
+    let is_owner = checked.standing() == VaultStanding::Owner;
+    let given = ContactScope::give(a.contact, a.sights, &Giver { who: person.0, is_owner }, cx.at)
+        .map_err(|r| checked.deny_if_eligible(facts, r))?;
     let key = RowKey::by_id(TABLE_CONTACT, a.contact);
     let found = view.get(&key);
     let batch = put_row(found.as_ref(), key, &TABLE_CONTACT, cx.place, given.to_bytes());

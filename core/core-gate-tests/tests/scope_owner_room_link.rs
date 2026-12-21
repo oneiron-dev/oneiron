@@ -313,9 +313,9 @@ fn refusals(
         assert_eq!(signed_links(&view).len(), 1);
     };
     for (who, input, at, word) in [
-        (Some(lead), pair, here, "scope.not_the_owner"),
-        (Some(lead), absent, here, "scope.not_the_owner"),
-        (Some(member), pair, here, "scope.not_the_owner"),
+        (Some(lead), pair, here, "gate.opening_required"),
+        (Some(lead), absent, here, "gate.opening_required"),
+        (Some(member), pair, here, "gate.opening_required"),
         (None, absent, here, "gate.no_such_roster"),
         (
             None,

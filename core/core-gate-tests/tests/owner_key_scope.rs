@@ -1169,7 +1169,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, LINK_ROOM_PROJECT, &pair_b, p_link, None),
-                &scope_words::NOT_THE_OWNER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed link_room_project",
             );
             assert_eq!(
@@ -1204,7 +1204,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, LINK_ROOM_PROJECT, &pair_c, p_link, None),
-                    &scope_words::NOT_THE_OWNER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted link opening",
                 );
             });
@@ -1213,7 +1213,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, LINK_ROOM_PROJECT, &pair_c, p_link, None),
-                &scope_words::NOT_THE_OWNER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked link opening",
             );
             assert_eq!(
@@ -1240,7 +1240,7 @@ fn check_public_matrix(
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
                 env.device_call(nora, LINK_ROOM_PROJECT, &pair_a, p_link, None),
-                &scope_words::NOT_THE_OWNER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed link opening",
             );
             assert_eq!(
@@ -1271,7 +1271,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, ADD_TO_ROOM, &add_iris, p_add, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed add_to_room",
             );
             assert_eq!(env.stored_room(room).state_of(&iris.id.0), RoomState::NotIn);
@@ -1305,7 +1305,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, ADD_TO_ROOM, &add_tarek, p_add, None),
-                    &scope_words::NOT_A_MEMBER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted add_to_room",
                 );
             });
@@ -1314,7 +1314,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, ADD_TO_ROOM, &add_tarek, p_add, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked add_to_room",
             );
             assert_eq!(
@@ -1349,7 +1349,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, ADD_TO_ROOM, &add_lukas, p_add, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed add_to_room",
             );
             assert_eq!(
@@ -1393,7 +1393,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, SET_ROOM_ROLE, &set_iris, p_role, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed set_room_role",
             );
             assert_eq!(
@@ -1428,7 +1428,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, SET_ROOM_ROLE, &demote_iris, p_role, None),
-                    &scope_words::NOT_A_MEMBER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted set_room_role",
                 );
             });
@@ -1437,7 +1437,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, SET_ROOM_ROLE, &demote_iris, p_role, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked set_room_role",
             );
             assert_eq!(
@@ -1469,7 +1469,7 @@ fn check_public_matrix(
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
                 env.device_call(nora, SET_ROOM_ROLE, &set_iris, p_role, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed set_room_role",
             );
             assert_eq!(
@@ -1511,7 +1511,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, REMOVE_FROM_ROOM, &rem_iris, p_rem, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed remove_from_room",
             );
             assert_eq!(env.stored_room(room).state_of(&iris.id.0), RoomState::In);
@@ -1542,7 +1542,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, REMOVE_FROM_ROOM, &rem_tarek, p_rem, None),
-                    &scope_words::NOT_A_MEMBER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted remove_from_room",
                 );
             });
@@ -1551,7 +1551,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, REMOVE_FROM_ROOM, &rem_tarek, p_rem, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked remove_from_room",
             );
             assert_eq!(env.stored_room(room).state_of(&tarek.id.0), RoomState::In);
@@ -1584,7 +1584,7 @@ fn check_public_matrix(
                     p_rem,
                     None,
                 ),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed remove_from_room",
             );
             assert_eq!(env.stored_room(room).state_of(&ronan.id.0), RoomState::In);
@@ -1604,7 +1604,7 @@ fn check_public_matrix(
             let before_threads = env.thread_rows();
             assert_refused(
                 env.device_call(nora, START_THREAD, &room, tp_nora_closed, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed start_thread",
             );
             assert_eq!(
@@ -1638,7 +1638,7 @@ fn check_public_matrix(
                 let before_threads = env.thread_rows();
                 assert_refused(
                     env.device_call(recip, START_THREAD, &room, tp_lukas, None),
-                    &scope_words::NOT_A_MEMBER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted start_thread",
                 );
                 assert_eq!(
@@ -1654,7 +1654,7 @@ fn check_public_matrix(
             let before_threads = env.thread_rows();
             assert_refused(
                 env.device_call(nora, START_THREAD, &room, tp_after, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked start_thread",
             );
             assert_eq!(
@@ -1684,7 +1684,7 @@ fn check_public_matrix(
             let before_threads = env.thread_rows();
             assert_refused(
                 env.device_call(nora, START_THREAD, &room, tp_reclosed, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed start_thread",
             );
             assert_eq!(
@@ -1720,7 +1720,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, ADD_TO_THREAD, &add_iris, tp, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed add_to_thread",
             );
             assert_eq!(
@@ -1759,7 +1759,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, ADD_TO_THREAD, &add_tarek, tp, None),
-                    &scope_words::NOT_A_MEMBER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted add_to_thread",
                 );
             });
@@ -1768,7 +1768,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, ADD_TO_THREAD, &add_tarek, tp, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked add_to_thread",
             );
             assert_eq!(
@@ -1810,7 +1810,7 @@ fn check_public_matrix(
                     tp,
                     None,
                 ),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed add_to_thread",
             );
             assert_eq!(
@@ -1858,7 +1858,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, REMOVE_FROM_THREAD, &rem_iris, tp, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed remove_from_thread",
             );
             assert_eq!(
@@ -1896,7 +1896,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, REMOVE_FROM_THREAD, &rem_tarek, tp, None),
-                    &scope_words::NOT_A_MEMBER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted remove_from_thread",
                 );
             });
@@ -1905,7 +1905,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, REMOVE_FROM_THREAD, &rem_tarek, tp, None),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked remove_from_thread",
             );
             assert_eq!(
@@ -1945,7 +1945,7 @@ fn check_public_matrix(
                     tp,
                     None,
                 ),
-                &scope_words::NOT_A_MEMBER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed remove_from_thread",
             );
             assert_eq!(
@@ -1989,7 +1989,7 @@ fn check_public_matrix(
             };
             assert_refused(
                 env.device_call(nora, GIVE_CONTACT_SCOPE, &args_nora, vault_place(), None),
-                &scope_words::NOT_THE_OWNER,
+                &core_gate::words::OPENING_REQUIRED,
                 "closed give_contact_scope",
             );
             assert_eq!(env.stored_contact(contact_id), Some(given_owner));
@@ -2018,7 +2018,7 @@ fn check_public_matrix(
             check_non_owner_cannot_mint_opening(env, tarek, lukas, &verb, |env, recip| {
                 assert_refused(
                     env.device_call(recip, GIVE_CONTACT_SCOPE, &args_set, vault_place(), None),
-                    &scope_words::NOT_THE_OWNER,
+                    &core_gate::words::OPENING_REQUIRED,
                     "non-owner minted give_contact_scope",
                 );
             });
@@ -2027,7 +2027,7 @@ fn check_public_matrix(
             env.take_back(open_grant);
             assert_refused(
                 env.device_call(nora, GIVE_CONTACT_SCOPE, &args_set, vault_place(), None),
-                &scope_words::NOT_THE_OWNER,
+                &core_gate::words::OPENING_REQUIRED,
                 "revoked give_contact_scope",
             );
             assert_eq!(env.stored_contact(contact_id), Some(given_nora));
@@ -2044,7 +2044,7 @@ fn check_public_matrix(
             env.owner_set_key(key, Value::Bool(false));
             assert_refused(
                 env.device_call(nora, GIVE_CONTACT_SCOPE, &args_owner, vault_place(), None),
-                &scope_words::NOT_THE_OWNER,
+                &core_gate::words::OPENING_REQUIRED,
                 "reclosed give_contact_scope",
             );
             assert_eq!(env.stored_contact(contact_id), Some(given_set));
@@ -2113,7 +2113,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             p_out,
             None,
         ),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "read_roster does not open add_to_room",
     );
     env.take_back(g_roster);
@@ -2146,7 +2146,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             p_out,
             None,
         ),
-        &scope_words::NOT_THE_OWNER,
+        &core_gate::words::OPENING_REQUIRED,
         "read_rooms does not open link_room_project",
     );
 
@@ -2203,7 +2203,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             p_out,
             None,
         ),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open set_room_role",
     );
     assert_refused(
@@ -2217,12 +2217,12 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             p_out,
             None,
         ),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open remove_from_room",
     );
     assert_refused(
         env.device_call(nora, START_THREAD, &r_out, room_place("sib-t"), None),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open start_thread",
     );
     assert_refused(
@@ -2237,7 +2237,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             tp_out,
             None,
         ),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open add_to_thread",
     );
     assert_refused(
@@ -2251,7 +2251,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             tp_out,
             None,
         ),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open remove_from_thread",
     );
     assert_refused(
@@ -2265,7 +2265,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             p_out,
             None,
         ),
-        &scope_words::NOT_THE_OWNER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open link_room_project",
     );
     assert_refused(
@@ -2279,7 +2279,7 @@ fn check_sibling_visibility_and_nested(env: &mut Env, nora: &Device, hana: &Devi
             vault_place(),
             None,
         ),
-        &scope_words::NOT_THE_OWNER,
+        &core_gate::words::OPENING_REQUIRED,
         "add_to_room does not open give_contact_scope",
     );
     env.take_back(g_add_room);
@@ -2642,7 +2642,7 @@ fn check_boundaries_and_replay(
             tp,
             None,
         ),
-        &scope_words::FULL_HISTORY_FROM_OUTSIDE,
+        &core_gate::words::OPENING_REQUIRED,
         "Admin cannot hand Full history from outside while closed",
     );
     let g_admin_open = env.give(
@@ -2750,7 +2750,7 @@ fn check_boundaries_and_replay(
             p_b,
             None,
         ),
-        &scope_words::NOT_A_MEMBER,
+        &core_gate::words::OPENING_REQUIRED,
         "place-scoped Grant for room A must not open room B",
     );
     assert_refused(
@@ -3438,4 +3438,2093 @@ fn owner_key_scope() {
 
     // 7c. Unrooted one-machine mode sanity check.
     check_unrooted_mode();
+}
+mod opening_signal {
+    use super::*;
+    use core_checkin::{TABLE_ASK, WORK_NOTICE};
+    use core_decls::grant::OwnerAccess;
+    use core_gate::CoreFacts;
+    use core_gate::call::{closed_write, opening_key, read_held};
+    use core_gate::core_body::part_a::memory::ERASE;
+    use core_gate::core_body::part_b::people::{
+        ACCEPT_INVITE, AcceptArgs, AcceptWith, LET_BACK_IN, LetBackInArgs, PUT_OUT, PutOutArgs,
+    };
+    use core_gate::kinds::{TABLE_HELD, TABLE_RUN_CUT_PENDING};
+    use core_gate_read::types::OwnerAccessHandle;
+    use core_line::TABLE_HOLD;
+    use core_people::acts::PutOutHow;
+    use core_scope::ScopeValue;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct WaitCounts {
+        asks: usize,
+        held: usize,
+        run_cut_pending: usize,
+        line_holds: usize,
+        notices: usize,
+    }
+
+    fn wait_counts(env: &Env) -> WaitCounts {
+        let snap = env.gate.store.snapshot();
+        WaitCounts {
+            asks: snap.scan(&TABLE_ASK, b"").len(),
+            held: snap.scan(&TABLE_HELD, b"").len(),
+            run_cut_pending: snap.scan(&TABLE_RUN_CUT_PENDING, b"").len(),
+            line_holds: snap.scan(&TABLE_HOLD, b"").len(),
+            notices: snap.markers(&WORK_NOTICE).len(),
+        }
+    }
+
+    fn assert_zero_wait_delta(before: &WaitCounts, after: &WaitCounts, ctx: &str) {
+        assert_eq!(after.asks, before.asks, "{ctx}: zero AskRow");
+        assert_eq!(after.held, before.held, "{ctx}: zero HeldAct");
+        assert_eq!(
+            after.run_cut_pending, before.run_cut_pending,
+            "{ctx}: zero run_cut_pending"
+        );
+        assert_eq!(after.line_holds, before.line_holds, "{ctx}: zero line.hold");
+        assert_eq!(after.notices, before.notices, "{ctx}: zero checkin.notice");
+    }
+
+    fn set_scope_modes(env: &mut Env, people: &[PersonId], mode: Mode) {
+        for &who in people {
+            let whom = Whom::Person(who);
+            for class in [
+                MEMBER_ADD,
+                MEMBER_REMOVE,
+                REVERSIBLE_WORK,
+                WIDEN_OTHERS_GRANT,
+            ] {
+                let about = Subject::Class(class);
+                let author = Author::PolicyHolder(env.owner_id);
+                let row = ModeRow {
+                    id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+                    about,
+                    at: Reach::Vault,
+                    whom: whom.clone(),
+                    mode,
+                    author,
+                };
+                env.owner_done(WRITE_MODE_ROW, &ModeChange::Put(row), vault_place());
+            }
+        }
+    }
+
+    fn assert_opening_required(
+        env: &Env,
+        ans: CallAnswer,
+        verb: &Name,
+        expected_actor: Holder,
+        before_waits: &WaitCounts,
+        ctx: &str,
+    ) {
+        let CallAnswer::Refused { refusal, receipt } = ans else {
+            panic!("{ctx}: expected immediate Refused(gate.opening_required), got {ans:?}");
+        };
+        let expected_k = owner_open_key(verb.as_str()).expect("keyed scope write");
+        assert_eq!(
+            refusal.word,
+            core_gate::words::OPENING_REQUIRED,
+            "{ctx}: wrong refusal word: {refusal:?}"
+        );
+        assert_eq!(
+            refusal.why,
+            format!("An Owner opening is required for {expected_k}."),
+            "{ctx}: wrong why"
+        );
+        assert_eq!(
+            opening_key(&refusal, verb),
+            Some(expected_k),
+            "{ctx}: opening_key must return K"
+        );
+        let rec = receipt.expect("refused receipt must be recorded");
+        let stored = read_receipt(&env.gate.store.snapshot(), &rec.id).expect("stored receipt");
+        assert_eq!(stored, rec, "{ctx}: stored receipt matches");
+        assert_eq!(rec.verb, *verb, "{ctx}: receipt verb");
+        assert_eq!(rec.actor, expected_actor, "{ctx}: receipt actor");
+        assert_eq!(
+            rec.end,
+            ReceiptEnd::Refused,
+            "{ctx}: receipt end must be Refused"
+        );
+        assert_eq!(
+            rec.word.as_ref(),
+            Some(&core_gate::words::OPENING_REQUIRED),
+            "{ctx}: receipt word must be gate.opening_required"
+        );
+        assert_zero_wait_delta(before_waits, &wait_counts(env), ctx);
+    }
+
+    fn device_call_with_id<A: Serialize>(
+        env: &mut Env,
+        who: &Device,
+        call: CallId,
+        verb: Name,
+        args: &A,
+        place: Place,
+    ) -> CallAnswer {
+        let bytes = postcard::to_allocvec(args).expect("encodes");
+        let input = env.encoded_input(&verb, bytes, place);
+        let t = env.next_time();
+        let mut signed: Vec<SignedAct> = Vec::new();
+        for _ in 0..8 {
+            let req = CallReq {
+                call,
+                verb: verb.clone(),
+                input: input.clone(),
+                presented: who.present(&env.gate, call, t),
+                for_whom: None,
+                place,
+            };
+            let ans = env.gate.call(req.clone(), t);
+            let CallAnswer::Refused { refusal, .. } = &ans else {
+                return ans;
+            };
+            if refusal.word != core_gate::words::SIGN_THIS_FIRST {
+                return ans;
+            }
+            let frames = env.gate.acts_to_sign(call, &req.presented, t);
+            assert!(!frames.is_empty(), "SIGN_THIS_FIRST must expose frames");
+            for frame in frames {
+                if !signed.iter().any(|a| a.body == frame) {
+                    let act = SignedAct::sign(frame, &who.keys, &who.key).expect("device signs");
+                    signed.push(act);
+                }
+            }
+            env.gate.hand_signed_acts(call, signed.clone());
+        }
+        panic!("device_call_with_id exceeded signing rounds for {verb}");
+    }
+
+    fn approve_held_once(env: &mut Env, held: core_gate::HeldId) {
+        let ask_id = {
+            let snap = env.gate.store.snapshot();
+            read_held(&snap, &held).expect("held act stored").0.ask
+        };
+        for _ in 0..8 {
+            let (ask, _) =
+                core_checkin::read_ask(&env.gate.store.snapshot(), ask_id).expect("ask row stored");
+            let reached_owner = ask
+                .rungs
+                .iter()
+                .take(ask.rung as usize + 1)
+                .any(|r| r.people.contains(&env.owner_id));
+            if reached_owner || ask.to == core_checkin::AskTo::OwnProof(env.owner_id) {
+                let ans = AnswerArgs {
+                    ask: ask.id,
+                    reply: Reply::ApproveOnce,
+                    proof: if env.rooted {
+                        ProofKind::HolderKey
+                    } else {
+                        ProofKind::ConfirmByHand
+                    },
+                    effect: ask.act.effect,
+                };
+                env.owner_done(ANSWER, &ans, ask.act.place);
+                return;
+            }
+            let next_ms = ask
+                .rung_ends
+                .expect("ask climbs to Owner rung")
+                .0
+                .saturating_add(10);
+            env.clock = env.clock.max(next_ms);
+            let _ = env.tick();
+        }
+        panic!("ask {ask_id:?} never reached Owner rung");
+    }
+
+    struct SpyOwnerAccess {
+        decision: OwnerAccess,
+        checks: Cell<usize>,
+        denials: Cell<usize>,
+        last_denied: RefCell<Option<Refusal>>,
+    }
+
+    impl SpyOwnerAccess {
+        fn new(decision: OwnerAccess) -> Self {
+            Self {
+                decision,
+                checks: Cell::new(0),
+                denials: Cell::new(0),
+                last_denied: RefCell::new(None),
+            }
+        }
+    }
+
+    impl OwnerAccessHandle for SpyOwnerAccess {
+        fn check(&self) -> OwnerAccess {
+            self.checks.set(self.checks.get() + 1);
+            self.decision
+        }
+
+        fn deny_opening(&self, family: Refusal) -> Refusal {
+            self.denials.set(self.denials.get() + 1);
+            *self.last_denied.borrow_mut() = Some(family.clone());
+            family
+        }
+    }
+
+    fn check_all_eight_verbs_closed(
+        env: &mut Env,
+        clara: &Device,
+        tessa: &Device,
+        darius: &Device,
+        vera: &Device,
+        milo: &Device,
+        theo: &Device,
+        room_a: Id,
+        p_room_a: Place,
+        thread_a: Id,
+        tp_a: Place,
+        proj: ProjectId,
+        darius_ord: GrantId,
+    ) {
+        for (mode_label, mode) in [("AlwaysAsk", Mode::AlwaysAsk), ("Go", Mode::NeverAsk)] {
+            set_scope_modes(env, &[clara.id, tessa.id, darius.id, milo.id], mode);
+
+            // 1. scope.link_room_project (both existing room and absent room: zero probe).
+            for (tag, target_room) in [("real", room_a), ("absent", id("os-absent-room"))] {
+                let before_waits = wait_counts(env);
+                let ans = env.device_call(
+                    clara,
+                    LINK_ROOM_PROJECT,
+                    &LinkRoomProject {
+                        room: target_room,
+                        project: proj.0,
+                    },
+                    p_room_a,
+                    None,
+                );
+                assert_opening_required(
+                    env,
+                    ans,
+                    &LINK_ROOM_PROJECT,
+                    Holder::person(clara.id),
+                    &before_waits,
+                    &format!("{mode_label} link_room_project ({tag})"),
+                );
+                assert_eq!(linked_project(&env.gate.store.snapshot(), room_a), None);
+            }
+
+            // 2. scope.add_to_room: outsider (NOT_A_MEMBER) and in-room MEMBER naming ADMIN (ROLE_LACKS_POWER).
+            let room_before = env.stored_room(room_a).to_bytes();
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                clara,
+                ADD_TO_ROOM,
+                &RoomAdd {
+                    room: room_a,
+                    who: theo.id.0,
+                    history: History::FromNow,
+                    role: None,
+                },
+                p_room_a,
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &ADD_TO_ROOM,
+                Holder::person(clara.id),
+                &before_waits,
+                &format!("{mode_label} add_to_room outsider"),
+            );
+            assert_eq!(env.stored_room(room_a).to_bytes(), room_before);
+
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                tessa,
+                ADD_TO_ROOM,
+                &RoomAdd {
+                    room: room_a,
+                    who: theo.id.0,
+                    history: History::FromNow,
+                    role: Some(room_roles::ADMIN),
+                },
+                p_room_a,
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &ADD_TO_ROOM,
+                Holder::person(tessa.id),
+                &before_waits,
+                &format!("{mode_label} add_to_room member lacks SetRole"),
+            );
+            assert_eq!(env.stored_room(room_a).to_bytes(), room_before);
+
+            // 3. scope.set_room_role: outsider (NOT_A_MEMBER) and in-room MEMBER (ROLE_LACKS_POWER).
+            for (who_label, mover) in [("outsider", clara), ("member", tessa)] {
+                let before_waits = wait_counts(env);
+                let ans = env.device_call(
+                    mover,
+                    SET_ROOM_ROLE,
+                    &RoomRole {
+                        room: room_a,
+                        who: vera.id.0,
+                        role: room_roles::ADMIN,
+                    },
+                    p_room_a,
+                    None,
+                );
+                assert_opening_required(
+                    env,
+                    ans,
+                    &SET_ROOM_ROLE,
+                    Holder::person(mover.id),
+                    &before_waits,
+                    &format!("{mode_label} set_room_role ({who_label})"),
+                );
+                assert_eq!(env.stored_room(room_a).to_bytes(), room_before);
+            }
+
+            // 4. scope.remove_from_room: outsider (NOT_A_MEMBER) and measured in-room MEMBER lacking removal authority.
+            for (who_label, mover) in [("outsider", clara), ("in-room-member", tessa)] {
+                let before_waits = wait_counts(env);
+                let ans = env.device_call(
+                    mover,
+                    REMOVE_FROM_ROOM,
+                    &RoomMember {
+                        room: room_a,
+                        who: vera.id.0,
+                    },
+                    p_room_a,
+                    None,
+                );
+                assert_opening_required(
+                    env,
+                    ans,
+                    &REMOVE_FROM_ROOM,
+                    Holder::person(mover.id),
+                    &before_waits,
+                    &format!("{mode_label} remove_from_room ({who_label})"),
+                );
+                assert_eq!(env.stored_room(room_a).state_of(&vera.id.0), RoomState::In);
+                assert_eq!(env.stored_room(room_a).to_bytes(), room_before);
+            }
+
+            // 5. scope.start_thread: outsider (NOT_A_MEMBER).
+            let threads_before = env.thread_rows();
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                clara,
+                START_THREAD,
+                &room_a,
+                room_place(&format!("os-start-closed-{mode_label}")),
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &START_THREAD,
+                Holder::person(clara.id),
+                &before_waits,
+                &format!("{mode_label} start_thread outsider"),
+            );
+            assert_eq!(env.thread_rows(), threads_before);
+
+            // 6. scope.add_to_thread: BOTH outsider (NOT_A_MEMBER) AND outside Admin History::Full (FULL_HISTORY_FROM_OUTSIDE).
+            let thread_before = env.stored_thread(thread_a).to_bytes();
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                clara,
+                ADD_TO_THREAD,
+                &ThreadAdd {
+                    thread: thread_a,
+                    who: theo.id.0,
+                    history: History::FromNow,
+                },
+                tp_a,
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &ADD_TO_THREAD,
+                Holder::person(clara.id),
+                &before_waits,
+                &format!("{mode_label} add_to_thread outsider"),
+            );
+            assert_eq!(env.stored_thread(thread_a).to_bytes(), thread_before);
+
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                milo,
+                ADD_TO_THREAD,
+                &ThreadAdd {
+                    thread: thread_a,
+                    who: theo.id.0,
+                    history: History::Full,
+                },
+                tp_a,
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &ADD_TO_THREAD,
+                Holder::person(milo.id),
+                &before_waits,
+                &format!("{mode_label} add_to_thread outside-admin Full"),
+            );
+            assert_eq!(env.stored_thread(thread_a).to_bytes(), thread_before);
+
+            // 7. scope.remove_from_thread: outsider (NOT_A_MEMBER).
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                clara,
+                REMOVE_FROM_THREAD,
+                &ThreadMember {
+                    thread: thread_a,
+                    who: vera.id.0,
+                },
+                tp_a,
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &REMOVE_FROM_THREAD,
+                Holder::person(clara.id),
+                &before_waits,
+                &format!("{mode_label} remove_from_thread outsider"),
+            );
+            assert_eq!(env.stored_thread(thread_a).to_bytes(), thread_before);
+
+            // 8. scope.give_contact_scope: non-owner (NOT_THE_OWNER).
+            let contact_id = id(&format!("os-contact-{mode_label}"));
+            let before_waits = wait_counts(env);
+            let ans = env.device_call(
+                clara,
+                GIVE_CONTACT_SCOPE,
+                &ContactSights {
+                    contact: contact_id,
+                    sights: Vec::new(),
+                },
+                vault_place(),
+                None,
+            );
+            assert_opening_required(
+                env,
+                ans,
+                &GIVE_CONTACT_SCOPE,
+                Holder::person(clara.id),
+                &before_waits,
+                &format!("{mode_label} give_contact_scope"),
+            );
+            assert!(env.stored_contact(contact_id).is_none());
+        }
+
+        // Measured scope.remove_from_room contrast under AlwaysAsk:
+        // room Admin (`darius`) waits Held, approves once, removes `vera` once with NO extra opening basis!
+        set_scope_modes(
+            env,
+            &[clara.id, tessa.id, darius.id, milo.id],
+            Mode::AlwaysAsk,
+        );
+        let before_waits = wait_counts(env);
+        let remove_call = CallId::of(&[b"os-admin-remove-vera"]);
+        let rem_args = RoomMember {
+            room: room_a,
+            who: vera.id.0,
+        };
+        let held_ans = device_call_with_id(
+            env,
+            darius,
+            remove_call,
+            REMOVE_FROM_ROOM,
+            &rem_args,
+            p_room_a,
+        );
+        let CallAnswer::Held { held, receipt } = held_ans else {
+            panic!("room Admin removing under AlwaysAsk must wait Held, got {held_ans:?}");
+        };
+        assert_eq!(receipt.end, ReceiptEnd::Held);
+        assert!(read_held(&env.gate.store.snapshot(), &held).is_some());
+        let after_hold = wait_counts(env);
+        assert_eq!(after_hold.asks, before_waits.asks + 1);
+        assert_eq!(after_hold.held, before_waits.held + 1);
+        assert_eq!(
+            env.stored_room(room_a).state_of(&vera.id.0),
+            RoomState::In,
+            "held removal has not applied before approval"
+        );
+
+        approve_held_once(env, held);
+        let done_ans = device_call_with_id(
+            env,
+            darius,
+            remove_call,
+            REMOVE_FROM_ROOM,
+            &rem_args,
+            p_room_a,
+        );
+        let CallAnswer::Done {
+            receipt: done_rec, ..
+        } = done_ans
+        else {
+            panic!("approved room Admin removal must land Done, got {done_ans:?}");
+        };
+        assert_eq!(env.stored_room(room_a).state_of(&vera.id.0), RoomState::Out);
+        assert_eq!(
+            done_rec.under,
+            vec![darius_ord.0],
+            "room Admin removal uses ordinary Grant alone, with zero extra opening basis"
+        );
+        assert_stored_receipt(env, &done_rec, darius.id, &REMOVE_FROM_ROOM, None, false);
+
+        // Restore `vera` into `room_a` under Go mode for subsequent checks.
+        set_scope_modes(
+            env,
+            &[clara.id, tessa.id, darius.id, milo.id],
+            Mode::NeverAsk,
+        );
+        env.owner_done(
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: vera.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+        );
+    }
+
+    fn check_independent_controls(
+        env: &mut Env,
+        clara: &Device,
+        bram: &Device,
+        milo: &Device,
+        theo: &Device,
+        room_a: Id,
+        p_room_a: Place,
+        thread_a: Id,
+        tp_a: Place,
+        proj: ProjectId,
+    ) {
+        set_scope_modes(env, &[clara.id, bram.id, milo.id], Mode::NeverAsk);
+
+        // Agent controls while K is closed: link_room_project -> NOT_THE_OWNER; self-add -> AGENT_NEVER_JOINS_ALONE.
+        let scout = env.invite_person("Scout", PersonKind::Agent);
+        env.give(
+            Holder::person(scout.id),
+            None,
+            &[powers::READ, powers::WORK, powers::GIVE],
+            GrantKind::Ordinary,
+        );
+        assert_refused(
+            env.device_call(
+                &scout,
+                LINK_ROOM_PROJECT,
+                &LinkRoomProject {
+                    room: room_a,
+                    project: proj.0,
+                },
+                p_room_a,
+                None,
+            ),
+            &scope_words::NOT_THE_OWNER,
+            "agent link_room_project keeps NOT_THE_OWNER while closed",
+        );
+        assert_refused(
+            env.device_call(
+                &scout,
+                ADD_TO_ROOM,
+                &RoomAdd {
+                    room: room_a,
+                    who: scout.id.0,
+                    history: History::FromNow,
+                    role: None,
+                },
+                p_room_a,
+                None,
+            ),
+            &scope_words::AGENT_NEVER_JOINS_ALONE,
+            "agent self-add keeps AGENT_NEVER_JOINS_ALONE while closed",
+        );
+
+        // Authorized mover (`bram`, room owner) hitting UNKNOWN_ROLE / erased target / target state errors.
+        let bogus_role = Name::new("scope.role.nonexistent");
+        assert_refused(
+            env.device_call(
+                bram,
+                ADD_TO_ROOM,
+                &RoomAdd {
+                    room: room_a,
+                    who: theo.id.0,
+                    history: History::FromNow,
+                    role: Some(bogus_role.clone()),
+                },
+                p_room_a,
+                None,
+            ),
+            &scope_words::UNKNOWN_ROLE,
+            "authorized add_to_room with unknown role keeps UNKNOWN_ROLE",
+        );
+        assert_refused(
+            env.device_call(
+                bram,
+                SET_ROOM_ROLE,
+                &RoomRole {
+                    room: room_a,
+                    who: bram.id.0,
+                    role: bogus_role,
+                },
+                p_room_a,
+                None,
+            ),
+            &scope_words::UNKNOWN_ROLE,
+            "authorized set_room_role with unknown role keeps UNKNOWN_ROLE",
+        );
+        let rem_absent = env.device_call(
+            bram,
+            REMOVE_FROM_ROOM,
+            &RoomMember {
+                room: room_a,
+                who: theo.id.0,
+            },
+            p_room_a,
+            None,
+        );
+        match rem_absent {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_ne!(
+                    refusal.word,
+                    core_gate::words::OPENING_REQUIRED,
+                    "authorized remove_from_room on non-member must keep lifecycle refusal"
+                );
+                assert_eq!(opening_key(&refusal, &REMOVE_FROM_ROOM), None);
+            }
+            other => panic!("expected lifecycle Refused, got {other:?}"),
+        }
+
+        // Missing & off-place rooms keep NO_SUCH_ROSTER / OUTSIDE_THE_PLACE.
+        let missing_room = id("os-missing-room");
+        let wrong_place = room_place("os-wrong-place");
+        let no_such = Name::new("gate.no_such_roster");
+        let outside_place = Name::new("gate.outside_the_place");
+        for (verb_label, ans, expected) in [
+            (
+                "add_to_room missing",
+                env.device_call(
+                    clara,
+                    ADD_TO_ROOM,
+                    &RoomAdd {
+                        room: missing_room,
+                        who: theo.id.0,
+                        history: History::FromNow,
+                        role: None,
+                    },
+                    p_room_a,
+                    None,
+                ),
+                &no_such,
+            ),
+            (
+                "add_to_room off-place",
+                env.device_call(
+                    clara,
+                    ADD_TO_ROOM,
+                    &RoomAdd {
+                        room: room_a,
+                        who: theo.id.0,
+                        history: History::FromNow,
+                        role: None,
+                    },
+                    wrong_place,
+                    None,
+                ),
+                &outside_place,
+            ),
+            (
+                "set_room_role missing",
+                env.device_call(
+                    clara,
+                    SET_ROOM_ROLE,
+                    &RoomRole {
+                        room: missing_room,
+                        who: theo.id.0,
+                        role: room_roles::MEMBER,
+                    },
+                    p_room_a,
+                    None,
+                ),
+                &no_such,
+            ),
+            (
+                "set_room_role off-place",
+                env.device_call(
+                    clara,
+                    SET_ROOM_ROLE,
+                    &RoomRole {
+                        room: room_a,
+                        who: bram.id.0,
+                        role: room_roles::MEMBER,
+                    },
+                    wrong_place,
+                    None,
+                ),
+                &outside_place,
+            ),
+            (
+                "remove_from_room missing",
+                env.device_call(
+                    clara,
+                    REMOVE_FROM_ROOM,
+                    &RoomMember {
+                        room: missing_room,
+                        who: theo.id.0,
+                    },
+                    p_room_a,
+                    None,
+                ),
+                &no_such,
+            ),
+            (
+                "remove_from_room off-place",
+                env.device_call(
+                    clara,
+                    REMOVE_FROM_ROOM,
+                    &RoomMember {
+                        room: room_a,
+                        who: bram.id.0,
+                    },
+                    wrong_place,
+                    None,
+                ),
+                &outside_place,
+            ),
+            (
+                "start_thread missing room",
+                env.device_call(clara, START_THREAD, &missing_room, wrong_place, None),
+                &no_such,
+            ),
+            (
+                "add_to_thread missing",
+                env.device_call(
+                    clara,
+                    ADD_TO_THREAD,
+                    &ThreadAdd {
+                        thread: id("os-missing-thread"),
+                        who: theo.id.0,
+                        history: History::FromNow,
+                    },
+                    tp_a,
+                    None,
+                ),
+                &no_such,
+            ),
+            (
+                "add_to_thread off-place",
+                env.device_call(
+                    clara,
+                    ADD_TO_THREAD,
+                    &ThreadAdd {
+                        thread: thread_a,
+                        who: theo.id.0,
+                        history: History::FromNow,
+                    },
+                    wrong_place,
+                    None,
+                ),
+                &outside_place,
+            ),
+            (
+                "remove_from_thread missing",
+                env.device_call(
+                    clara,
+                    REMOVE_FROM_THREAD,
+                    &ThreadMember {
+                        thread: id("os-missing-thread"),
+                        who: theo.id.0,
+                    },
+                    tp_a,
+                    None,
+                ),
+                &no_such,
+            ),
+            (
+                "remove_from_thread off-place",
+                env.device_call(
+                    clara,
+                    REMOVE_FROM_THREAD,
+                    &ThreadMember {
+                        thread: thread_a,
+                        who: bram.id.0,
+                    },
+                    wrong_place,
+                    None,
+                ),
+                &outside_place,
+            ),
+        ] {
+            assert_refused(ans, expected, verb_label);
+        }
+
+        // In-room starter with bad thread place keeps THREAD_PLACE_IN_ROOM.
+        let overlap = Place {
+            facet: Axis::One(id("os-overlap")),
+            ..p_room_a
+        };
+        assert_refused(
+            env.device_call(bram, START_THREAD, &room_a, overlap, None),
+            &scope_words::THREAD_PLACE_IN_ROOM,
+            "in-room starter with overlapping place keeps THREAD_PLACE_IN_ROOM",
+        );
+
+        // Lawful outside vault Admin (`milo`, K closed): FromNow add & remove work under Go AND wait Held under AlwaysAsk!
+        let (_, rec_admin_add) = env.device_done(
+            milo,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: theo.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+        );
+        assert_stored_receipt(env, &rec_admin_add, milo.id, &ADD_TO_THREAD, None, false);
+
+        let (_, rec_admin_rem) = env.device_done(
+            milo,
+            REMOVE_FROM_THREAD,
+            &ThreadMember {
+                thread: thread_a,
+                who: theo.id.0,
+            },
+            tp_a,
+        );
+        assert_stored_receipt(
+            env,
+            &rec_admin_rem,
+            milo.id,
+            &REMOVE_FROM_THREAD,
+            None,
+            false,
+        );
+
+        set_scope_modes(env, &[milo.id], Mode::AlwaysAsk);
+        let held_admin_add = env.device_call(
+            milo,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: theo.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+            None,
+        );
+        assert!(
+            matches!(held_admin_add, CallAnswer::Held { .. }),
+            "outside Admin FromNow add under AlwaysAsk stays Held, got {held_admin_add:?}"
+        );
+        let held_admin_rem = env.device_call(
+            milo,
+            REMOVE_FROM_THREAD,
+            &ThreadMember {
+                thread: thread_a,
+                who: bram.id.0,
+            },
+            tp_a,
+            None,
+        );
+        assert!(
+            matches!(held_admin_rem, CallAnswer::Held { .. }),
+            "outside Admin remove_from_thread under AlwaysAsk stays Held, got {held_admin_rem:?}"
+        );
+        set_scope_modes(env, &[milo.id], Mode::NeverAsk);
+
+        // In-thread member target errors keep their own refusal (never gate.opening_required).
+        let already_in = env.device_call(
+            bram,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: bram.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+            None,
+        );
+        match already_in {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_ne!(refusal.word, core_gate::words::OPENING_REQUIRED);
+            }
+            other => panic!("expected Refused for already-in thread target, got {other:?}"),
+        }
+        let not_in_thread = env.device_call(
+            bram,
+            REMOVE_FROM_THREAD,
+            &ThreadMember {
+                thread: thread_a,
+                who: theo.id.0,
+            },
+            tp_a,
+            None,
+        );
+        match not_in_thread {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_ne!(refusal.word, core_gate::words::OPENING_REQUIRED);
+            }
+            other => panic!("expected Refused for not-in thread target, got {other:?}"),
+        }
+        // In-thread member removing themselves triggers `write_thread` readback NOT_A_MEMBER — must NEVER bind!
+        let tp_self = room_place("os-self-remove-thread");
+        let (raw_ts, _) = env.device_done(bram, START_THREAD, &room_a, tp_self);
+        let self_thread: Id = decode(&raw_ts);
+        assert_refused(
+            env.device_call(
+                bram,
+                REMOVE_FROM_THREAD,
+                &ThreadMember {
+                    thread: self_thread,
+                    who: bram.id.0,
+                },
+                tp_self,
+                None,
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "in-thread member self-remove readback must keep NOT_A_MEMBER (never bind)",
+        );
+
+        // Put-out + let-back-in path (`add_let_back_in_checked` in room and thread).
+        let kael = env.invite_person("Kael", PersonKind::Human);
+        env.device_done(
+            bram,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: kael.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+        );
+        env.device_done(
+            bram,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: kael.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+        );
+        env.device_done(
+            bram,
+            REMOVE_FROM_ROOM,
+            &RoomMember {
+                room: room_a,
+                who: kael.id.0,
+            },
+            p_room_a,
+        );
+        env.device_done(
+            bram,
+            REMOVE_FROM_THREAD,
+            &ThreadMember {
+                thread: thread_a,
+                who: kael.id.0,
+            },
+            tp_a,
+        );
+        env.owner_done(
+            PUT_OUT,
+            &PutOutArgs {
+                person: kael.id,
+                how: PutOutHow::Remove,
+            },
+            vault_place(),
+        );
+        // Let Kael back in: unauthorized closed caller hits `add_let_back_in_checked` -> gate.opening_required;
+        // authorized mover succeeds!
+        env.owner_done(
+            LET_BACK_IN,
+            &LetBackInArgs {
+                person: kael.id,
+                role: roles::MEMBER,
+            },
+            vault_place(),
+        );
+        let before_waits = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: kael.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+            None,
+        );
+        assert_opening_required(
+            env,
+            ans,
+            &ADD_TO_ROOM,
+            Holder::person(clara.id),
+            &before_waits,
+            "closed outsider add_let_back_in room",
+        );
+        let before_waits = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: kael.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+            None,
+        );
+        assert_opening_required(
+            env,
+            ans,
+            &ADD_TO_THREAD,
+            Holder::person(clara.id),
+            &before_waits,
+            "closed outsider add_let_back_in thread",
+        );
+        env.device_done(
+            bram,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: kael.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+        );
+        env.device_done(
+            bram,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: kael.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+        );
+    }
+
+    fn check_unrooted_and_hosted_sign_in_controls() {
+        // 1. Unrooted vault: link_room_project keeps NOT_THE_OWNER; eligible closed writes signal opening_required.
+        let mut unrooted = Env::open_with(Start::NoRootYet);
+        let rina = unrooted.invite_person("RinaLocal", PersonKind::Human);
+        let lars = unrooted.invite_person("LarsLocal", PersonKind::Human);
+        for who in [rina.id, lars.id] {
+            unrooted.give(
+                Holder::person(who),
+                None,
+                &[powers::READ, powers::WORK, powers::GIVE],
+                GrantKind::Ordinary,
+            );
+        }
+        let p_loc = room_place("os-unrooted-room");
+        let r_loc = unrooted.make_room_as(&lars, p_loc);
+        assert_refused(
+            unrooted.device_call(
+                &rina,
+                LINK_ROOM_PROJECT,
+                &LinkRoomProject {
+                    room: r_loc,
+                    project: id("os-unrooted-proj"),
+                },
+                p_loc,
+                None,
+            ),
+            &scope_words::NOT_THE_OWNER,
+            "unrooted link_room_project keeps NOT_THE_OWNER",
+        );
+        let before_w = wait_counts(&unrooted);
+        let ans_c = unrooted.device_call(
+            &rina,
+            GIVE_CONTACT_SCOPE,
+            &ContactSights {
+                contact: id("os-unrooted-c"),
+                sights: Vec::new(),
+            },
+            vault_place(),
+            None,
+        );
+        assert_opening_required(
+            &unrooted,
+            ans_c,
+            &GIVE_CONTACT_SCOPE,
+            Holder::person(rina.id),
+            &before_w,
+            "unrooted give_contact_scope eligible closed",
+        );
+        let before_w = wait_counts(&unrooted);
+        let ans_a = unrooted.device_call(
+            &rina,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: r_loc,
+                who: rina.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_loc,
+            None,
+        );
+        assert_opening_required(
+            &unrooted,
+            ans_a,
+            &ADD_TO_ROOM,
+            Holder::person(rina.id),
+            &before_w,
+            "unrooted add_to_room eligible closed",
+        );
+
+        // Erased target in room & thread keeps PERSON_ERASED for authorized mover while closed.
+        let erased_who = unrooted.invite_person("ErasedLocal", PersonKind::Human);
+        let tp_loc = room_place("os-unrooted-thread");
+        let (raw_tl, _) = unrooted.device_done(&lars, START_THREAD, &r_loc, tp_loc);
+        let t_loc: Id = decode(&raw_tl);
+        unrooted.device_done(
+            &lars,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: r_loc,
+                who: erased_who.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_loc,
+        );
+        unrooted.device_done(
+            &lars,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: t_loc,
+                who: erased_who.id.0,
+                history: History::FromNow,
+            },
+            tp_loc,
+        );
+        match unrooted.owner_call(
+            ERASE,
+            &RowKey::by_id(core_rows::memory::TABLE_ENTITY, erased_who.id.0),
+            vault_place(),
+        ) {
+            CallAnswer::Done { .. } => {}
+            CallAnswer::Held { held, .. } => {
+                approve_held_once(&mut unrooted, held);
+                let report = unrooted.tick();
+                assert!(report.refused.is_empty(), "{:?}", report.refused);
+            }
+            other => panic!("expected Done or Held for unrooted erase, got {other:?}"),
+        }
+        assert_refused(
+            unrooted.device_call(
+                &lars,
+                ADD_TO_ROOM,
+                &RoomAdd {
+                    room: r_loc,
+                    who: erased_who.id.0,
+                    history: History::FromNow,
+                    role: None,
+                },
+                p_loc,
+                None,
+            ),
+            &scope_words::PERSON_ERASED,
+            "authorized add_to_room of erased target keeps PERSON_ERASED",
+        );
+        assert_refused(
+            unrooted.device_call(
+                &lars,
+                ADD_TO_THREAD,
+                &ThreadAdd {
+                    thread: t_loc,
+                    who: erased_who.id.0,
+                    history: History::FromNow,
+                },
+                tp_loc,
+                None,
+            ),
+            &scope_words::PERSON_ERASED,
+            "authorized add_to_thread of erased target keeps PERSON_ERASED",
+        );
+
+        // 2. Hosted vault with sign-in-only proof: NEVER eligible closed on ANY of the 8 verbs!
+        let owner_acct = id("os-hosted-owner-acct");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::HostedFor {
+                account: owner_acct,
+            },
+            first_person: "HostedOwner".into(),
+            times: at(1_000),
+        })
+        .expect("hosted gate opens");
+        let owner_id = gate.folded.people.first_person().expect("first person");
+        let mut ms = 1_100u64;
+        let encode_for = |gate: &Gate, verb: &Name, args: Vec<u8>, place: Place| {
+            let needs_place = matches!(
+                gate.tables.verbs.get(verb).map(|v| v.decl.place),
+                Some(PlaceFrom::Input)
+            );
+            ActInput {
+                args,
+                place: needs_place.then_some(place),
+                ..ActInput::default()
+            }
+            .encode()
+        };
+        let call_signed_in = |gate: &mut Gate,
+                              ms: &mut u64,
+                              person: PersonId,
+                              acct: Id,
+                              verb: Name,
+                              args: Vec<u8>,
+                              place: Place|
+         -> CallAnswer {
+            *ms += 10;
+            let t = at(*ms);
+            let call = CallId::of(&[
+                person.0.as_bytes(),
+                verb.as_str().as_bytes(),
+                &ms.to_le_bytes(),
+            ]);
+            let presented = gate
+                .vouch_for_sign_in(&gate.challenge_for(call, t), person, acct)
+                .expect("host vouches");
+            let input = encode_for(gate, &verb, args, place);
+            gate.call(
+                CallReq {
+                    call,
+                    verb,
+                    input,
+                    presented,
+                    for_whom: None,
+                    place,
+                },
+                t,
+            )
+        };
+
+        // Allow classes so calls reach bodies cleanly.
+        for class in [
+            MEMBER_ADD,
+            MEMBER_REMOVE,
+            REVERSIBLE_WORK,
+            WIDEN_OTHERS_GRANT,
+        ] {
+            let about = Subject::Class(class);
+            let author = Author::PolicyHolder(owner_id);
+            let row = ModeRow {
+                id: mode_row_id(&about, &Reach::Vault, &Whom::Everyone, &author),
+                about,
+                at: Reach::Vault,
+                whom: Whom::Everyone,
+                mode: Mode::NeverAsk,
+                author,
+            };
+            let ans = call_signed_in(
+                &mut gate,
+                &mut ms,
+                owner_id,
+                owner_acct,
+                WRITE_MODE_ROW,
+                postcard::to_allocvec(&ModeChange::Put(row)).unwrap(),
+                vault_place(),
+            );
+            assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+        }
+
+        // Invite Mia with asks_account: true (sign-in-only member) and give ordinary powers.
+        let invite = InviteArgs {
+            kind: PersonKind::Human,
+            label: "MiaSignIn".into(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: true,
+        };
+        let CallAnswer::Done { output, .. } = call_signed_in(
+            &mut gate,
+            &mut ms,
+            owner_id,
+            owner_acct,
+            INVITE,
+            postcard::to_allocvec(&invite).unwrap(),
+            vault_place(),
+        ) else {
+            panic!("owner invite must succeed");
+        };
+        let handed: HandedValue = postcard::from_bytes(&output).unwrap();
+        let invited: Invited = postcard::from_bytes(&handed.answer).unwrap();
+        let secret: [u8; 32] = handed.value.as_slice().try_into().unwrap();
+        let mia = invited.person;
+        let mia_acct = id("os-hosted-mia-acct");
+        ms += 10;
+        let accept_call = CallId::of(&[b"mia-accept"]);
+        let accept_presented = gate
+            .vouch_for_invitee_sign_in(
+                &gate.challenge_for(accept_call, at(ms)),
+                &invited.invitation,
+                mia,
+                mia_acct,
+            )
+            .expect("host vouches invitee");
+        let accept = AcceptArgs {
+            invitation: invited.invitation,
+            secret,
+            with: AcceptWith::Account { subject: mia_acct },
+        };
+        let ans = gate.call(
+            CallReq {
+                call: accept_call,
+                verb: ACCEPT_INVITE,
+                input: ActInput {
+                    args: postcard::to_allocvec(&accept).unwrap(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: accept_presented,
+                for_whom: None,
+                place: vault_place(),
+            },
+            at(ms),
+        );
+        assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+        let give = Give {
+            holder: Holder::person(mia),
+            role: None,
+            powers: [powers::READ, powers::WORK, powers::GIVE]
+                .into_iter()
+                .collect(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let ans = call_signed_in(
+            &mut gate,
+            &mut ms,
+            owner_id,
+            owner_acct,
+            GIVE,
+            postcard::to_allocvec(&give).unwrap(),
+            vault_place(),
+        );
+        assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+
+        // Owner creates a room and thread for Mia to hit while signed in.
+        let p_host = room_place("os-hosted-room");
+        let CallAnswer::Done { output, .. } = call_signed_in(
+            &mut gate,
+            &mut ms,
+            owner_id,
+            owner_acct,
+            MAKE_ROOM,
+            postcard::to_allocvec(&Nothing).unwrap(),
+            p_host,
+        ) else {
+            panic!("owner make_room");
+        };
+        let host_room: Id = decode(&output);
+        let tp_host = room_place("os-hosted-thread");
+        let CallAnswer::Done { output, .. } = call_signed_in(
+            &mut gate,
+            &mut ms,
+            owner_id,
+            owner_acct,
+            START_THREAD,
+            postcard::to_allocvec(&host_room).unwrap(),
+            tp_host,
+        ) else {
+            panic!("owner start_thread");
+        };
+        let host_thread: Id = decode(&output);
+
+        // Mia (sign-in-only proof) MUST keep old family words on ALL 8 verbs (never gate.opening_required).
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                LINK_ROOM_PROJECT,
+                postcard::to_allocvec(&LinkRoomProject {
+                    room: host_room,
+                    project: id("os-hosted-proj"),
+                })
+                .unwrap(),
+                p_host,
+            ),
+            &scope_words::NOT_THE_OWNER,
+            "sign-in-only link_room_project keeps NOT_THE_OWNER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                GIVE_CONTACT_SCOPE,
+                postcard::to_allocvec(&ContactSights {
+                    contact: id("os-hosted-contact"),
+                    sights: Vec::new(),
+                })
+                .unwrap(),
+                vault_place(),
+            ),
+            &scope_words::NOT_THE_OWNER,
+            "sign-in-only give_contact_scope keeps NOT_THE_OWNER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                ADD_TO_ROOM,
+                postcard::to_allocvec(&RoomAdd {
+                    room: host_room,
+                    who: mia.0,
+                    history: History::FromNow,
+                    role: None,
+                })
+                .unwrap(),
+                p_host,
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "sign-in-only add_to_room keeps NOT_A_MEMBER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                SET_ROOM_ROLE,
+                postcard::to_allocvec(&RoomRole {
+                    room: host_room,
+                    who: owner_id.0,
+                    role: room_roles::MEMBER,
+                })
+                .unwrap(),
+                p_host,
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "sign-in-only set_room_role keeps NOT_A_MEMBER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                REMOVE_FROM_ROOM,
+                postcard::to_allocvec(&RoomMember {
+                    room: host_room,
+                    who: owner_id.0,
+                })
+                .unwrap(),
+                p_host,
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "sign-in-only remove_from_room keeps NOT_A_MEMBER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                START_THREAD,
+                postcard::to_allocvec(&host_room).unwrap(),
+                room_place("os-hosted-mia-thread"),
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "sign-in-only start_thread keeps NOT_A_MEMBER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                ADD_TO_THREAD,
+                postcard::to_allocvec(&ThreadAdd {
+                    thread: host_thread,
+                    who: mia.0,
+                    history: History::FromNow,
+                })
+                .unwrap(),
+                tp_host,
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "sign-in-only add_to_thread keeps NOT_A_MEMBER",
+        );
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                REMOVE_FROM_THREAD,
+                postcard::to_allocvec(&ThreadMember {
+                    thread: host_thread,
+                    who: owner_id.0,
+                })
+                .unwrap(),
+                tp_host,
+            ),
+            &scope_words::NOT_A_MEMBER,
+            "sign-in-only remove_from_thread keeps NOT_A_MEMBER",
+        );
+
+        // Give Mia vault Admin role while still sign-in-only: History::Full keeps FULL_HISTORY_FROM_OUTSIDE!
+        let give_admin = Give {
+            holder: Holder::person(mia),
+            role: Some(roles::ADMIN),
+            powers: [powers::READ, powers::WORK].into_iter().collect(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        let ans = call_signed_in(
+            &mut gate,
+            &mut ms,
+            owner_id,
+            owner_acct,
+            GIVE,
+            postcard::to_allocvec(&give_admin).unwrap(),
+            vault_place(),
+        );
+        assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+        assert_refused(
+            call_signed_in(
+                &mut gate,
+                &mut ms,
+                mia,
+                mia_acct,
+                ADD_TO_THREAD,
+                postcard::to_allocvec(&ThreadAdd {
+                    thread: host_thread,
+                    who: mia.0,
+                    history: History::Full,
+                })
+                .unwrap(),
+                tp_host,
+            ),
+            &scope_words::FULL_HISTORY_FROM_OUTSIDE,
+            "sign-in-only vault Admin add_to_thread Full keeps FULL_HISTORY_FROM_OUTSIDE",
+        );
+    }
+
+    fn check_opened_caller_waits_under_always_ask(
+        env: &mut Env,
+        clara: &Device,
+        vera: &Device,
+        theo: &Device,
+        room_a: Id,
+        p_room_a: Place,
+        thread_a: Id,
+        tp_a: Place,
+        proj: ProjectId,
+    ) {
+        set_scope_modes(env, &[clara.id], Mode::NeverAsk);
+        let open_grant = env.give(
+            Holder::person(clara.id),
+            None,
+            &[
+                power_of(&LINK_ROOM_PROJECT),
+                power_of(&ADD_TO_ROOM),
+                power_of(&SET_ROOM_ROLE),
+                power_of(&REMOVE_FROM_ROOM),
+                power_of(&START_THREAD),
+                power_of(&ADD_TO_THREAD),
+                power_of(&REMOVE_FROM_THREAD),
+                power_of(&GIVE_CONTACT_SCOPE),
+            ],
+            GrantKind::Ordinary,
+        );
+        set_scope_modes(env, &[clara.id], Mode::AlwaysAsk);
+
+        let assert_held = |env: &Env, ans: CallAnswer, before: &WaitCounts, label: &str| {
+            let CallAnswer::Held { held, receipt } = ans else {
+                panic!("opened caller under AlwaysAsk must wait Held for {label}, got {ans:?}");
+            };
+            assert_eq!(receipt.end, ReceiptEnd::Held, "{label}: receipt end");
+            assert!(
+                read_held(&env.gate.store.snapshot(), &held).is_some(),
+                "{label}: HeldAct stored"
+            );
+            let after = wait_counts(env);
+            assert_eq!(after.asks, before.asks + 1, "{label}: +1 AskRow");
+            assert_eq!(after.held, before.held + 1, "{label}: +1 HeldAct");
+        };
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            LINK_ROOM_PROJECT,
+            &LinkRoomProject {
+                room: room_a,
+                project: proj.0,
+            },
+            p_room_a,
+            None,
+        );
+        assert_held(env, ans, &before, "link_room_project");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: theo.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+            None,
+        );
+        assert_held(env, ans, &before, "add_to_room");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            SET_ROOM_ROLE,
+            &RoomRole {
+                room: room_a,
+                who: vera.id.0,
+                role: room_roles::ADMIN,
+            },
+            p_room_a,
+            None,
+        );
+        assert_held(env, ans, &before, "set_room_role");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            REMOVE_FROM_ROOM,
+            &RoomMember {
+                room: room_a,
+                who: vera.id.0,
+            },
+            p_room_a,
+            None,
+        );
+        assert_held(env, ans, &before, "remove_from_room");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            START_THREAD,
+            &room_a,
+            room_place("os-open-held-thread"),
+            None,
+        );
+        assert_held(env, ans, &before, "start_thread");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: theo.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+            None,
+        );
+        assert_held(env, ans, &before, "add_to_thread");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            REMOVE_FROM_THREAD,
+            &ThreadMember {
+                thread: thread_a,
+                who: vera.id.0,
+            },
+            tp_a,
+            None,
+        );
+        assert_held(env, ans, &before, "remove_from_thread");
+
+        let before = wait_counts(env);
+        let ans = env.device_call(
+            clara,
+            GIVE_CONTACT_SCOPE,
+            &ContactSights {
+                contact: id("os-open-held-contact"),
+                sights: Vec::new(),
+            },
+            vault_place(),
+            None,
+        );
+        assert_held(env, ans, &before, "give_contact_scope");
+
+        set_scope_modes(env, &[clara.id], Mode::NeverAsk);
+        env.take_back(open_grant);
+    }
+
+    fn check_no_gate_bench(
+        env: &Env,
+        clara: &Device,
+        bram: &Device,
+        tessa: &Device,
+        vera: &Device,
+        milo: &Device,
+        theo: &Device,
+        room_a: Id,
+        p_room_a: Place,
+        thread_a: Id,
+        tp_a: Place,
+        proj: ProjectId,
+    ) {
+        let verbs = core_gate::core_body::all();
+        let find_verb = |name: &Name| {
+            verbs
+                .iter()
+                .find(|v| v.decl.name == *name)
+                .expect("core scope verb registered")
+        };
+        let snap = env.gate.store.snapshot();
+        let no_blobs = |_: &RowKey| Vec::new();
+        let no_children = |_: &RowKey, _: &str| Vec::new();
+        let moment = Moment(env.clock + 500);
+        let encode_for = |verb: &Name, bytes: Vec<u8>, place: Place| {
+            let needs_place = matches!(
+                env.gate.tables.verbs.get(verb).map(|v| v.decl.place),
+                Some(PlaceFrom::Input)
+            );
+            ActInput {
+                args: bytes,
+                place: needs_place.then_some(place),
+                ..ActInput::default()
+            }
+            .encode()
+        };
+        let run_bench = |verb_name: &Name,
+                         who: PersonId,
+                         signer: Option<PublicKey>,
+                         place: Place,
+                         args_bytes: Vec<u8>,
+                         decision: OwnerAccess|
+         -> (Refusal, SpyOwnerAccess) {
+            let v = find_verb(verb_name);
+            let spy = SpyOwnerAccess::new(decision);
+            let cx = ActContext {
+                actor: Holder::person(who),
+                for_whom: Holder::person(who),
+                place,
+                settings: BTreeMap::new(),
+                at: moment,
+                act: Id::of(TEST_P, &[b"no-gate-bench", verb_name.as_str().as_bytes()]),
+                scope: ScopeValue::nothing(who.0, moment),
+            };
+            let input = encode_for(verb_name, args_bytes, place);
+            let facts = CoreFacts {
+                folded: &env.gate.folded,
+                tables: &env.gate.tables,
+                machine: env.gate.machine(),
+                copy: env.gate.copy,
+                times: at(moment.0),
+                signer,
+                large_bytes_of: &no_blobs,
+                called_by: None,
+                parent_fields: &[],
+                children_in_vault: &no_children,
+                owner_access_of: &spy,
+            };
+            let err = (v.run)(&cx, &snap, &input, &facts)
+                .expect_err("bench call must refuse with family word");
+            assert_eq!(opening_key(&err, verb_name), None);
+            assert_eq!(closed_write(&v.decl, decision, &err), None);
+            (err, spy)
+        };
+
+        let cases: Vec<(Name, &Device, Place, Vec<u8>, Name)> = vec![
+            (
+                LINK_ROOM_PROJECT,
+                clara,
+                p_room_a,
+                postcard::to_allocvec(&LinkRoomProject {
+                    room: room_a,
+                    project: proj.0,
+                })
+                .unwrap(),
+                scope_words::NOT_THE_OWNER,
+            ),
+            (
+                ADD_TO_ROOM,
+                clara,
+                p_room_a,
+                postcard::to_allocvec(&RoomAdd {
+                    room: room_a,
+                    who: theo.id.0,
+                    history: History::FromNow,
+                    role: None,
+                })
+                .unwrap(),
+                scope_words::NOT_A_MEMBER,
+            ),
+            (
+                SET_ROOM_ROLE,
+                tessa,
+                p_room_a,
+                postcard::to_allocvec(&RoomRole {
+                    room: room_a,
+                    who: vera.id.0,
+                    role: room_roles::ADMIN,
+                })
+                .unwrap(),
+                scope_words::ROLE_LACKS_POWER,
+            ),
+            (
+                REMOVE_FROM_ROOM,
+                tessa,
+                p_room_a,
+                postcard::to_allocvec(&RoomMember {
+                    room: room_a,
+                    who: vera.id.0,
+                })
+                .unwrap(),
+                scope_words::ROLE_LACKS_POWER,
+            ),
+            (
+                START_THREAD,
+                clara,
+                room_place("os-bench-thread"),
+                postcard::to_allocvec(&room_a).unwrap(),
+                scope_words::NOT_A_MEMBER,
+            ),
+            (
+                ADD_TO_THREAD,
+                clara,
+                tp_a,
+                postcard::to_allocvec(&ThreadAdd {
+                    thread: thread_a,
+                    who: theo.id.0,
+                    history: History::FromNow,
+                })
+                .unwrap(),
+                scope_words::NOT_A_MEMBER,
+            ),
+            (
+                ADD_TO_THREAD,
+                milo,
+                tp_a,
+                postcard::to_allocvec(&ThreadAdd {
+                    thread: thread_a,
+                    who: theo.id.0,
+                    history: History::Full,
+                })
+                .unwrap(),
+                scope_words::FULL_HISTORY_FROM_OUTSIDE,
+            ),
+            (
+                REMOVE_FROM_THREAD,
+                clara,
+                tp_a,
+                postcard::to_allocvec(&ThreadMember {
+                    thread: thread_a,
+                    who: vera.id.0,
+                })
+                .unwrap(),
+                scope_words::NOT_A_MEMBER,
+            ),
+            (
+                GIVE_CONTACT_SCOPE,
+                clara,
+                vault_place(),
+                postcard::to_allocvec(&ContactSights {
+                    contact: id("os-bench-contact"),
+                    sights: Vec::new(),
+                })
+                .unwrap(),
+                scope_words::NOT_THE_OWNER,
+            ),
+        ];
+
+        for (verb, caller, place, bytes, expected_word) in &cases {
+            // Eligible Closed on no-Gate bench returns old family word verbatim and arms nothing.
+            let (err, spy) = run_bench(
+                verb,
+                caller.id,
+                Some(caller.pub_key()),
+                *place,
+                bytes.clone(),
+                OwnerAccess::Closed,
+            );
+            assert_eq!(err.word, *expected_word, "no-Gate Closed {verb}");
+            assert_eq!(spy.checks.get(), 1, "no-Gate Closed check count {verb}");
+            assert_eq!(spy.denials.get(), 1, "no-Gate Closed denial count {verb}");
+            assert_eq!(*spy.last_denied.borrow(), Some(err));
+
+            // Missing signer (`None`) on rooted vault never calls owner_access() or deny_opening().
+            let (err_no_signer, spy_no_signer) = run_bench(
+                verb,
+                caller.id,
+                None,
+                *place,
+                bytes.clone(),
+                OwnerAccess::Closed,
+            );
+            assert_eq!(
+                err_no_signer.word, *expected_word,
+                "no-Gate missing signer {verb}"
+            );
+            assert_eq!(spy_no_signer.checks.get(), 0);
+            assert_eq!(spy_no_signer.denials.get(), 0);
+
+            // Direct OwnerAccess failing `can_direct` (device key, not owner-grade) NEVER signals deny_opening.
+            let (err_direct, spy_direct) = run_bench(
+                verb,
+                caller.id,
+                Some(caller.pub_key()),
+                *place,
+                bytes.clone(),
+                OwnerAccess::Direct,
+            );
+            assert_eq!(
+                err_direct.word, *expected_word,
+                "no-Gate Direct non-owner-grade {verb}"
+            );
+            assert_eq!(spy_direct.checks.get(), 1);
+            assert_eq!(spy_direct.denials.get(), 0);
+        }
+
+        // In-room member starting a thread with overlapping place skips owner_access() entirely.
+        let overlap = Place {
+            facet: Axis::One(id("os-bench-overlap")),
+            ..p_room_a
+        };
+        let (err_overlap, spy_overlap) = run_bench(
+            &START_THREAD,
+            bram.id,
+            Some(bram.pub_key()),
+            overlap,
+            postcard::to_allocvec(&room_a).unwrap(),
+            OwnerAccess::Closed,
+        );
+        assert_eq!(err_overlap.word, scope_words::THREAD_PLACE_IN_ROOM);
+        assert_eq!(spy_overlap.checks.get(), 0);
+        assert_eq!(spy_overlap.denials.get(), 0);
+    }
+
+    pub(super) fn run() {
+        let mut env = Env::open_with(Start::OwnersKey);
+        let clara = env.invite_person("Clara", PersonKind::Human);
+        let bram = env.invite_person("Bram", PersonKind::Human);
+        let tessa = env.invite_person("Tessa", PersonKind::Human);
+        let darius = env.invite_person("Darius", PersonKind::Human);
+        let vera = env.invite_person("Vera", PersonKind::Human);
+        let milo = env.invite_person("Milo", PersonKind::Human);
+        let theo = env.invite_person("Theo", PersonKind::Human);
+
+        let mut ord_grants = BTreeMap::new();
+        for who in [clara.id, bram.id, tessa.id, darius.id, vera.id, theo.id] {
+            let g = env.give(
+                Holder::person(who),
+                None,
+                &[powers::READ, powers::WORK, powers::GIVE],
+                GrantKind::Ordinary,
+            );
+            ord_grants.insert(who, g);
+        }
+        env.give(
+            Holder::person(milo.id),
+            Some(roles::ADMIN),
+            &[powers::READ, powers::WORK, powers::GIVE],
+            GrantKind::Ordinary,
+        );
+        let darius_ord = ord_grants[&darius.id];
+
+        let p_room_a = room_place("os-room-a");
+        let room_a = env.make_room_as(&bram, p_room_a);
+        // Add Tessa (MEMBER), Darius (ADMIN), Vera (MEMBER) to room_a.
+        env.device_done(
+            &bram,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: tessa.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+        );
+        env.device_done(
+            &bram,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: darius.id.0,
+                history: History::FromNow,
+                role: Some(room_roles::ADMIN),
+            },
+            p_room_a,
+        );
+        env.device_done(
+            &bram,
+            ADD_TO_ROOM,
+            &RoomAdd {
+                room: room_a,
+                who: vera.id.0,
+                history: History::FromNow,
+                role: None,
+            },
+            p_room_a,
+        );
+
+        let tp_a = room_place("os-thread-a");
+        let (raw_t, _) = env.device_done(&bram, START_THREAD, &room_a, tp_a);
+        let thread_a: Id = decode(&raw_t);
+        env.device_done(
+            &bram,
+            ADD_TO_THREAD,
+            &ThreadAdd {
+                thread: thread_a,
+                who: vera.id.0,
+                history: History::FromNow,
+            },
+            tp_a,
+        );
+        let proj = env.make_project("OpeningSignalProj", bram.id);
+
+        check_all_eight_verbs_closed(
+            &mut env, &clara, &tessa, &darius, &vera, &milo, &theo, room_a, p_room_a, thread_a,
+            tp_a, proj, darius_ord,
+        );
+        check_independent_controls(
+            &mut env, &clara, &bram, &milo, &theo, room_a, p_room_a, thread_a, tp_a, proj,
+        );
+        check_unrooted_and_hosted_sign_in_controls();
+        check_opened_caller_waits_under_always_ask(
+            &mut env, &clara, &vera, &theo, room_a, p_room_a, thread_a, tp_a, proj,
+        );
+        check_no_gate_bench(
+            &env, &clara, &bram, &tessa, &vera, &milo, &theo, room_a, p_room_a, thread_a, tp_a,
+            proj,
+        );
+    }
+}
+
+#[test]
+fn opening_signal_scope() {
+    opening_signal::run();
 }

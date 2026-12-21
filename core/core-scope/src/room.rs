@@ -74,6 +74,22 @@ pub struct Changed<T> {
     pub line: Change,
 }
 
+/// Why a room roster move was refused: either the mover lacks authority on this room
+/// (`require_powers`), or an independent rule refused the move.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomMoveRefusal {
+    Authority(Refusal),
+    Other(Refusal),
+}
+
+impl RoomMoveRefusal {
+    pub fn into_refusal(self) -> Refusal {
+        match self {
+            Self::Authority(r) | Self::Other(r) => r,
+        }
+    }
+}
+
 const PURPOSE_ROOM: Purpose = Purpose::new("scope.room.id");
 
 /// The stored roster of one room.
@@ -215,20 +231,68 @@ impl RoomRoster {
         self.add_judged(actor, standing, who, history, role, at, true)
     }
 
+    /// [`Self::add_by`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn add_by_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        history: History,
+        role: Option<Name>,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
+        self.add_judged_checked(actor, standing, who, history, role, at, false)
+    }
+
+    /// [`Self::add_let_back_in`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn add_let_back_in_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        history: History,
+        role: Option<Name>,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
+        self.add_judged_checked(actor, standing, who, history, role, at, true)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn add_judged(&self, actor: &Actor, standing: VaultStanding, who: Id, history: History, role: Option<Name>, at: Moment, let_back_in: bool) -> Result<Changed<RoomRoster>, Refusal> {
+        self.add_judged_checked(actor, standing, who, history, role, at, let_back_in)
+            .map_err(RoomMoveRefusal::into_refusal)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_judged_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        history: History,
+        role: Option<Name>,
+        at: Moment,
+        let_back_in: bool,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
         if actor.who == who && actor.kind == ActorKind::Agent {
-            return Err(self.joins_only_when_added(&who));
+            return Err(RoomMoveRefusal::Other(self.joins_only_when_added(&who)));
         }
         let fold = self.fold();
         let role = role.unwrap_or_else(|| self.roles.on_add().clone());
         let what = ChangeWhat::Add { who, history, role: Some(role.clone()) };
-        let on = self.require_powers(&fold, actor, standing, &what)?;
-        refuse_erased(&self.log, &who, let_back_in)?;
+        let on = self
+            .require_powers(&fold, actor, standing, &what)
+            .map_err(RoomMoveRefusal::Authority)?;
+        refuse_erased(&self.log, &who, let_back_in).map_err(RoomMoveRefusal::Other)?;
         if self.roles.get(&role).is_none() {
-            return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
+            return Err(RoomMoveRefusal::Other(Refusal::new(
+                words::UNKNOWN_ROLE,
+                format!("the room {} declares no role {role}", self.room),
+            )));
         }
-        ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Add, RoomState::In)?;
+        ROOM_LIFE
+            .go(Self::state_in(&fold, &who), RoomMove::Add, RoomState::In)
+            .map_err(RoomMoveRefusal::Other)?;
         Ok(self.with(at, actor.who, on, what))
     }
 
@@ -261,13 +325,33 @@ impl RoomRoster {
 
     /// [`Self::set_role`] by a mover whose standing in the vault the Gate proved.
     pub fn set_role_by(&self, actor: &Actor, standing: VaultStanding, who: Id, role: Name, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.set_role_by_checked(actor, standing, who, role, at)
+            .map_err(RoomMoveRefusal::into_refusal)
+    }
+
+    /// [`Self::set_role_by`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn set_role_by_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        role: Name,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
         let fold = self.fold();
         let what = ChangeWhat::SetRole { who, role: role.clone() };
-        let on = self.require_powers(&fold, actor, standing, &what)?;
+        let on = self
+            .require_powers(&fold, actor, standing, &what)
+            .map_err(RoomMoveRefusal::Authority)?;
         if self.roles.get(&role).is_none() {
-            return Err(Refusal::new(words::UNKNOWN_ROLE, format!("the room {} declares no role {role}", self.room)));
+            return Err(RoomMoveRefusal::Other(Refusal::new(
+                words::UNKNOWN_ROLE,
+                format!("the room {} declares no role {role}", self.room),
+            )));
         }
-        ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::SetRole, RoomState::In)?;
+        ROOM_LIFE
+            .go(Self::state_in(&fold, &who), RoomMove::SetRole, RoomState::In)
+            .map_err(RoomMoveRefusal::Other)?;
         Ok(self.with(at, actor.who, on, what))
     }
 
@@ -285,9 +369,25 @@ impl RoomRoster {
 
     /// [`Self::remove`] by a mover whose standing in the vault the Gate proved.
     pub fn remove_by(&self, actor: &Actor, standing: VaultStanding, who: Id, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
+        self.remove_by_checked(actor, standing, who, at)
+            .map_err(RoomMoveRefusal::into_refusal)
+    }
+
+    /// [`Self::remove_by`] distinguishing a mover-authority refusal from every other refusal.
+    pub fn remove_by_checked(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
         let fold = self.fold();
-        let on = self.require_powers(&fold, actor, standing, &ChangeWhat::Remove { who })?;
-        ROOM_LIFE.go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)?;
+        let on = self
+            .require_powers(&fold, actor, standing, &ChangeWhat::Remove { who })
+            .map_err(RoomMoveRefusal::Authority)?;
+        ROOM_LIFE
+            .go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)
+            .map_err(RoomMoveRefusal::Other)?;
         Ok(self.with(at, actor.who, on, ChangeWhat::Remove { who }))
     }
 
@@ -520,5 +620,82 @@ mod tests {
         let r = r.add(&human(id("first")), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
         assert_eq!(r.state_of(&id("helper")), RoomState::In);
         assert_eq!(r.roster().member(&id("helper")).unwrap().window, Window { from: Some(Moment(3)), until: None });
+    }
+
+    #[test]
+    fn checked_moves_separate_mover_authority_from_other_refusals() {
+        use VaultStanding::Other;
+        let first = human(id("first"));
+        let member = human(id("member"));
+        let outsider = human(id("outsider"));
+        let r = room()
+            .add_by(&first, Other, member.who, History::FromNow, None, Moment(2))
+            .unwrap()
+            .roster;
+        let erased = r.erase(id("erased"), first.who, Moment(3)).roster;
+
+        assert!(matches!(
+            r.add_by_checked(&outsider, Other, id("new"), History::FromNow, None, Moment(4)),
+            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::NOT_A_MEMBER
+        ));
+        assert!(matches!(
+            r.add_by_checked(&member, Other, id("new"), History::FromNow, Some(ADMIN), Moment(4)),
+            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::ROLE_LACKS_POWER
+        ));
+        assert!(matches!(
+            r.set_role_by_checked(&member, Other, first.who, ADMIN, Moment(4)),
+            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::ROLE_LACKS_POWER
+        ));
+        assert!(matches!(
+            r.remove_by_checked(&member, Other, first.who, Moment(4)),
+            Err(RoomMoveRefusal::Authority(ref e)) if e.word == words::ROLE_LACKS_POWER
+        ));
+        let ghost = Name::new("scope.role.ghost");
+        assert!(matches!(
+            r.add_by_checked(
+                &agent("helper"),
+                Other,
+                id("helper"),
+                History::FromNow,
+                None,
+                Moment(4),
+            ),
+            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::AGENT_NEVER_JOINS_ALONE
+        ));
+        assert!(matches!(
+            erased.add_by_checked(&first, Other, id("erased"), History::FromNow, None, Moment(4)),
+            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::PERSON_ERASED
+        ));
+        assert!(
+            erased
+                .add_let_back_in_checked(
+                    &first,
+                    Other,
+                    id("erased"),
+                    History::FromNow,
+                    None,
+                    Moment(4),
+                )
+                .is_ok()
+        );
+        assert!(matches!(
+            r.add_by_checked(
+                &first,
+                Other,
+                id("new"),
+                History::FromNow,
+                Some(ghost.clone()),
+                Moment(4),
+            ),
+            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::UNKNOWN_ROLE
+        ));
+        assert!(matches!(
+            r.set_role_by_checked(&first, Other, member.who, ghost, Moment(4)),
+            Err(RoomMoveRefusal::Other(ref e)) if e.word == words::UNKNOWN_ROLE
+        ));
+        assert!(matches!(
+            r.remove_by_checked(&first, Other, id("absent"), Moment(4)),
+            Err(RoomMoveRefusal::Other(ref e)) if e.word == WORD_NO_SUCH_MOVE
+        ));
     }
 }
