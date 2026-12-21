@@ -89,7 +89,6 @@ impl NativeStep {
         {
             require(!id.is_empty())?;
         }
-        require(self.operation != "import" || self.tool.is_some())?;
         require(self.operation != "close" || self.turn.is_some())
     }
 
@@ -106,6 +105,31 @@ impl NativeStep {
             && (old.turn.is_none() || old.turn == self.turn)
             && (old.order.is_none() || old.order == self.order)
             && (old.attempt.is_none() || old.attempt == self.attempt)
+    }
+
+    fn work_chain<'a, 'b>(&self, entries: &'b [Entry<'a>]) -> Vec<&'b Entry<'a>> {
+        let mut linked = vec![false; entries.len()];
+        let mut stack = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            if self.shares_work(&entry.step) {
+                linked[i] = true;
+                stack.push(i);
+            }
+        }
+        while let Some(i) = stack.pop() {
+            let current = &entries[i].step;
+            for (j, entry) in entries.iter().enumerate() {
+                if !linked[j] && current.shares_work(&entry.step) {
+                    linked[j] = true;
+                    stack.push(j);
+                }
+            }
+        }
+        entries
+            .iter()
+            .zip(linked)
+            .filter_map(|(entry, in_work)| in_work.then_some(entry))
+            .collect()
     }
 }
 
@@ -155,26 +179,30 @@ impl Store {
                 .any(|e| e["kind"] == "intent" && e["call"] == step.call),
         )?;
 
-        let mut prior: Option<&Entry<'_>> = None;
         for entry in entries {
+            require(entry.step.call != step.call)?;
+        }
+
+        let mut prior: Option<&Entry<'_>> = None;
+        for entry in step.work_chain(entries) {
             let old = &entry.step;
-            require(old.call != step.call)?;
-            if step.shares_work(old) {
-                require(entry.room == &start["room"] && step.follows(old))?;
-                // Binding a turn later must not join two independent histories
-                // and thereby bypass an unmatched intent or hold in one of them.
-                if let Some(previous) = prior {
-                    require(old.shares_work(&previous.step))?;
-                }
-                // Renaming a call or counting it as another ordinal cannot
-                // restart the same tool invocation or redo a committed edit.
+            require(entry.room == &start["room"] && step.follows(old))?;
+            // Binding a turn later must not join two independent histories
+            // and thereby bypass an unmatched intent or hold in one of them.
+            if let Some(previous) = prior {
+                require(old.shares_work(&previous.step))?;
+            }
+            // Renaming a call or counting it as another ordinal cannot
+            // restart the same tool invocation or redo a committed edit.
+            // A Cleared hold never took effect, so it may be attempted again.
+            if !matches!(entry.state, Some(NativeState::Cleared { .. })) {
                 require(
                     old.operation != step.operation
                         || old.tool != step.tool
                         || old.input != step.input,
                 )?;
-                prior = Some(entry);
             }
+            prior = Some(entry);
         }
         let Some(prior) = prior else {
             return require(step.ordinal == 1 && step.after.is_none());
