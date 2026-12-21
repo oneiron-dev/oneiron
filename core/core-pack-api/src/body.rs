@@ -692,7 +692,7 @@ pub trait CoreCalls {
             "this core tells of no Owners",
         ))
     }
-    /// Talk only: is this visible wake-pause note at the act's exact place provably
+    /// Talk and tools: is this visible wake-pause note at the act's exact place provably
     /// the last decision, even counting archived or removed notes? No other row,
     /// identity, commit number or reason for uncertainty is returned.
     fn wake_pause_current(&self, _note: Id) -> bool {

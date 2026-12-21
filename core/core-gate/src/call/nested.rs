@@ -1720,7 +1720,7 @@ impl CoreCalls for GateCalls<'_> {
     }
 
     fn wake_pause_current(&self, note: core_base::fingerprint::Id) -> bool {
-        if self.pack.as_str() != "talk" {
+        if !matches!(self.pack.as_str(), "talk" | "tools") {
             return false;
         }
         let view = self.header.memory.act_view();

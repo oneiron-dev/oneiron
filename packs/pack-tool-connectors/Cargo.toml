@@ -38,5 +38,6 @@ core-setting = { workspace = true }
 core-vault = { workspace = true }
 # The pack whose slate this one drafts and reads: its real forms are compared with the ones spelled here.
 pack-grant-slate = { path = "../pack-grant-slate" }
+pack-talk = { path = "../pack-talk" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

@@ -92,6 +92,7 @@ pub fn declaration() -> Declaration {
     ];
     d.requests.shapes = read_rows_at_the_bound_logins_destination();
     crate::body::modern::extend(&mut d);
+    crate::body::events::extend(&mut d);
     d
 }
 

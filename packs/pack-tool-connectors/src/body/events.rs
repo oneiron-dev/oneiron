@@ -1,9 +1,12 @@
-//! Owner-only Events discovery and consent. A listing is a snapshot, never a poll.
+//! Owner-only Events discovery and consent, lead-scoped reads, and scheduled polling.
+//! A listing is a snapshot, never a poll.
+
+mod poll;
 
 use super::discover::{self, DriftEvidence, ExchangeError, ExchangeReply};
 use super::{
-    Stop, ToolsBody, encode, hex, life, modern, owner_only, put, qualification_key, read, refuse,
-    server_key, server_row, under,
+    Stop, ToolsBody, encode, hex, life, modern, owner_only, put, qualification_is_valid,
+    qualification_key, read, refuse, server_key, server_row, under,
 };
 use crate::bounds::ParseBounds;
 use crate::declaration::{HIDDEN_INSTRUCTIONS, PARAMETER_INJECTION};
@@ -13,17 +16,74 @@ use crate::forms::{DataClass, QualificationRow, ServerRef, ServerRow, ServerStat
 use crate::http_call::mcp::{Operation, Reply};
 use crate::screening::{self, ScreenPhrases};
 use crate::tool_schema::ResolvedToolSchema;
-use crate::{keys, kinds, slate_forms as slate, words};
+use crate::{effects, form_names, keys, kinds, ports, slate_forms as slate, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, Expected, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::schedule::{JobDecl, When};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value as SettingValue};
+use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::store::{Batch, Expected, KindDecl, RowKey, Shape, View};
+use core_pack_api::{
+    ActContext, ActInput, Answer, CoreCalls, Declaration, InnerCall, Undo, VerbDecl,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 const EVENTS: &str = "io.modelcontextprotocol/events";
+
+/// Extends the tools pack declaration with the Events cadence Setting, own poll job,
+/// `talk.turn.post` grant request (never `talk.wake.read`), and companion row kinds under
+/// `kinds::SERVER` erase lineage.
+pub(crate) fn extend(d: &mut Declaration) {
+    let companion_kinds = [CHECKPOINT, SEEN, OCCURRENCE, DIAGNOSTIC];
+    if let Some(server_kind) = d.kinds.iter_mut().find(|k| k.name == kinds::SERVER) {
+        server_kind.erased_with.extend(companion_kinds.clone());
+    }
+    for kind in companion_kinds {
+        d.kinds
+            .push(KindDecl::new(kind.clone(), kind, Shape::Table));
+    }
+
+    d.keys.push(
+        KeyDecl::new(
+            EVERY_MS,
+            SettingValue::Int(0),
+            SettingValue::Int(0),
+            CompareRule::NotComparable,
+        )
+        .risky(),
+    );
+
+    d.jobs.push(
+        JobDecl::new(DUE, When::PerArming)
+            .at_its_subject()
+            .under_power(DUE),
+    );
+
+    d.verbs.push(
+        VerbDecl::write(
+            DUE,
+            form_names::NOTHING,
+            form_names::NOTHING,
+            REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[effects::SERVER_ROWS],
+        )
+        .calling(ports::EXIT, ports::EXIT_READ),
+    );
+
+    d.grant_asked.powers.insert(DUE);
+    d.grant_asked.powers.insert(TALK_TURN_POST);
+
+    for purpose in [FILTER_HASH, CURSOR_SCOPE, OCCURRENCE_ID, CONTENT_DIGEST] {
+        d.words
+            .purposes
+            .push(Name::parse(purpose.as_str()).expect("event purpose is a name"));
+    }
+}
 
 pub(super) fn dispatch(
     body: &ToolsBody,
@@ -33,6 +93,9 @@ pub(super) fn dispatch(
     args: &[u8],
     core: &dyn CoreCalls,
 ) -> Option<Result<Answer, Refusal>> {
+    if name == &DUE {
+        return Some(life::settled(poll::run_due(body, cx, view, args, core)));
+    }
     if ![LIST, READ, BIND].contains(name) {
         return None;
     }
@@ -47,28 +110,74 @@ fn call(
     args: &[u8],
     core: &dyn CoreCalls,
 ) -> Result<Answer, Stop> {
+    if name == &READ {
+        return read_events(cx, view, args, core);
+    }
     owner_only(cx, core, "lists, reads or binds server events")?;
     if name == &BIND {
         let asked: BindArgs = read(args, "the event binding")?;
         let now = current(cx, view, asked.server)?;
-        return bind(body, cx, core, now, asked);
+        return bind(body, cx, view, core, now, asked);
     }
     let ServerRef { server } = read(args, "the event server")?;
     let now = current(cx, view, server)?;
-    if name == &LIST {
-        return list(body, cx, view, core, now);
+    list(body, cx, view, core, now)
+}
+
+fn read_events(
+    cx: &ActContext,
+    view: &dyn View,
+    args: &[u8],
+    core: &dyn CoreCalls,
+) -> Result<Answer, Stop> {
+    if core.called_by_a_body() {
+        return Err(refuse(
+            words::OWNER_ONLY,
+            "only a direct Owner or bound lead call reads server events",
+        )
+        .into());
     }
+    let owners = core.owners()?;
+    let is_owner = cx.actor_is_owner(&owners);
+    if !is_owner && (cx.actor != cx.for_whom || cx.actor.person_id().is_none()) {
+        return Err(refuse(
+            words::OWNER_ONLY,
+            "only the Owner or a bound lead may read server events",
+        )
+        .into());
+    }
+    let ServerRef { server } = read(args, "the event server")?;
+    let now = current(cx, view, server)?;
+    let out = if is_owner {
+        poll::read_for_owner(view, &now)
+    } else {
+        let lead = cx.actor.person_id().expect("checked above");
+        let bound: BTreeSet<String> = now
+            .types
+            .keys()
+            .filter(|name| binding(&now, name).is_some_and(|(_, active)| active.lead == lead))
+            .cloned()
+            .collect();
+        if bound.is_empty() {
+            return Err(refuse(
+                words::OWNER_ONLY,
+                "caller is not bound as lead on any active event route for this server",
+            )
+            .into());
+        }
+        poll::read_for_lead(view, &now, lead, &bound)
+    };
     Ok(Answer {
-        output: encode(&status(&now)),
+        output: encode(&out),
         ..Answer::default()
     })
 }
 
-fn catalog_key(server: Id) -> RowKey {
+pub(super) fn catalog_key(server: Id) -> RowKey {
     RowKey::new(CATALOG, under(server, b"/events"))
 }
 
-fn type_key(server: Id, name: &str) -> RowKey {
+pub(super) fn type_key(server: Id, name: &str) -> RowKey {
     let id = Id::of(TYPE_NAME, &[name.as_bytes()]);
     RowKey::new(
         TYPE,
@@ -76,7 +185,7 @@ fn type_key(server: Id, name: &str) -> RowKey {
     )
 }
 
-fn unavailable() -> Refusal {
+pub(super) fn unavailable() -> Refusal {
     refuse(
         words::NOT_ADMITTED,
         "events require an active, qualified server at this place",
@@ -89,9 +198,9 @@ pub(super) struct Current {
     pub(super) registration: McpServerRow,
     pub(super) server: ServerRow,
     pub(super) fences: Batch,
-    subject: Id,
-    catalog: Option<EventCatalog>,
-    types: BTreeMap<String, EventRow>,
+    pub(super) subject: Id,
+    pub(super) catalog: Option<EventCatalog>,
+    pub(super) types: BTreeMap<String, EventRow>,
 }
 
 pub(super) fn current(cx: &ActContext, view: &dyn View, server: Id) -> Result<Current, Refusal> {
@@ -113,6 +222,7 @@ pub(super) fn current(cx: &ActContext, view: &dyn View, server: Id) -> Result<Cu
         || row.qualified_for != Some(row.declaration_hash)
         || q.declaration_hash != row.declaration_hash
         || q.revision != row.revision
+        || !qualification_is_valid(&q, &row.name)
     {
         return Err(unavailable());
     }
@@ -201,29 +311,18 @@ pub(super) fn binding<'a>(
     }
 }
 
-fn status(now: &Current) -> EventsRead {
-    let catalog = now.catalog.as_ref();
-    let types = now
-        .types
-        .values()
-        .map(|t| EventStatus {
-            name: if t.name_flagged {
-                String::new()
-            } else {
-                t.name.clone()
-            },
-            hash: t.hash,
-            eligible: !matches!(t.permission, Permission::Unavailable),
-            rules: t.rules.clone(),
-            binding: binding(now, &t.name).map(|(_, active)| active.clone()),
-            stale: t.stale,
-        })
-        .collect();
-    EventsRead {
-        server: now.registration.server,
-        waiting_slate: catalog.and_then(|c| c.proposal).map(|p| p.slate),
-        types,
-        last_gap_or_hold: catalog.and_then(|c| c.last_gap_or_hold.clone()),
+pub(super) fn status_entry(now: &Current, t: &EventRow) -> EventStatus {
+    EventStatus {
+        name: if t.name_flagged {
+            String::new()
+        } else {
+            t.name.clone()
+        },
+        hash: t.hash,
+        eligible: !matches!(t.permission, Permission::Unavailable),
+        rules: t.rules.clone(),
+        binding: binding(now, &t.name).map(|(_, active)| active.clone()),
+        stale: t.stale,
     }
 }
 
@@ -323,16 +422,21 @@ fn list(
         Ok(listed) => listed,
         Err(FetchError::Refused(r)) => return Err(r.into()),
         Err(FetchError::Drift(evidence)) => {
-            return Ok(discover::hold_drift(
+            let server_id = reg.server;
+            let mut answer = discover::hold_drift(
                 cx,
                 view,
-                reg.server,
+                server_id,
                 cx.place,
                 now.server,
                 now.registration,
                 evidence,
                 &bounds,
-            )?);
+            )?;
+            for name in now.types.keys() {
+                answer = answer.disarming(DUE, type_key(server_id, name));
+            }
+            return Ok(answer);
         }
     };
     let phrases = phrases(body, cx)?;
@@ -352,7 +456,7 @@ fn list(
     publish(core, now, types, gap)
 }
 
-fn phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrases, Refusal> {
+pub(super) fn phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrases, Refusal> {
     let invalid = || listing_error("invalid screening patterns");
     let patterns = body.setting(cx, &keys::SCREEN_KNOWN_BAD_PATTERNS);
     let known_bad_patterns = patterns
@@ -378,7 +482,7 @@ fn phrases(body: &ToolsBody, cx: &ActContext) -> Result<ScreenPhrases, Refusal> 
     Ok(phrases)
 }
 
-fn findings(
+pub(super) fn findings(
     core: &dyn CoreCalls,
     phrases: &ScreenPhrases,
     bounds: &ParseBounds,
@@ -594,31 +698,42 @@ fn publish(
     let mut batch = now
         .fences
         .put(put(catalog_key(reg.server), CATALOG, reg.place, &catalog)?);
+    let mut disarm = Vec::new();
     for name in now.types.keys().filter(|n| !types.contains_key(*n)) {
-        batch = batch.delete(type_key(reg.server, name));
+        let key = type_key(reg.server, name);
+        batch = batch.delete(key.clone());
+        disarm.push(key);
     }
     for event in types.into_values() {
-        batch = batch.put(put(
-            type_key(reg.server, &event.name),
-            TYPE,
-            reg.place,
-            &event,
-        )?);
+        let key = type_key(reg.server, &event.name);
+        if proposal.is_none() || event.stale || !matches!(event.permission, Permission::Bound(_)) {
+            disarm.push(key.clone());
+        }
+        batch = batch.put(put(key, TYPE, reg.place, &event)?);
     }
-    Ok(Answer {
+    let mut answer = Answer {
         batch,
         ..Answer::default()
-    })
+    };
+    for key in disarm {
+        answer = answer.disarming(DUE, key);
+    }
+    Ok(answer)
 }
 
 /// Rebuild the same ordered description from local rows. A matching name alone (or a
 /// different slate for an identical description) is not consent to this shape.
-fn authorize(core: &dyn CoreCalls, now: &Current, asked: &BindArgs) -> Result<(), Stop> {
+pub(super) fn authorize_type(
+    core: &dyn CoreCalls,
+    now: &Current,
+    slate_id: Id,
+    name: &str,
+) -> Result<(), Stop> {
     let proposal = now
         .catalog
         .as_ref()
         .and_then(|c| c.proposal)
-        .filter(|p| p.slate == asked.slate)
+        .filter(|p| p.slate == slate_id)
         .ok_or_else(wrong_slate)?;
     let local = description(now.subject, &now.types);
     if description_hash(&local) != proposal.description_hash {
@@ -638,7 +753,7 @@ fn authorize(core: &dyn CoreCalls, now: &Current, asked: &BindArgs) -> Result<()
     if !accepted(seen, proposal, now.subject) {
         return Err(wrong_slate().into());
     }
-    let subject = slate::Subject::Thing(asked.name.clone());
+    let subject = slate::Subject::Thing(name.to_owned());
     let mut rows = seen.rows.iter().filter(|r| r.subject == subject);
     let row = rows.next().ok_or_else(wrong_slate)?;
     if rows.next().is_some()
@@ -649,6 +764,10 @@ fn authorize(core: &dyn CoreCalls, now: &Current, asked: &BindArgs) -> Result<()
         return Err(wrong_slate().into());
     }
     Ok(())
+}
+
+fn authorize(core: &dyn CoreCalls, now: &Current, asked: &BindArgs) -> Result<(), Stop> {
+    authorize_type(core, now, asked.slate, &asked.name)
 }
 
 fn accepted(seen: &slate::SlateSeen, proposal: Proposal, subject: Id) -> bool {
@@ -678,7 +797,7 @@ fn literal(value: &Value) -> bool {
     }
 }
 
-fn public_filter(
+pub(super) fn public_filter(
     body: &ToolsBody,
     cx: &ActContext,
     core: &dyn CoreCalls,
@@ -707,12 +826,13 @@ fn public_filter(
     if !validator.is_valid(&value) {
         return Err(invalid());
     }
-    Ok(value.to_string())
+    Ok(poll::canonical_json(&value))
 }
 
 fn bind(
     body: &ToolsBody,
     cx: &ActContext,
+    view: &dyn View,
     core: &dyn CoreCalls,
     mut now: Current,
     asked: BindArgs,
@@ -724,12 +844,15 @@ fn bind(
     {
         return Err(wrong_slate().into());
     }
+    let mut new_filter: Option<String> = None;
     let permission = match &asked.route {
         Some(route) => {
             authorize(core, &now, &asked)?;
+            let filter_json = public_filter(body, cx, core, event, &route.filter_json)?;
+            new_filter = Some(filter_json.clone());
             Permission::Bound(ActiveBinding {
                 slate: asked.slate,
-                filter_json: public_filter(body, cx, core, event, &route.filter_json)?,
+                filter_json,
                 room: route.room,
                 lead: route.lead,
             })
@@ -746,9 +869,35 @@ fn bind(
     event.permission = permission;
     event.stale = false;
     let key = type_key(asked.server, &asked.name);
-    let batch = now.fences.put(put(key, TYPE, cx.place, &event)?);
-    Ok(Answer {
-        batch,
-        ..Answer::default()
-    })
+    let mut batch = now.fences.put(put(key.clone(), TYPE, cx.place, &event)?);
+    match new_filter {
+        Some(filter_json) => {
+            let (cp_key, cp_expected, mut cp) =
+                poll::load_checkpoint(view, asked.server, cx.place, &asked.name)?;
+            let scope = poll::cursor_scope(now.subject, &filter_json);
+            if cp.cursor_scope != Some(scope) {
+                cp.cursor_scope = Some(scope);
+                cp.cursor = None;
+            }
+            cp.anchor_ms = cx.at.0;
+            batch = batch
+                .expect(cp_key.clone(), cp_expected)
+                .put(put(cp_key, CHECKPOINT, cx.place, &cp)?);
+            let answer = Answer {
+                batch,
+                ..Answer::default()
+            };
+            let armed = poll::verified_every_ms(body, cx, core)
+                .and_then(|every_ms| poll::next_due(cx.at.0, every_ms, cp.server_floor_until_ms));
+            Ok(match armed {
+                Some(due) => answer.arming(DUE, key, Moment(due)),
+                None => answer.disarming(DUE, key),
+            })
+        }
+        None => Ok(Answer {
+            batch,
+            ..Answer::default()
+        }
+        .disarming(DUE, key)),
+    }
 }
