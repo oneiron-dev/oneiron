@@ -355,8 +355,22 @@ fn lichen(version: Version) -> Vec<Declaration> {
 
 fn refused(stamp: &Value) {
     let reason = stamp["reason"].as_str().unwrap_or_default();
+    let no_diff = match stamp.get("generated_diff") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(diff)) => diff.is_empty(),
+        Some(_) => false,
+    };
+    let no_callers = match stamp.get("caller_pins") {
+        None | Some(Value::Null) => true,
+        Some(Value::Object(pins)) => pins.is_empty(),
+        Some(_) => false,
+    };
     assert!(
-        stamp["conflict"] == true && stamp.get("tree").is_none() && !reason.is_empty(),
+        stamp["conflict"] == true
+            && stamp.get("tree").is_none()
+            && !reason.is_empty()
+            && no_diff
+            && no_callers,
         "{stamp}"
     );
 }
@@ -735,4 +749,328 @@ fn ordinary_present() {
         "--exact",
         "tests::ordinary_present",
     ]);
+}
+
+#[test]
+fn lane_stamp_hold_2_regressions() {
+    let repo = Repo::new();
+    let starter = version_in(FERN_LIB);
+    let fern_pin = pin_line(&[fern(starter, false)]);
+    repo.git(&["reset", "--hard", "-q"]);
+    repo.write(
+        "tracked_ff.txt",
+        "keep\x0cstill\ndeclaration_pin::holds(removed);\n",
+    );
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "form-feed base"]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+
+    // (1) Each newly born pack's VERSION slot is proved independently, so an
+    // unlinked VERSION in a second pack that delegates to another born pack's
+    // VERSION is refused instead of falsely passing.
+    let delegated_cargo = r#"[package]
+name = "pack-lichen"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+core-pack-api = { workspace = true }
+pack-fern = { path = "../pack-fern" }
+"#;
+    let delegated_lib = r#"//! A lichen declaration that borrows another pack's VERSION.
+
+use core_pack_api::Declaration;
+use core_pack_api::base::register::Name;
+
+pub const PACK: Name = Name::new("lichen");
+
+pub fn declaration() -> Declaration {
+    let mut d = Declaration::new(PACK, pack_fern::VERSION);
+    d.words.purposes.push(Name::new("lichen.spread"));
+    d
+}
+"#;
+    let delegated = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write("packs/pack-lichen/Cargo.toml", delegated_cargo);
+        r.write("packs/pack-lichen/src/lib.rs", delegated_lib);
+        r.write(
+            "packs/pack-lichen/src/unused.rs",
+            "use core_pack_api::Version;\n\npub const VERSION: Version = Version::new(0, 1, 0);\n",
+        );
+    });
+    refused(&repo.prepare(
+        &[&delegated],
+        json!([{"pack-fern": "adds", "pack-lichen": "adds"}]),
+    ));
+
+    // (2a) Nested #[cfg(test)] mod tests; beside a normal crate-root link is
+    // not miscounted as a second root link.
+    let nested_with_root_lib = format!(
+        "{FERN_LIB}\nmod detail {{\n    #[cfg(test)]\n    mod tests;\n}}\n\n#[cfg(test)]\nmod tests;\n"
+    );
+    let root_tests = "#[test]\nfn root_present() {}\n";
+    let nested_with_root = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", &nested_with_root_lib);
+        r.write(
+            "packs/pack-fern/src/detail/tests.rs",
+            "#[test]\nfn detail_present() {}\n",
+        );
+        r.write("packs/pack-fern/src/tests.rs", root_tests);
+    });
+    let nested_with_root_stamp = repo.prepare(&[&nested_with_root], json!([{"pack-fern": "adds"}]));
+    repo.replay(&[&nested_with_root], &nested_with_root_stamp);
+    assert_eq!(
+        repo.read("packs/pack-fern/src/lib.rs"),
+        nested_with_root_lib
+    );
+    let fern_tests = repo.read("packs/pack-fern/src/tests.rs");
+    assert!(fern_tests.starts_with(root_tests));
+    assert!(fern_tests.contains(&fern_pin));
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::declaration_pin",
+    ]);
+
+    // (2b) Multiple nested #[cfg(test)] mod tests; modules without a root link
+    // do not block appending the missing crate-root link.
+    let multi_nested_lib = format!(
+        "{FERN_LIB}\nmod alpha {{\n    #[cfg(test)]\n    mod tests;\n}}\n\nmod beta {{\n    #[cfg(test)]\n    mod tests;\n}}\n"
+    );
+    let multi_nested = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", &multi_nested_lib);
+        r.write(
+            "packs/pack-fern/src/alpha/tests.rs",
+            "#[test]\nfn alpha_present() {}\n",
+        );
+        r.write(
+            "packs/pack-fern/src/beta/tests.rs",
+            "#[test]\nfn beta_present() {}\n",
+        );
+    });
+    let multi_nested_stamp = repo.prepare(&[&multi_nested], json!([{"pack-fern": "adds"}]));
+    repo.replay(&[&multi_nested], &multi_nested_stamp);
+    let multi_nested_text = repo.read("packs/pack-fern/src/lib.rs");
+    assert_eq!(multi_nested_text.matches("mod tests;").count(), 3);
+    assert!(multi_nested_text.ends_with("#[cfg(test)]\nmod tests;\n"));
+    assert!(
+        repo.read("packs/pack-fern/src/tests.rs")
+            .contains(&fern_pin)
+    );
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::declaration_pin",
+    ]);
+
+    // (3) A crate-root #[cfg(test)] mod tests; after another item on the same
+    // line is recognized without appending a duplicate root link.
+    let same_line_lib = format!(
+        "{}}} #[cfg(test)] mod tests;\n",
+        FERN_LIB.strip_suffix("}\n").unwrap()
+    );
+    let same_line_tests = "#[test]\nfn same_line_present() {}\n";
+    let same_line = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", &same_line_lib);
+        r.write("packs/pack-fern/src/tests.rs", same_line_tests);
+    });
+    let same_line_stamp = repo.prepare(&[&same_line], json!([{"pack-fern": "adds"}]));
+    repo.replay(&[&same_line], &same_line_stamp);
+    assert_eq!(repo.read("packs/pack-fern/src/lib.rs"), same_line_lib);
+    assert!(
+        repo.read("packs/pack-fern/src/tests.rs")
+            .contains(&fern_pin)
+    );
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::declaration_pin",
+    ]);
+
+    // (4) Optional whitespace before ';' in a pending reservation is recognized
+    // both for stamping and for ambiguity refusal.
+    let spaced_caller = FERN_CALLER
+        .replace(
+            "const PIN: &str = \"pending:pack-fern\";",
+            "const PIN_LINE: &str = \"pending:pack-fern\" ;",
+        )
+        .replace("assert_eq!(line, PIN);", "assert_eq!(line, PIN_LINE);");
+    let spaced_pending = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write(FERN_CALLER_PATH, &spaced_caller);
+    });
+    let spaced_stamp = repo.prepare(&[&spaced_pending], json!([{"pack-fern": "adds"}]));
+    assert_eq!(
+        spaced_stamp["caller_pins"],
+        json!({(FERN_CALLER_PATH): fern_pin})
+    );
+    repo.replay(&[&spaced_pending], &spaced_stamp);
+    assert_eq!(
+        repo.read(FERN_CALLER_PATH),
+        spaced_caller.replace("pending:pack-fern", &fern_pin)
+    );
+    let two_spaced = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write(
+            "hosts/home/tests/two_spaced_pending.rs",
+            "const PIN: &str = \"pending:pack-fern\";\nconst PIN_LINE: &str = \"pending:pack-fern\" ;\n",
+        );
+    });
+    refused(&repo.prepare(&[&two_spaced], json!([{"pack-fern": "adds"}])));
+
+    // (5) A non-column-zero same-line const PIN slot stamped from a pending
+    // reservation is also recognized and updated by a subsequent repin.
+    let same_line_caller = format!(
+        "use pack_fern::declaration; const PIN: &str = \"pending:pack-fern\";\n{}",
+        FERN_CALLER
+            .strip_prefix("const PIN: &str = \"pending:pack-fern\";\n")
+            .unwrap()
+            .replace("pack_fern::declaration()", "declaration()")
+    );
+    let same_line_birth = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
+        r.write(FERN_CALLER_PATH, &same_line_caller);
+    });
+    let birth_stamp = repo.prepare(&[&same_line_birth], json!([{"pack-fern": "adds"}]));
+    assert_eq!(
+        birth_stamp["caller_pins"],
+        json!({(FERN_CALLER_PATH): fern_pin})
+    );
+    repo.replay(&[&same_line_birth], &birth_stamp);
+    repo.git(&["commit", "-qm", "land same-line caller"]);
+    let grown = repo.hand_in(|r| {
+        r.edit(
+            "packs/pack-fern/src/lib.rs",
+            "d.words.purposes.push(Name::new(\"fern.count\"));",
+            "d.words.purposes.push(Name::new(\"fern.count\"));\n    d.words.purposes.push(Name::new(\"fern.grow\"));",
+        );
+    });
+    let repin_stamp = repo.prepare(&[&grown], json!([{"pack-fern": "adds"}]));
+    let mut raised = starter;
+    raised.patch += 1;
+    let raised_pin = pin_line(&[fern(raised, true)]);
+    assert_eq!(
+        repin_stamp["caller_pins"],
+        json!({(FERN_CALLER_PATH): raised_pin})
+    );
+    repo.replay(&[&grown], &repin_stamp);
+    assert_eq!(
+        repo.read(FERN_CALLER_PATH),
+        same_line_caller.replace("pending:pack-fern", &raised_pin)
+    );
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--test",
+        "fern_pin",
+        "--",
+        "--exact",
+        "copy_matches",
+    ]);
+    repo.git(&["reset", "--hard", "-q", &base]);
+
+    // (6) A form-feed inside a tracked context line does not split a Git hunk
+    // line or hide a following protected declaration_pin::holds deletion.
+    let ff_delete = repo.hand_in(|r| {
+        r.edit(
+            "tracked_ff.txt",
+            "declaration_pin::holds(removed);\n",
+            "replacement\n",
+        );
+    });
+    refused(&repo.prepare(&[&ff_delete], json!([{}])));
+
+    // (7) A comment between #[cfg(test)] and mod tests; mentioning
+    // declaration_pin.rs does not falsely trigger "supplied pin".
+    let commented_link_lib = format!(
+        "{FERN_LIB}\n#[cfg(test)]\n// See declaration_pin.rs for the format.\nmod tests;\n"
+    );
+    let commented_link_tests = "#[test]\nfn commented_link_present() {}\n";
+    let commented_link = repo.hand_in(|r| {
+        r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
+        r.write("packs/pack-fern/src/lib.rs", &commented_link_lib);
+        r.write("packs/pack-fern/src/tests.rs", commented_link_tests);
+    });
+    let commented_link_stamp = repo.prepare(&[&commented_link], json!([{"pack-fern": "adds"}]));
+    repo.replay(&[&commented_link], &commented_link_stamp);
+    assert_eq!(repo.read("packs/pack-fern/src/lib.rs"), commented_link_lib);
+    assert!(
+        repo.read("packs/pack-fern/src/tests.rs")
+            .contains(&fern_pin)
+    );
+    repo.cargo_test(&[
+        "test",
+        "--offline",
+        "-p",
+        "pack-fern",
+        "--lib",
+        "--",
+        "--exact",
+        "tests::declaration_pin",
+    ]);
+}
+
+#[test]
+fn refused_requires_clean_refusal() {
+    refused(&json!({"conflict": true, "reason": "clean"}));
+    refused(&json!({
+        "conflict": true,
+        "reason": "clean",
+        "generated_diff": null,
+        "caller_pins": null
+    }));
+    refused(&json!({
+        "conflict": true,
+        "reason": "clean",
+        "generated_diff": "",
+        "caller_pins": {}
+    }));
+    for dirty in [
+        json!({
+            "conflict": true,
+            "reason": "dirty diff",
+            "generated_diff": "diff --git a/x b/x\n"
+        }),
+        json!({
+            "conflict": true,
+            "reason": "dirty caller",
+            "caller_pins": {"packs/pack-fern/tests/fern_pin.rs": "0.1.0 0000"}
+        }),
+        json!({
+            "conflict": true,
+            "reason": "dirty tree",
+            "tree": "0000000000000000000000000000000000000000"
+        }),
+    ] {
+        assert!(
+            std::panic::catch_unwind(|| refused(&dirty)).is_err(),
+            "expected panic for {dirty}"
+        );
+    }
 }

@@ -25,11 +25,12 @@ _HOLDS = re.compile(
     rf'\s*"({_PIN})",?\s*\);'
 )
 # The two forms of a caller pin: a named constant or the literal in the line check.
-_COPY = re.compile(
-    r'^(?:const PIN(?:_LINE)?: &str = '
-    r'|[ \t]*let line = format!\([^;]*declaration\.content_hash\(\)[^;]*;\s*'
-    r'assert_eq!\(\s*line,\s*)'
-    rf'"({_PIN})"', re.M
+_CONST_SLOT = re.compile(r"\bconst\s+PIN(?:_LINE)?\s*:\s*&\s*(?:'static\s+)?str\s*=\s*(@+)\s*;")
+_PENDING_VALUE = re.compile(r'"pending:(pack-[a-z0-9-]+)"')
+_PIN_VALUE = re.compile(rf'"({_PIN})"')
+_INLINE_COPY = re.compile(
+    r"\blet\s+line\s*=\s*format!\([^;]*declaration\.content_hash\(\)[^;]*;\s*"
+    r"assert_eq!\(\s*line,\s*(@+)"
 )
 # Git and Cargo controls are protected even below the root, but e.g. a tool's
 # own .gitignore does not control how the landing reads or builds the tree.
@@ -45,10 +46,12 @@ _COMMENT = re.compile(r"/\*|\*/")
 _BODY = re.compile(r"[;{}]")
 _BRACE = re.compile(r"[{}]")
 _ATTRS = r"^[ \t]*(?:#\[[^\]]*\]\s*)*"
-_GUARD = re.compile(_ATTRS + r"mod\s+(?:tests|declaration_pin)\s*;", re.M)
+_GUARD = re.compile(
+    r"(?:#\s*\[[^\]]*\]\s*)*(?:pub(?:\s*\([^)]*\)\s*|\s+))?\bmod\s+(?:tests|declaration_pin)\s*;"
+)
 _INNER_CFG = re.compile(r"^[ \t]*#!\[\s*cfg(?:_attr)?\b[^\]]*\]", re.M)
 _FN = re.compile(_ATTRS + r"(?:pub(?:\([a-z]+\))? )?fn\s+(\w+)", re.M)
-_PIN_CONST = re.compile(rf'\bconst\s+(\w+)\s*:\s*&str\s*=\s*"{_PIN}"')
+_PIN_CONST = re.compile(rf'\bconst\s+(\w+)\s*:\s*&\s*(?:\'static\s+)?str\s*=\s*"{_PIN}"')
 _INCLUDE = re.compile(r"\binclude(?:_str|_bytes)?\s*!\s*[(\[{]\s*")
 _INCLUDE_PATH = re.compile(r'"([^"\\]*)"|r(#{0,255})"(.*?)"\2', re.S)
 _OWN = re.compile(r"packs/(pack-[a-z0-9-]+)/.+")
@@ -56,7 +59,6 @@ _OWN = re.compile(r"packs/(pack-[a-z0-9-]+)/.+")
 _BUILD = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml"}
 # The stock scaffold of a declaring pack at its birth: one starter VERSION.
 _STARTER = ("0", "1", "0")
-_PENDING = re.compile(r'\bconst\s+PIN(?:_LINE)?\s*:\s*&str\s*=\s*"pending:(pack-[a-z0-9-]+)";')
 _CALLER_FILE = re.compile(r".+/tests/[^/]+\.rs")
 _DECL_ONE = re.compile(r"\bpub\s+fn\s+declaration\s*\(\s*\)\s*->\s*Declaration\b")
 _DECL_MANY = re.compile(r"\bpub\s+fn\s+declarations\s*\(\s*\)\s*->\s*Vec\s*<\s*Declaration\s*>")
@@ -160,11 +162,11 @@ class _Scratch:
                 if path.endswith(".rs"):
                     pending.extend(_pending_in(path, before_text, after_text, old_mode == "000000"))
         patch = self.patch(parent, tip)
-        protected = r"\bconst\s+VERSION\s*:\s*Version\b|declaration_pin::|^[-+]mod tests;$|" + _PIN
+        protected = r"\bconst\s+VERSION\s*:\s*Version\b|declaration_pin::|^[-+]mod tests;\r?$|" + _PIN
         current = ""
         old_left = new_left = 0
         starter_seen = set()
-        for line in patch.splitlines():
+        for line in patch.split("\n"):
             if not old_left and not new_left:
                 hunk = re.match(r"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@", line)
                 if hunk:
@@ -183,9 +185,12 @@ class _Scratch:
                 old_left -= 1
             elif marker == "+":
                 new_left -= 1
-            else:
+            elif marker == " ":
                 old_left -= 1
                 new_left -= 1
+            else:
+                raise ValueError("malformed patch")
+            _require(old_left >= 0 and new_left >= 0, "malformed patch")
             if marker not in ("+", "-"):
                 continue
             if marker == "+":
@@ -203,6 +208,7 @@ class _Scratch:
                     if line == "+mod tests;" and current == f"packs/{match[1]}/src/lib.rs":
                         continue
             _require(not re.search(protected, line), "hand-edited version or pin")
+        _require(old_left == 0 and new_left == 0, "malformed patch")
         return patch, raw[1::2], births, pending
 
 
@@ -244,17 +250,25 @@ def _rust_views(text):
     return "".join(source) + text[pos:], "".join(code) + text[pos:]
 
 
+def _guard_code(item):
+    return re.sub(r"\]\s*", "] ", re.sub(r"\s+;", ";", " ".join(item.split()))).strip()
+
+
 def _guarded(text, cargo=False):
     if cargo:
         return Counter(map(_code, _CARGO_TEST.findall(text)))
     text, code = _rust_views(text)
     pins = [m for m in _PIN_CONST.finditer(text) if code[m.start()] != "@"]
-    items = [m[0] for m in pins]
-    items.extend(text[m.start():m.end()] for m in _GUARD.finditer(code))
-    items.extend(_pin_checks(text, code, [m[1] for m in pins]))
+    items = [_code(m[0]) for m in pins]
+    items.extend(
+        _guard_code(text[m.start():m.end()])
+        for m in _GUARD.finditer(code)
+        if _at_crate_root(code, m.start()) or "declaration_pin" in code[m.start():m.end()]
+    )
+    items.extend(_code(item) for item in _pin_checks(text, code, [m[1] for m in pins]))
     if items:
-        items.extend(text[m.start():m.end()] for m in _INNER_CFG.finditer(code))
-    return Counter(map(_code, items))
+        items.extend(_code(text[m.start():m.end()]) for m in _INNER_CFG.finditer(code))
+    return Counter(items)
 
 
 def _code(item):
@@ -327,7 +341,7 @@ def _check_manifest(name, text, declaring=True):
 def _birth_keeps_pins(path, name, after):
     _require("\0" not in after, f"not a text edit: {path}")
     items = _guarded(after, path.endswith("Cargo.toml"))
-    allowed = Counter({_code("#[cfg(test)]\nmod tests;"): 1})
+    allowed = Counter({_guard_code("#[cfg(test)]\nmod tests;"): 1})
     if path == f"packs/{name}/src/lib.rs":
         _require(items in (Counter(), allowed), f"pin check: {path}")
     else:
@@ -336,18 +350,48 @@ def _birth_keeps_pins(path, name, after):
 
 def _active_pending(text):
     mask = _code_mask(text)
-    return [match for match in _PENDING.finditer(text) if mask[match.start():match.start() + 5] == "const"]
+    found = []
+    for match in _CONST_SLOT.finditer(mask):
+        literal = _PENDING_VALUE.fullmatch(text[match.start(1):match.end(1)])
+        if literal:
+            found.append((text[match.start():match.end()], literal[1],
+                          (match.start(1) + 1, match.end(1) - 1)))
+    return found
+
+
+def _active_copies(text):
+    mask = _code_mask(text)
+    found = []
+    for pattern in (_CONST_SLOT, _INLINE_COPY):
+        for match in pattern.finditer(mask):
+            literal = _PIN_VALUE.fullmatch(text[match.start(1):match.end(1)])
+            if literal:
+                found.append((literal[1], (match.start(1) + 1, match.end(1) - 1)))
+    return found
 
 
 def _pending_in(path, before, after, is_new):
-    was = [(match[0], match[1]) for match in _active_pending(before)]
-    now = [(match[0], match[1]) for match in _active_pending(after)]
+    was = [(item, target) for item, target, _ in _active_pending(before)]
+    now = [(item, target) for item, target, _ in _active_pending(after)]
     _require(len(now) <= 1, f"ambiguous pin: {path}")
     if was == now:
         return []
     _require(is_new and not was and len(now) == 1, f"pin check: {path}")
     _require(_CALLER_FILE.fullmatch(path), f"pin check: {path}")
     return [(path, now[0][1])]
+
+
+def _check_lib_guards(lib_mask, name):
+    guard_matches = list(_GUARD.finditer(lib_mask))
+    guards = [lib_mask[guard.start():guard.end()] for guard in guard_matches]
+    _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {name}")
+    root_guards = [lib_mask[guard.start():guard.end()] for guard in guard_matches
+                   if _at_crate_root(lib_mask, guard.start())]
+    _require(len(root_guards) <= 1, f"ambiguous test module: {name}")
+    if root_guards:
+        _require(_guard_code(root_guards[0]) == _guard_code("#[cfg(test)]\nmod tests;"),
+                 f"disabled test module: {name}")
+    return bool(root_guards)
 
 
 def _birth_info(name, files):
@@ -397,18 +441,10 @@ def _birth_info(name, files):
                 re.search(rf"(?:::|\{{|,)\s*{kind}\s*(?:,|\}}|$|\bas\b)", statement)
                 or re.search(r"::\*\s*$", statement.strip()))
         _require(exported, f"missing declaration: {name}")
-    lib, lib_mask = prefix + "src/lib.rs", masks[prefix + "src/lib.rs"]
+    lib_mask = masks[prefix + "src/lib.rs"]
     for inner in _INNER_CFG.finditer(lib_mask):
         _require("any()" not in inner[0], f"disabled pack: {name}")
-    guard_matches = list(_GUARD.finditer(lib_mask))
-    guards = [files[lib][guard.start():guard.end()] for guard in guard_matches]
-    _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {name}")
-    root_guards = [files[lib][guard.start():guard.end()] for guard in guard_matches
-                   if _at_crate_root(lib_mask, guard.start())]
-    _require(len(root_guards) <= 1, f"ambiguous test module: {name}")
-    if root_guards:
-        _require(_code(root_guards[0]) == _code("#[cfg(test)]\nmod tests;"),
-                 f"disabled test module: {name}")
+    _check_lib_guards(lib_mask, name)
     tests = prefix + "src/tests.rs"
     if tests in masks:
         for inner in _INNER_CFG.finditer(masks[tests]):
@@ -462,11 +498,11 @@ class _Pack:
                 continue
             file = scratch.root / path
             text = scratch.indexed(file)
-            matches = [m for m in _COPY.finditer(text) if m[1] == self.pin]
+            matches = [span for pin, span in _active_copies(text) if pin == self.pin]
             if matches:
-                [slot] = matches
+                _require(len(matches) == 1, f"ambiguous pin: {path}")
                 _require(path not in callers, f"ambiguous pin: {path}")
-                scratch.stage(file, _replace(text, slot.span(1), line))
+                scratch.stage(file, _replace(text, matches[0], line))
                 callers[path] = line
 
 
@@ -507,8 +543,10 @@ class _BornPack:
             minor, patch = minor + 1, 0
         text = scratch.indexed(self._slot)
         version = f"{major}, {minor}, {patch}"
-        new, count = _VERSION.subn(f"pub const VERSION: Version = Version::new({version});", text)
-        _require(count == 1, f"missing VERSION: {self.name}")
+        matches = list(_VERSION.finditer(_code_mask(text)))
+        _require(len(matches) == 1, f"missing VERSION: {self.name}")
+        new = _replace(text, matches[0].span(),
+                       f"pub const VERSION: Version = Version::new({version});")
         scratch.stage(self._slot, new)
         return f"{major}.{minor}.{patch}"
 
@@ -542,15 +580,7 @@ class _BornPack:
         scratch.stage(self.tests, text)
         lib_text = scratch.indexed(self.lib)
         lib_mask = _code_mask(lib_text)
-        guard_matches = list(_GUARD.finditer(lib_mask))
-        guards = [lib_text[guard.start():guard.end()] for guard in guard_matches]
-        _require(all("declaration_pin" not in guard for guard in guards), f"supplied pin: {self.name}")
-        root_guards = [lib_text[guard.start():guard.end()] for guard in guard_matches
-                       if _at_crate_root(lib_mask, guard.start())]
-        _require(len(root_guards) <= 1, f"ambiguous test module: {self.name}")
-        if root_guards:
-            _require(_code(root_guards[0]) == _code("#[cfg(test)]\nmod tests;"),
-                     f"disabled test module: {self.name}")
+        if _check_lib_guards(lib_mask, self.name):
             return
         if lib_text and not lib_text.endswith("\n"):
             lib_text += "\n"
@@ -751,19 +781,19 @@ def _finish_pending(scratch, born, pending, stamped, callers):
     _require(grep.returncode in (0, 1), "pending pin scan failed")
     for relative in [path for path in grep.stdout.decode().split("\0") if path]:
         text = scratch.indexed(scratch.root / relative)
-        for match in _active_pending(text):
-            _require(recorded.get(relative) == match[1], f"unrecorded pending pin: {relative}")
+        for _, target, _ in _active_pending(text):
+            _require(recorded.get(relative) == target, f"unrecorded pending pin: {relative}")
     for path, target in sorted(recorded.items()):
         pin = stamped[target][0]
         file = scratch.root / path
         text = scratch.indexed(file)
-        [slot] = _active_pending(text)
-        _require(slot[1] == target, f"pending pin: {path}")
+        slots = _active_pending(text)
+        _require(len(slots) == 1, f"ambiguous pin: {path}")
+        [(_, found, span)] = slots
+        _require(found == target, f"pending pin: {path}")
         _require(path not in callers, f"ambiguous pin: {path}")
         # Replace just the reserved value, inside its quotes.
-        start = text.index('"', slot.start()) + 1
-        end = text.index('"', start)
-        scratch.stage(file, _replace(text, (start, end), pin))
+        scratch.stage(file, _replace(text, span, pin))
         callers[path] = pin
 
 
@@ -812,22 +842,22 @@ def _merge(scratch, base, handins, intents):
 def _prove_version_slots(scratch, packs):
     if not packs:
         return
-    originals = {}
-    try:
-        for name, pack in packs.items():
-            text = pack._slot.read_text()
-            originals[pack._slot] = text
-            bumped, count = _VERSION.subn(
-                "pub const VERSION: Version = Version::new(0, 1, 1);", text)
-            _require(count == 1, f"missing VERSION: {name}")
+    for name in sorted(packs):
+        pack = packs[name]
+        original = pack._slot.read_text()
+        try:
+            matches = list(_VERSION.finditer(_code_mask(original)))
+            _require(len(matches) == 1, f"missing VERSION: {name}")
+            bumped = _replace(
+                original, matches[0].span(),
+                "pub const VERSION: Version = Version::new(0, 1, 1);",
+            )
             pack._slot.write_text(bumped)
-        probed = _measure(scratch.root, packs, "merge")
-        for name in packs:
-            _require(probed[name][0].split()[0] != ".".join(_STARTER),
+            probed = _measure(scratch.root, {name: pack}, "merge")
+            _require(probed[name][0].split()[0] == "0.1.1",
                      f"unused VERSION: {name}")
-    finally:
-        for slot, text in originals.items():
-            slot.write_text(text)
+        finally:
+            pack._slot.write_text(original)
 
 
 def _prepare(scratch, base, handins, intents):
