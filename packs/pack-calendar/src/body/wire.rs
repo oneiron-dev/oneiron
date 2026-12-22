@@ -295,12 +295,12 @@ pub(crate) fn pull(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Answe
     let whole = listing.whole_view && every_listed_came && one_uid_each;
     // The import Setting at the account's row (off by default), as it READS: set by the Owner himself it is his
     // standing admission, and it reads the same where a member set it under a Grant that names the key. This act
-    // cannot tell which (need CAL-N6), so it settles nothing: every revision lands waiting, stated from the
-    // account's row where the Setting reads as set, and the pack's own work settles at the next tick what MEMORY
-    // approved; the review names the rest. The value stays on the machine it was set on: an account pulled on
-    // another machine waits there until the Owner sets it there.
+    // cannot tell which (need CAL-N6), so it settles nothing: every revision lands waiting, and only where the
+    // Setting reads as set does the pack's own work look, at the next tick, for what MEMORY approved; the review
+    // names the rest. The account's row is named as the evidence either way. The value stays on the machine it was
+    // set on: an account pulled on another machine waits there until the Owner sets it there.
     let admitted = call.core.setting_at_row(&keys::IMPORT_SETTLES, &kinds::ACCOUNT, &key, None).ok().and_then(|value| value.as_bool()).unwrap_or(false);
-    let (import, batch) = match import_listed(call, &row.system, &events, whole, admitted.then_some(&key), &said) {
+    let (import, batch) = match import_listed(call, &row.system, &events, whole, Some(&key), &said) {
         Ok(landed) => landed,
         Err(refusal) => {
             row.paused_by = Some(refusal.word);

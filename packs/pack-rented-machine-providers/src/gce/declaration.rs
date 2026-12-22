@@ -1,5 +1,7 @@
 //! The declaration of the GCE pack: everything the core carries it by. Data only.
 
+mod account_source;
+
 use super::forms::names as form;
 use super::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use crate::rent_port as rent;
@@ -227,6 +229,7 @@ fn declared_keys() -> Vec<KeyDecl> {
             jobs_armed_again: vec![verbs::BOX_SWEEP],
             waits_cleared: Vec::new(),
         }),
+        account_source::key(),
     ]
 }
 

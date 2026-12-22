@@ -264,4 +264,6 @@ reached by no erase, on purpose: nothing of a person's words is in them.
 ## The names others lean on
 See the job folder's `NAMES.md` (the whole page, fifth issue): the four entries of `gpu.rent`, the calls of
 `gpu.rent.up_told` and `gpu.rent.report`, `rented.gce/<account id in hex>` in `gpu.rent.accounts`, the account verbs
-and how an account's id is made, the three keys, the four kinds, the port's label on every box.
+and how an account's id is made, the three keys, the four kinds, the port's label on every box. One key is newer than
+that page: `rented.gce.source.level` at an account's row, how far that ONE account is trusted as a source, a name,
+`standard` until it is set. It is normal and no permission, and nothing of the pack reads it.

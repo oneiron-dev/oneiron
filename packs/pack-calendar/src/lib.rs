@@ -148,6 +148,9 @@ pub mod ports {
 /// asks for an agreement.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// How far one connected account is trusted as a SOURCE, `standard` until it is set: a name at the account's own
+    /// row. NORMAL, and no permission: it settles no import, and no pull or push reads it.
+    pub const SOURCE_LEVEL: Name = Name::new("calendar.source.level");
     pub const PULL_EVERY_SECS_MIN: Name = Name::new("calendar.pull.every_secs_min");
     pub const PULL_EVERY_SECS_MAX: Name = Name::new("calendar.pull.every_secs_max");
     /// The import Setting, one value at each account's row, off by default: the standing admission the Owner

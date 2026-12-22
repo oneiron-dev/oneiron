@@ -1,5 +1,7 @@
 //! The declaration of the calendar pack: everything the core carries it by. Data only.
 
+mod account_source;
+
 use crate::forms::names as form;
 use crate::{PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
@@ -139,13 +141,14 @@ fn declared_keys() -> Vec<KeyDecl> {
     // machine it was set on, which is the machine that pulls the account.
     let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Row]).rows_of(&[kinds::ACCOUNT]).sync(Sync::Install);
     // The two keys the pull reads and the one the invitation reads. The keys of what is not built yet (the
-    // review's switch, the screen, the search's page) are not declared: no code reads them.
+    // review's switch, the screen, the search's page) are not declared: no code reads them. The level of an account
+    // as a source is read outside this pack, at the account's row, where the lineage of what it brought leads.
     // The owner's rule for invitations, a default with its key and no fixed refusal: NORMAL. On is the stricter.
     let agreement = KeyDecl::new(keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).sync(Sync::Install);
     // The import Setting, declared exactly as the core's helper does (any other shape admits nothing): one risky
     // value at each account's row, off by default, that only the Owner's own act sets.
     let import_settles = core_pack_api::decls::setting::import_settles_key(keys::IMPORT_SETTLES, &[kinds::ACCOUNT]);
-    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX), agreement, import_settles]
+    vec![int(keys::PULL_EVERY_SECS_MIN, PULL_EVERY_SECS_MIN), int(keys::PULL_EVERY_SECS_MAX, PULL_EVERY_SECS_MAX), agreement, import_settles, account_source::key()]
 }
 
 /// Who may do what by default: a member reads, puts, cancels and imports; an admin also holds the accounts, the

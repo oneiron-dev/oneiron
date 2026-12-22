@@ -374,8 +374,8 @@ pub(crate) fn write_event(call: &Call, existing: Option<&EventState>, uid: &str,
     write_event_from(call, existing, uid, origin, said, state, std::mem::take(&mut withdraw), source, written_from, land, &[])
 }
 
-/// [`write_event`], with the rows each CLAIM is stated from: the account's own row for an import of an admitted
-/// account (Memory settles such a claim at its birth), none for every other write.
+/// [`write_event`], with the rows each CLAIM is stated from: the account's own row for an import of a connected
+/// account (it says where the claim comes from and admits nothing), none for every other write.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_event_from(call: &Call, existing: Option<&EventState>, uid: &str, origin: CalendarOrigin, said: Option<&Said>, state: Vec<Fact>, mut withdraw: Vec<ClaimId>, source: Source, written_from: Vec<RowKey>, land: Land, claims_from: &[RowKey]) -> Result<Written, Refusal> {
     let place = existing.map_or(call.cx.place, |event| event.place);

@@ -58,6 +58,9 @@ pub mod kinds {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// How far one connected account is trusted as a SOURCE, `standard` until it is set: a name at the account's own
+    /// row. NORMAL, and no permission: no rent or sweep reads it.
+    pub const SOURCE_LEVEL: Name = Name::new("rented.gce.source.level");
     /// For each class (a GCE machine type) and region: the rate, the zone, spot or not, the seconds, the reason.
     pub const CLASSES: Name = Name::new("rented.gce.classes");
     /// The image a box boots. RISKY: the host on it pairs and is then sent the vault's rows.

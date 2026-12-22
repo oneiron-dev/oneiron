@@ -1,5 +1,7 @@
 //! The declaration of the linear pack: everything the core carries it by. Data only.
 
+mod account_source;
+
 use crate::forms::names as form;
 use crate::{JOB_PULL, PACK, effects, keys, kinds, ports, purposes, verbs, words};
 use core_pack_api::base::register::Name;
@@ -132,7 +134,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     ]
 }
 
-/// The Setting keys. All six NORMAL (the brief's ruling a): no key guards a loss; the send is guarded by the class of
+/// The Setting keys. Every one NORMAL (the brief's ruling a): no key guards a loss; the send is guarded by the class of
 /// `linear.push` and the core's scan.
 fn declared_keys() -> Vec<KeyDecl> {
     use defaults::*;
@@ -146,6 +148,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         empty(keys::STATUS_MAP, Value::Map(BTreeMap::new())),
         empty(keys::ASSIGNEE_MAP, Value::Map(BTreeMap::new())),
         int(keys::PROVENANCE_PAGE, PROVENANCE_PAGE),
+        account_source::key(),
     ]
 }
 

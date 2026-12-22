@@ -104,6 +104,9 @@ pub mod ports {
 /// Its Setting keys. Every one NORMAL (the brief's ruling a).
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// How far one connected account is trusted as a SOURCE, `standard` until it is set: a name at the account's own
+    /// row. No permission: no pull or push reads it.
+    pub const SOURCE_LEVEL: Name = Name::new("linear.source.level");
     pub const TEAM: Name = Name::new("linear.team");
     pub const PULL_EVERY: Name = Name::new("linear.pull_every");
     pub const PAGE_SIZE: Name = Name::new("linear.page_size");

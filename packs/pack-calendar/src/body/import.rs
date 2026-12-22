@@ -269,12 +269,12 @@ pub(crate) fn parsed(text: &[u8]) -> Result<Vec<Came>, Refusal> {
 }
 
 /// Lands parsed events under `system`, at the call's place. `whole_view`: the events are every event the system
-/// holds, so one that is absent is ended on the basis "absent". `admitted_account`: the row of the account the events
-/// come from, when its import Setting reads as set: the claims are stated from that row, so Memory approves them at
-/// their birth where the Owner set the Setting himself. Every revision lands WAITING; the pack's own work settles
-/// at the next tick what Memory approved ([`settle_approved`]), and the review names the rest.
-pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_view: bool, admitted_account: Option<&RowKey>) -> Result<(ImportAnswer, Batch), Refusal> {
-    import_listed(call, system, events, whole_view, admitted_account, &Listed::default())
+/// holds, so one that is absent is ended on the basis "absent". `account`: the row of the connected account the events
+/// come from (a file handed in has none). The claims are stated from that row whatever its import Setting says: it is
+/// their evidence, not their admission. Every revision lands WAITING for the review; after an act that reads that
+/// Setting as set, the pack's own work settles at the next tick what Memory approved ([`settle_approved`]).
+pub(crate) fn import_events(call: &Call, system: &str, events: &[Came], whole_view: bool, account: Option<&RowKey>) -> Result<(ImportAnswer, Batch), Refusal> {
+    import_listed(call, system, events, whole_view, account, &Listed::default())
 }
 
 /// What a pull's listing says of the events it does not hand over: those of resources it names at the revision the
@@ -313,7 +313,7 @@ pub(crate) fn resources_held(call: &Call, system: &str) -> std::collections::BTr
 }
 
 /// [`import_events`], with what the listing of a pull says of the events it does not hand over.
-pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_view: bool, admitted_account: Option<&RowKey>, listed: &Listed) -> Result<(ImportAnswer, Batch), Refusal> {
+pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_view: bool, account: Option<&RowKey>, listed: &Listed) -> Result<(ImportAnswer, Batch), Refusal> {
     check_uid(system)?;
     let place = call.cx.place;
     let now = call.now_secs();
@@ -403,13 +403,14 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
         // claim another source stated is touched, waiting or admitted.
         let withdraw = waits.clone().unwrap_or_default();
         let origin = existing.as_ref().and_then(EventState::origin).unwrap_or(CalendarOrigin::Imported);
-        // EVERY revision lands WAITING: nothing believed is closed, and no word of it is written to the event. From
-        // an account whose import Setting reads as set, its claims are stated FROM the account's row: Memory
-        // approves them at their birth where the Owner set the Setting himself and holds them as proposed where
-        // anyone else did, and this act cannot tell which (need CAL-N6). The pack's own work settles the revision
-        // at the next tick on Memory's verdict ([`settle_approved`]). A revision of an event a person wrote names
-        // no account: Memory settles no claim against a person's word, and it waits for the review.
-        let from: Vec<RowKey> = admitted_account.filter(|_| !existing.as_ref().is_some_and(written_by_a_person)).into_iter().cloned().collect();
+        // EVERY revision lands WAITING: nothing believed is closed, and no word of it is written to the event. What a
+        // connected account brings is stated FROM the account's row, also where its import Setting is off: the row says
+        // where the claims come from and admits nothing. Where the Setting reads as set, the pack's own work settles
+        // the revision at the next tick on Memory's verdict ([`settle_approved`]), which this act cannot tell (need
+        // CAL-N6); anywhere else it waits for the review. A revision of an event a person wrote names no account:
+        // Memory settles no claim against a person's word, and it waits for the review too.
+        let by_a_person = existing.as_ref().is_some_and(written_by_a_person);
+        let from: Vec<RowKey> = account.filter(|_| !by_a_person).into_iter().cloned().collect();
         let written = match write_event_from(call, existing.as_ref(), &own_uid, origin, Some(&said), state, withdraw, Source::Imported, Vec::new(), Land::Proposed, &from) {
             Ok(written) => written,
             // An event erased here stays erased: Memory keeps its key shut. This one event is passed over and the
@@ -458,9 +459,10 @@ pub(crate) fn import_listed(call: &Call, system: &str, events: &[Came], whole_vi
             // This system's waiting revision is replaced: the claims it stated are closed, and no other source's.
             let waits = waiting_row(call, event.id, system).map(|row| ids(&waiting_claims(&event, &row)));
             let withdraw = waits.clone().unwrap_or_default();
-            // Stated from the account's row where its import Setting reads as set (as a revision is, above): the
-            // absence waits, and the pack's own work settles it on Memory's verdict.
-            let from: Vec<RowKey> = admitted_account.filter(|_| !written_by_a_person(&event)).into_iter().cloned().collect();
+            // Stated from the account's row as a revision is, above: the absence waits, and the pack's own work settles
+            // it on Memory's verdict.
+            let by_a_person = written_by_a_person(&event);
+            let from: Vec<RowKey> = account.filter(|_| !by_a_person).into_iter().cloned().collect();
             let origin = event.origin().unwrap_or(CalendarOrigin::Imported);
             let mut state = Vec::new();
             // Only this system's passport flips. The event is cancelled only when no admitted inbound passport of

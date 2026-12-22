@@ -30,6 +30,7 @@ dom_query = "=0.28.0"
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
+core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-vault = { workspace = true }

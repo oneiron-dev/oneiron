@@ -684,6 +684,13 @@ zone data stays in this pack alone until the contract shows civil time (BOOK-N1)
 - The Setting `calendar.import.settles` at an account's row (kind `calendar.account`, the row's key is the account's
   id): the Owner's own `setting.set_at_row` gives the account its standing admission. `calendar.invite.requires_agreement`
   (a Bool at the vault, on by default).
+- The Setting `calendar.source.level` at the same row: how far that ONE account is trusted as a source, a name,
+  `standard` until it is set. It is normal and no permission: it settles nothing, and nothing of this pack reads it. Who
+  weighs a claim comes to it by the claim's lineage: what a pull, an absence or the look-up of a push states is written
+  from the account's row, its one direct source, also where `calendar.import.settles` is off (the revision then waits
+  for the review as before). A file handed in and a revision of an event a person wrote name no account, and neither
+  does a claim stated before this rule while that Setting was off. A detach leaves such claims; the erase of the
+  account's row takes them.
 - Mail's names this pack calls, copied in `forms::mail` and compared byte for byte with mail's crate in the tests:
   `mail.account.list`, `mail.draft.put`, `mail.draft.put_parts`, `mail.draft.read`, `mail.message.send`, and since
   mend run 6 `mail.draft.discard`: the pack's own Grant names SIX verbs of mail's (the lead's ruling of mend run 6:

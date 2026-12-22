@@ -1,5 +1,7 @@
 //! The declaration of the mail pack: everything the core carries it by. Data only.
 
+mod account_source;
+
 use crate::forms::names as form;
 use crate::parse::{MboxBounds, ParseBounds, SendBounds};
 use crate::{JOB_FETCH, PACK, effects, keys, kinds, ports, purposes, verbs, words};
@@ -186,6 +188,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(keys::REPLY_MAX_RECIPIENTS, Value::Int(REPLY_MAX_RECIPIENTS), Value::Int(1), CompareRule::SmallerIsStricter),
         off(keys::EXPORT_MEMBERS_MAILBOXES).risky(),
         off(keys::SEARCH_ORGANISATION_WIDE).risky(),
+        account_source::key(),
     ]
 }
 

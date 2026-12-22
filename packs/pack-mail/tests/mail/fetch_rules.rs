@@ -6,10 +6,16 @@
 //! or reads the wire's pure readers.
 
 
+use core_gate::core_body::part_a::setting::{
+    READ_AT_ROW, RowSlot, RowSlotValue, SET_AT_ROW, ValueInForce,
+};
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+use core_memory::{Held, lineage_held};
 use core_pack_api::FarAnswer;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as Setting;
+use core_pack_api::rows::memory::{RecordId, record_key};
+use core_pack_api::rows::store::RowKey;
 use core_secret::broker::{Binding, Destination, Placement};
 use crate::harness::*;
 use pack_mail::forms::{ConnectArgs, CopyState, CursorRow, FetchOutput, MessageStateRow};
@@ -130,4 +136,74 @@ fn a_record_one_occurrence_came_back_to_is_not_forgotten_for_another_that_left_o
     assert!(vault.open_asks().is_empty(), "no delete of the record is asked: the restored occurrence points to it");
     assert_eq!((state_of(&mut vault, "d1").map(|state| state.state), state_of(&mut vault, "d2").map(|state| state.state)), (Some(CopyState::Present), Some(CopyState::DeletedAtService)));
     assert_eq!(vault.find("herons").len(), 1, "the record stays");
+}
+
+/// The account's own service is the source of what it gave: such a message is written from the account's row and from
+/// nothing else. A message of an archive names no account, though its headers name the same address: a person handed
+/// the file in. So a member of the place finds both, each once, also through a disconnect and a new connect, which leave
+/// the level set at the row; and the erase of the account's row takes what its service gave and leaves the archive's.
+#[test]
+fn fetched_mail_names_its_account_and_archive_mail_names_none_through_a_disconnect_and_an_erase() {
+    use pack_mail::forms::{
+        AccountRef, AccountSeen, FindQuery, ImportArgs, ImportOutput, MessageFound,
+    };
+    let mut vault = copied(&[("m1", "INBOX", HERONS)]);
+    let bytes = format!("From MAILER-DAEMON Tue Dec  1 12:00:00 2026\n{INVOICE}\n");
+    let archive = ImportArgs {
+        account: Vault::account(),
+        archive: "old.mbox".into(),
+        from: 0,
+        bytes: bytes.replace('\n', "\r\n").into_bytes(),
+    };
+    let imported: ImportOutput = vault.owner(verbs::ARCHIVE_IMPORT, &archive, home());
+    assert_eq!(imported.landed, 1);
+
+    let account = RowKey::by_id(kinds::TABLE_ACCOUNT, Vault::account());
+    for (words, sources) in [("herons", vec![account.clone()]), ("keel", Vec::new())] {
+        let record = record_key(RecordId(vault.find(words)[0].message.message));
+        let named = match lineage_held(&vault.host().gate().store_snapshot(), &record) {
+            Held::Ground => Vec::new(),
+            Held::Lineage(lineage) => lineage.written_from.into_iter().collect(),
+            Held::Unreadable => panic!("the sources of {words} do not read"),
+        };
+        assert_eq!(named, sources, "{words}");
+    }
+
+    let at = RowSlot {
+        key: keys::SOURCE_LEVEL,
+        kind: kinds::ACCOUNT,
+        row: account.clone(),
+        person: None,
+    };
+    let trusted = Setting::Name(Name::new("trusted"));
+    let set = RowSlotValue {
+        at: at.clone(),
+        value: trusted.clone(),
+    };
+    done(vault.owner_answer(SET_AT_ROW, &set, home()), &SET_AT_ROW);
+    let member = vault.let_in("a member of the place", Some(home()));
+    let off = AccountRef {
+        account: Vault::account(),
+    };
+    let off: AccountSeen = vault.owner(verbs::ACCOUNT_DISCONNECT, &off, home());
+    assert!(!off.connected);
+    vault.connect(Placement::BearerHeader, KEPT);
+    vault.fetch();
+    let level: ValueInForce = vault.owner(READ_AT_ROW, &at, home());
+    assert_eq!(level.value, trusted);
+    for words in ["herons", "keel"] {
+        let query = FindQuery {
+            words: words.into(),
+            count: None,
+        };
+        let found: Vec<MessageFound> =
+            vault.done_by(Some(member), verbs::MESSAGE_FIND, &query, home());
+        assert_eq!(found.len(), 1, "{words}");
+    }
+
+    vault.erase(&account);
+    assert_eq!(
+        (vault.find("herons").len(), vault.find("keel").len()),
+        (0, 1)
+    );
 }

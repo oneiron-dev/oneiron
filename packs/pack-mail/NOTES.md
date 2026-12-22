@@ -236,6 +236,11 @@ A pack that leans on mail names these and nothing else of it.
   mailbox a line), `date`, `attachments` (one a line: part, name, type, length)), `mail.message_state` (the labelled state of one
   copy, form `forms::MessageStateRow`: `Present`, `DeletedAtService`, `Forgotten`, `ForgetAsked`; this is the fact a re-judging of
   claims starts from, and mail walks no claim), `mail.outgoing` (a send and its settlement), `mail.account`.
+- WHERE A MESSAGE CAME FROM: one that the account's own service gave is written FROM the account's row
+  (`RowKey::by_id("mail.account", account)`), its one direct source, and is read by whoever may read its place and that
+  row. One of an archive a person handed in names no account, whatever its headers say, and neither does one that landed
+  before this rule. How far ONE account is trusted as a source is the Setting `mail.source.level` at that row: a name,
+  `standard` until it is set, normal, no permission; nothing of mail reads it.
 - The search of the service: `mail.message.search` (`forms::SearchArgs`: the account and a query in the service's
   own language); it lands what it finds and answers counts; the messages are read with `mail.message.find`.
 - The draft: `mail.draft.put` (`forms::DraftArgs`), one record of kind `mail.draft` per revision: its text is the words,
@@ -326,7 +331,8 @@ label and a moment: no word of the message. They are the fence that keeps an era
 copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The outgoing row stays
 after the erase of its draft's record and holds no content (it is written from its account's row, not from the
 record, so that it stays and keeps the end of its send; the erase of the account's row takes its outgoing rows and
-their parts); with "keep what was sent" on, the send's intent keeps the
+their parts, and the messages its service gave; a disconnect takes nothing, and a message of an archive stays); with
+"keep what was sent" on, the send's intent keeps the
 message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test). A draft's
 parts are the one exception to "content sits in its record": they stand in the current revision's row of
 `mail.draft_parts`, written in the batch of that revision's record and FROM it, which goes with the erase of the draft's

@@ -306,10 +306,10 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
         // The passport of the system for what it holds now: the pack's own text. It replaces what a revision of
         // this system that still waits here stated (the service no longer holds that revision).
         let waited = waiting_stated(call, &event, &to.system);
-        // The passport lands WAITING, as every revision does, with the text the service holds. Where the account's
-        // import Setting reads as set it is stated FROM the account's row: Memory approves it at its birth where
-        // the Owner set the Setting himself, and the pack's own work settles it at the next tick on that verdict
-        // (`calendar.pull.settle`); anywhere else it waits for the review, as every import does.
+        // The passport lands WAITING, as every revision does, with the text the service holds, stated FROM the row of
+        // the account whose service answered. Where that account's import Setting reads as set, the pack's own work
+        // settles it at the next tick on Memory's verdict (`calendar.pull.settle`); anywhere else it waits for the
+        // review, as every import does.
         let account_row = account_key(row.account);
         admitted = call.core.setting_at_row(&keys::IMPORT_SETTLES, &kinds::ACCOUNT, &account_row, None).ok().and_then(|value| value.as_bool()).unwrap_or(false);
         for claim in &waited {
@@ -317,7 +317,18 @@ pub(crate) fn settle(call: &Call, input: &[u8], frame_args: &[u8]) -> Result<Ans
         }
         let passport = Fact::Passport(PassportValue { system: to.system.clone(), uid: event.uid().to_owned(), revision: row.sequence, content_hash: row.content_hash, outbound: true, seen_at: call.now_secs(), present: true });
         let origin = [b"push/".as_slice(), &row.account.to_stored(), b"/", row.sequence.to_string().as_bytes()].concat();
-        let new = NewClaim { subject: event.id, predicate: passport.predicate(), value: passport.text(), holds: Window::ALWAYS, place: event.place, source: Source::Imported, stake: Stake::Ordinary, level: level::PRIVATE, written_from: if admitted { vec![account_row] } else { Vec::new() }, origin };
+        let new = NewClaim {
+            subject: event.id,
+            predicate: passport.predicate(),
+            value: passport.text(),
+            holds: Window::ALWAYS,
+            place: event.place,
+            source: Source::Imported,
+            stake: Stake::Ordinary,
+            level: level::PRIVATE,
+            written_from: vec![account_row],
+            origin,
+        };
         let (claim, stating) = memory.state_claim(call.view, call.kind(&kinds::PASSPORT), &writer, new)?;
         batch = batch.and(stating);
         // The text the service holds, exact, with the claim it is the evidence of: the system's revision that

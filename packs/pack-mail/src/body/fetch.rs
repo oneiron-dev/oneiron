@@ -10,7 +10,7 @@
 //! by the service's own answer for each, the copies that listing did not name; every request is counted against
 //! the pace before it is made.
 
-use super::{MailBody, done, read_outside, write_context};
+use super::{MailBody, account_key, done, read_outside, write_context};
 use crate::forms::{AccountRow, CopyState, CursorRow, FetchOutput, MessageStateRow, SearchArgs, SearchOutput};
 use crate::parse::{self, ParseBounds, ParsedMessage};
 use crate::wire::gmail;
@@ -538,8 +538,25 @@ impl<'a> Landing<'a> {
             Some(record) => record,
             None => {
                 let origin = Id::of(purposes::MESSAGE, &[&[&self.account.to_stored()[..]], named_by].concat()).to_stored().to_vec();
-                let new = NewRecord { place: self.place, text: text_of(&message), fields: fields_of(&message, parse::thread_key(service_thread, &message, service_id)), source, level: level::PRIVATE, written_from: Vec::new(), origin };
-                let (RecordId(record), put) = self.core.memory().put_record(self.view, self.body.kind(&kinds::MESSAGE), &write_context(self.cx, WriterClass::Outside), new)?;
+                // What the account's own service gave is written FROM the account's row, which stands: no batch puts
+                // it. An archive is a file a person handed in: its messages name no account, whatever they say.
+                let given = source == Source::ToolOutput;
+                let new = NewRecord {
+                    place: self.place,
+                    text: text_of(&message),
+                    fields: fields_of(&message, parse::thread_key(service_thread, &message, service_id)),
+                    source,
+                    level: level::PRIVATE,
+                    written_from: given.then(|| account_key(self.account)).into_iter().collect(),
+                    origin,
+                };
+                let (RecordId(record), put) = self.core.memory().put_record_in_batch(
+                    self.view,
+                    self.body.kind(&kinds::MESSAGE),
+                    &write_context(self.cx, WriterClass::Outside),
+                    new,
+                    &Batch::new(),
+                )?;
                 self.batch = std::mem::take(&mut self.batch).and(put).expect(same.clone(), Expected::Absent).put(Draft::of(same.clone(), kinds::MESSAGE_STATE, self.place, &state(record)));
                 self.written.insert(same, record);
                 self.out.landed += 1;

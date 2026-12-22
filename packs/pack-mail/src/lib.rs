@@ -129,6 +129,9 @@ pub mod ports {
 /// Its Setting keys. Every number the old code held as a constant is one of these, with that number as its default.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// How far one connected account is trusted as a SOURCE, `standard` until it is set: a name at the account's own
+    /// row. NORMAL, and no permission: no fetch or send reads it.
+    pub const SOURCE_LEVEL: Name = Name::new("mail.source.level");
     /// The cadence of the fetch job.
     pub const FETCH_EVERY: Name = Name::new("mail.fetch.every");
     /// What is copied of an account: all of it, the recent part, or only what a search finds.
