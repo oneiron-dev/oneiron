@@ -26,7 +26,10 @@
 #   scoped    a shell that sourced the files: its own HARNESS and ONEIRON_MODEL stand as they were (value, unset or not,
 #             exported or not) after a move by a definition, refused or made, and its next plain move goes by them;
 #   ssh-refused   --vault-host beside a definition whose harness has no ssh form: red by name, nothing carried in, no kit;
-#             beside one that has it (Sol's, Codex's, Grok's): the ssh form, whatever --harness says.
+#             beside one that has it (Sol's, Codex's, Grok's): the ssh form, whatever --harness says;
+#   self-check    what the cases are read with, against what it once let pass. A Sol kit with a right TOML entry first is
+#             refused, its JSON entry of another room, through ssh, gone or right; an output with a native handoff beside
+#             its start line, or with two start lines, does not pass for that start line.
 # The last line is "definition moves: green: ..." or "definition moves: red, <the first answer not expected>"; exit 0, 1, 2.
 set -uo pipefail
 umask 077
@@ -127,19 +130,31 @@ move() {
 last() { tail -n "${2:-1}" "$1" | tr '\n' ' ' | cut -c1-400; }
 # attach_had <argument>...: attach's last call had these arguments and no other, byte for byte
 attach_had() { [ "$(tail -n 1 "$T/attach.calls")" = "$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@")" ]; }
-# start_of <local|ssh|loop> <out>: the line under the heading that mode is printed with, the start line's or, for a seat of
-# the vault's own loop, the native handoff's; nothing when <out> has no such heading
+# start_of <local|ssh|loop> <out>: the line under the first heading that mode is printed with, the start line's or, for a
+# seat of the vault's own loop, the native handoff's; nothing when <out> has no such heading. It does not say that <out> has
+# no other heading: a start line is compared with starts_as, and that there is none is read with headings
 start_of() {
   local said="start line"; [ "$1" != loop ] || said="native handoff"
   sed -n "/^the [a-z]*'s $said (/{n;p;q}" "$2"
 }
+# headings <out>: how many such headings <out> has, start lines' and native handoffs' together
+headings() { grep -c "^the [a-z]*'s \(start line\|native handoff\) (" "$1"; }
+# sole_start_of <local|ssh|loop> <out>: start_of's line when its heading is the only one of either kind in <out>; else it
+# prints nothing and fails
+sole_start_of() {
+  local line; line=$(start_of "$1" "$2")
+  [ -n "$line" ] && [ "$(headings "$2")" = 1 ] && printf '%s\n' "$line"
+}
+# starts_as <local|ssh|loop> <out> <line>: <line> is what sole_start_of prints of <out>. An empty <line> never is: two outputs
+# it fails on do not pass for alike
+starts_as() { local line; line=$(sole_start_of "$1" "$2") && [ "$line" = "$3" ]; }
 sums() { tar --sort=name -C "$1" -cf - . | sha256sum; }
 # one_seat <local|ssh|loop> <out> <kit> <name> <harness> <model>: the move printed and wrote that mode's form and no other,
 # and the kit's MCP entry, the kit's hooks and the start line, run as printed, each name that one seat. local: a start line
 # that runs hook start with the task, and an MCP entry, both here; ssh: the same two through ssh; loop: the native handoff
 one_seat() {
-  local mode=$1 out=$2 kit=$3 start; start=$(start_of "$mode" "$out")
-  [ -n "$start" ] && [ "$(grep -c "^the [a-z]*'s \(start line\|native handoff\) (" "$out")" = 1 ] \
+  local mode=$1 out=$2 kit=$3 start
+  start=$(sole_start_of "$mode" "$out") \
     || { WHY="it did not print the $([ "$mode" = loop ] && echo "native handoff" || echo "start line") of the $mode form, and that alone: $(last "$out")"; return 1; }
   [ "$(stat -c %a "$kit" 2>&1)" = 600 ] && [ "$(stat -c %a "$(dirname "$kit")")" = 700 ] || { WHY="its kit $kit is not there with mode 600 in a folder of mode 700"; return 1; }
   # a native handoff runs nothing: the stand-in program is asked, after it and after no start line, for the seat it leaves
@@ -158,8 +173,16 @@ record = dict(l.rstrip("\n").split("=", 1) for l in open(f"{vault}/lead-{name}.m
 want = {"ONEIRON_DOOR": vault + ".seats", "ONEIRON_AS": f"{vault}/lead-{name}", "ONEIRON_PLACE": record["place"],
         "ONEIRON_ROOM": record["room"], "ONEIRON_HARNESS": harness, "ONEIRON_MODEL": model}
 pairs = lambda words: dict(w.split("=", 1) for w in words if w.startswith("ONEIRON_"))
-# Codex's and Grok's entry is a line of their own TOML, every other harness's one of JSON
-entry = next(tomllib.loads(l)["mcp_servers"] if l.startswith("mcp_servers.") else json.loads(l)["mcpServers"] for l in lines if l.startswith(("mcp_servers.", '{"mcpServers"')))["oneiron"]
+# Codex's and Grok's entry is a line of their own TOML, every other harness's one of JSON. The harness says which is read: a line
+# of the other form is not its entry, so it neither stands in for one that is missing nor hides one that is wrong
+TOML, JSON = "mcp_servers.", '{"mcpServers"'
+own, other = (TOML, JSON) if harness in ("codex", "grok") else (JSON, TOML)
+line = next((l for l in lines if l.startswith(own)), None)
+if line is None: sys.exit(print(f"the kit has no MCP entry of {harness}'s form, a line that begins {own}") or 1)
+try:
+    entry = (tomllib.loads(line)["mcp_servers"] if own == TOML else json.loads(line)["mcpServers"])["oneiron"]
+    if not (isinstance(entry["command"], str) and isinstance(entry["args"], list)): raise TypeError("its command is no string or its args are no list")
+except (ValueError, KeyError, TypeError) as e: sys.exit(print(f"the kit's MCP entry is not of {harness}'s form ({e!r}): {line[:160]}") or 1)
 # its command is ssh in the ssh form alone, and no form reaches ssh behind another command
 if (entry["command"] == "ssh", "ssh" in entry["args"]) != (mode == "ssh", False): sys.exit(print(f"the kit's MCP entry runs {entry['command']} {entry['args'][:3]}: not the {mode} form's") or 1)
 words = shlex.split(entry["args"][-1]) if entry["command"] == "ssh" else entry["args"]
@@ -169,6 +192,8 @@ hooks = wrapper or pairs(shlex.split(next(l for l in lines if l.startswith("expo
 for where, seat in ("the kit's MCP entry", mcp), ("the kit's hooks", hooks), ("the start line", started["seat"]):
     for k, v in want.items():
         if seat.get(k) != v: sys.exit(print(f"{where} names {k} {seat.get(k)!r}, not {v!r}") or 1)
+# and the kit holds its harness's form alone: an entry of the other, right or wrong, is one no harness of its would read
+if any(l.startswith(other) for l in lines): sys.exit(print(f"the kit has an MCP entry of another form beside {harness}'s, a line that begins {other}") or 1)
 ran = ["seat"] if mode == "loop" else ["hook", "start", "--query", task]
 if started["words"] != ran: sys.exit(print(f"the start line ran {started['words']}, not {ran}") or 1)
 PY
@@ -211,10 +236,10 @@ line=$(sed -n '/^the one command of the real move, /{n;p;q}' "$T/ivy")
 case "$line" in *--harness*) red "again: the resident's command asks for a harness beside its definition: $line" ;; esac
 line=$(fill_in "$line" "<the standing vault>" standing "<the new seat's folder, outside the old one>" "$NEW" "<the resident's name>" ivy "<the old seat's folder>" "$OLD") || red "again: the resident's command lacks a place-holder: $line"
 typed bash -c "$line" > "$T/ivy.2" || red "again: the resident's command, typed, did not move it in: $(last "$T/ivy.2" 3)"
-attach_had ivy "$REF" && [ "$(start_of local "$T/ivy.2")" = "$(start_of local "$T/ivy")" ] || red "again: the resident's command, typed, did not keep REF and the start line"
+attach_had ivy "$REF" && starts_as local "$T/ivy.2" "$(sole_start_of local "$T/ivy")" || red "again: the resident's command, typed, did not keep REF and the start line"
 line=$(fill_in "$(sed -n 's/^the same move again, by its definition: //p' "$T/foundry")" "<the standing vault>" standing) || red "again: the company's move printed no command to repeat it"
 typed bash -c "$line" > "$T/foundry.2" || red "again: the company's command, typed, did not move it in: $(last "$T/foundry.2" 3)"
-attach_had foundry "$REF" && [ "$(start_of local "$T/foundry.2")" = "$(start_of local "$T/foundry")" ] || red "again: the company's command, typed, did not keep REF and the start line"
+attach_had foundry "$REF" && starts_as local "$T/foundry.2" "$(sole_start_of local "$T/foundry")" || red "again: the company's command, typed, did not keep REF and the start line"
 same() { cmp -s "$NEW/.oneiron/kit.txt" "$T/ivy.kit" && cmp -s "$CO/.oneiron/kit.txt" "$T/foundry.kit" && cmp -s "$STORE" "$T/store.was"; }
 mkdir "$T/sourced"
 typed M2_VAULT=standing T="$T/sourced" bash -c '. tools/m3/move_resident_in.sh && . tools/m3/move_company_in.sh && m1_config && trial_vault || exit 1
@@ -222,7 +247,7 @@ INTO=$1 MEMORY_DIRS=("$2")
 move_resident_in ivy "$3" "$5" > "$T/ivy" && move_company_in foundry "$4" "$5" > "$T/foundry" || { echo "$WHY"; exit 1; }' - "$NEW" "$MEM" "$OLD" "$CO" "$REF" > "$T/sourced.said" \
   || red "again: a sourced function did not move its folder in: $(last "$T/sourced.said")"
 [ "$(tail -n 2 "$T/attach.calls")" = "$(printf '%s\n' "$(sed -n '1p' "$T/attach.calls")" "$(sed -n '2p' "$T/attach.calls")")" ] || red "again: a sourced function did not hand REF to attach: $(last "$T/attach.calls" 2)"
-[ "$(start_of local "$T/sourced/ivy")" = "$(start_of local "$T/ivy")" ] && [ "$(start_of local "$T/sourced/foundry")" = "$(start_of local "$T/foundry")" ] || red "again: a sourced function printed another start line"
+starts_as local "$T/sourced/ivy" "$(sole_start_of local "$T/ivy")" && starts_as local "$T/sourced/foundry" "$(sole_start_of local "$T/foundry")" || red "again: a sourced function printed another start line"
 same || red "again: a kit changed, or something was carried in twice"
 echo "again: green (the command each move prints, typed, and the two functions sourced: REF whole again, the same kits and start lines, nothing carried twice)"
 
@@ -230,7 +255,7 @@ echo "again: green (the command each move prints, typed, and the two functions s
 say=(HARNESS=grok VAULT_HOST=elsewhere ONEIRON_HARNESS=grok ONEIRON_MODEL=callers-own)
 move resident "$T/ivy.3" "${say[@]}" -- --harness codex --definition "$REF" --memory "$MEM" --into "$NEW" ivy "$OLD" || red "mixed: the resident did not move in: $(last "$T/ivy.3" 3)"
 move company "$T/foundry.3" "${say[@]}" -- --harness codex --definition "$REF" foundry "$CO" || red "mixed: the company did not move in: $(last "$T/foundry.3" 3)"
-[ "$(start_of local "$T/ivy.3")" = "$(start_of local "$T/ivy")" ] && [ "$(start_of local "$T/foundry.3")" = "$(start_of local "$T/foundry")" ] && same || red "mixed: a --harness or a variable of the caller's changed a kit or a start line"
+starts_as local "$T/ivy.3" "$(sole_start_of local "$T/ivy")" && starts_as local "$T/foundry.3" "$(sole_start_of local "$T/foundry")" && same || red "mixed: a --harness or a variable of the caller's changed a kit or a start line"
 echo "mixed: green (--harness codex and the caller's HARNESS, VAULT_HOST and ONEIRON_MODEL: the same kits and start lines)"
 
 # ---- ssh: the company's --vault-host, Sol's remote wrapper
@@ -292,12 +317,12 @@ rec() { sed -n "s/^$2=//p" "$FA/lead-$1.made"; }
 mkdir "$T/plain"; cp "$CO/HANDOVER.md" "$T/plain"
 move company "$T/waits" -- quarry "$T/plain" || red "plain: the company with no harness did not move in: $(last "$T/waits")"
 attach_had quarry || red "plain: attach was called with more than the name: $(last "$T/attach.calls")"
-[ "$(grep -c "^the kit waits for the harness's name: run the move again with --harness " "$T/waits")" = 1 ] && [ ! -e "$T/plain/.oneiron" ] && [ -z "$(start_of local "$T/waits")$(start_of loop "$T/waits")" ] || red "plain: the company with no harness was not told that its kit waits"
+[ "$(grep -c "^the kit waits for the harness's name: run the move again with --harness " "$T/waits")" = 1 ] && [ ! -e "$T/plain/.oneiron" ] && [ "$(headings "$T/waits")" = 0 ] || red "plain: the company with no harness was not told that its kit waits"
 move company "$T/quarry" ONEIRON_MODEL=callers-own -- --harness codex quarry "$T/plain" || red "plain: the company did not move in: $(last "$T/quarry")"
 # old_line <name> <folder>: the start line of a company moved in with no definition, as it was before there were any
 old_line() { printf '%s\n' "cd $(printf %q "$2") && export ONEIRON_DOOR=$(printf %q "$FA.seats") ONEIRON_AS=$(printf %q "$FA/lead-$1") ONEIRON_PLACE=$(printf %q "$(rec "$1" place)") ONEIRON_ROOM=$(rec "$1" room) && $(printf %q "$PROGRAM") hook start --query \"\$TASK\""; }
 old=$(old_line quarry "$T/plain")
-[ "$(start_of local "$T/quarry")" = "$old" ] && ! grep -q -e '--definition' -e '^the same move again' "$T/quarry" || red "plain: the company's lines are not as they were: $(start_of local "$T/quarry")"
+starts_as local "$T/quarry" "$old" && ! grep -q -e '--definition' -e '^the same move again' "$T/quarry" || red "plain: the company's lines are not as they were, under $(headings "$T/quarry") heading(s): $(start_of local "$T/quarry")"
 move resident "$T/fern" -- fern "$BARE" || red "plain: the resident did not move in: $(last "$T/fern" 3)"
 attach_had fern && one_seat local "$T/fern" "$BARE/.oneiron/kit.txt" fern claude-code unknown || red "plain: the resident by default: ${WHY:-attach was called with more than the name}"
 grep -qF 'move_resident_in.sh --harness <claude-code|antigravity|codex|grok> --into ' "$T/fern" || red "plain: the resident's one command is not as it was"
@@ -346,7 +371,7 @@ SH
 typed M2_VAULT=standing T="$T/sourced" bash "$T/caller.sh" "$T/seats" "$REF" "$(ref "$SOL" 99)" "$(ref "$CLAUDE" 1)" > "$T/scoped.said" || red "scoped: $(last "$T/scoped.said")"
 for name in kiln forge; do
   grep -q "^the kit waits for the harness's name" "$T/sourced/$name" && red "scoped: the company $name lost its caller's codex to the definition before: its kit waits"
-  [ "$(start_of local "$T/sourced/$name")" = "$(old_line "$name" "$T/seats/$name")" ] || red "scoped: the next plain move of the company $name printed another start line: $(last "$T/sourced/$name")"
+  starts_as local "$T/sourced/$name" "$(old_line "$name" "$T/seats/$name")" || red "scoped: the next plain move of the company $name printed another start line: $(last "$T/sourced/$name")"
   grep -q "^Codex: two files in the seat's workspace" "$T/seats/$name/.oneiron/kit.txt" && grep -q '^SEAT = .*"ONEIRON_HARNESS": "codex", "ONEIRON_MODEL": "callers-own"' "$T/seats/$name/.oneiron/kit.txt" \
     || red "scoped: the next plain move of the company $name wrote a kit that is not its caller's codex and model"
 done
@@ -370,4 +395,42 @@ for seat in "sol $SOL 3 $SOL_MODEL" "codex $OTHERS 3 gpt-6.2" "grok $OTHERS 4 gr
   [ "$(cat "$T/ssh.hosts")" = far-vault ] || red "ssh-refused: by $harness's definition the start line did not run on far-vault through ssh"
 done
 echo "ssh-refused: green (--vault-host beside a definition of claude-code, antigravity or a harness with no ssh form is red by name, no note or turn carried in and no kit written; beside Sol's, Codex's and Grok's it gives their ssh kit and start line, --harness claude-code or not)"
+
+# ---- self-check: the kit checker and the comparison of start lines, against what each once let pass
+mkdir "$T/sham"
+# sham_kit <own|beside|room|ssh|gone>: the company's Sol kit as `company` got it (own), or with a line of TOML that names the
+# same seat, here, before its one JSON entry, and that entry as it was (beside), of another room, run through ssh, or gone
+sham_kit() {
+  python3 -I - "$1" "$T/foundry.kit" > "$T/sham/kit.txt" <<'PY'
+import json, shlex, sys, tomllib
+how, kit = sys.argv[1:]
+for line in open(kit, encoding="utf-8"):
+    if how != "own" and line.startswith('{"mcpServers"'):
+        entry = json.loads(line)["mcpServers"]["oneiron"]
+        right = {"command": entry["command"], "args": entry["args"]}
+        toml = "mcp_servers.oneiron = { " + ", ".join(f"{k} = {json.dumps(v)}" for k, v in right.items()) + " }"
+        assert tomllib.loads(toml)["mcp_servers"]["oneiron"] == right
+        print(toml)
+        if how == "gone": continue
+        if how == "room": entry["args"] = ["ONEIRON_ROOM=" + "0" * 64 if a.startswith("ONEIRON_ROOM=") else a for a in entry["args"]]
+        if how == "ssh": entry.update(command="ssh", args=["-o", "BatchMode=yes", "far-vault", shlex.join(["env", *entry["args"]])])
+        line = json.dumps({"mcpServers": {"oneiron": entry}}) + "\n"
+    sys.stdout.write(line)
+PY
+}
+sham_kit own && one_seat local "$T/foundry" "$T/sham/kit.txt" foundry sol "$SOL_MODEL" || red "self-check: the company's own Sol kit is refused: $WHY"
+for shape in "room the kit's MCP entry names ONEIRON_ROOM '0000" "ssh the kit's MCP entry runs ssh ['-o'" "gone the kit has no MCP entry of sol's form" \
+             "beside the kit has an MCP entry of another form beside sol's"; do
+  read -r how why <<< "$shape"; sham_kit "$how" || red "self-check: the Sol kit to refuse ($how) could not be made"
+  one_seat local "$T/foundry" "$T/sham/kit.txt" foundry sol "$SOL_MODEL" && red "self-check: a Sol kit with a right TOML entry before its JSON entry ($how) passed"
+  case "$WHY" in "$why"*) ;; *) red "self-check: the Sol kit ($how) was refused for something else: ${WHY:-no reason}" ;; esac
+done
+line=$(sole_start_of local "$T/foundry"); starts_as local "$T/foundry" "$line" || red "self-check: the company's own output is no match for its start line"
+cat "$T/loom" "$T/foundry" > "$T/sham/handoff-first"; cat "$T/foundry" "$T/loom" > "$T/sham/handoff-last"; cat "$T/foundry" "$T/foundry" > "$T/sham/twice"
+for out in handoff-first handoff-last twice; do
+  [ "$(start_of local "$T/sham/$out")" = "$line" ] || red "self-check: the output $out does not hold the start line it is to be refused beside"
+  starts_as local "$T/sham/$out" "$line" && red "self-check: the output $out, which has a heading too many, passed for its start line"
+done
+starts_as local "$T/waits" "$(sole_start_of local "$T/waits")" && red "self-check: two outputs with no start line passed for alike"
+echo "self-check: green (a Sol kit with a right TOML entry first is refused: for its JSON entry when that is of another room, through ssh or gone, and for holding both when that is right; an output with a native handoff before or after its start line, or with two start lines, does not pass for that start line)"
 echo "definition moves: green: a resident and a company moved in by a saved definition; REF reached attach whole, and the kit and the start line of each name the harness and the model it returned, its door, key and room, with no harness and no model asked of the caller"
