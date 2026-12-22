@@ -5,6 +5,7 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::{FarAnswer, FormWalker, RequestFrame};
 use serde::{Deserialize, Serialize};
 
 /// The names of the forms, as the declaration gives them.
@@ -195,4 +196,38 @@ pub struct SourceDescribed {
     pub most_results: Option<u32>,
     /// What the provider keeps of a question, in one plain line, as its terms state it.
     pub keeps: String,
+}
+
+/// Every form the declaration names, once each, with its Rust type: the arguments and outputs of the verbs, and the
+/// requests and answers of the three ports. A host reads a verb's arguments as JSON at its door through this walk.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<Nothing>(names::NOTHING);
+    w.form::<FetchArgs>(names::FETCH_ARGS);
+    w.form::<Page>(names::PAGE);
+    w.form::<SearchArgs>(names::SEARCH_ARGS);
+    w.form::<Hits>(names::HITS);
+    w.form::<KeepArgs>(names::KEEP_ARGS);
+    w.form::<Kept>(names::KEPT);
+    w.form::<CrawlArgs>(names::CRAWL_ARGS);
+    w.form::<Walked>(names::WALKED);
+    w.form::<ProviderAccount>(names::PROVIDER_ACCOUNT);
+    w.form::<RenderRequest>(names::RENDER_REQUEST);
+    w.form::<RenderAnswer>(names::RENDER_ANSWER);
+    w.form::<SourceQuery>(names::SOURCE_QUERY);
+    w.form::<SourceDescribed>(names::SOURCE_DESCRIBED);
+    w.form::<RequestFrame>(names::REQUEST_FRAME);
+    w.form::<FarAnswer>(names::FAR_ANSWER);
+}
+
+#[cfg(test)]
+mod walked {
+    use core_pack_api::FormNames;
+
+    /// Every form the declaration names is walked once, and nothing it does not name is walked.
+    #[test]
+    fn every_form_the_declaration_names_is_walked_once() {
+        let mut walked = FormNames::default();
+        crate::forms(&mut walked);
+        assert_eq!(walked.against(&crate::declaration()), Ok(16));
+    }
 }

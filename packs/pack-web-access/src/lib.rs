@@ -210,3 +210,8 @@ pub fn provider_account_id(provider: &str) -> core_pack_api::base::fingerprint::
 pub fn body() -> WebBody {
     WebBody::new()
 }
+
+/// Every form the declaration names, once each, with its Rust type (the FormWalker seam): [`forms::walk`].
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}

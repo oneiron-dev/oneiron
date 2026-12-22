@@ -480,7 +480,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_web_access::declaration(),
             pack_web_access::body(),
-            no_forms,
+            pack_web_access::forms,
         );
     [
         Wire::Gemini,
