@@ -23,7 +23,7 @@
 
 use crate::child::FENCE_NOT_PROVED;
 use core_base::register::{Name, Refusal};
-use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING};
+use core_pack_api::runner::{IMPORT_NOT_NAMED, STEP_NOT_WAITING, leave_trap_text};
 use core_pack_api::{ContentHash, ImportAnswer, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart, RunnerStep};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -160,7 +160,12 @@ impl Runner {
         }
         match step {
             GuestStep::Done { output } => RunnerStep::Done { output },
-            GuestStep::Trapped { word } => RunnerStep::Trapped { word },
+            GuestStep::Trapped { word } => {
+                if let Some(text) = waiting.guest.trap_text() {
+                    leave_trap_text(text);
+                }
+                RunnerStep::Trapped { word }
+            }
             GuestStep::OutOfFuel => out_of_budget,
             GuestStep::Import { import, .. } if !waiting.imports.contains(&import) => RunnerStep::Trapped { word: IMPORT_NOT_NAMED },
             GuestStep::Import { import, args } => {

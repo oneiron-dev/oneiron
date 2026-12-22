@@ -10,7 +10,7 @@ use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
-use core_pack_api::runner::IMPORT_HELD;
+use core_pack_api::runner::{IMPORT_HELD, TRAP_TEXT_BYTES, TrapText};
 use model_view::{Call, View};
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ const MESSAGE: usize = 1 << 20;
 // QuickJS tracks 24 MiB itself; allow room for the interpreter and canonical ABI.
 const MEMORY: usize = 32 << 20;
 const OUTPUT: usize = 24 << 20;
+/// The component heads the text of an uncaught error with a line of its own: this, then a position.
+const SAID: &str = "oneiron-guest-error/1 ";
 
 /// The fence as the host registers it. No projection is bound there yet: a
 /// call that asks for the model view is shown the whole value.
@@ -101,10 +103,11 @@ impl QuickJs {
         Program {
             port,
             run: Box::pin(Self::run(self.0.clone(), step)),
+            said: None,
         }
     }
 
-    async fn run(pre: GuestPre<Step>, step: Step) -> wasmtime::Result<Vec<u8>> {
+    async fn run(pre: GuestPre<Step>, step: Step) -> Ended {
         let budget = step.port.lock().unwrap().fuel;
         let mut store = Store::new(pre.engine(), step);
         store.limiter(|step| &mut step.limits);
@@ -115,10 +118,24 @@ impl QuickJs {
         }
         .await;
         store.data().port.lock().unwrap().fuel = store.get_fuel()?;
-        let step = result?.map_err(wasmtime::Error::msg)?;
+        let step = match result? {
+            Ok(step) => step,
+            Err(said) => return Ok(Err(uncaught(&said))),
+        };
         wasmtime::ensure!(step.proposals.is_empty(), "unexpected guest proposals");
-        Ok(store.into_data().output)
+        Ok(Ok(store.into_data().output))
     }
+}
+
+/// How a program ended: with its output, or on an uncaught error with what that said. The outer
+/// error is the fence's own (its fuel, its stack, its memory), which has no word of the program's.
+type Ended = wasmtime::Result<Result<Vec<u8>, TrapText>>;
+
+fn uncaught(said: &str) -> TrapText {
+    let headed = said
+        .strip_prefix(SAID)
+        .and_then(|rest| rest.split_once('\n'));
+    TrapText::new(headed.map_or(said, |(_, text)| text))
 }
 
 // run-step's own script limit is one message. Pass code and input as separate
@@ -131,6 +148,12 @@ impl QuickJs {
 // (runnerHeld), which ends the guest on the hold only if it gave one.
 // "model" as the third argument asks to be shown the answer in the model view;
 // a call without it is carried as it always was.
+// Any other error that escapes is thrown on as its text (said): its name and
+// message, and a Denied's word where the message does not have it. It is cut
+// here so that no message is too long for the component to hand over; the
+// host's own cut (TrapText) is the bound. The component hands over no text with
+// half a surrogate pair in it and none past a NUL, so U+FFFD stands for each.
+// An error that gives no text is thrown as it is.
 const RUN: &str = r#"
     const [source, data] = await runnerStart();
     globalThis.Denied = class Denied extends Error {
@@ -156,15 +179,29 @@ const RUN: &str = r#"
             if (word !== null) throw new Denied(word, value);
             return value;
         };
+        const said = (e) => {
+            try {
+                const word = e instanceof Denied && !e.message.includes(e.word);
+                const text = word ? `${e.name}: ${e.word}: ${e.message}` : String(e);
+                return text.slice(0, 4096).toWellFormed().replaceAll("\0", "\ufffd");
+            } catch {
+                return e;
+            }
+        };
         const AsyncFunction = (async () => {}).constructor;
         try {
             await new AsyncFunction("const input = arguments[0];\n" + source)(data);
         } catch (e) {
-            if (held !== null && e === held) await runnerHeld();
-            throw e;
+            if (held !== null && e === held) {
+                await runnerHeld();
+                throw e;
+            }
+            throw said(e);
         }
     }
 "#;
+// A character is one byte or more, so RUN's cut never takes what a TrapText would keep.
+const _: () = assert!(TRAP_TEXT_BYTES <= 4096);
 
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
     anyhow::ensure!(
@@ -221,7 +258,9 @@ struct Port {
 
 struct Program {
     port: Arc<Mutex<Port>>,
-    run: Pin<Box<dyn Future<Output = wasmtime::Result<Vec<u8>>> + Send>>,
+    run: Pin<Box<dyn Future<Output = Ended> + Send>>,
+    /// What the program's uncaught error said, until the runner asks.
+    said: Option<TrapText>,
 }
 
 impl InProgramGuest for Program {
@@ -243,16 +282,24 @@ impl InProgramGuest for Program {
             word: GUEST_TRAPPED,
         };
         match result {
-            Poll::Ready(Ok(output)) => GuestStep::Done { output },
+            Poll::Ready(Ok(Ok(output))) => GuestStep::Done { output },
+            // Ended on the hold the host gave it (runnerHeld), else on its own error.
+            Poll::Ready(Ok(Err(said))) => port.import.take().unwrap_or_else(|| {
+                self.said = Some(said);
+                trapped
+            }),
             Poll::Ready(Err(e))
                 if e.downcast_ref::<wasmtime::Trap>() == Some(&wasmtime::Trap::OutOfFuel) =>
             {
                 GuestStep::OutOfFuel
             }
-            // Waiting on its import, or ended on the hold the host gave it
-            // (runnerHeld); any other end is a trap.
+            // Waiting on its import; any other end is a trap of the fence's.
             Poll::Pending | Poll::Ready(Err(_)) => port.import.take().unwrap_or(trapped),
         }
+    }
+
+    fn trap_text(&mut self) -> Option<TrapText> {
+        self.said.take()
     }
 }
 

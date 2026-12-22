@@ -52,6 +52,8 @@ use std::time::{Duration, Instant};
 // Keep this live bound out of stored forms (in particular the replay digest of START).
 thread_local! {
     static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    // Beside the answer of a step and never in it: a `RunnerStep` keeps its stored form.
+    static TRAP_TEXT: Cell<Option<TrapText>> = const { Cell::new(None) };
 }
 
 struct RestoreDeadline(Option<Instant>);
@@ -83,6 +85,42 @@ pub fn limit_wait(timeout: Duration) -> Duration {
 
 pub fn run_expired() -> bool {
     run_deadline().is_some_and(|end| Instant::now() >= end)
+}
+
+/// The most bytes a [`TrapText`] holds.
+pub const TRAP_TEXT_BYTES: usize = 4_096;
+
+/// What a guest's program said as it failed: the text of its uncaught error, beside the word of its
+/// trap ([`RunnerStep::Trapped`]). It can NOT hold more than [`TRAP_TEXT_BYTES`] of UTF-8: a longer
+/// text is cut after the last character that fits whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrapText(String);
+
+impl TrapText {
+    pub fn new(said: &str) -> TrapText {
+        TrapText(said[..said.floor_char_boundary(TRAP_TEXT_BYTES)].to_owned())
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0.into_bytes()
+    }
+}
+
+/// Makes one call of the port and gives, beside its answer, what the guest said of the trap the step
+/// ended in, if it told ([`InProgramGuest::trap_text`]). A text left by an earlier step is dropped
+/// first, so no act is ever handed another's.
+///
+/// ```text
+/// let (answer, said) = runner::with_trap_text(|| core.call_port(&call, &start.encode(), None));
+/// ```
+pub fn with_trap_text<T>(call: impl FnOnce() -> T) -> (T, Option<TrapText>) {
+    TRAP_TEXT.set(None);
+    let answer = call();
+    (answer, TRAP_TEXT.take())
+}
+
+/// The runner's side of [`with_trap_text`], as it answers [`RunnerStep::Trapped`].
+pub fn leave_trap_text(text: TrapText) {
+    TRAP_TEXT.set(Some(text));
 }
 
 /// The runner port, filled by the Gate with the host's local runner. A call names NO filler (one that does is
@@ -326,7 +364,8 @@ pub enum RunnerStep {
         args: Vec<u8>,
     },
     /// The guest stopped on a fault, or the runner refused it (no such fence here, guest unknown, an import not
-    /// allowed), with that word; the instance is gone.
+    /// allowed), with that word; the instance is gone. What its program said is told beside this form, not
+    /// in it ([`with_trap_text`]).
     Trapped { word: Name },
     /// The step ran past a budget, named by the Setting that would let it through; the instance is gone.
     OutOfBudget { setting: Name },
@@ -361,6 +400,12 @@ pub trait InProgramGuest: Send {
     /// Runs until the guest ends or asks an import: from its start (`answer` is `None`), else with the answer to its
     /// last import. Spends `fuel`, and answers `OutOfFuel` when it is gone.
     fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep;
+
+    /// The text of the program's own uncaught error, when the last step was [`GuestStep::Trapped`]
+    /// on one. The runner asks once, right after that step. `None`: the guest has none to tell.
+    fn trap_text(&mut self) -> Option<TrapText> {
+        None
+    }
 }
 
 /// An interpreter compiled into the host: a fence of its own name, which a pack may write and the host hands the

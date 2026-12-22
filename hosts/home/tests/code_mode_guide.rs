@@ -654,7 +654,10 @@ fn what_the_guide_says_is_so() {
             let said = home.finished(&caught);
             assert!(said.starts_with(&format!("true {word} {word}")), "{said}");
             let run = home.run(&format!("await {call}; finish(\"not reached\");"));
-            assert!(run["state"]["Failed"].is_object() && run["output"] == "", "{run}");
+            assert!(run["state"]["Failed"].is_object(), "{run}");
+            let output = run["output"].as_str().expect("the failure text");
+            assert!(output.starts_with(&format!("Denied: {word}")), "{run}");
+            assert!(!output.contains("not reached"), "{run}");
         }
 
         // A call as the start prints it is a call in a program, its arguments as they stand.

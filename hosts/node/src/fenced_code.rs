@@ -16,6 +16,7 @@ use crate::child::{ChildBudget, ChildLease, ChildPolicy, ChildSpec, FENCE_NOT_PR
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_pack_api::runner::TrapText;
 use core_pack_api::{ContentHash, ImportAnswer};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -33,7 +34,10 @@ pub const PYTHON: &str = "/usr/bin/python3";
 /// The driver the interpreter runs: it reads frames as the supervisor writes them (a length, a flag, then a tag of 16
 /// bytes and the message) and answers each with one frame of the same tag. The first message is the program; it runs
 /// with every name it uses bound to an import of that name, so that a call of a dotted name answers its step and
-/// waits on the next one.
+/// waits on the next one. An uncaught error answers what its traceback ends with, as Python words it: the line of the
+/// error, not where it was, and any notes on it after that; its type alone where no memory is left to word it. That is
+/// cut to fit a frame (a character is one byte or more, so never shorter than a [`TrapText`]), and half a surrogate
+/// pair in it is spelled out.
 const DRIVER: &str = r#"import sys, json, io, builtins
 frame_in, frame_out = sys.stdin.buffer, sys.stdout.buffer
 def ask():
@@ -88,7 +92,13 @@ except Held:
     answer(state['tag'], {'held': True})
 except BaseException as e:
     sys.stdout = sys.__stdout__
-    answer(state['tag'], {'trapped': type(e).__name__ + ': ' + str(e)})
+    try:
+        import traceback
+        said = traceback.format_exception_only(type(e), e)
+        said = (said[-1] if isinstance(e, SyntaxError) else ''.join(said)).strip()
+    except BaseException:
+        said = type(e).__name__
+    answer(state['tag'], {'trapped': said[:4096].encode('utf-8', 'backslashreplace').decode()})
 "#;
 
 /// The fence code mode's starts are run behind: python3 behind the Landlock fence with a run's folder.
@@ -143,7 +153,8 @@ impl InProgramFence for FencedPython {
         let grant = Id::of(Purpose::new("host.code_guest"), &[run.as_os_str().as_encoded_bytes()]);
         let spec = ChildSpec { policy: ChildPolicy::Guest, build: self.python.hash, fence: LANDLOCK_RUN_FENCE, grant, budget: budget() };
         let lease = supervisor.start(&spec).map_err(|refusal| refusal.word)?;
-        Ok(Box::new(FencedGuest { lease, first: Some(json!({"code": code})) }))
+        let first = Some(json!({"code": code}));
+        Ok(Box::new(FencedGuest { lease, first, said: None }))
     }
 }
 
@@ -151,6 +162,8 @@ impl InProgramFence for FencedPython {
 struct FencedGuest {
     lease: ChildLease,
     first: Option<Value>,
+    /// What the program's uncaught error said, until the runner asks.
+    said: Option<TrapText>,
 }
 
 impl InProgramGuest for FencedGuest {
@@ -178,8 +191,17 @@ impl InProgramGuest for FencedGuest {
         }
         match (step["import"].as_str().and_then(|n| Name::parse(n).ok()), bytes_of("args")) {
             (Some(import), Some(args)) => GuestStep::Import { import, args },
-            _ => GuestStep::Trapped { word: GUEST_TRAPPED },
+            _ => {
+                self.said = step["trapped"].as_str().map(TrapText::new);
+                GuestStep::Trapped {
+                    word: GUEST_TRAPPED,
+                }
+            }
         }
+    }
+
+    fn trap_text(&mut self) -> Option<TrapText> {
+        self.said.take()
     }
 }
 

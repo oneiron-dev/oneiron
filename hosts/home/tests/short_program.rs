@@ -264,7 +264,7 @@ fn caught_hold_continues_but_refusal_is_a_different_exception() {
         "try:\n    missing.verb()\nexcept Held:\n    print('held')",
     );
     assert!(matches!(refusal.state, RunState::Failed { .. }));
-    assert!(refusal.output.is_empty());
+    assert_eq!(refusal.output, b"Refused: gate.no_such_verb");
 }
 
 #[test]

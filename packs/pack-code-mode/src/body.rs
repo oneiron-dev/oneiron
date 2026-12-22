@@ -24,7 +24,7 @@ use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{
     Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View,
 };
-use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
+use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep, TrapText};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     InnerCall, Pin, PortCall, read_input,
@@ -89,15 +89,29 @@ struct StoredRun {
 #[derive(Clone, Copy)]
 enum Attempt<'a> {
     Execute,
-    Resume(&'a [JournalEntry]),
+    /// The run's journal, and the end this resume found.
+    Resume(&'a [JournalEntry], Option<&'a RunEnd>),
 }
 
 impl<'a> Attempt<'a> {
     fn journal(self) -> &'a [JournalEntry] {
         match self {
             Self::Execute => &[],
-            Self::Resume(journal) => journal,
+            Self::Resume(journal, _) => journal,
         }
+    }
+
+    /// The program's own error that ended the run before this resume, where the end row has its text.
+    fn first_failure(self) -> Option<Ran> {
+        let Self::Resume(_, Some(end)) = self else {
+            return None;
+        };
+        let told = matches!(end.state, RunState::Failed { .. }) && !end.output.is_empty();
+        told.then(|| Ran {
+            state: end.state.clone(),
+            output: end.output.clone(),
+            calls: Vec::new(),
+        })
     }
 
     fn diagnostics(
@@ -111,12 +125,13 @@ impl<'a> Attempt<'a> {
             Self::Execute => {
                 checker::feedback(cx, core, stored.language, &stored.code, declarations_dts)
             }
-            Self::Resume(_) => TypeDiagnostics::not_checked_on_resume(),
+            Self::Resume(..) => TypeDiagnostics::not_checked_on_resume(),
         }
     }
 }
 
-/// A short program always settles. A hold belongs to the inner act alone.
+/// A short program always settles. A hold belongs to the inner act alone. The output is a finished
+/// program's own, or what a failed one's uncaught error said.
 struct Ran {
     state: RunState,
     output: Vec<u8>,
@@ -130,6 +145,12 @@ impl Ran {
             output: Vec::new(),
             calls,
         }
+    }
+
+    /// Whether a re-run came no further than `first`: failed with its word, with no call past the
+    /// journal. What it says may be of the replay (a marker in an answer's place), not of the run.
+    fn failed_again_as(&self, first: &Ran) -> bool {
+        self.state == first.state && self.calls.is_empty()
     }
 }
 
@@ -363,7 +384,9 @@ impl CodeModeBody {
     /// and a write alike: the write is not done again), the first call past it is live, and a call that differs
     /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]). A resume reads the review key as
     /// an opening does: while it is on, a run with no reviewer's yes stored on it is parked for review, never run,
-    /// whatever the key was when the run was opened (the reading of code-mode-4).
+    /// whatever the key was when the run was opened (the reading of code-mode-4). A run that its
+    /// program's own error ended keeps that state, word and text where this attempt comes no further:
+    /// the Gate's refusal stops the replay, or it fails with the same word and no new call.
     fn resume(
         &self,
         cx: &ActContext,
@@ -372,7 +395,8 @@ impl CodeModeBody {
         args: RunNamed,
     ) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
-        match end_of(cx, view, args.run)?.map(|end| end.state) {
+        let end = end_of(cx, view, args.run)?;
+        match end.as_ref().map(|end| &end.state) {
             Some(state) if state.terminal() => return Err(run_ended()),
             _ if stored.starter != cx.actor.id => {
                 return Err(Refusal::new(
@@ -394,7 +418,7 @@ impl CodeModeBody {
             _ => {}
         }
         let journal = journal_of(cx, view, args.run)?;
-        let attempt = Attempt::Resume(&journal);
+        let attempt = Attempt::Resume(&journal, end.as_ref());
         // No reviewer's yes can be stored on a run yet (G171), so while the key is on every resume parks the run:
         // the key in force at the call's place, or at the run's own place, which may be a narrower project.
         if !stored.vault_own && (review_waits(cx) || review_waits_at(core, &stored.place)) {
@@ -415,7 +439,7 @@ impl CodeModeBody {
         let journal = attempt.journal();
         let run = || match stage_guest(core, stored)? {
             StagedGuest::Ready(guest, declarations_dts) => {
-                let ran = self.run_guest(cx, view, core, stored, journal, guest)?;
+                let ran = self.run_guest(cx, view, core, stored, attempt, guest)?;
                 Ok::<_, Refusal>((ran, declarations_dts))
             }
             StagedGuest::Held(id) => {
@@ -429,7 +453,9 @@ impl CodeModeBody {
             output,
             calls,
         } = ran;
-        let kept = if output.len() as u64 > inline_bytes(cx) {
+        // What a failed program said is bounded where it is made: it stays on the end row itself.
+        let long = state == RunState::Finished && output.len() as u64 > inline_bytes(cx);
+        let kept = if long {
             Some((core.stage_blob(&output)?, output.len() as u64))
         } else {
             None
@@ -518,9 +544,10 @@ impl CodeModeBody {
         view: &dyn View,
         core: &dyn CoreCalls,
         stored: &StoredRun,
-        journal: &[JournalEntry],
+        attempt: Attempt<'_>,
         guest: ReadyGuest,
     ) -> Result<Ran, Refusal> {
+        let journal = attempt.journal();
         let mut cursor = JournalCursor::new(journal).answering_failed_calls();
         let mut calls = Vec::new();
         if runner::run_expired() {
@@ -530,12 +557,12 @@ impl CodeModeBody {
         let mut held = None;
         loop {
             if runner::run_expired() {
-                if let Ok(RunnerStep::Import { instance, .. }) = step {
+                if let Ok((RunnerStep::Import { instance, .. }, _)) = step {
                     drop_guest(core, instance);
                 }
                 return Ok(Ran::stopped(RunState::Expired, calls));
             }
-            let waiting = step?;
+            let (waiting, said) = step?;
             let RunnerStep::Import {
                 instance,
                 ref import,
@@ -543,7 +570,10 @@ impl CodeModeBody {
                 ..
             } = waiting
             else {
-                return finish(waiting, held, calls);
+                let ran = finish(waiting, said, held, calls)?;
+                let first = attempt.first_failure();
+                let stands = first.filter(|first| ran.failed_again_as(first));
+                return Ok(stands.unwrap_or(ran));
             };
             let answer = if cursor.is_complete() {
                 let place = guest.placed_by_input.contains(import).then_some(cx.place);
@@ -559,7 +589,14 @@ impl CodeModeBody {
                 held = act;
                 answer
             } else {
-                let saved = cursor.replay_next(import.as_str()).map_err(replay_error)?;
+                let saved = match (cursor.replay_next(import.as_str()), attempt.first_failure()) {
+                    // No replay goes past the Gate's refusal: the program's own error stands.
+                    (Err(ReplayStop::GateRefused { .. }), Some(first)) => {
+                        drop_guest(core, instance);
+                        return Ok(first);
+                    }
+                    (saved, _) => saved.map_err(replay_error)?,
+                };
                 self.replayed(view, core, stored.run, cursor.consumed() - 1, saved)?
             };
             // Keep the call's actual outcome, even when it used the last of the budget.
@@ -972,9 +1009,15 @@ fn deadline_ms(cx: &ActContext) -> u64 {
     }
 }
 
-fn runner_step(core: &dyn CoreCalls, op: Name, bytes: Vec<u8>) -> Result<RunnerStep, Refusal> {
+/// One step, with what the program said if it ended in a trap.
+fn runner_step(
+    core: &dyn CoreCalls,
+    op: Name,
+    bytes: Vec<u8>,
+) -> Result<(RunnerStep, Option<TrapText>), Refusal> {
     let call = PortCall::new(runner::PORT, op);
-    read_step(&core.call_port(&call, &bytes, None).answered()?)
+    let (answer, said) = runner::with_trap_text(|| core.call_port(&call, &bytes, None));
+    Ok((read_step(&answer.answered()?)?, said))
 }
 
 fn drop_guest(core: &dyn CoreCalls, instance: runner::RunnerInstance) {
@@ -982,7 +1025,12 @@ fn drop_guest(core: &dyn CoreCalls, instance: runner::RunnerInstance) {
     let _ = core.call_port(&call, &RunnerDrop { instance }.encode(), None);
 }
 
-fn finish(step: RunnerStep, held: Option<Id>, calls: Vec<JournalEntry>) -> Result<Ran, Refusal> {
+fn finish(
+    step: RunnerStep,
+    said: Option<TrapText>,
+    held: Option<Id>,
+    calls: Vec<JournalEntry>,
+) -> Result<Ran, Refusal> {
     let state = match step {
         RunnerStep::Done { output } => {
             return Ok(Ran {
@@ -997,9 +1045,15 @@ fn finish(step: RunnerStep, held: Option<Id>, calls: Vec<JournalEntry>) -> Resul
         RunnerStep::Trapped { word } if word == runner::IMPORT_HELD => {
             RunState::EndedOnHeld { held }
         }
-        RunnerStep::Trapped { word } | RunnerStep::OutOfBudget { setting: word } => {
-            RunState::Failed { word }
+        RunnerStep::Trapped { word } => {
+            let output = said.map(TrapText::into_bytes).unwrap_or_default();
+            return Ok(Ran {
+                state: RunState::Failed { word },
+                output,
+                calls,
+            });
         }
+        RunnerStep::OutOfBudget { setting: word } => RunState::Failed { word },
         RunnerStep::Import { .. } => unreachable!("an import is answered before finishing"),
     };
     Ok(Ran::stopped(state, calls))
