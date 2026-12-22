@@ -6,7 +6,7 @@
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.7.0 581826da7ad41c0e1a07c1b03c6cc1d05ec7fe38527f147a96f33321f867544b",
+        "0.8.0 3cda7a12322c35700d755253822b65a53550a66907c8e6090289c2c565fcfe47",
     );
 }
 
