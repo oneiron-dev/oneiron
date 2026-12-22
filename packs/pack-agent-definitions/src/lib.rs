@@ -62,6 +62,7 @@ pub mod verbs {
     pub const SET_ON: Name = Name::new("agentdef.set_on");
     pub const RETIRE: Name = Name::new("agentdef.retire");
     pub const ADMIT: Name = Name::new("agentdef.admit");
+    pub const BIND: Name = Name::new("agentdef.bind");
     pub const GET: Name = Name::new("agentdef.get");
     pub const LIST: Name = Name::new("agentdef.list");
     pub const MADE_FROM: Name = Name::new("agentdef.made_from");
@@ -82,6 +83,8 @@ pub mod powers {
     pub const ENABLE: Name = Name::new("agentdef.set_on");
     /// admit a resident.
     pub const ADMIT: Name = Name::new("agentdef.admit");
+    /// bind a live resident agent to a saved version (Owner by default; no role preset).
+    pub const BIND: Name = Name::new("agentdef.bind");
     /// get, list, made_from. The brief's `agentdef.read`: a power is a verb's name in the core, so it is `get`'s.
     pub const READ: Name = Name::new("agentdef.get");
     /// seat_of, under its own name (as `agent-dispatch` asks it).
@@ -128,7 +131,9 @@ pub mod receipt_words {
     pub const PROPOSED: Name = Name::new("agentdef.receipt.proposed");
     /// One agent was admitted from a version, in the caller's own act (`agentdef.admit`).
     pub const ADMITTED: Name = Name::new("agentdef.receipt.admitted");
-    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED, PROPOSED, ADMITTED];
+    /// One live resident agent was bound to a saved version (`agentdef.bind`).
+    pub const BOUND: Name = Name::new("agentdef.receipt.bound");
+    pub const ALL: &[Name] = &[SAVED, FORKED, ON, OFF, RETIRED, PROPOSED, ADMITTED, BOUND];
 }
 
 /// The words a refusal of this pack can end in. The brief's `agentdef.unknown_skill` (a check against the skills
@@ -139,9 +144,10 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("agentdef.input_unreadable");
     /// No definition (or no such version of it) at the call's place.
     pub const NO_SUCH_DEFINITION: Name = Name::new("agentdef.no_such_definition");
-    /// No `made` row at the call's place names this agent: the pack cannot tell which definition it runs from (one
-    /// the caller is not shown answers the same).
+    /// No `made` row at the call's place names this agent, or the bind target is not a live in-roster agent.
     pub const NO_SUCH_AGENT: Name = Name::new("agentdef.no_such_agent");
+    /// The target agent already has a competing `made` link at or overlapping the call's place.
+    pub const ALREADY_BOUND: Name = Name::new("agentdef.already_bound");
     /// A write called at another place than the definition's own: the message names the place to call at.
     pub const NOT_AT_ITS_PLACE: Name = Name::new("agentdef.not_at_its_place");
     /// A field is over its ceiling in code (bytes or entries a caller chose); the message names the ceiling.
@@ -168,6 +174,7 @@ pub mod words {
         INPUT_UNREADABLE,
         NO_SUCH_DEFINITION,
         NO_SUCH_AGENT,
+        ALREADY_BOUND,
         NOT_AT_ITS_PLACE,
         OVER_CEILING,
         FIELD_EMPTY,
@@ -198,6 +205,7 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Switched>(n::SWITCHED);
     w.form::<AdmitArgs>(n::ADMIT_ARGS);
     w.form::<Admitted>(n::ADMITTED);
+    w.form::<BindArgs>(n::BIND_ARGS);
     w.form::<GetArgs>(n::GET_ARGS);
     w.form::<DefinitionSeen>(n::DEFINITION_SEEN);
     w.form::<ListArgs>(n::LIST_ARGS);

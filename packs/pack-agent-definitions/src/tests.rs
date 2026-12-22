@@ -1,7 +1,10 @@
 //! The pure parts on their own: the ceilings of a definition's fields, the portable form's ceiling, and whether a
 //! save widens or tightens (old `agent_def/widening.rs`, FIX 4472 and FIX 9558, as properties).
 
-use crate::forms::{Bound, Definition, SkillRef};
+use crate::body::{LinkDecision, decide_link};
+use crate::forms::{Bound, Definition, MadeAs, MadeSeen, SkillRef, VersionRef};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::rows::scope::{Moment, Place};
 use crate::portable::{FETCHED_BYTES, read_portable};
 use crate::rules::{ceilings, check_fields, compare, models_within};
 use crate::words;
@@ -92,6 +95,55 @@ proptest! {
         prop_assert!(!models_within(&d, &new) && compare(Some(&d), &new).models_widened);
         let cleared = Definition { models: Vec::new(), ..d.clone() };
         prop_assert_eq!(models_within(&d, &cleared), d.models.is_empty());
+    }
+}
+
+proptest! {
+    /// Law of `agentdef.bind`: empty overlapping set writes once; one exact Resident link at the
+    /// same place returns it unchanged (idempotent repeat); any competing version, definition,
+    /// kind, overlapping place, or duplicate refuses without implicit overwrite.
+    #[test]
+    fn bind_link_decision_enforces_one_unambiguous_link_and_idempotent_repeat(
+        target_def in 0u8..3,
+        target_ver in 1u32..4,
+        rows in proptest::collection::vec((0u8..2, 0u8..3, 1u32..4, any::<bool>(), 0u64..100), 0..4),
+    ) {
+        let purpose = Purpose::new("agentdef.bind.law_test");
+        let id_of = |tag: &str, n: u8| Id::of(purpose, &[tag.as_bytes(), &[n]]);
+        let place_of = |n: u8| Place::whole_world(id_of("world", n));
+        let agent = id_of("agent", 0);
+        let owner = id_of("owner", 0);
+        let place = place_of(0);
+        let from = VersionRef {
+            definition: id_of("def", target_def),
+            version: target_ver,
+        };
+        let existing: Vec<(Place, MadeSeen)> = rows
+            .into_iter()
+            .map(|(p, d, v, is_res, at)| {
+                (
+                    place_of(p),
+                    MadeSeen {
+                        from: VersionRef {
+                            definition: id_of("def", d),
+                            version: v,
+                        },
+                        made: agent,
+                        made_as: if is_res { MadeAs::Resident } else { MadeAs::Run },
+                        by: owner,
+                        at: Moment(at),
+                    },
+                )
+            })
+            .collect();
+        let decision = decide_link(&existing, place, from, agent);
+        match existing.as_slice() {
+            [] => prop_assert_eq!(decision, LinkDecision::WriteNew),
+            [(p, m)] if *p == place && m.from == from && m.made_as == MadeAs::Resident => {
+                prop_assert_eq!(decision, LinkDecision::ReturnExisting(m.clone()));
+            }
+            _ => prop_assert!(matches!(decision, LinkDecision::Conflict(_))),
+        }
     }
 }
 

@@ -84,7 +84,7 @@ pub fn admitted_agent_id(asked: &AdmitOfActArgs) -> PersonId {
 }
 
 /// The key of a `made` row: the definition's id first (`made_from` reads by it), then the agent's.
-fn made_key(definition: &Id, agent: &Id) -> RowKey {
+pub(super) fn made_key(definition: &Id, agent: &Id) -> RowKey {
     let mut key = definition.to_stored().to_vec();
     key.extend_from_slice(&agent.to_stored());
     RowKey::new(kinds::MADE, key)

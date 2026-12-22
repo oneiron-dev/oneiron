@@ -24,6 +24,7 @@ pub mod names {
     pub const SWITCHED: Name = Name::new("agentdef.form.switched");
     pub const ADMIT_ARGS: Name = Name::new("agentdef.form.admit_args");
     pub const ADMITTED: Name = Name::new("agentdef.form.admitted");
+    pub const BIND_ARGS: Name = Name::new("agentdef.form.bind_args");
     pub const GET_ARGS: Name = Name::new("agentdef.form.get_args");
     pub const DEFINITION_SEEN: Name = Name::new("agentdef.form.definition_seen");
     pub const LIST_ARGS: Name = Name::new("agentdef.form.list_args");
@@ -163,6 +164,15 @@ pub struct Admitted {
     /// agent is in and its `made` row stands. A retired definition admits nobody (`agentdef.retired`). An answer,
     /// never stored.
     pub definition_stopped: Option<Name>,
+}
+
+/// `agentdef.bind`: bind a live resident agent to one saved version of a definition at the
+/// definition's own place, without admitting another identity or changing its Grants.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BindArgs {
+    pub agent: Id,
+    pub definition: Id,
+    pub version: u32,
 }
 
 /// `agentdef.get`: one version (`None`: the newest) of one definition at the call's place.

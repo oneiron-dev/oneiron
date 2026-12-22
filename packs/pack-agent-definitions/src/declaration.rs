@@ -160,6 +160,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
         people: true,
         contacts: false,
     };
+    // Associates a live invited resident with one saved version at the definition's own place, under
+    // normal Gate authority (Owner by default; no role preset).
+    let bind = work(
+        verbs::BIND,
+        form::BIND_ARGS,
+        form::MADE_SEEN,
+        Undo::Unstated,
+        powers::BIND,
+    );
     // Asked by `agent-dispatch` (its names page): a read by the agent's id, under its own name as its power.
     let mut seat_of = VerbDecl::read(verbs::SEAT_OF, form::SEAT_OF_ARGS, form::SEAT_OF);
     seat_of.power = powers::SEAT_OF;
@@ -182,6 +191,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         set_on,
         retire,
         admit,
+        bind,
         read(verbs::GET, form::GET_ARGS, form::DEFINITION_SEEN),
         read(verbs::LIST, form::LIST_ARGS, form::LISTED),
         read(verbs::MADE_FROM, form::MADE_FROM_ARGS, form::MADE_SEEN),

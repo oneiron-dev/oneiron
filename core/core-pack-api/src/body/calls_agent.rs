@@ -20,6 +20,13 @@ macro_rules! methods {
     fn agent_run(&self) -> Option<AgentRun> {
         None
     }
+    /// Checks whether `agent` is a live (in-standing) agent in the vault's folded People roster,
+    /// narrowed to `agentdef.bind` (`false` for any other pack or verb, any human, any person who
+    /// is out or unknown, or any stopped act). Does not expose the roster, labels, keys, or Grants.
+    fn person_is_live_agent(&self, agent: Id) -> bool {
+        let _ = agent;
+        false
+    }
     };
 }
 pub(super) use methods;

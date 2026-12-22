@@ -3,10 +3,13 @@
 //! called at the definition's own place and lands there (the chief's rule 4: an act stays where it was judged).
 
 mod admit;
+mod bind;
 mod read;
 mod write;
 
 pub use admit::{admitted_agent_id, agent_name};
+#[cfg(test)]
+pub(crate) use bind::{LinkDecision, decide_link};
 
 use crate::declaration::declaration;
 use crate::forms::{Bound, DialValue, SkillRef, VersionRef, version_origin};
@@ -132,6 +135,8 @@ impl CompiledBody for AgentDefinitionsBody {
             self.switch(name, cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::ADMIT {
             self.admit(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::BIND {
+            self.bind(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::GET {
             self.get(cx, view, memory, self.args_of(name, cx, input)?)
         } else if name == &verbs::LIST {

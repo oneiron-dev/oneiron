@@ -1413,6 +1413,21 @@ impl<'g> GateCalls<'g> {
             self.times.recording,
         ))
     }
+
+    fn check_live_agent(&self, agent: core_base::fingerprint::Id) -> Option<bool> {
+        if self.stopped.borrow().is_some() {
+            return Some(false);
+        }
+        if self.pack.as_str() != "agentdef" || self.header.act.verb.as_str() != "agentdef.bind" {
+            return Some(false);
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let pid = core_people::PersonId(agent);
+        Some(
+            gate.folded.people.is_in(&pid)
+                && gate.folded.people.kind(&pid) == Some(core_people::PersonKind::Agent),
+        )
+    }
 }
 
 fn grants_unpaused(
@@ -2377,6 +2392,10 @@ impl CoreCalls for GateCalls<'_> {
 
     fn agent_run(&self) -> Option<core_pack_api::body::AgentRun> {
         self.agent_run.clone()
+    }
+
+    fn person_is_live_agent(&self, agent: core_base::fingerprint::Id) -> bool {
+        self.check_live_agent(agent).unwrap_or(false)
     }
 
     fn owner_access(&self) -> core_decls::grant::OwnerAccess {
