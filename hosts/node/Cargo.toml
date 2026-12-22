@@ -32,7 +32,9 @@ core-pack-api = { workspace = true }
 core-people = { workspace = true }
 core-replica = { workspace = true }
 core-rows = { workspace = true }
+core-schedule = { workspace = true }
 core-secret = { workspace = true }
+core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
 getrandom = { workspace = true }
@@ -57,7 +59,6 @@ zstd = { version = "0.13", default-features = false }
 [dev-dependencies]
 core-checkin = { workspace = true }
 core-grant = { workspace = true }
-core-setting = { workspace = true }
 pack-program = { path = "../../packs/pack-program" }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }

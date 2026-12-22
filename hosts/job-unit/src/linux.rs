@@ -12,6 +12,7 @@
 //!   command; then the timer `<unit>-cutoff.timer`, whose service stops the unit before `term`.
 //! - `exec`: starts the held service, so the entry's first instruction runs inside every wall.
 //! - `observe`: the manager's state of the service and of its cutoff, and the slice's cgroup.
+//! - `disarm`: stops the path unit, the timer, the held service and the slice, then looks at each.
 //!
 //! The stop sequence: TERM to every process of the unit, KILL after the grace less three
 //! margins, the manager waiting for the cgroup to empty, then the recorder. The service counts
@@ -151,6 +152,29 @@ impl Backend for Linux {
             .map(drop)
             .ok_or(Error::Unknown)
     }
+
+    fn disarm(&self, plan: &Plan) -> Result<(), Error> {
+        let units = armed_units(plan);
+        let stop: Vec<String> = ["stop".to_string()]
+            .into_iter()
+            .chain(units.clone())
+            .collect();
+        // A unit that was never made is an error of this call too; what is left decides.
+        let _ = run("systemctl", &stop);
+        for unit in &units {
+            let state = show(unit, "ActiveState")?;
+            let gone = |state: &String| matches!(state.as_str(), "inactive" | "failed");
+            if !state.get("ActiveState").is_some_and(gone) {
+                return Err(Error::Unknown);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Every unit `isolate` and `arm` made, what could start the service before the service itself.
+fn armed_units(plan: &Plan) -> [String; 4] {
+    [".path", "-cutoff.timer", ".service", ".slice"].map(|kind| format!("{}{kind}", plan.unit))
 }
 
 /// The cutoff fired before the unit ended; else a main process killed in a clean stop was
@@ -538,6 +562,21 @@ mod tests {
         let timer = cutoff_timer(&plan, Path::new("/journal"), 7_950);
         assert!(timer.contains(&"--on-active=7950ms".to_string()));
         assert!(timer.contains(&"--timer-property=AccuracySec=1us".to_string()));
+    }
+
+    #[test]
+    fn a_disarm_names_every_unit_a_launch_makes() {
+        let plan = plan(2_000);
+        let named = armed_units(&plan);
+        let service = held_service(&plan, Path::new("/journal"));
+        assert!(service.contains(&format!("--slice={}", named[3])));
+        assert_eq!(format!("{}.service", plan.unit), named[2]);
+        assert!(slice_call(&plan).contains(&named[3]));
+        let timer = cutoff_timer(&plan, Path::new("/journal"), 1).join(" ");
+        assert!(
+            named[1].ends_with("-cutoff.timer") && timer.contains(&format!("{}-cutoff", plan.unit))
+        );
+        assert_eq!(named[0], format!("{}.path", plan.unit));
     }
 
     #[test]

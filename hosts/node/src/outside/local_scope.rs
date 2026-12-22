@@ -3,6 +3,12 @@
 //! Connects the linked home's `linux-scope.host` outside port to the durable local
 //! [`job_journal::Journal`] under `state/journal`, [`host_job_unit::JobControl`] under
 //! `state/units`, and checksummed atomic binary postcard receipts under `state/receipts.bin`.
+//!
+//! A scope installed with this node's own load reader ([`install_measured`], the program's way)
+//! reports the reading as this machine and takes a fresh one under the journal's lock right before
+//! a unit runs: a machine over the Owner's marks lets nothing go, and the order hears the word.
+
+pub mod measure;
 
 use crate::outside::job_journal::{
     self, Environment, Facts, Journal, Probe, Record, Request as JournalRequest, Resource,
@@ -17,7 +23,7 @@ use core_gate::effect::{
 use core_gate::meter::{
     Admission, End as MeterEnd, Mode, Quote, Restriction, Scope as MeterScope, Stage as MeterStage,
 };
-use core_gate::types::{CallId, Clock, ReadState, ReceiptId};
+use core_gate::types::{CallId, Clock, ReadState, ReceiptId, Times};
 use core_gate::{Gate, commit, judge};
 use core_line::{
     HeldFor, HoldRequest, HoldRow, HoldStage, IssuerRequest, LineId, LineRow, UnitClass,
@@ -26,7 +32,7 @@ use core_machine::MachineId;
 use core_memory::Body as _;
 use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
 use core_pack_api::decls::grant::{Holder, HolderKind, OwnerAccess};
-use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Value};
+use core_pack_api::decls::setting::{SetBy, SettingPlace, SlotStanding, Value};
 use core_pack_api::{
     ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, RequestKey, ScopeRoster,
     ScopeRosterQuery,
@@ -35,11 +41,17 @@ use core_people::PersonId;
 use core_rows::memory::{EntityBody, TABLE_ENTITY};
 use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{BlobHash, Row, RowKey, View};
+use core_schedule::{DueKey, DueRow};
 use core_secret::{KeyHandle, Keystore, PublicKey, PurposeSigner};
 use host_job_unit::{
     Backend, Bounds, Cause, End as UnitEnd, Error as UnitError, JobControl, Request as UnitRequest,
 };
 use pack_budget_presets::{kinds as budget_kinds, limits_snapshot, policy};
+use pack_gpu_jobs::fleet::admission::{
+    self, AdmissionRecord, EffectiveMarks, Observations, VerifiedMark,
+};
+use pack_gpu_jobs::fleet::snapshot::{Load, Sample, Snapshot, Stamp};
+use pack_gpu_jobs::fleet::{self, STALE_AFTER_MS};
 use pack_gpu_jobs::forms::{
     AttemptPhase, AttemptRef, AttemptRow, ChargeRef, End as GpuEnd, EndEvidence, Finish, JobTicket,
     NETWORK_NONE, OrderRow, OrderState, OrderStateRow, OutputStored, PlacementRow, RunningHere,
@@ -47,7 +59,8 @@ use pack_gpu_jobs::forms::{
     WorkloadRow,
 };
 use pack_gpu_jobs::{
-    keys as gpu_keys, kinds as gpu_kinds, scope_bounds, verbs as gpu_verbs, words as gpu_words,
+    jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, scope_bounds, verbs as gpu_verbs,
+    words as gpu_words,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -98,14 +111,38 @@ pub struct LocalScope {
     pub unit: Name,
 }
 
-/// Installs the private local-scope adapter for `linux-scope.host` on `opening`.
+/// Installs the private local-scope adapter for `linux-scope.host` on `opening`, with no reader of
+/// this node's load. A machine no reading was ever stored of runs its units as before; one that
+/// was measured once lets nothing go this way, for a reading that is missing never opens it.
 pub fn install(
     opening: &mut crate::Opening,
     scope: LocalScope,
     backend: Arc<dyn Backend + Send + Sync>,
 ) -> Result<(), String> {
+    install_with(opening, scope, backend, None)
+}
+
+/// Installs the adapter as [`install`] does, with `node` to read this machine's own load: the
+/// offer says so, the machine reports its readings under its own Grant for `gpu.machine.report`,
+/// and no unit runs without a fresh reading within the Owner's marks.
+pub fn install_measured(
+    opening: &mut crate::Opening,
+    scope: LocalScope,
+    backend: Arc<dyn Backend + Send + Sync>,
+    node: measure::Node,
+) -> Result<(), String> {
+    install_with(opening, scope, backend, Some(node))
+}
+
+fn install_with(
+    opening: &mut crate::Opening,
+    scope: LocalScope,
+    backend: Arc<dyn Backend + Send + Sync>,
+    node: Option<measure::Node>,
+) -> Result<(), String> {
     validate_descriptor(&scope)?;
-    let port = Arc::new(LocalScopePort::new(scope, backend, opening.clock.clone()));
+    let clock = opening.clock.clone();
+    let port = Arc::new(LocalScopePort::new(scope, backend, clock, node));
     opening.ports.outside.insert(Name::new(HOST_PORT), port);
     Ok(())
 }
@@ -267,6 +304,7 @@ enum StoredCause {
     Exited,
     Cutoff,
     Stopped,
+    Barred,
 }
 
 impl From<&UnitEnd> for ObservedEnd {
@@ -280,6 +318,7 @@ impl From<&UnitEnd> for ObservedEnd {
                 Cause::Exited => StoredCause::Exited,
                 Cause::Cutoff => StoredCause::Cutoff,
                 Cause::Stopped => StoredCause::Stopped,
+                Cause::Barred => StoredCause::Barred,
             },
             exit: end.exit,
             release: end.release,
@@ -293,6 +332,7 @@ impl ObservedEnd {
             StoredCause::Exited => gpu_words::EXITED,
             StoredCause::Cutoff => gpu_words::TIME_LIMIT,
             StoredCause::Stopped => gpu_words::STOPPED,
+            StoredCause::Barred => gpu_words::NEVER_STARTED,
         };
         GpuEnd {
             cause,
@@ -466,7 +506,7 @@ impl DurableState {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 struct VaultFacts {
     execution_on: bool,
     filled_by_linux_scope: bool,
@@ -493,6 +533,44 @@ struct VaultFacts {
     resumed_notes: BTreeMap<Place, Id>,
     /// Intent keys proved to have failed before send (`before_send: true`).
     before_send_failed: BTreeSet<IntentKey>,
+    /// This machine's admission marks as the signed Settings say them now.
+    marks: EffectiveMarks,
+    /// Whether this machine was ever measured, so that a missing reading holds its units back.
+    measured: bool,
+}
+
+/// The readings this start of the host tells the vault of: one generation, counted up.
+struct Reports {
+    membership: u64,
+    boot: u64,
+    seq: u64,
+    /// When the last one was taken and whether it closed the machine.
+    last: Option<(Moment, bool)>,
+    /// The one this tick settled on, with the tick's clocks.
+    next: Option<(Sample, Times)>,
+}
+
+impl Reports {
+    /// The generation after every one the vault holds of `machine`: a reading of an earlier start
+    /// is an old one.
+    fn after(view: &dyn View, machine: Id) -> Self {
+        let row = |kind| view.get(&RowKey::by_id(kind, machine));
+        let told = row(fleet::PENDING).and_then(|row| row.read_in_form::<Sample>().ok());
+        let head = row(fleet::HEAD).and_then(|row| row.read_in_form::<Snapshot>().ok());
+        let stamps = told.map(|sample| sample.stamp).into_iter();
+        let (membership, boot) = stamps
+            .chain(head.map(|head| head.stamp))
+            .fold((1, 0), |(membership, boot), stamp| {
+                (stamp.membership.max(membership), stamp.boot.max(boot))
+            });
+        Self {
+            membership,
+            boot: boot.saturating_add(1),
+            seq: 0,
+            last: None,
+            next: None,
+        }
+    }
 }
 
 struct Runtime {
@@ -504,6 +582,7 @@ struct Runtime {
     stop_signer: PurposeSigner,
     durable: DurableState,
     facts: VaultFacts,
+    reports: Reports,
 }
 
 /// Private local-scope host adapter wired into `Opening.ports.outside["linux-scope.host"]`.
@@ -511,6 +590,8 @@ struct LocalScopePort {
     scope: LocalScope,
     backend: Arc<dyn Backend + Send + Sync>,
     clock: Arc<dyn Clock + Send + Sync>,
+    /// The reader of this node's load, when the scope was installed with one.
+    node: Option<measure::Node>,
     runtime: Mutex<Option<Runtime>>,
 }
 
@@ -519,11 +600,13 @@ impl LocalScopePort {
         scope: LocalScope,
         backend: Arc<dyn Backend + Send + Sync>,
         clock: Arc<dyn Clock + Send + Sync>,
+        node: Option<measure::Node>,
     ) -> Self {
         Self {
             scope,
             backend,
             clock,
+            node,
             runtime: Mutex::new(None),
         }
     }
@@ -578,6 +661,7 @@ impl LocalScopePort {
             stop_signer,
             durable,
             facts,
+            reports: Reports::after(&read.snapshot, actual_machine),
         };
         if recover_missing_attempts(&mut rt) {
             let _ = rt.durable.save(&self.scope.state);
@@ -661,6 +745,89 @@ impl LocalScopePort {
         }
         if dirty {
             let _ = rt.durable.save(&self.scope.state);
+        }
+        self.plan_report(read, rt);
+    }
+
+    /// Takes this tick's reading and settles whether the vault is told of it ([`measure::tells`]).
+    fn plan_report(&self, read: &ReadState, rt: &mut Runtime) {
+        let Some(node) = &self.node else {
+            return;
+        };
+        if !rt.facts.execution_on || !rt.facts.filled_by_linux_scope {
+            return;
+        }
+        let machine = self.scope.machine;
+        let now = read.times.authority;
+        let load = node.read(host_capacity(&self.scope.scratch).0, &held_here(rt));
+        let runs = |job: Name| {
+            let row = read.snapshot.get(&DueKey::new(job, None).row_key())?;
+            Some(DueRow::from_row(&row)?.due_at() <= read.times.recording)
+        };
+        let tick = measure::Tick {
+            now,
+            observed: runs(fleet::OBSERVE),
+            loops: runs(gpu_jobs::LOOP_PLACE) == Some(true)
+                || runs(gpu_jobs::LOOP_SERVE) == Some(true),
+            shut: start_barred(machine, Some(load.clone()), &rt.facts, now).is_some(),
+            stale_after_ms: rt.facts.marks.stale_after_ms.value().unwrap_or(0),
+        };
+        let reports = &mut rt.reports;
+        if measure::tells(reports.last, tick) {
+            reports.seq += 1;
+            reports.last = Some((now, tick.shut));
+            let stamp = Stamp {
+                machine,
+                membership: reports.membership,
+                boot: reports.boot,
+                seq: reports.seq,
+                at: now,
+            };
+            let probes = Vec::new();
+            let sample = Sample {
+                stamp,
+                load,
+                probes,
+            };
+            reports.next = Some((sample, read.times));
+        }
+    }
+
+    /// Reports the reading this tick settled on, as this machine under its own Grant. Without that
+    /// Grant the Gate refuses it, and the pack holds this machine's work back as unmeasured.
+    fn report_reading(&self, gate: &mut Gate) {
+        let next = self
+            .lock_runtime()
+            .as_mut()
+            .and_then(|rt| rt.reports.next.take());
+        let Some((sample, times)) = next else {
+            return;
+        };
+        let stamp = &sample.stamp;
+        let call_id = CallId::of(&[
+            b"local_scope.machine.report",
+            stamp.machine.as_bytes(),
+            &stamp.boot.to_be_bytes(),
+            &stamp.seq.to_be_bytes(),
+            &stamp.at.0.to_be_bytes(),
+        ]);
+        if let Some(presented) = gate.present_machine_key(call_id, times) {
+            let input = ActInput {
+                args: encode(&sample),
+                ..ActInput::default()
+            }
+            .encode();
+            let _ = gate.call(
+                core_gate::types::CallReq {
+                    call: call_id,
+                    verb: fleet::REPORT,
+                    input,
+                    presented,
+                    for_whom: None,
+                    place: self.scope.place,
+                },
+                times,
+            );
         }
     }
 
@@ -964,6 +1131,16 @@ impl LocalScopePort {
         }
     }
 
+    /// `ask` with only the bounds its unit must keep: a measured scope keeps the reader's itself.
+    fn asked_of_the_unit(&self, ask: &ScopeLaunch) -> ScopeLaunch {
+        let mut ask = ask.clone();
+        if self.node.is_some() {
+            ask.require
+                .retain(|bound| *bound != admission::READER_BOUND);
+        }
+        ask
+    }
+
     fn handle_describe(&self, payload: &[u8]) -> SendOutcome {
         if decode_exact::<()>(payload).is_none() {
             return SendOutcome::Failed {
@@ -980,49 +1157,31 @@ impl LocalScopePort {
             let _ = rt.durable.save(&self.scope.state);
         }
         let (threads_total, memory_total_mib, disk_total_mib) = host_capacity(&self.scope.scratch);
-        let mut threads_used: u32 = 0;
-        let mut mem_used_mib: u64 = 0;
-        let mut disk_used_mib: u64 = 0;
-        let mut running = Vec::new();
-        let mut ended = Vec::new();
-
-        for (key, meta) in &rt.durable.attempts {
-            if meta.forgotten {
-                continue;
-            }
-            if meta.observed_end.is_some() {
-                ended.push(*key);
-                continue;
-            }
-            if let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, *key)
-                && record.state != JournalState::Closed
-            {
-                threads_used = threads_used.saturating_add(record.request.threads);
-                mem_used_mib =
-                    mem_used_mib.saturating_add(record.request.memory_bytes.div_ceil(MIB));
-                disk_used_mib =
-                    disk_used_mib.saturating_add(record.request.disk_bytes.div_ceil(MIB));
-                running.push(RunningHere {
-                    key: *key,
-                    cutoff_at: Some(record.request.cutoff),
-                });
-            }
-        }
+        let mut bounds = offered_bounds();
+        bounds.extend(self.node.is_some().then_some(admission::READER_BOUND));
+        let held = held_here(rt);
+        let threads_used = u32::try_from(held.threads).unwrap_or(u32::MAX);
+        let ended = rt.durable.attempts.iter();
+        let ended = ended.filter(|(_, meta)| !meta.forgotten && meta.observed_end.is_some());
 
         let facts = ScopeFacts {
             machine: self.scope.machine,
             scopes: vec![UNIT],
-            bounds: offered_bounds(),
+            bounds,
             tools: Vec::new(),
             warm: Vec::new(),
             devices: Vec::new(),
             threads_total,
             threads_free: threads_total.saturating_sub(threads_used),
             memory_total_mib,
-            memory_free_mib: memory_total_mib.saturating_sub(mem_used_mib),
-            disk_free_mib: disk_total_mib.saturating_sub(disk_used_mib),
-            running,
-            ended,
+            memory_free_mib: memory_total_mib.saturating_sub(held.memory_mib),
+            disk_free_mib: disk_total_mib.saturating_sub(held.disk_mib),
+            running: held
+                .running
+                .into_iter()
+                .map(|(key, cutoff_at)| RunningHere { key, cutoff_at })
+                .collect(),
+            ended: ended.map(|(key, _)| *key).collect(),
             ready: true,
             drained_since: None,
         };
@@ -1087,9 +1246,13 @@ impl LocalScopePort {
                 why: "launch binding does not satisfy local constraints".into(),
             };
         }
-        let Ok(validated) =
-            validate_launch_inputs(&self.scope, &ask, now, rt.facts.placements.get(&ask.key))
-        else {
+        let unit_ask = self.asked_of_the_unit(&ask);
+        let Ok(validated) = validate_launch_inputs(
+            &self.scope,
+            &unit_ask,
+            now,
+            rt.facts.placements.get(&ask.key),
+        ) else {
             return SendOutcome::Failed {
                 why: "launch failed local validation".into(),
             };
@@ -1222,15 +1385,25 @@ impl LocalScopePort {
             paused: !rt.facts.k1_resumed || !rt.facts.room_valid,
             scratch: &self.scope.scratch,
         };
+        let threads = host_capacity(&self.scope.scratch).0;
+        let held = held_here(rt);
+        // Asked under the journal's lock, the last time with the unit armed: whatever held this
+        // launch back until now, the reading and the clock are those of its release.
+        let admit = || {
+            let load = self.node.as_ref().map(|node| node.read(threads, &held));
+            let now = self.clock.now().authority;
+            start_barred(self.scope.machine, load, &rt.facts, now).map_or(Ok(()), Err)
+        };
         let manager = LocalUnitManager {
             job_control: &rt.job_control,
             backend: self.backend.as_ref(),
             now,
-            launch_req: Some(&unit_req),
+            launch_req: Some((&unit_req, &admit)),
         };
 
-        match rt.journal.start(&journal_req, &sig, &env, &manager) {
-            Ok(_record) => {
+        let started = rt.journal.start(&journal_req, &sig, &env, &manager);
+        match started {
+            Ok(_) | Err(job_journal::Error::Barred) => {
                 rt.durable.attempts.insert(
                     ask.key,
                     AttemptMeta {
@@ -1245,8 +1418,21 @@ impl LocalScopePort {
                         verified_outcome: None,
                     },
                 );
-                let state = ScopeState::Running {
-                    cutoff_at: Some(validated.effective_cutoff),
+                let state = if started.is_ok() {
+                    ScopeState::Running {
+                        cutoff_at: Some(validated.effective_cutoff),
+                    }
+                } else {
+                    // Barred: its end is recorded, at no length and with the word.
+                    observe_scope_state(
+                        rt,
+                        self.backend.as_ref(),
+                        &self.scope.state,
+                        &self.scope.mirror,
+                        &self.scope.scratch,
+                        ask.key,
+                        None,
+                    )
                 };
                 let ans = far_answer(200, encode(&state));
                 rt.durable.receipts.insert(receipt_key, ans.clone());
@@ -1593,6 +1779,7 @@ impl OutsidePort for LocalScopePort {
     }
 
     fn reconcile_tick(&self, gate: &mut Gate) {
+        self.report_reading(gate);
         self.reconcile_meters(gate);
     }
 
@@ -1680,7 +1867,7 @@ impl OutsidePort for LocalScopePort {
         // Strictly validate unit spec, bounds, pins, and deadline before taking any hold.
         let validated = validate_launch_inputs(
             &self.scope,
-            &ask,
+            &self.asked_of_the_unit(&ask),
             now,
             Some(&(order_id, attempt_n, Some(bound_ticket.deadline))),
         )?;
@@ -2435,21 +2622,28 @@ impl Environment for LocalEnv<'_> {
     }
 }
 
+/// Asked right before a unit runs; a refusal is the word its order hears.
+type Admit<'a> = &'a dyn Fn() -> Result<(), Name>;
+
 struct LocalUnitManager<'a> {
     job_control: &'a JobControl,
     backend: &'a dyn Backend,
     now: Moment,
-    launch_req: Option<&'a UnitRequest>,
+    launch_req: Option<(&'a UnitRequest, Admit<'a>)>,
 }
 
 impl UnitManager for LocalUnitManager<'_> {
     fn create(&self, intent: &Record) -> Result<(), job_journal::Error> {
-        let req = self.launch_req.ok_or(job_journal::Error::Invalid)?;
+        let (req, admit) = self.launch_req.ok_or(job_journal::Error::Invalid)?;
         if req.key != intent.key {
             return Err(job_journal::Error::Invalid);
         }
-        match self.job_control.launch(req, self.now, self.backend) {
+        let launched = self
+            .job_control
+            .launch_when(req, self.now, self.backend, admit);
+        match launched {
             Ok(_) => Ok(()),
+            Err(UnitError::Barred) => Err(job_journal::Error::Barred),
             Err(UnitError::Pin) => Err(job_journal::Error::Pin),
             Err(UnitError::Exists) => Err(job_journal::Error::Conflict),
             Err(_) => Err(job_journal::Error::Uncertain),
@@ -2667,6 +2861,16 @@ fn observe_scope_state(
             .unwrap_or_default();
         if let Some(meta) = rt.durable.attempts.get_mut(&key) {
             meta.observed_end = Some(end.clone());
+        }
+        if end.cause == StoredCause::Barred {
+            let mut end = end.to_gpu_end();
+            if let Ok(Some(word)) = rt.job_control.barred(key) {
+                end.cause = word;
+            }
+            return ScopeState::Ended {
+                end,
+                outputs: Vec::new(),
+            };
         }
         if let Some(exp) = detached {
             if end.cause == StoredCause::Exited && end.exit == Some(0) {
@@ -3028,7 +3232,126 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         native_vault_valid,
         resumed_notes,
         before_send_failed,
+        marks: live_marks(
+            read,
+            &core_setting::ReadAt {
+                chain,
+                person: None,
+                machine: Some(machine),
+                item: None,
+                row: None,
+            },
+            &owners,
+        ),
+        measured: ever_measured(view, machine),
     }
+}
+
+/// This machine's admission marks from the signed Settings themselves, never from a copy that
+/// travelled: the value in force and the persons behind the acts that set it, by the pack's rule.
+fn live_marks(read: &ReadState, at: &core_setting::ReadAt, owners: &[PersonId]) -> EffectiveMarks {
+    let owners: Vec<Id> = owners.iter().map(|owner| owner.0).collect();
+    let signer = |act: &Id| {
+        let signed = core_vault::log::act(&read.snapshot, &core_vault::ActId(*act))?;
+        let by_key = || read.folded.people.person_of_key(&signed.body.signer);
+        signed
+            .body
+            .actor
+            .or_else(|| by_key().map(|person| person.0))
+    };
+    let mark = |key: &Name, default: VerifiedMark, risky: bool| {
+        let origin = core_setting::value_with_origin(
+            &read.snapshot,
+            &read.folded.setting,
+            &read.tables.keys,
+            &pack_gpu_jobs::PACK,
+            key,
+            at,
+            read.folded.rooted,
+        );
+        match (origin, default.value().and_then(|v| i64::try_from(v).ok())) {
+            (Ok(origin), Some(default)) if !risky || origin.mark == SetBy::Risky => {
+                // An act nobody can be named for proves nothing; it is no absence of an act.
+                let signers: Vec<_> = origin.acts.iter().map(signer).collect();
+                admission::verified_mark(&origin.in_force.value, default, &signers, &owners)
+            }
+            _ => VerifiedMark::Unproved,
+        }
+    };
+    let default = EffectiveMarks::defaults();
+    EffectiveMarks {
+        pressure_high_permille: mark(
+            &gpu_keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+            default.pressure_high_permille,
+            true,
+        ),
+        free_floor_permille: mark(
+            &gpu_keys::MACHINE_FREE_FLOOR_PERMILLE,
+            default.free_floor_permille,
+            true,
+        ),
+        stale_after_ms: mark(&STALE_AFTER_MS, default.stale_after_ms, false),
+    }
+}
+
+/// Whether the vault holds a reading of `machine`, or the pack wrote it down as measured; a row
+/// that does not read counts as one.
+fn ever_measured(view: &dyn View, machine: Id) -> bool {
+    let row = |kind| view.get(&RowKey::by_id(kind, machine));
+    row(fleet::PENDING).is_some()
+        || row(fleet::HEAD).is_some()
+        || row(fleet::ADMISSION).is_some_and(|row| match row.read_in_form::<AdmissionRecord>() {
+            Ok(AdmissionRecord::Policy(policy)) => policy.measured,
+            _ => true,
+        })
+}
+
+/// The first word that bars a start on `machine` with this fresh `load`; the pack's own check.
+fn start_barred(machine: Id, load: Option<Load>, facts: &VaultFacts, now: Moment) -> Option<Name> {
+    let seen = load.map(|load| Snapshot {
+        stamp: Stamp {
+            machine,
+            membership: 0,
+            boot: 0,
+            seq: 0,
+            at: now,
+        },
+        age_ms: 0,
+        stale: false,
+        load,
+        places: Vec::new(),
+    });
+    let observations = Observations {
+        snapshot: seen.as_ref(),
+        pending: None,
+        reading_required: facts.measured,
+        policy_paired: true,
+        expected_generation: None,
+    };
+    let blockers = admission::check(machine, &observations, &facts.marks, now);
+    blockers.into_iter().next().map(|blocker| blocker.word)
+}
+
+/// What the units this host still holds have booked, by the job journal; an attempt that ended
+/// books nothing.
+fn held_here(rt: &Runtime) -> measure::Held {
+    let mut held = measure::Held::default();
+    for (key, meta) in &rt.durable.attempts {
+        if meta.forgotten || meta.observed_end.is_some() {
+            continue;
+        }
+        if let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, *key)
+            && record.state != JournalState::Closed
+        {
+            let request = &record.request;
+            let (memory, disk) = (request.memory_bytes, request.disk_bytes);
+            held.threads = held.threads.saturating_add(u64::from(request.threads));
+            held.memory_mib = held.memory_mib.saturating_add(memory.div_ceil(MIB));
+            held.disk_mib = held.disk_mib.saturating_add(disk.div_ceil(MIB));
+            held.running.push((*key, Some(request.cutoff)));
+        }
+    }
+    held
 }
 
 fn setting_row_key(key: &Name, machine: Option<Id>) -> RowKey {

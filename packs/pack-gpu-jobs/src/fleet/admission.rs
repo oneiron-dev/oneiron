@@ -7,6 +7,7 @@ use crate::forms::{Blocker, ScopeFacts};
 use crate::{keys, scope_bounds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,26 @@ impl EffectiveMarks {
             free_floor_permille: VerifiedMark::Unproved,
             stale_after_ms: VerifiedMark::Unproved,
         }
+    }
+}
+
+/// The mark a live value gives: the Owner's when exactly one act set it and a current Owner
+/// signed that act, the catalogue's when nobody set it and it is the default, else unproved.
+/// `signers` are the persons behind the acts that set the value. The pack and the node that lets
+/// a unit go read their marks by this one rule, so both reach the same verdict.
+pub fn verified_mark(
+    value: &Value,
+    default: i64,
+    signers: &[Option<Id>],
+    owners: &[Id],
+) -> VerifiedMark {
+    let Some(raw) = value.as_int().filter(|v| *v >= 0) else {
+        return VerifiedMark::Unproved;
+    };
+    match signers {
+        [] if raw == default => VerifiedMark::Default(raw as u64),
+        [Some(signer)] if owners.contains(signer) => VerifiedMark::Owner(raw as u64),
+        _ => VerifiedMark::Unproved,
     }
 }
 

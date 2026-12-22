@@ -100,7 +100,8 @@ pub enum Probe {
 
 /// Called under the journal lock. Run only the pinned bytes and enforce the signed cutoff
 /// independently of this host. Report `EmptyClean` only when the entire unit is gone, cannot
-/// start later and holds no resources. A missing observation alone is `Unknown`.
+/// start later and holds no resources. A missing observation alone is `Unknown`. `create`
+/// answers `Barred` only when it refused to run the unit and the same holds of it.
 pub trait UnitManager {
     fn create(&self, intent: &Record) -> Result<(), Error>;
     fn inspect(&self, unit: &str) -> Result<Probe, Error>;
@@ -123,6 +124,8 @@ pub enum Error {
     NoAnswer,
     /// The leased place is another volume than it was.
     Moved,
+    /// The unit was refused at its release: it never ran, and its job is closed.
+    Barred,
 }
 /// A handle, not a cache. Different handles and processes share the same writer lock.
 #[derive(Debug)]
@@ -343,11 +346,17 @@ impl Locked<'_> {
     /// The intent, with everything it reserves, is on the disk before the manager hears of the job.
     fn launch(&mut self, req: &Request, manager: &dyn UnitManager) -> Result<Record, Error> {
         let intent = self.publish(req, State::Intent)?;
-        if manager.create(&intent).is_err() {
-            self.publish(req, State::Uncertain)?;
-            return Err(Error::Uncertain);
+        match manager.create(&intent) {
+            Ok(()) => self.publish(req, State::Running),
+            Err(Error::Barred) => {
+                self.publish(req, State::Closed)?;
+                Err(Error::Barred)
+            }
+            Err(_) => {
+                self.publish(req, State::Uncertain)?;
+                Err(Error::Uncertain)
+            }
         }
-        self.publish(req, State::Running)
     }
 
     fn status(&mut self, key: Id, manager: &dyn UnitManager) -> Result<Option<Record>, Error> {

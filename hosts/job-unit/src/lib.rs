@@ -3,8 +3,10 @@
 //! [`JobControl`] owns a protected journal directory. [`JobControl::plan`] binds a [`Request`] to
 //! its unit and its moments and changes nothing; [`JobControl::launch`] checks the request again,
 //! claims its key durably, then has a [`Backend`] isolate, arm and exec, in that order, with the
-//! same plan. [`JobControl::collect`] asks the backend's host authority for the end and keeps the
-//! one durable [`End`] of a key; [`JobControl::end`] reads that end and asks nobody.
+//! same plan. [`JobControl::launch_when`] also asks its caller, with the unit armed and right
+//! before exec, whether it may still start. [`JobControl::collect`] asks the backend's host
+//! authority for the end and keeps the one durable [`End`] of a key; [`JobControl::end`] reads
+//! that end and asks nobody.
 //!
 //! The evidence protocol of every backend, the production [`Linux`] one as any controlled one:
 //! - `arm(plan, recorder)` establishes, before it returns, a cutoff and a host recorder that need
@@ -18,13 +20,18 @@
 //!
 //! README.md beside this crate says how the qualification program runs on a disposable host.
 
-use core_pack_api::{ContentHash, base::Id, rows::scope::Moment};
+use core_pack_api::base::register::Name;
+use core_pack_api::base::{Id, Purpose};
+use core_pack_api::{ContentHash, rows::scope::Moment};
 use std::path::{Path, PathBuf};
 
 mod check;
 mod journal;
 mod linux;
 pub mod tail;
+
+/// The evidence id of a bar: this journal's own record that the key was never let go.
+const PURPOSE_BARRED: Purpose = Purpose::new("host.job_unit.barred");
 
 /// The bounds of one job: all positive, the grace strictly below the maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,12 +76,14 @@ pub struct Plan {
     pub file_wall: bool,
 }
 
-/// Why a unit became empty: the job ended on its own, its cutoff fired, or it was stopped.
+/// Why a unit became empty: the job ended on its own, its cutoff fired, it was stopped, or its
+/// start was barred, so it was empty from the first ([`JobControl::barred`] has the word).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cause {
     Exited,
     Cutoff,
     Stopped,
+    Barred,
 }
 
 /// The one end of a job: its unit empty, since when and why, and the host's release evidence id.
@@ -110,6 +119,8 @@ pub enum Error {
     Unknown,
     InvalidEnd,
     Late,
+    /// The start was refused before `exec`; nothing of the unit is left and its end is recorded.
+    Barred,
 }
 
 /// A host that holds units. `isolate` enforces the limits and the walls, `arm` the cutoff and
@@ -120,6 +131,11 @@ pub trait Backend {
     fn exec(&self, plan: &Plan) -> Result<(), Error>;
     fn observe(&self, plan: &Plan) -> Result<Observation, Error>;
     fn stop(&self, plan: &Plan) -> Result<(), Error>;
+    /// Takes back a unit whose start was barred, armed or not made at all. `Ok` only when nothing
+    /// of it can start later; asked again it answers the same.
+    fn disarm(&self, plan: &Plan) -> Result<(), Error> {
+        self.stop(plan)
+    }
 }
 
 /// The production backend: the host's own service manager (systemd) holds the unit.
@@ -151,12 +167,52 @@ impl JobControl {
     /// arms and execs with the same plan. The first error stops the sequence and is returned; the
     /// claim stays, so a unit that may have started is never taken for gone.
     pub fn launch(&self, req: &Request, now: Moment, backend: &dyn Backend) -> Result<Plan, Error> {
+        self.launch_when(req, now, backend, &|| Ok(()))
+    }
+
+    /// Launches as [`JobControl::launch`] does and asks `admit` twice: with the key claimed and
+    /// nothing made yet, and again with the unit armed, right before `exec`. The word of a refusal
+    /// is recorded, the unit is taken back ([`Backend::disarm`]) and the key gets its one end,
+    /// [`Cause::Barred`] at no length: `Err(Barred)`, and `exec` was not called. When the unit
+    /// cannot be taken back the error is another one, the key keeps no end, and
+    /// [`JobControl::collect`] takes the unit back later. A claimed key never launches again.
+    pub fn launch_when(
+        &self,
+        req: &Request,
+        now: Moment,
+        backend: &dyn Backend,
+        admit: &dyn Fn() -> Result<(), Name>,
+    ) -> Result<Plan, Error> {
         let plan = self.plan(req, now)?;
         self.journal.claim(&plan)?;
+        admit().or_else(|why| self.bar(&plan, &why, backend))?;
         backend.isolate(&plan)?;
         backend.arm(&plan, self.journal.dir())?;
+        admit().or_else(|why| self.bar(&plan, &why, backend))?;
         backend.exec(&plan)?;
         Ok(plan)
+    }
+
+    /// Bars the start of `plan`: the word first, so a bar cut short is finished and never a start.
+    fn bar(&self, plan: &Plan, why: &Name, backend: &dyn Backend) -> Result<(), Error> {
+        self.journal.bar(plan, why)?;
+        self.take_back(plan, why, backend)?;
+        Err(Error::Barred)
+    }
+
+    fn take_back(&self, plan: &Plan, why: &Name, backend: &dyn Backend) -> Result<End, Error> {
+        backend.disarm(plan)?;
+        let start = plan.start.0.to_be_bytes();
+        let said = [plan.unit.as_bytes(), &start, why.as_str().as_bytes()];
+        self.journal.record(End {
+            key: plan.request.key,
+            unit: plan.unit.clone(),
+            start: plan.start,
+            empty: plan.start,
+            cause: Cause::Barred,
+            exit: None,
+            release: Id::of(PURPOSE_BARRED, &said),
+        })
     }
 
     /// The end of `key`: the recorded one, else what the host authority observes. `Ok(None)`
@@ -166,6 +222,9 @@ impl JobControl {
         let plan = self.journal.plan(key)?.ok_or(Error::Unknown)?;
         if let Some(end) = self.journal.end(key)? {
             return on_time(&plan, end);
+        }
+        if let Some(why) = self.journal.barred(key)? {
+            return self.take_back(&plan, &why, backend).map(Some);
         }
         let end = match backend.observe(&plan) {
             Ok(Observation::Live) => return Ok(None),
@@ -190,6 +249,11 @@ impl JobControl {
     /// The recorded end of `key`, without asking any host: `None` until one is recorded.
     pub fn end(&self, key: Id) -> Result<Option<End>, Error> {
         self.journal.end(key)
+    }
+
+    /// The word the start of `key` was barred with, when it was barred.
+    pub fn barred(&self, key: Id) -> Result<Option<Name>, Error> {
+        self.journal.barred(key)
     }
 
     /// An observed end counts only with the plan's identity and start, an interval that does not

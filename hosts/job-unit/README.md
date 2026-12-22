@@ -14,7 +14,12 @@ with no access for group or others; a link or a file is no journal).
 `deadline = now + maximum_ms`, `term = deadline - grace_ms`, no network and a file wall; it reads the
 mirror to check the pins and changes nothing. `launch` plans again, claims the key durably
 (`Exists` on reuse), then has the backend `isolate`, `arm` and `exec`, in that order, with the same
-plan; the first error stops it and the claim stays. `collect` asks the host (`observe`) until an
+plan; the first error stops it and the claim stays. `launch_when` does the same and asks its caller
+twice whether the unit may start: with the key claimed and nothing made, and with the unit armed,
+right before `exec`. A refusal is recorded with its word (`<key>.barred`), the unit is taken back
+(`disarm`) and the key gets its one end, `barred` at no length; `exec` is not called. A unit that
+cannot be shown gone keeps its claim and no end, and `collect` takes it back later.
+`collect` asks the host (`observe`) until an
 end is final and keeps that one end (`Late` when the unit was empty only after its deadline; the end
 is kept); `end` reads the kept end and asks nobody.
 
@@ -47,6 +52,8 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
 - `observe`: `systemctl show` and `busctl get-property` of the service and of its cutoff, and the
   kernel's `cgroup.events` of the slice: `Empty` only when the service is inactive and the slice
   holds no process.
+- `disarm`: `systemctl stop` of the path unit, the cutoff timer, the service and the slice, then a
+  look at each: `Ok` only when all four are inactive.
 
 ## Qualification on an authorised disposable Linux host
 
@@ -103,6 +110,7 @@ rm -rf <journal> <scratch>
 - The local CPU contract: `tests/seat_unit_dies_at_its_own_bound.rs` (`pinned_launch_plan`,
   `enforce_before_exec`, `whole_tree_deadline`, `durable_single_end`) runs the production
   `JobControl` with a controlled backend and a pinned CPU input, offline, with no account, service
-  or device of the host.
+  or device of the host. `tests/barred_before_exec.rs` does the same for a refused start. The
+  `disarm` of `Linux` has not run against a service manager.
 - The disposable Linux run of `host-job-unit-qualify`: NOT RUN in this cut, and owed. No result of
   the local contract stands in for it.

@@ -378,29 +378,16 @@ fn verify_setting(
     if origin.value != *cx_val || (must_be_risky && origin.mark != SetBy::Risky) {
         return (VerifiedMark::Unproved, None);
     }
-    let Some(raw) = origin.value.as_int().filter(|v| *v >= 0) else {
-        return (VerifiedMark::Unproved, None);
+    let signers: Vec<Option<Id>> = origin.acts.iter().map(|act| act.who.person_id()).collect();
+    let mark = admission::verified_mark(&origin.value, default, &signers, &owners);
+    let act_origin = match origin.acts.as_slice() {
+        [act] if origin.value.as_int().is_some_and(|v| v >= 0) => Some(MarkOrigin {
+            act: act.act,
+            at: act.at,
+        }),
+        _ => None,
     };
-    if origin.acts.is_empty() {
-        let mark = if raw == default {
-            VerifiedMark::Default(raw as u64)
-        } else {
-            VerifiedMark::Unproved
-        };
-        return (mark, None);
-    }
-    if origin.acts.len() != 1 {
-        return (VerifiedMark::Unproved, None);
-    }
-    let act = &origin.acts[0];
-    let act_origin = Some(MarkOrigin {
-        act: act.act,
-        at: act.at,
-    });
-    match act.who.person_id() {
-        Some(signer) if owners.contains(&signer) => (VerifiedMark::Owner(raw as u64), act_origin),
-        _ => (VerifiedMark::Unproved, act_origin),
-    }
+    (mark, act_origin)
 }
 
 fn live_marks_with_origins(c: &Call) -> (EffectiveMarks, MarkOrigins) {

@@ -551,10 +551,11 @@ impl Program {
                     return ExitCode::from(1);
                 }
             };
-            if let Err(e) = crate::outside::local_scope::install(
+            if let Err(e) = crate::outside::local_scope::install_measured(
                 &mut opening,
                 scope,
                 Arc::new(host_job_unit::Linux),
+                crate::outside::local_scope::measure::Node::proc(),
             ) {
                 eprintln!("host.local_scope_invalid: {e}");
                 return ExitCode::from(1);

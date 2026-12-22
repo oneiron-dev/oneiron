@@ -1,10 +1,11 @@
-//! The journal directory: one claim and at most one end per key, each published once, complete
-//! and synced before it counts, and the host recorder's release evidence beside them.
+//! The journal directory: one claim, at most one bar and at most one end per key, each published
+//! once, complete and synced before it counts, and the host recorder's release evidence beside them.
 //!
 //! A record is text: a head line, then one `<tag> <value>` line per field; names, paths and
 //! words are written as lowercase hex of their bytes, so no value holds a space or a line break.
 
 use crate::{Bounds, Cause, End, Error, Plan, Request};
+use core_pack_api::base::register::Name;
 use core_pack_api::base::{Id, hex};
 use core_pack_api::{ContentHash, rows::scope::Moment};
 use std::ffi::OsString;
@@ -18,6 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const CLAIM: &str = "oneiron-job-claim 1";
 const END: &str = "oneiron-job-end 1";
+const BARRED: &str = "oneiron-job-barred 1";
 
 /// Tells apart the staging files of one process.
 static STAGED: AtomicU64 = AtomicU64::new(0);
@@ -84,6 +86,22 @@ impl Journal {
             return Ok(end);
         }
         self.end(end.key)?.ok_or(Error::Io)
+    }
+
+    /// Records why the start of the plan's key is barred; the first word stands.
+    pub(crate) fn bar(&self, plan: &Plan, why: &Name) -> Result<(), Error> {
+        let mut text = format!("{BARRED}\n");
+        put(&mut text, "why", &hex::encode(why.as_str().as_bytes()));
+        let name = format!("{}.barred", plan.request.key.to_hex());
+        self.publish(&name, text.as_bytes()).map(drop)
+    }
+
+    pub(crate) fn barred(&self, key: Id) -> Result<Option<Name>, Error> {
+        let Some(text) = self.read(&format!("{}.barred", key.to_hex()))? else {
+            return Ok(None);
+        };
+        let why = text_of(Fields::of(&text, BARRED)?.one("why")?)?;
+        Name::parse(&why).map(Some).map_err(|_| Error::Io)
     }
 
     /// The release evidence id the host recorder wrote for `unit`, once it wrote one.
@@ -199,6 +217,7 @@ fn cause_word(cause: Cause) -> &'static str {
         Cause::Exited => "exited",
         Cause::Cutoff => "cutoff",
         Cause::Stopped => "stopped",
+        Cause::Barred => "barred",
     }
 }
 
@@ -207,6 +226,7 @@ fn cause_of(word: &str) -> Result<Cause, Error> {
         "exited" => Ok(Cause::Exited),
         "cutoff" => Ok(Cause::Cutoff),
         "stopped" => Ok(Cause::Stopped),
+        "barred" => Ok(Cause::Barred),
         _ => Err(Error::Io),
     }
 }

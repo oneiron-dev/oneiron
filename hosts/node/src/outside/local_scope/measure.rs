@@ -1,0 +1,337 @@
+//! This node's own load, read where the kernel keeps it and put into the units the admission
+//! check compares: stalled time in thousandths of one, memory in MiB. What the kernel does not
+//! say stays unsaid: a part that cannot be read is no reading, never a guess.
+//!
+//! [`tells`] decides when the vault hears of a reading; the release of a unit never waits for
+//! that, it takes a reading of its own.
+
+use core_base::fingerprint::Id;
+use core_rows::scope::Moment;
+use pack_gpu_jobs::fleet::snapshot::{Capacity, Load};
+use std::fs;
+use std::path::PathBuf;
+
+/// Where this node's load is read: the kernel's files below one folder.
+#[derive(Clone, Debug)]
+pub struct Node {
+    root: PathBuf,
+}
+
+/// What the jobs this node holds have booked, by its own journal.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Held {
+    pub threads: u64,
+    pub memory_mib: u64,
+    pub disk_mib: u64,
+    pub running: Vec<(Id, Option<Moment>)>,
+}
+
+impl Node {
+    /// The `/proc` of the kernel this host runs on.
+    pub fn proc() -> Self {
+        Self::at("/proc")
+    }
+
+    /// Files of the same names and the same text below `root`.
+    pub fn at(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// One fresh reading. The free memory is what the kernel calls available, with no booking
+    /// taken off it; the bookings stand beside it.
+    pub(super) fn read(&self, threads: u32, held: &Held) -> Load {
+        let threads = u64::from(threads);
+        Load {
+            threads: Some(Capacity {
+                total: threads,
+                free: threads.saturating_sub(held.threads),
+                leased: held.threads,
+                ceiling: threads,
+            }),
+            ram: self.ram_mib().map(|(total, free)| Capacity {
+                total,
+                free,
+                leased: held.memory_mib,
+                ceiling: total,
+            }),
+            unheld_mib: None,
+            load_milli: self.load_milli(),
+            pressure: self.pressure_permille(),
+            cards: Vec::new(),
+            running: held.running.clone(),
+            strengths: Vec::new(),
+        }
+    }
+
+    fn text(&self, name: &str) -> Option<String> {
+        fs::read_to_string(self.root.join(name)).ok()
+    }
+
+    /// The longest of the three stalled shares over five minutes; none when one is missing.
+    fn pressure_permille(&self) -> Option<u32> {
+        let shares = ["cpu", "memory", "io"]
+            .map(|part| stalled_permille(&self.text(&format!("pressure/{part}"))?));
+        shares
+            .into_iter()
+            .collect::<Option<Vec<u32>>>()?
+            .into_iter()
+            .max()
+    }
+
+    /// Total and available memory, both of one read of `meminfo`.
+    fn ram_mib(&self) -> Option<(u64, u64)> {
+        let text = self.text("meminfo")?;
+        let mib = |field: &str| {
+            let line = text.lines().find_map(|line| line.strip_prefix(field))?;
+            let mut words = line.split_ascii_whitespace();
+            let kib: u64 = words.next()?.parse().ok()?;
+            (words.next() == Some("kB")).then_some(kib / 1024)
+        };
+        Some((mib("MemTotal:")?, mib("MemAvailable:")?))
+    }
+
+    /// The load average of the last minute, times a thousand.
+    fn load_milli(&self) -> Option<u32> {
+        let text = self.text("loadavg")?;
+        let (whole, fraction) = decimal(text.split_ascii_whitespace().next()?)?;
+        let milli = format!("{fraction:0<3}").get(..3)?.parse::<u32>().ok()?;
+        whole.checked_mul(1_000)?.checked_add(milli)
+    }
+}
+
+/// The `some` line's five-minute share of one pressure file, in thousandths of one.
+fn stalled_permille(text: &str) -> Option<u32> {
+    let line = text.lines().find_map(|line| line.strip_prefix("some "))?;
+    let share = line
+        .split_ascii_whitespace()
+        .find_map(|word| word.strip_prefix("avg300="))?;
+    permille_up(share)
+}
+
+/// A percentage such as `16.73` in thousandths of one, rounded up; none above the whole.
+fn permille_up(percent: &str) -> Option<u32> {
+    let (whole, fraction) = decimal(percent)?;
+    let mut digits = fraction.bytes().map(|digit| u32::from(digit - b'0'));
+    let tenths = digits.next().unwrap_or(0);
+    let finer = digits.any(|digit| digit != 0);
+    let permille = whole
+        .checked_mul(10)?
+        .checked_add(tenths + u32::from(finer))?;
+    (permille <= 1_000).then_some(permille)
+}
+
+/// The whole part and the decimals of an unsigned decimal number, nothing else.
+fn decimal(text: &str) -> Option<(u32, &str)> {
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+    let plain = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || !plain(whole) || !plain(fraction) {
+        return None;
+    }
+    Some((whole.parse().ok()?, fraction))
+}
+
+/// How long one report stands at least before a due observation asks for the next, so that a job
+/// that is due and does not run here draws no stream of reports.
+const GAP_MS: u64 = 10_000;
+/// How often a copy reports that never runs the observation job itself.
+const ALONE_EVERY_MS: u64 = 30_000;
+
+/// One tick, as the reports see it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Tick {
+    pub now: Moment,
+    /// Whether the pack's observation job runs in this tick; `None`: never on this copy.
+    pub observed: Option<bool>,
+    /// Whether a loop of the pack runs in this tick; it runs before the observation.
+    pub loops: bool,
+    /// Whether this tick's reading closes the machine.
+    pub shut: bool,
+    pub stale_after_ms: u64,
+}
+
+/// Whether the vault is told of this tick's reading, after the `last` one told (when it was, and
+/// whether it closed the machine).
+///
+/// A reading that closes the machine is told at once: it stops new work before it is published.
+/// An open one holds all work back until the observation job publishes it, and the loops of one
+/// tick run before that job. So it is told only when that job runs in this same tick; and while
+/// the loops share the job's ticks, as they do by default, only once the last one nears its end,
+/// so that the loops always have a tick between two reports in which a published reading stands.
+pub(super) fn tells(last: Option<(Moment, bool)>, tick: Tick) -> bool {
+    let Some((at, was_shut)) = last else {
+        return tick.shut || tick.observed.unwrap_or(true);
+    };
+    let age = tick.now.0.saturating_sub(at.0);
+    if tick.shut && !was_shut {
+        return true;
+    }
+    match tick.observed {
+        None => age >= ALONE_EVERY_MS,
+        Some(runs) => {
+            let ending = age >= tick.stale_after_ms / 4 * 3;
+            runs && age >= GAP_MS && (was_shut || !tick.loops || ending)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn node(files: &[(&str, &str)]) -> (tempfile::TempDir, Node) {
+        let dir = tempfile::tempdir().expect("a folder");
+        fs::create_dir(dir.path().join("pressure")).expect("the pressure folder");
+        for (name, text) in files {
+            fs::write(dir.path().join(name), text).expect("a kernel file");
+        }
+        let node = Node::at(dir.path());
+        (dir, node)
+    }
+
+    fn stalled(avg300: &str) -> String {
+        format!(
+            "some avg10=99.00 avg60=98.00 avg300={avg300} total=5\n\
+             full avg10=97.00 avg60=96.00 avg300=95.00 total=4\n"
+        )
+    }
+
+    #[test]
+    fn the_worst_share_counts_and_a_missing_one_is_no_reading() {
+        let (cpu, memory, io) = (stalled("4.01"), stalled("0.00"), stalled("16.73"));
+        let files = [
+            ("pressure/cpu", cpu.as_str()),
+            ("pressure/memory", memory.as_str()),
+            ("pressure/io", io.as_str()),
+            (
+                "meminfo",
+                "MemTotal:       131989244 kB\nMemFree:  1 kB\nMemAvailable:   116645408 kB\n",
+            ),
+            ("loadavg", "26.5 26.95 28.63 3/912 77\n"),
+        ];
+        let held = Held {
+            threads: 3,
+            memory_mib: 512,
+            ..Held::default()
+        };
+        let (dir, node) = node(&files);
+        let load = node.read(8, &held);
+        assert_eq!(load.pressure, Some(168));
+        assert_eq!(load.load_milli, Some(26_500));
+        let ram = load.ram.expect("both memory lines");
+        assert_eq!((ram.total, ram.free), (128_895, 113_911));
+        assert_eq!((ram.leased, ram.ceiling), (512, 128_895));
+        let threads = load.threads.expect("the threads");
+        assert_eq!((threads.total, threads.free, threads.leased), (8, 5, 3));
+
+        for lost in ["pressure/cpu", "pressure/memory", "pressure/io"] {
+            let kept = fs::read(dir.path().join(lost)).expect("the file");
+            fs::remove_file(dir.path().join(lost)).expect("the file");
+            assert_eq!(node.read(8, &held).pressure, None, "{lost}");
+            fs::write(dir.path().join(lost), kept).expect("the file");
+        }
+        let half = "MemTotal: 131989244 kB\n";
+        fs::write(dir.path().join("meminfo"), half).expect("meminfo");
+        assert!(node.read(8, &held).ram.is_none());
+        let units = "MemTotal: 131989244 MB\nMemAvailable: 116645408 MB\n";
+        fs::write(dir.path().join("meminfo"), units).expect("meminfo");
+        assert!(
+            node.read(8, &held).ram.is_none(),
+            "another unit is no reading"
+        );
+    }
+
+    #[test]
+    fn what_is_no_share_is_no_reading() {
+        for text in [
+            "",
+            ".5",
+            "-1.00",
+            "1e2",
+            "100.01",
+            "12,5",
+            "4294967296",
+            "1.2.3",
+        ] {
+            assert_eq!(permille_up(text), None, "{text}");
+        }
+        assert_eq!(stalled_permille("full avg300=1.00\n"), None);
+        assert_eq!(stalled_permille("some avg10=1.00\n"), None);
+    }
+
+    proptest! {
+        /// Never below the true share, less than one thousandth above it.
+        #[test]
+        fn a_share_is_rounded_up(hundredths in 0_u32..=10_000) {
+            let text = format!("{}.{:02}", hundredths / 100, hundredths % 100);
+            let permille = permille_up(&text).expect("a share of the whole");
+            prop_assert!(permille * 10 >= hundredths && permille * 10 < hundredths + 10);
+        }
+
+        /// The pack's rule, in small: work passes a tick when the newest report is the published
+        /// one and still fresh. With the loops on the observation's own ticks or between them, no
+        /// two loop ticks in a row are held once a reading was published.
+        #[test]
+        fn reports_never_hold_two_loop_ticks_in_a_row(
+            loop_s in prop_oneof![Just(5_u64), Just(10), Just(15), Just(30)],
+            shift_s in 0_u64..30,
+            late in prop::collection::vec(0_u64..900, 240),
+        ) {
+            const STALE: u64 = 60_000;
+            let (mut told, mut published): (Option<u64>, Option<u64>) = (None, None);
+            let mut held = 0;
+            for (second, late) in (0_u64..).zip(late) {
+                let now = 1_000_000 + second * 1_000 + late;
+                let observed = second % 30 == 0;
+                let loops = second % loop_s == shift_s % loop_s;
+                let tick = Tick {
+                    now: Moment(now),
+                    observed: Some(observed),
+                    loops,
+                    shut: false,
+                    stale_after_ms: STALE,
+                };
+                if tells(told.map(|at| (Moment(at), false)), tick) {
+                    told = Some(now);
+                }
+                if loops && published.is_some() {
+                    let open = told == published && published.is_some_and(|at| now - at <= STALE);
+                    held = if open { 0 } else { held + 1 };
+                    prop_assert!(held < 2, "second {second}");
+                }
+                if observed {
+                    published = told;
+                }
+            }
+            prop_assert!(published.is_some());
+        }
+    }
+
+    #[test]
+    fn a_closing_reading_is_told_once_and_at_once() {
+        let tick = |now, shut, observed| Tick {
+            now: Moment(now),
+            observed: Some(observed),
+            loops: true,
+            shut,
+            stale_after_ms: 60_000,
+        };
+        assert!(tells(
+            Some((Moment(5_000), false)),
+            tick(5_001, true, false)
+        ));
+        assert!(!tells(
+            Some((Moment(5_001), true)),
+            tick(26_000, true, false)
+        ));
+        assert!(!tells(
+            Some((Moment(5_001), true)),
+            tick(26_000, false, false)
+        ));
+        assert!(tells(
+            Some((Moment(5_001), true)),
+            tick(26_000, false, true)
+        ));
+        assert!(!tells(None, tick(1, false, false)) && tells(None, tick(1, true, false)));
+    }
+}
