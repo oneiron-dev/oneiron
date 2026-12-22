@@ -548,7 +548,7 @@ fn read_tail<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
-/// `notes.diary.read`: one note of whoever wrote it. `reason` is the reader's to state or to leave out.
+/// `notes.diary.read`: one note of whoever wrote it. `reason` is the reader's to state or to leave out; none is kept.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiaryReadArgs {
     pub note: Id,
@@ -563,7 +563,7 @@ pub struct DiaryRead {
     pub text: String,
 }
 
-/// One recorded open of a locked note by another than its writer, as `notes.diary.reads` gives it to the writer.
+/// One open of a private note that an older version recorded, as `notes.diary.reads` gives it to the note's writer.
 /// `reason` is empty where the reader stated none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRecord {

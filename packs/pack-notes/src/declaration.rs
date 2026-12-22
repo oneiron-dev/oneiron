@@ -42,11 +42,10 @@ pub fn declaration() -> Declaration {
     d.ports_filled = vec![leans_on::BOARD_SECTION, leans_on::ARTIFACTS_KIND];
     d.words.error_words = words::ALL.to_vec();
     d.words.role_presets = role_presets();
-    // The Grant the pack asks for itself: its two jobs, the entries only the core calls, `notes.diary.read` (its body's
-    // call of `notes.locked_access.record` is judged for the caller and for the pack), and the core's read power
+    // The Grant the pack asks for itself: its two jobs, the entries only the core calls, and the core's read power
     // (an entry's view is narrowed by the pack's own Grant; without it a job and a filler are shown no row of Memory's).
     d.grant_asked = GrantAsked {
-        powers: [jobs::AGE, jobs::TOMBSTONE_REVIEW, verbs::DIARY_READ, verbs::BOARD_SECTION, verbs::ARTIFACT_VERSIONS, verbs::ARTIFACT_UNITS, verbs::ARTIFACT_CARRY, verbs::ARTIFACT_FILE, verbs::ARTIFACT_PIN, powers::READ, run_before(&leans_on::DOCUMENTS_EDIT), run_before(&leans_on::DOCUMENTS_WRITE_WHOLE)].into_iter().collect(),
+        powers: [jobs::AGE, jobs::TOMBSTONE_REVIEW, verbs::BOARD_SECTION, verbs::ARTIFACT_VERSIONS, verbs::ARTIFACT_UNITS, verbs::ARTIFACT_CARRY, verbs::ARTIFACT_FILE, verbs::ARTIFACT_PIN, powers::READ, run_before(&leans_on::DOCUMENTS_EDIT), run_before(&leans_on::DOCUMENTS_WRITE_WHOLE)].into_iter().collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -113,14 +112,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::BRIEF_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW),
         // The one door to an archived note's words, recorded: the tombstone review counts its rows (FIX 2419).
         VerbDecl::read(verbs::ARCHIVED_VIEW, form::NOTE_NAMED, form::BRIEF_VIEW).logged_in(kinds::READ_RECORD),
+        // Not recorded: an open of a note, locked or not, leaves no row.
         VerbDecl::read(verbs::DIARY_READ, form::DIARY_READ_ARGS, form::DIARY_READ),
-        // `logged_in` records EVERY answered call, so no read that opens notes carries it: where the log is on, the
-        // open of a locked note calls this one, under the open's own power.
-        VerbDecl {
-            power: verbs::DIARY_READ,
-            ..VerbDecl::read(verbs::LOCKED_ACCESS_RECORD, form::DIARY_READ_ARGS, form::NOTE_NAMED)
-        }
-        .logged_in(kinds::READ_RECORD),
         VerbDecl::read(verbs::DIARY_READS, form::NOTE_NAMED, form::READ_RECORDS),
         VerbDecl::read(verbs::REVIEW_NEXT, form::REVIEW_NEXT_ARGS, form::NOTES_FOR_REVIEW),
         // A newer review replaces the one before it.
@@ -169,17 +162,6 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The old review ran once a calendar month; a cadence is a period here: 30 days.
         cadence(keys::TOMBSTONE_REVIEW_EVERY, jobs::TOMBSTONE_REVIEW, 30),
         int(keys::TOMBSTONE_PROPOSE_AFTER, 2),
-        // Off, and off where the value cannot be read. A value at a note's own row is that note's alone: the choice of
-        // whoever locked it. (A value at a pack's row stays on the machine it was set on, so the key does too.)
-        KeyDecl::new(
-            keys::LOCKED_ACCESS_LOG,
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Vault, PlaceKind::Row])
-        .rows_of(&[kinds::NOTE, kinds::PRIVATE_NOTE])
-        .sync(Sync::Install),
         // No cap: a cap on a note's length stands before no loss. A holder of the key may set one.
         KeyDecl::new(keys::NOTE_MAX_BYTES, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
         KeyDecl::new(
