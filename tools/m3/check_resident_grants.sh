@@ -844,8 +844,8 @@ sim_target_kind = after_set_by_id[m_set_1[st["old_sim_1"]]]["kind"]
 assert "OrdinaryEnding" in sim_target_kind and "At" in sim_target_kind["OrdinaryEnding"]["end"]
 
 # 4d: In-memory model tests for Delegate parent chains (ended parent, narrowed parent,
-# earlier parent expiry, lower parent line_maxima, pack preset power on role parent,
-# non-owner setting.key.* stripping) + 200 randomized property checks!
+# earlier parent expiry, lower parent line_maxima, fail-closed unproven pack powers,
+# cross-role flattening, non-owner setting.key.* stripping) + 200 randomized property checks!
 ROLE_TABLE = {
     "owner": ["memory.read", "memory.write", "memory.delete", "grant.give", "grant.role.assign"],
     "admin": ["memory.read", "memory.write", "memory.delete", "grant.give", "grant.role.assign"],
@@ -1005,56 +1005,477 @@ dm = rehome_grants.copy_grants(fv.call, o_id, [agt_id], p_old, p_new)
 assert dead_delegate["id"] not in dm, "Delegate with ended parent must be skipped"
 assert set(dm.keys()) == {bounded_delegate["id"]}
 copied = {g["id"]: g for g, _ in fv.grants}[dm[bounded_delegate["id"]]]
-assert copied["powers"] == ["memory.read", "talk.turn.post"], f"got {copied['powers']}"
+assert copied["role"] is None
+assert copied["powers"] == ["memory.read"], f"got {copied['powers']}"
+assert "talk.turn.post" not in copied["powers"], "unproven pack power must not pass under admin parent"
 assert copied["kind"] == {"Delegate": {"ends": 5_000_000}}, f"got {copied['kind']}"
 assert copied["line_maxima"] == {line_a: 100, line_b: 50}, f"got {copied['line_maxima']}"
 
-# Randomized property suite (200 trials): soundness (never wider), exact multiplicity, idempotency!
+# 4e: Explicit regression tests for fail-closed non-owner role parents (no unproven pack powers
+# and no cross-role RolePreset escalation when replayed under owner at At(new)).
+def _mk_grant(
+    gid: str,
+    holder_id: str,
+    *,
+    role: str | None,
+    powers: list[str],
+    reach: dict | str,
+    giver_id: str,
+    parent_id: str,
+    kind: dict | str,
+    line_maxima: dict | None = None,
+    narrowings: list[dict] | None = None,
+) -> dict:
+    return {
+        "id": gid,
+        "holder": {"kind": "Person", "id": holder_id},
+        "role": role,
+        "powers": list(powers),
+        "reach": reach,
+        "giver": {"Person": giver_id},
+        "parent": parent_id,
+        "kind": kind,
+        "line_maxima": dict(line_maxima or {}),
+        "narrowings": list(narrowings or []),
+    }
+
+
+# Regression 1: Standing Delegate with pack power absent from parent.powers must NOT retain it.
+p_member_plain = _mk_grant(
+    "01" + "c1" * 32, adm_id, role="member", powers=[], reach="Vault",
+    giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+)
+p_guest_plain = _mk_grant(
+    "01" + "c2" * 32, adm_id, role="guest", powers=[], reach="Vault",
+    giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+)
+p_delegate_plain = _mk_grant(
+    "01" + "c3" * 32, adm_id, role="delegate", powers=[], reach="Vault",
+    giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+)
+p_admin_plain = _mk_grant(
+    "01" + "c4" * 32, adm_id, role="admin", powers=[], reach="Vault",
+    giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+)
+p_admin_explicit_talk = _mk_grant(
+    "01" + "c5" * 32, adm_id, role="admin", powers=["talk.turn.post"], reach="Vault",
+    giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+)
+
+d_member_web_connect = _mk_grant(
+    "01" + "d1" * 32, agt_id, role=None, powers=["memory.read", "web.provider_connect"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_member_plain["id"],
+    kind={"Delegate": {"ends": 7_100_000}},
+)
+d_member_only_unproven = _mk_grant(
+    "01" + "d2" * 32, agt_id, role=None, powers=["web.provider_connect"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_member_plain["id"],
+    kind={"Delegate": {"ends": 7_200_000}},
+)
+d_guest_web_fetch = _mk_grant(
+    "01" + "d3" * 32, agt_id, role=None, powers=["memory.read", "web.fetch"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_guest_plain["id"],
+    kind={"Delegate": {"ends": 7_300_000}},
+)
+d_delegate_web_fetch = _mk_grant(
+    "01" + "d4" * 32, agt_id, role=None, powers=["memory.read", "web.fetch"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_delegate_plain["id"],
+    kind={"Delegate": {"ends": 7_400_000}},
+)
+d_admin_talk_post = _mk_grant(
+    "01" + "d5" * 32, agt_id, role=None, powers=["memory.read", "talk.turn.post"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_admin_plain["id"],
+    kind={"Delegate": {"ends": 7_500_000}},
+)
+d_admin_proven_talk_post = _mk_grant(
+    "01" + "d6" * 32, agt_id, role=None, powers=["memory.read", "talk.turn.post", "web.provider_connect"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_admin_explicit_talk["id"],
+    kind={"Delegate": {"ends": 7_600_000}},
+)
+d_same_role_strips_unproven = _mk_grant(
+    "01" + "d7" * 32, agt_id, role="member", powers=["web.provider_connect"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_member_plain["id"],
+    kind={"Delegate": {"ends": 7_700_000}},
+)
+
+# Regression 2: Delegate role="member" under parent role="delegate" must flatten role to None.
+d_delegate_to_member = _mk_grant(
+    "01" + "e1" * 32, agt_id, role="member", powers=[],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_delegate_plain["id"],
+    kind={"Delegate": {"ends": 8_100_000}},
+)
+d_delegate_to_member_extra = _mk_grant(
+    "01" + "e2" * 32, agt_id, role="member", powers=["web.fetch"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_delegate_plain["id"],
+    kind={"Delegate": {"ends": 8_200_000}},
+)
+
+# Regression 3: Delegate role="admin" under parent role="member" + explicit core powers
+# ["memory.delete", "grant.give", "grant.role.assign"] must flatten role to None.
+p_member_plus_core = _mk_grant(
+    "01" + "c6" * 32, adm_id, role="member",
+    powers=["memory.delete", "grant.give", "grant.role.assign"],
+    reach="Vault", giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+)
+d_member_plus_to_admin = _mk_grant(
+    "01" + "e3" * 32, agt_id, role="admin", powers=[],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_member_plus_core["id"],
+    kind={"Delegate": {"ends": 8_300_000}},
+)
+d_member_plus_to_admin_extra = _mk_grant(
+    "01" + "e4" * 32, agt_id, role="admin", powers=["web.provider_connect"],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_member_plus_core["id"],
+    kind={"Delegate": {"ends": 8_400_000}},
+)
+
+# Multi-hop & narrowed-parent same-role regressions:
+p_mid_member_under_delegate = _mk_grant(
+    "01" + "c7" * 32, adm_id, role="member", powers=[],
+    reach="Vault", giver_id=adm_id, parent_id=p_delegate_plain["id"],
+    kind={"Delegate": {"ends": 9_500_000}},
+)
+d_multihop_member = _mk_grant(
+    "01" + "e5" * 32, agt_id, role="member", powers=[],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_mid_member_under_delegate["id"],
+    kind={"Delegate": {"ends": 8_500_000}},
+)
+p_member_narrowed_pack = _mk_grant(
+    "01" + "c8" * 32, adm_id, role="member", powers=[],
+    reach="Vault", giver_id=o_id, parent_id=o_gid, kind="Ordinary",
+    narrowings=[{"at": {"At": p_old}, "removes": ["talk.turn.post"]}],
+)
+d_narrowed_same_role = _mk_grant(
+    "01" + "e6" * 32, agt_id, role="member", powers=[],
+    reach={"At": p_old}, giver_id=adm_id, parent_id=p_member_narrowed_pack["id"],
+    kind={"Delegate": {"ends": 8_600_000}},
+)
+
+fv_reg = FakeVault(
+    o_id,
+    o_gid,
+    [
+        (owner_root, "Standing"),
+        (p_member_plain, "Standing"),
+        (p_guest_plain, "Standing"),
+        (p_delegate_plain, "Standing"),
+        (p_admin_plain, "Standing"),
+        (p_admin_explicit_talk, "Standing"),
+        (p_member_plus_core, "Standing"),
+        (p_mid_member_under_delegate, "Standing"),
+        (p_member_narrowed_pack, "Standing"),
+        (d_member_web_connect, "Standing"),
+        (d_member_only_unproven, "Standing"),
+        (d_guest_web_fetch, "Standing"),
+        (d_delegate_web_fetch, "Standing"),
+        (d_admin_talk_post, "Standing"),
+        (d_admin_proven_talk_post, "Standing"),
+        (d_same_role_strips_unproven, "Standing"),
+        (d_delegate_to_member, "Standing"),
+        (d_delegate_to_member_extra, "Standing"),
+        (d_member_plus_to_admin, "Standing"),
+        (d_member_plus_to_admin_extra, "Standing"),
+        (d_multihop_member, "Standing"),
+        (d_narrowed_same_role, "Standing"),
+    ],
+)
+reg_map = rehome_grants.copy_grants(fv_reg.call, o_id, [agt_id], p_old, p_new)
+reg_by_id = {g["id"]: g for g, _ in fv_reg.grants}
+
+assert d_member_only_unproven["id"] not in reg_map, (
+    "Delegate holding only unproven pack power under member parent must be skipped"
+)
+expected_reg_ids = {
+    d_member_web_connect["id"],
+    d_guest_web_fetch["id"],
+    d_delegate_web_fetch["id"],
+    d_admin_talk_post["id"],
+    d_admin_proven_talk_post["id"],
+    d_same_role_strips_unproven["id"],
+    d_delegate_to_member["id"],
+    d_delegate_to_member_extra["id"],
+    d_member_plus_to_admin["id"],
+    d_member_plus_to_admin_extra["id"],
+    d_multihop_member["id"],
+    d_narrowed_same_role["id"],
+}
+assert set(reg_map.keys()) == expected_reg_ids, f"unexpected reg_map keys: {set(reg_map.keys())}"
+
+for gid, label in [
+    (d_member_web_connect["id"], "web.provider_connect under member"),
+    (d_guest_web_fetch["id"], "web.fetch under guest"),
+    (d_delegate_web_fetch["id"], "web.fetch under delegate"),
+    (d_admin_talk_post["id"], "talk.turn.post under admin(powers=[])"),
+]:
+    g_out = reg_by_id[reg_map[gid]]
+    assert g_out["role"] is None, f"{label}: unexpected role {g_out['role']}"
+    assert g_out["powers"] == ["memory.read"], f"{label}: leaked unproven pack power {g_out['powers']}"
+
+g_proven = reg_by_id[reg_map[d_admin_proven_talk_post["id"]]]
+assert g_proven["role"] is None
+assert g_proven["powers"] == ["memory.read", "talk.turn.post"], (
+    f"proven explicit pack power on parent should pass while unproven drops: {g_proven['powers']}"
+)
+
+g_same_role = reg_by_id[reg_map[d_same_role_strips_unproven["id"]]]
+assert g_same_role["role"] == "member", f"un-narrowed same-role delegate should keep role: {g_same_role}"
+assert g_same_role["powers"] == [], f"unproven pack power must drop on same-role delegate: {g_same_role['powers']}"
+
+for gid, label in [
+    (d_delegate_to_member["id"], "delegate->member"),
+    (d_delegate_to_member_extra["id"], "delegate->member+web.fetch"),
+    (d_multihop_member["id"], "delegate->member->member multihop"),
+    (d_narrowed_same_role["id"], "narrowed member->member"),
+]:
+    g_out = reg_by_id[reg_map[gid]]
+    assert g_out["role"] is None, f"{label}: must flatten role to None, got {g_out['role']}"
+    assert g_out["powers"] == ["memory.read", "memory.write"], f"{label}: got {g_out['powers']}"
+
+for gid, label in [
+    (d_member_plus_to_admin["id"], "member+core->admin"),
+    (d_member_plus_to_admin_extra["id"], "member+core->admin+web.provider_connect"),
+]:
+    g_out = reg_by_id[reg_map[gid]]
+    assert g_out["role"] is None, f"{label}: must flatten role to None, got {g_out['role']}"
+    assert g_out["powers"] == [
+        "grant.give",
+        "grant.role.assign",
+        "memory.delete",
+        "memory.read",
+        "memory.write",
+    ], f"{label}: got {g_out['powers']}"
+
+# Randomized property suite (200 trials): fail-closed soundness (never wider under any pack
+# RolePreset model), exact role/power/expiry/maxima matching, multiplicity, and idempotency!
 rng = random.Random(20261222)
-ALL_POWERS = ["memory.read", "memory.write", "memory.delete", "talk.wake.read", "talk.wake.take"]
+ALL_POWERS = [
+    "memory.read",
+    "memory.write",
+    "memory.delete",
+    "grant.give",
+    "grant.role.assign",
+    "talk.wake.read",
+    "talk.wake.take",
+    "talk.turn.post",
+    "web.fetch",
+    "web.search",
+    "web.provider_connect",
+]
+NON_OWNER_ROLES = ["guest", "delegate", "member", "admin"]
 HOLDERS = ["01" + f"{i:064x}" for i in range(10, 14)]
+PACK_PRESET_MODELS = [
+    {},
+    {
+        "admin": {"web.provider_connect", "web.fetch", "web.search", "talk.turn.post"},
+        "member": {"web.fetch", "web.search", "talk.turn.post"},
+        "delegate": set(),
+        "guest": set(),
+    },
+    {
+        "admin": {"preset.admin_only"},
+        "member": {"preset.member_only"},
+        "delegate": {"preset.delegate_only"},
+        "guest": {"preset.guest_only"},
+    },
+]
 
 
-def live_powers_at_old(grant: dict, entries_by_id: dict) -> set[str]:
-    removed = set()
+def _oracle_parse_kind(kind):
+    if kind == "Ordinary":
+        return ("Ordinary", None, False, False)
+    (variant, body), = kind.items()
+    if variant == "OrdinaryEnding":
+        end = None if body["end"] == "Never" else body["end"]["At"]
+        return ("OrdinaryEnding", end, False, False)
+    if variant == "Delegate":
+        return ("Delegate", body["ends"], True, False)
+    if variant == "DelegateEnding":
+        end = None if body["end"] == "Never" else body["end"]["At"]
+        return ("DelegateEnding", end, True, False)
+    if variant == "Proposal":
+        end = None if body["end"] == "Never" else body["end"]["At"]
+        return ("Proposal", end, False, True)
+    raise AssertionError(f"unexpected kind {kind!r}")
+
+
+def _oracle_build_kind(family: str, end_ms: int | None):
+    if family == "Ordinary":
+        return {"OrdinaryEnding": {"end": {"At": end_ms}}} if end_ms is not None else "Ordinary"
+    if family == "OrdinaryEnding":
+        return {"OrdinaryEnding": {"end": {"At": end_ms} if end_ms is not None else "Never"}}
+    if family == "Delegate":
+        return {"Delegate": {"ends": end_ms}}
+    if family == "DelegateEnding":
+        return {"DelegateEnding": {"end": {"At": end_ms} if end_ms is not None else "Never"}}
+    if family == "Proposal":
+        return {"Proposal": {"end": {"At": end_ms} if end_ms is not None else "Never"}}
+    raise AssertionError(f"unexpected family {family!r}")
+
+
+def _oracle_removed(grant: dict) -> set[str]:
+    removed: set[str] = set()
     for n in grant["narrowings"]:
         if n["at"] == "Vault" or n["at"] == {"At": p_old}:
             removed.update(n["removes"])
+    return removed
+
+
+def _oracle_min_end(a: int | None, b: int | None) -> int | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return a if a <= b else b
+
+
+def oracle_fail_closed(grant: dict, entries_by_id: dict):
+    # Fail-closed oracle: returns (exp_role, exp_core_powers, exp_kind, exp_maxima) or None.
+    family, eff_end, is_delegate, _ = _oracle_parse_kind(grant["kind"])
+    own_removed = _oracle_removed(grant)
+    role_preserved = grant["role"] if not own_removed else None
     base = set(grant["powers"])
     if grant["role"] is not None:
         base |= set(ROLE_TABLE[grant["role"]])
+    core_powers = base - own_removed
+    eff_maxima = dict(grant["line_maxima"])
+
+    if is_delegate:
+        pid = grant["parent"]
+        seen = {grant["id"]}
+        depth = 0
+        while pid is not None:
+            if depth >= 8 or pid in seen or pid not in entries_by_id:
+                return None
+            seen.add(pid)
+            pg, pst = entries_by_id[pid]
+            if pst != "Standing":
+                return None
+            _, p_end, p_is_del, p_is_prop = _oracle_parse_kind(pg["kind"])
+            if p_is_prop or pg["reach"] not in ("Vault", {"At": p_old}):
+                return None
+            if pg["role"] == "owner" and pg["reach"] == "Vault" and pg["kind"] == "Ordinary":
+                break
+            eff_end = _oracle_min_end(eff_end, p_end)
+            for lk, lv in pg["line_maxima"].items():
+                eff_maxima[lk] = min(eff_maxima[lk], lv) if lk in eff_maxima else lv
+            p_removed = _oracle_removed(pg)
+            p_base = set(pg["powers"])
+            if pg["role"] is not None:
+                p_base |= set(ROLE_TABLE[pg["role"]])
+            p_core = p_base - p_removed
+            core_powers &= p_core
+            if p_removed or pg["role"] != role_preserved:
+                role_preserved = None
+            if p_is_del:
+                pid = pg["parent"]
+                depth += 1
+            else:
+                break
+
+    if role_preserved is None and not core_powers:
+        return None
+    return (role_preserved, core_powers, _oracle_build_kind(family, eff_end), eff_maxima)
+
+
+def live_powers_under_presets(
+    grant: dict, entries_by_id: dict, presets: dict[str, set[str]], depth: int = 0
+) -> set[str] | None:
+    # Exact Gate semantics at At(old) for arbitrary pack RolePreset map (None = universal owner).
+    if grant["role"] == "owner" and grant["reach"] == "Vault" and grant["kind"] == "Ordinary":
+        return None
+    removed = _oracle_removed(grant)
+    base = set(grant["powers"])
+    if grant["role"] is not None:
+        base |= set(ROLE_TABLE[grant["role"]]) | set(presets.get(grant["role"], ()))
     eff = base - removed
-    if isinstance(grant["kind"], dict) and ("Delegate" in grant["kind"] or "DelegateEnding" in grant["kind"]):
+    _, _, is_delegate, _ = _oracle_parse_kind(grant["kind"])
+    if is_delegate:
+        if depth >= 8:
+            return set()
         pid = grant["parent"]
         if pid not in entries_by_id or entries_by_id[pid][1] != "Standing":
             return set()
         pg = entries_by_id[pid][0]
-        if pg["role"] != "owner":
-            eff &= live_powers_at_old(pg, entries_by_id)
+        _, _, _, p_is_prop = _oracle_parse_kind(pg["kind"])
+        if p_is_prop or pg["reach"] not in ("Vault", {"At": p_old}):
+            return set()
+        p_eff = live_powers_under_presets(pg, entries_by_id, presets, depth + 1)
+        if p_eff is not None:
+            eff &= p_eff
     return eff
 
 
 for trial in range(200):
     grants = [(owner_root, "Standing")]
     selected = rng.sample(HOLDERS, rng.randint(1, 3))
+
+    # Build 2..3 non-owner potential parent Grants (including occasional multi-hop Delegates).
+    parent_pool = [owner_root]
+    for pk in range(rng.randint(2, 3)):
+        p_role = rng.choice([None, *NON_OWNER_ROLES])
+        p_powers = sorted(rng.sample(ALL_POWERS, rng.randint(0 if p_role else 1, 3)))
+        p_reach = rng.choice(["Vault", {"At": p_old}, {"At": p_old}, {"At": p_other}])
+        p_state = rng.choice(["Standing", "Standing", "Standing", "Ended"])
+        p_kind_choice = rng.choice(["Ordinary", "OrdinaryEnding", "Delegate"])
+        if p_kind_choice == "Ordinary":
+            p_kind = "Ordinary"
+            p_parent = owner_root
+        elif p_kind_choice == "OrdinaryEnding":
+            p_kind = {"OrdinaryEnding": {"end": rng.choice(["Never", {"At": 10_000 + rng.randint(1, 5000)}])}}
+            p_parent = owner_root
+        else:
+            p_kind = {"Delegate": {"ends": 10_000 + rng.randint(1, 5000)}}
+            p_parent = rng.choice(parent_pool)
+        p_narrowings = []
+        if rng.random() < 0.35:
+            p_narrowings.append(
+                {
+                    "at": rng.choice(["Vault", {"At": p_old}, {"At": p_other}]),
+                    "removes": sorted(rng.sample(ALL_POWERS, rng.randint(1, 2))),
+                }
+            )
+        p_maxima = {}
+        if rng.random() < 0.3:
+            p_maxima[line_a] = rng.choice([25, 100, 400])
+        pg = {
+            "id": f"01{trial:016x}{pk + 1000:048x}",
+            "holder": {"kind": "Person", "id": adm_id},
+            "role": p_role,
+            "powers": p_powers,
+            "reach": p_reach,
+            "giver": {"Person": p_parent["holder"]["id"]},
+            "parent": p_parent["id"],
+            "kind": p_kind,
+            "line_maxima": p_maxima,
+            "narrowings": p_narrowings,
+        }
+        grants.append((pg, p_state))
+        parent_pool.append(pg)
+
     for k in range(rng.randint(1, 8)):
         h = rng.choice(HOLDERS)
         reach = rng.choice([{"At": p_old}, {"At": p_old}, {"At": p_other}, "Vault"])
         state = rng.choice(["Standing", "Standing", "Standing", "Ended"])
-        kind_choice = rng.choice(["Ordinary", "OrdinaryEnding", "Delegate", "Proposal"])
+        kind_choice = rng.choice(["Ordinary", "OrdinaryEnding", "Delegate", "Delegate", "DelegateEnding", "Proposal"])
         if kind_choice == "Proposal":
             role = None
             powers = sorted(rng.sample(ALL_POWERS, rng.randint(1, 3)))
             kind = {"Proposal": {"end": rng.choice(["Never", {"At": 10_000 + rng.randint(1, 5000)}])}}
+            parent_g = owner_root
         else:
-            role = rng.choice([None, None, "member", "guest"])
+            role = rng.choice([None, None, *NON_OWNER_ROLES])
             powers = sorted(rng.sample(ALL_POWERS, rng.randint(0 if role else 1, 3)))
             if kind_choice == "Ordinary":
                 kind = "Ordinary"
+                parent_g = owner_root
             elif kind_choice == "OrdinaryEnding":
                 kind = {"OrdinaryEnding": {"end": rng.choice(["Never", {"At": 10_000 + rng.randint(1, 5000)}])}}
-            else:
+                parent_g = owner_root
+            elif kind_choice == "Delegate":
                 kind = {"Delegate": {"ends": 10_000 + rng.randint(1, 5000)}}
+                parent_g = rng.choice(parent_pool[1:]) if rng.random() < 0.75 else owner_root
+            else:
+                kind = {"DelegateEnding": {"end": rng.choice(["Never", {"At": 10_000 + rng.randint(1, 5000)}])}}
+                parent_g = rng.choice(parent_pool[1:]) if rng.random() < 0.75 else owner_root
         narrowings = []
         if rng.random() < 0.35:
             narrowings.append(
@@ -1072,8 +1493,8 @@ for trial in range(200):
             "role": role,
             "powers": powers,
             "reach": reach,
-            "giver": {"Person": o_id},
-            "parent": o_gid,
+            "giver": {"Person": parent_g["holder"]["id"]},
+            "parent": parent_g["id"],
             "kind": kind,
             "line_maxima": maxima,
             "narrowings": narrowings,
@@ -1091,26 +1512,39 @@ for trial in range(200):
     assert set(m1.values()) == set(m2.values())
 
     by_id_t = {g["id"]: (g, s) for g, s in fv_t.grants}
-    expected = [
-        g
-        for g, s in grants
-        if s == "Standing"
-        and g["holder"]["id"] in selected
-        and g["reach"] == {"At": p_old}
-        and live_powers_at_old(g, by_id_t)
-    ]
-    assert set(m1.keys()) == {g["id"] for g in expected}, f"trial {trial} keys mismatch"
+    expected_plans = {}
+    for g, s in grants:
+        if s == "Standing" and g["holder"]["id"] in selected and g["reach"] == {"At": p_old}:
+            plan = oracle_fail_closed(g, by_id_t)
+            if plan is not None:
+                expected_plans[g["id"]] = (g, plan)
+
+    assert set(m1.keys()) == set(expected_plans.keys()), f"trial {trial} keys mismatch"
     assert len(set(m1.values())) == len(m1)
-    for src in expected:
-        dst, dst_st = by_id_t[m1[src["id"]]]
+    for src_id, (src, (exp_role, exp_core, exp_kind, exp_maxima)) in expected_plans.items():
+        dst, dst_st = by_id_t[m1[src_id]]
         assert dst_st == "Standing" and dst["reach"] == {"At": p_new}
         assert dst["holder"] == src["holder"]
-        src_live = live_powers_at_old(src, by_id_t)
-        dst_live = set(dst["powers"]) | (set(ROLE_TABLE[dst["role"]]) if dst["role"] else set())
-        assert dst_live.issubset(src_live), f"trial {trial}: widened {dst_live} > {src_live}"
-        assert dst_live == src_live, f"trial {trial}: mismatch {dst_live} != {src_live}"
-        assert dst["line_maxima"] == src["line_maxima"]
-        assert dst["kind"] == src["kind"]
+        assert dst["role"] == exp_role, f"trial {trial}: role {dst['role']!r} != {exp_role!r}"
+        assert set(dst["powers"]).issubset(exp_core), (
+            f"trial {trial}: unproven explicit power in {dst['powers']} vs {exp_core}"
+        )
+        dst_core = set(dst["powers"]) | (set(ROLE_TABLE[dst["role"]]) if dst["role"] else set())
+        assert dst_core.issubset(exp_core), f"trial {trial}: widened {dst_core} > {exp_core}"
+        assert dst_core == exp_core, f"trial {trial}: mismatch {dst_core} != {exp_core}"
+        for presets in PACK_PRESET_MODELS:
+            src_full = live_powers_under_presets(src, by_id_t, presets)
+            assert src_full is not None
+            dst_full = set(dst["powers"]) | (
+                (set(ROLE_TABLE[dst["role"]]) | set(presets.get(dst["role"], ())))
+                if dst["role"]
+                else set()
+            )
+            assert dst_full.issubset(src_full), (
+                f"trial {trial}: widened under pack presets {presets!r}: {dst_full} > {src_full}"
+            )
+        assert dst["line_maxima"] == exp_maxima, f"trial {trial}: maxima {dst['line_maxima']} != {exp_maxima}"
+        assert dst["kind"] == exp_kind, f"trial {trial}: kind {dst['kind']} != {exp_kind}"
 
 print("phase 4 green: narrowings, delegation bounds, setting expiry, root rejection and 200 property trials verified")
 PY

@@ -493,7 +493,6 @@ class _VaultContext:
             if s == "Standing" and _is_owner_grant(g)
         }
         self._role_table: dict[str, set[str]] | None = None
-        self._all_core_powers: set[str] | None = None
         self._person_default_ends: bool | None = None
         self._old_ancestors: list[dict[str, Any]] | None = None
 
@@ -501,15 +500,7 @@ class _VaultContext:
         if self._role_table is None:
             out = self.call(self.owner, "setting.read", None, _ROLE_SCOPE_KEY)
             self._role_table = _parse_role_table(out)
-            self._all_core_powers = (
-                set().union(*self._role_table.values()) if self._role_table else set()
-            )
         return self._role_table
-
-    def all_core_powers(self) -> set[str]:
-        self.role_table()
-        assert self._all_core_powers is not None
-        return self._all_core_powers
 
     def person_default_ends(self) -> bool:
         if self._person_default_ends is None:
@@ -611,9 +602,6 @@ class _VaultContext:
         raw_maxima = grant.get("line_maxima") or {}
         eff_maxima: dict[str, int] = {str(k): int(v) for k, v in raw_maxima.items()}
 
-        if not _giver_is_owner(grant.get("giver"), self.owner_persons):
-            eff_powers = {p for p in eff_powers if not p.startswith(_SETTING_KEY_PREFIX)}
-
         if is_delegate:
             parent_id = grant.get("parent")
             if not isinstance(parent_id, str) or not parent_id:
@@ -676,17 +664,13 @@ class _VaultContext:
                         else:
                             eff_powers = eff_powers & p_exact
                     else:
+                        # Fail closed for non-owner role parents: allow only powers proven in
+                        # grant.role_scope[p_role] or parent.powers minus parent narrowings,
+                        # and preserve eff_role only when unchanged and un-narrowed.
                         p_core = (set(table[p_role]) | p_own_powers) - p_removed
-                        all_core = self.all_core_powers()
 
                         def _parent_allows(power: str) -> bool:
-                            if power in p_removed:
-                                return False
-                            if power in p_core:
-                                return True
-                            # Pack preset power (not a core power in grant.role_scope)
-                            # remains allowed unless narrowed away on the parent.
-                            return power not in all_core
+                            return power in p_core
 
                         if eff_role is not None:
                             if eff_role not in table:
@@ -694,7 +678,7 @@ class _VaultContext:
                                     f"cannot evaluate Delegate role {eff_role!r} of Grant {grant['id']}"
                                 )
                             r_powers = set(table[eff_role])
-                            if not p_removed and (p_role == eff_role or r_powers.issubset(p_core)):
+                            if not p_removed and p_role == eff_role:
                                 eff_powers = {p for p in eff_powers if _parent_allows(p)}
                             else:
                                 eff_powers = {
@@ -711,6 +695,9 @@ class _VaultContext:
                     depth += 1
                 else:
                     break
+
+        if not _giver_is_owner(grant.get("giver"), self.owner_persons):
+            eff_powers = {p for p in eff_powers if not p.startswith(_SETTING_KEY_PREFIX)}
 
         if eff_role is None and not eff_powers:
             return None
