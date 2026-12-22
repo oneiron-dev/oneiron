@@ -1,5 +1,7 @@
 //! The declaration of the import pack: data only; the core installs, pins and judges by it.
 
+mod source_level;
+
 use crate::forms::names as form;
 use crate::{EFFECT_IMPORT_ROWS, JOB_RESCAN, PACK, keys, kinds, port, receipts, verbs, words};
 use core_pack_api::base::register::Name;
@@ -282,6 +284,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         owner_open_decl(&verbs::RUN),
         owner_open_decl(&verbs::BATCH_UNDO),
         owner_open_decl(&verbs::PLAN),
+        source_level::decl(),
     ]
 }
 

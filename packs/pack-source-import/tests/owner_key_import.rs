@@ -11,7 +11,9 @@ use core_grant::{GrantId, GrantKind, GrantState, Holder, HolderKind, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{owner_open_key, owner_open_setting_basis, powers, roles};
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueType};
+use core_pack_api::decls::setting::{
+    CompareRule, KeyDecl, PlaceKind, SetBy, Sync, Value, ValueType,
+};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, Shape, View};
 use core_pack_api::{
@@ -319,7 +321,29 @@ impl CompiledBody for ShelfFiller {
 }
 
 fn check_declaration() {
-    let d = declaration();
+    let mut d = declaration();
+    assert_eq!(d.keys.len(), 10);
+    // The tenth key is the level of an attached source (row trust-import-and-harness): judged here by its whole
+    // declaration and taken out, so that every line below judges the nine others as it did before.
+    let level = d
+        .keys
+        .iter()
+        .position(|k| k.name.as_str() == "import.source.level");
+    let level = d
+        .keys
+        .remove(level.expect("the level of a source is declared"));
+    let standard = Value::Name(Name::new("standard"));
+    let expected_level = KeyDecl::new(
+        level.name.clone(),
+        standard.clone(),
+        standard,
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Row])
+    .rows_of(&[kinds::SOURCE])
+    .sync(Sync::Install);
+    assert_eq!(level, expected_level);
+    assert_eq!(level.set_by, SetBy::Normal);
     let original = [
         keys::RESCAN_EVERY,
         keys::PARSE_BOUNDS,

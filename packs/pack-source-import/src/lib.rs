@@ -87,6 +87,9 @@ pub mod keys {
     /// Whether a tool call found in an imported history lands as an inert row (`import.found_call`). Off, the
     /// default, the calls are counted in the run's answer and no row of them is written.
     pub const TOOLS_LAND: Name = Name::new("import.tools.land");
+    /// How far what one attached source brings is trusted, `standard` until it is set: one value at the row of each
+    /// source ([`super::kinds::SOURCE`]), and none that covers two.
+    pub const SOURCE_LEVEL: Name = Name::new("import.source.level");
 }
 
 /// The job that rescans every standing source another pack fills: new lands, changed supersedes, gone retracts.
