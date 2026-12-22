@@ -10,6 +10,37 @@
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
 
+## What the row `resolve-person-fix-hold-2` changed
+- A PERSON'S ANSWER STANDS OVER THE KEY FOR A NAME THAT GOES BACK TO IT (`rungs::took_out`, `rungs::Stored`,
+  `rungs::decide_mentions_with_stored`). "Robin Vale now goes by Robin Marsh", with "Robin Vale" settled as not A:
+  "Robin Marsh" takes that answer though the key finds A by it, in a read before any tick as in the link the entry that
+  hears writes. A name keeps its own hits only where the answer took none of them out. An "apart" took out everyone it
+  does not leave; a choice among candidates, the others; a confirm or "someone new", nobody (a pair is no merge). One
+  hit taken out makes all of them give way: a name with two hits is not made known as the second by inference. The
+  tagger names the NEAREST earlier mention, so the answer is handed on by every mention that took its link from there;
+  and it reaches a name from an earlier turn by a context link.
+- THE TAKE-BACK OF A CONFIRM ASKS OF EACH LINK WHAT IT STANDS ON (`verbs::TakeBack`). A link taken from another mention
+  (a pronoun, a name the key misses) shares the fate of that mention's link, followed back as far as it goes, into
+  earlier turns too: "it" stays with "Crag" when the confirm of "Ridge" is taken back, and goes back with "Ridge" where
+  it stood on that. Before, a pronoun gave no row's id and counted as the row's. Where what it stood on is not told (its
+  reading is not shown; the mention it goes back to has no link that names the entity; two turns go back to each other)
+  the link is left UNSURE with its binding, and not sent to a row it may not be of.
+- THE KEY'S RULE IS ASKED BY THE LABEL OF THE MENTION WEIGHED (`rungs::finds`, one question for the lookup and the
+  take-back), not by the label of the row. Where the label map gives `place` and `person` one kind, their mentions of a
+  name share one provisional row but not one rule: a person "Ridge" that is R's by an alias stays on R when the confirm
+  of a place "Ridge" is taken back, and a place "Ridge" goes back, also where the confirm was a person's.
+- A TAKE-BACK READS A TURN ONCE (`verbs::TurnsRead`), however many links it holds; the answered mention's turn is one of
+  the 256, for its reading gives the label map. Where the key finds the entity by the row's name under every label of
+  the kind (`rungs::finds_under_every_label`) no link the key made has its turn read, as before.
+- THE LAW'S HOME IS A PROPERTY: `a_persons_answer_stands_over_the_key_for_every_mention_that_goes_back_to_it` (any
+  answers and take-backs, then any chain of mentions, in the turn and from an earlier one, before a tick and after),
+  and `the_key_finds_by_the_rule_of_the_mentions_own_label_and_under_every_label_means_under_each` over every map of
+  three labels. The take-back is held by the tests `undo_...` of `tests/former_person_name.rs`.
+- OPEN: an answer is not followed THROUGH a mention of an earlier turn that itself took it from another ("Robin Vale",
+  answered, and "he" in one turn; "Robin Marsh" in the next, going back to "he"): the name keeps its own hits. It would
+  take a `tag.read` of every turn on the way, each time a turn is heard. And, older than this row, a link stored before
+  the mention it goes back to was answered stays as it is until its observation is heard again.
+
 ## What the row `resolve-person-fix-hold-defects` changed
 - VISIBLE STORED/SETTLED BINDINGS ARE INHERITED BEFORE DECIDING DEPENDENT MENTIONS (`rungs::owed`,
   `rungs::decide_mentions_with_stored`, `lookup::decide_turn`, `lookup::hear`, `verbs::read`). `resolve.read` passes
@@ -93,7 +124,8 @@
 - THE TAKE-BACK OF A CONFIRM CLOSES THE SEND. `resolve.unsettle` clears the row and sets back to the provisional id
   every link that names the entity AND whose own mention gives this row's id (read from the link's own observation;
   an observation not shown counts as this row's), unless the entity is of the row's kind and goes by the row's name,
-  by its label or an alias (then the key finds it by itself). So a "Bobby" confirmed as a person who does not go by
+  by its label or an alias (then the key finds it by itself; by the rule of which label, and what becomes of a link taken
+  from another mention: the row `resolve-person-fix-hold-2` above). So a "Bobby" confirmed as a person who does not go by
   it, taken back, leaves no later "Bobby" settled, and a mention of the person's own name stays known.
 - A LINK WITH NO CANDIDATE LEFT TAKES AN ANSWER: nothing found, a role phrase of a turn with no author, an entity
   that is gone, an "apart" of the only one. "Someone new" makes the provisional row from the mention's OWN
@@ -273,7 +305,8 @@ settled (above); the stored row is the core's to take.
   "the other links of this name" one range read, but a link is also read by its mention in every verb, so that needs
   a second table or the core's read by a field's value (G11). It did not fit the second mend run.
 - A COST, bounded in the third mend run: the take-back of a settle that named an entity on a provisional row calls
-  `tag.read` once for each OTHER link that names that entity and could be the row's, at most 256 times.
+  `tag.read` once for each TURN of the other links that name that entity and could be the row's, of the mentions they go
+  back to and of the answered one, at most 256 times.
 - NOT PROVED BY A TEST (built, read, not run through a door): the second page of the links (a test needs 100,001
   links); the refusal `resolve.observation_unreadable` (a test needs a tagger that answers another form).
 - NOT DONE: the take-back of "someone new" does not archive the entity it had put (need ENTRES-N5: an archive passes

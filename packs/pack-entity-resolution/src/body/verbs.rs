@@ -2,16 +2,23 @@
 //! an act for a named person (old `I/act_now.rs`), settle and take back (old `I/settlement.rs`, `I/settle_undo.rs`),
 //! and the late pass (old `I/recheck.rs`).
 
-use super::lookup::{mentions_of, provisional_row, tag_read};
+use super::lookup::{
+    TagRead, antecedent_of, as_shown, mentions_of, position, provisional_row, tag_read,
+};
 use super::{ResolveBody, TURNS_CEILING, confirmed, done, done_as, entity_key, link_of, links_where, shows, writer};
-use crate::forms::{Binding, Choice, Link, LinkState, Need, NeedArgs, NeedOutput, Provisional, ReadArgs, ReadOutput, RecheckOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput};
-use crate::rungs;
+use crate::forms::{
+    Binding, Choice, Link, LinkState, MentionAt, Need, NeedArgs, NeedOutput, Provisional, ReadArgs,
+    ReadOutput, RecheckOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput,
+};
+use crate::rungs::{self, Stored};
 use crate::{keys, kinds, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, WriterClass};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Row, View};
+use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::ControlFlow::{self, Break, Continue};
 
 /// The field of an entity a "someone new" answer put: the kind of thing its mention named (a kind's name, no word
 /// of the talk). By it the entity is chosen for another mention of that kind (a nickname, the name at another place).
@@ -73,19 +80,15 @@ impl ResolveBody {
                     // The stored links first, narrowed to what this reader may read: the rungs run
                     // only when a mention has no link this reader is shown, and any dependent
                     // mention inherits its antecedent's visible served binding.
-                    let served: Vec<Option<Link>> = mentions
+                    let stored: Vec<Option<Stored>> = mentions
                         .iter()
                         .map(|mention| {
                             link_of(view, mention)
                                 .filter(|(row, _)| row.place.is_inside(&cx.place))
-                                .map(|(_, link)| rungs::served(link, reads))
+                                .map(|(_, link)| as_shown(view, core, link))
                         })
                         .collect();
-                    let bindings: Vec<Option<Binding>> = served
-                        .iter()
-                        .map(|link| link.as_ref().map(|link| link.binding.clone()))
-                        .collect();
-                    let decided = if served.iter().all(Option::is_some) {
+                    let decided = if stored.iter().all(Option::is_some) {
                         Vec::new()
                     } else {
                         // A provisional row is its observation's place's own: the turn's place, where the reader is shown it.
@@ -100,17 +103,16 @@ impl ResolveBody {
                             &turn,
                             &observation,
                             &labels,
-                            &bindings,
+                            &stored,
                             &by_name,
                             None,
                         )
                     };
-                    for (index, (mention, served)) in mentions.into_iter().zip(served).enumerate() {
-                        match served {
-                            // The stored link, already narrowed to what this reader may read: an
-                            // entity he is not shown is named nowhere in it, and it is not served
-                            // as settled.
-                            Some(link) => links.push(link),
+                    for (index, (mention, stored)) in mentions.into_iter().zip(stored).enumerate() {
+                        match stored {
+                            // The stored link, narrowed to what this reader may read: an entity he
+                            // is not shown is named nowhere in it, and it is not served as settled.
+                            Some(stored) => links.push(rungs::served(stored.link, reads)),
                             // A link the reader is not shown (it names an entity he does not read): decided again
                             // over what he reads, in the same order of the rungs; nothing is written.
                             None => {
@@ -242,8 +244,9 @@ impl ResolveBody {
     /// `resolve.unsettle`: a settled link is given back the link before the settle, only where it is still the
     /// settled one; a KNOWN link the lookup made is taken back as "not that entity" (`rungs::unsettled`). A settle
     /// that named an entity on the name's provisional row ("someone new", or a confirm) is taken back whole: the row
-    /// names no entity any more, and every link of that name that names the entity goes back to the provisional id,
-    /// so the next mention finds the provisional row and nobody known, and no sender acts for the entity.
+    /// names no entity any more, and every link that named the entity through it (`TakeBack`) goes
+    /// back to the provisional id, so the next mention finds the provisional row and nobody known,
+    /// and no sender acts for the entity.
     pub(super) fn unsettle(&self, cx: &ActContext, view: &dyn View, args: UnsettleArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let (row, link) = link_of(view, &args.mention)
             .filter(|(row, _)| row.place.is_inside(&cx.place))
@@ -261,41 +264,19 @@ impl ResolveBody {
             };
             if let Some((place, provisional)) = named_on_its_row {
                 batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional.clone() })?);
-                // The key finds an entity by itself when its kind is the row's and one of its own names (its label
-                // or an alias) is the row's: a link to it is the key's, not this row's, and stays. Any other entity
-                // (one this pack put, or a person confirmed under a name not their own) is found through the row
-                // alone.
-                let include_aliases =
-                    rungs::matches_aliases(&provisional.label, &provisional.kind);
-                let by_its_own_name = core
-                    .memory()
-                    .read_row(view, &entity_key(entity))
-                    .filter(|found| found.kind.as_str() == provisional.kind)
-                    .and_then(|found| found.read::<EntityBody>())
-                    .is_some_and(|body| {
-                        rungs::matches_name(&body, &provisional.name, include_aliases)
-                    });
-                let back_to = Binding::Provisional(provisional.id);
-                let mut turns_read = 0;
-                for (other_row, other) in links_where(view, &cx.place, |other| other.mention != link.mention && other.binding == link.binding) {
-                    // A link the settle wrote goes back to what it was. A link the lookup made since through the row
-                    // (its own mention gives this row's id; an observation not shown counts as this row's, so that
-                    // no send stays open) names the row again. The link's own fields are asked first: only one that
-                    // could be the row's has its turn read, and at most `TAKE_BACK_TURNS_CEILING` turns are read in
-                    // one act. Past that the link is left UNSURE with its binding: no sender acts on it unasked, it
-                    // is bound to no row it may not be of, and its observation heard again decides it.
-                    let back = if other.before.as_ref().is_some_and(|before| before.binding == back_to) {
-                        rungs::unsettled(&other, cx.at)
-                    } else if by_its_own_name || !rungs::could_be_through_the_row(&other) {
-                        None
-                    } else if turns_read == TAKE_BACK_TURNS_CEILING {
-                        Some(Link { state: LinkState::Unsure, at: cx.at, ..other })
-                    } else {
-                        turns_read += 1;
-                        let the_rows = self.row_anew(cx, view, core, &other, other_row.place)?.is_none_or(|anew| anew.id == provisional.id);
-                        the_rows.then(|| Link { binding: back_to.clone(), rung: Rung::ExactKey, confidence: 0.5, at: cx.at, ..other })
-                    };
-                    if let Some(back) = back {
+                let mut take_back = TakeBack::new(
+                    self,
+                    cx,
+                    view,
+                    core,
+                    (&link, row.place),
+                    &restored,
+                    &provisional,
+                )?;
+                for (other_row, other) in links_where(view, &cx.place, |other| {
+                    other.mention != link.mention && other.binding == link.binding
+                }) {
+                    if let Some(back) = take_back.leaves(other, other_row.place)? {
                         batch = batch.and(self.put_link(cx, view, core, &back, other_row.place)?);
                     }
                 }
@@ -311,5 +292,217 @@ impl ResolveBody {
         let most = cx.settings.get(&keys::RECHECK_TURNS_PER_RUN).and_then(|value| value.as_int()).unwrap_or(1).max(1) as usize;
         let unsure = links_where(view, &cx.place, |link| link.state != LinkState::Settled && !matches!(link.binding, Binding::Known(_))).len().min(most);
         done(&RecheckOutput { read: unsure as u32, ..RecheckOutput::default() }, Batch::new())
+    }
+}
+
+/// What becomes of a link that names the entity when the confirm of another mention is taken back.
+#[derive(Clone)]
+enum Fate {
+    /// It stands without the confirm, and stays as it is.
+    Stays,
+    /// It stood on the confirm, and names what the link it stood on is given back.
+    GoesBack(Binding),
+    /// What it stood on is not told: it is left UNSURE with its binding. No sender acts on it
+    /// unasked, it is bound to no row it may not be of, and its observation heard again decides it.
+    NotTold,
+}
+
+/// One take-back of a confirm, and what it asks of every other link that names the entity: does
+/// that link stand on what is taken back? A link stands on what the lookup made it from. One the
+/// key made stands on its own name: it goes back only where that is the row's name and the key does
+/// not find the entity by it under the label of THAT mention, for another label of the row's kind
+/// may match another way (`rungs::finds`). One taken from the mention it goes back to (a pronoun,
+/// or a name the key misses) stands on that mention's link, and shares its fate. A person's answer
+/// stands by itself.
+struct TakeBack<'a> {
+    body: &'a ResolveBody,
+    cx: &'a ActContext,
+    view: &'a dyn View,
+    core: &'a dyn CoreCalls,
+    /// The link whose answer is taken back, as it stood, and as it is given back.
+    link: &'a Link,
+    restored: &'a Link,
+    /// The provisional row that named the entity.
+    row: &'a Provisional,
+    /// The entity as a row of Memory, where the act is shown it.
+    entity: Option<Row>,
+    /// Whether the key finds the entity by the row's name whatever a mention's label: no link the
+    /// key made is then the row's, and none has its turn read to find out.
+    under_every_label: bool,
+    turns: TurnsRead,
+    /// The fates found so far, by the mention of the link.
+    fates: BTreeMap<MentionAt, Fate>,
+}
+
+impl<'a> TakeBack<'a> {
+    fn new(
+        body: &'a ResolveBody,
+        cx: &'a ActContext,
+        view: &'a dyn View,
+        core: &'a dyn CoreCalls,
+        (link, place): (&'a Link, Place),
+        restored: &'a Link,
+        row: &'a Provisional,
+    ) -> Result<TakeBack<'a>, Refusal> {
+        let named = rungs::entities(&link.binding);
+        let entity = named
+            .first()
+            .and_then(|entity| core.memory().read_row(view, &entity_key(entity)));
+        let mut turns = TurnsRead::default();
+        // The label map in force comes with any reading: here with that of the answered mention.
+        let none = BTreeMap::new();
+        let read = turns.read(core, &link.mention.turn, place)?.flatten();
+        let labels = read.map_or(&none, |(_, _, labels)| labels);
+        let under_every_label = entity.as_ref().is_some_and(|entity| {
+            rungs::finds_under_every_label(entity, labels, &row.kind, &row.name)
+        });
+        Ok(TakeBack {
+            body,
+            cx,
+            view,
+            core,
+            link,
+            restored,
+            row,
+            entity,
+            under_every_label,
+            turns,
+            fates: BTreeMap::new(),
+        })
+    }
+
+    /// Another link that names the entity, as the take-back leaves it. `None`: it stays as it is.
+    fn leaves(&mut self, other: Link, place: Place) -> Result<Option<Link>, Refusal> {
+        let at = self.cx.at;
+        // A link the settle wrote goes back to what it was.
+        if self.settle_wrote(&other) {
+            return Ok(rungs::unsettled(&other, at));
+        }
+        Ok(match self.fate(&other, place)? {
+            Fate::Stays => None,
+            Fate::GoesBack(binding) => {
+                let taken = other.rung == Rung::Context;
+                let confidence = if taken { other.confidence } else { 0.5 };
+                Some(Link {
+                    binding,
+                    confidence,
+                    at,
+                    ..other
+                })
+            }
+            Fate::NotTold => Some(Link {
+                state: LinkState::Unsure,
+                at,
+                ..other
+            }),
+        })
+    }
+
+    fn settle_wrote(&self, other: &Link) -> bool {
+        let row = Binding::Provisional(self.row.id);
+        other
+            .before
+            .as_ref()
+            .is_some_and(|before| before.binding == row)
+    }
+
+    /// Follows a link back to the first one that stands by itself. Every link on the way shares its
+    /// fate and is asked once, however long the way is. Two turns may each be read as going back to
+    /// the other: a link that comes back to itself is not told.
+    fn fate(&mut self, other: &Link, place: Place) -> Result<Fate, Refusal> {
+        let mut way = BTreeSet::new();
+        let mut next = (other.clone(), place);
+        let fate = loop {
+            let (link, place) = &next;
+            if let Some(found) = self.fates.get(&link.mention) {
+                break found.clone();
+            }
+            if !way.insert(link.mention.clone()) {
+                break Fate::NotTold;
+            }
+            match self.step(link, *place)? {
+                Break(fate) => break fate,
+                Continue(antecedent) => next = antecedent,
+            }
+        };
+        let shared = way.into_iter().map(|mention| (mention, fate.clone()));
+        self.fates.extend(shared);
+        Ok(fate)
+    }
+
+    /// One link's fate, or the link of the mention it was taken from.
+    fn step(
+        &mut self,
+        link: &Link,
+        place: Place,
+    ) -> Result<ControlFlow<Fate, (Link, Place)>, Refusal> {
+        let to_the_row = Fate::GoesBack(Binding::Provisional(self.row.id));
+        if self.settle_wrote(link) {
+            return Ok(Break(to_the_row));
+        }
+        // The link's own fields are asked first: only one that could be the row's needs its turn.
+        let by_its_name = link.rung == Rung::ExactKey;
+        if !rungs::could_be_through_the_row(link) || (by_its_name && self.under_every_label) {
+            return Ok(Break(Fate::Stays));
+        }
+        let Some(read) = self.turns.read(self.core, &link.mention.turn, place)? else {
+            return Ok(Break(Fate::NotTold));
+        };
+        // An observation that is not shown, or no longer holds the mention, does not tell the name:
+        // it counts as the row's, so that no send stays open. Nor does it tell which mention a link
+        // was taken from: that one is no likelier the row's than another's, and is left unsure.
+        let Some(read) = read.filter(|read| position(&read.1, &link.mention).is_some()) else {
+            return Ok(Break(if by_its_name {
+                to_the_row
+            } else {
+                Fate::NotTold
+            }));
+        };
+        let (body, cx, view, core) = (self.body, self.cx, self.view, self.core);
+        let own = by_its_name.then(|| body.row_of(cx, view, core, read, link, place));
+        if let Some(own) = own.flatten() {
+            let finds = |entity: &Row| rungs::finds(entity, &own.label, &own.kind, &own.name);
+            let stays = own.id != self.row.id || self.entity.as_ref().is_some_and(finds);
+            return Ok(Break(if stays { Fate::Stays } else { to_the_row }));
+        }
+        let Some(antecedent) = antecedent_of(read, &link.mention) else {
+            return Ok(Break(Fate::NotTold));
+        };
+        if antecedent == self.link.mention {
+            return Ok(Break(Fate::GoesBack(self.restored.binding.clone())));
+        }
+        // The antecedent's link, while it names the entity: another by now does not say what this
+        // one was taken from.
+        let its = link_of(self.view, &antecedent).filter(|(row, its)| {
+            row.place.is_inside(&self.cx.place) && its.binding == link.binding
+        });
+        Ok(its.map_or(Break(Fate::NotTold), |(row, its)| {
+            Continue((its, row.place))
+        }))
+    }
+}
+
+/// The turns one take-back has read, each once, at most `TAKE_BACK_TURNS_CEILING` of them.
+#[derive(Default)]
+struct TurnsRead(BTreeMap<(RowKey, Place), Option<TagRead>>);
+
+impl TurnsRead {
+    /// The reading of a turn as an act at `place` is shown it: `None` past the ceiling, and
+    /// `Some(None)` where no current reading is shown.
+    fn read(
+        &mut self,
+        core: &dyn CoreCalls,
+        turn: &RowKey,
+        place: Place,
+    ) -> Result<Option<Option<&TagRead>>, Refusal> {
+        let asked = (turn.clone(), place);
+        if !self.0.contains_key(&asked) {
+            if self.0.len() == TAKE_BACK_TURNS_CEILING {
+                return Ok(None);
+            }
+            let read = tag_read(core, turn, place)?;
+            self.0.insert(asked.clone(), read);
+        }
+        Ok(self.0.get(&asked).map(Option::as_ref))
     }
 }

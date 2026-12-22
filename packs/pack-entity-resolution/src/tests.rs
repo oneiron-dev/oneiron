@@ -5,11 +5,12 @@ use crate::declaration;
 use crate::forms::{Binding, Choice, Link, LinkState, MentionAt, Rung, link_key, provisional_id, provisional_key};
 use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords, same_name};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{RowKey, key_in_parts};
+use core_pack_api::rows::store::{Row, RowKey, Stamp, key_in_parts};
 use proptest::prelude::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn entity(n: u8) -> EntityId {
     EntityId(Id::of(Purpose::new("resolve.test"), &[&[n]]))
@@ -279,6 +280,284 @@ fn only_a_link_the_key_or_an_antecedent_made_and_no_person_answered_could_be_thr
     assert!(rungs::could_be_through_the_row(&made(Rung::Context, LinkState::Unsure)), "a link taken from an antecedent, marked unsure since");
     assert!(!rungs::could_be_through_the_row(&made(Rung::ExactKey, LinkState::Settled)), "a person's answer is not the lookup's");
     assert!(!rungs::could_be_through_the_row(&made(Rung::Role, LinkState::Suggested)), "another rung did not go through the row");
+}
+
+/// One thing a person answers to a mention.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    /// It is this one of its candidates.
+    ThisOne(usize),
+    /// It is not this one of those it names.
+    NotThatOne(usize),
+    /// It is this entity of its kind: where nobody was found, or nobody is left.
+    Somebody(u8),
+    TakeBack,
+}
+
+fn answer() -> impl Strategy<Value = Answer> {
+    prop_oneof![
+        (0usize..4).prop_map(Answer::ThisOne),
+        (0usize..4).prop_map(Answer::NotThatOne),
+        (0u8..5).prop_map(Answer::Somebody),
+        Just(Answer::TakeBack),
+    ]
+}
+
+/// Of few entities, so that whom the key finds and whom the answers are about often meet.
+fn few(most: usize) -> impl Strategy<Value = Vec<EntityId>> {
+    let some = prop::collection::btree_set(0u8..5, 0..=most);
+    some.prop_map(|some| some.into_iter().map(entity).collect())
+}
+
+/// What the lookup bound a mention to before any answer.
+fn found() -> impl Strategy<Value = Binding> {
+    prop_oneof![
+        few(3).prop_map(rungs::binding_of),
+        Just(Binding::Provisional(entity(90).0)),
+    ]
+}
+
+/// A link after the answers given to it in turn, and everyone the answers that stand took out of
+/// it: told from the answers themselves, not from what the link keeps of them.
+fn answered(found: Binding, answers: &[Answer]) -> (Link, BTreeSet<EntityId>) {
+    let mut now = link(found, Rung::ExactKey, LinkState::Unsure);
+    let (mut out, mut out_before) = (BTreeSet::new(), BTreeSet::new());
+    for answer in answers {
+        let named = rungs::entities(&now.binding);
+        let nth = |of: Vec<EntityId>, pick: usize| of.get(pick % of.len().max(1)).copied();
+        let choice = match *answer {
+            Answer::ThisOne(pick) => nth(rungs::candidates_of(&now), pick).map(Choice::Entity),
+            Answer::NotThatOne(pick) => nth(named.clone(), pick).map(Choice::Apart),
+            Answer::Somebody(n) => named.is_empty().then(|| Choice::Entity(entity(n))),
+            Answer::TakeBack => {
+                let Some(back) = rungs::unsettled(&now, Moment(2)) else {
+                    continue;
+                };
+                // Of a link no person answered, the take-back is itself "not that one".
+                out = match now.state {
+                    LinkState::Settled => std::mem::take(&mut out_before),
+                    LinkState::Suggested | LinkState::Unsure => named.into_iter().collect(),
+                };
+                now = back;
+                continue;
+            }
+        };
+        let Some(choice) = choice else { continue };
+        let of_its_kind = named.is_empty();
+        let next = rungs::settled(&now, &choice, None, of_its_kind, Moment(2)).unwrap();
+        let mut out_now = out.clone();
+        if let Choice::Entity(one) = choice {
+            out_now.extend(named);
+            out_now.remove(&one);
+        } else if let Choice::Apart(one) = choice {
+            out_now.insert(one);
+        }
+        // The same answer given again keeps what the first one kept.
+        if now.state != LinkState::Settled || next.binding != now.binding {
+            out_before = out;
+        }
+        (now, out) = (next, out_now);
+    }
+    (now, out)
+}
+
+/// A mention said after the answered one: which of those before it it goes back to (0 is the
+/// answered one), and whom the key finds by its name (`None`: it is a pronoun).
+type Later = (Option<usize>, Option<Vec<EntityId>>);
+
+fn later() -> impl Strategy<Value = Vec<Later>> {
+    let back = prop::option::weighted(0.9, 0usize..8);
+    let one = (back, prop::option::weighted(0.7, few(2)));
+    prop::collection::vec(one, 1..7).prop_map(|mut said| {
+        for (at, (back, _)) in said.iter_mut().enumerate() {
+            *back = back.map(|back| back % (at + 1));
+        }
+        said
+    })
+}
+
+/// The later mentions as the lookup decides them, where `stored` holds the links some of them
+/// have. `in_turn`: the answered mention is the first of their turn; else it is an earlier turn's.
+fn decided(
+    answered: &Link,
+    later: &[Later],
+    stored: &[Option<Link>],
+    in_turn: bool,
+) -> Vec<rungs::Decision> {
+    let taken = |link: &Link| rungs::Stored {
+        shown: link.binding.clone(),
+        link: link.clone(),
+    };
+    let first = usize::from(in_turn);
+    let antecedent = |(back, _): &Later| Some(((*back)? + first).checked_sub(1)? as u32);
+    let antecedents = std::iter::repeat_n(None, first).chain(later.iter().map(antecedent));
+    let to_the_earlier = |(back, _): &Later| *back == Some(0) && !in_turn;
+    let context: Vec<(u32, Option<rungs::Stored>)> = (0u32..)
+        .zip(later)
+        .filter(|(_, said)| to_the_earlier(said))
+        .map(|(at, _)| (at, Some(taken(answered))))
+        .collect();
+    let bindings: Vec<(u32, Option<Binding>)> = context
+        .iter()
+        .map(|(at, _)| (*at, Some(answered.binding.clone())))
+        .collect();
+    let inherit = rungs::inherited_from(antecedents.collect(), &bindings, &[]);
+    let own = in_turn.then(|| Some(taken(answered)));
+    let stored: Vec<Option<rungs::Stored>> = own
+        .into_iter()
+        .chain(stored.iter().map(|link| link.as_ref().map(taken)))
+        .collect();
+    let names: Vec<Option<usize>> = std::iter::repeat_n(None, first)
+        .chain((0..later.len()).map(|at| later[at].1.as_ref().map(|_| at)))
+        .collect();
+    let keyed = |at: usize| later[at].1.clone().unwrap_or_default();
+    let by_name = |at: usize| match keyed(at) {
+        none if none.is_empty() => {
+            let row = entity(100 + at as u8).0;
+            (Binding::Provisional(row), Rung::Minted, 0.0)
+        }
+        hits => (rungs::binding_of(hits), Rung::ExactKey, 1.0),
+    };
+    let confidences = vec![0.5; names.len()];
+    let mut all = rungs::decide_mentions_with_stored(
+        &inherit,
+        &stored,
+        &context,
+        &names,
+        &confidences,
+        keyed,
+        by_name,
+    );
+    all.split_off(first)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(4_096))]
+
+    /// The law of the row `resolve-person-fix-hold-2`: A PERSON'S ANSWER STANDS OVER THE KEY.
+    /// Whatever was answered to a mention, and however many mentions lie between, no mention that
+    /// goes back to it is anyone the answers took out, also where the key finds that one by its
+    /// name. Where no answer took them out, a name the key finds keeps its own: a pair is no merge.
+    #[test]
+    fn a_persons_answer_stands_over_the_key_for_every_mention_that_goes_back_to_it(
+        found in found(),
+        answers in prop::collection::vec(answer(), 0..5),
+        later in later(),
+        heard in prop::collection::vec(any::<bool>(), 7),
+    ) {
+        let (answered, out) = answered(found, &answers);
+        let first_answer = answered
+            .before
+            .as_ref()
+            .is_some_and(|before| before.state != LinkState::Settled);
+        let names_one = matches!(answered.binding, Binding::Known(_));
+        let decisions = decided(&answered, &later, &[], true);
+        // Which mentions take their link from the answer: the answered one, and on from there.
+        let mut takes = vec![answered.state == LinkState::Settled];
+        for ((back, hits), decision) in later.iter().zip(&decisions) {
+            let behind = back.is_some_and(|back| takes[back]);
+            let took = behind && matches!(decision, Some((_, Rung::Context, _)));
+            takes.push(took);
+            if took {
+                let binding = decision.as_ref().map(|(binding, _, _)| binding);
+                prop_assert_eq!(binding, Some(&answered.binding), "the answer, whole");
+            }
+            if behind {
+                let named = decision.iter().flat_map(|(binding, _, _)| rungs::entities(binding));
+                let mut brought_back = named.filter(|one| out.contains(one));
+                prop_assert_eq!(brought_back.next(), None, "the answers took that one out");
+                let nobody_left = rungs::no_candidate_left(&answered.binding);
+                prop_assert!(took || !nobody_left, "not even another of the name");
+            }
+            let hits = hits.clone().unwrap_or_default();
+            let none_out = first_answer && names_one && !hits.iter().any(|hit| out.contains(hit));
+            if !hits.is_empty() && (!behind || none_out) {
+                let own = Some((rungs::binding_of(hits), Rung::ExactKey, 1.0));
+                prop_assert_eq!(decision, &own, "the key's own hits are kept");
+            }
+        }
+        // An answer in an earlier turn stands as one in the same turn.
+        prop_assert_eq!(&decided(&answered, &later, &[], false), &decisions);
+        // What the entry that hears stored of some of them changes nothing of what a read says.
+        let suggested = |(binding, rung, confidence): (Binding, Rung, f32)| Link {
+            binding,
+            rung,
+            confidence,
+            state: LinkState::Suggested,
+            before: None,
+            ..answered.clone()
+        };
+        let stored: Vec<Option<Link>> = decisions
+            .iter()
+            .zip(&heard)
+            .map(|(decision, heard)| decision.clone().filter(|_| *heard).map(suggested))
+            .collect();
+        for in_turn in [true, false] {
+            let again = decided(&answered, &later, &stored, in_turn);
+            for ((again, first), stored) in again.iter().zip(&decisions).zip(&stored) {
+                match (again, stored) {
+                    (Some((binding, _, _)), Some(link)) => prop_assert_eq!(binding, &link.binding),
+                    _ => prop_assert_eq!(again, first),
+                }
+            }
+        }
+    }
+}
+
+/// Two labels of one kind may match names by two rules. The key finds an entity for a mention by
+/// the rule of the mention's OWN label, and it finds one "under every label" exactly where it does
+/// under each label of the kind. Over every map of three labels to two kinds or none.
+#[test]
+fn the_key_finds_by_the_rule_of_the_mentions_own_label_and_under_every_label_means_under_each() {
+    let kinds = [rungs::PEOPLE_PERSON_KIND, "map.place"];
+    let given = [None, Some(kinds[0]), Some(kinds[1])];
+    let crag = |kind: &str| {
+        let kind = Name::parse(kind).unwrap();
+        let id = entity(7).0;
+        let stamp = Stamp {
+            who: id,
+            when: Moment(1),
+            basis: id,
+            machine: id,
+        };
+        let body = EntityBody::new(kind.clone(), "Crag").with("alias.0", "Ridge");
+        let body = postcard::to_allocvec(&body).unwrap();
+        Row::new(kind, Place::whole_world(id), stamp, body)
+    };
+    for map in 0..27 {
+        let labels: BTreeMap<String, String> = ["person", "place", "role"]
+            .into_iter()
+            .zip([map % 3, map / 3 % 3, map / 9])
+            .filter_map(|(label, kind)| Some((label.to_string(), given[kind]?.to_string())))
+            .collect();
+        for (its_kind, asked) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            let (entity, asked) = (crag(kinds[its_kind]), kinds[asked]);
+            for name in ["Crag", "Ridge", "Peak"] {
+                let of_the_kind = kinds[its_kind] == asked;
+                let by_label = of_the_kind && name == "Crag";
+                let by_either = of_the_kind && name != "Peak";
+                let finds = |label: &str| rungs::finds(&entity, label, asked, name);
+                assert_eq!(finds("person"), by_either, "a person's former name too");
+                let place = if asked == kinds[0] {
+                    by_either
+                } else {
+                    by_label
+                };
+                assert_eq!(finds("place"), place, "another's label alone");
+                let each: Vec<bool> = labels
+                    .iter()
+                    .filter(|(_, kind)| *kind == asked)
+                    .map(|(label, _)| finds(label))
+                    .collect();
+                let under_each = match each.is_empty() {
+                    true => by_label,
+                    false => each.iter().all(|found| *found),
+                };
+                let every = rungs::finds_under_every_label(&entity, &labels, asked, name);
+                assert_eq!(every, under_each, "{labels:?} {asked} {name}");
+            }
+        }
+    }
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

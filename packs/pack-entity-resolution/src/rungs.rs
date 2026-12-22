@@ -6,6 +6,7 @@
 use crate::forms::{Binding, Choice, Earlier, Link, LinkState, Rung};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::memory::{EntityBody, EntityId};
+use core_pack_api::rows::store::Row;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes of the role words file this code reads (a ceiling in code; the file is the pack's own).
@@ -323,6 +324,35 @@ pub fn matches_name(body: &EntityBody, name: &str, include_aliases: bool) -> boo
     }
 }
 
+/// Whether the key finds an entity for a mention: the entity is of the kind the label map gives the
+/// mention's `label`, and goes by its name as the names of THAT label are matched
+/// (`matches_aliases`). Two labels of one kind may match by two rules, so the label asked is always
+/// the mention's own. The lookup and the take-back ask this one question.
+pub fn finds(entity: &Row, label: &str, kind: &str, name: &str) -> bool {
+    entity.kind.as_str() == kind
+        && entity
+            .read::<EntityBody>()
+            .is_some_and(|body| matches_name(&body, name, matches_aliases(label, kind)))
+}
+
+/// Whether the key finds an entity by a name under EVERY label the map gives a kind: whatever the
+/// label of a mention of that name, its link is then the key's own.
+pub fn finds_under_every_label(
+    entity: &Row,
+    labels: &BTreeMap<String, String>,
+    kind: &str,
+    name: &str,
+) -> bool {
+    let mut of_the_kind = labels.iter().filter(|(_, named)| *named == kind).peekable();
+    // With no label of the kind in force there is no rule to go by but the strictest: the label.
+    let aliases = of_the_kind.peek().is_some()
+        && of_the_kind.all(|(label, kind)| matches_aliases(label, kind));
+    entity.kind.as_str() == kind
+        && entity
+            .read::<EntityBody>()
+            .is_some_and(|body| matches_name(&body, name, aliases))
+}
+
 /// One mention's decision: its binding, the rung, how sure. `None`: the mention names nothing to link.
 pub type Decision = Option<(Binding, Rung, f32)>;
 
@@ -356,10 +386,45 @@ pub fn inherited_from(antecedents: Vec<Option<u32>>, context: &[(u32, Option<Bin
     slots
 }
 
+/// A mention's stored link as the mentions that go back to it take it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stored {
+    /// Its binding as this act is shown it (`for_reader`): what they take.
+    pub shown: Binding,
+    /// The link as it is stored: whether a person's answer stands in it, and whom that took out.
+    pub link: Link,
+}
+
+impl Stored {
+    /// The link where a person's answer stands in it.
+    fn answer(&self) -> Option<&Stored> {
+        (self.link.state == LinkState::Settled).then_some(self)
+    }
+}
+
+/// Whether a person's answer that stands in a link took an entity out of it, so that no mention
+/// that goes back to the link may be that entity either. An "apart" (it leaves several, or nobody)
+/// took out all it does not leave. An answer that leaves ONE took out the others the link named
+/// before it. A link keeps one step: where that step is an earlier answer, or is not kept, whom the
+/// earlier answers took out is told no more, and everyone but the one left counts as taken out. The
+/// first answer to a mention nobody was found for (a confirm, "someone new") took out nobody.
+pub fn took_out(answer: &Link, entity: &EntityId) -> bool {
+    let names = |binding: &Binding| entities(binding).contains(entity);
+    if answer.state != LinkState::Settled || names(&answer.binding) {
+        return false;
+    }
+    match (&answer.binding, &answer.before) {
+        (Binding::Known(_), Some(before)) => {
+            before.state == LinkState::Settled || names(&before.binding)
+        }
+        _ => true,
+    }
+}
+
 /// The mentions whose names are to be looked up: those with no visible stored/settled binding
 /// (`stored`), and each earlier mention of the turn that one of them takes its link from only
 /// when that earlier mention does not already have a visible stored/settled binding.
-pub fn owed(inherit: &[Option<Inherit>], stored: &[Option<Binding>]) -> Vec<bool> {
+pub fn owed(inherit: &[Option<Inherit>], stored: &[Option<Stored>]) -> Vec<bool> {
     let has_stored = |at: usize| stored.get(at).and_then(Option::as_ref).is_some();
     let mut owed: Vec<bool> = (0..inherit.len()).map(|at| !has_stored(at)).collect();
     // An antecedent is always an earlier mention; stop at any antecedent that already has a
@@ -376,32 +441,47 @@ pub fn owed(inherit: &[Option<Inherit>], stored: &[Option<Binding>]) -> Vec<bool
 }
 
 /// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338), inheriting
-/// any visible stored/settled binding in `stored` before deciding dependent mentions.
+/// any visible stored/settled binding in `stored` before deciding dependent mentions. `context`
+/// holds, for each context link, the stored link of the earlier turn's mention it names.
+///
+/// A PERSON'S ANSWER STANDS OVER THE KEY: a name whose antecedent's link stands on an answer keeps
+/// its own hits only while the answer took none of them out (`took_out`), else it takes the answer
+/// as a pronoun does. The answer reaches it through every mention between them whose link was taken
+/// from there in turn; a mention that kept its own hits is somebody by itself and passes none on.
 pub fn decide_mentions_with_stored<N: Copy>(
     inherit: &[Option<Inherit>],
-    stored: &[Option<Binding>],
+    stored: &[Option<Stored>],
+    context: &[(u32, Option<Stored>)],
     names: &[Option<N>],
     confidences: &[f32],
     keyed: impl Fn(N) -> Vec<EntityId>,
     mut by_name: impl FnMut(N) -> (Binding, Rung, f32),
 ) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::with_capacity(names.len());
+    // The answer each mention's link stands on: its own, or its antecedent's when taken from there.
+    let mut answers: Vec<Option<&Stored>> = Vec::with_capacity(names.len());
     for (index, name) in names.iter().enumerate() {
-        if let Some(binding) = stored.get(index).cloned().flatten() {
+        let from = inherit.get(index).and_then(Option::as_ref);
+        let behind = match from {
+            Some(Inherit::InTurn(at)) => answers.get(*at).copied().flatten(),
+            Some(Inherit::Link(_)) => earlier_answer(context, index),
+            Some(Inherit::Nobody) | None => None,
+        };
+        if let Some(own) = stored.get(index).and_then(Option::as_ref) {
             let confidence = confidences.get(index).copied().unwrap_or(1.0);
-            decisions.push(Some((binding, Rung::Settled, confidence)));
+            decisions.push(Some((own.shown.clone(), Rung::Settled, confidence)));
+            let taken = behind.filter(|_| own.link.rung == Rung::Context);
+            answers.push(own.answer().or(taken));
             continue;
         }
-        let inherited: Option<Binding> = match inherit.get(index).cloned().flatten() {
-            Some(Inherit::InTurn(at)) => stored.get(at).cloned().flatten().or_else(|| {
-                decisions
-                    .get(at)
-                    .cloned()
-                    .flatten()
-                    .map(|(binding, _, _)| binding)
-            }),
-            Some(Inherit::Link(binding)) => binding,
-            Some(Inherit::Nobody) | None => None,
+        let inherited = match (behind, from) {
+            (Some(answer), _) => Some(answer.shown.clone()),
+            (None, Some(Inherit::InTurn(at))) => decisions
+                .get(*at)
+                .and_then(Option::as_ref)
+                .map(|(binding, _, _)| binding.clone()),
+            (None, Some(Inherit::Link(binding))) => binding.clone(),
+            (None, Some(Inherit::Nobody) | None) => None,
         };
         let confidence = confidences.get(index).copied().unwrap_or(0.0);
         let decision = match (inherited, name) {
@@ -410,16 +490,25 @@ pub fn decide_mentions_with_stored<N: Copy>(
             (Some(inherited), None) => Some((inherited, Rung::Context, confidence)),
             (Some(inherited), Some(name)) => {
                 let hits = keyed(*name);
-                if hits.is_empty() {
+                let answered = |answer: &Stored| hits.iter().any(|hit| took_out(&answer.link, hit));
+                if hits.is_empty() || behind.is_some_and(answered) {
                     Some((inherited, Rung::Context, confidence))
                 } else {
                     Some((binding_of(hits), Rung::ExactKey, 1.0))
                 }
             }
         };
+        answers.push(behind.filter(|_| matches!(decision, Some((_, Rung::Context, _)))));
         decisions.push(decision);
     }
     decisions
+}
+
+/// The answer that stands in the earlier turn's link a mention goes back to: of several context
+/// links of one mention the last stands, as in `inherited_from`.
+fn earlier_answer(context: &[(u32, Option<Stored>)], index: usize) -> Option<&Stored> {
+    let (_, link) = context.iter().rfind(|(at, _)| *at as usize == index)?;
+    link.as_ref()?.answer()
 }
 
 /// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338): no link to take and no name:
@@ -433,5 +522,5 @@ pub fn decide_mentions<N: Copy>(
     keyed: impl Fn(N) -> Vec<EntityId>,
     by_name: impl FnMut(N) -> (Binding, Rung, f32),
 ) -> Vec<Decision> {
-    decide_mentions_with_stored(inherit, &[], names, confidences, keyed, by_name)
+    decide_mentions_with_stored(inherit, &[], &[], names, confidences, keyed, by_name)
 }

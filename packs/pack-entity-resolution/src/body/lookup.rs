@@ -4,8 +4,8 @@
 
 use super::{ROWS_CEILING, ResolveBody, SEARCH_CEILING, done, link_of, shows, writer};
 use crate::forms::{Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, link_key, provisional_id, provisional_key};
-use crate::rungs::{self, Decided, Decision, Lookup, same_name};
-use crate::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput};
+use crate::rungs::{self, Decided, Decision, Inherit, Lookup, Stored, same_name};
+use crate::tag_forms::{ContextLink, Freshness, Mention, Observation, ReadArgs, ReadOutput};
 use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -144,9 +144,10 @@ impl ResolveBody {
             let Some((turn, observation, labels)) = tag_read(core, &change.key, observed.place)? else { continue };
             out.observations += 1;
             let mentions = mentions_of(&turn, &observation);
-            // Existing stored links as this act is shown them. Any already-settled link supplies
-            // its visible served binding to `decide_turn` so dependent mentions inherit the settled
-            // answer instead of triggering a fresh lookup on its antecedent.
+            // Existing stored links as this act is shown them. Any already-settled link is given to
+            // `decide_turn` with its visible served binding, so dependent mentions inherit the
+            // settled answer instead of triggering a fresh lookup on its antecedent, and a name
+            // among them does not bring back by its own key whom the answer took out.
             let existing: Vec<(Option<Link>, Option<Link>)> = mentions
                 .iter()
                 .map(|mention| {
@@ -163,14 +164,12 @@ impl ResolveBody {
                     (stored, old)
                 })
                 .collect();
-            let settled: Vec<Option<Binding>> = existing
+            let settled: Vec<Option<Stored>> = existing
                 .iter()
                 .map(|(_, old)| {
-                    old.as_ref()
+                    old.clone()
                         .filter(|link| link.state == LinkState::Settled)
-                        .map(|link| {
-                            rungs::for_reader(&link.binding, |entity| shows(view, core, entity))
-                        })
+                        .map(|link| as_shown(view, core, link))
                 })
                 .collect();
             // The job acts at the vault's level. A provisional row is its observation's place's own; the key searches
@@ -236,10 +235,10 @@ impl ResolveBody {
     /// nothing names makes its provisional row, which the next mention of that name finds. Without it (a read) the
     /// mention is `Candidates([])` by the rung `Minted`: what a reader is served where nothing matched.
     ///
-    /// `stored` carries each mention's already-known visible binding (for `resolve.read`, each
-    /// visible stored link's served binding; for `hear`, each existing settled link's visible
-    /// served binding). Mentions present in `stored` are not looked up afresh (`rungs::owed`), and
-    /// dependent mentions inherit their exact visible binding (`rungs::decide_mentions_with_stored`).
+    /// `stored` carries each mention's already-known link with its visible binding (for
+    /// `resolve.read`, each visible stored link; for `hear`, each existing settled link). Mentions
+    /// present in `stored` are not looked up afresh (`rungs::owed`), and dependent mentions inherit
+    /// their exact visible binding (`rungs::decide_mentions_with_stored`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn decide_turn(
         &self,
@@ -249,23 +248,24 @@ impl ResolveBody {
         turn: &RowKey,
         observation: &Observation,
         labels: &BTreeMap<String, String>,
-        stored: &[Option<Binding>],
+        stored: &[Option<Stored>],
         by_name: &ByName,
         mut mint: Option<Mint<'_>>,
     ) -> Vec<Decision> {
         let texts = message_texts(view, core, &observation.messages);
-        let context: Vec<(u32, Option<Binding>)> = observation
+        let context: Vec<(u32, Option<Stored>)> = observation
             .context_links
             .iter()
             .map(|context| {
-                let earlier = MentionAt { turn: context.turn.clone(), message: context.message, start: context.start, end: context.end };
                 // An earlier turn's link, as this act's view gives it: none when that turn is not shown.
-                (context.mention, (context.turn != *turn).then(|| link_of(view, &earlier)).flatten().filter(|(row, _)| row.place.is_inside(&place)).map(|(_, link)| rungs::for_reader(&link.binding, |entity| shows(view, core, entity))))
+                let link = earlier(turn, context)
+                    .and_then(|earlier| link_of(view, &earlier))
+                    .filter(|(row, _)| row.place.is_inside(&place))
+                    .map(|(_, link)| as_shown(view, core, link));
+                (context.mention, link)
             })
             .collect();
-        // NAMES[talk]: a speaker link names the turn's author or addressee, which no names file publishes yet.
-        let speakers: Vec<u32> = observation.speaker_links.iter().map(|speaker| speaker.mention).collect();
-        let inherit = rungs::inherited_from(observation.mentions.iter().map(|m| m.antecedent.as_ref().map(|a| a.mention)).collect(), &context, &speakers);
+        let inherit = inherit(observation, &context);
         // Only a label of the label map names an entity, and the map says of which KIND (the old rule of the label
         // table): any other mention (a pronoun) has no name of its own and takes its antecedent's link.
         let names: Vec<Option<Named<'_>>> = observation
@@ -283,6 +283,7 @@ impl ResolveBody {
         rungs::decide_mentions_with_stored(
             &inherit,
             stored,
+            &context,
             &names,
             &confidences,
             |named| keyed(view, core, turn, named, by_name),
@@ -371,15 +372,115 @@ impl ResolveBody {
     /// now (old `T/provisional.rs` lines 278 to 343: a provisional entity whose origin turn went moves to a turn
     /// that still names it). `None` when the observation is not shown, is stale, or no longer holds the mention.
     pub(super) fn row_anew(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, link: &Link, place: Place) -> Result<Option<Provisional>, Refusal> {
-        let Some((turn, observation, labels)) = tag_read(core, &link.mention.turn, place)? else { return Ok(None) };
+        let read = tag_read(core, &link.mention.turn, place)?;
+        Ok(read.and_then(|read| self.row_of(cx, view, core, &read, link, place)))
+    }
+
+    /// The same from a reading of the link's turn that is at hand. `None` also for a mention with
+    /// no name of its own (a pronoun: no label of the map is its label), which has no row.
+    pub(super) fn row_of(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        (turn, observation, labels): &TagRead,
+        link: &Link,
+        place: Place,
+    ) -> Option<Provisional> {
         let texts = message_texts(view, core, &observation.messages);
-        let said = observation.mentions.iter().find(|m| (m.message, m.start, m.end) == (link.mention.message, link.mention.start, link.mention.end));
-        Ok(said.and_then(|said| {
-            let (kind, name) = (labels.get(&said.label)?, mention_text(&texts, said.message, said.start, said.end)?);
-            let possessor = author_of(view, core, &turn).filter(|_| self.role_words.role_word(name).is_some());
-            let id = provisional_id(&place, kind, name, possessor.as_ref());
-            Some(Provisional { id, kind: kind.clone(), label: said.label.clone(), name: name.into(), possessor, observation: link.observation.clone(), someone: None, made_at: cx.at })
-        }))
+        let said = &observation.mentions[position(observation, &link.mention)?];
+        let kind = labels.get(&said.label)?;
+        let name = mention_text(&texts, said.message, said.start, said.end)?;
+        let possessor = author_of(view, core, turn);
+        let possessor = possessor.filter(|_| self.role_words.role_word(name).is_some());
+        Some(Provisional {
+            id: provisional_id(&place, kind, name, possessor.as_ref()),
+            kind: kind.clone(),
+            label: said.label.clone(),
+            name: name.into(),
+            possessor,
+            observation: link.observation.clone(),
+            someone: None,
+            made_at: cx.at,
+        })
+    }
+}
+
+/// A stored link as the mentions that go back to it take it: its binding as this act is shown it.
+pub(super) fn as_shown(view: &dyn View, core: &dyn CoreCalls, link: Link) -> Stored {
+    let shown = rungs::for_reader(&link.binding, |entity| shows(view, core, entity));
+    Stored { shown, link }
+}
+
+/// The mention of an earlier turn a context link of `turn` names; none when it names `turn` itself.
+fn earlier(turn: &RowKey, context: &ContextLink) -> Option<MentionAt> {
+    (context.turn != *turn).then(|| MentionAt {
+        turn: context.turn.clone(),
+        message: context.message,
+        start: context.start,
+        end: context.end,
+    })
+}
+
+/// Where each mention of an observation takes its link from, in the one order of
+/// `rungs::inherited_from`; `context` holds the link of the mention each context link names.
+fn inherit(observation: &Observation, context: &[(u32, Option<Stored>)]) -> Vec<Option<Inherit>> {
+    let antecedent = |mention: &Mention| mention.antecedent.as_ref().map(|back| back.mention);
+    let shown = |link: &Stored| link.shown.clone();
+    let context: Vec<(u32, Option<Binding>)> = context
+        .iter()
+        .map(|(mention, link)| (*mention, link.as_ref().map(shown)))
+        .collect();
+    // NAMES[talk]: a speaker link names the turn's author or addressee, which no names file
+    // publishes yet.
+    let speakers: Vec<u32> = observation
+        .speaker_links
+        .iter()
+        .map(|link| link.mention)
+        .collect();
+    let antecedents = observation.mentions.iter().map(antecedent).collect();
+    rungs::inherited_from(antecedents, &context, &speakers)
+}
+
+/// The place of a mention among those of an observation of its turn. `None`: it holds no such one.
+pub(super) fn position(observation: &Observation, mention: &MentionAt) -> Option<usize> {
+    let at = (mention.message, mention.start, mention.end);
+    observation
+        .mentions
+        .iter()
+        .position(|m| (m.message, m.start, m.end) == at)
+}
+
+/// The mention that a mention of a reading goes back to, in the same order: an earlier one of its
+/// turn, or one of an earlier turn. `None` when it goes back to none, or to the turn's speaker.
+pub(super) fn antecedent_of(
+    (turn, observation, _): &TagRead,
+    mention: &MentionAt,
+) -> Option<MentionAt> {
+    let at = position(observation, mention)?;
+    let links = &observation.context_links;
+    let context: Vec<(u32, Option<Stored>)> =
+        links.iter().map(|link| (link.mention, None)).collect();
+    match inherit(observation, &context).into_iter().nth(at)?? {
+        Inherit::InTurn(from) => {
+            let Mention {
+                message,
+                start,
+                end,
+                ..
+            } = observation.mentions[from];
+            Some(MentionAt {
+                turn: turn.clone(),
+                message,
+                start,
+                end,
+            })
+        }
+        Inherit::Link(_) => earlier(
+            turn,
+            links.iter().rfind(|link| link.mention as usize == at)?,
+        ),
+        Inherit::Nobody => None,
     }
 }
 
@@ -437,13 +538,7 @@ fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>,
     let hits = core.memory().plain_search(view, &query);
     let mut found: Vec<EntityId> = hits
         .into_iter()
-        .filter(|found| {
-            found.row.kind.as_str() == named.kind
-                && found
-                    .row
-                    .read::<EntityBody>()
-                    .is_some_and(|body| rungs::matches_name(&body, named.name, include_aliases))
-        })
+        .filter(|found| rungs::finds(&found.row, named.label, named.kind, named.name))
         .filter_map(|found| Id::from_stored(found.hit.row.key.get(..33)?).map(EntityId))
         .collect();
     // The search alone may miss an entity of the name. It takes no kind, so its cut comes BEFORE the filter by kind:

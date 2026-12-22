@@ -24,9 +24,9 @@ use pack_entity_resolution::forms::{
     Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput, provisional_id,
 };
 use pack_entity_resolution::tag_forms::{
-    Antecedent, Envelope, MadeBy, Mention, Mood, Observation, Reading,
+    Antecedent, ContextLink, Envelope, MadeBy, Mention, Mood, Observation, Reading,
 };
-use pack_entity_resolution::{declaration, kinds, rungs, verbs};
+use pack_entity_resolution::{declaration, kinds, rungs, tag_forms, verbs};
 use proofs_host::{Build, Vault, decode, done};
 use proptest::collection::btree_map;
 use proptest::prelude::*;
@@ -1098,6 +1098,511 @@ fn non_person_place_mention_matches_label_only() {
         made,
         "take-back must restore non-person mention when entity only has the name in alias.0"
     );
+}
+
+/// What `resolve.read` gives the Owner for every mention of a turn, in the order of its reading.
+fn read_turn(vault: &mut Vault, turn: &RowKey) -> Vec<(Binding, Rung)> {
+    let turns = ReadArgs::Turns(vec![turn.clone()]);
+    let answer: ReadOutput = vault.owner(verbs::READ, &turns, home());
+    let links = answer.links.into_iter();
+    links.map(|link| (link.binding, link.rung)).collect()
+}
+
+/// A turn that says `text`, read as `said` and heard: the turn and its mentions.
+fn heard(
+    vault: &mut Vault,
+    text: &str,
+    said: &[(&str, &str, Option<u32>)],
+) -> (RowKey, Vec<MentionAt>) {
+    let turn = turn(vault, text);
+    let mentions = tag(vault, &turn, text, said, Moment(0));
+    vault.tick_after(1_000);
+    (turn, mentions)
+}
+
+/// The tagger's observation of a turn, as `tag.read` gives it.
+fn observation_of(vault: &mut Vault, turn: &RowKey) -> Observation {
+    let asked = tag_forms::ReadArgs {
+        turns: vec![turn.clone()],
+    };
+    let args = postcard::to_allocvec(&asked).expect("plain data");
+    let read: tag_forms::ReadOutput = decode(&owner_at(vault, home(), tag_stand_in::READ, args));
+    read.turns[0].observation.clone()
+}
+
+/// The tagger reads a turn again, and saves this observation of it.
+fn read_again(vault: &mut Vault, turn: &RowKey, mut observation: Observation, moment: Moment) {
+    observation.observed_at = moment;
+    let observe = Observe {
+        turn: turn.clone(),
+        observation,
+    };
+    let _: Id = vault.owner(OBSERVE, &observe, home());
+}
+
+/// The tagger reads a turn again: its mention `at` now goes back to one of an earlier turn.
+fn goes_back_to(vault: &mut Vault, turn: &RowKey, at: u32, earlier: &MentionAt, moment: Moment) {
+    let mut observation = observation_of(vault, turn);
+    observation.mentions[at as usize].antecedent = None;
+    observation.context_links = vec![ContextLink {
+        mention: at,
+        turn: earlier.turn.clone(),
+        message: earlier.message,
+        start: earlier.start,
+        end: earlier.end,
+        confidence: 0.9,
+    }];
+    read_again(vault, turn, observation, moment);
+}
+
+fn need(vault: &mut Vault, mention: &MentionAt) -> Need {
+    let args = NeedArgs {
+        mention: mention.clone(),
+    };
+    let answer: NeedOutput = vault.owner(verbs::NEED, &args, home());
+    answer.need
+}
+
+/// The take-back of the answer on a mention, which must stand.
+fn take_back(vault: &mut Vault, mention: &MentionAt) {
+    let args = UnsettleArgs {
+        mention: mention.clone(),
+    };
+    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &args, home());
+    assert!(undone.restored, "the answer stood and is taken back");
+}
+
+/// A link that was taken from the mention it goes back to.
+fn through_context(binding: Binding) -> (Binding, Rung) {
+    (binding, Rung::Context)
+}
+
+/// Nobody is left for a mention: "not that person", as a person's answer or taken from one.
+const NOBODY_LEFT: Binding = Binding::Candidates(vec![]);
+
+/// The place R, labelled "Crag" and formerly "Ridge", of the kind the label map gives `place`; and
+/// a place mention "Ridge" that was provisional (a place is not known by a former name) and was
+/// confirmed as R: R, the mention, and the provisional binding it had.
+fn ridge_confirmed_as_crag(vault: &mut Vault) -> (EntityId, MentionAt, Binding) {
+    let r = put(vault, home(), PLACE, "r", "Crag", former(&["Ridge"]));
+    let said = [("Ridge", "place", None)];
+    let ridge = heard(vault, "hike to Ridge", &said).1.remove(0);
+    let made = read(vault, &ridge).0;
+    assert!(matches!(made, Binding::Provisional(_)), "{made:?}");
+    let confirmed = settle(vault, &ridge, Choice::Entity(r));
+    assert_eq!(confirmed, Binding::Known(r));
+    (r, ridge, made)
+}
+
+/// "Not A", settled on a mention, stands for a NAME that goes back to it too, though the key finds
+/// A by that very name: in a read before any tick, and in the link the entry that hears writes.
+#[test]
+fn rejected_former_name_stays_settled_through_named_coreferent() {
+    let mut vault = vault();
+    let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+    let text = "Robin Vale now goes by Robin Marsh";
+    let said = [
+        ("Robin Vale", "person", None),
+        ("Robin Marsh", "person", Some(0)),
+    ];
+    let (turn, first) = heard(&mut vault, text, &said[..1]);
+    assert_eq!(read(&mut vault, &first[0]), known(robin));
+    assert_eq!(
+        settle(&mut vault, &first[0], Choice::Apart(robin)),
+        NOBODY_LEFT,
+        "mention 0 settled Apart(robin)"
+    );
+
+    let mentions = tag(&mut vault, &turn, text, &said, Moment(1));
+    let rejected = [(NOBODY_LEFT, Rung::Settled), through_context(NOBODY_LEFT)];
+    assert_eq!(
+        read_turn(&mut vault, &turn),
+        rejected,
+        "before any tick the name takes the settled rejection, never Known(robin)"
+    );
+
+    vault.tick_after(1_000);
+    assert_eq!(
+        read_turn(&mut vault, &turn),
+        rejected,
+        "and the entry that hears stores the same"
+    );
+    let persisted = stored_links(&mut vault);
+    assert_eq!(persisted.len(), 2, "{persisted:?}");
+    assert!(
+        persisted.iter().all(|link| link.binding == NOBODY_LEFT),
+        "no stored link contradicts the settled Apart(robin): {persisted:?}"
+    );
+    let asked = Need::Asked { candidates: vec![] };
+    assert_eq!(
+        need(&mut vault, &mentions[1]),
+        asked,
+        "no sender acts for him by the other name"
+    );
+}
+
+/// The tagger names the NEAREST earlier mention, so a name often goes back to the rejected one
+/// through a pronoun, whose stored link may still be from before the answer.
+#[test]
+fn a_rejection_reaches_a_name_through_the_pronoun_between_them() {
+    let mut vault = vault();
+    let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+    let text = "Robin Vale called and he is now Robin Marsh";
+    let said = [
+        ("Robin Vale", "person", None),
+        ("he", "pronoun", Some(0)),
+        ("Robin Marsh", "person", Some(1)),
+    ];
+    let (turn, first) = heard(&mut vault, text, &said[..2]);
+    settle(&mut vault, &first[0], Choice::Apart(robin));
+    tag(&mut vault, &turn, text, &said, Moment(1));
+    let before = read_turn(&mut vault, &turn);
+    assert_eq!(before[2], through_context(NOBODY_LEFT), "before any tick");
+    vault.tick_after(1_000);
+    let rejected = through_context(NOBODY_LEFT);
+    assert_eq!(
+        read_turn(&mut vault, &turn),
+        [(NOBODY_LEFT, Rung::Settled), rejected.clone(), rejected]
+    );
+}
+
+#[test]
+fn a_rejection_in_an_earlier_turn_stands_for_a_name_that_goes_back_to_it() {
+    let mut vault = vault();
+    let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+    let said = [("Robin Vale", "person", None)];
+    let (_, first) = heard(&mut vault, "Robin Vale called", &said);
+    settle(&mut vault, &first[0], Choice::Apart(robin));
+
+    let text = "Robin Marsh is the name now";
+    let later = turn(&mut vault, text);
+    let said = [("Robin Marsh", "person", None)];
+    tag(&mut vault, &later, text, &said, Moment(0));
+    goes_back_to(&mut vault, &later, 0, &first[0], Moment(1));
+    let rejected = [through_context(NOBODY_LEFT)];
+    assert_eq!(read_turn(&mut vault, &later), rejected, "before any tick");
+    vault.tick_after(1_000);
+    assert_eq!(read_turn(&mut vault, &later), rejected, "and as stored");
+}
+
+/// The answer may leave one person, or be followed by who it is: neither brings the rejected one
+/// back through his own label.
+#[test]
+fn a_name_takes_whom_the_answer_leaves_or_names_and_not_the_one_it_took_out() {
+    for chosen_later in [false, true] {
+        let mut vault = vault();
+        let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+        let other = match chosen_later {
+            false => person(&mut vault, "other", "Robin Reed", &["Robin Vale"]),
+            true => person(&mut vault, "other", "Cy Dunn", &[]),
+        };
+        let text = "Robin Vale now goes by Robin Marsh";
+        let said = [
+            ("Robin Vale", "person", None),
+            ("Robin Marsh", "person", Some(0)),
+        ];
+        let (turn, first) = heard(&mut vault, text, &said[..1]);
+        let mut left = settle(&mut vault, &first[0], Choice::Apart(robin));
+        if chosen_later {
+            assert_eq!(left, NOBODY_LEFT);
+            left = settle(&mut vault, &first[0], Choice::Entity(other));
+        }
+        assert_eq!(left, Binding::Known(other));
+        tag(&mut vault, &turn, text, &said, Moment(1));
+        let answered = [
+            (Binding::Known(other), Rung::Settled),
+            through_context(Binding::Known(other)),
+        ];
+        assert_eq!(read_turn(&mut vault, &turn), answered, "before any tick");
+        vault.tick_after(1_000);
+        assert_eq!(read_turn(&mut vault, &turn), answered, "and as stored");
+    }
+}
+
+/// A pair is no merge: where no answer took anybody out, a name the key finds keeps its own link,
+/// in a read before any tick as in the link the entry that hears writes.
+#[test]
+fn a_name_the_key_finds_keeps_its_own_link_where_no_answer_took_that_person_out() {
+    for confirmed in [false, true] {
+        let mut vault = vault();
+        let ann = person(&mut vault, "ann", "Ann Lee", &[]);
+        let cy = person(&mut vault, "cy", "Cy Dunn", &[]);
+        let text = "Cy Dunn or Bobby came with Ann Lee";
+        let first = if confirmed { "Bobby" } else { "Cy Dunn" };
+        let said = [(first, "person", None), ("Ann Lee", "person", Some(0))];
+        let (turn, mentions) = heard(&mut vault, text, &said[..1]);
+        let first = match confirmed {
+            false => known(cy),
+            true => (
+                settle(&mut vault, &mentions[0], Choice::Entity(cy)),
+                Rung::Settled,
+            ),
+        };
+        tag(&mut vault, &turn, text, &said, Moment(1));
+        let own = [first, known(ann)];
+        assert_eq!(read_turn(&mut vault, &turn), own, "before any tick");
+        vault.tick_after(1_000);
+        assert_eq!(read_turn(&mut vault, &turn), own, "and as stored");
+    }
+}
+
+/// "Crag" and the "it" that goes back to it name R by R's own label, not through the confirmed
+/// "Ridge": the take-back of the confirm leaves both.
+#[test]
+fn undo_place_confirmation_keeps_unrelated_pronoun_on_antecedent() {
+    let mut vault = vault();
+    let (r, ridge, made) = ridge_confirmed_as_crag(&mut vault);
+    let said = [("Crag", "place", None), ("it", "pronoun", Some(0))];
+    let (turn, mentions) = heard(&mut vault, "We saw Crag and climbed it", &said);
+    let on_r = [known(r), through_context(Binding::Known(r))];
+    assert_eq!(read_turn(&mut vault, &turn), on_r, "both name R");
+
+    take_back(&mut vault, &ridge);
+    assert_eq!(read(&mut vault, &ridge).0, made, "the confirm is undone");
+    assert_eq!(
+        read_turn(&mut vault, &turn),
+        on_r,
+        "`it` stays with `Crag` and is not sent to the provisional `Ridge`"
+    );
+    assert_eq!(need(&mut vault, &mentions[1]), Need::Settled(r));
+}
+
+/// The other way round: where the antecedent goes back to the provisional row, all that goes back
+/// to it does too, so no sender acts for the entity by a pronoun.
+#[test]
+fn undo_place_confirmation_takes_back_a_pronoun_whose_antecedent_goes_back() {
+    let mut vault = vault();
+    let (r, ridge, made) = ridge_confirmed_as_crag(&mut vault);
+    let text = "Ridge was cold, it had snow and the old hill hid it-self";
+    let said = [
+        ("Ridge", "place", None),
+        ("it", "pronoun", Some(0)),
+        ("the old hill", "place", Some(1)),
+        ("it-self", "pronoun", Some(2)),
+    ];
+    let (turn, mentions) = heard(&mut vault, text, &said);
+    let through = through_context(Binding::Known(r));
+    let on_r = [known(r), through.clone(), through.clone(), through];
+    assert_eq!(read_turn(&mut vault, &turn), on_r, "all through the row");
+
+    take_back(&mut vault, &ridge);
+    let bindings = read_turn(&mut vault, &turn).into_iter().map(|link| link.0);
+    assert_eq!(bindings.collect::<Vec<_>>(), vec![made; 4]);
+    for mention in &mentions {
+        let asked = Need::Asked { candidates: vec![] };
+        assert_eq!(need(&mut vault, mention), asked, "{mention:?}");
+    }
+}
+
+/// An antecedent may be a mention of an earlier turn, and be a pronoun itself.
+#[test]
+fn undo_place_confirmation_follows_an_antecedent_into_the_earlier_turn() {
+    let mut vault = vault();
+    let (r, ridge, made) = ridge_confirmed_as_crag(&mut vault);
+    let mut last = Vec::new();
+    for name in ["Crag", "Ridge"] {
+        let text = format!("We saw {name} and climbed it");
+        let said = [(name, "place", None), ("it", "pronoun", Some(0))];
+        let (_, earlier) = heard(&mut vault, &text, &said);
+        let later = turn(&mut vault, "then it rained");
+        let said = [("it", "pronoun", None)];
+        tag(&mut vault, &later, "then it rained", &said, Moment(0));
+        goes_back_to(&mut vault, &later, 0, &earlier[1], Moment(1));
+        vault.tick_after(1_000);
+        let on_r = [through_context(Binding::Known(r))];
+        assert_eq!(read_turn(&mut vault, &later), on_r, "{name}");
+        last.push(later);
+    }
+
+    take_back(&mut vault, &ridge);
+    let stays = [through_context(Binding::Known(r))];
+    assert_eq!(read_turn(&mut vault, &last[0]), stays, "by way of `Crag`");
+    let back = read_turn(&mut vault, &last[1]);
+    assert_eq!(back, [through_context(made)], "by way of `Ridge`");
+}
+
+/// Every mention goes back to the nearest one before it, so one long turn is one long chain: the
+/// last of it follows its antecedents as the first does.
+#[test]
+fn undo_place_confirmation_keeps_the_last_pronoun_of_a_long_turn_on_its_antecedent() {
+    const PRONOUNS: usize = 300;
+    let mut vault = vault();
+    let (r, ridge, _) = ridge_confirmed_as_crag(&mut vault);
+    let text = format!("Crag{}", " it".repeat(PRONOUNS));
+    let turn = turn(&mut vault, &text);
+    tag(
+        &mut vault,
+        &turn,
+        &text,
+        &[("Crag", "place", None)],
+        Moment(0),
+    );
+    let mut observation = observation_of(&mut vault, &turn);
+    let crag = observation.mentions[0].clone();
+    let it = |n: usize| Mention {
+        label: "pronoun".into(),
+        start: 2 + 3 * n as u32,
+        end: 4 + 3 * n as u32,
+        antecedent: Some(Antecedent {
+            mention: n as u32 - 1,
+            confidence: Some(0.9),
+        }),
+        ..crag.clone()
+    };
+    observation.mentions.extend((1..=PRONOUNS).map(it));
+    read_again(&mut vault, &turn, observation, Moment(1));
+    vault.tick_after(1_000);
+    let mut on_r = vec![through_context(Binding::Known(r)); PRONOUNS + 1];
+    on_r[0] = known(r);
+    assert_eq!(read_turn(&mut vault, &turn), on_r);
+
+    take_back(&mut vault, &ridge);
+    assert_eq!(read_turn(&mut vault, &turn), on_r);
+    let states = stored_links(&mut vault).into_iter().map(|link| link.state);
+    let suggested = states.filter(|state| *state == LinkState::Suggested);
+    assert_eq!(
+        suggested.count(),
+        PRONOUNS + 2,
+        "`Ridge` too: none is unsure"
+    );
+}
+
+/// Where the reading no longer tells what a pronoun was taken from, the take-back sends it to no
+/// row it may not be of, and leaves no send open on it: two turns that go back to each other, and
+/// a pronoun that goes back to nothing.
+#[test]
+fn undo_place_confirmation_leaves_unsure_a_pronoun_whose_antecedent_is_told_no_more() {
+    let mut vault = vault();
+    let (r, ridge, _) = ridge_confirmed_as_crag(&mut vault);
+    let said = [("Crag", "place", None), ("it", "pronoun", Some(0))];
+    let (one, first) = heard(&mut vault, "We saw Crag and climbed it", &said);
+    let (lost, third) = heard(&mut vault, "Crag again, but it was wet", &said);
+    let text = "then it rained";
+    let two = turn(&mut vault, text);
+    let second = tag(
+        &mut vault,
+        &two,
+        text,
+        &[("it", "pronoun", None)],
+        Moment(0),
+    );
+    goes_back_to(&mut vault, &two, 0, &first[1], Moment(1));
+    vault.tick_after(1_000);
+    goes_back_to(&mut vault, &one, 1, &second[0], Moment(2));
+    let mut observation = observation_of(&mut vault, &lost);
+    observation.mentions[1].antecedent = None;
+    read_again(&mut vault, &lost, observation, Moment(2));
+    vault.tick_after(1_000);
+    let it = through_context(Binding::Known(r));
+    let on_r = [known(r), it.clone()];
+    assert_eq!(read_turn(&mut vault, &one), on_r);
+    assert_eq!(read_turn(&mut vault, &two), on_r[1..]);
+    assert_eq!(read_turn(&mut vault, &lost), on_r);
+
+    take_back(&mut vault, &ridge);
+    assert_eq!(read_turn(&mut vault, &one), on_r, "none is sent to `Ridge`");
+    assert_eq!(read_turn(&mut vault, &two), on_r[1..]);
+    assert_eq!(read_turn(&mut vault, &lost), on_r);
+    for it in [&first[1], &second[0], &third[1]] {
+        let asked = Need::Asked {
+            candidates: vec![r],
+        };
+        assert_eq!(need(&mut vault, it), asked, "asked before any send");
+    }
+    assert_eq!(need(&mut vault, &first[0]), Need::Settled(r), "`Crag`");
+}
+
+/// The pronoun of the very mention whose confirm is taken back goes back with it, also where the
+/// person goes by that name and the key would find him: the mention itself does not name him now.
+#[test]
+fn a_pronoun_of_the_mention_taken_back_goes_back_with_it() {
+    let mut vault = vault();
+    let text = "Robin Vale called and he left";
+    let said = [("Robin Vale", "person", None), ("he", "pronoun", Some(0))];
+    let (turn, first) = heard(&mut vault, text, &said[..1]);
+    let made = read(&mut vault, &first[0]).0;
+    assert!(matches!(made, Binding::Provisional(_)), "{made:?}");
+    let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+    settle(&mut vault, &first[0], Choice::Entity(robin));
+    tag(&mut vault, &turn, text, &said, Moment(1));
+    vault.tick_after(1_000);
+    let he = through_context(Binding::Known(robin));
+    assert_eq!(read_turn(&mut vault, &turn)[1], he);
+
+    take_back(&mut vault, &first[0]);
+    let bindings = read_turn(&mut vault, &turn).into_iter().map(|link| link.0);
+    assert_eq!(bindings.collect::<Vec<_>>(), [made.clone(), made]);
+}
+
+/// A person's own answer on the antecedent stands when another mention's confirm is taken back,
+/// and so does the pronoun's link that was taken from it.
+#[test]
+fn undo_place_confirmation_keeps_a_pronoun_whose_antecedent_a_person_answered() {
+    let mut vault = vault();
+    let (r, ridge, _) = ridge_confirmed_as_crag(&mut vault);
+    let said = [("Ridge", "place", None), ("it", "pronoun", Some(0))];
+    let (turn, mentions) = heard(&mut vault, "Ridge was cold and it snowed", &said);
+    settle(&mut vault, &mentions[0], Choice::Entity(r));
+
+    take_back(&mut vault, &ridge);
+    let on_r = [
+        (Binding::Known(r), Rung::Settled),
+        through_context(Binding::Known(r)),
+    ];
+    assert_eq!(read_turn(&mut vault, &turn), on_r);
+}
+
+/// The label map gives `place` and `person` one kind. The place mention "Ridge" needed the confirm;
+/// the person mention "Ridge" is R's by R's former name alone, so it and its pronoun stay when the
+/// confirm is taken back.
+#[test]
+fn undo_place_confirmation_preserves_person_alias_on_shared_kind() {
+    let labels = [("place", PLACE), ("person", PLACE)];
+    let mut vault = vault_with(tag_stand_in::body_naming(&labels));
+    let (r, ridge, made) = ridge_confirmed_as_crag(&mut vault);
+    let said = [("Ridge", "person", None), ("he", "pronoun", Some(0))];
+    let (by_alias, mentions) = heard(&mut vault, "Ridge said he left", &said);
+    let on_r = [known(r), through_context(Binding::Known(r))];
+    assert_eq!(read_turn(&mut vault, &by_alias), on_r);
+    let said = [("Ridge", "place", None)];
+    let (through_the_row, _) = heard(&mut vault, "back from Ridge", &said);
+    assert_eq!(read_turn(&mut vault, &through_the_row), [known(r)]);
+
+    take_back(&mut vault, &ridge);
+    assert_eq!(read(&mut vault, &ridge).0, made, "the confirm is undone");
+    assert_eq!(
+        read_turn(&mut vault, &by_alias),
+        on_r,
+        "a person goes by a former name with no confirm"
+    );
+    assert_eq!(need(&mut vault, &mentions[0]), Need::Settled(r));
+    let place = &read_turn(&mut vault, &through_the_row)[0];
+    assert_eq!(place.0, made, "a place does not, and goes back");
+}
+
+/// The row of a name is one for every label of the kind, so the confirm may be a person's while the
+/// link weighed is a place's: the place mention was R's through the row alone and goes back.
+#[test]
+fn undo_person_confirmation_takes_back_a_place_that_has_only_the_alias_on_shared_kind() {
+    let labels = [("place", PLACE), ("person", PLACE)];
+    let mut vault = vault_with(tag_stand_in::body_naming(&labels));
+    let said = [("Ridge", "person", None)];
+    let person = heard(&mut vault, "Ridge called", &said).1.remove(0);
+    let made = read(&mut vault, &person).0;
+    assert!(matches!(made, Binding::Provisional(_)), "{made:?}");
+    let alias = former(&["Ridge"]);
+    let r = put(&mut vault, home(), PLACE, "r", "Crag", alias);
+    settle(&mut vault, &person, Choice::Entity(r));
+    let said = [("Ridge", "place", None), ("it", "pronoun", Some(0))];
+    let (place, mentions) = heard(&mut vault, "Ridge was cold and it snowed", &said);
+    let on_r = [known(r), through_context(Binding::Known(r))];
+    assert_eq!(read_turn(&mut vault, &place), on_r, "through the row");
+
+    take_back(&mut vault, &person);
+    let bindings = read_turn(&mut vault, &place).into_iter().map(|link| link.0);
+    assert_eq!(bindings.collect::<Vec<_>>(), [made.clone(), made]);
+    let asked = Need::Asked { candidates: vec![] };
+    assert_eq!(need(&mut vault, &mentions[0]), asked);
 }
 
 /// A name of one or two words over two letters: two of them are often one key, or one a part of the
