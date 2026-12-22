@@ -1,5 +1,6 @@
 //! Install one release without ever replacing the user's command. Only the updater replaces it.
 
+mod home;
 mod shells;
 
 use anyhow::{Context, Result, ensure};
@@ -7,6 +8,9 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+
+/// The program that links the packs. Its `host init` chooses the places nobody named ([`home`]).
+pub(crate) const LINKED: &str = "oneiron";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Options<'a> {
@@ -16,9 +20,20 @@ struct Options<'a> {
     no_shell_changes: bool,
 }
 
-pub(crate) fn main(args: &[&str]) -> ExitCode {
+/// Runs `<program> host init`. `make` makes a vault in its data and keys folders, hands its kit to
+/// the caller and answers the line that names it.
+pub(crate) fn main(
+    program: &str,
+    args: &[&str],
+    make: impl FnOnce(&str, &str) -> Result<String, ExitCode>,
+) -> ExitCode {
+    if program == LINKED
+        && let Some(request) = home::parse(args)
+    {
+        return home::run(request, make);
+    }
     let Ok(options) = parse_options(args) else {
-        return usage();
+        return usage(program);
     };
     if options.shells {
         return shells::run(options.to, options.from, options.no_shell_changes);
@@ -35,10 +50,15 @@ pub(crate) fn main(args: &[&str]) -> ExitCode {
     }
 }
 
-fn usage() -> ExitCode {
+fn usage(program: &str) -> ExitCode {
     eprintln!(
         "expected: host init [--shells] --to <dest-dir> [--from <release-file>] [--no-shell-changes]"
     );
+    if program == LINKED {
+        eprintln!(
+            "or: host init [[--to <engine-home>] --path <vault-folder>] [--no-shell-changes]"
+        );
+    }
     ExitCode::from(2)
 }
 
@@ -106,7 +126,7 @@ fn install(to: &Path, from: Option<&str>) -> Result<PathBuf> {
     let command = bin.join("oneiron");
     if !installed(&command)? {
         fs::create_dir_all(&bin)?;
-        publish(release, &command)?;
+        publish(release, &command, 0o755)?;
     }
     Ok(to.join("bin/oneiron"))
 }
@@ -166,30 +186,30 @@ fn installed(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn publish(release: File, command: &Path) -> Result<()> {
+fn publish(content: impl io::Read, target: &Path, mode: u32) -> Result<()> {
     let mut nonce = [0; 16];
     getrandom::getrandom(&mut nonce).map_err(|e| io::Error::other(e.to_string()))?;
-    let temp = command.with_file_name(format!(".oneiron-init-{:x}", u128::from_ne_bytes(nonce)));
+    let temp = target.with_file_name(format!(".oneiron-init-{:x}", u128::from_ne_bytes(nonce)));
     let mut options = OpenOptions::new();
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.write(true).create_new(true).open(&temp)?;
     // Close the writer before publication. A hard link, unlike rename, never replaces a winner.
-    let result = stage(release, file).and_then(|()| fs::hard_link(&temp, command));
+    let result = stage(content, file, mode).and_then(|()| fs::hard_link(&temp, target));
     let cleanup = fs::remove_file(&temp);
     match result {
-        Err(e) if e.kind() == ErrorKind::AlreadyExists && installed(command)? => (),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists && installed(target)? => (),
         other => other?,
     }
     Ok(cleanup?)
 }
 
-fn stage(mut release: File, mut file: File) -> io::Result<()> {
-    io::copy(&mut release, &mut file)?;
+fn stage(mut content: impl io::Read, mut file: File, mode: u32) -> io::Result<()> {
+    io::copy(&mut content, &mut file)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(fs::Permissions::from_mode(0o755))?;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
     }
     file.sync_all()
 }

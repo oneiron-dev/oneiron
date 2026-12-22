@@ -25,7 +25,7 @@ pub(super) fn serve(program: &Program, args: &[&str]) -> ExitCode {
 // The Store writer records its PID even if the Gate will refuse the snapshot. Hold
 // the existing lock without writing it and inspect the Store as a reader beside it.
 // This is only a preflight: Gate::open_existing checks again under its own writer lock.
-fn validate(data: &Path, keys: &Path) -> Result<()> {
+pub(crate) fn validate(data: &Path, keys: &Path) -> Result<()> {
     let text =
         fs::read_to_string(data.join(FILE_KEY_NAME_FILE)).context("missing store key name")?;
     let name = FileKeyName::from_text(&text).context("invalid store key name")?;

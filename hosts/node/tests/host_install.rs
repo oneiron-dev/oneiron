@@ -133,6 +133,21 @@ fn refusals_and_syntax_errors_leave_the_home_untouched() {
     rejected(root, &["--from", "file"], 2);
 }
 
+// The places nobody named are the linked program's to choose.
+#[test]
+fn the_base_host_sets_up_no_vault() {
+    let _guard = STAGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let user = home();
+    for args in [
+        &[][..],
+        &["--no-shell-changes"],
+        &["--path", "vault"],
+        &["--to", "engine", "--path", "vault"],
+    ] {
+        rejected(user.path(), args, 2);
+    }
+}
+
 fn client(root: &Path, args: &[&str]) -> Value {
     let text = stdout(command(root, &root.join(INSTALLED)).args(args));
     let value: Value = serde_json::from_str(&text).unwrap();

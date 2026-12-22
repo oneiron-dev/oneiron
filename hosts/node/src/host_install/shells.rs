@@ -100,7 +100,7 @@ impl Drop for SuppressPath {
     }
 }
 
-fn resolve_engine_home(to: &str) -> Result<String, String> {
+pub(super) fn resolve_engine_home(to: &str) -> Result<String, String> {
     if to.is_empty() {
         return Err("empty destination".to_string());
     }
@@ -156,7 +156,7 @@ fn preflight_with_env(
     })
 }
 
-fn validate_home(raw: Option<OsString>) -> Result<(PathBuf, PathBuf), String> {
+pub(super) fn validate_home(raw: Option<OsString>) -> Result<(PathBuf, PathBuf), String> {
     let value = raw
         .filter(|v| !v.is_empty())
         .ok_or_else(|| "HOME is not set or is empty".to_string())?;
@@ -319,7 +319,7 @@ fn preflight_fish(
     Ok((target, true))
 }
 
-fn clean_absolute_path(raw: &Path, label: &str) -> Result<PathBuf, String> {
+pub(super) fn clean_absolute_path(raw: &Path, label: &str) -> Result<PathBuf, String> {
     let text = raw
         .to_str()
         .ok_or_else(|| format!("{label} is not valid UTF-8"))?;
@@ -358,7 +358,11 @@ fn check_bin_entry(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn resolve_in_home(home_canon: &Path, clean: &Path, label: &str) -> Result<PathBuf, String> {
+pub(super) fn resolve_in_home(
+    home_canon: &Path,
+    clean: &Path,
+    label: &str,
+) -> Result<PathBuf, String> {
     let (prefix, tail) = deepest_existing_prefix(clean, label)?;
     let canon_prefix = fs::canonicalize(prefix)
         .map_err(|err| format!("cannot resolve {label} {}: {err}", prefix.display()))?;

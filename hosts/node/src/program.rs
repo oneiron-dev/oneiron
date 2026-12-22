@@ -49,6 +49,11 @@
 //!   `<engine-home>/bin` first on `PATH` in `fish/conf.d/oneiron.fish`
 //!   ([`crate::init_fish_path`]), or prints the managed snippet with `--no-shell-changes`.
 //! - `<program> host init --to <dest-dir> [--from <release-file>]`: installs one user copy.
+//! - `oneiron host init [[--to <engine-home>] --path <vault-folder>] [--no-shell-changes]`: the whole setup in one
+//!   foreground run ([`crate::host_install`]). It installs this program in the engine home, `$HOME/.oneiron`, puts it
+//!   first on `PATH` in new shells, makes the vault `$HOME/.oneiron/default` (its `data` and `keys` folders) when there
+//!   is none and tells its recovery kit once, as `make` does, to a terminal or a pipe alone, and leaves the vault's
+//!   login job in `$HOME/Library/LaunchAgents`. What stands already is kept. The base host has no such form.
 //! - `<program> host update --mode automatic|on-press | --pin | --unpin`: sets the update mode
 //!   kept in `$HOME/.oneiron/update-mode.json` ([`crate::update`]); `--status [--json]` reads it
 //!   and `--now` reports a waiting update when one is present.
@@ -81,7 +86,7 @@
 
 mod import_folder;
 pub mod statement;
-mod unit;
+pub(crate) mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};
 use crate::forms::{Forms, WalkForms};
@@ -239,7 +244,11 @@ pub fn main_on(
         ["host", "init", "launchd", rest @ ..] => crate::launchd::main(rest),
         ["host", "init", "zsh", rest @ ..] => crate::init_zsh_path::main(program.name, rest),
         ["host", "init", "fish", rest @ ..] => crate::init_fish_path::main(program.name, rest),
-        ["host", "init", rest @ ..] => crate::host_install::main(rest),
+        ["host", "init", rest @ ..] => {
+            crate::host_install::main(program.name, rest, |data, keys| {
+                program.make_new(data, keys)
+            })
+        }
         #[cfg(target_os = "linux")]
         ["host", "clock", rest @ ..] => crate::clock::main(rest),
         #[cfg(not(target_os = "linux"))]
@@ -353,6 +362,11 @@ impl Program {
         eprintln!("usage: {p} host init zsh [--to <engine-home>] [--no-shell-changes]");
         eprintln!("usage: {p} host init fish [--to <engine-home>] [--no-shell-changes]");
         eprintln!("usage: {p} host init --to <dest-dir> [--from <release-file>]");
+        if p == crate::host_install::LINKED {
+            eprintln!(
+                "usage: {p} host init [[--to <engine-home>] --path <vault-folder>] [--no-shell-changes]"
+            );
+        }
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
         eprintln!("usage: {p} host update --offer <program file> --record <release record>");
@@ -435,20 +449,20 @@ impl Program {
             host.close();
             return ExitCode::SUCCESS;
         }
-        let vault = host
-            .gate()
-            .open_report()
-            .ok()
-            .and_then(|report| report.vault)
-            .map_or_else(|| "-".to_string(), |v| v.0.to_hex());
-        println!(
-            "made vault {vault} on machine {}, commit {}",
-            host.gate().machine().to_hex(),
-            host.gate().seq()
-        );
+        println!("{}", made_line(&host));
         hand_kit(&mut host, &kits);
         host.close();
         ExitCode::SUCCESS
+    }
+
+    /// `make` for `host init`, which has seen that both folders are empty: the kit goes to the standard error, and
+    /// the answer is the line that `make` prints.
+    fn make_new(&self, data: &str, keys: &str) -> Result<String, ExitCode> {
+        let mut host = open(self.opening(data, keys))?;
+        let made = made_line(&host);
+        hand_kit(&mut host, &[]);
+        host.close();
+        Ok(made)
     }
 
     fn run(&self, data: &str, keys: &str, rest: &[&str], mode: OpenMode) -> ExitCode {
@@ -716,6 +730,21 @@ impl Program {
         host.close();
         ExitCode::SUCCESS
     }
+}
+
+/// The line of the vault that this open of `host` made.
+fn made_line(host: &Host) -> String {
+    let vault = host
+        .gate()
+        .open_report()
+        .ok()
+        .and_then(|report| report.vault)
+        .map_or_else(|| "-".to_string(), |v| v.0.to_hex());
+    format!(
+        "made vault {vault} on machine {}, commit {}",
+        host.gate().machine().to_hex(),
+        host.gate().seq()
+    )
 }
 
 /// Hands the Owner the recovery kit of a vault this command just made. The files he named hold it already

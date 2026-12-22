@@ -26,6 +26,30 @@ pub fn main(args: &[&str]) -> ExitCode {
     }
 }
 
+/// The login and demand job of a vault that is there. It is always the guarded `run --unit`: no
+/// caller can ask here for the bare job, whose run makes a vault on an empty folder.
+pub(crate) fn unit_job(
+    label: &str,
+    executable: &str,
+    data: &str,
+    keys: &str,
+    seats: &str,
+) -> Result<String> {
+    let job = Job {
+        label,
+        executable,
+        data,
+        keys,
+        seats,
+        unit: true,
+        run_at_load: true,
+        soft: None,
+        hard: None,
+        to: None,
+    };
+    Ok(job.render()?.plist)
+}
+
 struct Job<'a> {
     label: &'a str,
     executable: &'a str,
@@ -132,8 +156,14 @@ fn local_path(path: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
+/// A checked job: its text, and the paths it names, which its own file must not replace.
+struct Rendered {
+    plist: String,
+    paths: [PathBuf; 5],
+}
+
 impl Job<'_> {
-    fn write(&self) -> Result<()> {
+    fn render(&self) -> Result<Rendered> {
         ensure!(
             self.label.starts_with("dev.oneiron.engine.")
                 && !self.label.contains(char::is_whitespace)
@@ -162,6 +192,14 @@ impl Job<'_> {
             self.soft.as_ref(),
             self.hard.as_ref(),
         )?;
+        Ok(Rendered {
+            plist,
+            paths: [executable, data, keys, seats, door],
+        })
+    }
+
+    fn write(&self) -> Result<()> {
+        let Rendered { plist, paths } = self.render()?;
         let Some(to) = self.to else {
             return io::stdout()
                 .lock()
@@ -169,10 +207,7 @@ impl Job<'_> {
                 .context("cannot write plist");
         };
         let target = local_path(&std::path::absolute(to)?)?;
-        ensure!(
-            ![executable, data, keys, seats, door].contains(&target),
-            "--to must not replace a job path"
-        );
+        ensure!(!paths.contains(&target), "--to must not replace a job path");
         if let Ok(meta) = to.symlink_metadata() {
             ensure!(
                 meta.is_file(),
