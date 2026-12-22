@@ -274,6 +274,34 @@ fn a_program_is_not_run_with_its_imports_unknown() {
 }
 
 #[test]
+fn code_only_execute_infers_imports_with_whitespace_after_dot() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    let server = door.server();
+    for chain in [
+        "notes. find",
+        "notes . find",
+        "notes.\n  find",
+        "notes\n  .\n  find",
+        "notes. find. call",
+    ] {
+        let found = format!("{chain}({{words:'cedar'}})");
+        for code in [
+            format!("const hits = await {found}; finish(String(hits.length));"),
+            // The dot that ends the sentence above joins nothing, though its word may start a verb's name.
+            format!("// Look them up.\n{found}"),
+            format!("// Look through my notes.\n{found}"),
+        ] {
+            for speak in BOTH {
+                call(&server, speak, "execute", json!({"code": code}));
+                let run = door.run();
+                assert_eq!(run["args"]["imports"], json!(["notes.find"]), "{code}");
+                assert_eq!(run["args"]["code"], code, "the code is told as written");
+            }
+        }
+    }
+}
+
+#[test]
 fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let words = "caf\u{e9} \u{96ea} \"\n";
     let bytes = json!(words.as_bytes());
@@ -325,6 +353,26 @@ fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let direct = json!({"args": program(json!(words))});
     call(&server, legacy, "codemode_execute", direct.clone());
     assert_eq!(door.run()["args"], direct["args"]);
+}
+
+#[test]
+fn short_resume_forwards_string_empty_and_array_inputs() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    let server = door.server();
+    for speak in BOTH {
+        for (input, told) in [
+            (json!("continue"), json!("continue".as_bytes())),
+            (json!(""), json!([])),
+            (json!([1, 2, 3]), json!([1, 2, 3])),
+        ] {
+            let named = json!({"run_ref": "01", "input": input});
+            let answer = call(&server, speak, "resume", named);
+            assert_eq!(answer["result"]["isError"], false, "{answer}");
+            let run = door.run();
+            assert_eq!(run["verb"], "codemode.resume");
+            assert_eq!(run["args"], json!({"run": "01", "input": told}));
+        }
+    }
 }
 
 #[test]
@@ -505,6 +553,94 @@ fn help_shows_the_verbs_granted_and_no_other() {
             !asked.is_empty() && asked.iter().all(reads),
             "help only reads: {asked:?}"
         );
+    }
+}
+
+#[test]
+fn help_refuses_when_both_path_and_blank_search_are_supplied() {
+    let door = Door::new(verbs(), Value::Null);
+    let server = door.server();
+    let only_one = "help.refused: give only one of path and search";
+    for speak in BOTH {
+        let help = |arguments: Value| call(&server, speak, "help", arguments);
+        for (both, why) in [
+            (json!({"path": "notes", "search": ""}), only_one),
+            (json!({"path": "", "search": "find"}), only_one),
+            (json!({"path": "notes", "search": " \n"}), only_one),
+            (json!({"path": "", "search": ""}), only_one),
+            (json!({"args": {"path": "notes", "search": ""}}), only_one),
+            // A value of the wrong kind is told before that.
+            (
+                json!({"path": 5, "search": ""}),
+                "help.refused: path is a text; it was given a number",
+            ),
+            (
+                json!({"path": "", "search": ["find"]}),
+                "help.refused: search is a text; it was given a list",
+            ),
+        ] {
+            let answer = help(both.clone());
+            assert_eq!(text(&answer), (true, why.to_owned()), "{both}");
+            let error = &answer["result"]["structuredContent"]["error"];
+            assert_eq!(error["word"], "help.refused", "{both}");
+        }
+        // One alone, or beside a null, is read as before: blank, it asks for nothing.
+        let all = text(&help(json!({})));
+        for blank in [
+            json!({"path": ""}),
+            json!({"search": " "}),
+            json!({"path": "", "search": null}),
+        ] {
+            assert_eq!(text(&help(blank.clone())), all, "{blank}");
+        }
+        let (failed, notes) = text(&help(json!({"path": "notes", "search": null})));
+        assert!(
+            !failed && notes.starts_with("Granted verbs under notes:"),
+            "{notes}"
+        );
+    }
+}
+
+#[test]
+fn help_exact_path_refuses_when_input_schema_was_not_walked() {
+    let mut listing = verbs();
+    listing.as_array_mut().unwrap().push(json!({
+        "name": "pack.list_catalogue", "owner": "pack", "power": "memory.read", "writes": false,
+        "input": "pack.nothing", "output": "pack.catalogue", "granted": true}));
+    let door = Door::new(listing, Value::Null);
+    // It walked the core's forms alone, so the form of a pack's verb is a name to it and no more.
+    let server = door.server();
+    for speak in BOTH {
+        let help = |path: &str| call(&server, speak, "help", json!({"path": path}));
+        let answer = help("notes.find");
+        let why = "help.refused: input schema for notes.find (notes.form.find) is not available in \
+                   this server's walked forms";
+        assert_eq!(text(&answer), (true, why.to_owned()));
+        let error = &answer["result"]["structuredContent"]["error"];
+        assert_eq!(*error, json!({"word": "help.refused", "message": why}));
+
+        // A walked form is told whole, and so is one that takes nothing.
+        for (verb, form, input, fields) in [
+            (
+                "memory.search",
+                "memory.search_query",
+                "input",
+                " Its args are an object of the fields ",
+            ),
+            ("pack.list_catalogue", "pack.nothing", "null", ""),
+        ] {
+            let (failed, whole) = text(&help(verb));
+            assert!(!failed, "{whole}");
+            let form = host_node::forms::form_name(form).unwrap();
+            let schema = server.forms.schema(&form).unwrap();
+            for part in [
+                format!(" input: {schema}\n"),
+                format!("await {verb}({input})."),
+                format!("__callVerb(\"{verb}\", {input}).{fields}"),
+            ] {
+                assert!(whole.contains(&part), "{part} is told: {whole}");
+            }
+        }
     }
 }
 

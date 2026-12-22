@@ -197,6 +197,19 @@ fn fill(server: &Server, args: &mut Map<String, Value>) -> Result<(), Failed> {
     Ok(())
 }
 
+/// `code` read from each of its words on, as far as its dots lead, for `most` words at most. A chain
+/// broken on either side of a dot (`notes.\n  find()`) is one name still. But a dot with space after it
+/// may end a comment's sentence (`// Look.\nnotes.find()`), so the word after it starts a chain too.
+fn chains(code: &str, most: usize) -> Vec<String> {
+    let parts: Vec<&str> = code.split('.').map(str::trim_end).collect();
+    let code = parts.join(".");
+    let words: Vec<&str> = code.split_whitespace().collect();
+    words
+        .split_inclusive(|word| !word.ends_with('.'))
+        .flat_map(|run| (0..run.len()).map(move |at| run[at..run.len().min(at + most)].concat()))
+        .collect()
+}
+
 /// The verbs in force whose dotted names stand in `code`, granted or not: the Gate judges each call.
 /// A run stops at a call of a verb it does not import, so a listing that cannot be read is told here,
 /// before anything runs.
@@ -209,11 +222,13 @@ fn imports_of(server: &Server, code: &str) -> Result<BTreeSet<String>, Failed> {
         (number, told)
     })?;
     let in_force: BTreeSet<&str> = list.iter().filter_map(|v| v["name"].as_str()).collect();
-    // A chain broken before its dot is one name still.
-    let lines: Vec<&str> = code.split('.').map(str::trim_end).collect();
-    let code = lines.join(".");
+    let longest = in_force.iter().map(|name| name.split('.').count()).max();
+    let chains = chains(code, longest.unwrap_or_default());
     let in_a_name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '$' | '-');
-    let names = code.split(|c| !in_a_name(c)).map(|n| n.trim_matches('.'));
+    let names = chains
+        .iter()
+        .flat_map(|chain| chain.split(|c| !in_a_name(c)))
+        .map(|n| n.trim_matches('.'));
     // Past a verb's own name (`notes.find.call`) the dots are the program's.
     let verb = |name| {
         std::iter::successors(Some(name), |name: &&str| Some(name.rsplit_once('.')?.0))
@@ -241,7 +256,8 @@ enum Asked {
 }
 
 impl Asked {
-    /// A field that is null or blank is not given.
+    /// A field that is null is not given. One that is blank asks for nothing, but it is given: beside
+    /// the other it is refused.
     fn read(call: &CallParams) -> Result<Asked, String> {
         let raw = call
             .arguments
@@ -251,14 +267,14 @@ impl Asked {
         let given = own_fields(fields.unwrap_or_default());
         let text = |field: &str| match given.get(field) {
             None | Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.trim()).filter(|text| !text.is_empty())),
+            Some(Value::String(text)) => Ok(Some(text.trim())),
             Some(other) => Err(format!(
                 "help.refused: {field} is a text; it was given {}",
                 kind_of(other)
             )),
         };
         match (text("path")?, text("search")?) {
-            (None, None) => Ok(Asked::Default),
+            (None | Some(""), None) | (None, Some("")) => Ok(Asked::Default),
             (Some(path), None) => Ok(Asked::Path(path.to_owned())),
             (None, Some(words)) => Ok(Asked::Search(words.to_lowercase())),
             (Some(_), Some(_)) => Err("help.refused: give only one of path and search".into()),
@@ -338,7 +354,7 @@ impl Server {
     /// refused in the words of one that does not exist.
     fn at_path(&self, seat: &Granted, path: &str) -> Result<String, String> {
         if let Some(verb) = seat.0.get(path) {
-            return Ok(self.whole(path, verb));
+            return self.whole(path, verb);
         }
         let under = seat.only(|name| {
             name.strip_prefix(path)
@@ -363,22 +379,32 @@ impl Server {
     }
 
     /// Whether a verb runs here, its forms and fields, and how a program calls it. The guest binds no
-    /// name that holds a hyphen or a word of JavaScript's own (`mail.import`).
-    fn whole(&self, name: &str, verb: &Value) -> String {
+    /// name that holds a hyphen or a word of JavaScript's own (`mail.import`). A verb whose input form
+    /// this server did not walk is refused: told without its fields, it would read as told whole.
+    fn whole(&self, name: &str, verb: &Value) -> Result<String, String> {
+        let schema = input_schema(verb, &self.forms);
+        if schema.is_none()
+            && let Some(form) = verb.get("input").and_then(Value::as_str)
+        {
+            return Err(format!(
+                "help.refused: input schema for {name} ({form}) is not available in this server's \
+                 walked forms"
+            ));
+        }
+        let schema = schema.unwrap_or_default();
         let not_here = not_here_says(verb);
         let forms = details(verb, Some("full"), &self.forms);
-        let schema = input_schema(verb, &self.forms).unwrap_or_default();
         let input = if takes_nothing(&schema) {
             "null"
         } else {
             "input"
         };
         let fields = fields_named(&schema);
-        format!(
+        Ok(format!(
             "{not_here}{name}{forms}\nIn the code of execute: await {name}({input}). When a part of \
              the name is a JavaScript keyword or has a hyphen: await \
              globalThis.__callVerb(\"{name}\", {input}).{fields}"
-        )
+        ))
     }
 }
 
