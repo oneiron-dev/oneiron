@@ -17,6 +17,9 @@
 #               is carried, and it goes in at a run after the ceiling is gone; standing words over it end the move red by name;
 #   company     move_company_in.sh: a big handover, project plan, open request and turn's answer go in whole; the ceiling names
 #               each, and the lead's note says no handover came in and why; over the vault's own ceiling: red by name;
+#   held back   move_company_in.sh again, once the ceiling is gone (row move-drops-fix-hold-defects): a HANDOVER.md it kept out goes
+#               in whole though STATE.md went in for it, each in the record by its own note, and a third run adds nothing; an
+#               ASK-THE-OWNER.md it kept out is never "nothing open": its asks are said to remain open until they are carried;
 #   all         move_in_all.sh --copy-to: the same names and bytes in its copy, weights.bin named in its own fixture, and a copy
 #               that does not say what it leaves out refused;
 #   rehearsals  the copy steps of move_in_rehearsal.sh and resident_rehearsal.sh, lifted out of the two files as they stand;
@@ -236,6 +239,58 @@ company forge forge && red "company: a project's plan over the vault's own ceili
 last "$T/forge" | grep -qF "company move-in red: code/ledger/PLAN.md of forge was not carried in as a note: refused (notes.too_long): the note has $SIZE bytes" || red "company: a file over the vault's own ceiling is not named: $(last "$T/forge")"
 rm "$FA/bin/max_bytes"
 echo "company: green (a handover, a project's plan, an open request and a turn's answer of $SIZE bytes each in the vault whole; under the ceiling each named with it, and the lead's note says which handover stayed out and why)"
+
+# ---- held back: what a ceiling kept out of a company's move is neither carried already nor missing from its folder
+# held <name> <out> [<variable>=<value>]: company, for the folder of that name in $T/held
+held() { local CO=$T/held/$1; company "$@"; }
+# handovers <name>: each handover= line of the record, its file and the title of the note it names
+handovers() {
+  python3 -I - "$STORE" "$FA/lead-$1.made" <<'PY'
+import json, sys
+store, made = sys.argv[1:]
+titles = {n["note"]: n.get("title") for n in map(json.loads, open(store, encoding="utf-8")) if "note" in n}
+for line in open(made, encoding="utf-8"):
+    if line.startswith("handover="):
+        note, file = line[len("handover="):].rstrip("\n").split(" ", 1)
+        print(f"{file} is the note {titles.get(note)}")
+PY
+}
+stands() { cat "$STORE" "$FA/lead-$1.made" | sha256sum; }
+phone() { grep "^the owner's phone: " "$1"; }
+mkdir -p "$T/held/slate" "$T/held/tin/bus" "$T/held/zinc/bus/answers" "$T/held/iron"
+cp "$T/big" "$T/held/slate/HANDOVER.md"; printf 'The roof is half slated.\n' > "$T/held/slate/STATE.md"
+held slate slate M3_MAX_FILE_BYTES=$MOST || red "held back: under a ceiling it did not move in: $(last "$T/slate" 3)"
+same "held back: the names under a ceiling" "not carried: \"HANDOVER.md\" $(over)" "$(names "$T/slate")"
+note_is slate "handover: STATE.md, carried in at the move" "$T/held/slate/STATE.md" && grep -q "^the handover STATE.md: carried in as the lead's first note " "$T/slate" \
+  || red "held back: STATE.md did not go in for the handover over the ceiling: $(grep '^the handover' "$T/slate")"
+held slate slate.2 || red "held back: with the ceiling gone it did not move in: $(last "$T/slate.2" 3)"
+note_is slate "handover: HANDOVER.md, carried in at the move" "$T/big" && grep -q "^the handover HANDOVER.md: carried in as the lead's first note " "$T/slate.2" \
+  || red "held back: with the ceiling gone the vault does not hold HANDOVER.md whole: $(grep '^the handover' "$T/slate.2")"
+same "held back: the names once the ceiling is gone" "" "$(names "$T/slate.2")"
+same "held back: the handovers in the record" "$(printf '%s is the note handover: %s, carried in at the move\n' STATE.md STATE.md HANDOVER.md HANDOVER.md)" "$(handovers slate)"
+WAS=$(stands slate) NOTE=$(sed -n 's/^handover=\([^ ]*\) HANDOVER\.md$/\1/p' "$FA/lead-slate.made")
+for most in "" "$MOST"; do
+  held slate slate.3 M3_MAX_FILE_BYTES="$most" && [ "$(stands slate)" = "$WAS" ] && [ -z "$(names "$T/slate.3")" ] && grep -qxF "the handover HANDOVER.md: already carried in as the lead's note $NOTE" "$T/slate.3" \
+    || red "held back: a third run with M3_MAX_FILE_BYTES='$most' added something, or does not name HANDOVER.md's own note: $(last "$T/slate.3" 3)"
+done
+# asks <name> <its phone's line, to the first ;, while it has no ASK-THE-OWNER.md>: that line; then the big text as its asks
+asks() {
+  held "$1" "$1" M3_MAX_FILE_BYTES=$MOST || red "held back: with no ASK-THE-OWNER.md $1 did not move in: $(last "$T/$1" 3)"
+  same "held back: the owner's phone of $1 with no ASK-THE-OWNER.md" "$2" "$(phone "$T/$1" | cut -d';' -f1)"
+  cp "$T/big" "$T/held/$1/ASK-THE-OWNER.md"
+  held "$1" "$1.2" M3_MAX_FILE_BYTES=$MOST || red "held back: with its asks over a ceiling $1 did not move in: $(last "$T/$1.2" 3)"
+  same "held back: the names of $1 under a ceiling" "not carried: \"ASK-THE-OWNER.md\" $(over)" "$(names "$T/$1.2")"
+  same "held back: the owner's phone of $1 under a ceiling" "the owner's phone: ASK-THE-OWNER.md was not carried so its asks remain open: it is over the ceiling, named above" "$(phone "$T/$1.2")"
+  ! grep -q "nothing open" "$T/$1.2" && ! grep -q " ASK-THE-OWNER.md:" "$FA/lead-$1.made" || red "held back: the asks of $1 are over the ceiling, and it says that nothing is open, or that they were carried"
+}
+asks tin "the owner's phone: nothing open: no ASK-THE-OWNER.md, and bus/ holds nothing"
+asks zinc "the owner's phone: nothing open: no ASK-THE-OWNER.md, and bus/ holds answers alone"
+asks iron ""
+held zinc zinc.3 && turns_are zinc ASK-THE-OWNER.md "$T/big" || red "held back: with the ceiling gone the asks are not in the room, whole: $(last "$T/zinc.3" 3)"
+same "held back: the owner's phone once the asks are carried" "" "$(phone "$T/zinc.3")"
+held zinc zinc.4 M3_MAX_FILE_BYTES=$MOST || red "held back: under a ceiling, its asks carried before, it did not move in: $(last "$T/zinc.4" 3)"
+same "held back: the owner's phone under a ceiling, the asks carried before" "" "$(phone "$T/zinc.4")"
+echo "held back: green (a HANDOVER.md of $SIZE bytes the ceiling kept out goes in whole at the run after it is gone, though STATE.md went in for it, and once; an ASK-THE-OWNER.md it kept out is named and its asks said to remain open, bus/ empty, holding answers alone or not there; nothing open is said where there is no such file)"
 
 # ---- all: the copy of every company
 COPIED="CHARTER.md loop.log turns/R-1/FETCH.json" WHOLE="big_research.md HANDOVER.md code/ledger/PLAN.md turns/R-1/FETCH-ANSWER.md turns/R-2/JOBS.json bus/ask.md"

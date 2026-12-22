@@ -48,6 +48,9 @@
 # stays out for its size only where M3_MAX_FILE_BYTES=<bytes> sets a ceiling (unset or 0: none), and it is then named on a line of
 # its own: not carried: "<its path in the folder>" over the ceiling M3_MAX_FILE_BYTES=<bytes> (<n> bytes). A file the vault refuses
 # for its own ceiling on a note (its Setting notes.note.max_bytes) ends the move red, named with the vault's words.
+# WHAT A CEILING HOLDS BACK IS STILL IN THE FOLDER (row move-drops-fix-hold-defects): a HANDOVER.md held back, with STATE.md
+# carried in its place, goes in at the next run it fits (a handover= line of the record speaks for its own <file> alone); and
+# with an ASK-THE-OWNER.md held back the owner's phone is never "nothing open": its line says that the asks remain open.
 # WHAT THE LOOP HOLDS OUTSIDE THE ROOM (row m3-rehearsal-uses-the-landed-pieces), as the records of tools/m3/company_wake.sh
 # and tools/m3/company_asks.sh: LOOP-STATE.json's wake (its until, in this machine's local time, and its waiting_for) the
 # lead's note tagged wake, as `company_wake.sh set` writes it (no until: a wake on the next turn in the room); the pause
@@ -173,11 +176,14 @@ def post(who, key, title, body, to_owner):
             "once_for": None, "continues": None, "regenerates": None, "started_session": None},
             "parts": [{"text": f"{title}:\n\n{body}", "quote": None}], "end": "Complete"}
     items.append((who, "talk.turn.post", "carried", key, json.dumps(args, ensure_ascii=False), None))
-def whole(who, f, title, to_owner):
+def fresh(f):
+    """the pieces of the file, as it stands, that the record does not hold: each one's key, its words in the title, its bytes"""
     b = raw(f); pieces = cut(b); n = len(pieces)
     for i, p in enumerate(pieces, 1):
         key = f"{f}:{sha(b)}" + (f"#{i} of {n}" if n > 1 else "")
-        if key not in have: post(who, key, title + (f", piece {i} of {n}" if n > 1 else ""), text(p), to_owner)
+        if key not in have: yield key, (f", piece {i} of {n}" if n > 1 else ""), p
+def whole(who, f, title, to_owner):
+    for key, nth, p in fresh(f): post(who, key, title + nth, text(p), to_owner)
 for f in [f for f in ("CHARTER.md", "TURN-LEAD.md", "CLAUDE.md", "AGENTS.md") if f in top] + [f for f in top if fnmatch.fnmatch(f, "TURN-PROMPT*.md")]:
     note(f, "charter", "charter")
 if "PLAN.md" in top: note("PLAN.md", "plan", "plan")
@@ -221,9 +227,13 @@ if "ASK-THE-OWNER.md" in top:
     whole("lead_a", "ASK-THE-OWNER.md", "ASK-THE-OWNER.md, the company's asks to the Owner, carried in at the move", True)
 # NOTHING OPEN ON THE OWNER'S PHONE (q94 (2)): no ASK-THE-OWNER.md, and the bus folder holds answers alone (the bridge's
 # answers to asks already answered, bus/answers): the move holds no ask, the answers stay files of the folder as they are,
-# and ONE line says so. A bus folder holding anything else gets no such line: an ask the move cannot hold stays open
+# and ONE line says so. A bus folder holding anything else gets no such line: an ask the move cannot hold stays open. An
+# ASK-THE-OWNER.md the ceiling held back is gone from top and not from the folder: the line says that its asks remain open,
+# unless an earlier run carried it as it stands
 phone, bus = "", os.path.join(folder, "bus")
-if "ASK-THE-OWNER.md" not in top and os.path.isdir(bus):
+if "ASK-THE-OWNER.md" not in top and os.path.isfile(os.path.join(folder, "ASK-THE-OWNER.md")):
+    if any(fresh("ASK-THE-OWNER.md")): phone = "ASK-THE-OWNER.md was not carried so its asks remain open: it is over the ceiling, named above"
+elif "ASK-THE-OWNER.md" not in top and os.path.isdir(bus):
     rest = [e for e in os.listdir(bus) if not e.startswith(".")]
     if all(e == "answers" and os.path.isdir(os.path.join(bus, e)) for e in rest):
         phone = "nothing open: no ASK-THE-OWNER.md, and bus/ holds " + ("answers alone" if rest else "nothing") + \
@@ -302,7 +312,8 @@ PY
 }
 
 # carry_handover <company> <folder>: the folder's handover (HANDOVER.md, else STATE.md, as carry_in found it) as the lead's
-# first note, once. HANDOVER: its note ("" when the folder holds none), HANDOVER_FILE its file's name, HANDOVER_SAID what was done
+# first note, each of the two files once. HANDOVER: its note ("" when the folder holds none), HANDOVER_FILE its file's name,
+# HANDOVER_SAID what was done
 HANDOVER=""; HANDOVER_FILE=""; HANDOVER_SAID=""
 carry_handover() {
   local name=$1 folder=$2 made=$FA/lead-$1.made args none="found (no HANDOVER.md, no STATE.md)"
@@ -336,7 +347,8 @@ print(json.dumps({"kind": "plan", "title": "no handover: none found at the move"
     HANDOVER_SAID="none $none: the lead's first note $HANDOVER says so and names the files the move read"
     return 0
   fi
-  HANDOVER=$(sed -n 's/^handover=\([^ ]*\) .*/\1/p' "$made" | tail -n 1)
+  # carried already only by a line of its own: STATE.md's, of a run whose ceiling held HANDOVER.md back, does not speak for it
+  HANDOVER=$(sed -n "s/^handover=\([^ ]*\) $HANDOVER_FILE\$/\1/p" "$made" | tail -n 1)
   if [ -n "$HANDOVER" ]; then HANDOVER_SAID="already carried in as the lead's note $HANDOVER"; return 0; fi
   # its text goes in by standard input: one argument of a program holds 128 KiB at most
   args=$(python3 -I -c 'import json, sys
