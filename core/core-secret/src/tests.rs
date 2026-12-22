@@ -2,7 +2,12 @@ use super::*;
 use crate::acts::*;
 use crate::broker::*;
 use crate::custody::*;
-use crate::scan::{LiftAsk, find, lift};
+use crate::scan::{
+    AWS_ACCESS_KEY_ID, FoundInBytes, GITHUB_TOKEN, GOOGLE_API_KEY, LiftAsk, OPENAI_KEY,
+    PRIVATE_KEY_BLOCK, RECOVERY_PHRASE, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES,
+    SENSITIVE_ASSIGNMENT, SLACK_TOKEN, STRIPE_LIVE_KEY, find, find_bytes, find_bytes_with_handles,
+    first_pattern_in, first_pattern_in_stored, lift, phrase_of, refused_for_pattern,
+};
 use core_base::fingerprint::{Id, Purpose};
 use core_rows::scope::{Moment, Place};
 use std::collections::BTreeSet;
@@ -495,6 +500,447 @@ fn a_write_is_never_refused_for_a_secret_the_value_is_lifted_and_a_handle_left()
     assert!(again.kept.is_empty());
     assert_eq!(again.known, vec![handle]);
     assert_eq!(lift(&mut ks, "no secret here", ask).unwrap().text, "no secret here");
+}
+
+#[test]
+fn raw_binary_scan_reports_exact_raw_spans_and_existing_handles_without_lifting() {
+    let mut ks = Keystore::in_memory();
+    let known = format!("AKIA{}", "Z9Q2".repeat(4));
+    let unknown = fake_openai_key('R');
+    let kept = keep(&mut ks, &known, false);
+    let known_handle = Handle(kept.id);
+
+    // ELF-like binary header + invalid UTF-8 sequences that `from_utf8_lossy` would expand from 1
+    // byte to 3 bytes each, shifting offsets if used.
+    let mut binary = vec![
+        0x7f, b'E', b'L', b'F', 0xff, 0xfe, 0x80, 0xc3, 0x28, 0xe2, 0x80, 0x00,
+    ];
+    let known_start = binary.len();
+    binary.extend_from_slice(known.as_bytes());
+    let known_end = binary.len();
+    binary.extend_from_slice(&[0xff, 0xfe, 0x00, 0xc3, 0x28, 0x80]);
+    let unknown_start = binary.len();
+    binary.extend_from_slice(unknown.as_bytes());
+    let unknown_end = binary.len();
+    binary.extend_from_slice(&[0xfe, 0x80, 0xff]);
+    let unknown_second_start = binary.len();
+    binary.extend_from_slice(unknown.as_bytes());
+    let unknown_second_end = binary.len();
+    binary.extend_from_slice(&[0xff, 0x80]);
+
+    // Confirm lossy UTF-8 would have shifted the offsets.
+    let lossy = String::from_utf8_lossy(&binary);
+    assert_ne!(
+        lossy.find(&known).unwrap(),
+        known_start,
+        "lossy UTF-8 shifts offsets on invalid bytes"
+    );
+    assert_ne!(
+        lossy.find(&unknown).unwrap(),
+        unknown_start,
+        "lossy UTF-8 shifts offsets on invalid bytes"
+    );
+
+    let found = find_bytes_with_handles(&ks, &binary);
+    assert_eq!(
+        found,
+        vec![
+            FoundInBytes {
+                start: known_start,
+                end: known_end,
+                pattern: AWS_ACCESS_KEY_ID,
+                handle: Some(known_handle),
+            },
+            FoundInBytes {
+                start: unknown_start,
+                end: unknown_end,
+                pattern: OPENAI_KEY,
+                handle: None,
+            },
+            FoundInBytes {
+                start: unknown_second_start,
+                end: unknown_second_end,
+                pattern: OPENAI_KEY,
+                handle: None,
+            },
+        ]
+    );
+    assert_eq!(&binary[found[0].range()], known.as_bytes());
+    assert_eq!(&binary[found[1].range()], unknown.as_bytes());
+    assert_eq!(&binary[found[2].range()], unknown.as_bytes());
+
+    // No copy goes into custody, and no secret bytes appear in the returned values or Debug output.
+    assert!(
+        ks.known_secret_of(unknown.as_bytes()).is_none(),
+        "unknown key was never deposited"
+    );
+    assert_eq!(
+        ks.mask_known_values(&unknown),
+        unknown,
+        "keystore still does not know the unknown key"
+    );
+    let debug = format!("{found:?}");
+    assert!(
+        !debug.contains(&known) && !debug.contains(&unknown),
+        "returned spans never expose raw secret bytes"
+    );
+
+    // Ordinary text `lift` remains unchanged.
+    let ask = LiftAsk {
+        place: world_place(),
+        now: Moment(15),
+    };
+    let lifted = lift(&mut ks, &format!("known={known} new={unknown}"), ask).unwrap();
+    assert_eq!(lifted.known, vec![known_handle]);
+    assert_eq!(lifted.kept.len(), 1);
+    assert!(matches!(
+        lifted.kept[0].receipt,
+        CustodyReceipt::Put { by: PutBy::Scan, .. }
+    ));
+    assert_eq!(
+        lifted.text,
+        format!("known={} new={}", known_handle.text(), lifted.kept[0].handle.text())
+    );
+
+    // Pack put refusal remains unchanged: pattern name only, never a span or matched bytes.
+    assert_eq!(first_pattern_in(&binary, None), Some(AWS_ACCESS_KEY_ID));
+    assert_eq!(
+        first_pattern_in_stored(&binary, None),
+        Some(AWS_ACCESS_KEY_ID)
+    );
+    let refusal = refused_for_pattern(&AWS_ACCESS_KEY_ID, "blob 0");
+    let refused_text = format!("{refusal:?}");
+    assert!(refused_text.contains(AWS_ACCESS_KEY_ID.as_str()));
+    assert!(!refused_text.contains(&known) && !refused_text.contains(&unknown));
+    assert!(!refused_text.contains(&format!("{known_start}..{known_end}")));
+}
+
+#[test]
+fn raw_binary_scan_locates_all_declared_patterns_with_exact_raw_offsets() {
+    let mut ks = Keystore::in_memory();
+    let aws = format!("AKIA{}", "D4F6".repeat(4));
+    let ghp = format!("ghp_{}", "A1b2".repeat(9));
+    let google = format!("AIza{}", "C3d4-".repeat(7));
+    let openai = format!("sk-proj-{}", "E5f6_".repeat(8));
+    let slack = format!("xoxb-{}", "G7h8-".repeat(6));
+    let stripe = format!("sk_live_{}", "J9k0".repeat(6));
+    let pem = format!(
+        "-----{} PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----",
+        "BEGIN", "MIIBVQIBADANBgkqhkiG9w0BAQEFAASCAT8wggE7",
+    );
+    let assign_nul_val = format!("{}7391{}", "Qr", "Zx");
+    let assign_bin_val = format!("{}4826{}", "Mn", "Vp");
+    let phrase = phrase_of(&[0; 16]);
+
+    let h_aws = Handle(keep(&mut ks, &aws, false).id);
+    let h_pem = Handle(keep(&mut ks, &pem, false).id);
+    let h_assign_nul = Handle(keep(&mut ks, &assign_nul_val, false).id);
+    let h_phrase = Handle(keep(&mut ks, &phrase, false).id);
+
+    let mut binary = Vec::new();
+    let mut expected = Vec::new();
+    let mut push_raw = |sep: &[u8],
+                        prefix: &[u8],
+                        secret: &str,
+                        suffix: &[u8],
+                        pattern: Name,
+                        handle: Option<Handle>| {
+        binary.extend_from_slice(sep);
+        binary.extend_from_slice(prefix);
+        let start = binary.len();
+        binary.extend_from_slice(secret.as_bytes());
+        let end = binary.len();
+        binary.extend_from_slice(suffix);
+        expected.push(FoundInBytes {
+            start,
+            end,
+            pattern,
+            handle,
+        });
+    };
+
+    push_raw(&[0xff, 0xfe, 0x00], b"", &aws, &[0x80], AWS_ACCESS_KEY_ID, Some(h_aws));
+    push_raw(&[0xc3, 0x28], b"", &ghp, &[0xff], GITHUB_TOKEN, None);
+    push_raw(&[0xe2, 0x80, 0x00], b"", &google, &[0xfe], GOOGLE_API_KEY, None);
+    push_raw(&[0xff], b"", &openai, &[0x80], OPENAI_KEY, None);
+    push_raw(&[0xfe, 0xff], b"", &slack, &[0x00], SLACK_TOKEN, None);
+    push_raw(&[0x80, 0x81], b"", &stripe, &[0xff], STRIPE_LIVE_KEY, None);
+    push_raw(&[0x00, 0xff, 0xfe], b"", &pem, &[0x00, 0xff], PRIVATE_KEY_BLOCK, Some(h_pem));
+    // NUL-terminated .rodata-style assignment and invalid-UTF-8-bounded assignment.
+    push_raw(
+        &[0x00],
+        b"api_key=",
+        &assign_nul_val,
+        &[0x00],
+        SENSITIVE_ASSIGNMENT,
+        Some(h_assign_nul),
+    );
+    push_raw(
+        &[0xff, 0xfe],
+        b"password=",
+        &assign_bin_val,
+        &[0xfe, 0xff],
+        SENSITIVE_ASSIGNMENT,
+        None,
+    );
+    push_raw(&[0xff, 0x00, 0xfe], b"", &phrase, &[0x00, 0xff], RECOVERY_PHRASE, Some(h_phrase));
+
+    let found = find_bytes_with_handles(&ks, &binary);
+    assert_eq!(found, expected);
+    for item in &found {
+        assert_eq!(ks.known_secret_of(&binary[item.range()]).map(Handle), item.handle);
+    }
+    for unknown in [&ghp, &google, &openai, &slack, &stripe, &assign_bin_val] {
+        assert!(
+            ks.known_secret_of(unknown.as_bytes()).is_none(),
+            "no unknown secret is deposited"
+        );
+    }
+}
+
+#[test]
+fn raw_binary_scan_deduplicates_and_keeps_exact_spans_across_windows() {
+    let mut ks = Keystore::in_memory();
+    let step = SCAN_WINDOW_BYTES - SCAN_WINDOW_OVERLAP_BYTES;
+
+    let aws = format!("AKIA{}", "M2N4".repeat(4));
+    let stripe = format!("sk_live_{}", "P6Q8".repeat(6));
+    // Variable-length key (8 + 56 = 64 bytes) crossing win_end with >32 body bytes before the cut.
+    let openai_proj = format!("sk-proj-{}", "K3m9_".repeat(11) + "Z");
+    let ghp = format!("ghp_{}", "T5v7".repeat(9));
+    // 20 KiB PEM block (> SCAN_WINDOW_OVERLAP_BYTES = 16 KiB) crossing win_start and win_end.
+    let pem_line = format!("{}\n", "Q".repeat(63));
+    let pem_body = pem_line.repeat(20 * 1024 / pem_line.len());
+    let big_pem = format!(
+        "-----{} RSA PRIVATE KEY-----\n{pem_body}-----END RSA PRIVATE KEY-----",
+        "BEGIN"
+    );
+    let phrase = phrase_of(&[0xff; 32]);
+
+    let h_aws = Handle(keep(&mut ks, &aws, false).id);
+    let h_openai = Handle(keep(&mut ks, &openai_proj, false).id);
+    let h_ghp = Handle(keep(&mut ks, &ghp, false).id);
+    let h_pem = Handle(keep(&mut ks, &big_pem, false).id);
+
+    // Fill 5 windows with invalid UTF-8 bytes so offsets would shift wildly under lossy UTF-8.
+    let mut blob = vec![0xff_u8; 5 * SCAN_WINDOW_BYTES];
+    let mut write_at = |at: usize, data: &[u8]| {
+        blob[at..at + data.len()].copy_from_slice(data);
+    };
+
+    // 1. Window 0 early.
+    let at_early = 1024;
+    write_at(at_early, aws.as_bytes());
+    // 2. Straddling win_start of window 1 (step = 48 KiB).
+    let at_straddle_start = step - 10;
+    write_at(at_straddle_start, stripe.as_bytes());
+    // 3. Inside overlap [48 KiB .. 64 KiB] (seen by windows 0 and 1; must dedup to one match).
+    let at_overlap = step + 4096;
+    write_at(at_overlap, aws.as_bytes());
+    // 4. Variable-length `sk-proj-` straddling win_end of window 0 (38 body bytes before cut).
+    let at_straddle_end = SCAN_WINDOW_BYTES - 46;
+    write_at(at_straddle_end, openai_proj.as_bytes());
+    // 5. Prose lookalike with `sk-proj-` starting at win_start of window 2: must NOT match.
+    let lookalike = format!("notakey_sk-proj-{}", "a".repeat(36));
+    write_at(2 * step - "notakey_".len(), lookalike.as_bytes());
+    // 6. `api_key=ghp_...` straddling win_end of window 1: full GITHUB_TOKEN, not assignment.
+    let assign_ghp = format!("api_key={ghp}");
+    let at_assign_ghp = step + SCAN_WINDOW_BYTES - 24;
+    write_at(at_assign_ghp, assign_ghp.as_bytes());
+    let at_ghp = at_assign_ghp + "api_key=".len();
+    // 7. Non-ASCII `é` (0xc3 0xa9) straddling win_start of window 3 before `password=...`.
+    let accented = format!("épassword={}7711{}", "Ab", "Cd");
+    write_at(3 * step - 1, accented.as_bytes());
+    // 8. 20 KiB PEM block (> overlap) starting before win_start of window 4.
+    let at_big_pem = 4 * step - 2 * 1024;
+    write_at(at_big_pem, big_pem.as_bytes());
+    // 9. Recovery phrase straddling win_end of window 4 (4 * step + 64 KiB).
+    let at_phrase = 4 * step + SCAN_WINDOW_BYTES - 20;
+    write_at(at_phrase, phrase.as_bytes());
+
+    let found = find_bytes_with_handles(&ks, &blob);
+    let expected = vec![
+        FoundInBytes {
+            start: at_early,
+            end: at_early + aws.len(),
+            pattern: AWS_ACCESS_KEY_ID,
+            handle: Some(h_aws),
+        },
+        FoundInBytes {
+            start: at_straddle_start,
+            end: at_straddle_start + stripe.len(),
+            pattern: STRIPE_LIVE_KEY,
+            handle: None,
+        },
+        FoundInBytes {
+            start: at_overlap,
+            end: at_overlap + aws.len(),
+            pattern: AWS_ACCESS_KEY_ID,
+            handle: Some(h_aws),
+        },
+        FoundInBytes {
+            start: at_straddle_end,
+            end: at_straddle_end + openai_proj.len(),
+            pattern: OPENAI_KEY,
+            handle: Some(h_openai),
+        },
+        FoundInBytes {
+            start: at_ghp,
+            end: at_ghp + ghp.len(),
+            pattern: GITHUB_TOKEN,
+            handle: Some(h_ghp),
+        },
+        FoundInBytes {
+            start: at_big_pem,
+            end: at_big_pem + big_pem.len(),
+            pattern: PRIVATE_KEY_BLOCK,
+            handle: Some(h_pem),
+        },
+        FoundInBytes {
+            start: at_phrase,
+            end: at_phrase + phrase.len(),
+            pattern: RECOVERY_PHRASE,
+            handle: None,
+        },
+    ];
+    assert_eq!(found, expected);
+    for item in &found {
+        assert_eq!(ks.known_secret_of(&blob[item.range()]).map(Handle), item.handle);
+    }
+
+    // An unclosed PEM BEGIN running past SCAN_WINDOW_BYTES must NOT produce a truncated match.
+    let mut unclosed = vec![0xff_u8; 1024];
+    unclosed.extend_from_slice(format!("-----{} RSA PRIVATE KEY-----\n", "BEGIN").as_bytes());
+    unclosed.extend_from_slice(pem_line.repeat(2 * SCAN_WINDOW_BYTES / pem_line.len()).as_bytes());
+    assert!(
+        find_bytes(&unclosed).is_empty(),
+        "unclosed PEM block spanning windows is not a valid private key block"
+    );
+}
+
+#[test]
+fn raw_binary_scan_respects_custody_lifecycle_and_reopened_file_keystore() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut ks = Keystore::open(folder.path()).unwrap();
+
+    let v1 = fake_openai_key('A');
+    let v2 = fake_openai_key('B');
+    let v3 = format!("AKIA{}", "C1D2".repeat(4));
+    let v4 = format!("ghp_{}", "E3f4".repeat(9));
+    let v5_unknown = format!("AIza{}", "G5h6-".repeat(7));
+    let mut near_miss = v1.clone();
+    near_miss.pop();
+    near_miss.push('Z');
+
+    let rec12 = keep(&mut ks, &v1, false);
+    let (rec12, _) =
+        rotate(&mut ks, &rec12, SecretValue::from_text(&v2), id("owner"), Moment(11)).unwrap();
+    let h12 = Handle(rec12.id);
+
+    let rec3 = keep(&mut ks, &v3, false);
+    let _ = take_back(&rec3, &[], id("owner")).unwrap();
+    let h3 = Handle(rec3.id);
+
+    let rec4 = keep(&mut ks, &v4, false);
+    let _ = erase(&mut ks, &rec4, &[]).unwrap();
+
+    drop(ks);
+    let before_disk = keystore_file::keystore_file_contents(folder.path());
+    let ks = Keystore::open(folder.path()).unwrap();
+
+    let mut binary = Vec::new();
+    let mut push = |secret: &str| {
+        binary.extend_from_slice(&[0xff, 0x00, 0xfe]);
+        let s = binary.len();
+        binary.extend_from_slice(secret.as_bytes());
+        let e = binary.len();
+        binary.extend_from_slice(&[0x80, 0xc3, 0x28]);
+        (s, e)
+    };
+    let s1 = push(&v1);
+    let s2 = push(&v2);
+    let s3 = push(&v3);
+    let s4 = push(&v4);
+    let s_near = push(&near_miss);
+    let s5 = push(&v5_unknown);
+
+    let found = find_bytes_with_handles(&ks, &binary);
+    assert_eq!(
+        found,
+        vec![
+            FoundInBytes {
+                start: s1.0,
+                end: s1.1,
+                pattern: OPENAI_KEY,
+                handle: Some(h12),
+            },
+            FoundInBytes {
+                start: s2.0,
+                end: s2.1,
+                pattern: OPENAI_KEY,
+                handle: Some(h12),
+            },
+            FoundInBytes {
+                start: s3.0,
+                end: s3.1,
+                pattern: AWS_ACCESS_KEY_ID,
+                handle: Some(h3),
+            },
+            FoundInBytes {
+                start: s4.0,
+                end: s4.1,
+                pattern: GITHUB_TOKEN,
+                handle: None,
+            },
+            FoundInBytes {
+                start: s_near.0,
+                end: s_near.1,
+                pattern: OPENAI_KEY,
+                handle: None,
+            },
+            FoundInBytes {
+                start: s5.0,
+                end: s5.1,
+                pattern: GOOGLE_API_KEY,
+                handle: None,
+            },
+        ]
+    );
+
+    let after_disk = keystore_file::keystore_file_contents(folder.path());
+    assert_eq!(
+        before_disk, after_disk,
+        "raw binary scan writes nothing to the keystore on disk"
+    );
+}
+
+#[test]
+fn raw_binary_scan_handles_adversarial_unclosed_pem_and_long_runs_linearly() {
+    let mut input = Vec::new();
+    let begin = format!("-----{} PRIVATE KEY-----", "BEGIN");
+    for _ in 0..2000 {
+        input.extend_from_slice(begin.as_bytes());
+    }
+    input.push(b'!');
+    input.extend_from_slice(b"-----END PRIVATE KEY-----\n");
+    assert!(find_bytes(&input).is_empty());
+
+    // Long single token/segment (> 3 windows) followed by a real key at the end.
+    let mut big = vec![b'a'; 3 * SCAN_WINDOW_BYTES];
+    big.extend_from_slice(&[0xff, 0x00]);
+    let aws = format!("AKIA{}", "W9X8".repeat(4));
+    let at = big.len();
+    big.extend_from_slice(aws.as_bytes());
+    big.push(0xfe);
+    let found = find_bytes(&big);
+    assert_eq!(
+        found,
+        vec![crate::scan::Found {
+            start: at,
+            end: at + aws.len(),
+            pattern: AWS_ACCESS_KEY_ID,
+        }]
+    );
 }
 
 // ---- Secret's kinds of signed act ----------------------------------------------------------

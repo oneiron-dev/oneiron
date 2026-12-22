@@ -11,10 +11,13 @@
 
 mod assignment;
 mod on_put;
+mod raw;
 mod recovery_phrase;
 mod wordlist;
 #[cfg(test)]
 mod phrase_layouts;
+#[cfg(test)]
+pub(crate) use recovery_phrase::phrase_of;
 
 pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, first_pattern_in_stored, refused_for_pattern, scan_allows_pattern_key};
 
@@ -23,6 +26,7 @@ use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};
 use crate::Keystore;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
+use std::ops::Range;
 
 /// One declared pattern of the scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,12 +59,40 @@ pub const PATTERNS: &[Pattern] = &[
     Pattern { name: RECOVERY_PHRASE, says: "12, 15, 18, 21 or 24 words of the BIP39 English list with a valid checksum, any case, in a run of list words whose gaps (at most 6 bytes) are all of one kind: the whole run, or its first or last words with at most 2 more; letters glued to the run's edges are read past. Not promised: a phrase cut across rows, encoded, or spelled with gaps of more than one kind. A 12-word list is refused as often as its checksum holds (1 in 16)" },
 ];
 
-/// One span of a text that holds a secret, by byte offsets.
+/// One span of a text or raw byte slice that holds a secret, by byte offsets.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub start: usize,
     pub end: usize,
     pub pattern: Name,
+}
+
+impl Found {
+    /// The exact byte interval (`start..end`) in the scanned input.
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+}
+
+/// One span of raw bytes that holds a secret, paired with the existing custody [`Handle`] when the
+/// exact matched bytes are already in custody (ARCH-0069: a secret inside an opaque or non-UTF-8
+/// file that cannot be rebuilt is located, not lifted — no copy goes into custody).
+///
+/// Carries no secret bytes; [`start`](Self::start)..[`end`](Self::end) are exact raw byte offsets
+/// into the scanned `&[u8]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundInBytes {
+    pub start: usize,
+    pub end: usize,
+    pub pattern: Name,
+    pub handle: Option<Handle>,
+}
+
+impl FoundInBytes {
+    /// The exact raw byte interval (`start..end`) in the scanned byte slice.
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
 }
 
 struct Rule {
@@ -187,6 +219,39 @@ pub fn find(text: &str) -> Vec<Found> {
         out.push(f);
     }
     out
+}
+
+/// Every span of raw `bytes` that holds a secret by [`PATTERNS`], in order, none overlapping.
+///
+/// Offsets are exact raw byte intervals into `bytes` (invalid UTF-8 bytes never shift offsets),
+/// scanned across [`SCAN_WINDOW_BYTES`] windows overlapping by [`SCAN_WINDOW_OVERLAP_BYTES`] with
+/// matches deduplicated cleanly across windows. Pure.
+pub fn find_bytes(bytes: &[u8]) -> Vec<Found> {
+    raw::find_raw_spans(bytes)
+}
+
+/// Locates every secret in raw `bytes` by exact raw byte interval (`start..end`) and pattern,
+/// paired with its existing custody [`Handle`] when the exact matched bytes are already known to
+/// `keystore` ([`Keystore::known_secret_of`]).
+///
+/// Takes `&Keystore` (never `&mut Keystore`) and returns only spans, pattern names and optional
+/// existing handles: nothing is lifted, deposited, rewritten or returned as secret bytes
+/// (ARCH-0069: "No copy goes into custody").
+pub fn find_bytes_with_handles(keystore: &Keystore, bytes: &[u8]) -> Vec<FoundInBytes> {
+    find_bytes(bytes)
+        .into_iter()
+        .map(|found| {
+            let handle = keystore
+                .known_secret_of(&bytes[found.start..found.end])
+                .map(Handle);
+            FoundInBytes {
+                start: found.start,
+                end: found.end,
+                pattern: found.pattern,
+                handle,
+            }
+        })
+        .collect()
 }
 
 /// Every span of `text` that matches a pattern other than a recovery phrase (read once over the whole content, not

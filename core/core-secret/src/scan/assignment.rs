@@ -34,9 +34,24 @@ fn normalized_key_byte(byte: u8) -> u8 {
     }
 }
 
+fn normalized_eq(bytes: &[u8], expected: &[u8]) -> bool {
+    bytes.len() == expected.len()
+        && bytes
+            .iter()
+            .zip(expected)
+            .all(|(&byte, &want)| normalized_key_byte(byte) == want)
+}
+
 fn sensitive_key(key: &str) -> bool {
-    let normalized: Vec<u8> = key.bytes().map(normalized_key_byte).collect();
-    CREDENTIAL_NAMES.iter().any(|name| name.as_bytes() == normalized.as_slice()) || CREDENTIAL_NAME_ENDINGS.iter().any(|ending| normalized.ends_with(ending.as_bytes()))
+    let bytes = key.as_bytes();
+    CREDENTIAL_NAMES
+        .iter()
+        .any(|name| normalized_eq(bytes, name.as_bytes()))
+        || CREDENTIAL_NAME_ENDINGS.iter().any(|ending| {
+            let suffix = ending.as_bytes();
+            bytes.len() >= suffix.len()
+                && normalized_eq(&bytes[bytes.len() - suffix.len()..], suffix)
+        })
 }
 
 fn trim_value(value: &str) -> &str {
@@ -46,7 +61,10 @@ fn trim_value(value: &str) -> &str {
 /// Values always read as no secret, and the handle a lift leaves.
 fn placeholder(value: &str) -> bool {
     let value = trim_value(value);
-    RELEASE_PLACEHOLDERS.contains(&value.to_ascii_lowercase().as_str()) || (value.starts_with("[secret:") && value.ends_with(']'))
+    RELEASE_PLACEHOLDERS
+        .iter()
+        .any(|p| value.eq_ignore_ascii_case(p))
+        || (value.starts_with("[secret:") && value.ends_with(']'))
 }
 
 /// One character repeated as a mask: `xxxxxxxx`, `********`, `00000000`.
@@ -68,19 +86,43 @@ fn template(value: &str) -> bool {
 }
 
 /// Every word a stand-in, a filler word or a number, and at least one word a mark.
-fn placeholder_words(lower: &str) -> bool {
-    let words: Vec<&str> = lower.split(|ch: char| !ch.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).collect();
-    words.len() > 1
-        && words.iter().any(|word| PLACEHOLDER_MARKS.contains(word))
-        && words.iter().all(|word| {
-            PLACEHOLDER_WORDS.contains(word) || PLACEHOLDER_MARKS.contains(word) || PLACEHOLDER_FILLER.contains(word) || masked(word) || word.bytes().all(|byte| byte.is_ascii_digit())
-        })
+fn placeholder_words(value: &str) -> bool {
+    let mut count = 0usize;
+    let mut has_mark = false;
+    for word in value
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        let is_mark = PLACEHOLDER_MARKS
+            .iter()
+            .any(|mark| word.eq_ignore_ascii_case(mark));
+        let allowed = is_mark
+            || PLACEHOLDER_WORDS
+                .iter()
+                .any(|w| word.eq_ignore_ascii_case(w))
+            || PLACEHOLDER_FILLER
+                .iter()
+                .any(|f| word.eq_ignore_ascii_case(f))
+            || word.bytes().all(|byte| byte.eq_ignore_ascii_case(&b'x'))
+            || word.bytes().all(|byte| byte.is_ascii_digit());
+        if !allowed {
+            return false;
+        }
+        has_mark |= is_mark;
+        count += 1;
+    }
+    count > 1 && has_mark
 }
 
 fn write_placeholder(value: &str) -> bool {
     let value = trim_value(value);
-    let lower = value.to_ascii_lowercase();
-    placeholder(value) || PLACEHOLDER_WORDS.contains(&lower.as_str()) || masked(value) || template(value) || placeholder_words(&lower)
+    placeholder(value)
+        || PLACEHOLDER_WORDS
+            .iter()
+            .any(|w| value.eq_ignore_ascii_case(w))
+        || masked(value)
+        || template(value)
+        || placeholder_words(value)
 }
 
 /// `this.apiKey`, `process.env.API_KEY`: names joined by dots. A JWT's parts are long and carry digits.
@@ -99,7 +141,10 @@ fn dotted_name(value: &str) -> bool {
 fn secret_candidate(value: &str) -> Option<&str> {
     let mut words = value.split_whitespace().map(trim_value);
     let mut candidate = words.next()?;
-    if AUTH_SCHEMES.contains(&candidate.to_ascii_lowercase().as_str()) {
+    if AUTH_SCHEMES
+        .iter()
+        .any(|scheme| candidate.eq_ignore_ascii_case(scheme))
+    {
         candidate = words.next()?;
     }
     if candidate.len() < MIN_SECRET_LEN
@@ -123,17 +168,26 @@ fn assigned_value(value: &str) -> &str {
     value.trim().trim_matches(ASSIGNMENT_QUOTES)
 }
 
+/// The span of a secret assigned to a credential's name within one already-split segment, by byte
+/// offsets relative to `segment`.
+pub(super) fn assignment_span_in_segment(segment: &str) -> Option<(usize, usize)> {
+    let (key, value) = segment.split_once(ASSIGNMENT_SEPARATORS)?;
+    if !sensitive_key(assigned_key(key)) {
+        return None;
+    }
+    let candidate = secret_candidate(assigned_value(value))?;
+    let start = candidate.as_ptr() as usize - segment.as_ptr() as usize;
+    Some((start, start + candidate.len()))
+}
+
 /// Every span of `text` where a value is assigned to a credential's name, by byte offsets.
 pub(super) fn assignment_spans(text: &str) -> Vec<(usize, usize)> {
+    let base = text.as_ptr() as usize;
     text.split(SEGMENT_BREAKS)
         .filter_map(|line| {
-            let (key, value) = line.split_once(ASSIGNMENT_SEPARATORS)?;
-            if !sensitive_key(assigned_key(key)) {
-                return None;
-            }
-            let candidate = secret_candidate(assigned_value(value))?;
-            let start = candidate.as_ptr() as usize - text.as_ptr() as usize;
-            Some((start, start + candidate.len()))
+            let (rel_start, rel_end) = assignment_span_in_segment(line)?;
+            let offset = line.as_ptr() as usize - base;
+            Some((offset + rel_start, offset + rel_end))
         })
         .collect()
 }
