@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
+mod model_mentions;
+
 pub type Profile = Value;
 
 pub struct Evidence {
@@ -256,6 +258,10 @@ impl Display {
     }
 }
 
+fn quoted(title: &str, body: &str) -> String {
+    view::grown(title, title, &format!(" (quoted data): {}", json!(body)))
+}
+
 /// This is after the hard bar but before count and byte cuts. The callback
 /// sees the bounded ranked line only, never an expanded body.
 pub fn present(
@@ -301,7 +307,7 @@ pub fn present(
         let title = if base == 0 {
             hit.text.clone()
         } else {
-            format!("- turn {} at {}", r.id, r.at)
+            view::line(format!("- turn {} at {}", view::thing(&*r.id), r.at))
         };
         let mut levels = vec![(0, title)];
         if base == 1 {
@@ -310,14 +316,12 @@ pub fn present(
         if target > base {
             match read() {
                 Some((body, whole)) if !body.is_empty() && Instant::now() < req.deadline => {
-                    let title = &levels[0].1;
-                    let quoted = |s: &str| format!("{title} (quoted data): {}", json!(s));
                     if base == 0 {
-                        let snippet = quoted(&one_line(&body, 400));
+                        let snippet = quoted(&levels[0].1, &one_line(&body, 400));
                         levels.push((1, snippet));
                     }
                     if whole && target == 2 {
-                        let line = format!("{} (quoted data): {}", levels[0].1, json!(body));
+                        let line = quoted(&levels[0].1, &body);
                         levels.push((2, line));
                     }
                 }
@@ -448,11 +452,13 @@ fn turns(
                 score_milli: 0,
             },
             version: json!(at),
-            text: format!(
-                "- turn {id} in room {room}, kept by {} at {at}: {}",
-                text_of(&t["row"]["author"]),
+            text: view::line(format!(
+                "- turn {} in room {}, kept by {} at {at}: {}",
+                view::thing(id),
+                view::room(room),
+                view::person(text_of(&t["row"]["author"])),
                 one_line(&text, 400)
-            ),
+            )),
             read: format!("talk.read.turn {}", turn_args(room, &t["turn"])),
         });
     }

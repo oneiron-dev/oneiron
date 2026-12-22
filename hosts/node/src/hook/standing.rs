@@ -4,7 +4,7 @@
 
 use super::{
     CHARTER_SHOWN, CHARTER_TAG, DIRECTION_SHOWN, DOOR_SESSION, Hook, Part, Unread, document_slice,
-    result_of, text_of, utc_text,
+    result_of, text_of, utc_text, view,
 };
 use core_base::{fingerprint::file_hash, hex};
 use serde_json::{Value, json};
@@ -244,7 +244,7 @@ impl Charter {
                 (read_args(id, &read["version"]), pending)
             }
         };
-        let name = format!("the charter, note {}", text_of(id));
+        let name = view::line(format!("the charter, note {}", view::thing(text_of(id))));
         parts.push(Part::of(
             &lines[start],
             lines.len() - start,
@@ -268,9 +268,11 @@ fn reference(note: &Value, args: &str) -> Option<String> {
         .replace('\u{85}', "\\u0085")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
-    Some(format!(
-        "- the charter at this place, {title}, edited {edited}: {READ} {args}"
-    ))
+    Some(view::line(format!(
+        "- the charter at this place{}, {title}, edited {edited}: {}",
+        view::stands(text_of(&note["note"])),
+        view::call(format!("{READ} {args}"))
+    )))
 }
 
 fn complete(read: &Value, text: &str, stopped: Option<u64>) -> bool {
@@ -286,24 +288,25 @@ fn whole(lines: &mut Vec<String>, note: &Value, read: &Value, text: &str, stoppe
         .filter(|at| *at < CHARTER_SHOWN)
         .map(|at| format!("; more of it from character {at}, which {READ} reads"))
         .unwrap_or_default();
-    lines.push(format!(
+    lines.push(view::line(format!(
         "- the charter at this place, note {} at its version {}, written by {} ({} lines{more}):",
-        text_of(&note["note"]),
-        text_of(&read["pin"]),
-        text_of(&note["writer"]),
+        view::thing(text_of(&note["note"])),
+        view::thing(text_of(&read["pin"])),
+        view::person(text_of(&note["writer"])),
         text.lines().count()
-    ));
+    )));
     lines.extend(text.lines().map(|line| format!("  | {line}")));
     if let Some(at) = stopped.filter(|at| *at >= CHARTER_SHOWN) {
         let rest = json!({
             "document": { "entity": note["note"], "fork": null },
             "at": read["version"], "offset": at
         });
-        lines.push(format!(
+        lines.push(view::line(format!(
             "- the charter is shown to its first {at} of {} characters, the cap a start shows; \
-             the rest, from character {at}: {READ} {rest}",
-            text_of(&read["chars"])
-        ));
+             the rest, from character {at}: {}",
+            text_of(&read["chars"]),
+            view::call(format!("{READ} {rest}"))
+        )));
     }
 }
 

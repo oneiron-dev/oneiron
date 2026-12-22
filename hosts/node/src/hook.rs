@@ -89,6 +89,10 @@
 //!   count (the handover by its title, the memory notes, the kept turns, each by its ids). Once the turn is opened the
 //!   folder notes the room, so a later start of the session posts in its last request as before and reads no sign. A
 //!   start with no key folder does as before: its opening is posted before the carried block is read.
+//!   THE SHORT NUMBERS OF THE VAULT (row start-names-vault-ids-once): with [`REPLY_VIEW_VAR`] `model`, every call asks
+//!   the door for its short numbers beside the full ids, and the lines are printed with them: a person, a room or a
+//!   note is `Name (number)` where the opening first names it and the number alone after that; a number stands alone
+//!   in the JSON of a call. What the start keeps, posts and asks for holds full ids in every view ([`model_start`]).
 //!   The lines are printed. With a
 //!   room, the start also opens the turn there, when it has words or names its session (a harness's `SessionStart`
 //!   with no prompt opens its turn too): one message of an incomplete turn of the person (`talk.turn.post`)
@@ -163,6 +167,7 @@ mod end_notice;
 mod exchange;
 mod frame;
 mod linked_answers;
+mod model_start;
 pub mod outcome;
 mod resumed;
 mod standing;
@@ -175,6 +180,7 @@ use core_memory::index::channel_terms;
 use end_notice::EndPost;
 use frame::Unit;
 use host_door_client::Deadline;
+use model_start as view;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -194,6 +200,10 @@ pub const TABLE_VAR: &str = "ONEIRON_TABLE";
 /// (row tasks-repeat-shows-result-and-check): `result` (as when unset), `none` or `history`. A word this host does not
 /// know shows what `result` shows: it never widens the start.
 pub const HANDOFF_VAR: &str = "ONEIRON_TASK_HANDOFF";
+/// The variable that says how a seat is shown what the vault holds: `model` for the vault's short numbers, each with
+/// its name where a start first shows it (row start-names-vault-ids-once). With any other word, or none, a start is
+/// shown with full ids, as before.
+pub const REPLY_VIEW_VAR: &str = "ONEIRON_REPLY_VIEW";
 
 /// What a start shows of the earlier work on a task given to the person ([`HANDOFF_VAR`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -435,7 +445,19 @@ fn with_map(
     partial: bool,
     map_call: &str,
 ) -> (Vec<String>, Vec<String>) {
-    with_map_layout(out, parts, partial, map_call, false)
+    let (shown, map, _) = with_map_layout(out, parts, partial, map_call, false);
+    (shown, map)
+}
+
+/// A long start as one head shows it: each part's words in the head, each part's length, and the lines before and
+/// after the head. The head is printed before the lines after it, so what it names is bare in them.
+struct Laid {
+    words: Vec<String>,
+    map_call: String,
+    lengths: Vec<usize>,
+    before: Vec<String>,
+    after: Vec<String>,
+    names: view::Opening,
 }
 
 // A long sessionless Board charter needs a separate recovery map even when
@@ -446,23 +468,23 @@ fn with_map_layout(
     partial: bool,
     map_call: &str,
     separate: bool,
-) -> (Vec<String>, Vec<String>) {
-    if chars_of(&out) <= START_WHOLE {
-        return (out, Vec::new());
+) -> (Vec<String>, Vec<String>, view::Opening) {
+    // Lines are found as they were made; every length is of the lines as they are shown.
+    let mut names = view::Opening::default();
+    let whole = names.lines(&out);
+    if chars_of(&whole) <= START_WHOLE {
+        return (whole, Vec::new(), names);
     }
-    // The body's segments in order: (lines, what it is, its call).
-    let mut segments: Vec<(Vec<String>, String, String)> = Vec::new();
+    // The body's segments in order: (how many lines, what it is, its call).
+    let mut segments: Vec<(usize, String, String)> = Vec::new();
     let mut used = vec![false; parts.len()];
-    let mut other: Vec<String> = Vec::new();
+    let mut other = 0;
     let mut i = 0;
     let head_first = partial && out[0].chars().count() + 1 > START_SHOWN / 2;
     let at = usize::from(partial && !head_first);
     if partial {
-        segments.push((
-            out[..1].to_vec(),
-            "what the vault could not read (the next start says it again)".into(),
-            String::new(),
-        ));
+        let what = "what the vault could not read (the next start says it again)";
+        segments.push((1, what.into(), String::new()));
         i = 1;
     }
     let head_at = if head_first { 0 } else { segments.len() };
@@ -475,64 +497,91 @@ fn with_map_layout(
         match found {
             Some((k, p)) => {
                 used[k] = true;
-                if !other.is_empty() {
+                if other > 0 {
                     segments.push((std::mem::take(&mut other), own.into(), String::new()));
                 }
-                segments.push((out[i..i + p.lines].to_vec(), p.name.clone(), p.call.clone()));
+                segments.push((p.lines, p.name.clone(), p.call.clone()));
                 i += p.lines;
             }
             None => {
-                other.push(out[i].clone());
+                other += 1;
                 i += 1;
             }
         }
     }
-    if !other.is_empty() {
+    if other > 0 {
         segments.push((other, own.into(), String::new()));
     }
-    let body: Vec<usize> = segments.iter().map(|(lines, ..)| chars_of(lines)).collect();
+    // The start with each part's name cut to `cap` characters, or whole and with its call.
+    let lay = |cap: Option<usize>| -> Laid {
+        let mut names = view::Opening::default();
+        let before = names.lines(&out[..at]);
+        let words = segments
+            .iter()
+            .map(|(_, what, call)| match cap {
+                None => names.part(what, call),
+                Some(most) => names.cut(what, most),
+            })
+            .collect();
+        let after = names.lines(&out[at..]);
+        let mut shown = before.iter().chain(&after);
+        let lengths = segments
+            .iter()
+            .map(|(n, ..)| shown.by_ref().take(*n).map(|l| l.chars().count() + 1).sum())
+            .collect();
+        let map_call = names.call(map_call);
+        Laid {
+            words,
+            map_call,
+            lengths,
+            before,
+            after,
+            names,
+        }
+    };
     // The head's lines and the end mark for the head's and the mark's own lengths; `cap`: each part's name cut to so
     // many characters and no call (the head's first line names the one that prints the whole map), none: whole.
-    let render = |head_len: usize, end_len: usize, cap: Option<usize>| -> (Vec<String>, String) {
-        let total: usize = body.iter().sum::<usize>() + head_len + end_len;
+    let render = |laid: &Laid,
+                  head_len: usize,
+                  end_len: usize,
+                  cap: Option<usize>|
+     -> (Vec<String>, String) {
+        let total: usize = laid.lengths.iter().sum::<usize>() + head_len + end_len;
         let n = segments.len() + 2;
         let mut lines = vec![match cap {
             None => format!(
                 "{START_HEAD}{total} characters in all, {n} parts in order; a harness that shows less cut it, and its last line, the end mark, repeats the {total}: read a part it cut by its call"
             ),
             Some(_) => format!(
-                "{START_HEAD}{total} characters in all, {n} parts in order; its last line, the end mark, repeats the {total}; the whole map, each part with its call, is one read at the vault's door{READ_AGAIN}{map_call}"
+                "{START_HEAD}{total} characters in all, {n} parts in order; its last line, the end mark, repeats the {total}; the whole map, each part with its call, is one read at the vault's door{READ_AGAIN}{}",
+                laid.map_call
             ),
         }];
+        let own = |what: &str| cap.map_or_else(|| what.to_owned(), |most| cut_name(what, most));
         let mut k = 0;
-        let mut name = |len: usize, what: &str, call: &str| {
+        let mut name = |len: usize, what: &str| {
             k += 1;
-            match cap {
-                None => format!("{START_PART}{k}, {len} characters: {what}{call}"),
-                Some(most) => format!(
-                    "{START_PART}{k}, {len} characters: {}",
-                    cut_name(what, most)
-                ),
-            }
+            format!("{START_PART}{k}, {len} characters: {what}")
         };
-        for (s, (_, what, call)) in segments.iter().enumerate() {
+        for (s, what) in laid.words.iter().enumerate() {
             if s == head_at {
-                lines.push(name(head_len, "this head", ""));
+                lines.push(name(head_len, &own("this head")));
             }
-            lines.push(name(body[s], what, call));
+            lines.push(name(laid.lengths[s], what));
         }
         if head_at == segments.len() {
-            lines.push(name(head_len, "this head", ""));
+            lines.push(name(head_len, &own("this head")));
         }
-        lines.push(name(end_len, "the end mark", ""));
+        lines.push(name(end_len, &own("the end mark")));
         (lines, format!("{START_END}{total} characters in all"))
     };
     // The head and the end mark name the whole's length, theirs among it: rendered again until the numbers hold.
     let settle = |cap: Option<usize>| {
+        let laid = lay(cap);
         let (mut head_len, mut end_len) = (0, 0);
         let (mut head, mut end) = (Vec::new(), String::new());
         for _ in 0..8 {
-            (head, end) = render(head_len, end_len, cap);
+            (head, end) = render(&laid, head_len, end_len, cap);
             let (h, e) = (chars_of(&head), end.chars().count() + 1);
             let settled = h == head_len && e == end_len;
             (head_len, end_len) = (h, e);
@@ -540,11 +589,11 @@ fn with_map_layout(
                 break;
             }
         }
-        (head_len, end_len, head, end)
+        (head_len, end_len, head, end, laid)
     };
-    let before = chars_of(&out[..at]);
     let mut map = Vec::new();
-    let (mut head_len, mut end_len, mut head, mut end) = settle(None);
+    let (mut head_len, _, mut head, mut end, mut laid) = settle(None);
+    let before = chars_of(&laid.before);
     // A long start names its length and parts within its first [`START_HEAD_WITHIN`] characters: shortened to stand
     // there when a cap of the names makes it so; else the head with every call when it stands inside [`START_SHOWN`];
     // else the longest names that stand inside it.
@@ -565,16 +614,23 @@ fn with_map_layout(
             }
         }
         if let Some(s) = fitted {
-            (head_len, end_len, head, end) = s;
-            map = render(head_len, end_len, None).0;
+            let end_len;
+            (head_len, end_len, head, end, laid) = s;
+            // The map is read after the start: what the start has named is bare in it.
+            let names = &mut laid.names;
+            let calls = segments
+                .iter()
+                .map(|(_, what, call)| names.part(what, call));
+            laid.words = calls.collect();
+            map = render(&laid, head_len, end_len, None).0;
         }
     }
-    let mut shown = Vec::with_capacity(out.len() + head.len() + 1);
-    shown.extend(out[..at].iter().cloned());
+    let mut shown = laid.before;
+    shown.reserve(laid.after.len() + head.len() + 1);
     shown.extend(head);
-    shown.extend(out[at..].iter().cloned());
+    shown.extend(laid.after);
     shown.push(end);
-    (shown, map)
+    (shown, map, laid.names)
 }
 
 /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the first words of the title a move-in
@@ -713,10 +769,11 @@ fn outside_block(room: &str, page: &Value) -> Option<(Vec<String>, String, Strin
     } else {
         format!(" (it gives {between} other turns between them too)")
     };
-    let mut lines = vec![format!(
-        "{OUTSIDE_HEAD}{counts}; all {} turns by ONE call{others}: {call}",
-        found.len()
-    )];
+    let mut lines = vec![view::line(format!(
+        "{OUTSIDE_HEAD}{counts}; all {} turns by ONE call{others}: {}",
+        found.len(),
+        view::call(&*call)
+    ))];
     // The asks to the seat, newest first by their date (of one date, the later carried first), each by file, party
     // and date, while the block holds; the last line then says how many more the call reads.
     let mut asks: Vec<&Outside> = Vec::new();
@@ -754,7 +811,8 @@ fn outside_block(room: &str, page: &Value) -> Option<(Vec<String>, String, Strin
         } else {
             0
         };
-        if chars_of(&lines) + line.chars().count() + 1 + room_for_more > OUTSIDE_SHOWN {
+        let used = view::Opening::default().chars(&lines);
+        if used + line.chars().count() + 1 + room_for_more > OUTSIDE_SHOWN {
             lines.push(more_line(asks.len() - i));
             break;
         }
@@ -943,6 +1001,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     };
     match event {
         "start" => {
+            view::open(std::env::var(REPLY_VIEW_VAR).ok().as_deref());
             let input = query.is_none().then(stdin).unwrap_or_default();
             let words = query.unwrap_or_else(|| words_of_input(&input));
             let id = session
@@ -2909,13 +2968,13 @@ fn left_lines(seen: &Value) -> Vec<String> {
     };
     let how = ended_how(&newest["ended"]["how"]);
     let text = newest["ended"]["text"].as_str().unwrap_or_default();
-    let mut lines = vec![format!(
+    let mut lines = vec![view::line(format!(
         "  the state its try {} left ({how} by {}), in full ({} lines, {} tries in all):",
         text_of(&newest["number"]),
-        text_of(&newest["by"]),
+        view::person(text_of(&newest["by"])),
         text.lines().count(),
         tries.len()
-    )];
+    ))];
     lines.extend(text.lines().map(|line| format!("  | {line}")));
     lines
 }
@@ -2960,29 +3019,30 @@ fn kept_lines(seen: &Value) -> Option<Vec<String>> {
         .iter()
         .find(|entry| entry["result"] == check["result"])?;
     let (text, aside) = (text_of(&kept["text"]), &kept["set_aside"]);
-    let mut lines = vec![format!(
+    let mut lines = vec![view::line(format!(
         "  the result its try {} left (done by {} at {}), set aside by {} at {}, in full ({} lines):",
         try_number(seen, &kept["attempt"]),
-        text_of(&kept["by"]),
+        view::person(text_of(&kept["by"])),
         text_of(&kept["at"]),
-        text_of(&aside["by"]),
+        view::person(text_of(&aside["by"])),
         text_of(&aside["at"]),
         text.lines().count()
-    )];
+    ))];
     lines.extend(text.lines().map(|line| format!("  | {line}")));
     lines.extend(check_lines(check));
     lines.extend(aside_lines(aside));
     Some(lines)
 }
 
-/// The number of the try `attempt` names in `tasks.tries`' answer; its id when the answer gives no such try.
+/// The number of the try `attempt` names in `tasks.tries`' answer; its id, marked for its line, when the answer gives
+/// no such try.
 fn try_number(seen: &Value, attempt: &Value) -> String {
     let tries = seen.pointer("/output/tries").and_then(Value::as_array);
     tries
         .into_iter()
         .flatten()
         .find(|t| t["attempt"] == *attempt)
-        .map_or_else(|| text_of(attempt), |t| text_of(&t["number"]))
+        .map_or_else(|| view::thing(text_of(attempt)), |t| text_of(&t["number"]))
 }
 
 /// The check recorded with a kept result (`prior_check`), each part only where it was recorded, never a word of one
@@ -3003,17 +3063,17 @@ fn check_lines(check: &Value) -> Vec<String> {
         .collect();
     let mut lines: Vec<String> = Vec::new();
     lines.extend((!behind.is_null()).then(|| {
-        format!(
+        view::line(format!(
             "  recorded with it: the ask or the review {}",
-            text_of(behind)
-        )
+            view::thing(text_of(behind))
+        ))
     }));
     lines.extend((!judged.is_null()).then(|| {
-        format!(
+        view::line(format!(
             "  recorded with it: judged against revision {} of the brief by {}",
             text_of(&judged["brief_revision"]),
-            text_of(&judged["by"])
-        )
+            view::person(text_of(&judged["by"]))
+        ))
     }));
     lines.extend((!means.is_empty()).then(|| {
         format!(
@@ -3033,11 +3093,11 @@ fn aside_lines(aside: &Value) -> Vec<String> {
     if words.trim().is_empty() {
         return Vec::new();
     }
-    let mut lines = vec![format!(
+    let mut lines = vec![view::line(format!(
         "  the reason given by {}, who set the result aside ({} lines):",
-        text_of(&aside["by"]),
+        view::person(text_of(&aside["by"])),
         words.lines().count()
-    )];
+    ))];
     lines.extend(words.lines().map(|line| format!("  reason: {line}")));
     lines
 }
@@ -3054,14 +3114,14 @@ fn history_lines(seen: &Value) -> Vec<String> {
         if !text.trim().is_empty() {
             let (how, by, at) = (
                 ended_how(&t["ended"]["how"]),
-                text_of(&t["by"]),
+                view::person(text_of(&t["by"])),
                 text_of(&t["ended"]["at"]),
             );
-            lines.push(format!(
+            lines.push(view::line(format!(
                 "  history: the words its try {} left ({how} by {by} at {at}), in full ({} lines):",
                 text_of(&t["number"]),
                 text.lines().count()
-            ));
+            )));
             lines.extend(text.lines().map(|line| format!("  | {line}")));
         }
     }
@@ -3069,13 +3129,14 @@ fn history_lines(seen: &Value) -> Vec<String> {
         let note = entry["set_aside"]["why"].as_str().unwrap_or_default();
         if !note.trim().is_empty() {
             let (by, at) = (
-                text_of(&entry["set_aside"]["by"]),
+                view::person(text_of(&entry["set_aside"]["by"])),
                 text_of(&entry["set_aside"]["at"]),
             );
-            let (result, count) = (text_of(&entry["result"]), note.lines().count());
-            lines.push(format!(
+            let result = view::thing(text_of(&entry["result"]));
+            let count = note.lines().count();
+            lines.push(view::line(format!(
                 "  history: the note {by} left as it set the result {result} aside at {at}, in full ({count} lines):"
-            ));
+            )));
             lines.extend(note.lines().map(|line| format!("  | {line}")));
         }
     }
@@ -3086,16 +3147,17 @@ fn history_lines(seen: &Value) -> Vec<String> {
 /// answered and when; then the question and the answer, each whole, line by line.
 fn answer_lines(question: &Value) -> Vec<String> {
     let answer = &question["answer"];
+    let row = view::thing(text_of(&question["row"]));
     let row = match question["row_line"].as_str() {
-        Some(line) => format!("{} ({})", text_of(&question["row"]), one_line(line, 200)),
-        None => text_of(&question["row"]),
+        Some(line) => format!("{row} ({})", one_line(line, 200)),
+        None => row,
     };
-    let mut lines = vec![format!(
+    let mut lines = vec![view::line(format!(
         "- your question {} on the row {row} is answered by {} at {}:",
-        text_of(&question["ask"]),
-        text_of(&answer["by"]),
+        view::thing(text_of(&question["ask"])),
+        view::person(text_of(&answer["by"])),
         text_of(&answer["at"])
-    )];
+    ))];
     lines.push("  the question, in full:".into());
     lines.extend(
         text_of(&question["question"])
@@ -3283,36 +3345,52 @@ fn answer_block_with_reports(
             } else {
                 ""
             };
-            lines.push(format!(
-                "- the answer to your {what} {id}: turn {} in room {room}, by {}{carried} at {} ({} lines):",
-                text_of(&t["turn"]),
-                text_of(&t["row"]["author"]),
+            lines.push(view::line(format!(
+                "- the answer to your {what} {}: turn {} in room {}, by {}{carried} at {} ({} lines):",
+                view::thing(id),
+                view::thing(text_of(&t["turn"])),
+                view::room(room),
+                view::person(text_of(&t["row"]["author"])),
                 text_of(&t["row"]["at"]),
                 text.lines().count()
-            ));
+            )));
             lines.extend(text.lines().map(|line| format!("  | {line}")));
         }
     }
     for item in owed_reports {
-        lines.push(format!(
+        lines.push(view::line(format!(
             "- job report {} order {} result {}",
-            item.report.to_hex(),
-            item.order.to_hex(),
-            item.handle.to_hex(),
-        ));
+            view::thing(item.report.to_hex()),
+            view::thing(item.order.to_hex()),
+            view::thing(item.handle.to_hex()),
+        )));
     }
     lines
 }
 
 /// The line of a note found or listed: its id, its title, its kind and its writer.
 fn note_line(note: &Value) -> String {
+    view::line(note_words(note))
+}
+
+/// [`note_line`] as a line that says more of the note takes it, its references marked.
+fn note_words(note: &Value) -> String {
+    let title = one_line(&text_of(&note["title"]), 200);
     format!(
-        "- note {}: \"{}\" (a note of kind {}, written by {})",
-        text_of(&note["note"]),
-        one_line(&text_of(&note["title"]), 200),
+        "- note {}: \"{title}\" (a note of kind {}, written by {})",
+        view::titled(text_of(&note["note"]), &title),
         text_of(&note["kind"]),
-        text_of(&note["writer"])
+        view::person(text_of(&note["writer"]))
     )
+}
+
+/// [`note_words`] with `more` said of the note inside its last bracket.
+fn note_line_with(note: &Value, more: &str) -> String {
+    let words = note_words(note);
+    view::line(format!(
+        "{}; {more}",
+        words.strip_suffix(')').unwrap_or(&words)
+    ))
 }
 
 impl Hook {
@@ -3342,7 +3420,11 @@ impl Hook {
                 )
             })
             .unwrap_or_default();
-        format!("{{\"verb\":{}{place}{told},\"args\":{args}}}", json!(verb))
+        let view = view::asked();
+        format!(
+            "{{\"verb\":{}{place}{told}{view},\"args\":{args}}}",
+            json!(verb)
+        )
     }
 
     /// Pages `gpu.report.page` without mutating report state and returns all owed (`Unread`)
@@ -3423,6 +3505,7 @@ impl Hook {
             Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
         }
         .map_err(|e| format!("{verb}: {e}"))?;
+        view::heard(verb, &raw);
         result_of(verb, &raw)
     }
 
@@ -3433,6 +3516,7 @@ impl Hook {
             None => door::ask_raw(&self.door, "call", &request),
             Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
         }
+        .inspect(|answer| view::heard(verb, answer))
         .map_err(|e| format!("{verb}: {e}"))
     }
 
@@ -3585,7 +3669,7 @@ impl Hook {
         told: &Told,
         answer: Value,
     ) -> Result<Value, String> {
-        match &self.key {
+        let answer = match &self.key {
             Some(key)
                 if answer.pointer("/error/data/word").and_then(Value::as_str)
                     == Some(door::SIGN_THIS_FIRST) =>
@@ -3603,7 +3687,8 @@ impl Hook {
                     .map_err(|e| format!("{verb}: {e}"))
             }
             _ => Ok(answer),
-        }
+        };
+        answer.inspect(|answer| view::heard(verb, answer))
     }
 
     /// The turns of the room, NEWEST first, as `talk.read.room` gives them page by page from the head back (order
@@ -3973,6 +4058,7 @@ impl Hook {
         one_line(&text, PLAN_SHOWN)
     }
 
+    /// What the plan's line says after `your newest plan`, its version marked for that line.
     fn plan_suffix(
         &self,
         id: &Value,
@@ -3984,7 +4070,7 @@ impl Hook {
                 let read = &read["output"];
                 format!(
                     ", at its version {}): {}",
-                    text_of(&read["pin"]),
+                    view::thing(text_of(&read["pin"])),
                     self.plan_shown(id, read, unread)
                 )
             }
@@ -4217,13 +4303,14 @@ impl Hook {
             let t = whole_of(t).unwrap_or(t);
             if let Some(why) = unkept(t) {
                 recalled.push(format!("turn {}", text_of(&t["turn"])));
-                unkept_lines.push(format!(
-                    "- your turn {} in room {room} (at {}) is NOT Complete: \
+                unkept_lines.push(view::line(format!(
+                    "- your turn {} in room {} (at {}) is NOT Complete: \
                     its end is not kept ({}); what you did and said in it is not in the vault",
-                    text_of(&t["turn"]),
+                    view::thing(text_of(&t["turn"])),
+                    view::room(room),
                     text_of(&t["row"]["at"]),
                     one_line(&why, 400)
-                ));
+                )));
             }
         }
         let mut kept: Vec<(usize, Value, Value, String)> = may_show
@@ -4242,13 +4329,14 @@ impl Hook {
         let turns_at = lines.len();
         for (_, at, t, text) in kept.into_iter().take(count) {
             recalled.push(format!("turn {}", text_of(&t["turn"])));
-            lines.push(format!(
-                "- turn {} in room {room}, kept by {} at {}: {}",
-                text_of(&t["turn"]),
-                text_of(&t["row"]["author"]),
+            lines.push(view::line(format!(
+                "- turn {} in room {}, kept by {} at {}: {}",
+                view::thing(text_of(&t["turn"])),
+                view::room(room),
+                view::person(text_of(&t["row"]["author"])),
                 text_of(&at),
                 one_line(&text, 400)
-            ));
+            )));
         }
         if lines.len() > turns_at {
             let n = lines.len() - turns_at;
@@ -4599,10 +4687,11 @@ impl Hook {
             }
             shown.push(note["note"].clone());
             recalled.push(format!("note {}", text_of(&note["note"])));
-            lines.push(format!(
+            let words = note_words(note);
+            lines.push(view::line(format!(
                 "- project {name}: {}",
-                note_line(note).trim_start_matches("- ")
-            ));
+                words.trim_start_matches("- ")
+            )));
             if let Some(b) = &mut board {
                 b.add(Unit::note("project", note, &lines[lines.len() - 1..]));
             }
@@ -4622,11 +4711,7 @@ impl Hook {
             for (_, note) in standing.iter().filter(|(k, _)| *k == kind) {
                 shown.push(note["note"].clone());
                 recalled.push(format!("note {}", text_of(&note["note"])));
-                let line = note_line(note);
-                lines.push(format!(
-                    "{}; your newest {kind})",
-                    line.strip_suffix(')').unwrap_or(&line)
-                ));
+                lines.push(note_line_with(note, &format!("your newest {kind})")));
                 if let Some(b) = &mut board {
                     b.add(Unit::note(kind, note, &lines[lines.len() - 1..]));
                 }
@@ -4803,14 +4888,14 @@ impl Hook {
                 }
                 let asks_at = lines.len();
                 for ask in asks["output"].as_array().into_iter().flatten() {
-                    lines.push(format!(
+                    lines.push(view::line(format!(
                         "- open ask {} ({}), asked by {}, on rung {}; checkin.answer takes it with the effect {}",
-                        text_of(&ask["ask"]),
+                        view::thing(text_of(&ask["ask"])),
                         text_of(&ask["class"]),
-                        text_of(&ask["asker"]),
+                        view::person(text_of(&ask["asker"])),
                         text_of(&ask["rung"]),
-                        text_of(&ask["effect"])
-                    ));
+                        view::thing(text_of(&ask["effect"]))
+                    )));
                     if let Some(b) = &mut board {
                         b.add(
                             Unit::new(
@@ -4974,7 +5059,11 @@ impl Hook {
             && let Some(args) = charter_args.take()
         {
             let read = format!("memory.read_document_at {args}");
-            let lines = [format!("- the charter at this place: {read}")];
+            let lines = [view::line(format!(
+                "- the charter at this place{}: {}",
+                view::aside(&**id),
+                view::call(&*read)
+            ))];
             b.add(Unit::new("charter", id, &lines, read).with_refs(vec![format!("note {id}")]));
             late.push(frame::Late {
                 group: "charter",
@@ -5132,16 +5221,14 @@ impl Hook {
                 .remove("memory.read_document_at")
                 .map(|answer| self.plan_suffix(&plan["note"], answer, &mut unread))
                 .unwrap_or_else(|| ")".into());
-            let line = note_line(plan);
-            let line = format!(
-                "{}; your newest plan{now}",
-                line.strip_suffix(')').unwrap_or(&line)
-            );
+            let line = note_line_with(plan, &format!("your newest plan{now}"));
             // The plan's list gives its id, title, kind and writer again.
+            let plan_note = view::thing(text_of(&plan["note"]));
+            let what = view::line(format!("your newest plan, note {plan_note}"));
             parts.push(Part::of(
                 &line,
                 1,
-                format!("your newest plan, note {}", text_of(&plan["note"])),
+                what,
                 "notes.list",
                 &list_of(PLAN_KIND),
                 None,
@@ -5162,24 +5249,21 @@ impl Hook {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let text = text_of(&read["text"]);
                     let more = read["next_offset"].as_u64().map(|at| format!("; more of it from character {at}, which memory.read_document_at reads")).unwrap_or_default();
-                    let first = format!(
+                    let first = view::line(format!(
                         "- the direction at the table, note {} at its version {}, written by {}, rewritten last by {} ({} lines{more}):",
-                        text_of(&note["note"]),
-                        text_of(&read["pin"]),
-                        text_of(&note["writer"]),
-                        text_of(&note["editor"]),
+                        view::thing(text_of(&note["note"])),
+                        view::thing(text_of(&read["pin"])),
+                        view::person(text_of(&note["writer"])),
+                        view::person(text_of(&note["editor"])),
                         text.lines().count()
-                    );
-                    parts.push(Part::document(
-                        &first,
-                        1 + text.lines().count(),
-                        format!(
-                            "the direction at the table, note {}",
-                            text_of(&note["note"])
-                        ),
-                        &note["note"],
-                        self.table.as_deref(),
                     ));
+                    let what = view::line(format!(
+                        "the direction at the table, note {}",
+                        view::thing(text_of(&note["note"]))
+                    ));
+                    let table = self.table.as_deref();
+                    let count = 1 + text.lines().count();
+                    parts.push(Part::document(&first, count, what, &note["note"], table));
                     let start = lines.len();
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
@@ -5251,21 +5335,18 @@ impl Hook {
                         let state = match closed {
                             Some(result) => format!(
                                 "closed ({state}) by {}, why: {}",
-                                text_of(&result["by"]),
+                                view::person(text_of(&result["by"])),
                                 one_line(&text_of(&result["text"]), 400)
                             ),
                             None if state == "cancelled" => "closed (cancelled)".to_string(),
                             None => state,
                         };
-                        given.push((
-                            task["task"].clone(),
-                            format!(
-                                "- task {} given to you by name at the table, {}: {}",
-                                text_of(&task["task"]),
-                                state,
-                                one_line(&text_of(&task["line"]), 200)
-                            ),
+                        let line = view::line(format!(
+                            "- task {} given to you by name at the table, {state}: {}",
+                            view::thing(text_of(&task["task"])),
+                            one_line(&text_of(&task["line"]), 200)
                         ));
+                        given.push((task["task"].clone(), line));
                     }
                 }
             }
@@ -5303,13 +5384,19 @@ impl Hook {
                 parts.extend(tasks_part(&lines, run_at));
                 let left_at = lines.len();
                 lines.extend(left);
+                let what = view::line(format!(
+                    "the state an earlier try left on task {}",
+                    view::thing(text_of(&task))
+                ));
+                let (count, args) = (lines.len() - left_at, json!({ "task": task }).to_string());
+                let table = self.table.as_deref();
                 parts.push(Part::of(
                     &lines[left_at],
-                    lines.len() - left_at,
-                    format!("the state an earlier try left on task {}", text_of(&task)),
+                    count,
+                    what,
                     TRIES_VERB,
-                    &json!({ "task": task }).to_string(),
-                    self.table.as_deref(),
+                    &args,
+                    table,
                 ));
                 run_at = lines.len();
             }
@@ -5382,14 +5469,16 @@ impl Hook {
                         let (text, stopped) = self.charter_whole(&note["note"], data, &mut unread);
                         let id = text_of(&note["note"]);
                         let title = one_line(&text_of(&note["title"]), 200);
-                        let mut block = vec![format!(
-                            "- note {id}: {title} (the handover carried for you, at its version {}):",
-                            text_of(&data["pin"])
-                        )];
+                        let mut block = vec![view::line(format!(
+                            "- note {}: {title} (the handover carried for you, at its version {}):",
+                            view::titled(&*id, &title),
+                            view::thing(text_of(&data["pin"]))
+                        ))];
                         block.extend(text.lines().map(|line| format!("  | {line}")));
                         if let Some(at) = stopped {
                             let rest = json!({ "document": { "entity": id, "fork": null }, "at": data["version"], "offset": at });
-                            block.push(format!("- the rest: memory.read_document_at {rest}"));
+                            let read = view::call(format!("memory.read_document_at {rest}"));
+                            block.push(view::line(format!("- the rest: {read}")));
                         }
                         let named = format!(
                             "the handover {title} (note {id}, {} lines)",
@@ -5512,12 +5601,14 @@ impl Hook {
         // before the recall; none, no line.
         out.extend(answer_lines_shown);
         if !lines.is_empty() {
-            let who = if person.is_null() {
-                String::new()
-            } else {
-                format!(" for {}", text_of(&person))
+            let who = match &person {
+                Value::Null => String::new(),
+                person => format!(" for {}", view::person(text_of(person))),
             };
-            out.push(format!("the vault recalls{who} ({} lines):", lines.len()));
+            out.push(view::line(format!(
+                "the vault recalls{who} ({} lines):",
+                lines.len()
+            )));
             out.extend(lines);
         }
         // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
@@ -5526,6 +5617,9 @@ impl Hook {
         // THE MAP IS READ AT THE VAULT'S DOOR (row m3-short-start-map-read-at-the-door): the whole map is kept in the
         // vault, in the person's ONE map note at its place, and the shortened head names its read; the key folder's
         // copy stays as the quick way.
+        let shown = out.iter().map(String::as_str);
+        let read_by = parts.iter().flat_map(|p| [&*p.name, &*p.call]);
+        self.read_names(shown.chain(read_by));
         let partial = !unread.is_empty();
         let quick = format!("{MAP_TOOL} {{}}");
         let (mut shown_lines, mut map) = with_map(out.clone(), &parts, partial, &quick);
@@ -5737,36 +5831,36 @@ impl Hook {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
                     let (text, stopped) = self.charter_whole(&note["note"], &read, unread);
-                    let first = format!(
-                        "- note {}: \"{}\" (the handover carried for you, at its version {}, {} lines; a note of kind {}, written by {}):",
-                        text_of(&note["note"]),
-                        one_line(&text_of(&note["title"]), 200),
-                        text_of(&read["pin"]),
+                    let title = one_line(&text_of(&note["title"]), 200);
+                    let first = view::line(format!(
+                        "- note {}: \"{title}\" (the handover carried for you, at its version {}, {} lines; a note of kind {}, written by {}):",
+                        view::titled(text_of(&note["note"]), &title),
+                        view::thing(text_of(&read["pin"])),
                         text.lines().count(),
                         text_of(&note["kind"]),
-                        text_of(&note["writer"])
-                    );
+                        view::person(text_of(&note["writer"]))
+                    ));
                     named.push(format!(
                         "the handover \"{}\" (note {}, {} lines)",
                         one_line(&text_of(&note["title"]), 200),
                         text_of(&note["note"]),
                         text.lines().count()
                     ));
-                    parts.push(Part::document(
-                        &first,
-                        1 + text.lines().count() + usize::from(stopped.is_some()),
-                        format!(
-                            "the handover carried for you, note {}",
-                            text_of(&note["note"])
-                        ),
-                        &note["note"],
-                        None,
+                    let what = view::line(format!(
+                        "the handover carried for you, note {}",
+                        view::thing(text_of(&note["note"]))
                     ));
+                    let count = 1 + text.lines().count() + usize::from(stopped.is_some());
+                    parts.push(Part::document(&first, count, what, &note["note"], None));
                     lines.push(first);
                     lines.extend(text.lines().map(|line| format!("  | {line}")));
                     if let Some(at) = stopped {
                         let rest = json!({ "document": { "entity": note["note"], "fork": null }, "at": read["version"], "offset": at });
-                        lines.push(format!("- the handover is shown to its first {at} of {} characters; the rest: memory.read_document_at {rest}", text_of(&read["chars"])));
+                        lines.push(view::line(format!(
+                            "- the handover is shown to its first {at} of {} characters; the rest: {}",
+                            text_of(&read["chars"]),
+                            view::call(format!("memory.read_document_at {rest}"))
+                        )));
                     }
                 }
                 Some(Err(e)) => unread.push(Unread::of("the handover carried for you", &e)),
@@ -5775,13 +5869,14 @@ impl Hook {
         }
         let memory_at = lines.len();
         for note in &memory {
-            lines.push(format!(
-                "- note {}: \"{}\" (a memory carried for you, written by {}; notes.brief.view {} reads it whole)",
-                text_of(&note["note"]),
-                one_line(&text_of(&note["title"]), 200),
-                text_of(&note["writer"]),
-                json!({ "note": note["note"] })
-            ));
+            let title = one_line(&text_of(&note["title"]), 200);
+            let read = json!({ "note": note["note"] });
+            lines.push(view::line(format!(
+                "- note {}: \"{title}\" (a memory carried for you, written by {}; {} reads it whole)",
+                view::titled(text_of(&note["note"]), &title),
+                view::person(text_of(&note["writer"])),
+                view::call(format!("notes.brief.view {read}"))
+            )));
         }
         if !memory.is_empty() {
             named.push(format!(
@@ -5801,13 +5896,14 @@ impl Hook {
                 Ok(read) => {
                     if let Some(t) = read.pointer("/output/turn").filter(|t| !t.is_null()) {
                         kept_ids.push(text_of(&t["turn"]));
-                        kept.push(format!(
-                            "- turn {} in room {room_id}, kept by {} at {}, before this session: {}",
-                            text_of(&t["turn"]),
-                            text_of(&t["row"]["author"]),
+                        kept.push(view::line(format!(
+                            "- turn {} in room {}, kept by {} at {}, before this session: {}",
+                            view::thing(text_of(&t["turn"])),
+                            view::room(room_id),
+                            view::person(text_of(&t["row"]["author"])),
                             text_of(&t["row"]["at"]),
                             one_line(&scored_text(t), 400)
-                        ));
+                        )));
                     }
                 }
                 Err(e) => unread.push(Unread::of("your last turns", &e)),

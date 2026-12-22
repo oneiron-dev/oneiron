@@ -115,10 +115,12 @@ pub(super) struct Unit {
 
 impl Unit {
     pub fn new(group: &'static str, id: &str, lines: &[String], read: String) -> Self {
+        // A removed unit goes by its key: its group, then its id.
+        let (of, bare) = id.split_at(id.find(':').map_or(0, |at| at + 1));
         let part = Part {
             first: lines[0].clone(),
             lines: lines.len(),
-            name: format!("{group} {id}"),
+            name: view::line(format!("{group} {of}{}", view::thing(bare))),
             call: if read.is_empty() {
                 String::new()
             } else {
@@ -271,11 +273,12 @@ impl Frame {
                 1 => "your letter to",
                 _ => "your ask to",
             };
-            let line = format!(
-                "- {OUTSIDE_NAMED}{file}, {relation} {}, dated {} (turn {id})",
+            let line = view::line(format!(
+                "- {OUTSIDE_NAMED}{file}, {relation} {}, dated {} (turn {})",
                 one_line(&item.who, 60),
                 one_line(&item.date, 40),
-            );
+                view::thing(&*id),
+            ));
             let read = format!("{READ_TURN} {}", turn_args(room, &item.turn));
             self.add(
                 Unit::new("outside", &id, &[line], read)
@@ -322,7 +325,7 @@ impl Frame {
                 {
                     self.reserved.insert(id.into());
                 }
-                let line = format!("- removed {group} {id}");
+                let line = view::line(format!("- removed {group} {}", view::thing(id)));
                 self.add(Unit::new("removed", key, &[line], String::new()));
             }
         }
@@ -393,7 +396,7 @@ impl Frame {
                 .units
                 .first()
                 .filter(|u| u.group == "charter")
-                .map_or(0, |u| bytes(&u.lines));
+                .map_or(0, |u| view::Opening::default().bytes(&u.lines));
             if full.len() + 1 + charter <= cap {
                 prefix.push(full);
             } else if brief.len() + 1 + charter <= cap || (charter > cap && brief.len() < cap) {
@@ -417,16 +420,17 @@ impl Frame {
                 parts.push(u.part.clone());
             } else if u.recoverable() && !u.part.call.is_empty() {
                 recovery.push(u.key());
-                calls.push(u.part.call.trim_start_matches(READ_AGAIN).to_string());
+                let call = u.part.call.trim_start_matches(READ_AGAIN);
+                calls.push(view::recovery(call));
             }
         }
         let mut omitted = Vec::new();
         if !calls.is_empty() {
-            let direct = calls.join("\n");
-            if direct.len() + 1 + bytes(&lines) <= cap {
+            let mut names = view::Opening::default();
+            let used = names.bytes(&lines);
+            if names.bytes(&calls) + used <= cap {
                 lines.extend(calls);
-            } else if bytes(&lines) + MAP_TOOL.len() + 4 > cap
-                && self.shown().all(|u| u.group == "charter")
+            } else if used + MAP_TOOL.len() + 4 > cap && self.shown().all(|u| u.group == "charter")
             {
                 // Never evict a fitting charter for a notice that cannot fit beside it.
                 omitted = calls;
@@ -438,22 +442,31 @@ impl Frame {
         if lines.is_empty() && self.units.is_empty() {
             lines.push(format!("the vault: {mode}, no changes"));
         }
-        let separate = shared
-            && self
-                .shown()
-                .any(|u| u.group == "charter" && chars_of(&u.lines) > START_WHOLE);
-        let (lines, mut map) = with_map_layout(
+        let long = |u: &Unit| view::Opening::default().chars(&u.lines) > START_WHOLE;
+        let separate = shared && self.shown().any(|u| u.group == "charter" && long(u));
+        let made = lines.len();
+        let (lines, mut map, mut names) = with_map_layout(
             lines,
             &parts,
             !prefix.is_empty(),
             &format!("{MAP_TOOL} {{}}"),
             separate,
         );
-        map.extend(omitted);
+        map.extend(names.lines(&omitted));
+        // Each unit's bytes as they are shown: its lines stand together, after a head when the
+        // start has one (its end mark is the last line).
+        let mut at = prefix.len() + (lines.len() - made).saturating_sub(1);
+        let sizes = self.shown().map(|u| {
+            let from = at;
+            at += u.lines.len();
+            bytes(&lines[from..at])
+        });
+        let sizes = sizes.collect();
         Output {
             lines,
             map,
             recovery,
+            sizes,
         }
     }
 
@@ -463,13 +476,20 @@ impl Frame {
         self.units.sort_by_key(|u| u.priority(shared));
         let cap = self.policy.bytes;
         let prefix = self.prefix(unread);
-        let mut left = cap.saturating_sub(bytes(&prefix));
+        let mut names = view::Opening::default();
+        let mut left = cap.saturating_sub(names.bytes(&prefix));
         for u in &mut self.units {
-            while bytes(&u.lines) > left && u.reduce() {}
-            let size = bytes(&u.lines);
+            // Only a unit that is shown names what it refers to: one that is cut names nothing.
+            let mut named = names.clone();
+            let mut size = named.bytes(&u.lines);
+            while size > left && u.reduce() {
+                named = names.clone();
+                size = named.bytes(&u.lines);
+            }
             if size <= left {
                 u.shown = true;
                 left -= size;
+                names = named;
             }
         }
         loop {
@@ -482,6 +502,7 @@ impl Frame {
                     lines: prefix,
                     map: Vec::new(),
                     recovery: output.recovery,
+                    sizes: Vec::new(),
                 };
             };
             if !last.reduce() {
@@ -567,6 +588,15 @@ impl Frame {
         {
             self.add(Unit::guide(&guide));
         }
+        let told = self.units.iter().flat_map(|u| {
+            let part = [&*u.part.name, &*u.part.call];
+            u.lines.iter().map(String::as_str).chain(part)
+        });
+        // A text read after the fit names the seat itself as its writer.
+        let writer = late
+            .first()
+            .map(|_| view::line(view::person(text_of(whom))));
+        hook.read_names(told.chain(writer.as_deref()));
         let mut output = self.fit(&unread, mode, shared);
         let refs: Vec<_> = self.shown().flat_map(|u| u.refs.iter().cloned()).collect();
         let names: Vec<_> = self.shown().filter_map(|u| u.carried.as_deref()).collect();
@@ -676,13 +706,14 @@ impl Frame {
             let path = folder.join("start-receipts").join(format!("{turn}.json"));
             let stdout: String = output.lines.iter().map(|s| format!("{s}\n")).collect();
             let cut = self.units.iter().filter(|u| !u.shown).count();
-            for unit in self.units.iter().filter(|u| u.shown) {
+            let shown = self.units.iter().filter(|u| u.shown);
+            for (unit, size) in shown.zip(&output.sizes) {
                 if let Some((index, display)) = &unit.display {
                     let trace = &mut self.judgments[*index];
                     trace["shown"] = json!(true);
                     trace["cut"] = Value::Null;
                     trace["actual"] = json!(stream::TIERS[display.tier]);
-                    trace["bytes"] = json!(bytes(&unit.lines));
+                    trace["bytes"] = json!(size);
                 }
             }
             let judge = self
@@ -738,10 +769,12 @@ impl Frame {
 fn bytes(lines: &[String]) -> usize {
     lines.iter().map(|l| l.len() + 1).sum()
 }
+/// What a start prints, as it is shown; `sizes`: the bytes of each unit shown, in order.
 struct Output {
     lines: Vec<String>,
     map: Vec<String>,
     recovery: Vec<String>,
+    sizes: Vec<usize>,
 }
 
 /// On a sessionless start the first batch discovers document IDs. Fit their
@@ -774,7 +807,7 @@ impl Late<'_> {
             let id = Value::String(unit.id.clone());
             let now = hook.plan_suffix(&id, answer, unread);
             let line = &mut unit.lines[0];
-            *line = format!("{}{now}", line.strip_suffix(')').unwrap_or(line));
+            *line = view::grown(line, line.strip_suffix(')').unwrap_or(line), &now);
             unit.part.first.clone_from(line);
             None
         }

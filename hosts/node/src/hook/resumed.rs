@@ -8,7 +8,7 @@ use super::{
     exchange, flat, harness_of, kept_by_live, lineage, mark_closed, mark_open, mark_opened,
     newest_room_args, one_line, open_file, open_in_room, opened_of, over_ssh, own_turn,
     pause_before, post_args, refusal_code, same_harness, server_gone, session_of, sessionless_mark,
-    standing, text_of, this_machine, turn_args, unkept, whole_text, words_of,
+    standing, text_of, this_machine, turn_args, unkept, view, whole_text, words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -266,14 +266,14 @@ pub(super) struct ReconciledNotice {
 
 impl ReconciledNotice {
     pub(super) fn line(&self) -> String {
-        format!(
+        view::line(format!(
             "- your turn {} in room {} (at {}) is NOT Complete: \
              its end is not kept ({}); what you did and said in it is not in the vault",
-            self.turn,
-            self.room,
+            view::thing(&*self.turn),
+            view::room(&*self.room),
             self.at,
             one_line(&self.why, 400)
-        )
+        ))
     }
 }
 
