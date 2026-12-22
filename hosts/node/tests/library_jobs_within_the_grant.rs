@@ -521,7 +521,7 @@ impl House {
         let pin = WorkloadPin {
             spec: b"judge the smaller build".to_vec(),
             scope_form: Name::new("test.local"),
-            args: pinned_args("judge", &small, &rule, &evidence()),
+            args: pinned_args("judge", &small, &rule, &evidence(), takes),
             request: Request {
                 threads: 1,
                 memory_mib: 512,
@@ -1059,4 +1059,53 @@ fn an_order_that_never_ran_returns_as_a_negative_filing() {
     assert_eq!(end, back.end);
     assert!(house.scope.launched().is_empty());
     assert_eq!(house.jobs().counted.active, 0);
+}
+
+// ---- the limit in a facts job's pin ----
+
+#[test]
+fn a_facts_pin_with_another_limit_or_none_is_refused() {
+    let mut house = House::with_limits();
+    let thousand = house.preset("thousand", job::Preset::Facts { facts: 1_000 }, HOUR);
+    let mut one = thousand.clone();
+    one.takes = job::Preset::Facts { facts: 1 };
+    let mut unlimited = one.clone();
+    let args = &mut unlimited.pin.args;
+    let bound = args.split_off(args.len() - 2);
+    assert_eq!(bound, ["facts", "1000"]);
+    let WorkloadRef { workload } = house.lead(verbs::WORKLOAD_PIN, &unlimited.pin);
+    unlimited.workload = workload;
+
+    // The library sees a pin as an id and cannot tell: an ask written by hand for one fact is held,
+    // and the operator's yes charges the day with one.
+    let mut ask = freeze(&thousand).unwrap();
+    ask.preset = one.takes;
+    let _: Moved = house.lead(library::JOB_REQUEST, &ask);
+    let seen = house.approved(&one);
+    assert_eq!(house.jobs().counted.day_facts, 1);
+
+    for preset in [&one, &unlimited] {
+        assert_eq!(freeze(preset), Err(Error::Design));
+        let ticket = prepare(preset, &seen, house.start_by());
+        assert_eq!(ticket, Err(Error::Design));
+    }
+}
+
+#[test]
+fn a_facts_run_is_told_the_limit_its_day_is_charged() {
+    let mut house = House::with_limits();
+    let facts = |facts| job::Preset::Facts { facts };
+    let six = house.preset("six", facts(6), HOUR);
+    house.request(&six);
+    let seen = house.approved(&six);
+    assert_eq!(house.jobs().counted.day_facts, 6);
+    let five = freeze(&house.preset("five", facts(5), HOUR)).unwrap();
+    let answer = house.lead_asks(library::JOB_REQUEST, &five);
+    over(answer, &library::FACTS_PER_DAY);
+
+    let ticket = prepare(&six, &seen, house.start_by()).unwrap();
+    let order = house.order(&ticket);
+    house.run(order, &ticket, 60_000);
+    let [launch] = house.scope.launched().try_into().unwrap();
+    assert_eq!(launch.args[launch.args.len() - 2..], ["facts", "6"]);
 }

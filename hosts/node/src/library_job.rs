@@ -35,7 +35,7 @@ const UNIT: &str = "gpu.compute_seconds";
 pub enum Error {
     /// The pinned workload is another one, or pins more or less than the frozen design.
     Pin,
-    /// The plan's entry, the rule or the evidence.
+    /// The plan's entry, the rule, the evidence or a facts job's limit.
     Design,
     /// The request note is not there as it was.
     Revision,
@@ -94,12 +94,14 @@ pub fn request_revision(view: &dyn View, path: &ReturnPath) -> Result<Id, Error>
 }
 
 /// What a library job's pin hands to its program: the program, the model and its revision, the
-/// rule, and each piece of evidence as its role and its digest. A pin with one word more is refused.
+/// rule, each piece of evidence as its role and its digest, and last, for a facts job, the most
+/// facts it may take. A pin with one word more or less is refused.
 pub fn pinned_args(
     program: &str,
     build: &Build,
     rule: &[u8; 32],
     proof: &[Evidence],
+    takes: job::Preset,
 ) -> Vec<String> {
     let mut args = vec![
         program.to_string(),
@@ -109,6 +111,11 @@ pub fn pinned_args(
     ];
     for piece in proof {
         args.extend([piece.role.clone(), hex::encode(&piece.digest)]);
+    }
+    match takes {
+        // The devices the pin claims say how many GPUs.
+        job::Preset::Gpu { .. } => {}
+        job::Preset::Facts { facts } => args.extend(["facts".to_string(), facts.to_string()]),
     }
     args
 }
@@ -131,7 +138,8 @@ impl Preset {
         Ok((job::entry_digest(entry), build))
     }
 
-    /// The pin is the one named at this place and holds the frozen design and nothing beside it.
+    /// The pin is the one named at this place and holds the frozen design, with the limit of a
+    /// facts job, and nothing beside it.
     fn check_pin(&self, build: &Build) -> Result<(), Error> {
         let pin = &self.pin;
         let place = encode(&self.target.place);
@@ -141,7 +149,7 @@ impl Preset {
         if id != self.workload || pin.network != NETWORK_NONE || pin.outputs.is_empty() {
             return Err(Error::Pin);
         }
-        if pin.args != pinned_args(program, build, &self.rule, &self.evidence) {
+        if pin.args != pinned_args(program, build, &self.rule, &self.evidence, self.takes) {
             return Err(Error::Design);
         }
         Ok(())
@@ -180,8 +188,10 @@ impl Preset {
 pub fn freeze(preset: &Preset) -> Result<Ask, Error> {
     let (entry, build) = preset.build()?;
     preset.check_return()?;
-    preset.check_pin(build)?;
+    // The devices first: a pin made for the other preset differs in its args too, and what is wrong
+    // with it is the estimate.
     preset.check_estimate()?;
+    preset.check_pin(build)?;
     Ok(Ask {
         ticket: preset.ticket,
         preset: preset.takes,
