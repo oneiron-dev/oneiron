@@ -255,6 +255,7 @@ fn place_asks_shows_only_matched_route_and_revision() {
         Handler::Ticket,
         Handler::Person(o.fetcher.person.0),
     ];
+    assert_eq!(read.decisions.len(), items.len());
     for ((item, handler), told) in items.iter().zip(handlers).zip(&read.decisions) {
         assert_eq!((told.id, &told.decision), (*item, &o.to(handler)));
         assert!(told.revision.is_some());
@@ -281,7 +282,11 @@ fn place_asks_shows_only_matched_route_and_revision() {
     );
     done(set(&mut o, delegate), &SET);
     let wait = (None, Decision::Wait(WaitReason::InvalidRule));
-    assert!(o.decisions().values().all(|told| *told == wait));
+    let decisions = o.decisions();
+    assert_eq!(decisions.len(), items.len());
+    for item in &items {
+        assert_eq!(decisions.get(item), Some(&wait));
+    }
 }
 
 /// An item no one may handle stays in the list with the reason it waits.
