@@ -10,13 +10,13 @@ use super::{Ask, Call, ReadAsk, done, refuse};
 use crate::forms::{
     RelayTurnRead, RepliesPage, RoomPage, RoomPageWithSources, SpanRead, ThreadPage, TurnModels,
 };
-use crate::kept_forms::conversation_row_key;
+use crate::kept_forms::{conversation_prefix, conversation_row_key, turn_row_key};
 use crate::words;
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::conversation::{ConversationBody, Within};
+use core_pack_api::rows::conversation::{ConversationBody, TABLE_TURN, Within};
 use core_pack_api::rows::store::{Batch, View};
 
 /// Whether a room-scoped write is admitted at the act's judged place.
@@ -85,6 +85,27 @@ pub(crate) const fn decide_read_empty(
     }
 }
 
+/// Pure read-empty law for sub-reads (`Thread`, `Replies`, `Span`, `TurnModels`):
+/// - a current member at the act's place or a former member with visible turns in `room`
+///   (SP-3 historical roster sight) keeps the empty page and preserves `talk.shape_refused`;
+/// - when the core does not report owners (e.g. a recall read), keep the empty result;
+/// - an Owner is denied only when the core's roster read reports the room out of sight;
+/// - any other unauthorized nonmember with no visible turns in `room` is denied `talk.not_in_room`.
+pub(crate) const fn decide_subread_empty(
+    is_person: bool,
+    is_room_member_at_place: bool,
+    has_visible_turn_in_room: bool,
+    owner_status: Option<bool>,
+    owner_roster_out_of_sight: bool,
+) -> ReadEmptyVerdict {
+    decide_read_empty(
+        is_person,
+        is_room_member_at_place || has_visible_turn_in_room,
+        owner_status,
+        owner_roster_out_of_sight,
+    )
+}
+
 /// Pure conversation ownership law: if a conversation row is shown to this act, its `within` must
 /// name `Within::Room(room)`; an unrelated home (`None`), thread, or other-room conversation never
 /// passes as `room`.
@@ -112,7 +133,11 @@ enum ReadKind {
 enum AccessPlan {
     Allowed,
     VerifyMemberIfWrites(Id),
-    Read { room: Id, kind: ReadKind },
+    Read {
+        room: Id,
+        kind: ReadKind,
+        named_turns: [Option<Id>; 2],
+    },
 }
 
 fn not_in_room(room: Id) -> Refusal {
@@ -158,7 +183,46 @@ fn conversation_match(call: &Call<'_>, room: Id) -> ConversationMatch {
     classify_conversation_within(room, visible)
 }
 
-fn read_out_of_sight(call: &Call<'_>, room: Id) -> bool {
+fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < u8::MAX {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
+}
+
+/// True when this act's narrowed view shows at least one turn of `room` (either one of
+/// `named_turns` in O(1), or any turn under `room`'s conversation prefix via a bounded
+/// 1-row range scan).
+pub(super) fn has_visible_turn_in_room(
+    call: &Call<'_>,
+    room: Id,
+    named_turns: &[Option<Id>],
+) -> bool {
+    if named_turns
+        .iter()
+        .flatten()
+        .any(|turn| call.view.get(&turn_row_key(room, *turn)).is_some())
+    {
+        return true;
+    }
+    let from = conversation_prefix(room);
+    let to = prefix_upper_bound(&from);
+    !call
+        .view
+        .scan_range(&TABLE_TURN, &from, to.as_deref(), 1)
+        .is_empty()
+}
+
+fn read_out_of_sight(
+    call: &Call<'_>,
+    room: Id,
+    kind: ReadKind,
+    named_turns: &[Option<Id>],
+) -> bool {
     let person = call.cx.actor.person_id();
     let is_member = person.is_some_and(|p| call.core.room_has_member(room, p));
     if person.is_none() || is_member {
@@ -174,8 +238,22 @@ fn read_out_of_sight(call: &Call<'_>, room: Id) -> bool {
     } else {
         false
     };
-    decide_read_empty(person.is_some(), is_member, owner_status, owner_out)
-        == ReadEmptyVerdict::DenyNotInRoom
+    let verdict = match kind {
+        ReadKind::Room => ReadEmptyVerdict::KeepEmpty,
+        ReadKind::Turn => decide_read_empty(person.is_some(), is_member, owner_status, owner_out),
+        ReadKind::Thread | ReadKind::Replies | ReadKind::Span | ReadKind::TurnModels => {
+            let has_visible =
+                owner_status == Some(false) && has_visible_turn_in_room(call, room, named_turns);
+            decide_subread_empty(
+                person.is_some(),
+                is_member,
+                has_visible,
+                owner_status,
+                owner_out,
+            )
+        }
+    };
+    verdict == ReadEmptyVerdict::DenyNotInRoom
 }
 
 fn read_is_empty(kind: ReadKind, output: &[u8]) -> bool {
@@ -210,6 +288,17 @@ fn read_kind(read_ask: &ReadAsk) -> ReadKind {
     }
 }
 
+fn read_named_turns(read_ask: &ReadAsk) -> [Option<Id>; 2] {
+    match read_ask {
+        ReadAsk::Room(_) => [None, None],
+        ReadAsk::Turn(a) => [Some(a.turn), None],
+        ReadAsk::Thread(a) => [Some(a.thread), a.after],
+        ReadAsk::Replies(a) => [Some(a.turn), a.after],
+        ReadAsk::Span(a) => [Some(a.after), Some(a.through)],
+        ReadAsk::TurnModels(a) => [a.thread, a.after],
+    }
+}
+
 /// Guards one `kept::keep` call so Talk writes and by-id reads remain scoped to the actual room.
 pub(super) fn guard<F>(call: &Call<'_>, ask: Ask, run: F) -> Result<Answer, Refusal>
 where
@@ -238,13 +327,18 @@ where
         Ask::Read(read_ask, _) => {
             let room = read_ask.room();
             let kind = read_kind(read_ask);
+            let named_turns = read_named_turns(read_ask);
             if conversation_match(call, room) == ConversationMatch::Mismatch {
                 return match kind {
                     ReadKind::Room => Ok(empty_room_page()),
                     _ => Err(not_in_room(room)),
                 };
             }
-            AccessPlan::Read { room, kind }
+            AccessPlan::Read {
+                room,
+                kind,
+                named_turns,
+            }
         }
     };
 
@@ -257,17 +351,23 @@ where
             }
             Ok(answer)
         }
-        AccessPlan::Read { room, kind } => {
+        AccessPlan::Read {
+            room,
+            kind,
+            named_turns,
+        } => {
             let result = run(call, ask);
             match (kind, result) {
                 (ReadKind::Room, result) => result,
                 (ReadKind::Span, Err(refusal))
-                    if refusal.word == words::SHAPE_REFUSED && read_out_of_sight(call, room) =>
+                    if refusal.word == words::SHAPE_REFUSED
+                        && read_out_of_sight(call, room, kind, &named_turns) =>
                 {
                     Err(not_in_room(room))
                 }
                 (kind, Ok(answer))
-                    if read_is_empty(kind, &answer.output) && read_out_of_sight(call, room) =>
+                    if read_is_empty(kind, &answer.output)
+                        && read_out_of_sight(call, room, kind, &named_turns) =>
                 {
                     Err(not_in_room(room))
                 }
@@ -323,6 +423,32 @@ mod tests {
             }
             if is_person && is_member {
                 prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
+            }
+            if owner_status.is_none() {
+                prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
+            }
+        }
+
+        #[test]
+        fn subread_empty_verdict_keeps_empty_for_former_members_with_visible_turns(
+            is_person in any::<bool>(),
+            is_member in any::<bool>(),
+            has_visible_turn in any::<bool>(),
+            owner_status in prop::option::of(any::<bool>()),
+            owner_out in any::<bool>(),
+        ) {
+            let verdict = decide_subread_empty(
+                is_person,
+                is_member,
+                has_visible_turn,
+                owner_status,
+                owner_out,
+            );
+            if is_person && (is_member || has_visible_turn) {
+                prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);
+            }
+            if is_person && !is_member && !has_visible_turn && owner_status == Some(false) {
+                prop_assert_eq!(verdict, ReadEmptyVerdict::DenyNotInRoom);
             }
             if owner_status.is_none() {
                 prop_assert_eq!(verdict, ReadEmptyVerdict::KeepEmpty);

@@ -466,3 +466,523 @@ fn root_house_room_isolates_child_room_private_thread_and_sibling_home_conversat
     assert!(!sees(&gone, &house_agent, &child_summary));
     assert!(sees(&gone, &owner, &child_summary));
 }
+
+#[test]
+fn root_house_room_does_not_leak_absent_child_derived_row() {
+    use crate::kept_readers::{given_to_the_owner_alone, roster_admits_row};
+    use crate::read::{count_rows, read_rows};
+    use core_rows::memory::{Filter, RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+
+    let root = Place::whole_world(world());
+    let child_place = place("other-company");
+    let thread_place = place("private-thread");
+    let ana = human("ana");
+
+    // Machine 1 produces a child-company turn, a private-thread turn, and derived summaries.
+    let (src_store, mut src_handle) = Store::open_in_memory();
+    let mut child = RoomRoster::make_at(child_place, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("child room")
+        .roster;
+    child = child
+        .add(&ana, id("child-agent"), History::Full, None, Moment(2))
+        .expect("child agent")
+        .roster;
+    let mut thread =
+        PrivateThread::start_in(&child, thread_place, &ana, VaultStanding::Other, Moment(3))
+            .expect("private thread")
+            .roster;
+    thread = thread
+        .add(&ana, id("thread-agent"), History::Full, Moment(4))
+        .expect("thread agent")
+        .roster;
+    let child_id = child.room();
+    let thread_id = id("absent-private-thread");
+
+    let child_turn = say_in(
+        &mut src_handle,
+        10,
+        Some(Within::Room(child_id)),
+        child_place,
+        "other company secret",
+    );
+    let thread_turn = say_in(
+        &mut src_handle,
+        11,
+        Some(Within::Thread(thread_id)),
+        thread_place,
+        "private thread secret",
+    );
+
+    let child_summary = record_key(RecordId::of(&[b"absent-child-summary"]));
+    let thread_summary = record_key(RecordId::of(&[b"absent-thread-summary"]));
+    let child_lineage =
+        crate::lineage::lineage_for(&src_store.snapshot(), std::slice::from_ref(&child_turn))
+            .expect("child lineage");
+    let thread_lineage =
+        crate::lineage::lineage_for(&src_store.snapshot(), std::slice::from_ref(&thread_turn))
+            .expect("thread lineage");
+    let mk_summary = |text: &str| RecordBody {
+        text: text.into(),
+        fields: Default::default(),
+        writer: Writer {
+            id: id("ana"),
+            class: WriterClass::Human,
+        },
+        source: Source::UserStated,
+        level: level::PRIVATE,
+    };
+    let derived_batch = Batch::new()
+        .put(Draft::of(
+            child_summary.clone(),
+            crate::shapes::KIND_RECORD,
+            root,
+            &mk_summary("derived child summary"),
+        ))
+        .put(crate::lineage::lineage_draft(
+            &child_summary,
+            root,
+            &child_lineage,
+        ))
+        .put(Draft::of(
+            thread_summary.clone(),
+            crate::shapes::KIND_RECORD,
+            root,
+            &mk_summary("derived thread summary"),
+        ))
+        .put(crate::lineage::lineage_draft(
+            &thread_summary,
+            root,
+            &thread_lineage,
+        ));
+
+    // Machine 2 holds ONLY root house room H (with house_agent seated History::Full)
+    // and receives the derived rows BEFORE the turns or child/thread rosters arrive.
+    let (dst_store, mut dst_handle) = Store::open_in_memory();
+    let mut house = RoomRoster::make_at(root, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("house room")
+        .roster;
+    house = house
+        .add(&ana, id("house-agent"), History::Full, None, Moment(2))
+        .expect("house agent")
+        .roster;
+    let house_id = house.room();
+    apply(
+        &mut dst_handle,
+        5,
+        Batch::new().put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, house_id),
+            KIND_ROOM_ROSTER,
+            root,
+            house.to_bytes(),
+        )),
+    );
+    apply(&mut dst_handle, 12, derived_batch);
+
+    let owner = reader_scope(
+        id("owner"),
+        Moment(100),
+        Proved::Owner { worlds: &[world()] },
+    );
+    let house_agent = reader_scope(
+        id("house-agent"),
+        Moment(100),
+        Proved::Sights(&house.sights_of(&id("house-agent"))),
+    );
+    let admin = reader_scope(
+        id("eve"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: root,
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+    let child_agent = reader_scope(
+        id("child-agent"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: root,
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+    let thread_agent = reader_scope(
+        id("thread-agent"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: root,
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+
+    let given = |view: &dyn core_rows::store::View, scope: &ScopeValue, key: &RowKey| {
+        let one = read_row_by_one_reader(view, scope, key).is_some();
+        assert_eq!(one, read_row(view, scope, key).is_some());
+        assert_eq!(one, write_target(view, scope, key, false).is_ok());
+        let scanned = read_rows(view, scope, &key.table, &Filter::default(), 0)
+            .iter()
+            .any(|seen| seen.key == *key);
+        assert_eq!(one, scanned);
+        one
+    };
+
+    let before = dst_store.snapshot();
+    for key in [&child_summary, &thread_summary] {
+        assert!(
+            !given(&before, &house_agent, key) && !roster_admits_row(&before, &house_agent, key),
+            "root house room must never open absent child/thread derived row {key:?}"
+        );
+        assert!(
+            !given(&before, &admin, key) && !roster_admits_row(&before, &admin, key),
+            "vault-wide non-Owner must not read absent child/thread derived row {key:?}"
+        );
+        assert!(given(&before, &owner, key), "Owner reads {key:?}");
+        assert!(
+            given_to_the_owner_alone(&before, key),
+            "given_to_the_owner_alone must be true while child/thread roster is absent"
+        );
+    }
+    assert_eq!(
+        count_rows(
+            &before,
+            &house_agent,
+            &child_summary.table,
+            &Filter::default()
+        ),
+        0
+    );
+
+    // Once the child room and private thread rosters arrive, only their own members read them.
+    let rosters_batch = Batch::new()
+        .put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, child_id),
+            KIND_ROOM_ROSTER,
+            child_place,
+            child.to_bytes(),
+        ))
+        .put(Draft::new(
+            RowKey::by_id(TABLE_THREAD, thread_id),
+            KIND_THREAD_AUDIENCE,
+            thread_place,
+            thread.to_bytes(),
+        ));
+    apply(&mut dst_handle, 15, rosters_batch);
+
+    let after = dst_store.snapshot();
+    assert!(given(&after, &child_agent, &child_summary));
+    assert!(!given(&after, &house_agent, &child_summary));
+    assert!(!given_to_the_owner_alone(&after, &child_summary));
+
+    assert!(given(&after, &thread_agent, &thread_summary));
+    assert!(!given(&after, &house_agent, &thread_summary));
+    assert!(!given_to_the_owner_alone(&after, &thread_summary));
+}
+
+#[test]
+fn root_house_room_does_not_block_child_subplace_derived_row() {
+    use crate::kept_readers::{given_to_the_owner_alone, roster_admits_row};
+    use core_rows::memory::{RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+
+    let (store, mut handle) = Store::open_in_memory();
+    let root = Place::whole_world(world());
+    let company_place = place("child-company");
+    let sub_place = Place {
+        relationship: Axis::One(id("child-company")),
+        project: Axis::One(id("sub-project")),
+        ..root
+    };
+    let ana = human("ana");
+
+    let mut house = RoomRoster::make_at(root, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("house room")
+        .roster;
+    house = house
+        .add(&ana, id("house-agent"), History::Full, None, Moment(2))
+        .expect("house agent")
+        .roster;
+
+    let mut child = RoomRoster::make_at(company_place, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("child room")
+        .roster;
+    child = child
+        .add(&ana, id("child-agent"), History::Full, None, Moment(2))
+        .expect("child agent")
+        .roster;
+
+    let house_id = house.room();
+    let child_id = child.room();
+    let batch = Batch::new()
+        .put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, house_id),
+            KIND_ROOM_ROSTER,
+            root,
+            house.to_bytes(),
+        ))
+        .put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, child_id),
+            KIND_ROOM_ROSTER,
+            company_place,
+            child.to_bytes(),
+        ));
+    apply(&mut handle, 5, batch);
+
+    let sub_turn = say_in(
+        &mut handle,
+        10,
+        Some(Within::Room(child_id)),
+        sub_place,
+        "child room turn at narrower sub-place",
+    );
+    let sub_summary = record_key(RecordId::of(&[b"child-subplace-summary"]));
+    let sub_lineage =
+        crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(&sub_turn))
+            .expect("subplace lineage");
+    let summary_body = RecordBody {
+        text: "summary of child sub-place turn".into(),
+        fields: Default::default(),
+        writer: Writer {
+            id: id("ana"),
+            class: WriterClass::Human,
+        },
+        source: Source::UserStated,
+        level: level::PRIVATE,
+    };
+    apply(
+        &mut handle,
+        11,
+        Batch::new()
+            .put(Draft::of(
+                sub_summary.clone(),
+                crate::shapes::KIND_RECORD,
+                sub_place,
+                &summary_body,
+            ))
+            .put(crate::lineage::lineage_draft(
+                &sub_summary,
+                sub_place,
+                &sub_lineage,
+            )),
+    );
+
+    let owner = reader_scope(
+        id("owner"),
+        Moment(100),
+        Proved::Owner { worlds: &[world()] },
+    );
+    let house_agent = reader_scope(
+        id("house-agent"),
+        Moment(100),
+        Proved::Sights(&house.sights_of(&id("house-agent"))),
+    );
+    let child_agent = reader_scope(
+        id("child-agent"),
+        Moment(100),
+        Proved::Sights(&child.sights_of(&id("child-agent"))),
+    );
+
+    let sees = |view: &dyn core_rows::store::View, scope: &ScopeValue, key: &RowKey| {
+        let one = read_row_by_one_reader(view, scope, key).is_some();
+        assert_eq!(one, read_row(view, scope, key).is_some());
+        assert_eq!(one, write_target(view, scope, key, false).is_ok());
+        one
+    };
+
+    let view = store.snapshot();
+    for key in [&sub_turn, &sub_summary] {
+        assert!(
+            sees(&view, &child_agent, key) && roster_admits_row(&view, &child_agent, key),
+            "child member not in root house room must read {key:?}"
+        );
+        assert!(
+            !sees(&view, &house_agent, key) && !roster_admits_row(&view, &house_agent, key),
+            "house member outside child room must not read {key:?}"
+        );
+        assert!(sees(&view, &owner, key));
+        assert!(!given_to_the_owner_alone(&view, key));
+    }
+
+    // Even after the sub-place turn is deleted (conversation still stands), child_agent still reads.
+    apply(&mut handle, 15, Batch::new().delete(sub_turn));
+    let gone = store.snapshot();
+    assert!(sees(&gone, &child_agent, &sub_summary));
+    assert!(!sees(&gone, &house_agent, &sub_summary));
+    assert!(sees(&gone, &owner, &sub_summary));
+    assert!(!given_to_the_owner_alone(&gone, &sub_summary));
+}
+
+#[test]
+fn root_house_room_preserves_belongs_home_reads() {
+    use crate::kept_readers::{given_to_the_owner_alone, roster_admits_row};
+    use core_rows::memory::{RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+
+    let (store, mut handle) = Store::open_in_memory();
+    let root = Place::whole_world(world());
+    let child_place = place("elsewhere");
+    let founder = human("founder");
+
+    // House room stands at root = Place::whole_world(W); neither ana nor eve is in it.
+    let mut house = RoomRoster::make_at(root, RoomRoles::shipped(), &founder, Moment(1))
+        .expect("house room")
+        .roster;
+    house = house
+        .add(&founder, id("house-agent"), History::Full, None, Moment(2))
+        .expect("house agent")
+        .roster;
+    let house_id = house.room();
+    apply(
+        &mut handle,
+        5,
+        Batch::new().put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, house_id),
+            KIND_ROOM_ROSTER,
+            root,
+            house.to_bytes(),
+        )),
+    );
+
+    let say_home = |handle: &mut WriteHandle, at: u64, tag: &[u8], at_place: Place, text: &str| {
+        let conversation = ConversationId::of(&[b"home-conv", tag]);
+        let key = turn_key(conversation, TurnId::of(&[tag, text.as_bytes()]));
+        let body = TurnBody {
+            conversation,
+            session: SessionId::of(&[b"s"]),
+            author: id("ana"),
+            at: Moment(at),
+            follows: None,
+            thread: None,
+            text: text.into(),
+            level: level::PRIVATE,
+            kept: Vec::new(),
+        };
+        let c = ConversationBody {
+            person: id("ana"),
+            at: Moment(at),
+            level: level::PRIVATE,
+            within: None,
+            kept: Vec::new(),
+        };
+        let batch = Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::in_form(key.clone(), TABLE_TURN, at_place, &body).expect("turn encodes"))
+            .put(
+                Draft::in_form(
+                    conversation_key(conversation),
+                    TABLE_CONVERSATION,
+                    at_place,
+                    &c,
+                )
+                .expect("conversation encodes"),
+            );
+        apply(handle, at, batch);
+        key
+    };
+
+    let child_home = say_home(&mut handle, 10, b"child", child_place, "home at child");
+    let root_home = say_home(&mut handle, 11, b"root", root, "home at root");
+
+    let mk_derived = |handle: &mut WriteHandle,
+                      at: u64,
+                      rec_tag: &[u8],
+                      src: &RowKey,
+                      at_place: Place| {
+        let key = record_key(RecordId::of(&[rec_tag]));
+        let lineage = crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(src))
+            .expect("home lineage");
+        let body = RecordBody {
+            text: "derived from home turn".into(),
+            fields: Default::default(),
+            writer: Writer {
+                id: id("ana"),
+                class: WriterClass::Human,
+            },
+            source: Source::UserStated,
+            level: level::PRIVATE,
+        };
+        apply(
+            handle,
+            at,
+            Batch::new()
+                .put(Draft::of(
+                    key.clone(),
+                    crate::shapes::KIND_RECORD,
+                    at_place,
+                    &body,
+                ))
+                .put(crate::lineage::lineage_draft(&key, at_place, &lineage)),
+        );
+        key
+    };
+
+    let child_home_summary = mk_derived(
+        &mut handle,
+        12,
+        b"child-home-summary",
+        &child_home,
+        child_place,
+    );
+    let root_home_summary = mk_derived(&mut handle, 13, b"root-home-summary", &root_home, root);
+
+    let owner = reader_scope(
+        id("owner"),
+        Moment(100),
+        Proved::Owner { worlds: &[world()] },
+    );
+    let admin = reader_scope(
+        id("eve"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: root,
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+    let ana_reader = reader_scope(
+        id("ana"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: root,
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+    let house_agent = reader_scope(
+        id("house-agent"),
+        Moment(100),
+        Proved::Sights(&house.sights_of(&id("house-agent"))),
+    );
+
+    let sees = |view: &dyn core_rows::store::View, scope: &ScopeValue, key: &RowKey| {
+        let one = read_row_by_one_reader(view, scope, key).is_some();
+        assert_eq!(one, read_row(view, scope, key).is_some());
+        assert_eq!(one, write_target(view, scope, key, false).is_ok());
+        one
+    };
+
+    let view = store.snapshot();
+    // At child place with no room/thread, authorized non-Owners read Belongs::Home turn & derived row.
+    for key in [&child_home, &child_home_summary] {
+        assert!(
+            sees(&view, &admin, key) && roster_admits_row(&view, &admin, key),
+            "non-Owner admin with sight must read Belongs::Home {key:?} at child place"
+        );
+        assert!(sees(&view, &ana_reader, key));
+        assert!(sees(&view, &owner, key));
+        assert!(!given_to_the_owner_alone(&view, key));
+    }
+
+    // At root where house room stands, the conversation's non-Owner person reads her own
+    // Belongs::Home turn & derived row, while an unrelated house-room member does not.
+    for key in [&root_home, &root_home_summary] {
+        assert!(
+            sees(&view, &ana_reader, key) && roster_admits_row(&view, &ana_reader, key),
+            "conversation person (non-Owner with sight) must read Belongs::Home {key:?} at root"
+        );
+        assert!(
+            !sees(&view, &house_agent, key),
+            "unrelated house-room member must not read another person's Belongs::Home {key:?} at root"
+        );
+        assert!(sees(&view, &owner, key));
+        assert!(!given_to_the_owner_alone(&view, key));
+    }
+}

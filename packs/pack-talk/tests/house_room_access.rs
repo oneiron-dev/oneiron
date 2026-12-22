@@ -18,7 +18,8 @@ use core_pack_api::rows::scope::{Axis, Place};
 use pack_talk::forms::{
     End, HeadMoveArgs, LastActivities, PartArgs, PostArgs, Posted, ReadLastActivityArgs,
     ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs,
-    RoomPage, SessionCloseArgs, SessionClosed, TurnPlacing, TurnRead,
+    RepliesPage, RoomPage, SessionCloseArgs, SessionClosed, SpanRead, ThreadPage, TurnModels,
+    TurnPlacing, TurnRead,
 };
 use pack_talk::{body, declaration, powers, verbs, words};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
@@ -916,6 +917,262 @@ fn former_member_reads_prior_turns_and_cannot_post_after_removal() {
             Some(agent.key.clone()),
             verbs::TURN_POST,
             frame_at(root, &post_args(house_room, None, "post after removal")),
+            root,
+        ))
+        .word,
+        words::NOT_IN_ROOM
+    );
+}
+
+#[test]
+fn former_member_empty_subreads_stay_ok() {
+    let mut vault = open_vault();
+    let root = root_place();
+    let house_room: Id = decode(&owner_move(&mut vault, MAKE_ROOM, &Nothing, root));
+    let agent = seat_role_free_agent(&mut vault, "former-subread-agent", root, house_room);
+    let mem_agent = seat_role_free_agent(&mut vault, "former-mem-agent", root, house_room);
+    vault.give(
+        Holder::person(mem_agent.person),
+        None,
+        &[Name::new("memory.read")],
+        Reach::At(root),
+    );
+    // Unauthorized non-member with root Talk grant (never in `house_room`).
+    let outsider = vault.let_in_agent("outsider-subread", None);
+    name_agent(&mut vault, outsider.person.0);
+    vault.give(
+        Holder::person(outsider.person),
+        None,
+        &[powers::READ, powers::POST],
+        Reach::At(root),
+    );
+
+    let before: Posted = decode(
+        &done(
+            vault.call(
+                Some(agent.key.clone()),
+                verbs::TURN_POST,
+                frame_at(root, &post_args(house_room, None, "visible prior turn")),
+                root,
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+    vault.machine.later(1_000);
+    for who in [agent.person.0, mem_agent.person.0] {
+        owner_move(
+            &mut vault,
+            REMOVE_FROM_ROOM,
+            &RoomMember {
+                room: house_room,
+                who,
+            },
+            root,
+        );
+    }
+    vault.machine.later(1_000);
+    let after: Posted = decode(
+        &done(
+            vault.owner_frame(
+                verbs::TURN_POST,
+                frame_at(
+                    root,
+                    &post_args(house_room, Some(before.turn), "post-removal turn"),
+                ),
+                root,
+            ),
+            &verbs::TURN_POST,
+        )
+        .0,
+    );
+
+    // Both former members (role-free and with memory.read) keep valid empty sub-reads
+    // and SHAPE_REFUSED on bad talk.read.span shapes.
+    for key in [&agent.key, &mem_agent.key] {
+        let replies: RepliesPage = decode(
+            &done(
+                vault.call(
+                    Some(key.clone()),
+                    verbs::READ_REPLIES,
+                    frame_read(&ReadRepliesArgs {
+                        room: house_room,
+                        turn: before.turn,
+                        after: None,
+                        rows: None,
+                    }),
+                    root,
+                ),
+                &verbs::READ_REPLIES,
+            )
+            .0,
+        );
+        assert!(replies.replies.is_empty());
+
+        let thread: ThreadPage = decode(
+            &done(
+                vault.call(
+                    Some(key.clone()),
+                    verbs::READ_THREAD,
+                    frame_read(&ReadThreadArgs {
+                        room: house_room,
+                        thread: before.turn,
+                        after: None,
+                        rows: None,
+                    }),
+                    root,
+                ),
+                &verbs::READ_THREAD,
+            )
+            .0,
+        );
+        assert!(thread.turns.is_empty() && thread.count == 0);
+
+        let span: SpanRead = decode(
+            &done(
+                vault.call(
+                    Some(key.clone()),
+                    verbs::READ_SPAN,
+                    frame_read(&ReadSpanArgs {
+                        room: house_room,
+                        after: before.turn,
+                        through: before.turn,
+                        session: None,
+                        include_forks: false,
+                    }),
+                    root,
+                ),
+                &verbs::READ_SPAN,
+            )
+            .0,
+        );
+        assert!(span.turns.is_empty());
+
+        let models: TurnModels = decode(
+            &done(
+                vault.call(
+                    Some(key.clone()),
+                    verbs::READ_TURN_MODELS,
+                    frame_read(&ReadTurnModelsArgs {
+                        room: house_room,
+                        thread: Some(before.turn),
+                        after: None,
+                    }),
+                    root,
+                ),
+                &verbs::READ_TURN_MODELS,
+            )
+            .0,
+        );
+        assert!(models.turns.is_empty());
+
+        // Bad talk.read.span shapes preserve words::SHAPE_REFUSED rather than NOT_IN_ROOM.
+        assert_eq!(
+            refused(vault.call(
+                Some(key.clone()),
+                verbs::READ_SPAN,
+                frame_read(&ReadSpanArgs {
+                    room: house_room,
+                    after: before.turn,
+                    through: before.turn,
+                    session: None,
+                    include_forks: true,
+                }),
+                root,
+            ))
+            .word,
+            words::SHAPE_REFUSED
+        );
+        assert_eq!(
+            refused(vault.call(
+                Some(key.clone()),
+                verbs::READ_SPAN,
+                frame_read(&ReadSpanArgs {
+                    room: house_room,
+                    after: before.turn,
+                    through: after.turn,
+                    session: None,
+                    include_forks: false,
+                }),
+                root,
+            ))
+            .word,
+            words::SHAPE_REFUSED
+        );
+        assert_eq!(
+            refused(vault.call(
+                Some(key.clone()),
+                verbs::READ_SPAN,
+                frame_read(&ReadSpanArgs {
+                    room: house_room,
+                    after: id(b"missing-span-a"),
+                    through: id(b"missing-span-b"),
+                    session: None,
+                    include_forks: false,
+                }),
+                root,
+            ))
+            .word,
+            words::SHAPE_REFUSED
+        );
+    }
+
+    // Unauthorized non-member with no historical sight is still refused talk.not_in_room.
+    assert_eq!(
+        refused(vault.call(
+            Some(outsider.key.clone()),
+            verbs::READ_REPLIES,
+            frame_read(&ReadRepliesArgs {
+                room: house_room,
+                turn: before.turn,
+                after: None,
+                rows: None,
+            }),
+            root,
+        ))
+        .word,
+        words::NOT_IN_ROOM
+    );
+    assert_eq!(
+        refused(vault.call(
+            Some(outsider.key.clone()),
+            verbs::READ_THREAD,
+            frame_read(&ReadThreadArgs {
+                room: house_room,
+                thread: before.turn,
+                after: None,
+                rows: None,
+            }),
+            root,
+        ))
+        .word,
+        words::NOT_IN_ROOM
+    );
+    assert_eq!(
+        refused(vault.call(
+            Some(outsider.key.clone()),
+            verbs::READ_SPAN,
+            frame_read(&ReadSpanArgs {
+                room: house_room,
+                after: before.turn,
+                through: before.turn,
+                session: None,
+                include_forks: false,
+            }),
+            root,
+        ))
+        .word,
+        words::NOT_IN_ROOM
+    );
+    assert_eq!(
+        refused(vault.call(
+            Some(outsider.key.clone()),
+            verbs::READ_TURN_MODELS,
+            frame_read(&ReadTurnModelsArgs {
+                room: house_room,
+                thread: Some(before.turn),
+                after: None,
+            }),
             root,
         ))
         .word,

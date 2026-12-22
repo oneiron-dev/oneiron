@@ -617,11 +617,26 @@ pub(super) fn read(call: &Call<'_>, ask: &ReadAsk, rows: usize) -> Option<Result
         // The thread's, a turn's replies' and a thread's turn models' reads by the families by thread and by parent
         // (row m3-talk-other-verbs-flat-in-old-vault): what the whole read lists, from the rows that name it.
         ReadAsk::Thread(args) => {
-            let list = if points.turn(args.thread).is_some() { points.linked(THREAD, args.thread) } else { Vec::new() };
+            let anchor_shown = points.turn(args.thread).is_some();
+            let list = if anchor_shown {
+                points.linked(THREAD, args.thread)
+            } else {
+                Vec::new()
+            };
             // A first page with no turn, of a room whose roster this reader may not read here (no such room at this
             // place, or not its room), is refused by name, as the whole read refuses it (row m3-ten-companies-one-vault).
-            if args.after.is_none() && list.is_empty() && super::roster_out_of_sight(call, room) {
-                return Some(Err(crate::body::refuse(crate::words::NOT_IN_ROOM, format!("room {room} is not a room this reader is in at this place: it reads no turn and no roster of it here"))));
+            if !anchor_shown
+                && args.after.is_none()
+                && list.is_empty()
+                && super::roster_out_of_sight(call, room)
+                && !super::house_access::has_visible_turn_in_room(call, room, &[])
+            {
+                return Some(Err(crate::body::refuse(
+                    crate::words::NOT_IN_ROOM,
+                    format!(
+                        "room {room} is not a room this reader is in at this place:                          it reads no turn and no roster of it here"
+                    ),
+                )));
             }
             let cut = match crate::room_pages::cut_page_after(&list, |t| t.0, args.after, rows) {
                 Ok(cut) => cut,

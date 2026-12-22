@@ -29,7 +29,7 @@
 
 use crate::lineage::{Held, SourceMark};
 use core_base::fingerprint::Id;
-use core_rows::conversation::{KEPT_TABLES, Within, conversation_of, within_of};
+use core_rows::conversation::{ConversationBody, KEPT_TABLES, Within, conversation_of};
 use core_rows::scope::{Moment, Place, Sight};
 use core_rows::store::{Row, RowKey, View};
 use core_scope::room::RoomRoster;
@@ -173,26 +173,36 @@ impl<'v> Rosters<'v> {
             .iter()
             .filter(|r| (r.thread && place.is_inside(&r.place)) || (!r.thread && r.place == *place))
             .peekable();
-        if exact_or_thread.peek().is_some() {
-            return if exact_or_thread.all(|r| Self::admits_moment(r, when)) {
-                Judged::Admits
-            } else {
-                Judged::Refuses
-            };
-        }
-        let mut enclosing_rooms = self
-            .folded()
-            .iter()
-            .filter(|r| !r.thread && place.is_inside(&r.place))
-            .peekable();
-        if enclosing_rooms.peek().is_none() {
+        if exact_or_thread.peek().is_none() {
             return Judged::NoRoster;
         }
-        if enclosing_rooms.all(|r| Self::admits_moment(r, when)) {
+        if exact_or_thread.all(|r| Self::admits_moment(r, when)) {
             Judged::Admits
         } else {
             Judged::Refuses
         }
+    }
+
+    fn judge_home(&self, person: Id, place: &Place) -> Judged {
+        if self
+            .folded()
+            .iter()
+            .any(|r| r.thread && place.is_inside(&r.place))
+        {
+            return Judged::Refuses;
+        }
+        if self
+            .folded()
+            .iter()
+            .any(|r| !r.thread && r.place == *place)
+        {
+            return if self.reader == person {
+                Judged::NoRoster
+            } else {
+                Judged::Refuses
+            };
+        }
+        Judged::NoRoster
     }
 
     fn judge_within(&self, within: Within, place: &Place, when: Moment) -> Judged {
@@ -233,39 +243,46 @@ impl<'v> Rosters<'v> {
     /// where that roster (and any thread or exact-place room roster holding the place) admits the
     /// reader; one not here, not read, or naming a roster not folded here refuses (absence never
     /// opens).
-    fn judge_kept(&self, key: &RowKey, place: &Place, when: Moment) -> Judged {
-        match belongs(self.view, key) {
-            Belongs::Home => match self.judge(place, when) {
-                Judged::NoRoster => Judged::NoRoster,
-                Judged::Admits | Judged::Refuses => Judged::Refuses,
-            },
+    fn judge_kept_belongs(&self, kind: Belongs, place: &Place, when: Moment) -> Judged {
+        match kind {
+            Belongs::Home(person) => self.judge_home(person, place),
             Belongs::Roster(within) => match self.judge_within(within, place, when) {
                 Judged::Admits => Judged::Admits,
                 Judged::NoRoster | Judged::Refuses => Judged::Refuses,
             },
-            Belongs::Unknown => Judged::Refuses,
+            Belongs::MissingRoster | Belongs::NoConversation => Judged::Refuses,
         }
+    }
+
+    fn judge_kept(&self, key: &RowKey, place: &Place, when: Moment) -> Judged {
+        self.judge_kept_belongs(belongs(self.view, key), place, when)
     }
 }
 
 /// Where a kept row belongs, as a view holds its conversation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Belongs {
-    /// Its conversation stands here and names no room and no thread.
-    Home,
+    /// Its conversation stands here and names no room and no thread, for `person`.
+    Home(Id),
     /// Its conversation names a room or thread whose roster row stands here.
     Roster(Within),
-    /// Its conversation is not here or does not read, or names a roster not folded here.
-    Unknown,
+    /// Its conversation names a room or thread whose roster row is not folded here.
+    MissingRoster,
+    /// Its conversation is not here or does not read.
+    NoConversation,
 }
 
 fn belongs(view: &dyn View, key: &RowKey) -> Belongs {
-    let within = conversation_of(key).and_then(|c| view.get(&c)).and_then(|c| within_of(&c.body));
-    match within {
-        None => Belongs::Unknown,
-        Some(None) => Belongs::Home,
-        Some(Some(roster)) if view.get(&roster_key(roster)).is_some() => Belongs::Roster(roster),
-        Some(Some(_)) => Belongs::Unknown,
+    let conv = conversation_of(key)
+        .and_then(|c| view.get(&c))
+        .and_then(|c| c.read_in_form::<ConversationBody>().ok());
+    match conv {
+        None => Belongs::NoConversation,
+        Some(c) => match c.within {
+            None => Belongs::Home(c.person),
+            Some(roster) if view.get(&roster_key(roster)).is_some() => Belongs::Roster(roster),
+            Some(_) => Belongs::MissingRoster,
+        },
     }
 }
 
@@ -286,21 +303,34 @@ pub fn given_to_the_owner_alone(view: &dyn View, key: &RowKey) -> bool {
     let Some(row) = view.get(key) else { return false };
     let places = Rosters::of(view, Id::of(PURPOSE_NO_READER, &[]));
     let unrostered = |key: &RowKey, place: &Place| match belongs(view, key) {
-        Belongs::Home => false,
+        Belongs::Home(_) => false,
         Belongs::Roster(within) => {
             places.judge_within(within, place, Moment(0)) == Judged::NoRoster
         }
-        Belongs::Unknown => true,
+        Belongs::MissingRoster | Belongs::NoConversation => true,
     };
     if KEPT_TABLES.contains(&key.table) && unrostered(key, &row.place) {
         return true;
     }
-    let Held::Lineage(lineage) = crate::lineage::lineage_held(view, key) else { return false };
-    lineage.sources.iter().filter(|(source, _)| KEPT_TABLES.contains(&source.table)).any(|(source, mark)| match (view.get(source), mark) {
-        (Some(stands), _) => unrostered(source, &stands.place),
-        (None, SourceMark::Seen { place, .. }) => places.judge(place, Moment(0)) == Judged::NoRoster,
-        (None, SourceMark::Unknown) => true,
-    })
+    let Held::Lineage(lineage) = crate::lineage::lineage_held(view, key) else {
+        return false;
+    };
+    lineage
+        .sources
+        .iter()
+        .filter(|(source, _)| KEPT_TABLES.contains(&source.table))
+        .any(|(source, mark)| match (view.get(source), mark) {
+            (Some(stands), _) => unrostered(source, &stands.place),
+            (None, SourceMark::Seen { place, .. }) => match belongs(view, source) {
+                Belongs::Roster(within) => {
+                    places.judge_within(within, place, Moment(0)) == Judged::NoRoster
+                }
+                Belongs::MissingRoster => true,
+                Belongs::Home(_) => false,
+                Belongs::NoConversation => places.judge(place, Moment(0)) == Judged::NoRoster,
+            },
+            (None, SourceMark::Unknown) => true,
+        })
 }
 
 /// The purpose of the reader id [`given_to_the_owner_alone`] folds the rosters for: it asks only where they stand.
@@ -336,18 +366,29 @@ pub fn sources_admit(rosters: &Rosters<'_>, own: &ScopeValue, row: &Row, lineage
             if standing.is_none() && marked.is_none() {
                 return owner(&row.place, row.stamp.when);
             }
+            let source_belongs = belongs(rosters.view, source);
             // The source where it stands is judged as a kept row is: by where its conversation says it belongs.
-            let stands = standing.map(|(place, when)| if owner(&place, when) { Judged::Admits } else { rosters.judge_kept(source, &place, when) });
+            let stands = standing.map(|(place, when)| {
+                if owner(&place, when) {
+                    Judged::Admits
+                } else {
+                    rosters.judge_kept_belongs(source_belongs, &place, when)
+                }
+            });
             stands != Some(Judged::Refuses)
                 && marked.into_iter().all(|(place, when)| {
                     owner(&place, when)
-                        || match rosters.judge(&place, when) {
-                            Judged::Admits => true,
-                            Judged::Refuses => false,
-                            // A mark at no roster's place opens only for a source that stands here and belongs to a
-                            // person's own conversation (place and band judge it, as the row itself); a source that
-                            // is not here, or names a roster, is judged by no roster at all: absence never opens.
-                            Judged::NoRoster => stands == Some(Judged::NoRoster),
+                        || match source_belongs {
+                            Belongs::Roster(within) => {
+                                rosters.judge_within(within, &place, when) == Judged::Admits
+                            }
+                            Belongs::Home(person) => {
+                                rosters.judge_home(person, &place) == Judged::NoRoster
+                            }
+                            Belongs::MissingRoster => false,
+                            Belongs::NoConversation => {
+                                rosters.judge(&place, when) == Judged::Admits
+                            }
                         }
                 })
         })
