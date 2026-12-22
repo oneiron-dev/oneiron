@@ -736,8 +736,7 @@ impl<'g> GateCalls<'g> {
         {
             let key = crate::effect::IntentKey { call: slot, number: 0 };
             if self.gate.try_borrow().is_ok_and(|g| {
-                g.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown)
-                    || g.named_denial(key).is_some()
+                g.attempt_stops_walk(key)
                     || super::held::is_policy_stopped(&g.store.snapshot(), &held)
             }) {
                 self.walk_stopped.set(true);
@@ -757,9 +756,7 @@ impl<'g> GateCalls<'g> {
         let Some(kept) = crate::commit::find_call(&now, &slot) else {
             if let Some(ended) = super::held::read_named_refusal(&now, &slot) {
                 let key = crate::effect::IntentKey { call: slot, number: 0 };
-                if gate.named_answer(key, None)
-                    == Some(core_pack_api::outside::named::Outcome::Unknown)
-                    || gate.named_denial(key).is_some()
+                if gate.attempt_stops_walk(key)
                     || super::held::is_policy_stopped(&now, &held)
                 {
                     self.walk_stopped.set(true);
@@ -797,8 +794,7 @@ impl<'g> GateCalls<'g> {
         {
             return Ok(Some(PortAnswer::Held(HeldAct(held.0))));
         }
-        if gate.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown)
-            || gate.named_denial(key).is_some()
+        if gate.attempt_stops_walk(key)
             || super::held::is_policy_stopped(&now, &held)
         {
             self.walk_stopped.set(true);
@@ -834,7 +830,7 @@ impl<'g> GateCalls<'g> {
                 Err(why) => return Ok(Some(PortAnswer::DoneNotAtHand(why))),
             },
         };
-        if gate.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown) {
+        if gate.attempt_stops_walk(key) {
             self.walk_stopped.set(true);
         }
         // What the answer was made from goes to this act's bind and kept answer, as for a fill run in this run.
@@ -1003,8 +999,7 @@ impl<'g> GateCalls<'g> {
             // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
             let key = crate::effect::IntentKey { call: req.call, number: 0 };
             if self.gate.try_borrow().is_ok_and(|g| {
-                g.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown)
-                    || g.named_denial(key).is_some()
+                g.attempt_stops_walk(key)
                     || super::held::is_policy_stopped(&g.store.snapshot(), &inner_held)
             }) {
                 self.walk_stopped.set(true);
@@ -1092,9 +1087,7 @@ impl<'g> GateCalls<'g> {
                         || super::held::is_policy_held_or_stopped(&gate.store.snapshot(), &inner_held)
                 }
                 _ => {
-                    gate.named_answer(key, None)
-                        == Some(core_pack_api::outside::named::Outcome::Unknown)
-                        || gate.named_denial(key).is_some()
+                    gate.attempt_stops_walk(key)
                         || super::held::is_policy_stopped(&gate.store.snapshot(), &inner_held)
                 }
             };
@@ -1879,6 +1872,30 @@ impl CoreCalls for GateCalls<'_> {
         self.walk_stopped.set(true);
         if let Some((_, handed)) = answer {
             self.read_bytes.set(self.read_bytes.get() || handed.read_bytes);
+            self.read_inside.borrow_mut().push(handed.inner_read());
+        }
+        Some(outcome)
+    }
+
+    fn duplex_outcome(&self) -> Option<core_pack_api::outside::duplex::Outcome> {
+        let key = crate::effect::IntentKey {
+            call: self.outer,
+            number: 0,
+        };
+        let held = key.awaited();
+        let answer = self.handed.as_ref().filter(|(id, _)| *id == held);
+        if self.named_taken.get()
+            || (answer.is_none() && !self.dropped.as_ref().is_some_and(|(id, _)| *id == held))
+        {
+            return None;
+        }
+        let gate = self.gate.try_borrow().ok()?;
+        let outcome = gate.duplex_answer(key, answer.map(|(_, h)| h.answer.as_slice()))?;
+        self.named_taken.set(true);
+        self.walk_stopped.set(true);
+        if let Some((_, handed)) = answer {
+            self.read_bytes
+                .set(self.read_bytes.get() || handed.read_bytes);
             self.read_inside.borrow_mut().push(handed.inner_read());
         }
         Some(outcome)
@@ -2764,7 +2781,13 @@ impl GateCalls<'_> {
                 })?;
                 let mut outside = self.outside.borrow_mut();
                 let number = outside.len() as u32;
-                if core_pack_api::outside::named::Frame::read(request).is_ok() {
+                if core_pack_api::outside::duplex::Frame::has_tag(request) {
+                    crate::effect::broker::named::validate_duplex_frame(request)?;
+                    if number != 0 || !operation.is_some_and(|op| op.is_awaited_send()) {
+                        return Err(crate::meter::conflict());
+                    }
+                    self.walk_stopped.set(true);
+                } else if core_pack_api::outside::named::Frame::read(request).is_ok() {
                     if number != 0 || !operation.is_some_and(|op| op.is_awaited_send()) {
                         return Err(crate::meter::conflict());
                     }

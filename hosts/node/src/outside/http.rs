@@ -51,11 +51,13 @@
 //! address of a row [`Address::Fixed`] too, and the read connects to those addresses and asks nobody again. One
 //! that the floor holds refuses the read with the floor's word: nobody was connected to.
 
+mod duplex;
 mod named;
 
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_gate::effect::plain_read::PlainRead;
+use core_gate::effect::duplex::DuplexConnection;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::host::named::Job;
 use core_pack_api::FarAnswer;
@@ -207,6 +209,9 @@ pub struct HttpPort {
     /// What every TLS session of this port is made with, read once at open. `Err`: a root handed in is no
     /// certificate, and every send over TLS fails with this why.
     tls: Result<Arc<ClientConfig>, String>,
+    /// Host-owned pool of active and warm idle duplex connections keyed by `SessionBook`
+    /// generation.
+    duplex: Arc<duplex::Pool>,
 }
 
 /// What every TLS session is made with: the roots built in and the roots handed in, the one crypto provider, the
@@ -346,7 +351,11 @@ fn a_header_written_for_it(wire: &WireRequest) -> Option<&str> {
 
 impl HttpPort {
     pub fn new(network: Network) -> HttpPort {
-        HttpPort { tls: tls_settings(&network.more_trusted_roots), network }
+        HttpPort {
+            tls: tls_settings(&network.more_trusted_roots),
+            network,
+            duplex: duplex::Pool::new(),
+        }
     }
 
     /// Where `destination` leads, when a request may leave for it: a row that says `over_tls`, a fixed address
@@ -574,6 +583,33 @@ impl OutsidePort for HttpPort {
         wire_bytes: &[u8],
     ) -> Result<Box<dyn Job>, Refusal> {
         Ok(named::start(self, endpoint, sent_under, wire_bytes))
+    }
+
+    fn connect(
+        &self,
+        endpoint: &Endpoint,
+        generation: u64,
+        sent_under: Id,
+        max_message_bytes: usize,
+        wire_bytes: &[u8],
+    ) -> Result<Box<dyn DuplexConnection>, Refusal> {
+        Ok(duplex::connect(
+            self,
+            &self.duplex,
+            endpoint,
+            generation,
+            sent_under,
+            max_message_bytes,
+            wire_bytes,
+        ))
+    }
+
+    fn close_duplex(&self, generation: u64) {
+        self.duplex.close(generation);
+    }
+
+    fn has_live_work(&self) -> bool {
+        self.duplex.has_live_work()
     }
 }
 

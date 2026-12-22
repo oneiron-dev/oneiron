@@ -8,6 +8,14 @@ macro_rules! methods {
     fn named_outcome(&self) -> Option<named::Outcome> {
         None
     }
+
+    /// The typed outcome of the duplex awaited send ([`duplex`]) THIS act started before it was
+    /// held, consumed once on its rerun: terminal, pre-create unavailability, cut after possible
+    /// send, cancelled, or unknown. `None`: no duplex send stands, or it was already consumed.
+    /// Starts nothing and sends nothing.
+    fn duplex_outcome(&self) -> Option<duplex::Outcome> {
+        None
+    }
     };
 }
 pub(super) use methods;

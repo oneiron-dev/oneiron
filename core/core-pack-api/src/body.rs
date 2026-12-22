@@ -17,6 +17,7 @@ use crate::declaration::{
 };
 use crate::leave::{Plan, Report, WaitMode, Window, WindowCodec};
 use crate::outside::PortAnswer;
+use crate::outside::duplex;
 use crate::outside::named;
 use crate::run_evidence::{EvidenceRef, ProducerFact, RunPage, RunWindow};
 use crate::words;
@@ -665,6 +666,19 @@ pub trait CompiledBody {
     fn named_reader(&self, frame: &named::Frame) -> Option<Box<dyn named::Reader>> {
         let _ = frame;
         None
+    }
+
+    /// Pure step function for a broker-held duplex awaited send ([`duplex`]).
+    /// Given one clean event and the codec's previous state, returns ordered outbound message(s),
+    /// progress pieces, next state, and whether the exchange continues or reaches a terminal.
+    /// Pure: handed no socket, no credentials, no vault view, no `CoreCalls`, and no destination
+    /// or spend override. Default: unsupported (`duplex::words::UNSUPPORTED`).
+    fn session_step(&self, input: duplex::StepInput<'_>) -> Result<duplex::StepOutput, Refusal> {
+        let _ = input;
+        Err(Refusal::new(
+            duplex::words::UNSUPPORTED,
+            "this pack body does not support duplex sessions",
+        ))
     }
 
     /// Pure installed-codec hook for resolving model-window catalogue facts and reproducing or

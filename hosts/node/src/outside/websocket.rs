@@ -17,6 +17,13 @@ pub(crate) enum Message {
     Binary(Vec<u8>),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ReadStep {
+    Message(Message),
+    Control,
+    Closed,
+}
+
 /// No peer text, broker bytes or underlying error messages escape the stream.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Error {
@@ -89,16 +96,30 @@ impl<S: Read + Write> Duplex<S> {
 
     /// Only a complete message keeps the reader. A valid Close between messages gives
     /// Ok(None); any other end is an error. Either way the stream is dropped immediately.
+    #[cfg(test)]
     pub(crate) fn read(&mut self) -> Result<Option<Message>, Error> {
+        loop {
+            match self.read_step()? {
+                ReadStep::Message(msg) => return Ok(Some(msg)),
+                ReadStep::Control => continue,
+                ReadStep::Closed => return Ok(None),
+            }
+        }
+    }
+
+    /// Reads one WebSocket message or yields immediately after handling an inter-message
+    /// Ping/Pong control frame (`ReadStep::Control`) so a single-reader event loop can flush
+    /// queued outbound writes without waiting for the next peer data message.
+    pub(crate) fn read_step(&mut self) -> Result<ReadStep, Error> {
         let wire = match &mut self.state {
             State::Open(wire) => wire,
-            State::Closed => return Ok(None),
+            State::Closed => return Ok(ReadStep::Closed),
             State::Failed => return Err(Error::Closed),
         };
-        let result = wire.message(self.limit);
+        let result = wire.step(self.limit);
         match result {
-            Ok(Some(_)) => (),
-            Ok(None) => self.state = State::Closed,
+            Ok(ReadStep::Message(_) | ReadStep::Control) => (),
+            Ok(ReadStep::Closed) => self.state = State::Closed,
             Err(_) => self.state = State::Failed,
         }
         result
@@ -110,6 +131,23 @@ impl<S: Read + Write> Duplex<S> {
 
     pub(crate) fn write_binary(&mut self, data: &[u8]) -> Result<(), Error> {
         self.write_data(BINARY, data)
+    }
+
+    pub(crate) fn has_buffered(&self) -> bool {
+        matches!(&self.state, State::Open(wire) if !wire.reader.buffer().is_empty())
+    }
+
+    pub(crate) fn stream_mut(&mut self) -> Option<&mut S> {
+        match &mut self.state {
+            State::Open(wire) => Some(wire.reader.get_mut()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_deadline(&mut self, deadline: Instant) {
+        if let State::Open(wire) = &mut self.state {
+            wire.deadline = deadline;
+        }
     }
 
     fn write_data(&mut self, opcode: u8, data: &[u8]) -> Result<(), Error> {
@@ -430,7 +468,7 @@ impl<S: Read + Write> Wire<S> {
         Ok(())
     }
 
-    fn message(&mut self, limit: usize) -> Result<Option<Message>, Error> {
+    fn step(&mut self, limit: usize) -> Result<ReadStep, Error> {
         let mut kind = None;
         let mut bytes = Vec::new();
         loop {
@@ -438,9 +476,10 @@ impl<S: Read + Write> Wire<S> {
             if opcode >= CLOSE {
                 self.control(opcode, len)?;
                 match (opcode, kind) {
-                    (CLOSE, None) => return Ok(None),
+                    (CLOSE, None) => return Ok(ReadStep::Closed),
                     (CLOSE, Some(_)) => return Err(Error::CloseDuringMessage),
-                    _ => continue,
+                    (_, None) => return Ok(ReadStep::Control),
+                    (_, Some(_)) => continue,
                 }
             }
             kind.get_or_insert(opcode);
@@ -451,7 +490,7 @@ impl<S: Read + Write> Wire<S> {
                     _ => Message::Binary(bytes),
                 };
                 self.check()?;
-                return Ok(Some(message));
+                return Ok(ReadStep::Message(message));
             }
         }
     }

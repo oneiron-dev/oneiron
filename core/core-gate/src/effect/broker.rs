@@ -314,7 +314,7 @@ fn login_header_free(frame: &RequestFrame, placed: &PlacedRequest) -> Result<(),
 
 /// The wire request of one request that leaves, its login placed, handed to `ask` with no lock held
 /// and outside any commit; then its bytes, and the copy of the value its header held, are wiped.
-fn handed<T>(
+pub(super) fn handed<T>(
     leaving: &Leaving,
     frame: Option<RequestFrame>,
     placed: Option<&PlacedRequest>,
@@ -460,7 +460,7 @@ fn released_headers(gate: &Gate, placed: Option<&PlacedRequest>, far: &FarAnswer
 /// Bytes that came back from outside, as they may be shown or written: Secret's one release, handed the placed
 /// login and every short-lived value this open Gate holds for a login that renews itself, whichever request it
 /// was bought for, in ONE call (`renewal::ShortLived::released`).
-fn released(gate: &Gate, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
+pub(super) fn released(gate: &Gate, placed: Option<&PlacedRequest>, bytes: &[u8]) -> Result<Vec<u8>, Refusal> {
     gate.renewed.released(&gate.keystore, placed, bytes)
 }
 

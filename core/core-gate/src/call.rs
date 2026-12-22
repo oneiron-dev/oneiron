@@ -89,9 +89,18 @@ pub(crate) mod session {
     pub(crate) struct SessionBook {
         lanes: session::SessionBook,
         pub(crate) named: std::collections::BTreeMap<crate::effect::IntentKey, crate::effect::rows::Pending>,
+        pub(crate) duplex: std::collections::BTreeMap<
+            crate::effect::IntentKey,
+            crate::effect::duplex::PendingDuplex,
+        >,
         // The meter calls back into proved_unsent synchronously. Keep the
         // issuer's word for that exact return, not a transport failure.
         pub(crate) denied: Option<(crate::effect::IntentKey, core_base::register::Name)>,
+        // Persisted atomically in handover when meter::named::finish calls proved_unsent.
+        pub(crate) duplex_end: Option<(
+            crate::effect::IntentKey,
+            crate::effect::duplex::DuplexEndRecord,
+        )>,
         pub(crate) recovered: bool,
     }
 
@@ -3320,40 +3329,48 @@ fn run_body_with_input(
             };
             let outer_program_owner =
                 nested::opening::OuterProgramOwner::from_outer(&read, f, judged);
-            let calls = nested::GateCalls::new(
-                gate,
-                judged.owner.clone(),
-                f.call,
-                f.request,
-                holders,
-                runs_caller_program,
-                f.actor.carries(),
-                f.for_whom,
-                judged.input.place,
-                times,
-                dropped,
-                handed,
-                ports,
-            )
-            .of_act(random, f.from_outer.by_pack.clone(), run)
-            .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f))
-            .in_run(lanes)
-            .with_run_cut(
-                active_cut.as_ref().map(run_cut::ActiveCut::reference),
-                plain_carry,
-                agent_run,
-            )
-            .with_frozen_run_bound(
+            #[inline(never)]
+            fn box_calls<'g>(
+                build: impl FnOnce() -> nested::GateCalls<'g>,
+            ) -> Box<nested::GateCalls<'g>> {
+                Box::new(build())
+            }
+            let calls = box_calls(|| {
+                nested::GateCalls::new(
+                    gate,
+                    judged.owner.clone(),
+                    f.call,
+                    f.request,
+                    holders,
+                    runs_caller_program,
+                    f.actor.carries(),
+                    f.for_whom,
+                    judged.input.place,
+                    times,
+                    dropped,
+                    handed,
+                    ports,
+                )
+                .of_act(random, f.from_outer.by_pack.clone(), run)
+                .in_try_of(f.work_of_try(), made_with::handed_on(&read.snapshot, f))
+                .in_run(lanes)
+                .with_run_cut(
+                    active_cut.as_ref().map(run_cut::ActiveCut::reference),
+                    plain_carry,
+                    agent_run,
+                )
+                .with_frozen_run_bound(
                 f.from_outer
                     .frozen_run_bound
                     .as_ref()
                     .map(run_proposal::RunBoundMeta::for_nested),
             )
             .with_owner_access(owner_decision)
-            .with_waiting_inner(waiting_inner)
-            .with_outer_program_owner(outer_program_owner);
+                .with_waiting_inner(waiting_inner)
+                .with_outer_program_owner(outer_program_owner)
+            });
             let owner = || judge::proved_owner(&read, &f.actor);
-            let called = || body.call(verb, &cx, &view, input, &calls);
+            let called = || body.call(verb, &cx, &view, input, &*calls);
             let answer = body_span(steps.as_ref(), owner, called);
             f.from_outer
                 .drawn
@@ -3365,7 +3382,7 @@ fn run_body_with_input(
             let carried_answer = calls.read_a_carried_answer();
             let paid_read = calls.made_a_paid_read();
             let owner_used = calls.owner_access_used();
-            let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
+            let (outside, bound, inside, staged, read_bytes) = (*calls).finish()?;
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
@@ -3399,7 +3416,9 @@ fn run_body_with_input(
             if answer.waits_on.is_some() && floor.is_some() {
                 return Err(commit::held_floor_not_carried("wait on an inner act"));
             }
-            let named = outside.iter().any(|r| core_pack_api::outside::named::Frame::read(&r.request).is_ok());
+            let named = outside
+                .iter()
+                .any(|r| crate::effect::broker::named::is_named_or_duplex(&r.request));
             if named {
                 let key = crate::effect::IntentKey { call: f.call, number: 0 };
                 if outside.len() != 1 || answer.waits_on.as_ref().map(|h| h.0) != Some(key.awaited().0) {
@@ -4924,6 +4943,7 @@ fn drop_waiting(
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped) {
         return unstored(r);
     }
+    crate::effect::duplex::abort_for_wait(gate, inner);
     let key = waiting_key(&inner);
     let actor = row.actor.thaw().holder();
     let plan = CommitPlan {

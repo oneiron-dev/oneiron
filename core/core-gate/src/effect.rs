@@ -41,6 +41,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod broker;
+pub mod duplex;
 mod paid;
 pub mod plain_read;
 mod read;
@@ -78,6 +79,7 @@ pub(crate) use paid::{
     may_have_paid, paid_read_admit, paid_read_landed, paid_read_pricing, scrub_paid_read_answer,
 };
 pub(crate) use read::{OfItsAct, read_outside_of_act};
+pub(crate) use step::named::PrepareError;
 pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine};
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
@@ -181,6 +183,26 @@ pub trait OutsidePort {
         let why = "this port starts no named send";
         Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
     }
+    /// Connects or attaches one awaited duplex call onto a host-owned connection keyed by
+    /// `SessionBook`'s socket `generation`, to the exact admitted `endpoint`, under `sent_under`.
+    /// `wire_bytes` carries the checked [`WireRequest`] (including any placed login header, wiped
+    /// after use). Never blocks the tick. Default is CLOSED (`gate.not_available_here`): unmodified
+    /// hosts support no duplex connection.
+    fn connect(
+        &self,
+        endpoint: &Endpoint,
+        generation: u64,
+        sent_under: Id,
+        max_message_bytes: usize,
+        wire_bytes: &[u8],
+    ) -> Result<Box<dyn duplex::DuplexConnection>, Refusal> {
+        let _ = (endpoint, generation, sent_under, max_message_bytes, wire_bytes);
+        let why = "this port supports no duplex connection";
+        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
+    }
+    /// Closes and drops the host-owned pooled duplex socket for `generation` (called on
+    /// `SessionBook` retirement/sweep and Gate shutdown). Default is a no-op.
+    fn close_duplex(&self, _generation: u64) {}
     /// Need G26: sends ONE plain read of any host ([`PlainRead`]), even at a provider's URL
     /// for a declared plain read. `request` is its [`WireRequest`], with no login placed. The port sends it to
     /// [`PlainRead::host`] and nowhere else, follows no redirect, and asks

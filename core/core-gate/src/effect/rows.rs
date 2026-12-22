@@ -332,7 +332,12 @@ impl Bound {
             return changed("the outgoing row is no longer at the admitted revision");
         }
         let frame = RequestFrame::read(request)
-            .or_else(|| core_pack_api::outside::named::Frame::read(request).ok().map(|f| f.request));
+            .or_else(|| core_pack_api::outside::named::Frame::read(request).ok().map(|f| f.request))
+            .or_else(|| {
+                core_pack_api::outside::duplex::Frame::read(request)
+                    .ok()
+                    .map(|f| f.named.request)
+            });
         match frame.and_then(|frame| frame.login) {
             Some(login) if login.account != self.account => changed("the request leaves from another account"),
             _ => Ok(()),

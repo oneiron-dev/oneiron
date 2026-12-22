@@ -140,7 +140,21 @@ pub fn start_checked(
     checked: &Checked,
     port: &dyn OutsidePort,
 ) -> Result<Started, Refusal> {
-    let (again, placed) = verified(gate, view, intent)?;
+    let frame = Frame::read(&intent.request)?;
+    start_checked_frame(gate, view, intent, frame, checked, port)
+}
+
+/// Starts one already-decoded named [`Frame`] through `port` (used both by [`start_checked`] and
+/// by pre-create HTTP fallback from an admitted duplex send).
+pub(crate) fn start_checked_frame(
+    gate: &Gate,
+    view: &dyn View,
+    intent: &IntentRow,
+    frame: Frame,
+    checked: &Checked,
+    port: &dyn OutsidePort,
+) -> Result<Started, Refusal> {
+    let (again, placed) = verify_named_frame(gate, view, intent, frame)?;
     if again != *checked {
         return Err(not_declared(
             "the request, or the entry it names, is not the one that was checked",
@@ -161,9 +175,37 @@ pub fn start_checked(
     })
 }
 
-/// Refuses a named frame on the legacy send and preflight path: a named request leaves through
-/// [`check_named`] and [`start_checked`] alone, never as opaque bytes on `OutsidePort::send`.
+/// Builds and immediately wipes the [`WireRequest`] handed to [`OutsidePort::connect`].
+pub(in crate::effect) fn wire_for_connect<T>(
+    leaving: &Leaving,
+    request: RequestFrame,
+    placed: Option<&PlacedRequest>,
+    ask: impl FnOnce(&[u8]) -> T,
+) -> T {
+    handed(leaving, Some(request), placed, ask)
+}
+
+/// True when `request` is either a valid named frame or a valid duplex frame.
+#[inline(never)]
+pub(crate) fn is_named_or_duplex(request: &[u8]) -> bool {
+    Frame::read(request).is_ok() || core_pack_api::outside::duplex::Frame::read(request).is_ok()
+}
+
+/// Validates a tagged duplex frame out-of-line so recursive call frames stay small.
+#[inline(never)]
+pub(crate) fn validate_duplex_frame(request: &[u8]) -> Result<(), Refusal> {
+    core_pack_api::outside::duplex::Frame::read(request).map(|_| ())
+}
+
+/// Refuses a named or duplex frame (including any malformed duplex-tagged bytes) on the legacy
+/// send and preflight path: they leave through the named/duplex broker alone, never as opaque
+/// bytes on `OutsidePort::send`.
 pub(super) fn reject_named_on_legacy(request: &[u8]) -> Result<(), Refusal> {
+    if core_pack_api::outside::duplex::Frame::has_tag(request) {
+        return Err(not_declared(
+            "a duplex request leaves through the duplex broker alone",
+        ));
+    }
     match Frame::read(request).is_ok() {
         true => Err(not_declared(
             "a named request leaves through the named broker alone",
@@ -172,14 +214,35 @@ pub(super) fn reject_named_on_legacy(request: &[u8]) -> Result<(), Refusal> {
     }
 }
 
-/// Extends [`clean_request`] to a named frame: its own headers carry no login or host header, its
-/// named fields hold no value the keystore knows, and its inner request holds none.
+/// Extends [`clean_request`] to a named or duplex frame: malformed duplex descriptors are refused
+/// strictly, own headers carry no login or host header, named/session fields hold no value the
+/// keystore knows, and the inner request holds none.
+#[inline(never)]
 pub(super) fn clean_if_named(gate: &Gate, request: &[u8]) -> Result<(), Refusal> {
+    let known = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, None, bytes) != bytes;
+    if core_pack_api::outside::duplex::Frame::has_tag(request) {
+        let duplex = core_pack_api::outside::duplex::Frame::read(request)?;
+        own_headers(&duplex.named.request.headers)?;
+        if [
+            duplex.named.name.as_bytes(),
+            duplex.named.quote.model.as_bytes(),
+            duplex.session.codec.as_str().as_bytes(),
+            duplex.session.state.as_slice(),
+        ]
+        .into_iter()
+        .any(known)
+        {
+            return Err(Refusal::new(
+                words::REQUEST_CARRIES_LOGIN,
+                "the request's bytes hold a value the keystore knows; a request names a kept login by its handle and the broker places it at the send",
+            ));
+        }
+        return clean_request(gate, &duplex.named.request.encode());
+    }
     let Ok(frame) = Frame::read(request) else {
         return Ok(());
     };
     own_headers(&frame.request.headers)?;
-    let known = |bytes: &[u8]| core_secret::broker::release(&gate.keystore, None, bytes) != bytes;
     if [frame.name.as_bytes(), frame.quote.model.as_bytes()]
         .into_iter()
         .any(known)
@@ -275,9 +338,21 @@ fn verified(
     view: &dyn View,
     intent: &IntentRow,
 ) -> Result<(Checked, Option<Placed>), Refusal> {
+    let frame = Frame::read(&intent.request)?;
+    verify_named_frame(gate, view, intent, frame)
+}
+
+/// Shared broker verification for both plain named sends and duplex sessions: Grants, pack
+/// ownership, route, clean_request, `<pack>.servers` lookup & digest/host/transport/login/path
+/// binding, declared POST row, and Secret admission & placement.
+pub(crate) fn verify_named_frame(
+    gate: &Gate,
+    view: &dyn View,
+    intent: &IntentRow,
+    frame: Frame,
+) -> Result<(Checked, Option<Placed>), Refusal> {
     let leaving = Leaving::of(intent);
     grants_stand(gate, view, &intent.under)?;
-    let frame = Frame::read(leaving.request)?;
     let pack = sending_pack(gate, &leaving)?;
     route_check(&leaving)?;
     // Checks full frame bytes for kept values, its own headers, and the inner request.

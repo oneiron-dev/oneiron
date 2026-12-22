@@ -464,6 +464,7 @@ fn inner_acts_decided(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// leave, and the marker that owed its continuation is cleared, in ONE commit of the core.
 // TRIAL[join-waiting-drop]: the call door has a drop for a held act (`call::drop_held_clearing`, with a receipt of the act and its key at the stage "ended") and none for a waiting one; until it has, the tick deletes the two rows itself and the act gets no receipt of its own.
 fn drop_waiting(gate: &mut Gate, inner: &HeldId, marker: Marker, times: Times) -> Result<crate::types::CommitDone, Refusal> {
+    crate::effect::duplex::abort_for_wait(gate, *inner);
     let mut batch = Batch::new();
     if let Some((row, version)) = crate::call::read_waiting(&gate.store.snapshot(), inner) {
         let key = RowKey::by_id(crate::kinds::TABLE_WAITING, inner.0);

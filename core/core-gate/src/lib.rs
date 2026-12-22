@@ -637,3 +637,21 @@ pub(crate) struct IndexEmbedderState {
     pub(crate) deferred_no_answer: std::collections::BTreeMap<Vec<u8>, DeferredVectorWork>,
     pub(crate) stale_witnesses: std::collections::BTreeMap<Vec<u8>, StaleVectorWitness>,
 }
+
+impl Gate {
+    /// Cancels one specific awaited duplex call (by its own `CallId` or its outer waiting
+    /// `CallId`) without disturbing sibling calls.
+    pub fn cancel_duplex(
+        &mut self,
+        call: CallId,
+        times: Times,
+    ) -> Result<Option<Receipt>, core_base::register::Refusal> {
+        effect::duplex::cancel_duplex(self, call, times)
+    }
+}
+
+impl Drop for Gate {
+    fn drop(&mut self) {
+        effect::duplex::shutdown_all(self);
+    }
+}

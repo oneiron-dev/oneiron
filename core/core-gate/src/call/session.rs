@@ -579,6 +579,7 @@ pub(crate) fn retire_direct(
     if let Some(run) = run.filter(|_| !open) {
         let boot = gate.boot;
         gate.sessions.retire_run(boot, run);
+        crate::effect::duplex::close_retired_on_ports(gate);
     }
 }
 
@@ -593,6 +594,7 @@ pub(crate) fn retire_dropped_direct(gate: &mut Gate, origin: &super::FrozenOrigi
     if let Some(run) = run.filter(|_| !waited) {
         let boot = gate.boot;
         gate.sessions.retire_run(boot, run);
+        crate::effect::duplex::close_retired_on_ports(gate);
     }
 }
 
@@ -628,4 +630,112 @@ fn runs(view: &dyn View, run: &RunScope) -> bool {
         Some(core_run::TryState::Parked | core_run::TryState::Stopping)
     );
     stands(view, run) && !halted
+}
+
+/// Reconstructs the session [`Scope`] of a waiting act from its frozen origin, actor, and place,
+/// returning `None` if its run no longer stands or has been paused/stopped.
+pub(crate) fn scope_of_waiting(gate: &Gate, wait: &crate::call::WaitingAct) -> Option<Scope> {
+    let view = gate.store.snapshot();
+    let run = match wait.origin.scope() {
+        Some(run) => Some(run),
+        None => match wait.origin.thaw() {
+            Origin::Work { work, .. } | Origin::Job { work, .. } => live(&view, work),
+            _ => None,
+        },
+    }
+    .filter(|run| runs(&view, run))?;
+    Some(Scope {
+        run,
+        actor: wait.actor.thaw().holder(),
+        place: wait.at,
+    })
+}
+
+/// Advances the book's clock to `now_ms`, retires spent/stopped sockets, and returns all retired
+/// socket generations for the host carrier to close.
+pub(crate) fn advance_and_sweep(gate: &mut Gate, now_ms: u64) -> Vec<u64> {
+    let view = gate.store.snapshot();
+    let boot = gate.boot;
+    gate.sessions.advance(boot, now_ms);
+    gate.sessions.sweep_at(boot, |run| runs(&view, run))
+}
+
+/// Immediately retires one socket generation (e.g. after disconnect, error, or abort).
+pub(crate) fn retire_generation(gate: &mut Gate, generation: u64) -> Vec<u64> {
+    let boot = gate.boot;
+    gate.sessions.align(boot);
+    gate.sessions.retire_where(|s| s.generation == generation);
+    let mut gone = std::mem::take(&mut gate.sessions.retired);
+    gone.sort_unstable();
+    gone.dedup();
+    gone
+}
+
+/// Retires every socket of `scope` (same run, actor, and place) without touching other scopes.
+pub(crate) fn retire_scope(gate: &mut Gate, scope: &Scope) -> Vec<u64> {
+    let boot = gate.boot;
+    gate.sessions.align(boot);
+    gate.sessions.retire_where(|s| s.key == *scope);
+    let mut gone = std::mem::take(&mut gate.sessions.retired);
+    gone.sort_unstable();
+    gone.dedup();
+    gone
+}
+
+/// Retires every open socket generation on Gate shutdown.
+pub(crate) fn retire_all(gate: &mut Gate) -> Vec<u64> {
+    let boot = gate.boot;
+    gate.sessions.align(boot);
+    gate.sessions.retire_where(|_| true);
+    let mut gone = std::mem::take(&mut gate.sessions.retired);
+    gone.sort_unstable();
+    gone.dedup();
+    gone
+}
+
+/// True while `generation` is still held open in this Gate's `SessionBook`.
+pub(crate) fn holds_generation(gate: &Gate, generation: u64) -> bool {
+    gate.sessions.boot == Some(gate.boot)
+        && gate
+            .sessions
+            .sockets
+            .iter()
+            .any(|s| s.generation == generation)
+}
+
+/// Releases an aborted lane on a correlated socket without leaving a cursor (so sibling calls on
+/// that socket continue undisturbed).
+pub(crate) fn release_aborted_lane(gate: &mut Gate, ticket: &Ticket) {
+    let boot = gate.boot;
+    gate.sessions.align(boot);
+    let Some(on) = gate
+        .sessions
+        .sockets
+        .iter()
+        .position(|s| s.generation == ticket.socket)
+    else {
+        return;
+    };
+    let at = usize::from(ticket.lane);
+    if let Some(lane) = gate.sessions.sockets[on].lanes.get_mut(at)
+        && lane
+            .busy
+            .is_some_and(|(_, reservation)| reservation == ticket.reservation)
+    {
+        lane.busy = None;
+        lane.left = None;
+    }
+    gate.sessions.retire_where(Socket::spent);
+}
+
+pub(crate) fn pending_retired(gate: &Gate) -> &[u64] {
+    &gate.sessions.retired
+}
+
+pub(crate) fn sweep(gate: &mut Gate) -> Vec<u64> {
+    SessionBook::sweep(gate)
+}
+
+pub(crate) fn finish(gate: &mut Gate, ticket: &Ticket, cursor: Option<Vec<u8>>) -> bool {
+    SessionBook::finish(gate, ticket, cursor)
 }

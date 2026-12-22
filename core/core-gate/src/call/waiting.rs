@@ -462,8 +462,15 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         if f.hold.is_some() || gate.metered.is_some() || inner != intent.awaited() {
             return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Body, times);
         }
-        if let Err(r) = gate.prepare_named(judged, intent, &mut journalled, proof) {
-            return super::held::policy_hold(gate, f, judged, r.word, times);
+        if let Err(err) = gate.prepare_named(judged, intent, &mut journalled, proof) {
+            return match err {
+                crate::effect::PrepareError::Policy(r) => {
+                    super::held::policy_hold(gate, f, judged, r.word, times)
+                }
+                crate::effect::PrepareError::Refuse(r) => {
+                    refuse(gate, f, Some(judged), r, Stage::Body, times)
+                }
+            };
         }
     }
     let plan = CommitPlan {

@@ -15,7 +15,7 @@
 //!
 //! At most one send of one intent in one tick.
 
-mod named;
+pub(super) mod named;
 
 use super::broker;
 use super::rows::{
@@ -49,7 +49,7 @@ const MOVES_PER_INTENT: usize = 12;
 
 type Port = Arc<dyn OutsidePort + Send + Sync>;
 
-enum Next {
+pub(super) enum Next {
     Again,
     Stop,
 }
@@ -126,7 +126,7 @@ fn header_of(row: &IntentRow) -> ActHeader {
 }
 
 /// The intent written again, expecting the row exactly as the newest moment holds it.
-fn put_intent(gate: &Gate, row: &IntentRow) -> Result<Batch, Refusal> {
+pub(super) fn put_intent(gate: &Gate, row: &IntentRow) -> Result<Batch, Refusal> {
     let key = row.key.row_key();
     let stored = gate.store.snapshot().get(&key).ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "the intent is not stored"))?;
     Ok(Batch::new().expect(key, Expected::Version(stored.version())).put(intent_draft(row)))
@@ -135,7 +135,7 @@ fn put_intent(gate: &Gate, row: &IntentRow) -> Result<Batch, Refusal> {
 /// One commit of the act's effect. `keep`: the request digest of the act's kept call, and the
 /// answer to keep for a repeat (GA-3), for the commit that records the act's last outcome.
 #[allow(clippy::too_many_arguments)]
-fn land(
+pub(super) fn land(
     gate: &mut Gate,
     row: &IntentRow,
     end: ReceiptEnd,
@@ -189,14 +189,22 @@ pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut E
         let t = now(gate, times);
         let view = gate.store.snapshot();
         let row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
-        if row.state != IntentState::Closed && core_pack_api::outside::named::Frame::read(&row.request).is_ok() {
-            if row.state == IntentState::IntentWritten
-                && let Err(refusal) = crate::switch::dispatches(gate, &view, row.hold, t.authority)
-            {
-                kept_back(&row, refusal, report);
-                return Ok(());
+        if row.state != IntentState::Closed {
+            let is_duplex = core_pack_api::outside::duplex::Frame::has_tag(&row.request);
+            let is_named =
+                !is_duplex && core_pack_api::outside::named::Frame::read(&row.request).is_ok();
+            if is_duplex || is_named {
+                if row.state == IntentState::IntentWritten
+                    && let Err(refusal) = crate::switch::dispatches(gate, &view, row.hold, t.authority)
+                {
+                    kept_back(&row, refusal, report);
+                    return Ok(());
+                }
+                if is_duplex {
+                    return super::duplex::launch(gate, row, t, report);
+                }
+                return named::launch(gate, row, t, report);
             }
-            return named::launch(gate, row, t, report);
         }
         let next = match row.state {
             IntentState::IntentWritten => match written(gate, row, t, &mut sent_now, report) {
@@ -799,7 +807,7 @@ fn not_here(gate: &mut Gate, mut row: IntentRow, times: Times, report: &mut Effe
 }
 
 /// Refused before it was sent (the route, the secret, the Grant at the start): nothing left.
-fn refused_before_send(gate: &mut Gate, row: IntentRow, at: TryAt, extra: Batch, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
+pub(super) fn refused_before_send(gate: &mut Gate, row: IntentRow, at: TryAt, extra: Batch, refusal: Refusal, times: Times, report: &mut EffectReport) -> Result<Next, Refusal> {
     GATE_LIFE.go(S::IntentWritten, M::Send, S::Failed)?;
     GATE_LIFE.go(S::Failed, M::RecordOutcome, S::Closed)?;
     let outcome = IntentOutcome::Failed { word: refusal.word.clone(), why: refusal.why.clone(), before_send: true };
@@ -846,7 +854,7 @@ pub(super) fn record(
         IntentOutcome::NotConfirmed => None,
     };
     let mut batch = extra;
-    let proof_is_named = core_pack_api::outside::named::Frame::read(&row.request).is_ok();
+    let proof_is_named = broker::named::is_named_or_duplex(&row.request);
     let proof = if proof_is_named {
         batch = batch.and(named::release_call(&view, &row)?);
         named::handover(gate, &view, row.key, &mut batch)?

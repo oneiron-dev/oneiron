@@ -1152,6 +1152,11 @@ impl CoreCalls for PackProbeCalls<'_> {
         None
     }
 
+    fn duplex_outcome(&self) -> Option<core_pack_api::outside::duplex::Outcome> {
+        self.poisoned.set(true);
+        None
+    }
+
     fn carry_session(&self) -> Option<CarrySessionId> {
         self.poisoned.set(true);
         None

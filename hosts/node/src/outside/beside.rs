@@ -21,6 +21,7 @@
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_gate::effect::plain_read::PlainRead;
+use core_gate::effect::duplex::DuplexConnection;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::host::named::Job;
 use core_pack_api::outside::named::Endpoint;
@@ -92,6 +93,22 @@ impl OutsidePort for Beside {
         wire_bytes: &[u8],
     ) -> Result<Box<dyn Job>, Refusal> {
         self.inner.start_named(endpoint, sent_under, wire_bytes)
+    }
+    /// The inner port's duplex connection, whether a loop serves or not: never blocks the tick
+    /// and never falls back to `send`.
+    fn connect(
+        &self,
+        endpoint: &Endpoint,
+        generation: u64,
+        sent_under: Id,
+        max_message_bytes: usize,
+        wire_bytes: &[u8],
+    ) -> Result<Box<dyn DuplexConnection>, Refusal> {
+        self.inner
+            .connect(endpoint, generation, sent_under, max_message_bytes, wire_bytes)
+    }
+    fn close_duplex(&self, generation: u64) {
+        self.inner.close_duplex(generation);
     }
     /// The inner port's plain read of any host, in the loop as every read outside.
     fn send_plain_read(

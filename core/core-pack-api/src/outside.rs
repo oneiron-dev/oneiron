@@ -11,6 +11,7 @@ use core_decls::secret::Destination;
 use core_rows::form;
 use serde::{Deserialize, Serialize};
 
+pub mod duplex;
 pub mod named;
 pub mod socket;
 

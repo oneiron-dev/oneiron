@@ -39,14 +39,28 @@ pub fn call_observing(
     times: Times,
 ) -> (CallAnswer, Option<Receiver>) {
     let call = req.call;
-    let fresh = req.verb.as_str() == "model.generate"
-        && commit::find_call(&gate.store.snapshot(), &call).is_none();
+    let is_generate = req.verb.as_str() == "model.generate";
+    let fresh = commit::find_call(&gate.store.snapshot(), &call).is_none();
     let answer = gate.call_asked_at(req, asked, times);
+    let duplex_wait = |gate: &Gate, call: CallId| {
+        let view = gate.store.snapshot();
+        awaited(&view, call)
+            .and_then(|key| rows::read_intent(&view, &key).ok().flatten())
+            .is_some_and(|row| core_pack_api::outside::duplex::Frame::read(&row.request).is_ok())
+    };
     let receiver = match &answer {
-        CallAnswer::Held { receipt, .. } if fresh && receipt.call == call => bind(gate, call),
+        CallAnswer::Held { receipt, .. }
+            if fresh && receipt.call == call && (is_generate || duplex_wait(gate, call)) =>
+        {
+            bind(gate, call)
+        }
         _ => None,
     };
     (answer, receiver)
+}
+
+pub(crate) fn awaited_key(view: &dyn View, call: CallId) -> Option<IntentKey> {
+    awaited(view, call)
 }
 
 fn bind(gate: &mut Gate, call: CallId) -> Option<Receiver> {
@@ -421,4 +435,97 @@ fn extend_wiping(buf: &mut Vec<u8>, chunk: &[u8]) {
 fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(bytes);
+}
+
+/// Reuses part 1's release-checked [`Preview`] stream for broker-held duplex progress events.
+pub(crate) struct DuplexPreview(Preview);
+
+impl DuplexPreview {
+    pub(crate) fn take(gate: &Gate, key: IntentKey) -> Self {
+        let inbox = gate
+            .live
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&key)
+            .unwrap_or_default();
+        Self(Preview::new(inbox))
+    }
+
+    /// Restores the observer inbox back into `gate.live` when duplex falls back to HTTP before
+    /// create.
+    pub(crate) fn restore(mut self, gate: &Gate, key: IntentKey) {
+        let inbox = std::mem::take(&mut self.0.inbox);
+        if inbox.strong_count() != 0 {
+            gate.live
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key, inbox);
+        }
+    }
+
+    pub(crate) fn publish(
+        &mut self,
+        gate: &Gate,
+        placed: Option<&PlacedRequest>,
+        allowed: &dyn Fn() -> bool,
+        pieces: Vec<Piece>,
+        end: bool,
+    ) -> Result<(), ()> {
+        let checks = Checks {
+            gate,
+            placed,
+            access: allowed,
+        };
+        self.0.publish(&checks, pieces, end)
+    }
+
+    pub(crate) fn check_final_with_pieces(
+        &self,
+        gate: &Gate,
+        placed: Option<&PlacedRequest>,
+        pieces: &[Piece],
+        answer: &[u8],
+    ) -> Result<(), ()> {
+        let checks = Checks {
+            gate,
+            placed,
+            access: &|| true,
+        };
+        if !checks.clean(answer) {
+            return Err(());
+        }
+        let mut content = self.0.content.clone();
+        let mut events = self.0.events.clone();
+        for piece in pieces {
+            if !checks.clean(piece.content.as_bytes()) || !checks.clean(&piece.event) {
+                wipe(&mut content);
+                wipe(&mut events);
+                return Err(());
+            }
+            content.extend_from_slice(piece.content.as_bytes());
+            events.extend_from_slice(&piece.event);
+        }
+        let mut joined_content = [content.as_slice(), answer].concat();
+        let mut joined_events = [events.as_slice(), answer].concat();
+        let ok = checks.clean(&content)
+            && checks.clean(&events)
+            && checks.clean(&joined_content)
+            && checks.clean(&joined_events);
+        wipe(&mut joined_content);
+        wipe(&mut joined_events);
+        wipe(&mut content);
+        wipe(&mut events);
+        if ok { Ok(()) } else { Err(()) }
+    }
+
+    pub(crate) fn discard(&self) {
+        self.0.discard();
+    }
+}
+
+pub(crate) fn drop_live_inbox(gate: &Gate, key: IntentKey) {
+    gate.live
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .remove(&key);
 }

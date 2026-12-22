@@ -112,14 +112,18 @@ fn verified(read: &ReadState, row: &IntentRow, name: Name) -> Result<Verified, R
 // Local issuer scope for subsequent decisions. There is deliberately no
 // balance here: held/spent and the take number come from the existing meter.
 #[derive(Serialize, Deserialize)]
-struct Attempt {
-    quote: meter::Quote,
-    place: Place,
-    at: Moment,
-    amount: u64,
-    reported: Reported,
-    proof: Option<call::waiting::SendProof>,
-    denied: Option<Name>,
+pub(in crate::effect) struct Attempt {
+    pub(in crate::effect) quote: meter::Quote,
+    pub(in crate::effect) place: Place,
+    pub(in crate::effect) at: Moment,
+    pub(in crate::effect) amount: u64,
+    pub(in crate::effect) reported: Reported,
+    pub(in crate::effect) proof: Option<call::waiting::SendProof>,
+    pub(in crate::effect) denied: Option<Name>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::effect) duplex: Option<Box<crate::effect::duplex::DuplexPlan>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::effect) duplex_end: Option<crate::effect::duplex::DuplexEndRecord>,
 }
 pub(super) fn handover(
     gate: &Gate,
@@ -129,25 +133,33 @@ pub(super) fn handover(
 ) -> Result<Option<call::waiting::SendProof>, Refusal> {
     let mut attempt = Attempt::get(view, key.sent_under())?;
     let proof = attempt.proof.take();
+    let mut changed = false;
     if let Some((_, reason)) = gate.sessions.denied.as_ref().filter(|(k, _)| *k == key) {
         // Record the policy decision with the non-send and the Line return.
         // A reopen between here and resuming the wait must not offer a fallback.
         attempt.denied = Some(reason.clone());
+        changed = true;
+    }
+    if let Some((_, end)) = gate.sessions.duplex_end.as_ref().filter(|(k, _)| *k == key) {
+        attempt.duplex_end = Some(end.clone());
+        changed = true;
+    }
+    if changed {
         *batch = std::mem::take(batch).and(attempt.write(view)?);
     }
     Ok(proof)
 }
 impl Attempt {
-    fn key(effect: Id) -> RowKey {
+    pub(in crate::effect) fn key(effect: Id) -> RowKey {
         budget::key(meter::TABLE, b'i', &effect.to_stored())
     }
-    fn get(view: &dyn View, effect: Id) -> Result<Self, Refusal> {
+    pub(in crate::effect) fn get(view: &dyn View, effect: Id) -> Result<Self, Refusal> {
         view.get(&Self::key(effect))
             .ok_or_else(meter::conflict)?
             .read_in_form()
             .map_err(|_| budget::unavailable())
     }
-    fn write(&self, view: &dyn View) -> Result<Batch, Refusal> {
+    pub(in crate::effect) fn write(&self, view: &dyn View) -> Result<Batch, Refusal> {
         let k = Self::key(self.quote.effect);
         let draft = Draft::in_form(k.clone(), meter::TABLE, self.place, self)
             .map_err(|_| budget::unavailable())?;
@@ -200,26 +212,34 @@ fn active_uses(gate: &Gate, read: &ReadState, exclude: Id) -> Result<Vec<ActiveU
     Ok(uses)
 }
 
-fn quote_for(
+pub(in crate::effect) fn quote_for(
     port: &dyn OutsidePort,
     read: &ReadState,
     row: &IntentRow,
+    checked: &broker::named::Checked,
 ) -> Result<meter::Quote, Refusal> {
     let person = row.for_whom.person_id().ok_or_else(budget::unavailable)?;
+    let named_bytes;
+    let request_bytes: &[u8] = if core_pack_api::outside::duplex::Frame::has_tag(&row.request) {
+        named_bytes = checked.frame.encode();
+        &named_bytes
+    } else {
+        &row.request
+    };
     let mut quote = port.meter_quote(
         read,
         row.key.call,
         person,
         row.place,
         row.operation.as_ref(),
-        &row.request,
+        request_bytes,
         read.times.authority,
     )?;
     quote.person = person;
     Ok(quote)
 }
 
-fn issue(
+pub(in crate::effect) fn issue(
     gate: &Gate,
     read: &ReadState,
     row: &IntentRow,
@@ -281,18 +301,28 @@ fn issue(
     Ok((facts, context, issued))
 }
 
+/// Why preparing a named or duplex awaited send failed before committing its intent.
+pub(crate) enum PrepareError {
+    /// Policy / issuer / meter denial: opens a policy hold (no HTTP detour).
+    Policy(Refusal),
+    /// Structural / broker / binding / descriptor / revocation failure on a duplex send:
+    /// refuses immediately before any intent or I/O (no policy hold, no HTTP detour).
+    Refuse(Refusal),
+}
+
 impl Gate {
+    #[inline(never)]
     pub(crate) fn prepare_named(
         &self,
         judged: &judge::Judged,
         key: IntentKey,
         batch: &mut Batch,
         proof: call::waiting::SendProof,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PrepareError> {
         let read = self.read_state(judged.times);
         let view = &read.snapshot;
         if judged.seq != view.seq() || view.get(&Attempt::key(key.sent_under())).is_some() {
-            return Err(meter::conflict());
+            return Err(PrepareError::Policy(meter::conflict()));
         }
         let draft = batch
             .wants
@@ -301,23 +331,36 @@ impl Gate {
                 Want::Put(d) if d.key == key.row_key() => Some(d),
                 _ => None,
             })
-            .ok_or_else(meter::conflict)?;
-        let mut row: IntentRow =
-            core_rows::form::decode(&draft.body).map_err(|_| meter::conflict())?;
-        let checked = broker::named::check_named(self, view, &row)?;
+            .ok_or_else(|| PrepareError::Policy(meter::conflict()))?;
+        let mut row: IntentRow = core_rows::form::decode(&draft.body)
+            .map_err(|_| PrepareError::Policy(meter::conflict()))?;
+        let is_duplex = core_pack_api::outside::duplex::Frame::has_tag(&row.request);
+        let (checked, duplex_plan) = if is_duplex {
+            let (checked_duplex, plan) =
+                crate::effect::duplex::plan_of(self, view, &row).map_err(PrepareError::Refuse)?;
+            (checked_duplex.named, Some(Box::new(plan)))
+        } else {
+            (
+                broker::named::check_named(self, view, &row).map_err(PrepareError::Policy)?,
+                None,
+            )
+        };
         let port = self
             .ports
             .outside
             .get(&row.port)
-            .ok_or_else(budget::unavailable)?;
-        let quote = quote_for(port.as_ref(), &read, &row)?;
-        let (facts, mut context, issued) = issue(self, &read, &row, &checked, &quote)?;
+            .ok_or_else(|| PrepareError::Policy(budget::unavailable()))?;
+        let quote =
+            quote_for(port.as_ref(), &read, &row, &checked).map_err(PrepareError::Policy)?;
+        let (facts, mut context, issued) =
+            issue(self, &read, &row, &checked, &quote).map_err(PrepareError::Policy)?;
         let reservation = if issued.amount > 0 {
             context.amount = issued.amount;
             let mut reservation = quote.clone();
             reservation.request.hold.amount = issued.amount;
             let (take, admission) =
-                meter::named::prepare(self, judged, &reservation, key, &facts, &context, &issued)?;
+                meter::named::prepare(self, judged, &reservation, key, &facts, &context, &issued)
+                    .map_err(PrepareError::Policy)?;
             row.hold = Some(admission.lease.hold);
             *draft = super::super::rows::intent_draft(&row);
             take
@@ -332,10 +375,12 @@ impl Gate {
             proof: Some(proof),
             denied: None,
             reported: Reported::default(),
+            duplex: duplex_plan,
+            duplex_end: None,
         };
         *batch = std::mem::take(batch)
             .and(reservation)
-            .and(attempt.write(view)?);
+            .and(attempt.write(view).map_err(PrepareError::Policy)?);
         Ok(())
     }
 }
@@ -354,7 +399,20 @@ pub(super) fn release_call(view: &dyn View, row: &IntentRow) -> Result<Batch, Re
     Ok(budget::pin(view, key.clone()).delete(key))
 }
 
-fn access(gate: &Gate, row: &IntentRow, times: Times) -> Result<(), Refusal> {
+pub(in crate::effect) fn awaited_remaining_ms(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    times: Times,
+) -> Option<u64> {
+    let since = awaited_since(view, &row.key)?;
+    let end = since.saturating_add(crate::tables::awaited_send_wait_ms(view, &gate.tables.keys));
+    let limit = row.until.map_or(end, |u| end.max(u.0));
+    let now = times.authority.0.max(times.recording.0);
+    Some(limit.saturating_sub(now))
+}
+
+pub(in crate::effect) fn access(gate: &Gate, row: &IntentRow, times: Times) -> Result<(), Refusal> {
     let read = gate.read_state(times);
     let view = &read.snapshot;
     let (wait, _) = call::read_waiting(view, &row.key.awaited()).ok_or_else(meter::conflict)?;
@@ -425,7 +483,7 @@ fn start(
     // Re-read both halves at the actual dispatch time. The reservation is
     // for this exact quote, but only the current issuer can authorize it.
     let mut authorize = || {
-        let quote = quote_for(port.as_ref(), &read, row)?;
+        let quote = quote_for(port.as_ref(), &read, row, &checked)?;
         let (_, _, fresh) = issue(gate, &read, row, &checked, &quote)?;
         if quote != attempt.quote || fresh.amount != attempt.amount {
             return Err(budget::unavailable());
@@ -539,6 +597,15 @@ fn finish(
 ) -> Result<Receipt, Refusal> {
     let effect = row.key.sent_under();
     let mut attempt = Attempt::get(&gate.store.snapshot(), effect)?;
+    let duplex_fallback_end = attempt.duplex.as_ref().map(|_| match &outcome {
+        Outcome::Finished(_) => {
+            crate::effect::duplex::DuplexEndRecord::Terminal { via_fallback: true }
+        }
+        Outcome::Failed { word } => {
+            crate::effect::duplex::DuplexEndRecord::Unavailable { word: word.clone() }
+        }
+        Outcome::Unknown => crate::effect::duplex::DuplexEndRecord::Unknown,
+    });
     let (end, answer) = match outcome {
         Outcome::Finished(done) => {
             attempt.reported = done.reported;
@@ -563,7 +630,15 @@ fn finish(
     };
     if let Some(m) = gate.read_metered(effect, times)? {
         if m.stage != meter::Stage::Settled {
-            meter::named::finish(gate, &m.admission.lease, &end, &attempt.reported, times)?;
+            if matches!(end, End::BeforeBytes { .. })
+                && let Some(rec) = duplex_fallback_end.clone()
+            {
+                gate.sessions.duplex_end = Some((row.key, rec));
+            }
+            let res =
+                meter::named::finish(gate, &m.admission.lease, &end, &attempt.reported, times);
+            gate.sessions.duplex_end = None;
+            res?;
             if matches!(end, End::BeforeBytes { .. }) {
                 let reading = gate
                     .read_metered(effect, times)?
@@ -576,6 +651,9 @@ fn finish(
     // The named meter has the authoritative report for a covered send.
     if row.hold.is_some() {
         attempt.reported = Reported::default();
+    }
+    if let Some(rec) = duplex_fallback_end {
+        attempt.duplex_end = Some(rec);
     }
     attempt.proof = None;
     let batch = attempt.write(&gate.store.snapshot())?;
@@ -602,7 +680,7 @@ impl Gate {
                 call: CallId(a.quote.effect),
                 number: 0,
             };
-            if self.sessions.named.contains_key(&key) {
+            if self.sessions.named.contains_key(&key) || self.sessions.duplex.contains_key(&key) {
                 continue;
             }
             let Some(row) = read_intent(&view, &key)? else {
@@ -628,7 +706,18 @@ impl Gate {
                 Ok(rows) => {
                     self.sessions.recovered = true;
                     for row in rows {
-                        receipts.push(finish(self, row, Outcome::Unknown, times));
+                        if core_pack_api::outside::duplex::Frame::has_tag(&row.request) {
+                            receipts.push(crate::effect::duplex::finish_duplex(
+                                self,
+                                row,
+                                crate::effect::duplex::DuplexEndRecord::Unknown,
+                                None,
+                                true,
+                                times,
+                            ));
+                        } else {
+                            receipts.push(finish(self, row, Outcome::Unknown, times));
+                        }
                     }
                 }
                 Err(r) => receipts.push(Err(r)),
@@ -661,6 +750,7 @@ impl Gate {
         receipts
     }
 
+    #[inline(never)]
     pub(crate) fn named_denial(&self, key: IntentKey) -> Option<Name> {
         Attempt::get(&self.store.snapshot(), key.sent_under())
             .ok()?
@@ -674,10 +764,14 @@ impl Gate {
             .is_some()
     }
 
+    #[inline(never)]
     pub(crate) fn named_answer(&self, key: IntentKey, answer: Option<&[u8]>) -> Option<Outcome> {
         let view = self.store.snapshot();
         let row = read_intent(&view, &key).ok()??;
         let attempt = Attempt::get(&view, key.sent_under()).ok()?;
+        if attempt.duplex.is_some() {
+            return None;
+        }
         match row.outcome? {
             IntentOutcome::Sent { .. } => Some(Outcome::Finished(Finished {
                 answer: answer?.to_vec(),
@@ -691,5 +785,28 @@ impl Gate {
             IntentOutcome::Failed { word, .. } => Some(Outcome::Failed { word }),
             IntentOutcome::NotConfirmed => Some(Outcome::Unknown),
         }
+    }
+
+    #[inline(never)]
+    pub(crate) fn duplex_answer(
+        &self,
+        key: IntentKey,
+        answer: Option<&[u8]>,
+    ) -> Option<core_pack_api::outside::duplex::Outcome> {
+        crate::effect::duplex::answer_of(self, key, answer)
+    }
+
+    #[inline(never)]
+    pub(crate) fn attempt_stops_walk(&self, key: IntentKey) -> bool {
+        self.named_denial(key).is_some()
+            || self.named_answer(key, None) == Some(Outcome::Unknown)
+            || matches!(
+                self.duplex_answer(key, None),
+                Some(
+                    core_pack_api::outside::duplex::Outcome::Unknown
+                        | core_pack_api::outside::duplex::Outcome::CutAfterSend { .. }
+                        | core_pack_api::outside::duplex::Outcome::Cancelled { .. }
+                )
+            )
     }
 }
