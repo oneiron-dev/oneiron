@@ -524,6 +524,7 @@ fn poll_once(fd: RawFd, events: i16, timeout: Duration) -> io::Result<i16> {
     }
 }
 
+#[derive(Debug)]
 pub(super) enum IoError {
     Timeout,
     TooLarge,
@@ -531,6 +532,17 @@ pub(super) enum IoError {
     Revoked,
     ControlTruncated,
     Os(io::Error),
+}
+
+pub(super) fn check_revoked_result<T>(
+    result: Result<T, IoError>,
+    is_revoked: &impl Fn() -> bool,
+) -> Result<T, IoError> {
+    if is_revoked() {
+        Err(IoError::Revoked)
+    } else {
+        result
+    }
 }
 
 pub(super) fn read_stdout(
@@ -549,15 +561,18 @@ pub(super) fn read_stdout(
             return Err(IoError::Revoked);
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(IoError::Timeout);
+            return check_revoked_result(Err(IoError::Timeout), &is_revoked);
         };
-        let revents = poll_once(fd, POLLIN, remaining.min(POLL_SLICE)).map_err(IoError::Os)?;
+        let revents = match poll_once(fd, POLLIN, remaining.min(POLL_SLICE)) {
+            Ok(revents) => revents,
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
+        };
+        if is_revoked() {
+            return Err(IoError::Revoked);
+        }
         if revents == 0 {
-            if is_revoked() {
-                return Err(IoError::Revoked);
-            }
             if Instant::now() >= deadline {
-                return Err(IoError::Timeout);
+                return check_revoked_result(Err(IoError::Timeout), &is_revoked);
             }
             continue;
         }
@@ -569,19 +584,19 @@ pub(super) fn read_stdout(
             READ,
             [fd as usize, chunk.as_mut_ptr() as usize, to_read, 0, 0],
         ) {
-            Ok(0) => return Ok(out),
+            Ok(0) => return check_revoked_result(Ok(out), &is_revoked),
             Ok(n) => {
                 out.extend_from_slice(&chunk[..n]);
                 if out.len() as u64 > hard_cap {
-                    return Err(IoError::TooLarge);
+                    return check_revoked_result(Err(IoError::TooLarge), &is_revoked);
                 }
                 if stop_at_newline && out.ends_with(b"\n") {
-                    return Ok(out);
+                    return check_revoked_result(Ok(out), &is_revoked);
                 }
             }
             Err(err) if err.raw_os_error() == Some(EINTR) => continue,
             Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return Err(IoError::Os(err)),
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
         }
     }
 }
@@ -666,15 +681,18 @@ fn send_one_byte_with_fd(
             return Err(IoError::Revoked);
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(IoError::Timeout);
+            return check_revoked_result(Err(IoError::Timeout), is_revoked);
         };
-        let revents = poll_once(fd, POLLOUT, remaining.min(POLL_SLICE)).map_err(IoError::Os)?;
+        let revents = match poll_once(fd, POLLOUT, remaining.min(POLL_SLICE)) {
+            Ok(revents) => revents,
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
+        };
+        if is_revoked() {
+            return Err(IoError::Revoked);
+        }
         if revents == 0 {
-            if is_revoked() {
-                return Err(IoError::Revoked);
-            }
             if Instant::now() >= deadline {
-                return Err(IoError::Timeout);
+                return check_revoked_result(Err(IoError::Timeout), is_revoked);
             }
             continue;
         }
@@ -688,12 +706,11 @@ fn send_one_byte_with_fd(
                 0,
             ],
         ) {
-            Ok(1) => return Ok(()),
-            Ok(0) => return Err(IoError::Eof),
-            Ok(_) => return Ok(()),
+            Ok(0) => return check_revoked_result(Err(IoError::Eof), is_revoked),
+            Ok(_) => return check_revoked_result(Ok(()), is_revoked),
             Err(err) if err.raw_os_error() == Some(EINTR) => continue,
             Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return Err(IoError::Os(err)),
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
         }
     }
 }
@@ -709,15 +726,18 @@ fn send_slice_all(
             return Err(IoError::Revoked);
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(IoError::Timeout);
+            return check_revoked_result(Err(IoError::Timeout), is_revoked);
         };
-        let revents = poll_once(fd, POLLOUT, remaining.min(POLL_SLICE)).map_err(IoError::Os)?;
+        let revents = match poll_once(fd, POLLOUT, remaining.min(POLL_SLICE)) {
+            Ok(revents) => revents,
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
+        };
+        if is_revoked() {
+            return Err(IoError::Revoked);
+        }
         if revents == 0 {
-            if is_revoked() {
-                return Err(IoError::Revoked);
-            }
             if Instant::now() >= deadline {
-                return Err(IoError::Timeout);
+                return check_revoked_result(Err(IoError::Timeout), is_revoked);
             }
             continue;
         }
@@ -744,14 +764,14 @@ fn send_slice_all(
                 0,
             ],
         ) {
-            Ok(0) => return Err(IoError::Eof),
+            Ok(0) => return check_revoked_result(Err(IoError::Eof), is_revoked),
             Ok(n) => slice = &slice[n..],
             Err(err) if err.raw_os_error() == Some(EINTR) => continue,
             Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return Err(IoError::Os(err)),
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), is_revoked),
         }
     }
-    Ok(())
+    check_revoked_result(Ok(()), is_revoked)
 }
 
 pub(super) fn send_frame_io(
@@ -770,7 +790,7 @@ pub(super) fn send_frame_io(
         send_slice_all(fd, header, deadline, &is_revoked)?;
         send_slice_all(fd, payload, deadline, &is_revoked)?;
     }
-    Ok(())
+    check_revoked_result(Ok(()), &is_revoked)
 }
 
 pub(super) fn recv_exact_io(
@@ -786,15 +806,18 @@ pub(super) fn recv_exact_io(
             return Err(IoError::Revoked);
         }
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-            return Err(IoError::Timeout);
+            return check_revoked_result(Err(IoError::Timeout), &is_revoked);
         };
-        let revents = poll_once(fd, POLLIN, remaining.min(POLL_SLICE)).map_err(IoError::Os)?;
+        let revents = match poll_once(fd, POLLIN, remaining.min(POLL_SLICE)) {
+            Ok(revents) => revents,
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
+        };
+        if is_revoked() {
+            return Err(IoError::Revoked);
+        }
         if revents == 0 {
-            if is_revoked() {
-                return Err(IoError::Revoked);
-            }
             if Instant::now() >= deadline {
-                return Err(IoError::Timeout);
+                return check_revoked_result(Err(IoError::Timeout), &is_revoked);
             }
             continue;
         }
@@ -830,18 +853,21 @@ pub(super) fn recv_exact_io(
                     std::slice::from_raw_parts(control_words.as_ptr().cast::<u8>(), used)
                 };
                 close_unexpected_fds(control_bytes);
+                if is_revoked() {
+                    return Err(IoError::Revoked);
+                }
                 if (msg.msg_flags & MSG_CTRUNC) != 0 {
-                    return Err(IoError::ControlTruncated);
+                    return check_revoked_result(Err(IoError::ControlTruncated), &is_revoked);
                 }
                 if n == 0 {
-                    return Err(IoError::Eof);
+                    return check_revoked_result(Err(IoError::Eof), &is_revoked);
                 }
                 offset += n;
             }
             Err(err) if err.raw_os_error() == Some(EINTR) => continue,
             Err(err) if err.raw_os_error() == Some(EAGAIN) => continue,
-            Err(err) => return Err(IoError::Os(err)),
+            Err(err) => return check_revoked_result(Err(IoError::Os(err)), &is_revoked),
         }
     }
-    Ok(())
+    check_revoked_result(Ok(()), &is_revoked)
 }

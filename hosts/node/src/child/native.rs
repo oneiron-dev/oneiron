@@ -242,7 +242,7 @@ struct NativeRunning {
     socket_path: Option<PathBuf>,
     revoked: AtomicBool,
     reaped: AtomicBool,
-    cleaned: AtomicBool,
+    cleaned: Mutex<bool>,
 }
 
 #[cfg(all(
@@ -279,12 +279,14 @@ impl NativeRunning {
     }
 
     fn cleanup_files(&self) {
-        if !self.cleaned.swap(true, Ordering::SeqCst) {
+        let mut cleaned = self.cleaned.lock().unwrap_or_else(PoisonError::into_inner);
+        if !*cleaned {
             if let Some(socket) = &self.socket_path {
                 let _ = std::fs::remove_file(socket);
             }
             let _ = std::fs::remove_file(&self.config_path);
             let _ = std::fs::remove_dir_all(&self.run_dir);
+            *cleaned = true;
         }
     }
 
@@ -513,7 +515,7 @@ impl NativeSupervisor {
                 socket_path: None,
                 revoked: AtomicBool::new(false),
                 reaped: AtomicBool::new(false),
-                cleaned: AtomicBool::new(false),
+                cleaned: Mutex::new(false),
             });
             let Some(stdout) = stdout else {
                 running.kill_and_cleanup();
@@ -540,45 +542,44 @@ impl NativeSupervisor {
         drop(stdout);
 
         let raw = match raw {
-            Ok(bytes) => bytes,
-            Err(linux::IoError::Revoked) => {
-                running.kill_and_cleanup();
-                return Err(revoked());
+            Ok(bytes) => {
+                if running.is_revoked() {
+                    running.kill_and_cleanup();
+                    return Err(revoked());
+                }
+                bytes
             }
-            Err(linux::IoError::Timeout) => {
+            Err(err) => {
                 running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_OUT_OF_BUDGET,
-                    format!(
-                        "{}: native observe exceeded {} ms",
-                        spec.budget.setting,
-                        spec.budget.step.as_millis()
+                if running.is_revoked() || matches!(err, linux::IoError::Revoked) {
+                    return Err(revoked());
+                }
+                return Err(match err {
+                    linux::IoError::Revoked => revoked(),
+                    linux::IoError::Timeout => Refusal::new(
+                        CHILD_OUT_OF_BUDGET,
+                        format!(
+                            "{}: native observe exceeded {} ms",
+                            spec.budget.setting,
+                            spec.budget.step.as_millis()
+                        ),
                     ),
-                ));
-            }
-            Err(linux::IoError::TooLarge) => {
-                running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_OUT_OF_BUDGET,
-                    format!(
-                        "{}: native observe output exceeded {} bytes",
-                        spec.budget.setting, spec.budget.answer_bytes
+                    linux::IoError::TooLarge => Refusal::new(
+                        CHILD_OUT_OF_BUDGET,
+                        format!(
+                            "{}: native observe output exceeded {} bytes",
+                            spec.budget.setting, spec.budget.answer_bytes
+                        ),
                     ),
-                ));
-            }
-            Err(linux::IoError::Eof | linux::IoError::ControlTruncated) => {
-                running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_ENDED,
-                    "native observe child closed stdout unexpectedly",
-                ));
-            }
-            Err(linux::IoError::Os(why)) => {
-                running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_ENDED,
-                    format!("native observe stdout read failed: {why}"),
-                ));
+                    linux::IoError::Eof | linux::IoError::ControlTruncated => Refusal::new(
+                        CHILD_ENDED,
+                        "native observe child closed stdout unexpectedly",
+                    ),
+                    linux::IoError::Os(why) => Refusal::new(
+                        CHILD_ENDED,
+                        format!("native observe stdout read failed: {why}"),
+                    ),
+                });
             }
         };
 
@@ -587,11 +588,19 @@ impl NativeSupervisor {
                 running.kill_and_cleanup();
                 return Err(revoked());
             }
-            if let Some(status) = running.exited() {
+            let exited = running.exited();
+            if running.is_revoked() {
+                running.kill_and_cleanup();
+                return Err(revoked());
+            }
+            if let Some(status) = exited {
                 break status;
             }
             if Instant::now() >= deadline {
                 running.kill_and_cleanup();
+                if running.is_revoked() {
+                    return Err(revoked());
+                }
                 return Err(Refusal::new(
                     CHILD_OUT_OF_BUDGET,
                     format!(
@@ -606,21 +615,34 @@ impl NativeSupervisor {
         running.cleanup_files();
 
         if running.is_revoked() {
+            running.kill_and_cleanup();
             return Err(revoked());
         }
         if !status.success() {
+            if running.is_revoked() {
+                running.kill_and_cleanup();
+                return Err(revoked());
+            }
             return Err(Refusal::new(
                 CHILD_ENDED,
                 format!("native observe child exited with status {status}"),
             ));
         }
         let Some(line) = strip_single_line(raw) else {
+            if running.is_revoked() {
+                running.kill_and_cleanup();
+                return Err(revoked());
+            }
             return Err(Refusal::new(
                 CHILD_ENDED,
                 "native observe child did not produce a single-line JSON identity",
             ));
         };
         if line.len() as u64 > spec.budget.answer_bytes {
+            if running.is_revoked() {
+                running.kill_and_cleanup();
+                return Err(revoked());
+            }
             return Err(Refusal::new(
                 CHILD_OUT_OF_BUDGET,
                 format!(
@@ -628,6 +650,10 @@ impl NativeSupervisor {
                     spec.budget.setting, spec.budget.answer_bytes
                 ),
             ));
+        }
+        if running.is_revoked() {
+            running.kill_and_cleanup();
+            return Err(revoked());
         }
         Ok(line)
     }
@@ -720,7 +746,7 @@ impl NativeSupervisor {
                 socket_path: Some(socket_path.clone()),
                 revoked: AtomicBool::new(false),
                 reaped: AtomicBool::new(false),
-                cleaned: AtomicBool::new(false),
+                cleaned: Mutex::new(false),
             });
             let Some(stdout) = stdout else {
                 running.kill_and_cleanup();
@@ -747,45 +773,44 @@ impl NativeSupervisor {
         drop(stdout);
 
         let ready_raw = match ready_raw {
-            Ok(bytes) => bytes,
-            Err(linux::IoError::Revoked) => {
-                running.kill_and_cleanup();
-                return Err(revoked());
+            Ok(bytes) => {
+                if running.is_revoked() {
+                    running.kill_and_cleanup();
+                    return Err(revoked());
+                }
+                bytes
             }
-            Err(linux::IoError::Timeout) => {
+            Err(err) => {
                 running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_OUT_OF_BUDGET,
-                    format!(
-                        "{}: native child did not signal ready within {} ms",
-                        spec.budget.setting,
-                        spec.budget.step.as_millis()
+                if running.is_revoked() || matches!(err, linux::IoError::Revoked) {
+                    return Err(revoked());
+                }
+                return Err(match err {
+                    linux::IoError::Revoked => revoked(),
+                    linux::IoError::Timeout => Refusal::new(
+                        CHILD_OUT_OF_BUDGET,
+                        format!(
+                            "{}: native child did not signal ready within {} ms",
+                            spec.budget.setting,
+                            spec.budget.step.as_millis()
+                        ),
                     ),
-                ));
-            }
-            Err(linux::IoError::TooLarge) => {
-                running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_OUT_OF_BUDGET,
-                    format!(
-                        "{}: native ready line exceeded {} bytes",
-                        spec.budget.setting, spec.budget.answer_bytes
+                    linux::IoError::TooLarge => Refusal::new(
+                        CHILD_OUT_OF_BUDGET,
+                        format!(
+                            "{}: native ready line exceeded {} bytes",
+                            spec.budget.setting, spec.budget.answer_bytes
+                        ),
                     ),
-                ));
-            }
-            Err(linux::IoError::Eof | linux::IoError::ControlTruncated) => {
-                running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_NOT_STARTED,
-                    "native child closed stdout before printing ready",
-                ));
-            }
-            Err(linux::IoError::Os(why)) => {
-                running.kill_and_cleanup();
-                return Err(Refusal::new(
-                    CHILD_NOT_STARTED,
-                    format!("reading native child ready line failed: {why}"),
-                ));
+                    linux::IoError::Eof | linux::IoError::ControlTruncated => Refusal::new(
+                        CHILD_NOT_STARTED,
+                        "native child closed stdout before printing ready",
+                    ),
+                    linux::IoError::Os(why) => Refusal::new(
+                        CHILD_NOT_STARTED,
+                        format!("reading native child ready line failed: {why}"),
+                    ),
+                });
             }
         };
 
@@ -795,6 +820,9 @@ impl NativeSupervisor {
         }
         if !ready_raw.ends_with(b"\n") {
             running.kill_and_cleanup();
+            if running.is_revoked() {
+                return Err(revoked());
+            }
             return Err(Refusal::new(
                 CHILD_NOT_STARTED,
                 "native child exited before printing ready",
@@ -803,6 +831,9 @@ impl NativeSupervisor {
         let line = &ready_raw[..ready_raw.len() - 1];
         if line.len() as u64 > spec.budget.answer_bytes {
             running.kill_and_cleanup();
+            if running.is_revoked() {
+                return Err(revoked());
+            }
             return Err(Refusal::new(
                 CHILD_OUT_OF_BUDGET,
                 format!(
@@ -813,20 +844,30 @@ impl NativeSupervisor {
         }
         if line != b"ready" {
             running.kill_and_cleanup();
+            if running.is_revoked() {
+                return Err(revoked());
+            }
             return Err(Refusal::new(
                 CHILD_NOT_STARTED,
                 "native child stdout did not match exact ready line",
             ));
         }
+        if running.is_revoked() {
+            running.kill_and_cleanup();
+            return Err(revoked());
+        }
 
         let guest_pid = running.guest.0;
         let stream =
             match linux::verify_socket_and_connect(&run_dir, &socket_path, guest_pid, || {
-                running.still_alive()
+                !running.is_revoked() && running.still_alive()
             }) {
                 Ok(stream) => stream,
                 Err(why) => {
                     running.kill_and_cleanup();
+                    if running.is_revoked() {
+                        return Err(revoked());
+                    }
                     return Err(Refusal::new(CHILD_NOT_STARTED, why));
                 }
             };
@@ -933,6 +974,11 @@ impl NativeChildLease {
     fn fail(&mut self, refusal: Refusal) -> Refusal {
         self.stream = None;
         self.running.kill_and_cleanup();
+        let refusal = if self.running.is_revoked() {
+            revoked()
+        } else {
+            refusal
+        };
         self.ended = Some(refusal.clone());
         refusal
     }
@@ -959,6 +1005,9 @@ impl NativeChildLease {
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
     fn map_io_err(&mut self, err: linux::IoError, context: &str, timeout: Duration) -> Refusal {
+        if self.running.is_revoked() {
+            return self.fail(revoked());
+        }
         let refusal = match err {
             linux::IoError::Revoked => revoked(),
             linux::IoError::Timeout => Refusal::new(
@@ -985,11 +1034,7 @@ impl NativeChildLease {
                 format!("native child closed socket during {context}"),
             ),
             linux::IoError::Os(why) => {
-                if self.running.is_revoked() {
-                    revoked()
-                } else {
-                    Refusal::new(CHILD_ENDED, format!("native {context} failed: {why}"))
-                }
+                Refusal::new(CHILD_ENDED, format!("native {context} failed: {why}"))
             }
         };
         self.fail(refusal)
@@ -1005,10 +1050,20 @@ impl NativeChildLease {
         self.check_open()?;
         let header = match encode_frame_header(payload.len(), &self.budget.setting) {
             Ok(header) => header,
-            Err(refusal) => return Err(self.fail(refusal)),
+            Err(refusal) => {
+                return Err(self.fail(if self.running.is_revoked() {
+                    revoked()
+                } else {
+                    refusal
+                }));
+            }
         };
         let Some(fd) = self.stream.as_ref().map(AsRawFd::as_raw_fd) else {
-            return Err(self.fail(Refusal::new(CHILD_ENDED, "native child socket is closed")));
+            return Err(self.fail(if self.running.is_revoked() {
+                revoked()
+            } else {
+                Refusal::new(CHILD_ENDED, "native child socket is closed")
+            }));
         };
         let timeout = limit_wait(self.budget.step);
         let deadline = Instant::now() + timeout;
@@ -1016,7 +1071,11 @@ impl NativeChildLease {
         linux::send_frame_io(fd, &header, payload, None, deadline, || {
             running.is_revoked()
         })
-        .map_err(|err| self.map_io_err(err, "send_frame", timeout))
+        .map_err(|err| self.map_io_err(err, "send_frame", timeout))?;
+        if self.running.is_revoked() {
+            return Err(self.fail(revoked()));
+        }
+        Ok(())
     }
 
     /// Sends one Codec v1 frame carrying a sealed read-only Linux memfd of exact `region_bytes`
@@ -1033,16 +1092,31 @@ impl NativeChildLease {
         self.check_open()?;
         let header = match encode_frame_header(payload.len(), &self.budget.setting) {
             Ok(header) => header,
-            Err(refusal) => return Err(self.fail(refusal)),
+            Err(refusal) => {
+                return Err(self.fail(if self.running.is_revoked() {
+                    revoked()
+                } else {
+                    refusal
+                }));
+            }
         };
         let region_fd = linux::SealedReadOnlyFd::from_bytes(region_bytes).map_err(|why| {
-            self.fail(Refusal::new(
-                CHILD_ENDED,
-                format!("could not create sealed read-only region memfd: {why}"),
-            ))
+            let refusal = if self.running.is_revoked() {
+                revoked()
+            } else {
+                Refusal::new(
+                    CHILD_ENDED,
+                    format!("could not create sealed read-only region memfd: {why}"),
+                )
+            };
+            self.fail(refusal)
         })?;
         let Some(fd) = self.stream.as_ref().map(AsRawFd::as_raw_fd) else {
-            return Err(self.fail(Refusal::new(CHILD_ENDED, "native child socket is closed")));
+            return Err(self.fail(if self.running.is_revoked() {
+                revoked()
+            } else {
+                Refusal::new(CHILD_ENDED, "native child socket is closed")
+            }));
         };
         let timeout = limit_wait(self.budget.step);
         let deadline = Instant::now() + timeout;
@@ -1050,7 +1124,11 @@ impl NativeChildLease {
         linux::send_frame_io(fd, &header, payload, Some(&region_fd), deadline, || {
             running.is_revoked()
         })
-        .map_err(|err| self.map_io_err(err, "send_frame_with_region", timeout))
+        .map_err(|err| self.map_io_err(err, "send_frame_with_region", timeout))?;
+        if self.running.is_revoked() {
+            return Err(self.fail(revoked()));
+        }
+        Ok(())
     }
 
     /// Receives one Codec v1 frame payload directly (no second JSON codec) within `timeout`,
@@ -1062,7 +1140,11 @@ impl NativeChildLease {
     pub fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
         self.check_open()?;
         let Some(fd) = self.stream.as_ref().map(AsRawFd::as_raw_fd) else {
-            return Err(self.fail(Refusal::new(CHILD_ENDED, "native child socket is closed")));
+            return Err(self.fail(if self.running.is_revoked() {
+                revoked()
+            } else {
+                Refusal::new(CHILD_ENDED, "native child socket is closed")
+            }));
         };
         let wait = limit_wait(timeout);
         let deadline = Instant::now() + wait;
@@ -1074,11 +1156,23 @@ impl NativeChildLease {
         let payload_len =
             match validate_frame_length(len, self.budget.answer_bytes, &self.budget.setting) {
                 Ok(n) => n,
-                Err(refusal) => return Err(self.fail(refusal)),
+                Err(refusal) => {
+                    return Err(self.fail(if self.running.is_revoked() {
+                        revoked()
+                    } else {
+                        refusal
+                    }));
+                }
             };
+        if self.running.is_revoked() {
+            return Err(self.fail(revoked()));
+        }
         let mut payload = vec![0u8; payload_len];
         linux::recv_exact_io(fd, &mut payload, deadline, || running.is_revoked())
             .map_err(|err| self.map_io_err(err, "recv_frame", wait))?;
+        if self.running.is_revoked() {
+            return Err(self.fail(revoked()));
+        }
         Ok(payload)
     }
 
@@ -1172,10 +1266,13 @@ impl NativeChildLease {
         self.running.close_gate();
         if self.running.is_revoked() {
             self.running.kill_and_cleanup();
-            return Err(revoked());
+            return Err(self.fail(revoked()));
         }
         if self.ended.is_some() {
             self.running.kill_and_cleanup();
+            if self.running.is_revoked() {
+                return Err(self.fail(revoked()));
+            }
             return Err(Refusal::new(
                 CHILD_ENDED,
                 "the native child lease has already ended",
@@ -1185,14 +1282,27 @@ impl NativeChildLease {
         loop {
             if self.running.is_revoked() {
                 self.running.kill_and_cleanup();
-                return Err(revoked());
+                return Err(self.fail(revoked()));
             }
-            if let Some(status) = self.running.exited() {
+            let exited = self.running.exited();
+            if self.running.is_revoked() {
+                self.running.kill_and_cleanup();
+                return Err(self.fail(revoked()));
+            }
+            if let Some(status) = exited {
                 self.running.cleanup_files();
+                if self.running.is_revoked() {
+                    self.running.kill_and_cleanup();
+                    return Err(self.fail(revoked()));
+                }
                 self.ended = Some(Refusal::new(CHILD_ENDED, "the native child was reaped"));
                 return Ok(status);
             }
             if Instant::now() >= until {
+                if self.running.is_revoked() {
+                    self.running.kill_and_cleanup();
+                    return Err(self.fail(revoked()));
+                }
                 let refusal = Refusal::new(
                     CHILD_OUT_OF_BUDGET,
                     format!(
@@ -1201,9 +1311,7 @@ impl NativeChildLease {
                         self.budget.step.as_millis()
                     ),
                 );
-                self.running.kill_and_cleanup();
-                self.ended = Some(refusal.clone());
-                return Err(refusal);
+                return Err(self.fail(refusal));
             }
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1460,6 +1568,149 @@ mod tests {
         ) {
             let fds = linux::parse_scm_rights_fds(&control);
             prop_assert!(fds.len() <= control.len() / 4);
+        }
+
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+        #[test]
+        fn revoked_result_gate_overrides_every_io_outcome(
+            kind in 0u8..7,
+            revoked_flag in any::<bool>(),
+        ) {
+            let input: Result<u8, linux::IoError> = match kind {
+                0 => Ok(42),
+                1 => Err(linux::IoError::Timeout),
+                2 => Err(linux::IoError::TooLarge),
+                3 => Err(linux::IoError::Eof),
+                4 => Err(linux::IoError::Revoked),
+                5 => Err(linux::IoError::ControlTruncated),
+                _ => Err(linux::IoError::Os(std::io::Error::from_raw_os_error(32))),
+            };
+            let gated = linux::check_revoked_result(input, &|| revoked_flag);
+            if revoked_flag {
+                prop_assert!(matches!(gated, Err(linux::IoError::Revoked)));
+            } else {
+                match kind {
+                    0 => prop_assert!(matches!(gated, Ok(42))),
+                    1 => prop_assert!(matches!(gated, Err(linux::IoError::Timeout))),
+                    2 => prop_assert!(matches!(gated, Err(linux::IoError::TooLarge))),
+                    3 => prop_assert!(matches!(gated, Err(linux::IoError::Eof))),
+                    4 => prop_assert!(matches!(gated, Err(linux::IoError::Revoked))),
+                    5 => prop_assert!(matches!(gated, Err(linux::IoError::ControlTruncated))),
+                    _ => prop_assert!(matches!(gated, Err(linux::IoError::Os(_)))),
+                }
+            }
+        }
+    }
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    #[test]
+    fn linux_io_helpers_return_revoked_when_peer_close_wakes_poll() {
+        use std::sync::Barrier;
+
+        // 1. recv_exact_io: peer closes while blocked in ppoll -> POLLIN|POLLHUP -> IoError::Revoked
+        {
+            let (reader, writer) = UnixStream::pair().expect("pair");
+            let revoked_flag = Arc::new(AtomicBool::new(false));
+            let barrier = Arc::new(Barrier::new(2));
+            let res = std::thread::scope(|scope| {
+                let r_flag = Arc::clone(&revoked_flag);
+                let b = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    std::thread::sleep(Duration::from_millis(20));
+                    r_flag.store(true, Ordering::SeqCst);
+                    drop(writer);
+                });
+                let mut buf = [0u8; 8];
+                barrier.wait();
+                linux::recv_exact_io(
+                    reader.as_raw_fd(),
+                    &mut buf,
+                    Instant::now() + Duration::from_secs(5),
+                    || revoked_flag.load(Ordering::SeqCst),
+                )
+            });
+            assert!(
+                matches!(res, Err(linux::IoError::Revoked)),
+                "recv_exact_io returned {res:?} instead of Revoked"
+            );
+        }
+
+        // 2. read_stdout (both observe & serve modes): peer closes while blocked in ppoll -> Revoked
+        for stop_at_newline in [false, true] {
+            let (reader, writer) = UnixStream::pair().expect("pair");
+            let revoked_flag = Arc::new(AtomicBool::new(false));
+            let barrier = Arc::new(Barrier::new(2));
+            let res = std::thread::scope(|scope| {
+                let r_flag = Arc::clone(&revoked_flag);
+                let b = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    std::thread::sleep(Duration::from_millis(20));
+                    r_flag.store(true, Ordering::SeqCst);
+                    drop(writer);
+                });
+                barrier.wait();
+                linux::read_stdout(
+                    reader.as_raw_fd(),
+                    stop_at_newline,
+                    1024,
+                    Instant::now() + Duration::from_secs(5),
+                    || revoked_flag.load(Ordering::SeqCst),
+                )
+            });
+            assert!(
+                matches!(res, Err(linux::IoError::Revoked)),
+                "read_stdout(stop_at_newline={stop_at_newline}) returned {res:?} instead of Revoked"
+            );
+        }
+
+        // 3. send_slice_all & send_one_byte_with_fd: full socket buffer blocks ppoll(POLLOUT),
+        //    then revoke + peer close wakes ppoll with POLLERR|POLLHUP -> IoError::Revoked
+        for with_region in [false, true] {
+            let (mut tx, rx) = UnixStream::pair().expect("pair");
+            tx.set_nonblocking(true).expect("set nonblocking");
+            let filler = [0x5Au8; 4096];
+            loop {
+                match tx.write(&filler) {
+                    Ok(0) => break,
+                    Ok(_) => continue,
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                    Err(err) => panic!("unexpected fill error: {err}"),
+                }
+            }
+            let region = with_region
+                .then(|| linux::SealedReadOnlyFd::from_bytes(b"region").expect("sealed region"));
+            let revoked_flag = Arc::new(AtomicBool::new(false));
+            let barrier = Arc::new(Barrier::new(2));
+            let header = 16u64.to_be_bytes();
+            let payload = [0xABu8; 16];
+            let res = std::thread::scope(|scope| {
+                let r_flag = Arc::clone(&revoked_flag);
+                let b = Arc::clone(&barrier);
+                scope.spawn(move || {
+                    b.wait();
+                    std::thread::sleep(Duration::from_millis(20));
+                    r_flag.store(true, Ordering::SeqCst);
+                    drop(rx);
+                });
+                barrier.wait();
+                linux::send_frame_io(
+                    tx.as_raw_fd(),
+                    &header,
+                    &payload,
+                    region.as_ref(),
+                    Instant::now() + Duration::from_secs(5),
+                    || revoked_flag.load(Ordering::SeqCst),
+                )
+            });
+            assert!(
+                matches!(res, Err(linux::IoError::Revoked)),
+                "send_frame_io(with_region={with_region}) returned {res:?} instead of Revoked"
+            );
         }
     }
 }

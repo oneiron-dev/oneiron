@@ -1261,4 +1261,526 @@ fn main() {
         assert!(dir_entries(run_root.path()).is_empty());
         let _ = fs::remove_file(&bin);
     }
+
+    fn revoke_race_worker_binary() -> &'static PathBuf {
+        static BIN: OnceLock<PathBuf> = OnceLock::new();
+        BIN.get_or_init(|| {
+            let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR"));
+            fs::create_dir_all(out_dir).expect("create test tmpdir");
+            let src = out_dir.join(format!("revoke_race_worker_{}.rs", std::process::id()));
+            let code = r#"
+use std::fs::{self, Permissions};
+use std::io::{Read, Write};
+use std::os::fd::FromRawFd;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::time::Duration;
+
+fn write_marker(config_path: &str, name: &str) {
+    let run_dir = Path::new(config_path).parent().unwrap();
+    fs::write(run_dir.join(name), b"1").unwrap();
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mode = args.get(1).map(String::as_str).unwrap_or("");
+    let config_path = args.get(2).map(String::as_str).unwrap_or("");
+    let mut model = Vec::new();
+    let _ = std::io::stdin().read_to_end(&mut model);
+    match (mode, model.as_slice()) {
+        ("observe", b"stall-stdout") => {
+            write_marker(config_path, "started");
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("observe", b"stall-after-stdout") => {
+            {
+                let mut out = std::io::stdout().lock();
+                out.write_all(b"{\"ok\":true}\n").unwrap();
+                out.flush().unwrap();
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: fd 1 is no longer used by this worker after closing stdout to signal EOF.
+            let stdout_fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(1) };
+            drop(stdout_fd);
+            write_marker(config_path, "stdout-closed");
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("serve", b"stall-ready") => {
+            write_marker(config_path, "started");
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("serve", b"partial-ready") => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"rea").unwrap();
+            out.flush().unwrap();
+            write_marker(config_path, "started");
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("serve", b"ready-then-sleep") => {
+            let sock_path = &args[3];
+            let _l = UnixListener::bind(sock_path).unwrap();
+            fs::set_permissions(sock_path, Permissions::from_mode(0o600)).unwrap();
+            write_marker(config_path, "pre-ready");
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"ready\n").unwrap();
+            out.flush().unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("serve", b"accept-then-silent") => {
+            let sock_path = &args[3];
+            let l = UnixListener::bind(sock_path).unwrap();
+            fs::set_permissions(sock_path, Permissions::from_mode(0o600)).unwrap();
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"ready\n").unwrap();
+            out.flush().unwrap();
+            let (mut s, _) = l.accept().unwrap();
+            let mut hdr = [0u8; 8];
+            if s.read_exact(&mut hdr).is_ok() {
+                let len = u64::from_be_bytes(hdr) as usize;
+                let mut body = vec![0u8; len];
+                if s.read_exact(&mut body).is_ok() {
+                    let reply = b"accepted";
+                    let _ = s.write_all(&(reply.len() as u64).to_be_bytes());
+                    let _ = s.write_all(reply);
+                    let _ = s.flush();
+                }
+            }
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("serve", b"block-send") => {
+            let sock_path = &args[3];
+            let l = UnixListener::bind(sock_path).unwrap();
+            fs::set_permissions(sock_path, Permissions::from_mode(0o600)).unwrap();
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"ready\n").unwrap();
+            out.flush().unwrap();
+            let (_s, _) = l.accept().unwrap();
+            write_marker(config_path, "connected");
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        ("serve", b"stay-alive-on-eof") => {
+            let sock_path = &args[3];
+            let l = UnixListener::bind(sock_path).unwrap();
+            fs::set_permissions(sock_path, Permissions::from_mode(0o600)).unwrap();
+            let mut out = std::io::stdout().lock();
+            out.write_all(b"ready\n").unwrap();
+            out.flush().unwrap();
+            let (_s, _) = l.accept().unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        _ => {}
+    }
+}
+"#;
+            fs::write(&src, code).expect("write revoke race worker");
+            let bin = compile_standalone(&src, "neon-revoke-race-worker");
+            let _ = fs::remove_file(&src);
+            bin
+        })
+    }
+
+    fn race_test_pins() -> NativePins {
+        NativePins {
+            model: "blake3:0".into(),
+            tokenizer: "blake3:0".into(),
+            template: "none".into(),
+            runtime: "revoke-race".into(),
+            features: Vec::new(),
+            backend: "cpu".into(),
+            library_version: "0".into(),
+            kernel_sha256: "0".into(),
+        }
+    }
+
+    fn wait_for_marker(
+        run_root: &Path,
+        marker: &str,
+        finished: &std::sync::atomic::AtomicBool,
+        timeout: Duration,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + timeout;
+        while std::time::Instant::now() < deadline {
+            if finished.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
+            if let Ok(entries) = fs::read_dir(run_root) {
+                for entry in entries.flatten() {
+                    if entry.path().join(marker).exists() {
+                        return true;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        false
+    }
+
+    #[test]
+    fn concurrent_revoke_precedence_during_in_flight_recv_and_send() {
+        use std::sync::{Arc, Barrier};
+
+        let build = pinned_program(revoke_race_worker_binary());
+        let supervisor = Arc::new(NativeSupervisor::new(vec![build.clone()]));
+        let pins = race_test_pins();
+        let run_root = tempfile::tempdir_in("/tmp").expect("run root");
+
+        // (a) Thread A blocked inside in-flight `recv_frame` after worker accepted a request and
+        // stays silent; Thread B concurrently revokes the grant -> MUST receive CHILD_REVOKED.
+        for (idx, delay_ms) in [0u64, 5, 25, 60].into_iter().enumerate() {
+            let g = grant(&format!("concurrent-recv-{idx}"));
+            let spec = NativeLaunchSpec {
+                build: build.hash,
+                grant: g,
+                budget: default_budget(),
+                pages: 1,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: Some(run_root.path().to_path_buf()),
+            };
+            let mut lease = match supervisor.serve(&spec, &pins, b"accept-then-silent") {
+                Ok(lease) => lease,
+                Err(refusal) if refusal.word == FENCE_NOT_PROVED => {
+                    assert_not_proved_allowed();
+                    return;
+                }
+                Err(refusal) => panic!("serve accept-then-silent failed: {refusal:?}"),
+            };
+            let pid = lease.process_id();
+            let guest_pid = lease.guest_id().expect("guest pid");
+            let run_dir = lease.run_dir().to_path_buf();
+
+            lease.send_frame(b"request").expect("send request");
+            let ack = lease.recv_frame(Duration::from_secs(5)).expect("recv ack");
+            assert_eq!(ack, b"accepted");
+
+            let barrier = Arc::new(Barrier::new(2));
+            let (recv_res, revoked_count) = std::thread::scope(|scope| {
+                let sup = Arc::clone(&supervisor);
+                let b = Arc::clone(&barrier);
+                let revoker = scope.spawn(move || {
+                    b.wait();
+                    if delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                    sup.revoke(&g)
+                });
+                barrier.wait();
+                let res = lease.recv_frame(Duration::from_secs(10));
+                let count = revoker.join().expect("join revoker");
+                (res, count)
+            });
+
+            assert_eq!(
+                revoked_count, 1,
+                "revoke must take back the live child (iter {idx})"
+            );
+            let refusal = recv_res.expect_err("in-flight recv_frame must refuse on revoke");
+            assert_eq!(
+                refusal.word, CHILD_REVOKED,
+                "expected CHILD_REVOKED during in-flight recv_frame (delay {delay_ms}ms), got {refusal:?}"
+            );
+            assert!(gone(pid), "watcher {pid} must be reaped");
+            assert!(gone(guest_pid), "guest {guest_pid} must be gone");
+            assert!(!run_dir.exists(), "run dir must be cleaned");
+            assert_eq!(
+                lease.recv_frame(Duration::from_secs(1)).unwrap_err().word,
+                CHILD_REVOKED
+            );
+            drop(lease);
+            assert!(dir_entries(run_root.path()).is_empty());
+        }
+
+        // Also exercise in-flight `send_frame` and `send_frame_with_region` blocked on a full
+        // AF_UNIX send buffer while `revoke` runs concurrently -> MUST receive CHILD_REVOKED.
+        let large_payload = vec![0x42u8; 4 * 1024 * 1024];
+        for (idx, with_region) in [false, true].into_iter().enumerate() {
+            let g = grant(&format!("concurrent-send-{idx}"));
+            let spec = NativeLaunchSpec {
+                build: build.hash,
+                grant: g,
+                budget: default_budget(),
+                pages: 1,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: Some(run_root.path().to_path_buf()),
+            };
+            let mut lease = supervisor
+                .serve(&spec, &pins, b"block-send")
+                .expect("serve block-send");
+            let pid = lease.process_id();
+            let guest_pid = lease.guest_id().expect("guest pid");
+            let run_dir = lease.run_dir().to_path_buf();
+            let connected_flag = std::sync::atomic::AtomicBool::new(false);
+            assert!(
+                wait_for_marker(
+                    run_root.path(),
+                    "connected",
+                    &connected_flag,
+                    Duration::from_secs(5),
+                ),
+                "worker did not accept socket connection"
+            );
+
+            let barrier = Arc::new(Barrier::new(2));
+            let (send_res, revoked_count) = std::thread::scope(|scope| {
+                let sup = Arc::clone(&supervisor);
+                let b = Arc::clone(&barrier);
+                let revoker = scope.spawn(move || {
+                    b.wait();
+                    std::thread::sleep(Duration::from_millis(40));
+                    sup.revoke(&g)
+                });
+                barrier.wait();
+                let res = if with_region {
+                    lease.send_frame_with_region(&large_payload, b"region-bytes")
+                } else {
+                    lease.send_frame(&large_payload)
+                };
+                let count = revoker.join().expect("join revoker");
+                (res, count)
+            });
+
+            assert_eq!(revoked_count, 1);
+            let refusal = send_res.expect_err("in-flight send must refuse on revoke");
+            assert_eq!(
+                refusal.word, CHILD_REVOKED,
+                "expected CHILD_REVOKED during in-flight send (with_region={with_region}), got {refusal:?}"
+            );
+            assert!(gone(pid));
+            assert!(gone(guest_pid));
+            assert!(!run_dir.exists());
+            drop(lease);
+            assert!(dir_entries(run_root.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn concurrent_revoke_precedence_during_in_flight_reap() {
+        use std::sync::{Arc, Barrier};
+
+        let build = pinned_program(revoke_race_worker_binary());
+        let supervisor = Arc::new(NativeSupervisor::new(vec![build.clone()]));
+        let pins = race_test_pins();
+        let run_root = tempfile::tempdir_in("/tmp").expect("run root");
+
+        // (b) Thread A blocked inside `reap()` while worker stays running; Thread B revokes grant
+        // concurrently across tight and relaxed delays -> MUST return Err(CHILD_REVOKED), never Ok.
+        for (idx, delay_ms) in [0u64, 1, 2, 5, 10, 25, 50].into_iter().enumerate() {
+            let g = grant(&format!("concurrent-reap-{idx}"));
+            let spec = NativeLaunchSpec {
+                build: build.hash,
+                grant: g,
+                budget: default_budget(),
+                pages: 1,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: Some(run_root.path().to_path_buf()),
+            };
+            let lease = match supervisor.serve(&spec, &pins, b"stay-alive-on-eof") {
+                Ok(lease) => lease,
+                Err(refusal) if refusal.word == FENCE_NOT_PROVED => {
+                    assert_not_proved_allowed();
+                    return;
+                }
+                Err(refusal) => panic!("serve stay-alive-on-eof failed: {refusal:?}"),
+            };
+            let pid = lease.process_id();
+            let guest_pid = lease.guest_id().expect("guest pid");
+            let run_dir = lease.run_dir().to_path_buf();
+
+            let barrier = Arc::new(Barrier::new(2));
+            let (reap_res, revoked_count) = std::thread::scope(|scope| {
+                let sup = Arc::clone(&supervisor);
+                let b = Arc::clone(&barrier);
+                let revoker = scope.spawn(move || {
+                    b.wait();
+                    if delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                    sup.revoke(&g)
+                });
+                barrier.wait();
+                let res = lease.reap();
+                let count = revoker.join().expect("join revoker");
+                (res, count)
+            });
+
+            assert_eq!(revoked_count, 1, "revoke must take back live child");
+            let refusal = reap_res.expect_err("reap under concurrent revoke must never return Ok");
+            assert_eq!(
+                refusal.word, CHILD_REVOKED,
+                "expected CHILD_REVOKED during in-flight reap (delay {delay_ms}ms), got {refusal:?}"
+            );
+            assert!(gone(pid), "watcher {pid} must be reaped");
+            assert!(gone(guest_pid), "guest {guest_pid} must be gone");
+            assert!(!run_dir.exists(), "run dir must be cleaned");
+            assert!(dir_entries(run_root.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn concurrent_revoke_precedence_during_in_flight_observe_and_serve() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let build = pinned_program(revoke_race_worker_binary());
+        let supervisor = Arc::new(NativeSupervisor::new(vec![build.clone()]));
+        let pins = race_test_pins();
+
+        // (c1) Concurrent revoke while `observe` is blocked in `read_stdout` and in its exit-wait
+        // loop after stdout EOF -> MUST return Err(CHILD_REVOKED).
+        for (label, model_bytes, marker) in [
+            ("observe-stall-stdout", &b"stall-stdout"[..], "started"),
+            (
+                "observe-stall-after-stdout",
+                &b"stall-after-stdout"[..],
+                "stdout-closed",
+            ),
+        ] {
+            let run_root = tempfile::tempdir_in("/tmp").expect("run root");
+            let g = grant(label);
+            let spec = NativeLaunchSpec {
+                build: build.hash,
+                grant: g,
+                budget: default_budget(),
+                pages: 1,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: Some(run_root.path().to_path_buf()),
+            };
+            let finished = Arc::new(AtomicBool::new(false));
+            let (obs_res, (saw_marker, revoked_count)) = std::thread::scope(|scope| {
+                let sup = Arc::clone(&supervisor);
+                let fin = Arc::clone(&finished);
+                let root = run_root.path();
+                let revoker = scope.spawn(move || {
+                    let saw = wait_for_marker(root, marker, &fin, Duration::from_secs(8));
+                    if !saw {
+                        return (false, 0);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    (true, sup.revoke(&g))
+                });
+                let res = supervisor.observe(&spec, model_bytes);
+                finished.store(true, Ordering::SeqCst);
+                let rev = revoker.join().expect("join revoker");
+                (res, rev)
+            });
+
+            match obs_res {
+                Err(refusal) if refusal.word == FENCE_NOT_PROVED => {
+                    assert_not_proved_allowed();
+                    return;
+                }
+                Err(refusal) => {
+                    assert!(saw_marker, "{label}: worker never wrote marker {marker}");
+                    assert_eq!(revoked_count, 1, "{label}: revoke must kill live child");
+                    assert_eq!(
+                        refusal.word, CHILD_REVOKED,
+                        "{label}: expected CHILD_REVOKED, got {refusal:?}"
+                    );
+                }
+                Ok(out) => panic!("{label}: observe unexpectedly succeeded with {out:?}"),
+            }
+            assert!(dir_entries(run_root.path()).is_empty());
+        }
+
+        // (c2) Concurrent revoke while `serve` is awaiting `ready\n` on stdout (silent or partial
+        // line) -> MUST return Err(CHILD_REVOKED).
+        for (label, model_bytes) in [
+            ("serve-stall-ready", &b"stall-ready"[..]),
+            ("serve-partial-ready", &b"partial-ready"[..]),
+        ] {
+            let run_root = tempfile::tempdir_in("/tmp").expect("run root");
+            let g = grant(label);
+            let spec = NativeLaunchSpec {
+                build: build.hash,
+                grant: g,
+                budget: default_budget(),
+                pages: 1,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: Some(run_root.path().to_path_buf()),
+            };
+            let finished = Arc::new(AtomicBool::new(false));
+            let (srv_res, (saw_marker, revoked_count)) = std::thread::scope(|scope| {
+                let sup = Arc::clone(&supervisor);
+                let fin = Arc::clone(&finished);
+                let root = run_root.path();
+                let revoker = scope.spawn(move || {
+                    let saw = wait_for_marker(root, "started", &fin, Duration::from_secs(8));
+                    if !saw {
+                        return (false, 0);
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                    (true, sup.revoke(&g))
+                });
+                let res = supervisor.serve(&spec, &pins, model_bytes);
+                finished.store(true, Ordering::SeqCst);
+                let rev = revoker.join().expect("join revoker");
+                (res, rev)
+            });
+
+            assert!(saw_marker, "{label}: worker never wrote started marker");
+            assert_eq!(revoked_count, 1, "{label}: revoke must kill live child");
+            let refusal = srv_res.err().expect("serve must refuse on revoke");
+            assert_eq!(
+                refusal.word, CHILD_REVOKED,
+                "{label}: expected CHILD_REVOKED, got {refusal:?}"
+            );
+            assert!(dir_entries(run_root.path()).is_empty());
+        }
+
+        // (c3) Concurrent revoke racing with `serve` right across `ready\n` and
+        // `verify_socket_and_connect` -> any refusal MUST be CHILD_REVOKED (never
+        // CHILD_NOT_STARTED or CHILD_OUT_OF_BUDGET), and any returned lease must immediately
+        // report CHILD_REVOKED.
+        for (idx, delay_ms) in [0u64, 1, 2].into_iter().enumerate() {
+            let run_root = tempfile::tempdir_in("/tmp").expect("run root");
+            let g = grant(&format!("serve-ready-connect-race-{idx}"));
+            let spec = NativeLaunchSpec {
+                build: build.hash,
+                grant: g,
+                budget: default_budget(),
+                pages: 1,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: Some(run_root.path().to_path_buf()),
+            };
+            let finished = Arc::new(AtomicBool::new(false));
+            let (srv_res, (saw_marker, revoked_count)) = std::thread::scope(|scope| {
+                let sup = Arc::clone(&supervisor);
+                let fin = Arc::clone(&finished);
+                let root = run_root.path();
+                let revoker = scope.spawn(move || {
+                    let saw = wait_for_marker(root, "pre-ready", &fin, Duration::from_secs(8));
+                    if saw && delay_ms > 0 {
+                        std::thread::sleep(Duration::from_millis(delay_ms));
+                    }
+                    (saw, sup.revoke(&g))
+                });
+                let res = supervisor.serve(&spec, &pins, b"ready-then-sleep");
+                finished.store(true, Ordering::SeqCst);
+                let rev = revoker.join().expect("join revoker");
+                (res, rev)
+            });
+
+            match srv_res {
+                Ok(mut lease) => {
+                    assert_eq!(revoked_count, 1);
+                    assert_eq!(
+                        lease.recv_frame(Duration::from_secs(2)).unwrap_err().word,
+                        CHILD_REVOKED
+                    );
+                    drop(lease);
+                }
+                Err(refusal) => {
+                    assert!(
+                        saw_marker || revoked_count == 0,
+                        "unexpected failure without marker"
+                    );
+                    assert_eq!(
+                        refusal.word, CHILD_REVOKED,
+                        "serve ready/connect race (iter {idx}) must return CHILD_REVOKED, got {refusal:?}"
+                    );
+                }
+            }
+            assert!(dir_entries(run_root.path()).is_empty());
+        }
+    }
 }
