@@ -20,10 +20,10 @@ pub(super) fn release(
     let (_, kept) = read_visible_kept(cx, view, core, id)
         .ok_or_else(|| unavailable("keepsake is unavailable at this place"))?;
     // The Gate proves standing and power. The person's own row can be outside this place.
-    if parent_only && !kept.parents.contains(&caller.id) {
+    if parent_only && kept.parent(caller.id).is_none() {
         return Err(not_parent("caller is not a named parent of this keepsake"));
     }
-    let bytes = read_kept_bytes(cx, view, core, id)?;
+    let bytes = file_bytes(view, core, &kept_key(id), &kept.root.file)?;
     let taken = CopyTaken {
         who: caller.id,
         at: cx.at,

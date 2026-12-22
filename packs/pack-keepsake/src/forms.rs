@@ -165,13 +165,14 @@ pub struct Made {
 #[serde(deny_unknown_fields)]
 pub struct Summary {
     pub id: Id,
-    pub name: String,
+    pub name: Option<String>,
     pub parents: Vec<Id>,
     pub place: Place,
     pub date: Moment,
-    pub made: Made,
+    pub made: Option<Made>,
     pub size: u64,
     pub state: SummaryState,
+    pub parent_count: u64,
 }
 
 /// Output of `keepsake.list`.
@@ -209,7 +210,7 @@ pub struct ReadReply {
     #[serde(with = "plain_hash")]
     pub corpus_hash: BlobHash,
     pub items: u64,
-    pub keeper: Id,
+    pub keeper: Option<Id>,
     pub proposed_at: Moment,
     pub kept_at: Option<Moment>,
     pub file: FileMeta,

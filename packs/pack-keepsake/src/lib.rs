@@ -23,7 +23,10 @@ pub const PARENTS_YES_REQUIRED: Name = Name::new("keepsake.parents_yes_required"
 /// Live risky vault setting blocking the named-parent route to file copies.
 pub const NO_PARENT_COPY: Name = Name::new("keepsake.no_parent_copy");
 
-/// Declared table kinds (private `Shape::Table`).
+/// Risky vault setting frozen when the file becomes a kept model.
+pub const PARENT_ERASE_TAKES_IT: Name = Name::new("keepsake.parent_erase_takes_it");
+
+/// Declared table kinds (`Shape::Table`).
 pub mod kinds {
     use core_pack_api::base::register::Name;
 
@@ -31,7 +34,7 @@ pub mod kinds {
     pub const DRAFT: Name = Name::new("keepsake.draft");
     /// Travelling immutable kept records written once at an absent id.
     pub const KEPT: Name = Name::new("keepsake.kept");
-    /// Travelling post-keep decisions, one per act.
+    /// Travelling participant links and subsequent decisions, one per act.
     pub const DECISION: Name = Name::new("keepsake.decision");
     /// Travelling Gate receipts, one per answered copy act.
     pub const COPY_RECORD: Name = Name::new("keepsake.copy_record");
@@ -96,7 +99,7 @@ mod unit_tests {
     use core_pack_api::decls::grant::roles;
     use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value as SettingValue};
     use core_pack_api::rows::scope::{Moment, Place};
-    use core_pack_api::rows::store::{BlobHash, Shape};
+    use core_pack_api::rows::store::{BlobHash, ReaderRule, Shape};
     use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom};
     use host_node::forms::Forms;
     use proptest::prelude::*;
@@ -198,7 +201,18 @@ mod unit_tests {
                 .iter()
                 .all(|p| !p.powers.contains(&verbs::COPY))
         );
-        assert_eq!(decl.keys.len(), 2);
+        assert_eq!(decl.keys.len(), 3);
+        assert!(
+            decl.keys.contains(
+                &KeyDecl::new(
+                    PARENT_ERASE_TAKES_IT,
+                    SettingValue::Bool(false),
+                    SettingValue::Bool(true),
+                    CompareRule::TrueIsStricter,
+                )
+                .risky()
+            )
+        );
         assert!(
             decl.keys.contains(
                 &KeyDecl::new(
@@ -218,6 +232,8 @@ mod unit_tests {
             .expect("keepsake.draft");
         assert_eq!(draft.shape, Shape::Table);
         assert!(!draft.travels());
+        assert!(draft.readers.is_undeclared());
+        assert!(draft.goes_with.contains(&kinds::PERSON));
 
         let kept = decl
             .kinds
@@ -226,6 +242,8 @@ mod unit_tests {
             .expect("keepsake.kept");
         assert_eq!(kept.shape, Shape::Table);
         assert!(kept.travels());
+        assert_eq!(kept.readers, ReaderRule::AnyoneInThePlace);
+        assert!(kept.goes_with.is_empty());
         assert!(kept.erased_with.contains(&kinds::DECISION));
         let decision = decl
             .kinds
@@ -235,6 +253,7 @@ mod unit_tests {
         assert_eq!(decision.shape, Shape::Table);
         assert_eq!(decision.table, kinds::DECISION);
         assert!(decision.travels());
+        assert!(decision.readers.is_undeclared());
         let log = decl
             .kinds
             .iter()
@@ -268,7 +287,7 @@ mod unit_tests {
             .expect("valid {}");
         assert_eq!(
             postcard::from_bytes::<PlaceArgs>(&list_in),
-            Ok(PlaceArgs {})
+            Ok(PlaceArgs::default())
         );
         assert!(
             forms
@@ -369,13 +388,14 @@ mod unit_tests {
 
         let summary = Summary {
             id,
-            name: "Winter Keepsake".into(),
+            name: Some("Winter Keepsake".into()),
             parents: vec![p1],
             place,
             date: Moment(100),
-            made: Made { outside: keeper },
+            made: Some(Made { outside: keeper }),
             size: 15,
             state: SummaryState::Proposed,
+            parent_count: 1,
         };
         let list_out = forms
             .rpc_result_value(
@@ -396,7 +416,7 @@ mod unit_tests {
             summary,
             corpus_hash,
             items: 42,
-            keeper,
+            keeper: Some(keeper),
             proposed_at: Moment(100),
             kept_at: None,
             file: FileMeta {
@@ -424,6 +444,9 @@ mod unit_tests {
         assert!(read_out.get("bytes").is_none());
 
         let mut record = read_reply;
+        assert_eq!(read_out["summary"]["parent_count"], 1);
+        assert_eq!(read_out["summary"].as_object().unwrap().len(), 9);
+        assert_eq!(read_out.as_object().unwrap().len(), 12);
         record.summary.state = SummaryState::Kept;
         record.kept_at = Some(record.summary.date);
         record.settings_at_keep = Some(Default::default());
@@ -439,6 +462,20 @@ mod unit_tests {
             assert_eq!(output["bytes"], json!(copy.bytes));
             assert_eq!(serde_json::from_value::<CopyReply>(output).unwrap(), copy);
         }
+        let mut missing = copy.record;
+        missing.summary.name = None;
+        missing.summary.made = None;
+        missing.keeper = None;
+        let output = forms
+            .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&missing).unwrap())
+            .expect("read without keeper");
+        for path in ["/keeper", "/summary/name", "/summary/made"] {
+            assert_eq!(output.pointer(path), Some(&Value::Null));
+        }
+        assert_eq!(
+            serde_json::from_value::<ReadReply>(output).unwrap(),
+            missing
+        );
 
         for (state, expected) in [
             (ReplyState::Proposed, "proposed"),

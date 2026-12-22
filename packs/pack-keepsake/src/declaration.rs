@@ -2,13 +2,14 @@
 
 use crate::forms::names as form_names;
 use crate::{
-    NO_PARENT_COPY, PACK, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, effects, kinds, verbs, words,
+    NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, effects,
+    kinds, verbs, words,
 };
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::rows::store::{KindDecl, Shape};
+use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
 };
@@ -26,7 +27,7 @@ pub(crate) fn kind_draft() -> KindDecl {
 
 pub(crate) fn kind_kept() -> KindDecl {
     let mut kept =
-        KindDecl::new(kinds::KEPT, kinds::KEPT, Shape::Table).goes_with(&[kinds::PERSON]);
+        KindDecl::new(kinds::KEPT, kinds::KEPT, Shape::Table).read_by(ReaderRule::AnyoneInThePlace);
     kept.erased_with = vec![kinds::DECISION];
     kept
 }
@@ -55,6 +56,13 @@ pub fn declaration() -> Declaration {
         .risky(),
         KeyDecl::new(
             NO_PARENT_COPY,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+        KeyDecl::new(
+            PARENT_ERASE_TAKES_IT,
             Value::Bool(false),
             Value::Bool(true),
             CompareRule::TrueIsStricter,

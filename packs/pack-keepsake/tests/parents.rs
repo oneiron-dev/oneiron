@@ -28,7 +28,10 @@ use pack_keepsake::forms::{
     DecisionArgs, ListReply, Made, PlaceArgs, ProposalArgs, ProposalFile, ReadReply, Reply,
     ReplyState, SummaryState, WhichArgs,
 };
-use pack_keepsake::{PARENTS_YES_REQUIRED, body, declaration, kinds, verbs, words};
+use pack_keepsake::{
+    NO_PARENT_COPY, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, body, declaration, kinds, verbs,
+    words,
+};
 use proofs_host::{Build, Vault, calling_pack, decode, done, host_account};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -64,6 +67,19 @@ fn open_vault() -> Vault {
     vault.never_ask_for_reversible_work();
     require_yes(&mut vault);
     vault
+}
+
+fn erase_takes_model(vault: &mut Vault) {
+    let set = vault.set(None, PARENT_ERASE_TAKES_IT, Value::Bool(true));
+    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
+}
+
+fn kept_settings() -> BTreeMap<Name, Value> {
+    BTreeMap::from([
+        (PARENTS_YES_REQUIRED, Value::Bool(true)),
+        (PARENT_ERASE_TAKES_IT, Value::Bool(false)),
+        (NO_PARENT_COPY, Value::Bool(false)),
+    ])
 }
 
 fn blob_uses_closed(vault: &mut Vault, hash: &BlobHash) -> u64 {
@@ -102,8 +118,9 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
     let read_before: ReadReply = vault.owner(verbs::READ, &WhichArgs { id: proposed.id }, home());
     assert_eq!(read_before.summary.state, SummaryState::Proposed);
     assert_eq!(read_before.summary.date, read_before.proposed_at);
-    assert_eq!(read_before.summary.made, Made { outside: owner });
-    assert_eq!(read_before.keeper, owner);
+    assert_eq!(read_before.summary.made, Some(Made { outside: owner }));
+    assert_eq!(read_before.keeper, Some(owner));
+    assert_eq!(read_before.summary.parent_count, 1);
     assert_eq!(read_before.kept_at, None);
     assert!(read_before.agreed.is_empty());
     assert_eq!(read_before.words, "");
@@ -113,7 +130,7 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
     assert_eq!(read_before.file.hash, expected_hash);
     assert_eq!(read_before.file.size, bytes.len() as u64);
 
-    let list_before: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, home());
+    let list_before: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), home());
     assert_eq!(list_before.items.len(), 1);
     assert_eq!(list_before.items[0].id, proposed.id);
     assert_eq!(list_before.items[0].state, SummaryState::Proposed);
@@ -135,10 +152,7 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
     assert_eq!(read_after.kept_at, Some(read_after.summary.date));
     assert_eq!(read_after.agreed, vec![owner]);
     assert_eq!(read_after.words, "Keep it.");
-    assert_eq!(
-        read_after.settings_at_keep,
-        Some(BTreeMap::from([(PARENTS_YES_REQUIRED, Value::Bool(true))]))
-    );
+    assert_eq!(read_after.settings_at_keep, Some(kept_settings()));
 
     // Voting yes or no on an already-kept model fails `keepsake.unavailable`.
     let vote_kept = refusal_of(vault.owner_answer(
@@ -155,7 +169,7 @@ fn sole_parent_requires_explicit_yes_and_reopen_preserves_kept_model() {
 
     // Reopen persistence: kept record and its blob survive close + reopen.
     vault.reopen();
-    let list_reopened: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, home());
+    let list_reopened: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), home());
     assert_eq!(list_reopened.items.len(), 1);
     assert_eq!(list_reopened.items[0].state, SummaryState::Kept);
     let read_reopened: ReadReply = vault.owner(verbs::READ, &WhichArgs { id: proposed.id }, home());
@@ -390,7 +404,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
         actor: Holder::person(bob.person),
         for_whom: Holder::person(bob.person),
         place: home(),
-        settings: BTreeMap::from([(PARENTS_YES_REQUIRED, Value::Bool(true))]),
+        settings: kept_settings(),
         at: Moment(vault.now() + 10),
         act: test_id("stale-bob-act"),
         scope: ScopeValue::nothing(bob.person.0, Moment(vault.now() + 10)),
@@ -402,7 +416,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
         },
         blob_bytes: bytes.clone(),
         sources: SourcesSeen {
-            shown: 2,
+            shown: 3,
             withheld: 0,
             gone: 0,
         },
@@ -445,7 +459,7 @@ fn no_after_prior_yes_ends_draft_and_releases_blob_and_stale_vote_races_fail() {
     assert_eq!(ended.state, ReplyState::Ended);
 
     // `ended` is never listed; `read` and subsequent `yes` return `keepsake.unavailable`.
-    let list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, home());
+    let list: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), home());
     assert!(list.items.is_empty());
     assert_eq!(
         refusal_of(vault.owner_answer(verbs::READ, &WhichArgs { id: proposed.id }, home())).word,
@@ -674,7 +688,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
     }
 
     // Trailing postcard bytes on input form rejected `keepsake.invalid`.
-    let mut trailing = postcard::to_allocvec(&PlaceArgs {}).unwrap();
+    let mut trailing = postcard::to_allocvec(&PlaceArgs::default()).unwrap();
     trailing.push(0xAA);
     let trail_refusal = refusal_of(vault.owner_frame(
         verbs::LIST,
@@ -798,177 +812,228 @@ fn missing_hidden_or_departed_parent_fails_closed_without_leaking_which_parent()
 
 #[test]
 fn departure_keeps_model_while_parent_erase_with_pack_off_purges_and_preserves_shared_blob() {
-    let mut vault = open_vault();
-    let alice = vault.let_in("Alice", Some(home()));
-    let bob = vault.let_in("Bob", Some(home()));
-    let carol = vault.let_in("Carol", Some(home()));
+    for takes_model in [true, false] {
+        let mut vault = open_vault();
+        if takes_model {
+            erase_takes_model(&mut vault);
+        }
+        let alice = vault.let_in("Alice", Some(home()));
+        let bob = vault.let_in("Bob", Some(home()));
+        let carol = vault.let_in("Carol", Some(home()));
 
-    let shared_bytes = gguf_v3(b"shared-weights-across-two-keepsakes");
-    let unshared_bytes = gguf_v3(b"unshared-weights-only-alice");
-    let shared_hash = BlobHash::of(&shared_bytes);
-    let unshared_hash = BlobHash::of(&unshared_bytes);
+        let shared_bytes = gguf_v3(b"shared-weights-across-two-keepsakes");
+        let unshared_bytes = gguf_v3(b"unshared-weights-only-alice");
+        let shared_hash = BlobHash::of(&shared_bytes);
+        let unshared_hash = BlobHash::of(&unshared_bytes);
 
-    // 1. Keep k_unshared (sole parent: Alice).
-    let k_unshared: Reply = vault.owner(
-        verbs::PROPOSE,
-        &proposal("Alice Only", vec![alice.person.0], unshared_bytes.clone()),
-        home(),
-    );
-    let _: Reply = decode(
-        &done(
-            vault.call_as(
-                &alice.key,
-                verbs::YES,
-                &DecisionArgs {
-                    id: k_unshared.id,
-                    words: "Keep it.".into(),
-                },
-                home(),
+        // 1. Keep k_unshared (sole parent: Alice).
+        let k_unshared: Reply = vault.owner(
+            verbs::PROPOSE,
+            &proposal("Alice Only", vec![alice.person.0], unshared_bytes.clone()),
+            home(),
+        );
+        let _: Reply = decode(
+            &done(
+                vault.call_as(
+                    &alice.key,
+                    verbs::YES,
+                    &DecisionArgs {
+                        id: k_unshared.id,
+                        words: "Keep it.".into(),
+                    },
+                    home(),
+                ),
+                &verbs::YES,
+            )
+            .0,
+        );
+
+        // 2. Keep k_shared_1 (parents: Alice, Bob) and k_shared_2 (parents: Bob, Carol) with identical bytes.
+        let k_shared_1: Reply = vault.owner(
+            verbs::PROPOSE,
+            &proposal(
+                "Alice And Bob",
+                vec![alice.person.0, bob.person.0],
+                shared_bytes.clone(),
             ),
-            &verbs::YES,
-        )
-        .0,
-    );
-
-    // 2. Keep k_shared_1 (parents: Alice, Bob) and k_shared_2 (parents: Bob, Carol) with identical bytes.
-    let k_shared_1: Reply = vault.owner(
-        verbs::PROPOSE,
-        &proposal(
-            "Alice And Bob",
-            vec![alice.person.0, bob.person.0],
-            shared_bytes.clone(),
-        ),
-        home(),
-    );
-    for key in [&alice.key, &bob.key] {
-        let _: Reply = decode(
-            &done(
-                vault.call_as(
-                    key,
-                    verbs::YES,
-                    &DecisionArgs {
-                        id: k_shared_1.id,
-                        words: "Keep it.".into(),
-                    },
-                    home(),
-                ),
-                &verbs::YES,
-            )
-            .0,
+            home(),
         );
-    }
+        for key in [&alice.key, &bob.key] {
+            let _: Reply = decode(
+                &done(
+                    vault.call_as(
+                        key,
+                        verbs::YES,
+                        &DecisionArgs {
+                            id: k_shared_1.id,
+                            words: "Keep it.".into(),
+                        },
+                        home(),
+                    ),
+                    &verbs::YES,
+                )
+                .0,
+            );
+        }
 
-    let k_shared_2: Reply = vault.owner(
-        verbs::PROPOSE,
-        &proposal(
-            "Bob And Carol",
-            vec![bob.person.0, carol.person.0],
-            shared_bytes.clone(),
-        ),
-        home(),
-    );
-    for key in [&bob.key, &carol.key] {
-        let _: Reply = decode(
-            &done(
-                vault.call_as(
-                    key,
-                    verbs::YES,
-                    &DecisionArgs {
-                        id: k_shared_2.id,
-                        words: "Keep it.".into(),
-                    },
-                    home(),
-                ),
-                &verbs::YES,
-            )
-            .0,
+        let k_shared_2: Reply = vault.owner(
+            verbs::PROPOSE,
+            &proposal(
+                "Bob And Carol",
+                vec![bob.person.0, carol.person.0],
+                shared_bytes.clone(),
+            ),
+            home(),
         );
+        for key in [&bob.key, &carol.key] {
+            let _: Reply = decode(
+                &done(
+                    vault.call_as(
+                        key,
+                        verbs::YES,
+                        &DecisionArgs {
+                            id: k_shared_2.id,
+                            words: "Keep it.".into(),
+                        },
+                        home(),
+                    ),
+                    &verbs::YES,
+                )
+                .0,
+            );
+        }
+
+        assert_eq!(blob_uses_closed(&mut vault, &unshared_hash), 1);
+        assert_eq!(blob_uses_closed(&mut vault, &shared_hash), 2);
+
+        // Ordinary departure (putting Bob out without erasing him) leaves ALL kept models intact.
+        let bob_leaves = vault.owner_answer(
+            people_verbs::PUT_OUT,
+            &PutOutArgs {
+                person: bob.person,
+                how: PutOutHow::Remove,
+            },
+            home(),
+        );
+        vault.done_or_confirmed(bob_leaves, &people_verbs::PUT_OUT);
+        let bob_entity = vault
+            .host()
+            .gate()
+            .store_snapshot()
+            .get(&RowKey::by_id(TABLE_ENTITY, bob.person.0))
+            .expect("departed parent row still stands")
+            .read::<core_pack_api::rows::memory::EntityBody>()
+            .expect("person body");
+        assert_eq!(
+            bob_entity.fields.get("standing").map(String::as_str),
+            Some("out")
+        );
+
+        let list_after_leave: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), home());
+        assert_eq!(list_after_leave.items.len(), 3);
+        assert_eq!(blob_uses_closed(&mut vault, &shared_hash), 2);
+
+        // Switch `keepsake` pack OFF, then erase Alice.
+        let switch_off = Name::new("pack.switch_off");
+        done(
+            vault.owner_answer(switch_off.clone(), &pack_keepsake::PACK, home()),
+            &switch_off,
+        );
+
+        vault.erase(&RowKey::by_id(TABLE_ENTITY, alice.person.0), home());
+
+        if takes_model {
+            // With pack OFF: Alice's keepsakes (k_unshared, k_shared_1) are purged;
+            // unshared blob is deleted, while shared blob stays for k_shared_2 (1 use left)!
+            let rows_after_alice = vault.stored_rows();
+            assert_eq!(blob_uses_closed(&mut vault, &unshared_hash), 0);
+            assert_eq!(blob_uses_closed(&mut vault, &shared_hash), 1);
+            assert!(
+                !rows_after_alice
+                    .iter()
+                    .any(|(k, _)| *k == kept_key(k_unshared.id))
+            );
+            assert!(
+                !rows_after_alice
+                    .iter()
+                    .any(|(k, _)| *k == kept_key(k_shared_1.id))
+            );
+            assert!(
+                rows_after_alice
+                    .iter()
+                    .any(|(k, _)| *k == kept_key(k_shared_2.id))
+            );
+            assert!(
+                vault
+                    .large_bytes_holding(b"unshared-weights-only-alice")
+                    .is_empty()
+            );
+            assert_eq!(
+                vault
+                    .large_bytes_holding(b"shared-weights-across-two-keepsakes")
+                    .len(),
+                1
+            );
+
+            // Reopen and erase Carol (still with pack OFF): last use of shared blob goes and file leaves disk.
+            vault.reopen();
+            vault.erase(&RowKey::by_id(TABLE_ENTITY, carol.person.0), home());
+
+            let rows_after_carol = vault.stored_rows();
+            assert_eq!(blob_uses_closed(&mut vault, &shared_hash), 0);
+            assert!(
+                !rows_after_carol
+                    .iter()
+                    .any(|(k, _)| *k == kept_key(k_shared_2.id))
+            );
+            assert!(
+                vault
+                    .large_bytes_holding(b"shared-weights-across-two-keepsakes")
+                    .is_empty()
+            );
+        } else {
+            let check_files = |vault: &mut Vault| {
+                let snap = vault.host().gate().store_snapshot();
+                for kept in [&k_unshared, &k_shared_1, &k_shared_2] {
+                    assert!(snap.get(&kept_key(kept.id)).is_some());
+                }
+                assert_eq!(blob_uses_closed(vault, &unshared_hash), 1);
+                assert_eq!(blob_uses_closed(vault, &shared_hash), 2);
+                assert_eq!(
+                    blob_bytes_closed(vault, &unshared_hash),
+                    Some(unshared_bytes.clone())
+                );
+                assert_eq!(
+                    blob_bytes_closed(vault, &shared_hash),
+                    Some(shared_bytes.clone())
+                );
+                assert_eq!(vault.large_bytes_holding(&unshared_bytes).len(), 1);
+                assert_eq!(vault.large_bytes_holding(&shared_bytes).len(), 1);
+            };
+            check_files(&mut vault);
+            vault.reopen();
+            vault.erase(&RowKey::by_id(TABLE_ENTITY, carol.person.0), home());
+            check_files(&mut vault);
+            vault.reopen();
+            let on = Name::new("pack.switch_on");
+            done(
+                vault.owner_answer(on.clone(), &pack_keepsake::PACK, home()),
+                &on,
+            );
+            let lone: ReadReply =
+                vault.owner(verbs::READ, &WhichArgs { id: k_unshared.id }, home());
+            assert_eq!(lone.summary.parent_count, 1);
+            assert!(lone.summary.parents.is_empty());
+            assert!(lone.decisions.is_empty());
+            for id in [k_shared_1.id, k_shared_2.id] {
+                let shared: ReadReply = vault.owner(verbs::READ, &WhichArgs { id }, home());
+                assert_eq!(shared.summary.parent_count, 2);
+                assert_eq!(shared.summary.parents, [bob.person.0]);
+                assert_eq!(shared.agreed, [bob.person.0]);
+                assert_eq!(shared.decisions.len(), 1);
+            }
+        }
     }
-
-    assert_eq!(blob_uses_closed(&mut vault, &unshared_hash), 1);
-    assert_eq!(blob_uses_closed(&mut vault, &shared_hash), 2);
-
-    // Ordinary departure (putting Bob out without erasing him) leaves ALL kept models intact.
-    let bob_leaves = vault.owner_answer(
-        people_verbs::PUT_OUT,
-        &PutOutArgs {
-            person: bob.person,
-            how: PutOutHow::Remove,
-        },
-        home(),
-    );
-    vault.done_or_confirmed(bob_leaves, &people_verbs::PUT_OUT);
-    let bob_entity = vault
-        .host()
-        .gate()
-        .store_snapshot()
-        .get(&RowKey::by_id(TABLE_ENTITY, bob.person.0))
-        .expect("departed parent row still stands")
-        .read::<core_pack_api::rows::memory::EntityBody>()
-        .expect("person body");
-    assert_eq!(
-        bob_entity.fields.get("standing").map(String::as_str),
-        Some("out")
-    );
-
-    let list_after_leave: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, home());
-    assert_eq!(list_after_leave.items.len(), 3);
-    assert_eq!(blob_uses_closed(&mut vault, &shared_hash), 2);
-
-    // Switch `keepsake` pack OFF, then erase Alice.
-    let switch_off = Name::new("pack.switch_off");
-    done(
-        vault.owner_answer(switch_off.clone(), &pack_keepsake::PACK, home()),
-        &switch_off,
-    );
-
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, alice.person.0), home());
-
-    // With pack OFF: Alice's keepsakes (k_unshared, k_shared_1) are purged;
-    // unshared blob is deleted, while shared blob stays for k_shared_2 (1 use left)!
-    let rows_after_alice = vault.stored_rows();
-    assert!(
-        !rows_after_alice
-            .iter()
-            .any(|(k, _)| *k == kept_key(k_unshared.id))
-    );
-    assert!(
-        !rows_after_alice
-            .iter()
-            .any(|(k, _)| *k == kept_key(k_shared_1.id))
-    );
-    assert!(
-        rows_after_alice
-            .iter()
-            .any(|(k, _)| *k == kept_key(k_shared_2.id))
-    );
-    assert!(
-        vault
-            .large_bytes_holding(b"unshared-weights-only-alice")
-            .is_empty()
-    );
-    assert_eq!(
-        vault
-            .large_bytes_holding(b"shared-weights-across-two-keepsakes")
-            .len(),
-        1
-    );
-
-    // Reopen and erase Carol (still with pack OFF): last use of shared blob goes and file leaves disk.
-    vault.reopen();
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, carol.person.0), home());
-
-    let rows_after_carol = vault.stored_rows();
-    assert!(
-        !rows_after_carol
-            .iter()
-            .any(|(k, _)| *k == kept_key(k_shared_2.id))
-    );
-    assert!(
-        vault
-            .large_bytes_holding(b"shared-weights-across-two-keepsakes")
-            .is_empty()
-    );
 }
 
 #[test]
@@ -1065,6 +1130,12 @@ fn replica_keeps_draft_local_and_carries_kept_with_blob() {
         second_snap.get(&kept_key(proposed.id)).is_some(),
         "keepsake.kept must travel to machine 2"
     );
+    let mut links = proposed.id.to_stored().to_vec();
+    links.extend_from_slice(b"/p/");
+    let here_snap = first.host().gate().store_snapshot();
+    let parts = here_snap.scan(&kinds::DECISION, &links);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(second_snap.scan(&kinds::DECISION, &links), parts);
     assert_eq!(blob_uses_closed(&mut second, &hash), 1);
     assert_eq!(blob_bytes_closed(&mut second, &hash), Some(bytes));
     assert!(
@@ -1078,6 +1149,7 @@ fn replica_keeps_draft_local_and_carries_kept_with_blob() {
 #[test]
 fn custody_read_kept_bytes_enforces_place_sources_and_integrity() {
     let mut vault = open_vault();
+    erase_takes_model(&mut vault);
     let owner = vault.owner_person().0;
     let bytes = gguf_v3(b"verified-custody-helper-bytes");
     let proposed: Reply = vault.owner(
@@ -1166,6 +1238,25 @@ fn custody_read_kept_bytes_enforces_place_sources_and_integrity() {
             .unwrap_err()
             .word,
         words::UNAVAILABLE
+    );
+
+    // A default root needs no sources, even if its last parent link goes away.
+    let mut default_vault = open_vault();
+    let parent = default_vault.let_in("Clover", Some(home()));
+    let draft: Reply = default_vault.owner(
+        verbs::PROPOSE,
+        &proposal("Independent", vec![parent.person.0], bytes.clone()),
+        home(),
+    );
+    done(
+        default_vault.call_as(&parent.key, verbs::YES, &decision(draft.id, "yes"), home()),
+        &verbs::YES,
+    );
+    default_vault.erase(&RowKey::by_id(TABLE_ENTITY, parent.person.0), home());
+    let after = default_vault.host().gate().store_snapshot();
+    assert_eq!(
+        read_kept_bytes(&make_cx(home()), &after, &gone_core, draft.id),
+        Ok(bytes.clone())
     );
 
     // Corrupt blob bytes fail `keepsake.invalid` without leaking bytes.

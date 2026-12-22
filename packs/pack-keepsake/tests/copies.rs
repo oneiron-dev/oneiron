@@ -16,7 +16,7 @@ use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActInput, ReadLogged};
 use core_people::acts::PutOutHow;
 use pack_keepsake::custody::kept_key;
-use pack_keepsake::forms::{CopyReply, CopyTaken, ReadReply, Reply, ReplyState, WhichArgs};
+use pack_keepsake::forms::{CopyReply, CopyTaken, Made, ReadReply, Reply, ReplyState, WhichArgs};
 use pack_keepsake::{NO_PARENT_COPY, body, declaration, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, host_account, refused};
 use support::{decision, gguf_v3, proposal, require_yes};
@@ -82,77 +82,111 @@ fn block_parent_copies(vault: &mut Vault) {
 
 #[test]
 fn parent_and_grantee_receive_whole_pairs_and_only_parent_follows_live_policy() {
-    let mut vault = open();
-    let parent = vault.let_in("Vale", Some(place()));
-    let guest = vault.let_in("Finch", None);
-    vault.give(
-        Holder::person(guest.person),
-        None,
-        &[powers::READ, verbs::COPY],
-        Reach::At(place()),
-    );
-    let which = propose(&mut vault, parent.person.0, ReplyState::Kept);
-    done(
-        vault.call_as(
-            &parent.key,
-            verbs::YES,
-            &decision(which.id, "  yes\n"),
-            place(),
-        ),
-        &verbs::YES,
-    );
-    let mut expected = read(&mut vault, &which);
-    assert_eq!(expected.words, "  yes\n");
-    assert!(expected.copies.is_empty());
-    assert_eq!(log_count(&mut vault), 0);
+    for takes_model in [true, false] {
+        let mut vault = open();
+        if takes_model {
+            let change = vault.set(
+                None,
+                pack_keepsake::PARENT_ERASE_TAKES_IT,
+                Value::Bool(true),
+            );
+            vault.done_or_confirmed(change, &setting::SET);
+        }
+        let parent = vault.let_in("Vale", Some(place()));
+        let guest = vault.let_in("Finch", None);
+        vault.give(
+            Holder::person(guest.person),
+            None,
+            &[powers::READ, verbs::COPY],
+            Reach::At(place()),
+        );
+        let which = propose(&mut vault, parent.person.0, ReplyState::Kept);
+        done(
+            vault.call_as(
+                &parent.key,
+                verbs::YES,
+                &decision(which.id, "  yes\n"),
+                place(),
+            ),
+            &verbs::YES,
+        );
+        let mut expected = read(&mut vault, &which);
+        let owner = vault.owner_person().0;
+        assert_eq!(expected.summary.name.as_deref(), Some("Snowdrop"));
+        assert_eq!(expected.summary.made, Some(Made { outside: owner }));
+        assert_eq!(expected.keeper, Some(owner));
+        assert_eq!(expected.summary.parent_count, 1);
+        assert_eq!(
+            expected.settings_at_keep.as_ref().unwrap()[&NO_PARENT_COPY],
+            Value::Bool(false)
+        );
+        assert_eq!(expected.words, "  yes\n");
+        assert!(expected.copies.is_empty());
+        assert_eq!(log_count(&mut vault), 0);
 
-    let (saved, receipt) = done(
-        vault.call_as(&parent.key, verbs::PARENT_COPY, &which, place()),
-        &verbs::PARENT_COPY,
-    );
-    expected
-        .copies
-        .push(check_log(&mut vault, &which, &receipt, parent.person.0));
-    let first = CopyReply {
-        record: expected.clone(),
-        bytes: file(),
-    };
-    assert_eq!(decode::<CopyReply>(&saved), first);
-    assert_eq!(read(&mut vault, &which), expected);
+        let (saved, receipt) = done(
+            vault.call_as(&parent.key, verbs::PARENT_COPY, &which, place()),
+            &verbs::PARENT_COPY,
+        );
+        expected
+            .copies
+            .push(check_log(&mut vault, &which, &receipt, parent.person.0));
+        let first = CopyReply {
+            record: expected.clone(),
+            bytes: file(),
+        };
+        assert_eq!(decode::<CopyReply>(&saved), first);
+        assert_eq!(read(&mut vault, &which), expected);
 
-    block_parent_copies(&mut vault);
-    let denial = refused(vault.call_as(&parent.key, verbs::PARENT_COPY, &which, place()));
-    assert_eq!(denial.word, words::UNAVAILABLE);
-    assert!(denial.why.contains(NO_PARENT_COPY.as_str()));
-    assert_eq!(read(&mut vault, &which), expected);
-    assert_eq!(log_count(&mut vault), 1);
+        block_parent_copies(&mut vault);
+        let denial = refused(vault.call_as(&parent.key, verbs::PARENT_COPY, &which, place()));
+        assert_eq!(denial.word, words::UNAVAILABLE);
+        assert!(denial.why.contains(NO_PARENT_COPY.as_str()));
+        assert_eq!(read(&mut vault, &which), expected);
+        assert_eq!(log_count(&mut vault), 1);
 
-    let (output, receipt) = done(
-        vault.call_as(&guest.key, verbs::COPY, &which, place()),
-        &verbs::COPY,
-    );
-    expected
-        .copies
-        .push(check_log(&mut vault, &which, &receipt, guest.person.0));
-    let second: CopyReply = decode(&output);
-    assert_eq!(second.record, expected);
-    assert_eq!(second.bytes, file());
-    assert_eq!(log_count(&mut vault), 2);
-    vault.close();
-    assert_eq!(
-        vault.machine.closed_store().blob_uses(&expected.file.hash),
-        1
-    );
-    vault.reopen();
-    assert_eq!(read(&mut vault, &which), expected);
+        let (output, receipt) = done(
+            vault.call_as(&guest.key, verbs::COPY, &which, place()),
+            &verbs::COPY,
+        );
+        expected
+            .copies
+            .push(check_log(&mut vault, &which, &receipt, guest.person.0));
+        let second: CopyReply = decode(&output);
+        assert_eq!(second.record, expected);
+        assert_eq!(second.bytes, file());
+        assert_eq!(log_count(&mut vault), 2);
+        vault.close();
+        assert_eq!(
+            vault.machine.closed_store().blob_uses(&expected.file.hash),
+            1
+        );
+        vault.reopen();
+        assert_eq!(read(&mut vault, &which), expected);
 
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, parent.person.0), place());
-    vault.close();
-    let store = vault.machine.closed_store();
-    assert!(store.snapshot().get(&kept_key(which.id)).is_none());
-    assert!(store.blob(&expected.file.hash).unwrap().is_none());
-    assert_eq!(decode::<CopyReply>(&saved), first);
-    assert_eq!(decode::<CopyReply>(&output), second);
+        vault.erase(&RowKey::by_id(TABLE_ENTITY, parent.person.0), place());
+        if !takes_model {
+            let (output_after, _) = done(
+                vault.call_as(&guest.key, verbs::COPY, &which, place()),
+                &verbs::COPY,
+            );
+            let after: CopyReply = decode(&output_after);
+            assert_eq!(after.bytes, file());
+            assert_eq!(after.record, read(&mut vault, &which));
+            assert!(after.record.summary.parents.is_empty());
+            assert!(after.record.decisions.is_empty());
+            assert_eq!(after.record.summary.parent_count, 1);
+            assert_eq!(after.record.summary.name, expected.summary.name);
+            assert_eq!(after.record.copies.len(), 3);
+            vault.erase(&kept_key(which.id), place());
+        }
+        vault.close();
+        let store = vault.machine.closed_store();
+        assert!(store.snapshot().get(&kept_key(which.id)).is_none());
+        assert!(store.blob(&expected.file.hash).unwrap().is_none());
+        assert_eq!(decode::<CopyReply>(&saved), first);
+        assert_eq!(decode::<CopyReply>(&output), second);
+    }
 }
 
 #[test]

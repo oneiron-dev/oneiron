@@ -136,7 +136,7 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
 
     // `keepsake.list` at `home` returns ONLY `home`'s entries (sorted by id ascending),
     // never enumerating child `project` or `room_at` places.
-    let home_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, home());
+    let home_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), home());
     let mut expected_home_ids = vec![home_kept_prop.id, home_draft.id];
     expected_home_ids.sort();
     let got_home_ids: Vec<Id> = home_list.items.iter().map(|s| s.id).collect();
@@ -144,13 +144,13 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
     assert!(home_list.items.iter().all(|s| s.place == home()));
 
     // `keepsake.list` at `project` sees ONLY `proj_draft`.
-    let proj_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, project);
+    let proj_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), project);
     assert_eq!(proj_list.items.len(), 1);
     assert_eq!(proj_list.items[0].id, proj_draft.id);
     assert_eq!(proj_list.items[0].place, project);
 
     // `keepsake.list` at `room_at` sees ONLY `room_kept_prop`.
-    let room_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs {}, room_at);
+    let room_list: ListReply = vault.owner(verbs::LIST, &PlaceArgs::default(), room_at);
     assert_eq!(room_list.items.len(), 1);
     assert_eq!(room_list.items[0].id, room_kept_prop.id);
     assert_eq!(room_list.items[0].place, room_at);
@@ -205,7 +205,7 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
     // `whole_world` (withheld-but-standing, not gone), so `room_only` CAN list and read at `room_at`.
     let member_room_list: ListReply = decode(
         &done(
-            vault.call_as(&room_only.key, verbs::LIST, &PlaceArgs {}, room_at),
+            vault.call_as(&room_only.key, verbs::LIST, &PlaceArgs::default(), room_at),
             &verbs::LIST,
         )
         .0,
@@ -229,14 +229,86 @@ fn exact_place_isolation_across_home_project_and_room_and_withheld_parent_reads(
         .0,
     );
     assert_eq!(member_room_read.summary.id, room_kept_prop.id);
+    assert_eq!(member_room_read.summary.parents, [owner]);
+    assert_eq!(member_room_read.summary.parent_count, 1);
+    assert_eq!(member_room_read.keeper, Some(owner));
     assert_eq!(member_room_read.words, " Here is my answer. ");
 
     // Narrower Grant refused outside its place: `room_only` cannot read or list at `home` or `project`.
     for outside_place in [home(), project] {
-        let r =
-            refusal_of(vault.call_as(&room_only.key, verbs::LIST, &PlaceArgs {}, outside_place));
+        let r = refusal_of(vault.call_as(
+            &room_only.key,
+            verbs::LIST,
+            &PlaceArgs::default(),
+            outside_place,
+        ));
         assert_ne!(r.word, words::INVALID);
     }
+}
+
+#[test]
+fn room_history_limits_even_a_source_free_kept_model() {
+    let (mut vault, _, room, room_id) = open_vault();
+    let owner = vault.owner_person().0;
+    let draft: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal("Earlier", vec![owner], gguf_v3(b"earlier file")),
+        room,
+    );
+    let kept: Reply = vault.owner(verbs::YES, &decision(draft.id, "earlier yes"), room);
+    let which = WhichArgs { id: kept.id };
+    // Grant the verb alone. A Member grant also gives independent, full read sight.
+    let late = vault.let_in("Juniper", None);
+    vault.give(
+        Holder::person(late.person),
+        None,
+        &[verbs::READ],
+        Reach::At(room),
+    );
+    let added = scope_move(
+        &mut vault,
+        room,
+        scope::ADD_TO_ROOM,
+        &RoomAdd {
+            room: room_id,
+            who: late.person.0,
+            history: History::FromNow,
+            role: None,
+        },
+    );
+    vault.done_or_confirmed(added, &scope::ADD_TO_ROOM);
+    let next: Reply = vault.owner(
+        verbs::PROPOSE,
+        &proposal("Later", vec![owner], gguf_v3(b"later file")),
+        room,
+    );
+    let _: Reply = vault.owner(verbs::YES, &decision(next.id, "later yes"), room);
+    let listed: ListReply = decode(
+        &done(
+            vault.call_as(&late.key, verbs::LIST, &PlaceArgs::default(), room),
+            &verbs::LIST,
+        )
+        .0,
+    );
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.items[0].id, next.id);
+    let read: ReadReply = decode(
+        &done(
+            vault.call_as(&late.key, verbs::READ, &WhichArgs { id: next.id }, room),
+            &verbs::READ,
+        )
+        .0,
+    );
+    assert_eq!(read.summary, listed.items[0]);
+    assert_eq!(read.words, "later yes");
+    for verb in [verbs::READ, verbs::PARENT_COPY] {
+        assert_eq!(
+            refusal_of(vault.call_as(&late.key, verb, &which, room)).word,
+            words::UNAVAILABLE
+        );
+    }
+    let earlier: ReadReply = vault.owner(verbs::READ, &which, room);
+    assert_eq!(earlier.words, "earlier yes");
 }
 
 #[test]
@@ -271,7 +343,12 @@ fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
 
     // Every keepsake verb is refused by the Gate without a Grant covering `room_at`.
     assert!(matches!(
-        vault.call_as(&roster_only.key, verbs::LIST, &PlaceArgs {}, room_at),
+        vault.call_as(
+            &roster_only.key,
+            verbs::LIST,
+            &PlaceArgs::default(),
+            room_at
+        ),
         CallAnswer::Refused { .. }
     ));
     assert!(matches!(
@@ -320,7 +397,7 @@ fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
     // Member CAN list, read, yes, no via the Member preset (`keepsake.read`).
     let listed: ListReply = decode(
         &done(
-            vault.call_as(&member.key, verbs::LIST, &PlaceArgs {}, home()),
+            vault.call_as(&member.key, verbs::LIST, &PlaceArgs::default(), home()),
             &verbs::LIST,
         )
         .0,
@@ -408,6 +485,7 @@ fn no_home_linked_hook_matches_any_keepsake_verb() {
     ];
 
     for decl in &declarations {
+        assert!(!decl.hears.contains(&pack_keepsake::kinds::KEPT));
         for hook in &decl.hooks {
             let selector = match &hook.at {
                 HookAt::Before(verb_selector) | HookAt::After(verb_selector) => verb_selector,

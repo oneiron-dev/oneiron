@@ -19,7 +19,10 @@ use pack_keepsake::custody::{draft_key, kept_key};
 use pack_keepsake::forms::{
     Decision, ListReply, PlaceArgs, ReadReply, Reply, ReplyState, SummaryState, WhichArgs,
 };
-use pack_keepsake::{PARENTS_YES_REQUIRED, body, declaration, kinds, verbs, words};
+use pack_keepsake::{
+    NO_PARENT_COPY, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, body, declaration, kinds, verbs,
+    words,
+};
 use proofs_host::{Build, Vault, decode, done, host_account, refused, setting_key_power};
 use support::{decision, gguf_v3, proposal, require_yes};
 
@@ -66,10 +69,11 @@ fn risky_setting_controls_new_proposals_and_votes_but_does_not_rewrite_history()
     assert!(snap.get(&draft_key(kept.id)).is_none());
     assert!(snap.get(&kept_key(kept.id)).is_some());
     let initial = read(&mut vault, kept.id);
-    let off = Some(SettingsInForce::from([(
-        PARENTS_YES_REQUIRED,
-        Value::Bool(false),
-    )]));
+    let off = Some(SettingsInForce::from([
+        (PARENTS_YES_REQUIRED, Value::Bool(false)),
+        (NO_PARENT_COPY, Value::Bool(false)),
+        (PARENT_ERASE_TAKES_IT, Value::Bool(false)),
+    ]));
     assert_eq!(initial.settings_at_keep, off);
     assert_eq!(initial.kept_at, Some(initial.proposed_at));
     assert!(initial.decisions.is_empty());
@@ -248,7 +252,7 @@ fn replicas_keep_every_act_and_order_simultaneous_reversals_by_stored_act_id() {
     for vault in [&mut first, &mut second] {
         let view = vault.host().gate().store_snapshot();
         assert_eq!(view.get(&kept_key(id)).unwrap().version(), version);
-        assert_eq!(view.scan(&kinds::DECISION, &[]).len(), 4);
+        assert_eq!(view.scan(&kinds::DECISION, &[]).len(), 2 + 4);
         for (act, _) in &expected {
             let mut key = id.to_stored().to_vec();
             key.push(b'/');
@@ -336,47 +340,76 @@ fn kept_votes_require_a_visible_keepsake_a_direct_parent_and_the_exact_form() {
 
 #[test]
 fn departure_does_not_close_votes_and_parent_erase_takes_other_parents_parts_too() {
-    let mut vault = open();
-    let one = vault.let_in("Parker", Some(home()));
-    let two = vault.let_in("Val", Some(home()));
-    let id = propose(&mut vault, vec![one.person.0, two.person.0]).id;
-    let initial = read(&mut vault, id);
-    done(
-        vault.call_as(&one.key, verbs::YES, &decision(id, "yes"), home()),
-        &verbs::YES,
-    );
-    let left = vault.owner_answer(
-        people::PUT_OUT,
-        &PutOutArgs {
-            person: one.person,
-            how: PutOutHow::Remove,
-        },
-        home(),
-    );
-    vault.done_or_confirmed(left, &people::PUT_OUT);
-    assert!(matches!(
-        vault.call_as(&one.key, verbs::NO, &decision(id, ""), home()),
-        CallAnswer::Refused { .. }
-    ));
-    done(
-        vault.call_as(&two.key, verbs::NO, &decision(id, "no"), home()),
-        &verbs::NO,
-    );
-    let after = read(&mut vault, id);
-    assert_eq!(after.decisions.len(), 2);
-    assert_eq!(after.agreed, [one.person.0]);
-    assert_eq!(after.words, "no");
-    assert_eq!(after.kept_at, initial.kept_at);
-    let off = Name::new("pack.switch_off");
-    done(
-        vault.owner_answer(off.clone(), &pack_keepsake::PACK, home()),
-        &off,
-    );
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, one.person.0), home());
-    vault.close();
-    let store = vault.machine.closed_store();
-    assert!(store.snapshot().get(&kept_key(id)).is_none());
-    assert!(store.snapshot().scan(&kinds::DECISION, &[]).is_empty());
-    assert_eq!(store.blob_uses(&initial.file.hash), 0);
-    assert!(store.blob(&initial.file.hash).unwrap().is_none());
+    for takes_model in [true, false] {
+        let mut vault = open();
+        if takes_model {
+            let set = vault.set(None, PARENT_ERASE_TAKES_IT, Value::Bool(true));
+            vault.done_or_confirmed(set, &setting::SET);
+        }
+        let one = vault.let_in("Parker", Some(home()));
+        let two = vault.let_in("Val", Some(home()));
+        let id = propose(&mut vault, vec![one.person.0, two.person.0]).id;
+        let initial = read(&mut vault, id);
+        done(
+            vault.call_as(&one.key, verbs::YES, &decision(id, "yes"), home()),
+            &verbs::YES,
+        );
+        let left = vault.owner_answer(
+            people::PUT_OUT,
+            &PutOutArgs {
+                person: one.person,
+                how: PutOutHow::Remove,
+            },
+            home(),
+        );
+        vault.done_or_confirmed(left, &people::PUT_OUT);
+        assert!(matches!(
+            vault.call_as(&one.key, verbs::NO, &decision(id, ""), home()),
+            CallAnswer::Refused { .. }
+        ));
+        done(
+            vault.call_as(&two.key, verbs::NO, &decision(id, "no"), home()),
+            &verbs::NO,
+        );
+        let after = read(&mut vault, id);
+        assert_eq!(after.decisions.len(), 2);
+        assert_eq!(after.agreed, [one.person.0]);
+        assert_eq!(after.words, "no");
+        assert_eq!(after.kept_at, initial.kept_at);
+        let off = Name::new("pack.switch_off");
+        done(
+            vault.owner_answer(off.clone(), &pack_keepsake::PACK, home()),
+            &off,
+        );
+        vault.erase(&RowKey::by_id(TABLE_ENTITY, one.person.0), home());
+        vault.close();
+        let store = vault.machine.closed_store();
+        if takes_model {
+            assert!(store.snapshot().get(&kept_key(id)).is_none());
+            assert!(store.snapshot().scan(&kinds::DECISION, &[]).is_empty());
+            assert_eq!(store.blob_uses(&initial.file.hash), 0);
+            assert!(store.blob(&initial.file.hash).unwrap().is_none());
+        } else {
+            assert!(store.snapshot().get(&kept_key(id)).is_some());
+            assert_eq!(store.snapshot().scan(&kinds::DECISION, &[]).len(), 3);
+            assert_eq!(store.blob_uses(&initial.file.hash), 1);
+            assert_eq!(
+                store.blob(&initial.file.hash).unwrap(),
+                Some(gguf_v3(b"choices"))
+            );
+            drop(store);
+            vault.reopen();
+            let on = Name::new("pack.switch_on");
+            done(
+                vault.owner_answer(on.clone(), &pack_keepsake::PACK, home()),
+                &on,
+            );
+            let surviving = read(&mut vault, id);
+            assert_eq!(surviving.summary.parents, [two.person.0]);
+            assert_eq!(surviving.summary.parent_count, 2);
+            assert_eq!(surviving.decisions, after.decisions[1..]);
+            assert_eq!(surviving.words, "no");
+            assert!(surviving.agreed.is_empty());
+        }
+    }
 }

@@ -36,8 +36,8 @@ or someone with an Owner Grant naming the key can change it.
 - `keepsake.read`: reads metadata and decision status for one visible entry strictly at
   the call place. `decisions` is in time order, then act id order. `agreed` lists parents
   whose last answer was yes; `words` is the last answer's text, or empty without answers.
-  `settings_at_keep` is null while pending and records the parent decision policy at keep
-  thereafter. `copies` lists each answered release (`who`, `at`) by time then act id,
+  `settings_at_keep` is null while pending and records all effective settings at the
+  actual keep, including the copy and parent erase settings. `copies` lists each answered release (`who`, `at`) by time then act id,
   including repeats, or `[]` while pending. Never returns file bytes or a loader handle.
 - `keepsake.parent_copy` and `keepsake.copy`: send just the `id` of a kept model. The
   answer pairs its full `record` (as in `keepsake.read`, including this release) with
@@ -46,17 +46,26 @@ or someone with an Owner Grant naming the key can change it.
 
 The risky vault setting `keepsake.no_parent_copy` defaults to `false`. When it is on,
 `keepsake.parent_copy` is unavailable, even for an earlier keep. This setting is checked
-at release, not frozen at keep. It does not restrict `keepsake.copy`.
+at release, not decided by the snapshot at keep. It does not restrict `keepsake.copy`.
 
 ## Custody & Erasure
-- `keepsake.draft` stays on the proposing machine.
-- `keepsake.kept` travels across machines, is written once at an absent id, and has no
-  update or delete verb.
-- The draft and kept tables bind lineage to all named `people.person` parent rows so ordinary departure
-  leaves a kept model intact while erasing any parent purges the kept record and releases
-  its unshared blob even with the pack switched off.
-- Each subsequent answer travels as a separate `keepsake.decision` row sourced from its
-  speaker. Erasing the kept record also removes its decisions.
+- `keepsake.draft` stays on the proposing machine. Erasing any parent or the keeper
+  takes the pending draft and releases its file. A separate keeper never votes.
+- `keepsake.kept` travels, is written once, and has no update or delete verb. Anyone
+  in the place within the allowed history and band can see the model row. It contains
+  the original `parent_count`, not people's identities, the display name or answers.
+- The risky vault setting `keepsake.parent_erase_takes_it` defaults to `false`.
+  By default erasing a parent leaves the kept model and file intact, even after the
+  last parent. When on at immediate keep or the final yes, erasing any parent takes
+  the model too. Later changes affect only future keeps. Both rules work even with
+  the pack off. Ordinary departure does not erase anything.
+- Private `keepsake.decision` parts travel with the model. Each person has one link,
+  including their initial yes if any, and each later answer has its own part. Erasing
+  a person removes their link and words. `parents` lists only visible surviving links;
+  only those parents can vote or use the parent copy route. If the keeper's link is
+  unavailable, `name`, `made` and `keeper` are null. A gap does not say why.
+- An Owner erase of the model takes all its parts and releases its file. A shared
+  file remains until the last use goes.
 - The Gate records each answered copy in the private travelling `keepsake.copy_record`
   table by act, with the verb, proved caller acting for self, time and id-only request.
   The log contains no answer bytes. A refusal leaves no copy entry. Erasing the model

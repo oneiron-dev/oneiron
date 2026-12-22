@@ -46,32 +46,38 @@ pub fn kept_key(id: Id) -> RowKey {
 
 /// Exact-place lookup and verified blob read of a kept model for future talk work.
 ///
-/// Looks up `RowKey::by_id(Name::new("keepsake.kept"), id)` through `core.memory().read_row`,
-/// requires exact `cx.place` equality and complete non-gone parent lineage via
-/// `core.memory().sources_seen`, reads the pinned blob via `core.read_blob`, and verifies exact
-/// byte length, plain BLAKE3 digest, and little-endian GGUF v3 header.
+/// The act must see the root at this exact place. Only a model kept with parent
+/// sources depends on those sources still standing.
 pub fn read_kept_bytes(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
     id: Id,
 ) -> Result<Vec<u8>, Refusal> {
-    let key = kept_key(id);
-    let (_row, record) = read_visible_kept(cx, view, core, id)
+    let (_, root) = read_root(cx, view, core, id)
         .ok_or_else(|| unavailable("keepsake is unavailable at this place"))?;
-    let expected_hash = BlobHash(record.file.hash);
+    file_bytes(view, core, &kept_key(id), &root.file)
+}
+
+fn file_bytes(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    key: &RowKey,
+    file: &StoredFile,
+) -> Result<Vec<u8>, Refusal> {
+    let expected_hash = BlobHash(file.hash);
     let bytes = core
         .read_blob(
             view,
-            &key,
+            key,
             &expected_hash,
             ByteRange {
                 from: 0,
-                len: record.file.size,
+                len: file.size,
             },
         )
         .map_err(|_| unavailable("keepsake file bytes are unavailable"))?;
-    validate_file_bytes(&record.file.name, expected_hash, record.file.size, &bytes)?;
+    validate_file_bytes(&file.name, expected_hash, file.size, &bytes)?;
     Ok(bytes)
 }
 
@@ -209,15 +215,16 @@ impl DraftRow {
     fn summary(&self) -> Summary {
         Summary {
             id: self.id,
-            name: self.name.clone(),
+            name: Some(self.name.clone()),
             parents: self.parents.clone(),
             place: self.place,
             date: self.proposed_at,
-            made: Made {
+            made: Some(Made {
                 outside: self.keeper,
-            },
+            }),
             size: self.file.size,
             state: SummaryState::Proposed,
+            parent_count: self.parents.len() as u64,
         }
     }
 
@@ -228,7 +235,7 @@ impl DraftRow {
             summary,
             corpus_hash: BlobHash(self.corpus_hash),
             items: self.items,
-            keeper: self.keeper,
+            keeper: Some(self.keeper),
             proposed_at: self.proposed_at,
             kept_at: None,
             file: self.file.to_meta(),
@@ -240,102 +247,37 @@ impl DraftRow {
         }
     }
 
-    /// Promotes a pending draft into an immutable `KeptRow` only when every parent has agreed.
-    fn promote(self, cx: &ActContext) -> Result<KeptRow, Refusal> {
-        if self.decisions.len() != self.parents.len() {
-            return Err(unavailable("keepsake consent set is incomplete"));
-        }
-        let kept = KeptRow {
-            id: self.id,
-            name: self.name,
-            parents: self.parents,
-            place: self.place,
-            corpus_hash: self.corpus_hash,
-            items: self.items,
-            keeper: self.keeper,
-            proposed_at: self.proposed_at,
-            kept_at: cx.at,
-            file: self.file,
-            decisions: self.decisions,
-            words: self.words,
-            settings_at_keep: settings_at_keep(cx),
-        };
-        if !kept.is_well_formed(kept.id, kept.place) {
-            return Err(unavailable("keepsake consent set is incomplete"));
-        }
-        Ok(kept)
+    // Parent slots are one-based. Only a separate keeper needs another link.
+    fn participants(&self) -> impl Iterator<Item = (u64, Id)> + '_ {
+        let separate = !self.parents.contains(&self.keeper);
+        self.parents
+            .iter()
+            .enumerate()
+            .map(|(i, &person)| (i as u64 + 1, person))
+            .chain(separate.then_some((0, self.keeper)))
     }
 }
 
-/// Stored row in `keepsake.kept` (travelling, write-once).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct KeptRow {
-    pub id: Id,
-    pub name: String,
-    pub parents: Vec<Id>,
-    pub place: Place,
+/// The travelling root holds only model terms, never the projected personal parts.
+#[derive(Serialize, Deserialize)]
+struct KeptRow {
+    id: Id,
+    place: Place,
+    parent_count: u64,
     #[serde(with = "core_pack_api::rows::form::bytes32")]
-    pub corpus_hash: [u8; 32],
-    pub items: u64,
-    pub keeper: Id,
-    pub proposed_at: Moment,
-    pub kept_at: Moment,
-    pub file: StoredFile,
-    pub decisions: Vec<ParentDecision>,
-    pub words: String,
-    pub settings_at_keep: SettingsInForce,
+    corpus_hash: [u8; 32],
+    items: u64,
+    proposed_at: Moment,
+    kept_at: Moment,
+    file: StoredFile,
+    settings_at_keep: SettingsInForce,
 }
 
 impl KeptRow {
-    fn is_well_formed(&self, expected_id: Id, expected_place: Place) -> bool {
-        self.id == expected_id
-            && self.place == expected_place
-            && validate_name(&self.name).is_ok()
-            && parents_are_canonical(&self.parents)
-            && self.items > 0
-            && self.file.name == MODEL_FILE_NAME
-            && self.file.size > 0
-            && decisions::valid_agreements(&self.parents, &self.decisions, &self.words)
-            && (self.decisions.is_empty() || self.decisions.len() == self.parents.len())
-    }
-
-    fn summary(&self) -> Summary {
-        Summary {
-            id: self.id,
-            name: self.name.clone(),
-            parents: self.parents.clone(),
-            place: self.place,
-            date: self.kept_at,
-            made: Made {
-                outside: self.keeper,
-            },
-            size: self.file.size,
-            state: SummaryState::Kept,
-        }
-    }
-
-    fn to_read_reply(
-        mut self,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        current: Option<(Id, CopyTaken)>,
-    ) -> ReadReply {
-        let summary = self.summary();
-        decisions::join_parts(&mut self, view, core);
-        let (decisions, agreed, words) = decisions::project(&self.parents, self.decisions);
-        ReadReply {
-            summary,
-            corpus_hash: BlobHash(self.corpus_hash),
-            items: self.items,
-            keeper: self.keeper,
-            proposed_at: self.proposed_at,
-            kept_at: Some(self.kept_at),
-            file: self.file.to_meta(),
-            agreed,
-            words,
-            settings_at_keep: Some(self.settings_at_keep),
-            decisions,
-            copies: copies::history(view, self.id, self.place, current),
+    fn parent_erase_takes_it(&self) -> Option<bool> {
+        match self.settings_at_keep.get(&crate::PARENT_ERASE_TAKES_IT) {
+            Some(Value::Bool(takes_it)) => Some(*takes_it),
+            _ => None,
         }
     }
 }
@@ -467,13 +409,6 @@ fn parents_yes_required(cx: &ActContext) -> bool {
     )
 }
 
-// Copy policy is live at release, not a term of keeping the model.
-fn settings_at_keep(cx: &ActContext) -> SettingsInForce {
-    let mut settings = cx.settings.clone();
-    settings.remove(&crate::NO_PARENT_COPY);
-    settings
-}
-
 /// Derives an opaque `keepsake.request_id` from fresh act entropy plus all canonical frozen terms.
 pub(crate) fn derive_request_id(
     random: &[u8; 32],
@@ -544,12 +479,12 @@ fn sources_complete(
     view: &dyn View,
     core: &dyn CoreCalls,
     key: &RowKey,
-    expected_parents: usize,
+    expected_sources: usize,
 ) -> bool {
     let Some(seen) = core.memory().sources_seen(view, key) else {
         return false;
     };
-    seen.gone == 0 && seen.shown.checked_add(seen.withheld) == Some(expected_parents)
+    seen.gone == 0 && seen.shown.checked_add(seen.withheld) == Some(expected_sources)
 }
 
 fn read_own_table_row(view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> Option<Row> {
@@ -571,7 +506,37 @@ fn read_visible_draft(
     if !record.is_well_formed(id, cx.place) {
         return None;
     }
-    if !sources_complete(view, core, &key, record.parents.len()) {
+    if !sources_complete(view, core, &key, record.participants().count()) {
+        return None;
+    }
+    Some((row, record))
+}
+
+fn read_root(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    id: Id,
+) -> Option<(Row, KeptRow)> {
+    let key = kept_key(id);
+    // AnyoneInThePlace applies the act's own place, time and band even without lineage.
+    let row = view.get(&key)?;
+    if row.kind != kinds::KEPT || row.place != cx.place {
+        return None;
+    }
+    let record: KeptRow = row.read_in_form().ok()?;
+    if record.id != id
+        || record.place != cx.place
+        || !(1..=MAX_PARENTS as u64).contains(&record.parent_count)
+        || record.items == 0
+        || record.file.name != MODEL_FILE_NAME
+        || record.file.size < 8
+    {
+        return None;
+    }
+    if record.parent_erase_takes_it()?
+        && !sources_complete(view, core, &key, record.parent_count as usize)
+    {
         return None;
     }
     Some((row, record))
@@ -582,20 +547,9 @@ fn read_visible_kept(
     view: &dyn View,
     core: &dyn CoreCalls,
     id: Id,
-) -> Option<(Row, KeptRow)> {
-    let key = kept_key(id);
-    let row = read_own_table_row(view, core, &key)?;
-    if row.kind != kinds::KEPT || row.place != cx.place {
-        return None;
-    }
-    let record: KeptRow = row.read_in_form().ok()?;
-    if !record.is_well_formed(id, cx.place) {
-        return None;
-    }
-    if !sources_complete(view, core, &key, record.parents.len()) {
-        return None;
-    }
-    Some((row, record))
+) -> Option<(Row, decisions::VisibleKept)> {
+    let (row, root) = read_root(cx, view, core, id)?;
+    Some((row, decisions::join_links(root, view, core)))
 }
 
 fn list(
@@ -609,50 +563,27 @@ fn list(
 
     let mut by_id: BTreeMap<Id, Summary> = BTreeMap::new();
 
-    for (raw_key, row) in view.scan(&kinds::KEPT, b"") {
-        if row.kind != kinds::KEPT || row.place != cx.place {
-            continue;
-        }
+    for (raw_key, _) in view.scan(&kinds::KEPT, b"") {
         let Some(id) = Id::from_stored(&raw_key) else {
             continue;
         };
-        let key = RowKey::new(kinds::KEPT, raw_key);
-        if key != kept_key(id) {
-            continue;
+        if raw_key == kept_key(id).key
+            && let Some((_, kept)) = read_visible_kept(cx, view, core, id)
+        {
+            by_id.insert(id, kept.summary());
         }
-        let Ok(record) = row.read_in_form::<KeptRow>() else {
-            continue;
-        };
-        if !record.is_well_formed(id, cx.place) {
-            continue;
-        }
-        if !sources_complete(view, core, &key, record.parents.len()) {
-            continue;
-        }
-        by_id.insert(id, record.summary());
     }
 
-    for (raw_key, row) in view.scan(&kinds::DRAFT, b"") {
-        if row.kind != kinds::DRAFT || row.place != cx.place {
-            continue;
-        }
+    for (raw_key, _) in view.scan(&kinds::DRAFT, b"") {
         let Some(id) = Id::from_stored(&raw_key) else {
             continue;
         };
-        let key = RowKey::new(kinds::DRAFT, raw_key);
-        if key != draft_key(id) || by_id.contains_key(&id) {
-            continue;
+        if raw_key == draft_key(id).key
+            && !by_id.contains_key(&id)
+            && let Some((_, draft)) = read_visible_draft(cx, view, core, id)
+        {
+            by_id.insert(id, draft.summary());
         }
-        let Ok(record) = row.read_in_form::<DraftRow>() else {
-            continue;
-        };
-        if !record.is_well_formed(id, cx.place) {
-            continue;
-        }
-        if !sources_complete(view, core, &key, record.parents.len()) {
-            continue;
-        }
-        by_id.insert(id, record.summary());
     }
 
     let reply = ListReply {
@@ -698,14 +629,6 @@ fn propose(
     let validated = validate_proposal(&args)?;
     let caller = direct_person(cx, core)?;
 
-    let mut parent_keys = Vec::with_capacity(validated.parents.len());
-    let mut parent_versions = Vec::with_capacity(validated.parents.len());
-    for &parent in &validated.parents {
-        let (key, version) = verify_person_row(view, core, parent, true)?;
-        parent_keys.push(key.clone());
-        parent_versions.push((key, version));
-    }
-
     let random = core
         .act_random()
         .map_err(|_| unavailable("act entropy is unavailable"))?;
@@ -718,68 +641,149 @@ fn propose(
         return Err(unavailable("keepsake id already exists"));
     }
 
-    let staged = core.stage_blob(&args.file.bytes)?;
-    if staged != args.file.hash {
-        return Err(invalid("staged model digest mismatch"));
-    }
-
-    let (kind, row, state) = if parents_yes_required(cx) {
-        let draft = DraftRow {
-            id,
-            name: validated.name,
-            parents: validated.parents,
-            place: cx.place,
-            corpus_hash: validated.corpus_hash.0,
-            items: validated.items,
-            keeper: caller.id,
-            proposed_at: cx.at,
-            file: validated.file,
-            decisions: Vec::new(),
-            words: String::new(),
-        };
-        let row = Draft::in_form(d_key.clone(), kinds::DRAFT, cx.place, &draft);
-        (kind_draft(), row, ReplyState::Proposed)
-    } else {
-        let kept = KeptRow {
-            id,
-            name: validated.name,
-            parents: validated.parents,
-            place: cx.place,
-            corpus_hash: validated.corpus_hash.0,
-            items: validated.items,
-            keeper: caller.id,
-            proposed_at: cx.at,
-            kept_at: cx.at,
-            file: validated.file,
-            decisions: Vec::new(),
-            words: String::new(),
-            settings_at_keep: settings_at_keep(cx),
-        };
-        let row = Draft::in_form(k_key.clone(), kinds::KEPT, cx.place, &kept);
-        (kind_kept(), row, ReplyState::Kept)
+    let draft = DraftRow {
+        id,
+        name: validated.name,
+        parents: validated.parents,
+        place: cx.place,
+        corpus_hash: validated.corpus_hash.0,
+        items: validated.items,
+        keeper: caller.id,
+        proposed_at: cx.at,
+        file: validated.file,
+        decisions: Vec::new(),
+        words: String::new(),
     };
-    let row = row.map_err(|_| invalid("failed to encode keepsake"))?;
-    let blob_key = row.key.clone();
     let wcx = WriteContext {
         writer: caller.writer,
         at: cx.at,
     };
-    let mut batch = core
-        .memory()
-        .put_table_row(view, &kind, &wcx, row, &parent_keys)
-        .map_err(|_| unavailable("named parent is unavailable"))?
-        .use_blob(blob_key, staged);
-    ensure_expect(&mut batch, d_key, Expected::Absent);
-    ensure_expect(&mut batch, k_key, Expected::Absent);
-    for (p_key, p_ver) in parent_versions {
-        ensure_expect(&mut batch, p_key, Expected::Version(p_ver));
-    }
-
+    let (batch, state) = save(cx, view, core, &wcx, draft, Save::New(&args.file.bytes))?;
     Ok(Answer {
         output: encode_postcard(&Reply { id, state }),
         batch,
         ..Answer::default()
     })
+}
+
+enum Save<'a> {
+    New(&'a [u8]),
+    Yes(Id), // the draft version read by the voter
+}
+
+fn save(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    wcx: &WriteContext,
+    draft: DraftRow,
+    action: Save<'_>,
+) -> Result<(Batch, ReplyState), Refusal> {
+    let d_key = draft_key(draft.id);
+    let k_key = kept_key(draft.id);
+    let (expected, keeping) = match action {
+        Save::New(_) => (Expected::Absent, !parents_yes_required(cx)),
+        Save::Yes(version) => {
+            let complete = draft.decisions.len() == draft.parents.len();
+            if !decisions::valid_agreements(&draft.parents, &draft.decisions, &draft.words) {
+                return Err(unavailable("keepsake consent set is inconsistent"));
+            }
+            (Expected::Version(version), complete)
+        }
+    };
+
+    // All participants must still be shown. After proposal only the voter, and
+    // at promotion all parents, must still be in.
+    let mut keys = Vec::new();
+    let mut versions = Vec::new();
+    for (slot, person) in draft.participants() {
+        let require_in =
+            matches!(action, Save::New(_)) || (slot != 0 && (keeping || person == wcx.writer.id));
+        let (key, version) = verify_person_row(view, core, person, require_in)?;
+        keys.push(key);
+        versions.push(version);
+    }
+
+    // A partial agreement rewrites the draft without moving its blob use.
+    let hash = BlobHash(draft.file.hash);
+    let stage = |bytes: &[u8]| {
+        if core.stage_blob(bytes)? != hash {
+            return Err(invalid("staged model digest mismatch"));
+        }
+        Ok(())
+    };
+    match action {
+        Save::New(bytes) => stage(bytes)?,
+        Save::Yes(_) if keeping => stage(&file_bytes(view, core, &d_key, &draft.file)?)?,
+        Save::Yes(_) => {}
+    }
+
+    let (mut batch, state) = if keeping {
+        let parent_keys = &keys[..draft.parents.len()];
+        let mut batch =
+            keep(cx, view, core, wcx, &draft, parent_keys)?.use_blob(k_key.clone(), hash);
+        if matches!(action, Save::Yes(_)) {
+            let delete = core
+                .memory()
+                .delete_own_kind(view, wcx, &d_key)
+                .map_err(|_| unavailable("pending keepsake draft is unavailable"))?;
+            batch = batch.and(delete);
+        }
+        (batch, ReplyState::Kept)
+    } else {
+        if !draft.is_well_formed(draft.id, cx.place) {
+            return Err(unavailable("pending keepsake draft state is inconsistent"));
+        }
+        let row = Draft::in_form(d_key.clone(), kinds::DRAFT, cx.place, &draft)
+            .map_err(|_| invalid("failed to encode keepsake draft"))?;
+        let mut batch = core
+            .memory()
+            .put_table_row(view, &kind_draft(), wcx, row, &keys)
+            .map_err(|_| unavailable("named parent is unavailable"))?;
+        if matches!(action, Save::New(_)) {
+            batch = batch.use_blob(d_key.clone(), hash);
+        }
+        (batch, ReplyState::Proposed)
+    };
+    ensure_expect(&mut batch, d_key, expected);
+    ensure_expect(&mut batch, k_key, Expected::Absent);
+    for (key, version) in keys.into_iter().zip(versions) {
+        ensure_expect(&mut batch, key, Expected::Version(version));
+    }
+    Ok((batch, state))
+}
+
+fn keep(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    wcx: &WriteContext,
+    draft: &DraftRow,
+    parents: &[RowKey],
+) -> Result<Batch, Refusal> {
+    let root = KeptRow {
+        id: draft.id,
+        place: draft.place,
+        parent_count: draft.parents.len() as u64,
+        corpus_hash: draft.corpus_hash,
+        items: draft.items,
+        proposed_at: draft.proposed_at,
+        kept_at: cx.at,
+        file: draft.file.clone(),
+        settings_at_keep: cx.settings.clone(),
+    };
+    let sources = match root.parent_erase_takes_it() {
+        Some(true) => parents,
+        Some(false) => &[],
+        None => return Err(unavailable("keepsake erase policy is unavailable")),
+    };
+    let row = Draft::in_form(kept_key(root.id), kinds::KEPT, cx.place, &root)
+        .map_err(|_| invalid("failed to encode kept keepsake"))?;
+    let batch = core
+        .memory()
+        .put_table_row(view, &kind_kept(), wcx, row, sources)
+        .map_err(|_| unavailable("named parent is unavailable"))?;
+    decisions::add_links(view, core, wcx, draft, batch)
 }
 
 fn ensure_expect(batch: &mut Batch, key: RowKey, expected: Expected) {
