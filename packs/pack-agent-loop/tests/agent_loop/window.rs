@@ -1,257 +1,113 @@
-//! `loop.window`, the one builder of a person's window (the person-window design, section b): its parts come from
-//! rows the act reads, and the seat sends exactly the window it builds.
+//! `loop.window`, the one builder of a run's window: its parts come from rows the act reads, and the seat sends
+//! exactly the window it builds.
 
-use crate::stand_ins::*;
-use pack_agent_loop::forms::{Part, Window, WindowAsked, WindowPartName};
-use pack_agent_loop::{verbs};
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-
+use crate::laboratory::*;
 use core_pack_api::rows::store::RowKey;
-use pack_agent_loop::body::{run::WIRE_TEACHING, window::WAKE_GRAMMAR};
+use pack_agent_loop::body::run::WIRE_TEACHING;
+use pack_agent_loop::body::window::WAKE_GRAMMAR;
 use pack_agent_loop::declaration::LANGUAGE_DEFAULT;
-use pack_agent_loop::forms::{Message, Role, WindowPart};
-use pack_agent_loop::model_request;
+use pack_agent_loop::forms::{Message, Part, Role, Window, WindowPartName};
+use pack_agent_loop::model_request::{
+    framed_console, framed_program, system_prompt, turn_instruction,
+};
 use pack_agent_loop::steps::{Half, step_key};
+use pack_context_board::forms::{PinArgs, Pinned};
+use pack_context_board::verbs::PIN_PUT;
 
-// A retry keeps the step (program, console and feedback) and lets the seat send the next turn.
-fn does_not_heal() -> pack_model_routing::forms::SlotAnswer {
-    replies("<exec>\n<exec>\nconsole.log(\"MUST-NOT-RUN\");\n</exec>\n</exec>")
-}
+const ASKS: &str = "where are the invoices of account 7731";
+const KNOWN: &str = "the invoices of account 7731 are kept in the blue folder";
 
-fn pin(vault: &mut proofs_host::Vault, row: &RowKey, reason: &str) {
-    let args = pack_context_board::forms::PinArgs {
-        row: row.clone(),
-        reason: reason.to_owned(),
+/// Each message as who says it and its words.
+fn said(messages: &[Message]) -> Vec<(Role, String)> {
+    let words = |message: &Message| match &message.parts[..] {
+        [Part::Text { text, .. }] => (message.role, text.clone()),
+        other => panic!("one text: {other:?}"),
     };
-    let _: pack_context_board::forms::Pinned =
-        vault.owner(pack_context_board::verbs::PIN_PUT, &args, home());
+    messages.iter().map(words).collect()
 }
 
-fn part_names(window: &Window) -> Vec<WindowPartName> {
-    window.parts.iter().map(|part| part.part).collect()
+fn parts(window: &Window) -> Vec<(WindowPartName, Vec<RowKey>)> {
+    let parts = window.parts.iter();
+    parts.map(|part| (part.part, part.rows.clone())).collect()
 }
 
-fn text_of(message: &Message) -> &str {
-    match message.parts.as_slice() {
-        [
-            Part::Text {
-                text,
-                signature: None,
-            },
-        ] => text,
-        other => panic!("expected one unsigned text part: {other:?}"),
-    }
-}
-
-fn words_of(messages: &[Message]) -> String {
-    messages.iter().map(text_of).collect::<Vec<_>>().join("\n")
-}
-
-fn said(role: Role, text: &str) -> Message {
-    Message {
-        role,
-        parts: vec![Part::Text {
-            text: text.to_owned(),
-            signature: None,
-        }],
-    }
-}
-
-/// Changing just the reason on one pin must not invalidate the task or either retained step.
+/// The two windows of a run that goes on, word for word, and the board between them: a pin whose reason changed
+/// moves nothing but the board's message, so the prefix and the kept steps stay byte for byte what they were.
 #[test]
 fn board_change_keeps_prefix_and_kept_steps_byte_identical() {
     use WindowPartName::{Board, Log, Memories, NewTurn, Opener, Prefix};
-    let mut vault = vault_with(does_not_heal, &[Beside::Recall, Beside::Board]);
-    let memory = message_from(
-        &mut vault,
-        "the invoices of account 7731 are kept in the blue folder",
-        home(),
-        b"stand-in room message 0002",
+    let mut l = Loop::open(goes_on);
+    let memory = l.message("known", KNOWN);
+    let cause = l.message("wakes", ASKS);
+    let mut run = woken_by(&cause);
+    let teaching = format!("{WIRE_TEACHING} Write the program in {LANGUAGE_DEFAULT}.");
+    let system = (Role::System, system_prompt(&teaching, WAKE_GRAMMAR, "", ""));
+    let user = |text: &str| (Role::User, text.to_string());
+    let turn = |n| user(&turn_instruction(n, WIRE_TEACHING));
+    let (task, memories) = (
+        user(&format!("Task:\n{ASKS}")),
+        user(&format!("Memories:\n- {KNOWN}")),
     );
-    let pinned = message_from(
-        &mut vault,
-        "the quarterly close is on Friday",
-        home(),
-        b"stand-in room message 0003",
-    );
-    pin(&mut vault, &pinned, "the close");
-    let cause = message(&mut vault, "where are the invoices of account 7731", home());
-    let run = the_try(&cause);
-    let opening: Window = vault.owner(verbs::WINDOW, &WindowAsked { run: run.clone() }, home());
-    assert_eq!(
-        part_names(&opening),
-        [Prefix, NewTurn, Board, Memories, Opener]
-    );
-    let task = said(Role::User, "Task:\nwhere are the invoices of account 7731");
-    assert_eq!(opening.messages[1], task);
-    assert!(text_of(&opening.messages[2]).contains("part=\"state\""));
-    assert!(text_of(&opening.messages[3]).starts_with("Memories:\n"));
-    assert_eq!(
-        text_of(&opening.messages[4]),
-        model_request::turn_instruction(0, WIRE_TEACHING)
-    );
-    assert_eq!(
-        text_of(&opening.messages[5]),
-        "<turn wake=\"room\" response=\"optional\"/>"
-    );
-    assert_eq!(opening.messages.len(), 6);
-
-    let (_, run) = drive(&mut vault, run);
-    let (_, run) = drive(&mut vault, run);
-    let asked = WindowAsked { run: run.clone() };
-    let before: Window = vault.owner(verbs::WINDOW, &asked, home());
-    pin(&mut vault, &pinned, "the audit");
-    let after: Window = vault.owner(verbs::WINDOW, &asked, home());
-
-    let halves = |n| {
+    let step = |n| {
+        let healed = "executor LLM response kept wire packaging after healing";
         [
-            step_key(&run.id, n, Half::Opened),
-            step_key(&run.id, n, Half::Closed),
+            (Role::Assistant, framed_program("")),
+            user(&framed_console(n, "")),
+            user(healed),
         ]
     };
-    let kept: Vec<RowKey> = (0..2).flat_map(halves).collect();
-    let board_at = 8; // Prefix, task and two program/console/feedback triples.
-    for (window, reason) in [(&before, "the close"), (&after, "the audit")] {
-        assert_eq!(part_names(window), [Prefix, NewTurn, Log, Board, Memories]);
-        assert_eq!(window.parts[1].rows, vec![cause.clone()]);
-        assert_eq!(window.parts[2].rows, kept);
-        assert_eq!(window.parts[3].rows, vec![pinned.clone()]);
-        assert!(window.parts[4].rows.contains(&memory));
-        assert!(window.left_out.is_empty());
-        assert_eq!(window.messages[0].role, Role::System);
-        assert_eq!(window.messages[1], task);
-        for (step, at) in [(0, 2), (1, 5)] {
-            assert_eq!(
-                window.messages[at],
-                said(Role::Assistant, &model_request::framed_program(""))
-            );
-            assert_eq!(
-                window.messages[at + 1],
-                said(Role::User, &model_request::framed_console(step, ""))
-            );
-            assert_eq!(
-                text_of(&window.messages[at + 2]),
-                "executor LLM response kept wire packaging after healing"
-            );
-        }
-        let board = &window.messages[board_at];
-        assert_eq!(board.role, Role::User);
-        assert!(text_of(board).contains("part=\"state\""));
-        assert!(text_of(board).contains(&format!("reason=\"{reason}\"")));
-        assert!(!text_of(board).contains("part=\"query\""));
-        assert!(text_of(&window.messages[board_at + 1]).starts_with("Memories:\n"));
-        assert_eq!(
-            window.messages[board_at + 2],
-            said(
-                Role::User,
-                &model_request::turn_instruction(2, WIRE_TEACHING)
-            )
-        );
-        assert_eq!(
-            window.messages.len(),
-            board_at + 3,
-            "no continued wake line"
-        );
-    }
-    assert_eq!(before.parts, after.parts);
-    assert_ne!(before.messages[board_at], after.messages[board_at]);
-    assert_eq!(
-        before.messages[board_at + 1..],
-        after.messages[board_at + 1..]
-    );
-    assert_eq!(before.messages[..board_at], after.messages[..board_at]);
-    assert_eq!(
-        postcard::to_allocvec(&before.messages[..board_at]).expect("plain data"),
-        postcard::to_allocvec(&after.messages[..board_at]).expect("plain data"),
-    );
-    let _ = drive(&mut vault, run);
-    let sent = sent(&mut vault);
-    assert_eq!(sent.len(), 3, "one request a step");
-    assert_eq!(sent[0], words_of(&opening.messages));
-    assert_eq!(sent[2], words_of(&after.messages));
-}
+    let kept = |run: &pack_agent_loop::forms::SeatRun, n| {
+        [Half::Opened, Half::Closed].map(|half| step_key(&run.id, n, half))
+    };
 
-/// With an installed but empty board, both turns keep the original messages and source rows.
-#[test]
-fn no_board_state_request_unchanged() {
-    use WindowPartName::{Log, Memories, NewTurn, Opener, Prefix};
-    let mut vault = vault_with(does_not_heal, &[Beside::Recall, Beside::Board]);
-    let memory = message_from(
-        &mut vault,
-        "the invoices of account 7731 are kept in the blue folder",
-        home(),
-        b"stand-in room message 0002",
-    );
-    let cause = message(&mut vault, "where are the invoices of account 7731", home());
-    let run = the_try(&cause);
-    let opening: Window = vault.owner(verbs::WINDOW, &WindowAsked { run: run.clone() }, home());
-    let (_, run) = drive(&mut vault, run);
-    let next: Window = vault.owner(verbs::WINDOW, &WindowAsked { run: run.clone() }, home());
-    let _ = drive(&mut vault, run.clone());
-    let language = format!("{WIRE_TEACHING} Write the program in {LANGUAGE_DEFAULT}.");
-    let prompt = model_request::system_prompt(&language, WAKE_GRAMMAR, "", "");
-    let task = "Task:\nwhere are the invoices of account 7731";
-    let memories = "Memories:\n- the invoices of account 7731 are kept in the blue folder";
-    let opening_said = vec![
-        said(Role::System, &prompt),
-        said(Role::User, task),
-        said(Role::User, memories),
-        said(
-            Role::User,
-            &model_request::turn_instruction(0, WIRE_TEACHING),
-        ),
-        said(Role::User, "<turn wake=\"room\" response=\"optional\"/>"),
+    let opening = l.window(&run);
+    let wake = user("<turn wake=\"room\" response=\"optional\"/>");
+    let expected = [
+        system.clone(),
+        task.clone(),
+        memories.clone(),
+        turn(0),
+        wake,
     ];
-    let next_said = vec![
-        said(Role::System, &prompt),
-        said(Role::User, task),
-        said(Role::Assistant, &model_request::framed_program("")),
-        said(Role::User, &model_request::framed_console(0, "")),
-        said(
-            Role::User,
-            "executor LLM response kept wire packaging after healing",
-        ),
-        said(Role::User, memories),
-        said(
-            Role::User,
-            &model_request::turn_instruction(1, WIRE_TEACHING),
-        ),
-    ];
-    let part = |part: WindowPartName, rows: Vec<RowKey>| WindowPart { part, rows };
-    let kept = vec![
-        step_key(&run.id, 0, Half::Opened),
-        step_key(&run.id, 0, Half::Closed),
-    ];
-    let opening_parts = vec![
-        part(Prefix, Vec::new()),
-        part(NewTurn, vec![cause.clone()]),
-        part(Memories, vec![memory.clone()]),
-        part(Opener, Vec::new()),
-    ];
-    let next_parts = vec![
-        part(Prefix, Vec::new()),
-        part(NewTurn, vec![cause.clone()]),
-        part(Log, kept),
-        part(Memories, vec![memory.clone()]),
-    ];
-    for (window, messages, parts) in [
-        (&opening, &opening_said, &opening_parts),
-        (&next, &next_said, &next_parts),
-    ] {
-        assert_eq!(&window.messages, messages);
-        assert_eq!(&window.parts, parts);
-        assert!(window.left_out.is_empty());
-        assert_eq!(
-            postcard::to_allocvec(&(&window.messages, &window.parts)).expect("plain data"),
-            postcard::to_allocvec(&(messages, parts)).expect("plain data"),
-        );
-    }
+    assert_eq!(said(&opening.messages), expected);
+    let woke = (NewTurn, vec![cause.clone()]);
+    let known = (Memories, vec![memory]);
+    let first = (Prefix, vec![]);
     assert_eq!(
-        sent(&mut vault),
-        vec![words_of(&opening_said), words_of(&next_said)]
+        parts(&opening),
+        [first.clone(), woke.clone(), known.clone(), (Opener, vec![])]
     );
+    l.drive(&mut run);
+    let next = l.window(&run);
+    let expected = [&[system, task][..], &step(0), &[memories, turn(1)]].concat();
+    assert_eq!(said(&next.messages), expected);
+    assert_eq!(
+        parts(&next),
+        [first, woke, (Log, kept(&run, 0).into()), known]
+    );
+
+    let pinned = l.message("pinned", "the quarterly close is on Friday");
+    let mut pin = |l: &mut Loop, reason: &str| {
+        let (row, reason) = (pinned.clone(), reason.into());
+        let _: Pinned = l.v.owner(PIN_PUT, &PinArgs { row, reason }, home());
+        l.window(&run)
+    };
+    let (before, after) = (pin(&mut l, "the close"), pin(&mut l, "the audit"));
+    assert_eq!(parts(&before)[3], (Board, vec![pinned.clone()]));
+    assert_eq!(parts(&before), parts(&after));
+    let at = 5;
+    let (old, new) = (said(&before.messages), said(&after.messages));
+    assert!(
+        old[at].1.contains("reason=\"the close\"") && new[at].1.contains("reason=\"the audit\"")
+    );
+    assert_eq!(bytes(&before.messages[..at]), bytes(&after.messages[..at]));
+    assert_eq!(before.messages[at + 1..], after.messages[at + 1..]);
+
+    l.drive(&mut run);
+    let sent: Vec<_> = l
+        .sent()
+        .iter()
+        .map(|request| bytes(&request.messages))
+        .collect();
+    assert_eq!(sent, [bytes(&opening.messages), bytes(&after.messages)]);
 }

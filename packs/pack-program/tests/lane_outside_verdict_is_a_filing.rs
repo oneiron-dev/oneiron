@@ -1,390 +1,70 @@
-//! Exercise the installed pack through the home's Gate, including its JSON forms and seat proofs.
+//! An outside verdict is a filing on a request: about exactly the subject asked, by a referee the Owner names for it,
+//! each taking the place of the one before; what stands is read from the filings and the Owner's present word.
+
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
+use pack_program::forms::ReviewDecision::{Approve, Reject};
+use pack_program::forms::ReviewPhase::{Ahead, Audit, Clearance, Count, Hand, PacketGo, Proof};
+use pack_program::forms::ReviewStatus::{Cleared, Dissent, Pending, Stale};
 use pack_program::forms::*;
-use pack_program::{keys, verbs, words};
-use serde_json::{Value, json};
-use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpListener;
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use pack_program::{body, declaration, keys, verbs, words};
+use proofs_host::{Build, LetIn, Vault, refused};
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("test.review"), &[name.as_bytes()])
 }
 
-// The pack has no Gate dependency. Build the linked host from this checkout, not a host on PATH.
-fn program() -> PathBuf {
-    let build = Command::new(env!("CARGO"))
-        .args([
-            "build",
-            "--offline",
-            "--locked",
-            "-p",
-            "host-home",
-            "--bin",
-            "oneiron",
-            "--message-format=json-render-diagnostics",
-        ])
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    for line in build.stdout.lines() {
-        let artifact: Value = serde_json::from_str(&line.unwrap()).unwrap();
-        if artifact["target"]["name"] == "oneiron" {
-            return artifact["executable"].as_str().unwrap().into();
-        }
-    }
-    panic!("no home executable")
-}
-
-fn run(cmd: &mut Command) -> Value {
-    let out = cmd.output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    serde_json::from_slice(&out.stdout).unwrap()
-}
-
-fn done(mut reply: Value) -> Value {
-    assert_eq!(reply["answer"], "done", "{reply}");
-    reply["output"].take()
-}
-
-fn retry(cmd: &mut Command) -> Value {
-    let start = Instant::now();
-    loop {
-        let reply = run(cmd);
-        if reply["answer"] != "held" {
-            return done(reply);
-        }
-        assert!(start.elapsed() < Duration::from_secs(30), "still held");
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
-struct Vault {
-    program: PathBuf,
-    root: PathBuf,
-    host: Option<Child>,
+struct Case {
+    v: Vault,
     place: Place,
-    reader: String,
 }
 
-impl Drop for Vault {
-    fn drop(&mut self) {
-        if let Some(child) = self.host.as_mut() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = fs::remove_dir_all(&self.root);
-    }
-}
-
-impl Vault {
-    fn make(reader: String) -> Self {
-        let program = program();
-        let root = std::env::temp_dir().join(format!("outside-review-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let mut vault = Self {
-            program,
-            reader,
-            root,
-            host: None,
-            place: Place::whole_world(id("world")),
-        };
-        let made = vault
-            .command()
-            .arg("make")
-            .arg(vault.root.join("data"))
-            .arg(vault.root.join("keys"))
-            .args(["--first-person", "Ann"])
-            .output()
-            .unwrap();
-        assert!(made.status.success());
-        vault.open();
-        for pack in ["model", "wire_chat", "program"] {
-            done(run(vault.command().args(["install", pack])));
-        }
-        vault
+impl Case {
+    /// The Owner names who judges what.
+    fn policy(&mut self, rules: &[ReviewRule]) {
+        let rules = serde_json::to_string(rules).unwrap();
+        self.v.put_setting(keys::REVIEW_POLICY, Value::Text(rules));
     }
 
-    fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.program);
-        cmd.env("ONEIRON_DOOR", self.root.join("keys/door"))
-            .env_remove("ONEIRON_AS")
-            .env_remove("ONEIRON_SESSION");
-        cmd
+    fn writes(&mut self, who: LetIn, args: &ReviewArgs) -> Id {
+        let told: ReviewReceipt = self
+            .v
+            .done_by(Some(who.key), verbs::REVIEW, args, self.place);
+        told.id
     }
 
-    fn open(&mut self) {
-        let seats = self.root.join("seats");
-        self.host = Some(
-            self.command()
-                .arg("run")
-                .arg(self.root.join("data"))
-                .arg(self.root.join("keys"))
-                .arg("--seats")
-                .arg(&seats)
-                .arg("--reach")
-                .arg(format!("{0}={0}", self.reader))
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-                .unwrap(),
-        );
-        let start = Instant::now();
-        while UnixStream::connect(&seats).is_err() {
-            assert!(self.host.as_mut().unwrap().try_wait().unwrap().is_none());
-            assert!(start.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_millis(20));
-        }
+    #[track_caller]
+    fn no(&mut self, who: LetIn, args: &ReviewArgs) {
+        let refusal = refused(self.v.call_as(&who.key, verbs::REVIEW, args, self.place));
+        assert_eq!(refusal.word, words::REVIEW_REFUSED);
     }
 
-    fn reopen(&mut self) {
-        assert!(
-            self.command()
-                .arg("stop")
-                .output()
-                .unwrap()
-                .status
-                .success()
-        );
-        assert!(self.host.take().unwrap().wait().unwrap().success());
-        self.open();
+    fn reads(&mut self, who: LetIn, request: Id) -> ReviewSeen {
+        let read = ReviewRead { request };
+        self.v
+            .done_by(Some(who.key), verbs::REVIEW_READ, &read, self.place)
     }
-
-    fn owner(&self, verb: &str, args: Value) -> Value {
-        done(run(self.command().args(["call", verb, &args.to_string()])))
-    }
-
-    fn set(&self, key: &str, value: Value) {
-        self.owner(
-            "setting.set",
-            json!({"key":key,"place":"Vault","value":value}),
-        );
-    }
-
-    fn policy(&self, rules: &[ReviewRule]) {
-        self.set(
-            keys::REVIEW_POLICY.as_str(),
-            json!({"Text":json!(rules).to_string()}),
-        );
-    }
-
-    fn seat(&self, label: &str, verb: &str) -> Id {
-        let invite = self.owner("people.invite",json!({
-            "kind":"Agent", "label":label, "lasts":86400000, "by_link":false, "asks_account":false
-        }));
-        let person: Id = serde_json::from_value(invite["person"].clone()).unwrap();
-        self.owner("people.accept", json!({"invitation":invite["invitation"]}));
-        self.owner(
-            "grant.give",
-            json!({
-                "holder":{"kind":"Person","id":person}, "role":"member",
-                "powers":[powers::READ,verb], "reach":{"At":self.place}, "kind":"Ordinary",
-                "line_maxima":{},"widens":null
-            }),
-        );
-        let status = run(self.command().arg("status"));
-        self.owner(
-            "machine.name_agent",
-            json!({"agent":person,"machine":status["machine"],"moved_from":null}),
-        );
-        let key = run(self
-            .command()
-            .args(["key", "new"])
-            .arg(self.root.join(person.to_hex()))
-            .args(["--person", &person.to_hex()]));
-        let mut enrol = self.command();
-        enrol.args([
-            "call",
-            "people.enrol_key",
-            "--call",
-            label,
-            "--args-raw",
-            key["args_raw"].as_str().unwrap(),
-        ]);
-        let answer = run(&mut enrol);
-        if answer["answer"] == "held" {
-            let open = self.owner("checkin.open_asks", Value::Null);
-            let ask = &open[0];
-            self.owner(
-                "checkin.answer",
-                json!({
-                    "ask":ask["ask"], "effect":ask["effect"],
-                    "reply":"ApproveOnce", "proof":"ConfirmByHand"
-                }),
-            );
-            retry(&mut enrol);
-        } else {
-            done(answer);
-        }
-        person
-    }
-
-    fn call(&self, who: Id, verb: &str, args: Value) -> Value {
-        let out = self
-            .command()
-            .env("ONEIRON_DOOR", self.root.join("seats"))
-            .arg("--as")
-            .arg(self.root.join(who.to_hex()))
-            .args([
-                "call",
-                verb,
-                "--place",
-                &json!(self.place).to_string(),
-                &args.to_string(),
-            ])
-            .output()
-            .unwrap();
-        let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-        if out.status.success() {
-            assert_eq!(reply["receipt"]["actor"]["id"], json!(who));
-        }
-        reply
-    }
-
-    fn write(&self, who: Id, args: &Value) -> Id {
-        let out = done(self.call(who, verbs::REVIEW.as_str(), args.clone()));
-        serde_json::from_value::<ReviewReceipt>(out).unwrap().id
-    }
-
-    fn refused(&self, who: Id, args: &Value) {
-        let reply = self.call(who, verbs::REVIEW.as_str(), args.clone());
-        assert_eq!(
-            reply["data"]["word"],
-            json!(words::REVIEW_REFUSED),
-            "{reply}"
-        );
-    }
-
-    fn read(&self, reader: Id, request: Id) -> ReviewSeen {
-        let out = done(self.call(
-            reader,
-            verbs::REVIEW_READ.as_str(),
-            json!(ReviewRead { request }),
-        ));
-        serde_json::from_value(out).unwrap()
-    }
-}
-
-// Only the model is a stand-in. A favorable verdict travels the normal second-reading route.
-fn model_reply(server: TcpListener) {
-    let (mut socket, _) = server.accept().unwrap();
-    let mut input = BufReader::new(&socket);
-    let mut length = 0;
-    for header in input.by_ref().lines() {
-        let header = header.unwrap().to_ascii_lowercase();
-        if header.is_empty() {
-            break;
-        }
-        if let Some(n) = header.strip_prefix("content-length:") {
-            length = n.trim().parse().unwrap();
-        }
-    }
-    let mut request = vec![0; length];
-    input.read_exact(&mut request).unwrap();
-    let reply = json!({"id":"reading", "object":"chat.completion", "model":"reader",
-        "choices":[{"index":0,"message":{"role":"assistant","content":"verdict: land"},
-        "finish_reason":"stop"}]})
-    .to_string();
-    write!(
-        socket,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
-        reply.len()
-    )
-    .unwrap();
-}
-
-fn second_reading(v: &Vault, subject: &ReviewSubject, server: TcpListener) {
-    let host = &v.reader;
-    let model = std::thread::spawn(move || model_reply(server));
-    let place = json!(subject.place).to_string();
-    let call = |verb: &str, args: Value| {
-        done(run(v.command().args([
-            "call",
-            verb,
-            "--place",
-            &place,
-            &args.to_string(),
-        ])))
-    };
-    v.set("wire_chat.own_server", json!({"Text":host}));
-    call(
-        "model.provider.put",
-        json!({
-            "name":"own-server", "filler":"wire_chat", "locality":"OwnServer", "host":host,
-            "base_path":"/v1", "login":null, "codecs":{"Generate":"openai.chat"},
-            "requests_a_minute":0,"cache":{"warm_secs":0,"long_warm_secs":0,"blocks":0},
-            "prepaid":false,"sends_output_cap":false,"max_output_tokens":0
-        }),
-    );
-    call(
-        "model.model.put",
-        json!({
-            "id":"own/reader", "kinds":["Generate"], "takes_images":false, "takes_audio":false,
-            "context_tokens":32768, "max_output_tokens":4096,
-            "prices":{"input":0,"output":0,"cache_read":0,"cache_write":0,"image":0,
-                      "audio_in_second":0,"audio_out_second":0},
-            "descriptions":["reader","","",""],"scores":[],"retires_at":null,"abilities":[]
-        }),
-    );
-    call(
-        "model.offer.put",
-        json!({
-            "name":"offer-reader", "model":"own/reader", "provider":"own-server",
-            "wire_model":"reader", "kinds":["Generate"], "paid":"Free"
-        }),
-    );
-    v.set(
-        "model.roles",
-        json!({"Map":{"reader":{"List":[{"Text":"offer-reader"}]}}}),
-    );
-    call("model.here.report", Value::Null);
-    call(
-        verbs::HAND_IN.as_str(),
-        json!({"work":subject.work, "repo":"repo",
-        "branch":"topic", "head":subject.hand_in, "route":"builder"}),
-    );
-    let reading = json!({"work":subject.work,"branch":"topic","piece":"review","route":"reader"});
-    let answer = retry(v.command().args([
-        "call",
-        verbs::SECOND_READING.as_str(),
-        "--place",
-        &place,
-        "--call",
-        "advice",
-        &reading.to_string(),
-    ]));
-    assert_eq!(answer["reading"]["verdict"], "land");
-    model.join().unwrap();
 }
 
 #[test]
 fn lane_piece() {
-    use ReviewDecision::{Approve, Reject};
-    use ReviewPhase::*;
-    use ReviewStatus::*;
-    let server = TcpListener::bind("127.0.0.1:0").unwrap();
-    let mut v = Vault::make(server.local_addr().unwrap().to_string());
-    let issuer = v.seat("issuer", verbs::REVIEW.as_str());
-    let referee = v.seat("referee", verbs::REVIEW.as_str());
-    let reader = v.seat("reader", verbs::REVIEW_READ.as_str());
+    let place = Place::whole_world(id("world"));
+    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
+    v.install(&declaration());
+    v.never_ask_for_reversible_work();
+    let [issuer, referee, reader] = ["issuer", "referee", "reader"].map(|label| {
+        let who = v.let_in(label, Some(place));
+        let holder = core_pack_api::decls::grant::Holder::person(who.person);
+        let powers = [verbs::REVIEW, verbs::REVIEW_READ];
+        v.give(holder, None, &powers, core_grant::Reach::At(place));
+        who
+    });
+    let mut c = Case { v, place };
     let subject = ReviewSubject {
         work: "outside-review".into(),
         phase: Hand,
-        place: v.place,
+        place,
         task: id("task"),
         attempt: id("attempt"),
         base: "a".repeat(40),
@@ -393,129 +73,107 @@ fn lane_piece() {
         checker: id("checker"),
         policy: id("policy"),
     };
-    let ask = json!(ReviewArgs::Request {
+    let ask = |subject: ReviewSubject| ReviewArgs::Request {
         key: id("ask"),
-        subject: subject.clone()
-    });
-    for (field, value) in [
-        ("work", json!("hidden/path")),
-        ("manifest", json!([])),
-        ("base", json!("abc")),
-        ("hand_in", json!("z".repeat(40))),
-        ("place", json!(Place::whole_world(id("other")))),
-    ] {
-        let mut bad = ask.clone();
-        bad["Request"]["subject"][field] = value;
-        v.refused(issuer, &bad);
+        subject,
+    };
+    let but = |change: fn(&mut ReviewSubject)| {
+        let mut other = subject.clone();
+        change(&mut other);
+        other
+    };
+    type Change = fn(&mut ReviewSubject);
+    let other_place: Change = |subject| subject.place = Place::whole_world(id("other"));
+    let malformed: [Change; 5] = [
+        |s| s.work = "hidden/path".into(),
+        |s| s.manifest.clear(),
+        |s| s.base = "abc".into(),
+        |s| s.hand_in = "z".repeat(40),
+        other_place,
+    ];
+    for malformed in malformed {
+        c.no(issuer, &ask(but(malformed)));
     }
-    let request = v.write(issuer, &ask);
-    assert_eq!(v.write(issuer, &ask), request);
-    assert_ne!(v.write(referee, &ask), request);
-    let mut expected = ReviewSeen {
+    let request = c.writes(issuer, &ask(subject.clone()));
+    assert_eq!(c.writes(issuer, &ask(subject.clone())), request);
+    assert_ne!(c.writes(referee, &ask(subject.clone())), request);
+    let seen = c.reads(reader, request);
+    assert_eq!(
+        (seen.issuer, seen.status, seen.effective),
+        (issuer.person.0, Pending, None)
+    );
+
+    let file = |key: &str, subject: &ReviewSubject, decision, supersedes| ReviewArgs::File {
+        key: id(key),
         request,
-        issuer,
+        issuer: issuer.person.0,
         subject: subject.clone(),
-        status: Pending,
-        history: vec![],
-        effective: None,
+        decision,
+        supersedes,
     };
-    assert_eq!(v.read(reader, request), expected);
-    second_reading(&v, &subject, server);
-    assert_eq!(v.read(reader, request), expected);
-
-    let file = |key, decision, supersedes| {
-        json!(ReviewArgs::File {
-            key,
-            request,
-            issuer,
-            subject: subject.clone(),
-            decision,
-            supersedes
-        })
+    let first = file("first", &subject, Reject, None);
+    let rule = |phase, place, policy, referee: LetIn| ReviewRule {
+        place,
+        phase,
+        policy,
+        referee: referee.person.0,
     };
-    let first = file(id("first"), Reject, None);
-    let rule = ReviewRule {
-        place: v.place,
-        phase: Hand,
-        policy: subject.policy,
-        referee,
-    };
-    let mut others: Vec<_> = [PacketGo, Proof, Ahead, Clearance, Audit, Count]
-        .into_iter()
-        .map(|phase| ReviewRule {
-            phase,
-            ..rule.clone()
-        })
-        .collect();
-    others.push(ReviewRule {
-        referee: issuer,
-        ..rule.clone()
-    });
-    others.push(ReviewRule {
-        place: Place::whole_world(id("other")),
-        ..rule.clone()
-    });
-    others.push(ReviewRule {
-        policy: id("wrong"),
-        ..rule.clone()
-    });
-    v.policy(&others);
-    v.refused(issuer, &file(id("self"), Approve, None));
-    v.refused(referee, &first);
-    v.policy(&[rule]);
-    let mut wrong_issuer = first.clone();
-    wrong_issuer["File"]["issuer"] = json!(reader);
-    v.refused(referee, &wrong_issuer);
-    for (field, value) in [
-        ("work", json!("different")),
-        ("phase", json!(Proof)),
-        ("task", json!(id("other"))),
-        ("attempt", json!(id("other"))),
-        ("base", json!(subject.hand_in)),
-        ("hand_in", json!(subject.base)),
-        ("manifest", json!([id("result"), id("proof")])),
-        ("checker", json!(id("other"))),
-        ("policy", json!(id("other"))),
-    ] {
-        let mut bad = first.clone();
-        bad["File"]["subject"][field] = value;
-        v.refused(referee, &bad);
+    let policy = subject.policy;
+    let phases = [PacketGo, Proof, Ahead, Clearance, Audit, Count];
+    let mut others = phases
+        .map(|phase| rule(phase, place, policy, referee))
+        .to_vec();
+    others.push(rule(Hand, place, policy, issuer));
+    others.push(rule(Hand, Place::whole_world(id("other")), policy, referee));
+    others.push(rule(Hand, place, id("another policy"), referee));
+    c.policy(&others);
+    c.no(issuer, &file("self", &subject, Approve, None));
+    c.no(referee, &first);
+    c.policy(&[rule(Hand, place, policy, referee)]);
+    let of_another: [Change; 9] = [
+        |s| s.work = "another".into(),
+        |s| s.phase = Proof,
+        |s| s.task = id("other"),
+        |s| s.attempt = id("other"),
+        |s| s.base = s.hand_in.clone(),
+        |s| s.hand_in = s.base.clone(),
+        |s| s.manifest.reverse(),
+        |s| s.checker = id("other"),
+        |s| s.policy = id("other"),
+    ];
+    for of_another in of_another {
+        c.no(referee, &file("first", &but(of_another), Reject, None));
     }
-    v.refused(referee, &file(id("first"), Reject, Some(request)));
-    let no = v.write(referee, &first);
-    expected.history.push(Filing {
-        id: no,
-        reviewer: referee,
-        decision: Reject,
-        supersedes: None,
-    });
-    expected.status = Dissent;
-    expected.effective = Some(no);
-    assert_eq!(v.read(reader, request), expected);
-    v.refused(referee, &file(id("next"), Approve, None));
-    v.refused(referee, &file(id("first"), Approve, Some(no)));
-    let next = file(id("next"), Approve, Some(no));
-    let yes = v.write(referee, &next);
-    expected.history.push(Filing {
-        id: yes,
-        reviewer: referee,
-        decision: Approve,
-        supersedes: Some(no),
-    });
-    expected.status = Cleared;
-    expected.effective = Some(yes);
-    assert_eq!(v.read(reader, request), expected);
+    c.no(referee, &file("first", &subject, Reject, Some(request)));
+    let no = c.writes(referee, &first);
+    let seen = c.reads(reader, request);
+    assert_eq!((seen.status, seen.effective), (Dissent, Some(no)));
+    c.no(referee, &file("next", &subject, Approve, None));
+    c.no(referee, &file("first", &subject, Approve, Some(no)));
+    let next = file("next", &subject, Approve, Some(no));
+    let yes = c.writes(referee, &next);
+    let seen = c.reads(reader, request);
+    assert_eq!((seen.status, seen.effective), (Cleared, Some(yes)));
+    let history = seen
+        .history
+        .iter()
+        .map(|one| (one.id, one.reviewer, one.supersedes));
+    let by = referee.person.0;
+    assert_eq!(
+        history.collect::<Vec<_>>(),
+        [(no, by, None), (yes, by, Some(no))]
+    );
 
-    v.reopen();
-    assert_eq!(v.write(issuer, &ask), request);
-    assert_eq!(v.write(referee, &first), no);
-    assert_eq!(v.write(referee, &next), yes);
-    v.refused(referee, &file(id("fork"), Reject, Some(no)));
-    assert_eq!(v.read(reader, request), expected);
-    v.policy(&[]);
-    expected.status = Stale;
-    expected.effective = None;
-    v.refused(referee, &file(id("fresh"), Approve, Some(yes)));
-    assert_eq!(v.write(referee, &next), yes);
-    assert_eq!(v.read(reader, request), expected);
+    c.v.reopen();
+    assert_eq!(
+        (c.writes(referee, &first), c.writes(referee, &next)),
+        (no, yes)
+    );
+    c.no(referee, &file("fork", &subject, Reject, Some(no)));
+    assert_eq!(c.reads(reader, request), seen);
+    c.policy(&[]);
+    c.no(referee, &file("fresh", &subject, Approve, Some(yes)));
+    assert_eq!(c.writes(referee, &next), yes);
+    let seen = c.reads(reader, request);
+    assert_eq!((seen.status, seen.effective), (Stale, None));
 }

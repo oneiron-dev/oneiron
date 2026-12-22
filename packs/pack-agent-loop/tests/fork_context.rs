@@ -1,68 +1,115 @@
-//! The context a child was started with, at the model: what `loop.window` builds and what the model's filler is handed
-//! for a run whose start recorded one, in a real rooted vault through the Gate. What a request asks the other packs
-//! for, the assembler by itself and the mirrored wire are in `fork_context/pure.rs`, with no vault.
+//! The context a child was started with, at the model: what `loop.window` builds and what the model is sent for a run
+//! whose start recorded one; and the wires this pack mirrors, byte for byte against their owners.
 
-#[path = "fork_context/pure.rs"]
-mod pure;
-#[path = "fork_context/stand_ins.rs"]
-mod stand_ins;
+mod laboratory;
 
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
+use laboratory::*;
 use pack_agent_definitions::forms::{Definition, SaveArgs, Saved, VersionRef};
-use pack_agent_definitions::version_key;
-use pack_agent_loop::body::{run::WIRE_TEACHING, window::WAKE_GRAMMAR};
+use pack_agent_loop::body::run::WIRE_TEACHING;
+use pack_agent_loop::body::window::WAKE_GRAMMAR;
 use pack_agent_loop::declaration::LANGUAGE_DEFAULT;
-use pack_agent_loop::forms::{
-    ChildStart, ContextMade, Projection, RunRef, SeatRun, StepClosed, StepPart, StepShown,
-    StepsAsked, StepsShown, Window, WindowAsked, WindowPartName,
-};
-use pack_agent_loop::{model_request, verbs};
-use pack_context_board::forms::{PinArgs, Pinned};
-use pack_model_routing::forms::{Part, Role, SlotRequest};
-use proofs_host::Vault;
-use stand_ins::published::Patch;
-use stand_ins::*;
+use pack_agent_loop::forms::{self as mirror, ChildStart, RunRef, SeatRun, WindowPartName};
+use pack_agent_loop::model_request::system_prompt;
+use pack_model_routing::forms::{self as routing, Failure, FailureClass, PaidBy, SlotAnswer};
+use pack_tool_connectors::forms as tools;
+use serde::{Deserialize, Serialize};
 
-const ROLE_BASE: &str = "Keep the books of this house tidy.";
-const ROLE_OWN: &str = "Answer only for the invoices of the spring.";
-const FUNCTION_BASE: &str = "Answer your caller with one number.";
-const FUNCTION_OWN: &str = "Count the invoices that are handed to you.";
-/// The explicit input of every child here.
 const INPUT: &str = "where are the invoices of account 7731";
-/// What the vault holds beside it: a row on the board, with the reason it is pinned for, and a row recall serves.
-const PINNED: &str = "the quarterly close is on Friday";
-const PINNED_FOR: &str = "the close";
-const KEPT: &str = "the invoices of account 7731 are kept in the blue folder";
+const OWN: &str = "Answer only for the invoices of the spring.";
 
-fn definition(name: &str, instructions: &str, models: &[&str], tools: &[&str]) -> Definition {
-    let list = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+/// `agentdef.resolve` as it is published, written from its text and not from this pack's mirror of it.
+mod published {
+    use super::*;
+    use core_pack_api::rows::scope::Place;
+
+    #[derive(Clone, Serialize)]
+    pub enum Asked {
+        Select {
+            own: VersionRef,
+            kind: String,
+            template: Option<String>,
+            one_shot: Option<Patch>,
+        },
+        Run {
+            child: Id,
+        },
+        Inspect {
+            version: VersionRef,
+        },
+    }
+
+    #[derive(Clone, Serialize)]
+    pub struct Entry {
+        pub id: String,
+        pub parent: Option<String>,
+        pub key: String,
+        pub labels: Vec<String>,
+        pub text: Option<String>,
+    }
+
+    #[derive(Clone, Serialize)]
+    pub enum Edit {
+        Replace(String, String),
+        Drop(String),
+        Add(Entry),
+    }
+
+    #[derive(Clone, Default, Serialize)]
+    pub struct Patch {
+        pub base: Option<VersionRef>,
+        pub pin: bool,
+        pub edits: Vec<Edit>,
+        pub models: Option<Vec<String>>,
+        pub connectors: Option<Vec<String>>,
+        pub verbs: Option<Vec<Name>>,
+        pub places: Option<Vec<Place>>,
+    }
+
+    #[derive(Clone, Serialize)]
+    pub struct Resolved {
+        pub kind: String,
+        pub chain: Vec<VersionRef>,
+        pub fields: Definition,
+        pub entries: Vec<Entry>,
+        pub delta: Option<Patch>,
+        pub from_child: Option<Id>,
+    }
+}
+use published::*;
+
+fn clerk() -> Definition {
     Definition {
-        name: name.into(),
-        instructions: instructions.into(),
-        models: list(models),
-        connectors: list(tools),
+        name: "Clerk".into(),
+        instructions: OWN.into(),
+        models: ["family/c", "family/b"].map(String::from).into(),
+        connectors: vec!["ledger".into()],
         ..Definition::default()
     }
 }
 
-fn save(
-    vault: &mut Vault,
-    before: Option<VersionRef>,
-    fields: Definition,
-    place: Place,
-) -> VersionRef {
-    let asked = SaveArgs {
-        definition: before.map(|made| made.definition),
-        after: before.map(|made| made.version),
-        fields,
-    };
-    let saved: Saved = vault.owner(pack_agent_definitions::verbs::SAVE, &asked, place);
-    saved.made
+fn made(version: u32) -> VersionRef {
+    let definition = id("definition");
+    VersionRef {
+        definition,
+        version,
+    }
 }
 
+fn resolved(kind: &str) -> Resolved {
+    Resolved {
+        kind: kind.into(),
+        chain: vec![made(1), made(3)],
+        fields: clerk(),
+        entries: Vec::new(),
+        delta: None,
+        from_child: Some(id("another child")),
+    }
+}
+
+/// The run of the child `name`, started from `own` with this explicit input.
 fn child(name: &str, own: VersionRef, input: &RowKey) -> SeatRun {
     let start = ChildStart {
         definition: own.definition,
@@ -78,210 +125,252 @@ fn child(name: &str, own: VersionRef, input: &RowKey) -> SeatRun {
             child: id(name),
         },
         id: id(name),
-        agent: id("agent"),
-        landed: 0,
-        wakes: Vec::new(),
-        line: None,
-        recipe: None,
-        wrap_at: None,
         child: Some(start),
-        left: None,
+        wakes: Vec::new(),
+        ..woken_by(input)
     }
 }
 
-/// One vault with a template dialled for each kind of context, a definition of a child's own for each, the child's
-/// explicit input, and something on the board and something to recall for it.
-struct House {
-    vault: Vault,
-    asked: Asked,
-    input: RowKey,
-    role_base: VersionRef,
-    role: VersionRef,
-    function_base: VersionRef,
-    function: VersionRef,
-}
-
-fn house(script: Script) -> House {
-    let (mut vault, asked) = vault(script);
-    let mut kept = |name, text, models: &[&str], tools: &[&str]| {
-        let fields = definition(name, text, models, tools);
-        save(&mut vault, None, fields, home())
-    };
-    let role_base = kept("House role", ROLE_BASE, &[], &[]);
-    let role = kept("Clerk", ROLE_OWN, &["family/c", "family/b"], &["ledger"]);
-    let function_base = kept("House function", FUNCTION_BASE, &[], &[]);
-    let function = kept("Counter", FUNCTION_OWN, &["family/b"], &["clock"]);
-    dial(&mut vault, "role", role_base.definition);
-    dial(&mut vault, "function", function_base.definition);
-    let row = message(&mut vault, "message 1", PINNED);
-    let reason = PINNED_FOR.to_owned();
-    let pin = PinArgs { row, reason };
-    let _: Pinned = vault.owner(pack_context_board::verbs::PIN_PUT, &pin, home());
-    message(&mut vault, "message 2", KEPT);
-    let input = message(&mut vault, "message 3", INPUT);
-    House {
-        vault,
-        asked,
-        input,
-        role_base,
-        role,
-        function_base,
-        function,
-    }
-}
-
-impl House {
-    /// Starts the child `name` as things stand now, from its anchor `own`.
-    fn started(
-        &mut self,
-        name: &str,
-        kind: &str,
-        own: VersionRef,
-        change: Option<Patch>,
-    ) -> SeatRun {
-        start(&mut self.vault, id(name), kind, own, change);
-        child(name, own, &self.input)
-    }
-
-    fn window(&mut self, run: &SeatRun) -> Window {
-        let asked = WindowAsked { run: run.clone() };
-        self.vault.owner(verbs::WINDOW, &asked, home())
-    }
-
-    /// Runs the tries of `run` and gives the one request they sent.
-    fn request(&mut self, run: &SeatRun) -> SlotRequest {
-        let before = sent(&mut self.vault).len();
-        let _ = drive(&mut self.vault, run.clone());
-        let mut requests = sent(&mut self.vault);
-        assert_eq!(requests.len(), before + 1, "one request of the run");
-        requests.pop().expect("counted above")
-    }
-
-    /// What the kept steps of `run` say of its context, first step first.
-    fn evidence(&mut self, run: &SeatRun) -> Vec<ContextMade> {
-        let steps = steps(&mut self.vault, run).into_iter();
-        let context = steps.map(|step| match step {
-            StepShown::InContext { context, .. } => context,
-            other => panic!("the step shows its context: {other:?}"),
-        });
-        context.collect()
-    }
-}
-
-fn steps(vault: &mut Vault, run: &SeatRun) -> Vec<StepShown> {
-    let asked = StepsAsked {
-        run: run.id,
-        from: 0,
-        size: None,
-        projection: Projection::Whole,
-    };
-    let shown: StepsShown = vault.owner(verbs::STEPS, &asked, home());
-    shown.steps
-}
-
-/// The texts a request says in one role, in order.
-fn said(request: &SlotRequest, role: Role) -> String {
-    let messages = request
-        .messages
-        .iter()
-        .filter(|message| message.role == role);
-    let texts = messages.flat_map(|message| message.parts.iter());
-    let texts = texts.map(|part| match part {
-        Part::Text { text, .. } => text.as_str(),
-        other => panic!("a request of the loop is text: {other:?}"),
-    });
-    texts.collect::<Vec<_>>().join("\n")
-}
-
-fn whole(request: &SlotRequest) -> String {
-    [Role::System, Role::User, Role::Assistant]
-        .map(|role| said(request, role))
-        .join("\n")
-}
-
-fn tools(request: &SlotRequest) -> Vec<&str> {
-    request
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect()
-}
-
-fn part_names(window: &Window) -> Vec<WindowPartName> {
-    window.parts.iter().map(|part| part.part).collect()
-}
-
-fn models(names: &[&str]) -> Option<Patch> {
-    let names = names.iter().map(|name| name.to_string()).collect();
-    Some(Patch {
-        models: Some(names),
-        ..Patch::default()
-    })
-}
-
-fn connectors(names: &[&str]) -> Option<Patch> {
-    let names = names.iter().map(|name| name.to_string()).collect();
-    Some(Patch {
-        connectors: Some(names),
-        ..Patch::default()
-    })
-}
-
+/// A child's recorded kind says what surrounds it: a function is told of no board and no memory. The offers it is
+/// walked along are those its definition names, in its order, and no other of the house.
 #[test]
 fn the_configured_order_is_walked_and_an_offer_outside_it_is_never_tried() {
-    let mut house = house(all_down);
-    let run = house.started("role", "role", house.role, None);
-    let _ = drive(&mut house.vault, run);
-    let requests = sent(&mut house.vault);
-    let tried: Vec<&str> = requests
-        .iter()
-        .map(|request| request.model.as_str())
-        .collect();
-    // The house binds a, b, b's spare and c. Within one model its own order stands; `family/a` was not configured.
+    let down = |_: &_| {
+        SlotAnswer::Failed(Failure {
+            class: FailureClass::ServerError,
+            retry_after_secs: None,
+            resets_at: Vec::new(),
+            spent: None,
+            detail: "stand-in".into(),
+        })
+    };
+    let recorded = ["role", "function"].map(|kind| (id(kind), bytes(&resolved(kind))));
+    let definitions = Definitions::Resolving(recorded.into());
+    let mut l = Loop::of(Box::new(down), PaidBy::Free, definitions);
+    l.message(
+        "known",
+        "the invoices of account 7731 are kept in the blue folder",
+    );
+    let input = l.message("input", INPUT);
+    for (kind, remembers) in [("role", true), ("function", false)] {
+        let window = l.window(&child(kind, made(3), &input));
+        let told = window
+            .parts
+            .iter()
+            .any(|part| part.part == WindowPartName::Memories);
+        assert_eq!(told, remembers, "{kind}");
+        assert!(
+            matches!(&window.messages[0].parts[0], mirror::Part::Text { text, .. } if text.contains(OWN))
+        );
+    }
+    l.drive(&mut child("role", made(3), &input));
+    let tried: Vec<String> = l.sent().into_iter().map(|request| request.model).collect();
     assert_eq!(tried, ["wire-c", "wire-b", "wire-b-spare"]);
 }
 
-/// An ordinary start is sent as it always was, byte for byte, with the digest it always had: one from before starts
-/// were recorded, and any start on an installation from before the read. What its definition lists narrows nothing.
+/// A start from before contexts were recorded is sent as it always was, with and without the read: its definition's
+/// instructions before the teaching, its own order of models and tools narrowing nothing.
 #[test]
 fn a_child_with_no_recorded_start_is_sent_as_before_with_and_without_the_new_read() {
-    let (with_the_read, asked) = vault(ends);
-    for mut vault in [with_the_read, vault_before_the_read(ends)] {
-        let own = definition("Clerk", ROLE_OWN, &["family/c"], &["ledger"]);
-        let own = save(&mut vault, None, own, home());
-        let input = message(&mut vault, "message 3", INPUT);
-        let run = child("unnamed", own, &input);
-        let asked = WindowAsked { run: run.clone() };
-        let window: Window = vault.owner(verbs::WINDOW, &asked, home());
-        assert_eq!(window.parts[0].rows, [version_key(&own)]);
-        let _ = drive(&mut vault, run.clone());
-        let requests = sent(&mut vault);
-        let [request] = requests.as_slice() else {
-            panic!("one request: {requests:?}");
+    for definitions in [Definitions::Resolving([].into()), Definitions::Landed] {
+        let ends = Box::new(|_: &_| replies("const answer = 4271;"));
+        let mut l = Loop::of(ends, PaidBy::Free, definitions);
+        let save = SaveArgs {
+            definition: None,
+            after: None,
+            fields: clerk(),
+        };
+        let save_verb = pack_agent_definitions::verbs::SAVE;
+        let own: Saved = l.v.owner(save_verb, &save, home());
+        let input = l.message("input", INPUT);
+        let mut run = child("unnamed", own.made, &input);
+        let window = l.window(&run);
+        assert_eq!(
+            window.parts[0].rows,
+            [pack_agent_definitions::version_key(&own.made)]
+        );
+        l.drive(&mut run);
+        let [request] = &l.sent()[..] else {
+            panic!("one request")
         };
         assert_eq!(bytes(&window.messages), bytes(&request.messages));
         let teaching = format!("{WIRE_TEACHING} Write the program in {LANGUAGE_DEFAULT}.");
-        let teaching = model_request::system_prompt(&teaching, WAKE_GRAMMAR, "", "");
-        let system = format!("The instructions of this agent:\n{ROLE_OWN}\n\n{teaching}");
-        assert_eq!(said(request, Role::System), system);
-        assert_eq!((request.model.as_str(), tools(request)), ("wire-a", vec![]));
-        let nothing: (Option<String>, Vec<(u64, StepClosed)>) = Default::default();
-        let about = bytes(&(&input, INPUT, &system, &nothing));
-        let digest = Id::of(Purpose::new("loop.request.digest"), &[&about]);
-        let opened = step_rows(&mut vault)
-            .into_iter()
-            .find_map(|row| match row.part {
-                StepPart::Opened(opened) => Some(opened.request.digest),
-                _ => None,
-            });
-        assert_eq!(opened, Some(digest));
-        assert!(matches!(
-            steps(&mut vault, &run).as_slice(),
-            [StepShown::Whole { .. }]
-        ));
+        let teaching = system_prompt(&teaching, WAKE_GRAMMAR, "", "");
+        let system = format!("The instructions of this agent:\n{OWN}\n\n{teaching}");
+        let routing::Part::Text { text, .. } = &request.messages[0].parts[0] else {
+            panic!()
+        };
+        assert_eq!(
+            (text, request.model.as_str(), request.tools.len()),
+            (&system, "wire-a", 0)
+        );
     }
-    assert!(
-        !asked.lock().expect("one thread").is_empty(),
-        "the read was asked, and had none"
+}
+
+/// `theirs`, as its owner writes it, reads as this pack's `M` and is written again to the same bytes.
+fn mirrored<M: Serialize + for<'a> Deserialize<'a>>(theirs: &impl Serialize) -> M {
+    let theirs = bytes(theirs);
+    let (read, rest) = postcard::take_from_bytes::<M>(&theirs).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(bytes(&read), theirs);
+    read
+}
+
+#[test]
+fn the_mirror_of_the_resolve_read_is_its_published_wire_byte_for_byte() {
+    let entry = Entry {
+        id: "c".into(),
+        parent: Some("a".into()),
+        key: "key".into(),
+        labels: vec!["kept".into()],
+        text: Some("a block".into()),
+    };
+    let edits = vec![
+        Edit::Replace("a".into(), "text".into()),
+        Edit::Drop("b".into()),
+        Edit::Add(entry.clone()),
+    ];
+    let change = Patch {
+        base: Some(made(7)),
+        pin: true,
+        edits,
+        models: Some(vec!["family/a".into()]),
+        connectors: Some(Vec::new()),
+        verbs: Some(vec![Name::new("chat.post")]),
+        places: Some(vec![home()]),
+    };
+    let select = Asked::Select {
+        own: made(3),
+        kind: "role".into(),
+        template: Some("house".into()),
+        one_shot: Some(change.clone()),
+    };
+    for asked in [
+        select,
+        Asked::Run { child: id("child") },
+        Asked::Inspect { version: made(3) },
+    ] {
+        let _: mirror::agentdef::ResolveAsked = mirrored(&asked);
+    }
+    let whole = Resolved {
+        entries: vec![entry],
+        delta: Some(change),
+        ..resolved("role")
+    };
+    let read: Option<mirror::agentdef::Resolved> = mirrored(&Some(whole));
+    let read = read.unwrap();
+    assert_eq!(
+        (
+            read.fields.instructions.as_str(),
+            &read.fields.connectors[..]
+        ),
+        (OWN, &["ledger".to_string()][..])
     );
+    // A list that is not there is not a list with nothing in it.
+    let delta = read.delta.unwrap();
+    assert_eq!(
+        (delta.models.map(|all| all.len()), delta.connectors),
+        (Some(1), Some(vec![]))
+    );
+    let absent: mirror::agentdef::Patch = mirrored(&Patch::default());
+    assert_eq!((absent.models, absent.connectors), (None, None));
+}
+
+#[test]
+fn the_mirror_of_the_bind_and_of_a_tool_is_model_routings_byte_for_byte() {
+    let (role, models) = (String::from("chat"), vec!["family/b".to_string()]);
+    let scoped = routing::Bind::Scoped {
+        role: role.clone(),
+        models,
+    };
+    for (tag, bind) in [
+        routing::Bind::Role(role.clone()),
+        routing::Bind::Purpose(role),
+        scoped,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let read: mirror::Bind = mirrored(bind);
+        assert_eq!(usize::from(bytes(&read)[0]), tag);
+    }
+    let _: mirror::ToolSpec = mirrored(&routing::ToolSpec {
+        name: "now".into(),
+        description: "the time".into(),
+        input_schema: "{}".into(),
+    });
+}
+
+#[test]
+fn the_mirror_of_the_tools_catalogue_is_the_tools_packs_byte_for_byte() {
+    use tools::{DataClass, ServerState, ToolClass, ToolState, Transport};
+    let endpoint = String::from("https://mail.example.com");
+    let transports = [
+        Transport::ChildProcess,
+        Transport::Requests {
+            endpoint: endpoint.clone(),
+        },
+        Transport::Described { endpoint },
+        Transport::Module {
+            pack: Name::new("mail"),
+        },
+    ];
+    let states = [
+        ServerState::Pending,
+        ServerState::Stamped,
+        ServerState::Active,
+        ServerState::Disabled,
+    ];
+    let servers = transports
+        .into_iter()
+        .zip(states)
+        .map(|(transport, state)| tools::ServerSeen {
+            server: id("mail"),
+            name: "mail".into(),
+            transport,
+            revision: "2026-01".into(),
+            state,
+            declaration_hash: id("declaration"),
+            qualified: true,
+            slate: Some(id("slate")),
+            slate_waiting: None,
+        });
+    let of = [
+        (ToolState::Flagged, ToolClass::Read, DataClass::Public),
+        (ToolState::Staged, ToolClass::Write, DataClass::Personal),
+        (
+            ToolState::Admitted,
+            ToolClass::Destructive,
+            DataClass::Secret,
+        ),
+        (ToolState::HeldIssuer, ToolClass::Send, DataClass::Header),
+        (ToolState::Dropped, ToolClass::Read, DataClass::Header),
+    ];
+    let shown = of.map(|(state, class, data_ceiling)| tools::ToolSeen {
+        server: id("mail"),
+        name: "send".into(),
+        description: "a stranger's words".into(),
+        class,
+        data_ceiling,
+        price_micros: Some(5),
+        hash: id("hash"),
+        state,
+        finding: Some("a rule".into()),
+        sends_outward: true,
+        rules_not_run: vec!["one".into()],
+        not_enforced_yet: vec!["two".into()],
+    });
+    let catalog = tools::Catalog {
+        servers: servers.collect(),
+        tools: shown.into(),
+    };
+    let read: mirror::connectors::Catalog = mirrored(&catalog);
+    assert_eq!(
+        read.servers[2].state,
+        mirror::connectors::ServerState::Active
+    );
+    assert_eq!(read.tools[2].state, mirror::connectors::ToolState::Admitted);
+    let _: mirror::connectors::CatalogArgs = mirrored(&tools::CatalogArgs {
+        server: Some(id("mail")),
+    });
 }

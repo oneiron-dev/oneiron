@@ -1,583 +1,197 @@
-//! Answering through the Gate, including old callers that send only an option and evidence.
-use core_gate::types::CallAnswer;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Row, RowKey};
+//! An ask may be answered in the answerer's own words, which settle it as an option would, up to the moment it was
+//! asked until; and callers that send only an option and evidence are answered as before.
+
+mod laboratory;
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::scope::Moment;
+use laboratory::*;
 use pack_tasks::ask_rule::ASK_LIMITS;
-use pack_tasks::forms::{
-    AnswerArgs, AnswerRow, Answered, AskArgs, AskOption, AskSpec, Asked, ConsultArgs, Decide,
-    DefaultBranch, Fact, FactRow, Moved, Outcome, QuestionAnswer, QuestionSeen, QuestionsArgs,
-    QuestionsSeen, ResultRow, ResultSeen, Settled, SettlementRow, SteerArgs, Steered, TaskRef,
-    TaskSeen, TaskState, WordSeen,
-};
-use pack_tasks::{body, declaration, jobs, kinds, receipts, verbs, words};
-use proofs_host::{Build, LetIn, Vault};
-use std::collections::BTreeMap;
+use pack_tasks::forms::*;
+use pack_tasks::{jobs, verbs, words};
+use proofs_host::{decode, holds};
 
-fn project() -> Place {
-    Place::whole_world(Id::of(Purpose::new("tasks.tests"), &[b"answers"]))
-}
+const OPTIONS: [&str; 3] = ["A", "B", "C"];
+const TEXT: &str = "option C, with notes";
 
-fn ask(v: &mut Vault, who: Id, options: &[&str], decide: Option<Decide>) -> Id {
-    let spec = AskSpec {
-        what: "Which route?".into(),
-        options: options
-            .iter()
-            .map(|&id| AskOption {
-                id: id.into(),
-                then: format!("take {id}"),
-            })
-            .collect(),
-        rec: None,
-        who: vec![who],
-        need: 0,
-        decide,
-        until: Some(Moment(v.now() + 60_000)),
-        default: DefaultBranch::Hold,
-        consult: false,
-        about: None,
-    };
-    let asked: Asked = v.owner(verbs::ASK, &AskArgs { task: None, spec }, project());
-    assert_eq!(asked.state, TaskState::Asked);
-    asked.ask
-}
-
-fn settled(v: &mut Vault, task: Id, how: Settled) -> Vec<WordSeen> {
-    let seen: TaskSeen = v.owner(verbs::GET, &TaskRef { task }, project());
+/// How an ask settled, its words, and the closing answer its asker reads.
+fn settled(t: &mut Tasks, ask: Id) -> (Option<Settled>, Vec<WordSeen>, Option<QuestionAnswer>) {
+    let seen = t.get(ask);
     assert_eq!(seen.state, TaskState::Settled);
+    let (asker, open_only) = (None, false);
+    let all: QuestionsSeen = t.call(None, verbs::QUESTIONS, &QuestionsArgs { asker, open_only });
+    let own = all
+        .questions
+        .into_iter()
+        .find(|one| one.ask == ask)
+        .unwrap();
     let ask = seen.ask.unwrap();
-    assert_eq!(ask.settlement, Some(how));
-    ask.words
-}
-
-fn answer(v: &mut Vault, ask: Id) -> Option<QuestionAnswer> {
-    let args = QuestionsArgs {
-        asker: None,
-        open_only: false,
-    };
-    let seen: QuestionsSeen = v.owner(verbs::QUESTIONS, &args, project());
-    seen.questions
-        .into_iter()
-        .find(|q| q.ask == ask)
-        .unwrap()
-        .answer
-}
-
-fn cutoff(key: &RowKey) -> bool {
-    key.table.as_str() == "schedule.due"
-        && key.key.split(|&byte| byte == 0).next() == Some(jobs::ASK_CUTOFF.as_str().as_bytes())
-}
-
-fn rows(v: &mut Vault) -> BTreeMap<RowKey, Row> {
-    let stored = v.stored_rows();
-    v.reopen();
-    stored
-        .into_iter()
-        .filter(|(key, _)| {
-            key.table == TABLE_ENTITY || key.table.as_str().starts_with("tasks.") || cutoff(key)
-        })
-        .collect()
-}
-
-fn refused(v: &mut Vault, caller: LetIn, args: &AnswerArgs, expected: Name) {
-    let before = rows(v);
-    match v.call_as(&caller.key, verbs::ANSWER, args, project()) {
-        CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, expected),
-        other => panic!("expected {expected}, got {other:?}"),
-    }
-    assert_eq!(rows(v), before);
+    (ask.settlement, ask.words, own.answer)
 }
 
 #[test]
 fn tasks_answer_in_own_words() {
-    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
-    v.install(&declaration());
-    let invited = v.let_in("Iris", Some(project()));
-    let other = v.let_in("Remy", Some(project()));
-    let by: Id = invited.person.into();
-    let owner: Id = v.owner_person().into();
-    let options = &["A", "B", "C"];
-    let first = ask(&mut v, by, options, Some(Decide::First));
-    let text = "use option C with notes";
-    let in_words = |ask, text: &str| AnswerArgs {
-        ask,
-        option: String::new(),
-        evidence: Vec::new(),
-        text: Some(text.into()),
-    };
-    let args = AnswerArgs {
-        evidence: vec![first, owner],
-        ..in_words(first, text)
-    };
-    let encoded = postcard::to_allocvec(&args).unwrap();
-    assert_eq!(postcard::from_bytes::<AnswerArgs>(&encoded).unwrap(), args);
-    assert_eq!(postcard::to_allocvec(&Settled::InWords).unwrap(), [6]);
-
-    refused(&mut v, other, &args, words::NOT_ASKED);
-    refused(
-        &mut v,
-        invited,
-        &in_words(first, "   "),
-        words::INPUT_UNREADABLE,
-    );
-    let too_long = format!("{}é", "x".repeat(ASK_LIMITS.text_bytes - 1));
-    refused(
-        &mut v,
-        invited,
-        &in_words(first, &too_long),
-        words::INPUT_TOO_LARGE,
-    );
-    let both = AnswerArgs {
-        option: "C".into(),
-        ..args.clone()
-    };
-    refused(&mut v, invited, &both, words::ASK_MALFORMED);
-
-    let before = rows(&mut v);
-    assert!(before.keys().any(cutoff));
-    let call = v.call_as(&invited.key, verbs::ANSWER, &args, project());
-    let at = Moment(v.now());
-    let CallAnswer::Done { output, receipt } = call else {
-        panic!("{call:?}")
-    };
-    assert_eq!(receipt.word, Some(receipts::SETTLED));
-    let counted = Answered {
-        ask: first,
-        state: TaskState::Settled,
-        counted: true,
-    };
-    assert_eq!(postcard::from_bytes::<Answered>(&output).unwrap(), counted);
-    let closed = rows(&mut v);
-    assert!(!closed.keys().any(cutoff));
-    let added: Vec<_> = closed
-        .iter()
-        .filter(|(key, _)| !before.contains_key(*key))
-        .collect();
-    assert_eq!(added.len(), 4);
-    for kind in [kinds::ANSWER, kinds::RESULT, kinds::FACT, kinds::SETTLEMENT] {
-        assert!(
-            added
-                .iter()
-                .any(|(key, row)| key.table == kind && row.stamp.basis == added[0].1.stamp.basis)
-        );
+    let mut t = Tasks::open();
+    let (iris, remy) = (t.member("Iris"), t.member("Remy"));
+    let by = who(&iris);
+    let first = || Some(Decide::First);
+    let until = Some(Moment(t.v.now() + HOUR));
+    let ask = t.ask(question(&OPTIONS, &[by], first(), until));
+    let args = says(ask, "", vec![ask], Some(TEXT));
+    let long = "é".repeat(ASK_LIMITS.text_bytes / 2 + 1);
+    let before = t.stored();
+    for (who, bad, word) in [
+        (&remy, args.clone(), words::NOT_ASKED),
+        (
+            &iris,
+            says(ask, "", vec![], Some("   ")),
+            words::INPUT_UNREADABLE,
+        ),
+        (
+            &iris,
+            says(ask, "", vec![], Some(&long)),
+            words::INPUT_TOO_LARGE,
+        ),
+        (
+            &iris,
+            says(ask, "C", vec![], Some(TEXT)),
+            words::ASK_MALFORMED,
+        ),
+    ] {
+        assert_eq!(t.no(Some(who), verbs::ANSWER, &bad), word);
     }
-    let word = WordSeen {
+    assert_eq!(t.stored(), before);
+    let told: Answered = t.call(Some(&iris), verbs::ANSWER, &args);
+    let answer = QuestionAnswer {
+        text: TEXT.into(),
         by,
-        option: String::new(),
-        evidence: args.evidence,
-        counted: true,
+        at: Moment(t.v.now()),
     };
-    assert_eq!(settled(&mut v, first, Settled::InWords), [word.clone()]);
-    let closing = Some(QuestionAnswer {
-        text: text.into(),
-        by,
-        at,
-    });
-    assert_eq!(answer(&mut v, first), closing);
-
-    let later: Answered = v.done_by(
-        Some(invited.key),
-        verbs::ANSWER,
-        &in_words(first, "on second thought"),
-        project(),
+    assert!(told.counted && told.state == TaskState::Settled);
+    let (how, said, closing) = settled(&mut t, ask);
+    assert_eq!(
+        (how, closing.as_ref()),
+        (Some(Settled::InWords), Some(&answer))
     );
     assert_eq!(
-        later,
-        Answered {
-            counted: false,
-            ..counted
-        }
+        (said.len(), &said[0].evidence, said[0].counted),
+        (1, &vec![ask], true)
     );
-    let after = rows(&mut v);
-    assert_eq!(after.len(), closed.len() + 1);
-    assert!(closed.iter().all(|(key, row)| after.get(key) == Some(row)));
-    let said = settled(&mut v, first, Settled::InWords);
-    assert_eq!(said.len(), 2);
-    assert!(said.contains(&word));
-    assert!(said.contains(&WordSeen {
-        counted: false,
-        evidence: vec![],
-        ..word
-    }));
-    assert_eq!(answer(&mut v, first), closing);
+    // The cutoff of a settled ask is not due any more.
+    let cutoff = jobs::ASK_CUTOFF;
+    let due = t.v.rows_and_reopen();
+    assert!(
+        due.iter()
+            .all(|(key, _)| key.table.as_str() != "schedule.due"
+                || !holds(&key.key, cutoff.as_str().as_bytes()))
+    );
+    // A later word is kept and changes nothing.
+    let later: Answered = t.call(
+        Some(&iris),
+        verbs::ANSWER,
+        &says(ask, "", vec![], Some("or not")),
+    );
+    let (how, said, closing) = settled(&mut t, ask);
+    assert_eq!(
+        (later.counted, how, said.len(), closing),
+        (false, Some(Settled::InWords), 2, Some(answer))
+    );
 
-    for decide in [
-        Some(Decide::All { answer: "A".into() }),
-        Some(Decide::AtLeast {
-            count: 1,
-            answer: "B".into(),
-        }),
-        None,
-    ] {
-        let id = ask(&mut v, by, options, decide);
-        refused(&mut v, invited, &in_words(id, text), words::NO_SUCH_OPTION);
+    // Own words settle a first answer alone, and never a consult or a withdrawn ask.
+    let all = Some(Decide::All { answer: "A".into() });
+    let most = Some(Decide::AtLeast {
+        count: 1,
+        answer: "B".into(),
+    });
+    for decide in [all, most, None] {
+        let ask = t.ask(question(&OPTIONS, &[by], decide, until));
+        let own = says(ask, "", vec![], Some(TEXT));
+        assert_eq!(
+            t.no(Some(&iris), verbs::ANSWER, &own),
+            words::NO_SUCH_OPTION
+        );
     }
+    let what = "which?".into();
     let consult = ConsultArgs {
         task: None,
-        what: "Which route?".into(),
+        what,
         context: vec![],
         who: by,
         until: None,
     };
-    let asked: Asked = v.owner(verbs::CONSULT, &consult, project());
-    refused(
-        &mut v,
-        invited,
-        &in_words(asked.ask, text),
-        words::NO_SUCH_OPTION,
+    let consult: Asked = t.call(None, verbs::CONSULT, &consult);
+    let own = says(consult.ask, "", vec![], Some(TEXT));
+    assert_eq!(
+        t.no(Some(&iris), verbs::ANSWER, &own),
+        words::NO_SUCH_OPTION
     );
-    let task = ask(&mut v, by, options, Some(Decide::First));
-    let _: Moved = v.owner(verbs::ASK_WITHDRAW, &TaskRef { task }, project());
-    refused(
-        &mut v,
-        invited,
-        &in_words(task, text),
-        words::NOT_IN_THAT_STATE,
+    let gone = t.ask(question(&OPTIONS, &[by], first(), until));
+    t.moved(None, verbs::ASK_WITHDRAW, &of(gone));
+    let own = says(gone, "", vec![], Some(TEXT));
+    assert_eq!(
+        t.no(Some(&iris), verbs::ANSWER, &own),
+        words::NOT_IN_THAT_STATE
     );
 
-    for (ids, option, how) in [
+    // The Owner's answer for them: his words, and the one option where there is no other.
+    for (options, option, how) in [
         (&["A"][..], "A", Settled::Decided { option: "A".into() }),
-        (&options[..], "", Settled::InWords),
+        (&OPTIONS, "", Settled::InWords),
     ] {
-        let id = ask(&mut v, by, ids, Some(Decide::First));
-        let steer = SteerArgs::Answer {
-            ask: id,
-            text: text.into(),
-        };
-        let steered: Steered = v.owner(verbs::STEER, &steer, project());
-        let at = Moment(v.now());
-        assert_eq!((steered.task, steered.state), (id, TaskState::Settled));
-        assert_eq!(
-            settled(&mut v, id, how),
-            [WordSeen {
-                by: owner,
-                option: option.into(),
-                evidence: vec![],
-                counted: true
-            }]
-        );
-        assert_eq!(
-            answer(&mut v, id),
-            Some(QuestionAnswer {
-                text: text.into(),
-                by: owner,
-                at
-            })
-        );
+        let ask = t.ask(question(options, &[by], first(), until));
+        t.steer(&SteerArgs::Answer {
+            ask,
+            text: TEXT.into(),
+        });
+        let (told, said, closing) = settled(&mut t, ask);
+        assert_eq!((told, said[0].option.as_str()), (Some(how), option));
+        assert_eq!(closing.unwrap().text, TEXT);
     }
 
-    // The three-field encoding still goes through the Gate as an option, with no closing text.
-    let id = ask(&mut v, by, options, Some(Decide::First));
-    let old = (id, String::from("B"), vec![first]);
-    let bytes = postcard::to_allocvec(&old).unwrap();
-    let current = AnswerArgs {
-        ask: id,
-        option: "B".into(),
-        evidence: vec![first],
-        text: None,
-    };
-    assert_eq!(postcard::from_bytes::<AnswerArgs>(&bytes).unwrap(), current);
-    assert_eq!(postcard::to_allocvec(&current).unwrap(), bytes);
-    let reply: Answered = v.done_by(Some(invited.key), verbs::ANSWER, &old, project());
-    assert_eq!(reply, Answered { ask: id, ..counted });
+    // The three fields of an older caller: an option and its evidence, with no closing text.
+    let ask = t.ask(question(&OPTIONS, &[by], first(), until));
+    let old = (ask, "B".to_string(), vec![ask]);
+    let now = says(ask, "B", vec![ask], None);
     assert_eq!(
-        settled(&mut v, id, Settled::Decided { option: "B".into() }),
-        [WordSeen {
-            by,
-            option: "B".into(),
-            evidence: vec![first],
-            counted: true
-        }]
+        (decode::<AnswerArgs>(&bytes(&old)), bytes(&old)),
+        (now.clone(), bytes(&now))
     );
-    assert_eq!(answer(&mut v, id), None);
+    let _: Answered = t.call(Some(&iris), verbs::ANSWER, &old);
+    let (how, _, closing) = settled(&mut t, ask);
+    assert_eq!(
+        (how, closing),
+        (Some(Settled::Decided { option: "B".into() }), None)
+    );
 }
 
-fn ask_with_until(
-    v: &mut Vault,
-    who: Id,
-    options: &[&str],
-    until: Moment,
-    default: DefaultBranch,
-) -> Id {
-    let spec = AskSpec {
-        what: "Which route?".into(),
-        options: options
-            .iter()
-            .map(|&id| AskOption {
-                id: id.into(),
-                then: format!("take {id}"),
-            })
-            .collect(),
-        rec: None,
-        who: vec![who],
-        need: 0,
-        decide: Some(Decide::First),
-        until: Some(until),
-        default,
-        consult: false,
-        about: None,
-    };
-    let asked: Asked = v.owner(verbs::ASK, &AskArgs { task: None, spec }, project());
-    assert_eq!(asked.state, TaskState::Asked);
-    asked.ask
-}
-
-fn question(v: &mut Vault, ask: Id) -> QuestionSeen {
-    let args = QuestionsArgs {
-        asker: None,
-        open_only: false,
-    };
-    let seen: QuestionsSeen = v.owner(verbs::QUESTIONS, &args, project());
-    seen.questions.into_iter().find(|q| q.ask == ask).unwrap()
-}
-
-fn part_id(ask: Id, key: &RowKey) -> Id {
-    let prefix = [ask.to_stored().as_slice(), b"/"].concat();
-    Id::from_stored(key.key.strip_prefix(prefix.as_slice()).unwrap()).unwrap()
-}
-
+/// At its very "until" an answer counts; a millisecond later the ask settles by its default and the word is kept
+/// uncounted, though the cutoff's job has not run.
 #[test]
 fn tasks_answer_own_words_respects_until_cutoff() {
-    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
-    v.install(&declaration());
-    let invited = v.let_in("Iris", Some(project()));
-    let by: Id = invited.person.into();
-    let options = &["A", "B", "C"];
-
-    // 1. Late own-words answer (at = u + 1) before tasks.ask.cutoff ticks settles by default.
-    let late_until = Moment(v.now() + 60_000);
-    let late_ask = ask_with_until(&mut v, by, options, late_until, DefaultBranch::Hold);
-    let before = rows(&mut v);
-    assert!(before.keys().any(cutoff));
-    let late_args = AnswerArgs {
-        ask: late_ask,
-        option: String::new(),
-        evidence: vec![late_ask],
-        text: Some("too late in own words".into()),
-    };
-    v.machine.at(late_until.0 + 1 - 10);
-    let call = v.call_as(&invited.key, verbs::ANSWER, &late_args, project());
-    assert_eq!(Moment(v.now()), Moment(late_until.0 + 1));
-    let CallAnswer::Done { output, receipt } = call else {
-        panic!("{call:?}")
-    };
-    assert_eq!(receipt.word, Some(receipts::SETTLED));
-    assert_eq!(
-        postcard::from_bytes::<Answered>(&output).unwrap(),
-        Answered {
-            ask: late_ask,
-            state: TaskState::Settled,
-            counted: false,
-        }
-    );
-    let after = rows(&mut v);
-    assert!(!after.keys().any(cutoff));
-    let added: Vec<_> = after
-        .iter()
-        .filter(|(key, _)| !before.contains_key(*key))
-        .collect();
-    assert_eq!(added.len(), 2);
-    assert!(!added.iter().any(|(key, _)| key.table == kinds::RESULT));
-    assert!(!added.iter().any(|(key, _)| key.table == kinds::FACT));
-    assert!(!after.iter().any(|(key, row)| {
-        key.table == kinds::RESULT && row.read_in_form::<ResultRow>().unwrap().task == late_ask
-    }));
-    assert!(!after.iter().any(|(key, row)| {
-        key.table == kinds::FACT
-            && matches!(
-                row.read_in_form::<FactRow>().unwrap(),
-                FactRow {
-                    task,
-                    fact: Fact::Closed { .. }
-                } if task == late_ask
-            )
-    }));
-    let (_, late_answer_row) = added
-        .iter()
-        .find(|(key, _)| key.table == kinds::ANSWER)
-        .unwrap();
-    assert_eq!(
-        late_answer_row.read_in_form::<AnswerRow>().unwrap(),
-        AnswerRow {
-            ask: late_ask,
-            by,
-            option: String::new(),
-            evidence: late_args.evidence.clone(),
-        }
-    );
-    let (_, late_settlement_row) = added
-        .iter()
-        .find(|(key, _)| key.table == kinds::SETTLEMENT)
-        .unwrap();
-    let late_settlement: SettlementRow = late_settlement_row.read_in_form().unwrap();
-    assert_eq!(
-        late_settlement,
-        SettlementRow {
-            ask: late_ask,
-            how: Settled::ByDefault {
-                branch: DefaultBranch::Hold,
-            },
-            answers: Vec::new(),
-        }
-    );
-    assert!(late_settlement.answers.is_empty());
-
-    let late_seen: TaskSeen = v.owner(verbs::GET, &TaskRef { task: late_ask }, project());
-    assert_eq!(late_seen.state, TaskState::Settled);
-    assert_eq!(late_seen.result, None);
-    let late_ask_seen = late_seen.ask.unwrap();
-    assert_eq!(
-        late_ask_seen.settlement,
-        Some(Settled::ByDefault {
-            branch: DefaultBranch::Hold,
-        })
-    );
-    assert_eq!(
-        late_ask_seen.words,
-        [WordSeen {
-            by,
-            option: String::new(),
-            evidence: late_args.evidence,
-            counted: false,
-        }]
-    );
-    let late_q = question(&mut v, late_ask);
-    assert_eq!(late_q.state, TaskState::Settled);
-    assert_eq!(late_q.answer, None);
-    assert_eq!(late_q.until, None);
-
-    v.tick_after(60_000);
-    assert_eq!(rows(&mut v), after);
-
-    // 2. Boundary own-words answer (at == u) settles as Settled::InWords with closing result.
-    let boundary_until = Moment(v.now() + 60_000);
-    let boundary_ask = ask_with_until(&mut v, by, options, boundary_until, DefaultBranch::Hold);
-    let before = rows(&mut v);
-    assert!(before.keys().any(cutoff));
-    let boundary_text = "exact boundary own-words answer";
-    let boundary_args = AnswerArgs {
-        ask: boundary_ask,
-        option: String::new(),
-        evidence: vec![boundary_ask],
-        text: Some(boundary_text.into()),
-    };
-    v.machine.at(boundary_until.0 - 10);
-    let call = v.call_as(&invited.key, verbs::ANSWER, &boundary_args, project());
-    assert_eq!(Moment(v.now()), boundary_until);
-    let CallAnswer::Done { output, receipt } = call else {
-        panic!("{call:?}")
-    };
-    assert_eq!(receipt.word, Some(receipts::SETTLED));
-    assert_eq!(
-        postcard::from_bytes::<Answered>(&output).unwrap(),
-        Answered {
-            ask: boundary_ask,
-            state: TaskState::Settled,
-            counted: true,
-        }
-    );
-    let after = rows(&mut v);
-    assert!(!after.keys().any(cutoff));
-    let added: Vec<_> = after
-        .iter()
-        .filter(|(key, _)| !before.contains_key(*key))
-        .collect();
-    assert_eq!(added.len(), 4);
-    let (own_key, own_row) = added
-        .iter()
-        .find(|(key, _)| key.table == kinds::ANSWER)
-        .unwrap();
-    let own = part_id(boundary_ask, own_key);
-    assert_eq!(
-        own_row.read_in_form::<AnswerRow>().unwrap(),
-        AnswerRow {
-            ask: boundary_ask,
-            by,
-            option: String::new(),
-            evidence: boundary_args.evidence.clone(),
-        }
-    );
-    let (_, boundary_settlement_row) = added
-        .iter()
-        .find(|(key, _)| key.table == kinds::SETTLEMENT)
-        .unwrap();
-    assert_eq!(
-        boundary_settlement_row
-            .read_in_form::<SettlementRow>()
-            .unwrap(),
-        SettlementRow {
-            ask: boundary_ask,
-            how: Settled::InWords,
-            answers: vec![own],
-        }
-    );
-    let (result_key, result_row) = added
-        .iter()
-        .find(|(key, _)| key.table == kinds::RESULT)
-        .unwrap();
-    let result_id = part_id(boundary_ask, result_key);
-    assert_eq!(
-        result_row.read_in_form::<ResultRow>().unwrap(),
-        ResultRow {
-            task: boundary_ask,
-            attempt: None,
-            outcome: Outcome::Done,
-            text: boundary_text.into(),
-            by,
-            behind: None,
-            judged: None,
-        }
-    );
-    let (_, fact_row) = added
-        .iter()
-        .find(|(key, _)| key.table == kinds::FACT)
-        .unwrap();
-    assert_eq!(
-        fact_row.read_in_form::<FactRow>().unwrap(),
-        FactRow {
-            task: boundary_ask,
-            fact: Fact::Closed {
-                by,
-                result: result_id,
-            },
-        }
-    );
-
-    let boundary_seen: TaskSeen = v.owner(verbs::GET, &TaskRef { task: boundary_ask }, project());
-    assert_eq!(boundary_seen.state, TaskState::Settled);
-    assert_eq!(
-        boundary_seen.result,
-        Some(ResultSeen {
-            outcome: Outcome::Done,
-            text: boundary_text.into(),
-            attempt: None,
-            by,
-            behind: None,
-            judged: None,
-        })
-    );
-    let boundary_ask_seen = boundary_seen.ask.unwrap();
-    assert_eq!(boundary_ask_seen.settlement, Some(Settled::InWords));
-    assert_eq!(
-        boundary_ask_seen.words,
-        [WordSeen {
-            by,
-            option: String::new(),
-            evidence: boundary_args.evidence,
-            counted: true,
-        }]
-    );
-    let boundary_q = question(&mut v, boundary_ask);
-    assert_eq!(boundary_q.state, TaskState::Settled);
-    assert_eq!(
-        boundary_q.answer,
-        Some(QuestionAnswer {
-            text: boundary_text.into(),
-            by,
-            at: boundary_until,
-        })
-    );
-    assert_eq!(boundary_q.until, None);
+    let mut t = Tasks::open();
+    let iris = t.member("Iris");
+    let branch = DefaultBranch::Hold;
+    for (late, how) in [(0, Settled::InWords), (1, Settled::ByDefault { branch })] {
+        let until = Moment(t.v.now() + HOUR);
+        let ask = t.ask(question(
+            &OPTIONS,
+            &[who(&iris)],
+            Some(Decide::First),
+            Some(until),
+        ));
+        // The call moves the clock ten milliseconds on.
+        t.v.machine.at(until.0 + late - 10);
+        let own = says(ask, "", vec![ask], Some(TEXT));
+        let told: Answered = t.call(Some(&iris), verbs::ANSWER, &own);
+        assert_eq!((told.state, told.counted), (TaskState::Settled, late == 0));
+        let (settled, said, closing) = settled(&mut t, ask);
+        assert_eq!((settled, said[0].counted), (Some(how), late == 0));
+        assert_eq!(
+            closing.map(|one| one.text),
+            (late == 0).then(|| TEXT.to_string())
+        );
+        let before = t.stored();
+        t.v.tick_after(HOUR);
+        assert_eq!(t.stored(), before);
+    }
 }

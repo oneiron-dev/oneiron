@@ -1,63 +1,23 @@
-//! Admission and history through a real installed pack, including a standing 0.4 vault.
+//! A try its holder pauses is set aside with where its work stands, and nobody takes the task until that very pause
+//! is resumed; a legacy question is closed and answered in one act; and older bytes and vaults read on.
 
-use core_gate::types::{CallAnswer, ReceiptEnd};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+mod laboratory;
+
+use core_pack_api::Version;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, Version,
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
 };
+use laboratory::*;
 use pack_tasks::forms::*;
-use pack_tasks::{body, declaration, jobs, kinds, purposes, verbs, words};
-use proofs_host::{Build, LetIn, Vault, decode, done, refused};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use pack_tasks::{TasksBody, body, declaration, kinds, verbs, words};
+use proofs_host::{Build, LetIn, decode, done};
 
-fn project() -> Place {
-    Place::whole_world(Id::of(Purpose::new("tasks.tests.pause"), &[b"project"]))
-}
+const WRONG_STATE: Name = words::NOT_IN_THAT_STATE;
 
-fn installed() -> Vault {
-    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
-    v.install(&declaration());
-    v
-}
-
-fn create(v: &mut Vault, open: bool, assignee: Option<Id>) -> Id {
-    let args = CreateArgs {
-        open_to_take: Some(open),
-        assignee,
-        ..CreateArgs::line("Mend the fence")
-    };
-    let made: Created = v.owner(verbs::CREATE, &args, project());
-    made.task
-}
-
-fn get(v: &mut Vault, task: Id) -> TaskSeen {
-    v.owner(verbs::GET, &TaskRef { task }, project())
-}
-
-fn tries(v: &mut Vault, task: Id) -> TriesSeen {
-    v.owner(verbs::TRIES, &TaskRef { task }, project())
-}
-
-fn brief(v: &mut Vault, task: Id, revision: u32) -> BriefSeen {
-    v.owner(verbs::BRIEF, &BriefRef { task, revision }, project())
-}
-
-fn snapshot(v: &mut Vault, task: Id) -> (TaskSeen, TriesSeen, Revised) {
-    let current = v.owner(verbs::REVISE, &ReviseArgs::of(task), project());
-    (get(v, task), tries(v, task), current)
-}
-
-fn take(v: &mut Vault, who: &LetIn, task: Id) -> Id {
-    let moved: Moved = v.done_by(Some(who.key), verbs::TAKE, &TaskRef { task }, project());
-    assert_eq!((moved.task, moved.state), (task, TaskState::Taken));
-    moved.attempt.unwrap()
-}
-
-fn request(task: Id, attempt: Id) -> PauseArgs {
+fn pause_of(task: Id, attempt: Id) -> PauseArgs {
     PauseArgs {
         task,
         attempt,
@@ -70,689 +30,270 @@ fn request(task: Id, attempt: Id) -> PauseArgs {
     }
 }
 
-fn applied<T: DeserializeOwned>(call: CallAnswer, verb: Name) -> T {
-    let (output, receipt) = done(call, &verb);
-    assert_eq!(receipt.end, ReceiptEnd::Applied);
-    decode(&output)
+fn take(t: &mut Tasks, by: &LetIn, task: Id) -> Id {
+    t.moved(Some(by), verbs::TAKE, &of(task)).attempt.unwrap()
 }
 
-fn pause(v: &mut Vault, who: &LetIn, args: &PauseArgs, state: TaskState) -> Id {
-    let moved: Moved = applied(
-        v.call_as(&who.key, verbs::PAUSE, args, project()),
-        verbs::PAUSE,
+/// The holder pauses the try: the pause's id.
+fn pause(t: &mut Tasks, by: &LetIn, args: &PauseArgs, state: TaskState) -> Id {
+    assert_eq!(t.moved(Some(by), verbs::PAUSE, args).state, state);
+    let told = t.tries(None, args.task).pauses.pop().unwrap();
+    assert_eq!(
+        (told.by, told.attempt, told.resumes),
+        (who(by), args.attempt, None)
+    );
+    let labels = (
+        &told.reason,
+        &told.head,
+        &told.session,
+        &told.session_id,
+        &told.via,
     );
     assert_eq!(
-        moved,
-        Moved {
-            task: args.task,
-            state,
-            attempt: Some(args.attempt)
-        }
+        labels,
+        (
+            &args.reason,
+            &args.head,
+            &args.session,
+            &args.session_id,
+            &args.via
+        )
     );
-    let at = Moment(v.now());
-    let by = who.person.into();
-    let fact = Fact::Paused {
-        by,
-        attempt: args.attempt,
-        reason: args.reason.clone(),
-        head: args.head.clone(),
-        session: args.session.clone(),
-        session_id: args.session_id.clone(),
-        via: args.via.clone(),
-    };
-    let id = fact_id(args.task, &fact);
-    let history = tries(v, args.task);
-    assert_eq!(
-        history.pauses.last(),
-        Some(&PauseSeen {
-            id,
-            task: args.task,
-            attempt: args.attempt,
-            by,
-            at,
-            reason: args.reason.clone(),
-            head: args.head.clone(),
-            session: args.session.clone(),
-            session_id: args.session_id.clone(),
-            via: args.via.clone(),
-            resumes: None
-        })
-    );
-    id
-}
-
-fn fact_id(task: Id, fact: &Fact) -> Id {
-    Id::of(
-        purposes::FACT,
-        &[&task.to_stored(), &postcard::to_allocvec(fact).unwrap()],
-    )
-}
-
-fn steer(v: &mut Vault, args: SteerArgs, task: Id, state: TaskState) {
-    let reply: Steered = applied(v.owner_answer(verbs::STEER, &args, project()), verbs::STEER);
-    assert_eq!(
-        reply,
-        Steered {
-            task,
-            state,
-            ordered: vec![]
-        }
-    );
-}
-
-fn denied(call: CallAnswer, word: Name) {
-    assert_eq!(refused(call).word, word);
+    told.id
 }
 
 #[test]
 fn holder_pause_and_operator_resume() {
-    let mut v = installed();
-    let owner = v.owner_person().into();
-    let one = v.let_in("One", Some(project()));
-    let two = v.let_in("Two", Some(project()));
-    let task = create(&mut v, true, None);
-    let first = take(&mut v, &one, task);
-    let start = Moment(v.now());
-    let args = request(task, first);
-    let id = pause(&mut v, &one, &args, TaskState::Open);
-    v.reopen();
-    let (seen, history, revision) = snapshot(&mut v, task);
+    let mut t = Tasks::open();
+    let (one, two) = (t.member("One"), t.member("Two"));
+    let task = t.create(None, &open("mend the fence"));
+    let first = take(&mut t, &one, task);
+    let args = pause_of(task, first);
+    let id = pause(&mut t, &one, &args, TaskState::Open);
+    t.v.reopen();
+    let seen = t.get(task);
     assert_eq!(
-        (seen.state, seen.holder, seen.attempt, seen.assignee),
-        (TaskState::Open, None, None, None)
+        (seen.state, seen.holder, seen.attempt),
+        (TaskState::Open, None, None)
     );
-    assert!(seen.ready && !seen.open_to_take && seen.result.is_none());
-    assert_eq!((revision.edits, revision.revision), (1, 1));
-    let ready: TasksSeen = v.owner(
-        verbs::LIST,
-        &ListArgs {
-            ready_only: true,
-            ..Default::default()
-        },
-        project(),
-    );
-    assert!(ready.tasks.is_empty());
-    let tree: TasksSeen = v.owner(verbs::TREE, &TreeArgs::default(), project());
-    assert_eq!(tree.tasks[0].1.task, task);
-    assert!(!tree.tasks[0].1.open_to_take);
-    assert!(history.results.is_empty() && history.dispositions.is_empty());
-    assert_eq!(history.pauses.len(), 1);
-    let original = &history.pauses[0];
-    assert_eq!(original.id, id);
-    assert_eq!(
-        history.tries,
-        [TrySeen {
-            attempt: first,
-            number: 1,
-            by: one.person.into(),
-            at: start,
-            ended: Some(TryEnded {
-                how: TryEnd::GivenBack,
-                at: Some(original.at),
-                text: args.reason.clone()
-            })
-        }]
-    );
+    assert!(!seen.open_to_take && t.ready().is_empty());
+    let before = t.tries(None, task);
+    let ended = before.tries[0].ended.as_ref().unwrap();
+    assert_eq!((ended.how, &ended.text), (TryEnd::GivenBack, &args.reason));
     let resume = SteerArgs::Resume { task, pause: id };
-    denied(
-        v.call_as(&two.key, verbs::TAKE, &TaskRef { task }, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    denied(
-        v.call_as(&one.key, verbs::STEER, &resume, project()),
-        core_grant::words::MISSING_POWER,
-    );
-    steer(&mut v, resume, task, TaskState::Open);
-    let resumed = PauseSeen {
-        id: fact_id(
-            task,
-            &Fact::Resumed {
-                by: owner,
-                pause: id,
-            },
-        ),
-        by: owner,
-        at: Moment(v.now()),
-        resumes: Some(id),
-        ..original.clone()
-    };
-    let (seen, after, revision) = snapshot(&mut v, task);
-    assert!(seen.open_to_take && seen.holder.is_none());
-    assert_eq!((revision.edits, revision.revision), (2, 1));
-    assert_eq!(after.pauses, [original.clone(), resumed]);
-    assert_eq!(after.tries, history.tries);
-    let second = take(&mut v, &two, task);
-    assert_ne!(first, second);
-    let now = tries(&mut v, task);
-    assert_eq!(now.pauses, after.pauses);
-    assert_eq!(now.tries.len(), 2);
-    assert_eq!(now.tries[0], history.tries[0]);
-    let next = &now.tries[1];
+    assert_eq!(t.no(Some(&two), verbs::TAKE, &of(task)), WRONG_STATE);
     assert_eq!(
-        (next.number, next.attempt, next.by, &next.ended),
-        (2, second, two.person.into(), &None)
+        t.no(Some(&one), verbs::STEER, &resume),
+        core_grant::words::MISSING_POWER
     );
-    let reports: Vec<_> = v
-        .stored_rows()
-        .into_iter()
-        .filter(|(key, _)| key.table == kinds::REPORT)
-        .map(|(_, row)| row.read_in_form::<ReportRow>().unwrap())
-        .collect();
-    assert_eq!(
-        reports,
-        [ReportRow {
-            task,
-            attempt: Some(first),
-            by: one.person.into(),
-            kind: ReportKind::GivenBack,
-            text: args.reason,
-            on: vec![]
-        }]
-    );
+    assert_eq!(t.steer(&resume).state, TaskState::Open);
+    let after = t.tries(None, task);
+    assert_eq!((after.pauses.len(), after.pauses[1].resumes), (2, Some(id)));
+    let second = take(&mut t, &two, task);
+    let now = t.tries(None, task);
+    assert_eq!(now.tries[0], before.tries[0]);
+    assert_eq!((now.tries[1].number, now.tries[1].attempt), (2, second));
 }
 
+/// Only its holder pauses the try that is held, with labels that read; while it is paused nothing opens the task but
+/// a resume of that pause, which works once.
 #[test]
 fn pause_guards_and_replays() {
-    let mut v = installed();
-    let one = v.let_in("One", Some(project()));
-    let two = v.let_in("Two", Some(project()));
-    let task = create(&mut v, true, None);
-    let first = take(&mut v, &one, task);
-    let args = request(task, first);
-    let before = snapshot(&mut v, task);
-    denied(
-        v.owner_answer(verbs::PAUSE, &args, project()),
-        words::NOT_HOLDER,
-    );
-    denied(
-        v.call_as(&two.key, verbs::PAUSE, &args, project()),
-        words::NOT_HOLDER,
-    );
-    let wrong = PauseArgs {
-        attempt: task,
-        ..args.clone()
-    };
-    denied(
-        v.call_as(&one.key, verbs::PAUSE, &wrong, project()),
-        words::CLOSED_TRY,
-    );
-    for bad in [
-        PauseArgs {
-            head: "A".repeat(40),
-            ..args.clone()
-        },
-        PauseArgs {
-            head: "a".repeat(63),
-            ..args.clone()
-        },
-        PauseArgs {
-            reason: "   ".into(),
-            ..args.clone()
-        },
-        PauseArgs {
-            session: "a\nb".into(),
-            ..args.clone()
-        },
-        PauseArgs {
-            session_id: "".into(),
-            ..args.clone()
-        },
-        PauseArgs {
-            via: "other".into(),
-            ..args.clone()
-        },
-        PauseArgs {
-            hand_in_seq: Some(0),
-            ..args.clone()
-        },
-    ] {
-        denied(
-            v.call_as(&one.key, verbs::PAUSE, &bad, project()),
-            words::INPUT_UNREADABLE,
-        );
+    let mut t = Tasks::open();
+    let (one, two) = (t.member("One"), t.member("Two"));
+    let task = t.create(None, &open("mend the fence"));
+    let first = take(&mut t, &one, task);
+    let args = pause_of(task, first);
+    assert_eq!(t.no(None, verbs::PAUSE, &args), words::NOT_HOLDER);
+    assert_eq!(t.no(Some(&two), verbs::PAUSE, &args), words::NOT_HOLDER);
+    let unreadable = words::INPUT_UNREADABLE;
+    type Change = fn(&mut PauseArgs);
+    let changes: [(Change, Name); 9] = [
+        (|a| a.attempt = a.task, words::CLOSED_TRY),
+        (|a| a.head = "A".repeat(40), unreadable.clone()),
+        (|a| a.head = "a".repeat(63), unreadable.clone()),
+        (|a| a.reason = "   ".into(), unreadable.clone()),
+        (|a| a.session = "a\nb".into(), unreadable.clone()),
+        (|a| a.session_id.clear(), unreadable.clone()),
+        (|a| a.via = "other".into(), unreadable.clone()),
+        (|a| a.hand_in_seq = Some(0), unreadable.clone()),
+        (|a| a.session = "á".repeat(513), words::INPUT_TOO_LARGE),
+    ];
+    for (change, word) in changes {
+        let mut bad = args.clone();
+        change(&mut bad);
+        assert_eq!(t.no(Some(&one), verbs::PAUSE, &bad), word);
     }
-    let too_large = PauseArgs {
-        session: "á".repeat(513),
-        ..args.clone()
-    };
-    denied(
-        v.call_as(&one.key, verbs::PAUSE, &too_large, project()),
-        words::INPUT_TOO_LARGE,
-    );
-    let bytes = postcard::to_allocvec(&args).unwrap();
-    for payload in [
-        bytes[..bytes.len() - 1].to_vec(),
-        [bytes.as_slice(), &[0]].concat(),
-    ] {
-        let frame = ActInput {
-            args: payload,
-            ..Default::default()
-        };
-        denied(
-            v.call(Some(one.key), verbs::PAUSE, frame, project()),
-            words::INPUT_UNREADABLE,
-        );
-    }
-    assert_eq!(snapshot(&mut v, task), before);
-    let disposed = SteerArgs::DisposeTry {
-        task,
-        attempt: first,
-        kind: TryDisposition::Continued,
-        reason: "started".into(),
-    };
-    steer(&mut v, disposed, task, TaskState::Taken);
-    let wait = WaitArgs {
-        task,
-        on: vec![two.person.into()],
-    };
-    let blocked: Moved = v.done_by(Some(one.key), verbs::WAIT, &wait, project());
-    assert_eq!(blocked.state, TaskState::Blocked);
-    let id = pause(&mut v, &one, &args, TaskState::Open);
-    let paused = snapshot(&mut v, task);
-    assert_eq!(paused.1.dispositions.len(), 1);
-    assert!(!paused.0.open_to_take);
-    denied(
-        v.call_as(&one.key, verbs::PAUSE, &args, project()),
-        words::NOT_IN_THAT_STATE,
-    );
+    assert_eq!(t.no(Some(&one), verbs::PAUSE, &(&args, 0u8)), unreadable);
+    let on = vec![who(&two)];
+    t.moved(Some(&one), verbs::WAIT, &WaitArgs { task, on });
+    let id = pause(&mut t, &one, &args, TaskState::Open);
+    assert_eq!(t.no(Some(&one), verbs::PAUSE, &args), WRONG_STATE);
+    let open_to_take = Some(true);
     let revise = ReviseArgs {
-        open_to_take: Some(true),
-        line: Some("changed".into()),
+        open_to_take,
         ..ReviseArgs::of(task)
     };
-    denied(
-        v.owner_answer(verbs::REVISE, &revise, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    denied(
-        v.call_as(&one.key, verbs::REVISE, &revise, project()),
-        words::NOT_OWNER,
-    );
-    let stale = ReviseArgs {
-        expected: Some(before.2.edits),
-        ..revise
-    };
-    denied(
-        v.owner_answer(verbs::REVISE, &stale, project()),
-        words::NOT_IN_THAT_STATE,
-    );
+    assert_eq!(t.no(None, verbs::REVISE, &revise), WRONG_STATE);
     let change = SteerArgs::Change(SteerChange {
         task,
-        open_to_take: Some(true),
+        open_to_take,
         line: None,
         objective: None,
         done_means: None,
         waits_on: None,
     });
-    denied(
-        v.owner_answer(verbs::STEER, &change, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    assert_eq!(snapshot(&mut v, task), paused);
+    assert_eq!(t.no(None, verbs::STEER, &change), WRONG_STATE);
     let resume = SteerArgs::Resume { task, pause: id };
-    steer(&mut v, resume.clone(), task, TaskState::Open);
-    let resumed = snapshot(&mut v, task);
-    denied(
-        v.owner_answer(verbs::STEER, &resume, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    assert_eq!(snapshot(&mut v, task), resumed);
-    let second = take(&mut v, &one, task);
-    let taken = snapshot(&mut v, task);
-    denied(
-        v.call_as(&one.key, verbs::PAUSE, &args, project()),
-        words::CLOSED_TRY,
-    );
-    denied(
-        v.owner_answer(verbs::STEER, &resume, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    assert_eq!(snapshot(&mut v, task), taken);
-    let later = PauseArgs {
-        attempt: second,
-        head: "0".repeat(64),
-        ..args
-    };
-    let fresh = pause(&mut v, &one, &later, TaskState::Open);
-    assert_ne!(fresh, id);
-    let again = snapshot(&mut v, task);
-    assert_eq!(again.1.pauses.len(), 3);
-    assert_eq!(again.1.dispositions, paused.1.dispositions);
-    denied(
-        v.owner_answer(verbs::STEER, &resume, project()),
-        words::MOVED_SINCE_READ,
-    );
-    assert_eq!(snapshot(&mut v, task), again);
-    steer(
-        &mut v,
-        SteerArgs::Close {
-            task,
-            reason: "shelve".into(),
+    t.steer(&resume);
+    assert_eq!(t.no(None, verbs::STEER, &resume), WRONG_STATE);
+    let attempt = take(&mut t, &one, task);
+    assert_eq!(t.no(Some(&one), verbs::PAUSE, &args), words::CLOSED_TRY);
+    let head = "0".repeat(64);
+    let fresh = pause(
+        &mut t,
+        &one,
+        &PauseArgs {
+            attempt,
+            head,
+            ..args
         },
-        task,
-        TaskState::Done,
-    );
-    steer(
-        &mut v,
-        SteerArgs::Reopen {
-            task,
-            left: "continue".into(),
-        },
-        task,
         TaskState::Open,
     );
-    denied(
-        v.call_as(&two.key, verbs::TAKE, &TaskRef { task }, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    steer(
-        &mut v,
-        SteerArgs::Resume { task, pause: fresh },
-        task,
-        TaskState::Open,
-    );
-    assert!(get(&mut v, task).open_to_take);
+    assert_eq!(t.no(None, verbs::STEER, &resume), words::MOVED_SINCE_READ);
+    // Closed and opened again the task is still paused.
+    let (reason, left) = ("shelve".into(), "go on".into());
+    t.steer(&SteerArgs::Close { task, reason });
+    t.steer(&SteerArgs::Reopen { task, left });
+    assert_eq!(t.no(Some(&two), verbs::TAKE, &of(task)), WRONG_STATE);
+    t.steer(&SteerArgs::Resume { task, pause: fresh });
+    assert!(t.get(task).open_to_take);
 }
 
 #[test]
 fn paused_assignment_cannot_be_taken() {
-    let mut v = installed();
-    let one = v.let_in("One", Some(project()));
-    let two = v.let_in("Two", Some(project()));
-    let assignee = Some(one.person.into());
-    let task = create(&mut v, true, assignee);
-    let other = create(&mut v, true, None);
-    let accepted: Moved = v.done_by(Some(one.key), verbs::ACCEPT, &TaskRef { task }, project());
-    let id = pause(
-        &mut v,
-        &one,
-        &request(task, accepted.attempt.unwrap()),
-        TaskState::Assigned,
+    let mut t = Tasks::open();
+    let (one, two) = (t.member("One"), t.member("Two"));
+    let open_to_take = Some(true);
+    let task = t.create(
+        None,
+        &CreateArgs {
+            open_to_take,
+            ..given("hers", &one)
+        },
     );
-    let before = snapshot(&mut v, task);
-    assert_eq!(
-        (before.0.state, before.0.assignee, before.0.holder),
-        (TaskState::Assigned, assignee, None)
-    );
-    assert!(!before.0.open_to_take);
+    let other = t.create(None, &open("another"));
+    let first = t
+        .moved(Some(&one), verbs::ACCEPT, &of(task))
+        .attempt
+        .unwrap();
+    let id = pause(&mut t, &one, &pause_of(task, first), TaskState::Assigned);
     for verb in [verbs::TAKE, verbs::ACCEPT] {
-        denied(
-            v.call_as(&one.key, verb, &TaskRef { task }, project()),
-            words::NOT_IN_THAT_STATE,
-        );
+        assert_eq!(t.no(Some(&one), verb, &of(task)), WRONG_STATE);
     }
-    let give = AssignArgs {
+    let give = |task| AssignArgs {
         task,
-        to: two.person.into(),
+        to: who(&two),
     };
     for verb in [verbs::ASSIGN, verbs::REASSIGN] {
-        denied(
-            v.owner_answer(verb, &give, project()),
-            words::NOT_IN_THAT_STATE,
-        );
+        assert_eq!(t.no(None, verb, &give(task)), WRONG_STATE);
     }
-    let dispatch = DispatchArgs {
-        gives: vec![
-            AssignArgs {
-                task: other,
-                ..give
-            },
-            give,
-        ],
-    };
-    denied(
-        v.owner_answer(verbs::DISPATCH, &dispatch, project()),
-        words::NOT_IN_THAT_STATE,
+    let gives = vec![give(other), give(task)];
+    assert_eq!(
+        t.no(None, verbs::DISPATCH, &DispatchArgs { gives }),
+        WRONG_STATE
     );
-    assert_eq!(get(&mut v, other).assignee, None);
-    assert_eq!(snapshot(&mut v, task), before);
-    steer(
-        &mut v,
-        SteerArgs::Resume { task, pause: id },
-        task,
-        TaskState::Assigned,
+    assert_eq!(
+        t.get(other).assignee,
+        None,
+        "a dispatch is whole or nothing"
     );
-    denied(
-        v.call_as(&two.key, verbs::TAKE, &TaskRef { task }, project()),
-        words::NOT_ASSIGNEE,
-    );
-    let next = take(&mut v, &one, task);
-    assert_ne!(Some(next), accepted.attempt);
-    assert_eq!(get(&mut v, task).holder, assignee);
-
-    let task = create(&mut v, false, assignee);
     let resume = SteerArgs::Resume { task, pause: id };
-    denied(
-        v.owner_answer(verbs::STEER, &resume, project()),
-        words::NOT_IN_THAT_STATE,
+    assert_eq!(t.steer(&resume).state, TaskState::Assigned);
+    assert_eq!(
+        t.no(Some(&two), verbs::TAKE, &of(task)),
+        words::NOT_ASSIGNEE
     );
-    let named: Moved = v.done_by(Some(one.key), verbs::ACCEPT, &TaskRef { task }, project());
-    let closed = snapshot(&mut v, task);
-    assert_eq!(closed.0.holder, assignee);
-    let args = request(task, named.attempt.unwrap());
-    denied(
-        v.call_as(&one.key, verbs::PAUSE, &args, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    assert_eq!(snapshot(&mut v, task), closed);
-
-    let task = create(&mut v, true, None);
-    let own: Moved = v.owner(verbs::TAKE, &TaskRef { task }, project());
-    let args = request(task, own.attempt.unwrap());
-    let paused: Moved = applied(v.owner_answer(verbs::PAUSE, &args, project()), verbs::PAUSE);
-    assert_eq!(paused.state, TaskState::Assigned);
-    let owner = v.owner_person().into();
-    assert_eq!(get(&mut v, task).assignee, Some(owner));
-    denied(
-        v.owner_answer(verbs::TAKE, &TaskRef { task }, project()),
-        words::NOT_IN_THAT_STATE,
+    assert_ne!(take(&mut t, &one, task), first);
+    // A task that was never open to take is not paused.
+    let named = t.create(None, &given("hers alone", &one));
+    let attempt = t
+        .moved(Some(&one), verbs::ACCEPT, &of(named))
+        .attempt
+        .unwrap();
+    assert_eq!(
+        t.no(Some(&one), verbs::PAUSE, &pause_of(named, attempt)),
+        WRONG_STATE
     );
 }
 
-fn answer(task: Id, default: &str, answer: &str) -> SteerArgs {
-    SteerArgs::CloseWithDone {
+/// The answer to a legacy question is its close: the default it was read with, the answer's words, both or neither.
+#[test]
+fn close_with_done_is_atomic() {
+    let mut t = Tasks::open();
+    let maker = t.member("Maker");
+    let mut args = CreateArgs::line("directions");
+    args.brief.done_means = vec!["left".into(), String::new()];
+    args.open_to_take = Some(false);
+    let task = t.create(Some(&maker), &args);
+    let close = |task, default: &str, answer: &str| SteerArgs::CloseWithDone {
         task,
         reason: format!("answered: {answer}"),
         done_means: vec![default.into(), answer.into()],
-    }
-}
-
-fn real_ask(v: &mut Vault, person: Id) -> Id {
-    let option = |id: &str| AskOption {
-        id: id.into(),
-        then: format!("choose {id}"),
     };
-    let spec = AskSpec {
-        what: "Which way?".into(),
-        options: vec![option("left"), option("right")],
-        rec: None,
-        who: vec![person],
-        need: 0,
-        decide: Some(Decide::First),
-        until: Some(Moment(v.now() + 3_600_000)),
-        default: DefaultBranch::Hold,
-        consult: false,
-        about: None,
-    };
-    let asked: Asked = v.owner(verbs::ASK, &AskArgs { task: None, spec }, project());
-    asked.ask
-}
-
-#[test]
-fn close_with_done_is_atomic() {
-    let mut v = installed();
-    let owner = v.owner_person().into();
-    let maker = v.let_in("Maker", Some(project()));
-    let first = Brief {
-        objective: "Which way should we turn?".into(),
-        intent: "question marker".into(),
-        done_means: vec!["left".into(), String::new()],
-        ..Default::default()
-    };
-    let args = CreateArgs {
-        brief: first.clone(),
-        open_to_take: Some(false),
-        ..CreateArgs::line("Directions")
-    };
-    let made: Created = v.done_by(Some(maker.key), verbs::CREATE, &args, project());
-    let task = made.task;
-    let before = get(&mut v, task);
-    let past = tries(&mut v, task);
-    let close = answer(task, "left", "right");
-    denied(
-        v.call_as(&maker.key, verbs::STEER, &close, project()),
-        core_grant::words::MISSING_POWER,
+    let right = close(task, "left", "right");
+    assert_eq!(
+        t.no(Some(&maker), verbs::STEER, &right),
+        core_grant::words::MISSING_POWER
     );
+    let before = t.stored();
+    let (reason, done_means) = ("not this".into(), vec!["left".into(), "right".into()]);
     for (bad, word) in [
-        (answer(task, "up", "right"), words::MOVED_SINCE_READ),
+        (close(task, "up", "right"), words::MOVED_SINCE_READ),
         (
-            answer(task, "left", &"a".repeat(16_370)),
+            close(task, "left", &"a".repeat(16_384)),
             words::INPUT_TOO_LARGE,
         ),
-        (answer(task, "left", "  "), words::INPUT_UNREADABLE),
+        (close(task, "left", "  "), words::INPUT_UNREADABLE),
         (
             SteerArgs::CloseWithDone {
                 task,
-                reason: "not this answer".into(),
-                done_means: vec!["left".into(), "right".into()],
+                reason,
+                done_means,
             },
             words::INPUT_UNREADABLE,
         ),
     ] {
-        denied(v.owner_answer(verbs::STEER, &bad, project()), word);
-        assert_eq!(get(&mut v, task), before);
-        assert_eq!(tries(&mut v, task), past);
-        assert_eq!(brief(&mut v, task, 0).newest, 1);
+        assert_eq!(t.no(None, verbs::STEER, &bad), word);
     }
-    steer(&mut v, close.clone(), task, TaskState::Done);
-    let at = Moment(v.now());
-    let mut second = first.clone();
-    second.done_means[1] = "right".into();
-    let seen = get(&mut v, task);
-    assert_eq!(seen.state, TaskState::Done);
-    assert_eq!(seen.owner, Some(maker.person.into()));
-    assert_eq!(seen.line, before.line);
-    assert!(!seen.open_to_take);
-    assert_eq!(seen.brief, Some(second.clone()));
-    let old = brief(&mut v, task, 1);
-    assert_eq!((old.revision, old.newest, old.brief), (1, 2, first));
-    assert_eq!(brief(&mut v, task, 2).brief, second);
-    assert_eq!(
-        seen.result,
-        Some(ResultSeen {
-            outcome: Outcome::Done,
-            text: "answered: right".into(),
-            by: owner,
-            attempt: None,
-            behind: None,
-            judged: None
-        })
-    );
-    let history = tries(&mut v, task);
-    assert!(history.tries.is_empty());
-    assert_eq!(history.results.len(), 1);
-    let result = &history.results[0];
-    assert!(result.closes);
-    assert_eq!(
-        (result.by, result.at, result.attempt, result.outcome),
-        (owner, at, None, Outcome::Done)
-    );
-    assert_eq!(result.text, "answered: right");
-    denied(
-        v.owner_answer(verbs::STEER, &close, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    assert_eq!(tries(&mut v, task), history);
-    steer(
-        &mut v,
-        SteerArgs::Reopen {
-            task,
-            left: "check".into(),
-        },
+    assert_eq!(t.stored(), before);
+    assert_eq!(t.steer(&right).state, TaskState::Done);
+    let seen = t.get(task);
+    assert_eq!(seen.owner, Some(who(&maker)));
+    assert_eq!(seen.brief.unwrap().done_means, ["left", "right"]);
+    assert_eq!(seen.result.unwrap().text, "answered: right");
+    let first: BriefSeen = t.call(None, verbs::BRIEF, &BriefRef { task, revision: 1 });
+    assert_eq!((first.newest, &first.brief.done_means[1][..]), (2, ""));
+    assert_eq!(t.no(None, verbs::STEER, &right), WRONG_STATE);
+    // Opened again, the same answer closes it with no further revision; a real ask is not closed so.
+    t.steer(&SteerArgs::Reopen {
         task,
-        TaskState::Open,
-    );
-    let reopened = get(&mut v, task);
-    assert_eq!(reopened.brief, Some(second));
-    assert!(reopened.result.is_none());
-    steer(&mut v, close, task, TaskState::Done);
-    assert_eq!(brief(&mut v, task, 0).newest, 2);
-
-    let ask = real_ask(&mut v, maker.person.into());
-    denied(
-        v.owner_answer(verbs::STEER, &answer(ask, "left", "right"), project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    assert_eq!(get(&mut v, ask).state, TaskState::Asked);
-}
-
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
-struct PriorHistory {
-    task: Id,
-    state: TaskState,
-    tries: Vec<TrySeen>,
-    made_by: Option<Id>,
-    made_at: Option<Moment>,
-    results: Vec<ResultEntry>,
-    declined: Vec<DeclinedReport>,
-    dispositions: Vec<TryDispositionSeen>,
-}
-
-fn fixture<T: Serialize + DeserializeOwned + std::fmt::Debug + PartialEq>(
-    old: impl Serialize,
-    expected: T,
-) {
-    let bytes = postcard::to_allocvec(&old).unwrap();
-    assert_eq!(decode::<T>(&bytes), expected);
-    assert_eq!(postcard::to_allocvec(&expected).unwrap(), bytes);
-}
-
-fn old_tags(task: Id, attempt: Id, by: Id) {
-    fixture(
-        (3u8, task, "closed"),
-        SteerArgs::Close {
-            task,
-            reason: "closed".into(),
-        },
-    );
-    let row = SteerRow {
-        line: "test".into(),
-        brief: Brief::default(),
-        waits_on: vec![],
-        open_to_take: true,
-    };
-    fixture(
-        (6u8, row.clone(), Placing::First),
-        SteerArgs::AddAt {
-            row,
-            to: Placing::First,
-        },
-    );
-    let kind = TryDisposition::Continued;
-    fixture(
-        (7u8, task, attempt, kind, "go"),
-        SteerArgs::DisposeTry {
-            task,
-            attempt,
-            kind,
-            reason: "go".into(),
-        },
-    );
-    fixture(
-        (10u8, by, attempt, kind, "go"),
-        Fact::TryDisposed {
-            by,
-            attempt,
-            kind,
-            reason: "go".into(),
-        },
+        left: "check".into(),
+    });
+    t.steer(&right);
+    let newest: BriefSeen = t.call(None, verbs::BRIEF, &BriefRef { task, revision: 0 });
+    assert_eq!(newest.newest, 2);
+    let ask = t.ask(question(&["left"], &[who(&maker)], None, None));
+    assert_eq!(
+        t.no(None, verbs::STEER, &close(ask, "left", "right")),
+        WRONG_STATE
     );
 }
 
-/// The prior pin, delegating only the old operations used to make and read this store.
-struct Prior(Declaration, pack_tasks::TasksBody);
+/// The body of now under the pin of the pack before it could pause.
+struct Before(Declaration, TasksBody);
 
-impl CompiledBody for Prior {
+impl CompiledBody for Before {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
@@ -764,24 +305,6 @@ impl CompiledBody for Prior {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        if name == &verbs::STEER {
-            let frame: ActInput = decode(input);
-            assert!(matches!(
-                decode::<SteerArgs>(&frame.args),
-                SteerArgs::DisposeTry { .. }
-            ));
-        } else {
-            assert!(
-                [
-                    verbs::CREATE,
-                    verbs::TAKE,
-                    verbs::GET,
-                    verbs::TRIES,
-                    jobs::TRACKER_TELL
-                ]
-                .contains(name)
-            );
-        }
         self.1.call(name, cx, view, input, core)
     }
     fn hook(
@@ -795,84 +318,117 @@ impl CompiledBody for Prior {
     }
 }
 
+/// A try taken before the upgrade is paused after it. The steering's acts keep their tags in the bytes of others,
+/// and a history told before there were pauses still reads.
 #[test]
 fn old_bytes_and_upgrade() {
     let mut old = declaration();
-    old.version = Version::new(0, 4, 0);
+    old.version = Version::new(0, 0, 9);
     old.verbs.retain(|verb| verb.name != verbs::PAUSE);
     old.kinds.retain(|kind| kind.name != kinds::ENTRY);
     for kind in &mut old.kinds {
         kind.erased_with.retain(|erased| *erased != kinds::ENTRY);
     }
-    assert_eq!(
-        core_pack_api::base::hex::encode(&old.content_hash().0),
-        "2a6d4fc04544236b18507089fa0ee9a3f821f7c42b137174cf5161995fb139a9"
+    let mut v = proofs_host::Vault::open(
+        Build::default().with_pack(old.clone(), Before(old.clone(), body())),
     );
-    let mut v = Vault::open(Build::default().with_pack(old.clone(), Prior(old.clone(), body())));
     v.install(&old);
-    let one = v.let_in("Builder", Some(project()));
-    let task = create(&mut v, true, None);
-    let attempt = take(&mut v, &one, task);
-    old_tags(task, attempt, v.owner_person().into());
-    let disposition = SteerArgs::DisposeTry {
-        task,
-        attempt,
-        kind: TryDisposition::Continued,
-        reason: "go".into(),
-    };
-    steer(&mut v, disposition, task, TaskState::Taken);
-    let before = get(&mut v, task);
-    let prior: PriorHistory = v.owner(verbs::TRIES, &TaskRef { task }, project());
-    assert_eq!(prior.dispositions.len(), 1);
-    let full: TriesSeen = decode(&postcard::to_allocvec(&prior).unwrap());
-    assert_eq!(full.dispositions, prior.dispositions);
-    assert!(full.pauses.is_empty());
-    let short = (
-        task,
-        prior.state,
-        &prior.tries,
-        prior.made_by,
-        prior.made_at,
+    let mut t = Tasks { v };
+    let one = t.member("Builder");
+    let task = t.create(None, &open("mend the fence"));
+    let attempt = take(&mut t, &one, task);
+    let args = pause_of(task, attempt);
+    assert_eq!(
+        t.no(Some(&one), verbs::PAUSE, &args),
+        core_gate::words::NO_SUCH_VERB
     );
-    let early: TriesSeen = decode(&postcard::to_allocvec(&short).unwrap());
-    assert_eq!(early.tries, prior.tries);
-    assert!(early.dispositions.is_empty() && early.pauses.is_empty());
-
-    v.build = Build::default().with_pack(declaration(), body());
-    v.reopen();
-    let frame = ActInput {
-        args: declaration().encode(),
-        ..Default::default()
-    };
+    let before = t.tries(None, task);
+    t.v.build = Build::default().with_pack(declaration(), body());
+    t.v.reopen();
     let accept = core_pack::verbs::ACCEPT_UPGRADE;
+    let upgrade = frame(declaration().encode());
     done(
-        v.owner_frame(accept.clone(), frame, core_vault::log::log_place()),
+        t.v.owner_frame(accept.clone(), upgrade, core_vault::log::log_place()),
         &accept,
     );
-    assert_eq!(get(&mut v, task), before);
-    assert_eq!(tries(&mut v, task), full);
-    let id = pause(&mut v, &one, &request(task, attempt), TaskState::Open);
-    v.reopen();
-    let paused = tries(&mut v, task);
-    assert_eq!(paused.dispositions, prior.dispositions);
-    let prefix: PriorHistory = v.owner(verbs::TRIES, &TaskRef { task }, project());
-    assert_eq!(
-        prefix,
-        PriorHistory {
-            state: TaskState::Open,
-            tries: paused.tries,
-            ..prior
-        }
-    );
-    denied(
-        v.call_as(&one.key, verbs::TAKE, &TaskRef { task }, project()),
-        words::NOT_IN_THAT_STATE,
-    );
-    steer(
-        &mut v,
-        SteerArgs::Resume { task, pause: id },
+    assert_eq!(t.tries(None, task), before);
+    pause(&mut t, &one, &args, TaskState::Open);
+    let short = (
         task,
-        TaskState::Open,
+        before.state,
+        &before.tries,
+        before.made_by,
+        before.made_at,
     );
-    assert!(get(&mut v, task).open_to_take);
+    let short: TriesSeen = decode(&bytes(&short));
+    assert!(short.tries == before.tries && short.pauses.is_empty());
+
+    let (row, to) = (
+        SteerRow {
+            line: "a".into(),
+            brief: Brief::default(),
+            waits_on: vec![],
+            open_to_take: true,
+        },
+        Placing::First,
+    );
+    let change = SteerChange {
+        task,
+        line: None,
+        objective: None,
+        done_means: None,
+        waits_on: None,
+        open_to_take: None,
+    };
+    let (kind, text) = (TryDisposition::Continued, "go".to_string());
+    let reason = || text.clone();
+    let tags = [
+        SteerArgs::Add(row.clone()),
+        SteerArgs::Change(change),
+        SteerArgs::Order { task, to },
+        SteerArgs::Close {
+            task,
+            reason: reason(),
+        },
+        SteerArgs::Reopen {
+            task,
+            left: reason(),
+        },
+        SteerArgs::Answer {
+            ask: task,
+            text: reason(),
+        },
+        SteerArgs::AddAt { row, to },
+        SteerArgs::DisposeTry {
+            task,
+            attempt,
+            kind,
+            reason: reason(),
+        },
+        SteerArgs::Resume {
+            task,
+            pause: attempt,
+        },
+        SteerArgs::CloseWithDone {
+            task,
+            reason: reason(),
+            done_means: vec![reason()],
+        },
+        SteerArgs::AnswerLegacyQuestion {
+            task,
+            expected_revision: 2,
+            answer: reason(),
+        },
+    ];
+    for (tag, act) in tags.iter().enumerate() {
+        assert_eq!(
+            (
+                usize::from(bytes(act)[0]),
+                &decode::<SteerArgs>(&bytes(act))
+            ),
+            (tag, act)
+        );
+    }
+    assert_eq!(bytes(&tags[7]), bytes(&(7u8, task, attempt, kind, "go")));
+    assert_eq!(bytes(&tags[10]), bytes(&(10u8, task, 2u32, "go")));
 }

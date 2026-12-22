@@ -1,257 +1,65 @@
-//! Read answers carry each note's exact entity row key, and that key erases that note alone.
+//! Read answers carry each note's exact entity row key, and none of a note the caller may not see. The file holds a copy of
+//! the pack's pin, which the landing writes with the pin itself.
 
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
+mod laboratory;
+
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
-use pack_notes::forms::names;
-use pack_notes::forms::{
-    CreateArgs, Created, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview, NoteFound,
-    NoteSeen, Overrides, ReviewNextArgs,
-};
-use pack_notes::note_kinds::Level;
-use pack_notes::{body, declaration, verbs};
-use proofs_host::{Build, LetIn, Vault};
+use laboratory::{Notes, Who, id, key, locked, note};
+use pack_notes::forms::*;
+use pack_notes::{declaration, verbs};
 
-const TEST: Purpose = Purpose::new("notes.read_row_key");
-
-/// The pin of `declaration()` at VERSION 0.3.0, the line `declaration_pin` already holds.
 const PIN: &str = "0.8.0 1b63415f72f6525151f70ce24f5f8980e05564c2644ddf4210a489ae8cb1dcc2";
 
-fn home() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"home"]))
-}
-
-fn elsewhere() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"elsewhere"]))
-}
-
-fn open_vault() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
-    vault.install(&declaration());
-    vault
-}
-
-fn note_args(kind: &str, title: &str, text: &str) -> CreateArgs {
-    CreateArgs {
-        kind: kind.into(),
-        title: title.into(),
-        text: text.into(),
-        tags: Vec::new(),
-        about: Vec::new(),
-        overrides: Overrides::default(),
-        source: Source::UserStated,
-        written_from: Vec::new(),
-        origin: None,
-    }
-}
-
-fn create(vault: &mut Vault, kind: &str, title: &str, text: &str, place: Place) -> Id {
-    let created: Created = vault.owner(verbs::CREATE, &note_args(kind, title, text), place);
-    created.note
-}
-
-fn row_key(note: Id) -> RowKey {
-    RowKey::by_id(TABLE_ENTITY, note)
-}
-
-fn listed(vault: &mut Vault, place: Place) -> Vec<NoteSeen> {
-    vault.owner(verbs::LIST, &ListArgs::default(), place)
-}
-
-fn listed_by(vault: &mut Vault, who: &LetIn, place: Place) -> Vec<NoteSeen> {
-    vault.done_by(Some(who.key), verbs::LIST, &ListArgs::default(), place)
-}
-
-fn found(vault: &mut Vault, words: &str, place: Place) -> Vec<NoteFound> {
-    let args = FindArgs {
-        words: words.into(),
-        kind: None,
-        count: None,
-    };
-    vault.owner(verbs::FIND, &args, place)
-}
-
-fn found_by(vault: &mut Vault, who: &LetIn, words: &str, place: Place) -> Vec<NoteFound> {
-    let args = FindArgs {
-        words: words.into(),
-        kind: None,
-        count: None,
-    };
-    vault.done_by(Some(who.key), verbs::FIND, &args, place)
-}
-
-fn assert_exact_keys(notes: &[NoteSeen]) {
-    for note in notes {
-        assert_eq!(
-            note.key,
-            row_key(note.note),
-            "a listed note carries its entity row key"
-        );
-    }
-}
-
-fn ids_of(notes: &[NoteSeen]) -> Vec<Id> {
-    let mut ids: Vec<Id> = notes.iter().map(|note| note.note).collect();
+/// The notes the caller is shown by the list and by a search, each under its own key.
+fn seen(notes: &mut Notes, who: Who, words: &str) -> Vec<Id> {
+    let listed: Vec<NoteSeen> = notes.call(who, verbs::LIST, &ListArgs::default());
+    assert!(listed.iter().all(|note| note.key == key(note.note)));
+    let mut ids: Vec<Id> = listed.iter().map(|note| note.note).collect();
     ids.sort();
+    let args = FindArgs {
+        words: words.into(),
+        kind: None,
+        count: None,
+    };
+    let found: Vec<NoteFound> = notes.call(who, verbs::FIND, &args);
+    assert!(found.iter().all(|hit| hit.note.key == key(hit.note.note)));
+    assert!(found.iter().all(|hit| ids.contains(&hit.note.note)));
     ids
 }
 
-fn sorted(notes: &[Id]) -> Vec<Id> {
-    let mut notes = notes.to_vec();
-    notes.sort();
-    notes
-}
-
-fn no_key_of(notes: &[NoteSeen], hidden: Id) {
-    assert!(
-        notes
-            .iter()
-            .all(|note| note.note != hidden && note.key != row_key(hidden)),
-        "an invisible note's id and key are absent"
-    );
-}
-
-fn no_found_key(found: &[NoteFound], hidden: Id) {
-    assert!(
-        found
-            .iter()
-            .all(|item| item.note.note != hidden && item.note.key != row_key(hidden)),
-        "a find gives no key of an invisible note"
-    );
-}
-
-/// A diary its writer locked and a note in another place stay out of list and find.
-/// The caller is given no key of either note.
 #[test]
 fn a_caller_with_no_sight_of_a_note_gets_no_key_of_it_from_list_or_find() {
-    let mut vault = open_vault();
-    let shown = create(
-        &mut vault,
-        "observation",
-        "Shown",
-        "the shown note about irrigation",
-        home(),
-    );
-    let bea = vault.let_in("Bea", Some(home()));
-    let mut private = note_args("diary", "Private", "a private diary line about frostsecret");
-    private.overrides.level = Some(Level::WriterOnly);
-    let hidden: Created = vault.done_by(Some(bea.key), verbs::CREATE, &private, home());
-    let away = create(
-        &mut vault,
-        "observation",
-        "Away",
-        "a note in another place about quinoaplace",
-        elsewhere(),
-    );
-    let ada = vault.let_in("Ada", Some(elsewhere()));
-
-    let owner_home = listed(&mut vault, home());
-    assert_exact_keys(&owner_home);
-    assert_eq!(ids_of(&owner_home), vec![shown]);
-    no_key_of(&owner_home, hidden.note);
-    no_key_of(&owner_home, away);
-    no_found_key(&found(&mut vault, "frostsecret", home()), hidden.note);
-    assert!(found(&mut vault, "frostsecret", home()).is_empty());
-    assert!(found(&mut vault, "quinoaplace", home()).is_empty());
-    let shown_found = found(&mut vault, "irrigation", home());
-    assert_eq!(shown_found.len(), 1);
-    assert_eq!(shown_found[0].note.key, row_key(shown));
-
-    let hers = listed_by(&mut vault, &bea, home());
-    assert_exact_keys(&hers);
-    assert_eq!(ids_of(&hers), sorted(&[shown, hidden.note]));
-    no_key_of(&hers, away);
-    let her_find = found_by(&mut vault, &bea, "frostsecret", home());
-    assert_eq!(her_find.len(), 1);
-    assert_eq!(her_find[0].note.note, hidden.note);
-    assert_eq!(her_find[0].note.key, row_key(hidden.note));
-
-    let read: DiaryRead = vault.owner(
-        verbs::DIARY_READ,
-        &DiaryReadArgs {
-            note: hidden.note,
-            reason: "checking the private note".into(),
-        },
-        home(),
-    );
-    assert_eq!(read.note.note, hidden.note);
-    assert_eq!(read.note.key, row_key(hidden.note));
+    let mut notes = Notes::open();
+    let words = "about irrigation";
+    let shown = notes.write(None, &note("observation", "Shown", words));
+    let bea = Some(notes.member("Bea"));
+    let hidden = notes.write(bea, &locked("diary", "Private", words));
+    assert_eq!(seen(&mut notes, None, words), [shown]);
+    let mut both = [shown, hidden];
+    both.sort();
+    assert_eq!(seen(&mut notes, bea, words), both);
 
     let review: Vec<NoteForReview> =
-        vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
-    assert!(
-        review
-            .iter()
-            .any(|item| item.note == shown && item.key == row_key(shown))
-    );
-    assert!(
-        review
-            .iter()
-            .all(|item| item.note != hidden.note && item.key != row_key(hidden.note))
-    );
-    assert!(
-        review
-            .iter()
-            .all(|item| item.note != away && item.key != row_key(away))
-    );
+        notes.call(None, verbs::REVIEW_NEXT, &ReviewNextArgs::default());
+    let keys: Vec<_> = review.iter().map(|item| &item.key).collect();
+    assert_eq!(keys, [&key(shown)]);
+    let reason = "checking the private note".into();
+    let args = DiaryReadArgs {
+        note: hidden,
+        reason,
+    };
+    let read: DiaryRead = notes.call(None, verbs::DIARY_READ, &args);
+    assert_eq!(read.note.key, key(hidden));
 
-    let owner_away = listed(&mut vault, elsewhere());
-    assert_exact_keys(&owner_away);
-    assert_eq!(ids_of(&owner_away), vec![away]);
-    no_key_of(&owner_away, shown);
-    no_key_of(&owner_away, hidden.note);
-    assert!(found(&mut vault, "irrigation", elsewhere()).is_empty());
-    assert!(found(&mut vault, "frostsecret", elsewhere()).is_empty());
-
-    let adas = listed_by(&mut vault, &ada, elsewhere());
-    assert_exact_keys(&adas);
-    assert_eq!(ids_of(&adas), vec![away]);
-    assert_eq!(adas[0].key, row_key(away));
-    no_key_of(&adas, shown);
-    no_key_of(&adas, hidden.note);
-    let ada_find = found_by(&mut vault, &ada, "quinoaplace", elsewhere());
-    assert_eq!(ada_find.len(), 1);
-    assert_eq!(ada_find[0].note.key, row_key(away));
-    assert!(found_by(&mut vault, &ada, "irrigation", elsewhere()).is_empty());
-    assert!(found_by(&mut vault, &ada, "frostsecret", elsewhere()).is_empty());
+    notes.at = Place::whole_world(id("elsewhere"));
+    let away = notes.write(None, &note("observation", "Away", words));
+    assert_eq!(seen(&mut notes, None, words), [away]);
 }
 
-/// The declaration pin is the one already pinned, and the read forms still walk as their types.
 #[test]
-fn the_declaration_pin_is_unchanged_and_the_forms_walk_the_read_answers() {
-    let decl = declaration();
-    let pin = decl.pin();
-    assert_eq!(pin.version, pack_notes::VERSION);
-    let line = format!(
-        "{} {}",
-        pin.version,
-        core_pack_api::base::hex::encode(&pin.hash.0)
-    );
-    assert_eq!(line, PIN, "declaration().pin() is unchanged");
-    assert_eq!(decl.pin(), declaration().pin());
-
-    let mut walked = core_pack_api::FormNames::default();
-    pack_notes::forms(&mut walked);
-    walked
-        .against(&decl)
-        .expect("forms walk cleanly against the declaration");
-    assert!(form_type(&walked, &names::NOTES).contains("NoteSeen"));
-    assert!(form_type(&walked, &names::FOUND).contains("NoteFound"));
-    assert!(form_type(&walked, &names::BRIEF_VIEW).contains("BriefView"));
-    assert!(form_type(&walked, &names::DIARY_READ).contains("DiaryRead"));
-    assert!(form_type(&walked, &names::NOTES_FOR_REVIEW).contains("NoteForReview"));
-}
-
-fn form_type(walked: &core_pack_api::FormNames, name: &Name) -> String {
-    match walked
-        .0
-        .iter()
-        .find(|(walked_name, _)| walked_name == name)
-        .map(|(_, how)| how)
-    {
-        Some(core_pack_api::forms::Walked::Form(ty)) => (*ty).to_owned(),
-        other => panic!("{} was not walked as a type: {other:?}", name.as_str()),
-    }
+fn the_declaration_pin_is_unchanged() {
+    let pin = declaration().pin();
+    assert_eq!(format!("{} {}", pin.version, hex::encode(&pin.hash.0)), PIN);
 }

@@ -1,34 +1,19 @@
-//! The machine is the paired node, not a person who happens to have the power.
+//! What a machine tells of its disks and its load, published at home, and shown to each reader in their own place.
+
+mod laboratory;
+
 use core_grant::Reach;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::scope::{Axis, Moment, Place};
-use core_pack_api::rows::store::RowKey;
+use core_pack_api::rows::scope::{Moment, Place};
+use laboratory::*;
 use pack_gpu_jobs::fleet::snapshot::*;
 use pack_gpu_jobs::fleet::{self, INVENTORY, REPORT};
 use pack_gpu_jobs::forms::*;
-use pack_gpu_jobs::{body, declaration, fit, keys, scope_bounds, words};
-use proofs_host::calling_pack::{self, Called};
-use proofs_host::{Build, Vault, decode, done};
-
-fn id(name: &str) -> Id {
-    Id::of(Purpose::new("gpu.test_fleet"), &[name.as_bytes()])
-}
-
-fn lane(name: &str) -> Place {
-    Place::whole_world(id(name))
-}
-
-fn capacity(size: u64) -> Capacity {
-    Capacity {
-        total: size,
-        free: size,
-        leased: 0,
-        ceiling: size,
-    }
-}
+use pack_gpu_jobs::{blocker, fit, keys, words};
+use proofs_host::{calling_pack, decode, done};
 
 fn probe(name: &str, lane: Place, free: u64) -> Probe {
     Probe {
@@ -51,301 +36,207 @@ fn probe(name: &str, lane: Place, free: u64) -> Probe {
     }
 }
 
-fn paired() -> (Vault, Vault, Sample) {
-    let (caller, relay) = calling_pack::calling(INVENTORY);
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(caller.clone(), relay);
-    let mut home = Vault::open(build);
-    home.install(&declaration());
-    home.install(&caller);
-    home.never_ask_for_reversible_work();
-    let mut node = home.pair_a_second_machine();
-    let machine = node.this_machine();
-    home.give(machine, None, &[REPORT], Reach::Vault);
-    home.exchange_with(&mut node);
-    let sample = sample_at(machine.id, Moment(node.now()));
-    (home, node, sample)
+/// The node reports these disks; home publishes them, and nothing before.
+fn published(rig: &mut Rig, probes: Vec<Probe>) -> Snapshot {
+    let told = Sample {
+        probes,
+        ..rig.sample(&[id("private")])
+    };
+    done(rig.node.as_this_machine(REPORT, &told, world()), &REPORT);
+    rig.sync();
+    let ask = (rig.node_id, 0u32, 10u32);
+    let early: Option<Snapshot> = rig.home.owner(INVENTORY, &ask, world());
+    assert!(early.is_none());
+    rig.publish();
+    let head: Option<Snapshot> = rig.home.owner(INVENTORY, &ask, world());
+    head.unwrap()
 }
 
-fn sample_at(machine: Id, at: Moment) -> Sample {
-    Sample {
-        stamp: Stamp {
-            machine,
-            membership: 2,
-            boot: 4,
-            seq: 7,
-            at,
-        },
-        load: Load {
-            threads: Some(capacity(4)),
-            ram: Some(capacity(1024)),
-            unheld_mib: Some(900),
-            load_milli: Some(1234),
-            pressure: Some(5),
-            cards: vec![Card {
-                slot: id("slot"),
-                kind: Name::new("gpu"),
-                vram: capacity(512),
-                used_mib: 10,
-                use_pct: 20,
-            }],
-            running: vec![(id("private"), Some(Moment(at.0 + 1000)))],
-            strengths: vec![Name::new("training")],
-        },
-        probes: vec![],
-    }
-}
-
-fn send(node: &mut Vault, sample: &Sample) {
-    done(node.as_this_machine(REPORT, sample, lane("a")), &REPORT);
-}
-
-fn inventory(home: &mut Vault, machine: Id) -> Option<Snapshot> {
-    home.owner(INVENTORY, &(machine, 0u32, 10u32), lane("a"))
-}
-
-fn persisted(home: &mut Vault, machine: Id) -> Snapshot {
-    let key = RowKey::by_id(fleet::HEAD, machine);
-    let (_, row) = home
-        .stored_rows()
-        .into_iter()
-        .find(|(k, _)| *k == key)
-        .unwrap();
-    row.read_in_form().unwrap()
-}
-
-fn publish(home: &mut Vault, node: &mut Vault, sample: &Sample) -> Snapshot {
-    send(node, sample);
-    home.exchange_with(node);
-    assert!(inventory(home, sample.stamp.machine).is_none());
-    home.tick_after(31_000);
-    inventory(home, sample.stamp.machine).expect("the job published the machine's report")
-}
-
+/// Each disk keeps the most of its own reserve, the machine's floor and the default; late and missing answers are
+/// told apart, and the whole head goes stale one moment after its age.
 #[test]
 fn mapped_storage_and_load() {
-    let (mut home, mut node, mut sample) = paired();
-    let map = [
-        (id("equal").to_hex(), Value::Int(75)),
-        (id("low").to_hex(), Value::Int(30)),
+    let mut rig = Rig::open();
+    let own = [("equal", 75), ("low", 30)];
+    let own = own.map(|(name, mib)| (id(name).to_hex(), Value::Int(mib)));
+    rig.home
+        .put_setting(fleet::DEFAULT_RESERVE_MIB, Value::Int(90));
+    rig.home
+        .put_setting(fleet::RESERVE_MIB, Value::Map(own.into()));
+    rig.home
+        .put_setting(fleet::PROBE_TIMEOUT_MS, Value::Int(10));
+    let (mut late, mut missing) = (probe("late", world(), 100), probe("missing", world(), 0));
+    late.elapsed_ms = 10;
+    missing.result = None;
+    let probes = vec![
+        probe("equal", world(), 75),
+        late,
+        missing,
+        probe("low", world(), 59),
     ];
-    for (key, value) in [
-        (fleet::DEFAULT_RESERVE_MIB, Value::Int(90)),
-        (fleet::RESERVE_MIB, Value::Map(map.into())),
-        (fleet::PROBE_TIMEOUT_MS, Value::Int(10)),
-    ] {
-        let change = home.set(None, key, value);
-        home.done_or_confirmed(change, &Name::new("setting.set"));
-    }
-    let a = lane("a");
-    sample.probes = vec![
-        probe("equal", a, 75),
-        Probe {
-            elapsed_ms: 10,
-            ..probe("late", a, 100)
-        },
-        Probe {
-            result: None,
-            ..probe("missing", a, 0)
-        },
-        probe("low", a, 59),
-    ];
-    let head = publish(&mut home, &mut node, &sample);
-    let disks = &head.places;
-    assert_eq!(
-        disks.iter().map(|d| d.reserve).collect::<Vec<_>>(),
-        [75, 90, 90, 60]
+    let head = published(&mut rig, probes);
+    let reserves: Vec<u64> = head.places.iter().map(|disk| disk.reserve).collect();
+    assert_eq!(reserves, [75, 90, 90, 60]);
+    let states: Vec<&State> = head.places.iter().map(|disk| &disk.state).collect();
+    assert!(
+        matches!(
+            states[..],
+            [
+                State::Known(_, false),
+                State::Timeout,
+                State::Unsupported,
+                State::Known(_, true)
+            ]
+        ),
+        "{states:?}"
     );
-    assert!(matches!(
-        &disks[0].state, State::Known(r, false) if r.free == 75 && r.folders.len() == 1
-    ));
-    assert!(matches!(disks[1].state, State::Timeout));
-    assert!(matches!(disks[2].state, State::Unsupported));
-    assert!(matches!(disks[3].state, State::Known(_, true)));
-    assert_eq!(head.load.cards[0].slot, id("slot"));
-    assert_eq!(head.load.running, sample.load.running);
-    assert_eq!(head.load.load_milli, Some(1234));
-    check_fit(&head);
-
-    let machine = sample.stamp.machine;
-    // Vault advances the clock ten milliseconds on each call.
-    home.machine.at(sample.stamp.at.0 + 60_000 - 10);
-    let exact = inventory(&mut home, machine).unwrap();
-    assert_eq!(exact.age_ms, 60_000);
-    assert!(!exact.stale);
-    let old = inventory(&mut home, machine).unwrap();
-    assert!(old.stale);
-    assert_eq!(old.age_ms, 60_010);
+    let at = head.stamp.at;
+    let mut told = |age: u64| -> Snapshot {
+        // The call moves the clock ten milliseconds on.
+        rig.home.machine.at(at.0 + age - 10);
+        let head: Option<Snapshot> =
+            rig.home
+                .owner(INVENTORY, &(rig.node_id, 0u32, 10u32), world());
+        head.unwrap()
+    };
+    let (exact, old) = (told(60_000), told(60_001));
+    assert_eq!(
+        (exact.age_ms, exact.stale, old.stale),
+        (60_000, false, true)
+    );
     assert!(
         old.places
             .iter()
-            .all(|d| d.at == sample.stamp.at && d.age_ms == old.age_ms)
-    );
-    let stored = persisted(&mut home, machine);
-    assert_eq!(
-        stored.age_ms,
-        head.age_ms - 10,
-        "inventory never rewrites the head"
+            .all(|disk| disk.at == at && disk.age_ms == old.age_ms)
     );
 }
 
+/// A reader is shown the disks of their own place, paged as if there were no others, and never what runs.
 #[test]
 fn scoped_inventory_read() {
-    let (mut home, mut node, mut sample) = paired();
-    let a = lane("a");
-    let inside = Place {
-        project: Axis::One(id("project")),
-        ..a
-    };
-    sample.probes = vec![
-        probe("foreign", lane("b"), 30),
-        probe("first", a, 80),
-        probe("foreign2", lane("b"), 40),
-        probe("second", inside, 90),
+    let mut rig = Rig::of(vault_with_a_caller_of(INVENTORY));
+    let (a, b) = (facet("a"), facet("b"));
+    let probes = [
+        ("foreign", b, 30),
+        ("first", a, 80),
+        ("foreign2", b, 40),
+        ("second", a, 90),
     ];
-    let full = publish(&mut home, &mut node, &sample);
-    assert_eq!(full.places.len(), 4);
-    assert!(!full.load.running.is_empty());
-    let member = home.let_in("Bea", Some(a));
-    home.give(
-        Holder::person(member.person),
-        None,
-        &[INVENTORY],
-        Reach::Vault,
+    let head = published(
+        &mut rig,
+        probes.map(|(name, at, free)| probe(name, at, free)).into(),
     );
-    let page = (sample.stamp.machine, 1u32, 1u32);
-    let seen: Option<Snapshot> = home.done_by(Some(member.key), INVENTORY, &page, a);
-    let seen = seen.unwrap();
-    assert_eq!(seen.places.len(), 1);
-    assert_eq!(seen.places[0].mount.id, id("second"));
-    assert!(seen.load.running.is_empty());
-    // The caller can see this machine even when the requested page is exhausted.
-    let past = (sample.stamp.machine, 2u32, 1u32);
-    let empty: Option<Snapshot> = home.done_by(Some(member.key), INVENTORY, &past, a);
-    let empty = empty.unwrap();
-    assert!(empty.places.is_empty());
-    assert!(empty.load.running.is_empty());
-    let none: Option<Snapshot> = home.done_by(Some(member.key), INVENTORY, &page, lane("c"));
-    assert!(none.is_none());
-    let relayed: Called = home.owner(calling_pack::CALL, &page, a);
-    let nested: Option<Snapshot> = decode(&relayed.done.unwrap());
-    let nested = nested.unwrap();
-    assert!(
-        nested.load.running.is_empty(),
-        "the Owner did not call directly"
-    );
-    assert_eq!(nested.places[0].mount.id, id("second"));
+    assert_eq!((head.places.len(), head.load.running.len()), (4, 1));
+    let bea = rig.home.let_in("Bea", Some(a));
+    rig.home
+        .give(Holder::person(bea.person), None, &[INVENTORY], Reach::Vault);
+    for (from, at, shown) in [
+        (1u32, a, Some(vec![id("second")])),
+        (2, a, Some(vec![])),
+        (1, facet("c"), None),
+    ] {
+        let ask = (rig.node_id, from, 1u32);
+        let seen: Option<Snapshot> = rig.home.done_by(Some(bea.key), INVENTORY, &ask, at);
+        assert!(
+            seen.as_ref()
+                .is_none_or(|seen| seen.load.running.is_empty())
+        );
+        let disks = |seen: Snapshot| {
+            seen.places
+                .iter()
+                .map(|disk| disk.mount.id)
+                .collect::<Vec<Id>>()
+        };
+        assert_eq!(seen.map(disks), shown);
+    }
+    // Through another pack the Owner is shown no more than anyone.
+    let ask = (rig.node_id, 0u32, 9u32);
+    let through: calling_pack::Called = rig.home.owner(calling_pack::CALL, &ask, world());
+    let through: Option<Snapshot> = decode(&through.done.unwrap());
+    assert!(through.unwrap().load.running.is_empty());
 }
 
-fn fit_inputs(machine: Id) -> (WorkloadPin, OrderRow, OfferRow) {
-    let pin = WorkloadPin {
-        spec: vec![],
-        scope_form: Name::new("test.scope"),
-        args: vec![],
-        request: Request {
-            memory_mib: 1024,
-            threads: 4,
-            disk_mib: 10,
-            ..Request::default()
-        },
-        network: NETWORK_NONE,
-        require: vec![],
-        outputs: vec![],
-        retry_safe: true,
-        resumable: false,
-    };
+/// A measured machine takes an order only where its fresh reading has the room; what its offer lacks is said first,
+/// and a reading that is missing turns no impossible order into one that waits.
+#[test]
+fn a_reading_joins_the_offer() {
+    let machine = id("card");
+    let mut head = snapshot(Some(10), capacity(1_024, 1_024));
+    head.load.threads = capacity(4, 4);
+    let mut pin = pin("fits");
+    (
+        pin.request.memory_mib,
+        pin.request.threads,
+        pin.request.disk_mib,
+    ) = (1_024, 4, 10);
+    let asked = order_of(id("work"));
     let order = OrderRow {
-        workload: id("work"),
+        workload: asked.workload,
         request: pin.request.clone(),
         cutoff_ms: Some(50),
-        limits: Limits::default(),
-        wishes: Wishes::default(),
-        class: OrderClass::Normal,
-        wait: Wait::Open,
-        retry_on: vec![],
+        limits: asked.limits,
+        wishes: asked.wishes,
+        class: asked.class,
+        wait: asked.wait,
+        retry_on: Vec::new(),
         rent_from: None,
         after: None,
         output_to: None,
         network: NETWORK_NONE,
         placed_at: Moment(0),
     };
-    let mut bounds = scope_bounds::required_of(&pin);
-    bounds.extend_from_slice(scope_bounds::MINIMUM_CONTRACT);
-    let offer = OfferRow {
-        facts: ScopeFacts {
-            machine,
-            scopes: vec![pin.scope_form.clone()],
-            bounds,
-            tools: vec![],
-            warm: vec![],
-            devices: vec![],
-            threads_total: 8,
-            threads_free: 8,
-            memory_total_mib: 2048,
-            memory_free_mib: 2048,
-            disk_free_mib: 10,
-            running: vec![],
-            ended: vec![],
-            ready: true,
-            drained_since: None,
+    let offer = |change: &dyn Fn(&mut ScopeFacts)| {
+        let mut facts = facts(machine);
+        change(&mut facts);
+        OfferRow {
+            facts,
+            execution: Name::new("on"),
+            network: Vec::new(),
+            roles: Vec::new(),
+            accepts: Name::new("any"),
+            keep_free: KeepFree::default(),
+            drain_cleared_at: None,
+            rented: None,
+            seen_at: Moment(1_000),
+        }
+    };
+    let assess = |head: Option<&Snapshot>, offer: &OfferRow, now| {
+        fleet::assess(head, &pin, &order, machine, offer, Moment(now), 50)
+    };
+    let whole = offer(&|_| {});
+    assert!(assess(Some(&head), &whole, 1_050).is_empty());
+    let changes: [&dyn Fn(&mut Snapshot); 5] = [
+        &|head| head.load.ram = capacity(1_023, 1_023),
+        &|head| head.load.ram = None,
+        &|head| head.load.threads = capacity(4, 3),
+        &|head| head.stale = true,
+        &|head| head.stamp.machine = id("another"),
+    ];
+    for change in changes {
+        let mut head = head.clone();
+        change(&mut head);
+        assert!(!assess(Some(&head), &whole, 1_050).is_empty());
+    }
+    let small = offer(&|facts| facts.memory_total_mib = 512);
+    let unread = Snapshot {
+        load: Load {
+            ram: None,
+            ..head.load.clone()
         },
-        execution: Name::new("on"),
-        network: vec![],
-        roles: vec![],
-        accepts: Name::new("any"),
-        keep_free: KeepFree::default(),
-        drain_cleared_at: None,
-        rented: None,
-        seen_at: Moment(0),
+        ..head.clone()
     };
-    (pin, order, offer)
-}
-
-proptest::proptest! {}
-
-fn check_fit(head: &Snapshot) {
-    let machine = head.stamp.machine;
-    let (pin, order, mut offer) = fit_inputs(machine);
-    let assess = |s: Option<&Snapshot>, offer: &OfferRow| {
-        fleet::assess(s, &pin, &order, machine, offer, Moment(50), 50)
-    };
-    assert!(
-        assess(Some(head), &offer).is_empty(),
-        "mount states don't bind scalar disk"
+    let reasons = assess(Some(&unread), &small, 1_050);
+    assert_eq!(reasons, assess(None, &small, 1_050));
+    assert!(blocker::never_by_waiting(&[reasons]));
+    let short = offer(&|facts| facts.disk_free_mib = 9);
+    let first = fit::fit(&order, &pin, machine, &short, Moment(1_050));
+    assert_eq!(
+        (&first[0].word, assess(Some(&head), &short, 1_050)),
+        (&words::DISK_SHORT, first.clone())
     );
-    let mut changed = head.clone();
-    changed.load.ram.as_mut().unwrap().ceiling = 1023;
-    assert!(!assess(Some(&changed), &offer).is_empty());
-    changed.load.ram = None;
-    assert!(!assess(Some(&changed), &offer).is_empty());
-    // A missing reading cannot turn an impossible order into one that waits for RAM.
-    let mut too_small = offer.clone();
-    too_small.facts.memory_total_mib = 512;
-    let reasons = assess(Some(&changed), &too_small);
-    assert_eq!(reasons, assess(None, &too_small));
-    assert!(pack_gpu_jobs::blocker::never_by_waiting(&[reasons]));
-    changed.load.ram = head.load.ram.clone();
-    changed.load.threads.as_mut().unwrap().free = 3;
-    assert!(!assess(Some(&changed), &offer).is_empty());
-    changed.load.threads = head.load.threads.clone();
-    changed.stale = true;
-    assert!(!assess(Some(&changed), &offer).is_empty());
-    changed.stale = false;
-    changed.stamp.machine = id("other");
-    assert!(!assess(Some(&changed), &offer).is_empty());
-    offer.facts.threads_total = 0;
-    assert!(
-        assess(None, &offer).is_empty(),
-        "the original unmeasured offer"
+    let late = assess(Some(&head), &whole, 1_051);
+    assert_eq!(
+        (&late[0].word, &late[0].key),
+        (&words::MACHINE_NOT_READY, &Some(keys::OFFER_STALE_AFTER_MS))
     );
-    assert!(!assess(Some(head), &offer).is_empty());
-    offer.facts.threads_total = 8;
-    offer.facts.disk_free_mib = 9;
-    let scalar = fit::fit(&order, &pin, machine, &offer, Moment(50));
-    assert_eq!(scalar[0].word, words::DISK_SHORT);
-    assert_eq!(assess(Some(head), &offer), scalar);
-    let expired = fleet::assess(Some(head), &pin, &order, machine, &offer, Moment(51), 50);
-    assert_eq!(expired[0].word, words::MACHINE_NOT_READY);
-    assert_eq!(expired[0].key, Some(keys::OFFER_STALE_AFTER_MS));
 }

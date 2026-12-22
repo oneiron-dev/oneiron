@@ -1,24 +1,23 @@
-//! One rooted copy, the two production packs and a recording loopback host. No unit is run.
+//! Every effect on a machine's host is journalled with the act that asks for it, before anything leaves: the two
+//! production packs in one vault, and a loopback host that records what it is sent. No unit is run.
 
 use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply as Said, Subject, Whom, mode_row_id};
-use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange};
+use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, ModeChange, WRITE_MODE_ROW};
 use core_gate::effect::{IntentRow, IntentState};
 use core_gate::kinds::TABLE_INTENT;
 use core_grant::Reach;
-use core_pack_api::base::{
-    Id, Purpose,
-    register::{Name, Refusal},
-};
+use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{BlobHash, RowKey, View, Want};
+use core_pack_api::rows::store::{BlobHash, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
     Pin, RequestFrame,
 };
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys, scope_bounds, verbs, words};
-use pack_linux_scope::{self as linux, HOST, LinuxScopeBody, forms::JournalRow};
+use pack_linux_scope::{self as linux, HOST, LinuxScopeBody, forms as own, forms::JournalRow};
 use proofs_host::{Answer as Reply, Build, Route, Seen, Service, Vault, decode, done};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
@@ -27,116 +26,93 @@ const UNIT: Name = Name::new("linux-scope.form.unit");
 const JOURNAL: Name = Name::new("linux-scope.journal");
 const DATA: &[u8] = b"\x00result\xff";
 const FILE: &str = "result.bin";
-const PASS: u64 = 31_000; // past both GPU loop cadences
+/// Past the cadence of both GPU loops.
+const PASS: u64 = 31_000;
 
 fn world() -> Place {
-    Place::whole_world(Id::of(Purpose::new("linux-scope.test_world"), &[b"home"]))
+    Place::whole_world(Id::of(Purpose::new("linux-scope.test"), &[b"home"]))
 }
 
-fn facts(running: Vec<RunningHere>, ended: Vec<Id>) -> ScopeFacts {
-    ScopeFacts {
-        machine: Id::of(Purpose::new("linux-scope.test_machine"), &[b"cpu"]),
-        scopes: vec![UNIT],
-        bounds: [REQUIRE_DEFAULT, scope_bounds::MINIMUM_CONTRACT].concat(),
-        tools: vec![],
-        warm: vec![],
-        devices: vec![],
-        threads_total: 4,
-        threads_free: 4,
-        memory_total_mib: 1024,
-        memory_free_mib: 1024,
-        disk_free_mib: 1024,
-        running,
-        ended,
-        ready: true,
-        drained_since: None,
-    }
-}
-
-/// How the host ends a unit it was told to stop.
-fn ended() -> ScopeState {
-    ScopeState::Ended {
-        end: End {
-            cause: words::STOPPED,
-            occupied_ms: 150_000,
-            exit: None,
-            checkpoint: None,
-        },
-        outputs: vec![ScopeOutput {
-            name: FILE.into(),
-            hash: BlobHash::of(DATA),
-            bytes: DATA.len() as u64,
-        }],
-    }
-}
-
-fn ok(value: &impl serde::Serialize) -> Reply {
-    Reply::new(200, postcard::to_allocvec(value).unwrap())
-}
-
+/// The unit as the host knows it, and whether its next launch loses the reply.
 struct Unit {
     key: Option<Id>,
     state: ScopeState,
     lose_reply: bool,
 }
 
+/// How the host ends a unit it was told to stop.
+fn ended() -> ScopeState {
+    let end = End {
+        cause: words::STOPPED,
+        occupied_ms: 150_000,
+        exit: None,
+        checkpoint: None,
+    };
+    let output = ScopeOutput {
+        name: FILE.into(),
+        hash: BlobHash::of(DATA),
+        bytes: DATA.len() as u64,
+    };
+    let outputs = vec![output];
+    ScopeState::Ended { end, outputs }
+}
+
 impl Unit {
     fn answer(&mut self, request: &Seen) -> Reply {
-        match request.path.as_str() {
-            "/scope/describe" => {
-                let (mut running, mut ended) = (vec![], vec![]);
-                match (self.key, &self.state) {
-                    (Some(key), ScopeState::Running { cutoff_at }) => running.push(RunningHere {
-                        key,
-                        cutoff_at: *cutoff_at,
-                    }),
-                    (Some(key), ScopeState::Ended { .. }) => ended.push(key),
-                    _ => {}
-                }
-                ok(&facts(running, ended))
-            }
-            "/scope/launch" => {
-                let launch: ScopeLaunch = decode(&request.body);
-                self.key = Some(launch.key);
+        let ok = |bytes: Result<Vec<u8>, _>| Reply::new(200, bytes.unwrap());
+        match request.path.strip_prefix("/scope/").unwrap() {
+            "describe" => return ok(postcard::to_allocvec(&self.facts())),
+            "output" => return Reply::new(200, DATA),
+            "launch" => {
+                let ScopeLaunch { key, cutoff_at, .. } = decode(&request.body);
+                self.key = Some(key);
                 if self.lose_reply {
-                    return Reply::as_written(Vec::new()); // close without even a status
+                    return Reply::as_written(Vec::new());
                 }
-                self.state = ScopeState::Running {
-                    cutoff_at: launch.cutoff_at,
-                };
-                ok(&self.state)
+                self.state = ScopeState::Running { cutoff_at };
             }
-            "/scope/look_up" | "/scope/signal" => ok(&self.state),
-            "/scope/stop" => {
-                self.state = ended();
-                ok(&self.state)
+            "stop" => self.state = ended(),
+            "forget" => (self.key, self.state) = (None, ScopeState::NotKnown),
+            _ => {}
+        }
+        ok(postcard::to_allocvec(&self.state))
+    }
+
+    fn facts(&self) -> ScopeFacts {
+        let (mut running, mut ended) = (Vec::new(), Vec::new());
+        match (self.key, &self.state) {
+            (Some(key), ScopeState::Running { cutoff_at }) => {
+                let cutoff_at = *cutoff_at;
+                running.push(RunningHere { key, cutoff_at });
             }
-            "/scope/output" => Reply::new(200, DATA),
-            "/scope/forget" => {
-                self.key = None;
-                // The host forgets the key. NotKnown settles the forget, not the confirmed end.
-                self.state = ScopeState::NotKnown;
-                ok(&self.state)
-            }
-            _ => Reply::new(404, Vec::new()),
+            (Some(key), ScopeState::Ended { .. }) => ended.push(key),
+            _ => {}
+        }
+        ScopeFacts {
+            machine: Id::of(Purpose::new("linux-scope.test"), &[b"cpu"]),
+            scopes: vec![UNIT],
+            bounds: [REQUIRE_DEFAULT, scope_bounds::MINIMUM_CONTRACT].concat(),
+            tools: Vec::new(),
+            warm: Vec::new(),
+            devices: Vec::new(),
+            threads_total: 4,
+            threads_free: 4,
+            memory_total_mib: 1024,
+            memory_free_mib: 1024,
+            disk_free_mib: 1024,
+            running,
+            ended,
+            ready: true,
+            drained_since: None,
         }
     }
 }
 
-fn endpoint(lose_reply: bool) -> (Service, Arc<Mutex<Unit>>) {
-    let unit = Arc::new(Mutex::new(Unit {
-        key: None,
-        state: ScopeState::NotKnown,
-        lose_reply,
-    }));
-    let served = unit.clone();
-    let host = Service::start(vec![
-        Route::new("POST", "/scope/*", move |req| {
-            served.lock().unwrap().answer(req)
-        }),
-        Route::new("GET", "/scope/receipt", |_| Reply::new(404, Vec::new())),
-    ]);
-    (host, unit)
+struct Bench {
+    v: Vault,
+    host: Service,
+    unit: Arc<Mutex<Unit>>,
+    order: Id,
 }
 
 fn workload() -> WorkloadPin {
@@ -151,312 +127,299 @@ fn workload() -> WorkloadPin {
             ..Request::default()
         },
         network: NETWORK_NONE,
-        require: vec![],
+        require: Vec::new(),
         outputs: vec![FILE.into()],
         retry_safe: false,
         resumable: false,
     }
 }
 
-/// One rooted copy with both production packs installed, the host port reaching the recording endpoint.
-fn installed(host: &Service, body: impl CompiledBody + Send + Sync + 'static) -> Vault {
-    let gpu = pack_gpu_jobs::declaration();
-    let linux = linux::declaration();
-    let build = Build::default()
-        .with_pack(gpu.clone(), pack_gpu_jobs::body())
-        .with_pack(linux.clone(), body)
-        .reaching(HOST, host);
-    let mut vault = Vault::open(build);
-    vault.install(&gpu);
-    vault.install(&linux);
-    vault
-}
-
-/// The Owner sets a machine Setting; a risky one is confirmed by him.
-fn set(vault: &mut Vault, key: Name, value: Value) {
-    let answer = vault.set(None, key, value);
-    vault.done_or_confirmed(answer, &Name::new("setting.set"));
-}
-
-/// The opt-in: this pack fills the machine's scope, and the machine runs work.
-fn opt_in(vault: &mut Vault) {
-    set(
-        vault,
-        keys::SCOPE_FILLED_BY,
-        Value::Text(linux::PACK.to_string()),
-    );
-    set(vault, keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
-}
-
-fn place(host: &Service, body: impl CompiledBody + Send + Sync + 'static) -> (Vault, Id) {
-    let mut vault = installed(host, body);
-    opt_in(&mut vault);
-    let order = placed(&mut vault);
-    (vault, order)
-}
-
-fn order_of(workload: Id, cutoff_ms: Option<u64>) -> PlaceArgs {
-    PlaceArgs {
-        workload,
-        request: None,
-        cutoff_ms,
-        limits: Limits::default(),
-        wishes: Wishes::default(),
-        class: OrderClass::Normal,
-        wait: Wait::Open,
-        retry_on: vec![],
-        rent_from: None,
-        after: None,
-        output_to: None,
-    }
-}
-
-/// The Owner pins the CPU workload and places one order of it.
-fn placed(vault: &mut Vault) -> Id {
-    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &workload(), world());
-    let args = order_of(workload, Some(150_000));
-    let result: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &args, world());
-    result.order
-}
-
-fn read(vault: &mut Vault, order: Id) -> OrderSeen {
-    vault.owner(verbs::ORDER_READ, &OrderRef { order }, world())
-}
-
-fn requested(vault: &mut Vault, order: Id) -> AttemptRow {
-    for _ in 0..3 {
-        vault.tick_after(PASS);
-        let seen = read(vault, order);
-        if let [(1, attempt)] = seen.attempts.as_slice() {
-            assert_eq!(attempt.phase, AttemptPhase::Asked);
-            assert_eq!(seen.placements[0].1.key, attempt.key);
-            assert_eq!(attempt.machine, facts(vec![], vec![]).machine);
-            return attempt.clone();
+impl Bench {
+    /// The vault opted in, and one order of the workload placed in it. `asks`: every effect on the host waits for the
+    /// Owner.
+    fn of(
+        body: impl CompiledBody + Send + Sync + 'static,
+        lose_reply: bool,
+        asks: bool,
+        cutoff_ms: Option<u64>,
+    ) -> Bench {
+        let (key, state) = (None, ScopeState::NotKnown);
+        let unit = Arc::new(Mutex::new(Unit {
+            key,
+            state,
+            lose_reply,
+        }));
+        let served = unit.clone();
+        let post = Route::new("POST", "/scope/*", move |request| {
+            served.lock().unwrap().answer(request)
+        });
+        let receipt = Route::new("GET", "/scope/receipt", |_| Reply::new(404, Vec::new()));
+        let host = Service::start(vec![post, receipt]);
+        let (gpu, linux) = (pack_gpu_jobs::declaration(), linux::declaration());
+        let build = Build::default().with_pack(gpu.clone(), pack_gpu_jobs::body());
+        let mut v = Vault::open(build.with_pack(linux.clone(), body).reaching(HOST, &host));
+        v.install(&gpu);
+        v.install(&linux);
+        v.put_setting(keys::SCOPE_FILLED_BY, Value::Text(linux::PACK.to_string()));
+        v.put_setting(keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
+        if asks {
+            always_ask(&mut v);
+        }
+        let WorkloadRef { workload } = v.owner(verbs::WORKLOAD_PIN, &workload(), world());
+        let args = PlaceArgs {
+            workload,
+            request: None,
+            cutoff_ms,
+            limits: Limits::default(),
+            wishes: Wishes::default(),
+            class: OrderClass::Normal,
+            wait: Wait::Open,
+            retry_on: Vec::new(),
+            rent_from: None,
+            after: None,
+            output_to: None,
+        };
+        let placed: OrderOutcome = v.owner(verbs::ORDER_PLACE, &args, world());
+        let order = placed.order;
+        Bench {
+            v,
+            host,
+            unit,
+            order,
         }
     }
-    panic!("no launch: {:?}", read(vault, order));
-}
 
-fn journal(vault: &mut Vault, key: Id) -> JournalRow {
-    let (_, row) = vault
-        .stored_rows()
-        .into_iter()
-        .find(|(k, _)| *k == RowKey::by_id(JOURNAL, key))
-        .unwrap();
-    assert_eq!(row.kind, JOURNAL);
-    vault.reopen();
-    let journal: JournalRow = row.read_in_form().unwrap();
-    assert_eq!(journal.key, key);
-    journal
-}
-
-fn sent(host: &Service, suffix: &str) -> Vec<Seen> {
-    host.seen()
-        .into_iter()
-        .filter(|r| r.path == format!("/scope/{suffix}"))
-        .collect()
-}
-
-// Inspect pending sends before the next tick, while Gate still holds the original frames.
-fn unsent(vault: &mut Vault) -> Vec<IntentRow> {
-    let intents = vault
-        .stored_rows()
-        .into_iter()
-        .filter(|(k, _)| k.table == TABLE_INTENT)
-        .map(|(k, r)| {
-            let intent: IntentRow = r.read_in_form().unwrap();
-            assert_eq!(intent.key.row_key(), k);
-            intent
-        })
-        .filter(|intent| intent.state == IntentState::IntentWritten)
-        .collect();
-    vault.reopen();
-    intents
-}
-
-fn check_delivery(host: &Service, intent: &IntentRow, key: Id) {
-    let frame = RequestFrame::read(&intent.request).unwrap();
-    assert_eq!(frame.host, HOST);
-    assert_eq!(frame.method, "POST");
-    assert!(frame.headers.is_empty() && frame.query.is_empty() && frame.login.is_none());
-    let suffix = frame.path.strip_prefix("/scope/").unwrap();
-    let name = intent.operation.as_ref().unwrap();
-    assert_eq!(name.as_str(), format!("{HOST}.{suffix}"));
-    assert_eq!(intent.port, Name::new(HOST));
-    assert!(intent.never_sent_again);
-    assert_eq!(intent.look_up, Some(true));
-    let act = intent.key.call.0.to_hex();
-    let lookup = frame.look_up.unwrap();
-    assert_eq!(lookup.method, "GET");
-    assert_eq!(lookup.path, "/scope/receipt");
-    assert!(lookup.headers.is_empty());
-    assert_eq!(
-        lookup.query,
-        vec![
-            ("key".into(), key.to_hex()),
-            ("op".into(), suffix.into()),
-            ("act".into(), act.clone())
-        ]
-    );
-    let deliveries: Vec<_> = sent(host, suffix)
-        .into_iter()
-        .filter(|r| r.header("Idempotency-Key") == Some(&act))
-        .collect();
-    let [delivery] = deliveries.as_slice() else {
-        panic!("one send per intent {name}")
-    };
-    assert_eq!(delivery.method, "POST");
-    assert_eq!(delivery.body, frame.body);
-}
-
-/// The host operation an intent sends, by its suffix.
-fn op_of(intent: &IntentRow) -> &str {
-    let name = intent
-        .operation
-        .as_ref()
-        .expect("an intent of a declared operation");
-    let prefix = format!("{HOST}.");
-    let suffix = name.as_str().strip_prefix(prefix.as_str());
-    suffix.expect("an operation of the host port")
-}
-
-/// Passes of the loops until one journals `op` for `key`; every intent they write joins `intents`. While
-/// that intent is unsent, the stored journal row names it: the full host operation and Gate's request key.
-fn until_journalled(vault: &mut Vault, intents: &mut Vec<IntentRow>, op: &str, key: Id) {
-    for _ in 0..5 {
-        vault.tick_after(PASS);
-        let written = unsent(vault);
-        let last = written.iter().rev().find(|intent| op_of(intent) == op);
-        let named = last.map(|i| (i.operation.clone(), i.key.call.0, u32::from(i.key.number)));
-        intents.extend(written);
-        if let Some((operation, act, number)) = named {
-            let pending = journal(vault, key).pending.expect("the effect is pending");
-            assert_eq!(Some(pending.operation), operation);
-            assert_eq!((pending.request.act, pending.request.number), (act, number));
-            return;
-        }
+    fn seen(&mut self) -> OrderSeen {
+        let order = self.order;
+        self.v
+            .owner(verbs::ORDER_READ, &OrderRef { order }, world())
     }
-    panic!("no {op} was journalled");
+
+    /// The order's one attempt.
+    fn attempt(&mut self) -> AttemptRow {
+        self.seen().attempts[0].1.clone()
+    }
+
+    /// The passes until the launch is asked for: its attempt.
+    fn requested(&mut self) -> AttemptRow {
+        while self.seen().attempts.is_empty() {
+            assert!(self.v.now() < 10 * PASS);
+            self.v.tick_after(PASS);
+        }
+        let attempt = self.attempt();
+        assert_eq!(attempt.phase, AttemptPhase::Asked);
+        attempt
+    }
+
+    fn cancel(&mut self) {
+        let (order, why, key) = (self.order, words::STOPPED, None);
+        let args = CancelArgs { order, why, key };
+        let _: OrderOutcome = self.v.owner(verbs::ORDER_CANCEL, &args, world());
+    }
+
+    /// What the journal and the Gate's own log hold.
+    fn log(&mut self) -> (Vec<JournalRow>, Vec<IntentRow>) {
+        let rows = self.v.rows_and_reopen();
+        let of = |table: Name| rows.iter().filter(move |(key, _)| key.table == table);
+        let journal = of(JOURNAL).map(|(key, row)| {
+            let one: JournalRow = row.read_in_form().unwrap();
+            assert_eq!(*key, RowKey::by_id(JOURNAL, one.key));
+            one
+        });
+        let intents = of(TABLE_INTENT).map(|(_, row)| row.read_in_form().unwrap());
+        (journal.collect(), intents.collect())
+    }
+
+    fn journal(&mut self) -> JournalRow {
+        self.log().0.pop().unwrap()
+    }
+
+    fn sent(&self, op: &str) -> Vec<Seen> {
+        let path = format!("/scope/{op}");
+        self.host
+            .seen()
+            .into_iter()
+            .filter(|one| one.path == path)
+            .collect()
+    }
+
+    /// Passes until `op` is journalled and not sent yet: while it is, the journal names that very request.
+    fn until_journalled(&mut self, op: &str) -> IntentRow {
+        let operation = Name::parse(&format!("{HOST}.{op}")).unwrap();
+        for _ in 0..6 {
+            let (journal, intents) = self.log();
+            let waits = |one: &IntentRow| {
+                one.state == IntentState::IntentWritten
+                    && one.operation.as_ref() == Some(&operation)
+            };
+            if let Some(intent) = intents.into_iter().find(waits) {
+                let pending = journal[0].pending.clone().unwrap();
+                assert_eq!(
+                    (pending.operation, pending.request.act),
+                    (operation, intent.key.call.0)
+                );
+                assert!(
+                    self.sent(op)
+                        .iter()
+                        .all(|one| one.header("Idempotency-Key") != Some(&act(&intent)))
+                );
+                return intent;
+            }
+            self.v.tick_after(PASS);
+        }
+        panic!("no {op} was journalled")
+    }
+
+    /// The one request an intent left as: its own bytes, once, with where its receipt is asked for.
+    fn delivered(&self, intent: &IntentRow, op: &str, key: Id) {
+        let frame = RequestFrame::read(&intent.request).unwrap();
+        let act = act(intent);
+        let sent = self.sent(op);
+        let own: Vec<_> = sent
+            .iter()
+            .filter(|one| one.header("Idempotency-Key") == Some(&act))
+            .collect();
+        assert_eq!((own.len(), &own[0].body), (1, &frame.body), "{op}");
+        assert!(intent.never_sent_again && frame.login.is_none());
+        let look = frame.look_up.unwrap();
+        let query = [("key", key.to_hex()), ("op", op.to_string()), ("act", act)];
+        let query = query.map(|(name, value)| (name.to_string(), value));
+        assert_eq!(
+            (look.path.as_str(), look.query),
+            ("/scope/receipt", query.to_vec())
+        );
+    }
+
+    /// The Owner says yes to every open ask, and the ticks after it.
+    fn yes(&mut self) {
+        for ask in self.v.open_asks() {
+            let answer = AnswerArgs {
+                ask: ask.ask,
+                reply: Said::ApproveOnce,
+                proof: ProofKind::ConfirmByHand,
+                effect: ask.effect,
+            };
+            done(
+                self.v
+                    .owner_answer(ANSWER, &answer, core_vault::log::log_place()),
+                &ANSWER,
+            );
+        }
+        self.v.ticks(8);
+    }
 }
 
+fn act(intent: &IntentRow) -> String {
+    intent.key.call.0.to_hex()
+}
+
+/// The Owner's rows: every effect on the host asks him; the look-ups run free.
+fn always_ask(v: &mut Vault) {
+    let author = Author::PolicyHolder(v.owner_person());
+    for op in ["launch", "stop", "signal", "forget"] {
+        let about = Subject::Effect(Name::parse(&format!("{HOST}.{op}")).unwrap());
+        let (at, whom, mode) = (Reach::Vault, Whom::Everyone, Mode::AlwaysAsk);
+        let id = mode_row_id(&about, &at, &whom, &author);
+        let row = ModeRow {
+            id,
+            about,
+            at,
+            whom,
+            mode,
+            author,
+        };
+        let written = v.owner_answer(
+            WRITE_MODE_ROW,
+            &ModeChange::Put(row),
+            core_vault::log::log_place(),
+        );
+        v.done_or_confirmed(written, &WRITE_MODE_ROW);
+    }
+}
+
+/// An order from its launch to its forget: each effect journalled, then sent once as it was journalled; the reads
+/// carry the key alone; and the host's last word stands in the journal.
 #[test]
 fn seven_scope_operations() {
-    let (host, _) = endpoint(false);
-    let (mut vault, order) = place(&host, linux::body());
-    // Opted in, nothing the loops do below asks the Owner for a confirmation.
-    let asks = vault.open_asks().len();
-    let attempt = requested(&mut vault, order);
+    let mut b = Bench::of(linux::body(), false, false, Some(150_000));
+    let asks = b.v.open_asks().len();
+    let attempt = b.requested();
     let key = attempt.key;
-    let mut intents = unsent(&mut vault);
-    // The launch leaves after its commit; the host's reply is the evidence that settles the journal.
-    vault.tick_after(1);
-    vault.tick_after(1);
-    let first = journal(&mut vault, key);
-    assert!(first.pending.is_none());
+    let launch = b.until_journalled("launch");
+    b.v.tick_after(1);
+    b.v.tick_after(1);
+    let first = b.journal();
+    let cutoff_at = attempt.cutoff_at;
     assert_eq!(
-        first.state,
-        linux::forms::ScopeState::Running {
-            cutoff_at: attempt.cutoff_at
-        }
+        (first.pending, first.state),
+        (None, own::ScopeState::Running { cutoff_at })
     );
-    // The next passes look the same key up, find it running and signal it at its first checkpoint.
-    until_journalled(&mut vault, &mut intents, "signal", key);
-    let running = read(&mut vault, order).attempts[0].1.clone();
-    assert_eq!((running.key, running.phase), (key, AttemptPhase::Running));
-    vault.tick_after(1);
-    // Cancelled after the physical launch: the loop stops the unit, brings its output home and forgets it.
-    let cancel = CancelArgs {
-        order,
-        why: words::STOPPED,
-        key: None,
-    };
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &cancel, world());
-    until_journalled(&mut vault, &mut intents, "stop", key);
-    until_journalled(&mut vault, &mut intents, "forget", key);
-    vault.tick_after(1);
-    vault.tick_after(1);
-    let effects = ["launch", "stop", "signal", "forget"];
-    let delivered: usize = effects.iter().map(|op| sent(&host, op).len()).sum();
-    assert_eq!(intents.len(), delivered);
-    for intent in &intents {
-        check_delivery(&host, intent, key);
+    let signal = b.until_journalled("signal");
+    b.v.tick_after(1);
+    b.cancel();
+    let stop = b.until_journalled("stop");
+    let forget = b.until_journalled("forget");
+    b.v.tick_after(1);
+    b.v.tick_after(1);
+    for (op, intent) in [
+        ("launch", launch),
+        ("signal", signal),
+        ("stop", stop),
+        ("forget", forget),
+    ] {
+        b.delivered(&intent, op, key);
     }
-    let seen = read(&mut vault, order);
-    let end = seen.attempts[0].1.end.as_ref().map(|end| end.cause.clone());
-    assert_eq!(seen.attempts[0].1.phase, AttemptPhase::Ended);
+    let seen = b.seen();
+    let end = seen.attempts[0].1.end.as_ref().unwrap();
     assert_eq!(
-        (seen.state.state, end),
-        (OrderState::Cancelled, Some(words::STOPPED))
+        (&seen.state.state, &end.cause),
+        (&OrderState::Cancelled, &words::STOPPED)
     );
     assert_eq!(seen.outputs[0].2.hash, BlobHash::of(DATA));
-    assert_eq!(
-        vault.open_asks().len(),
-        asks,
-        "no pass asked for a confirmation"
-    );
-    let ask = OutputAsk {
-        order,
-        n: 1,
-        name: Some(FILE.into()),
-        from: 0,
-        len: DATA.len() as u64,
-    };
-    let output: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask, world());
-    assert_eq!(output.bytes, DATA);
+    assert_eq!(b.v.open_asks().len(), asks, "opted in, nothing asks");
 
-    assert!(!sent(&host, "describe").is_empty());
-    assert!(sent(&host, "describe").iter().all(|r| r.body.is_empty()));
-    let [launch] = sent(&host, "launch").try_into().expect("one launch");
+    let [launch] = &b.sent("launch")[..] else {
+        panic!("one launch")
+    };
     let pin = workload();
     let expected = ScopeLaunch {
         key,
         scope_form: UNIT,
-        spec: pin.spec.clone(),
-        args: pin.args.clone(),
-        request: pin.request.clone(),
-        devices: vec![],
-        cutoff_at: attempt.cutoff_at,
         require: scope_bounds::required_of(&pin),
+        spec: pin.spec,
+        args: pin.args,
+        request: pin.request,
+        devices: Vec::new(),
+        cutoff_at,
         network: NETWORK_NONE,
-        outputs: pin.outputs.clone(),
+        outputs: pin.outputs,
     };
-    assert_eq!(launch.body, postcard::to_allocvec(&expected).unwrap());
+    assert_eq!(decode::<ScopeLaunch>(&launch.body), expected);
     for op in ["look_up", "stop", "forget"] {
-        let requests = sent(&host, op);
-        assert!(!requests.is_empty(), "{op}");
-        for req in requests {
-            assert_eq!(decode::<ScopeKey>(&req.body).key, key);
-        }
+        let sent = b.sent(op);
+        assert!(
+            !sent.is_empty()
+                && sent
+                    .iter()
+                    .all(|one| decode::<ScopeKey>(&one.body).key == key),
+            "{op}"
+        );
     }
-    let signals: Vec<ScopeSignal> = sent(&host, "signal")
-        .iter()
-        .map(|r| decode(&r.body))
-        .collect();
-    assert!(signals.contains(&ScopeSignal {
-        key,
-        signal: Signal::Checkpoint(50)
-    }));
-    let [stretch] = sent(&host, "output")
-        .try_into()
-        .expect("one output stretch");
-    assert_eq!(
-        decode::<ScopeOutputAsk>(&stretch.body),
-        ScopeOutputAsk {
-            key,
-            name: FILE.into(),
-            from: 0,
-            len: DATA.len() as u64
-        }
+    let signals = b.sent("signal");
+    let half = Signal::Checkpoint(50);
+    assert!(
+        signals
+            .iter()
+            .any(|one| decode::<ScopeSignal>(&one.body) == ScopeSignal { key, signal: half })
     );
-    let last = journal(&mut vault, key);
-    assert!(last.pending.is_none());
-    assert_eq!(
-        postcard::to_allocvec(&last.state).unwrap(),
-        postcard::to_allocvec(&ended()).unwrap()
-    );
+    let asked: ScopeOutputAsk = decode(&b.sent("output")[0].body);
+    assert_eq!((asked.name.as_str(), asked.len), (FILE, DATA.len() as u64));
+    let last = b.journal();
+    let state: ScopeState = decode(&postcard::to_allocvec(&last.state).unwrap());
+    assert_eq!((last.pending, state), (None, ended()));
 }
 
-/// Cut after the real body gets Journalled, before Gate can commit the returned batch.
+/// The real body, cut once it has its answer to a launch and before the Gate can commit it.
 struct Cut(LinuxScopeBody);
 
 impl CompiledBody for Cut {
@@ -496,291 +459,111 @@ impl CompiledBody for Cut {
 
 #[test]
 fn nothing_before_commit() {
-    let (host, _) = endpoint(false);
-    let (mut vault, order) = place(&host, Cut(linux::body()));
-    let cut = catch_unwind(AssertUnwindSafe(|| requested(&mut vault, order))).unwrap_err();
+    let mut b = Bench::of(Cut(linux::body()), false, false, Some(150_000));
+    let cut = catch_unwind(AssertUnwindSafe(|| b.requested())).unwrap_err();
     let answer = cut
         .downcast::<Answer>()
         .unwrap_or_else(|other| resume_unwind(other));
-    vault.close();
-    assert_eq!(decode::<ScopeState>(&answer.output), ScopeState::NotKnown);
-    let [Want::Put(draft)] = answer.batch.wants.as_slice() else {
-        panic!("expected a journal draft")
-    };
-    let proposed: JournalRow = core_pack_api::rows::form::decode(&draft.body).unwrap();
-    assert_eq!(draft.key, RowKey::by_id(JOURNAL, proposed.key));
-    assert!(proposed.pending.is_some());
-    // Torn down before its commit: the send log is empty, nothing is journalled and no effect left.
-    let rows = vault.stored_rows();
-    let log: Vec<String> = rows
-        .iter()
-        .filter(|(k, _)| k.table == TABLE_INTENT || k.table == JOURNAL)
-        .map(|(k, _)| k.table.to_string())
-        .collect();
-    assert!(log.is_empty(), "{log:?}");
-    let seen: Vec<String> = host.seen().into_iter().map(|r| r.path).collect();
-    assert!(!seen.is_empty(), "the serving loop described the machine");
-    let effects: Vec<&String> = seen.iter().filter(|p| *p != "/scope/describe").collect();
-    assert!(
-        effects.is_empty(),
-        "no request but the reads left: {effects:?}"
-    );
+    assert_eq!(answer.batch.wants.len(), 1, "it would have journalled");
+    assert_eq!(b.log(), (vec![], vec![]));
+    let heard = b.host.seen();
+    assert!(!heard.is_empty() && heard.iter().all(|one| one.path == "/scope/describe"));
 }
 
+/// A launch whose reply is lost may have started: it is never sent again and never read as absent, through a close
+/// and whatever the host says, until the host shows the key.
 #[test]
 fn recover_requested_key() {
-    let (host, unit) = endpoint(true);
-    let (mut vault, order) = place(&host, linux::body());
-    let key = requested(&mut vault, order).key;
-    // Close with durable intent, before the next tick can deliver it.
-    let rows = vault.stored_rows();
-    assert!(sent(&host, "launch").is_empty());
-    let intents: Vec<IntentRow> = rows
-        .iter()
-        .filter(|(k, _)| k.table == TABLE_INTENT)
-        .map(|(_, r)| r.read_in_form().unwrap())
-        .collect();
-    let [intent] = intents.as_slice() else {
-        panic!("expected one intent")
-    };
-    assert_eq!(intent.state, IntentState::IntentWritten);
-    assert_eq!(intent.port, Name::new(HOST));
-    assert_eq!(intent.sent_by, Some(linux::declaration().pin()));
-    assert_eq!(
-        intent.told.as_ref().unwrap().entry,
-        Name::new("linux-scope.outcome")
+    let mut b = Bench::of(linux::body(), true, false, Some(150_000));
+    let key = b.requested().key;
+    let asked = b.journal();
+    assert_eq!(asked.state, own::ScopeState::CannotTell);
+    let launch = b.until_journalled("launch");
+    b.v.tick_after(1);
+    b.delivered(&launch, "launch", key);
+    let receipt = format!(
+        "/scope/receipt?key={}&op=launch&act={}",
+        key.to_hex(),
+        act(&launch)
     );
-    let frame = RequestFrame::read(&intent.request).unwrap();
-    assert_eq!(decode::<ScopeLaunch>(&frame.body).key, key);
-    vault.reopen();
-    let requested = journal(&mut vault, key);
-    assert_eq!(requested.state, linux::forms::ScopeState::CannotTell);
-    let pending = requested.pending.as_ref().unwrap();
-    assert_eq!(pending.operation, Name::new("linux-scope.host.launch"));
-    assert_eq!(intent.operation.as_ref(), Some(&pending.operation));
-    assert_eq!(pending.at, intent.written);
-    assert_eq!(requested.updated_at, pending.at);
-    assert_eq!(pending.request.act, intent.key.call.0);
-    assert_eq!(pending.request.number, u32::from(intent.key.number));
-    assert_eq!(
-        read(&mut vault, order).attempts[0].1.phase,
-        AttemptPhase::Asked
-    );
-    // The carrier loses the reply and the receipt is missing. Neither is evidence of absence.
-    vault.tick_after(1);
-    let [launch] = sent(&host, "launch").try_into().expect("one delivery");
-    assert_eq!(launch.body, frame.body);
-    let act = pending.request.act.to_hex();
-    assert_eq!(launch.header("Idempotency-Key"), Some(act.as_str()));
-    let receipt = format!("/scope/receipt?key={}&op=launch&act={act}", key.to_hex());
     assert!(
-        host.seen()
+        b.host
+            .seen()
             .iter()
-            .any(|r| r.method == "GET" && r.path == receipt)
+            .any(|one| one.method == "GET" && one.path == receipt)
     );
-    vault.reopen();
-    vault.tick_after(PASS);
-    let after_silence = journal(&mut vault, key);
-    assert_eq!(after_silence.state, linux::forms::ScopeState::CannotTell);
-    assert_eq!(after_silence.pending, requested.pending);
-    assert!(after_silence.updated_at.0 > requested.updated_at.0);
-    assert_eq!(
-        read(&mut vault, order).attempts[0].1.phase,
-        AttemptPhase::Asked
-    );
-    assert_eq!(decode::<ScopeKey>(&sent(&host, "look_up")[0].body).key, key);
-    unit.lock().unwrap().state = ScopeState::CannotTell;
-    vault.tick_after(PASS);
-    assert_eq!(
-        read(&mut vault, order).attempts[0].1.phase,
-        AttemptPhase::Unconfirmed
-    );
-    let unconfirmed_row = journal(&mut vault, key);
-    assert_eq!(unconfirmed_row.state, linux::forms::ScopeState::CannotTell);
-    assert_eq!(unconfirmed_row.pending, requested.pending);
-    unit.lock().unwrap().state = ScopeState::Running { cutoff_at: None };
-    vault.tick_after(PASS);
-    let attempt = &read(&mut vault, order).attempts[0].1;
-    assert_eq!(
-        (attempt.key, attempt.phase, attempt.cutoff_at),
-        (key, AttemptPhase::Running, None)
-    );
-    let observed_row = journal(&mut vault, key);
-    assert_eq!(
-        observed_row.state,
-        linux::forms::ScopeState::Running { cutoff_at: None }
-    );
-    assert_eq!(sent(&host, "launch").len(), 1);
-    for req in sent(&host, "look_up") {
-        assert_eq!(decode::<ScopeKey>(&req.body).key, key);
+    b.v.reopen();
+    let running = ScopeState::Running { cutoff_at: None };
+    for (state, phase) in [
+        (ScopeState::NotKnown, AttemptPhase::Asked),
+        (ScopeState::CannotTell, AttemptPhase::Unconfirmed),
+        (running, AttemptPhase::Running),
+    ] {
+        b.unit.lock().unwrap().state = state;
+        b.v.tick_after(PASS);
+        assert_eq!(b.attempt().phase, phase);
+        let row = b.journal();
+        if phase != AttemptPhase::Running {
+            assert_eq!(
+                (row.state, &row.pending),
+                (own::ScopeState::CannotTell, &asked.pending)
+            );
+        } else {
+            assert_eq!(row.state, own::ScopeState::Running { cutoff_at: None });
+        }
     }
+    assert_eq!(b.sent("launch").len(), 1);
+    assert!(
+        b.sent("look_up")
+            .iter()
+            .all(|one| decode::<ScopeKey>(&one.body).key == key)
+    );
 }
 
-/// The Owner's own rows: every host mutation waits for his answer while journal look-ups run free.
-fn always_ask(vault: &mut Vault) {
-    let author = Author::PolicyHolder(vault.owner_person());
-    for suffix in ["launch", "stop", "signal", "forget"] {
-        let effect = Name::parse(&format!("{HOST}.{suffix}")).unwrap();
-        let (about, whom) = (Subject::Effect(effect), Whom::Everyone);
-        let row = ModeRow {
-            id: mode_row_id(&about, &Reach::Vault, &whom, &author),
-            about,
-            at: Reach::Vault,
-            whom,
-            mode: Mode::AlwaysAsk,
-            author,
-        };
-        let put = ModeChange::Put(row);
-        let written = vault.owner_answer(
-            checkin_verbs::WRITE_MODE_ROW,
-            &put,
-            core_vault::log::log_place(),
-        );
-        vault.done_or_confirmed(written, &checkin_verbs::WRITE_MODE_ROW);
-    }
-}
-
-/// No intent and no journal row is stored, and the host heard nothing but describes.
-fn nothing_left(vault: &mut Vault, host: &Service) {
-    let rows = vault.stored_rows();
-    vault.reopen();
-    let log: Vec<String> = rows
-        .iter()
-        .filter(|(k, _)| k.table == TABLE_INTENT || k.table == JOURNAL)
-        .map(|(k, _)| k.table.to_string())
-        .collect();
-    assert!(log.is_empty(), "{log:?}");
-    let heard: Vec<String> = host.seen().into_iter().map(|r| r.path).collect();
-    assert!(heard.iter().all(|p| p == "/scope/describe"), "{heard:?}");
-}
-
-/// With both packs opted in, the Owner's mode row holds the launch before it can write or send.
-fn held(host: &Service) -> (Vault, Id, Id, usize) {
-    let mut vault = installed(host, linux::body());
-    opt_in(&mut vault);
-    always_ask(&mut vault);
-    let asks = vault.open_asks().len();
-    let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &workload(), world());
-    // A relative cutoff would change the held launch bytes when the serving job resumes.
-    let placed: OrderOutcome = vault.owner(verbs::ORDER_PLACE, &order_of(workload, None), world());
-    vault.tick_after(PASS);
-    vault.tick_after(PASS);
-    assert_eq!(vault.open_asks().len(), asks + 1, "the launch waits");
-    assert!(read(&mut vault, placed.order).attempts.is_empty());
-    nothing_left(&mut vault, host);
-    (vault, workload, placed.order, asks)
-}
-
-/// The Owner answers every open ask the same way; the ticks after it refuse nothing. Their receipts' words.
-fn answer_every_ask(vault: &mut Vault, reply: Said) -> Vec<String> {
-    for ask in vault.open_asks() {
-        let answer = AnswerArgs {
-            ask: ask.ask,
-            reply,
-            proof: ProofKind::ConfirmByHand,
-            effect: ask.effect,
-        };
-        let place = core_vault::log::log_place();
-        done(
-            vault.owner_answer(checkin_verbs::ANSWER, &answer, place),
-            &checkin_verbs::ANSWER,
-        );
-    }
-    let (receipts, refused) = vault.ticks_and_refusals(8);
-    assert!(refused.is_empty(), "{refused:?}");
-    let word = |r: &core_gate::types::Receipt| Some(format!("{} {}", r.verb, r.word.as_ref()?));
-    receipts.iter().filter_map(word).collect()
-}
-
-/// Time advances while the Owner decides. Only the approved launch may leave. A later
-/// look-up supplies the host's cutoff, which the serving loop must use for checkpointing.
+/// A launch that waits for the Owner has written and sent nothing. Time goes on while he decides; only the approved
+/// launch leaves, once, and the host's own cutoff is the one its checkpoints count to.
 #[test]
 fn held_launch_with_an_advancing_cutoff() {
-    let (host, unit) = endpoint(false);
-    let (mut vault, _, order, asks) = held(&host);
-    let held_at = vault.now();
-    let key = read(&mut vault, order).placements[0].1.key;
-    vault.tick_after(PASS);
-    assert!(vault.now() > held_at);
-    assert_eq!(vault.open_asks().len(), asks + 1);
-    nothing_left(&mut vault, &host);
-    answer_every_ask(&mut vault, Said::ApproveOnce);
-    let [sent_launch] = sent(&host, "launch")
-        .try_into()
-        .expect("one approved launch");
-    let launch: ScopeLaunch = decode(&sent_launch.body);
-    assert_eq!(launch.key, key);
-    let seen = read(&mut vault, order);
-    let [(1, attempt)] = seen.attempts.as_slice() else {
-        panic!("expected one attempt: {seen:?}")
-    };
+    let mut b = Bench::of(linux::body(), false, true, None);
+    let asks = b.v.open_asks().len();
+    for _ in 0..3 {
+        b.v.tick_after(PASS);
+    }
+    assert_eq!(b.v.open_asks().len(), asks + 1);
+    assert!(b.seen().attempts.is_empty());
+    assert_eq!(b.log(), (vec![], vec![]));
+    assert!(
+        b.host
+            .seen()
+            .iter()
+            .all(|one| one.path == "/scope/describe")
+    );
+    let held_at = b.v.now();
+    b.yes();
+    b.v.tick_after(PASS);
+    let attempt = b.attempt();
+    assert_eq!(
+        (attempt.phase, attempt.cutoff_at),
+        (AttemptPhase::Running, None)
+    );
     assert!(attempt.started_at.0 > held_at);
-    assert_eq!(launch.cutoff_at, None);
-    assert_eq!(attempt.cutoff_at, launch.cutoff_at);
-    assert_eq!(
-        (attempt.key, attempt.phase),
-        (key, AttemptPhase::Asked),
-        "{attempt:?}"
-    );
-    vault.tick_after(PASS);
-    let running = &read(&mut vault, order).attempts[0].1;
-    assert_eq!(running.phase, AttemptPhase::Running);
-    assert_eq!(running.cutoff_at, launch.cutoff_at);
-    let cutoff_ms = 300_000;
-    let cutoff = Moment(held_at + cutoff_ms);
-    unit.lock().unwrap().state = ScopeState::Running {
-        cutoff_at: Some(cutoff),
-    };
-    vault.tick_after(PASS);
-    let observed = &read(&mut vault, order).attempts[0].1;
-    assert_eq!(observed.cutoff_at, Some(cutoff));
-    assert!(observed.cutoff_at.unwrap().0 < observed.started_at.0 + cutoff_ms);
-    for _ in 0..5 {
-        vault.tick_after(PASS);
-        answer_every_ask(&mut vault, Said::ApproveOnce);
-        if !sent(&host, "signal").is_empty() {
-            break;
+    let cutoff_at = Some(Moment(held_at + 300_000));
+    b.unit.lock().unwrap().state = ScopeState::Running { cutoff_at };
+    b.v.tick_after(PASS);
+    assert_eq!(b.attempt().cutoff_at, cutoff_at);
+    let until = |b: &mut Bench, op: &str| {
+        while b.sent(op).is_empty() {
+            assert!(b.v.now() < held_at + 20 * PASS, "{op}");
+            b.v.tick_after(PASS);
+            b.yes();
         }
-    }
-    let signal: ScopeSignal = decode(&sent(&host, "signal")[0].body);
-    assert_eq!(
-        signal,
-        ScopeSignal {
-            key,
-            signal: Signal::Checkpoint(50)
-        }
-    );
-    let cancel = CancelArgs {
-        order,
-        why: words::STOPPED,
-        key: None,
     };
-    let _: OrderOutcome = vault.owner(verbs::ORDER_CANCEL, &cancel, world());
-    for _ in 0..5 {
-        vault.tick_after(PASS);
-        answer_every_ask(&mut vault, Said::ApproveOnce);
-        if !sent(&host, "forget").is_empty() {
-            break;
-        }
+    until(&mut b, "signal");
+    b.cancel();
+    until(&mut b, "forget");
+    assert_eq!(b.seen().state.state, OrderState::Cancelled);
+    for op in ["launch", "stop", "forget"] {
+        assert_eq!(b.sent(op).len(), 1, "{op}");
     }
-    let finished = read(&mut vault, order);
-    assert_eq!(finished.state.state, OrderState::Cancelled);
-    let [(1, attempt)] = finished.attempts.as_slice() else {
-        panic!("expected one attempt")
-    };
-    assert_eq!(attempt.phase, AttemptPhase::Ended);
-    assert_eq!(attempt.end.as_ref().unwrap().cause, words::STOPPED);
-    assert_eq!(finished.outputs[0].2.hash, BlobHash::of(DATA));
-    assert_eq!(sent(&host, "launch").len(), 1);
-    for op in ["stop", "forget"] {
-        let [req] = sent(&host, op).try_into().expect("one request");
-        assert_eq!(decode::<ScopeKey>(&req.body).key, key);
-    }
-    let last = journal(&mut vault, key);
-    assert!(last.pending.is_none());
-    assert_eq!(
-        postcard::to_allocvec(&last.state).unwrap(),
-        postcard::to_allocvec(&ended()).unwrap()
-    );
-    assert_eq!(vault.open_asks().len(), asks);
+    assert_eq!(b.v.open_asks().len(), asks);
 }

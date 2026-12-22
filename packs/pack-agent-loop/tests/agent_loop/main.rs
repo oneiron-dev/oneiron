@@ -1,8 +1,7 @@
-//! The pack in a real, rooted vault through the Gate, beside the real `model-routing`: one test per sentence of its
-//! gate (the brief, part 6) that the core as it stands lets pass, named as what it proves.
+//! The loop in a real, rooted vault through the Gate, beside the real packs it reads.
 
-mod carried;
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod gate;
-mod tries;
 mod window;
-mod stand_ins;
