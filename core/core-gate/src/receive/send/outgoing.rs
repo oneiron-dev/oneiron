@@ -3,6 +3,7 @@
 
 use super::{Pass, changes_after, filtered_counted, in_sending_order, mark_with_kinds, peer_wants};
 use crate::Gate;
+use crate::kinds::model_numbers;
 use crate::types::Times;
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
@@ -132,14 +133,20 @@ impl Gate {
         };
         // Only acts need a global sort. Catalogue and ordinary keys are already
         // ordered within their groups, including carriers added by a feed pass.
+        // The short numbers follow the receipts that prove them, which may be in
+        // an earlier slice.
+        let numbered = model_numbers::tables();
         let mut acts = Vec::new();
         let mut catalogue = Vec::new();
         let mut rest = Vec::new();
+        let mut numbers = Vec::new();
         for key in keys {
             if key.table == TABLE_ACT {
                 acts.push(key);
             } else if key.table == TABLE_CATALOGUE {
                 catalogue.push(key);
+            } else if numbered.contains(&key.table) {
+                numbers.push(key);
             } else {
                 rest.push(key);
             }
@@ -152,6 +159,7 @@ impl Gate {
             &acts,
         );
         catalogue.extend(rest);
+        catalogue.extend(numbers);
         Ok(Outgoing {
             checked: snapshot.seq(),
             snapshot,

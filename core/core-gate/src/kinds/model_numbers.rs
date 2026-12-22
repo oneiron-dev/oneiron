@@ -16,12 +16,14 @@
 use crate::Gate;
 use core_base::fingerprint::canonical_bytes;
 use core_base::{Id, register::Name};
+use core_rows::readers::Readers;
 use core_rows::scope::Place;
 use core_rows::store::{
-    Batch, Draft, Expected, KindDecl, OverLive, Row, RowIndex, RowKey, Shape, View,
+    Batch, Draft, Expected, KindDecl, OverLive, Row, RowIndex, RowKey, Shape, View, Want,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::num::NonZeroU64;
@@ -29,6 +31,11 @@ use std::num::NonZeroU64;
 pub(super) const NUMBER: Name = Name::new("gate.model_number");
 pub(super) const LONG: Name = Name::new("gate.model_long");
 pub(super) const SHORT: Name = Name::new("gate.model_short");
+
+/// The three tables.
+pub(crate) fn tables() -> [Name; 3] {
+    [NUMBER, LONG, SHORT]
+}
 
 /// The prefix of the places' numbers. It names nothing else.
 const PLACE: &str = "sp";
@@ -185,6 +192,51 @@ fn plan(view: &dyn View, prefix: &str, named: Named, place: Place) -> Option<Bat
         .put(Draft::in_form(long, LONG, place, &named).ok()?)
         .put(Draft::in_form(short, SHORT, place, &word).ok()?);
     Some(batch)
+}
+
+/// `batch`, of one of the planners, with its pair read by `readers` alone, as the row of the thing it names is. The
+/// high water names nothing and stays open.
+pub(crate) fn read_by(mut batch: Batch, readers: Option<Readers>) -> Batch {
+    for want in &mut batch.wants {
+        if let Want::Put(draft) = want
+            && draft.kind != NUMBER
+        {
+            draft.readers = readers.clone();
+        }
+    }
+    batch
+}
+
+/// The rows one planned batch put together with `row`, itself among them, as far as the row says: a half of a pair
+/// says all three, and a high water its token's row beside itself. `None` where the row at `key` is none of the
+/// planners' rows.
+pub(crate) fn written_with(key: &RowKey, row: &Row) -> Option<Vec<RowKey>> {
+    let pair = |word: &str, short: RowKey| {
+        let high = RowKey::new(NUMBER, Token::read(word)?.prefix);
+        Some(vec![high, RowKey::new(LONG, word), short])
+    };
+    let own = || std::str::from_utf8(&key.key).ok();
+    if key.table == LONG {
+        let named: Named = body(row, &LONG)?;
+        let word = own().filter(|word| Token::read(word).is_some_and(|t| named.takes(t.prefix)))?;
+        return pair(word, named.key());
+    }
+    if key.table == SHORT {
+        return pair(&body::<String>(row, &SHORT)?, key.clone());
+    }
+    let (prefix, number) = (own()?, body(row, &NUMBER)?);
+    let word = Token { prefix, number }.to_string();
+    Token::read(&word)?;
+    Some(vec![key.clone(), RowKey::new(LONG, word)])
+}
+
+/// True where `row` stands over `held`, both of one key and each written by a machine whose turn it was: the higher
+/// high water, and of two equal ones, as of two pairs, the one that was given first. So a number that was given twice,
+/// by a store that was put back in between, names on every copy what it named first.
+pub(crate) fn outranks(row: &Row, held: &Row) -> bool {
+    let first = |row: &Row| Reverse((row.stamp.when, row.stamp.basis));
+    let rank = |row: &Row| (body::<NonZeroU64>(row, &NUMBER), first(row));
+    rank(row) > rank(held)
 }
 
 /// The numbers of one vault, read from the view handed in and from nothing else.

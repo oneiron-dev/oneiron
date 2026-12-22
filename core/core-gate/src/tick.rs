@@ -33,6 +33,7 @@ pub(crate) mod due;
 mod erase;
 pub(crate) mod hear;
 mod markers;
+pub(crate) mod model_ids;
 mod owed;
 pub(crate) mod pack_work;
 #[cfg(feature = "opened_for_its_tests")]

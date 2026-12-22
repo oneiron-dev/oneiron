@@ -626,6 +626,9 @@ fn land_with_outcomes(
     // Scrub local opening requester_reason whenever a person is erased/removed or an opening ask closes.
     let scrubbed = scrub_opening_reservations(&before, &plan.acts, &batch, &plan.arrived);
     batch = batch.and(scrubbed);
+    // The short numbers of what the rows put here name, made here or arrived: owed where they are given, at tick.
+    let unnumbered = crate::tick::model_ids::owed(gate, &before, &batch, &plan.arrived);
+    batch = batch.and(unnumbered);
 
     // e. The key of the call.
     if let Some(request) = request {

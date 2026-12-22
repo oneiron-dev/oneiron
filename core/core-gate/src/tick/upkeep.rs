@@ -31,8 +31,10 @@ pub(super) fn idle_past_retention(gate: &Gate, reader: &[u8], now: Moment) -> bo
 /// image's bytes, so an old vault does not write its whole image again every 64 MB of log). Neither is a commit of rows, so
 /// neither writes a receipt; a prune moves no commit number. A retention that cannot be read
 /// prunes nothing: a longer retention loses no reader's place; a threshold that cannot be read
-/// compacts nothing (a compaction loses no row, so waiting costs only room).
+/// compacts nothing (a compaction loses no row, so waiting costs only room). The short numbers owed are given first,
+/// with what is left of the budget.
 pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
+    super::model_ids::give(gate, pass);
     super::markers::latch_stale_vector_markers(gate);
     // Before the prune: no reader then holds the feed of the last standing access records that left.
     super::standing_access::pass_the_last_page(gate, pass);
@@ -63,7 +65,9 @@ impl Gate {
     /// confirmations to fold). Every `call` may owe such work, and `TickReport::next_wake` was
     /// computed before it: a host ticks again when this says so, and otherwise at `next_wake`.
     /// Work that waits (a vector with no embedder, a clean-up no port can see, a send waiting for
-    /// an answer) is not counted, so a host that follows this never ticks in a loop.
+    /// an answer) is not counted, so a host that follows this never ticks in a loop. Nor are the short numbers owed:
+    /// they are upkeep, given at the tick that comes after a call or an arrival anyway (`TickReport::more` says when
+    /// some are left).
     // TRIAL[gate-j2-18]: the design says `tick` is the host's clock and gives no way for a host to learn that a call owed work at once; `next_wake` names due rows only, so a held act answered between two ticks would wait for the next due row (a rung's wait: a day); built: this function, which a host calls after each call.
     pub fn owes_work(&self) -> bool {
         use core_rows::store::View as _;

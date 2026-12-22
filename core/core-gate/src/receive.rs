@@ -40,6 +40,7 @@
 
 pub(crate) mod handed;
 pub use send::{Handing, Outgoing, Pass};
+mod model_ids;
 mod pending;
 mod send;
 #[cfg(test)]
@@ -172,6 +173,8 @@ impl Gate {
                 Err(refusal) => report.refused.push(refusal),
             }
         }
+        // The short numbers last, in the order they came in: what proves them is then here.
+        decoded.sort_by_key(model_ids::carries_a_number);
         let mut run: Option<RowRun> = None;
         let mut i = 0;
         while i < decoded.len() {
@@ -574,6 +577,11 @@ fn take_unit(gate: &mut Gate, cx: &Receiving, run: &mut Option<RowRun>, unit: &U
     // commits the run first and is judged again on the store as it then is.
     for _ in 0..2 {
         let r = run.get_or_insert_with(|| RowRun::start(gate, cx));
+        // A short number that is not of the one machine that gives them, or that stands here already.
+        if !model_ids::counts(gate, r, unit, cx.from) {
+            report.known += 1;
+            return;
+        }
         let (taken, staged) = match judge(gate, r, unit, cx, ask) {
             Ok(Some(judged)) => judged,
             // The row waits for its bytes: nothing of it is written, and it is never counted as known.
@@ -714,7 +722,8 @@ fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: 
             return Ok(None);
         }
     }
-    settle_work(r, unit, received.taken, cx).map(Some)
+    let taken = settle_work(r, unit, received.taken, cx)?;
+    Ok(Some(model_ids::landing(r, unit, taken)))
 }
 
 /// RN-12: "the higher fence number, then the row's own merge". Run's `settle` gives the row both

@@ -91,8 +91,9 @@ pub(crate) fn carriage_of(grants: &GrantPart, machine: MachineId) -> Carriage {
 /// its reason (`core_replica::PROTECTED_TABLES`; gate-g7r-9 closed, replica-26 for "their kin").
 pub(crate) fn protected_tables() -> Vec<Name> {
     // A receipt is a head and lines (card T21): what it says changed is in its lines, so the lines that travel are
-    // protected as the head is; no other machine's delete mark takes one.
-    core_replica::protected_tables().into_iter().chain([crate::kinds::TABLE_RECEIPT_LINE]).collect()
+    // protected as the head is; no other machine's delete mark takes one. Nor does one take a short number: it names
+    // one thing for good, and no machine takes one back.
+    core_replica::protected_tables().into_iter().chain([crate::kinds::TABLE_RECEIPT_LINE]).chain(crate::kinds::model_numbers::tables()).collect()
 }
 
 /// For each removed machine, the last moment of its rows that its remover saw (RP-13): the moment

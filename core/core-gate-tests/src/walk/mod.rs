@@ -22,6 +22,7 @@ mod readers_on_two_machines;
 mod servedfloor_copies;
 mod root_hand_over_signed;
 mod pin_before_binding;
+mod model_id_exchange;
 
 mod item_01_made_and_opened;
 mod item_02_people_and_grants;
