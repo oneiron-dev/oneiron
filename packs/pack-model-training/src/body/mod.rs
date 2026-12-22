@@ -4,25 +4,27 @@
 mod base;
 mod gpu_order;
 mod receipt;
+mod sources;
 mod take;
 
 use crate::declaration::declaration;
 use crate::forms::{
-    ComputeAsk, ComputeKey, ComputeState, PartPin, PinDispatchArgs, PrepareArgs, Prepared,
-    RunDetails, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, Score, StartArgs,
+    ComputeAsk, ComputeKey, ComputeState, Content, PartPin, PinDispatchArgs, PrepareArgs,
+    PrepareChoices, PrepareChosen, Prepared, RunDetails, RunOutcome, RunRef, RunRow, RunSeen,
+    RunState, Runs, RunsOn, SET_MEDIA_TYPE, SET_OCCURRENCES, Score, SetSide, StartArgs,
     StartOutsideArgs, gpu,
 };
-use crate::pure::{self, CutRow};
-use crate::{gpu as gpu_names, keys, kinds, ports, verbs, words};
+use crate::pure::{self, Side};
+use crate::set_layout::{self, Laid, Layout, Places, Split};
+use crate::{gpu as gpu_names, kinds, ports, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::memory::{
-    MemoryCalls, NewRecord, RecordBody, RecordId, Source, TABLE_RECORD, WriteContext, Writer,
-    WriterClass, record_key,
+    MemoryCalls, NewRecord, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
 };
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, ByteRange, Draft, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall,
     Pin, PortCall, read_input,
@@ -31,7 +33,6 @@ use gpu_order::Behind;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::cell::{OnceCell, RefCell};
-use std::collections::BTreeSet;
 
 /// The compiled body. It holds its own declaration.
 #[derive(Clone, Debug)]
@@ -145,6 +146,23 @@ pub(crate) fn beside_run(run: Id, rest: &[u8]) -> RowKey {
 /// The id of the record of one part of a run's set.
 fn part_origin(run: Id, part: &str) -> Vec<u8> {
     [run.to_stored().as_slice(), b"/", part.as_bytes()].concat()
+}
+
+/// What the parts of one new run share.
+struct NewPart<'a> {
+    run: Id,
+    by: Writer,
+    content: Content,
+    gathered: &'a sources::Gathered,
+}
+
+/// How a run names one part; the pin of no bytes and no rows for the held-out part a cut does not have.
+fn pin_of(side: &Side) -> PartPin {
+    PartPin {
+        hash: BlobHash::of(&side.bytes),
+        rows: side.rows,
+        sources: side.groups.len() as u32,
+    }
 }
 
 /// One lazy decision for the enclosing verb, shared by visibility and any
@@ -280,70 +298,22 @@ impl Continuation {
     }
 }
 
-/// True when the pack can tell that a row holds the actor's own words: a record whose writer (the id the Gate's
-/// door wrote) is the actor and whose source label says the words are their statement or their own agent's
-/// derivation. Observed, peer-stated, imported, tool and inferred words are another's or the outside's, and a row of
-/// a plain table says nothing of whose words it holds: those enter only by `train.sources.others`.
-fn own_words(memory: &dyn MemoryCalls, view: &dyn View, cx: &ActContext, key: &RowKey) -> bool {
-    let record = (key.table == TABLE_RECORD)
-        .then(|| memory.read_row(view, key))
-        .flatten()
-        .and_then(|row| row.read::<RecordBody>());
-    record.is_some_and(|r| {
-        r.writer.id == cx.actor.id
-            && matches!(r.source, Source::UserStated | Source::Generated)
-            && r.level != level::SEALED
+/// The proved writer of this act as Memory reads it, person or agent; the actor, from a Memory made for no act (a
+/// test's stand-in).
+fn writer(cx: &ActContext, memory: &dyn MemoryCalls) -> Writer {
+    memory.writer().unwrap_or(Writer {
+        id: cx.actor.id,
+        class: WriterClass::Human,
     })
 }
 
-/// The lineage of a row's source family (old `training_pack/export.rs` lines 66 to 95: one turn's amendments are
-/// one family): the row, then each source walked up, the root last. A row is left out by its word when a source is
-/// not given to this act's view or the chain is longer than the ceiling (`train.left.unplaced`), and when a row of
-/// the chain has more than one parent (`train.left.many_parents`): the cut cannot yet account for every parent, so
-/// shared ancestry would split across the parts or a second parent's words enter on the first one's family.
-fn lineage(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> Result<Vec<RowKey>, Name> {
-    let mut chain = vec![key.clone()];
-    for _ in 0..pure::FAMILY_DEPTH_MAX {
-        let at = chain.last().expect("the chain holds the row");
-        match memory.sources_of(view, at) {
-            None => return Ok(chain),
-            Some(seen) if seen.not_shown > 0 => return Err(pure::LEFT_UNPLACED),
-            Some(seen) if seen.shown.len() > 1 => return Err(pure::LEFT_MANY_PARENTS),
-            Some(seen) => match seen.shown.into_iter().next() {
-                Some(parent) => chain.push(parent),
-                None => return Ok(chain),
-            },
-        }
-    }
-    Err(pure::LEFT_UNPLACED)
-}
-
-/// True when a row of the family is sealed: its level is read whatever its table among Memory's (a record, an
-/// entity, a claim, an edge), so a record derived from a sealed entity, claim or edge never enters.
-fn sealed(memory: &dyn MemoryCalls, view: &dyn View, key: &RowKey) -> bool {
-    use core_pack_api::rows::memory::{
-        ClaimBody, EdgeBody, EntityBody, TABLE_CLAIM, TABLE_EDGE, TABLE_ENTITY,
-    };
-    let Some(row) = memory.read_row(view, key) else {
-        return false;
-    };
-    let level = match &key.table {
-        t if *t == TABLE_RECORD => row.read::<RecordBody>().map(|b| b.level),
-        t if *t == TABLE_ENTITY => row.read::<EntityBody>().map(|b| b.level),
-        t if *t == TABLE_CLAIM => row.read::<ClaimBody>().map(|b| b.level),
-        t if *t == TABLE_EDGE => row.read::<EdgeBody>().map(|b| b.level),
-        _ => None,
-    };
-    level == Some(level::SEALED)
-}
-
-fn writer(cx: &ActContext) -> WriteContext {
-    WriteContext {
-        writer: Writer {
-            id: cx.actor.id,
-            class: WriterClass::Human,
-        },
-        at: cx.at,
+/// The label a part's record carries: Memory takes a person's own statement from a person alone, an agent's
+/// derivation from an agent alone, and from any other writer what a tool made.
+fn label(by: &Writer) -> Source {
+    match by.class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::ToolOutput,
     }
 }
 
@@ -362,22 +332,46 @@ impl TrainBody {
             .expect("a kind this pack declares")
     }
 
-    fn args<T: DeserializeOwned>(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        input: &[u8],
-    ) -> Result<T, Refusal> {
+    /// The bytes of a verb's arguments, out of the core's frame.
+    fn args_bytes(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
         let verb = self
             .declaration
             .verbs
             .iter()
             .find(|v| &v.name == name)
             .expect("a verb this pack declares");
-        decode(
-            &read_input(verb, &cx.place, input)?.args,
-            "the verb's input",
-        )
+        Ok(read_input(verb, &cx.place, input)?.args)
+    }
+
+    fn args<T: DeserializeOwned>(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<T, Refusal> {
+        decode(&self.args_bytes(name, cx, input)?, "the verb's input")
+    }
+
+    /// The arguments of `train.prepare`, and the caller's choices when their bytes follow. Arguments with none read
+    /// as they always did; anything more, or anything else, is refused.
+    fn prepare_args(&self, cx: &ActContext, input: &[u8]) -> Result<PrepareChosen, Refusal> {
+        let bytes = self.args_bytes(&verbs::PREPARE, cx, input)?;
+        let unreadable = || {
+            Refusal::new(
+                words::INPUT_UNREADABLE,
+                "the arguments, or the choices that follow them, do not decode",
+            )
+        };
+        let (args, rest) =
+            postcard::take_from_bytes::<PrepareArgs>(&bytes).map_err(|_| unreadable())?;
+        if rest.is_empty() {
+            let choices = PrepareChoices::default();
+            return Ok(PrepareChosen { args, choices });
+        }
+        match postcard::take_from_bytes(rest) {
+            Ok((choices, [])) => Ok(PrepareChosen { args, choices }),
+            _ => Err(unreadable()),
+        }
     }
 
     /// A continuation still has to find the run in its own view at the checked place.
@@ -411,8 +405,9 @@ impl TrainBody {
         RunAccess::new(cx, core).row(view, run)
     }
 
-    /// Both parts of the run's set as they stand NOW, record and large bytes: an erased or discarded part stops a
+    /// Every part of the run's set as it stands NOW, record and large bytes: an erased or discarded part stops a
     /// start (old `connector.rs` line 247 read the pinned corpus before the dispatch); the stored hash admits nothing.
+    /// A run cut for training alone has its training part alone: its held-out pin names no row.
     fn parts_stand(
         &self,
         view: &dyn View,
@@ -425,10 +420,14 @@ impl TrainBody {
                 "a part of the run's set was erased or discarded, or is sealed from this act (a member's own part waits for OWN-SEALED): prepare the run again",
             )
         };
-        if body.sets.len() != 2 {
+        let mut pins = vec![&body.training];
+        if body.held_out.rows > 0 {
+            pins.push(&body.held_out);
+        }
+        if body.sets.len() != pins.len() {
             return gone();
         }
-        for (id, pin) in body.sets.iter().zip([&body.training, &body.held_out]) {
+        for (id, pin) in body.sets.iter().zip(pins) {
             let key = record_key(RecordId(*id));
             if core.memory().read_row(view, &key).is_none()
                 || core
@@ -462,21 +461,15 @@ impl TrainBody {
         )
     }
 
-    /// `train.prepare`: cuts both parts through the caller's view and writes the run (ported from old
+    /// `train.prepare`: cuts the parts through the caller's view and writes the run (ported from old
     /// `training_pack/export.rs`). The run's id is made from the act: the same act prepares one run.
     fn prepare(
         &self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
-        args: PrepareArgs,
+        PrepareChosen { args, choices }: PrepareChosen,
     ) -> Result<Answer, Refusal> {
-        if args.held_out_permille == 0 || args.held_out_permille >= 1000 {
-            return refuse(
-                words::INPUT_UNREADABLE,
-                "the held-out share is between 1 and 999 thousandths",
-            );
-        }
         let (crate::forms::Seat::Role { role: seat }
         | crate::forms::Seat::Question { question: seat }) = &args.seat;
         if !pure::name_shaped(seat) {
@@ -485,128 +478,47 @@ impl TrainBody {
                 "a seat names its role or question by a name (a-z, 0-9, `_`, `-` and `.`), never in words",
             );
         }
-        let memory = core.memory();
-        let others_on: BTreeSet<String> = match cx.settings.get(&keys::SOURCES_OTHERS) {
-            Some(core_pack_api::decls::setting::Value::List(list)) => list
-                .iter()
-                .filter_map(|v| match v {
-                    core_pack_api::decls::setting::Value::Text(t) => Some(t.clone()),
-                    core_pack_api::decls::setting::Value::Name(n) => Some(n.as_str().to_string()),
-                    _ => None,
-                })
-                .collect(),
-            _ => BTreeSet::new(),
-        };
-        let mut offered = Vec::new();
-        let mut keys_offered = Vec::new();
-        let mut left = std::collections::BTreeMap::<Name, u64>::new();
-        let mut collected = pure::Collected::default();
         if args.rows.len() > pure::CUT_ROWS_MAX {
             return refuse(
                 words::TOO_LARGE,
                 format!("a cut takes at most {} rows", pure::CUT_ROWS_MAX),
             );
         }
-        for key in &args.rows {
-            // Only a row this act's view gives is read: what the caller is not shown is not cut.
-            let Some(row) = memory.read_row(view, key) else {
-                *left.entry(pure::LEFT_NOT_SHOWN).or_default() += 1;
-                continue;
-            };
-            // Only a record's text enters (old `export.rs` lines 86 to 95 took one kind of row): an entity, a claim,
-            // an edge or a set part of this pack is left out, and no body is copied raw, whatever its source's switch.
-            let Some(record) = (key.table == TABLE_RECORD && row.kind != kinds::SET)
-                .then(|| row.read::<RecordBody>())
-                .flatten()
-            else {
-                *left.entry(pure::LEFT_KIND_NOT_TAKEN).or_default() += 1;
-                continue;
-            };
-            // The family the row's words came from decides its side; a row it cannot place stays out.
-            let chain = match lineage(memory, view, key) {
-                Ok(chain) => chain,
-                Err(word) => {
-                    *left.entry(word).or_default() += 1;
-                    continue;
-                }
-            };
-            let root = chain.last().expect("a lineage holds its row").clone();
-            // A sealed family never trains (old `export.rs`: judge-audit and sealed families never feed training):
-            // no row of the chain is sealed.
-            if chain.iter().any(|k| sealed(memory, view, k)) {
-                *left.entry(pure::LEFT_SEALED).or_default() += 1;
-                continue;
-            }
-            let line = record.text.into_bytes();
-            collected
-                .add(&line)
-                .or_else(|(word, why)| refuse(word, why))?;
-            // Another person's words, or words the pack cannot tell are the actor's own, enter only when the Owner
-            // switched their source family on.
-            let own = chain.iter().all(|k| own_words(memory, view, cx, k));
-            let others = (!own).then(|| pure::source_id(&root));
-            offered.push(CutRow {
-                group: postcard::to_allocvec(&root).expect("a key encodes"),
-                line,
-                others,
-            });
-            keys_offered.push(key.clone());
+        let refused = |(word, why): (Name, String)| Refusal::new(word, why);
+        let layout =
+            Layout::asked(&choices, args.held_out_permille, args.rows.len()).map_err(refused)?;
+        let memory = core.memory();
+        let by = writer(cx, memory);
+        let gathered = sources::gather(memory, view, by.id, &args.rows, choices.content)?;
+        let layout = layout.over(&gathered.entered);
+        let Laid {
+            mut cut,
+            training,
+            held_out,
+        } = set_layout::lay(&gathered.rows, &layout).map_err(refused)?;
+        for (word, n) in &gathered.left_out {
+            *cut.left_out.entry(word.clone()).or_default() += n;
         }
-        let mut cut = pure::cut(&offered, args.held_out_permille, &others_on)
-            .or_else(|(word, why)| refuse(word, why))?;
-        for (word, n) in left {
-            *cut.left_out.entry(word).or_default() += n;
-        }
-        let run = Id::of(pure::PURPOSE_RUN, &[&cx.act.to_stored()]);
-        // Each part is a record made from the rows kept in it: an erase of one of them takes the part.
-        // Every row of a family on a side is a source of that side's part (a family is never on both sides).
-        let mut by_group = std::collections::BTreeMap::<&[u8], Vec<RowKey>>::new();
-        for (row, key) in offered.iter().zip(&keys_offered) {
-            by_group
-                .entry(row.group.as_slice())
-                .or_default()
-                .push(key.clone());
-        }
-        let sources_of = |side: &pure::Side| -> Vec<RowKey> {
-            side.groups
-                .iter()
-                .flat_map(|g| by_group.get(g.as_slice()).cloned().unwrap_or_default())
-                .collect()
+        let part = NewPart {
+            run: Id::of(pure::PURPOSE_RUN, &[&cx.act.to_stored()]),
+            by,
+            content: choices.content,
+            gathered: &gathered,
         };
-        let sides = [sources_of(&cut.training), sources_of(&cut.held_out)];
-        let mut batch = Batch::new();
-        let mut pins = Vec::new();
-        let mut sets = Vec::new();
-        for (part, (side, sources)) in [
-            ("training", (&cut.training, &sides[0])),
-            ("held_out", (&cut.held_out, &sides[1])),
-        ] {
-            let new = NewRecord {
-                place: cx.place,
-                text: format!("train.set {part}"),
-                fields: Default::default(),
-                source: Source::UserStated,
-                // Sealed: written by this person's own act, a part is given to them and to the Owner alone (the
-                // core's page 11, item 7); another member at the same place reads none of it.
-                level: level::SEALED,
-                written_from: sources.clone(),
-                origin: part_origin(run, part),
-            };
-            let (RecordId(id), put) =
-                memory.put_record(view, self.kind(&kinds::SET), &writer(cx), new)?;
-            let hash = core.stage_blob(&side.bytes)?;
-            batch = batch.and(put).use_blob(record_key(RecordId(id)), hash);
-            sets.push(id);
-            pins.push(PartPin {
-                hash,
-                rows: side.rows,
-                sources: side.groups.len() as u32,
-            });
+        let laid = (&cut.training, &training);
+        let (set, mut batch) = self.put_part(cx, view, core, &part, SetSide::Training, laid)?;
+        let mut sets = vec![set];
+        if layout.split != Split::TrainingOnly {
+            let laid = (&cut.held_out, &held_out);
+            let (set, put) = self.put_part(cx, view, core, &part, SetSide::HeldOut, laid)?;
+            sets.push(set);
+            batch = batch.and(put);
         }
+        let run = part.run;
         let prepared = Prepared {
             run,
-            training: pins[0].clone(),
-            held_out: pins[1].clone(),
+            training: pin_of(&cut.training),
+            held_out: pin_of(&cut.held_out),
             exact_overlaps: cut.exact_overlaps,
             left_out: cut.left_out.into_iter().collect(),
         };
@@ -616,7 +528,7 @@ impl TrainBody {
             made_at: cx.at,
             training: prepared.training.clone(),
             held_out: prepared.held_out.clone(),
-            others_joined: cut.others_joined.clone(),
+            others_joined: cut.others_joined,
             runs_on: RunsOn::NotYet,
             base: None,
             recipe: String::new(),
@@ -632,6 +544,57 @@ impl TrainBody {
         let draft =
             Draft::in_form(run_key(run), kinds::RUN, cx.place, &body).expect("a run row encodes");
         done(&prepared, batch.put(draft))
+    }
+
+    /// Puts one part of a run's set: a record made from the rows of its side (an erase of one of them takes it), its
+    /// lines, and the pins of where each line came from.
+    fn put_part(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        new: &NewPart<'_>,
+        which: SetSide,
+        (side, places): (&Side, &Places),
+    ) -> Result<(Id, Batch), Refusal> {
+        let part = match which {
+            SetSide::Training => "training",
+            SetSide::HeldOut => "held_out",
+        };
+        let entered = &new.gathered.entered;
+        let pins = set_layout::pins(which, places, &new.gathered.rows, entered);
+        let pins = postcard::to_allocvec(&pins).expect("the pins of a part encode");
+        let lines = core.stage_blob(&side.bytes)?;
+        let pins = stage_in_parts(core, &pins)?;
+        let named: Vec<String> = pins.iter().map(|hash| hash.to_hex()).collect();
+        let media_type = set_layout::media_type(new.content);
+        let record = NewRecord {
+            place: cx.place,
+            text: format!("train.set {part}"),
+            fields: [
+                (SET_MEDIA_TYPE.to_string(), media_type.to_string()),
+                (SET_OCCURRENCES.to_string(), named.join(" ")),
+            ]
+            .into(),
+            source: label(&new.by),
+            // Sealed: written by this caller's own act, a part is given to them and to the Owner alone (the
+            // core's page 11, item 7); another member at the same place reads none of it.
+            level: level::SEALED,
+            written_from: set_layout::made_from(places, entered),
+            origin: part_origin(new.run, part),
+        };
+        let by = WriteContext {
+            writer: new.by,
+            at: cx.at,
+        };
+        let (RecordId(id), put) =
+            core.memory()
+                .put_record(view, self.kind(&kinds::SET), &by, record)?;
+        let batch = pins.into_iter().fold(
+            put.use_blob(record_key(RecordId(id)), lines),
+            |batch, pins| batch.use_blob(record_key(RecordId(id)), pins),
+        );
+        Ok((id, batch))
     }
 
     /// The spec handed to the compute: the training part's hash, the base pin, the recipe and the pack's probes (their
@@ -1423,7 +1386,7 @@ impl CompiledBody for TrainBody {
     ) -> Result<Answer, Refusal> {
         let run_ref = |me: &Self| me.args::<RunRef>(name, cx, input).map(|r| r.run);
         if name == &verbs::PREPARE {
-            self.prepare(cx, view, core, self.args(name, cx, input)?)
+            self.prepare(cx, view, core, self.prepare_args(cx, input)?)
         } else if name == &verbs::START {
             self.start(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::START_OUTSIDE {

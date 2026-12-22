@@ -19,29 +19,57 @@ pub fn derived(vault: &mut Vault, text: &str, from: Vec<RowKey>) -> RowKey {
     proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_RECORD, frame, home()), &PUT_RECORD).0)
 }
 
-/// Only a record of Memory's enters a set, by its text (old `training_pack/export.rs` lines 86 to 95 took one kind of
-/// row and no other): an entity of the core's (a contact) is left out by its word, and its raw body is copied into
-/// no part. (A row of a plain table is not given by Memory's read at all: it is left out as not shown.)
+/// The old rule's name: a readable row that is no record (an entity of the core's, a contact) is TAKEN now, by its
+/// words and never as its raw body. A sealed one, and one that Memory's read does not give, are left out by their
+/// words, and nothing of them is in a part.
 #[test]
 fn a_row_that_is_not_a_record_is_left_out_by_its_word_and_no_raw_body_is_copied() {
     let mut vault = open();
     let mut rows = notes(&mut vault, 12, "the owner's own words");
-    let input = PutEntityInput { kind: Name::new("memory.contact"), origin: b"a contact".to_vec(), label: "heron-slate-5521 a contact".into(), fields: Default::default(), level: level::PRIVATE, written_from: Vec::new() };
-    let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&input).expect("encodes"), ..core_pack_api::ActInput::default() };
-    let contact: RowKey = proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_ENTITY, frame, home()), &PUT_ENTITY).0);
-    rows.push(contact.clone());
-    // Whatever its source's switch: the Owner switches the entity's family on.
-    let on = core_pack_api::decls::setting::Value::List(vec![core_pack_api::decls::setting::Value::Text(pack_model_training::pure::source_id(&contact))]);
-    let set = vault.set(None, pack_model_training::keys::SOURCES_OTHERS, on);
-    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
+    let mut contact = |origin: &[u8], label: &str, level: u8| -> RowKey {
+        let input = PutEntityInput {
+            kind: Name::new("memory.contact"),
+            origin: origin.to_vec(),
+            label: label.into(),
+            fields: Default::default(),
+            level,
+            written_from: Vec::new(),
+        };
+        let frame = core_pack_api::ActInput {
+            place: Some(home()),
+            args: postcard::to_allocvec(&input).expect("encodes"),
+            ..core_pack_api::ActInput::default()
+        };
+        let put = vault.owner_frame(PUT_ENTITY, frame, home());
+        proofs_host::decode(&proofs_host::done(put, &PUT_ENTITY).0)
+    };
+    let readable = contact(b"a contact", "heron-slate-5521 a contact", level::PRIVATE);
+    let sealed = contact(b"a sealed contact", "heron-slate-5522 a sealed contact", level::SEALED);
+    // No row of Memory's stands at this key: its read gives none.
+    let unreadable = RowKey::new(Name::new("notes.note"), b"heron-slate-5523".to_vec());
+    rows.extend([readable.clone(), sealed.clone(), unreadable]);
     let cut = prepare(&mut vault, rows);
-    assert!(cut.left_out.contains(&(pack_model_training::pure::LEFT_KIND_NOT_TAKEN, 1)), "{:?}", cut.left_out);
-    assert!(vault.large_bytes_holding(b"heron-slate-5521").is_empty(), "no stored part holds the entity's body");
+    use pack_model_training::pure::{LEFT_NOT_SHOWN, LEFT_SEALED};
+    let left_out = vec![(LEFT_NOT_SHOWN, 1), (LEFT_SEALED, 1)];
+    assert_eq!(cut.left_out, left_out, "the readable entity is in a part");
+    assert_eq!(cut.training.rows + cut.held_out.rows, 13);
+    let holding = vault.large_bytes_holding(b"heron-slate-5521 a contact\n");
+    assert_eq!(holding.len(), 1, "one stored part holds its words, as one line: {holding:?}");
+    for (key, row) in vault.stored_rows() {
+        if [&readable, &sealed].contains(&&key) {
+            let holding = vault.large_bytes_holding(&row.body);
+            assert!(holding.is_empty(), "no stored part holds an entity's raw body: {holding:?}");
+        }
+    }
+    for left_out in [&b"heron-slate-5522"[..], b"heron-slate-5523"] {
+        let holding = vault.large_bytes_holding(left_out);
+        assert!(holding.is_empty(), "no large bytes hold anything of a row left out: {holding:?}");
+    }
 }
 
-/// HIGH 5's half: a record derived from a SEALED entity never enters, whatever its source's switch (old
-/// `training_pack/export.rs` lines 86 to 95: sealed families never feed training). The level is read from every row
-/// of the family, whatever its table.
+/// HIGH 5's half: a record derived from a SEALED entity never enters (old `training_pack/export.rs` lines 86 to 95:
+/// sealed families never feed training). The level is read from every row of the family, whatever its table. No
+/// setting switches a family on any more; nothing else lets this one in either.
 #[test]
 fn a_record_written_from_a_sealed_entity_never_enters_even_with_its_family_switched_on() {
     let mut vault = open();
@@ -51,9 +79,6 @@ fn a_record_written_from_a_sealed_entity_never_enters_even_with_its_family_switc
     let sealed: RowKey = proofs_host::decode(&proofs_host::done(vault.owner_frame(PUT_ENTITY, frame, home()), &PUT_ENTITY).0);
     let from_it = derived(&mut vault, "ember-flint-9032 drawn from a sealed contact", vec![sealed.clone()]);
     rows.push(from_it);
-    let on = core_pack_api::decls::setting::Value::List(vec![core_pack_api::decls::setting::Value::Text(pack_model_training::pure::source_id(&sealed))]);
-    let set = vault.set(None, pack_model_training::keys::SOURCES_OTHERS, on);
-    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
     let cut = prepare(&mut vault, rows);
     assert!(cut.left_out.contains(&(pack_model_training::pure::LEFT_SEALED, 1)), "{:?}", cut.left_out);
     assert!(vault.large_bytes_holding(b"ember-flint-9032").is_empty(), "no stored part holds the record's words");

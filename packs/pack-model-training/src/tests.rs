@@ -32,7 +32,7 @@ fn the_declaration_is_stable_and_marks_its_keys_and_classes_truly() {
         .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
         .map(|k| k.name.clone())
         .collect();
-    assert_eq!(risky, vec![keys::SOURCES_OTHERS, keys::DATA_RIGHTS_CONFIRMED], "two risky keys, the rest normal");
+    assert_eq!(risky, vec![keys::DATA_RIGHTS_CONFIRMED], "one risky key, the rest normal");
     // TRAIN-I4: only start.outside leaves the owner's machines, and it is a send; start declares no money.
     assert!(matches!(verb(&verbs::START_OUTSIDE).access, Access::Write { ref class, .. } if class == &OUTBOUND_SEND));
     assert!(matches!(verb(&verbs::START).access, Access::Write { ref class, undo: Undo::ByVerb { ref verb } } if class == &REVERSIBLE_WORK && verb == &verbs::CANCEL));
@@ -162,15 +162,26 @@ proptest! {
     }
 }
 
+/// The setting this name speaks of is gone (`train.sources.others`): another writer's readable row enters as the
+/// caller's own do, with nothing switched on, and its source is named in the cut.
 #[test]
 fn a_source_of_other_people_enters_only_while_its_entry_is_on() {
     let mut rows: Vec<CutRow> = (0..20).map(|i| row(&format!("own {i}"), &format!("own line {i}"))).collect();
-    rows.push(CutRow { others: Some("notes.note".into()), ..row("theirs", "their line") });
-    let off = pure::cut(&rows, 300, &BTreeSet::new()).expect("cuts");
-    assert_eq!(off.left_out.get(&words::SOURCE_OFF), Some(&1));
-    assert_eq!(off.training.rows + off.held_out.rows, 20);
-    let on = pure::cut(&rows, 300, &["notes.note".to_string()].into()).expect("cuts");
-    assert_eq!((on.training.rows + on.held_out.rows, on.others_joined.clone()), (21, vec!["notes.note".to_string()]));
+    let own = pure::cut(&rows, 300, &BTreeSet::new()).expect("cuts");
+    assert_eq!(own.training.rows + own.held_out.rows, 20);
+    assert!(own.others_joined.is_empty(), "the caller's own rows name nobody else's source");
+    let theirs: BTreeSet<String> = ["notes.note".to_string()].into();
+    rows.push(CutRow { others: Some(theirs.into()), ..row("theirs", "their line") });
+    let with = pure::cut(&rows, 300, &BTreeSet::new()).expect("cuts");
+    assert_eq!(with.left_out.len(), 0, "no row is left out for whose it is");
+    assert_eq!(with.training.rows + with.held_out.rows, 21);
+    assert_eq!(with.others_joined, vec!["notes.note".to_string()]);
+    let holding = |part: &pure::Side| {
+        let lines = part.bytes.split(|b| *b == b'\n');
+        lines.filter(|line| *line == b"their line").count()
+    };
+    let held = holding(&with.training) + holding(&with.held_out);
+    assert_eq!(held, 1, "their words are in one part, once");
 }
 
 fn file(name: &str, bytes: &[u8]) -> FilePin {

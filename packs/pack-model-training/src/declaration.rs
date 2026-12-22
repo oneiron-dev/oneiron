@@ -249,19 +249,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         let v = Value::Name(Name::parse(value).expect("a default word is a name"));
         KeyDecl::new(key, v.clone(), v, CompareRule::NotComparable)
     };
-    let empty = Value::List(Vec::new());
     let mut keys = vec![
-        // Which sources that hold other people may enter a model's weights: the Owner's choice, a permit list of the
-        // sources switched on (empty: off for each). The brief's Map stands in for an item under a key (G88); the
-        // core's "subset is stricter" takes a List, which says the same.
-        // RISKY: their rows in weights cannot be taken back short of dropping the model.
-        KeyDecl::new(
-            keys::SOURCES_OTHERS,
-            empty.clone(),
-            empty,
-            CompareRule::SubsetIsStricter,
-        )
-        .risky(),
         name(keys::NOT_WORSE_MARGIN, "noise"),
         name(keys::PROBE_TOLERANCE, "recipe"),
         int(keys::TRIAL_READ_BUDGET_SECS, TRIAL_READ_BUDGET_SECS),

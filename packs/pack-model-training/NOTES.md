@@ -16,7 +16,7 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 ## The gate (the brief's section 6), sentence by sentence
 | # | Sentence (short) | State | Test, or why not |
 | --- | --- | --- | --- |
-| 1 | twenty rows, twenty sources, no shared item or source, others left out while off | PASSED | `gate::a_set_cut_from_twenty_rows_names_twenty_sources_its_parts_share_no_item_and_no_source_and_a_source_of_others_is_left_out_while_off` (reads the stored large bytes: EVERY one of the twenty lines is in the one stored part whose hash the run pins for its source's side; the member's words in none while off; one switched-on family lets in that source alone; two rows derived from ONE real source through the core's `memory.put_record` sit with it in the one part their family's side names). It does not read the parts' `written_from` lists: the source keys are proved by the side each line lands on |
+| 1 | twenty rows, twenty sources, no shared item or source (its last words, "others left out while off", are withdrawn: `train.sources.others` is gone) | PASSED | a source stays on one side and a line stands once on it (`tests::a_source_stays_on_one_side_and_a_line_once_per_side`); the rows one lineage connects are one source (`body::sources::tests::families_are_the_connected_lineages_and_nothing_sealed_enters`; through the Gate, `train_ordered_rows`: a row written from a row of each of two agents sits with both in the one part their family's side names); another writer's rows enter and the run names their sources (`train_ordered_rows`) |
 | 2 | a run through an order of `gpu-jobs`: only the training hash handed; a wrong file hash or a flipped probe ends in `train.custody_failed` | NOT PASSED | a real base is kept now, in parts of 64 MiB (the sixth follow-up run, the owner's ruling S71); a RETURNED file above 64 MiB is still staged whole by the take (the sixth follow-up run, NOT DONE); waits for the pack's own replay of the pinned probes (needs a serve of a checkpoint by its pin with token and logit reads: `local-inference`) and for the entry that hears the order's end (not declared; TRAIN-N2 is withdrawn). Against the real `gpu-jobs` (landed): one order under the run's key, the same arguments answered that order, a stopped start placed later from the stored workload, every form byte for byte with the crate (`gpu::*`); the workload names the recipe's files as its outputs, and they come home kept through a full serve on a stand-in of the trainer's scope (`gpu::a_local_order_of_an_adapter_recipe_names_the_adapters_files_as_its_outputs_not_the_bases`, `gpu::an_adapter_recipes_order_served_to_its_end_comes_home_with_the_adapters_files_kept`); the base is kept by the pack and checked before a dispatch (`base::*`); the report covers exactly the pack's pinned probes (`take::a_probe_report_with_a_probe_the_pack_did_not_pin_fails_the_custody_and_keeps_nothing`); only the recipe's load files are admitted (`take::a_returned_file_the_recipe_does_not_write_fails_the_custody_and_keeps_nothing`). Proved in part, on the outside path: a wrong file hash, a flipped probe and an end for another spec end in `train.custody_failed` (`take::a_returned_file_with_one_wrong_hash_ends_the_run_in_train_custody_failed_and_keeps_nothing`, `take::a_flipped_probe_or_an_end_for_another_spec_fails_the_custody_and_keeps_nothing`); the trainer's workload names its outputs and the base and never the held-out part (`tests::the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_part`). A custody that holds ends `KeptUnproved`, never `Returned` |
 | 3 | `train.test` writes `train.score`; an overlap is `train.overlap` and cannot be bound | NOT PASSED | `train.test` is not built (the scorer's order waits for `gpu-jobs`); the overlap rule is a property, `tests::an_overlap_is_never_bound` |
 | 4 | an Owner's `train.bind` sets `model.roles` with no ask; a member is refused | NOT PASSED | TRAIN-N1: the forms landed (LANDING 31) and the pack tap landed (LANDING 70), but the tap admits agents only; a body's nested `setting.set` of `model.roles` (a key that travels) is still `gate.no_key_here` (the fifth follow-up run) |
@@ -24,7 +24,7 @@ the cancel and the discard, and the reads. `train.test`, `train.bind` and `train
 | 6 | a member who did not start a run reads no row of it | PASSED IN PART | `owed::a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_its_starter_does`: the body shows a run to its starter and an Owner (`body::sees`; G95); the parts of a set are written SEALED from the person's own act; a member who did not start the Owner's run, and a SECOND member who did not start a member's run, are told there is no such run and are given neither of its two parts by the core's `memory.read_row`. No score exists yet to protect (`train.test` is not built). The starter's OWN read of her sealed parts is NOT PASSED with OWN-SEALED: probed in this run, the core's `memory.read_row` gives her no row of them today |
 | 7 | (as the owner's ruling of 30 Nov replaced it) an erase of a row: its words leave the set; the result, score and seat stay | NOT PASSED | the set half and the result half are proved by `owed::an_erase_of_a_cut_row_takes_its_words_and_its_part_of_the_set_and_leaves_the_run` and `take::a_returned_result_stays_after_an_erase_of_a_row_its_set_was_cut_from`; the score and the seat are not built |
 | 8 | `train.start.outside` asks as a send and the nested paying verb holds; `train.start` reaches no verb that declares money | NOT PASSED | no connector pack of a service is designed, so no paying verb exists. MW-1 is NOT a blanket lack of holds (see "What the core gives today"). Proved halves: a member's `train.start.outside` asks as a send while the Owner's row lets reversible work go (`take::a_members_start_outside_asks_as_a_send_and_the_run_stays_prepared_until_the_owners_word`); `train.start` declares no money, no loss and no port (`tests::the_declaration_is_stable_and_marks_its_keys_and_classes_truly`) |
-| 9 | a member's change of `train.sources.others` is refused; an Owner's is taken and leaves its row | PASSED | `gate::a_members_change_of_train_sources_others_is_refused_and_an_owners_is_taken_and_leaves_its_row_in_the_list_of_changes` (the member holds `setting.set` by the Owner's Grant through the core's verb; the stored `setting.change` row is decoded: the Owner's id, no Grant, from nothing to the list; the refused call leaves no entry) |
+| 9 | a member's change of `train.sources.others` is refused; an Owner's is taken and leaves its row | WITHDRAWN | the setting is gone: a row the caller can read needs no switch. Beside the keys that open its verbs, the pack's one risky key is `train.data_rights_confirmed` (`tests::the_declaration_is_stable_and_marks_its_keys_and_classes_truly`) |
 
 The four every pack owes: `owed::installed_by_the_cores_verb_and_a_tick_it_prepares_and_reads_a_run`,
 `owed::after_a_close_a_reopen_and_ticks_the_run_reads_the_same_and_stands_once`,
@@ -50,31 +50,42 @@ erase with the body switched off is not tried yet).
 | workers started by the host, the pack's own erase, serving in the vault's process | DROP | 1,473 | none | the invariants: the compute is handed the training part's hash alone (`body::start`, `spec_of`); an erase is the core's (proved) |
 
 ## Whose words enter a set, and how the cut splits them (the mend run's ruling 2)
-- Only a RECORD of Memory's enters, by its text (old `export.rs` lines 86 to 95 took one kind of row): an entity, a
-  claim, an edge or a set part of this pack is left out `train.left.kind_not_taken`, whatever its source's switch, and
-  no body is copied raw (`lineage::a_row_that_is_not_a_record_is_left_out_by_its_word_and_no_raw_body_is_copied`). A
-  plain table's row is not given by Memory's read at all (`train.left.not_shown`).
+- EVERY REQUESTED ROW THE CALLER CAN READ enters when it holds words, whoever wrote it: a record by its text, an
+  entity by its label, a claim by its value, an edge by its relation, a turn and a message by their text. A
+  conversation and a session hold none, and a set part of this pack is not cut again: `train.left.kind_not_taken`. No
+  body is copied raw (`lineage::a_row_that_is_not_a_record_is_left_out_by_its_word_and_no_raw_body_is_copied`). An
+  entity's document is not taken: Memory does not tell a body what an edit of one was written from, so a sealed source
+  behind it could not be kept out. A plain table's row is not given by Memory's read at all (`train.left.not_shown`).
+- THE CALLER CHOOSES HOW THE ROWS ARE LAID (`PrepareChoices`: in JSON fields beside the arguments, in the bytes after
+  them; a call with none is cut as before). `content`: the words alone, or one JSON object of the words and every field,
+  which gives each value back byte for byte. `order`: by content, or as the request lists the rows. `repeats`: left out
+  and counted, or kept. `holdout`: by source family, the places of the request that are named, or none; named places may
+  part a family, and the overlaps between the sides are counted as in every cut. A cut with no held-out part has one set
+  record, and its run starts with that alone (`train_ordered_rows`).
+- EACH LINE OF A PART IS PINNED (`OccurrencePin`): the place of the request it was asked for at, its row and the version
+  that was read, its family and its side. The part's record names the large bytes that hold its pins (`occurrences`)
+  and the media type of its lines (`media_type`).
 - The bytes a cut collects are bounded while they are collected: `pure::SET_BYTES_MAX` (64 MiB, the core's default
   bound on one staging; the old export named none), each line counted escaped with its line end, refused by name
   before any part is built (`tests::the_bytes_a_cut_collects_are_counted_escaped_and_refused_past_the_ceiling_by_its_name`).
 - A row's SOURCE FAMILY is its lineage as `MemoryCalls::sources_of` gives it, walked up at most
-  `pure::FAMILY_DEPTH_MAX` (64) steps; a row that names no source is its own family. A lineage with a row of MORE THAN
-  ONE PARENT is left out `train.left.many_parents` until the cut can account for every parent, so shared ancestry
-  never splits and a second parent's words never enter on the first one's family
-  (`lineage::a_row_with_two_parents_is_left_out_by_its_own_word_and_its_words_are_in_no_part`). The sealed check and
-  the own-words check run over EVERY row of the lineage, not only the row and its root. One family sits on ONE side (the
-  side is a hash of the family root), so near-duplicates from one source never sit on both sides (old
-  `training_pack/export.rs` lines 66 to 95). A row with a source the caller's view does not give is left out
-  (`train.left.unplaced`): its words cannot be placed.
+  `pure::FAMILY_DEPTH_MAX` (64) steps; a row that names no source is its own family. A row of MORE THAN ONE PARENT
+  connects its roots: every root that the rows of a cut connect is ONE family, named by the smallest of them, so shared
+  ancestry never splits (`body::sources::tests::families_are_the_connected_lineages_and_nothing_sealed_enters`). The
+  sealed check and the own-words check run over EVERY row of the lineage, not only the row and its root. In the
+  automatic split one family sits on ONE side (the side is a hash of the family root), so near-duplicates from one
+  source never sit on both sides (old `training_pack/export.rs` lines 66 to 95). A row with a source the caller's view
+  does not give is left out (`train.left.unplaced`): that source may be sealed.
 - A sealed row, or a row of a sealed family, never enters (`train.left.sealed`). The old audit families have no
   counterpart among the rows this pack reads (a judge's audit is another pack's row, read by no cut).
 - WHOSE WORDS: the pack tells a row holds the caller's OWN words only by Memory's record body: the writer id the Gate's
   door wrote is the caller and the source label is `UserStated` or `Generated` (the caller's statement, or their own
-  agent's derivation), and the same holds of every row of its lineage. The row's stamp is never used. Every other row (another
+  agent's derivation), and the same holds of every row of its lineage. An edge and a turn name their writer alone; an
+  entity and a message keep none in their body, so whoever wrote the row last stands for it. Every other row (another
   writer, an observed, peer-stated, imported, tool or inferred label, any plain table row, which says nothing of whose
-  words it holds) is treated as another person's: it enters only when `train.sources.others` (RISKY) names ITS family by
-  id (`pure::source_id`), so one allowed kind never lets in another source. What the pack cannot tell: a person's own
-  note that quotes someone else holds their words under their own label.
+  words it holds) is treated as another person's. It enters as the caller's own do, and the run names each root its
+  words came by in `others_joined` (`pure::source_id`). What the pack cannot tell: a person's own note that quotes
+  someone else holds their words under their own label.
 
 ## What stays after an erase, and why
 - An erase of a row a set was cut from takes the record of the PART that holds it (`train.set`, `written_from` every row
@@ -107,8 +118,8 @@ erase with the body switched off is not tried yet).
 - The port is `train.compute` (the brief: `training.compute`): a port is under the pack's own name.
 - `train.start.outside` declares no loss of money: a loss of money needs a quote and a payer line, which only the
   nested paying verb of the connector has (the brief also says the verb has "no money of its own").
-- `train.sources.others` is a List of source family ids, a permit list (the brief: a Map): the rule "subset is
-  stricter" takes a List. See "Whose words enter a set". The caller's own rows have no switch (`CHOICE[own-data]`).
+- The brief's `train.sources.others` is not declared: a row the caller can read needs no switch. See "Whose words enter
+  a set".
 - Every write reaches the unguarded effect `train.run_rows`: the core refuses a write that names no effect.
 - `train.result` and `train.score` are rows of the pack's own table beside the run, not Memory's records: they hold no
   word of a person, and under the owner's ruling no erase of a source reaches them.
@@ -166,8 +177,7 @@ erase with the body switched off is not tried yet).
   sums them again at each staging (TRAIN-N3):
   `take::a_pinned_length_past_the_ceiling_is_refused_before_any_fetch_by_the_ceilings_name`,
   `take::a_fetch_answering_more_than_its_stretch_is_refused_train_too_large`.
-- `train.sources.others` stands before every row that ENTERS a set; the rows are read through the caller's view
-  first (what the caller is shown anyway), and a row of another person whose source is off is counted, not kept.
+- The rows of a cut are read through the caller's view: a row it does not give is counted, not kept.
 - `train.take` and `train.test` are declared one-way (the brief): called from an entry the core starts they would hold;
   the next run that adds the entry that hears must look at it.
 

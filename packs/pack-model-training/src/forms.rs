@@ -7,6 +7,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 #[path = "run_details.rs"]
 mod run_details;
@@ -162,17 +163,156 @@ pub struct RunOutcome {
     pub state: RunState,
 }
 
-/// `train.prepare`: what to train and which rows to cut the set from (each must be given by the caller's view).
+/// `train.prepare`: what to train and which rows to cut the set from (each must be given by the caller's view). The
+/// bytes of the caller's [`PrepareChoices`] may follow it ([`PrepareChosen`]); with none, the default ones hold.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrepareArgs {
     pub seat: Seat,
     pub rows: Vec<RowKey>,
-    /// The share of sources held out, in thousandths.
+    /// The share of sources held out, in thousandths: 1 to 999 for [`Holdout::Automatic`], 0 for the other two.
     pub held_out_permille: u16,
 }
 
-/// What `train.prepare` answers: the run, the two parts, the exact-hash overlaps counted and the rows left out by
-/// reason (`train.source_off`, a duplicate, a row not shown).
+/// `train.prepare` with the caller's choices: the bytes of [`PrepareArgs`], then those of the choices. In JSON the
+/// two are ONE object, each choice a field beside `seat` and `rows`; a choice that is left out is its default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "PrepareFields", into = "PrepareFields")]
+pub struct PrepareChosen {
+    pub args: PrepareArgs,
+    pub choices: PrepareChoices,
+}
+
+/// [`PrepareChosen`] as it is written: the fields of its two parts, in their order.
+#[derive(Serialize, Deserialize)]
+struct PrepareFields {
+    seat: Seat,
+    rows: Vec<RowKey>,
+    held_out_permille: u16,
+    #[serde(default)]
+    content: Content,
+    #[serde(default)]
+    order: Order,
+    #[serde(default)]
+    repeats: Repeats,
+    #[serde(default)]
+    holdout: Holdout,
+}
+
+impl From<PrepareFields> for PrepareChosen {
+    fn from(fields: PrepareFields) -> Self {
+        PrepareChosen {
+            args: PrepareArgs {
+                seat: fields.seat,
+                rows: fields.rows,
+                held_out_permille: fields.held_out_permille,
+            },
+            choices: PrepareChoices {
+                content: fields.content,
+                order: fields.order,
+                repeats: fields.repeats,
+                holdout: fields.holdout,
+            },
+        }
+    }
+}
+
+impl From<PrepareChosen> for PrepareFields {
+    fn from(PrepareChosen { args, choices }: PrepareChosen) -> Self {
+        PrepareFields {
+            seat: args.seat,
+            rows: args.rows,
+            held_out_permille: args.held_out_permille,
+            content: choices.content,
+            order: choices.order,
+            repeats: choices.repeats,
+            holdout: choices.holdout,
+        }
+    }
+}
+
+/// How a cut lays the rows it is given. The defaults are the cut of a call that names no choice.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareChoices {
+    pub content: Content,
+    pub order: Order,
+    pub repeats: Repeats,
+    pub holdout: Holdout,
+}
+
+/// What of a row a part holds, one line each. The part's record names the media type of its bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Content {
+    /// The row's words alone (a record's text, an entity's label), a back slash and a line end in them escaped by a
+    /// back slash: `text/plain`.
+    #[default]
+    Text,
+    /// The row's words and every field it has, its own `media_type` among them, as one JSON object that gives each
+    /// value back byte for byte, `{"text":"...","fields":{"name":"value"}}`: `application/x-ndjson`.
+    Fields,
+}
+
+/// The order of the lines of a part.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Order {
+    /// By the hash of their content: the same rows give the same part however they were listed.
+    #[default]
+    ByContent,
+    /// As the request lists the rows.
+    Input,
+}
+
+/// What becomes of a content that a side is given more than once.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Repeats {
+    /// Its side holds it once; the others are counted as left out (`train.left.duplicate`).
+    #[default]
+    LeftOut,
+    /// Its side holds every occurrence.
+    Kept,
+}
+
+/// Which rows are held out of the training part.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Holdout {
+    /// By source family, `held_out_permille` of them: rows whose lineages meet are never on both sides.
+    #[default]
+    Automatic,
+    /// The occurrences at these places of `rows`, counted from 0, whatever their family. An exact overlap between
+    /// the sides is counted as in every cut.
+    Indices(BTreeSet<u32>),
+    /// None: the run has a training part alone. It starts, and no score on held-out rows can ever count for it.
+    None,
+}
+
+/// The side of a cut a part is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum SetSide {
+    Training,
+    HeldOut,
+}
+
+/// One line of a part, pinned to where it came from. A part's record names the large bytes that hold its pins, a
+/// list of these in the order of the lines, in its field [`SET_OCCURRENCES`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OccurrencePin {
+    /// The place of `rows` it was asked for at, counted from 0.
+    pub at: u32,
+    pub source: RowKey,
+    /// The version of the row that was read.
+    pub version: Id,
+    /// The family it was split with, named as `RunRow::others_joined` names a source.
+    pub family: String,
+    pub side: SetSide,
+}
+
+/// The fields of a part's record: the media type of the part's bytes, and the hashes (hex, a space between two) of
+/// the large bytes that hold its [`OccurrencePin`]s, in order.
+pub const SET_MEDIA_TYPE: &str = "media_type";
+pub const SET_OCCURRENCES: &str = "occurrences";
+
+/// What `train.prepare` answers: the run, the two parts (the held-out one of a training-only cut is the pin of no
+/// bytes and no rows), the exact-hash overlaps counted and the rows left out by reason (a duplicate, a row not
+/// shown, a sealed one).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Prepared {
     pub run: Id,
@@ -260,7 +400,7 @@ pub struct RunRow {
     pub made_at: Moment,
     pub training: PartPin,
     pub held_out: PartPin,
-    /// The sources that hold other people that were joined (their names in `train.sources.others`).
+    /// The sources by which words that are not the starter's own were joined (`pure::source_id` of each root).
     pub others_joined: Vec<String>,
     pub runs_on: RunsOn,
     pub base: Option<CheckpointPin>,
@@ -272,7 +412,8 @@ pub struct RunRow {
     pub checkpoint: Option<Id>,
     /// The seat's value before a bind, put back by `train.unbind`.
     pub replaced: Option<Vec<String>>,
-    /// The records of the set's two parts (training, then held-out); a part an erase took is gone from Memory.
+    /// The records of the set's parts (training, then held-out; a training-only cut has the first alone); a part an
+    /// erase took is gone from Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<Id>,
     /// The pack's probes, pinned at the dispatch outside (in the spec as well). Always written (`None` too), as the

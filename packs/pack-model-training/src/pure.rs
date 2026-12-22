@@ -7,6 +7,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::BlobHash;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 /// The purposes of the ids this pack makes (declared once in `words.purposes`).
 pub const PURPOSE_SIDE: Purpose = Purpose::new("train.side");
@@ -24,39 +25,39 @@ pub const CHECKPOINT_FILES_MAX: usize = 4_096;
 /// Why a row was left out of a cut.
 pub const LEFT_DUPLICATE: Name = Name::new("train.left.duplicate");
 pub const LEFT_NOT_SHOWN: Name = Name::new("train.left.not_shown");
-/// A row left out of a cut because it, or the root of its source family, is sealed.
+/// A row left out of a cut because it, or a row anywhere in its lineage, is sealed.
 pub const LEFT_SEALED: Name = Name::new("train.left.sealed");
-/// A row left out of a cut because its source family cannot be placed: a source the view does not give, or a
-/// chain of sources longer than [`FAMILY_DEPTH_MAX`].
+/// A row left out of a cut because its source family cannot be placed: a source the view does not give (it may be
+/// sealed), or a chain of sources longer than [`FAMILY_DEPTH_MAX`].
 pub const LEFT_UNPLACED: Name = Name::new("train.left.unplaced");
-/// A row with more than one parent somewhere in its lineage is left out until the cut accounts for every parent: its
-/// words could otherwise enter on one parent's family while another parent's family is off or on the other side.
-/// A row that is not a record of Memory's (an entity, a claim, an edge, a row of a plain table): the old export took
-/// one kind of row, and a body the pack does not know as words is never copied raw.
+/// A row that holds no words (a conversation, a session), one whose form this build does not read, and a part of a
+/// set: a body the pack does not know as words is never copied raw.
 pub const LEFT_KIND_NOT_TAKEN: Name = Name::new("train.left.kind_not_taken");
-pub const LEFT_MANY_PARENTS: Name = Name::new("train.left.many_parents");
-/// The id of a source family in `train.sources.others`: the hex of this purpose's id of the family root's key.
+/// The id of a source family: the hex of this purpose's id of the family root's key.
 pub const PURPOSE_SOURCE: Purpose = Purpose::new("train.source");
-/// The most steps a cut walks up a row's sources to find its family's root (rule 5: a ceiling, not a policy).
+/// The most steps a cut walks up a row's sources to find its family's roots (rule 5: a ceiling, not a policy).
 pub const FAMILY_DEPTH_MAX: usize = 64;
 
-/// The stable id of a source family, as `train.sources.others` names it: made from the family root's key.
+/// The stable id of a source family, as `RunRow::others_joined` names it: made from the family root's key.
 pub fn source_id(root: &core_pack_api::rows::store::RowKey) -> String {
-    Id::of(PURPOSE_SOURCE, &[&postcard::to_allocvec(root).expect("a key encodes")]).to_hex()
+    family_id(&postcard::to_allocvec(root).expect("a key encodes"))
 }
 
-/// One row offered to a cut: the group it splits with (its source), its content as one line, and the name of the
-/// source's entry in `train.sources.others` when the row holds another person (`None`: the caller's own row, which
-/// has no switch, `CHOICE[own-data]`).
+/// [`source_id`] of the family a row of a cut splits with: its group is the encoded key of the family's root.
+pub fn family_id(group: &[u8]) -> String {
+    Id::of(PURPOSE_SOURCE, &[group]).to_hex()
+}
+
+/// One row offered to a cut: the group it splits with (the encoded key of its family's root), its content as one
+/// line, and the sources by which its family holds words that are not the caller's own (`None`: it holds none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CutRow {
     pub group: Vec<u8>,
     pub line: Vec<u8>,
-    pub others: Option<String>,
+    pub others: Option<Rc<BTreeSet<String>>>,
 }
 
-/// One side of a cut: its lines (sorted by content hash, one per line), how many rows, and the groups (sources)
-/// its kept rows came from, sorted.
+/// One side of a cut: its lines, how many, and the groups (sources) they came from, sorted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Side {
     pub bytes: Vec<u8>,
@@ -64,8 +65,8 @@ pub struct Side {
     pub groups: Vec<Vec<u8>>,
 }
 
-/// A cut: the two sides, the exact-hash overlaps between them, what was left out and why, and the entries of
-/// `train.sources.others` that let rows in.
+/// A cut: the two sides, the exact-hash overlaps between them, what was left out and why, and the sources by which
+/// words that are not the caller's own were joined.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cut {
     pub training: Side,
@@ -95,10 +96,15 @@ pub const SET_BYTES_MAX: u64 = 64 << 20;
 pub struct Collected(u64);
 
 impl Collected {
-    /// Counts one line; refused by the ceiling's name once the parts would pass it.
+    /// Counts one line of plain words, escaped; refused by the ceiling's name once the parts would pass it.
     pub fn add(&mut self, content: &[u8]) -> Result<(), (Name, String)> {
-        let escaped = content.iter().map(|b| if matches!(b, b'\\' | b'\n' | b'\r') { 2 } else { 1 }).sum::<u64>() + 1;
-        self.0 = self.0.saturating_add(escaped);
+        let escaped = |b: &u8| if matches!(b, b'\\' | b'\n' | b'\r') { 2 } else { 1 };
+        self.add_laid(content.iter().map(escaped).sum())
+    }
+
+    /// Counts one line that its part holds as it is, with its line end.
+    pub fn add_laid(&mut self, bytes: u64) -> Result<(), (Name, String)> {
+        self.0 = self.0.saturating_add(bytes).saturating_add(1);
         if self.0 > SET_BYTES_MAX {
             return Err((words::TOO_LARGE, format!("a cut collects at most SET_BYTES_MAX = {SET_BYTES_MAX} bytes, escaped, over both parts")));
         }
@@ -120,59 +126,30 @@ pub fn line_of(content: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Cuts a set (ported from old `training_pack/export.rs` `split_bytes` and `detector_corpus.rs`): the split groups
-/// rows by source so near-duplicates stay on one side; a row whose content hash already stands on its side is left
-/// out as a duplicate; content hashes on both sides are counted as exact overlaps; a row of another person enters
-/// only while its source's entry in `train.sources.others` is on (old FIX 10194: the owner's tick before the split,
-/// and the spec pins what was left out). Both sides must hold a row (old: "a training pack needs training and
-/// held-out rows in separate source families").
-pub fn cut(rows: &[CutRow], held_out_permille: u16, others_on: &BTreeSet<String>) -> Result<Cut, (Name, String)> {
-    if rows.len() > CUT_ROWS_MAX {
-        return Err((words::TOO_LARGE, format!("a cut takes at most {CUT_ROWS_MAX} rows")));
-    }
-    let mut cut = Cut::default();
-    let mut joined = BTreeSet::new();
-    // By side: content hash -> (the smallest group that holds it, its line). Of two rows with one content on one
-    // side the row of the smaller group is kept, whatever the order they came in.
-    let mut sides: [BTreeMap<[u8; 32], (&[u8], Vec<u8>)>; 2] = Default::default();
-    for row in rows {
-        if row.line.len() > LINE_BYTES_MAX {
-            return Err((words::TOO_LARGE, format!("one row's content is at most {LINE_BYTES_MAX} bytes")));
-        }
-        if let Some(source) = &row.others {
-            if !others_on.contains(source) {
-                *cut.left_out.entry(words::SOURCE_OFF).or_default() += 1;
-                continue;
-            }
-            joined.insert(source.clone());
-        }
-        let side = &mut sides[held_out(&row.group, held_out_permille) as usize];
-        let hash = BlobHash::of(&row.line).0;
-        match side.get_mut(&hash) {
-            Some(kept) => {
-                *cut.left_out.entry(LEFT_DUPLICATE).or_default() += 1;
-                if row.group.as_slice() < kept.0 {
-                    kept.0 = &row.group;
-                }
-            }
-            None => {
-                side.insert(hash, (&row.group, line_of(&row.line)));
-            }
-        }
-    }
-    cut.exact_overlaps = sides[0].keys().filter(|hash| sides[1].contains_key(*hash)).count() as u64;
-    let part = |lines: &BTreeMap<[u8; 32], (&[u8], Vec<u8>)>| Side {
-        bytes: lines.values().flat_map(|(_, line)| line.iter().copied().chain([b'\n'])).collect(),
-        rows: lines.len() as u32,
-        groups: lines.values().map(|(group, _)| group.to_vec()).collect::<BTreeSet<_>>().into_iter().collect(),
+/// Cuts a set (ported from old `training_pack/export.rs` `split_bytes` and `detector_corpus.rs`) as a call that names
+/// no choice of layout gets it: the split groups rows by source so near-duplicates stay on one side; a row whose
+/// content hash already stands on its side is left out as a duplicate; content hashes on both sides are counted as
+/// exact overlaps; another writer's row enters as the caller's own does, and its source is named in the cut. Both
+/// sides must hold a row (old: "a training pack needs training and held-out rows in separate source families").
+/// `held_out_at`: the rows held out by their place in `rows`, whatever their source; empty: the split by source.
+pub fn cut(
+    rows: &[CutRow],
+    held_out_permille: u16,
+    held_out_at: &BTreeSet<usize>,
+) -> Result<Cut, (Name, String)> {
+    use crate::set_layout::{Layout, Split, lay};
+    let split = if held_out_at.is_empty() {
+        Split::BySource(held_out_permille)
+    } else {
+        Split::At(held_out_at.clone())
     };
-    cut.training = part(&sides[0]);
-    cut.held_out = part(&sides[1]);
-    cut.others_joined = joined.into_iter().collect();
-    if cut.training.rows == 0 || cut.held_out.rows == 0 {
-        return Err((words::SET_EMPTY, "a set needs training and held-out rows in separate sources".into()));
-    }
-    Ok(cut)
+    let layout = Layout {
+        content: Default::default(),
+        order: Default::default(),
+        repeats: Default::default(),
+        split,
+    };
+    lay(rows, &layout).map(|laid| laid.cut)
 }
 
 /// A checkpoint file's name (ported from old `training_pack/custody.rs` `file_name`): relative, plain segments, no

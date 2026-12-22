@@ -33,7 +33,8 @@ pub struct RunReceipt {
     /// The act that prepared it, and the place it was judged at.
     pub act: Id,
     pub place: Place,
-    /// The split choice: the share of sources held out, in thousandths.
+    /// The split choice: the share of sources held out, in thousandths; 0 for a cut whose held-out rows were named, or
+    /// that has none. Each line's side is in its pin (`OccurrencePin`).
     pub held_out_permille: u16,
     pub training: PartPin,
     pub held_out: PartPin,
@@ -48,8 +49,8 @@ pub struct RunReceipt {
 /// What one step of a run, its launch or its take, adds to the receipt. `None`: the step did not tell it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunDetails {
-    /// The pack's Settings in force for the step, each that is a flag, a number or a name. `train.sources.others` is
-    /// a list an Owner types and is not here: what it let into the run is `RunRow::others_joined`.
+    /// The pack's Settings in force for the step, each that is a flag, a number or a name. A value that may hold what a
+    /// person typed (a text, a list, a map) is not here.
     pub settings: Option<SettingsInForce>,
     pub base: Option<CheckpointPin>,
     pub recipe: Option<String>,

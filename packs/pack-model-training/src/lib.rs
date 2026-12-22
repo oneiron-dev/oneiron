@@ -16,6 +16,7 @@ pub mod drafter;
 pub mod forms;
 pub mod pure;
 pub mod scoring;
+mod set_layout;
 pub mod timeline;
 
 #[cfg(test)]
@@ -77,8 +78,6 @@ pub mod verbs {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// RISKY. List of source names (a row's kind): a source that holds other people enters a set only while it is listed.
-    pub const SOURCES_OTHERS: Name = Name::new("train.sources.others");
     /// The margin inside which "not worse" holds: `noise` (the measure's own noise) or a whole number of thousandths.
     pub const NOT_WORSE_MARGIN: Name = Name::new("train.not_worse.margin");
     /// The largest logit difference at which the export still counts as the checkpoint: `recipe` or thousandths.
@@ -150,7 +149,6 @@ pub mod words {
     pub const CUSTODY_FAILED: Name = Name::new("train.custody_failed");
     pub const OVERLAP: Name = Name::new("train.overlap");
     pub const NOT_BETTER: Name = Name::new("train.not_better");
-    pub const SOURCE_OFF: Name = Name::new("train.source_off");
     pub const INPUT_UNREADABLE: Name = Name::new("train.input_unreadable");
     pub const NO_SUCH_RUN: Name = Name::new("train.no_such_run");
     pub const NO_SUCH_ENTRY: Name = Name::new("train.no_such_entry");
@@ -176,7 +174,8 @@ pub mod words {
     pub const BASE_NOT_KEPT: Name = Name::new("train.base_not_kept");
 
     pub const ERROR_WORDS: &[Name] = &[
-        CUSTODY_FAILED, OVERLAP, NOT_BETTER, SOURCE_OFF, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY, WRONG_STATE,
+        CUSTODY_FAILED, OVERLAP, NOT_BETTER, INPUT_UNREADABLE, NO_SUCH_RUN, NO_SUCH_ENTRY,
+        WRONG_STATE,
         SET_EMPTY, NOT_FINITE, NOT_THIS_RESULT, TOO_LARGE, ORDER_REFUSED, PART_GONE, OUTSIDE_NOT_STOPPABLE,
         DISPATCH_NOT_SETTLED, BASE_NOT_KEPT,
     ];

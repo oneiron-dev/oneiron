@@ -12,14 +12,14 @@ use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, Reach, powers};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
 use core_pack_api::rows::form;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, Draft, RowKey, View, Want};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin,
-    SettingsInForce,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
+    Pin, SettingsInForce,
 };
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
@@ -37,7 +37,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use trainer_scope::{FINISH, Finish};
 
-/// What an Owner typed into `train.sources.others`: it names no source family, and no row of a run may hold it.
+/// A Setting that holds words. The pack declares none, so the pack of this test has this one beside its own
+/// ([`declaration`]): what a person typed into a Setting is in force at every act of a run, and must stay out of it.
+const WORDS: Name = Name::new("train.words");
+
+/// What the Owner typed into it: no row of a run may hold it.
 const TYPED: &str = "my sister's letters";
 
 /// A run's row before runs had a receipt: as it was stored, by name, and as `train.read` answered it, by position.
@@ -74,13 +78,14 @@ struct FirstSeen {
 
 /// The pack, with what its verbs answer changed on the way to the Gate.
 struct Edited {
+    pin: Pin,
     train: TrainBody,
     edit: fn(&Name, &mut Answer),
 }
 
 impl CompiledBody for Edited {
     fn pin(&self) -> Pin {
-        self.train.pin()
+        self.pin.clone()
     }
 
     fn call(
@@ -156,9 +161,20 @@ fn score() -> Score {
     }
 }
 
+/// The pack's declaration with [`WORDS`] beside its own Settings.
+fn declaration() -> Declaration {
+    let mut declaration = pack_model_training::declaration();
+    let none = Value::List(Vec::new());
+    let words = KeyDecl::new(WORDS, none.clone(), none, CompareRule::SubsetIsStricter);
+    declaration.keys.push(words);
+    declaration
+}
+
 fn build(edit: fn(&Name, &mut Answer)) -> Build {
     let (scope, trainer) = trainer_scope::filler();
+    let declaration = declaration();
     let train = Edited {
+        pin: declaration.pin(),
         train: pack_model_training::body(),
         edit,
     };
@@ -168,7 +184,7 @@ fn build(edit: fn(&Name, &mut Answer)) -> Build {
             proofs_test_client::body(),
         )
         .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
-        .with_pack(pack_model_training::declaration(), train)
+        .with_pack(declaration, train)
         .with_pack(scope, trainer)
 }
 
@@ -186,7 +202,7 @@ fn scene() -> (Scene, Prepared) {
     for pack in [
         proofs_test_client::declaration(),
         pack_gpu_jobs::declaration(),
-        pack_model_training::declaration(),
+        declaration(),
         trainer_scope::filler().0,
     ] {
         vault.install(&pack);
@@ -202,7 +218,7 @@ fn scene() -> (Scene, Prepared) {
     let on = Value::Name(Name::new("on"));
     set(&mut vault, pack_gpu_jobs::keys::MACHINE_EXECUTION, on);
     let typed = Value::List(vec![Value::Text(TYPED.into())]);
-    set(&mut vault, keys::SOURCES_OTHERS, typed);
+    set(&mut vault, WORDS, typed);
     vault.never_ask_for_reversible_work();
     let cedar = vault.let_in("Cedar", None);
     let mut scene = Scene { vault, base, cedar };
@@ -316,12 +332,12 @@ impl Scene {
     /// What the launch of [`start_of`] tells: the pack's Settings in force (each at its default but the one number the
     /// Owner set, and without the list he typed), the base, the recipe and the workload.
     fn launched(&self, deadline: i64, workload: Id) -> RunDetails {
-        let declared = pack_model_training::declaration().keys;
-        let mut settings: SettingsInForce = declared
+        let mut settings: SettingsInForce = declaration()
+            .keys
             .into_iter()
             .map(|key| (key.name, key.default))
             .collect();
-        settings.remove(&keys::SOURCES_OTHERS);
+        settings.remove(&WORDS);
         settings.insert(keys::DRAFTER_READY_DEADLINE_SECS, Value::Int(deadline));
         RunDetails {
             settings: Some(settings),
@@ -494,21 +510,23 @@ fn the_cut_reads_back_after_a_restart(scene: &mut Scene) -> (Id, RunReceipt) {
     (run, receipt)
 }
 
-/// The Owner's run, made for Cedar beside a row of his whose source is off. A Setting changed between its launch and
-/// its take changes nothing the launch told. The last answer, as it came and as it reads.
+/// The Owner's run, made for Cedar with a row of his among the Owner's: the row enters as theirs do, with nothing
+/// switched on, and the run names its family. A Setting changed between its launch and its take changes nothing the
+/// launch told. The last answer, as it came and as it reads.
 fn a_launch_and_a_take_add_what_they_did(scene: &mut Scene) -> (Vec<u8>, RunSeen) {
     let deadline = keys::DRAFTER_READY_DEADLINE_SECS;
     set(&mut scene.vault, deadline.clone(), Value::Int(900));
     let mut rows = notes(&mut scene.vault, 12, "rows to train on");
     let cedars = note(&mut scene.vault, Some(scene.cedar.key), "Cedar's words");
-    rows.push(cedars);
+    rows.push(cedars.clone());
     let asked = cut_of(rows, 300);
     let answer = scene.owner_calls_for_cedar(verbs::PREPARE, &asked);
     let (run, mut receipt) = made(answer, &asked);
     let owner = Holder::person(scene.vault.owner_person());
     let cedar = Holder::person(scene.cedar.person);
     assert_eq!((receipt.prepared_by, receipt.prepared_for), (owner, cedar));
-    assert_eq!(receipt.left_out, [(words::SOURCE_OFF, 1)]);
+    assert!(receipt.left_out.is_empty(), "{:?}", receipt.left_out);
+    assert_eq!(receipt.training.rows + receipt.held_out.rows, 13);
 
     let RunState::Ordered { order } = scene.starts(run) else {
         panic!("a start here is ordered")
@@ -527,6 +545,7 @@ fn a_launch_and_a_take_add_what_they_did(scene: &mut Scene) -> (Vec<u8>, RunSeen
     receipt.take.result = scene.result(&files);
     let (answer, seen) = scene.reads(None, run);
     assert_eq!(seen.row.receipt.as_ref(), Some(&receipt));
+    assert_eq!(seen.row.others_joined, [pure::source_id(&cedars)]);
     assert_eq!(seen.row.checkpoint, receipt.take.result);
     assert_eq!((&seen.files, &seen.score), (&files, &Some(score())));
     (answer, seen)
