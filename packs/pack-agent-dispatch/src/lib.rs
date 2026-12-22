@@ -6,6 +6,7 @@
 mod body;
 mod declaration;
 pub mod forms;
+pub(crate) mod room;
 
 #[cfg(test)]
 mod tests;
@@ -130,6 +131,9 @@ pub mod outside {
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     pub const BOARD_FRAME_PEEK: Name = Name::new("board.frame.peek");
     pub const RECALL_ASK: Name = Name::new("recall.ask");
+    pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
+    pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
+    pub const TALK_READ_SPAN: Name = Name::new("talk.read.span");
 }
 
 /// Published deterministic child id function: derived from the proved asker and the explicit
@@ -160,6 +164,22 @@ pub fn holder_run_id(agent: &Id, place: &Place, attempt: &Id) -> Id {
     Id::of(
         purposes::HOLDER_RUN_ID,
         &[&agent.to_stored(), &place_bytes, &attempt.to_stored()],
+    )
+}
+
+/// Published deterministic room-wake run id: stable and domain-separated for the proved actor,
+/// place, room, and accepted Talk HEAD turn.
+pub fn room_run_id(agent: &Id, place: &Place, room: &Id, turn: &Id) -> Id {
+    let place_bytes = postcard::to_allocvec(place).expect("place encodes");
+    Id::of(
+        purposes::HOLDER_RUN_ID,
+        &[
+            b"room",
+            &agent.to_stored(),
+            &place_bytes,
+            &room.to_stored(),
+            &turn.to_stored(),
+        ],
     )
 }
 

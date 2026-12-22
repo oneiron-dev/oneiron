@@ -210,6 +210,152 @@ pub struct Advance {
     pub expected: u64,
 }
 
+/// Wake target for `dispatch.advance`: either a held-task cause or a Talk room HEAD turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum AdvanceWake {
+    Task { cause: Cause },
+    Room { room: Id, turn: Id },
+}
+
+/// Registered wire form for `dispatch.advance` (`dispatch.form.advance`).
+///
+/// Accepts both `wake: { Room: { room, turn } }` / `wake: { Task: { cause } }` and legacy
+/// held-task `{ cause, expected }` JSON and postcard bytes, while rejecting unknown caller fields
+/// (such as caller-supplied words or history).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdvanceRequest {
+    pub wake: AdvanceWake,
+    pub expected: u64,
+}
+
+impl From<Advance> for AdvanceRequest {
+    fn from(adv: Advance) -> Self {
+        Self {
+            wake: AdvanceWake::Task { cause: adv.cause },
+            expected: adv.expected,
+        }
+    }
+}
+
+impl Serialize for AdvanceRequest {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            match &self.wake {
+                AdvanceWake::Task { cause } => {
+                    #[derive(Serialize)]
+                    struct TaskJson<'a> {
+                        cause: &'a Cause,
+                        expected: u64,
+                    }
+                    TaskJson {
+                        cause,
+                        expected: self.expected,
+                    }
+                    .serialize(to)
+                }
+                AdvanceWake::Room { .. } => {
+                    #[derive(Serialize)]
+                    struct WakeJson<'a> {
+                        wake: &'a AdvanceWake,
+                        expected: u64,
+                    }
+                    WakeJson {
+                        wake: &self.wake,
+                        expected: self.expected,
+                    }
+                    .serialize(to)
+                }
+            }
+        } else {
+            match &self.wake {
+                AdvanceWake::Task { cause } => {
+                    (&cause.kind, &cause.row, self.expected).serialize(to)
+                }
+                AdvanceWake::Room { .. } => ("", &self.wake, self.expected).serialize(to),
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AdvanceRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct AdvanceJson {
+                #[serde(default)]
+                cause: Option<Cause>,
+                #[serde(default)]
+                wake: Option<AdvanceWake>,
+                expected: u64,
+            }
+            let raw = AdvanceJson::deserialize(from)?;
+            let wake = match (raw.cause, raw.wake) {
+                (Some(cause), None) => AdvanceWake::Task { cause },
+                (None, Some(wake)) => wake,
+                (Some(_), Some(_)) => {
+                    return Err(serde::de::Error::custom(
+                        "provide either cause or wake, not both",
+                    ));
+                }
+                (None, None) => {
+                    return Err(serde::de::Error::custom("provide either cause or wake"));
+                }
+            };
+            return Ok(Self {
+                wake,
+                expected: raw.expected,
+            });
+        }
+        struct BinaryAdvance;
+        impl<'de> serde::de::Visitor<'de> for BinaryAdvance {
+            type Value = AdvanceRequest;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a binary dispatch.advance request")
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let head: String = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(0, &self))?;
+                if head.is_empty() {
+                    let wake: AdvanceWake = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                    if !matches!(wake, AdvanceWake::Room { .. }) {
+                        return Err(serde::de::Error::custom(
+                            "tagged binary dispatch.advance must carry a Room wake",
+                        ));
+                    }
+                    let expected: u64 = seq
+                        .next_element()?
+                        .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
+                    return Ok(AdvanceRequest { wake, expected });
+                }
+                let kind = Name::parse(&head).map_err(serde::de::Error::custom)?;
+                let row: RowKey = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(1, &self))?;
+                let expected: u64 = seq
+                    .next_element()?
+                    .ok_or_else(|| serde::de::Error::invalid_length(2, &self))?;
+                Ok(AdvanceRequest {
+                    wake: AdvanceWake::Task {
+                        cause: Cause { kind, row },
+                    },
+                    expected,
+                })
+            }
+        }
+        from.deserialize_tuple(3, BinaryAdvance)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Advanced {
     pub run: Id,
@@ -266,9 +412,26 @@ pub(crate) struct RunCursor {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoomRunCursor {
+    pub run: Id,
+    pub agent: Id,
+    pub place: Place,
+    pub wake: Id,
+    pub cause: Cause,
+    pub room: Id,
+    pub turn: Id,
+    pub sources: Vec<RowKey>,
+    pub generation: u64,
+    pub landed: u64,
+    pub sequence_fence: u64,
+    pub phase: RunPhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum CursorRow {
     Wake(WakeRecord),
     Run(RunCursor),
+    RoomRun(RoomRunCursor),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,6 +470,40 @@ pub(crate) enum CursorMove {
         owner_act: Id,
         source: RowKey,
     },
+    PrepareRoom {
+        run: Id,
+        agent: Id,
+        wake: Id,
+        cause: Cause,
+        room: Id,
+        turn: Id,
+        expected: u64,
+        owner_act: Id,
+        sources: Vec<RowKey>,
+    },
+    SettleRoomEnded {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        end: SeatEnd,
+        sources: Vec<RowKey>,
+    },
+    SettleRoomFailed {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        word: Name,
+        sources: Vec<RowKey>,
+    },
+    SettleRoomUnknown {
+        run: Id,
+        agent: Id,
+        expected_generation: u64,
+        owner_act: Id,
+        sources: Vec<RowKey>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -328,7 +525,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
     w.form::<WakeArgs>(names::WAKE);
     w.form::<Woken>(names::WOKEN);
-    w.form::<Advance>(names::ADVANCE);
+    w.form::<AdvanceRequest>(names::ADVANCE);
     w.form::<Advanced>(names::ADVANCED);
     w.form::<CursorMove>(names::CURSOR_MOVE);
     w.form::<CursorMoved>(names::CURSOR_MOVED);

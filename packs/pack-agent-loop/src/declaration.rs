@@ -51,7 +51,33 @@ pub fn declaration() -> Declaration {
     // vault's reach, so inside it this seat, holding READ, is shown a Memory row of ANY world, not only the run's place.
     // READ stays (no run starts without it); this pack leans on no row outside the run's place, and the limit narrows
     // when the core narrows a work try's view to its run's place and person.
-    d.grant_asked = GrantAsked { powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, verbs::MOMENT_WAKE, verbs::MOMENT_GENERATE, verbs::MOMENT_REPLY, verbs::MOMENT_REST, READ].into_iter().chain(outside::MODEL_CALL_POWERS).chain([outside::MODEL_HEAL_REPORT, outside::RECALL_ASK, outside::AGENTDEF_GET, outside::BOARD_FRAME_PEEK, verbs::TRY, verbs::CARRY, WORK]).collect() };
+    d.grant_asked = GrantAsked {
+        powers: [
+            verbs::SEAT_DESCRIBE,
+            verbs::SEAT_RUN,
+            verbs::SEAT_NOTE,
+            verbs::MOMENT_WAKE,
+            verbs::MOMENT_GENERATE,
+            verbs::MOMENT_REPLY,
+            verbs::MOMENT_REST,
+            READ,
+        ]
+        .into_iter()
+        .chain(outside::MODEL_CALL_POWERS)
+        .chain([
+            outside::MODEL_HEAL_REPORT,
+            outside::RECALL_ASK,
+            outside::AGENTDEF_GET,
+            outside::BOARD_FRAME_PEEK,
+            outside::TALK_READ_ROOM,
+            outside::TALK_READ_TURN,
+            outside::TALK_READ_SPAN,
+            verbs::TRY,
+            verbs::CARRY,
+            WORK,
+        ])
+        .collect(),
+    };
     // ONE TRY AT THE DOOR (`body::one_try`): `loop.try` is the agent's own call; each call of its reply's program is
     // one work of `loop.carry`, carried as the agent's own act (the core's carried call, one session per work).
     d.work = vec![WorkDecl::new(verbs::CARRY)];

@@ -923,12 +923,15 @@ impl NarrowedView {
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
-        core_memory::plain_row_shown_to(
+        let values = self.values_for_row(key, row);
+        let refs: Vec<&ScopeValue> = values.iter().collect();
+        core_memory::plain_row_shown_to_with_packs(
             &*self.base.borrow(),
             kind,
             key,
             row,
-            &self.values_for_row(key, row),
+            &refs,
+            &self.packs,
         )
     }
 
@@ -1099,13 +1102,35 @@ impl NarrowedView {
                 return false;
             }
             let value = reader.value_over(&worlds);
-            return of.admitted(&value)
-                && (!now.names_kept
-                    || core_memory::kept_readers::roster_admits_row(
+            let roster_ok = !now.names_kept
+                || match held {
+                    HeldFor::Caller => self
+                        .caller_over(|caller| {
+                            if caller.over_every_world() {
+                                let mut w = BTreeSet::from([of.place.world]);
+                                w.extend(of.sources.iter().filter_map(|source| match source {
+                                    SourceMark::Seen { place, .. } => Some(place.world),
+                                    SourceMark::Unknown => None,
+                                }));
+                                w
+                            } else {
+                                BTreeSet::new()
+                            }
+                        })
+                        .is_some_and(|caller| {
+                            core_memory::kept_readers::roster_admits_row(
+                                &*self.base.borrow(),
+                                &caller,
+                                &of.row,
+                            )
+                        }),
+                    _ => core_memory::kept_readers::roster_admits_row(
                         &*self.base.borrow(),
                         &value,
                         &of.row,
-                    ));
+                    ),
+                };
+            return of.admitted(&value) && roster_ok;
         }
         false
     }

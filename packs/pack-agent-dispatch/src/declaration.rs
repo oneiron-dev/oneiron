@@ -81,6 +81,9 @@ pub fn declaration() -> Declaration {
             outside::MODEL_ATTEMPT_FREE_UNKEPT,
             outside::BOARD_FRAME_PEEK,
             outside::RECALL_ASK,
+            outside::TALK_READ_ROOM,
+            outside::TALK_READ_TURN,
+            outside::TALK_READ_SPAN,
             READ,
         ]
         .into_iter()

@@ -9,12 +9,15 @@ use super::wake::{
 };
 use super::{decode_exact, encode};
 use crate::forms::{
-    Advance, Advanced, Cause, CursorMove, CursorMoved, CursorRow, RunCursor, RunPhase, RunRef,
-    SeatEnd, SeatEnded, SeatRun, WakeCarried,
+    Advance, AdvanceRequest, AdvanceWake, Advanced, Cause, CursorMove, CursorMoved, CursorRow,
+    MessageClass, RoomRunCursor, RunCursor, RunPhase, RunRef, SeatEnd, SeatEnded, SeatRun,
+    WakeCarried,
 };
-use crate::{holder_run_id, kinds, outside, verbs, wake_id, words};
+use crate::room::{RoomProofOutcome, prove_room_wake, turn_row_key};
+use crate::{holder_run_id, kinds, outside, room_run_id, verbs, wake_id, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::conversation::TABLE_TURN;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Draft, KindDecl, RowKey, View};
@@ -292,6 +295,276 @@ pub(crate) fn settle_cursor_unknown(
     })
 }
 
+/// Pure parameters for reserving the next try of a Talk room-wake run cursor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PrepareRoomParams {
+    pub run: Id,
+    pub agent: Id,
+    pub place: Place,
+    pub wake: Id,
+    pub cause: Cause,
+    pub room: Id,
+    pub turn: Id,
+    pub sources: Vec<RowKey>,
+    pub expected: u64,
+    pub owner_act: Id,
+}
+
+/// Pure single-use reservation transition on `RoomRunCursor`.
+pub(crate) fn prepare_room_cursor(
+    existing: Option<&RoomRunCursor>,
+    params: &PrepareRoomParams,
+    now: Moment,
+) -> Result<RoomRunCursor, Refusal> {
+    if params.sources.is_empty() {
+        return Err(Refusal::new(
+            words::UNREADABLE,
+            "room run cursor requires at least one source key",
+        ));
+    }
+    match existing {
+        None => {
+            if params.expected != 0 {
+                return Err(Refusal::new(
+                    words::EXPECTED_MISMATCH,
+                    "first advance of a run must pass expected == 0",
+                ));
+            }
+            Ok(RoomRunCursor {
+                run: params.run,
+                agent: params.agent,
+                place: params.place,
+                wake: params.wake,
+                cause: params.cause.clone(),
+                room: params.room,
+                turn: params.turn,
+                sources: params.sources.clone(),
+                generation: 1,
+                landed: 0,
+                sequence_fence: 1,
+                phase: RunPhase::Reserved {
+                    owner_act: params.owner_act,
+                    left: None,
+                },
+            })
+        }
+        Some(cur) => {
+            if cur.run != params.run
+                || cur.agent != params.agent
+                || cur.place != params.place
+                || cur.wake != params.wake
+                || cur.cause != params.cause
+                || cur.room != params.room
+                || cur.turn != params.turn
+                || cur.sources != params.sources
+            {
+                return Err(Refusal::new(
+                    words::UNREADABLE,
+                    "stored room run cursor identity does not match the proved wake",
+                ));
+            }
+            match &cur.phase {
+                RunPhase::Idle { due_at, left } => {
+                    if params.expected != cur.landed || params.expected != cur.sequence_fence {
+                        return Err(Refusal::new(
+                            words::EXPECTED_MISMATCH,
+                            "expected try count does not match the room run cursor",
+                        ));
+                    }
+                    if now < *due_at {
+                        return Err(Refusal::new(
+                            words::NOT_DUE,
+                            "the parked room run is not due yet",
+                        ));
+                    }
+                    let next_gen = cur.generation.checked_add(1).ok_or_else(|| {
+                        Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted")
+                    })?;
+                    let next_fence = cur.sequence_fence.checked_add(1).ok_or_else(|| {
+                        Refusal::new(words::RUN_ENDED, "room run cursor sequence fence exhausted")
+                    })?;
+                    Ok(RoomRunCursor {
+                        generation: next_gen,
+                        sequence_fence: next_fence,
+                        phase: RunPhase::Reserved {
+                            owner_act: params.owner_act,
+                            left: left.clone(),
+                        },
+                        ..cur.clone()
+                    })
+                }
+                RunPhase::Reserved { .. } => Err(Refusal::new(
+                    words::RUN_BUSY,
+                    "a single-use try reservation is already active for this room run",
+                )),
+                RunPhase::Terminal { .. } => Err(Refusal::new(
+                    words::RUN_ENDED,
+                    "this room run has already ended",
+                )),
+                RunPhase::Unknown => Err(Refusal::new(
+                    words::OUTCOME_UNKNOWN,
+                    "a prior reserved room attempt has an unknown outcome; refusing auto-resend",
+                )),
+            }
+        }
+    }
+}
+
+/// Pure settlement transition on `RoomRunCursor` after `dispatch.seat.run` answered `SeatEnded`.
+pub(crate) fn settle_room_cursor_ended(
+    cur: &RoomRunCursor,
+    expected_generation: u64,
+    owner_act: Id,
+    end: SeatEnd,
+    now: Moment,
+) -> Result<RoomRunCursor, Refusal> {
+    if cur.generation != expected_generation {
+        return Err(Refusal::new(
+            words::RUN_BUSY,
+            "room run cursor generation changed before settlement",
+        ));
+    }
+    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
+        return Err(Refusal::new(
+            words::RUN_BUSY,
+            "room run cursor is not reserved by this act",
+        ));
+    }
+    let next_gen = cur
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted"))?;
+    let next_landed = cur
+        .landed
+        .checked_add(1)
+        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor landed count exhausted"))?;
+    if cur.sequence_fence != next_landed {
+        return Err(Refusal::new(
+            words::UNREADABLE,
+            "room run cursor sequence fence disagrees with reserved landed count",
+        ));
+    }
+    let phase = match end {
+        SeatEnd::Parked { after_ms, left } => RunPhase::Idle {
+            due_at: Moment(now.0.saturating_add(after_ms)),
+            left: Some(left),
+        },
+        terminal @ (SeatEnd::Ended | SeatEnd::GaveBack | SeatEnd::Failed { .. }) => {
+            RunPhase::Terminal {
+                end: terminal,
+                owner_act: None,
+            }
+        }
+    };
+    Ok(RoomRunCursor {
+        generation: next_gen,
+        landed: next_landed,
+        phase,
+        ..cur.clone()
+    })
+}
+
+/// Pure settlement transition on `RoomRunCursor` after `dispatch.seat.run` returned a refusal.
+pub(crate) fn settle_room_cursor_failed(
+    cur: &RoomRunCursor,
+    expected_generation: u64,
+    owner_act: Id,
+    word: Name,
+) -> Result<RoomRunCursor, Refusal> {
+    if cur.generation != expected_generation {
+        return Err(Refusal::new(
+            words::RUN_BUSY,
+            "room run cursor generation changed before failure settlement",
+        ));
+    }
+    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
+        return Err(Refusal::new(
+            words::RUN_BUSY,
+            "room run cursor is not reserved by this act",
+        ));
+    }
+    let next_gen = cur
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted"))?;
+    Ok(RoomRunCursor {
+        generation: next_gen,
+        phase: RunPhase::Terminal {
+            end: SeatEnd::Failed { word },
+            owner_act: Some(owner_act),
+        },
+        ..cur.clone()
+    })
+}
+
+/// Pure settlement transition on `RoomRunCursor` when a reserved attempt has an unknown outcome.
+pub(crate) fn settle_room_cursor_unknown(
+    cur: &RoomRunCursor,
+    expected_generation: u64,
+    owner_act: Id,
+) -> Result<RoomRunCursor, Refusal> {
+    if cur.generation != expected_generation {
+        return Err(Refusal::new(
+            words::RUN_BUSY,
+            "room run cursor generation changed before unknown settlement",
+        ));
+    }
+    if !matches!(cur.phase, RunPhase::Reserved { owner_act: o, .. } if o == owner_act) {
+        return Err(Refusal::new(
+            words::RUN_BUSY,
+            "room run cursor is not reserved by this act",
+        ));
+    }
+    let next_gen = cur
+        .generation
+        .checked_add(1)
+        .ok_or_else(|| Refusal::new(words::RUN_ENDED, "room run cursor generation exhausted"))?;
+    Ok(RoomRunCursor {
+        generation: next_gen,
+        phase: RunPhase::Unknown,
+        ..cur.clone()
+    })
+}
+
+fn read_room_run_cursor(view: &dyn View, run: Id) -> Result<Option<RoomRunCursor>, Refusal> {
+    let Some(row) = view.get(&run_key(run)) else {
+        return Ok(None);
+    };
+    match row.read_in_form::<CursorRow>() {
+        Ok(CursorRow::RoomRun(cursor)) => Ok(Some(cursor)),
+        _ => Err(Refusal::new(
+            words::UNREADABLE,
+            "stored room run cursor in dispatch.cursor does not decode",
+        )),
+    }
+}
+
+fn put_room_cursor_batch(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    cursor_kind: &KindDecl,
+    cursor: &RoomRunCursor,
+    sources: &[RowKey],
+) -> Result<core_pack_api::rows::store::Batch, Refusal> {
+    if sources.is_empty() {
+        return Err(Refusal::new(
+            words::UNREADABLE,
+            "room run cursor requires source keys",
+        ));
+    }
+    let row = CursorRow::RoomRun(cursor.clone());
+    let draft =
+        Draft::in_form(run_key(cursor.run), kinds::CURSOR, cx.place, &row).map_err(|_| {
+            Refusal::new(
+                words::UNREADABLE,
+                "room run cursor does not encode in its stored form",
+            )
+        })?;
+    core.memory()
+        .put_table_row(view, cursor_kind, &memory_writer(cx, core), draft, sources)
+}
+
 fn read_run_cursor(view: &dyn View, run: Id) -> Result<Option<RunCursor>, Refusal> {
     let Some(row) = view.get(&run_key(run)) else {
         return Ok(None);
@@ -482,6 +755,132 @@ pub(crate) fn run_cursor_move(
                 ..Answer::default()
             })
         }
+        CursorMove::PrepareRoom {
+            run,
+            agent,
+            wake,
+            cause,
+            room,
+            turn,
+            expected,
+            owner_act,
+            sources,
+        } => {
+            if agent != actor_id {
+                return Err(Refusal::new(
+                    words::NOT_HOLDER,
+                    "room cursor preparation actor does not match target agent",
+                ));
+            }
+            let existing = read_room_run_cursor(view, run)?;
+            let params = PrepareRoomParams {
+                run,
+                agent,
+                place: cx.place,
+                wake,
+                cause,
+                room,
+                turn,
+                sources: sources.clone(),
+                expected,
+                owner_act,
+            };
+            let next = prepare_room_cursor(existing.as_ref(), &params, cx.at)?;
+            let left = match &next.phase {
+                RunPhase::Reserved { left, .. } => left.clone(),
+                _ => None,
+            };
+            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
+            Ok(Answer {
+                output: encode(&CursorMoved::Prepared {
+                    generation: next.generation,
+                    landed: next.landed,
+                    left,
+                }),
+                batch,
+                ..Answer::default()
+            })
+        }
+        CursorMove::SettleRoomEnded {
+            run,
+            agent,
+            expected_generation,
+            owner_act,
+            end,
+            sources,
+        } => {
+            if agent != actor_id {
+                return Err(Refusal::new(
+                    words::NOT_HOLDER,
+                    "room cursor settlement actor does not match target agent",
+                ));
+            }
+            let cur = read_room_run_cursor(view, run)?.ok_or_else(|| {
+                Refusal::new(words::UNREADABLE, "reserved room run cursor is absent")
+            })?;
+            let next = settle_room_cursor_ended(&cur, expected_generation, owner_act, end, cx.at)?;
+            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
+            Ok(Answer {
+                output: encode(&CursorMoved::Settled {
+                    landed: next.landed,
+                }),
+                batch,
+                ..Answer::default()
+            })
+        }
+        CursorMove::SettleRoomFailed {
+            run,
+            agent,
+            expected_generation,
+            owner_act,
+            word,
+            sources,
+        } => {
+            if agent != actor_id {
+                return Err(Refusal::new(
+                    words::NOT_HOLDER,
+                    "room cursor failure settlement actor does not match target agent",
+                ));
+            }
+            let cur = read_room_run_cursor(view, run)?.ok_or_else(|| {
+                Refusal::new(words::UNREADABLE, "reserved room run cursor is absent")
+            })?;
+            let next = settle_room_cursor_failed(&cur, expected_generation, owner_act, word)?;
+            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
+            Ok(Answer {
+                output: encode(&CursorMoved::Settled {
+                    landed: next.landed,
+                }),
+                batch,
+                ..Answer::default()
+            })
+        }
+        CursorMove::SettleRoomUnknown {
+            run,
+            agent,
+            expected_generation,
+            owner_act,
+            sources,
+        } => {
+            if agent != actor_id {
+                return Err(Refusal::new(
+                    words::NOT_HOLDER,
+                    "room cursor unknown settlement actor does not match target agent",
+                ));
+            }
+            let cur = read_room_run_cursor(view, run)?.ok_or_else(|| {
+                Refusal::new(words::UNREADABLE, "reserved room run cursor is absent")
+            })?;
+            let next = settle_room_cursor_unknown(&cur, expected_generation, owner_act)?;
+            let batch = put_room_cursor_batch(cx, view, core, cursor_kind, &next, &sources)?;
+            Ok(Answer {
+                output: encode(&CursorMoved::Settled {
+                    landed: next.landed,
+                }),
+                batch,
+                ..Answer::default()
+            })
+        }
     }
 }
 
@@ -601,7 +1000,7 @@ pub(crate) fn run_advance(
     cursor_kind: &KindDecl,
     args_bytes: &[u8],
 ) -> Result<Answer, Refusal> {
-    let args: Advance = decode_exact(args_bytes, "the arguments of dispatch.advance")?;
+    let req: AdvanceRequest = decode_exact(args_bytes, "the arguments of dispatch.advance")?;
 
     // Only the agent person (or carrier keeping that person on the whole chain) may call directly —
     // never a nested body proxy, carry session, cut run, or vault-wide work actor.
@@ -624,6 +1023,39 @@ pub(crate) fn run_advance(
         ));
     }
 
+    match req.wake {
+        AdvanceWake::Task { cause } => run_advance_task(
+            cx,
+            view,
+            core,
+            cursor_kind,
+            actor_id,
+            Advance {
+                cause,
+                expected: req.expected,
+            },
+        ),
+        AdvanceWake::Room { room, turn } => run_advance_room(
+            cx,
+            view,
+            core,
+            cursor_kind,
+            actor_id,
+            room,
+            turn,
+            req.expected,
+        ),
+    }
+}
+
+fn run_advance_task(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    cursor_kind: &KindDecl,
+    actor_id: Id,
+    args: Advance,
+) -> Result<Answer, Refusal> {
     // Cut-run boundary: never advance a run recorded under `dispatch.child`.
     if args.cause.kind == kinds::CHILD || args.cause.row.table == kinds::CHILD {
         return Err(Refusal::new(
@@ -1055,6 +1487,373 @@ pub(crate) fn run_advance(
                 Ok(_) => Err(Refusal::new(
                     words::OUTCOME_UNKNOWN,
                     "dispatch.seat.run returned an unrecoverable outcome; refusing auto-resend",
+                )),
+                Err(held) => Ok(Answer::waiting_on(held)),
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_advance_room(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    cursor_kind: &KindDecl,
+    actor_id: Id,
+    room: Id,
+    turn: Id,
+    expected: u64,
+) -> Result<Answer, Refusal> {
+    let cause = Cause {
+        kind: TABLE_TURN,
+        row: turn_row_key(room, turn),
+    };
+    let wake = wake_id(&actor_id, &cause);
+    let run_id = room_run_id(&actor_id, &cx.place, &room, &turn);
+    if view.get(&RowKey::by_id(kinds::CHILD, run_id)).is_some() {
+        return Err(Refusal::new(
+            words::CUT_RUN_REFUSED,
+            "a cut run recorded under dispatch.child cannot be advanced through dispatch.advance",
+        ));
+    }
+
+    // Reconcile any already-committed reservation and Gate fill outcome before minting a new send.
+    let prior_fill = seat::prior_seat_outcome(core, outside::LOOP_PACK)?;
+    let existing = read_room_run_cursor(view, run_id)?;
+    let resumed_reservation = if let Some(cur) = &existing {
+        match &cur.phase {
+            RunPhase::Reserved { owner_act, left } => {
+                if *owner_act != cx.act {
+                    return Err(Refusal::new(
+                        words::RUN_BUSY,
+                        "another act holds an active single-use reservation for this room run",
+                    ));
+                }
+                match prior_fill {
+                    Some(SeatHandover::Held(held)) => return Ok(Answer::waiting_on(held)),
+                    Some(SeatHandover::Ended(ended)) => {
+                        if let Err(err) = validate_seat_ended(&ended) {
+                            return match call_cursor_move(
+                                core,
+                                &CursorMove::SettleRoomUnknown {
+                                    run: run_id,
+                                    agent: actor_id,
+                                    expected_generation: cur.generation,
+                                    owner_act: cx.act,
+                                    sources: cur.sources.clone(),
+                                },
+                            )? {
+                                Ok(_) => Err(err),
+                                Err(held) => Ok(Answer::waiting_on(held)),
+                            };
+                        }
+                        let next = settle_room_cursor_ended(
+                            cur,
+                            cur.generation,
+                            cx.act,
+                            ended.end.clone(),
+                            cx.at,
+                        )?;
+                        let batch = put_room_cursor_batch(
+                            cx,
+                            view,
+                            core,
+                            cursor_kind,
+                            &next,
+                            &cur.sources,
+                        )?;
+                        return Ok(Answer {
+                            output: encode(&Advanced {
+                                run: run_id,
+                                landed: next.landed,
+                                seat: ended,
+                            }),
+                            batch,
+                            ..Answer::default()
+                        });
+                    }
+                    Some(SeatHandover::Refused(refusal)) => {
+                        return match call_cursor_move(
+                            core,
+                            &CursorMove::SettleRoomFailed {
+                                run: run_id,
+                                agent: actor_id,
+                                expected_generation: cur.generation,
+                                owner_act: cx.act,
+                                word: refusal.word.clone(),
+                                sources: cur.sources.clone(),
+                            },
+                        )? {
+                            Ok(_) => Err(refusal),
+                            Err(held) => Ok(Answer::waiting_on(held)),
+                        };
+                    }
+                    Some(SeatHandover::Unrecoverable) => {
+                        return match call_cursor_move(
+                            core,
+                            &CursorMove::SettleRoomUnknown {
+                                run: run_id,
+                                agent: actor_id,
+                                expected_generation: cur.generation,
+                                owner_act: cx.act,
+                                sources: cur.sources.clone(),
+                            },
+                        )? {
+                            Ok(_) => Err(Refusal::new(
+                                words::OUTCOME_UNKNOWN,
+                                "reserved room attempt has no recoverable Gate outcome; refusing auto-resend",
+                            )),
+                            Err(held) => Ok(Answer::waiting_on(held)),
+                        };
+                    }
+                    None => {
+                        if cur.run != run_id
+                            || cur.agent != actor_id
+                            || cur.place != cx.place
+                            || cur.wake != wake
+                            || cur.cause != cause
+                            || cur.room != room
+                            || cur.turn != turn
+                        {
+                            return Err(Refusal::new(
+                                words::UNREADABLE,
+                                "stored room run cursor identity does not match the proved wake",
+                            ));
+                        }
+                        if cur.landed != expected {
+                            return Err(Refusal::new(
+                                words::EXPECTED_MISMATCH,
+                                "expected try count does not match the reserved room run cursor",
+                            ));
+                        }
+                        if cur.landed.checked_add(1) != Some(cur.sequence_fence) {
+                            return Err(Refusal::new(
+                                words::UNREADABLE,
+                                "reserved room run cursor sequence fence disagrees with landed count",
+                            ));
+                        }
+                        Some((cur.generation, cur.landed, left.clone()))
+                    }
+                }
+            }
+            RunPhase::Unknown => {
+                if let Some(SeatHandover::Ended(ended)) = prior_fill
+                    && let Err(err) = validate_seat_ended(&ended)
+                {
+                    return Err(err);
+                }
+                return Err(Refusal::new(
+                    words::OUTCOME_UNKNOWN,
+                    "a prior reserved room attempt ended with an unknown outcome; refusing auto-resend",
+                ));
+            }
+            RunPhase::Terminal { end, owner_act } => {
+                match prior_fill {
+                    Some(SeatHandover::Ended(ended))
+                        if expected.checked_add(1) == Some(cur.landed) =>
+                    {
+                        validate_seat_ended(&ended)?;
+                        return Ok(Answer {
+                            output: encode(&Advanced {
+                                run: run_id,
+                                landed: cur.landed,
+                                seat: ended,
+                            }),
+                            ..Answer::default()
+                        });
+                    }
+                    Some(SeatHandover::Refused(refusal)) => return Err(refusal),
+                    _ => {}
+                }
+                if *owner_act == Some(cx.act)
+                    && let SeatEnd::Failed { word } = end
+                {
+                    return Err(Refusal::new(
+                        word.clone(),
+                        "dispatch.seat.run refused this reserved room try",
+                    ));
+                }
+                return Err(Refusal::new(
+                    words::RUN_ENDED,
+                    "this room run has already ended",
+                ));
+            }
+            RunPhase::Idle { .. } => {
+                if let Some(SeatHandover::Ended(ended)) = prior_fill
+                    && expected.checked_add(1) == Some(cur.landed)
+                {
+                    validate_seat_ended(&ended)?;
+                    return Ok(Answer {
+                        output: encode(&Advanced {
+                            run: run_id,
+                            landed: cur.landed,
+                            seat: ended,
+                        }),
+                        ..Answer::default()
+                    });
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    // Prove room, active HEAD (at fresh start), ordered complete messages, place, and branch via
+    // Talk reads under this act. Subsequent tries stay anchored to the accepted wake while still
+    // refusing hidden or withdrawn causes.
+    let require_active_head = existing.is_none();
+    let proved = match prove_room_wake(cx, view, core, room, turn, require_active_head)? {
+        RoomProofOutcome::Proved(proved) => proved,
+        RoomProofOutcome::Held(held) => return Ok(Answer::waiting_on(held)),
+    };
+
+    let (reserved_generation, reserved_landed, seat_left) =
+        if let Some(reserved) = resumed_reservation {
+            reserved
+        } else {
+            let preview_params = PrepareRoomParams {
+                run: run_id,
+                agent: actor_id,
+                place: cx.place,
+                wake,
+                cause: cause.clone(),
+                room,
+                turn,
+                sources: proved.sources.clone(),
+                expected,
+                owner_act: cx.act,
+            };
+            let _ = prepare_room_cursor(existing.as_ref(), &preview_params, cx.at)?;
+
+            match call_cursor_move(
+                core,
+                &CursorMove::PrepareRoom {
+                    run: run_id,
+                    agent: actor_id,
+                    wake,
+                    cause: cause.clone(),
+                    room,
+                    turn,
+                    expected,
+                    owner_act: cx.act,
+                    sources: proved.sources.clone(),
+                },
+            )? {
+                Ok(CursorMoved::Prepared {
+                    generation,
+                    landed,
+                    left,
+                }) => (generation, landed, left),
+                Ok(CursorMoved::Settled { .. }) => {
+                    return Err(Refusal::new(
+                        words::UNREADABLE,
+                        "room cursor preparation returned an unexpected response",
+                    ));
+                }
+                Err(held) => return Ok(Answer::waiting_on(held)),
+            }
+        };
+
+    let seat_landed = u32::try_from(reserved_landed)
+        .map_err(|_| Refusal::new(words::RUN_ENDED, "room run landed count exceeds seat limit"))?;
+    let seat_request = SeatRun {
+        run: RunRef::OfAgent {
+            agent: actor_id,
+            n: 0,
+        },
+        id: run_id,
+        agent: actor_id,
+        landed: seat_landed,
+        wakes: vec![WakeCarried {
+            wake,
+            cause,
+            class: MessageClass::FollowUp,
+            caused_by: proved.author,
+        }],
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: None,
+        left: seat_left,
+    };
+
+    // Single shared private hand-over to `dispatch.seat.run`.
+    match seat::run_seat(core, outside::LOOP_PACK, &seat_request)? {
+        SeatHandover::Held(held) => Ok(Answer::waiting_on(held)),
+        SeatHandover::Ended(ended) => {
+            if let Err(err) = validate_seat_ended(&ended) {
+                return match call_cursor_move(
+                    core,
+                    &CursorMove::SettleRoomUnknown {
+                        run: run_id,
+                        agent: actor_id,
+                        expected_generation: reserved_generation,
+                        owner_act: cx.act,
+                        sources: proved.sources,
+                    },
+                )? {
+                    Ok(_) => Err(err),
+                    Err(held) => Ok(Answer::waiting_on(held)),
+                };
+            }
+            match call_cursor_move(
+                core,
+                &CursorMove::SettleRoomEnded {
+                    run: run_id,
+                    agent: actor_id,
+                    expected_generation: reserved_generation,
+                    owner_act: cx.act,
+                    end: ended.end.clone(),
+                    sources: proved.sources,
+                },
+            )? {
+                Ok(CursorMoved::Settled { landed }) => Ok(Answer {
+                    output: encode(&Advanced {
+                        run: run_id,
+                        landed,
+                        seat: ended,
+                    }),
+                    ..Answer::default()
+                }),
+                Ok(CursorMoved::Prepared { .. }) => Err(Refusal::new(
+                    words::UNREADABLE,
+                    "room cursor settlement returned an unexpected response",
+                )),
+                Err(held) => Ok(Answer::waiting_on(held)),
+            }
+        }
+        SeatHandover::Refused(refusal) => {
+            match call_cursor_move(
+                core,
+                &CursorMove::SettleRoomFailed {
+                    run: run_id,
+                    agent: actor_id,
+                    expected_generation: reserved_generation,
+                    owner_act: cx.act,
+                    word: refusal.word.clone(),
+                    sources: proved.sources,
+                },
+            )? {
+                Ok(_) => Err(refusal),
+                Err(held) => Ok(Answer::waiting_on(held)),
+            }
+        }
+        SeatHandover::Unrecoverable => {
+            match call_cursor_move(
+                core,
+                &CursorMove::SettleRoomUnknown {
+                    run: run_id,
+                    agent: actor_id,
+                    expected_generation: reserved_generation,
+                    owner_act: cx.act,
+                    sources: proved.sources,
+                },
+            )? {
+                Ok(_) => Err(Refusal::new(
+                    words::OUTCOME_UNKNOWN,
+                    "dispatch.seat.run returned an unrecoverable room outcome; refusing auto-resend",
                 )),
                 Err(held) => Ok(Answer::waiting_on(held)),
             }

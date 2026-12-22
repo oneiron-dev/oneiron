@@ -139,12 +139,28 @@ enum HoldersOf<'a> {
 
 fn one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey, of: HoldersOf<'_>) -> Option<Row> {
     let row = view.get(key)?;
+    let roster_who = match of {
+        HoldersOf::Caller(caller) => caller,
+        HoldersOf::Itself | HoldersOf::OwnJob => own,
+    };
     shows_by(view, key, &row, false, &|level, lineage, holders| {
         crate::lineage::admits_one_reader(own, &row, level, lineage)
-            && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage)
+            && roster_admits(
+                &Rosters::of(view, roster_who.reader),
+                roster_who,
+                key,
+                &row,
+                lineage,
+            )
             && match of {
-                HoldersOf::Itself => held_admits(own, &row, level, lineage, holders) && readers_field_admits(view, own, &row),
-                HoldersOf::Caller(caller) => crate::holders::held_admits_as(own, caller, &row, level, lineage, holders) && readers_field_admits_as(view, own, caller, &row),
+                HoldersOf::Itself => {
+                    held_admits(own, &row, level, lineage, holders)
+                        && readers_field_admits(view, own, &row)
+                }
+                HoldersOf::Caller(caller) => {
+                    crate::holders::held_admits_as(own, caller, &row, level, lineage, holders)
+                        && readers_field_admits_as(view, own, caller, &row)
+                }
                 HoldersOf::OwnJob => readers_field_admits_acting_for_its_holder(own, &row),
             }
     })
@@ -407,9 +423,26 @@ pub fn read_document_acting_for_its_holder(view: &dyn View, own: &ScopeValue, en
     document_by_one_reader(view, own, entity, HoldersOf::OwnJob)
 }
 
-fn document_by_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId, of: HoldersOf<'_>) -> Option<String> {
+fn document_by_one_reader(
+    view: &dyn View,
+    own: &ScopeValue,
+    entity: EntityId,
+    of: HoldersOf<'_>,
+) -> Option<String> {
     let given = one_reader(view, own, &crate::entity_key(entity), of);
-    document_where(view, entity, given, &|edit, level, lineage| crate::lineage::admits_one_reader(own, edit, level, lineage) && sources_admit(&Rosters::of(view, own.reader), own, edit, lineage))
+    let roster_who = match of {
+        HoldersOf::Caller(caller) => caller,
+        HoldersOf::Itself | HoldersOf::OwnJob => own,
+    };
+    document_where(view, entity, given, &|edit, level, lineage| {
+        crate::lineage::admits_one_reader(own, edit, level, lineage)
+            && sources_admit(
+                &Rosters::of(view, roster_who.reader),
+                roster_who,
+                edit,
+                lineage,
+            )
+    })
 }
 
 /// The one plain search (DESIGN.md 3.5; ARCH-0004 `#one-search`). The index kernels narrow by

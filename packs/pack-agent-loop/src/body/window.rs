@@ -13,7 +13,8 @@ mod offered;
 
 pub use offered::{LocalTool, LocalToolSource};
 
-use super::run::{WIRE_TEACHING, shown_text, source_of};
+use super::run::{WIRE_TEACHING, shown_cause, source_of};
+use super::talk::ResolvedBranch;
 use super::encode;
 use crate::forms::*;
 use crate::model_request::{self, PastStep, PastStepShown, PastTurn, RequestParts};
@@ -44,6 +45,9 @@ pub struct Built {
     pub made: RequestMade,
     pub context: Option<ContextMade>,
     pub window: Window,
+    pub(crate) sources: Vec<RowKey>,
+    #[allow(dead_code)]
+    pub(crate) talk: Option<ResolvedBranch>,
 }
 
 fn language(cx: &ActContext) -> String {
@@ -127,7 +131,12 @@ fn board(core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep], source: &RowKey
 /// the way narrows it), the row the step is written from left out. Only the rows SERVED reach the message, by their
 /// words: no key, no score, no count of rows a floor withheld and no key of a row cut (the reply's fields after its
 /// rows are never read). A refused ask (recall not installed, a power not held) adds no part.
-fn memories(cx: &ActContext, core: &dyn CoreCalls, task: &str, source: &RowKey) -> (Option<String>, Vec<RowKey>) {
+fn memories(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    task: &str,
+    sources: &[RowKey],
+) -> (Option<String>, Vec<RowKey>) {
     let asked = RecallAsked { question: task.to_owned(), vector: None, vector_space: None, kinds: Vec::new(), seeds: Vec::new(), window: None, effort: None, rows: None, reader: None, reader_tokens: None, deadline_ms: None, form: None };
     let InnerCall::Done(bytes) = core.call_verb(&outside::RECALL_ASK, &ActInput { place: Some(cx.place), args: encode(&asked), ..ActInput::default() }.encode()) else {
         return (None, Vec::new());
@@ -135,7 +144,11 @@ fn memories(cx: &ActContext, core: &dyn CoreCalls, task: &str, source: &RowKey) 
     let Ok((head, _)) = postcard::take_from_bytes::<RecallReplyHead>(&bytes) else {
         return (None, Vec::new());
     };
-    let served: Vec<_> = head.rows.into_iter().filter(|row| &row.key != source && !row.text.trim().is_empty()).collect();
+    let served: Vec<_> = head
+        .rows
+        .into_iter()
+        .filter(|row| !sources.contains(&row.key) && !row.text.trim().is_empty())
+        .collect();
     if served.is_empty() {
         return (None, Vec::new());
     }
@@ -168,7 +181,11 @@ pub fn build(
 ) -> Result<Built, Name> {
     let source = source_of(run).ok_or(words::NO_SOURCE)?;
     // Part 5, read first: with no new turn shown there is no window.
-    let task = shown_text(view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
+    let cause = shown_cause(cx, view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
+    let task = cause.text;
+    let cause_primary = cause.primary;
+    let cause_sources = cause.sources;
+    let talk_branch = cause.talk;
     let mut parts = Vec::new();
     // Part 1, the stable prefix: a child's definition's instructions by `agentdef.get` LEAD it, then this pack's
     // teaching of the wire, the language Setting and the opener's grammar. NEEDS[agent-definitions]: an agent's own run names no
@@ -195,7 +212,7 @@ pub fn build(
     // Part 5, the new turn. NEEDS[C1] (the marked place): when the keeper stores talk's turns and the fold join lands,
     // talk's log along HEAD (part 3) comes before the board and the new turn moves after it. Today the log is the
     // run's own steps, which ANSWER the new turn, so they follow it (old `engine_executor/repl/request.rs`'s order).
-    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: vec![source.clone()] });
+    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: cause_sources.clone() });
     // Part 3 today, the run's own steps.
     let (past_steps, log_rows) = log(run, kept);
     if !log_rows.is_empty() {
@@ -205,7 +222,7 @@ pub fn build(
     let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
     // Part 4, state only. List the board's rows after the steps, just as in the request.
     let (board_state, board_rows) = if ambient {
-        board(core, run, kept, &source)
+        board(core, run, kept, &cause_primary)
     } else {
         Default::default()
     };
@@ -218,7 +235,7 @@ pub fn build(
     }
     // Part 6, MEMORIES.
     let (memory_note, memory_rows) = if ambient {
-        memories(cx, core, &task, &source)
+        memories(cx, core, &task, &cause_sources)
     } else {
         Default::default()
     };
@@ -254,7 +271,11 @@ pub fn build(
         None => model_request::assemble_request(request),
     };
     let system = system_of(&assembled);
-    let about = encode(&(&source, &task, &system, &opener, &kept_closed));
+    let about = if talk_branch.is_some() {
+        encode(&(&cause_primary, &cause_sources, &task, &system, &opener, &kept_closed))
+    } else {
+        encode(&(&source, &task, &system, &opener, &kept_closed))
+    };
     let made = context.as_ref().map(|context| context.made(&system));
     let (bind, specs) = match &context {
         Some(context) => (context.bind(), context.specs()),
@@ -297,7 +318,14 @@ pub fn build(
     let request = RequestMade { digest, earlier, board_rode, action };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
     let window = Window { messages, parts, left_out: Vec::new() };
-    Ok(Built { call, made: request, context: made, window })
+    Ok(Built {
+        call,
+        made: request,
+        context: made,
+        window,
+        sources: cause_sources,
+        talk: talk_branch,
+    })
 }
 
 /// The system text of a request, as it is sent.

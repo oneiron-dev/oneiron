@@ -500,6 +500,25 @@ pub fn plain_row_shown_to<'a>(
     row: &Row,
     readers: impl IntoIterator<Item = &'a ScopeValue>,
 ) -> bool {
+    let readers: Vec<&ScopeValue> = readers.into_iter().collect();
+    plain_row_shown_to_with_packs(view, kind, key, row, &readers, &[])
+}
+
+/// [`plain_row_shown_to`] where `packs[i]` marks a pack's own Grant on the way of a non-pack
+/// caller's act (`i > 0 && packs[i] && !packs[0]`): people-naming terms (holders, room/thread
+/// rosters of kept sources, and `row.readers`) are judged against `readers[0]`, while the pack's
+/// own Grant reach, window, and band stay enforced by `plain_row_readable`.
+pub fn plain_row_shown_to_with_packs(
+    view: &dyn View,
+    kind: &KindDecl,
+    key: &RowKey,
+    row: &Row,
+    readers: &[&ScopeValue],
+    packs: &[bool],
+) -> bool {
+    let Some(&caller) = readers.first() else {
+        return false;
+    };
     let lineage = lineage_held(view, key);
     let Some(own_band) = crate::word_band::plain_own_band(view, key, row) else {
         return false;
@@ -514,25 +533,34 @@ pub fn plain_row_shown_to<'a>(
     on_the_way.extend(asked.subject.and_then(|subject| {
         crate::holders::holders_of(view, &crate::entity_key(crate::EntityId(subject)))
     }));
-    let mut readers = readers.into_iter().peekable();
-    // Need G50: a plain row written from a kept row (a pack's stub of a turn) is read by that row's roster, as a record is.
-    let rostered = |reader: &ScopeValue| {
+    // Need G50: a plain row written from a kept row (a pack's stub of a turn) is read by that
+    // row's roster, as a record is.
+    let rostered = |who: &ScopeValue| {
         !crate::kept_readers::names_kept(key, &lineage)
             || crate::kept_readers::roster_admits(
-                &crate::kept_readers::Rosters::of(view, reader.reader),
-                reader,
+                &crate::kept_readers::Rosters::of(view, who.reader),
+                who,
                 key,
                 row,
                 &lineage,
             )
     };
-    readers.peek().is_some()
-        && readers.all(|reader| {
-            plain_row_readable(kind.readers, reader, &asked)
-                && crate::holders::held_admits(reader, row, own_band, &lineage, &on_the_way)
+    let caller_is_pack = packs.first().copied().unwrap_or(false);
+    readers.iter().enumerate().all(|(at, &reader)| {
+        if !plain_row_readable(kind.readers, reader, &asked) {
+            return false;
+        }
+        let pack_on_way = at > 0 && !caller_is_pack && packs.get(at).copied().unwrap_or(false);
+        if pack_on_way {
+            crate::holders::held_admits_as(reader, caller, row, own_band, &lineage, &on_the_way)
+                && rostered(caller)
+                && crate::read::readers_field_admits_as(view, reader, caller, row)
+        } else {
+            crate::holders::held_admits(reader, row, own_band, &lineage, &on_the_way)
                 && rostered(reader)
                 && crate::read::readers_field_admits(view, reader, row)
-        })
+        }
+    })
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,

@@ -14,6 +14,7 @@
 //! or a child's start began, so every forward it made would be refused `gate.not_a_carry_entry` (need CARRY-SEAT).
 //! The step is closed `NotCarried` and the run fails with `loop.program_not_carried`.
 
+use super::talk::{self, ResolvedBranch};
 use super::window::{self, Built, LocalToolSource};
 use super::{decode, encode};
 use crate::forms::*;
@@ -23,6 +24,7 @@ use crate::{kinds, keys, outside, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
@@ -44,15 +46,31 @@ pub fn source_of(run: &SeatRun) -> Option<RowKey> {
         let task = Id::from_stored(cause.row.key.get(..33)?)?;
         return Some(RowKey::by_id(TABLE_ENTITY, task));
     }
+    if (cause.kind == TABLE_TURN || cause.kind == TABLE_MESSAGE) && cause.row.table != cause.kind {
+        return None;
+    }
     Some(cause.row.clone())
+}
+
+/// Validated cause words together with every kept row key they depend on and, for a Talk wake,
+/// the validated branch ending at the waking turn.
+pub(crate) struct ShownCause {
+    pub text: String,
+    pub primary: RowKey,
+    pub sources: Vec<RowKey>,
+    pub talk: Option<ResolvedBranch>,
 }
 
 /// The task the model reads: the words of the row the step is written from, as the view serves them, and nothing
 /// else: no row key and no internal id (old `engine_executor/repl/request.rs` sent the task's text). A message's or a
 /// prompt's text; for an entity (a task) its document, its brief, under its name, read through Memory's own read
-/// of a document (the view gives every edit of it or none; no power of the tasks pack's is needed). None: the view
-/// shows no such text (a task with no brief shown too), and no model is called.
+/// of a document (the view gives every edit of it or none; no power of the tasks pack's is needed); for a kept Talk
+/// turn (`memory.turn`) or message (`memory.message`), the containing turn's ordered messages read and verified via
+/// `talk.read.turn`. None: the view shows no such text (a task with no brief shown too), and no model is called.
 pub fn shown_text(view: &dyn View, core: &dyn CoreCalls, source: &RowKey) -> Option<String> {
+    if source.table == TABLE_TURN || source.table == TABLE_MESSAGE {
+        return talk::read_cause_turn(None, view, core, source).map(|w| w.wake.text);
+    }
     let row = view.get(source)?;
     let text = if source.table == TABLE_RECORD {
         row.read::<RecordBody>()?.text
@@ -67,6 +85,38 @@ pub fn shown_text(view: &dyn View, core: &dyn CoreCalls, source: &RowKey) -> Opt
         return None;
     };
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// Resolves and validates the waking cause under `cx.place`: for Talk turns/messages, derives the
+/// new turn from `talk.read.turn`, validates its branch via `talk.read.span`, and returns every
+/// backing source key (`memory.turn` + ordered `memory.message` rows); task, record, and child
+/// paths stay unchanged.
+pub(crate) fn shown_cause(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    source: &RowKey,
+) -> Option<ShownCause> {
+    if source.table == TABLE_TURN || source.table == TABLE_MESSAGE {
+        let validated = talk::read_cause_turn(Some(cx.place), view, core, source)?;
+        let branch = talk::resolve_branch(Some(cx.place), view, core, &validated, None)?;
+        let text = branch.wake.wake.text.clone();
+        let primary = branch.wake.wake.turn_key.clone();
+        let sources = branch.wake.wake.source_keys();
+        return Some(ShownCause {
+            text,
+            primary,
+            sources,
+            talk: Some(branch),
+        });
+    }
+    let text = shown_text(view, core, source)?;
+    Some(ShownCause {
+        text,
+        primary: source.clone(),
+        sources: vec![source.clone()],
+        talk: None,
+    })
 }
 
 /// A step that ended the run answers as it ended, again, with its receipt word; None: the run goes on with a new step.
@@ -202,19 +252,65 @@ impl Try<'_> {
         window::build(self.cx, self.view, self.core, self.tools, &self.run, kept)
     }
 
-    /// One part of one step, written once FROM the row the step is written from (a part that stands refuses).
-    fn put(&self, step: u64, half: Half, part: StepPart) -> Result<Batch, Refusal> {
-        let writer = WriteContext { writer: self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at };
+    /// One part of one step, written once FROM all rows the step's words depend on (a part that stands refuses).
+    fn put(
+        &self,
+        step: u64,
+        half: Half,
+        part: StepPart,
+        sources: &[RowKey],
+    ) -> Result<Batch, Refusal> {
+        let writer = WriteContext {
+            writer: self.core.memory().writer().unwrap_or(Writer {
+                id: self.cx.actor.id,
+                class: WriterClass::Outside,
+            }),
+            at: self.cx.at,
+        };
         let key = step_key(&self.run.id, step, half);
-        let draft = Draft::in_form(key.clone(), kinds::STEP, self.cx.place, &StepRow { run: self.run.id, step, part }).map_err(|_| Refusal::new(words::UNREADABLE, "a step does not encode in its form"))?;
-        Ok(self.core.memory().put_table_row(self.view, self.kind, &writer, draft, std::slice::from_ref(&self.source))?.expect(key, Expected::Absent))
+        let draft = Draft::in_form(
+            key.clone(),
+            kinds::STEP,
+            self.cx.place,
+            &StepRow {
+                run: self.run.id,
+                step,
+                part,
+            },
+        )
+        .map_err(|_| Refusal::new(words::UNREADABLE, "a step does not encode in its form"))?;
+        Ok(self
+            .core
+            .memory()
+            .put_table_row(self.view, self.kind, &writer, draft, sources)?
+            .expect(key, Expected::Absent))
     }
 
     /// The step closes with no reply and the run fails (a request not confirmed, or failed for good).
-    fn close_failed(&self, step: u64, end: StepEnd) -> Result<Answer, Refusal> {
+    fn close_failed(&self, step: u64, end: StepEnd, sources: &[RowKey]) -> Result<Answer, Refusal> {
         let (seat_end, word) = end_of_the_run(&end).expect("a failed end ends the run");
-        let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end }))?;
-        Ok(Answer { batch, ..ended(seat_end).ending_in(word) })
+        let closed = StepClosed {
+            replied: None,
+            console: String::new(),
+            acts: Vec::new(),
+            turn: None,
+            end,
+        };
+        let batch = self.put(step, Half::Closed, StepPart::Closed(closed), sources)?;
+        Ok(Answer {
+            batch,
+            ..ended(seat_end).ending_in(word)
+        })
+    }
+
+    /// Closes a step when the cause itself disappeared or is no longer shown; if the primary source
+    /// is gone from the view, fails the run cleanly without a model call.
+    fn close_failed_unshown(&self, step: u64, end: StepEnd) -> Result<Answer, Refusal> {
+        if self.view.get(&self.source).is_none() {
+            let (seat_end, word) = end_of_the_run(&end).expect("a failed end ends the run");
+            return Ok(ended(seat_end).ending_in(word));
+        }
+        self.close_failed(step, end, std::slice::from_ref(&self.source))
     }
 
     /// The parks this run made in a row, as the try before left them.
@@ -231,8 +327,8 @@ impl Try<'_> {
 
     /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
     fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        let (request, context) = match self.window(kept) {
-            Ok(Built { made, context, .. }) => (made, context),
+        let (request, context, sources) = match self.window(kept) {
+            Ok(Built { made, context, sources, .. }) => (made, context, sources),
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
         let opened = StepOpened { frame: None, fold_epoch: None, request, calls_at: self.run.landed + 1 };
@@ -240,7 +336,7 @@ impl Try<'_> {
             Some(context) => StepPart::OpenedInContext { opened, context },
             None => StepPart::Opened(opened),
         };
-        let batch = self.put(step, Half::Opened, part)?;
+        let batch = self.put(step, Half::Opened, part, &sources)?;
         let left = self.run.left.clone().unwrap_or_default();
         Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left }).ending_in(words::STEP_OPENED) })
     }
@@ -254,17 +350,34 @@ impl Try<'_> {
             return Ok(ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_OPENED));
         }
         if opened.calls_at < self.run.landed {
-            return self.close_failed(step, StepEnd::NotConfirmed);
+            let fallback = talk::read_cause_turn(
+                Some(self.cx.place),
+                self.view,
+                self.core,
+                &self.source,
+            )
+            .map(|w| w.wake.source_keys())
+            .unwrap_or_else(|| vec![self.source.clone()]);
+            return self.close_failed(step, StepEnd::NotConfirmed, &fallback);
         }
-        let (call, made) = match self.window(kept) {
-            Ok(Built { call, made, .. }) => (call, made),
-            Err(word) => return self.close_failed(step, StepEnd::Failed { word }),
+        let (call, made, sources) = match self.window(kept) {
+            Ok(Built { call, made, sources, .. }) => (call, made, sources),
+            Err(word) => return self.close_failed_unshown(step, StepEnd::Failed { word }),
         };
         if made.digest != opened.request.digest {
             // What the request is about changed since the step opened (the source row redacted, a step erased; never
             // a row a query reads): nothing was sent; the step closes waiting and the next try opens the next one
             // from the rows as they stand.
-            let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: words::REQUEST_CHANGED } }))?;
+            let closed = StepClosed {
+                replied: None,
+                console: String::new(),
+                acts: Vec::new(),
+                turn: None,
+                end: StepEnd::Waits {
+                    on: words::REQUEST_CHANGED,
+                },
+            };
+            let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
             return Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left: self.run.left.clone().unwrap_or_default() }).ending_in(words::STEP_CLOSED) });
         }
         let framed = ActInput { args: encode(&call), ..ActInput::default() }.encode();
@@ -278,32 +391,65 @@ impl Try<'_> {
             // CHANGED-6, an inside seat); the yes runs the entry once and the run goes on with its answer.
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             // The call ran before and its answer is not at hand: whether it was served is not known.
-            InnerCall::DoneNotAtHand(_) => return self.close_failed(step, StepEnd::NotConfirmed),
+            InnerCall::DoneNotAtHand(_) => {
+                return self.close_failed(step, StepEnd::NotConfirmed, &sources);
+            }
             InnerCall::Refused(refusal) => {
                 return match after_refusal(&refusal, self.run.wrap_at.is_some()) {
                     AfterRefusal::Parks => {
                         // A wait may change it: the step closes waiting on the word, the try parks.
-                        let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: refusal.word.clone() } }))?;
+                        let closed = StepClosed {
+                            replied: None,
+                            console: String::new(),
+                            acts: Vec::new(),
+                            turn: None,
+                            end: StepEnd::Waits {
+                                on: refusal.word.clone(),
+                            },
+                        };
+                        let batch =
+                            self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
                         Ok(self.parked(batch, words::PARKED))
                     }
                     AfterRefusal::Lands => {
-                        let batch = self.put(step, Half::Closed, StepPart::Closed(StepClosed { replied: None, console: String::new(), acts: Vec::new(), turn: None, end: StepEnd::Waits { on: refusal.word.clone() } }))?;
-                        Ok(Answer { batch, ..ended(SeatEnd::Ended).ending_in(words::LANDED) })
+                        let closed = StepClosed {
+                            replied: None,
+                            console: String::new(),
+                            acts: Vec::new(),
+                            turn: None,
+                            end: StepEnd::Waits {
+                                on: refusal.word.clone(),
+                            },
+                        };
+                        let batch =
+                            self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
+                        Ok(Answer {
+                            batch,
+                            ..ended(SeatEnd::Ended).ending_in(words::LANDED)
+                        })
                     }
-                    AfterRefusal::Fails => self.close_failed(step, StepEnd::Failed { word: refusal.word }),
-                    AfterRefusal::NotConfirmed => self.close_failed(step, StepEnd::NotConfirmed),
+                    AfterRefusal::Fails => self.close_failed(
+                        step,
+                        StepEnd::Failed {
+                            word: refusal.word,
+                        },
+                        &sources,
+                    ),
+                    AfterRefusal::NotConfirmed => {
+                        self.close_failed(step, StepEnd::NotConfirmed, &sources)
+                    }
                 };
             }
         };
         let Ok((head, _)) = postcard::take_from_bytes::<CallAnsweredHead>(&bytes) else {
-            return self.close_failed(step, StepEnd::Failed { word: words::UNREADABLE });
+            return self.close_failed(step, StepEnd::Failed { word: words::UNREADABLE }, &sources);
         };
         let texts: Vec<&str> = head.parts.iter().filter_map(|part| if let Part::Text { text, .. } = part { Some(text.as_str()) } else { None }).collect();
         let replied = replied_from(&texts, head.finish == Finish::Stop, head.served_model.clone());
         let healed = heal_to_report(&replied).is_some();
         let closed = closed_after(replied);
         let end = closed.end.clone();
-        let batch = self.put(step, Half::Closed, StepPart::Closed(closed))?;
+        let batch = self.put(step, Half::Closed, StepPart::Closed(closed), &sources)?;
         Ok(match end {
             // The refusal goes back to the model: that is the next step, after the wait of `loop.retry_waits`.
             StepEnd::Unreadable => self.parked(batch, words::STEP_CLOSED),

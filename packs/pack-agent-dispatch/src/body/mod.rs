@@ -120,8 +120,9 @@ impl CompiledBody for AgentDispatch {
             Some(frame.args)
         };
         if verb == &verbs::SPAWN {
-            return decode_frame()
-                .is_some_and(|args| decode_exact::<crate::forms::SpawnArgs>(&args, "spawn").is_ok());
+            return decode_frame().is_some_and(|args| {
+                decode_exact::<crate::forms::SpawnArgs>(&args, "spawn").is_ok()
+            });
         }
         if verb == &verbs::WAKE {
             return decode_frame()
@@ -129,7 +130,7 @@ impl CompiledBody for AgentDispatch {
         }
         if verb == &verbs::ADVANCE {
             return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::Advance>(&args, "advance").is_ok()
+                decode_exact::<crate::forms::AdvanceRequest>(&args, "advance").is_ok()
             });
         }
         if verb == &verbs::CURSOR_MOVE {

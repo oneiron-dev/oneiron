@@ -237,6 +237,10 @@ pub mod outside {
     /// CHOICE[LOOP-role]: the role of `model.roles` our own agents' turns are bound to (`model-routing` names
     /// `chat` and `compaction`; the agent's definition does not name a role yet).
     pub const MODEL_ROLE: &str = "chat";
+    /// Talk's read verbs used to validate a room wake's turn and branch.
+    pub const TALK_READ_ROOM: Name = Name::new("talk.read.room");
+    pub const TALK_READ_TURN: Name = Name::new("talk.read.turn");
+    pub const TALK_READ_SPAN: Name = Name::new("talk.read.span");
     /// The two verbs a try's program reaches, forwarded as the agent's own acts.
     pub const NOTES_CREATE: Name = Name::new("notes.create");
     pub const TALK_TURN_POST: Name = Name::new("talk.turn.post");

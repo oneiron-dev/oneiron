@@ -4,6 +4,7 @@ pub mod carry;
 pub mod one_try;
 pub mod run;
 pub mod steps;
+pub(crate) mod talk;
 pub mod window;
 
 use crate::forms::*;

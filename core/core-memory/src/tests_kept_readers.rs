@@ -700,3 +700,172 @@ fn root_house_room_preserves_belongs_home_reads() {
         assert!(!given_to_the_owner_alone(&view, key));
     }
 }
+
+/// A pack's own Grant on the way of a person's act (`read_row_for_its_caller` and
+/// `plain_row_shown_to_with_packs`) judges room/thread roster membership against the proved
+/// non-pack caller while keeping the pack's own Grant reach and band ceiling enforced, and never
+/// opens access for an outsider, a `FromNow` pre-join turn, or a pack acting on its own.
+#[test]
+fn pack_on_way_reads_room_turn_and_derived_plain_row_only_for_admitted_caller() {
+    use crate::lineage::plain_row_shown_to_with_packs;
+    use crate::read::{read_row_acting_for_its_holder, read_row_for_its_caller};
+    use core_base::register::Name;
+    use core_rows::store::{KindDecl, ReaderRule, Shape, View};
+
+    let (store, mut handle) = Store::open_in_memory();
+    let ana = human("ana");
+    let room_place = place("room-pack-way");
+    let mut room = RoomRoster::make_at(room_place, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("room")
+        .roster;
+    let room_id = room.room();
+    room = room
+        .add(&ana, id("seat-full"), History::Full, None, Moment(2))
+        .expect("add full")
+        .roster;
+    let t_before = say_in(&mut handle, 5, Some(Within::Room(room_id)), room_place, "before join");
+    room = room
+        .add(&ana, id("seat-from-now"), History::FromNow, None, Moment(10))
+        .expect("add from_now")
+        .roster;
+    let t_after = say_in(&mut handle, 15, Some(Within::Room(room_id)), room_place, "after join");
+    // Sealed turn inside the room (band above pack's RESTRICTED ceiling).
+    let sealed_tag = format!("{:?}", Some(Within::Room(room_id)));
+    let sealed_conv = ConversationId::of(&[b"c", sealed_tag.as_bytes()]);
+    let t_sealed = turn_key(sealed_conv, TurnId::of(&[b"sealed"]));
+    let sealed_body = TurnBody {
+        conversation: sealed_conv,
+        session: SessionId::of(&[b"s"]),
+        author: id("ana"),
+        at: Moment(16),
+        follows: None,
+        thread: None,
+        text: "sealed".into(),
+        level: level::SEALED,
+        kept: Vec::new(),
+    };
+    apply(
+        &mut handle,
+        16,
+        Batch::new()
+            .expect(t_sealed.clone(), Expected::Absent)
+            .put(
+                Draft::in_form(t_sealed.clone(), TABLE_TURN, room_place, &sealed_body)
+                    .expect("enc"),
+            ),
+    );
+    apply(
+        &mut handle,
+        17,
+        Batch::new().put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, room_id),
+            KIND_ROOM_ROSTER,
+            room_place,
+            room.to_bytes(),
+        )),
+    );
+
+    // Derived plain row (like `dispatch.cursor` / `loop.step`) with `ReaderRule::ReadersOfSources`.
+    let plain_kind_name = Name::new("dispatch.cursor");
+    let plain_kind =
+        KindDecl::new(plain_kind_name.clone(), plain_kind_name.clone(), Shape::Table)
+            .read_by(ReaderRule::ReadersOfSources);
+    let plain_key = RowKey::by_id(plain_kind_name.clone(), id("cursor-after"));
+    let lin = crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(&t_after))
+        .expect("lineage");
+    apply(
+        &mut handle,
+        18,
+        Batch::new()
+            .put(Draft::new(plain_key.clone(), plain_kind_name, room_place, b"cur".to_vec()))
+            .put(crate::lineage::lineage_draft(&plain_key, room_place, &lin)),
+    );
+
+    let view = store.snapshot();
+    let pack = reader_scope(
+        id("dispatch-pack"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: Place::whole_world(world()),
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+    let seat_full = reader_scope(
+        id("seat-full"),
+        Moment(100),
+        Proved::Sights(&room.sights_of(&id("seat-full"))),
+    );
+    let seat_from_now = reader_scope(
+        id("seat-from-now"),
+        Moment(100),
+        Proved::Sights(&room.sights_of(&id("seat-from-now"))),
+    );
+    let outsider = reader_scope(
+        id("outsider"),
+        Moment(100),
+        Proved::Sights(&[Sight {
+            place: Place::whole_world(world()),
+            window: Window::ALWAYS,
+            floor: level::RESTRICTED,
+        }]),
+    );
+    let owner = reader_scope(id("owner"), Moment(100), Proved::Owner { worlds: &[world()] });
+
+    // Pack acting on behalf of admitted room members sees their visible turns.
+    assert!(read_row_for_its_caller(&view, &pack, &seat_full, &t_before).is_some());
+    assert!(read_row_for_its_caller(&view, &pack, &seat_full, &t_after).is_some());
+    assert!(read_row_for_its_caller(&view, &pack, &seat_from_now, &t_after).is_some());
+    assert!(read_row_for_its_caller(&view, &pack, &owner, &t_after).is_some());
+
+    // Pack STILL refuses pre-join turns, outsiders, sealed rows, and acting alone.
+    assert!(read_row_for_its_caller(&view, &pack, &seat_from_now, &t_before).is_none());
+    assert!(read_row_for_its_caller(&view, &pack, &outsider, &t_after).is_none());
+    assert!(read_row_for_its_caller(&view, &pack, &owner, &t_sealed).is_none());
+    assert!(read_row_by_one_reader(&view, &pack, &t_after).is_none());
+    assert!(read_row_acting_for_its_holder(&view, &pack, &t_after).is_none());
+
+    // Derived plain row with `ReadersOfSources` follows the same rule for `[caller, pack]`.
+    let plain_row = view.get(&plain_key).expect("plain row stands");
+    assert!(plain_row_shown_to_with_packs(
+        &view,
+        &plain_kind,
+        &plain_key,
+        &plain_row,
+        &[&seat_full, &pack],
+        &[false, true],
+    ));
+    assert!(plain_row_shown_to_with_packs(
+        &view,
+        &plain_kind,
+        &plain_key,
+        &plain_row,
+        &[&seat_from_now, &pack],
+        &[false, true],
+    ));
+    assert!(!plain_row_shown_to_with_packs(
+        &view,
+        &plain_kind,
+        &plain_key,
+        &plain_row,
+        &[&outsider, &pack],
+        &[false, true],
+    ));
+    assert!(!plain_row_shown_to_with_packs(
+        &view,
+        &plain_kind,
+        &plain_key,
+        &plain_row,
+        &[&pack],
+        &[true],
+    ));
+    // Outsider in audience (`packs[2] == false`) still blocks reading.
+    assert!(!plain_row_shown_to_with_packs(
+        &view,
+        &plain_kind,
+        &plain_key,
+        &plain_row,
+        &[&seat_full, &pack, &outsider],
+        &[false, true, false],
+    ));
+}

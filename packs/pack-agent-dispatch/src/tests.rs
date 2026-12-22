@@ -56,6 +56,9 @@ fn declaration_validates_and_matches_body_pin() {
         crate::outside::MODEL_ATTEMPT_FREE_UNKEPT,
         crate::outside::BOARD_FRAME_PEEK,
         crate::outside::RECALL_ASK,
+        crate::outside::TALK_READ_ROOM,
+        crate::outside::TALK_READ_TURN,
+        crate::outside::TALK_READ_SPAN,
         core_pack_api::decls::grant::powers::READ,
     ]
     .into_iter()
@@ -154,7 +157,12 @@ fn cursor_state_machine_enforces_single_use_fence_due_and_unknown() {
         kind: crate::outside::TASKS_FACT,
         row: RowKey::new(
             crate::outside::TASKS_FACT,
-            [task.to_stored().as_slice(), b"/", fact.to_stored().as_slice()].concat(),
+            [
+                task.to_stored().as_slice(),
+                b"/",
+                fact.to_stored().as_slice(),
+            ]
+            .concat(),
         ),
     };
     let wake = crate::wake_id(&agent, &cause);
@@ -806,5 +814,245 @@ mod hold_defect_unit_tests {
             )
             .unwrap_err();
         assert_eq!(err_next.word, words::OUTCOME_UNKNOWN);
+    }
+}
+
+mod room_wake_unit_tests {
+    use crate::body::advance::{
+        PrepareRoomParams, prepare_room_cursor, settle_room_cursor_ended,
+        settle_room_cursor_failed, settle_room_cursor_unknown,
+    };
+    use crate::forms::*;
+    use crate::room::{conversation_of, message_row_key, turn_row_key};
+    use crate::{holder_run_id, room_run_id, wake_id, words};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::conversation::TABLE_TURN;
+    use core_pack_api::rows::scope::{Moment, Place};
+    use core_pack_api::rows::store::RowKey;
+
+    #[test]
+    fn advance_request_wire_round_trip_and_disjoint_from_legacy_advance() {
+        let p = Purpose::new("dispatch.room.tests");
+        let task = Id::of(p, &[b"task"]);
+        let fact = Id::of(p, &[b"fact"]);
+        let room = Id::of(p, &[b"room"]);
+        let turn = Id::of(p, &[b"turn"]);
+
+        let cause = Cause {
+            kind: crate::outside::TASKS_FACT,
+            row: RowKey::new(
+                crate::outside::TASKS_FACT,
+                [
+                    task.to_stored().as_slice(),
+                    b"/",
+                    fact.to_stored().as_slice(),
+                ]
+                .concat(),
+            ),
+        };
+        let legacy = Advance {
+            cause: cause.clone(),
+            expected: 7,
+        };
+        let legacy_bytes = postcard::to_allocvec(&legacy).expect("legacy Advance encodes");
+        let req_task = AdvanceRequest::from(legacy.clone());
+        let req_task_bytes = postcard::to_allocvec(&req_task).expect("AdvanceRequest Task encodes");
+        assert_eq!(
+            legacy_bytes, req_task_bytes,
+            "Task AdvanceRequest must match legacy Advance postcard bytes bit-for-bit"
+        );
+        let decoded_task: AdvanceRequest =
+            postcard::from_bytes(&legacy_bytes).expect("legacy bytes decode as AdvanceRequest");
+        assert_eq!(decoded_task, req_task);
+
+        let req_room = AdvanceRequest {
+            wake: AdvanceWake::Room { room, turn },
+            expected: 3,
+        };
+        let req_room_bytes = postcard::to_allocvec(&req_room).expect("AdvanceRequest Room encodes");
+        assert_eq!(req_room_bytes[0], 0, "Room encoding starts with 0x00 tag");
+        assert!(
+            postcard::from_bytes::<Advance>(&req_room_bytes).is_err(),
+            "Room bytes must never decode as legacy Advance"
+        );
+        let decoded_room: AdvanceRequest =
+            postcard::from_bytes(&req_room_bytes).expect("Room bytes decode as AdvanceRequest");
+        assert_eq!(decoded_room, req_room);
+
+        let bad_tagged_task = postcard::to_allocvec(&(
+            "",
+            AdvanceWake::Task {
+                cause: cause.clone(),
+            },
+            7u64,
+        ))
+        .expect("raw tuple encodes");
+        assert!(
+            postcard::from_bytes::<AdvanceRequest>(&bad_tagged_task).is_err(),
+            "non-canonical tagged Task binary bytes must be rejected"
+        );
+    }
+
+    #[test]
+    fn room_run_id_binds_actor_place_room_turn_and_separates_from_holder_run_id() {
+        let p = Purpose::new("dispatch.room.id.tests");
+        let a1 = Id::of(p, &[b"a1"]);
+        let a2 = Id::of(p, &[b"a2"]);
+        let p1 = Place::whole_world(Id::of(p, &[b"w1"]));
+        let p2 = Place::whole_world(Id::of(p, &[b"w2"]));
+        let r1 = Id::of(p, &[b"r1"]);
+        let r2 = Id::of(p, &[b"r2"]);
+        let t1 = Id::of(p, &[b"t1"]);
+        let t2 = Id::of(p, &[b"t2"]);
+
+        let base = room_run_id(&a1, &p1, &r1, &t1);
+        assert_eq!(base, room_run_id(&a1, &p1, &r1, &t1));
+        assert_ne!(base, room_run_id(&a2, &p1, &r1, &t1));
+        assert_ne!(base, room_run_id(&a1, &p2, &r1, &t1));
+        assert_ne!(base, room_run_id(&a1, &p1, &r2, &t1));
+        assert_ne!(base, room_run_id(&a1, &p1, &r1, &t2));
+        assert_ne!(base, holder_run_id(&a1, &p1, &t1));
+        assert_ne!(base, holder_run_id(&a1, &p1, &r1));
+    }
+
+    #[test]
+    fn room_cursor_state_machine_enforces_single_use_identity_fence_and_terminal() {
+        let p = Purpose::new("dispatch.room.cursor.tests");
+        let agent = Id::of(p, &[b"agent"]);
+        let place = Place::whole_world(Id::of(p, &[b"world"]));
+        let room = Id::of(p, &[b"room"]);
+        let turn = Id::of(p, &[b"turn"]);
+        let msg0 = Id::of(p, &[b"msg0"]);
+        let msg1 = Id::of(p, &[b"msg1"]);
+        let t_key = turn_row_key(room, turn);
+        let sources = vec![
+            t_key.clone(),
+            message_row_key(room, turn, msg0),
+            message_row_key(room, turn, msg1),
+        ];
+        assert_eq!(t_key.key.len(), 66);
+        assert_eq!(sources[1].key.len(), 99);
+        assert_eq!(
+            &t_key.key[..33],
+            conversation_of(room).0.to_stored().as_slice()
+        );
+
+        let cause = Cause {
+            kind: TABLE_TURN,
+            row: t_key,
+        };
+        let wake = wake_id(&agent, &cause);
+        let run = room_run_id(&agent, &place, &room, &turn);
+
+        let params = |expected: u64, owner_act: Id| PrepareRoomParams {
+            run,
+            agent,
+            place,
+            wake,
+            cause: cause.clone(),
+            room,
+            turn,
+            sources: sources.clone(),
+            expected,
+            owner_act,
+        };
+
+        let act0 = Id::of(p, &[b"act0"]);
+        let act1 = Id::of(p, &[b"act1"]);
+
+        // Fresh start requires expected == 0.
+        assert_eq!(
+            prepare_room_cursor(None, &params(1, act0), Moment(1_000))
+                .unwrap_err()
+                .word,
+            words::EXPECTED_MISMATCH
+        );
+
+        let r0 = prepare_room_cursor(None, &params(0, act0), Moment(1_000)).expect("try 0");
+        assert_eq!(r0.landed, 0);
+        assert_eq!(r0.generation, 1);
+        assert_eq!(r0.sources, sources);
+
+        // Concurrent reservation refused.
+        assert_eq!(
+            prepare_room_cursor(Some(&r0), &params(0, act1), Moment(1_000))
+                .unwrap_err()
+                .word,
+            words::RUN_BUSY
+        );
+
+        // Settle try 0 -> Parked.
+        let idle = settle_room_cursor_ended(
+            &r0,
+            r0.generation,
+            act0,
+            SeatEnd::Parked {
+                after_ms: 50,
+                left: vec![9],
+            },
+            Moment(1_000),
+        )
+        .expect("settle 0");
+        assert_eq!(idle.landed, 1);
+
+        // Not due yet.
+        assert_eq!(
+            prepare_room_cursor(Some(&idle), &params(1, act1), Moment(1_020))
+                .unwrap_err()
+                .word,
+            words::NOT_DUE
+        );
+        // Replay expected 0 refused.
+        assert_eq!(
+            prepare_room_cursor(Some(&idle), &params(0, act1), Moment(1_050))
+                .unwrap_err()
+                .word,
+            words::EXPECTED_MISMATCH
+        );
+        // Changed turn / cause refused as identity mismatch.
+        let mut wrong_turn = params(1, act1);
+        wrong_turn.turn = Id::of(p, &[b"other-turn"]);
+        assert_eq!(
+            prepare_room_cursor(Some(&idle), &wrong_turn, Moment(1_050))
+                .unwrap_err()
+                .word,
+            words::UNREADABLE
+        );
+
+        // Due try 1 reserves and settles Ended.
+        let r1 = prepare_room_cursor(Some(&idle), &params(1, act1), Moment(1_050)).expect("try 1");
+        let term =
+            settle_room_cursor_ended(&r1, r1.generation, act1, SeatEnd::Ended, Moment(1_060))
+                .expect("settle 1");
+        assert_eq!(term.landed, 2);
+        assert_eq!(
+            prepare_room_cursor(
+                Some(&term),
+                &params(2, Id::of(p, &[b"act2"])),
+                Moment(2_000)
+            )
+            .unwrap_err()
+            .word,
+            words::RUN_ENDED
+        );
+
+        // Failed and unknown terminal states lock out further advances.
+        let failed =
+            settle_room_cursor_failed(&r1, r1.generation, act1, Name::new("loop.cause_not_shown"))
+                .expect("settle failed");
+        assert_eq!(
+            prepare_room_cursor(Some(&failed), &params(1, act1), Moment(2_000))
+                .unwrap_err()
+                .word,
+            words::RUN_ENDED
+        );
+        let unknown = settle_room_cursor_unknown(&r1, r1.generation, act1).expect("settle unknown");
+        assert_eq!(
+            prepare_room_cursor(Some(&unknown), &params(1, act1), Moment(2_000))
+                .unwrap_err()
+                .word,
+            words::OUTCOME_UNKNOWN
+        );
     }
 }
