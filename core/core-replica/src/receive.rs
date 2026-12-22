@@ -705,6 +705,22 @@ fn take_companions(view: &dyn View, mut taken: Taken, c: &CarriedRow, kind: Opti
         };
         changed |= taken.carried.len() + taken.batch.wants.len() != before;
     }
+    // An arriving row that replaces a held row with an open kind and no `readers` field
+    // (opened on its peer by the Gate's open-held-row move) carries no holders list beside it:
+    // drop any stale holders row standing here so both machines converge and reindex as shared.
+    let hkey = core_memory::holders_key(&c.key);
+    if standing == Stands::Arriving
+        && kind.is_some_and(|k| k.readers != ReaderRule::Holders)
+        && c.row.readers.is_none()
+        && !c.with.iter().any(|(k, _)| *k == hkey)
+        && let Some(stale) = view.get(&hkey)
+    {
+        taken.batch = taken
+            .batch
+            .expect(hkey.clone(), Expected::Version(stale.version()))
+            .delete(hkey);
+        changed = true;
+    }
     Ok((taken, changed))
 }
 

@@ -522,7 +522,7 @@ pub(crate) fn document_edits(view: &dyn View, entity: EntityId) -> Vec<(RowKey, 
 /// Every row of an entity's document, the edits of the old door, the text operations (need G37) and the layout
 /// operations (need G48), with its key: what a rule of the document judges one by one (one row not shown withholds the
 /// document).
-pub(crate) fn document_rows(view: &dyn View, entity: EntityId) -> Vec<(RowKey, Row)> {
+pub fn document_rows(view: &dyn View, entity: EntityId) -> Vec<(RowKey, Row)> {
     let operation = |key: &RowKey| crate::text_ops::op_of_key(key).is_some() || crate::layout_ops::layout_op_of_key(key).is_some();
     view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())
         .into_iter()

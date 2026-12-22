@@ -59,6 +59,13 @@ pub const READ_ERASE: Name = Name::new("memory.read_erase");
 /// a pack declares with a parent field ([`PickedRow`]); a row of any other kind goes as by those two verbs.
 pub const DELETE_PICKED: Name = Name::new("memory.delete_picked");
 pub const ERASE_PICKED: Name = Name::new("memory.erase_picked");
+/// The Gate's move to open a held row (`ReaderRule::Holders` / `memory.holders`): clears its
+/// `readers` field, deletes its `memory.holders` row, updates its kind where a pack has an open
+/// pair, inserts its entries into the shared indexes, and preserves the original writer's stamp.
+/// Callable by whoever reads the held row today (its holders and the Owner).
+pub const OPEN_HELD: Name = Name::new("memory.open_held");
+const F_OPEN_HELD_ASK: Name = Name::new("memory.open_held_ask");
+const F_OPEN_HELD_DONE: Name = Name::new("memory.open_held_done");
 
 // The names of the forms.
 const F_NEW_RECORD: Name = Name::new("memory.new_record");
@@ -179,11 +186,77 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             decl: owner_access_decl(),
             run: owner_access,
         },
+        CoreVerb {
+            decl: open_held_decl(),
+            run: open_held,
+        },
     ]
 }
 
 fn owner_access_decl() -> VerbDecl {
     read(OWNER_ACCESS, F_OWNER_ACCESS_ASK, F_OWNER_ACCESS_RECORDS)
+}
+
+/// Optional entity-field filter for `memory.open_held`: open only when `EntityBody.fields[field]`
+/// equals one of `values`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldMatch {
+    pub field: String,
+    pub values: Vec<String>,
+}
+
+/// Input for `memory.open_held`: the Gate's own move that opens a held row into a shared row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenHeldArgs {
+    pub key: RowKey,
+    /// When the row's current kind declares `ReaderRule::Holders`, the open kind in the same
+    /// table, shape, and pack that it becomes (e.g. `notes.private_note` -> `notes.note`).
+    #[serde(default)]
+    pub open_kind: Option<Name>,
+    /// Optional `EntityBody.fields` key to drop when its value is `"writer_only"`, so a note
+    /// locked at birth follows its kind's level.
+    #[serde(default)]
+    pub clear_writer_only_field: Option<String>,
+    /// Optional guard: open only when the row's lineage carries this `Source` (e.g. `Imported`);
+    /// otherwise leave untouched (`opened: false`).
+    #[serde(default)]
+    pub only_if_source: Option<Source>,
+    /// Optional guard: for an entity row, open only when `EntityBody.fields[field]` is in
+    /// `values`; otherwise leave untouched (`opened: false`).
+    #[serde(default)]
+    pub only_if_field_in: Option<FieldMatch>,
+}
+
+/// Output of `memory.open_held`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenHeldDone {
+    pub key: RowKey,
+    /// True when this call opened the row; false when it was already open or skipped by a guard.
+    pub opened: bool,
+}
+
+pub fn open_held_decl() -> VerbDecl {
+    write(
+        OPEN_HELD,
+        F_OPEN_HELD_ASK,
+        F_OPEN_HELD_DONE,
+        classes::REVERSIBLE_WORK,
+        Undo::Unstated,
+        powers::SHARE_OWN,
+    )
+}
+
+fn open_held(
+    _cx: &ActContext,
+    _view: &dyn View,
+    _input: &[u8],
+    _facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    Err(crate::core_body::part_b::needs_handle(
+        &OPEN_HELD,
+        "a whole view and the Gate's own commit move for opening a held row",
+        "core_gate::commit::open_held",
+    ))
 }
 
 /// `memory.owner_access` (PERSONBAND-OWNER-READ: "they can see the access log if they want to"): the records of the
@@ -2789,4 +2862,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // One row (`Some`) or every row (`None`).
     w.form::<Option<RowKey>>(F_OWNER_ACCESS_ASK);
     w.form::<Vec<core_rows::memory::OwnerAccess>>(F_OWNER_ACCESS_RECORDS);
+    w.form::<OpenHeldArgs>(F_OPEN_HELD_ASK);
+    w.form::<OpenHeldDone>(F_OPEN_HELD_DONE);
 }

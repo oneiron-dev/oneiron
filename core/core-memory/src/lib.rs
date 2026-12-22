@@ -115,9 +115,10 @@ pub use erase_steps::{
 };
 pub use goes_with::{KIND_GOES_WITH, TABLE_GOES_WITH, bind_goes_with, goes_with_erase_of};
 pub use holders::{
-    held_from, held_rows_carried_by, holders_key, holders_of, holders_without, is_held,
-    owner_access_key, owner_access_of, owner_access_step, owner_act_of_step, row_named_by,
-    row_of_holders_key, rows_with_holders, shown_ignoring_archive,
+    birth_source_of, has_other_held_dependency, held_from, held_rows_carried_by, holders_key,
+    holders_of, holders_without, is_held, may_open_held, owner_access_key, owner_access_of,
+    owner_access_step, owner_act_of_step, readers_only_named, row_named_by, row_of_holders_key,
+    rows_with_holders, shown_ignoring_archive,
 };
 pub use indexing::{enters_shared_index, index_arrived, index_arrived_many};
 pub use keys::{
@@ -142,10 +143,10 @@ pub use marks::{
 pub use moves::{
     AdmitsImport, DeleteCause, DocumentChange, NewClaim, NewEdge, NewEntity, NewRecord, WayIn,
     accept_claim, admit_way_in, archive, close_erase_case, confirm_erase, delete, delete_with,
-    document_text, drop_by_retention, edit_document, edit_text, erase_begin, erase_taken,
-    erase_taken_with, fork_and_edit, fork_document, import_document, purge, put_edge, put_entity,
-    put_record, redact, reject_claim, restore, set_edge_weight, state_claim, supersede_claim,
-    sweep_done, withdraw_claim,
+    document_rows, document_text, drop_by_retention, edit_document, edit_text, erase_begin,
+    erase_taken, erase_taken_with, fork_and_edit, fork_document, import_document, purge, put_edge,
+    put_entity, put_record, redact, reject_claim, restore, set_edge_weight, state_claim,
+    supersede_claim, sweep_done, withdraw_claim,
 };
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use read::{

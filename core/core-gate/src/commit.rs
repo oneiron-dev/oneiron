@@ -56,6 +56,9 @@
 mod call_key;
 mod check;
 mod hook;
+mod open_held;
+#[cfg(test)]
+mod open_held_tests;
 mod read_wait;
 mod receipt;
 #[cfg(test)]
@@ -73,6 +76,7 @@ pub(crate) use call_key::{request_digest, same_request};
 #[allow(unused_imports)]
 pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_kept_rows_over, check_side_rows_over};
+pub(crate) use open_held::plan_open_held;
 
 /// A body's batch names no row's readers: the Gate alone sets them (the served floor, run 1; from run 2 the commit sets
 /// them for every put). Refused by its own word, naming the key, for a pack's body and a core body alike. The core's own

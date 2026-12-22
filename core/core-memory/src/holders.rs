@@ -12,7 +12,7 @@ use core_base::register::Name;
 use core_rows::memory::{Holder, Holders, KIND_HOLDERS, KIND_OWNER_ACCESS, OwnerAccess, OwnerAct, TABLE_HOLDERS, TABLE_OWNER_ACCESS};
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, Expected, KindDecl, ReaderRule, Row, RowKey, View, Want};
-use core_scope::ScopeValue;
+use core_scope::{ScopeValue, ScopeValueRules};
 use core_scope::reader::Asked;
 
 /// The key of a row's holders row: the row's own key under [`TABLE_HOLDERS`], as its lineage row is keyed.
@@ -125,6 +125,87 @@ pub fn rows_with_holders(view: &dyn View) -> Vec<RowKey> {
 /// write on a held row asks of its caller (a holder, or the Owner through `core_scope::reader::owner_access`).
 pub fn shown_ignoring_archive(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
     crate::read_row_ignoring_archive(view, own, key).is_some() || crate::read_row_by_one_reader(view, own, key).is_some()
+}
+
+/// True when `own` (one reader's own value) may open the row at `key`: whoever reads a held row
+/// today, its holders and the Owner (never a non-holder non-Owner, and never a side row, a
+/// document row, an index row, or a deleted or erased row).
+pub fn may_open_held(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
+    if crate::shapes::is_content_table(&key.table)
+        && key.table != crate::shapes::TABLE_DOCUMENT
+    {
+        return shown_ignoring_archive(view, own, key);
+    }
+    let Some(row) = view.get(key) else {
+        return false;
+    };
+    if view.kind_of(&row.kind) != Some(ReaderRule::Holders) {
+        return false;
+    }
+    if !crate::read::readers_field_admits(view, own, &row) {
+        return false;
+    }
+    let named = holders_of(view, key).is_some_and(|h| h.names_person(own.reader));
+    let owner = core_scope::reader::owner_access(own, &row.place, row.stamp.when);
+    (named || owner) && own.admits(&row.place, row.stamp.when, level::PUBLIC)
+}
+
+/// True when `key` depends on ANOTHER row (a claim's subject entity, or a source in its
+/// lineage) that is still held or carries a `readers` field. Opening `key` alone would expose
+/// words carried from that still-held row.
+pub fn has_other_held_dependency(view: &dyn View, key: &RowKey) -> bool {
+    let subject =
+        core_rows::memory::claim_of_key(key).map(|(entity, _)| crate::entity_key(entity));
+    let sources: Vec<RowKey> = match crate::lineage::lineage_held(view, key) {
+        Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
+        Held::Ground => Vec::new(),
+        Held::Unreadable => return true,
+    };
+    subject.into_iter().chain(sources).filter(|on| on != key).any(|on| {
+        is_held(view, &on) || view.get(&on).is_some_and(|row| row.readers.is_some())
+    })
+}
+
+/// True when `row.readers` carries no term narrower than a named-holders lock (`None`, or only
+/// `Term::Named` terms): opening a held row clears named-holder locks alone and never strips a
+/// room or thread roster, band, or later term.
+pub fn readers_only_named(row: &Row) -> bool {
+    row.readers.as_ref().is_none_or(|readers| {
+        readers
+            .terms()
+            .iter()
+            .all(|term| matches!(term, core_rows::readers::Term::Named(_)))
+    })
+}
+
+/// The `Source` recorded at a row's birth: on a `RecordBody` or `ClaimBody` directly, or on the
+/// earliest `memory.document` row (`OpRow`, `LayoutOpRow`, or `DocumentEdit`) of an entity with a
+/// document. `None` when the row carries no source.
+pub fn birth_source_of(view: &dyn View, key: &RowKey) -> Option<core_rows::memory::Source> {
+    use crate::shapes::{ClaimBody, DocumentEdit, RecordBody, TABLE_CLAIM, TABLE_RECORD};
+    use core_rows::memory::TABLE_ENTITY;
+    let row = view.get(key)?;
+    if key.table == TABLE_RECORD {
+        return row.body::<RecordBody>().map(|b| b.source);
+    }
+    if key.table == TABLE_CLAIM {
+        return row.body::<ClaimBody>().map(|b| b.source);
+    }
+    if key.table == TABLE_ENTITY {
+        let id = core_rows::memory::EntityId(Id::from_stored(&key.key)?);
+        let docs = crate::moves::document_rows(view, id);
+        let (first_key, first) = docs.iter().min_by_key(|(k, r)| (r.stamp.when, &k.key))?;
+        if crate::text_ops::op_of_key(first_key).is_some() {
+            return first.body::<crate::text_ops::OpRow>().map(|b| b.source);
+        }
+        if crate::layout_ops::layout_op_of_key(first_key).is_some() {
+            return first.body::<crate::layout_ops::LayoutOpRow>().map(|b| b.source);
+        }
+        if crate::keys::document_key_parts(first_key).is_some() {
+            return first.body::<DocumentEdit>().map(|b| b.source);
+        }
+    }
+    None
 }
 
 /// True when the row at `key`, or the held row it is a side row or a document row of ([`row_named_by`]), is HELD

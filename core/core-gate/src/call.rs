@@ -2885,6 +2885,9 @@ pub(crate) struct BodyOut {
     /// hand-over); joined to the act's commit apart from the body's batch, so the check of a body's rows does not
     /// read them as the body's own.
     bound: Batch,
+    /// Pre-stamped ops produced by the Gate's own move (e.g. `memory.open_held`), joined into
+    /// `CommitPlan.arrived` apart from `batch` so body-batch invariants remain untouched.
+    gate_ops: Vec<core_rows::store::Op>,
     shown: Vec<core_scope::audience::Shown>,
     /// What the view proved of the rows it served and of every source of their words (SC26): the
     /// audience is bound over this, and an unproved source binds the answer for nobody.
@@ -2934,6 +2937,96 @@ enum Ran {
     /// The body cannot finish before the held inner act is decided (`Answer::waits_on`).
     /// With the seed of the random bytes its body drew, kept with the waiting act.
     WaitsOn(HeldId, [u8; 32], Option<waiting::Awaited>),
+}
+
+/// The Gate's own step for `memory.open_held`: validates the input frame and any active run cut,
+/// plans the move through [`commit::plan_open_held`], and returns pre-stamped ops in `gate_ops`
+/// beside atomic expectations, `memory.holders` deletion, and shared index upkeep in `bound`.
+fn open_held_step(
+    gate: &Gate,
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    times: Times,
+) -> Result<BodyOut, Refusal> {
+    let frame = core_pack_api::read_input(&judged.verb, &judged.input.place, &f.input)?;
+    let args: crate::core_body::part_a::memory::OpenHeldArgs =
+        postcard::from_bytes(&frame.args).map_err(|_| {
+            Refusal::new(
+                crate::core_body::part_a::words::INPUT_UNREADABLE,
+                "the arguments of memory.open_held do not decode",
+            )
+        })?;
+    if run_cut::spawn::is_blind_submitted(f.call) {
+        return Err(Refusal::new(
+            core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+            "a bound seat fill writes no rows",
+        ));
+    }
+    if let Some(active) = run_cut::cut_for(read, f)? {
+        if active.is_dispatch_seat_fill(f) {
+            return Err(Refusal::new(
+                core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
+                "a bound seat fill writes no rows",
+            ));
+        }
+        if let Some(row) = read.snapshot.get(&args.key) {
+            let probe = Batch::new().put(core_rows::store::Draft::new(
+                args.key.clone(),
+                row.kind,
+                row.place,
+                Vec::new(),
+            ));
+            run_cut::check_body_writes(read, f, &probe)?;
+        }
+    }
+    let caller = judged.readers.first().ok_or_else(|| {
+        Refusal::new(
+            crate::core_body::part_a::words::ACTOR_NOT_A_PERSON,
+            "only a person (a holder or the Owner) may open a held row",
+        )
+    })?;
+    let caller_is_person = judged.actor.holder().person_id().is_some();
+    let next_basis = commit::basis_of_next(gate, &f.call, ReceiptEnd::Applied);
+    let plan = commit::plan_open_held(
+        &read.snapshot,
+        &read.tables.kinds,
+        read.machine,
+        next_basis,
+        times.recording,
+        judged.input.place,
+        caller,
+        caller_is_person,
+        &args,
+    )?;
+    let output = plan.output();
+    Ok(BodyOut {
+        output,
+        exact_grants: None,
+        batch: Batch::new(),
+        acts: Vec::new(),
+        outside: Vec::new(),
+        bound: plan.bound,
+        gate_ops: plan.gate_ops,
+        shown: Vec::new(),
+        sources: core_scope::reader::Sources::Proved(Vec::new()),
+        served: Vec::new(),
+        read_inside: Vec::new(),
+        asked: Vec::new(),
+        after: hands::After::Nothing,
+        staged: Default::default(),
+        read_bytes: false,
+        arms: Vec::new(),
+        work: Vec::new(),
+        work_about: Vec::new(),
+        next: Default::default(),
+        made: Default::default(),
+        ends_in: None,
+        named: Default::default(),
+        paid: Default::default(),
+        floor: None,
+        owner_access: None,
+    })
 }
 
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
@@ -2993,6 +3086,9 @@ fn run_body_with_input(
         VerbBody::Core(body) => {
             if *verb == crate::core_body::part_b::checkin::ANSWER {
                 crate::budget::check_reply(&read, &cx, &f.input)?;
+            }
+            if *verb == crate::core_body::part_a::memory::OPEN_HELD {
+                return Ok(Ran::Answered(open_held_step(gate, &read, judged, f, times)?));
             }
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
                 let mut out = hands::run(gate, route, *body, &read, judged, f, times)?;
@@ -3099,6 +3195,7 @@ fn run_body_with_input(
                 acts,
                 outside: Vec::new(),
                 bound: Batch::new(),
+                gate_ops: Vec::new(),
                 shown: view.shown(),
                 sources: view.sources(),
                 served: view.served(),
@@ -3379,6 +3476,7 @@ fn run_body_with_input(
                 acts: Vec::new(),
                 outside,
                 bound,
+                gate_ops: Vec::new(),
                 shown: view.shown(),
                 sources: InnerRead::joined(view.sources(), &inside),
                 served: view.served(),
@@ -4470,7 +4568,7 @@ fn write(
     let keep_answer = keeps.then(|| output.clone());
     let after = out.after;
     // Need G2: the told marks of the stretch, the marks of the entry's own writes and the cursor's move, in this commit.
-    let mut arrived = Vec::new();
+    let mut arrived = out.gate_ops;
     if let (Some(told), Some(own)) = (&f.heard, own_heard) {
         let basis = commit::basis_of_next(gate, &f.call, end);
         batch = batch.and(told.marks.clone()).and(heard::own_writes(
@@ -4481,7 +4579,7 @@ fn write(
             &told.marks,
             basis,
         ));
-        arrived = told.acknowledge.clone();
+        arrived.extend(told.acknowledge.clone());
     }
     let plan = CommitPlan {
         header,

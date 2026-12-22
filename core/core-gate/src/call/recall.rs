@@ -210,6 +210,7 @@ fn lookup(
         acts: Vec::new(),
         outside: Vec::new(),
         bound: Batch::new(),
+        gate_ops: Vec::new(),
         shown: view.shown(),
         sources: view.sources(),
         served: view.served(),
