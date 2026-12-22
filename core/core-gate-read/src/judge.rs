@@ -46,7 +46,7 @@ use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge
 use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force, judge_payer, line_of_place, needs_hold, read_line};
 use core_machine::{AgentReach, MachineId, agent_reach};
 use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
-use core_people::person::SET_OWN_FACE;
+use core_people::person::{RENAME, SET_OWN_FACE};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
 use core_base::register::{Name, Refusal};
@@ -67,6 +67,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod proposal;
 mod proposal_grant;
+mod rename;
 
 /// The words a refusal of this module can end in (joined into `crate::words::words()` at the merge).
 pub mod words {
@@ -499,6 +500,9 @@ pub fn judge_power_of_call(read: &ReadState, verb: &VerbDecl, actor: &ProvedActo
             Refusal::new(core_grant::words::MISSING_POWER, "people.set_own_face is only for an in-vault person acting directly for themself")
         })?;
         return own_grant_given_up(read, verb, holder, &input.place);
+    }
+    if verb.name == RENAME {
+        return rename::judge_call(read, verb, actor, for_whom, input);
     }
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
@@ -2277,8 +2281,10 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     }
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
-    // A face write can never fall back to Grants, even if the recorded power is inconsistent.
-    let allowed = if judged.verb.name == SET_OWN_FACE || stands_on_its_holder(&judged.power) {
+    // A face or rename write can never fall back to Grants, even if the power is inconsistent.
+    let allowed = if judged.verb.name == RENAME {
+        rename::recheck_at_write(read, judged, &role_table, &chain, &ended)?
+    } else if judged.verb.name == SET_OWN_FACE || stands_on_its_holder(&judged.power) {
         recheck_holder_itself(read, judged, &ended)?
     } else {
         let verdict = judge_all(

@@ -45,7 +45,7 @@ pub const CANCEL_WAY_BACK: Name = Name::new("people.cancel_way_back");
 pub const READ: Name = Name::new("people.read");
 /// The caller's own person, as the Gate proved it for this call (`read_own_person`).
 pub const READ_OWN: Name = Name::new("people.read_own");
-pub use core_people::person::SET_OWN_FACE;
+pub use core_people::person::{RENAME, RenameArgs, SET_OWN_FACE};
 
 /// The recovery wait when no Setting is handed in: 24 hours, the identity hub's default.
 // TRIAL[verbs-b-4]: no notion declares the owner Setting of the recovery wait (0, 1 h, 24 h, 72 h) that `start_way_back_by_sign_in` is handed; read from `people.recovery_wait_ms` when the Gate hands it, else 24 h.
@@ -151,7 +151,7 @@ pub struct SetOwnFaceArgs {
     pub face: Option<u32>,
 }
 
-/// `people.read`: who is in, with their kind, label, known inviter and optional face.
+/// `people.read`: who is in, with kind, label, known inviter, optional face and former names.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WhoIsIn {
     pub people: Vec<(PersonId, PersonKind)>,
@@ -161,6 +161,15 @@ pub struct WhoIsIn {
     pub brought_by: Vec<(PersonId, PersonId)>,
     #[serde(default)]
     pub faces: Vec<(PersonId, u32)>,
+    #[serde(default)]
+    pub aliases: Vec<(PersonId, String)>,
+}
+
+impl WhoIsIn {
+    /// Finds a name across current labels and former aliases by distinct person id.
+    pub fn find_name(&self, name: &str) -> core_people::person::NameMatch {
+        core_people::person::find_in_pairs(name, &self.labels, &self.aliases)
+    }
 }
 
 // --- Declarations -----------------------------------------------------------------------------
@@ -225,6 +234,19 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: write(SET_OWN_FACE, "people.set_own_face_args", "people.nothing", classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_OWN_FACE }, &roster, &[], SET_OWN_FACE),
             run: set_own_face,
+        },
+        CoreVerb {
+            decl: write(
+                RENAME,
+                "people.rename_args",
+                "people.nothing",
+                classes::REVERSIBLE_WORK,
+                Undo::ByVerb { verb: RENAME },
+                &roster,
+                &[],
+                RENAME,
+            ),
+            run: rename,
         },
     ]
 }
@@ -530,6 +552,38 @@ fn set_own_face(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
 
+fn rename(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: RenameArgs = args(&RENAME, input)?;
+    let me = person_of(cx)?;
+    if cx.actor != cx.for_whom || facts.called_by.is_some() {
+        return Err(Refusal::new(
+            words::ACTOR_NOT_A_PERSON,
+            "people.rename is only for a person acting directly",
+        ));
+    }
+    if a.person != me
+        && (facts.owner_access() != core_decls::grant::OwnerAccess::Direct
+            || !core_grant::is_owner(me, &facts.folded.grant, &facts.folded.people))
+    {
+        return Err(Refusal::new(
+            words::OWNERS_ONLY,
+            "only an Owner may rename another person",
+        ));
+    }
+    let batch =
+        core_people::person::rename(view, &facts.folded.people, a.person, &a.label, cx.place)?;
+    Ok(CoreAnswer {
+        output: Vec::new(),
+        batch,
+        acts: Vec::new(),
+    })
+}
+
 fn read_who_is_in(
     _cx: &ActContext,
     view: &dyn View,
@@ -541,13 +595,21 @@ fn read_who_is_in(
         part.everyone_in().into_iter().filter_map(|p| part.kind(&p).map(|k| (p, k))).collect();
     let mut labels = Vec::with_capacity(people.len());
     let mut faces = Vec::new();
+    let mut aliases = Vec::new();
     for (p, _) in &people {
-        let row = core_people::person::read_person(view, p);
-        if let Some(face) = row.as_ref().and_then(|row| row.face) {
-            faces.push((*p, face));
+        if let Some((row, former)) = core_people::person::read_person_with_aliases(view, p) {
+            if let Some(face) = row.face {
+                faces.push((*p, face));
+            }
+            labels.push((*p, row.label));
+            for alias in former {
+                aliases.push((*p, alias));
+            }
+        } else {
+            labels.push((*p, String::new()));
         }
-        labels.push((*p, row.map(|row| row.label).unwrap_or_default()));
     }
+    aliases.sort();
     let brought_by = people
         .iter()
         .filter_map(|(p, _)| part.brought_by(p).map(|by| (*p, by)))
@@ -557,6 +619,7 @@ fn read_who_is_in(
         labels,
         brought_by,
         faces,
+        aliases,
     };
     Ok(CoreAnswer {
         output: output(&answer),
@@ -788,4 +851,5 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<HoldArgs>(Name::new("people.hold_args"));
     w.form::<WhoIsIn>(Name::new("people.who_is_in"));
     w.form::<SetOwnFaceArgs>(Name::new("people.set_own_face_args"));
+    w.form::<RenameArgs>(Name::new("people.rename_args"));
 }

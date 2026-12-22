@@ -15,6 +15,11 @@ use core_base::register::{Life, Name, Refusal, Row as LifeRow};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Expected, KindDecl, OverLive, RowKey, Shape, View};
 
+pub mod names;
+pub use names::{
+    NameMatch, RENAME, RenameArgs, aliases_of, find_in_pairs, find_in_view, read_aliases, rename,
+};
+
 /// The declared kind of a person's entity row.
 pub const KIND_PERSON: Name = Name::new("people.person");
 /// A person sets or clears their own face number.
@@ -176,22 +181,61 @@ pub fn read_person(view: &dyn View, person: &PersonId) -> Option<PersonRow> {
     PersonRow::from_body(*person, &body)
 }
 
-/// Change just the face at the row's stored place. Keep the original body, including any
-/// proof binding in a vault with no root, rather than rebuilding it from `PersonRow`.
-pub fn set_face(view: &dyn View, part: &PeoplePart, person: PersonId, face: Option<u32>, _place: Place) -> Result<Batch, Refusal> {
-    if !part.is_in(&person) {
-        return Err(Refusal::new(words::PERSON_NOT_IN, "only a person who is in may set their own face"));
-    }
+/// Reads a person's row together with their distinct former spellings from the stored entity.
+pub fn read_person_with_aliases(
+    view: &dyn View,
+    person: &PersonId,
+) -> Option<(PersonRow, Vec<String>)> {
+    let (_, body) = read_entity(view, &entity_of(person))?;
+    let row = PersonRow::from_body(*person, &body)?;
+    Some((row, names::aliases_of(&body)))
+}
+
+/// Update a person's stored entity row in place over its read version and stored place,
+/// preserving every unrelated field (face, former-name aliases, and unrooted proof bindings).
+pub(crate) fn update_person_body(
+    view: &dyn View,
+    person: PersonId,
+    mutate: impl FnOnce(&mut EntityBody) -> Result<(), Refusal>,
+) -> Result<Batch, Refusal> {
     let key = row_key(&person);
     let (found, mut body) = read_entity(view, &entity_of(&person))
         .filter(|(_, body)| PersonRow::from_body(person, body).is_some())
-        .ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row is missing or does not read"))?;
-    if let Some(n) = face {
-        body.fields.insert(FIELD_FACE.to_string(), n.to_string());
-    } else {
-        body.fields.remove(FIELD_FACE);
+        .ok_or_else(|| {
+            Refusal::new(
+                words::ROW_MISSING,
+                "the person's row is missing or does not read",
+            )
+        })?;
+    mutate(&mut body)?;
+    Ok(Batch::new()
+        .expect(key, Expected::Version(found.version()))
+        .put(entity_draft(entity_of(&person), found.place, &body)))
+}
+
+/// Change just the face at the row's stored place. Keep the original body, including any
+/// proof binding in a vault with no root, rather than rebuilding it from `PersonRow`.
+pub fn set_face(
+    view: &dyn View,
+    part: &PeoplePart,
+    person: PersonId,
+    face: Option<u32>,
+    _place: Place,
+) -> Result<Batch, Refusal> {
+    if !part.is_in(&person) {
+        return Err(Refusal::new(
+            words::PERSON_NOT_IN,
+            "only a person who is in may set their own face",
+        ));
     }
-    Ok(Batch::new().expect(key, Expected::Version(found.version())).put(entity_draft(entity_of(&person), found.place, &body)))
+    update_person_body(view, person, |body| {
+        if let Some(n) = face {
+            body.fields.insert(FIELD_FACE.to_string(), n.to_string());
+        } else {
+            body.fields.remove(FIELD_FACE);
+        }
+        Ok(())
+    })
 }
 
 /// The first commit's share of People, the same in all three starts (step 2, 4.5): the first
@@ -301,12 +345,22 @@ pub fn let_back_in(view: &dyn View, part: &PeoplePart, person: PersonId, place: 
 }
 
 /// The person's row on this machine, rewritten with `standing`, over the version read.
-fn standing_rewritten(view: &dyn View, person: &PersonId, standing: Standing, place: Place) -> Result<Batch, Refusal> {
-    let key = row_key(person);
-    let found = view.get(&key).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row is not on this machine"))?;
-    let mut row = read_person(view, person).ok_or_else(|| Refusal::new(words::ROW_MISSING, "the person's row does not read"))?;
-    row.standing = standing;
-    Ok(Batch::new().expect(key, Expected::Version(found.version())).put(person_draft(&row, place)))
+/// Preserves unrelated fields (face, aliases, and unrooted proof bindings) in place.
+fn standing_rewritten(
+    view: &dyn View,
+    person: &PersonId,
+    standing: Standing,
+    _place: Place,
+) -> Result<Batch, Refusal> {
+    let value = match standing {
+        Standing::In => "in",
+        Standing::Out => "out",
+    };
+    update_person_body(view, *person, |body| {
+        body.fields
+            .insert(FIELD_STANDING.to_string(), value.to_string());
+        Ok(())
+    })
 }
 
 /// The rows the rooting commit turns into acts (step 2, 4.5: "the rooting install signs one
