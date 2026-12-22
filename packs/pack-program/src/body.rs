@@ -8,8 +8,8 @@ use crate::forms::{
 };
 use crate::{
     AFTER_FAILED, BUILD_RED, GRADE_RED, GUARD_RED, HOST, LAND_SCRIPT, LAND_SENT_ROW, LANDING_ROW,
-    METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, RUN_ROW, SCAN_HIT, SENT_ROW, keys, tasks,
-    verbs, words,
+    METHOD, PATH, PORT, PORT_LAND, PORT_RUN, RECEIPT_ROW, REQUIRED_UNMET, RUN_ROW, SCAN_HIT,
+    SENT_ROW, keys, tasks, verbs, words,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -38,7 +38,8 @@ fn raw_args(input: &[u8]) -> Result<Vec<u8>, Refusal> {
 
 fn args<T: serde::de::DeserializeOwned>(input: &[u8]) -> Result<T, Refusal> {
     let bad = |what: &str| Refusal::new(words::INPUT_UNREADABLE, what.to_string());
-    postcard::from_bytes(&raw_args(input)?).map_err(|_| bad("the arguments are not the verb's form"))
+    postcard::from_bytes(&raw_args(input)?)
+        .map_err(|_| bad("the arguments are not the verb's form"))
 }
 
 pub(crate) fn out<T: serde::Serialize>(value: &T) -> Vec<u8> {
@@ -243,6 +244,15 @@ pub fn landing_told(landing: &mut LandingSeen, ended: &ProcessAnswer) {
             landing.scan = Some(
                 "ran before the push: the scan the Owner set hit; nothing was pushed".to_string(),
             );
+        }
+        // THE DECLARED LIST IS NOT ANSWERED (row lane-land-only-on-matching-proof): each step by its name and why it
+        // does not stand; nothing published, the row stays handed in until fresh evidence from outside is there
+        "held" => {
+            landing.state = LandState::HandedIn;
+            landing.why = Some(format!(
+                "{REQUIRED_UNMET}: {}; nothing was pushed",
+                rest.trim()
+            ));
         }
         "handed-back" => {
             landing.state = LandState::HandedBack;
@@ -604,7 +614,8 @@ impl ProgramBody {
                 let Ok((expected, [])) = postcard::take_from_bytes(guard) else {
                     return Err(bad());
                 };
-                let (claim, delta) = crate::hand_ins::compare(cx, view, core, &asked.work, expected)?;
+                let (claim, delta) =
+                    crate::hand_ins::compare(cx, view, core, &asked.work, expected)?;
                 let attempt = claim.attempt;
                 (Some(claim), Some(attempt), false, Some(delta))
             }
@@ -652,7 +663,15 @@ impl ProgramBody {
                 ))
         };
         let plain = claim.is_none();
-        match crate::hand_ins::accept(cx, view, claim, delta, owners_open, landing.clone(), make_batch()) {
+        match crate::hand_ins::accept(
+            cx,
+            view,
+            claim,
+            delta,
+            owners_open,
+            landing.clone(),
+            make_batch(),
+        ) {
             Ok(answer) => Ok(answer),
             Err(refusal) if plain && !owners_open && refusal.word == words::NOT_THE_HOLDER => {
                 if core.called_by_a_body() {
@@ -730,9 +749,14 @@ impl ProgramBody {
         let taken = Self::passed_receipt(view, &landing, core, required.as_ref())?;
         let receipt = taken.receipt.clone();
         let sent_accepted = crate::hand_ins::slot_accepted(view, &kept, &landing.work);
+        // THE DECLARED LIST (row lane-land-only-on-matching-proof): what this place requires of a landing; one that
+        // does not read is refused before anything starts
+        let set = |key: &Name| Self::command_set(cx, key);
+        let list = set(&keys::LAND_REQUIRED);
+        let declared = crate::ahead::Rule::of(&list, cx.place, kept.place)?;
         // THE MERGED TREE (TEAM2-12): the done command of the receipt taken, its expected output and its environment
         // pairs go with the landing, which runs that command on the merged tree before each push (land.sh)
-        let env = vec![
+        let mut env = vec![
             ("LAND_WORK".to_string(), landing.work.clone()),
             ("LAND_BRANCH".to_string(), landing.branch.clone()),
             ("LAND_HEAD".to_string(), landing.head.clone()),
@@ -787,6 +811,14 @@ impl ProgramBody {
                     .unwrap_or_default(),
             ),
         ];
+        // none declared: not one pair more, and the landing program runs as it did before
+        if let Some(rule) = &declared {
+            let proof = sent_accepted
+                .and_then(|id| crate::hand_ins::accepted(view, cx.place, &landing.work, id));
+            let requests = crate::review::ahead_of(view, cx.place, &landing.work);
+            let done = &taken.run.asked;
+            env.extend(rule.pairs(&landing, proof.as_ref(), requests, &asked, done, set));
+        }
         let request = ProcessRequest {
             worktree: landing.repo.clone(),
             command: LAND_SCRIPT.to_string(),
@@ -1457,7 +1489,9 @@ impl CompiledBody for ProgramBody {
             _ if name == &verbs::RECEIPTS => self.receipts(view, input),
             _ if name == &verbs::OUTCOME => self.outcome(view, input, core),
             _ if name == &verbs::HAND_IN => self.hand_in(cx, view, input, core),
-            _ if name == &verbs::HAND_IN_CUT => crate::hand_ins::cut_request(view, cx.place, &raw_args(input)?),
+            _ if name == &verbs::HAND_IN_CUT => {
+                crate::hand_ins::cut_request(view, cx.place, &raw_args(input)?)
+            }
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
             _ if name == &verbs::LANDING => self.landing(view, input),
             _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),

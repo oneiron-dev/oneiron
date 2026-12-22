@@ -3,8 +3,8 @@
 
 use crate::body::out;
 use crate::forms::{
-    Filing, ReviewArgs, ReviewDecision, ReviewRead, ReviewReceipt, ReviewRule, ReviewSeen,
-    ReviewStatus, ReviewSubject,
+    Filing, ReviewArgs, ReviewDecision, ReviewPhase, ReviewRead, ReviewReceipt, ReviewRule,
+    ReviewSeen, ReviewStatus, ReviewSubject,
 };
 use crate::{FILING_ROW, REVIEW_KEY_ROW, REVIEW_ROW, keys, words};
 use core_pack_api::base::fingerprint::Id;
@@ -75,6 +75,18 @@ fn load(view: &dyn View, place: Place, request: Id) -> Result<(Question, Vec<Fil
         .map(|(_, row)| row.read().ok_or_else(|| refused("unreadable filing")))
         .collect::<Result<_, _>>()?;
     Ok((question, history))
+}
+
+/// The questions asked outside about a work in the phase `Ahead` at this place, for its landing to read again in its
+/// turn. Which of them is about the commit it would push, and what became of each, is judged there.
+pub(crate) fn ahead_of(view: &dyn View, place: Place, work: &str) -> Vec<Id> {
+    view.scan(&REVIEW_ROW, b"")
+        .into_iter()
+        .filter(|(_, row)| row.place == place)
+        .filter_map(|(key, row)| Some((key, row.read::<Question>()?.subject)))
+        .filter(|(_, subject)| subject.work == work && subject.phase == ReviewPhase::Ahead)
+        .filter_map(|(key, _)| Id::from_stored(&key))
+        .collect()
 }
 
 fn entry(cx: &ActContext, view: &dyn View, actor: Id, args: &ReviewArgs) -> Result<Draft, Refusal> {

@@ -45,7 +45,14 @@
 //! into the landed record (`after: <line>`, `grade: <line>`). A failed after or a red grade does not unpublish: the row
 //! stays landed and its `why` names it ([`AFTER_FAILED`], [`GRADE_RED`]); a revert is a later act of a person. None
 //! set: the record says `after: not set` and `grade: not set`.
+//! THE DECLARED LIST (row lane-land-only-on-matching-proof): the Owner may declare what a place requires of every
+//! landing, as the Setting [`keys::LAND_REQUIRED`] (set as the scan is: RISKY, his own act, recorded). In its turn the
+//! landing then recomputes the squash, the stamp and every binding on the base as it stands, takes the outside checks
+//! only from filings of `program.review` about exactly that commit, reads them again right before the push, and
+//! publishes only when every declared step is green. Any other is refused by name ([`REQUIRED_UNMET`]): nothing is
+//! published and the row stays handed in. A place that declares nothing lands as before (the module `ahead`).
 
+mod ahead;
 mod body;
 pub mod files;
 pub mod forms;
@@ -61,7 +68,10 @@ use core_pack_api::decls::grant::{owner_open_key, roles::MEMBER};
 use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach,
+    RolePreset, Undo, VerbDecl, Version, Words,
+};
 
 pub const PACK: Name = Name::new("program");
 /// 0.1.7: a seat's run behind the fence (row program-run-fenced): the receipt names its fence, the word
@@ -140,6 +150,10 @@ pub mod keys {
     pub const READING_ROUTE: Name = Name::new("program.reading.route");
     /// Owner's JSON list of outside referees by place, phase and policy.
     pub const REVIEW_POLICY: Name = Name::new("program.review.policy");
+    /// THE DECLARED LIST (row lane-land-only-on-matching-proof): the Owner's JSON list of what each place requires of
+    /// its landings, `[{"place":..,"client":{"path","sha256","door","reader"},"steps":[{"name","inputs","members"}]}]`.
+    /// Empty by default: no place requires a step beyond those above. RISKY, as the scan.
+    pub const LAND_REQUIRED: Name = Name::new("program.land.required");
 }
 
 /// The name a landing is refused by when the Owner's scan hits: written at the head of the row's `why`.
@@ -149,6 +163,10 @@ pub const SCAN_HIT: &str = "land.scan_hit";
 /// the row's `why`, the compiler's or the guard's own lines after it; nothing is published, the row is handed back.
 pub const BUILD_RED: &str = "land.build_red";
 pub const GUARD_RED: &str = "land.guard_red";
+/// The name a landing is refused by when a step its place declares required is missing, not installed, not configured,
+/// unanswered, rejecting or judged on something else than what would be pushed: written at the head of the row's `why`,
+/// each such step and its cause after it; nothing is published, the row stays handed in.
+pub const REQUIRED_UNMET: &str = "land.required_unmet";
 /// The names a landed record's `why` gives an after command that exited other than 0, and a grade that did (red): the
 /// merge stays published and the row landed.
 pub const AFTER_FAILED: &str = "land.after_failed";
@@ -233,6 +251,8 @@ pub mod words {
     /// The work id names a task whose brief `tasks.get` did not give the landing: nothing was merged or pushed.
     pub const REQUIRED_TEST_UNREAD: Name = Name::new("program.required_test_unread");
     pub const REVIEW_REFUSED: Name = Name::new("program.review_refused");
+    /// The Setting `program.land.required` does not read as a declared list: nothing was merged or pushed.
+    pub const REQUIRED_LIST_UNREAD: Name = Name::new("program.required_list_unread");
     pub const ERRORS: &[Name] = &[
         INPUT_UNREADABLE,
         NO_SUCH_RUN,
@@ -249,6 +269,7 @@ pub mod words {
         NOT_THE_REQUIRED_TEST,
         REQUIRED_TEST_UNREAD,
         REVIEW_REFUSED,
+        REQUIRED_LIST_UNREAD,
     ];
 }
 
@@ -260,8 +281,7 @@ pub fn declaration() -> Declaration {
         KindDecl::new(RUN_ROW, RUN_ROW, Shape::Table),
         KindDecl::new(SENT_ROW, SENT_ROW, Shape::Table),
         KindDecl::new(LANDING_ROW, LANDING_ROW, Shape::Table),
-        KindDecl::new(HAND_IN_ROW, HAND_IN_ROW, Shape::Table)
-            .read_by(ReaderRule::AnyoneInThePlace),
+        KindDecl::new(HAND_IN_ROW, HAND_IN_ROW, Shape::Table).read_by(ReaderRule::AnyoneInThePlace),
         KindDecl::new(LAND_SENT_ROW, LAND_SENT_ROW, Shape::Table),
         KindDecl::new(RECEIPT_ROW, RECEIPT_ROW, Shape::Table),
         KindDecl::new(READING_ROW, READING_ROW, Shape::Table),
@@ -270,8 +290,20 @@ pub fn declaration() -> Declaration {
         KindDecl::new(REVIEW_KEY_ROW, REVIEW_KEY_ROW, Shape::Table),
         KindDecl::new(FILING_ROW, FILING_ROW, Shape::Table),
     ];
-    d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
-    let command = |key| KeyDecl::new(key, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky();
+    d.effects = vec![EffectDecl {
+        name: EFFECT_ROWS,
+        guarded: false,
+    }];
+    let command = |key| {
+        KeyDecl::new(
+            key,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky()
+    };
     let owner_open = |verb: &Name| {
         KeyDecl::new(
             owner_open_key(verb.as_str()).expect("program verb has an Owner opening key"),
@@ -288,7 +320,14 @@ pub fn declaration() -> Declaration {
         command(keys::LAND_GRADE),
         command(keys::RUN_ADMIT),
         command(keys::REVIEW_POLICY),
-        KeyDecl::new(keys::READING_ROUTE, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable).at(&[PlaceKind::Vault]),
+        command(keys::LAND_REQUIRED),
+        KeyDecl::new(
+            keys::READING_ROUTE,
+            Value::Text(String::new()),
+            Value::Text(String::new()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault]),
         owner_open(&verbs::HAND_IN),
         owner_open(&verbs::LAND),
     ];
@@ -296,12 +335,37 @@ pub fn declaration() -> Declaration {
     // The core closes that send not confirmed, and the run is kept as cut.
     let run_op = PortOperation::new(PORT_RUN, Reach::EffectOutside, form::REQUEST, form::ANSWER);
     // The landing is sent again after a stop (row m3-landing-survives-restart): land.sh does no more the second time.
-    let land_op = PortOperation { safe_to_repeat: true, ..PortOperation::new(PORT_LAND, Reach::EffectOutside, form::REQUEST, form::ANSWER) };
-    d.ports_offered = vec![PortDecl::new(PORT, form::REQUEST, form::ANSWER).with(run_op).with(land_op)];
+    let land_op = PortOperation {
+        safe_to_repeat: true,
+        ..PortOperation::new(PORT_LAND, Reach::EffectOutside, form::REQUEST, form::ANSWER)
+    };
+    d.ports_offered = vec![
+        PortDecl::new(PORT, form::REQUEST, form::ANSWER)
+            .with(run_op)
+            .with(land_op),
+    ];
     d.never_sent_again = vec![(PORT, PORT_RUN)];
-    let mut run = VerbDecl::write(verbs::RUN, form::RUN_ARGS, form::STARTED, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_RUN);
+    let mut run = VerbDecl::write(
+        verbs::RUN,
+        form::RUN_ARGS,
+        form::STARTED,
+        REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[EFFECT_ROWS],
+    )
+    .calling(PORT, PORT_RUN);
     run.on_outcome = Some(verbs::OUTCOME);
-    let outcome = VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(verbs::OUTCOME, form::OUTCOME, form::NOTHING, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]) };
+    let outcome = VerbDecl {
+        callers: Callers::CoreOnly,
+        ..VerbDecl::write(
+            verbs::OUTCOME,
+            form::OUTCOME,
+            form::NOTHING,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[EFFECT_ROWS],
+        )
+    };
     let hand_in = VerbDecl::write(
         verbs::HAND_IN,
         form::HAND_IN_ARGS,
@@ -311,9 +375,24 @@ pub fn declaration() -> Declaration {
         &[EFFECT_ROWS],
     );
     // The landing is a program of the pack's own (land.sh) started through the same port.
-    let mut land = VerbDecl::write(verbs::LAND, form::LAND_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]).calling(PORT, PORT_LAND);
+    let mut land = VerbDecl::write(
+        verbs::LAND,
+        form::LAND_ARGS,
+        form::LANDING_SEEN,
+        REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[EFFECT_ROWS],
+    )
+    .calling(PORT, PORT_LAND);
     land.on_outcome = Some(verbs::OUTCOME);
-    let restore_landing = VerbDecl::write(verbs::RESTORE_LANDING, form::RESTORE_LANDING_ARGS, form::LANDING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]);
+    let restore_landing = VerbDecl::write(
+        verbs::RESTORE_LANDING,
+        form::RESTORE_LANDING_ARGS,
+        form::LANDING_SEEN,
+        REVERSIBLE_WORK,
+        Undo::OneWay,
+        &[EFFECT_ROWS],
+    );
     d.verbs = vec![
         run,
         VerbDecl::read(verbs::READ, form::WORK, form::RUN_SEEN),
@@ -328,7 +407,14 @@ pub fn declaration() -> Declaration {
         land,
         VerbDecl::read(verbs::LANDING, form::WORK, form::LANDING_SEEN),
         restore_landing,
-        VerbDecl::write(verbs::SECOND_READING, form::READING_ARGS, form::READING_SEEN, REVERSIBLE_WORK, Undo::OneWay, &[EFFECT_ROWS]),
+        VerbDecl::write(
+            verbs::SECOND_READING,
+            form::READING_ARGS,
+            form::READING_SEEN,
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[EFFECT_ROWS],
+        ),
         VerbDecl::read(verbs::READING, form::WORK, form::READING_SEEN),
         VerbDecl::write(
             verbs::REVIEW,
@@ -346,11 +432,18 @@ pub fn declaration() -> Declaration {
     // narrowed away and every task would read as none).
     d.grant_asked.powers.insert(tasks::GET);
     d.grant_asked.powers.insert(tasks::LIST);
-    d.grant_asked.powers.insert(core_pack_api::decls::grant::powers::READ);
+    d.grant_asked
+        .powers
+        .insert(core_pack_api::decls::grant::powers::READ);
     // The second reading's model call runs inside the asker's act (as the Dreamer's): every holder on the way narrows
     // model-routing's four calls, so the pack holds them too.
     d.grant_asked.powers.extend(reading::outside::POWERS);
-    d.requests.shapes = vec![RequestShape { host: HOST.into(), method: METHOD.into(), path: PATH.into(), class: RequestClass::Send }];
+    d.requests.shapes = vec![RequestShape {
+        host: HOST.into(),
+        method: METHOD.into(),
+        path: PATH.into(),
+        class: RequestClass::Send,
+    }];
     d.words = Words {
         purposes: vec![Name::new(hand_ins::PURPOSE.as_str())],
         receipt_words: Vec::new(),

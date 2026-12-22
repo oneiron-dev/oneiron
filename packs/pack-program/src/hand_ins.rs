@@ -1,6 +1,7 @@
 //! Immutable task hand-in proofs and the exact-place cut over Program's scoped native state.
 //! Stored `LANDING_ROW` bytes stay unchanged (`LandingSeen`); only a landing stamped with a
-//! task's latest acceptance (or returned to `HandedIn` by a scan hit on it) stands as `current`.
+//! task's latest acceptance (or returned to `HandedIn` by a scan hit on it, or by a declared list that
+//! is not answered) stands as `current`.
 
 use crate::body::{ProgramBody, landing_key, landing_of_row, out};
 use crate::forms::{AcceptedDelta, ExpectedState, Previous, Standing, TaskBriefed, TaskRef};
@@ -8,7 +9,7 @@ use crate::forms::{
     HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInSeen, LandSent, LandState,
     LandingSeen,
 };
-use crate::{HAND_IN_ROW, LANDING_ROW, SCAN_HIT, tasks, words};
+use crate::{HAND_IN_ROW, LANDING_ROW, REQUIRED_UNMET, SCAN_HIT, tasks, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::TABLE_ENTITY;
@@ -121,6 +122,16 @@ fn proof_at_stamp(view: &dyn View, place: Place, task: Id, stamp: &Stamp) -> Opt
         .find(|(key, row)| is_proof_of(key, row, place, task) && &row.stamp == stamp)
         .and_then(|(_, row)| row.read::<HandInProof>())
         .map(|proof| proof.id)
+}
+
+/// The acceptance of that id, whole: the task and the try a landing is of, and who held it.
+pub(crate) fn accepted(view: &dyn View, place: Place, work: &str, id: Id) -> Option<HandInProof> {
+    let task = ProgramBody::task_named(work)?;
+    view.scan(&HAND_IN_ROW, &out(&(place, task)))
+        .into_iter()
+        .filter(|(key, row)| is_proof_of(key, row, place, task))
+        .filter_map(|(_, row)| row.read::<HandInProof>())
+        .find(|proof| proof.id == id)
 }
 
 pub(crate) fn slot_accepted(view: &dyn View, kept: &Row, work: &str) -> Option<Id> {
@@ -316,7 +327,8 @@ fn is_standing(
     last_row: &Row,
     last: &HandInProof,
 ) -> bool {
-    if landing.state != LandState::HandedIn || landing.commit.is_some() || accepted != Some(last.id) {
+    if landing.state != LandState::HandedIn || landing.commit.is_some() || accepted != Some(last.id)
+    {
         return false;
     }
     if landing.work != last.work
@@ -333,13 +345,14 @@ fn is_standing(
     if kept.stamp == last_row.stamp {
         return true;
     }
-    // A scan hit returns the landing to HandedIn without creating a new acceptance; only
-    // the exact acceptance identity carried by the sent landing can stand again.
+    // A scan hit, or a declared list not answered yet, returns the landing to HandedIn without
+    // creating a new acceptance; only the exact acceptance identity carried by the sent landing
+    // can stand again.
     kept.stamp.when > last_row.stamp.when
         && landing
             .why
             .as_deref()
-            .is_some_and(|why| why.starts_with(SCAN_HIT))
+            .is_some_and(|why| why.starts_with(SCAN_HIT) || why.starts_with(REQUIRED_UNMET))
         && landing.receipt.is_some()
 }
 
@@ -463,7 +476,9 @@ fn snapshot(
         let task = wanted.ok_or_else(not_here)?;
         let accepted = if let Some(row) = view.get(&slot_meta_key(task)) {
             let meta: SlotMeta = whole(&row.body).ok_or_else(not_here)?;
-            if row.kind != LANDING_ROW || row.place != place || row.stamp != kept.stamp
+            if row.kind != LANDING_ROW
+                || row.place != place
+                || row.stamp != kept.stamp
                 || meta.magic != SLOT_META_MAGIC
             {
                 return Err(not_here());

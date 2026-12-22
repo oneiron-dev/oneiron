@@ -53,6 +53,27 @@ The Engine runs a builder's program in its worktree and keeps the run.
   record holds the last line of each (`after: <line>`, `grade: <line>`; none set: `after: not set`, `grade: not set`).
   An exit other than 0 does not unpublish: the row stays `landed` and its `why` names it (`land.after_failed`,
   `land.grade_red`); a revert is a later act of a person.
+  THE DECLARED LIST: the Setting `program.land.required` (set as the scan is: only his own act; empty by default) is the
+  Owner's JSON list of what a place requires of its landings, one rule a place: `place`; `client`, the installed
+  `tools/lane/day_check.py` (`path`, `sha256`), the `door` it reads the vault through and the key folder of its `reader`
+  (a person who may read Settings, `program.landing` and `program.review_read`); and `steps`, each a `name`, the host's
+  files its answer rests on (`inputs`) and the `members` of a compound wall. A place with no rule lands as above, and a
+  step it does not name stays optional as above. A list that does not read is refused `program.required_list_unread`;
+  one declared while a landing runs holds the next one. With a rule, the landing takes the base from the remote alone
+  and makes one commit that is the same made anywhere: the squash, and the stamp kept for the hand-in when `stamp` is
+  named. In its turn, before its checks and again right before the push, the client makes that commit and every binding
+  again and answers for each OUTSIDE check: every name but the six below, such as `done`, `build`, `verifier` or
+  `hidden`. It is green only by a `program.review` filing in the phase `Ahead` about exactly this commit, base, hand-in,
+  try, policy and these inputs, cleared by an empowered referee who neither asked for it nor built the hand-in; it is
+  never run here. The six are answered in the turn: `scan` and `guard` by the Owner's commands, which get the candidate
+  as their third argument and print `verdict: <step> green <candidate>`, and `verdict: <step>/<member> green
+  <candidate>` for every member (exit 0 alone answers nothing; a declared guard gets none of the run's environment
+  pairs); `gitleaks` (`inputs`: its configuration, else what it finds in the tree) by its empty report; `names` by no
+  hit of its list (`inputs`) in the added lines and messages; `filenames` by no path added or changed under a name its
+  list forbids (one shell pattern a line, held against the path and each part of it); `stamp` (`inputs`: a folder with
+  `<hand-in commit>.diff`, a git patch or an empty file) by applying. A step that is missing, not installed, not
+  configured, unanswered, rejecting or judged on something else is named with its cause: `land.required_unmet`, nothing
+  is pushed, and the row stays `handed-in` until `program.land` is asked again.
 - `program.landing` (the verb that reads a landing): the row under a work id, on either machine.
 - `program.restore_landing` (a restore of the lane's table keeps a landing): the row's work id in the restored table,
   and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads

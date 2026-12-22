@@ -57,6 +57,22 @@
 # looked for on the remote first: when the remote's target holds it, nothing is merged or pushed again, and the
 # landing goes on after its publish (the target moved, the after, the grade, the caller's step) and says landed with
 # that commit. A push the remote does not hold is made anew, once.
+# THE DECLARED LIST (row lane-land-only-on-matching-proof): the steps the place declared required (the Setting
+# program.land.required; LAND_STEPS, their names, a wall's member as <step>/<member>; empty: none, and all of the above
+# runs as it is written). The base is then the remote's own target, and what is pushed is one commit anyone can make
+# again: the squash, with the stamp kept for the hand-in (LAND_STAMP, a git patch; an empty one stamps nothing) when
+# "stamp" is declared, in the landing's own name at the later date of its two sides. The place's client (LAND_CLIENT,
+# tools/lane/day_check.py: outside every worktree, written by nobody, its bytes LAND_CLIENT_SHA256) is started as
+# `python3 -I -B`, in /, with nothing of the builder's environment and the question LAND_ASKED on its input. It makes
+# that commit and every binding again, reads the outside verdicts through the door as they stand then, and says which
+# steps are green: before any check of the merged tree, and again right before the push. A declared "done" or "build"
+# is an outside check: it is never run here, whatever its answer. A declared wall (scan, guard) gets the candidate as
+# its third argument and answers with a line "verdict: <step>[/<member>] green <candidate>" (or red); exit 0 alone
+# answers nothing. A declared guard runs in none of the builder's pairs, on the tree as the commit holds it. gitleaks
+# (with the place's own configuration, LAND_GITLEAKS; empty: the one it finds) answers by an empty report, the names
+# list (LAND_NAMES, beside LAND_PRIVATE) by no hit. The push names the base it was judged on (a lease). Refused, all of
+# it starts again on the new base, where an outside verdict on the old one counts for nothing. A step without its green
+# answer for this very candidate is named with its cause ("held"), and nothing is pushed.
 # In (the environment): LAND_WORK, LAND_BRANCH, LAND_HEAD, LAND_TARGET, LAND_REMOTE, and LAND_PRIVATE: a file of this
 # machine's own patterns (host names, account names, private paths; one extended regular expression a line), never
 # in a repository; empty: none. LAND_CHECK, the done command (one line for `sh -c`), LAND_EXPECT, its expected
@@ -70,6 +86,7 @@
 #   LAND guard-red <why> | <the guard's last lines, a tab between two>
 #   LAND stopped <hits> | <file (what), ...>
 #   LAND scan-hit <why> | <file>:<line>, ...
+#   LAND held <step>: <cause>[; <step>: <cause> ...]
 #   LAND handed-back <why> | <the files of the conflict, a tab between two>
 #   LAND failed <why>
 set -u
@@ -89,6 +106,16 @@ trap release EXIT
 trap 'cut=1; exit 143' TERM INT HUP
 say() { printf 'LAND %s\n' "$*"; exit 0; }
 g() { git -C "$wt" -c commit.gpgsign=false "$@"; }
+# THE DECLARED LIST: walls and answers hold the names answered green for the one candidate, by a wall of this turn and
+# by the client; unmet holds the others, each with its cause
+walls=""; answers=""; unmet=""; candidate=""
+declared() { case " ${LAND_STEPS:-} " in *" $1 "*) return 0 ;; esac; return 1; }
+miss() { unmet="${unmet:+$unmet; }$1"; }
+held() { [ -z "$unmet" ] || say "held $unmet"; }
+# what is judged is what the push sends: no replacement of an object by the repository's own refs
+[ -z "${LAND_STEPS:-}" ] || export GIT_NO_REPLACE_OBJECTS=1
+# the question is for the client alone: no command run on the merged tree is given it
+asked=${LAND_ASKED:-}; unset LAND_ASKED
 git rev-parse --git-dir > /dev/null 2>&1 || say "failed $PWD is no git repository"
 at=$(git rev-parse -q --verify "refs/heads/$LAND_BRANCH^{commit}") || say "handed-back the branch $LAND_BRANCH is not in the repository |"
 head=$(git rev-parse -q --verify "$LAND_HEAD^{commit}") || say "handed-back the handed-in head $LAND_HEAD is not in the repository |"
@@ -207,7 +234,8 @@ wt=$(mktemp -d "${TMPDIR:-/tmp}/oneiron-land.XXXXXX") && rmdir "$wt" && git work
 printf 'worktree %s\n' "$wt" >&9
 fetched() { g fetch -q "$remote" "refs/heads/$LAND_TARGET" > /dev/null 2>&1 && g rev-parse -q --verify "FETCH_HEAD^{commit}"; }
 over() {  # over <fetched>: the base a merge is made on
-  if [ -z "$1" ]; then echo "$local_at"
+  if [ -n "${LAND_STEPS:-}" ]; then echo "$1"  # judged on the remote's own base: no commit of this repository goes along
+  elif [ -z "$1" ]; then echo "$local_at"
   elif [ -n "$local_at" ] && git merge-base --is-ancestor "$1" "$local_at" 2> /dev/null; then echo "$local_at"
   else echo "$1"; fi
 }
@@ -228,6 +256,99 @@ if [ -n "${LAND_PRIVATE:-}" ]; then
   else names="the names list given was not read or holds no name: no names scanned"; fi
 fi
 
+# stands: what a declared step needs before it can answer at all, asked first: its own name is what the record then says
+stands() {
+  walls=""; answers=""; candidate=""
+  declared scan && [ -z "${LAND_SCAN_CMD:-}" ] && miss "scan: not configured: the Setting program.land.scan is empty"
+  declared guard && [ -z "${LAND_GUARD_CMD:-}" ] && miss "guard: not configured: the Setting program.land.guard is empty"
+  declared gitleaks && ! command -v gitleaks > /dev/null 2>&1 && miss "gitleaks: not installed: the PATH of this machine has none"
+  declared stamp && [ ! -r "${LAND_STAMP:-}" ] && miss "stamp: missing: no stamp is kept for this hand-in at ${LAND_STAMP:-any path}"
+  if declared names; then
+    own_names=$(grep -v -e '^#' -e '^[[:space:]]*$' "${LAND_NAMES:-/dev/null}" 2> /dev/null)
+    names="the place's own names list of $(printf '%s\n' "$own_names" | grep -c '') line(s)"
+    listed="(^|[^A-Za-z0-9_])($(printf '%s' "$own_names" | paste -sd'|' -))([^A-Za-z0-9_]|\$)"
+    grep -E "$listed" < /dev/null > /dev/null 2>&1; lrc=$?  # 1: a pattern, and no line to match; 2: it is no pattern
+    [ -n "$own_names" ] && [ "$lrc" = 1 ] \
+      || miss "names: not configured: the names list ${LAND_NAMES:-} is missing, was not read, holds no name or is no pattern"
+    [ -z "${LAND_PRIVATE:-}" ] || [ -n "$own" ] || miss "names: not configured: the list this landing was given was not read or holds no name"
+  fi
+  held
+}
+listed=""
+
+# exact_commit: the squash (and the stamp) in the merge's worktree, as the one commit that is the same made anywhere
+exact_commit() {
+  if declared stamp && [ -s "$LAND_STAMP" ] && ! g apply --index --whitespace=nowarn "$LAND_STAMP" > /dev/null 2>&1; then
+    miss "stamp: rejecting: the stamp kept for this hand-in does not apply on $LAND_TARGET at $(git rev-parse --short "$base")"; held
+  fi
+  when="@$(git -c log.showSignature=false show -s --format=%ct "$base" "$at" | sort -n | tail -n 1) +0000"
+  made=$(printf '%s: landed\n\nFrom the branch %s at %s.\n' "$LAND_WORK" "$LAND_BRANCH" "$head" \
+    | GIT_AUTHOR_NAME=oneiron-landing GIT_AUTHOR_EMAIL=landing@oneiron.invalid GIT_AUTHOR_DATE=$when \
+      GIT_COMMITTER_NAME=oneiron-landing GIT_COMMITTER_EMAIL=landing@oneiron.invalid GIT_COMMITTER_DATE=$when \
+      git -C "$wt" -c i18n.commitEncoding=UTF-8 commit-tree "$(g write-tree)" -p "$base") \
+    && g reset -q --hard "$made" > /dev/null 2>&1 || say "failed the squash commit failed"
+}
+# exact_lines: every added line of the range, whatever an attribute of the tree says of its file
+exact_lines() {
+  git -c core.quotePath=false diff "$base..$tip" --unified=0 --no-color --text --no-ext-diff --no-textconv --no-renames | awk '
+    /^\\/ { next }
+    left > 0 { left--; if (/^\+/) print f ": " substr($0, 2); next }
+    /^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
+    /^@@ / { split($2, o, ","); split($3, n, ","); left = (o[2] == "" ? 1 : o[2]) + (n[2] == "" ? 1 : n[2]) }'
+}
+
+# client_fault: why the place's client may not be asked (none: it may). It is a regular file at its own path, written by
+# nobody, in no worktree of this repository, and its bytes are those the place declared
+client_fault() {
+  c=${LAND_CLIENT:-}
+  [ -f "$c" ] && [ "$(realpath -e -- "$c" 2> /dev/null)" = "$c" ] || { echo "$c is no regular file of its own"; return; }
+  [ -z "$(find "$c" -perm /222 2>&1; find "${c%/*}" -maxdepth 0 -perm /022 2>&1)" ] || { echo "$c is not read-only to all"; return; }
+  if { echo "$common"; git worktree list --porcelain | sed -n 's/^worktree //p'; } | while IFS= read -r w; do
+    case "$c" in "$(realpath -m -- "$w")"/*) echo in ;; esac; done | grep -q in; then echo "$c lies in the repository it judges"; return; fi
+  [ "$(sha256sum < "$c" | cut -d' ' -f1)" = "${LAND_CLIENT_SHA256:-}" ] || echo "$c is not the client the place declared"
+}
+# judge: the client on the commit at $tip. What it answered before counts no more, and a candidate that is not the one
+# the walls of this turn were given stops the landing.
+judge() {
+  answers=""; fault=$(client_fault)
+  [ -z "$fault" ] || { miss "day_check: not installed: $fault"; held; }
+  jout=$(mktemp); jerr=$(mktemp)
+  ( cd / && printf '%s' "$asked" | env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" ONEIRON_PROGRAM="${ONEIRON_PROGRAM:-}" \
+      python3 -I -B "$LAND_CLIENT" judge "$common" "$base" "$tip" ) > "$jout" 2> "$jerr" 8>&- 9>&-; jrc=$?
+  now=$(sed -n 's/^candidate //p' "$jout")
+  while IFS= read -r l; do
+    case "$l" in
+      "held "*) miss "${l#held }" ;;
+      "green "*" $now") l=${l#green }; answers="$answers ${l%" $now"} " ;;
+    esac
+  done < "$jout"
+  last=$(grep -v '^$' "$jerr" | tail -n 1 | tr '\t' ' ' | head -c 200); rm -f "$jout" "$jerr"
+  [ "$jrc" = 0 ] && [ -n "$now" ] || [ -n "$unmet" ] || miss "day_check: unanswered: it exited $jrc (its last line: ${last:-none})"
+  [ -z "$candidate" ] || [ "$candidate" = "$now" ] || [ -n "$unmet" ] || miss "day_check: drifted: a binding changed while the landing ran its checks"
+  held
+  candidate=$now
+}
+# verdicts <wall> <what it printed>: a declared wall that exited 0 is answered by its own line for this candidate, and so
+# is each member declared for it: a green wrapper answers for no member it left out
+verdicts() {
+  for s in ${LAND_STEPS:-}; do
+    case "$s" in "$1" | "$1"/*) ;; *) continue ;; esac
+    if grep -qxF "verdict: $s red $candidate" "$2"; then miss "$s: rejecting: its verdict on this candidate is red"
+    elif grep -qxF "verdict: $s green $candidate" "$2"; then walls="$walls $s "
+    elif [ "$s" = "$1" ]; then miss "$s: unanswered: it exited 0 and printed no verdict line for this candidate"
+    else miss "$s: missing: the wall $1 printed no verdict of this member"; fi
+  done
+}
+# answered: right before the push, under the turn: the client once more, then every declared name has its green answer
+# for this one candidate
+answered() {
+  judge
+  for s in $LAND_STEPS; do
+    case "$walls $answers" in *" $s "*) ;; *) miss "$s: unanswered: nothing answered for it on this candidate" ;; esac
+  done
+  held
+}
+
 # merge_and_scan: the squash of the branch onto $base, then THE SCAN before any push (land_row.sh's text scan: key
 # shapes, private paths, and this machine's own names; then gitleaks when the machine has it). Sets tip and line.
 merge_and_scan() {
@@ -244,21 +365,27 @@ merge_and_scan() {
   fi
   g diff --cached --quiet && say "handed-back the branch $LAND_BRANCH adds nothing to $LAND_TARGET |"
   # shellcheck disable=SC2086
-  g $ident commit -q --no-verify -m "$LAND_WORK: landed" -m "From the branch $LAND_BRANCH at $head." > /dev/null 2>&1 || say "failed the squash commit failed"
+  if [ -n "${LAND_STEPS:-}" ]; then exact_commit
+  else g $ident commit -q --no-verify -m "$LAND_WORK: landed" -m "From the branch $LAND_BRANCH at $head." > /dev/null 2>&1 || say "failed the squash commit failed"; fi
   tip=$(g rev-parse HEAD)
+  [ -z "${LAND_STEPS:-}" ] || judge
   added=$(mktemp)
-  { git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}' | grep -v '^Cargo.lock: '
+  { if [ -n "${LAND_STEPS:-}" ]; then exact_lines
+    else git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}'; fi | grep -v '^Cargo.lock: '
     git log --format='commit message %h: %B' "$base..$tip"
     # the hand-in's own commit messages too (row m3-inside-scan-stops-host-names), as the outside landing scans them
     git log --format='commit message %h: %B' "$base..$at"; } > "$added"
   hits=""; nhits=0
   kind "$keys" "a key shape"; kind "$paths" "a private path"; kind "$own" "a name or path of this machine's own list"
+  kind "$listed" "names: a name or path of the place's own list"
   line="text scan ($names)"
   if command -v gitleaks > /dev/null 2>&1; then
     rep=$(mktemp)
-    gitleaks git --log-opts="$base..$tip" --redact --no-banner --exit-code 3 --report-format json --report-path "$rep" "$wt" > /dev/null 2>&1; lrc=$?
+    gitleaks git ${LAND_GITLEAKS:+--config "$LAND_GITLEAKS"} --log-opts="$base..$tip" --redact --no-banner --exit-code 3 --report-format json --report-path "$rep" "$wt" > /dev/null 2>&1; lrc=$?
     case "$lrc" in
-      0) ;;
+      0) # declared, it answers by the empty report it writes of a clean range
+        if [ "$(tr -d '[:space:]' < "$rep")" = "[]" ]; then walls="$walls gitleaks "
+        elif declared gitleaks; then miss "gitleaks: unanswered: it exited 0 and wrote no report"; fi ;;
       3) for f in $(grep -o '"File": *"[^"]*"' "$rep" | sed 's/.*"File": *"//; s/"$//' | sort -u); do hits="${hits:+$hits, }$f (gitleaks)"; nhits=$((nhits + 1)); done ;;
       *) rm -f "$rep" "$added"; say "failed gitleaks did not finish (exit $lrc); nothing was pushed" ;;
     esac
@@ -266,13 +393,14 @@ merge_and_scan() {
   else line="text scan ($names; no gitleaks on this machine)"; fi
   rm -f "$added"
   [ "$nhits" -eq 0 ] || say "stopped $nhits | $hits"
+  held; walls="$walls names "
 }
 kind() {  # <pattern> <what>: each file of the added lines the pattern hits, named with what was found (never the text)
   [ -n "$1" ] || return 0
   # one hit a line, whole: a commit message's "commit message <h>" (or a file name with a blank) is one name
   local found IFS='
 '
-  found=$(grep -i -E "$1" "$added" | sed 's/: .*//' | sort -u)
+  found=$(grep ${LAND_STEPS:+-a} -i -E "$1" "$added" | sed 's/: .*//' | sort -u)
   for f in $found; do hits="${hits:+$hits, }$f ($2)"; nhits=$((nhits + 1)); done
 }
 
@@ -280,10 +408,11 @@ kind() {  # <pattern> <what>: each file of the added lines the pattern hits, nam
 owner_scan() {
   if [ -z "${LAND_SCAN_CMD:-}" ]; then oscan="scan: not set"; return 0; fi
   sout=$(mktemp)
-  ( cd "$wt" && LAND_SCAN_TREE=$wt LAND_SCAN_RANGE="$base..$tip" exec sh -c "$LAND_SCAN_CMD" land-scan "$wt" "$base..$tip" ) < /dev/null > "$sout" 2>&1; src=$?
+  ( cd "$wt" && LAND_SCAN_TREE=$wt LAND_SCAN_RANGE="$base..$tip" exec sh -c "$LAND_SCAN_CMD" land-scan "$wt" "$base..$tip" ${candidate:+"$candidate"} ) < /dev/null > "$sout" 2>&1; src=$?
   if [ "$src" = 0 ]; then
+    verdicts scan "$sout"
     sl=$(sed 's/[[:space:]]*$//' "$sout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300)
-    rm -f "$sout"; oscan="scan: ${sl:-exit 0, it printed no line}"; return 0
+    rm -f "$sout"; oscan="scan: ${sl:-exit 0, it printed no line}"; held; return 0
   fi
   # the hits: <file>:<line> at a line's start, for a file of the merged tree or of the range; the rest of the line,
   # where a scan prints what it matched, is never read further
@@ -304,6 +433,7 @@ owner_scan() {
 # environment pairs; it passes as program.run's receipt passed (exit 0, the expected lines the last lines printed,
 # blanks at line ends and empty lines aside). Else the landing is handed back, and nothing is pushed.
 merged_check() {
+  if declared done; then return 0; fi  # an outside check: its verdict is read by judge, and no run here stands for it
   cout=$(mktemp); cerr=$(mktemp)
   eval "set -- ${LAND_CHECK_ENV:-}"
   want=$(printf '%s\n' "${LAND_EXPECT:-}" | sed 's/[[:space:]]*$//' | grep -v '^$')
@@ -338,7 +468,7 @@ merged_check() {
 # guarded, the record's words; a red one is handed back by name and nothing is pushed.
 build_and_guard() {
   eval "set -- ${LAND_CHECK_ENV:-}"
-  manifests=$(g ls-files -- 'Cargo.toml' '*/Cargo.toml' 2> /dev/null | while IFS= read -r f; do
+  manifests=$(declared build || g ls-files -- 'Cargo.toml' '*/Cargo.toml' 2> /dev/null | while IFS= read -r f; do
     grep -qs '^[[:space:]]*\[workspace\]' "$wt/$f" && printf '%s\n' "$f"; done)
   built="build: no cargo workspace"; names=""
   while IFS= read -r m; do
@@ -361,12 +491,16 @@ build_and_guard() {
 $manifests
 EOF
   [ -z "$names" ] || built="build: cargo build --workspace --all-targets of $names, passed"
+  if declared build; then built="build: judged outside, not run here"; fi
   if [ -z "${LAND_GUARD_CMD:-}" ]; then guarded="guard: not set"; return 0; fi
   gout=$(mktemp)
-  ( cd "$wt" && exec env "$@" sh -c "$LAND_GUARD_CMD" land-guard "$wt" "$base..$tip" ) < /dev/null > "$gout" 2>&1 8>&- 9>&-; grc=$?
+  # it answers for the place: none of the builder's pairs, and the commit itself, whatever ran in the tree before it
+  if declared guard; then set --; g reset -q --hard "$tip"; g clean -fdxq; fi
+  ( cd "$wt" && exec env "$@" sh -c "$LAND_GUARD_CMD" land-guard "$wt" "$base..$tip" ${candidate:+"$candidate"} ) < /dev/null > "$gout" 2>&1 8>&- 9>&-; grc=$?
   if [ "$grc" = 0 ]; then
+    verdicts guard "$gout"
     gl=$(sed 's/[[:space:]]*$//' "$gout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300)
-    rm -f "$gout"; guarded="guard: ${gl:-exit 0, it printed no line}"; return 0
+    rm -f "$gout"; guarded="guard: ${gl:-exit 0, it printed no line}"; held; return 0
   fi
   lines=$(sed 's/[[:space:]]*$//' "$gout" | grep -v '^$' | tail -n 5 | tr '|\t' '/ ' | cut -c1-300 | paste -sd'\t' -)
   rm -f "$gout"
@@ -377,15 +511,22 @@ EOF
 # again, at most 3 times.
 tries=0
 while [ -z "$pre" ]; do
+  [ -z "${LAND_STEPS:-}" ] || stands
   merge_and_scan
   owner_scan
   merged_check
   build_and_guard
   tries=$((tries + 1))
   # what is pushed is kept first: a landing cut from here on finds it at its start (THE CUT AND THE START)
-  pushing="ran before the push: the done command, passed on the merged tree${fenced:-}; $oscan; $built; $guarded; $line, 0 hits"
+  checked="passed on the merged tree${fenced:-}"; if declared done; then checked="judged outside, not run here"; fi
+  pushing="ran before the push: the done command, $checked; $oscan; $built; $guarded; $line, 0 hits"
+  lease=""
+  if [ -n "${LAND_STEPS:-}" ]; then
+    answered
+    lease="--force-with-lease=refs/heads/$LAND_TARGET:$base"; pushing="$pushing; required and green on candidate $candidate: $LAND_STEPS"
+  fi
   printf 'tip %s\nhead %s\nscan %s\n' "$tip" "$head" "$pushing" > "$pub"
-  git push -q "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && { pre=$pushing; break; }
+  git push -q ${lease:+"$lease"} "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && { pre=$pushing; break; }
   now=$(fetched)
   if [ "$tries" -gt 3 ] || [ -z "$now" ] || [ "$now" = "$base" ]; then
     say "failed the push of $tip to $LAND_REMOTE was refused; the scan had 0 hits; tries: $tries"
