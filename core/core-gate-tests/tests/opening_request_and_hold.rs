@@ -55,10 +55,14 @@ fn opening_request_and_hold() {
         assert_eq!((asked.requester, asked.reach), (agent.person, Reach::Vault));
         assert_eq!(asked.requester_reason, REASON);
         assert_eq!(asked.warning, engine_warning(true));
+        assert!(asked.risky);
         assert_eq!(asked.target.unwrap().verb, WRITE);
-        let offered = asked.choices.iter().map(|c| c.choice);
+        let row = read_ask(&lab.rows(), asked.ask).unwrap().0;
+        assert!(row.is_power_ask() && row.is_risky());
+        assert!(!row.act.reaches.contains(&Name::new("checkin.opening")));
         for choice in [ApproveOnce, ApproveAlways, Deny] {
-            assert!(offered.clone().any(|c| c == choice));
+            let entry = asked.choices.iter().find(|c| c.choice == choice).unwrap();
+            assert!(!entry.consequence.is_empty());
         }
     }
     assert!(lab.asks(&outsider).is_empty());

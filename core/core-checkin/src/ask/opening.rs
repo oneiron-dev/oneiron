@@ -1,29 +1,48 @@
-//! The Gate's opening proposals. Only the Gate knows the program provenance, the attached
-//! write and whether Grant decided a Give. Check-in keeps just the ask and its settlement.
+//! Compatibility transition wrappers and legacy-tag decoding for missing-power asks.
+//!
+//! New missing-power asks carry typed [`super::PowerAsk`] directly on [`AskRow`] and move
+//! through Check-in's single [`super::open_for_power`] and [`super::answer_with`] paths.
+//! Private reach tags (`checkin.opening`, `checkin.opening_program`) are recognized only to
+//! decode older stored asks.
 
-use super::{AnswerGiven, AskRow, Asker, Here, KIND_HANDOVER, Reply};
-use crate::decide::{AskTo, always_ask, own_proofs};
+use super::{
+    AnswerGiven, AnswererNow, AskRow, Asker, Here, KIND_HANDOVER, PowerAsk, PowerEvidence,
+    RiskCause,
+};
+use crate::decide::{AskTo, always_ask};
 use crate::{Act, Ladder, ProofKind, Rung, RungKind, words};
 use core_base::register::{Name, Refusal};
 use core_people::{PersonId, PersonKind};
 use core_rows::store::{Batch, View};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Private, non-guard effects. Neither the verb's class nor a caller's frame distinguishes
-// these asks from ordinary asks about the same act.
-const OPENING: Name = Name::new("checkin.opening");
-const PROGRAM: Name = Name::new("checkin.opening_program");
+// Legacy private reach tags: read-only compatibility for asks stored before `AskRow::power_ask`.
+const LEGACY_OPENING: Name = Name::new("checkin.opening");
+const LEGACY_PROGRAM: Name = Name::new("checkin.opening_program");
+/// Placeholder power name used only when the legacy `opening::open` wrapper is called without a
+/// target power (e.g. unit tests predating `open_for_power`).
+const LEGACY_OPENING_POWER: Name = Name::new("checkin.opening");
 
 pub(super) fn tagged(act: &Act) -> bool {
-    act.reaches.contains(&OPENING) || act.reaches.contains(&PROGRAM)
+    act.reaches.contains(&LEGACY_OPENING) || act.reaches.contains(&LEGACY_PROGRAM)
 }
 
+pub(super) fn is_legacy_opening(row: &AskRow) -> bool {
+    row.act.reaches.contains(&LEGACY_OPENING)
+}
+
+pub(super) fn is_legacy_program(row: &AskRow) -> bool {
+    row.act.reaches.contains(&LEGACY_PROGRAM)
+}
+
+/// True when `row` is a missing-power proposal ask (either typed `AskRow::power_ask` or a legacy
+/// stored ask tagged with `checkin.opening`).
 pub fn is_opening(row: &AskRow) -> bool {
-    row.act.reaches.contains(&OPENING)
+    row.is_power_ask()
 }
 
-/// File one ask, without replacing any other proposal. `program` is the Gate's trusted
-/// provenance for a program running as the sole Owner, never a claim by the caller.
+/// Transition wrapper: files one missing-power ask through [`super::open_for_power`], without
+/// inserting private reach tags into `act.reaches`.
 pub fn open(
     view: &dyn View,
     act: &Act,
@@ -38,8 +57,6 @@ pub fn open(
             "an opening needs an untagged write",
         ));
     }
-    let mut act = act.clone();
-    act.reaches.insert(OPENING);
     let mut owners: BTreeSet<_> = owners.iter().copied().collect();
     let plan = if program {
         if owners.len() != 1 || !owners.contains(&asker.person) {
@@ -48,7 +65,6 @@ pub fn open(
                 "only a sole Owner's program may ask for own proof",
             ));
         }
-        act.reaches.insert(PROGRAM);
         let mut plan = always_ask(AskTo::OwnProof(asker.person), None);
         plan.proof.answer = Some([ProofKind::HolderKey].into());
         plan
@@ -70,13 +86,17 @@ pub fn open(
             waits_ms: None,
         });
     }
-    let asker = Asker {
-        slot: None,
-        cutoff: None,
-        longer_wait_ms: None,
-        ..asker.clone()
+    let power = PowerAsk {
+        power: LEGACY_OPENING_POWER,
+        cause: if program {
+            RiskCause::ProgramOwnProof
+        } else {
+            RiskCause::RiskyPower
+        },
+        attached: true,
+        program,
     };
-    super::file_ask(view, &plan, &act, &asker, ladder, here)
+    super::open_for_power(view, &plan, act, asker, ladder, power, here)
 }
 
 /// Facts the Gate verifies for this exact answer, inside the deciding write.
@@ -90,74 +110,32 @@ pub struct Evidence {
     pub grant_decision: bool,
 }
 
-impl Evidence {
-    fn check(&self, ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
-        if self.verified != Some(given.by) {
-            return Err(Refusal::new(
-                words::PROOF_NOT_ACCEPTED,
-                "the Gate must verify the direct answerer",
-            ));
-        }
-        let Some(&kind) = self.live_owners.get(&given.by) else {
-            return Err(Refusal::new(
-                words::NOT_AN_OWNER,
-                "only a live Owner answers an opening",
-            ));
-        };
-        if !own_proofs(kind).contains(&given.proof) {
-            return Err(Refusal::new(
-                words::PROOF_NOT_ACCEPTED,
-                "this proof cannot confirm for this Owner",
-            ));
-        }
-        let program = ask.act.reaches.contains(&PROGRAM);
-        // OwnProof alone is not authority to answer one's own opening. Require the
-        // separate program tag and recheck the sole Owner and key, even on denial.
-        match (program, ask.to) {
-            (false, AskTo::Ladder) => {}
-            (true, AskTo::OwnProof(actor))
-                if actor == ask.asker
-                    && self.live_owners.len() == 1
-                    && ask.reached().contains(&actor)
-                    && given.proof == ProofKind::HolderKey => {}
-            _ => {
-                return Err(Refusal::new(
-                    words::PROOF_NOT_ACCEPTED,
-                    "only a sole Owner's program allows own proof with a key",
-                ));
-            }
-        }
-        match given.reply {
-            Reply::Deny => Ok(()),
-            Reply::ApproveOnce if self.frozen_write => Ok(()),
-            Reply::ApproveAlways if !program && self.grant_decision => Ok(()),
-            _ => Err(Refusal::new(
-                words::PROOF_NOT_ACCEPTED,
-                "this opening does not allow that reply",
-            )),
-        }
-    }
-}
-
-/// Only a new settlement authorizes the Gate to join its own effects to this batch.
+/// Transition wrapper forwarding directly into Check-in's single [`super::answer_with`] settlement.
+/// Returns `(batch, settled_new)`: only a new settlement authorizes the Gate to join its own
+/// effects to this batch.
 pub fn settle(
     view: &dyn View,
     given: &AnswerGiven,
     facts: &Evidence,
     here: &Here,
 ) -> Result<(Batch, bool), Refusal> {
-    let (mut ask, prior) = super::read_ask(view, given.ask)?;
+    let (ask, _) = super::read_ask(view, given.ask)?;
     super::decides_here(&ask, here)?;
-    if !is_opening(&ask) || ask.is_handover() {
+    if !ask.is_power_ask() || ask.is_handover() {
         return Err(Refusal::new(words::OTHER_ACT, "this ask is not an opening"));
     }
-    facts.check(&ask, given)?;
-    super::check_proof(&ask, given)?;
-    if super::replay(&ask, given)?.is_some() {
-        return Ok((Batch::new(), false));
-    }
-    super::check_answerer(&ask, given, here.now)?;
-    let settlement = ask.cast(given, here.now);
-    let batch = super::settle_answer(view, &mut ask, settlement)?;
-    Ok((batch.and(super::put_ask(&ask, Some(&prior))), true))
+    let power_evidence = PowerEvidence {
+        verified: facts.verified,
+        live_authorizers: facts.live_owners.clone(),
+        frozen_write: facts.frozen_write,
+        grant_decision: facts.grant_decision,
+        requires_owner: true,
+    };
+    let now = AnswererNow {
+        may_answer: true,
+        live_holders: facts.live_owners.keys().copied().collect(),
+    };
+    let outcome = super::answer_with(view, given, &now, Some(&power_evidence), here)?;
+    let settled_new = !outcome.batch.is_empty();
+    Ok((outcome.batch, settled_new))
 }

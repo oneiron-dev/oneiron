@@ -271,7 +271,8 @@ pub(crate) fn decide_bound(
             .is_some_and(|m| m.reheld_ordinary)
         && held.verb != REQUEST_OPENING
         && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, held.ask)
-        && core_checkin::ask::opening::is_opening(&ask)
+        && ask.is_power_ask()
+        && super::held::resolve_power_hold(held, &ask).is_some_and(|m| m.legacy_key.is_some())
     {
         return decide_resumed_opening(read, f, judged, held, &ask);
     }
@@ -633,8 +634,11 @@ fn revalidate_for_commit(
             .opening_meta()
             .is_some_and(|m| m.reheld_ordinary)
             && held.verb != REQUEST_OPENING
-            && core_checkin::read_ask(&read.snapshot, held.ask)
-                .is_ok_and(|(ask, _)| core_checkin::ask::opening::is_opening(&ask))
+            && core_checkin::read_ask(&read.snapshot, held.ask).is_ok_and(|(ask, _)| {
+                ask.is_power_ask()
+                    && super::held::resolve_power_hold(held, &ask)
+                        .is_some_and(|m| m.legacy_key.is_some())
+            })
     });
     let now = if is_resumed_opening {
         let access = decide_bound(read, f, judged).ordinary();

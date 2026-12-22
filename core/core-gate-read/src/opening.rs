@@ -1,17 +1,19 @@
-//! Opening request, safe preview, and deterministic answer binding (`checkin.request_opening`).
+//! Missing-power request, safe preview, and deterministic answer binding (`checkin.request_opening`
+//! and direct `held::hold_for_power`).
 //!
-//! Mandatory design rulings (`TO-THE-OPERATOR-20261219-0015`):
-//! - `ApproveAlways` grants only `setting.key.<key>` to the single requester (`grant.give`);
-//!   it never sets the Setting key `true`.
+//! Mandatory design rulings (`TO-THE-OPERATOR-20261219-0015` and 23 Dec Grants-only):
+//! - `ApproveAlways` joins a single Grant change (`grant.give`); it never sets a Setting key `true`.
 //! - Reads keep today's answer (no `gate.opening_required` and no ask by reading).
-//! - `ApproveOnce` is offered only for an attached write (`target: Some(_)`); key-only requests
-//!   (`target: None`) offer `ApproveAlways` and `Deny` only.
+//! - `ApproveOnce` is offered only for an attached write (`target: Some(_)`); keyless standing
+//!   requests (`target: None`) offer `ApproveAlways` and `Deny` only.
+//! - One public reply vocabulary (`core_checkin::Reply`); old `OpeningChoice` is an alias for
+//!   `Reply` while [`LegacyOpeningChoice`] decodes old 3-variant wire bytes.
 
 use crate::judge::ProvedActor;
 use crate::types::{CallId, Origin};
 use core_base::fingerprint::{Fingerprinter, Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_checkin::AskId;
+use core_checkin::{AskId, Reply};
 use core_grant::Reach;
 use core_pack_api::{ActInput, Audience, Recipient};
 use core_people::acts::KeyClass;
@@ -21,7 +23,7 @@ use core_rows::store::RowKey;
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
 
-/// The verb name under which callers request an opening ask.
+/// The verb name under which callers explicitly request a missing-power opening.
 pub const REQUEST_OPENING: Name = Name::new("checkin.request_opening");
 
 /// Fingerprint purpose for deterministic opening answer call names.
@@ -68,6 +70,43 @@ pub const GRANT_TERMS_SUMMARY: &str = concat!(
     "it never sets the Setting key true."
 );
 
+/// Fixed engine-owned description of `ApproveAlways` for an exact act power (direct power route).
+/// Never interpolated with caller data.
+pub const EXACT_POWER_GRANT_TERMS_SUMMARY: &str = concat!(
+    "ApproveAlways executes grant.give naming only this exact power at the shown reach; ",
+    "it never mutates a Setting or mode row."
+);
+
+/// Fixed engine-owned consequence text for each offered answer choice. Never interpolated with
+/// caller data.
+pub fn answer_consequence(
+    choice: Reply,
+    target: Option<&GrantChangeTarget>,
+    has_target: bool,
+) -> &'static str {
+    match choice {
+        Reply::ApproveOnce => {
+            "Permits only this exact held action once for the requester at this place; leaves no standing Grant."
+        }
+        Reply::ApproveAlways => match (target.map(|t| &t.beneficiary), has_target) {
+            (Some(GrantBeneficiary::Role(_)), true) => {
+                "Grants this power for the named role at the shown reach until taken back, and runs the held action."
+            }
+            (Some(GrantBeneficiary::Role(_)), false) => {
+                "Grants this power for the named role at the shown reach until taken back."
+            }
+            (_, true) => {
+                "Grants this power to the requester at the shown reach until taken back, and runs the held action."
+            }
+            (_, false) => "Grants this power to the requester at the shown reach until taken back.",
+        },
+        Reply::Deny => "Refuses this request; no action runs and no Grant is given.",
+        Reply::StopAsking => {
+            "Changes Check-in mode for already-authorized work; never grants a missing power."
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpeningRequest {
     pub key: Name,
@@ -87,11 +126,64 @@ pub enum OpeningSource {
     Program { outer: CallId },
 }
 
+/// Unified public reply vocabulary: aliases [`core_checkin::Reply`].
+/// Old 3-variant wire encodings (`0 = ApproveOnce, 1 = ApproveAlways, 2 = Deny`) decode via
+/// [`LegacyOpeningChoice`].
+pub use core_checkin::Reply as OpeningChoice;
+
+/// Old-wire decoder for the superseded 3-variant `OpeningChoice` enum.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum OpeningChoice {
+pub enum LegacyOpeningChoice {
     ApproveOnce,
     ApproveAlways,
     Deny,
+}
+
+impl From<LegacyOpeningChoice> for Reply {
+    fn from(old: LegacyOpeningChoice) -> Self {
+        match old {
+            LegacyOpeningChoice::ApproveOnce => Reply::ApproveOnce,
+            LegacyOpeningChoice::ApproveAlways => Reply::ApproveAlways,
+            LegacyOpeningChoice::Deny => Reply::Deny,
+        }
+    }
+}
+
+/// Who receives the durable Grant change on [`Reply::ApproveAlways`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GrantBeneficiary {
+    /// Default: a personal Grant to the single requester.
+    Person(PersonId),
+    /// An explicit role covering the requester and act.
+    Role(Name),
+}
+
+/// Bound beneficiary and reach of a durable [`Reply::ApproveAlways`] grant change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantChangeTarget {
+    pub beneficiary: GrantBeneficiary,
+    pub reach: Reach,
+}
+
+impl GrantChangeTarget {
+    pub fn person(person: PersonId, reach: Reach) -> Self {
+        Self {
+            beneficiary: GrantBeneficiary::Person(person),
+            reach: normalize_reach(reach),
+        }
+    }
+
+    pub fn role(role: Name, reach: Reach) -> Self {
+        Self {
+            beneficiary: GrantBeneficiary::Role(role),
+            reach: normalize_reach(reach),
+        }
+    }
+
+    pub fn is_default_for(&self, requester: PersonId, reach: Reach) -> bool {
+        self.beneficiary == GrantBeneficiary::Person(requester)
+            && normalize_reach(self.reach) == normalize_reach(reach)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,18 +204,22 @@ pub struct OpeningBinding {
     pub named: Vec<(RowKey, Id)>,
 }
 
-/// One offered answer option in an [`OpeningPreview`], pairing its choice and permitted proof
-/// with the exact deterministic answer call name bound to this ask.
+/// One offered answer option in an [`OpeningPreview`], pairing its reply choice, permitted proof,
+/// deterministic answer call name, fixed engine-owned consequence, and bound durable grant target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OfferedAnswer {
-    pub choice: OpeningChoice,
+    pub choice: Reply,
     pub proof: core_checkin::ProofKind,
     pub call_name: String,
     pub call_id: CallId,
+    #[serde(default, deserialize_with = "read_trailing_string")]
+    pub consequence: String,
+    #[serde(default, deserialize_with = "read_trailing_option")]
+    pub grant_target: Option<GrantChangeTarget>,
 }
 
-/// Exact proposed Grant terms for `ApproveAlways`: a `grant.give` naming `key` for `grantee`
-/// alone at `reach`. Never sets the Setting key `true`.
+/// Exact proposed Grant terms for `ApproveAlways`: a `grant.give` naming `power` for the bound
+/// beneficiary at `reach`. Never sets a Setting key `true`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedGrantTerms {
     pub grantee: PersonId,
@@ -132,6 +228,8 @@ pub struct ProposedGrantTerms {
     pub reach: Reach,
     pub sets_setting_true: bool,
     pub summary: String,
+    #[serde(default, deserialize_with = "read_trailing_option")]
+    pub beneficiary: Option<GrantBeneficiary>,
 }
 
 /// Safe, typed projection of an attached target act, carrying action and non-secret operands
@@ -152,7 +250,7 @@ pub struct FrozenActProjection {
     pub frame_digest: Id,
 }
 
-/// Safe, structured preview shown to the Owner for an opening ask.
+/// Safe, structured preview shown to an authorized holder / Owner for a missing-power ask.
 ///
 /// `requester_reason` is preserved verbatim as clearly attributed data and is never interpolated
 /// into `warning`, `grant_terms`, `target`, or `choices`.
@@ -170,6 +268,208 @@ pub struct OpeningPreview {
     pub warning: String,
     pub grant_terms: ProposedGrantTerms,
     pub choices: Vec<OfferedAnswer>,
+    #[serde(default, deserialize_with = "read_trailing_bool_true")]
+    pub risky: bool,
+}
+
+#[derive(Deserialize)]
+struct LegacyOfferedAnswer {
+    choice: LegacyOpeningChoice,
+    proof: core_checkin::ProofKind,
+    call_name: String,
+    call_id: CallId,
+}
+
+#[derive(Deserialize)]
+struct LegacyProposedGrantTerms {
+    grantee: PersonId,
+    key: Name,
+    power: Option<Name>,
+    reach: Reach,
+    sets_setting_true: bool,
+    summary: String,
+}
+
+#[derive(Deserialize)]
+struct LegacyOpeningPreview {
+    ask: AskId,
+    owner: PersonId,
+    requester: PersonId,
+    key: Name,
+    reach: Reach,
+    place: Place,
+    source: OpeningSource,
+    target: Option<FrozenActProjection>,
+    requester_reason: String,
+    warning: String,
+    grant_terms: LegacyProposedGrantTerms,
+    choices: Vec<LegacyOfferedAnswer>,
+}
+
+/// Decodes old-wire [`OpeningPreview`] bytes encoded with the superseded 3-variant
+/// `OpeningChoice`, 4-field `OfferedAnswer`, 6-field `ProposedGrantTerms`, and 12-field preview.
+pub fn decode_legacy_preview(bytes: &[u8]) -> Result<OpeningPreview, Refusal> {
+    let (old, rest) = postcard::take_from_bytes::<LegacyOpeningPreview>(bytes).map_err(|_| {
+        Refusal::new(
+            crate::words::INPUT_UNREADABLE,
+            "legacy opening preview bytes failed to decode",
+        )
+    })?;
+    if !rest.is_empty() {
+        return Err(Refusal::new(
+            crate::words::INPUT_UNREADABLE,
+            "legacy opening preview carries trailing bytes",
+        ));
+    }
+    let has_target = old.target.is_some();
+    let default_target = GrantChangeTarget::person(old.requester, old.grant_terms.reach);
+    let choices = old
+        .choices
+        .into_iter()
+        .map(|c| {
+            let reply = Reply::from(c.choice);
+            let grant_target = (reply == Reply::ApproveAlways).then(|| default_target.clone());
+            let consequence =
+                answer_consequence(reply, grant_target.as_ref(), has_target).to_string();
+            OfferedAnswer {
+                choice: reply,
+                proof: c.proof,
+                call_name: c.call_name,
+                call_id: c.call_id,
+                consequence,
+                grant_target,
+            }
+        })
+        .collect();
+    Ok(OpeningPreview {
+        ask: old.ask,
+        owner: old.owner,
+        requester: old.requester,
+        key: old.key,
+        reach: old.reach,
+        place: old.place,
+        source: old.source,
+        target: old.target,
+        requester_reason: old.requester_reason,
+        warning: old.warning,
+        grant_terms: ProposedGrantTerms {
+            grantee: old.grant_terms.grantee,
+            key: old.grant_terms.key,
+            power: old.grant_terms.power,
+            reach: old.grant_terms.reach,
+            sets_setting_true: old.grant_terms.sets_setting_true,
+            summary: old.grant_terms.summary,
+            beneficiary: Some(GrantBeneficiary::Person(old.grant_terms.grantee)),
+        },
+        choices,
+        risky: true,
+    })
+}
+
+fn read_trailing_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct OptVisitor<'a, T>(&'a mut bool, std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for OptVisitor<'_, T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional trailing field")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(None)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            *self.0 = true;
+            T::deserialize(deserializer).map(Some)
+        }
+    }
+
+    let mut started = false;
+    match d.deserialize_option(OptVisitor(&mut started, std::marker::PhantomData)) {
+        Err(e)
+            if !started
+                && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
+        {
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
+fn read_trailing_string<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    struct StrVisitor<'a>(&'a mut bool);
+
+    impl<'de> serde::de::Visitor<'de> for StrVisitor<'_> {
+        type Value = String;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a trailing string")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(v.to_owned())
+        }
+
+        fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(v)
+        }
+    }
+
+    let mut started = false;
+    match d.deserialize_string(StrVisitor(&mut started)) {
+        Err(e)
+            if !started
+                && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
+        {
+            Ok(String::new())
+        }
+        result => result,
+    }
+}
+
+fn read_trailing_bool_true<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct BoolVisitor<'a>(&'a mut bool);
+
+    impl<'de> serde::de::Visitor<'de> for BoolVisitor<'_> {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a trailing bool")
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(v)
+        }
+    }
+
+    let mut started = false;
+    match d.deserialize_bool(BoolVisitor(&mut started)) {
+        Err(e)
+            if !started
+                && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
+        {
+            Ok(true)
+        }
+        result => result,
+    }
 }
 
 /// Canonicalizes `Reach::At(log_place())` to `Reach::Vault`.
@@ -285,11 +585,12 @@ fn encode_terms(fp: &mut Fingerprinter, key: &Name, has_target: bool) {
     }
 }
 
-fn encode_choice(fp: &mut Fingerprinter, choice: OpeningChoice) {
+fn encode_choice(fp: &mut Fingerprinter, choice: Reply) {
     let tag: &[u8] = match choice {
-        OpeningChoice::ApproveOnce => b"approve_once",
-        OpeningChoice::ApproveAlways => b"approve_always",
-        OpeningChoice::Deny => b"deny",
+        Reply::ApproveOnce => b"approve_once",
+        Reply::ApproveAlways => b"approve_always",
+        Reply::Deny => b"deny",
+        Reply::StopAsking => b"stop_asking",
     };
     fp.part(tag);
 }
@@ -306,15 +607,26 @@ fn encode_proof(fp: &mut Fingerprinter, proof: core_checkin::ProofKind) {
     fp.part(tag);
 }
 
-fn offered_choices(has_target: bool) -> &'static [OpeningChoice] {
+fn encode_grant_target(fp: &mut Fingerprinter, target: &GrantChangeTarget) {
+    fp.part(b"grant_target.v1");
+    match &target.beneficiary {
+        GrantBeneficiary::Person(person) => {
+            fp.part(&[0]);
+            fp.part(&person.0.to_stored());
+        }
+        GrantBeneficiary::Role(role) => {
+            fp.part(&[1]);
+            fp.part(role.as_str().as_bytes());
+        }
+    }
+    encode_reach(fp, target.reach);
+}
+
+fn offered_choices(has_target: bool) -> &'static [Reply] {
     if has_target {
-        &[
-            OpeningChoice::ApproveOnce,
-            OpeningChoice::ApproveAlways,
-            OpeningChoice::Deny,
-        ]
+        &[Reply::ApproveOnce, Reply::ApproveAlways, Reply::Deny]
     } else {
-        &[OpeningChoice::ApproveAlways, OpeningChoice::Deny]
+        &[Reply::ApproveAlways, Reply::Deny]
     }
 }
 
@@ -357,11 +669,27 @@ fn check_actor(owner: PersonId, actor: &ProvedActor) -> Result<&Proved, Refusal>
     Ok(proved)
 }
 
-fn check_choice(has_target: bool, choice: OpeningChoice) -> Result<(), Refusal> {
-    if choice == OpeningChoice::ApproveOnce && !has_target {
+fn check_choice(
+    has_target: bool,
+    choice: Reply,
+    grant_target: Option<&GrantChangeTarget>,
+) -> Result<(), Refusal> {
+    if choice == Reply::StopAsking {
+        return Err(Refusal::new(
+            core_checkin::words::PROOF_NOT_ACCEPTED,
+            "StopAsking cannot settle a missing-power ask",
+        ));
+    }
+    if choice == Reply::ApproveOnce && !has_target {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
             "ApproveOnce is offered only for an attached write, never for a key-only request",
+        ));
+    }
+    if grant_target.is_some() && choice != Reply::ApproveAlways {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "a durable Grant target applies only to ApproveAlways",
         ));
     }
     Ok(())
@@ -410,8 +738,9 @@ fn check_holder_key_evidence(
 fn check_call_id(
     binding: &OpeningBinding,
     call: CallId,
-    choice: OpeningChoice,
+    choice: Reply,
     proof: core_checkin::ProofKind,
+    grant_target: Option<&GrantChangeTarget>,
 ) -> Result<(), Refusal> {
     if call == binding.proposal {
         return Err(Refusal::new(
@@ -425,7 +754,9 @@ fn check_call_id(
             "a signed program start call id cannot serve as an opening answer",
         ));
     }
-    let expected = CallId::of(&[binding.call_name(choice, proof).as_bytes()]);
+    let expected = CallId::of(&[binding
+        .call_name_for(choice, proof, grant_target)
+        .as_bytes()]);
     if call != expected {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
@@ -458,8 +789,15 @@ fn project_target(
 
 impl OpeningBinding {
     /// Computes the deterministic, domain-tagged answer call name binding every coordinate of
-    /// this opening ask, its fixed engine warning and Grant terms, the choice, and the proof kind.
-    pub fn call_name(&self, choice: OpeningChoice, proof: core_checkin::ProofKind) -> String {
+    /// this ask, its fixed engine warning and Grant terms, the reply, and the proof kind.
+    /// When `grant_target` names a non-default explicit role or Project scope, binds that exact
+    /// beneficiary and reach too.
+    pub fn call_name_for(
+        &self,
+        choice: Reply,
+        proof: core_checkin::ProofKind,
+        grant_target: Option<&GrantChangeTarget>,
+    ) -> String {
         let mut fp = Fingerprinter::new(PURPOSE_OPENING_ANSWER);
         fp.u64(BINDING_FORMAT_VERSION);
         encode_optional_id(&mut fp, self.vault.map(|v| v.0));
@@ -484,38 +822,72 @@ impl OpeningBinding {
         encode_terms(&mut fp, &self.request.key, self.request.target.is_some());
         encode_choice(&mut fp, choice);
         encode_proof(&mut fp, proof);
+        if let Some(custom) = grant_target
+            && !custom.is_default_for(self.requester, self.reach)
+        {
+            encode_grant_target(&mut fp, custom);
+        }
         format!("{CALL_NAME_PREFIX}{}", fp.finish().to_hex())
     }
 
-    /// Builds a safe, structured preview of this opening ask for the Owner.
-    ///
-    /// Rejects attached targets whose `frame` does not decode as an exact `ActInput`, leaving
-    /// key-only requests (`target: None`) valid. Preserves `requester_reason` verbatim as data
-    /// without interpolating it into the fixed warning, Grant terms, projection, or choices.
-    pub fn preview(&self) -> Result<OpeningPreview, Refusal> {
+    /// Computes the deterministic answer call name for the default requester-at-this-reach target.
+    pub fn call_name(&self, choice: Reply, proof: core_checkin::ProofKind) -> String {
+        self.call_name_for(choice, proof, None)
+    }
+
+    /// Builds a safe, structured preview of this ask for an authorized answerer, binding exact
+    /// power, risky mark, per-answer consequences, and durable Grant beneficiary/reach before
+    /// assent.
+    pub fn preview_with(
+        &self,
+        exact_power: Option<Name>,
+        risky: bool,
+        durable_target: Option<&GrantChangeTarget>,
+    ) -> Result<OpeningPreview, Refusal> {
         let target = match &self.request.target {
             Some(target) => Some(project_target(self, target)?),
             None => None,
         };
+        let has_target = self.request.target.is_some();
         let reach = normalize_reach(self.reach);
+        let bound_target = durable_target
+            .cloned()
+            .map(|t| GrantChangeTarget {
+                beneficiary: t.beneficiary,
+                reach: normalize_reach(t.reach),
+            })
+            .unwrap_or_else(|| GrantChangeTarget::person(self.requester, reach));
+        let (power, summary) = match exact_power {
+            Some(power) => (Some(power), EXACT_POWER_GRANT_TERMS_SUMMARY.to_string()),
+            None => (
+                core_grant::judge::setting_key_power(&self.request.key),
+                GRANT_TERMS_SUMMARY.to_string(),
+            ),
+        };
         let grant_terms = ProposedGrantTerms {
             grantee: self.requester,
             key: self.request.key.clone(),
-            power: core_grant::judge::setting_key_power(&self.request.key),
-            reach,
+            power,
+            reach: bound_target.reach,
             sets_setting_true: false,
-            summary: GRANT_TERMS_SUMMARY.to_string(),
+            summary,
+            beneficiary: Some(bound_target.beneficiary.clone()),
         };
         let mut choices = Vec::new();
-        for &choice in offered_choices(self.request.target.is_some()) {
+        for &choice in offered_choices(has_target) {
+            let opt_target = (choice == Reply::ApproveAlways).then(|| bound_target.clone());
+            let consequence =
+                answer_consequence(choice, opt_target.as_ref(), has_target).to_string();
             for &proof in offered_proofs(self.owner_kind) {
-                let call_name = self.call_name(choice, proof);
+                let call_name = self.call_name_for(choice, proof, opt_target.as_ref());
                 let call_id = CallId::of(&[call_name.as_bytes()]);
                 choices.push(OfferedAnswer {
                     choice,
                     proof,
                     call_name,
                     call_id,
+                    consequence: consequence.clone(),
+                    grant_target: opt_target.clone(),
                 });
             }
         }
@@ -529,31 +901,52 @@ impl OpeningBinding {
             source: self.source.clone(),
             target,
             requester_reason: self.request.requester_reason.clone(),
-            warning: engine_warning(self.request.target.is_some()).to_string(),
+            warning: engine_warning(has_target).to_string(),
             grant_terms,
             choices,
+            risky,
         })
     }
 
+    /// Builds a safe, structured preview of this ask for the default requester-at-this-reach
+    /// durable target.
+    pub fn preview(&self) -> Result<OpeningPreview, Refusal> {
+        self.preview_with(None, true, None)
+    }
+
     /// Verifies that an incoming answer call is cryptographically and structurally bound to this
-    /// exact opening ask, direct Owner caller, offered choice, and permitted proof evidence.
-    pub fn check(
+    /// exact ask, direct answerer, offered choice, permitted proof evidence, and optional explicit
+    /// durable Grant target.
+    pub fn check_for(
         &self,
         call: CallId,
         origin: &Origin,
         actor: &ProvedActor,
-        choice: OpeningChoice,
+        choice: Reply,
         proof: core_checkin::ProofKind,
+        grant_target: Option<&GrantChangeTarget>,
     ) -> Result<(), Refusal> {
         if let Some(target) = &self.request.target {
             decode_target_frame(&target.frame)?;
         }
         check_origin(origin)?;
         let proved = check_actor(self.owner, actor)?;
-        check_choice(self.request.target.is_some(), choice)?;
+        check_choice(self.request.target.is_some(), choice, grant_target)?;
         check_proof_kind(self.owner_kind, proof)?;
         check_holder_key_evidence(proof, proved)?;
-        check_call_id(self, call, choice, proof)
+        check_call_id(self, call, choice, proof, grant_target)
+    }
+
+    /// Verifies an incoming answer call for the default requester-at-this-reach durable target.
+    pub fn check(
+        &self,
+        call: CallId,
+        origin: &Origin,
+        actor: &ProvedActor,
+        choice: Reply,
+        proof: core_checkin::ProofKind,
+    ) -> Result<(), Refusal> {
+        self.check_for(call, origin, actor, choice, proof, None)
     }
 }
 
@@ -620,8 +1013,8 @@ mod tests {
         let mut b = sample_binding();
         b.reach = Reach::At(core_vault::log::log_place());
         assert_eq!(
-            a.call_name(OpeningChoice::ApproveOnce, ProofKind::HolderKey),
-            b.call_name(OpeningChoice::ApproveOnce, ProofKind::HolderKey)
+            a.call_name(Reply::ApproveOnce, ProofKind::HolderKey),
+            b.call_name(Reply::ApproveOnce, ProofKind::HolderKey)
         );
         assert_eq!(b.preview().unwrap().reach, Reach::Vault);
     }
@@ -650,7 +1043,137 @@ mod tests {
             preview
                 .choices
                 .iter()
-                .all(|c| c.choice != OpeningChoice::ApproveOnce)
+                .all(|c| c.choice != Reply::ApproveOnce)
+        );
+    }
+
+    #[test]
+    fn legacy_opening_choice_and_legacy_preview_decode_and_durable_targets_bind() {
+        // Legacy 3-variant OpeningChoice wire bytes decode into unified Reply.
+        for (byte, expected) in [
+            (0u8, Reply::ApproveOnce),
+            (1u8, Reply::ApproveAlways),
+            (2u8, Reply::Deny),
+        ] {
+            let old: LegacyOpeningChoice = postcard::from_bytes(&[byte]).unwrap();
+            assert_eq!(Reply::from(old), expected);
+        }
+
+        // Legacy 12-field OpeningPreview bytes decode cleanly into the new preview.
+        let binding = sample_binding();
+        let modern = binding.preview().unwrap();
+        #[derive(Serialize)]
+        struct OldOffered {
+            choice: LegacyOpeningChoice,
+            proof: ProofKind,
+            call_name: String,
+            call_id: CallId,
+        }
+        #[derive(Serialize)]
+        struct OldTerms {
+            grantee: PersonId,
+            key: Name,
+            power: Option<Name>,
+            reach: Reach,
+            sets_setting_true: bool,
+            summary: String,
+        }
+        #[derive(Serialize)]
+        struct OldPreview {
+            ask: AskId,
+            owner: PersonId,
+            requester: PersonId,
+            key: Name,
+            reach: Reach,
+            place: Place,
+            source: OpeningSource,
+            target: Option<FrozenActProjection>,
+            requester_reason: String,
+            warning: String,
+            grant_terms: OldTerms,
+            choices: Vec<OldOffered>,
+        }
+        let old_preview = OldPreview {
+            ask: modern.ask,
+            owner: modern.owner,
+            requester: modern.requester,
+            key: modern.key.clone(),
+            reach: modern.reach,
+            place: modern.place,
+            source: modern.source.clone(),
+            target: modern.target.clone(),
+            requester_reason: modern.requester_reason.clone(),
+            warning: modern.warning.clone(),
+            grant_terms: OldTerms {
+                grantee: modern.grant_terms.grantee,
+                key: modern.grant_terms.key.clone(),
+                power: modern.grant_terms.power.clone(),
+                reach: modern.grant_terms.reach,
+                sets_setting_true: false,
+                summary: modern.grant_terms.summary.clone(),
+            },
+            choices: modern
+                .choices
+                .iter()
+                .map(|c| OldOffered {
+                    choice: match c.choice {
+                        Reply::ApproveOnce => LegacyOpeningChoice::ApproveOnce,
+                        Reply::ApproveAlways => LegacyOpeningChoice::ApproveAlways,
+                        Reply::Deny => LegacyOpeningChoice::Deny,
+                        Reply::StopAsking => unreachable!(),
+                    },
+                    proof: c.proof,
+                    call_name: c.call_name.clone(),
+                    call_id: c.call_id,
+                })
+                .collect(),
+        };
+        let old_bytes = postcard::to_allocvec(&old_preview).unwrap();
+        let decoded = decode_legacy_preview(&old_bytes).expect("legacy preview decodes");
+        assert_eq!(decoded, modern);
+
+        // Explicit Project scope and Role durable grant targets change call_name_for and show
+        // exact beneficiary and reach before assent.
+        let project_place = Place {
+            world: tid("home"),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::One(tid("proj-1")),
+        };
+        let project_target = GrantChangeTarget::person(binding.requester, Reach::At(project_place));
+        let role_target = GrantChangeTarget::role(core_decls::grant::roles::MEMBER, Reach::Vault);
+        let default_name = binding.call_name(Reply::ApproveAlways, ProofKind::HolderKey);
+        let project_name = binding.call_name_for(
+            Reply::ApproveAlways,
+            ProofKind::HolderKey,
+            Some(&project_target),
+        );
+        let role_name = binding.call_name_for(
+            Reply::ApproveAlways,
+            ProofKind::HolderKey,
+            Some(&role_target),
+        );
+        assert_ne!(project_name, default_name);
+        assert_ne!(role_name, default_name);
+        assert_ne!(project_name, role_name);
+
+        let role_preview = binding
+            .preview_with(Some(Name::new("fed.offer.make")), true, Some(&role_target))
+            .unwrap();
+        assert!(role_preview.risky);
+        assert_eq!(
+            role_preview.grant_terms.beneficiary,
+            Some(GrantBeneficiary::Role(core_decls::grant::roles::MEMBER))
+        );
+        assert_eq!(
+            role_preview.grant_terms.power,
+            Some(Name::new("fed.offer.make"))
+        );
+        assert!(
+            role_preview
+                .choices
+                .iter()
+                .all(|c| !c.consequence.is_empty() && !c.consequence.contains("need to send"))
         );
     }
 }

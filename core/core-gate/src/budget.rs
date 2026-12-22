@@ -435,8 +435,7 @@ pub(crate) fn review_of(view: &dyn View, id: AskId) -> Result<Option<(RowKey, As
 }
 
 pub(crate) fn check_reply(read: &ReadState, cx: &ActContext, input: &[u8]) -> Result<(), Refusal> {
-    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
-    let a: AnswerArgs = crate::judge::args(&ANSWER, input)?;
+    let (a, _) = crate::core_body::part_b::checkin::decode_answer_args(input)?;
     if review_of(&read.snapshot, a.ask)?.is_none() {
         return Ok(());
     }

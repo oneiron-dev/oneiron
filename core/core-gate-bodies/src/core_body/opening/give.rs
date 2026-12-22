@@ -1,103 +1,209 @@
-//! `ApproveAlways` Grant drafting and Owner-access verification for opening answers.
+//! `ApproveAlways` durable Grant change drafting and verification for missing-power answers.
 //!
-//! Drafts a fresh, separate ordinary `grant.give` for the single requester at the fixed normalized
-//! reach naming only `setting_key_power(K)`, through the very same `grant.give` body (`kind_at_give`
-//! and `grant_act`) used on rooted and one-machine stores, and verifies actual giver, parent, and
-//! key under Owner-access rules. Never writes any Setting row.
+//! Common settlement point for durable answers:
+//! - Default: personal ordinary `grant.give` for the single requester at the ask's effective reach
+//!   naming only the exact missing power (normalized `setting.key.<K>` for old `owner_open`
+//!   callers; exact act power on the direct power route).
+//! - Explicit Project scope or Role target (where it covers the asker and act): bound before
+//!   assent and routed through [`draft_and_verify`]; on this parent exercised with ordinary `Give`
+//!   so the call join connects the Grant parent's role-change act in one place.
+//! - Never writes any Setting row or mode row.
 
 use crate::core_body::part_b;
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb, ReadState};
 use core_base::register::{Name, Refusal};
 use core_checkin::ask::AskRow;
-use core_decls::grant::{GrantId, GrantKind, Holder, owner_open_key, powers};
+use core_decls::grant::{GrantId, GrantKind, Holder, owner_open_key, powers, roles};
 use core_decls::setting::Value;
 use core_gate_read::judge::{self, Power, ProvedActor};
+use core_gate_read::opening::{GrantBeneficiary, GrantChangeTarget, normalize_reach};
 use core_grant::access::TABLE_LAST_USE;
 use core_grant::fold::{Give, GrantPart, act_kinds, payload};
-use core_grant::judge::{
-    OwnerAccessIn, is_owner_grant, owner_grants_naming, setting_key_power, setting_keys_named,
-};
+use core_grant::judge::{OwnerAccessIn, is_owner_grant, owner_grants_naming, setting_keys_named};
 use core_grant::rows::{GrantRow, TABLE_GRANT, apply_on_one_machine_with_authority};
-use core_grant::{Giver, Grant, GrantState, Reach};
+use core_grant::{Giver, Grant, GrantState, Reach, ReachRule, RoleTable, Verdict};
 use core_pack_api::{ActContext, ActInput};
 use core_people::{PersonId, PersonKind, SignerSeen, Standing, whom_signer_proves};
-use core_rows::scope::Moment;
+use core_rows::scope::{Axis, Moment};
 use core_rows::store::{Batch, RowKey, View, Want};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Verified preflight witness for an `ApproveAlways` Give; only constructed after all `grant.give`
-/// policies, standing, and rooted-signer checks succeed.
+/// Verified preflight witness for an `ApproveAlways` durable Grant change; only constructed after
+/// all target-coverage, `grant.give` authority, standing, and rooted-signer checks succeed.
 pub(super) struct CheckedGive {
-    owner: PersonId,
+    giver: PersonId,
     requester: PersonId,
     requester_kind: PersonKind,
-    key: Name,
+    legacy_key: Option<Name>,
     power: Name,
-    reach: Reach,
+    target: GrantChangeTarget,
+    requires_owner: bool,
     give_verb: CoreVerb,
     power_judged: Power,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn preflight(
     read: &ReadState,
     facts: &CoreFacts<'_>,
     ask: &AskRow,
-    owner: PersonId,
-    key: &Name,
-    reach: Reach,
+    giver: PersonId,
+    power: Name,
+    legacy_key: Option<Name>,
+    target: GrantChangeTarget,
+    requires_owner: bool,
     actor: &ProvedActor,
 ) -> Result<CheckedGive, Refusal> {
-    if owner == ask.asker {
+    if giver == ask.asker {
         return Err(Refusal::new(
             core_grant::words::OWN_WIDENING,
-            "nobody gives an opening Grant to themself",
+            "nobody gives a Grant to themself",
         ));
     }
     if read.folded.people.standing(&ask.asker) == Some(Standing::Out) {
         return Err(Refusal::new(
             core_grant::words::NOT_STANDING,
-            "the opening requester is no longer in the vault",
+            "the requester is no longer in the vault",
         ));
     }
-    let power = setting_key_power(key).ok_or_else(|| {
-        Refusal::new(
+    let ask_reach = normalize_reach(ask.act.reach);
+    let target_reach = normalize_reach(target.reach);
+    let ask_chain = judge::parent_chain_of(read, &ask.act.place)?;
+    if !target_reach.reaches(&ask_reach, &ask_chain) {
+        return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "this Setting key has no valid setting.key.<K> Grant power",
-        )
-    })?;
+            "the durable Grant reach must cover the held act's effective place",
+        ));
+    }
+    let target_place = match target_reach {
+        Reach::Vault => core_vault::log::log_place(),
+        Reach::At(place) => place,
+    };
+    let target_chain = judge::parent_chain_of(read, &target_place)?;
+    let is_project_scope = matches!(
+        target_reach,
+        Reach::At(p)
+            if matches!(p.project, Axis::One(_))
+                && p.facet == Axis::Whole
+                && p.relationship == Axis::Whole
+    );
+    if target_reach != ask_reach && !is_project_scope {
+        let role_vault =
+            matches!(target.beneficiary, GrantBeneficiary::Role(_)) && target_reach == Reach::Vault;
+        if !role_vault {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "a wider durable Grant reach must be an explicit Project scope covering the act",
+            ));
+        }
+    }
+
     let give_verb = grant_give_verb()?;
     judge::copy_may_act(read, &give_verb.decl)?;
     let power_judged = judge::judge_power_under(
         read,
         &give_verb.decl,
         &powers::GIVE,
-        reach,
+        target_reach,
         actor,
         None,
-        &ask.act.place,
+        &target_place,
     )?;
-    if !has_standing_owner_grant(&read.folded.grant, owner) {
-        return Err(Refusal::new(
-            core_grant::words::OWNER_ONLY,
-            "the answering Owner has no standing Owner Grant to parent the Give",
-        ));
+
+    match &target.beneficiary {
+        GrantBeneficiary::Person(person) => {
+            if *person != ask.asker {
+                return Err(Refusal::new(
+                    core_checkin::words::OTHER_EFFECT,
+                    "a personal durable Grant must name the ask's requester",
+                ));
+            }
+        }
+        GrantBeneficiary::Role(role) => {
+            if *role == roles::OWNER {
+                return Err(Refusal::new(
+                    core_grant::words::OWNER_ONLY,
+                    "ApproveAlways cannot target the Owner role",
+                ));
+            }
+            let table = RoleTable::read(&power_judged.role_table)?;
+            if table.powers_of(role).is_none() {
+                return Err(Refusal::new(
+                    core_grant::words::UNKNOWN_ROLE,
+                    format!("the role table has no role {role}"),
+                ));
+            }
+            let asker_holds_role = read
+                .folded
+                .grant
+                .standing_of(&Holder::person(ask.asker))
+                .into_iter()
+                .any(|g| {
+                    !g.kind.is_proposal()
+                        && g.role.as_ref() == Some(role)
+                        && g.kind.ends().is_none_or(|end| facts.times.authority < end)
+                        && g.reach.reaches(&ask_reach, &ask_chain)
+                        && g.reach.reaches(&target_reach, &target_chain)
+                });
+            if !asker_holds_role {
+                return Err(Refusal::new(
+                    core_checkin::words::OTHER_EFFECT,
+                    format!("the requester does not hold role {role} covering this act and reach"),
+                ));
+            }
+            // Role-targeted durable Grant requires actual role-assignment authority too.
+            judge::judge_power_under(
+                read,
+                &give_verb.decl,
+                &powers::ASSIGN_ROLE,
+                target_reach,
+                actor,
+                None,
+                &target_place,
+            )?;
+        }
+    }
+
+    if requires_owner {
+        if !has_standing_owner_grant(&read.folded.grant, giver) {
+            return Err(Refusal::new(
+                core_grant::words::OWNER_ONLY,
+                "the answering Owner has no standing Owner Grant to parent the Give",
+            ));
+        }
+    } else {
+        // Non-Owner holder answering a non-risky missing power must hold the power itself to pass on.
+        judge::judge_power_under(
+            read,
+            &give_verb.decl,
+            &power,
+            target_reach,
+            actor,
+            None,
+            &target_place,
+        )?;
     }
     if facts.folded.rooted {
-        verify_rooted_signer(read, facts, owner, actor)?;
+        verify_rooted_signer(read, facts, giver, actor)?;
     }
     Ok(CheckedGive {
-        owner,
+        giver,
         requester: ask.asker,
         requester_kind: ask.asker_kind,
-        key: key.clone(),
+        legacy_key,
         power,
-        reach,
+        target: GrantChangeTarget {
+            beneficiary: target.beneficiary,
+            reach: target_reach,
+        },
+        requires_owner,
         give_verb,
         power_judged,
     })
 }
 
+/// Common settlement point for the durable Grant change on `ApproveAlways`.
 pub(super) fn draft_and_verify(
     read: &ReadState,
     cx: &ActContext,
@@ -112,25 +218,46 @@ pub(super) fn draft_and_verify(
             "ApproveAlways must draft a fresh, separate Grant",
         ));
     }
-    let give = Give::new(
-        Holder::person(checked.requester),
-        None,
-        BTreeSet::from([checked.power.clone()]),
-        checked.reach,
-        GrantKind::Ordinary,
-    );
+    let give = match &checked.target.beneficiary {
+        GrantBeneficiary::Person(person) => Give::new(
+            Holder::person(*person),
+            None,
+            BTreeSet::from([checked.power.clone()]),
+            checked.target.reach,
+            GrantKind::Ordinary,
+        ),
+        GrantBeneficiary::Role(role) => draft_role_grant_change(checked, role),
+    };
     let frame = ActInput {
         args: postcard::to_allocvec(&give).expect("Give encodes"),
         ..ActInput::default()
     }
     .encode();
-    let answer = (checked.give_verb.run)(cx, view, &frame, facts)?;
+    let mut give_cx = cx.clone();
+    give_cx
+        .settings
+        .entry(core_grant::KEY_ROLE_TABLE)
+        .or_insert_with(|| checked.power_judged.role_table.clone());
+    let answer = (checked.give_verb.run)(&give_cx, view, &frame, facts)?;
     if facts.folded.rooted {
         verify_rooted_answer(read, cx, view, facts, checked, grant_id, &answer)?;
     } else {
         verify_one_machine_answer(read, cx, view, facts, checked, grant_id, &give, &answer)?;
     }
     Ok(answer)
+}
+
+/// Single call-join hook for role-targeted durable answers: on this parent exercises ordinary
+/// `Give` scoped to the verified role the requester already holds at `checked.target.reach`;
+/// the Grant parent's role-change act connects here.
+fn draft_role_grant_change(checked: &CheckedGive, role: &Name) -> Give {
+    Give::new(
+        Holder::person(checked.requester),
+        Some(role.clone()),
+        BTreeSet::from([checked.power.clone()]),
+        checked.target.reach,
+        GrantKind::Ordinary,
+    )
 }
 
 fn grant_give_verb() -> Result<CoreVerb, Refusal> {
@@ -149,7 +276,7 @@ fn has_standing_owner_grant(part: &GrantPart, owner: PersonId) -> bool {
 fn verify_rooted_signer(
     read: &ReadState,
     facts: &CoreFacts<'_>,
-    owner: PersonId,
+    giver: PersonId,
     actor: &ProvedActor,
 ) -> Result<(), Refusal> {
     let Some(signer) = facts.signer else {
@@ -160,7 +287,7 @@ fn verify_rooted_signer(
         &read.folded.rooting(),
         &SignerSeen::key_now(signer),
     )
-    .is_some_and(|proves| proves.person == owner)
+    .is_some_and(|proves| proves.person == giver)
     {
         return Ok(());
     }
@@ -169,7 +296,7 @@ fn verify_rooted_signer(
     }
     Err(Refusal::new(
         core_grant::words::SIGNER_UNKNOWN,
-        "the signing key does not speak for the answering Owner",
+        "the signing key does not speak for the answering holder",
     ))
 }
 
@@ -230,7 +357,7 @@ fn verify_rooted_answer(
     let (next, _) = apply_on_one_machine_with_authority(
         view,
         &read.folded.grant,
-        Some(checked.owner),
+        Some(checked.giver),
         &act_kinds::GIVE,
         &draft.payload,
         part_b::act_id(cx),
@@ -238,7 +365,7 @@ fn verify_rooted_answer(
         facts.times.authority,
         &read.folded.people,
         &checked.power_judged.role_table,
-        &part_b::chain_of(&checked.reach),
+        &part_b::chain_of(&checked.target.reach),
         &core_vault::log::log_place(),
     )?;
     let (grant, state) = next.grant(&grant_id).ok_or_else(|| {
@@ -247,7 +374,7 @@ fn verify_rooted_answer(
             "simulated Give did not produce the expected fresh Grant",
         )
     })?;
-    verify_owner_access_grant(read, facts, checked, grant, state, &next)
+    verify_produced_grant(read, facts, checked, grant, state, &next)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -277,7 +404,7 @@ fn verify_one_machine_answer(
     let (next, _) = apply_on_one_machine_with_authority(
         view,
         &read.folded.grant,
-        Some(checked.owner),
+        Some(checked.giver),
         &act_kinds::GIVE,
         &payload(&resolved),
         part_b::act_id(cx),
@@ -285,7 +412,7 @@ fn verify_one_machine_answer(
         facts.times.authority,
         &read.folded.people,
         &checked.power_judged.role_table,
-        &part_b::chain_of(&checked.reach),
+        &part_b::chain_of(&checked.target.reach),
         &core_vault::log::log_place(),
     )?;
     if next.grant(&grant_id) != Some((&grant, state)) {
@@ -294,7 +421,7 @@ fn verify_one_machine_answer(
             "one-machine Grant row disagreed with Grant fold",
         ));
     }
-    verify_owner_access_grant(read, facts, checked, &grant, state, &next)
+    verify_produced_grant(read, facts, checked, &grant, state, &next)
 }
 
 fn find_one_machine_grant_row(
@@ -346,12 +473,19 @@ fn decode_one_machine_grant_row(body: &[u8]) -> Result<GrantRow, Refusal> {
     Ok(row)
 }
 
+fn expected_role(target: &GrantChangeTarget) -> Option<Name> {
+    match &target.beneficiary {
+        GrantBeneficiary::Person(_) => None,
+        GrantBeneficiary::Role(role) => Some(role.clone()),
+    }
+}
+
 fn check_give_shape(checked: &CheckedGive, give: &Give) -> Result<(), Refusal> {
     let valid = give.holder == Holder::person(checked.requester)
-        && give.role.is_none()
+        && give.role == expected_role(&checked.target)
         && give.powers.len() == 1
         && give.powers.contains(&checked.power)
-        && give.reach == checked.reach
+        && give.reach == checked.target.reach
         && give.line_maxima.is_empty()
         && give.widens.is_none()
         && matches!(
@@ -361,7 +495,7 @@ fn check_give_shape(checked: &CheckedGive, give: &Give) -> Result<(), Refusal> {
     if !valid {
         return Err(Refusal::new(
             core_grant::words::PAYLOAD_UNREADABLE,
-            "ApproveAlways Give shape violated single-key ordinary Grant bounds",
+            "ApproveAlways Give shape violated single-power ordinary Grant bounds",
         ));
     }
     Ok(())
@@ -380,7 +514,22 @@ fn people_for_access_check<'a>(
     }
 }
 
-fn verify_owner_access_grant(
+fn verify_produced_grant(
+    read: &ReadState,
+    facts: &CoreFacts<'_>,
+    checked: &CheckedGive,
+    grant: &Grant,
+    state: GrantState,
+    next: &GrantPart,
+) -> Result<(), Refusal> {
+    if let Some(key) = &checked.legacy_key {
+        verify_owner_access_grant(read, facts, checked, key, grant, state, next)
+    } else {
+        verify_exact_power_grant(read, facts, checked, grant, state, next)
+    }
+}
+
+fn verify_exact_power_grant(
     read: &ReadState,
     facts: &CoreFacts<'_>,
     checked: &CheckedGive,
@@ -389,18 +538,75 @@ fn verify_owner_access_grant(
     next: &GrantPart,
 ) -> Result<(), Refusal> {
     let people = people_for_access_check(read, checked);
+    let parent_ok = if checked.requires_owner {
+        grant.parent.is_some_and(|parent_id| {
+            read.folded
+                .grant
+                .standing_of(&Holder::person(checked.giver))
+                .into_iter()
+                .any(|own| is_owner_grant(own) && own.id == parent_id)
+        })
+    } else {
+        grant.parent.is_some()
+    };
+    let table = RoleTable::read(&checked.power_judged.role_table);
+    let verdict = core_grant::judge_with(
+        &Holder::person(checked.requester),
+        &checked.power,
+        &checked.target.reach,
+        next,
+        table.as_ref(),
+        &people,
+        &checked.power_judged.chain,
+        facts.times.authority,
+    );
+    let grants_power = matches!(
+        verdict,
+        Verdict::Yes(a) if a.under.iter().any(|u| u.basis.grant() == Some(grant.id))
+    );
+    let ok = state == GrantState::Standing
+        && grant.holder == Holder::person(checked.requester)
+        && grant.giver == Giver::Person(checked.giver)
+        && parent_ok
+        && grant.role == expected_role(&checked.target)
+        && grant.powers.len() == 1
+        && grant.powers.contains(&checked.power)
+        && grant.reach == checked.target.reach
+        && grant.line_maxima.is_empty()
+        && grant.narrowings.is_empty()
+        && !grant.kind.is_delegate()
+        && grants_power;
+    if !ok {
+        return Err(Refusal::new(
+            core_grant::words::OWNER_ONLY,
+            "drafted ApproveAlways Grant failed exact-power giver, parent, or reach rules",
+        ));
+    }
+    Ok(())
+}
+
+fn verify_owner_access_grant(
+    read: &ReadState,
+    facts: &CoreFacts<'_>,
+    checked: &CheckedGive,
+    key: &Name,
+    grant: &Grant,
+    state: GrantState,
+    next: &GrantPart,
+) -> Result<(), Refusal> {
+    let people = people_for_access_check(read, checked);
     let parent_is_live_owner = grant.parent.is_some_and(|parent_id| {
         read.folded
             .grant
-            .standing_of(&Holder::person(checked.owner))
+            .standing_of(&Holder::person(checked.giver))
             .into_iter()
             .any(|own| is_owner_grant(own) && own.id == parent_id)
     });
     let keys_named = setting_keys_named(grant);
     let named_ids = owner_grants_naming(
         &Holder::person(checked.requester),
-        &checked.key,
-        &checked.reach,
+        key,
+        &checked.target.reach,
         next,
         &people,
         &checked.power_judged.chain,
@@ -408,13 +614,13 @@ fn verify_owner_access_grant(
     );
     let ok = state == GrantState::Standing
         && grant.holder == Holder::person(checked.requester)
-        && grant.giver == Giver::Person(checked.owner)
+        && grant.giver == Giver::Person(checked.giver)
         && parent_is_live_owner
-        && grant.role.is_none()
+        && grant.role == expected_role(&checked.target)
         && grant.powers.len() == 1
         && grant.powers.contains(&checked.power)
-        && keys_named.as_slice() == [checked.key.clone()]
-        && grant.reach == checked.reach
+        && keys_named.as_slice() == [key.clone()]
+        && grant.reach == checked.target.reach
         && grant.line_maxima.is_empty()
         && grant.narrowings.is_empty()
         && !grant.kind.is_delegate()
@@ -425,24 +631,25 @@ fn verify_owner_access_grant(
             "drafted ApproveAlways Grant failed Owner-access giver, parent, or key rules",
         ));
     }
-    verify_named_owner_access(&people, facts, checked, grant.id, next)
+    verify_named_owner_access(&people, facts, checked, key, grant.id, next)
 }
 
 fn verify_named_owner_access(
     people: &core_people::PeoplePart,
     facts: &CoreFacts<'_>,
     checked: &CheckedGive,
+    key: &Name,
     grant_id: GrantId,
     next: &GrantPart,
 ) -> Result<(), Refusal> {
-    let Some(verb) = verb_of_owner_open_key(&checked.key) else {
+    let Some(verb) = verb_of_owner_open_key(key) else {
         return Ok(());
     };
     let input = OwnerAccessIn {
         caller: Some(checked.requester),
         direct_eligible: false,
         verb: &verb,
-        at: &checked.reach,
+        at: &checked.target.reach,
         grants: next,
         people,
         chain: &checked.power_judged.chain,

@@ -88,7 +88,8 @@ pub(crate) mod session {
     #[derive(Default)]
     pub(crate) struct SessionBook {
         lanes: session::SessionBook,
-        pub(crate) named: std::collections::BTreeMap<crate::effect::IntentKey, crate::effect::rows::Pending>,
+        pub(crate) named:
+            std::collections::BTreeMap<crate::effect::IntentKey, crate::effect::rows::Pending>,
         pub(crate) duplex: std::collections::BTreeMap<
             crate::effect::IntentKey,
             crate::effect::duplex::PendingDuplex,
@@ -106,10 +107,14 @@ pub(crate) mod session {
 
     impl std::ops::Deref for SessionBook {
         type Target = session::SessionBook;
-        fn deref(&self) -> &Self::Target { &self.lanes }
+        fn deref(&self) -> &Self::Target {
+            &self.lanes
+        }
     }
     impl std::ops::DerefMut for SessionBook {
-        fn deref_mut(&mut self) -> &mut Self::Target { &mut self.lanes }
+        fn deref_mut(&mut self) -> &mut Self::Target {
+            &mut self.lanes
+        }
     }
 }
 pub(crate) mod sign;
@@ -1576,8 +1581,22 @@ fn repeat(gate: &Gate, read: &ReadState, kept: &KeptCall, f: &Flight) -> Turned 
         };
     }
     match kept.end {
-        ReceiptEnd::IntentWritten if read_waiting(&read.snapshot, &crate::effect::IntentKey { call: kept.call, number: 0 }.awaited()).is_some() => {
-            CallAnswer::Held { held: judge::held_of(kept.call), receipt }.into()
+        ReceiptEnd::IntentWritten
+            if read_waiting(
+                &read.snapshot,
+                &crate::effect::IntentKey {
+                    call: kept.call,
+                    number: 0,
+                }
+                .awaited(),
+            )
+            .is_some() =>
+        {
+            CallAnswer::Held {
+                held: judge::held_of(kept.call),
+                receipt,
+            }
+            .into()
         }
         ReceiptEnd::Held => CallAnswer::Held {
             held: judge::held_of(kept.call),
@@ -1784,7 +1803,20 @@ pub(crate) fn judge_flight(
             f.for_whom,
             &input.place,
         )?,
-        (None, _) => judge::judge_power_of_call(read, &verb, &f.actor, f.for_whom, &input)?,
+        (None, _) => match judge::judge_power_of_call(read, &verb, &f.actor, f.for_whom, &input) {
+            Ok(power) => power,
+            Err(r) if r.word == core_grant::words::MISSING_POWER => {
+                if let Some((held, _)) = &f.resumed
+                    && let Some(once_power) =
+                        held::power::resumed_once_power(read, f, held, &verb, &input)?
+                {
+                    once_power
+                } else {
+                    return Err(r);
+                }
+            }
+            Err(r) => return Err(r),
+        },
     };
     let for_whom = f.for_whom.unwrap_or_else(|| f.actor.holder());
     let person = Some(for_whom)
@@ -2110,11 +2142,10 @@ fn body_would_answer(
     let exit = closed_write::Exit::open(read, &judged.verb);
     if opening_answer_preflight {
         crate::meter::check_quote_reply(read, f, judged, &judged.context(), &f.input)?;
-        if let Ok(args) = crate::core_body::part_b::args::<
-            crate::core_body::part_b::checkin::AnswerArgs,
-        >(&crate::core_body::part_b::checkin::ANSWER, &f.input)
+        if let Ok((args, grant_target)) =
+            crate::core_body::part_b::checkin::decode_answer_args(&f.input)
             && let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask)
-            && core_checkin::ask::opening::is_opening(&ask)
+            && ask.is_power_ask()
         {
             return opening::answer::preflight(
                 read,
@@ -2123,6 +2154,7 @@ fn body_would_answer(
                 &judged.context(),
                 &core,
                 &args,
+                grant_target.as_ref(),
                 &ask,
             );
         }
@@ -2434,7 +2466,8 @@ fn to_the_hold(
         }
     } else if let Some((held, _)) = &f.resumed {
         // GA-4: only for the exact effect that was asked about.
-        let base_effect = judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
+        let base_effect =
+            judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
         let effect = held::expected_resumed_effect(&read.snapshot, held, base_effect);
         if effect != Some(held.effect) {
             let r = Refusal::new(
@@ -2580,7 +2613,10 @@ fn to_the_end(
         }
         Err((r, judged, stage)) => return refuse(gate, &f, judged.as_deref(), r, stage, times),
     };
-    let key = crate::effect::IntentKey { call: f.call, number: 0 };
+    let key = crate::effect::IntentKey {
+        call: f.call,
+        number: 0,
+    };
     if (f.resumed.is_some() || f.waited.as_ref().is_some_and(|w| w.inner == key.awaited()))
         && let Some(word) = gate.named_denial(key)
     {
@@ -3014,8 +3050,8 @@ fn open_held_step(
     times: Times,
 ) -> Result<BodyOut, Refusal> {
     let frame = core_pack_api::read_input(&judged.verb, &judged.input.place, &f.input)?;
-    let args: crate::core_body::part_a::memory::OpenHeldArgs =
-        postcard::from_bytes(&frame.args).map_err(|_| {
+    let args: crate::core_body::part_a::memory::OpenHeldArgs = postcard::from_bytes(&frame.args)
+        .map_err(|_| {
             Refusal::new(
                 crate::core_body::part_a::words::INPUT_UNREADABLE,
                 "the arguments of memory.open_held do not decode",
@@ -3153,13 +3189,12 @@ fn run_body_with_input(
                 crate::meter::check_quote_reply(&read, f, judged, &cx, &f.input)?;
             }
             if *verb == crate::core_body::part_a::memory::OPEN_HELD {
-                return Ok(Ran::Answered(open_held_step(gate, &read, judged, f, times)?));
+                return Ok(Ran::Answered(open_held_step(
+                    gate, &read, judged, f, times,
+                )?));
             }
             if let Some(route) = hands::route_of(verb, read.folded.rooted) {
-                let mut out = hands::run(gate, route, *body, &read, judged, f, times)?;
-                if *verb == crate::core_body::part_b::checkin::OPEN_ASKS {
-                    opening::include_program_open_asks(&read, judged, f, &mut out);
-                }
+                let out = hands::run(gate, route, *body, &read, judged, f, times)?;
                 return Ok(Ran::Answered(out));
             }
             let signer = sign::acting_key(gate, &read, &judged.actor);
@@ -3439,12 +3474,12 @@ fn run_body_with_input(
                     agent_run,
                 )
                 .with_frozen_run_bound(
-                f.from_outer
-                    .frozen_run_bound
-                    .as_ref()
-                    .map(run_proposal::RunBoundMeta::for_nested),
-            )
-            .with_owner_access(owner_decision)
+                    f.from_outer
+                        .frozen_run_bound
+                        .as_ref()
+                        .map(run_proposal::RunBoundMeta::for_nested),
+                )
+                .with_owner_access(owner_decision)
                 .with_waiting_inner(waiting_inner)
                 .with_outer_program_owner(outer_program_owner)
             });
@@ -3499,8 +3534,13 @@ fn run_body_with_input(
                 .iter()
                 .any(|r| crate::effect::broker::named::is_named_or_duplex(&r.request));
             if named {
-                let key = crate::effect::IntentKey { call: f.call, number: 0 };
-                if outside.len() != 1 || answer.waits_on.as_ref().map(|h| h.0) != Some(key.awaited().0) {
+                let key = crate::effect::IntentKey {
+                    call: f.call,
+                    number: 0,
+                };
+                if outside.len() != 1
+                    || answer.waits_on.as_ref().map(|h| h.0) != Some(key.awaited().0)
+                {
                     return Err(crate::meter::conflict());
                 }
             }
@@ -3550,7 +3590,10 @@ fn run_body_with_input(
                     }
                 });
                 if named && let Some(send) = &mut awaited {
-                    send.proof = Some(waiting::SendProof::of(InnerRead::joined(view.sources(), &inside), read_bytes));
+                    send.proof = Some(waiting::SendProof::of(
+                        InnerRead::joined(view.sources(), &inside),
+                        read_bytes,
+                    ));
                 }
                 return Ok(Ran::WaitsOn(held, random, awaited));
             }
@@ -4195,8 +4238,13 @@ fn write(
         .resumed
         .as_ref()
         .and_then(|(held, _)| opening::resume::program_opening_meta(&read, held));
-    let is_once_opening =
-        opening_resume_meta.is_some_and(|(_, is_once)| is_once) || program_opening_meta.is_some();
+    let direct_once_power = f
+        .resumed
+        .as_ref()
+        .is_some_and(|(held, _)| held::power::is_direct_once_power_resume(&read, held));
+    let is_once_opening = opening_resume_meta.is_some_and(|(_, is_once)| is_once)
+        || program_opening_meta.is_some()
+        || direct_once_power;
     let used_once = is_once_opening.then(|| f.resumed.as_ref().expect("resumed").0.ask);
     let (allowed, under, owner_pins, once_spend) = match grants_at_write(
         gate,
@@ -4940,8 +4988,14 @@ fn refuse_with(
     } else {
         &f.notes
     };
-    let named_key = crate::effect::IntentKey { call: f.call, number: 0 };
-    let named_refusal = if f.waited.as_ref().is_some_and(|w| w.inner == named_key.awaited())
+    let named_key = crate::effect::IntentKey {
+        call: f.call,
+        number: 0,
+    };
+    let named_refusal = if f
+        .waited
+        .as_ref()
+        .is_some_and(|w| w.inner == named_key.awaited())
         && gate.has_named_attempt(named_key)
     {
         held::put_named_refusal(
@@ -5508,8 +5562,12 @@ pub(crate) fn resume_quote_by_standing(
         hooks_floor: None,
     };
     let judged = judge_flight(gate, &read, &probe_flight, true).ok()?;
-    if !crate::meter::is_standing_go(&judged.wait, &probe_flight.origin, &probe_flight.actor, &read)
-        || judged.power.is_proposal_grant()
+    if !crate::meter::is_standing_go(
+        &judged.wait,
+        &probe_flight.origin,
+        &probe_flight.actor,
+        &read,
+    ) || judged.power.is_proposal_grant()
     {
         return None;
     }

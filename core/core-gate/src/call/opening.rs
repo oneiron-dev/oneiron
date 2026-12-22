@@ -1,26 +1,24 @@
-//! Opening request preparation and single-hold commit (`checkin.request_opening`).
+//! Old-facing explicit request entry (`checkin.request_opening`) and transition wrapper
+//! forwarding directly into [`crate::call::held::hold_for_power`].
 //!
-//! Exposes [`hold_opening`] for both direct `checkin.request_opening` calls and the follow-on
-//! genuine sole-Owner caller-program path (never inferring program status from a generic carried
-//! actor).
+//! Decodes legacy `owner_open` key names at the boundary and consumes the power named by the
+//! registered target through the single target-to-power adapter (`held::target_power`), never
+//! blindly by the requester. Maintains no second pending list or parallel hold commit.
 
 pub(crate) mod answer;
 pub(crate) mod resume;
 
-use super::held::{self, CalleeSight, FrozenActor, FrozenOrigin, HeldAct, held_key};
+use super::held::{self, HeldAct, PowerHold};
 use super::{Flight, FromOuter, Stage, Waits, hands, hooks, owner_access, refuse};
 use crate::Gate;
 use crate::commit;
-use crate::core_body::part_a::pack::opening_control;
 use crate::core_body::part_b::opening_request::words as req_words;
 use crate::judge::{self, Judged, ProvedActor};
-use crate::kinds::KIND_HELD;
-use crate::life::{ActMove, ActState, GATE_LIFE};
-use crate::types::{CallAnswer, CallReq, CommitPlan, Origin, ReadState, ReceiptEnd, Times};
+use crate::types::{CallAnswer, CallReq, Origin, ReadState, Times};
 use crate::verbs::{VerbBody, VerbRow};
 use core_base::fingerprint::{Fingerprinter, Id};
 use core_base::register::{Name, Refusal};
-use core_checkin::Asker;
+use core_checkin::RiskCause;
 use core_decls::grant::{Holder, Reach, owner_open_key};
 use core_decls::setting::{SetBy, Value};
 use core_gate_read::opening::{
@@ -30,11 +28,8 @@ use core_pack::CORE;
 use core_pack_api::ActInput;
 use core_people::{PersonId, PersonKind, Presented, ProofKind};
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Draft, Expected, View};
+use core_rows::store::{Batch, View};
 use std::collections::BTreeSet;
-
-/// Private Check-in reach tag marking a verified sole-Owner caller-program opening ask.
-pub(crate) const PROGRAM_TAG: Name = Name::new("checkin.opening_program");
 
 /// Extra trusted provenance frozen on a sole-Owner caller-program opening hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +38,7 @@ pub(crate) struct ProgramHoldMeta {
     pub(crate) direct_only: bool,
 }
 
-/// Trusted Gate-level parameters for [`hold_opening`].
+/// Trusted Gate-level parameters for the transition wrapper [`hold_opening`].
 ///
 /// `program` MUST ONLY be `true` when constructed by a verified sole-Owner caller-program path;
 /// never infer it from a generic carried actor.
@@ -138,7 +133,7 @@ pub(crate) fn release_if_held(view: &dyn View, held: &HeldAct) -> Batch {
     let Ok((ask, _)) = core_checkin::read_ask(view, held.ask) else {
         return Batch::new();
     };
-    if !core_checkin::ask::opening::is_opening(&ask) {
+    if !ask.is_power_ask() {
         return Batch::new();
     }
     let Some((_, slot, _)) = hands::opening::local_slot(view, &ask, held) else {
@@ -233,6 +228,10 @@ fn request_key_only(
     times: Times,
 ) -> CallAnswer {
     let reach = normalize_reach(Reach::At(place));
+    let decoded = match held::power::decode_legacy_key_power(read, &key) {
+        Ok(tp) => tp,
+        Err(r) => return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times),
+    };
     if owner_access::is_already_open(read, requester, &key, &place, &reach) {
         let r = Refusal::new(
             req_words::OPENING_ALREADY_OPEN,
@@ -256,18 +255,41 @@ fn request_key_only(
         place,
         ..f
     };
-    let hold = OpeningHold {
+    let facts = match super::act_facts(gate, read, &held_flight, &outer_judged) {
+        Ok(facts) => facts,
+        Err(r) => {
+            return refuse(
+                gate,
+                &held_flight,
+                Some(&outer_judged),
+                r,
+                Stage::Judging,
+                times,
+            );
+        }
+    };
+    let by_pack = held_flight.from_outer.by_pack.as_ref();
+    let hold = PowerHold {
         requester,
-        key,
+        power: decoded.power,
+        cause: decoded.cause,
+        legacy_key: decoded.legacy_key,
+        effective_place: place,
         reach,
+        reaches: facts.act.reaches,
         reason: Some(requester_reason),
         source: OpeningSource::Direct,
-        program: false,
+        program_meta: None,
         attached: false,
         independent_wait: false,
-        program_meta: None,
+        wrap_opening_outcome: true,
+        under: outer_judged.under(),
+        seq: outer_judged.seq,
+        plan_and_ladder: None,
+        caller_view: Some(outer_judged.callers_view(read, by_pack)),
+        callee_view: Some(outer_judged.view(read)),
     };
-    hold_opening(gate, read, &held_flight, &outer_judged, &hold, times)
+    held::hold_for_power(gate, read, &held_flight, &hold, times)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -303,13 +325,18 @@ fn request_attached(
         );
         return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
     }
-    if opening_control(&read.tables, &target_row.entry.decl).as_ref() != Some(&key) {
-        let r = Refusal::new(
-            req_words::OPENING_INVALID_TARGET,
-            format!("{} does not pair with opening key {key}", target.verb),
-        );
-        return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-    }
+    // Consume the power named by the registered target, never blindly by the requester.
+    let target_pw = match held::target_power(read, &target_row.entry.decl) {
+        Ok(tp) if tp.legacy_key.as_ref() == Some(&key) => tp,
+        Ok(_) => {
+            let r = Refusal::new(
+                req_words::OPENING_INVALID_TARGET,
+                format!("{} does not pair with opening key {key}", target.verb),
+            );
+            return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+        }
+        Err(r) => return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times),
+    };
     if matches!(&target_row.body, VerbBody::Core(_))
         && hands::route_of(&target.verb, read.folded.rooted).is_some_and(hands::carries_a_value)
     {
@@ -416,19 +443,24 @@ fn request_attached(
         return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
     }
 
-    // Revalidate K and effective place after any hook rewrite.
+    // Revalidate registered target power and effective place after any hook rewrite.
     let eff_place = target_judged.input.place;
     let eff_reach = normalize_reach(Reach::At(eff_place));
-    if opening_control(&read.tables, &target_judged.verb).as_ref() != Some(&key) {
-        let r = Refusal::new(
-            req_words::OPENING_INVALID_TARGET,
-            format!(
-                "{} does not pair with opening key {key}",
-                target_judged.verb.name
-            ),
-        );
-        return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
-    }
+    let eff_pw = match held::target_power(read, &target_judged.verb) {
+        Ok(tp) if tp.legacy_key.as_ref() == Some(&key) => tp,
+        Ok(_) => {
+            let r = Refusal::new(
+                req_words::OPENING_INVALID_TARGET,
+                format!(
+                    "{} does not pair with opening key {key}",
+                    target_judged.verb.name
+                ),
+            );
+            return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times);
+        }
+        Err(r) => return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times),
+    };
+    debug_assert_eq!(eff_pw.power, target_pw.power);
     if owner_access::is_already_open(read, requester, &key, &eff_place, &eff_reach) {
         let r = Refusal::new(
             req_words::OPENING_ALREADY_OPEN,
@@ -438,32 +470,42 @@ fn request_attached(
     }
 
     // Evaluate independent Check-in wait facts without running target side effects.
+    let target_facts = match super::act_facts(gate, read, &target_flight, &target_judged) {
+        Ok(facts) => facts,
+        Err(r) => return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times),
+    };
     let target_wait = match independent_wait_of(gate, read, &target_flight, &target_judged) {
         Ok(w) => w,
         Err(r) => return refuse(gate, &f, Some(&outer_judged), r, Stage::Judging, times),
     };
     target_flight.place = eff_place;
 
-    let hold = OpeningHold {
+    let by_pack = target_flight.from_outer.by_pack.as_ref();
+    let hold = PowerHold {
         requester,
-        key,
+        power: eff_pw.power,
+        cause: eff_pw.cause,
+        legacy_key: eff_pw.legacy_key,
+        effective_place: eff_place,
         reach: eff_reach,
+        reaches: target_facts.act.reaches,
         reason: Some(requester_reason),
         source: OpeningSource::Direct,
-        program: false,
+        program_meta: None,
         attached: true,
         independent_wait: matches!(target_wait, Waits::Ask { .. }),
-        program_meta: None,
+        wrap_opening_outcome: true,
+        under: target_judged.under(),
+        seq: target_judged.seq,
+        plan_and_ladder: None,
+        caller_view: Some(target_judged.callers_view(read, by_pack)),
+        callee_view: Some(target_judged.view(read)),
     };
-    hold_opening(gate, read, &target_flight, &target_judged, &hold, times)
+    held::hold_for_power(gate, read, &target_flight, &hold, times)
 }
 
-/// Joins reservation (`kinds::opening::reserve`), one tagged opening ask shared across eligible
-/// Owners (`core_checkin::ask::opening::open`), `HeldAct`, receipt, `KeptCall` at `Held`, and owed
-/// notice in ONE atomic commit.
-///
-/// Exposed for both direct `checkin.request_opening` and the genuine sole-Owner caller-program
-/// path in the follow-on row.
+/// Transition wrapper forwarding sole-Owner caller-program holds directly into
+/// [`held::hold_for_power`].
 pub(crate) fn hold_opening(
     gate: &mut Gate,
     read: &ReadState,
@@ -472,221 +514,49 @@ pub(crate) fn hold_opening(
     hold: &OpeningHold,
     times: Times,
 ) -> CallAnswer {
-    if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
-        return CallAnswer::Refused {
-            refusal: r,
-            receipt: None,
-        };
-    }
     let facts = match super::act_facts(gate, read, f, judged) {
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let by_pack = f.from_outer.by_pack.as_ref();
-    let core_verb_by_no_pack = judged.owner == CORE && by_pack.is_none();
-    let callees_view = judged.view(read);
-    let callee =
-        held::callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| {
-            CalleeSight {
-                pack,
-                nameable,
-                others_refused,
-                view: &callees_view,
+    let power = match held::target_power(read, &judged.verb) {
+        Ok(tp) if tp.legacy_key.as_ref() == Some(&hold.key) => tp.power,
+        _ => match core_grant::judge::setting_key_power(&hold.key) {
+            Some(p) => p,
+            None => {
+                let r = Refusal::new(
+                    req_words::OPENING_KEY_INVALID,
+                    format!("{} has no valid Grant power", hold.key),
+                );
+                return refuse(gate, f, Some(judged), r, Stage::Judging, times);
             }
-        });
-    let program_outer = match hold.source {
-        OpeningSource::Direct => None,
-        OpeningSource::Program { outer } if hold.program => Some(outer),
-        OpeningSource::Program { .. } => {
-            let r = Refusal::new(
-                core_checkin::words::OWNER_ONLY,
-                "program opening source requires verified sole-Owner program provenance",
-            );
-            return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-        }
+        },
     };
-    let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(
-        &f.input,
-        &judged.callers_view(read, by_pack),
-        core_verb_by_no_pack,
-        callee,
-    ) {
-        Ok(origin) => origin.scoped(super::session::kept(gate, f)).with_opening(
-            judged.owner.clone(),
-            decl_digest(read, &f.row),
-            hold.independent_wait,
-            program_outer,
-        ),
-        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
-    };
-    let origin = match (program_outer, hold.program_meta) {
-        (Some(outer), Some(meta)) if hold.program => {
-            origin.with_program_opening(outer, meta.owner_key, meta.direct_only)
-        }
-        (None, None) if !hold.program => origin,
-        _ => {
-            let r = Refusal::new(
-                core_checkin::words::OWNER_ONLY,
-                "program opening metadata disagrees with program provenance",
-            );
-            return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-        }
-    };
-    if let Some(r) = super::refused_for_a_packs_input(read, f) {
-        return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-    }
-
-    let Some(requester_kind) = read.folded.people.kind(&hold.requester) else {
-        let r = Refusal::new(
-            req_words::OPENING_CALLER_INELIGIBLE,
-            "the opening requester is not in the vault",
-        );
-        return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-    };
-    let (lineage, run, fork) =
-        run_lineage_and_forks(&read.snapshot, &read.folded.people, hold.requester);
-    let asker = Asker {
-        person: hold.requester,
-        kind: requester_kind,
-        lineage,
-        run,
-        fork,
-        pack: None,
-        slot: None,
-        longer_wait_ms: None,
-        cutoff: None,
-    };
-    let owners = core_grant::owners(&read.folded.grant, &read.folded.people);
-    let (ask, ask_batch) = match core_checkin::ask::opening::open(
-        &read.snapshot,
-        &facts.act,
-        &asker,
-        &owners,
-        hold.program,
-        &super::here(gate, times),
-    ) {
-        Ok(opened) => opened,
-        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
-    };
-
-    let reach = normalize_reach(hold.reach);
-    let slot = crate::kinds::opening::Binding {
+    let by_pack = f.from_outer.by_pack.as_ref();
+    let power_hold = PowerHold {
         requester: hold.requester,
-        key: hold.key.clone(),
-        reach,
-        ask: ask.id,
-        held: facts.held,
-        request: f.request,
+        power,
+        cause: if hold.program {
+            RiskCause::ProgramOwnProof
+        } else {
+            RiskCause::RiskyPower
+        },
+        legacy_key: Some(hold.key.clone()),
+        effective_place: judged.input.place,
+        reach: normalize_reach(hold.reach),
+        reaches: facts.act.reaches,
+        reason: hold.reason.clone(),
+        source: hold.source.clone(),
+        program_meta: hold.program_meta,
         attached: hold.attached,
-    };
-    let reask_ms = if hold.program {
-        Some(0)
-    } else {
-        reask_ms_in_force(read)
-    };
-    let reserve_batch = match crate::kinds::opening::reserve(
-        &read.snapshot,
-        &slot,
-        judged.input.place,
-        hold.reason.as_deref(),
-        times.authority,
-        reask_ms,
-    ) {
-        Ok(batch) => batch,
-        Err(crate::kinds::opening::Error::Occupied) => {
-            let r = Refusal::new(
-                req_words::OPENING_REQUEST_WAITS,
-                format!(
-                    "an opening request for {} at {:?} is already waiting",
-                    hold.key, reach
-                ),
-            );
-            return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-        }
-        Err(crate::kinds::opening::Error::TooSoon) => {
-            let why = match next_ask_moment_after_denial(
-                &read.snapshot,
-                &slot,
-                judged.input.place,
-                reask_ms,
-            ) {
-                Some(next) => format!(
-                    "an opening request for {} was recently denied; you may ask again from Moment({})",
-                    hold.key, next.0
-                ),
-                None => format!(
-                    "an opening request for {} was recently denied and cannot be asked again while checkin.opening_reask_ms blocks re-asking",
-                    hold.key
-                ),
-            };
-            let r = Refusal::new(req_words::OPENING_ASKED_TOO_SOON, why);
-            return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-        }
-        Err(_) => {
-            let r = Refusal::new(
-                req_words::OPENING_INVALID_TARGET,
-                "the opening reservation could not be created",
-            );
-            return refuse(gate, f, Some(judged), r, Stage::Judging, times);
-        }
-    };
-
-    let actor = match (program_outer, hold.program_meta) {
-        // Never freeze owner_grade on a caller-program opening hold.
-        (Some(outer), Some(_)) => FrozenActor::Carried {
-            outer,
-            chain: vec![Holder::person(hold.requester)],
-        },
-        _ => FrozenActor::freeze(&f.actor),
-    };
-    let row = HeldAct {
-        id: facts.held,
-        call: f.call,
-        verb: judged.verb.name.clone(),
-        input: f.input.clone(),
-        place: judged.input.place,
-        actor,
-        for_whom: f.for_whom,
-        origin,
-        request: f.request,
-        effect: facts.act.effect,
-        ask: ask.id,
+        independent_wait: hold.independent_wait,
+        wrap_opening_outcome: !hold.program,
         under: judged.under(),
-        reaches: ask.act.reaches.iter().cloned().collect(),
         seq: judged.seq,
+        plan_and_ladder: None,
+        caller_view: Some(judged.callers_view(read, by_pack)),
+        callee_view: Some(judged.view(read)),
     };
-    let key = held_key(&row.id);
-    let batch = super::give_back(gate, f, times)
-        .and(reserve_batch)
-        .and(ask_batch)
-        .expect(key.clone(), Expected::Absent)
-        .put(Draft::of(key, KIND_HELD, judged.input.place, &row));
-    let plan = CommitPlan {
-        header: f.header(judged.input.place, judged.under()),
-        end: ReceiptEnd::Held,
-        word: None,
-        batch,
-        arrived: Vec::new(),
-        acts: Vec::new(),
-        clear: Vec::new(),
-        keep_answer: None,
-    };
-    match crate::commit::commit_made_with_at(
-        gate,
-        plan,
-        times,
-        Some(f.request),
-        super::made_with::kept(&read.snapshot, f).into(),
-    ) {
-        Ok(done) => CallAnswer::Held {
-            held: row.id,
-            receipt: done.receipt,
-        },
-        Err(r) => CallAnswer::Refused {
-            refusal: r,
-            receipt: None,
-        },
-    }
+    held::hold_for_power(gate, read, f, &power_hold, times)
 }
 
 pub(crate) fn independent_wait_of(
@@ -789,7 +659,7 @@ pub(crate) fn is_registered_owner_access_key(read: &ReadState, key: &Name) -> bo
         && judge::mark_of_key(read, key).ok() == Some(SetBy::Risky)
 }
 
-fn reask_ms_in_force(read: &ReadState) -> Option<i64> {
+pub(crate) fn reask_ms_in_force(read: &ReadState) -> Option<i64> {
     let in_force = core_setting::value_in_force(
         &read.snapshot,
         &read.tables.keys,
@@ -805,7 +675,7 @@ fn reask_ms_in_force(read: &ReadState) -> Option<i64> {
 
 /// Recovers the earliest authority moment from which the requester may ask again after a denial
 /// recorded in `gate.opening`, using only the public `kinds::opening::reserve` API.
-fn next_ask_moment_after_denial(
+pub(crate) fn next_ask_moment_after_denial(
     view: &dyn View,
     slot: &crate::kinds::opening::Binding,
     place: core_rows::scope::Place,
@@ -823,127 +693,4 @@ fn next_ask_moment_after_denial(
         }
     }
     lo.checked_add(delay).map(Moment)
-}
-
-/// Appends pending sole-Owner caller-program `OwnProof` opening asks to a direct `checkin.open_asks`
-/// response for that same sole live Owner (which `hands::opening::seen` omits because `ask.asker == owner`).
-pub(crate) fn include_program_open_asks(
-    read: &ReadState,
-    judged: &Judged,
-    f: &Flight,
-    out: &mut super::BodyOut,
-) {
-    use crate::core_body::part_b::checkin::{NamedRowShown, OpenAskSeen};
-    use core_checkin::{AskState, AskTo, ProofKind as CheckinProof};
-    use core_gate_read::opening::OpeningChoice;
-
-    if !matches!(f.origin, Origin::Host) {
-        return;
-    }
-    let ProvedActor::Person(proved) = &judged.actor else {
-        return;
-    };
-    let owner = proved.person;
-    let holder = Holder::person(owner);
-    if judged.for_whom != holder
-        || judged.power.holders.as_slice() != [holder]
-        || !judge::proved_owner(read, &judged.actor)
-    {
-        return;
-    }
-    let owners = core_grant::owners(&read.folded.grant, &read.folded.people);
-    if owners.as_slice() != [owner] {
-        return;
-    }
-    let Ok(mut seen) = postcard::from_bytes::<Vec<OpenAskSeen>>(&out.output) else {
-        return;
-    };
-    let view = judged.view(read);
-    let mut added = false;
-    for open in core_checkin::open_asks(&view, owner) {
-        if seen.iter().any(|existing| existing.ask == open.id) || open.handover {
-            continue;
-        }
-        let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, open.id) else {
-            continue;
-        };
-        if !core_checkin::ask::opening::is_opening(&ask)
-            || ask.is_handover()
-            || !ask.act.reaches.contains(&PROGRAM_TAG)
-            || ask.to != AskTo::OwnProof(owner)
-            || ask.asker != owner
-            || ask.decides_on != read.machine
-            || ask.state == AskState::HeldByObjection
-            || !ask.reached().contains(&owner)
-        {
-            continue;
-        }
-        let held_id = crate::types::HeldId(open.held_act);
-        let Some((held, _)) = held::read_held(&read.snapshot, &held_id) else {
-            continue;
-        };
-        let Some(meta) = held.origin.program_opening_meta() else {
-            continue;
-        };
-        let matches = held.id == held_id
-            && held.ask == open.id
-            && held.effect == open.effect
-            && held.place == ask.act.place
-            && ask.id == open.id
-            && held
-                .origin
-                .opening_meta()
-                .is_some_and(|m| m.program_outer == Some(meta.outer) && !m.reheld_ordinary)
-            && matches!(
-                &held.actor,
-                FrozenActor::Carried { outer, chain }
-                    if *outer == meta.outer && chain.as_slice() == [holder]
-            )
-            && !held.actor.thaw().carries_owner_grade();
-        if !matches {
-            continue;
-        }
-        let Some((binding, _)) = hands::opening::binding_with_slot(read, owner, &ask, &held) else {
-            continue;
-        };
-        let Ok(mut preview) = binding.preview() else {
-            continue;
-        };
-        let once = hands::opening::local_write(read, &binding);
-        preview.choices.retain(|answer| {
-            open.answer_kinds.contains(&answer.proof)
-                && answer.proof == CheckinProof::HolderKey
-                && match answer.choice {
-                    OpeningChoice::ApproveOnce => once,
-                    OpeningChoice::ApproveAlways => false,
-                    OpeningChoice::Deny => true,
-                }
-        });
-        let mut item = OpenAskSeen::from(open);
-        item.verb = Some(held.verb.clone());
-        item.place = Some(held.place);
-        item.named.extend(
-            held.origin
-                .named_rows()
-                .into_iter()
-                .map(|(key, shown)| NamedRowShown {
-                    key,
-                    shown,
-                    through: None,
-                }),
-        );
-        if let Some((pack, rows)) = held.origin.callee_rows() {
-            item.named.extend(rows.iter().map(|(key, _)| NamedRowShown {
-                key: key.clone(),
-                shown: None,
-                through: Some(pack.clone()),
-            }));
-        }
-        item.opening = Some(preview);
-        seen.push(item);
-        added = true;
-    }
-    if added {
-        out.output = postcard::to_allocvec(&seen).expect("OpenAskSeen list encodes");
-    }
 }

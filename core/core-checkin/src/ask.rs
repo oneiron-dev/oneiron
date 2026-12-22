@@ -375,6 +375,161 @@ pub struct Settlement {
     pub at: Moment,
 }
 
+/// Why a missing-power ask was opened and whether it carries the risky mark.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RiskCause {
+    /// Missing a risky or Owner-controlled privilege (carries the risky mark).
+    RiskyPower,
+    /// Missing an ordinary (non-risky) act power.
+    MissingPower,
+    /// Sole-Owner caller-program confirmation on the Owner's own holder key (carries the risky mark).
+    ProgramOwnProof,
+}
+
+impl RiskCause {
+    pub fn is_risky(self) -> bool {
+        matches!(self, RiskCause::RiskyPower | RiskCause::ProgramOwnProof)
+    }
+}
+
+/// Typed missing-power proposal data stored directly on an ordinary [`AskRow`].
+///
+/// Replaces private `checkin.opening` / `checkin.opening_program` reach tags on new asks while
+/// older stored asks without this trailing field still decode via legacy-tag fallback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PowerAsk {
+    /// Exact missing power required by the registered target (or decoded from an old key name).
+    pub power: Name,
+    /// Why this ask was opened (and whether it carries the risky mark).
+    pub cause: RiskCause,
+    /// True when an exact target write is attached and may run once on [`Reply::ApproveOnce`].
+    /// False for keyless standing-power requests, which have no effect to run once.
+    pub attached: bool,
+    /// True when opened for a sole-Owner caller program (`AskTo::OwnProof`, `HolderKey` only).
+    pub program: bool,
+}
+
+/// Gate-verified live evidence handed into [`answer_with`] inside the deciding write for a
+/// missing-power ask (`ask.is_power_ask()`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerEvidence {
+    /// Direct answerer proved and verified by the Gate in this call.
+    pub verified: Option<PersonId>,
+    /// Live authorized holders who may settle this power ask, with their [`PersonKind`].
+    pub live_authorizers: BTreeMap<PersonId, PersonKind>,
+    /// True when a local single-use frozen write may execute on [`Reply::ApproveOnce`].
+    pub frozen_write: bool,
+    /// True when actual give authority was verified and a durable Grant change is prepared.
+    pub grant_decision: bool,
+    /// True when settling this ask requires a live Owner (always true for risky / owner-open asks).
+    pub requires_owner: bool,
+}
+
+impl PowerEvidence {
+    fn check(&self, ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
+        if self.verified != Some(given.by) {
+            return Err(Refusal::new(
+                words::PROOF_NOT_ACCEPTED,
+                "the Gate must verify the direct answerer",
+            ));
+        }
+        let Some(&kind) = self.live_authorizers.get(&given.by) else {
+            return Err(if self.requires_owner {
+                Refusal::new(
+                    words::NOT_AN_OWNER,
+                    "only a live Owner answers a risky power ask",
+                )
+            } else {
+                Refusal::new(
+                    words::NOT_ON_RUNG,
+                    "only a live authorized holder answers this power ask",
+                )
+            });
+        };
+        if !crate::decide::own_proofs(kind).contains(&given.proof) {
+            return Err(Refusal::new(
+                words::PROOF_NOT_ACCEPTED,
+                "this proof cannot confirm for this holder",
+            ));
+        }
+        let program = ask.is_program_power_ask();
+        // OwnProof alone is not authority to answer one's own power ask. Require program
+        // provenance and recheck sole Owner and HolderKey, even on denial.
+        match (program, ask.to) {
+            (false, AskTo::Ladder) => {}
+            (true, AskTo::OwnProof(actor))
+                if actor == ask.asker
+                    && self.live_authorizers.len() == 1
+                    && ask.reached().contains(&actor)
+                    && given.proof == ProofKind::HolderKey => {}
+            _ => {
+                return Err(Refusal::new(
+                    words::PROOF_NOT_ACCEPTED,
+                    "only a sole Owner's program allows own proof with a key",
+                ));
+            }
+        }
+        let attached = ask.power_ask.as_ref().is_none_or(|p| p.attached);
+        match given.reply {
+            Reply::Deny => Ok(()),
+            Reply::ApproveOnce if self.frozen_write && attached => Ok(()),
+            Reply::ApproveAlways if !program && self.grant_decision => Ok(()),
+            _ => Err(Refusal::new(
+                words::PROOF_NOT_ACCEPTED,
+                "this ask does not allow that reply",
+            )),
+        }
+    }
+}
+
+/// Decodes a trailing `Option<T>` on positional postcard bytes stored before the field existed:
+/// EOF before reading the option tag returns `Ok(None)`, while a truncated `Some` payload still
+/// fails closed.
+fn read_trailing_option<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct OptVisitor<'a, T>(&'a mut bool, std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for OptVisitor<'_, T> {
+        type Value = Option<T>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an optional trailing field")
+        }
+
+        fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(None)
+        }
+
+        fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(None)
+        }
+
+        fn visit_some<D2: serde::Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            *self.0 = true;
+            T::deserialize(deserializer).map(Some)
+        }
+    }
+
+    let mut started = false;
+    match d.deserialize_option(OptVisitor(&mut started, std::marker::PhantomData)) {
+        Err(e)
+            if !started
+                && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
+        {
+            Ok(None)
+        }
+        result => result,
+    }
+}
+
 /// One ask, as stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskRow {
@@ -413,6 +568,10 @@ pub struct AskRow {
     /// The one machine that decides the ask: the one that holds the held act (CK-11).
     pub decides_on: Id,
     pub opened_at: Moment,
+    /// Typed missing-power proposal metadata for asks opened because the caller lacked a power.
+    /// `None` for ordinary Check-in asks and for older stored rows decoded before this field existed.
+    #[serde(default, deserialize_with = "read_trailing_option")]
+    pub power_ask: Option<PowerAsk>,
 }
 
 impl AskRow {
@@ -420,6 +579,42 @@ impl AskRow {
     /// guarded effects remain in `reaches` alongside this discriminator.
     pub fn is_handover(&self) -> bool {
         self.act.reaches.contains(&KIND_HANDOVER)
+    }
+
+    /// True when this ask is a missing-power proposal (typed [`PowerAsk`] or legacy stored tag).
+    pub fn is_power_ask(&self) -> bool {
+        self.power_ask.is_some() || opening::is_legacy_opening(self)
+    }
+
+    /// True when this ask is a sole-Owner caller-program own-proof confirmation.
+    pub fn is_program_power_ask(&self) -> bool {
+        self.power_ask.as_ref().is_some_and(|p| p.program) || opening::is_legacy_program(self)
+    }
+
+    /// True when this ask carries the risky mark (risky missing power, program confirmation,
+    /// legacy opening ask, or an act reaching a guarded effect).
+    pub fn is_risky(&self) -> bool {
+        self.power_ask.as_ref().is_some_and(|p| p.cause.is_risky())
+            || opening::is_legacy_opening(self)
+            || !self.act.guarded(self.asker_kind).is_empty()
+    }
+
+    /// Exact missing power named on this ask when opened via [`open_for_power`].
+    pub fn missing_power(&self) -> Option<&Name> {
+        self.power_ask.as_ref().map(|p| &p.power)
+    }
+
+    /// Risk cause of this ask when it is a missing-power ask.
+    pub fn power_cause(&self) -> Option<RiskCause> {
+        if let Some(p) = &self.power_ask {
+            Some(p.cause)
+        } else if opening::is_legacy_program(self) {
+            Some(RiskCause::ProgramOwnProof)
+        } else if opening::is_legacy_opening(self) {
+            Some(RiskCause::RiskyPower)
+        } else {
+            None
+        }
     }
 
     fn ordinary_answer(&self) -> Result<(), Refusal> {
@@ -862,10 +1057,55 @@ pub fn open(
     if opening::tagged(act) {
         return Err(Refusal::new(
             words::PROOF_NOT_ACCEPTED,
-            "only the Gate's opening plan may file an opening",
+            "only the Gate's power-proposal plan may file a missing-power ask",
         ));
     }
-    file_ask(view, plan, act, asker, ladder, here)
+    file_ask(view, plan, act, asker, ladder, None, here)
+}
+
+/// Opens one ordinary [`AskRow`] for a missing-power proposal, storing typed missing power and
+/// risk cause directly on the row with no private reach tag and no second pending table.
+pub fn open_for_power(
+    view: &dyn View,
+    plan: &AskPlan,
+    act: &Act,
+    asker: &Asker,
+    ladder: Ladder,
+    power: PowerAsk,
+    here: &Here,
+) -> Result<(AskRow, Batch), Refusal> {
+    if act.reads_only || opening::tagged(act) || act.reaches.contains(&KIND_HANDOVER) {
+        return Err(Refusal::new(
+            words::OTHER_ACT,
+            "a missing-power ask needs an untagged write",
+        ));
+    }
+    if power.program {
+        let valid_program = power.attached
+            && plan.to == AskTo::OwnProof(asker.person)
+            && plan.proof.answer == Some([ProofKind::HolderKey].into())
+            && ladder.rungs.len() == 1
+            && ladder.rungs[0].kind == RungKind::Owners
+            && ladder.rungs[0].people.as_slice() == [asker.person];
+        if !valid_program {
+            return Err(Refusal::new(
+                words::OWNER_ONLY,
+                "a sole Owner's program ask requires OwnProof with HolderKey for that sole Owner",
+            ));
+        }
+    } else if plan.to != AskTo::Ladder {
+        return Err(Refusal::new(
+            words::PROOF_NOT_ACCEPTED,
+            "a missing-power ask must route through the ladder",
+        ));
+    }
+    let asker = Asker {
+        slot: None,
+        cutoff: None,
+        longer_wait_ms: None,
+        ..asker.clone()
+    };
+    file_ask(view, plan, act, &asker, ladder, Some(power), here)
 }
 
 fn file_ask(
@@ -874,6 +1114,7 @@ fn file_ask(
     act: &Act,
     asker: &Asker,
     ladder: Ladder,
+    power_ask: Option<PowerAsk>,
     here: &Here,
 ) -> Result<(AskRow, Batch), Refusal> {
     if matches!(plan.to, AskTo::OwnData(_)) && asker.cutoff.is_some() {
@@ -933,6 +1174,7 @@ fn file_ask(
         closed: None,
         decides_on: here.machine,
         opened_at: now,
+        power_ask,
     };
     let mut batch = Batch::new();
 
@@ -1171,13 +1413,39 @@ pub fn answer(
     now_values: &AnswererNow,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
+    answer_with(view, given, now_values, None, here)
+}
+
+/// Unified settlement for both ordinary asks and missing-power proposals.
+///
+/// Missing-power asks (`ask.is_power_ask()`) require Gate-verified [`PowerEvidence`], never
+/// accept [`Reply::StopAsking`], and never write a standing mode row. Ordinary already-authorized
+/// asks never accept [`Reply::ApproveAlways`]; [`Reply::StopAsking`] there keeps its mode-row
+/// meaning.
+pub fn answer_with(
+    view: &dyn View,
+    given: &AnswerGiven,
+    now_values: &AnswererNow,
+    power: Option<&PowerEvidence>,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
     let (mut ask, prior) = read_ask(view, given.ask)?;
     decides_here(&ask, here)?;
     ask.ordinary_answer()?;
-    if opening::is_opening(&ask) || given.reply == Reply::ApproveAlways {
+    let is_power = ask.is_power_ask();
+    if is_power {
+        let Some(evidence) = power else {
+            return Err(Refusal::new(
+                words::PROOF_NOT_ACCEPTED,
+                "a missing-power ask needs the Gate's verified decision",
+            ));
+        };
+        evidence.check(&ask, given)?;
+        check_proof(&ask, given)?;
+    } else if given.reply == Reply::ApproveAlways {
         return Err(Refusal::new(
             words::PROOF_NOT_ACCEPTED,
-            "an opening needs the Gate's verified decision",
+            "ApproveAlways applies only to a missing-power ask",
         ));
     }
     if let Some(first) = replay(&ask, given)? {
@@ -1187,55 +1455,58 @@ pub fn answer(
         });
     }
     check_answerer(&ask, given, here.now)?;
-    // The payer's own rung: the answer is about the payer's line, so the payer answers it whether or
-    // not it could do the act itself. Everyone else is on no reached rung yet (refused above): no
-    // Grantor answers before the payer.
-    let payers_rung = ask.on_the_payers_rung();
-    if !now_values.may_answer && !payers_rung {
-        return Err(Refusal::new(
-            words::ANSWERER_WOULD_ASK,
-            "a holder may answer only what it could do itself without asking",
-        ));
-    }
-    check_proof(&ask, given)?;
-    if given.reply == Reply::StopAsking && !ask.act.guarded(ask.asker_kind).is_empty() {
-        return Err(Refusal::new(
-            words::FLOOR_NOT_LOOSENED,
-            "no stop-asking reaches a guarded act",
-        ));
-    }
-    if payers_rung && given.reply == Reply::StopAsking {
-        return Err(Refusal::new(
-            words::PAYER_PERMITS_ON_THE_LINE,
-            "a payer's standing yes is the payer's permission on the line; the payer's answer here is for this one request",
-        ));
-    }
-
     let now = here.now;
-    if payers_rung && given.reply.is_go() && !payers_go_settles(&ask, given.by, now_values) {
-        // The payer said yes to the exact pending request, and the act still asks the rest of its
-        // ladder: the ask climbs past the payer's rung now, as it never does by silence.
-        ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Open)?;
-        ask.rung += 1;
-        let batch = match ask.current().map(|r| r.waits_ms) {
-            Some(wait) => {
-                ask.rung_ends = wait.map(|w| Moment(now.0.saturating_add(w)));
-                let armed = match ask.rung_ends {
-                    Some(at) => arm_at(view, &rung_due(ask.id, ask.rung), at, ask.act.place, here)?,
-                    None => Batch::new(),
-                };
-                armed.owe(WORK_NOTICE, marker_key(ask.id))
-            }
-            // Nobody else can be asked: the ladder is used up, and silence does what it does.
-            None => used_up(&mut ask, now)?,
-        };
-        return Ok(AnswerOutcome {
-            batch: batch.and(put_ask(&ask, Some(&prior))),
-            settlement: ask.settlement.clone(),
-        });
+    if !is_power {
+        // The payer's own rung: the answer is about the payer's line, so the payer answers it whether or
+        // not it could do the act itself. Everyone else is on no reached rung yet (refused above): no
+        // Grantor answers before the payer.
+        let payers_rung = ask.on_the_payers_rung();
+        if !now_values.may_answer && !payers_rung {
+            return Err(Refusal::new(
+                words::ANSWERER_WOULD_ASK,
+                "a holder may answer only what it could do itself without asking",
+            ));
+        }
+        check_proof(&ask, given)?;
+        if given.reply == Reply::StopAsking && !ask.act.guarded(ask.asker_kind).is_empty() {
+            return Err(Refusal::new(
+                words::FLOOR_NOT_LOOSENED,
+                "no stop-asking reaches a guarded act",
+            ));
+        }
+        if payers_rung && given.reply == Reply::StopAsking {
+            return Err(Refusal::new(
+                words::PAYER_PERMITS_ON_THE_LINE,
+                "a payer's standing yes is the payer's permission on the line; the payer's answer here is for this one request",
+            ));
+        }
+        if payers_rung && given.reply.is_go() && !payers_go_settles(&ask, given.by, now_values) {
+            // The payer said yes to the exact pending request, and the act still asks the rest of its
+            // ladder: the ask climbs past the payer's rung now, as it never does by silence.
+            ask.state = ASK_LIFE.go(ask.state, AskMove::Answer, AskState::Open)?;
+            ask.rung += 1;
+            let batch = match ask.current().map(|r| r.waits_ms) {
+                Some(wait) => {
+                    ask.rung_ends = wait.map(|w| Moment(now.0.saturating_add(w)));
+                    let armed = match ask.rung_ends {
+                        Some(at) => {
+                            arm_at(view, &rung_due(ask.id, ask.rung), at, ask.act.place, here)?
+                        }
+                        None => Batch::new(),
+                    };
+                    armed.owe(WORK_NOTICE, marker_key(ask.id))
+                }
+                // Nobody else can be asked: the ladder is used up, and silence does what it does.
+                None => used_up(&mut ask, now)?,
+            };
+            return Ok(AnswerOutcome {
+                batch: batch.and(put_ask(&ask, Some(&prior))),
+                settlement: ask.settlement.clone(),
+            });
+        }
     }
     let mut settlement = ask.cast(given, now);
-    if given.reply.is_go() {
+    if !is_power && given.reply.is_go() {
         // A quorum is counted against the live holders inside the write (step 3, 1.15).
         if ask.proof.quorum.is_some() {
             settlement.proof = Some(ProofKind::Quorum);
@@ -1256,7 +1527,7 @@ pub fn answer(
         }
     }
     let mut batch = settle_answer(view, &mut ask, settlement)?;
-    if given.reply == Reply::StopAsking {
+    if !is_power && given.reply == Reply::StopAsking {
         batch = batch.and(write_standing_row(view, &ask, given.by)?);
     }
     Ok(AnswerOutcome {
@@ -1265,7 +1536,7 @@ pub fn answer(
     })
 }
 
-// CK-10: an opening always has one answer and keeps its exact proof. Ordinary settlements
+// CK-10: a missing-power ask always has one answer and keeps its exact proof. Ordinary settlements
 // can instead record a quorum, not the proof of the individual who is answering again.
 fn replay(ask: &AskRow, given: &AnswerGiven) -> Result<Option<Settlement>, Refusal> {
     let Some(first) = &ask.settlement else {
@@ -1275,7 +1546,7 @@ fn replay(ask: &AskRow, given: &AnswerGiven) -> Result<Option<Settlement>, Refus
         && first.by.contains(&given.by)
         && first.reply == given.reply
         && first.effect == given.effect
-        && (!opening::is_opening(ask) || first.proof == Some(given.proof))
+        && (!ask.is_power_ask() || first.proof == Some(given.proof))
     {
         return Ok(Some(first.clone()));
     }
@@ -2026,6 +2297,11 @@ pub struct OpenAsk {
     pub cutoff: Option<Moment>,
     pub silence_end: crate::SilenceEnd,
     pub answer_kinds: BTreeSet<ProofKind>,
+    /// True when the ask carries the risky mark (risky missing power, program confirmation,
+    /// legacy opening ask, or a guarded effect).
+    pub risky: bool,
+    /// Typed missing-power proposal data when opened for a missing power.
+    pub power_ask: Option<PowerAsk>,
 }
 
 /// The waiting asks by the people they reach (row m3-go-open-asks-read-by-person): an ask's row is filed under each
@@ -2078,6 +2354,8 @@ pub fn open_asks(view: &dyn View, for_whom: PersonId) -> Vec<OpenAsk> {
             cutoff: a.cutoff,
             silence_end: end_of_silence(&a),
             answer_kinds: a.proof.answer.clone().unwrap_or_default(),
+            risky: a.is_risky(),
+            power_ask: a.power_ask,
         })
         .collect()
 }
@@ -2646,5 +2924,342 @@ mod opening_settles_ordinary_tests {
         assert!(never.contains(&run_id));
         assert!(never.contains(&fork_id));
         assert!(!never.contains(&human.0));
+    }
+}
+
+#[cfg(test)]
+mod power_ask_unified_tests {
+    use super::*;
+    use crate::act::{Undo, classes};
+    use core_grant::Reach;
+    use core_rows::scope::Axis;
+    use core_rows::store::{Change, Stamp};
+    use core_store::Store;
+
+    const P: Purpose = Purpose::new("test.power_ask_unified");
+
+    fn tid(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    fn person(s: &str) -> PersonId {
+        PersonId(tid(s))
+    }
+
+    fn place() -> Place {
+        Place {
+            world: tid("world"),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::Whole,
+        }
+    }
+
+    fn here(machine: &str, ms: u64) -> Here {
+        Here {
+            machine: tid(machine),
+            copy: tid("copy-1"),
+            now: Moment(ms),
+        }
+    }
+
+    fn apply(writer: &mut core_store::WriteHandle, batch: Batch, ms: u64) {
+        let stamp = Stamp {
+            who: tid("gate"),
+            when: Moment(ms),
+            basis: tid("basis"),
+            machine: tid("machine-1"),
+        };
+        writer
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("commit lands");
+    }
+
+    #[derive(Serialize)]
+    struct LegacyAskRow {
+        id: AskId,
+        state: AskState,
+        act: Act,
+        asker: PersonId,
+        asker_kind: PersonKind,
+        never_answers: BTreeSet<Id>,
+        run: Option<Id>,
+        fork: Option<Id>,
+        pack: Option<Id>,
+        slot: Option<Id>,
+        to: AskTo,
+        proof: ProofWanted,
+        silence: Silence,
+        mode: Mode,
+        rungs: Vec<Rung>,
+        skipped: Vec<RungKind>,
+        rung: u32,
+        rung_ends: Option<Moment>,
+        cutoff: Option<Moment>,
+        window_ends: Option<Moment>,
+        window_passed: bool,
+        objections: BTreeSet<PersonId>,
+        votes: BTreeMap<PersonId, Reply>,
+        settlement: Option<Settlement>,
+        bound_to: Option<Id>,
+        closed: Option<Name>,
+        decides_on: Id,
+        opened_at: Moment,
+    }
+
+    #[test]
+    fn legacy_ask_row_bytes_decode_and_settle_through_unified_answer_and_truncated_fails_closed() {
+        let owner = person("owner");
+        let agent = person("agent");
+        let effect = tid("legacy-effect");
+        let mut reaches = BTreeSet::new();
+        reaches.insert(Name::new("checkin.opening"));
+        let act = Act {
+            held_act: tid("legacy-held"),
+            effect,
+            class: classes::REVERSIBLE_WORK,
+            reaches,
+            undo: Undo::Undoable,
+            reach: Reach::Vault,
+            place: place(),
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let legacy = LegacyAskRow {
+            id: ask_id(&act),
+            state: AskState::Open,
+            act,
+            asker: agent,
+            asker_kind: PersonKind::Agent,
+            never_answers: [agent.0].into_iter().collect(),
+            run: None,
+            fork: None,
+            pack: None,
+            slot: None,
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            rungs: vec![Rung {
+                kind: RungKind::Owners,
+                people: vec![owner],
+                waits_ms: None,
+            }],
+            skipped: Vec::new(),
+            rung: 0,
+            rung_ends: None,
+            cutoff: None,
+            window_ends: None,
+            window_passed: false,
+            objections: BTreeSet::new(),
+            votes: BTreeMap::new(),
+            settlement: None,
+            bound_to: None,
+            closed: None,
+            decides_on: tid("machine-1"),
+            opened_at: Moment(10),
+        };
+        let old_bytes = postcard::to_allocvec(&legacy).expect("legacy encodes");
+        let decoded: AskRow = postcard::from_bytes(&old_bytes).expect("old AskRow decodes");
+        assert!(decoded.power_ask.is_none());
+        assert!(decoded.is_power_ask());
+        assert!(decoded.is_risky());
+        assert!(!decoded.is_program_power_ask());
+        assert_eq!(decoded.power_cause(), Some(RiskCause::RiskyPower));
+
+        // Truncated trailing `Some` payload must fail closed.
+        let mut truncated = old_bytes;
+        truncated.push(1);
+        assert!(postcard::from_bytes::<AskRow>(&truncated).is_err());
+    }
+
+    #[test]
+    fn unified_power_ask_open_answer_spend_and_off_machine_checks() {
+        let (store, mut writer) = Store::open_in_memory();
+        let owner = person("owner");
+        let agent = person("agent");
+        let act = Act {
+            held_act: tid("held-power"),
+            effect: tid("eff-power"),
+            class: classes::REVERSIBLE_WORK,
+            reaches: BTreeSet::new(),
+            undo: Undo::Undoable,
+            reach: Reach::At(place()),
+            place: place(),
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let asker = Asker {
+            person: agent,
+            kind: PersonKind::Agent,
+            lineage: BTreeSet::new(),
+            run: None,
+            fork: None,
+            pack: None,
+            slot: None,
+            longer_wait_ms: None,
+            cutoff: None,
+        };
+        let plan = AskPlan {
+            to: AskTo::Ladder,
+            proof: ProofWanted {
+                answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
+                quorum: None,
+                window_ms: None,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        };
+        let ladder = Ladder {
+            rungs: vec![Rung {
+                kind: RungKind::Owners,
+                people: vec![owner],
+                waits_ms: None,
+            }],
+            skipped: Vec::new(),
+        };
+        let power = PowerAsk {
+            power: Name::new("fed.offer.make"),
+            cause: RiskCause::RiskyPower,
+            attached: true,
+            program: false,
+        };
+        let (row, batch) = open_for_power(
+            &store.snapshot(),
+            &plan,
+            &act,
+            &asker,
+            ladder,
+            power.clone(),
+            &here("machine-1", 10),
+        )
+        .expect("power ask opens");
+        assert!(row.act.reaches.is_empty(), "no private reach tag pollution");
+        assert_eq!(row.power_ask.as_ref(), Some(&power));
+        assert!(row.is_power_ask() && row.is_risky());
+        apply(&mut writer, batch, 10);
+
+        let listed = open_asks(&store.snapshot(), owner);
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].risky);
+        assert_eq!(listed[0].power_ask.as_ref(), Some(&power));
+
+        let now_vals = AnswererNow {
+            may_answer: true,
+            live_holders: [owner].into_iter().collect(),
+        };
+        let ev = PowerEvidence {
+            verified: Some(owner),
+            live_authorizers: [(owner, PersonKind::Human)].into_iter().collect(),
+            frozen_write: true,
+            grant_decision: true,
+            requires_owner: true,
+        };
+        let stop = AnswerGiven {
+            ask: row.id,
+            by: owner,
+            reply: Reply::StopAsking,
+            proof: ProofKind::HolderKey,
+            strength: Strength::Key,
+            effect: act.effect,
+        };
+        assert_eq!(
+            answer_with(
+                &store.snapshot(),
+                &stop,
+                &now_vals,
+                Some(&ev),
+                &here("machine-1", 20)
+            )
+            .unwrap_err()
+            .word,
+            words::PROOF_NOT_ACCEPTED
+        );
+        let once = AnswerGiven {
+            reply: Reply::ApproveOnce,
+            ..stop
+        };
+        // Off-machine answer refused.
+        assert_eq!(
+            answer_with(
+                &store.snapshot(),
+                &once,
+                &now_vals,
+                Some(&ev),
+                &here("machine-2", 20)
+            )
+            .unwrap_err()
+            .word,
+            words::WRONG_MACHINE
+        );
+        // Missing Gate evidence refused.
+        assert_eq!(
+            answer(&store.snapshot(), &once, &now_vals, &here("machine-1", 20))
+                .unwrap_err()
+                .word,
+            words::PROOF_NOT_ACCEPTED
+        );
+        let outcome = answer_with(
+            &store.snapshot(),
+            &once,
+            &now_vals,
+            Some(&ev),
+            &here("machine-1", 20),
+        )
+        .expect("unified answer settles");
+        apply(&mut writer, outcome.batch, 20);
+        // Replay succeeds with empty batch.
+        let replay_out = answer_with(
+            &store.snapshot(),
+            &once,
+            &now_vals,
+            Some(&ev),
+            &here("machine-1", 21),
+        )
+        .expect("exact replay");
+        assert!(replay_out.batch.is_empty());
+        // Off-machine spend refused; deciding-machine spend succeeds once.
+        assert_eq!(
+            spend(
+                &store.snapshot(),
+                row.id,
+                act.held_act,
+                act.effect,
+                &here("machine-2", 22),
+            )
+            .unwrap_err()
+            .word,
+            words::WRONG_MACHINE
+        );
+        let spent = spend(
+            &store.snapshot(),
+            row.id,
+            act.held_act,
+            act.effect,
+            &here("machine-1", 22),
+        )
+        .expect("spend once");
+        apply(&mut writer, spent, 22);
+        assert_eq!(
+            spend(
+                &store.snapshot(),
+                row.id,
+                act.held_act,
+                act.effect,
+                &here("machine-1", 23),
+            )
+            .unwrap_err()
+            .word,
+            words::ALREADY_SPENT
+        );
     }
 }

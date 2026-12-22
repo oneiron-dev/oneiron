@@ -22,11 +22,11 @@ use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-pub use core_gate_read::quote::QuoteAskSeen;
 pub use core_checkin::{
     Author, Mode, ModeRow, ModeRowId, ProofKind, Reply, Subject, Whom, WithdrawReason,
     keys as checkin_keys, mode_row_id,
 };
+pub use core_gate_read::quote::QuoteAskSeen;
 
 pub const HANDOVER: Name = Name::new("checkin.handover");
 pub const ANSWER: Name = Name::new("checkin.answer");
@@ -62,6 +62,58 @@ pub struct AnswerArgs {
     pub reply: Reply,
     pub proof: ProofKind,
     pub effect: Id,
+}
+
+/// Extended `checkin.answer` wire arguments carrying an optional explicit durable Grant target
+/// (role or Project scope) on [`Reply::ApproveAlways`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerWithGrantArgs {
+    pub ask: AskId,
+    pub reply: Reply,
+    pub proof: ProofKind,
+    pub effect: Id,
+    pub grant_target: Option<core_gate_read::opening::GrantChangeTarget>,
+}
+
+/// Decodes either plain [`AnswerArgs`] (default requester-at-this-reach target) or
+/// [`AnswerWithGrantArgs`] (explicit durable Grant target) from an `ActInput` frame.
+pub fn decode_answer_args(
+    input: &[u8],
+) -> Result<
+    (
+        AnswerArgs,
+        Option<core_gate_read::opening::GrantChangeTarget>,
+    ),
+    Refusal,
+> {
+    let frame: core_pack_api::ActInput = postcard::from_bytes(input).map_err(|_| {
+        Refusal::new(
+            core_gate_read::words::INPUT_UNREADABLE,
+            format!("the input of {ANSWER} is not a frame"),
+        )
+    })?;
+    if let Ok((args, rest)) = postcard::take_from_bytes::<AnswerArgs>(&frame.args)
+        && rest.is_empty()
+    {
+        return Ok((args, None));
+    }
+    if let Ok((ext, rest)) = postcard::take_from_bytes::<AnswerWithGrantArgs>(&frame.args)
+        && rest.is_empty()
+    {
+        return Ok((
+            AnswerArgs {
+                ask: ext.ask,
+                reply: ext.reply,
+                proof: ext.proof,
+                effect: ext.effect,
+            },
+            ext.grant_target,
+        ));
+    }
+    Err(Refusal::new(
+        core_gate_read::words::INPUT_UNREADABLE,
+        format!("the arguments of {ANSWER} do not decode as its input form"),
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,12 +184,44 @@ pub struct OpenAskSeen {
     /// Only on a hand-over, and only for the Owner's other eligible device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<HandoverTarget>,
-    /// Only for a reached Owner, bound to the current opening reservation and held act.
+    /// Only for a reached authorized holder / Owner, bound to the current reservation and held act.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<core_gate_read::opening::OpeningPreview>,
     /// Only for a quote-bound spend check-in, showing the quoted terms and exact bindings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<QuoteAskSeen>,
+    /// True when this ask carries the risky mark (risky missing power, program confirmation,
+    /// legacy opening ask, or an act reaching a guarded effect).
+    #[serde(default, deserialize_with = "read_trailing_bool")]
+    pub risky: bool,
+}
+
+fn read_trailing_bool<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    struct BoolVisitor<'a>(&'a mut bool);
+
+    impl<'de> serde::de::Visitor<'de> for BoolVisitor<'_> {
+        type Value = bool;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a trailing risky flag")
+        }
+
+        fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+            *self.0 = true;
+            Ok(v)
+        }
+    }
+
+    let mut started = false;
+    match d.deserialize_bool(BoolVisitor(&mut started)) {
+        Err(e)
+            if !started
+                && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
+        {
+            Ok(false)
+        }
+        result => result,
+    }
 }
 
 impl Serialize for OpenAskSeen {
@@ -145,7 +229,7 @@ impl Serialize for OpenAskSeen {
         if s.is_human_readable() {
             return Self::serialize(self, s);
         }
-        // Postcard lists are positional: even an ordinary ask needs its Option tag.
+        // Postcard lists are positional: even an ordinary ask needs its Option and bool tags.
         (
             self.ask,
             &self.class,
@@ -163,8 +247,8 @@ impl Serialize for OpenAskSeen {
             &self.silence_end,
             &self.answer_kinds,
             // Serde implements tuples up to 16 fields. Postcard writes a tuple inline,
-            // so the derived reader consumes these as fields 16, 17 and 18, all tagged.
-            (&self.target, &self.opening, &self.quote),
+            // so the derived reader consumes these as fields 16, 17, 18, and 19.
+            (&self.target, &self.opening, &self.quote, self.risky),
         )
             .serialize(s)
     }
@@ -202,8 +286,13 @@ pub struct OwnHeldActSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OwnAskSeen {
     Waits,
-    Went { at: core_rows::scope::Moment },
-    Ended { word: Name, at: core_rows::scope::Moment },
+    Went {
+        at: core_rows::scope::Moment,
+    },
+    Ended {
+        word: Name,
+        at: core_rows::scope::Moment,
+    },
 }
 
 /// `checkin.write_mode_row`: put a row, or clear one.
@@ -412,7 +501,13 @@ pub fn answer_proved(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let a: AnswerArgs = args(&ANSWER, input)?;
+    let (a, grant_target) = decode_answer_args(input)?;
+    if grant_target.is_some() {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "an explicit durable Grant target requires the Gate's verified missing-power settlement",
+        ));
+    }
     let by = person_of(cx)?;
     let (ask, _) = core_checkin::read_ask(view, a.ask)?;
     let f = facts.folded;
@@ -546,10 +641,7 @@ pub fn open_asks_seen(cx: &ActContext, view: &dyn View) -> Result<Vec<OpenAskSee
         .into_iter()
         .filter(|a| !a.handover)
         // Only the Gate can check the caller and join the current reservation.
-        .filter(|a| {
-            core_checkin::read_ask(view, a.id)
-                .is_ok_and(|(row, _)| !core_checkin::ask::opening::is_opening(&row))
-        })
+        .filter(|a| core_checkin::read_ask(view, a.id).is_ok_and(|(row, _)| !row.is_power_ask()))
         .map(OpenAskSeen::from)
         .collect())
 }
@@ -575,6 +667,7 @@ impl From<core_checkin::OpenAsk> for OpenAskSeen {
             target: None,
             opening: None,
             quote: None,
+            risky: a.risky,
         }
     }
 }

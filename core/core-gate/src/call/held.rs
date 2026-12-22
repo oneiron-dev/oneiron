@@ -8,6 +8,8 @@
 //! (the outer act of a nested call, the job), and the fingerprint of the effect made from them
 //! (`judge::effect_of`). The digest of the request as called stays too (GA-3).
 
+pub(crate) mod power;
+
 use super::{Flight, Stage, refuse};
 use crate::Gate;
 use crate::core_body::part_b::checkin::OwnHeldActSeen;
@@ -214,6 +216,12 @@ pub enum FrozenOrigin {
         act: Box<FrozenOrigin>,
         bound: super::run_proposal::RunBoundMeta,
     },
+    /// Typed missing-power hold metadata frozen directly on an ordinary `HeldAct`.
+    /// Trailing positional variant: rows written before read unchanged.
+    PowerHold {
+        act: Box<FrozenOrigin>,
+        meta: Box<power::PowerHoldFrozen>,
+    },
 }
 
 /// Frozen opening-hold metadata extracted from [`FrozenOrigin::Opening`].
@@ -321,7 +329,8 @@ impl FrozenOrigin {
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.thaw(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. } => act.thaw(),
             FrozenOrigin::RunBound { act, bound } => match act.thaw() {
                 Origin::Nested {
                     outer,
@@ -369,6 +378,7 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. } => act.called_by(),
             _ => None,
         }
@@ -483,6 +493,7 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. } => act.named_rows(),
             _ => Vec::new(),
         }
@@ -497,6 +508,7 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. } => act.callee_rows(),
             _ => None,
         }
@@ -533,6 +545,7 @@ impl FrozenOrigin {
             | FrozenOrigin::CalleeRows { act, .. } => act.outer(),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. } => act.outer(),
             FrozenOrigin::ProgramOpening { act, outer, .. } => act.outer().or(Some(*outer)),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
@@ -562,7 +575,8 @@ impl FrozenOrigin {
             FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.rows_stand(view),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. } => act.rows_stand(view),
             FrozenOrigin::RunBound { act, bound } => {
                 let subject_stands = match &bound.subject {
                     Some((row, Some(revision))) => {
@@ -589,7 +603,8 @@ impl FrozenOrigin {
             FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.names_row(key),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. } => act.names_row(key),
             FrozenOrigin::RunBound { act, bound } => {
                 bound.subject.as_ref().is_some_and(|(row, _)| row == key) || act.names_row(key)
             }
@@ -622,6 +637,7 @@ impl FrozenOrigin {
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. } => act.scope(),
             _ => None,
         }
@@ -641,7 +657,8 @@ impl FrozenOrigin {
             | FrozenOrigin::CalledBy { act, .. } => act.bound_rows(out),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.bound_rows(out),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. } => act.bound_rows(out),
             FrozenOrigin::RunBound { act, bound } => {
                 if let Some((row, Some(_))) = &bound.subject {
                     out.insert(row.clone());
@@ -652,6 +669,7 @@ impl FrozenOrigin {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn with_opening(
         self,
         owner: Name,
@@ -686,6 +704,16 @@ impl FrozenOrigin {
                 reheld_ordinary: *reheld_ordinary,
             }),
             FrozenOrigin::BoundFill { fill, .. } => fill.opening_meta(),
+            FrozenOrigin::PowerHold { meta, .. } => Some(OpeningFrozenMeta {
+                owner: meta.owner.clone(),
+                decl_digest: meta.decl_digest,
+                independent_wait: meta.independent_wait,
+                program_outer: match meta.source {
+                    core_gate_read::opening::OpeningSource::Program { outer } => Some(outer),
+                    core_gate_read::opening::OpeningSource::Direct => None,
+                },
+                reheld_ordinary: meta.reheld_ordinary,
+            }),
             FrozenOrigin::ReadRows { act, .. }
             | FrozenOrigin::NamedRows { act, .. }
             | FrozenOrigin::CalledBy { act, .. }
@@ -737,6 +765,7 @@ impl FrozenOrigin {
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. } => act.program_opening_meta(),
             _ => None,
         }
@@ -759,7 +788,31 @@ impl FrozenOrigin {
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.run_bound(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::PowerHold { act, .. } => act.run_bound(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_power_hold(self, meta: power::PowerHoldFrozen) -> FrozenOrigin {
+        FrozenOrigin::PowerHold {
+            act: Box::new(self),
+            meta: Box::new(meta),
+        }
+    }
+
+    pub(crate) fn power_hold_meta(&self) -> Option<&power::PowerHoldFrozen> {
+        match self {
+            FrozenOrigin::PowerHold { meta, .. } => Some(meta),
+            FrozenOrigin::BoundFill { fill, .. } => fill.power_hold_meta(),
+            FrozenOrigin::ReadRows { act, .. }
+            | FrozenOrigin::NamedRows { act, .. }
+            | FrozenOrigin::CalledBy { act, .. }
+            | FrozenOrigin::CalleeRows { act, .. }
+            | FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.power_hold_meta(),
             _ => None,
         }
     }
@@ -929,6 +982,10 @@ impl Cover {
             || held
                 .origin
                 .opening_meta()
+                .is_some_and(|m| !m.reheld_ordinary)
+            || held
+                .origin
+                .power_hold_meta()
                 .is_some_and(|m| !m.reheld_ordinary)
             || held.reaches.iter().any(|r| r.as_str() == "checkin.opening")
         {
@@ -1134,6 +1191,10 @@ pub(super) fn hold_act(
     open_hold(gate, read, f, judged, plan, ladder, times, None)
 }
 
+pub(crate) use power::{
+    PowerHold, ResolvedPowerHold, hold_for_power, resolve_power_hold, target_power,
+};
+
 /// Within cap, needing Owner consent: hold the exact quoted effect in Gate with ONE open Owner
 /// check-in carrying full quote facts and bindings, taking ZERO Line hold until resumed on exact
 /// authority.
@@ -1182,7 +1243,9 @@ pub(super) fn hold_quote_act(
         call_place: f.place,
         inputs: crate::meter::inputs_digest(&f.input),
         held_at: times.authority,
-        room_at_hold: room.bound.map(|b| u64::try_from(b.left().max(0)).unwrap_or(0)),
+        room_at_hold: room
+            .bound
+            .map(|b| u64::try_from(b.left().max(0)).unwrap_or(0)),
         quoted: quoted.clone(),
     };
     facts.act.effect = match crate::meter::quote_ask_effect(&qh) {
@@ -1244,8 +1307,9 @@ pub(super) fn hold_quote_act(
         judge::Waits::Ask { plan, .. } => plan.proof.quorum,
         judge::Waits::Go(_) => None,
     };
-    let allowed_proofs: BTreeSet<ProofKind> =
-        [ProofKind::ConfirmByHand, ProofKind::HolderKey].into_iter().collect();
+    let allowed_proofs: BTreeSet<ProofKind> = [ProofKind::ConfirmByHand, ProofKind::HolderKey]
+        .into_iter()
+        .collect();
     let answer_proofs = match &judged.wait {
         judge::Waits::Ask { plan, .. } => match &plan.proof.answer {
             Some(set) => {
@@ -1488,7 +1552,12 @@ pub(super) fn put_policy_hold(
     state: PolicyHoldState,
 ) -> Batch {
     let key = policy_hold_key(&id);
-    crate::budget::pin(view, key.clone()).put(Draft::of(key, crate::kinds::KIND_LOCAL, place, &state))
+    crate::budget::pin(view, key.clone()).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        place,
+        &state,
+    ))
 }
 
 pub(super) fn clear_policy_hold(view: &dyn View, id: &HeldId) -> Batch {
@@ -1512,12 +1581,23 @@ pub(super) fn put_named_refusal(
     ended: NamedRefusal,
 ) -> Batch {
     let key = named_refusal_key(&call);
-    crate::budget::pin(view, key.clone()).put(Draft::of(key, crate::kinds::KIND_LOCAL, place, &ended))
+    crate::budget::pin(view, key.clone()).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        place,
+        &ended,
+    ))
 }
 
 /// An issuer refusal is an ask, not a failed offer. A yes resumes the same
 /// flight through admission; it never supplies a Line permit.
-pub(super) fn policy_hold(gate: &mut Gate, f: &Flight, judged: &Judged, reason: Name, times: Times) -> CallAnswer {
+pub(super) fn policy_hold(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    reason: Name,
+    times: Times,
+) -> CallAnswer {
     use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
     let read = gate.read_state(times);
     if let Some((held, _)) = &f.resumed
@@ -1541,18 +1621,38 @@ pub(super) fn policy_hold(gate: &mut Gate, f: &Flight, judged: &Judged, reason: 
     }
     let plan = AskPlan {
         to: AskTo::Ladder,
-        proof: ProofWanted { answer: Some([ProofKind::ConfirmByHand].into_iter().collect()), quorum: None, window_ms: None },
+        proof: ProofWanted {
+            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
+            quorum: None,
+            window_ms: None,
+        },
         silence: Silence::Hold,
         mode: Mode::AlwaysAsk,
         bypassed_by: Vec::new(),
     };
-    let rung = Rung { kind: RungKind::Owners, people: read.folded.owners().to_vec(), waits_ms: None };
-    let ladder = Ladder { rungs: vec![rung], skipped: Vec::new() };
+    let rung = Rung {
+        kind: RungKind::Owners,
+        people: read.folded.owners().to_vec(),
+        waits_ms: None,
+    };
+    let ladder = Ladder {
+        rungs: vec![rung],
+        skipped: Vec::new(),
+    };
     open_hold(gate, &read, f, judged, &plan, ladder, times, Some(reason))
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, plan: &AskPlan, ladder: Ladder, times: Times, word: Option<Name>) -> CallAnswer {
+fn open_hold(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    plan: &AskPlan,
+    ladder: Ladder,
+    times: Times,
+    word: Option<Name>,
+) -> CallAnswer {
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
         return CallAnswer::Refused {
             refusal: r,
@@ -1574,7 +1674,16 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
             }
             round = match round.checked_add(1) {
                 Some(next) => next,
-                None => return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Judging, times),
+                None => {
+                    return refuse(
+                        gate,
+                        f,
+                        Some(judged),
+                        crate::meter::conflict(),
+                        Stage::Judging,
+                        times,
+                    );
+                }
             };
         }
     } else {
@@ -1629,7 +1738,10 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
         None => (None, BTreeSet::new()),
     };
     let (person, kind) = if word.is_some() {
-        (core_people::PersonId(gate.machine), core_people::PersonKind::Agent)
+        (
+            core_people::PersonId(gate.machine),
+            core_people::PersonKind::Agent,
+        )
     } else {
         (facts.actor.person, facts.actor.kind)
     };
@@ -1678,7 +1790,14 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
     let (prior, held_expected) = match &f.resumed {
         Some((prev_held, prev_version)) if word.is_some() => {
             if prev_held.id != row.id {
-                return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Write, times);
+                return refuse(
+                    gate,
+                    f,
+                    Some(judged),
+                    crate::meter::conflict(),
+                    Stage::Write,
+                    times,
+                );
             }
             let spent = match core_checkin::spend(
                 &read.snapshot,
@@ -1692,7 +1811,10 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
             };
             let release_opening = super::opening::release_if_held(&read.snapshot, prev_held);
             let release_quote = crate::meter::release_quote_hold(&read.snapshot, &prev_held.id);
-            (spent.and(release_opening).and(release_quote), Expected::Version(*prev_version))
+            (
+                spent.and(release_opening).and(release_quote),
+                Expected::Version(*prev_version),
+            )
         }
         _ => (Batch::new(), Expected::Absent),
     };

@@ -38,33 +38,43 @@ pub mod sudo;
 mod tests;
 
 pub use act::{
-    Act, ActClassDecl, Actor, FLOOR_VERSION, GuardedEffect, ModelUse, OwnData, OwnerOwnAct, ProofKind, Undo, act_classes,
-    classes, effects, setting_change_reaches, undeclared_guarded,
+    Act, ActClassDecl, Actor, FLOOR_VERSION, GuardedEffect, ModelUse, OwnData, OwnerOwnAct,
+    ProofKind, Undo, act_classes, classes, effects, setting_change_reaches, undeclared_guarded,
+};
+pub use activity::{
+    EraseEntry, Erased, KIND_ERASE_ENTRY, TABLE_ACTIVITY, erase_entry_key, read_erase_entries,
+    record_erase,
 };
 pub use ask::{
-    ASK_LIFE, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskReceipt, AskRow, AskState, Asker, GateWithdrawReason, Here,
-    JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW, KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Opened, Reply, SettledBy, SettledGo,
-    Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE, WORK_SETTLED, WithdrawReason, answer, answers_passed_on, ask_id,
-    ask_of_due, ask_key, bind, end_objection, erase_person, erased_stand_in, give_more_time, receipt_of, jobs, notice, object, on_due, open,
-    ASKS_BY_PERSON, open_asks, owed_markers,
-    close_covered_by_standing, pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
+    ASK_LIFE, ASKS_BY_PERSON, AnswerGiven, AnswerOutcome, AnswererNow, AskId, AskMove, AskReceipt,
+    AskRow, AskState, Asker, GateWithdrawReason, Here, JOB_CUTOFF, JOB_RUNG_WAIT, JOB_WINDOW,
+    KIND_ANSWER_GIVEN, KIND_ASK, ObjectionEnd, OpenAsk, Opened, PowerAsk, PowerEvidence, Reply,
+    RiskCause, SettledBy, SettledGo, Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE,
+    WORK_SETTLED, WithdrawReason, answer, answer_with, answers_passed_on, ask_id, ask_key,
+    ask_of_due, bind, close_covered_by_standing, end_objection, erase_person, erased_stand_in,
+    give_more_time, jobs, notice, object, on_due, open, open_asks, open_for_power, owed_markers,
+    pass_answer_on, read_ask, receipt_of, settled_go, spend, withdraw, withdraw_by_gate,
 };
 pub use decide::{
-    AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, ask_the_payer, decide, decide_with_guards, own_proofs,
+    AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, ask_the_payer,
+    decide, decide_with_guards, own_proofs,
 };
 pub use ladder::{
-    Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder, ladder_with_waits, may_answer,
-    payer_to_ask,
+    Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder,
+    ladder_with_waits, may_answer, payer_to_ask,
+};
+pub use mode::{
+    Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows,
+    RoleDefaults, RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force,
+    mode_in_force_by_row_or_role, mode_in_force_under_standing_grant, mode_row_id, mode_row_key,
+    read_mode_rows, row_change_reaches, shipped_role_defaults, standing_grant_covers, standing_row,
+    write_row,
 };
 pub use room_add::{RoomAdd, closed_room_ask, room_add_reaches};
 pub use silence::{AskKind, AtTop, End, SilenceEnd, WhyNoEnd, end_of_silence, kind_of};
-pub use activity::{EraseEntry, Erased, KIND_ERASE_ENTRY, TABLE_ACTIVITY, erase_entry_key, read_erase_entries, record_erase};
-pub use sudo::{FRESH_LOGIN_WINDOW_MS, KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force, sudo_key, use_sudo};
-pub use mode::{
-    Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
-    RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_in_force_by_row_or_role,
-    mode_in_force_under_standing_grant, mode_row_id, mode_row_key, read_mode_rows, row_change_reaches,
-    shipped_role_defaults, standing_grant_covers, standing_row, write_row,
+pub use sudo::{
+    FRESH_LOGIN_WINDOW_MS, KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force,
+    sudo_key, use_sudo,
 };
 
 use core_base::register::{Invariant, Name};
@@ -153,33 +163,102 @@ pub mod words {
 pub fn words() -> Vec<Name> {
     use words::*;
     vec![
-        NO_SUCH_ASK, UNREADABLE, ASK_EXISTS, WRONG_MACHINE, ALREADY_SETTLED, CLOSED, HELD_BY_OBJECTION,
-        NOT_HELD_BY_OBJECTION, OTHER_EFFECT, OTHER_ACT, OWN_ASK, NOT_ON_RUNG, ANSWERER_WOULD_ASK, MODEL_IS_NO_PROOF,
-        PROOF_NOT_ACCEPTED, NO_ANSWER_WANTED, NO_CUTOFF_ON_OWN_DATA, NO_WAIT_TO_EXTEND, SHORTER_WAIT, GO_BOUND,
-        NOTHING_TO_WITHDRAW, NOT_A_GO, ALREADY_SPENT, NO_WINDOW, NOT_AN_OWNER, FLOOR_NOT_LOOSENED, NEVER_THE_VAULT,
-        WIDENING_NEVER_LOOSENED, OWNER_ONLY, NOT_A_POLICY_HOLDER, NOT_YOUR_ROW, NOT_THE_SAME_ROW, STOP_ASKING_BY_ANSWER,
-        LOOSENING_OWN_ROW, AGENT_LOOSENING_ASKS, LET_GO, REPLACED, WITHDRAWN_RUN_CANCELLED, WITHDRAWN_FORK_ENDED,
-        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, WITHDRAWN_STANDING, PAYER_PERMITS_ON_THE_LINE, SUDO_LAPSED, NOT_A_SUDO_PROOF,
-        OPENING_REQUEST_WAITS, OPENING_ASKED_TOO_SOON, OPENING_ALREADY_OPEN, OPENING_INVALID_TARGET,
-        OPENING_KEY_INVALID, OPENING_CALLER_INELIGIBLE,
+        NO_SUCH_ASK,
+        UNREADABLE,
+        ASK_EXISTS,
+        WRONG_MACHINE,
+        ALREADY_SETTLED,
+        CLOSED,
+        HELD_BY_OBJECTION,
+        NOT_HELD_BY_OBJECTION,
+        OTHER_EFFECT,
+        OTHER_ACT,
+        OWN_ASK,
+        NOT_ON_RUNG,
+        ANSWERER_WOULD_ASK,
+        MODEL_IS_NO_PROOF,
+        PROOF_NOT_ACCEPTED,
+        NO_ANSWER_WANTED,
+        NO_CUTOFF_ON_OWN_DATA,
+        NO_WAIT_TO_EXTEND,
+        SHORTER_WAIT,
+        GO_BOUND,
+        NOTHING_TO_WITHDRAW,
+        NOT_A_GO,
+        ALREADY_SPENT,
+        NO_WINDOW,
+        NOT_AN_OWNER,
+        FLOOR_NOT_LOOSENED,
+        NEVER_THE_VAULT,
+        WIDENING_NEVER_LOOSENED,
+        OWNER_ONLY,
+        NOT_A_POLICY_HOLDER,
+        NOT_YOUR_ROW,
+        NOT_THE_SAME_ROW,
+        STOP_ASKING_BY_ANSWER,
+        LOOSENING_OWN_ROW,
+        AGENT_LOOSENING_ASKS,
+        LET_GO,
+        REPLACED,
+        WITHDRAWN_RUN_CANCELLED,
+        WITHDRAWN_FORK_ENDED,
+        WITHDRAWN_PACK_OFF,
+        WITHDRAWN_HELD_ACT_DROPPED,
+        WITHDRAWN_STANDING,
+        PAYER_PERMITS_ON_THE_LINE,
+        SUDO_LAPSED,
+        NOT_A_SUDO_PROOF,
+        OPENING_REQUEST_WAITS,
+        OPENING_ASKED_TOO_SOON,
+        OPENING_ALREADY_OPEN,
+        OPENING_INVALID_TARGET,
+        OPENING_KEY_INVALID,
+        OPENING_CALLER_INELIGIBLE,
     ]
 }
 
 /// Step 3's invariants of Check-in (part 1.15).
 pub const INVARIANTS: &[Invariant] = &[
-    Invariant { id: "CK-1", says: "A proposal has at most one settlement, and when it is closed by an answer it has exactly one." },
-    Invariant { id: "CK-2", says: "Nobody settles their own ask: not the opener, its lineage or its forks." },
-    Invariant { id: "CK-3", says: "Silence is never a yes, unless the proof asked for is a delay window." },
-    Invariant { id: "CK-4", says: "An answer is for the exact effect that was asked about. A changed act is a new ask." },
-    Invariant { id: "CK-5", says: "A go is spent at most once, by the Gate, with the effect it allows. The Check-in applies no effect." },
-    Invariant { id: "CK-6", says: "A settlement that arrives from another machine is data, never authority." },
-    Invariant { id: "CK-7", says: "An ask does not supply a missing power." },
-    Invariant { id: "CK-8", says: "A hold never ends the run that waits on it." },
+    Invariant {
+        id: "CK-1",
+        says: "A proposal has at most one settlement, and when it is closed by an answer it has exactly one.",
+    },
+    Invariant {
+        id: "CK-2",
+        says: "Nobody settles their own ask: not the opener, its lineage or its forks.",
+    },
+    Invariant {
+        id: "CK-3",
+        says: "Silence is never a yes, unless the proof asked for is a delay window.",
+    },
+    Invariant {
+        id: "CK-4",
+        says: "An answer is for the exact effect that was asked about. A changed act is a new ask.",
+    },
+    Invariant {
+        id: "CK-5",
+        says: "A go is spent at most once, by the Gate, with the effect it allows. The Check-in applies no effect.",
+    },
+    Invariant {
+        id: "CK-6",
+        says: "A settlement that arrives from another machine is data, never authority.",
+    },
+    Invariant {
+        id: "CK-7",
+        says: "An ask does not supply a missing power.",
+    },
+    Invariant {
+        id: "CK-8",
+        says: "A hold never ends the run that waits on it.",
+    },
     Invariant {
         id: "CK-9",
         says: "A person's own data: only that person answers; no ladder climbs past them and no wait runs out on them. Such an ask has one rung and no cutoff.",
     },
-    Invariant { id: "CK-10", says: "After the settlement, a second answer changes nothing. The same answer sent again returns the first settlement." },
+    Invariant {
+        id: "CK-10",
+        says: "After the settlement, a second answer changes nothing. The same answer sent again returns the first settlement.",
+    },
     Invariant {
         id: "CK-11",
         says: "An ask is decided on one machine: the one that holds the held act. An answer given on another machine is passed to it. If that machine is gone for good, the act is called again and asks again.",
@@ -195,13 +274,21 @@ pub const INVARIANTS: &[Invariant] = &[
 /// given elsewhere travels to it as data. The mode rows travel like any policy row.
 // TRIAL[checkin-15]: with the ask on one machine, a machine gone for good takes its asks with it; CK-11's "the act is called again and asks again" is the Gate's, and nothing here tells the asked people the ask is gone.
 pub fn kinds() -> Vec<KindDecl> {
-    let ask = KindDecl::new(KIND_ASK, TABLE_ASK, Shape::Table)
-        .stays_on_one_machine("CK-11: an ask is decided on the one machine that holds its held act");
+    let ask = KindDecl::new(KIND_ASK, TABLE_ASK, Shape::Table).stays_on_one_machine(
+        "CK-11: an ask is decided on the one machine that holds its held act",
+    );
     let answer_given = KindDecl::new(KIND_ANSWER_GIVEN, TABLE_ANSWER_GIVEN, Shape::Table);
-    let mode_row = KindDecl { over_live: OverLive::Live, ..KindDecl::new(KIND_MODE_ROW, TABLE_MODE_ROW, Shape::Table) };
+    let mode_row = KindDecl {
+        over_live: OverLive::Live,
+        ..KindDecl::new(KIND_MODE_ROW, TABLE_MODE_ROW, Shape::Table)
+    };
     let sudo = KindDecl::new(KIND_SUDO, TABLE_SUDO, Shape::Table)
         .stays_on_one_machine("card T23-FIRST-KEY: a sudo mode stands for a login this machine judged; on another machine it proves nothing");
-    let erase_entry = KindDecl::new(activity::KIND_ERASE_ENTRY, activity::TABLE_ACTIVITY, Shape::Table);
+    let erase_entry = KindDecl::new(
+        activity::KIND_ERASE_ENTRY,
+        activity::TABLE_ACTIVITY,
+        Shape::Table,
+    );
     let handover = KindDecl::new(ask::KIND_HANDOVER, ask::TABLE_HANDOVER, Shape::Table)
         .stays_on_one_machine("CK-11: the exact request stays with the ask it belongs to");
     vec![ask, answer_given, mode_row, sudo, erase_entry, handover]
@@ -238,16 +325,23 @@ pub const DAY_MS: i64 = core_decls::schedule::DAY_MS as i64;
 /// The guards the Owner switched off, from the values in force of their switches (card T10): a guard
 /// is off when its key reads `false`; an absent or unreadable value reads as the default, on. The
 /// Gate hands the values it read to [`guards_off_in`]; this form reads key by key.
-pub fn guards_off(in_force: &dyn Fn(&Name) -> Option<Value>) -> std::collections::BTreeSet<GuardedEffect> {
+pub fn guards_off(
+    in_force: &dyn Fn(&Name) -> Option<Value>,
+) -> std::collections::BTreeSet<GuardedEffect> {
     GuardedEffect::ALL
         .into_iter()
-        .filter(|g| g.switch_key().is_some_and(|key| in_force(&key).and_then(|v| v.as_bool()) == Some(false)))
+        .filter(|g| {
+            g.switch_key()
+                .is_some_and(|key| in_force(&key).and_then(|v| v.as_bool()) == Some(false))
+        })
         .collect()
 }
 
 /// [`guards_off`] from the values in force of the switches, as the Gate read them: values in, and
 /// nothing is called back.
-pub fn guards_off_in(in_force: &std::collections::BTreeMap<Name, Value>) -> std::collections::BTreeSet<GuardedEffect> {
+pub fn guards_off_in(
+    in_force: &std::collections::BTreeMap<Name, Value>,
+) -> std::collections::BTreeSet<GuardedEffect> {
     guards_off(&|key| in_force.get(key).cloned())
 }
 
@@ -264,18 +358,56 @@ pub fn quorum_of(value: &Value) -> Option<u32> {
 pub fn setting_keys() -> Vec<KeyDecl> {
     let at = [PlaceKind::Vault, PlaceKind::Project];
     let mut keys = vec![
-        KeyDecl::new(keys::RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        KeyDecl::new(
+            keys::RUNG_WAIT_MS,
+            Value::Int(DAY_MS),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&at),
         // A guard before a loss that cannot be undone (a vault deleted, a person erased): risky (card T10); off by
         // default (the owner's ruling ERASE-WAIT, 2 Dec 2026).
-        KeyDecl::new(keys::VETO_WINDOW_MS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
+        KeyDecl::new(
+            keys::VETO_WINDOW_MS,
+            Value::Int(0),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&at)
+        .risky(),
         // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
-        KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at),
-        KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        KeyDecl::new(
+            keys::SURE_AT_PERMILLE,
+            Value::Int(950),
+            Value::Int(1001),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&at),
+        KeyDecl::new(
+            keys::AGENT_RUNG_WAIT_MS,
+            Value::Int(DAY_MS),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&at),
         // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when a quorum is wanted; built: a key whose default 0 wants none, and whose unreadable value is never met (it holds).
-        KeyDecl::new(keys::QUORUM_HOLDERS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at),
+        KeyDecl::new(
+            keys::QUORUM_HOLDERS,
+            Value::Int(0),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&at),
         // Card T23-FIRST-KEY: the shorter mode is the stricter, and 0 asks a fresh login for every risky change. Risky:
         // a longer mode loosens what stands before a risky change.
-        KeyDecl::new(keys::SUDO_IDLE_MS, Value::Int(2 * 3_600_000), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]).risky(),
+        KeyDecl::new(
+            keys::SUDO_IDLE_MS,
+            Value::Int(2 * 3_600_000),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
         KeyDecl::new(
             keys::OPENING_REASK_MS,
             Value::Int(DAY_MS),
@@ -286,12 +418,29 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         .risky(),
     ];
     // Card T10: each guard is a risky Setting, on by default.
-    let switches = GuardedEffect::ALL.into_iter().filter_map(GuardedEffect::switch_key);
-    keys.extend(switches.map(|key| KeyDecl::new(key, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).at(&at).risky()));
+    let switches = GuardedEffect::ALL
+        .into_iter()
+        .filter_map(GuardedEffect::switch_key);
+    keys.extend(switches.map(|key| {
+        KeyDecl::new(
+            key,
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .at(&at)
+        .risky()
+    }));
     keys
 }
 
 /// The purposes Check-in declares, for the build's check that none is declared twice.
 pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
-    vec![("checkin", AskId::PURPOSE), ("checkin", ModeRowId::PURPOSE), ("checkin", ask::PURPOSE_RUNG_WAIT), ("checkin", ask::PURPOSE_ERASED), ("checkin", activity::PURPOSE_ERASE_ENTRY)]
+    vec![
+        ("checkin", AskId::PURPOSE),
+        ("checkin", ModeRowId::PURPOSE),
+        ("checkin", ask::PURPOSE_RUNG_WAIT),
+        ("checkin", ask::PURPOSE_ERASED),
+        ("checkin", activity::PURPOSE_ERASE_ENTRY),
+    ]
 }

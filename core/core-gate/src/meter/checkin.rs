@@ -6,7 +6,6 @@
 
 use super::*;
 use crate::ReadState;
-use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 pub use core_gate_read::quote::{
     CeilingError, PURPOSE_QUOTE_ASK_EFFECT, QuoteAskSeen, checked_ceiling, checked_room, fits_room,
     inputs_digest,
@@ -479,7 +478,7 @@ pub(crate) fn check_quote_reply(
     cx: &ActContext,
     input: &[u8],
 ) -> Result<(), Refusal> {
-    let a: AnswerArgs = judge::args(&ANSWER, input)?;
+    let (a, _) = crate::core_body::part_b::checkin::decode_answer_args(input)?;
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, a.ask) else {
         return Ok(());
     };

@@ -29,39 +29,45 @@
 // else in the crate calls them.
 #![allow(dead_code)]
 
-use core_grant::HolderPerson;
 use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
-    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct,
-    RoleDefaults, act_classes, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_by_row_or_role,
-    mode_in_force_under_standing_grant, read_mode_rows,
-    shipped_role_defaults, standing_row,
+    Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder,
+    LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct, RoleDefaults, act_classes,
+    guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_by_row_or_role,
+    mode_in_force_under_standing_grant, read_mode_rows, shipped_role_defaults, standing_row,
 };
-use core_base::fingerprint::{Id, Purpose};
-use core_decls::grant::{Holder, HolderKind};
 use core_decls::grant::powers;
+use core_decls::grant::{Holder, HolderKind};
+use core_decls::setting::Value;
+use core_grant::HolderPerson;
 use core_grant::{Allowed, KEY_ROLE_TABLE, Reach, Verdict, is_owner, judge, judge_all, owners};
-use core_line::{Cap, Caller, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force, judge_payer, line_of_place, needs_hold, read_line};
+use core_line::{
+    Caller, Cap, Charged, HoldNeed, LineId, LineRow, NoHoldBecause, PayerPermission, cap_in_force,
+    judge_payer, line_of_place, needs_hold, read_line,
+};
 use core_machine::{AgentReach, MachineId, agent_reach};
-use core_pack_api::{Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo, VerbDecl};
+use core_pack_api::{
+    Access, ActContext, Amount, Audience as Named, InputRead, LineRead, SettingsInForce, ShownTo,
+    VerbDecl,
+};
 use core_people::person::{RENAME, SET_OWN_FACE};
 use core_people::{Challenge, InvitationId, PersonId, PersonKind, Presented, Proved, Rooting};
 use core_project::ProjectId;
-use core_base::register::{Name, Refusal};
+use core_rows::scope::level;
+use core_rows::scope::{Axis, Moment, Place, Window};
+use core_rows::store::{Row, RowIndex, RowKey, View};
 use core_scope::audience::{AudienceBound, Shown, judge_audience};
 use core_scope::contact::{ContactScope, contact_scope_value};
 use core_scope::reader::{Proved as ProvedReader, Source, Sources, reader_scope};
 use core_scope::room::RoomRoster;
 use core_scope::route::Route;
 use core_scope::thread::PrivateThread;
-use core_rows::scope::{Axis, Moment, Place, Window};
-use core_rows::scope::level;
 use core_scope::{Member, ParentChain, Roster, ScopeValue, Sight};
-use core_decls::setting::Value;
 use core_setting::{ReadAt, value_in_force};
-use core_rows::store::{Row, RowIndex, RowKey, View};
 use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -98,8 +104,15 @@ pub mod words {
 
     pub fn words() -> Vec<Name> {
         vec![
-            MACHINE_NOT_STANDING, PACK_NOT_INSTALLED, NOT_PROVED_HERE, NESTED_WITHOUT_CHAIN, NO_LINE_OF_PLACE, LINE_UNKNOWN,
-            AMOUNT_UNREADABLE, READ_STATE_OLDER, SOURCE_UNPROVED,
+            MACHINE_NOT_STANDING,
+            PACK_NOT_INSTALLED,
+            NOT_PROVED_HERE,
+            NESTED_WITHOUT_CHAIN,
+            NO_LINE_OF_PLACE,
+            LINE_UNKNOWN,
+            AMOUNT_UNREADABLE,
+            READ_STATE_OLDER,
+            SOURCE_UNPROVED,
         ]
     }
 }
@@ -123,7 +136,13 @@ fn refuse<T>(word: Name, why: impl Into<String>) -> Result<T, Refusal> {
 /// True when the verb's effect leaves the vault (card T12: "'Leaves the vault' is worked out from these lines; it is
 /// not a field"): one of the port operations it declares reaches outside the vault's machines.
 pub fn leaves_store(tables: &core_pack::Tables, verb: &VerbDecl) -> bool {
-    let reaches_outside = |call: &core_pack_api::PortCall| tables.ports.get(&call.port).and_then(|port| port.operation(&call.operation)).is_some_and(|op| op.leaves_vault());
+    let reaches_outside = |call: &core_pack_api::PortCall| {
+        tables
+            .ports
+            .get(&call.port)
+            .and_then(|port| port.operation(&call.operation))
+            .is_some_and(|op| op.leaves_vault())
+    };
     verb.ports.iter().any(reaches_outside)
 }
 
@@ -132,11 +151,19 @@ pub fn leaves_store(tables: &core_pack::Tables, verb: &VerbDecl) -> bool {
 pub fn copy_may_act(read: &ReadState, verb: &VerbDecl) -> Result<(), Refusal> {
     // The core's own hand-overs of a kept value (`secret.lend`, `secret.reveal`) declare no port: they say what
     // leaves by their loss, and on a copy that has not joined they are held back like a send.
-    let hands_a_secret_over = verb.losses.contains(&core_decls::setting::Loss::SecretLeaving);
+    let hands_a_secret_over = verb
+        .losses
+        .contains(&core_decls::setting::Loss::SecretLeaving);
     if read.copy.joined || !(leaves_store(&read.tables, verb) || hands_a_secret_over) {
         return Ok(());
     }
-    refuse(crate::words::COPY_NOT_JOINED, format!("this copy has not joined a live machine, so {} may not send", verb.name))
+    refuse(
+        crate::words::COPY_NOT_JOINED,
+        format!(
+            "this copy has not joined a live machine, so {} may not send",
+            verb.name
+        ),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -156,10 +183,20 @@ pub enum ProvedActor {
     /// way, the first caller first. `owner_grade`: the first caller's proof of the outer call was at owner grade
     /// ([`ProvedActor::carries_owner_grade`]); `sign_in_alone`: the first caller is a person proved by a sign-in
     /// alone (card T23). The Gate's door hands both on ([`ProvedActor::carries`]), a judgement only reads them.
-    Carried { outer: CallId, first: Holder, chain: Vec<Holder>, owner_grade: bool, sign_in_alone: bool },
+    Carried {
+        outer: CallId,
+        first: Holder,
+        chain: Vec<Holder>,
+        owner_grade: bool,
+        sign_in_alone: bool,
+    },
     /// The person an invitation names, not in yet, proved as its holder (step 3, 1.6 row
     /// "accept": "the invited person"); only for the verbs of [`INVITEE_VERBS`] on that invitation.
-    Invitee { proved: Proved, invitation: InvitationId, kind: PersonKind },
+    Invitee {
+        proved: Proved,
+        invitation: InvitationId,
+        kind: PersonKind,
+    },
 }
 
 impl ProvedActor {
@@ -200,13 +237,21 @@ impl ProvedActor {
             ProvedActor::Carried { sign_in_alone, .. } => *sign_in_alone,
             ProvedActor::Machine(_) | ProvedActor::Pack(_) | ProvedActor::Invitee { .. } => false,
         };
-        FirstProof { owner_grade: self.carries_owner_grade(), sign_in_alone }
+        FirstProof {
+            owner_grade: self.carries_owner_grade(),
+            sign_in_alone,
+        }
     }
 
     /// A body's call with what its first caller's proof hands on, which the door knows from the outer act
     /// (`Origin::Nested` names the holders on the way only). Every other actor is left as it is.
     pub fn carrying(mut self, of_first: FirstProof) -> ProvedActor {
-        if let ProvedActor::Carried { owner_grade, sign_in_alone, .. } = &mut self {
+        if let ProvedActor::Carried {
+            owner_grade,
+            sign_in_alone,
+            ..
+        } = &mut self
+        {
             (*owner_grade, *sign_in_alone) = (of_first.owner_grade, of_first.sign_in_alone);
         }
         self
@@ -228,9 +273,21 @@ pub(crate) const INVITEE_VERBS: &[Name] = &[core_people::invitee::ACCEPT_INVITE]
 /// People's proved invitee, from the actor the proof step gave (its key is the proof's key).
 pub fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
     match actor {
-        ProvedActor::Invitee { proved: Proved { person, kind: core_people::ProofKind::Key { key, .. }, .. }, invitation, kind } => {
-            Some(core_people::ProvedInvitee { invitation: *invitation, person: *person, kind: *kind, key: *key })
-        }
+        ProvedActor::Invitee {
+            proved:
+                Proved {
+                    person,
+                    kind: core_people::ProofKind::Key { key, .. },
+                    ..
+                },
+            invitation,
+            kind,
+        } => Some(core_people::ProvedInvitee {
+            invitation: *invitation,
+            person: *person,
+            kind: *kind,
+            key: *key,
+        }),
         _ => None,
     }
 }
@@ -238,11 +295,26 @@ pub fn invitee_of(actor: &ProvedActor) -> Option<core_people::ProvedInvitee> {
 /// People's invitee proved by their account (card T23), from the actor the proof step gave and the account's
 /// subject the accept's arguments carry (`core_people::invitee::AcceptWith::Account`), which our host's vouch
 /// signed. `None` for every actor but an invitee proved by a sign-in.
-pub fn account_invitee_of(actor: &ProvedActor, account: Id) -> Option<core_people::invitee::ProvedAccountInvitee> {
+pub fn account_invitee_of(
+    actor: &ProvedActor,
+    account: Id,
+) -> Option<core_people::invitee::ProvedAccountInvitee> {
     match actor {
-        ProvedActor::Invitee { proved: Proved { person, kind: core_people::ProofKind::SignIn, .. }, invitation, kind } => {
-            Some(core_people::invitee::ProvedAccountInvitee { invitation: *invitation, person: *person, kind: *kind, subject: account })
-        }
+        ProvedActor::Invitee {
+            proved:
+                Proved {
+                    person,
+                    kind: core_people::ProofKind::SignIn,
+                    ..
+                },
+            invitation,
+            kind,
+        } => Some(core_people::invitee::ProvedAccountInvitee {
+            invitation: *invitation,
+            person: *person,
+            kind: *kind,
+            subject: account,
+        }),
         _ => None,
     }
 }
@@ -259,42 +331,91 @@ pub fn rooting_of(vault: &VaultPart) -> Rooting {
 /// Proves the caller of one call. From a host: People's one proof, or a machine's key; from a job:
 /// the pack under its own Grant (a host can never present itself as a pack); from a body: the
 /// outer act's holders. `challenge` is the one the Gate handed out for this call; the Gate spends it.
-pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
+pub fn prove_actor(
+    read: &ReadState,
+    req: &CallReq,
+    origin: &Origin,
+    challenge: &Challenge,
+) -> Result<ProvedActor, Refusal> {
     match origin {
         // A key that speaks for nobody, on an invitee's verb: the caller may be the invitation's
         // holder, and their key signed the challenge with the invitation (People's own message).
-        Origin::Host if INVITEE_VERBS.contains(&req.verb) && speaks_for_nobody(read, &req.presented) => prove_invitee(read, req, challenge),
+        Origin::Host
+            if INVITEE_VERBS.contains(&req.verb) && speaks_for_nobody(read, &req.presented) =>
+        {
+            prove_invitee(read, req, challenge)
+        }
         Origin::Host => prove_presented(read, &req.presented, challenge),
         Origin::Job { pack, .. } | Origin::Outcome { pack } | Origin::Work { pack, .. } => {
             if !read.tables.pins.iter().any(|p| &p.name == pack) {
-                return refuse(words::PACK_NOT_INSTALLED, format!("no pack {pack} is installed here"));
+                return refuse(
+                    words::PACK_NOT_INSTALLED,
+                    format!("no pack {pack} is installed here"),
+                );
             }
             Ok(ProvedActor::Pack(pack.clone()))
         }
         // Need G34: the forward itself is proved for the session's caller alone; an act nested under it keeps the
         // mark: no owner grade, the session's sign-in standing, and no direct-only verb at any depth.
-        Origin::Nested { outer, carried: Some(carried), .. } if *outer == carried.step => crate::carry::prove_forwarded(read, carried, *outer, &req.verb, core_run::WorkId(carried.work)),
-        Origin::Nested { outer, chain, carried: Some(carried), .. } => {
+        Origin::Nested {
+            outer,
+            carried: Some(carried),
+            ..
+        } if *outer == carried.step => crate::carry::prove_forwarded(
+            read,
+            carried,
+            *outer,
+            &req.verb,
+            core_run::WorkId(carried.work),
+        ),
+        Origin::Nested {
+            outer,
+            chain,
+            carried: Some(carried),
+            ..
+        } => {
             let session = crate::carry::live_session(read, core_run::WorkId(carried.work))?;
             if session.id != carried.session {
-                return refuse(crate::carry::words::CARRY_SESSION_ENDED, "the forward this act is under went over another session than the live one of its run");
+                return refuse(
+                    crate::carry::words::CARRY_SESSION_ENDED,
+                    "the forward this act is under went over another session than the live one of its run",
+                );
             }
             crate::carry::direct_only_refused(read, &req.verb, &carried.bridge)?;
             crate::carry::reads_only_refused(read, &session, &req.verb)?;
             // One rule with the forward's own proof: the actor is the session's caller, never a holder the chain names
             // first; the packs on the way after it stay in the chain, so a target's body still calls within its own Grant.
             match chain.first() {
-                Some(first) if *first == session.caller => Ok(ProvedActor::Carried { outer: *outer, first: session.caller, chain: chain.clone(), owner_grade: false, sign_in_alone: session.sign_in_alone }),
-                _ => refuse(crate::carry::words::CARRY_SESSION_ENDED, "an act under a forward names a first holder other than its session's caller"),
+                Some(first) if *first == session.caller => Ok(ProvedActor::Carried {
+                    outer: *outer,
+                    first: session.caller,
+                    chain: chain.clone(),
+                    owner_grade: false,
+                    sign_in_alone: session.sign_in_alone,
+                }),
+                _ => refuse(
+                    crate::carry::words::CARRY_SESSION_ENDED,
+                    "an act under a forward names a first holder other than its session's caller",
+                ),
             }
         }
         Origin::Nested { outer, chain, .. } => match chain.first() {
-            Some(first) => Ok(ProvedActor::Carried { outer: *outer, first: *first, chain: chain.clone(), owner_grade: false, sign_in_alone: false }),
-            None => refuse(words::NESTED_WITHOUT_CHAIN, "a nested call names no holder on the way"),
+            Some(first) => Ok(ProvedActor::Carried {
+                outer: *outer,
+                first: *first,
+                chain: chain.clone(),
+                owner_grade: false,
+                sign_in_alone: false,
+            }),
+            None => refuse(
+                words::NESTED_WITHOUT_CHAIN,
+                "a nested call names no holder on the way",
+            ),
         },
-        Origin::HeldResume(_) | Origin::FirstCommit | Origin::Rooting => {
-            refuse(words::NOT_PROVED_HERE, "a held act keeps its proved actor in its row; the first commit and the rooting have no caller")
-        }
+        Origin::HeldResume(_) | Origin::FirstCommit | Origin::Rooting => refuse(
+            words::NOT_PROVED_HERE,
+            "a held act keeps its proved actor in its row; the first commit and the rooting have no caller",
+        ),
     }
 }
 
@@ -302,22 +423,41 @@ pub fn prove_actor(read: &ReadState, req: &CallReq, origin: &Origin, challenge: 
 /// person who is not in (an invitee by account, card T23).
 fn speaks_for_nobody(read: &ReadState, presented: &Presented) -> bool {
     match presented {
-        Presented::Key { key, .. } => read.folded.people.person_of_key(key).is_none() && read.folded.machine.machine_of_key(key).is_none(),
+        Presented::Key { key, .. } => {
+            read.folded.people.person_of_key(key).is_none()
+                && read.folded.machine.machine_of_key(key).is_none()
+        }
         Presented::SignIn { person, .. } => !read.folded.people.is_in(person),
         _ => false,
     }
 }
 
-fn prove_presented(read: &ReadState, presented: &Presented, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
+fn prove_presented(
+    read: &ReadState,
+    presented: &Presented,
+    challenge: &Challenge,
+) -> Result<ProvedActor, Refusal> {
     if let Presented::Key { key, signature } = presented
         && let Some(machine) = read.folded.machine.machine_of_key(key)
     {
         // TRIAL[gate-g3-6]: Machine has no proof of a caller; a machine's key signs the Gate's challenge under People's caller-proof purpose, and the Gate checks it.
-        if !core_secret::verify(key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message(), signature) {
-            return refuse(core_people::words::BAD_PROOF, "the machine's signature over the challenge does not verify");
+        if !core_secret::verify(
+            key,
+            core_people::proof::PURPOSE_CALLER_PROOF,
+            &challenge.message(),
+            signature,
+        ) {
+            return refuse(
+                core_people::words::BAD_PROOF,
+                "the machine's signature over the challenge does not verify",
+            );
         }
-        if !core_machine::pairing::holder_stands(&read.folded.machine, &Holder::machine(machine.0)) {
-            return refuse(words::MACHINE_NOT_STANDING, "the machine that signed is not in the vault");
+        if !core_machine::pairing::holder_stands(&read.folded.machine, &Holder::machine(machine.0))
+        {
+            return refuse(
+                words::MACHINE_NOT_STANDING,
+                "the machine that signed is not in the vault",
+            );
         }
         return Ok(ProvedActor::Machine(machine));
     }
@@ -329,10 +469,18 @@ fn prove_presented(read: &ReadState, presented: &Presented, challenge: &Challeng
 /// read the frame's place, audience and amount before the body ran (`core_pack_api::read_input`).
 /// One decode for the judgement of an invitee and for the bodies of the core's verbs above it.
 pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result<T, Refusal> {
-    let frame: core_pack_api::ActInput = postcard::from_bytes(input)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {verb} is not a frame")))?;
-    postcard::from_bytes(&frame.args)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode as its input form")))
+    let frame: core_pack_api::ActInput = postcard::from_bytes(input).map_err(|_| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            format!("the input of {verb} is not a frame"),
+        )
+    })?;
+    postcard::from_bytes(&frame.args).map_err(|_| {
+        Refusal::new(
+            words::INPUT_UNREADABLE,
+            format!("the arguments of {verb} do not decode as its input form"),
+        )
+    })
 }
 
 /// The caller of the invitee's accept, proved by People as the holder of the invitation the call names, in the
@@ -344,39 +492,104 @@ pub fn args<T: serde::de::DeserializeOwned>(verb: &Name, input: &[u8]) -> Result
 ///   that the invited person signed in to that account to accept this invitation.
 /// Either proves the right to accept this invitation and nothing else. Arguments and a proof that do not go
 /// together prove nobody.
-fn prove_invitee(read: &ReadState, req: &CallReq, challenge: &Challenge) -> Result<ProvedActor, Refusal> {
+fn prove_invitee(
+    read: &ReadState,
+    req: &CallReq,
+    challenge: &Challenge,
+) -> Result<ProvedActor, Refusal> {
     use core_people::invitee::{AcceptArgs, AcceptWith, PresentedAccount};
     let a: AcceptArgs = args(&req.verb, &req.input)?;
     let (proved, invitation, kind) = match (a.with, &req.presented) {
         (AcceptWith::Key { class, .. }, Presented::Key { key, signature }) => {
-            let presented = core_people::PresentedInvitee { invitation: a.invitation, secret: a.secret, key: *key, signature: signature.clone() };
+            let presented = core_people::PresentedInvitee {
+                invitation: a.invitation,
+                secret: a.secret,
+                key: *key,
+                signature: signature.clone(),
+            };
             let proved = core_people::prove_invitee(&read.snapshot, &presented, challenge)?;
             // TRIAL[gate-a2-1]: `ProvedActor::Invitee` (frozen in `gate.held`) keeps People's first-pass `Proved`; built: People's `ProvedInvitee` carried in it as the proof of its key (strength Key, never owner grade), and read back by `invitee_of`.
-            let as_proved = Proved { person: proved.person, kind: core_people::ProofKind::Key { key: proved.key, class }, strength: core_people::Strength::Key, owner_grade: false };
+            let as_proved = Proved {
+                person: proved.person,
+                kind: core_people::ProofKind::Key {
+                    key: proved.key,
+                    class,
+                },
+                strength: core_people::Strength::Key,
+                owner_grade: false,
+            };
             (as_proved, proved.invitation, proved.kind)
         }
         (AcceptWith::Account { subject }, Presented::SignIn { person, vouch }) => {
-            let presented = PresentedAccount { invitation: a.invitation, secret: a.secret, subject };
-            let proved = core_people::invitee::prove_invitee_by_vouch(&read.snapshot, &rooting_of(&read.folded.vault), challenge, &presented, *person, vouch)?;
-            let as_proved = Proved { person: proved.person, kind: core_people::ProofKind::SignIn, strength: core_people::Strength::HostWord, owner_grade: false };
+            let presented = PresentedAccount {
+                invitation: a.invitation,
+                secret: a.secret,
+                subject,
+            };
+            let proved = core_people::invitee::prove_invitee_by_vouch(
+                &read.snapshot,
+                &rooting_of(&read.folded.vault),
+                challenge,
+                &presented,
+                *person,
+                vouch,
+            )?;
+            let as_proved = Proved {
+                person: proved.person,
+                kind: core_people::ProofKind::SignIn,
+                strength: core_people::Strength::HostWord,
+                owner_grade: false,
+            };
             (as_proved, proved.invitation, proved.kind)
         }
-        _ => return refuse(core_people::words::KEY_NOT_BOUND, "an invitee presents the key they made, signed over the challenge and the invitation, or our host's vouch for their sign-in, as the accept's arguments say"),
+        _ => {
+            return refuse(
+                core_people::words::KEY_NOT_BOUND,
+                "an invitee presents the key they made, signed over the challenge and the invitation, or our host's vouch for their sign-in, as the accept's arguments say",
+            );
+        }
     };
-    Ok(ProvedActor::Invitee { proved, invitation, kind })
+    Ok(ProvedActor::Invitee {
+        proved,
+        invitation,
+        kind,
+    })
 }
 
 /// The invitation an invitee acts on stands as the power of its own answer: it still waits.
 // TRIAL[gate-ja-3]: Grant has no basis "the holder of this invitation" (no power of a Grant can stand for it, verbs-b-6); built: Grant's `Basis::Itself` (the person the invitation is about acts on it), checked against the invitation's row, with no Grant cited.
-fn invitation_power(read: &ReadState, verb: &VerbDecl, invitation: &InvitationId, holder: Holder) -> Result<Allowed, Refusal> {
+fn invitation_power(
+    read: &ReadState,
+    verb: &VerbDecl,
+    invitation: &InvitationId,
+    holder: Holder,
+) -> Result<Allowed, Refusal> {
     if !INVITEE_VERBS.contains(&verb.name) {
-        return refuse(core_grant::words::MISSING_POWER, format!("a person not in yet may answer their invitation and call nothing else ({})", verb.name));
+        return refuse(
+            core_grant::words::MISSING_POWER,
+            format!(
+                "a person not in yet may answer their invitation and call nothing else ({})",
+                verb.name
+            ),
+        );
     }
     match core_people::invitation::read_invitation(&read.snapshot, invitation) {
-        Some((inv, _)) if inv.state == core_people::InvitationState::Waiting && Holder::person(inv.person) == holder => {
-            Ok(Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() })
+        Some((inv, _))
+            if inv.state == core_people::InvitationState::Waiting
+                && Holder::person(inv.person) == holder =>
+        {
+            Ok(Allowed {
+                under: vec![core_grant::Under {
+                    holder,
+                    basis: core_grant::Basis::Itself,
+                }],
+                line_maxima: BTreeMap::new(),
+            })
         }
-        _ => refuse(core_people::words::INVITATION_CLOSED, "the invitation no longer waits for this person"),
+        _ => refuse(
+            core_people::words::INVITATION_CLOSED,
+            "the invitation no longer waits for this person",
+        ),
     }
 }
 
@@ -429,6 +642,32 @@ impl Power {
     pub fn is_proposal_grant(&self) -> bool {
         self.proposal_grant
     }
+
+    /// Constructs a single-use `Power` standing on a verified local `ApproveOnce` missing-power
+    /// settlement for `holder` alone (never impersonating the answering holder or Owner).
+    pub fn single_use_once(
+        power: Name,
+        holder: Holder,
+        place: Place,
+        chain: ParentChain,
+        role_table: Value,
+        allowed: Allowed,
+        agent: AgentReach,
+    ) -> Self {
+        Self {
+            power,
+            asked: vec![holder],
+            holders: vec![holder],
+            on_the_way: None,
+            place,
+            reach: Reach::At(place),
+            chain,
+            role_table,
+            allowed,
+            agent,
+            proposal_grant: false,
+        }
+    }
 }
 
 /// The holders an act runs under: the actor; who it is for, when that is someone else (the
@@ -462,30 +701,60 @@ pub fn parent_chain_of(read: &ReadState, place: &Place) -> Result<ParentChain, R
 /// effect). A pack that is a candidate, switched off or removed has no verb in force and adds nothing.
 // TRIAL[gate-g3-8]: Grant's judgement needs this Setting (and Project's chain) before step 2's step "Setting (the values in force)"; it is read here, from the same snapshot, so SG-3 still holds.
 // CHOICE[role-presets-at-the-judgement]: the presets join where a call's power is judged, and the Setting's own value stays what the Owner set: the fold of Grants and `setting.read` show the Setting, so no pack's install changes a stored value or what a Grant given earlier folds to.
-pub(crate) fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
+pub fn role_table_in_force(read: &ReadState, chain: &ParentChain) -> Result<Value, Refusal> {
     #[cfg(test)]
     reads::one(reads::ROLE_TABLE);
-    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None, row: None };
-    value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at).map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
+    let at = ReadAt {
+        chain: chain.clone(),
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
+    value_in_force(&read.snapshot, &read.tables.keys, &KEY_ROLE_TABLE, &at)
+        .map(|f| core_grant::with_presets(f.value, read.verbs.role_presets()))
 }
 
 /// GR-8 for every agent among the holders, on this machine: the strictest wins.
 fn agent_reach_of(read: &ReadState, holders: &[Holder]) -> AgentReach {
     let rooting = rooting_of(&read.folded.vault);
     let here = MachineId(read.machine);
-    let proposes = holders
-        .iter()
-        .filter_map(Holder::as_person)
-        .any(|p| agent_reach(&read.folded.machine, &read.folded.people, &rooting, &p, Some(here)) == AgentReach::Proposes);
-    if proposes { AgentReach::Proposes } else { AgentReach::Acts }
+    let proposes = holders.iter().filter_map(Holder::as_person).any(|p| {
+        agent_reach(
+            &read.folded.machine,
+            &read.folded.people,
+            &rooting,
+            &p,
+            Some(here),
+        ) == AgentReach::Proposes
+    });
+    if proposes {
+        AgentReach::Proposes
+    } else {
+        AgentReach::Acts
+    }
 }
 
 /// The power the verb declares, found in a live Grant of every holder on the way (Grant's
 /// `judge_all`: yes only when each holder says yes, the lowest maximum per line). A machine holder
 /// counts only while it is in (Machine's `holder_stands`; grant-1).
 // OPEN[C-07]: the act is judged at `Reach::At(place)`; an act on the whole vault would need `Reach::Vault`, which no verb declaration can say.
-pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
-    judge_power_under(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place)
+pub fn judge_power(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    place: &Place,
+) -> Result<Power, Refusal> {
+    judge_power_under(
+        read,
+        verb,
+        &verb.power,
+        Reach::At(*place),
+        actor,
+        for_whom,
+        place,
+    )
 }
 
 /// [`judge_power`] for one call, its input read. A holder may stand on itself to give up its own
@@ -495,10 +764,19 @@ pub fn judge_power(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_w
 /// (`may_restrict`: the holder restricts its own); the act is signed and recorded as every take-back is.
 /// An opening proposal may also stand on its holder. Setting a face *must* stand on the caller alone:
 /// neither a Grant nor ownership can substitute for a direct call by that person.
-pub fn judge_power_of_call(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, input: &InputRead) -> Result<Power, Refusal> {
+pub fn judge_power_of_call(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    input: &InputRead,
+) -> Result<Power, Refusal> {
     if verb.name == SET_OWN_FACE {
         let holder = own_person_face_standing(read, verb, actor, for_whom).ok_or_else(|| {
-            Refusal::new(core_grant::words::MISSING_POWER, "people.set_own_face is only for an in-vault person acting directly for themself")
+            Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "people.set_own_face is only for an in-vault person acting directly for themself",
+            )
         })?;
         return own_grant_given_up(read, verb, holder, &input.place);
     }
@@ -538,8 +816,19 @@ fn holder_itself_standing(
 
 /// The holder of the Grant a call takes back (`args`: its arguments), when that holder is the person calling for
 /// itself alone, the Grant is the holder's in `read`, and the verb is the core's take-back.
-fn renounced_by_its_holder(read: &ReadState, verb: &VerbDecl, actor: &ProvedActor, for_whom: Option<Holder>, args: &[u8]) -> Option<Holder> {
-    let core_take_back = verb.name == powers::TAKE_BACK && verb.power == powers::TAKE_BACK && read.verbs.get(&verb.name).is_some_and(|row| row.owner == core_pack::CORE);
+fn renounced_by_its_holder(
+    read: &ReadState,
+    verb: &VerbDecl,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    args: &[u8],
+) -> Option<Holder> {
+    let core_take_back = verb.name == powers::TAKE_BACK
+        && verb.power == powers::TAKE_BACK
+        && read
+            .verbs
+            .get(&verb.name)
+            .is_some_and(|row| row.owner == core_pack::CORE);
     if !core_take_back || matches!(actor, ProvedActor::Invitee { .. }) {
         return None;
     }
@@ -549,20 +838,42 @@ fn renounced_by_its_holder(read: &ReadState, verb: &VerbDecl, actor: &ProvedActo
         return None;
     }
     let taken: core_grant::fold::TakeBack = postcard::from_bytes(args).ok()?;
-    read.folded.grant.grant(&taken.grant).filter(|(g, _)| g.holder == holder).map(|_| holder)
+    read.folded
+        .grant
+        .grant(&taken.grant)
+        .filter(|(g, _)| g.holder == holder)
+        .map(|_| holder)
 }
 
 /// A yes that stands on its one holder itself and on no Grant ([`judge_power_of_call`]).
 fn stands_on_its_holder(power: &Power) -> bool {
-    power.on_the_way.is_none() && matches!(power.allowed.under.as_slice(), [core_grant::Under { basis: core_grant::Basis::Itself, .. }])
+    power.on_the_way.is_none()
+        && matches!(
+            power.allowed.under.as_slice(),
+            [core_grant::Under {
+                basis: core_grant::Basis::Itself,
+                ..
+            }]
+        )
 }
 
 fn holder_itself_allowed(holder: Holder) -> Allowed {
-    Allowed { under: vec![core_grant::Under { holder, basis: core_grant::Basis::Itself }], line_maxima: BTreeMap::new() }
+    Allowed {
+        under: vec![core_grant::Under {
+            holder,
+            basis: core_grant::Basis::Itself,
+        }],
+        line_maxima: BTreeMap::new(),
+    }
 }
 
 /// The act runs under the holder alone, on the holder itself.
-fn own_grant_given_up(read: &ReadState, verb: &VerbDecl, holder: Holder, place: &Place) -> Result<Power, Refusal> {
+fn own_grant_given_up(
+    read: &ReadState,
+    verb: &VerbDecl,
+    holder: Holder,
+    place: &Place,
+) -> Result<Power, Refusal> {
     let chain = parent_chain_of(read, place)?;
     let role_table = role_table_in_force(read, &chain)?;
     let holders = vec![holder];
@@ -606,7 +917,9 @@ fn recheck_holder_itself(
     if judged.verb.name == SET_OWN_FACE {
         return own_person_face_standing(read, &judged.verb, &judged.actor, Some(judged.for_whom))
             .and_then(|holder| recheck_direct_power(judged, holder))
-            .ok_or_else(|| ended("the caller no longer stands directly for their own face at the write".into()));
+            .ok_or_else(|| {
+                ended("the caller no longer stands directly for their own face at the write".into())
+            });
     }
     if judged.verb.name == crate::opening::REQUEST_OPENING {
         return proposal::recheck_at_write(read, judged).ok_or_else(|| {
@@ -621,9 +934,7 @@ fn recheck_holder_itself(
         &judged.input.args,
     )
     .map(|_| judged.power.allowed.clone())
-    .ok_or_else(|| {
-        ended("the Grant given up is no longer the caller's own at the write".into())
-    })
+    .ok_or_else(|| ended("the Grant given up is no longer the caller's own at the write".into()))
 }
 
 /// What a pack's firing is judged under (card T17): the power its JOB declares, from the pack's own
@@ -636,11 +947,29 @@ pub struct FiringPower {
 }
 
 /// `None`: not a pack's firing.
-pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &Place) -> Option<FiringPower> {
-    let Origin::Job { pack, job, .. } = origin else { return None };
-    let decl = read.tables.jobs.get(job).filter(|_| *pack != core_pack::CORE)?;
-    let reach = if decl.place == core_decls::schedule::JobPlace::Vault { Reach::Vault } else { Reach::At(*place) };
-    Some(FiringPower { power: power_a_firing_is_judged_under(decl, Some(verb))?, reach })
+pub fn firing_power(
+    read: &ReadState,
+    origin: &Origin,
+    verb: &VerbDecl,
+    place: &Place,
+) -> Option<FiringPower> {
+    let Origin::Job { pack, job, .. } = origin else {
+        return None;
+    };
+    let decl = read
+        .tables
+        .jobs
+        .get(job)
+        .filter(|_| *pack != core_pack::CORE)?;
+    let reach = if decl.place == core_decls::schedule::JobPlace::Vault {
+        Reach::Vault
+    } else {
+        Reach::At(*place)
+    };
+    Some(FiringPower {
+        power: power_a_firing_is_judged_under(decl, Some(verb))?,
+        reach,
+    })
 }
 
 /// Need G22: the power a firing of `job` is judged under at the door, `verb` being the verb in force it calls
@@ -649,7 +978,10 @@ pub fn firing_power(read: &ReadState, origin: &Origin, verb: &VerbDecl, place: &
 /// declared call under the power it names, else its verb's. A person's arming is judged for this power as well as for
 /// the arming power, at the arming and at every firing: a firing acts with no more than its armer could. `None`: the
 /// verb is not in force and the job names no power.
-pub fn power_a_firing_is_judged_under(job: &core_decls::schedule::JobDecl, verb: Option<&VerbDecl>) -> Option<Name> {
+pub fn power_a_firing_is_judged_under(
+    job: &core_decls::schedule::JobDecl,
+    verb: Option<&VerbDecl>,
+) -> Option<Name> {
     match (&job.action, &job.power) {
         (None, Some(power)) => Some(power.clone()),
         _ => verb.map(|v| v.power.clone()),
@@ -658,7 +990,15 @@ pub fn power_a_firing_is_judged_under(job: &core_decls::schedule::JobDecl, verb:
 
 /// [`judge_power`] under a power and a reach handed in (a pack's firing, [`firing_power`]); every
 /// other check of the verb's judgement is the same.
-pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Reach, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
+pub fn judge_power_under(
+    read: &ReadState,
+    verb: &VerbDecl,
+    power: &Name,
+    reach: Reach,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    place: &Place,
+) -> Result<Power, Refusal> {
     judge_power_asking(read, verb, power, reach, actor, for_whom, place, None)
 }
 
@@ -667,8 +1007,25 @@ pub fn judge_power_under(read: &ReadState, verb: &VerbDecl, power: &Name, reach:
 /// checked all three). That port line is the leave to reach THIS entry, so the entry's power is asked of the
 /// `filler` pack's own Grant alone. It opens nothing else: every holder on the way stays a holder of the act.
 /// `on_the_way`: the holders the act that called the port was judged under, asked again here for that same power.
-pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_the_way: &crate::types::OnTheWay, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place) -> Result<Power, Refusal> {
-    let mut power = judge_power_asking(read, verb, &verb.power, Reach::At(*place), actor, for_whom, place, Some(filler))?;
+pub fn judge_fill_power(
+    read: &ReadState,
+    verb: &VerbDecl,
+    filler: Holder,
+    on_the_way: &crate::types::OnTheWay,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    place: &Place,
+) -> Result<Power, Refusal> {
+    let mut power = judge_power_asking(
+        read,
+        verb,
+        &verb.power,
+        Reach::At(*place),
+        actor,
+        for_whom,
+        place,
+        Some(filler),
+    )?;
     let way = judge_on_the_way(read, actor, on_the_way, &power.role_table, &power.chain)?;
     power.allowed = way.merged_with(power.allowed);
     power.proposal_grant = proposal_grant::cites_proposal_grant(&read.folded.grant, &power.allowed);
@@ -678,9 +1035,27 @@ pub fn judge_fill_power(read: &ReadState, verb: &VerbDecl, filler: Holder, on_th
 
 /// The yes of the holders on the way of a fill, for the power and at the level they called the port under: Grant's
 /// judgement of each, and card T13's rule for a pack's Grant, as for every act.
-fn judge_on_the_way(read: &ReadState, actor: &ProvedActor, way: &crate::types::OnTheWay, role_table: &Value, chain: &ParentChain) -> Result<Allowed, Refusal> {
-    let allowed = judge_all(&way.asked, &way.power, &way.reach, &read.folded.grant, role_table, &read.folded.people, chain, read.times.authority).into_result()?;
-    let allowed = packs_grants_count(read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed)?;
+fn judge_on_the_way(
+    read: &ReadState,
+    actor: &ProvedActor,
+    way: &crate::types::OnTheWay,
+    role_table: &Value,
+    chain: &ParentChain,
+) -> Result<Allowed, Refusal> {
+    let allowed = judge_all(
+        &way.asked,
+        &way.power,
+        &way.reach,
+        &read.folded.grant,
+        role_table,
+        &read.folded.people,
+        chain,
+        read.times.authority,
+    )
+    .into_result()?;
+    let allowed = packs_grants_count(
+        read, actor, &way.asked, &way.power, &way.reach, role_table, chain, allowed,
+    )?;
     // The pause (S19) is asked of the Grants on the way as of the act's own.
     not_paused(read, &allowed, chain)?;
     Ok(allowed)
@@ -691,24 +1066,72 @@ fn judge_on_the_way(read: &ReadState, actor: &ProvedActor, way: &crate::types::O
 /// judgement of a power that Grant gives; a pack limited to one place cannot have a filler act at another. A pack
 /// that holds no Grant has no limit of its own to carry. The people on the way were judged at this place for the
 /// outer act's power.
-fn packs_on_the_way_reach(read: &ReadState, holders: &[Holder], filler: &Holder, reach: &Reach, role_table: &Value, chain: &ParentChain) -> Result<(), Refusal> {
-    let (grants, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
-    for pack in holders.iter().filter(|h| h.kind == HolderKind::Pack && *h != filler) {
-        let own: BTreeSet<&Name> = grants.standing_of(pack).into_iter().flat_map(|g| g.powers.iter()).collect();
-        let reaches = own.iter().any(|power| judge_all(&[*pack], power, reach, grants, role_table, people, chain, now).is_yes());
+fn packs_on_the_way_reach(
+    read: &ReadState,
+    holders: &[Holder],
+    filler: &Holder,
+    reach: &Reach,
+    role_table: &Value,
+    chain: &ParentChain,
+) -> Result<(), Refusal> {
+    let (grants, people, now) = (
+        &read.folded.grant,
+        &read.folded.people,
+        read.times.authority,
+    );
+    for pack in holders
+        .iter()
+        .filter(|h| h.kind == HolderKind::Pack && *h != filler)
+    {
+        let own: BTreeSet<&Name> = grants
+            .standing_of(pack)
+            .into_iter()
+            .flat_map(|g| g.powers.iter())
+            .collect();
+        let reaches = own.iter().any(|power| {
+            judge_all(
+                &[*pack],
+                power,
+                reach,
+                grants,
+                role_table,
+                people,
+                chain,
+                now,
+            )
+            .is_yes()
+        });
         if !own.is_empty() && !reaches {
-            return refuse(core_grant::words::MISSING_POWER, "a pack on the way of this fill holds no Grant that reaches the place: the port line lets it reach the entry, and its own limits travel with the call");
+            return refuse(
+                core_grant::words::MISSING_POWER,
+                "a pack on the way of this fill holds no Grant that reaches the place: the port line lets it reach the entry, and its own limits travel with the call",
+            );
         }
     }
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Reach, actor: &ProvedActor, for_whom: Option<Holder>, place: &Place, filler: Option<Holder>) -> Result<Power, Refusal> {
+fn judge_power_asking(
+    read: &ReadState,
+    verb: &VerbDecl,
+    power: &Name,
+    reach: Reach,
+    actor: &ProvedActor,
+    for_whom: Option<Holder>,
+    place: &Place,
+    filler: Option<Holder>,
+) -> Result<Power, Refusal> {
     let holders = holders_of(actor, for_whom);
     let asked = filler.map_or_else(|| holders.clone(), |f| vec![f]);
-    if let Some(h) = holders.iter().find(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
-        return refuse(words::MACHINE_NOT_STANDING, format!("the machine {} on the way is not in the vault", h.id));
+    if let Some(h) = holders
+        .iter()
+        .find(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h))
+    {
+        return refuse(
+            words::MACHINE_NOT_STANDING,
+            format!("the machine {} on the way is not in the vault", h.id),
+        );
     }
     let chain = parent_chain_of(read, place)?;
     let role_table = role_table_in_force(read, &chain)?;
@@ -740,7 +1163,16 @@ fn judge_power_asking(read: &ReadState, verb: &VerbDecl, power: &Name, reach: Re
         read.times.authority,
     )
     .into_result()?;
-    let allowed = packs_grants_count(read, actor, &asked, power, &reach, &role_table, &chain, allowed)?;
+    let allowed = packs_grants_count(
+        read,
+        actor,
+        &asked,
+        power,
+        &reach,
+        &role_table,
+        &chain,
+        allowed,
+    )?;
     not_paused(read, &allowed, &chain)?;
     if let Some(filler) = &filler {
         packs_on_the_way_reach(read, &holders, filler, &reach, &role_table, &chain)?;
@@ -787,16 +1219,30 @@ struct Standing {
 pub fn powers_at<'r>(read: &'r ReadState, actor: &'r ProvedActor, place: &Place) -> PowersAt<'r> {
     let holders = holders_of(actor, None);
     let stands = (|| {
-        if holders.iter().any(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
+        if holders
+            .iter()
+            .any(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h))
+        {
             return None;
         }
         let chain = parent_chain_of(read, place).ok()?;
         let role_table = role_table_in_force(read, &chain).ok()?;
         let table = core_grant::RoleTable::read(&role_table);
         let pause_after = pause_after(read, &chain);
-        Some(Standing { chain, role_table, table, pause_after })
+        Some(Standing {
+            chain,
+            role_table,
+            table,
+            pause_after,
+        })
     })();
-    PowersAt { read, actor, place: *place, holders, stands }
+    PowersAt {
+        read,
+        actor,
+        place: *place,
+        holders,
+        stands,
+    }
 }
 
 impl PowersAt<'_> {
@@ -808,9 +1254,34 @@ impl PowersAt<'_> {
             return invitation_power(read, verb, invitation, actor.holder()).is_ok();
         }
         let reach = Reach::At(self.place);
-        let judged = core_grant::judge_all_with(&self.holders, &verb.power, &reach, &read.folded.grant, s.table.as_ref(), &read.folded.people, &s.chain, read.times.authority).into_result();
-        let Ok(allowed) = judged.and_then(|allowed| packs_grants_count(read, actor, &self.holders, &verb.power, &reach, &s.role_table, &s.chain, allowed)) else { return false };
-        s.pause_after.as_ref().is_ok_and(|after| not_paused_after(read, &allowed, after).is_ok())
+        let judged = core_grant::judge_all_with(
+            &self.holders,
+            &verb.power,
+            &reach,
+            &read.folded.grant,
+            s.table.as_ref(),
+            &read.folded.people,
+            &s.chain,
+            read.times.authority,
+        )
+        .into_result();
+        let Ok(allowed) = judged.and_then(|allowed| {
+            packs_grants_count(
+                read,
+                actor,
+                &self.holders,
+                &verb.power,
+                &reach,
+                &s.role_table,
+                &s.chain,
+                allowed,
+            )
+        }) else {
+            return false;
+        };
+        s.pause_after
+            .as_ref()
+            .is_ok_and(|after| not_paused_after(read, &allowed, after).is_ok())
     }
 }
 
@@ -845,7 +1316,12 @@ fn pack_named(read: &ReadState, actor: &ProvedActor, holder: &Holder) -> Option<
     {
         return Some(name.clone());
     }
-    read.tables.verbs.iter().map(|d| &d.owner).find(|owner| pack_holder(owner) == *holder).cloned()
+    read.tables
+        .verbs
+        .iter()
+        .map(|d| &d.owner)
+        .find(|owner| pack_holder(owner) == *holder)
+        .cloned()
 }
 
 /// Card T13: a pack's own Grant is bound to the content hash it came with. For each pack among the holders an act
@@ -866,13 +1342,30 @@ fn packs_grants_count(
     chain: &ParentChain,
     mut allowed: Allowed,
 ) -> Result<Allowed, Refusal> {
-    let (grants, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
+    let (grants, people, now) = (
+        &read.folded.grant,
+        &read.folded.people,
+        read.times.authority,
+    );
     for holder in holders.iter().filter(|h| h.kind == HolderKind::Pack) {
-        let missing = || Refusal::new(core_grant::words::MISSING_POWER, format!("no Grant of the pack that counts for its content hash in force gives {power} here: a missing power is a missing verb"));
-        let Some(at) = allowed.under.iter().position(|u| u.holder == *holder) else { continue };
+        let missing = || {
+            Refusal::new(
+                core_grant::words::MISSING_POWER,
+                format!(
+                    "no Grant of the pack that counts for its content hash in force gives {power} here: a missing power is a missing verb"
+                ),
+            )
+        };
+        let Some(at) = allowed.under.iter().position(|u| u.holder == *holder) else {
+            continue;
+        };
         let name = pack_named(read, actor, holder).ok_or_else(missing)?;
         let (_, row) = core_pack::read_row(&read.snapshot, &name)?.ok_or_else(missing)?;
-        if allowed.under[at].basis.grant().is_none_or(|g| core_pack::grant_counts(&row, g.0)) {
+        if allowed.under[at]
+            .basis
+            .grant()
+            .is_none_or(|g| core_pack::grant_counts(&row, g.0))
+        {
             continue;
         }
         let table = core_grant::RoleTable::read(role_table);
@@ -880,10 +1373,28 @@ fn packs_grants_count(
             .standing_of(holder)
             .into_iter()
             .filter(|g| core_pack::grant_counts(&row, g.id.0))
-            .find_map(|g| core_grant::judge::judge_under(g.id, holder, power, reach, grants, table.as_ref(), people, chain, now).into_result().ok())
+            .find_map(|g| {
+                core_grant::judge::judge_under(
+                    g.id,
+                    holder,
+                    power,
+                    reach,
+                    grants,
+                    table.as_ref(),
+                    people,
+                    chain,
+                    now,
+                )
+                .into_result()
+                .ok()
+            })
             .ok_or_else(missing)?;
         for (line, most) in other.line_maxima {
-            allowed.line_maxima.entry(line).and_modify(|m| *m = (*m).min(most)).or_insert(most);
+            allowed
+                .line_maxima
+                .entry(line)
+                .and_modify(|m| *m = (*m).min(most))
+                .or_insert(most);
         }
         if let Some(under) = other.under.into_iter().next() {
             allowed.under[at] = under;
@@ -898,12 +1409,29 @@ fn packs_grants_count(
 
 /// The values of every key the verb's pack declared, at the act's place and its parents, for the
 /// person the act is for and this machine, from one snapshot (SG-3).
-pub fn settings_in_force(read: &ReadState, owner: &Name, chain: &ParentChain, person: Option<Id>) -> Result<SettingsInForce, Refusal> {
+pub fn settings_in_force(
+    read: &ReadState,
+    owner: &Name,
+    chain: &ParentChain,
+    person: Option<Id>,
+) -> Result<SettingsInForce, Refusal> {
     let keys = &read.tables.keys;
-    let at = ReadAt { chain: chain.clone(), person, machine: Some(read.machine), item: None, row: None };
+    let at = ReadAt {
+        chain: chain.clone(),
+        person,
+        machine: Some(read.machine),
+        item: None,
+        row: None,
+    };
     let mut out = SettingsInForce::new();
-    for decl in keys.iter().filter(|d| keys.owner_of(&d.name) == Some(owner)) {
-        out.insert(decl.name.clone(), value_in_force(&read.snapshot, keys, &decl.name, &at)?.value);
+    for decl in keys
+        .iter()
+        .filter(|d| keys.owner_of(&d.name) == Some(owner))
+    {
+        out.insert(
+            decl.name.clone(),
+            value_in_force(&read.snapshot, keys, &decl.name, &at)?.value,
+        );
     }
     Ok(out)
 }
@@ -927,10 +1455,14 @@ pub fn setting_at_row(
 ) -> Result<Value, Refusal> {
     let keys = &view.tables().keys;
     if keys.owner_of(key) != Some(owner) {
-        return Err(Refusal::new(core_setting::words::UNKNOWN_KEY, format!("the pack {owner} declares no setting key {key}")));
+        return Err(Refusal::new(
+            core_setting::words::UNKNOWN_KEY,
+            format!("the pack {owner} declares no setting key {key}"),
+        ));
     }
     let held = view.get(row);
-    let (row_place, slot) = core_setting::slot_at_row(keys, key, kind, row, held.as_ref(), None, person)?;
+    let (row_place, slot) =
+        core_setting::slot_at_row(keys, key, kind, row, held.as_ref(), None, person)?;
     if person.is_some() {
         fits(&row_place, &slot)?;
     }
@@ -939,7 +1471,13 @@ pub fn setting_at_row(
         Axis::One(project) => core_project::parent_chain(&view.whole(), ProjectId(project))?,
         Axis::Whole => ParentChain::alone(place),
     };
-    let at = ReadAt { chain, person, machine: Some(machine), item: None, row: Some(row_place) };
+    let at = ReadAt {
+        chain,
+        person,
+        machine: Some(machine),
+        item: None,
+        row: Some(row_place),
+    };
     Ok(value_in_force(&view.whole(), keys, key, &at)?.value)
 }
 
@@ -965,10 +1503,20 @@ pub fn setting_at_row(
 fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
     let what = [b"gate.scope.room_sights/".as_slice(), &holder.to_stored()].concat();
     let tables = [core_scope::TABLE_ROOM];
-    if let Some(kept) = read.snapshot.kept_from(&what, &tables).and_then(|bytes| postcard::from_bytes::<Vec<Sight>>(&bytes).ok()) {
+    if let Some(kept) = read
+        .snapshot
+        .kept_from(&what, &tables)
+        .and_then(|bytes| postcard::from_bytes::<Vec<Sight>>(&bytes).ok())
+    {
         return kept;
     }
-    let sights: Vec<Sight> = read.snapshot.scan(&core_scope::TABLE_ROOM, b"").into_iter().filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok()).flat_map(|room| room.sights_of(holder)).collect();
+    let sights: Vec<Sight> = read
+        .snapshot
+        .scan(&core_scope::TABLE_ROOM, b"")
+        .into_iter()
+        .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok())
+        .flat_map(|room| room.sights_of(holder))
+        .collect();
     if let Ok(bytes) = postcard::to_allocvec(&sights) {
         read.snapshot.keep_from(&what, &tables, &bytes);
     }
@@ -981,7 +1529,10 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
     if let Some(p) = holder.as_person()
         && is_owner(p, grant, people)
     {
-        return Reader::Everything { reader: holder.id, at };
+        return Reader::Everything {
+            reader: holder.id,
+            at,
+        };
     }
     let mut sights = Vec::new();
     for g in grant.standing_of(holder) {
@@ -992,25 +1543,55 @@ pub fn scope_of(read: &ReadState, holder: &Holder, role_table: &Value) -> Reader
                 Err(_) => continue,
             },
         };
-        if !judge(holder, &powers::READ, &g.reach, grant, role_table, people, &chain, at).is_yes() || read_narrowed_below(grant, g) {
+        if !judge(
+            holder,
+            &powers::READ,
+            &g.reach,
+            grant,
+            role_table,
+            people,
+            &chain,
+            at,
+        )
+        .is_yes()
+            || read_narrowed_below(grant, g)
+        {
             continue;
         }
         match g.reach {
             // TRIAL[gate-g3-28]: a holder who is no Owner with the read power over the whole vault (an Admin) is given every world below the sealed band, private threads included; what Owners and Admins see of a private thread (N22) is left to build in Scope.
-            Reach::Vault => return Reader::EveryWorld { reader: holder.id, at },
-            Reach::At(place) => sights.push(Sight { place, window: Window::ALWAYS, floor: level::RESTRICTED }),
+            Reach::Vault => {
+                return Reader::EveryWorld {
+                    reader: holder.id,
+                    at,
+                };
+            }
+            Reach::At(place) => sights.push(Sight {
+                place,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }),
         }
     }
     sights.extend(room_sights_of(read, &holder.id));
     let threads = private_threads(&read.snapshot, &holder.id);
-    sights.extend(core_scope::thread::sights_of_every_thread(&threads, &holder.id));
+    sights.extend(core_scope::thread::sights_of_every_thread(
+        &threads, &holder.id,
+    ));
     if let Some(person) = holder.as_person() {
         for project in core_project::read::links(&read.snapshot).keys() {
-            let (Some(f), Some(roster)) = (core_project::read_in_force(&read.snapshot, *project), core_project::roster(&read.snapshot, *project)) else {
+            let (Some(f), Some(roster)) = (
+                core_project::read_in_force(&read.snapshot, *project),
+                core_project::roster(&read.snapshot, *project),
+            ) else {
                 continue;
             };
             if let Some(m) = roster.member(&person.0) {
-                sights.push(Sight { place: f.place, window: m.window, floor: level::RESTRICTED });
+                sights.push(Sight {
+                    place: f.place,
+                    window: m.window,
+                    floor: level::RESTRICTED,
+                });
             }
         }
     }
@@ -1028,10 +1609,17 @@ fn read_narrowed_below(grant: &core_grant::GrantPart, g: &core_grant::Grant) -> 
     let mut of = Some(g);
     for _ in 0..8 {
         let Some(one) = of else { break };
-        if one.narrowings.iter().any(|n| n.removes.contains(&powers::READ) && shares(&n.at)) {
+        if one
+            .narrowings
+            .iter()
+            .any(|n| n.removes.contains(&powers::READ) && shares(&n.at))
+        {
             return true;
         }
-        of = one.parent.and_then(|parent| grant.grant(&parent)).map(|(parent, _)| parent);
+        of = one
+            .parent
+            .and_then(|parent| grant.grant(&parent))
+            .map(|(parent, _)| parent);
     }
     false
 }
@@ -1068,7 +1656,11 @@ fn private_threads(view: &dyn View, who: &Id) -> Vec<PrivateThread> {
 /// it). `None`: the place's chain or its role table does not read, and the caller is shown nothing.
 pub fn reader_at(read: &ReadState, holder: &Holder, place: &Place) -> Option<Reader> {
     let chain = parent_chain_of(read, place).ok()?;
-    Some(scope_of(read, holder, &role_table_in_force(read, &chain).ok()?))
+    Some(scope_of(
+        read,
+        holder,
+        &role_table_in_force(read, &chain).ok()?,
+    ))
 }
 
 /// Need G22: the scope `holder` reads with NOW in an act at `place` with no other holder on the way, the value
@@ -1084,7 +1676,12 @@ pub fn scope_now(read: &ReadState, holder: &Holder, place: &Place) -> Option<Sco
 /// sealed, archived, deleted, erased). The Gate asks it with the armer's proved scope at the arming and with
 /// [`scope_now`] at every firing. It can NOT tell its caller anything of the row but that yes.
 pub fn subject_shown(view: &dyn core_rows::store::View, scope: &ScopeValue, subject: Id) -> bool {
-    core_memory::read_row_by_one_reader(view, scope, &core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, subject)).is_some()
+    core_memory::read_row_by_one_reader(
+        view,
+        scope,
+        &core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, subject),
+    )
+    .is_some()
 }
 
 /// Need G22: true while the Memory entity `subject` stands in the vault, whoever reads: false when it is absent,
@@ -1093,7 +1690,10 @@ pub fn subject_shown(view: &dyn core_rows::store::View, scope: &ScopeValue, subj
 pub fn subject_stands(view: &dyn core_rows::store::View, subject: Id) -> bool {
     use core_memory::life::PresenceState as P;
     let key = core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, subject);
-    matches!(core_memory::presence(view, &key), Some(P::Born | P::Shown | P::Archived | P::Sealed))
+    matches!(
+        core_memory::presence(view, &key),
+        Some(P::Born | P::Shown | P::Archived | P::Sealed)
+    )
 }
 
 /// The key of a Scope row the Gate writes (a room, a thread, a contact's scope): by the id.
@@ -1108,7 +1708,11 @@ pub(crate) fn contact_reader(read: &ReadState, contact: Id, public: &[Place]) ->
         .get(&scope_row_key(core_scope::TABLE_CONTACT, contact))
         .and_then(|row| ContactScope::from_bytes(&row.body).ok());
     let at = read.times.authority;
-    Reader::Value(reader_scope(contact, at, ProvedReader::Sights(&contact_scope_value(contact, given.as_ref(), at, public).sights)))
+    Reader::Value(reader_scope(
+        contact,
+        at,
+        ProvedReader::Sights(&contact_scope_value(contact, given.as_ref(), at, public).sights),
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1160,7 +1764,12 @@ fn thread_members(row: &Row) -> BTreeSet<Vec<u8>> {
         .log()
         .fold(&core_scope::log::NoRoles)
         .into_values()
-        .filter(|member| member.windows.iter().any(|w| w.meet(&Window::ALWAYS).is_some()))
+        .filter(|member| {
+            member
+                .windows
+                .iter()
+                .any(|w| w.meet(&Window::ALWAYS).is_some())
+        })
         .map(|member| member.who.to_stored().to_vec())
         .collect()
 }
@@ -1187,7 +1796,8 @@ fn thread_filed_at(row: &Row) -> BTreeSet<Vec<u8>> {
 /// The rows of `index`'s table that may stand at `place`: those `index` files there where `view` keeps it, else every
 /// row of the table. Its caller keeps of them those at exactly `place`, so either gives it the same rows, in key order.
 fn rows_filed_at(view: &dyn View, index: &RowIndex, place: &Place) -> Vec<(Vec<u8>, Row)> {
-    view.indexed(index, &place_key(place)).unwrap_or_else(|| view.scan(&index.table, b""))
+    view.indexed(index, &place_key(place))
+        .unwrap_or_else(|| view.scan(&index.table, b""))
 }
 
 /// The roster of the destination at `place`: a private thread or a room whose place it is, from
@@ -1215,7 +1825,10 @@ fn destination_roster(view: &dyn View, place: &Place) -> Roster {
 /// An empty roster for a destination that is no room and no private thread.
 fn nobody_at(place: &Place) -> Roster {
     let encoded = postcard::to_allocvec(place).expect("a place encodes: every field is plain data");
-    Roster { of: Id::of(PURPOSE_DESTINATION, &[&encoded]), members: Vec::new() }
+    Roster {
+        of: Id::of(PURPOSE_DESTINATION, &[&encoded]),
+        members: Vec::new(),
+    }
 }
 
 /// Binds the audience before the body runs, so that the view can be narrowed to it (DESIGN.md
@@ -1231,9 +1844,18 @@ pub fn audience_and_route(
     route: Option<&Route>,
     public: &[Place],
 ) -> Result<Audience, Refusal> {
-    let route = if leaves_store(&read.tables, verb) { route.cloned() } else { None };
+    let route = if leaves_store(&read.tables, verb) {
+        route.cloned()
+    } else {
+        None
+    };
     if verb.shows_to == ShownTo::Caller {
-        return Ok(Audience { destination: nobody_at(&input.place), contacts: Vec::new(), readers: Vec::new(), route });
+        return Ok(Audience {
+            destination: nobody_at(&input.place),
+            contacts: Vec::new(),
+            readers: Vec::new(),
+            route,
+        });
     }
     let now = read.times.authority;
     let mut destination = destination_roster(&read.snapshot, &input.place);
@@ -1242,20 +1864,34 @@ pub fn audience_and_route(
         match named {
             Named::Person(who) => {
                 if destination.member(who).is_none() {
-                    destination.members.push(Member { who: *who, window: Window::ALWAYS, role: None });
+                    destination.members.push(Member {
+                        who: *who,
+                        window: Window::ALWAYS,
+                        role: None,
+                    });
                 }
             }
             Named::Contact(c) => contacts.push(*c),
         }
     }
-    let mut audience = Audience { destination, contacts, readers: Vec::new(), route };
+    let mut audience = Audience {
+        destination,
+        contacts,
+        readers: Vec::new(),
+        route,
+    };
     audience.readers = readers_of(read, &audience.named(now), role_table, public);
     Ok(audience)
 }
 
 /// The reader each of `named` is on `read`: a person's scope, a contact's given scope. An audience kept as ids (an
 /// inner act's origin keeps its outer act's, `types::Origin::Nested`) is made into readers again here at each judgement.
-pub fn readers_of(read: &ReadState, named: &[Named], role_table: &Value, public: &[Place]) -> Vec<Reader> {
+pub fn readers_of(
+    read: &ReadState,
+    named: &[Named],
+    role_table: &Value,
+    public: &[Place],
+) -> Vec<Reader> {
     let reader = |named: &Named| match named {
         Named::Person(who) => scope_of(read, &Holder::person(PersonId(*who)), role_table),
         Named::Contact(contact) => contact_reader(read, *contact, public),
@@ -1266,8 +1902,15 @@ pub fn readers_of(read: &ReadState, named: &[Named], role_table: &Value, public:
 impl Audience {
     /// Who the readers are made for, as ids: the destination's members inside their window at `now`, then the contacts.
     pub fn named(&self, now: Moment) -> Vec<Named> {
-        let members = self.destination.members.iter().filter(|m| m.window.contains(now)).map(|m| Named::Person(m.who));
-        members.chain(self.contacts.iter().map(|c| Named::Contact(*c))).collect()
+        let members = self
+            .destination
+            .members
+            .iter()
+            .filter(|m| m.window.contains(now))
+            .map(|m| Named::Person(m.who));
+        members
+            .chain(self.contacts.iter().map(|c| Named::Contact(*c)))
+            .collect()
     }
 
     /// After the body: the route check (every row and source may travel), then Scope's audience
@@ -1290,7 +1933,10 @@ impl Audience {
                 let shown: Vec<Shown> = sources.iter().map(|source| source.shown.clone()).collect();
                 self.bind(&shown, at)
             }
-            Sources::Unproved => Err(Refusal::new(words::SOURCE_UNPROVED, "a row that was served, or a source of its words, cannot be found; it is shown to nobody")),
+            Sources::Unproved => Err(Refusal::new(
+                words::SOURCE_UNPROVED,
+                "a row that was served, or a source of its words, cannot be found; it is shown to nobody",
+            )),
         }
     }
 
@@ -1336,8 +1982,14 @@ impl Audience {
         let served_shown: Vec<Shown> = served.iter().map(|source| source.shown).collect();
         let worlds: BTreeSet<Id> = served_shown.iter().map(|s| s.place.world).collect();
         let values: Vec<ScopeValue> = self.readers.iter().map(|r| r.value_over(&worlds)).collect();
-        judge_audience(&served_shown, &self.destination, &self.contacts, &values, at)
-            .map_err(Refusal::from)
+        judge_audience(
+            &served_shown,
+            &self.destination,
+            &self.contacts,
+            &values,
+            at,
+        )
+        .map_err(Refusal::from)
     }
 }
 
@@ -1390,7 +2042,13 @@ impl WaitFacts {
     /// The mode in force for this act: Check-in's one composition, started at the default that speaks for it (a pack's
     /// under its own standing Grant, a person's, or neither). `actor` and `chain` are this call's, or the ones a
     /// narrowed run was launched with (`run_cut`'s ceiling).
-    pub fn mode_in_force(&self, rows: &ModeRows, defaults: &RoleDefaults, actor: &core_checkin::Actor, chain: &ParentChain) -> ModeInForce {
+    pub fn mode_in_force(
+        &self,
+        rows: &ModeRows,
+        defaults: &RoleDefaults,
+        actor: &core_checkin::Actor,
+        chain: &ParentChain,
+    ) -> ModeInForce {
         let compose = if self.standing_grant {
             mode_in_force_under_standing_grant
         } else if self.persons_default {
@@ -1408,13 +2066,19 @@ pub enum Waits {
     Go(GoBasis),
     /// The act waits: the plan and the ladder fixed at opening (the held act and the ask are written
     /// in one commit by `call`).
-    Ask { plan: AskPlan, ladder: Ladder },
+    Ask {
+        plan: AskPlan,
+        ladder: Ladder,
+    },
 }
 
 /// The fingerprint of the exact effect an act asks about: its verb, its input, its place.
 pub fn effect_of(call: CallId, verb: &Name, input: &[u8], place: &Place) -> Id {
     let place = postcard::to_allocvec(place).expect("a place encodes: every field is plain data");
-    Id::of(PURPOSE_EFFECT, &[&call.0.to_stored(), verb.as_str().as_bytes(), input, &place])
+    Id::of(
+        PURPOSE_EFFECT,
+        &[&call.0.to_stored(), verb.as_str().as_bytes(), input, &place],
+    )
 }
 
 /// The id of the held act of a call (one call holds at most one act).
@@ -1427,12 +2091,21 @@ pub fn held_of(call: CallId) -> HeldId {
 /// window, `core_setting::KEY_UNDO_SEND_WINDOW_MS`), for the person the act is for. While it holds a time the act is
 /// one-way only once that window closes; off (0), or a value that cannot be read as a time, there is no window and the
 /// act is one-way from the start.
-fn undo_of(read: &ReadState, person: Option<PersonId>, undo: &core_pack_api::Undo) -> core_checkin::Undo {
+fn undo_of(
+    read: &ReadState,
+    person: Option<PersonId>,
+    undo: &core_pack_api::Undo,
+) -> core_checkin::Undo {
     match undo {
         core_pack_api::Undo::ByVerb { .. } => core_checkin::Undo::Undoable,
         core_pack_api::Undo::ByVerbWithin { window, .. } => {
-            let at = core_setting::ReadAt { person: person.map(|p| p.0), ..core_setting::ReadAt::vault() };
-            match core_setting::value_in_force(&read.snapshot, &read.tables.keys, window, &at).map(|f| f.value) {
+            let at = core_setting::ReadAt {
+                person: person.map(|p| p.0),
+                ..core_setting::ReadAt::vault()
+            };
+            match core_setting::value_in_force(&read.snapshot, &read.tables.keys, window, &at)
+                .map(|f| f.value)
+            {
                 Ok(Value::Int(ms)) if ms > 0 => core_checkin::Undo::OneWayOnceSent,
                 _ => core_checkin::Undo::OneWay,
             }
@@ -1444,7 +2117,12 @@ fn undo_of(read: &ReadState, person: Option<PersonId>, undo: &core_pack_api::Und
 
 /// The role of the Grant `holder`'s yes stands on, if a role Grant.
 fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Name> {
-    let grant = allowed.under.iter().find(|u| u.holder == *holder)?.basis.grant()?;
+    let grant = allowed
+        .under
+        .iter()
+        .find(|u| u.holder == *holder)?
+        .basis
+        .grant()?;
     read.folded.grant.grant(&grant)?.0.role.clone()
 }
 
@@ -1455,7 +2133,9 @@ fn role_under(read: &ReadState, allowed: &Allowed, holder: &Holder) -> Option<Na
 /// though its first caller may be an Owner: a pack that sets a risky key inside an Owner's call would otherwise pass as
 /// the Owner switching off his own guard.
 pub fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
-    let ProvedActor::Person(proved) = actor else { return false };
+    let ProvedActor::Person(proved) = actor else {
+        return false;
+    };
     proved.owner_grade && is_owner(proved.person, &read.folded.grant, &read.folded.people)
 }
 
@@ -1474,7 +2154,12 @@ pub fn proved_owner(read: &ReadState, actor: &ProvedActor) -> bool {
 ///
 /// Card T23, the owner's addition: once Setting says the actor may change a RISKY key, a person proved by a sign-in
 /// alone on a hosted vault is refused with People's word that asks for the Owner's key ([`more_than_a_sign_in`]).
-pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name) -> Result<core_setting::MayChange, Refusal> {
+pub fn may_change_key(
+    read: &ReadState,
+    actor: &ProvedActor,
+    power: &Power,
+    key: &Name,
+) -> Result<core_setting::MayChange, Refusal> {
     let mark = mark_of_key(read, key)?;
     let may = who_may_change_key(read, actor, power, key, mark)?;
     if mark == core_decls::setting::SetBy::Risky {
@@ -1495,7 +2180,10 @@ pub fn may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
 pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), Refusal> {
     let how = match actor {
         ProvedActor::Person(proved) => proved.how(),
-        ProvedActor::Carried { sign_in_alone: true, .. } => core_people::HowProved::MachineWord,
+        ProvedActor::Carried {
+            sign_in_alone: true,
+            ..
+        } => core_people::HowProved::MachineWord,
         _ => return Ok(()),
     };
     if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) {
@@ -1519,24 +2207,40 @@ pub fn more_than_a_sign_in(read: &ReadState, actor: &ProvedActor) -> Result<(), 
 /// Owner proved by a sign-in alone (the call's own person, not a body's call carried through a pack) on a hosted vault,
 /// who holds no key of their own. One who holds a key, a passkey among them, uses it.
 fn sudo_may_stand_in(read: &ReadState, actor: &ProvedActor) -> Option<PersonId> {
-    let ProvedActor::Person(proved) = actor else { return None };
+    let ProvedActor::Person(proved) = actor else {
+        return None;
+    };
     let (people, rooting) = (&read.folded.people, read.folded.rooting());
-    let stands = matches!(rooting, Rooting::Hosted { .. }) && people.keys_of(&proved.person).is_empty() && is_owner(proved.person, &read.folded.grant, people);
+    let stands = matches!(rooting, Rooting::Hosted { .. })
+        && people.keys_of(&proved.person).is_empty()
+        && is_owner(proved.person, &read.folded.grant, people);
     stands.then_some(proved.person)
 }
 
 /// The person's sudo mode on this machine when it is in force at the act's moment, with its idle length.
 fn sudo_in_force_for(read: &ReadState, person: PersonId) -> Option<(core_checkin::SudoRow, u64)> {
     let idle = crate::fold::sudo_idle_ms(&read.folded.setting, &read.tables.keys);
-    core_checkin::sudo_in_force(core_checkin::read_sudo(&read.snapshot, person), read.times.authority, idle).map(|row| (row, idle))
+    core_checkin::sudo_in_force(
+        core_checkin::read_sudo(&read.snapshot, person),
+        read.times.authority,
+        idle,
+    )
+    .map(|row| (row, idle))
 }
 
 /// Card T23-FIRST-KEY, for the commit of a RISKY change: the mode that let it through, when the sign-in alone did not:
 /// the person, the mode as read, and its idle length. The commit moves the mode's last use (`core_checkin::use_sudo`)
 /// and signs the mark (`core_people::acts::KIND_SUDO_MARK`) right before the change, in the same commit.
-pub fn sudo_in_place_of_a_key(read: &ReadState, actor: &ProvedActor) -> Option<(PersonId, core_checkin::SudoRow, u64)> {
-    let ProvedActor::Person(proved) = actor else { return None };
-    if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys) || core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how()).is_ok() {
+pub fn sudo_in_place_of_a_key(
+    read: &ReadState,
+    actor: &ProvedActor,
+) -> Option<(PersonId, core_checkin::SudoRow, u64)> {
+    let ProvedActor::Person(proved) = actor else {
+        return None;
+    };
+    if crate::fold::sign_in_changes_risky_settings(&read.folded.setting, &read.tables.keys)
+        || core_people::asks_more_than_a_sign_in(&read.folded.rooting(), proved.how()).is_ok()
+    {
         return None;
     }
     let person = sudo_may_stand_in(read, actor)?;
@@ -1547,7 +2251,11 @@ pub fn sudo_in_place_of_a_key(read: &ReadState, actor: &ProvedActor) -> Option<(
 pub fn mark_of_key(read: &ReadState, key: &Name) -> Result<core_decls::setting::SetBy, Refusal> {
     let keys = &read.tables.keys;
     match read.folded.rooted {
-        true => Ok(read.folded.setting.mark(key).unwrap_or(keys.require(key)?.set_by)),
+        true => Ok(read
+            .folded
+            .setting
+            .mark(key)
+            .unwrap_or(keys.require(key)?.set_by)),
         false => core_setting::mark_in_force(&read.snapshot, keys, key),
     }
 }
@@ -1561,32 +2269,67 @@ pub fn owner_grade_proved(actor: &ProvedActor) -> Result<(), Refusal> {
     match actor {
         ProvedActor::Person(proved) => proved.owner_grade(),
         _ if actor.carries_owner_grade() => Ok(()),
-        _ => refuse(core_people::words::NOT_OWNER_GRADE, "this act is an Owner's own, and its caller presents no proof of a person at owner grade; an owner key is asked for"),
+        _ => refuse(
+            core_people::words::NOT_OWNER_GRADE,
+            "this act is an Owner's own, and its caller presents no proof of a person at owner grade; an owner key is asked for",
+        ),
     }
 }
 
 /// [`more_than_a_sign_in`] for a move of a Setting's MARK, asked of an Owner alone: Setting's rule refuses everyone
 /// else in its own word (`setting.mark_needs_owner`), whatever they hold.
-pub fn more_than_a_sign_in_for_a_mark(read: &ReadState, actor: &ProvedActor) -> Result<(), Refusal> {
+pub fn more_than_a_sign_in_for_a_mark(
+    read: &ReadState,
+    actor: &ProvedActor,
+) -> Result<(), Refusal> {
     match actor {
-        ProvedActor::Person(p) if is_owner(p.person, &read.folded.grant, &read.folded.people) => more_than_a_sign_in(read, actor),
+        ProvedActor::Person(p) if is_owner(p.person, &read.folded.grant, &read.folded.people) => {
+            more_than_a_sign_in(read, actor)
+        }
         _ => Ok(()),
     }
 }
 
-fn who_may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key: &Name, mark: core_decls::setting::SetBy) -> Result<core_setting::MayChange, Refusal> {
+fn who_may_change_key(
+    read: &ReadState,
+    actor: &ProvedActor,
+    power: &Power,
+    key: &Name,
+    mark: core_decls::setting::SetBy,
+) -> Result<core_setting::MayChange, Refusal> {
     let owner_proved = proved_owner(read, actor);
     if mark != core_decls::setting::SetBy::Risky || owner_proved {
-        return core_setting::may_change(key, mark, &core_setting::Caller { is_owner: owner_proved, owner_grants: &[] });
+        return core_setting::may_change(
+            key,
+            mark,
+            &core_setting::Caller {
+                is_owner: owner_proved,
+                owner_grants: &[],
+            },
+        );
     }
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     let under = |holder: &Holder| {
         let owner_grants: Vec<core_setting::OwnerGrant> =
-            core_grant::judge::owner_grants_naming_keys(holder, &Reach::At(power.place), grant, people, &power.chain, read.times.authority)
-                .into_iter()
-                .map(|(id, keys)| core_setting::OwnerGrant { grant: id.0, keys })
-                .collect();
-        core_setting::may_change(key, mark, &core_setting::Caller { is_owner: false, owner_grants: &owner_grants })
+            core_grant::judge::owner_grants_naming_keys(
+                holder,
+                &Reach::At(power.place),
+                grant,
+                people,
+                &power.chain,
+                read.times.authority,
+            )
+            .into_iter()
+            .map(|(id, keys)| core_setting::OwnerGrant { grant: id.0, keys })
+            .collect();
+        core_setting::may_change(
+            key,
+            mark,
+            &core_setting::Caller {
+                is_owner: false,
+                owner_grants: &owner_grants,
+            },
+        )
     };
     // The actor is judged ALWAYS here: it is no proved Owner for this call, though it may be an Owner by role proved by a
     // key below owner grade ("acts as any other person"), and it must not pass on the Grant of the holder it names.
@@ -1596,21 +2339,50 @@ fn who_may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
     // first of all, is judged, so a pack sets a risky key inside the Owner's call only under a Grant that names it.
     let actor_holder = actor.holder();
     let owner_on_the_way = |h: &Holder| h.as_person().is_some_and(|p| is_owner(p, grant, people));
-    let first_is_proved = matches!(actor, ProvedActor::Carried { owner_grade: true, .. }) && owner_on_the_way(&actor_holder);
-    let mut judged: Vec<Holder> = power.holders.iter().filter(|h| **h != actor_holder && !owner_on_the_way(h)).copied().collect();
+    let first_is_proved = matches!(
+        actor,
+        ProvedActor::Carried {
+            owner_grade: true,
+            ..
+        }
+    ) && owner_on_the_way(&actor_holder);
+    let mut judged: Vec<Holder> = power
+        .holders
+        .iter()
+        .filter(|h| **h != actor_holder && !owner_on_the_way(h))
+        .copied()
+        .collect();
     if !first_is_proved || judged.is_empty() {
         judged.insert(0, actor_holder);
     }
     let first = under(&judged[0])?;
-    judged[1..].iter().try_for_each(|holder| under(holder).map(|_| ()))?;
+    judged[1..]
+        .iter()
+        .try_for_each(|holder| under(holder).map(|_| ()))?;
     Ok(first)
 }
 
 /// What Check-in is handed about this act and its actor.
 // TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, and `WaitFacts::persons_default` says it is none: it never goes unasked on a write by a person's default (an agent with no role does, on ordinary reversible work).
 // TRIAL[gate-g3-16]: no notion says whose data a row is about, so `own_data` is set only for an invitee's answer to their own invitation (gate-ja-8) and Grant's `judge_own_data` is never called.
-pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8], actor: &ProvedActor, power: &Power) -> WaitFacts {
-    wait_facts_reaching(read, call, verb, input, actor, power, &BTreeSet::new(), None)
+pub fn wait_facts(
+    read: &ReadState,
+    call: CallId,
+    verb: &VerbDecl,
+    input: &[u8],
+    actor: &ProvedActor,
+    power: &Power,
+) -> WaitFacts {
+    wait_facts_reaching(
+        read,
+        call,
+        verb,
+        input,
+        actor,
+        power,
+        &BTreeSet::new(),
+        None,
+    )
 }
 
 /// One of the Owner's two acts that take no confirm (card T10), read from what the act reaches: every guarded effect
@@ -1648,21 +2420,32 @@ pub fn wait_facts_reaching(
     // A person not in yet has the kind the invitation names.
     let kind = match actor {
         ProvedActor::Invitee { kind, .. } => *kind,
-        _ => person.and_then(|p| people.kind(&p)).unwrap_or(PersonKind::Agent),
+        _ => person
+            .and_then(|p| people.kind(&p))
+            .unwrap_or(PersonKind::Agent),
     };
     let checkin_actor = core_checkin::Actor {
         person: person.unwrap_or(PersonId(holder.id)),
         kind,
-        role: if person.is_some() { role_under(read, &power.allowed, &holder) } else { None },
+        role: if person.is_some() {
+            role_under(read, &power.allowed, &holder)
+        } else {
+            None
+        },
         is_owner: proved_owner(read, actor),
     };
     let (class, undo, reads_only) = match &verb.access {
         Access::Read => (verb.name.clone(), core_checkin::Undo::Undoable, true),
-        Access::Write { class, undo } => (class.clone(), undo_of(read, for_whom.map_or(person, |h| h.as_person()), undo), false),
+        Access::Write { class, undo } => (
+            class.clone(),
+            undo_of(read, for_whom.map_or(person, |h| h.as_person()), undo),
+            false,
+        ),
     };
     let held = held_of(call);
     let reaches: BTreeSet<Name> = verb.effects.iter().chain(reached).cloned().collect();
-    let guarded: BTreeSet<GuardedEffect> = reaches.iter().filter_map(GuardedEffect::of_name).collect();
+    let guarded: BTreeSet<GuardedEffect> =
+        reaches.iter().filter_map(GuardedEffect::of_name).collect();
     let act = Act {
         held_act: held.0,
         effect: effect_of(call, &verb.name, input, &power.place),
@@ -1676,11 +2459,18 @@ pub fn wait_facts_reaching(
         // answers; no ladder" (DESIGN.md part 5); the invite itself was the act that was judged.
         // TRIAL[gate-ja-8]: Check-in has no basis "the invitee answers their invitation"; built: the invitation handed as the invitee's own data, so the accept goes on `GoBasis::ItsOwnData`.
         own_data: match actor {
-            ProvedActor::Invitee { proved, .. } => Some(core_checkin::OwnData { about: proved.person, standing_yes: false }),
+            ProvedActor::Invitee { proved, .. } => Some(core_checkin::OwnData {
+                about: proved.person,
+                standing_yes: false,
+            }),
             _ => None,
         },
         // Card T10: the carve-out is set from the proved Owner and the effects the act reaches, never from the input.
-        owner_own: if checkin_actor.is_owner { owner_own_of(&guarded) } else { None },
+        owner_own: if checkin_actor.is_owner {
+            owner_own_of(&guarded)
+        } else {
+            None
+        },
         statutory_request: false,
     };
     let guarded_by_its_pack = |name: &Name| {
@@ -1725,15 +2515,29 @@ fn not_paused_after(read: &ReadState, allowed: &Allowed, after: &Value) -> Resul
     for id in allowed.under.iter().filter_map(|u| u.basis.grant()) {
         if let Some((grant, _)) = read.folded.grant.grant(&id) {
             // One clock for the pause: the last use is written on the recording clock (the commit, the give, the resume).
-            core_grant::access::paused(grant, core_grant::access::last_use_of(&read.snapshot, &id), after, &read.folded.people, read.times.recording)?;
+            core_grant::access::paused(
+                grant,
+                core_grant::access::last_use_of(&read.snapshot, &id),
+                after,
+                &read.folded.people,
+                read.times.recording,
+            )?;
         }
     }
     Ok(())
 }
 
 fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Option<i64>, Refusal> {
-    let at = ReadAt { chain: chain.clone(), person: None, machine: None, item: None, row: None };
-    Ok(value_in_force(&read.snapshot, &read.tables.keys, key, &at)?.value.as_int())
+    let at = ReadAt {
+        chain: chain.clone(),
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
+    Ok(value_in_force(&read.snapshot, &read.tables.keys, key, &at)?
+        .value
+        .as_int())
 }
 
 /// The guards as they stand for this act (card T10: each guard is a risky Setting, on by default). `off`: the
@@ -1746,31 +2550,72 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
     if guarded.is_empty() {
         return Guards::default();
     }
-    let at = ReadAt { chain: power.chain.clone(), person: None, machine: None, item: None, row: None };
+    let at = ReadAt {
+        chain: power.chain.clone(),
+        person: None,
+        machine: None,
+        item: None,
+        row: None,
+    };
     let switches: BTreeMap<Name, Value> = guarded
         .iter()
         .filter_map(|g| g.switch_key())
-        .filter_map(|key| value_in_force(&read.snapshot, &read.tables.keys, &key, &at).ok().map(|f| (key, f.value)))
+        .filter_map(|key| {
+            value_in_force(&read.snapshot, &read.tables.keys, &key, &at)
+                .ok()
+                .map(|f| (key, f.value))
+        })
         .collect();
-    let (grant, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
+    let (grant, people, now) = (
+        &read.folded.grant,
+        &read.folded.people,
+        read.times.authority,
+    );
     let mut granted: Option<BTreeSet<GuardedEffect>> = None;
-    for holder in power.holders.iter().filter(|h| !h.as_person().is_some_and(|p| is_owner(p, grant, people))) {
-        let named: BTreeSet<Name> = core_grant::judge::owner_grants_naming_keys(holder, &facts.act.reach, grant, people, &power.chain, now)
-            .into_iter()
-            .flat_map(|(_, keys)| keys)
+    for holder in power
+        .holders
+        .iter()
+        .filter(|h| !h.as_person().is_some_and(|p| is_owner(p, grant, people)))
+    {
+        let named: BTreeSet<Name> = core_grant::judge::owner_grants_naming_keys(
+            holder,
+            &facts.act.reach,
+            grant,
+            people,
+            &power.chain,
+            now,
+        )
+        .into_iter()
+        .flat_map(|(_, keys)| keys)
+        .collect();
+        let of_holder: BTreeSet<GuardedEffect> = guarded
+            .iter()
+            .copied()
+            .filter(|g| g.switch_key().is_some_and(|key| named.contains(&key)))
             .collect();
-        let of_holder: BTreeSet<GuardedEffect> = guarded.iter().copied().filter(|g| g.switch_key().is_some_and(|key| named.contains(&key))).collect();
         granted = Some(match granted {
             Some(so_far) => so_far.intersection(&of_holder).copied().collect(),
             None => of_holder,
         });
     }
-    Guards { off: guards_off_in(&switches), granted: granted.unwrap_or_default().union(&facts.granted).copied().collect() }
+    Guards {
+        off: guards_off_in(&switches),
+        granted: granted
+            .unwrap_or_default()
+            .union(&facts.granted)
+            .copied()
+            .collect(),
+    }
 }
 
 /// The mode in force for this act, composed along the chain: the one composition [`reads_a_model`] and
 /// [`does_it_wait_paying`] both read.
-fn mode_composed(rows: &ModeRows, defaults: &RoleDefaults, facts: &WaitFacts, power: &Power) -> ModeInForce {
+fn mode_composed(
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    facts: &WaitFacts,
+    power: &Power,
+) -> ModeInForce {
     let mut mode = facts.mode_in_force(rows, defaults, &facts.actor, &power.chain);
     // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
     // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
@@ -1791,7 +2636,12 @@ pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool
     let proposal_wait = !facts.act.reads_only
         && (facts.run_proposal || proposal_grant::is_proposal_basis(&read.folded.grant, power));
     let mode = proposal_grant::mode_for(
-        mode_composed(&read_mode_rows(&read.snapshot), &shipped_role_defaults(), facts, power),
+        mode_composed(
+            &read_mode_rows(&read.snapshot),
+            &shipped_role_defaults(),
+            facts,
+            power,
+        ),
         proposal_wait,
     );
     reads_a_model_under(&mode, facts)
@@ -1804,7 +2654,12 @@ pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool
 /// A read never waits (GA-8): its Check-in Settings are not even read. An ask comes with its
 /// ladder, built from the project's seats, the spawn parent, the holders of the power and the
 /// Owners, each named person judged as a `Candidate`.
-pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>) -> Result<Waits, Refusal> {
+pub fn does_it_wait(
+    read: &ReadState,
+    facts: &WaitFacts,
+    power: &Power,
+    model: Option<&TypedAnswer>,
+) -> Result<Waits, Refusal> {
     does_it_wait_paying(read, facts, power, model, None)
 }
 
@@ -1813,16 +2668,20 @@ pub fn does_it_wait(read: &ReadState, facts: &WaitFacts, power: &Power, model: O
 /// answer as its first rung (Check-in's `LadderValues.pays`); an act that would go at once waits for the payer alone
 /// (Check-in's `ask_the_payer`), for this exact effect.
 // TRIAL[join-payer-other-plans]: an act whose own plan is no ladder (the Owner's confirm, a person's own data, the people a widening affects, the other Owners' window) and whose line is another payer's keeps its own plan, and Check-in's ladder puts no payer on it; the payer is then asked by the refusal `line.payer_must_be_asked` at the hold, as before. Asking both, one after the other, needs two asks for one held act.
-pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, model: Option<&TypedAnswer>, pays: Option<PersonId>) -> Result<Waits, Refusal> {
+pub fn does_it_wait_paying(
+    read: &ReadState,
+    facts: &WaitFacts,
+    power: &Power,
+    model: Option<&TypedAnswer>,
+    pays: Option<PersonId>,
+) -> Result<Waits, Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
     let proposal_basis =
         !facts.act.reads_only && proposal_grant::is_proposal_basis(&read.folded.grant, power);
     let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
-    let mode = proposal_grant::mode_for(
-        mode_composed(&rows, &defaults, facts, power),
-        proposal_wait,
-    );
+    let mode =
+        proposal_grant::mode_for(mode_composed(&rows, &defaults, facts, power), proposal_wait);
     // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
     let model = model.filter(|_| reads_a_model_under(&mode, facts));
     let standing = (!proposal_wait)
@@ -1836,8 +2695,10 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
     let (sure_at, veto) = if facts.act.reads_only {
         (u16::MAX, 0)
     } else {
-        let sure = int_in_force(read, &core_checkin::keys::SURE_AT_PERMILLE, &power.chain)?.map_or(u16::MAX, |n| u16::try_from(n).unwrap_or(u16::MAX));
-        let veto = int_in_force(read, &core_checkin::keys::VETO_WINDOW_MS, &power.chain)?.map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
+        let sure = int_in_force(read, &core_checkin::keys::SURE_AT_PERMILLE, &power.chain)?
+            .map_or(u16::MAX, |n| u16::try_from(n).unwrap_or(u16::MAX));
+        let veto = int_in_force(read, &core_checkin::keys::VETO_WINDOW_MS, &power.chain)?
+            .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
         (sure, veto)
     };
     let verdict = Verdict::Yes(power.allowed.clone());
@@ -1852,11 +2713,8 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
-    let decision = proposal_grant::proposal_wait(
-        &input,
-        &guards_in_force(read, facts, power),
-        proposal_wait,
-    );
+    let decision =
+        proposal_grant::proposal_wait(&input, &guards_in_force(read, facts, power), proposal_wait);
     let plan = match (decision, pays) {
         (Decision::Refuse(r), _) => return Err(r),
         (Decision::Go(basis), None) => return Ok(Waits::Go(basis)),
@@ -1869,15 +2727,40 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
 
 /// The ladder of an ask. `pays`: the payer Line says must be asked for the act's pending hold, judged before any hold
 /// is written (the hold itself comes after the payer's yes).
-fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan, rows: &ModeRows, defaults: &RoleDefaults, pays: Option<PersonId>) -> Result<Ladder, Refusal> {
-    let (grant, people, now) = (&read.folded.grant, &read.folded.people, read.times.authority);
-    let rung_wait = int_in_force(read, &core_checkin::keys::RUNG_WAIT_MS, &power.chain)?.map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
-    let spawn_parent = if facts.actor.kind == PersonKind::Agent { core_run::read_spawn_parent(&read.snapshot, facts.actor.person.0) } else { None };
+fn ladder_for(
+    read: &ReadState,
+    facts: &WaitFacts,
+    power: &Power,
+    plan: &AskPlan,
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    pays: Option<PersonId>,
+) -> Result<Ladder, Refusal> {
+    let (grant, people, now) = (
+        &read.folded.grant,
+        &read.folded.people,
+        read.times.authority,
+    );
+    let rung_wait = int_in_force(read, &core_checkin::keys::RUNG_WAIT_MS, &power.chain)?
+        .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
+    let spawn_parent = if facts.actor.kind == PersonKind::Agent {
+        core_run::read_spawn_parent(&read.snapshot, facts.actor.person.0)
+    } else {
+        None
+    };
     let seats = match power.place.project {
         Axis::One(p) => core_project::read_seats(&read.snapshot, &ProjectId(p)),
         Axis::Whole => None,
     };
-    let holders = holders_of_power(grant, &power.power, &facts.act.reach, &power.role_table, people, &power.chain, now);
+    let holders = holders_of_power(
+        grant,
+        &power.power,
+        &facts.act.reach,
+        &power.role_table,
+        people,
+        &power.chain,
+        now,
+    );
     let all_owners = owners(grant, people);
     let mut named: BTreeSet<PersonId> = holders.iter().chain(all_owners.iter()).copied().collect();
     if let Some(s) = &seats {
@@ -1890,12 +2773,26 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
     let mut candidates = BTreeMap::new();
     for p in named {
         let holder = Holder::person(p);
-        let verdict = judge(&holder, &power.power, &facts.act.reach, grant, &power.role_table, people, &power.chain, now);
+        let verdict = judge(
+            &holder,
+            &power.power,
+            &facts.act.reach,
+            grant,
+            &power.role_table,
+            people,
+            &power.chain,
+            now,
+        );
         let role = match &verdict {
             Verdict::Yes(a) => role_under(read, a, &holder),
             Verdict::No(_) => None,
         };
-        let actor = core_checkin::Actor { person: p, kind: people.kind(&p).unwrap_or(PersonKind::Agent), role, is_owner: is_owner(p, grant, people) };
+        let actor = core_checkin::Actor {
+            person: p,
+            kind: people.kind(&p).unwrap_or(PersonKind::Agent),
+            role,
+            is_owner: is_owner(p, grant, people),
+        };
         let holds_power =
             proposal_grant::candidate_holds_power(grant, facts.act.reads_only, &verdict);
         candidates.insert(p, Candidate { actor, holds_power });
@@ -1913,7 +2810,16 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
     let mut never: BTreeSet<Id> = [facts.actor.person.0].into_iter().collect();
     never.extend(proposal_grant::proposal_holders(grant, &power.allowed));
     never.extend(facts.never_answers.iter().copied());
-    Ok(ladder(plan.to, &values, &facts.act, &never, rows, defaults, &power.chain, rung_wait))
+    Ok(ladder(
+        plan.to,
+        &values,
+        &facts.act,
+        &never,
+        rows,
+        defaults,
+        &power.chain,
+        rung_wait,
+    ))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1929,7 +2835,13 @@ pub enum Money {
     NoHold(NoHoldBecause),
     /// A hold before the effect, by the line's issuer, with the cap in force, for the proved caller
     /// `person` (Line judges the payer and the caller's maximum from it, [`payer_caller`]).
-    Hold { line: LineRow, amount: u64, unit: Name, cap: Cap, person: Id },
+    Hold {
+        line: LineRow,
+        amount: u64,
+        unit: Name,
+        cap: Cap,
+        person: Id,
+    },
 }
 
 /// Whether a standing Grant naming `line_id` traces to `payer` or a current Owner.
@@ -1960,7 +2872,9 @@ fn line_naming_traces_to_payer_or_owner(
                 return true;
             }
             if let Some(parent) = grant.parent
-                && line_naming_traces_to_payer_or_owner(grants, owners, now, line_id, parent, payer, seen)
+                && line_naming_traces_to_payer_or_owner(
+                    grants, owners, now, line_id, parent, payer, seen,
+                )
             {
                 return true;
             }
@@ -1968,7 +2882,11 @@ fn line_naming_traces_to_payer_or_owner(
                 .standing_of(&Holder::person(giver))
                 .into_iter()
                 .filter(|g| g.line_maxima.contains_key(&line_id))
-                .any(|g| line_naming_traces_to_payer_or_owner(grants, owners, now, line_id, g.id, payer, seen))
+                .any(|g| {
+                    line_naming_traces_to_payer_or_owner(
+                        grants, owners, now, line_id, g.id, payer, seen,
+                    )
+                })
         }
         core_grant::Giver::Build { .. } | core_grant::Giver::Root => false,
     }
@@ -1993,7 +2911,9 @@ pub fn payer_permission(read: &ReadState, person: Id, power: &Power) -> PayerPer
         let Some((grant, state)) = grants.grant(&grant_id) else {
             continue;
         };
-        if state != core_grant::GrantState::Standing || core_grant::lapse_due(grants, &grant_id, now) {
+        if state != core_grant::GrantState::Standing
+            || core_grant::lapse_due(grants, &grant_id, now)
+        {
             continue;
         }
         own_under.push(under.clone());
@@ -2021,10 +2941,16 @@ pub fn payer_permission(read: &ReadState, person: Id, power: &Power) -> PayerPer
             permission.insert(line.line, line.payer);
             continue;
         }
-        let traces = own.under.iter().filter_map(|u| u.basis.grant()).any(|grant_id| {
-            let mut seen = BTreeSet::new();
-            line_naming_traces_to_payer_or_owner(grants, owners, now, line_id, grant_id, line.payer, &mut seen)
-        });
+        let traces = own
+            .under
+            .iter()
+            .filter_map(|u| u.basis.grant())
+            .any(|grant_id| {
+                let mut seen = BTreeSet::new();
+                line_naming_traces_to_payer_or_owner(
+                    grants, owners, now, line_id, grant_id, line.payer, &mut seen,
+                )
+            });
         if traces {
             permission.insert(line.line, line.payer);
         }
@@ -2034,21 +2960,41 @@ pub fn payer_permission(read: &ReadState, person: Id, power: &Power) -> PayerPer
 
 /// Line's caller for the hold of one act: the proved caller alone (an agent is its own person, a
 /// nested call's first caller), with the merged maxima of every holder on the way, which only tighten.
-pub fn payer_caller<'a>(person: Id, permission: &'a PayerPermission, power: &'a Power) -> Caller<'a> {
-    Caller { person, permission, maxima: &power.allowed.line_maxima }
+pub fn payer_caller<'a>(
+    person: Id,
+    permission: &'a PayerPermission,
+    power: &'a Power,
+) -> Caller<'a> {
+    Caller {
+        person,
+        permission,
+        maxima: &power.allowed.line_maxima,
+    }
 }
 
 /// The refusal of a hold on another payer's line: it names the payer to ask; nothing is held.
 // TRIAL[join-payer-rung]: the read side is built ([`payer_to_ask_for`], [`does_it_wait_paying`], [`money_after_the_payers_yes`]); the Gate's call door still calls [`does_it_wait`] and [`money`], so there an act on another payer's line ends refused with the payer named, and no ask is opened.
 pub fn payer_must_be_asked(payer: &Id, line: &LineId) -> Refusal {
-    Refusal::new(core_line::words::PAYER_MUST_BE_ASKED, format!("the line {} is paid by {payer}: ask that payer; nothing is held", line.0))
+    Refusal::new(
+        core_line::words::PAYER_MUST_BE_ASKED,
+        format!(
+            "the line {} is paid by {payer}: ask that payer; nothing is held",
+            line.0
+        ),
+    )
 }
 
 /// Whether the quoted effect needs a hold at all (Line's `needs_hold`), and the values the hold
 /// needs: the cap in force (Line's `cap_in_force`) and the proved caller. A line of another payer
 /// whose permission does not stand is refused here, before anything is written (Line's `judge_payer`).
 // TRIAL[gate-g3-19]: nothing says when an effect runs on one of the owner's own machines, so the line's payer is always the one charged and `Charged::OwnersOwnMachine` is never handed in.
-pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Money, Refusal> {
+pub fn money(
+    read: &ReadState,
+    verb: &VerbDecl,
+    input: &InputRead,
+    actor: &ProvedActor,
+    power: &Power,
+) -> Result<Money, Refusal> {
     let permission = payer_permission(read, actor.holder().id, power);
     match money_and_payer(read, verb, input, actor, power, &permission)? {
         (Money::Hold { line, .. }, Some(payer)) => Err(payer_must_be_asked(&payer.0, &line.line)),
@@ -2059,17 +3005,32 @@ pub fn money(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &Prove
 /// The payer Line says must be asked before this act's hold (`PayerVerdict::AskPayer`), read with nothing written:
 /// `None` when the act needs no hold, the caller pays the line, or the payer's permission stands. The Gate's door
 /// hands it to [`does_it_wait_paying`] before it takes any hold.
-pub fn payer_to_ask_for(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power) -> Result<Option<PersonId>, Refusal> {
+pub fn payer_to_ask_for(
+    read: &ReadState,
+    verb: &VerbDecl,
+    input: &InputRead,
+    actor: &ProvedActor,
+    power: &Power,
+) -> Result<Option<PersonId>, Refusal> {
     let permission = payer_permission(read, actor.holder().id, power);
     Ok(money_and_payer(read, verb, input, actor, power, &permission)?.1)
 }
 
 /// [`money`] for an act resumed after `payer` settled its ask with a go for this exact effect: that yes is the
 /// payer's permission for the line of this one hold, and for no other line and no other payer.
-pub fn money_after_the_payers_yes(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, payer: PersonId) -> Result<Money, Refusal> {
+pub fn money_after_the_payers_yes(
+    read: &ReadState,
+    verb: &VerbDecl,
+    input: &InputRead,
+    actor: &ProvedActor,
+    power: &Power,
+    payer: PersonId,
+) -> Result<Money, Refusal> {
     let mut permission = payer_permission(read, actor.holder().id, power);
     let asked = money_and_payer(read, verb, input, actor, power, &permission)?;
-    let (Money::Hold { line, .. }, Some(to_ask)) = &asked else { return Ok(asked.0) };
+    let (Money::Hold { line, .. }, Some(to_ask)) = &asked else {
+        return Ok(asked.0);
+    };
     if *to_ask != payer {
         return Err(payer_must_be_asked(&to_ask.0, &line.line));
     }
@@ -2078,7 +3039,14 @@ pub fn money_after_the_payers_yes(read: &ReadState, verb: &VerbDecl, input: &Inp
 }
 
 /// What Line says of the money of an act, and the payer to ask first when the hold is on another payer's line.
-fn money_and_payer(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, permission: &PayerPermission) -> Result<(Money, Option<PersonId>), Refusal> {
+fn money_and_payer(
+    read: &ReadState,
+    verb: &VerbDecl,
+    input: &InputRead,
+    actor: &ProvedActor,
+    power: &Power,
+    permission: &PayerPermission,
+) -> Result<(Money, Option<PersonId>), Refusal> {
     let judged = money_judged(read, verb, input, actor, power, permission)?;
     Ok((judged.money, judged.ask))
 }
@@ -2088,20 +3056,52 @@ struct MoneyJudged {
     ask: Option<PersonId>,
 }
 
-fn money_judged(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &ProvedActor, power: &Power, permission: &PayerPermission) -> Result<MoneyJudged, Refusal> {
+fn money_judged(
+    read: &ReadState,
+    verb: &VerbDecl,
+    input: &InputRead,
+    actor: &ProvedActor,
+    power: &Power,
+    permission: &PayerPermission,
+) -> Result<MoneyJudged, Refusal> {
     let none = |money| Ok(MoneyJudged { money, ask: None });
-    let Some(m) = &input.money else { return none(Money::None) };
+    let Some(m) = &input.money else {
+        return none(Money::None);
+    };
     let line = match m.line {
         LineRead::Line(id) => match read_line(&read.snapshot, &LineId(id)) {
             Some(line) => line,
-            None => return refuse(words::LINE_UNKNOWN, format!("the line {id} is not on this machine")),
+            None => {
+                return refuse(
+                    words::LINE_UNKNOWN,
+                    format!("the line {id} is not on this machine"),
+                );
+            }
         },
         // The line of the act's place in the quote's unit: at the place, or the nearest above it along the chain (Line's lookup).
-        LineRead::OfPlace => match line_of_place(&read.snapshot, &input.place, &power.chain.ancestors, &m.unit)? {
+        LineRead::OfPlace => match line_of_place(
+            &read.snapshot,
+            &input.place,
+            &power.chain.ancestors,
+            &m.unit,
+        )? {
             Some(line) => line,
-            None => return refuse(words::NO_LINE_OF_PLACE, format!("the verb pays from the line of its place, and no line in {} is at that place or above it", m.unit)),
+            None => {
+                return refuse(
+                    words::NO_LINE_OF_PLACE,
+                    format!(
+                        "the verb pays from the line of its place, and no line in {} is at that place or above it",
+                        m.unit
+                    ),
+                );
+            }
         },
-        LineRead::OfPlaceIfPresent => match line_of_place(&read.snapshot, &input.place, &power.chain.ancestors, &m.unit)? {
+        LineRead::OfPlaceIfPresent => match line_of_place(
+            &read.snapshot,
+            &input.place,
+            &power.chain.ancestors,
+            &m.unit,
+        )? {
             Some(line) => line,
             None => return none(Money::None),
         },
@@ -2112,17 +3112,38 @@ fn money_judged(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &Pr
             let n = int_in_force(read, key, &power.chain)?;
             match n.and_then(|n| u64::try_from(n).ok()) {
                 Some(a) => a,
-                None => return refuse(words::AMOUNT_UNREADABLE, format!("the amount in {key} is not a whole number")),
+                None => {
+                    return refuse(
+                        words::AMOUNT_UNREADABLE,
+                        format!("the amount in {key} is not a whole number"),
+                    );
+                }
             }
         }
     };
-    match needs_hold(line.unit.class, Charged::Payer(line.payer), verb.can_make_money_leave()) {
+    match needs_hold(
+        line.unit.class,
+        Charged::Payer(line.payer),
+        verb.can_make_money_leave(),
+    ) {
         HoldNeed::NoHold(why) => none(Money::NoHold(why)),
         HoldNeed::Hold { .. } => {
             let person = actor.holder().id;
-            let ask = core_checkin::payer_to_ask(&judge_payer(&payer_caller(person, permission, power), &line));
+            let ask = core_checkin::payer_to_ask(&judge_payer(
+                &payer_caller(person, permission, power),
+                &line,
+            ));
             let cap = cap_in_force(&read.snapshot, &read.tables.keys, &line)?;
-            Ok(MoneyJudged { money: Money::Hold { line, amount, unit: m.unit.clone(), cap, person }, ask })
+            Ok(MoneyJudged {
+                money: Money::Hold {
+                    line,
+                    amount,
+                    unit: m.unit.clone(),
+                    cap,
+                    person,
+                },
+                ask,
+            })
         }
     }
 }
@@ -2157,11 +3178,21 @@ pub struct Judged {
 impl Judged {
     /// The ids of the Grants the act ran under, for the receipt.
     pub fn under(&self) -> Vec<Id> {
-        self.power.allowed.under.iter().filter_map(|u| u.basis.grant()).map(|g| g.0).collect()
+        self.power
+            .allowed
+            .under
+            .iter()
+            .filter_map(|u| u.basis.grant())
+            .map(|g| g.0)
+            .collect()
     }
 
     pub(crate) fn body_of(&self) -> BodyOf {
-        if self.owner == core_pack::CORE { BodyOf::Core } else { BodyOf::Pack(self.owner.clone()) }
+        if self.owner == core_pack::CORE {
+            BodyOf::Core
+        } else {
+            BodyOf::Pack(self.owner.clone())
+        }
     }
 
     /// The narrowed view the body reads through, over `read` (the newest snapshot): narrowed to
@@ -2183,13 +3214,35 @@ impl Judged {
 
     fn view_of(&self, read: &ReadState, body: BodyOf, audience: &[Reader]) -> NarrowedView {
         let mut readers = self.readers.iter().cloned();
-        let caller = readers.next().unwrap_or_else(|| Reader::Value(ScopeValue::nothing(self.actor.holder().id, self.times.authority)));
+        let caller = readers.next().unwrap_or_else(|| {
+            Reader::Value(ScopeValue::nothing(
+                self.actor.holder().id,
+                self.times.authority,
+            ))
+        });
         let mut others: Vec<Reader> = readers.collect();
         others.extend(audience.iter().cloned());
-        let judges: Vec<bool> = self.power.holders.iter().map(|holder| holder.kind != HolderKind::Pack).collect();
-        let packs: Vec<bool> = self.power.holders.iter().map(|holder| holder.kind == HolderKind::Pack).collect();
-        let view = NarrowedView::new(read, body.clone(), caller, others).written_by(self.writer(read)).judging_writes_by(&judges).with_packs_on_the_way(&packs);
-        if matches!(body, BodyOf::Pack(_)) { view.kept_rows_from(self.input.place) } else { view }
+        let judges: Vec<bool> = self
+            .power
+            .holders
+            .iter()
+            .map(|holder| holder.kind != HolderKind::Pack)
+            .collect();
+        let packs: Vec<bool> = self
+            .power
+            .holders
+            .iter()
+            .map(|holder| holder.kind == HolderKind::Pack)
+            .collect();
+        let view = NarrowedView::new(read, body.clone(), caller, others)
+            .written_by(self.writer(read))
+            .judging_writes_by(&judges)
+            .with_packs_on_the_way(&packs);
+        if matches!(body, BodyOf::Pack(_)) {
+            view.kept_rows_from(self.input.place)
+        } else {
+            view
+        }
     }
 
     /// Who writes in this act, as Memory's content trust reads it (persona's need W1): the proved actor's id (the id
@@ -2199,12 +3252,18 @@ impl Judged {
     fn writer(&self, read: &ReadState) -> core_rows::memory::Writer {
         use core_rows::memory::WriterClass;
         let actor = self.actor.holder();
-        let class = match actor.as_person().and_then(|person| read.folded.people.kind(&person)) {
+        let class = match actor
+            .as_person()
+            .and_then(|person| read.folded.people.kind(&person))
+        {
             Some(PersonKind::Human) => WriterClass::Human,
             Some(PersonKind::Agent) => WriterClass::Agent,
             None => WriterClass::Outside,
         };
-        core_rows::memory::Writer { id: actor.id, class }
+        core_rows::memory::Writer {
+            id: actor.id,
+            class,
+        }
     }
 
     /// The one context the body is called with (DESIGN.md 4.3 item 2).
@@ -2231,7 +3290,10 @@ impl Judged {
         let Some(caller) = readers.next() else {
             return ScopeValue::nothing(self.actor.holder().id, self.times.authority);
         };
-        let others: Vec<ScopeValue> = readers.chain(&self.audience.readers).map(|r| r.value_over(&worlds)).collect();
+        let others: Vec<ScopeValue> = readers
+            .chain(&self.audience.readers)
+            .map(|r| r.value_over(&worlds))
+            .collect();
         core_scope::reader::met_into_one(&caller.value_over(&worlds), &others)
     }
 }
@@ -2252,7 +3314,10 @@ pub(crate) fn judge_call(
     public: &[Place],
 ) -> Result<Judged, Refusal> {
     let Some(row) = read.verbs.get(&req.verb) else {
-        return refuse(crate::words::NO_SUCH_VERB, format!("no verb {} is in the table of verbs", req.verb));
+        return refuse(
+            crate::words::NO_SUCH_VERB,
+            format!("no verb {} is in the table of verbs", req.verb),
+        );
     };
     let verb = row.entry.decl.clone();
     copy_may_act(read, &verb)?;
@@ -2260,18 +3325,40 @@ pub(crate) fn judge_call(
     let input = read_input(&verb, req)?;
     let power = judge_power_of_call(read, &verb, &actor, req.for_whom, &input)?;
     let for_whom = req.for_whom.unwrap_or_else(|| actor.holder());
-    let person = Some(for_whom).filter(|h| h.kind == HolderKind::Person).map(|h| h.id);
+    let person = Some(for_whom)
+        .filter(|h| h.kind == HolderKind::Person)
+        .map(|h| h.id);
     let settings = settings_in_force(read, &row.owner, &power.chain, person)?;
-    let readers: Vec<Reader> = power.holders.iter().map(|h| scope_of(read, h, &power.role_table)).collect();
+    let readers: Vec<Reader> = power
+        .holders
+        .iter()
+        .map(|h| scope_of(read, h, &power.role_table))
+        .collect();
     let audience = audience_and_route(read, &verb, &input, &power.role_table, route, public)?;
-    let facts = wait_facts_reaching(read, req.call, &verb, &req.input, &actor, &power, &BTreeSet::new(), req.for_whom);
+    let facts = wait_facts_reaching(
+        read,
+        req.call,
+        &verb,
+        &req.input,
+        &actor,
+        &power,
+        &BTreeSet::new(),
+        req.for_whom,
+    );
     // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
     // that waits holds nothing yet, and its money is judged again when it is resumed.
     let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
-    let answer = model.filter(|_| reads_a_model(read, &facts, &power)).map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
+    let answer = model
+        .filter(|_| reads_a_model(read, &facts, &power))
+        .map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
     let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
     let money = match (&wait, pays) {
-        (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
+        (Waits::Ask { plan, .. }, Some(payer))
+            if plan.to == core_checkin::AskTo::Ladder
+                || plan.to == core_checkin::AskTo::Payer(payer) =>
+        {
+            Money::None
+        }
         _ => money(read, &verb, &input, &actor, &power)?,
     };
     let mut judged = Judged {
@@ -2301,7 +3388,10 @@ pub(crate) fn judge_call(
 pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal> {
     let ended = |why: String| Refusal::new(crate::words::POWER_ENDED, why);
     if read.snapshot.seq() < judged.seq {
-        return refuse(words::READ_STATE_OLDER, "the read state is older than the one the act was judged on");
+        return refuse(
+            words::READ_STATE_OLDER,
+            "the read state is older than the one the act was judged on",
+        );
     }
     copy_may_act(read, &judged.verb)?;
     let people = &read.folded.people;
@@ -2313,7 +3403,9 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
             if let core_people::ProofKind::Key { key, .. } = p.kind
                 && people.person_of_key(&key) != Some(p.person)
             {
-                return Err(ended("the key the actor was proved by no longer speaks for it".into()));
+                return Err(ended(
+                    "the key the actor was proved by no longer speaks for it".into(),
+                ));
             }
         }
         ProvedActor::Pack(pack) => {
@@ -2323,10 +3415,20 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         }
         ProvedActor::Machine(_) | ProvedActor::Carried { .. } => {}
         // The invitation is the power: it must still wait for this person at the write.
-        ProvedActor::Invitee { invitation, .. } => return invitation_power(read, &judged.verb, invitation, judged.actor.holder()).map_err(|r| ended(r.why)),
+        ProvedActor::Invitee { invitation, .. } => {
+            return invitation_power(read, &judged.verb, invitation, judged.actor.holder())
+                .map_err(|r| ended(r.why));
+        }
     }
-    if judged.power.holders.iter().any(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h)) {
-        return Err(ended("a machine on the way is not in the vault any more".into()));
+    if judged
+        .power
+        .holders
+        .iter()
+        .any(|h| !core_machine::pairing::holder_stands(&read.folded.machine, h))
+    {
+        return Err(ended(
+            "a machine on the way is not in the vault any more".into(),
+        ));
     }
     let chain = parent_chain_of(read, &judged.power.place)?;
     let role_table = role_table_in_force(read, &chain)?;
@@ -2348,7 +3450,12 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         );
         let allowed = match verdict {
             Verdict::Yes(a) => a,
-            Verdict::No(r) => return Err(ended(format!("the power was not live at the write ({}): {}", r.word, r.why))),
+            Verdict::No(r) => {
+                return Err(ended(format!(
+                    "the power was not live at the write ({}): {}",
+                    r.word, r.why
+                )));
+            }
         };
         // Card T13 at the write as at the call: a pack's Grant counts only for the content hash in force NOW, so the commit
         // never cites a Grant the first judgement would have set aside.
@@ -2372,27 +3479,42 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         not_paused(read, &allowed, &chain).map_err(live_err)?;
         allowed
     };
-    if judged.power.agent == AgentReach::Acts && judged.verb.is_write() && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes {
+    if judged.power.agent == AgentReach::Acts
+        && judged.verb.is_write()
+        && agent_reach_of(read, &judged.power.holders) == AgentReach::Proposes
+    {
         return Err(ended("the machine is no longer named for the agent".into()));
     }
     // A fill (its power says so, as below): the packs on the way still reach its place at the write.
-    if let ([filler], true) = (judged.power.asked.as_slice(), judged.power.on_the_way.is_some()) {
-        packs_on_the_way_reach(read, &judged.power.holders, filler, &judged.power.reach, &role_table, &chain).map_err(|r| ended(r.why))?;
+    if let ([filler], true) = (
+        judged.power.asked.as_slice(),
+        judged.power.on_the_way.is_some(),
+    ) {
+        packs_on_the_way_reach(
+            read,
+            &judged.power.holders,
+            filler,
+            &judged.power.reach,
+            &role_table,
+            &chain,
+        )
+        .map_err(|r| ended(r.why))?;
     }
     let allowed = match &judged.power.on_the_way {
         // A fill: the holders on the way hold, at the write too, the power they called the port under.
         Some(way) => judge_on_the_way(read, &judged.actor, way, &role_table, &chain)
             .map(|way| way.merged_with(allowed))
-            .map_err(|r| ended(format!(
-                "the power of a holder on the way was not live at the write ({}): {}",
-                r.word, r.why
-            )))?,
+            .map_err(|r| {
+                ended(format!(
+                    "the power of a holder on the way was not live at the write ({}): {}",
+                    r.word, r.why
+                ))
+            })?,
         None => allowed,
     };
     proposal_grant::recheck_at_write(read, judged, &allowed)?;
     Ok(allowed)
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -2401,20 +3523,20 @@ mod tests {
     //! commit, Memory's `put_record`, Pack's `put_together`). People's part is filled with its
     //! public mutators, as Grant's own tests do: the fold of People is G4's.
     use super::*;
-    use core_checkin::classes;
     use crate::folded::Folded;
     use crate::verbs::{VerbBody, VerbRow, VerbTable};
+    use core_checkin::classes;
+    use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
     use core_grant::fold::{FirstGrants, Give, TakeBack, act_kinds, payload};
     use core_grant::{GrantId, GrantKind, GrantPart, default_role_table, fold_act};
     use core_machine::{MachineClass, MachinePart, MachineRecord, MachineStanding, Residence};
-    use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
-    use core_pack_api::{ActInput, Declaration, Undo, Version};
     use core_pack::{Tables, put_together};
+    use core_pack_api::{ActInput, Declaration, Undo, Version};
     use core_people::PeoplePart;
+    use core_rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
     use core_rows::replica::CopyState;
-    use core_secret::{KeyHandle, Keystore};
-    use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
     use core_rows::store::{Batch, Change, Draft, KindDecl, Shape, Stamp};
+    use core_secret::{KeyHandle, Keystore};
     use core_store::Store;
     use core_vault::{ActBody, ActId, SignedAct};
     use std::sync::Arc;
@@ -2430,7 +3552,10 @@ mod tests {
         Place::whole_world(id(s))
     }
     fn at() -> Times {
-        Times { recording: Moment(100), authority: Moment(100) }
+        Times {
+            recording: Moment(100),
+            authority: Moment(100),
+        }
     }
 
     /// The test pack: a plain table of its own, a record kind in Memory's table, and its verbs.
@@ -2439,23 +3564,74 @@ mod tests {
         d.body = core_pack_api::BodyForm::Compiled;
         d.kinds = vec![
             KindDecl::new(n("notes.note"), n("notes.note"), Shape::Table),
-            KindDecl::new(n("notes.memo"), core_rows::memory::TABLE_RECORD, Shape::Record),
+            KindDecl::new(
+                n("notes.memo"),
+                core_rows::memory::TABLE_RECORD,
+                Shape::Record,
+            ),
         ];
         let list = VerbDecl::read(n("notes.list"), n("notes.query"), n("notes.items"));
         let mut show = VerbDecl::read(n("notes.show"), n("notes.query"), n("notes.items"));
-        show.shows_to = ShownTo::Input { people: true, contacts: true };
+        show.shows_to = ShownTo::Input {
+            people: true,
+            contacts: true,
+        };
         d.effects = vec![
-            core_pack_api::EffectDecl { name: n("notes.keep"), guarded: false },
-            core_pack_api::EffectDecl { name: n("notes.deliver"), guarded: false },
-            core_pack_api::EffectDecl { name: n("notes.words_out"), guarded: true },
+            core_pack_api::EffectDecl {
+                name: n("notes.keep"),
+                guarded: false,
+            },
+            core_pack_api::EffectDecl {
+                name: n("notes.deliver"),
+                guarded: false,
+            },
+            core_pack_api::EffectDecl {
+                name: n("notes.words_out"),
+                guarded: true,
+            },
         ];
-        let write = VerbDecl::write(n("notes.write"), n("notes.text"), n("notes.done"), classes::REVERSIBLE_WORK, Undo::ByVerb { verb: n("notes.write") }, &[n("notes.keep")]);
+        let write = VerbDecl::write(
+            n("notes.write"),
+            n("notes.text"),
+            n("notes.done"),
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: n("notes.write"),
+            },
+            &[n("notes.keep")],
+        );
         // Card T12: that a verb leaves the vault is worked out from the port operations it declares.
-        let carry = core_pack_api::PortOperation::new(n("notes.wire.carry"), core_pack_api::Reach::EffectOutside, n("notes.text"), n("notes.done"));
-        d.ports_offered = vec![core_pack_api::PortDecl::new(n("notes.wire"), n("notes.text"), n("notes.done")).with(carry)];
-        let send = VerbDecl::write(n("notes.send"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, Undo::OneWay, &[n("notes.deliver")]).calling(n("notes.wire"), n("notes.wire.carry"));
-        let within = Undo::ByVerbWithin { verb: n("notes.write"), window: core_setting::KEY_UNDO_SEND_WINDOW_MS };
-        let post = VerbDecl::write(n("notes.post"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, within, &[n("notes.deliver")]);
+        let carry = core_pack_api::PortOperation::new(
+            n("notes.wire.carry"),
+            core_pack_api::Reach::EffectOutside,
+            n("notes.text"),
+            n("notes.done"),
+        );
+        d.ports_offered = vec![
+            core_pack_api::PortDecl::new(n("notes.wire"), n("notes.text"), n("notes.done"))
+                .with(carry),
+        ];
+        let send = VerbDecl::write(
+            n("notes.send"),
+            n("notes.text"),
+            n("notes.done"),
+            classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[n("notes.deliver")],
+        )
+        .calling(n("notes.wire"), n("notes.wire.carry"));
+        let within = Undo::ByVerbWithin {
+            verb: n("notes.write"),
+            window: core_setting::KEY_UNDO_SEND_WINDOW_MS,
+        };
+        let post = VerbDecl::write(
+            n("notes.post"),
+            n("notes.text"),
+            n("notes.done"),
+            classes::OUTBOUND_SEND,
+            within,
+            &[n("notes.deliver")],
+        );
         // Reversible work by its class, under an effect the pack itself declares guarded.
         let look_up = VerbDecl::write(
             n("notes.look_up"),
@@ -2471,7 +3647,11 @@ mod tests {
     /// Another pack, whose plain table the notes pack's body may not read.
     fn mail() -> Declaration {
         let mut d = Declaration::new(n("mail"), Version::new(1, 0, 0));
-        d.kinds = vec![KindDecl::new(n("mail.message"), n("mail.message"), Shape::Table)];
+        d.kinds = vec![KindDecl::new(
+            n("mail.message"),
+            n("mail.message"),
+            Shape::Table,
+        )];
         d
     }
     /// The core's declaration as far as these tests need it (G2 builds the real one).
@@ -2480,8 +3660,13 @@ mod tests {
         d.kinds.extend(core_memory::kinds());
         d.kinds.extend(core_setting::kinds());
         d.keys.push(
-            KeyDecl::new(KEY_ROLE_TABLE, default_role_table(), Value::Map(BTreeMap::new()), CompareRule::NotComparable)
-                .at(&[PlaceKind::Vault, PlaceKind::Project]),
+            KeyDecl::new(
+                KEY_ROLE_TABLE,
+                default_role_table(),
+                Value::Map(BTreeMap::new()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Project]),
         );
         d.keys.extend(core_checkin::setting_keys());
         d.keys.push(core_line::cap_key());
@@ -2512,16 +3697,29 @@ mod tests {
                 seq: 0,
                 owner: humans[0],
             };
-            for (name, kind) in humans.iter().map(|h| (*h, PersonKind::Human)).chain(agents.iter().map(|a| (*a, PersonKind::Agent))) {
+            for (name, kind) in humans
+                .iter()
+                .map(|h| (*h, PersonKind::Human))
+                .chain(agents.iter().map(|a| (*a, PersonKind::Agent)))
+            {
                 let p = PersonId::of(&[name.as_bytes()]);
                 let h = v.ks.generate();
                 v.people.admit(p, kind);
-                v.people.bind_key(p, v.ks.public(&h).expect("the key was just made"));
+                v.people
+                    .bind_key(p, v.ks.public(&h).expect("the key was just made"));
                 v.keys.insert(name, (p, h));
             }
             let first = v.person(humans[0]);
-            v.fold(humans[0], act_kinds::FIRST_GRANTS, payload(&FirstGrants { first_person: first, defaults: vec![], build_table: [7; 32] }))
-                .expect("the first Grants fold");
+            v.fold(
+                humans[0],
+                act_kinds::FIRST_GRANTS,
+                payload(&FirstGrants {
+                    first_person: first,
+                    defaults: vec![],
+                    build_table: [7; 32],
+                }),
+            )
+            .expect("the first Grants fold");
             v
         }
         fn person(&self, name: &str) -> PersonId {
@@ -2533,27 +3731,61 @@ mod tests {
         fn fold(&mut self, by: &str, kind: Name, payload: Vec<u8>) -> Result<ActId, Refusal> {
             self.seq += 1;
             let h = self.keys[by].1;
-            let body = ActBody { vault: None, kind, payload, signer: self.ks.public(&h).expect("a test key"), seq: self.seq, parents: vec![], at: Moment(50), actor: None };
+            let body = ActBody {
+                vault: None,
+                kind,
+                payload,
+                signer: self.ks.public(&h).expect("a test key"),
+                seq: self.seq,
+                parents: vec![],
+                at: Moment(50),
+                actor: None,
+            };
             let act = SignedAct::sign(body, &self.ks, &h).expect("a test key signs");
             let known = self.history.clone();
-            fold_act(&mut self.grants, &act, &self.people, &default_role_table(), &ParentChain::default(), &known)?;
+            fold_act(
+                &mut self.grants,
+                &act,
+                &self.people,
+                &default_role_table(),
+                &ParentChain::default(),
+                &known,
+            )?;
             self.history.insert(act.id());
             Ok(act.id())
         }
         fn give(&mut self, to: Holder, powers: &[Name], reach: Reach) -> GrantId {
             let owner = self.owner;
-            let g = Give { holder: to, role: None, powers: powers.iter().cloned().collect(), reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
-            let act = self.fold(owner, act_kinds::GIVE, payload(&g)).expect("the Owner gives");
+            let g = Give {
+                holder: to,
+                role: None,
+                powers: powers.iter().cloned().collect(),
+                reach,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            let act = self
+                .fold(owner, act_kinds::GIVE, payload(&g))
+                .expect("the Owner gives");
             GrantId::of(&[&act.0.to_stored()])
         }
         fn take_back(&mut self, by: &str, grant: GrantId) {
-            self.fold(by, act_kinds::TAKE_BACK, payload(&TakeBack { grant })).expect("the giver takes back");
+            self.fold(by, act_kinds::TAKE_BACK, payload(&TakeBack { grant }))
+                .expect("the giver takes back");
         }
         fn presented(&self, name: &str, challenge: &Challenge) -> Presented {
             let h = self.keys[name].1;
             Presented::Key {
                 key: self.ks.public(&h).expect("a test key"),
-                signature: self.ks.sign(&h, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("a test key signs"),
+                signature: self
+                    .ks
+                    .sign(
+                        &h,
+                        core_people::proof::PURPOSE_CALLER_PROOF,
+                        &challenge.message(),
+                    )
+                    .expect("a test key signs"),
             }
         }
     }
@@ -2583,59 +3815,156 @@ mod tests {
 
     /// The test vault with these Settings set at the vault.
     fn vault_with(settings: &[(Name, Value)], source_not_held: bool) -> Vault {
-        let placed: Vec<(Name, core_setting::SettingPlace, Value)> = settings.iter().map(|(key, value)| (key.clone(), core_setting::SettingPlace::Vault, value.clone())).collect();
+        let placed: Vec<(Name, core_setting::SettingPlace, Value)> = settings
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    core_setting::SettingPlace::Vault,
+                    value.clone(),
+                )
+            })
+            .collect();
         vault_placed(&placed, source_not_held)
     }
 
     /// The test vault with these Settings set, each at its place.
-    fn vault_placed(settings: &[(Name, core_setting::SettingPlace, Value)], source_not_held: bool) -> Vault {
+    fn vault_placed(
+        settings: &[(Name, core_setting::SettingPlace, Value)],
+        source_not_held: bool,
+    ) -> Vault {
         vault_built(settings, source_not_held, None)
     }
 
     /// [`vault_placed`]; `came_with`: a Grant that came with the install of `notes`, and whether that content hash
     /// was then brought into force. The catalogue rows of the two packs are as their installs leave them.
-    fn vault_built(settings: &[(Name, core_setting::SettingPlace, Value)], source_not_held: bool, came_with: Option<(GrantId, bool)>) -> Vault {
-        let tables = put_together(&core_declaration(), &[notes(), mail()]).expect("the test build puts together");
+    fn vault_built(
+        settings: &[(Name, core_setting::SettingPlace, Value)],
+        source_not_held: bool,
+        came_with: Option<(GrantId, bool)>,
+    ) -> Vault {
+        let tables = put_together(&core_declaration(), &[notes(), mail()])
+            .expect("the test build puts together");
         let (store, mut write) = Store::open_in_memory();
         write.set_kinds(&tables.kinds).expect("the kinds are set");
-        let stamp = Stamp { who: id("ann"), when: Moment(10), basis: id("receipt"), machine: id("this machine") };
+        let stamp = Stamp {
+            who: id("ann"),
+            when: Moment(10),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
         let mut apply = |b: Batch| {
-            write.apply(Change::from_batch(b, &stamp)).expect("the test batch applies");
+            write
+                .apply(Change::from_batch(b, &stamp))
+                .expect("the test batch applies");
         };
         apply(core_setting::first_commit(&tables.keys));
         for (key, place, value) in settings {
-            apply(core_setting::set(&store.snapshot(), &tables.keys, key, place.clone(), value.clone()).expect("the Setting is set"));
+            apply(
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    key,
+                    place.clone(),
+                    value.clone(),
+                )
+                .expect("the Setting is set"),
+            );
         }
         for decl in [notes(), mail()] {
-            let (_, batch) = core_pack::install(&store.snapshot(), &decl, world("a")).expect("the pack is installed");
+            let (_, batch) = core_pack::install(&store.snapshot(), &decl, world("a"))
+                .expect("the pack is installed");
             apply(match came_with {
-                Some((grant, _)) if decl.name == n("notes") => core_pack::grant_came_with(batch, &decl.name, decl.content_hash(), grant.0),
+                Some((grant, _)) if decl.name == n("notes") => {
+                    core_pack::grant_came_with(batch, &decl.name, decl.content_hash(), grant.0)
+                }
                 _ => batch,
             });
         }
         if let Some((_, true)) = came_with {
-            apply(core_pack::lift_hold(&store.snapshot(), &n("notes"), world("a")).expect("the hold is lifted"));
+            apply(
+                core_pack::lift_hold(&store.snapshot(), &n("notes"), world("a"))
+                    .expect("the hold is lifted"),
+            );
         }
-        let memo = tables.kinds.get(&n("notes.memo")).expect("the memo kind is declared").clone();
-        let cx = WriteContext { writer: Writer { id: id("ann"), class: WriterClass::Human }, at: Moment(10) };
+        let memo = tables
+            .kinds
+            .get(&n("notes.memo"))
+            .expect("the memo kind is declared")
+            .clone();
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("ann"),
+                class: WriterClass::Human,
+            },
+            at: Moment(10),
+        };
         let mut memo_at = |place: Place, origin: &[u8], written_from: Vec<RowKey>| {
-            let new = NewRecord { place, text: "a memo".into(), fields: BTreeMap::new(), source: Source::UserStated, level: level::PRIVATE, written_from, origin: origin.to_vec() };
-            let (rid, batch) = core_memory::put_record(&store.snapshot(), &memo, &cx, new).expect("the memo is put");
+            let new = NewRecord {
+                place,
+                text: "a memo".into(),
+                fields: BTreeMap::new(),
+                source: Source::UserStated,
+                level: level::PRIVATE,
+                written_from,
+                origin: origin.to_vec(),
+            };
+            let (rid, batch) = core_memory::put_record(&store.snapshot(), &memo, &cx, new)
+                .expect("the memo is put");
             apply(batch);
             RowKey::by_id(core_rows::memory::TABLE_RECORD, rid.0)
         };
         let memo_a = memo_at(world("a"), b"memo a", Vec::new());
-        let not_held = RowKey::by_id(core_rows::memory::TABLE_RECORD, id("a record this copy does not hold"));
-        let memo_b = memo_at(world("b"), b"memo b", if source_not_held { vec![not_held] } else { Vec::new() });
+        let not_held = RowKey::by_id(
+            core_rows::memory::TABLE_RECORD,
+            id("a record this copy does not hold"),
+        );
+        let memo_b = memo_at(
+            world("b"),
+            b"memo b",
+            if source_not_held {
+                vec![not_held]
+            } else {
+                Vec::new()
+            },
+        );
         let note = RowKey::new(n("notes.note"), b"n1".to_vec());
         let message = RowKey::new(n("mail.message"), b"m1".to_vec());
-        apply(Batch::new().put(Draft::of(note.clone(), n("notes.note"), world("a"), &"a note".to_string())));
-        apply(Batch::new().put(Draft::of(message.clone(), n("mail.message"), world("a"), &"a message".to_string())));
+        apply(Batch::new().put(Draft::of(
+            note.clone(),
+            n("notes.note"),
+            world("a"),
+            &"a note".to_string(),
+        )));
+        apply(Batch::new().put(Draft::of(
+            message.clone(),
+            n("mail.message"),
+            world("a"),
+            &"a message".to_string(),
+        )));
         let mut rows = BTreeMap::new();
         for d in tables.verbs.iter() {
-            rows.insert(d.name.clone(), VerbRow { entry: d.what.clone(), owner: d.owner.clone(), body: VerbBody::NotHere });
+            rows.insert(
+                d.name.clone(),
+                VerbRow {
+                    entry: d.what.clone(),
+                    owner: d.owner.clone(),
+                    body: VerbBody::NotHere,
+                },
+            );
         }
-        Vault { store, tables: Arc::new(tables), verbs: Arc::new(VerbTable { rows, ..VerbTable::default() }), memo_a, memo_b, note, message }
+        Vault {
+            store,
+            tables: Arc::new(tables),
+            verbs: Arc::new(VerbTable {
+                rows,
+                ..VerbTable::default()
+            }),
+            memo_a,
+            memo_b,
+            note,
+            message,
+        }
     }
 
     fn read_state(v: &Vault, p: &People, machines: MachinePart, joined: bool) -> ReadState {
@@ -2649,14 +3978,22 @@ mod tests {
             folded,
             tables: v.tables.clone(),
             verbs: v.verbs.clone(),
-            copy: CopyState { storage: id("copy"), joined },
+            copy: CopyState {
+                storage: id("copy"),
+                joined,
+            },
             machine: id("this machine"),
             times: at(),
         }
     }
 
     fn challenge() -> Challenge {
-        Challenge { vault: None, machine: id("this machine"), nonce: [3; 32], at: Moment(100) }
+        Challenge {
+            vault: None,
+            machine: id("this machine"),
+            nonce: [3; 32],
+            at: Moment(100),
+        }
     }
 
     fn request(p: &People, caller: &str, verb: &'static str, frame: ActInput) -> CallReq {
@@ -2689,20 +4026,55 @@ mod tests {
         use core_decls::grant::roles;
         let v = vault();
         let mut p = People::new(&["ann", "bob", "cy", "dee", "eve"], &["scribe"]);
-        let (ann, bob, cy, dee, scribe) = (p.holder("ann"), p.holder("bob"), p.holder("cy"), p.holder("dee"), p.holder("scribe"));
+        let (ann, bob, cy, dee, scribe) = (
+            p.holder("ann"),
+            p.holder("bob"),
+            p.holder("cy"),
+            p.holder("dee"),
+            p.holder("scribe"),
+        );
         let mut role = |to: Holder, role: Name, reach: Reach| {
-            let g = Give { holder: to, role: Some(role), powers: BTreeSet::new(), reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
-            p.fold("ann", act_kinds::GIVE, payload(&g)).expect("the Owner gives a role");
+            let g = Give {
+                holder: to,
+                role: Some(role),
+                powers: BTreeSet::new(),
+                reach,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            p.fold("ann", act_kinds::GIVE, payload(&g))
+                .expect("the Owner gives a role");
         };
         role(bob, roles::ADMIN, Reach::Vault);
         role(cy, roles::MEMBER, Reach::At(world("a")));
         role(dee, roles::DEPUTY, Reach::At(world("b")));
-        p.give(scribe, &[powers::READ, n("notes.list"), n("notes.write")], Reach::At(world("a")));
-        p.give(pack_holder(&n("notes")), &[n("notes.write")], Reach::At(world("a")));
+        p.give(
+            scribe,
+            &[powers::READ, n("notes.list"), n("notes.write")],
+            Reach::At(world("a")),
+        );
+        p.give(
+            pack_holder(&n("notes")),
+            &[n("notes.write")],
+            Reach::At(world("a")),
+        );
         let read = read_state(&v, &p, MachinePart::default(), true);
-        let j = judged(&read, &request(&p, "ann", "notes.list", ActInput::default())).expect("the Owner is judged");
-        let ProvedActor::Person(proved) = j.actor.clone() else { panic!("the Owner is proved as a person") };
-        let person = |name: &str, owner_grade: bool| ProvedActor::Person(Proved { person: p.person(name), owner_grade, ..proved });
+        let j = judged(
+            &read,
+            &request(&p, "ann", "notes.list", ActInput::default()),
+        )
+        .expect("the Owner is judged");
+        let ProvedActor::Person(proved) = j.actor.clone() else {
+            panic!("the Owner is proved as a person")
+        };
+        let person = |name: &str, owner_grade: bool| {
+            ProvedActor::Person(Proved {
+                person: p.person(name),
+                owner_grade,
+                ..proved
+            })
+        };
         let actors: Vec<(&str, ProvedActor)> = vec![
             ("the Owner", person("ann", true)),
             ("the Owner, not at owner grade", person("ann", false)),
@@ -2712,11 +4084,35 @@ mod tests {
             ("a person with no Grant", person("eve", false)),
             ("an agent with named powers", person("scribe", false)),
             ("a pack under its own Grant", ProvedActor::Pack(n("notes"))),
-            ("a call carried from the Owner through the agent", ProvedActor::Carried { outer: j.call, first: ann, chain: vec![ann, scribe], owner_grade: true, sign_in_alone: false }),
+            (
+                "a call carried from the Owner through the agent",
+                ProvedActor::Carried {
+                    outer: j.call,
+                    first: ann,
+                    chain: vec![ann, scribe],
+                    owner_grade: true,
+                    sign_in_alone: false,
+                },
+            ),
         ];
-        let places = [("world a", world("a"), true), ("world b", world("b"), true), ("a project not in the vault", Place { project: Axis::One(id("no such project")), ..world("a") }, false)];
+        let places = [
+            ("world a", world("a"), true),
+            ("world b", world("b"), true),
+            (
+                "a project not in the vault",
+                Place {
+                    project: Axis::One(id("no such project")),
+                    ..world("a")
+                },
+                false,
+            ),
+        ];
         let verbs: Vec<&VerbDecl> = read.tables.verbs.iter().map(|e| &e.what.decl).collect();
-        assert!(verbs.len() > 3, "the bench declares many verbs: {}", verbs.len());
+        assert!(
+            verbs.len() > 3,
+            "the bench declares many verbs: {}",
+            verbs.len()
+        );
         let (mut yes, mut no) = (0, 0);
         for (who, actor) in &actors {
             for (where_, place, chained) in &places {
@@ -2724,22 +4120,43 @@ mod tests {
                 let judge = powers_at(&read, actor, place);
                 let listed: Vec<bool> = verbs.iter().map(|d| judge.gives(d)).collect();
                 let once = reads::take();
-                let one_by_one: Vec<bool> = verbs.iter().map(|d| judge_power(&read, d, actor, None, place).is_ok()).collect();
+                let one_by_one: Vec<bool> = verbs
+                    .iter()
+                    .map(|d| judge_power(&read, d, actor, None, place).is_ok())
+                    .collect();
                 let each = reads::take();
                 for ((d, l), o) in verbs.iter().zip(&listed).zip(&one_by_one) {
-                    assert_eq!(l, o, "{}: {who} at {where_}: the list says {l}, the one-by-one judgement {o}", d.name);
+                    assert_eq!(
+                        l, o,
+                        "{}: {who} at {where_}: the list says {l}, the one-by-one judgement {o}",
+                        d.name
+                    );
                 }
                 yes += listed.iter().filter(|g| **g).count();
                 no += listed.iter().filter(|g| !**g).count();
                 // [chain, role table, pause]: each at most once for the list; the chain always once.
-                assert!(once[0] == 1 && once[1] <= 1 && once[2] <= 1, "{who} at {where_}: the list read [chain, role table, pause] {once:?} times for {} verbs", verbs.len());
+                assert!(
+                    once[0] == 1 && once[1] <= 1 && once[2] <= 1,
+                    "{who} at {where_}: the list read [chain, role table, pause] {once:?} times for {} verbs",
+                    verbs.len()
+                );
                 if *chained {
-                    assert_eq!(once, [1, 1, 1], "{who} at {where_}: the list reads the chain, the role table in force and the pause once each");
-                    assert!(each[0] as usize >= verbs.len() && each[1] as usize >= verbs.len(), "{who} at {where_}: one by one reads them once a verb: {each:?}");
+                    assert_eq!(
+                        once,
+                        [1, 1, 1],
+                        "{who} at {where_}: the list reads the chain, the role table in force and the pause once each"
+                    );
+                    assert!(
+                        each[0] as usize >= verbs.len() && each[1] as usize >= verbs.len(),
+                        "{who} at {where_}: one by one reads them once a verb: {each:?}"
+                    );
                 }
             }
         }
-        assert!(yes > 0 && no > 0, "the bench gives some verbs and refuses others: {yes} given, {no} refused");
+        assert!(
+            yes > 0 && no > 0,
+            "the bench gives some verbs and refuses others: {yes} given, {no} refused"
+        );
     }
 
     #[test]
@@ -2748,9 +4165,18 @@ mod tests {
         let p = People::new(&["ann", "bob"], &[]);
         let read = read_state(&v, &p, MachinePart::default(), true);
         let req = request(&p, "bob", "notes.list", ActInput::default());
-        assert_eq!(word_of(judged(&read, &req)), core_grant::words::MISSING_POWER);
+        assert_eq!(
+            word_of(judged(&read, &req)),
+            core_grant::words::MISSING_POWER
+        );
         // The Owner holds every power by structure.
-        assert!(judged(&read, &request(&p, "ann", "notes.list", ActInput::default())).is_ok());
+        assert!(
+            judged(
+                &read,
+                &request(&p, "ann", "notes.list", ActInput::default())
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2760,14 +4186,26 @@ mod tests {
         let bob = p.holder("bob");
         let grant = p.give(bob, &[n("notes.write")], Reach::At(world("a")));
         let first = read_state(&v, &p, MachinePart::default(), true);
-        let j = judged(&first, &request(&p, "bob", "notes.write", ActInput::default())).expect("bob holds the power at the call");
+        let j = judged(
+            &first,
+            &request(&p, "bob", "notes.write", ActInput::default()),
+        )
+        .expect("bob holds the power at the call");
         assert_eq!(j.under(), vec![grant.0]);
-        assert!(judge_again(&first, &j).is_ok(), "nothing changed: the power is still live");
+        assert!(
+            judge_again(&first, &j).is_ok(),
+            "nothing changed: the power is still live"
+        );
         p.take_back("ann", grant);
         let newer = read_state(&v, &p, MachinePart::default(), true);
         let r = judge_again(&newer, &j);
         assert_eq!(word_of(r.clone()), crate::words::POWER_ENDED);
-        assert!(r.unwrap_err().why.contains(core_grant::words::MISSING_POWER.as_str()), "Grant's own word is kept in the reason");
+        assert!(
+            r.unwrap_err()
+                .why
+                .contains(core_grant::words::MISSING_POWER.as_str()),
+            "Grant's own word is kept in the reason"
+        );
     }
 
     /// Row checkin-reversible-work-never-asks: an agent let in with its powers by name (no role, no mode row) is asked
@@ -2780,16 +4218,30 @@ mod tests {
         let v = vault();
         let mut p = People::new(&["ann"], &["scribe"]);
         let scribe = p.holder("scribe");
-        p.give(scribe, &[n("notes.write"), n("notes.look_up")], Reach::At(world("a")));
+        p.give(
+            scribe,
+            &[n("notes.write"), n("notes.look_up")],
+            Reach::At(world("a")),
+        );
         let read = read_state(&v, &p, MachinePart::default(), true);
         let look_up = request(&p, "scribe", "notes.look_up", ActInput::default());
-        let look_up = judged(&read, &look_up).expect("the agent holds the power").wait;
-        assert!(matches!(look_up, Waits::Ask { .. }), "its pack guards the effect: {look_up:?}");
+        let look_up = judged(&read, &look_up)
+            .expect("the agent holds the power")
+            .wait;
+        assert!(
+            matches!(look_up, Waits::Ask { .. }),
+            "its pack guards the effect: {look_up:?}"
+        );
         let req = request(&p, "scribe", "notes.write", ActInput::default());
         let j = judged(&read, &req).expect("the agent holds the power");
-        let go = Waits::Go(GoBasis::NeverAsk { bypassed_by: vec![] });
+        let go = Waits::Go(GoBasis::NeverAsk {
+            bypassed_by: vec![],
+        });
         assert_eq!(j.wait, go, "and is asked nothing");
-        for actor in [ProvedActor::Machine(MachineId(id("a machine"))), ProvedActor::Pack(n("mail"))] {
+        for actor in [
+            ProvedActor::Machine(MachineId(id("a machine"))),
+            ProvedActor::Pack(n("mail")),
+        ] {
             let facts = wait_facts(&read, j.call, &j.verb, &req.input, &actor, &j.power);
             let waits = does_it_wait(&read, &facts, &j.power, None).expect("Check-in decides");
             let Waits::Ask { plan, ladder } = waits else {
@@ -2798,7 +4250,11 @@ mod tests {
             let asks = (core_checkin::AskTo::Ladder, Mode::AlwaysAsk);
             assert_eq!((plan.to, plan.mode), asks, "{actor:?}");
             let asked: Vec<_> = ladder.rungs.iter().map(|r| r.people.clone()).collect();
-            assert_eq!(asked, vec![vec![p.person("ann")]], "the Owner alone, at once: {actor:?}");
+            assert_eq!(
+                asked,
+                vec![vec![p.person("ann")]],
+                "the Owner alone, at once: {actor:?}"
+            );
         }
     }
 
@@ -2811,15 +4267,43 @@ mod tests {
     fn the_undo_send_window_of_a_send_is_read_for_the_person_the_act_is_for() {
         let p = People::new(&["ann", "bob"], &[]);
         let (ann, bob) = (p.holder("ann"), p.holder("bob"));
-        let v = vault_placed(&[(core_setting::KEY_UNDO_SEND_WINDOW_MS, core_setting::SettingPlace::Person(bob.id), Value::Int(10_000))], false);
+        let v = vault_placed(
+            &[(
+                core_setting::KEY_UNDO_SEND_WINDOW_MS,
+                core_setting::SettingPlace::Person(bob.id),
+                Value::Int(10_000),
+            )],
+            false,
+        );
         let read = read_state(&v, &p, MachinePart::default(), true);
         // The Owner posts: for nobody else her own window, which is off; for bob his, which holds a time.
         let req = request(&p, "ann", "notes.post", ActInput::default());
         let j = judged(&read, &req).expect("the Owner is judged");
-        let undo_for = |for_whom| wait_facts_reaching(&read, j.call, &j.verb, &req.input, &j.actor, &j.power, &BTreeSet::new(), for_whom).act.undo;
-        assert_eq!(undo_for(None), core_checkin::Undo::OneWay, "the actor's own window is off");
+        let undo_for = |for_whom| {
+            wait_facts_reaching(
+                &read,
+                j.call,
+                &j.verb,
+                &req.input,
+                &j.actor,
+                &j.power,
+                &BTreeSet::new(),
+                for_whom,
+            )
+            .act
+            .undo
+        };
+        assert_eq!(
+            undo_for(None),
+            core_checkin::Undo::OneWay,
+            "the actor's own window is off"
+        );
         assert_eq!(undo_for(Some(ann)), core_checkin::Undo::OneWay);
-        assert_eq!(undo_for(Some(bob)), core_checkin::Undo::OneWayOnceSent, "the window of the person the send is for");
+        assert_eq!(
+            undo_for(Some(bob)),
+            core_checkin::Undo::OneWayOnceSent,
+            "the window of the person the send is for"
+        );
     }
 
     #[test]
@@ -2829,21 +4313,60 @@ mod tests {
         let bob = p.holder("bob");
         p.give(bob, &[powers::READ, n("notes.list")], Reach::At(world("a")));
         let read = read_state(&v, &p, MachinePart::default(), true);
-        let j = judged(&read, &request(&p, "bob", "notes.list", ActInput::default())).expect("bob may list");
+        let j = judged(
+            &read,
+            &request(&p, "bob", "notes.list", ActInput::default()),
+        )
+        .expect("bob may list");
         let view = j.view(&read);
         let records = view.scan(&core_rows::memory::TABLE_RECORD, b"");
         assert_eq!(records.len(), 1, "only the memo of world a");
-        assert_eq!(core_memory::count_rows(&view, &ScopeValue { reader: bob.id, at: Moment(100), sights: vec![Sight { place: world("b"), window: Window::ALWAYS, floor: u8::MAX }] }, &core_rows::memory::TABLE_RECORD, &core_rows::memory::Filter::default()), 0, "a count through the view never meets the withheld row");
+        assert_eq!(
+            core_memory::count_rows(
+                &view,
+                &ScopeValue {
+                    reader: bob.id,
+                    at: Moment(100),
+                    sights: vec![Sight {
+                        place: world("b"),
+                        window: Window::ALWAYS,
+                        floor: u8::MAX
+                    }]
+                },
+                &core_rows::memory::TABLE_RECORD,
+                &core_rows::memory::Filter::default()
+            ),
+            0,
+            "a count through the view never meets the withheld row"
+        );
         let cut = view.scan_range(&core_rows::memory::TABLE_RECORD, b"", None, 1);
         assert_eq!(cut.len(), 1);
-        assert_eq!(RowKey::new(core_rows::memory::TABLE_RECORD, cut[0].0.clone()), v.memo_a, "narrowed before the cut");
+        assert_eq!(
+            RowKey::new(core_rows::memory::TABLE_RECORD, cut[0].0.clone()),
+            v.memo_a,
+            "narrowed before the cut"
+        );
         assert!(view.get(&v.memo_b).is_none());
-        assert!(view.get(&v.note).is_some(), "the pack's own plain table is given to its body");
-        assert!(view.get(&v.message).is_none(), "another pack's table is not given");
-        assert!(view.get(&core_setting::default_row_key(&KEY_ROLE_TABLE)).is_none(), "the core's own tables are not given to a pack's body");
+        assert!(
+            view.get(&v.note).is_some(),
+            "the pack's own plain table is given to its body"
+        );
+        assert!(
+            view.get(&v.message).is_none(),
+            "another pack's table is not given"
+        );
+        assert!(
+            view.get(&core_setting::default_row_key(&KEY_ROLE_TABLE))
+                .is_none(),
+            "the core's own tables are not given to a pack's body"
+        );
         let served: Vec<RowKey> = view.served().into_iter().map(|s| s.key).collect();
         let expected: BTreeSet<RowKey> = [v.memo_a.clone(), v.note.clone()].into_iter().collect();
-        assert_eq!(served, expected.into_iter().collect::<Vec<_>>(), "served: the memo of world a and the note, in key order");
+        assert_eq!(
+            served,
+            expected.into_iter().collect::<Vec<_>>(),
+            "served: the memo of world a and the note, in key order"
+        );
     }
 
     /// Need VIEWS-N5: a range is read in windows. The promise: the cut at one row passes the withheld memo of world b,
@@ -2852,17 +4375,41 @@ mod tests {
     #[test]
     fn a_range_read_in_windows_passes_a_withheld_row_and_gives_the_next_one() {
         let v = vault();
-        assert!(v.memo_b.key < v.memo_a.key, "the withheld memo sorts first, so the first window holds only it");
+        assert!(
+            v.memo_b.key < v.memo_a.key,
+            "the withheld memo sorts first, so the first window holds only it"
+        );
         let mut p = People::new(&["ann", "bob"], &[]);
         let bob = p.holder("bob");
         p.give(bob, &[powers::READ, n("notes.list")], Reach::At(world("a")));
         let read = read_state(&v, &p, MachinePart::default(), true);
-        let view = judged(&read, &request(&p, "bob", "notes.list", ActInput::default())).expect("bob may list").view(&read);
+        let view = judged(
+            &read,
+            &request(&p, "bob", "notes.list", ActInput::default()),
+        )
+        .expect("bob may list")
+        .view(&read);
         let table = &core_rows::memory::TABLE_RECORD;
-        let keys = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| rows.into_iter().map(|(k, _)| RowKey::new(table.clone(), k)).collect::<Vec<_>>();
-        assert_eq!(keys(view.scan_range(table, b"", None, 1)), vec![v.memo_a.clone()], "the cut at one");
-        assert_eq!(keys(view.scan_range(table, b"", None, 5)), vec![v.memo_a.clone()], "the range ends");
-        assert!(view.scan_range(table, &[v.memo_a.key.as_slice(), &[0]].concat(), None, 1).is_empty(), "after it");
+        let keys = |rows: Vec<(Vec<u8>, core_rows::store::Row)>| {
+            rows.into_iter()
+                .map(|(k, _)| RowKey::new(table.clone(), k))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            keys(view.scan_range(table, b"", None, 1)),
+            vec![v.memo_a.clone()],
+            "the cut at one"
+        );
+        assert_eq!(
+            keys(view.scan_range(table, b"", None, 5)),
+            vec![v.memo_a.clone()],
+            "the range ends"
+        );
+        assert!(
+            view.scan_range(table, &[v.memo_a.key.as_slice(), &[0]].concat(), None, 1)
+                .is_empty(),
+            "after it"
+        );
     }
 
     /// A promise (card T13): a pack's own Grant is bound to the content hash it came with. While that hash is a
@@ -2873,21 +4420,50 @@ mod tests {
     #[test]
     fn t13_a_packs_grant_that_came_with_an_install_counts_only_while_its_hash_is_in_force() {
         let mut p = People::new(&["ann"], &[]);
-        let grant = p.give(pack_holder(&n("notes")), &[n("notes.write")], Reach::At(world("a")));
-        let job = Origin::Job { pack: n("notes"), job: n("notes.sweep"), work: id("work") };
+        let grant = p.give(
+            pack_holder(&n("notes")),
+            &[n("notes.write")],
+            Reach::At(world("a")),
+        );
+        let job = Origin::Job {
+            pack: n("notes"),
+            job: n("notes.sweep"),
+            work: id("work"),
+        };
         let req = request(&p, "ann", "notes.write", ActInput::default());
-        let judged_in = |v: &Vault| judge_call(&read_state(v, &p, MachinePart::default(), true), &req, &job, &challenge(), None, None, &[]);
+        let judged_in = |v: &Vault| {
+            judge_call(
+                &read_state(v, &p, MachinePart::default(), true),
+                &req,
+                &job,
+                &challenge(),
+                None,
+                None,
+                &[],
+            )
+        };
         let candidate = vault_built(&[], false, Some((grant, false)));
-        assert_eq!(word_of(judged_in(&candidate)), core_grant::words::MISSING_POWER, "a candidate's Grant is inert");
+        assert_eq!(
+            word_of(judged_in(&candidate)),
+            core_grant::words::MISSING_POWER,
+            "a candidate's Grant is inert"
+        );
         let in_force = vault_built(&[], false, Some((grant, true)));
-        let j = judged_in(&in_force).expect("the Grant counts while the hash it came with is in force");
+        let j =
+            judged_in(&in_force).expect("the Grant counts while the hash it came with is in force");
         assert_eq!(j.under(), vec![grant.0]);
         judged_in(&vault()).expect("a Grant the row does not record counts");
         // At the write as at the call: judged again on a state where that hash is not in force, the act's power is not live.
         // (The two states are two stores: the judgement is handed as one made at their start, so neither reads as older.)
         let j = Judged { seq: 0, ..j };
         let again = |v: &Vault| judge_again(&read_state(v, &p, MachinePart::default(), true), &j);
-        assert_eq!(again(&in_force).expect("on the state it was judged on the power is live").under.len(), 1);
+        assert_eq!(
+            again(&in_force)
+                .expect("on the state it was judged on the power is live")
+                .under
+                .len(),
+            1
+        );
         let ended = again(&candidate).expect_err("the Grant no longer counts");
         assert_eq!(ended.word, crate::words::POWER_ENDED);
         assert!(ended.why.contains("content hash"), "{}", ended.why);
@@ -2903,27 +4479,69 @@ mod tests {
         let reached: BTreeSet<Name> = [guard.name()].into_iter().collect();
         let mut p = People::new(&["ann", "bob", "cy"], &[]);
         let (ann, bob, cy) = (p.holder("ann"), p.holder("bob"), p.holder("cy"));
-        p.give(bob, &[n("notes.write"), core_grant::judge::setting_key_power(&key).expect("the key is named by a power")], Reach::Vault);
+        p.give(
+            bob,
+            &[
+                n("notes.write"),
+                core_grant::judge::setting_key_power(&key).expect("the key is named by a power"),
+            ],
+            Reach::Vault,
+        );
         p.give(cy, &[n("notes.write")], Reach::Vault);
         let waits = |v: &Vault, caller: &'static str| {
             let read = read_state(v, &p, MachinePart::default(), true);
             let req = request(&p, caller, "notes.write", ActInput::default());
             let j = judged(&read, &req).expect("the caller holds the power");
             // The Owner's proof is of owner grade here (the bench's keys are not); nobody else's is.
-            let ProvedActor::Person(proved) = j.actor.clone() else { panic!("a person is proved") };
-            let actor = ProvedActor::Person(Proved { owner_grade: caller == "ann", ..proved });
-            let facts = wait_facts_reaching(&read, j.call, &j.verb, &req.input, &actor, &j.power, &reached, None);
+            let ProvedActor::Person(proved) = j.actor.clone() else {
+                panic!("a person is proved")
+            };
+            let actor = ProvedActor::Person(Proved {
+                owner_grade: caller == "ann",
+                ..proved
+            });
+            let facts = wait_facts_reaching(
+                &read, j.call, &j.verb, &req.input, &actor, &j.power, &reached, None,
+            );
             does_it_wait(&read, &facts, &j.power, None).expect("Check-in decides")
         };
         let on = vault();
-        let Waits::Ask { plan, ladder } = waits(&on, "ann") else { panic!("the Owner's own guarded act is held") };
-        assert_eq!(plan.to, core_checkin::AskTo::OwnProof(PersonId(ann.id)), "for her one confirm on her own proof");
-        assert_eq!(ladder.rungs.iter().map(|r| r.people.clone()).collect::<Vec<_>>(), vec![vec![PersonId(ann.id)]], "one rung, the actor");
-        assert_eq!(waits(&on, "bob"), Waits::Go(GoBasis::GuardGranted(vec![guard])), "a Grant of the Owner's names the guard for bob");
-        assert!(matches!(waits(&on, "cy"), Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Ladder), "no Grant names it for cy: an ask to the ladder");
+        let Waits::Ask { plan, ladder } = waits(&on, "ann") else {
+            panic!("the Owner's own guarded act is held")
+        };
+        assert_eq!(
+            plan.to,
+            core_checkin::AskTo::OwnProof(PersonId(ann.id)),
+            "for her one confirm on her own proof"
+        );
+        assert_eq!(
+            ladder
+                .rungs
+                .iter()
+                .map(|r| r.people.clone())
+                .collect::<Vec<_>>(),
+            vec![vec![PersonId(ann.id)]],
+            "one rung, the actor"
+        );
+        assert_eq!(
+            waits(&on, "bob"),
+            Waits::Go(GoBasis::GuardGranted(vec![guard])),
+            "a Grant of the Owner's names the guard for bob"
+        );
+        assert!(
+            matches!(waits(&on, "cy"), Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Ladder),
+            "no Grant names it for cy: an ask to the ladder"
+        );
         let off = vault_with(&[(key, Value::Bool(false))], false);
-        assert_eq!(waits(&off, "ann"), Waits::Go(GoBasis::GuardOff(vec![guard])), "switched off: the Owner's own act goes");
-        assert!(matches!(waits(&off, "cy"), Waits::Ask { .. }), "the Owner's switch speaks for the Owner's own act only");
+        assert_eq!(
+            waits(&off, "ann"),
+            Waits::Go(GoBasis::GuardOff(vec![guard])),
+            "switched off: the Owner's own act goes"
+        );
+        assert!(
+            matches!(waits(&off, "cy"), Waits::Ask { .. }),
+            "the Owner's switch speaks for the Owner's own act only"
+        );
     }
 
     /// A door (the owner's ruling of 1 Dec 2026, card T10: "a risky Setting is changed by the Owner, or under a Grant
@@ -2931,34 +4549,84 @@ mod tests {
     /// Owner. An act for a holder with no such Grant is refused, whichever of the two is the caller; an Owner on the
     /// way names nothing and takes nothing away.
     #[test]
-    fn t10_a_risky_key_is_changed_under_the_owners_grant_only_when_it_names_the_key_for_every_holder_on_the_way() {
-        let key = GuardedEffect::KeysOrRecoveryChange.switch_key().expect("the guard has a switch");
+    fn t10_a_risky_key_is_changed_under_the_owners_grant_only_when_it_names_the_key_for_every_holder_on_the_way()
+     {
+        let key = GuardedEffect::KeysOrRecoveryChange
+            .switch_key()
+            .expect("the guard has a switch");
         let mut p = People::new(&["ann", "bob", "cy"], &[]);
         let (ann, bob, cy) = (p.holder("ann"), p.holder("bob"), p.holder("cy"));
-        let named = p.give(bob, &[n("notes.write"), core_grant::judge::setting_key_power(&key).expect("the key is named by a power")], Reach::Vault);
+        let named = p.give(
+            bob,
+            &[
+                n("notes.write"),
+                core_grant::judge::setting_key_power(&key).expect("the key is named by a power"),
+            ],
+            Reach::Vault,
+        );
         p.give(cy, &[n("notes.write")], Reach::Vault);
         let v = vault();
         let read = read_state(&v, &p, MachinePart::default(), true);
         let change = |caller: &'static str, for_whom: Option<Holder>| {
-            let req = CallReq { for_whom, ..request(&p, caller, "notes.write", ActInput::default()) };
+            let req = CallReq {
+                for_whom,
+                ..request(&p, caller, "notes.write", ActInput::default())
+            };
             let j = judged(&read, &req).expect("every holder on the way holds the verb's power");
             may_change_key(&read, &j.actor, &j.power, &key)
         };
         let under_the_grant = Ok(core_setting::MayChange::UnderOwnerGrant(named.0));
-        assert_eq!(change("bob", None), under_the_grant, "the Owner's Grant names the key for bob");
-        assert_eq!(word_of(change("bob", Some(cy))), core_setting::words::RISKY_NEEDS_OWNER, "no Grant names it for cy, whom the act is for");
-        assert_eq!(word_of(change("cy", Some(bob))), core_setting::words::RISKY_NEEDS_OWNER, "nor for cy as the caller");
-        assert_eq!(change("bob", Some(ann)), under_the_grant, "an Owner on the way takes nothing away");
+        assert_eq!(
+            change("bob", None),
+            under_the_grant,
+            "the Owner's Grant names the key for bob"
+        );
+        assert_eq!(
+            word_of(change("bob", Some(cy))),
+            core_setting::words::RISKY_NEEDS_OWNER,
+            "no Grant names it for cy, whom the act is for"
+        );
+        assert_eq!(
+            word_of(change("cy", Some(bob))),
+            core_setting::words::RISKY_NEEDS_OWNER,
+            "nor for cy as the caller"
+        );
+        assert_eq!(
+            change("bob", Some(ann)),
+            under_the_grant,
+            "an Owner on the way takes nothing away"
+        );
         // An Owner by role proved by a key BELOW owner grade acts as any other person: named beside a holder whose
         // Grant names the key, the Owner is still judged, and no Grant names the key for the Owner.
         let weak_owner = |for_whom: Option<Holder>| {
-            let req = CallReq { for_whom, ..request(&p, "ann", "notes.write", ActInput::default()) };
+            let req = CallReq {
+                for_whom,
+                ..request(&p, "ann", "notes.write", ActInput::default())
+            };
             let j = judged(&read, &req).expect("the Owner holds the verb's power");
-            let ProvedActor::Person(proved) = j.actor.clone() else { panic!("a person calls") };
-            may_change_key(&read, &ProvedActor::Person(Proved { owner_grade: false, ..proved }), &j.power, &key)
+            let ProvedActor::Person(proved) = j.actor.clone() else {
+                panic!("a person calls")
+            };
+            may_change_key(
+                &read,
+                &ProvedActor::Person(Proved {
+                    owner_grade: false,
+                    ..proved
+                }),
+                &j.power,
+                &key,
+            )
         };
-        assert_eq!(word_of(weak_owner(Some(bob))), core_setting::words::RISKY_NEEDS_OWNER, "not on the Grant of the holder the act is for");
-        assert_eq!(word_of(weak_owner(None)), core_setting::words::RISKY_NEEDS_OWNER, "nor alone");
+        assert_eq!(
+            word_of(weak_owner(Some(bob))),
+            core_setting::words::RISKY_NEEDS_OWNER,
+            "not on the Grant of the holder the act is for"
+        );
+        assert_eq!(
+            word_of(weak_owner(None)),
+            core_setting::words::RISKY_NEEDS_OWNER,
+            "nor alone"
+        );
     }
 
     /// A promise (Line's payer rule through Check-in's ladder): when the pending hold of an act is on another payer's
@@ -2976,19 +4644,44 @@ mod tests {
         let req = request(&p, "ann", "notes.write", ActInput::default());
         let j = judged(&read, &req).expect("the Owner is judged");
         let facts = wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power);
-        assert!(matches!(does_it_wait_paying(&read, &facts, &j.power, None, None), Ok(Waits::Go(_))));
-        let Ok(Waits::Ask { plan, ladder }) = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer)) else { panic!("the act waits for the payer") };
+        assert!(matches!(
+            does_it_wait_paying(&read, &facts, &j.power, None, None),
+            Ok(Waits::Go(_))
+        ));
+        let Ok(Waits::Ask { plan, ladder }) =
+            does_it_wait_paying(&read, &facts, &j.power, None, Some(payer))
+        else {
+            panic!("the act waits for the payer")
+        };
         assert_eq!(plan.to, core_checkin::AskTo::Payer(payer));
-        assert_eq!(ladder.rungs.iter().map(|r| r.people.clone()).collect::<Vec<_>>(), vec![vec![payer]], "one rung, the payer");
+        assert_eq!(
+            ladder
+                .rungs
+                .iter()
+                .map(|r| r.people.clone())
+                .collect::<Vec<_>>(),
+            vec![vec![payer]],
+            "one rung, the payer"
+        );
         // Bob's send asks the ladder (his Grant names no role); the payer's rung comes first.
         let req = request(&p, "bob", "notes.send", ActInput::default());
         let j = judged(&read, &req).expect("bob is judged");
         let facts = wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power);
         let waits = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer));
-        let Ok(Waits::Ask { plan, ladder }) = waits else { panic!("bob's send asks") };
+        let Ok(Waits::Ask { plan, ladder }) = waits else {
+            panic!("bob's send asks")
+        };
         assert_eq!(plan.to, core_checkin::AskTo::Ladder);
-        assert_eq!(ladder.rungs.first().map(|r| r.people.clone()), Some(vec![payer]), "the payer's own answer is the first rung");
-        assert!(ladder.rungs.len() > 1, "the ladder of the act follows: {:?}", ladder.rungs);
+        assert_eq!(
+            ladder.rungs.first().map(|r| r.people.clone()),
+            Some(vec![payer]),
+            "the payer's own answer is the first rung"
+        );
+        assert!(
+            ladder.rungs.len() > 1,
+            "the ladder of the act follows: {:?}",
+            ladder.rungs
+        );
     }
 
     /// A promise (card T13): the one context a body is called with carries its reader's scope, made from proved
@@ -3002,12 +4695,32 @@ mod tests {
         p.give(bob, &[powers::READ, n("notes.list")], Reach::At(world("a")));
         let read = read_state(&v, &p, MachinePart::default(), true);
         let frame = ActInput::default();
-        let of_owner = judged(&read, &request(&p, "ann", "notes.list", frame.clone())).expect("the Owner may list").context();
-        let of_bob = judged(&read, &request(&p, "bob", "notes.list", frame)).expect("bob may list").context();
+        let of_owner = judged(&read, &request(&p, "ann", "notes.list", frame.clone()))
+            .expect("the Owner may list")
+            .context();
+        let of_bob = judged(&read, &request(&p, "bob", "notes.list", frame))
+            .expect("bob may list")
+            .context();
         assert_eq!(of_owner.place, of_bob.place, "the same place of the act");
-        assert_eq!(of_owner.scope.sights.iter().map(|s| (s.place, s.floor)).collect::<Vec<_>>(), vec![(world("a"), level::SEALED)]);
+        assert_eq!(
+            of_owner
+                .scope
+                .sights
+                .iter()
+                .map(|s| (s.place, s.floor))
+                .collect::<Vec<_>>(),
+            vec![(world("a"), level::SEALED)]
+        );
         assert_eq!(of_bob.scope.reader, bob.id);
-        assert_eq!(of_bob.scope.sights.iter().map(|s| (s.place, s.floor)).collect::<Vec<_>>(), vec![(world("a"), level::RESTRICTED)]);
+        assert_eq!(
+            of_bob
+                .scope
+                .sights
+                .iter()
+                .map(|s| (s.place, s.floor))
+                .collect::<Vec<_>>(),
+            vec![(world("a"), level::RESTRICTED)]
+        );
     }
 
     #[test]
@@ -3015,14 +4728,28 @@ mod tests {
         let v = vault();
         let p = People::new(&["ann"], &[]);
         let read = read_state(&v, &p, MachinePart::default(), true);
-        let j = judged(&read, &request(&p, "ann", "notes.list", ActInput::default())).expect("the Owner may list");
+        let j = judged(
+            &read,
+            &request(&p, "ann", "notes.list", ActInput::default()),
+        )
+        .expect("the Owner may list");
         assert!(matches!(j.readers[0], Reader::Everything { .. }));
         let view = j.view(&read);
         assert_eq!(view.scan(&core_rows::memory::TABLE_RECORD, b"").len(), 2);
-        assert!(view.get(&v.message).is_none(), "the Owner's pack body still reads no other pack's table");
+        assert!(
+            view.get(&v.message).is_none(),
+            "the Owner's pack body still reads no other pack's table"
+        );
         let core = NarrowedView::new(&read, BodyOf::Core, j.readers[0].clone(), Vec::new());
-        assert!(core.get(&v.message).is_some(), "a core body reads every pack's table");
-        assert!(core.get(&core_setting::default_row_key(&KEY_ROLE_TABLE)).is_some(), "and the core's own tables");
+        assert!(
+            core.get(&v.message).is_some(),
+            "a core body reads every pack's table"
+        );
+        assert!(
+            core.get(&core_setting::default_row_key(&KEY_ROLE_TABLE))
+                .is_some(),
+            "and the core's own tables"
+        );
     }
 
     /// F07 of the batch read of M1: the reader made from a Grant that is narrowed for the read power below its reach
@@ -3035,16 +4762,36 @@ mod tests {
         let bob = p.holder("bob");
         let grant = p.give(bob, &[powers::READ], Reach::At(world("a")));
         p.give(bob, &[powers::READ], Reach::At(world("b")));
-        let narrowed = Place { project: Axis::One(id("the narrowed project")), ..world("a") };
+        let narrowed = Place {
+            project: Axis::One(id("the narrowed project")),
+            ..world("a")
+        };
         let shows = |p: &People, place: &Place| {
             let read = read_state(&v, p, MachinePart::default(), true);
-            scope_of(&read, &bob, read.folded.role_value()).value_over(&[place.world].into_iter().collect()).admits(place, Moment(10), level::PRIVATE)
+            scope_of(&read, &bob, read.folded.role_value())
+                .value_over(&[place.world].into_iter().collect())
+                .admits(place, Moment(10), level::PRIVATE)
         };
-        assert!(shows(&p, &world("a")) && shows(&p, &narrowed) && shows(&p, &world("b")), "before the narrowing the Grant shows its whole reach");
-        let narrow = core_grant::fold::Narrow { grant, at: Reach::At(narrowed), removes: [powers::READ].into_iter().collect(), lower_maxima: BTreeMap::new() };
-        p.fold("ann", act_kinds::NARROW, payload(&narrow)).expect("the Owner narrows the Grant she gave");
-        assert!(!shows(&p, &narrowed), "the narrowed place is not shown through the narrowed Grant");
-        assert!(shows(&p, &world("b")), "a Grant that is not narrowed still gives its sight");
+        assert!(
+            shows(&p, &world("a")) && shows(&p, &narrowed) && shows(&p, &world("b")),
+            "before the narrowing the Grant shows its whole reach"
+        );
+        let narrow = core_grant::fold::Narrow {
+            grant,
+            at: Reach::At(narrowed),
+            removes: [powers::READ].into_iter().collect(),
+            lower_maxima: BTreeMap::new(),
+        };
+        p.fold("ann", act_kinds::NARROW, payload(&narrow))
+            .expect("the Owner narrows the Grant she gave");
+        assert!(
+            !shows(&p, &narrowed),
+            "the narrowed place is not shown through the narrowed Grant"
+        );
+        assert!(
+            shows(&p, &world("b")),
+            "a Grant that is not narrowed still gives its sight"
+        );
     }
 
     #[test]
@@ -3052,16 +4799,57 @@ mod tests {
         let v = vault();
         let p = People::new(&["ann"], &[]);
         let read = read_state(&v, &p, MachinePart::default(), false);
-        assert!(judged(&read, &request(&p, "ann", "notes.list", ActInput::default())).is_ok(), "a read goes on");
-        assert!(judged(&read, &request(&p, "ann", "notes.write", ActInput::default())).is_ok(), "a write inside the Store goes on");
-        assert_eq!(word_of(judged(&read, &request(&p, "ann", "notes.send", ActInput::default()))), crate::words::COPY_NOT_JOINED);
+        assert!(
+            judged(
+                &read,
+                &request(&p, "ann", "notes.list", ActInput::default())
+            )
+            .is_ok(),
+            "a read goes on"
+        );
+        assert!(
+            judged(
+                &read,
+                &request(&p, "ann", "notes.write", ActInput::default())
+            )
+            .is_ok(),
+            "a write inside the Store goes on"
+        );
+        assert_eq!(
+            word_of(judged(
+                &read,
+                &request(&p, "ann", "notes.send", ActInput::default())
+            )),
+            crate::words::COPY_NOT_JOINED
+        );
         // A hand-over of the core's own (`secret.lend`, `secret.reveal`): no port is declared, a kept value leaves.
-        let mut hand_over = read.tables.verbs.get(&Name::new("notes.write")).expect("the bench declares the verb").decl.clone();
+        let mut hand_over = read
+            .tables
+            .verbs
+            .get(&Name::new("notes.write"))
+            .expect("the bench declares the verb")
+            .decl
+            .clone();
         hand_over.losses = vec![core_decls::setting::Loss::SecretLeaving];
-        assert_eq!(copy_may_act(&read, &hand_over).expect_err("a kept value does not leave an unjoined copy").word, crate::words::COPY_NOT_JOINED);
+        assert_eq!(
+            copy_may_act(&read, &hand_over)
+                .expect_err("a kept value does not leave an unjoined copy")
+                .word,
+            crate::words::COPY_NOT_JOINED
+        );
         let joined = read_state(&v, &p, MachinePart::default(), true);
-        assert!(copy_may_act(&joined, &hand_over).is_ok(), "once joined, the hand-over is judged");
-        assert!(judged(&joined, &request(&p, "ann", "notes.send", ActInput::default())).is_ok(), "once joined, the send is judged");
+        assert!(
+            copy_may_act(&joined, &hand_over).is_ok(),
+            "once joined, the hand-over is judged"
+        );
+        assert!(
+            judged(
+                &joined,
+                &request(&p, "ann", "notes.send", ActInput::default())
+            )
+            .is_ok(),
+            "once joined, the send is judged"
+        );
     }
 
     #[test]
@@ -3071,16 +4859,35 @@ mod tests {
         let carol = p.holder("carol");
         p.give(carol, &[powers::READ], Reach::At(world("b")));
         let read = read_state(&v, &p, MachinePart::default(), true);
-        let frame = ActInput { audience: vec![Named::Person(carol.id)], ..ActInput::default() };
-        let j = judged(&read, &request(&p, "ann", "notes.show", frame)).expect("the Owner may show");
+        let frame = ActInput {
+            audience: vec![Named::Person(carol.id)],
+            ..ActInput::default()
+        };
+        let j =
+            judged(&read, &request(&p, "ann", "notes.show", frame)).expect("the Owner may show");
         assert_eq!(j.audience.readers.len(), 1);
         let view = j.view(&read);
         let rows = view.scan(&core_rows::memory::TABLE_RECORD, b"");
-        assert_eq!(rows.len(), 1, "the Owner sees both memos; the view shows only what carol may see");
-        let bound = j.audience.bind(&view.shown(), Moment(100)).expect("what was served may be shown to carol");
+        assert_eq!(
+            rows.len(),
+            1,
+            "the Owner sees both memos; the view shows only what carol may see"
+        );
+        let bound = j
+            .audience
+            .bind(&view.shown(), Moment(100))
+            .expect("what was served may be shown to carol");
         assert_eq!(bound.readers, vec![carol.id]);
-        let wider = Shown { row: id("memo a"), place: world("a"), written: Moment(10), level: level::PRIVATE };
-        assert_eq!(word_of(j.audience.bind(&[wider], Moment(100))), core_scope::words::AUDIENCE_WIDER);
+        let wider = Shown {
+            row: id("memo a"),
+            place: world("a"),
+            written: Moment(10),
+            level: level::PRIVATE,
+        };
+        assert_eq!(
+            word_of(j.audience.bind(&[wider], Moment(100))),
+            core_scope::words::AUDIENCE_WIDER
+        );
     }
 
     /// A source that cannot be found is no band (SC26): what the view served is unproved, and it is bound for nobody,
@@ -3091,17 +4898,36 @@ mod tests {
         let p = People::new(&["ann"], &[]);
         let read = read_state(&v, &p, MachinePart::default(), true);
         let ann = p.holder("ann");
-        let frame = ActInput { audience: vec![Named::Person(ann.id)], ..ActInput::default() };
-        let j = judged(&read, &request(&p, "ann", "notes.show", frame)).expect("the Owner may show to herself");
-        let core_view = || NarrowedView::new(&read, BodyOf::Core, scope_of(&read, &ann, read.folded.role_value()), Vec::new());
+        let frame = ActInput {
+            audience: vec![Named::Person(ann.id)],
+            ..ActInput::default()
+        };
+        let j = judged(&read, &request(&p, "ann", "notes.show", frame))
+            .expect("the Owner may show to herself");
+        let core_view = || {
+            NarrowedView::new(
+                &read,
+                BodyOf::Core,
+                scope_of(&read, &ann, read.folded.role_value()),
+                Vec::new(),
+            )
+        };
         let unproved = core_view();
-        assert!(unproved.get(&v.memo_b).is_some(), "a core body is given the row written from a record that is not here");
+        assert!(
+            unproved.get(&v.memo_b).is_some(),
+            "a core body is given the row written from a record that is not here"
+        );
         assert_eq!(unproved.sources(), Sources::Unproved);
-        assert_eq!(word_of(j.audience.bind_sources(&unproved.sources(), Moment(100))), words::SOURCE_UNPROVED);
+        assert_eq!(
+            word_of(j.audience.bind_sources(&unproved.sources(), Moment(100))),
+            words::SOURCE_UNPROVED
+        );
         let proved = core_view();
         assert!(proved.get(&v.memo_a).is_some());
         assert!(matches!(proved.sources(), Sources::Proved(rows) if rows.len() == 1));
-        j.audience.bind_sources(&proved.sources(), Moment(100)).expect("the Owner is shown the row whose sources are proved");
+        j.audience
+            .bind_sources(&proved.sources(), Moment(100))
+            .expect("the Owner is shown the row whose sources are proved");
     }
 
     #[test]
@@ -3113,23 +4939,66 @@ mod tests {
         let key = ks.public(&h).expect("the machine's key");
         let mut machines = MachinePart::default();
         let mid = MachineId::of_key(&key);
-        machines.admit(MachineRecord { id: mid, key, class: MachineClass::Yours, residence: Residence(0), standing: MachineStanding::In });
+        machines.admit(MachineRecord {
+            id: mid,
+            key,
+            class: MachineClass::Yours,
+            residence: Residence(0),
+            standing: MachineStanding::In,
+        });
         let read = read_state(&v, &p, machines.clone(), true);
         let mut req = request(&p, "ann", "notes.write", ActInput::default());
-        req.presented = Presented::Key { key, signature: ks.sign(&h, core_people::proof::PURPOSE_CALLER_PROOF, &challenge().message()).expect("signs") };
-        assert_eq!(prove_actor(&read, &req, &Origin::Host, &challenge()), Ok(ProvedActor::Machine(mid)));
+        req.presented = Presented::Key {
+            key,
+            signature: ks
+                .sign(
+                    &h,
+                    core_people::proof::PURPOSE_CALLER_PROOF,
+                    &challenge().message(),
+                )
+                .expect("signs"),
+        };
+        assert_eq!(
+            prove_actor(&read, &req, &Origin::Host, &challenge()),
+            Ok(ProvedActor::Machine(mid))
+        );
         machines.remove(&mid);
         let gone = read_state(&v, &p, machines, true);
-        assert_eq!(word_of(prove_actor(&gone, &req, &Origin::Host, &challenge())), words::MACHINE_NOT_STANDING);
+        assert_eq!(
+            word_of(prove_actor(&gone, &req, &Origin::Host, &challenge())),
+            words::MACHINE_NOT_STANDING
+        );
 
-        let job = Origin::Job { pack: n("notes"), job: n("notes.sweep"), work: id("work") };
-        assert_eq!(prove_actor(&read, &req, &job, &challenge()), Ok(ProvedActor::Pack(n("notes"))));
-        let stranger = Origin::Job { pack: n("calendar"), job: n("calendar.sweep"), work: id("work") };
-        assert_eq!(word_of(prove_actor(&read, &req, &stranger, &challenge())), words::PACK_NOT_INSTALLED);
-        assert_eq!(word_of(judge_call(&read, &req, &job, &challenge(), None, None, &[])), core_grant::words::MISSING_POWER);
-        p.give(pack_holder(&n("notes")), &[n("notes.write")], Reach::At(world("a")));
+        let job = Origin::Job {
+            pack: n("notes"),
+            job: n("notes.sweep"),
+            work: id("work"),
+        };
+        assert_eq!(
+            prove_actor(&read, &req, &job, &challenge()),
+            Ok(ProvedActor::Pack(n("notes")))
+        );
+        let stranger = Origin::Job {
+            pack: n("calendar"),
+            job: n("calendar.sweep"),
+            work: id("work"),
+        };
+        assert_eq!(
+            word_of(prove_actor(&read, &req, &stranger, &challenge())),
+            words::PACK_NOT_INSTALLED
+        );
+        assert_eq!(
+            word_of(judge_call(&read, &req, &job, &challenge(), None, None, &[])),
+            core_grant::words::MISSING_POWER
+        );
+        p.give(
+            pack_holder(&n("notes")),
+            &[n("notes.write")],
+            Reach::At(world("a")),
+        );
         let granted = read_state(&v, &p, MachinePart::default(), true);
-        let j = judge_call(&granted, &req, &job, &challenge(), None, None, &[]).expect("the pack's own Grant gives it");
+        let j = judge_call(&granted, &req, &job, &challenge(), None, None, &[])
+            .expect("the pack's own Grant gives it");
         assert_eq!(j.actor.holder(), pack_holder(&n("notes")));
     }
 
@@ -3146,13 +5015,23 @@ mod tests {
         let v = vault();
         let mut p = People::new(&["ann", "parent-agent"], &["scribe"]);
         let scribe = p.holder("scribe");
-        p.give(scribe, &[powers::READ, n("notes.write"), n("notes.list")], Reach::At(world("a")));
+        p.give(
+            scribe,
+            &[powers::READ, n("notes.write"), n("notes.list")],
+            Reach::At(world("a")),
+        );
         let read = read_state(&v, &p, MachinePart::default(), true);
 
         let w_req = request(&p, "scribe", "notes.write", ActInput::default());
         let w_j = judged(&read, &w_req).expect("scribe holds notes.write");
-        let mut w_facts =
-            wait_facts(&read, w_j.call, &w_j.verb, &w_req.input, &w_j.actor, &w_j.power);
+        let mut w_facts = wait_facts(
+            &read,
+            w_j.call,
+            &w_j.verb,
+            &w_req.input,
+            &w_j.actor,
+            &w_j.power,
+        );
         assert!(matches!(
             does_it_wait(&read, &w_facts, &w_j.power, None),
             Ok(Waits::Go(_))
@@ -3179,8 +5058,14 @@ mod tests {
 
         let r_req = request(&p, "scribe", "notes.list", ActInput::default());
         let r_j = judged(&read, &r_req).expect("scribe holds notes.list");
-        let mut r_facts =
-            wait_facts(&read, r_j.call, &r_j.verb, &r_req.input, &r_j.actor, &r_j.power);
+        let mut r_facts = wait_facts(
+            &read,
+            r_j.call,
+            &r_j.verb,
+            &r_req.input,
+            &r_j.actor,
+            &r_j.power,
+        );
         r_facts.run_proposal = true;
         assert!(matches!(
             does_it_wait(&read, &r_facts, &r_j.power, None),

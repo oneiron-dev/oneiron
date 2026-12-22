@@ -17,7 +17,7 @@ use core_pack_api::{ActContext, ActInput};
 use core_people::acts::{PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{KeyClass, ProofKind as Credential, Rooting, Strength};
 use core_secret::PublicKey;
-use part_b::checkin::{ANSWER, AnswerArgs};
+use part_b::checkin::AnswerArgs;
 
 pub(super) static ROUTE: HandRoute = route(
     "checkin.answer",
@@ -39,17 +39,64 @@ pub(super) fn answer(
     facts: &CoreFacts<'_>,
     times: Times,
 ) -> Result<BodyOut, Refusal> {
-    let args: AnswerArgs = part_b::args(&ANSWER, &f.input)?;
+    let (args, grant_target) = part_b::checkin::decode_answer_args(&f.input)?;
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, args.ask) else {
         return ordinary(judged, cx, view, &f.input, facts);
     };
-    if core_checkin::ask::opening::is_opening(&ask) {
-        return crate::call::opening::answer::answer(
-            gate, read, judged, f, cx, view, facts, &args, &ask, times,
-        );
-    }
     if ask.is_handover() && read.folded.rooted {
+        if grant_target.is_some() {
+            return Err(Refusal::new(
+                core_checkin::words::FLOOR_NOT_LOOSENED,
+                "a device hand-over cannot carry a durable Grant target",
+            ));
+        }
         return handover_answer(gate, read, judged, f, cx, view, facts, &args, &ask, times);
+    }
+    settle_ask(
+        gate,
+        read,
+        judged,
+        f,
+        cx,
+        view,
+        facts,
+        &args,
+        grant_target.as_ref(),
+        &ask,
+        times,
+    )
+}
+
+/// One settlement entry for ordinary asks and missing-power asks, both settling through
+/// Check-in's single `core_checkin::answer_with`.
+#[allow(clippy::too_many_arguments)]
+fn settle_ask(
+    gate: &Gate,
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    cx: &ActContext,
+    view: &NarrowedView,
+    facts: &CoreFacts<'_>,
+    args: &AnswerArgs,
+    grant_target: Option<&core_gate_read::opening::GrantChangeTarget>,
+    ask: &AskRow,
+    times: Times,
+) -> Result<BodyOut, Refusal> {
+    if ask.is_power_ask() {
+        return crate::call::opening::answer::answer(
+            gate,
+            read,
+            judged,
+            f,
+            cx,
+            view,
+            facts,
+            args,
+            grant_target,
+            ask,
+            times,
+        );
     }
     ordinary(judged, cx, view, &f.input, facts)
 }

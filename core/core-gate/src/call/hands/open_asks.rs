@@ -13,7 +13,7 @@ pub(super) fn open_ask(
         return handover::seen(read, judged, open);
     }
     let (row, _) = core_checkin::read_ask(&read.snapshot, open.id).ok()?;
-    if core_checkin::ask::opening::is_opening(&row) {
+    if row.is_power_ask() {
         return opening::seen(read, judged, &row, open, direct);
     }
     let id = crate::types::HeldId(open.held_act);

@@ -1,31 +1,30 @@
-//! Opening-specific Owner decision for `checkin.answer` (Ruling 0015 §§2, 4).
+//! Unified missing-power decision for `checkin.answer` (both legacy `owner_open` requests and
+//! direct `held::hold_for_power` asks).
 //!
-//! Uses only the Gate's verified direct-answer facts ([`Direct`]): loads the real tagged ask,
-//! recomputes the choice binding, enforces live Owner standing and risky-change step-up on every
-//! reply (including `Deny`), settles once through `core_checkin::ask::opening::settle`, and on a
-//! new `ApproveAlways` settlement drafts a fresh, separate ordinary `grant.give` for the single
-//! requester naming only `setting_key_power(K)`.
+//! Uses only the Gate's verified direct-answer facts ([`Direct`] / [`PowerDirect`]): loads the
+//! ask, verifies binding and live answerer authority/step-up, settles once through Check-in's
+//! single [`core_checkin::answer_with`], and on a NEW `ApproveAlways` settlement joins one
+//! durable Grant change via [`give::draft_and_verify`] (no new Grant needed on exact replay).
 
 mod give;
 
 use crate::core_body::part_b;
-use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
+use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, decode_answer_args};
 use crate::types::{CallId, CoreAnswer, CoreFacts, Origin, ReadState};
 use core_base::register::{Name, Refusal};
-use core_checkin::ask::opening::{Evidence, is_opening, settle};
-use core_checkin::ask::{AskRow, SettledBy, Settlement};
-use core_checkin::{AnswerGiven, AskId, AskTo, Here, ProofKind, Reply};
+use core_checkin::ask::{AnswererNow, AskRow, PowerEvidence, SettledBy};
+use core_checkin::{AnswerGiven, AskId, AskTo, Here, ProofKind, Reply, answer_with};
 use core_decls::grant::{OwnerAccess, powers};
 use core_decls::setting::Loss;
 use core_gate_read::judge::{self, ProvedActor};
-use core_gate_read::opening::{OpeningBinding, OpeningChoice, OpeningSource, normalize_reach};
+use core_gate_read::opening::{
+    GrantBeneficiary, GrantChangeTarget, OpeningBinding, OpeningSource, normalize_reach,
+};
 use core_grant::Reach;
 use core_pack_api::ActContext;
 use core_people::{KeyClass, KeyState, PersonId, PersonKind, Proved, Rooting, Strength};
 use core_rows::store::{Batch, View};
 use std::collections::{BTreeMap, BTreeSet};
-
-const PROGRAM_TAG: Name = Name::new("checkin.opening_program");
 
 /// Sudo step-up record returned when a hosted sign-in Owner answered under active sudo mode,
 /// matching `core_gate_read::judge::sudo_in_place_of_a_key`.
@@ -41,7 +40,26 @@ pub struct Direct<'a> {
     pub local_write: bool,
 }
 
-/// Conditional metadata for an opening `checkin.answer` call, exposing `grant.give` effects,
+/// Extended Gate-verified direct-answer facts for [`decide_power`], supporting both normalized
+/// legacy `owner_open` keys and exact act powers, non-Owner authorized holders on non-risky asks,
+/// and optional explicit Role / Project durable Grant targets.
+#[derive(Clone, Debug)]
+pub struct PowerDirect<'a> {
+    pub direct: Direct<'a>,
+    /// Exact missing power to grant on `ApproveAlways`. When `None`, derived from
+    /// `setting_key_power(&direct.binding.request.key)`.
+    pub exact_power: Option<Name>,
+    /// Legacy `owner_open` key name when the request uses an `owner_open` key; `None` on the
+    /// pure exact-act-power route.
+    pub legacy_key: Option<Name>,
+    /// True when settling this ask requires a live Owner (risky / `owner_open` / program asks).
+    pub requires_owner: bool,
+    /// Optional explicit durable Grant target (Role or Project scope); `None` uses the default
+    /// requester-at-this-reach target.
+    pub grant_target: Option<&'a GrantChangeTarget>,
+}
+
+/// Conditional metadata for a missing-power `checkin.answer` call, exposing `grant.give` effects,
 /// losses, class, and power on `ApproveAlways` without altering ordinary `checkin.answer` metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnswerMeta {
@@ -55,13 +73,23 @@ pub struct AnswerMeta {
     pub extra_powers: Vec<Name>,
 }
 
-/// Returns opening answer metadata when `args.ask` names a real tagged opening ask, or `None` for
-/// ordinary, hand-over, or absent asks.
+/// Returns missing-power answer metadata when `args.ask` names a real missing-power ask, or `None`
+/// for ordinary, hand-over, or absent asks.
 pub fn answer_meta(view: &dyn View, args: &AnswerArgs) -> Result<Option<AnswerMeta>, Refusal> {
+    answer_meta_with_target(view, args, None)
+}
+
+/// [`answer_meta`] with an optional explicit durable Grant target (adding `grant.assign_role` when
+/// targeting a Role).
+pub fn answer_meta_with_target(
+    view: &dyn View,
+    args: &AnswerArgs,
+    grant_target: Option<&GrantChangeTarget>,
+) -> Result<Option<AnswerMeta>, Refusal> {
     let Ok((ask, _)) = core_checkin::read_ask(view, args.ask) else {
         return Ok(None);
     };
-    if !is_opening(&ask) || ask.is_handover() {
+    if !ask.is_power_ask() || ask.is_handover() {
         return Ok(None);
     }
     let program = is_program_ask(&ask);
@@ -76,7 +104,7 @@ pub fn answer_meta(view: &dyn View, args: &AnswerArgs) -> Result<Option<AnswerMe
     } else {
         BTreeSet::new()
     };
-    let (class, losses, extra_powers) = if grants {
+    let (class, losses, mut extra_powers) = if grants {
         (
             core_checkin::classes::WIDEN_OTHERS_GRANT,
             vec![Loss::SecretLeaving],
@@ -89,6 +117,9 @@ pub fn answer_meta(view: &dyn View, args: &AnswerArgs) -> Result<Option<AnswerMe
             Vec::new(),
         )
     };
+    if grants && grant_target.is_some_and(|t| matches!(t.beneficiary, GrantBeneficiary::Role(_))) {
+        extra_powers.push(powers::ASSIGN_ROLE);
+    }
     Ok(Some(AnswerMeta {
         ask: args.ask,
         reply: args.reply,
@@ -103,19 +134,20 @@ pub fn answer_meta(view: &dyn View, args: &AnswerArgs) -> Result<Option<AnswerMe
 
 /// Conditional effects reached by a `checkin.answer` call, queried through `core_body::reaches`.
 ///
-/// Only `Reply::ApproveAlways` on a tagged opening ask reaches Grant effects (`grant.grants` and
+/// Only `Reply::ApproveAlways` on a missing-power ask reaches Grant effects (`grant.grants` and
 /// `checkin.effect.world_widening`), keeping an agent Owner's widening subject to affected parties
 /// under `core_checkin::decide_with_guards`.
 pub fn answer_reaches(view: &dyn View, input: &[u8]) -> Result<BTreeSet<Name>, Refusal> {
     if input.is_empty() {
         return Ok(BTreeSet::new());
     }
-    let args: AnswerArgs = part_b::args(&ANSWER, input)?;
-    Ok(answer_meta(view, &args)?.map_or_else(BTreeSet::new, |meta| meta.effects))
+    let (args, grant_target) = decode_answer_args(input)?;
+    Ok(answer_meta_with_target(view, &args, grant_target.as_ref())?
+        .map_or_else(BTreeSet::new, |meta| meta.effects))
 }
 
-/// Executes the opening-specific Owner decision for `checkin.answer` using only Gate-verified
-/// direct facts.
+/// Compatibility entry for Owner-only `owner_open` decisions; forwards directly into
+/// [`decide_power`].
 pub fn decide(
     read: &ReadState,
     cx: &ActContext,
@@ -124,53 +156,108 @@ pub fn decide(
     args: &AnswerArgs,
     direct: &Direct<'_>,
 ) -> Result<(CoreAnswer, Option<SudoUse>), Refusal> {
-    let choice = reply_choice(args.reply)?;
-    let ask = load_opening_ask(view, args.ask)?;
+    let power_direct = PowerDirect {
+        direct: direct.clone(),
+        exact_power: None,
+        legacy_key: Some(direct.binding.request.key.clone()),
+        requires_owner: true,
+        grant_target: None,
+    };
+    decide_power(read, cx, view, facts, args, &power_direct)
+}
+
+/// Executes the unified missing-power decision for `checkin.answer` through Check-in's single
+/// [`core_checkin::answer_with`].
+pub fn decide_power(
+    read: &ReadState,
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    args: &AnswerArgs,
+    power_direct: &PowerDirect<'_>,
+) -> Result<(CoreAnswer, Option<SudoUse>), Refusal> {
+    let direct = &power_direct.direct;
+    check_reply_allowed(args.reply)?;
+    let ask = load_power_ask(view, args.ask)?;
     let reach = check_context_and_binding(read, cx, facts, args, direct, &ask)?;
-    let verified = verify_owner_and_step_up(read, cx, facts, args, direct, choice)?;
-    verify_live_owner_reach(read, direct.actor, reach, &ask.act.place)?;
+    let power_name = resolve_power_name(power_direct)?;
+    let verified = verify_answerer_and_step_up(
+        read,
+        cx,
+        facts,
+        args,
+        power_direct,
+        &power_name,
+        reach,
+        &ask.act.place,
+    )?;
+    verify_live_answer_reach(read, direct.actor, reach, &ask.act.place)?;
     let program = is_program_ask(&ask);
-    check_program_rules(&ask, args, program, &verified.live_owners)?;
+    check_program_rules(&ask, args, program, &verified.live_authorizers)?;
     let frozen_write = check_once_rules(args.reply, direct)?;
     let grant_decision = args.reply == Reply::ApproveAlways;
-    let checked_give = if grant_decision {
+
+    // Detect an exact replay BEFORE running durable-grant preflight so replaying a settled reply
+    // needs no new Grant check or draft (CK-10).
+    let is_exact_replay = ask.settlement.as_ref().is_some_and(|first| {
+        first.how == SettledBy::Answer
+            && first.by.contains(&verified.answerer)
+            && first.reply == args.reply
+            && first.effect == args.effect
+            && first.proof == Some(args.proof)
+    });
+
+    let effective_target = power_direct
+        .grant_target
+        .cloned()
+        .unwrap_or_else(|| GrantChangeTarget::person(ask.asker, reach));
+
+    let checked_give = if grant_decision && !is_exact_replay {
         Some(give::preflight(
             read,
             facts,
             &ask,
-            verified.owner,
-            &direct.binding.request.key,
-            reach,
+            verified.answerer,
+            power_name,
+            power_direct.legacy_key.clone(),
+            effective_target,
+            power_direct.requires_owner,
             direct.actor,
         )?)
     } else {
         None
     };
 
-    let evidence = Evidence {
-        verified: Some(verified.owner),
-        live_owners: verified.live_owners,
+    let live_holders = verified.live_authorizers.keys().copied().collect();
+    let evidence = PowerEvidence {
+        verified: Some(verified.answerer),
+        live_authorizers: verified.live_authorizers,
         frozen_write,
         grant_decision,
+        requires_owner: power_direct.requires_owner,
     };
     let given = AnswerGiven {
         ask: args.ask,
-        by: verified.owner,
+        by: verified.answerer,
         reply: args.reply,
         proof: args.proof,
         strength: verified.strength,
         effect: args.effect,
+    };
+    let now_values = AnswererNow {
+        may_answer: true,
+        live_holders,
     };
     let here = Here {
         machine: facts.machine,
         copy: facts.copy.storage,
         now: cx.at,
     };
-    let (settle_batch, settled_new) = settle(view, &given, &evidence, &here)?;
-    if !settled_new {
+    let outcome = answer_with(view, &given, &now_values, Some(&evidence), &here)?;
+    if outcome.batch.is_empty() {
         return Ok((
             CoreAnswer {
-                output: part_b::output(&ask.settlement),
+                output: part_b::output(&outcome.settlement),
                 batch: Batch::new(),
                 acts: Vec::new(),
             },
@@ -178,25 +265,21 @@ pub fn decide(
         ));
     }
 
-    let settlement = Settlement {
-        reply: args.reply,
-        by: vec![verified.owner],
-        proof: Some(args.proof),
-        how: SettledBy::Answer,
-        effect: ask.act.effect,
-        at: cx.at,
+    let sudo_use = if power_direct.requires_owner {
+        judge::sudo_in_place_of_a_key(read, direct.actor)
+    } else {
+        None
     };
-    let sudo_use = judge::sudo_in_place_of_a_key(read, direct.actor);
     let (batch, acts) = match checked_give {
         Some(checked) => {
             let give_answer = give::draft_and_verify(read, cx, view, facts, &checked)?;
-            (settle_batch.and(give_answer.batch), give_answer.acts)
+            (outcome.batch.and(give_answer.batch), give_answer.acts)
         }
-        None => (settle_batch, Vec::new()),
+        None => (outcome.batch, Vec::new()),
     };
     Ok((
         CoreAnswer {
-            output: part_b::output(&Some(settlement)),
+            output: part_b::output(&outcome.settlement),
             batch,
             acts,
         },
@@ -204,34 +287,46 @@ pub fn decide(
     ))
 }
 
-struct VerifiedOwner {
-    owner: PersonId,
+struct VerifiedAnswerer {
+    answerer: PersonId,
     strength: Strength,
-    live_owners: BTreeMap<PersonId, PersonKind>,
+    live_authorizers: BTreeMap<PersonId, PersonKind>,
 }
 
 fn is_program_ask(ask: &AskRow) -> bool {
-    ask.act.reaches.contains(&PROGRAM_TAG) || matches!(ask.to, AskTo::OwnProof(_))
+    ask.is_program_power_ask() || matches!(ask.to, AskTo::OwnProof(_))
 }
 
-fn reply_choice(reply: Reply) -> Result<OpeningChoice, Refusal> {
-    match reply {
-        Reply::ApproveOnce => Ok(OpeningChoice::ApproveOnce),
-        Reply::ApproveAlways => Ok(OpeningChoice::ApproveAlways),
-        Reply::Deny => Ok(OpeningChoice::Deny),
-        Reply::StopAsking => Err(Refusal::new(
+fn check_reply_allowed(reply: Reply) -> Result<(), Refusal> {
+    if reply == Reply::StopAsking {
+        return Err(Refusal::new(
             core_checkin::words::PROOF_NOT_ACCEPTED,
-            "StopAsking is refused on an opening ask",
-        )),
+            "StopAsking is refused on a missing-power ask",
+        ));
     }
+    Ok(())
 }
 
-fn load_opening_ask(view: &dyn View, id: AskId) -> Result<AskRow, Refusal> {
+fn resolve_power_name(power_direct: &PowerDirect<'_>) -> Result<Name, Refusal> {
+    if let Some(power) = &power_direct.exact_power {
+        return Ok(power.clone());
+    }
+    core_grant::judge::setting_key_power(&power_direct.direct.binding.request.key).ok_or_else(
+        || {
+            Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "this Setting key has no valid setting.key.<K> Grant power",
+            )
+        },
+    )
+}
+
+fn load_power_ask(view: &dyn View, id: AskId) -> Result<AskRow, Refusal> {
     let (ask, _) = core_checkin::read_ask(view, id)?;
-    if !is_opening(&ask) || ask.is_handover() {
+    if !ask.is_power_ask() || ask.is_handover() {
         return Err(Refusal::new(
             core_checkin::words::OTHER_ACT,
-            "this ask is not a tagged opening ask",
+            "this ask is not a missing-power ask",
         ));
     }
     Ok(ask)
@@ -248,7 +343,7 @@ fn check_context_and_binding(
     if facts.called_by.is_some() || cx.actor != cx.for_whom {
         return Err(Refusal::new(
             core_checkin::words::OWNER_ONLY,
-            "an opening answer requires the Owner acting directly for themself",
+            "a missing-power answer requires the holder acting directly for themself",
         ));
     }
     if facts.machine != read.machine
@@ -258,13 +353,13 @@ fn check_context_and_binding(
     {
         return Err(Refusal::new(
             core_checkin::words::WRONG_MACHINE,
-            "the opening answer facts do not match the live read state",
+            "the answer facts do not match the live read state",
         ));
     }
     if ask.decides_on != read.machine || direct.binding.machine != read.machine {
         return Err(Refusal::new(
             core_checkin::words::WRONG_MACHINE,
-            "this opening ask is decided on another machine",
+            "this ask is decided on another machine",
         ));
     }
     check_binding_matches_ask(read, cx, args, direct.binding, ask)
@@ -290,98 +385,153 @@ fn check_binding_matches_ask(
     if !coordinates_match {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the opening binding does not match the stored tagged ask",
+            "the answer binding does not match the stored ask",
         ));
     }
-    let has_tag = ask.act.reaches.contains(&PROGRAM_TAG);
+    let has_prog = ask.is_program_power_ask();
     let own_proof = matches!(ask.to, AskTo::OwnProof(_));
     let source_program = matches!(binding.source, OpeningSource::Program { .. });
-    if has_tag != own_proof || own_proof != source_program {
+    if has_prog != own_proof || own_proof != source_program {
         return Err(Refusal::new(
             core_checkin::words::PROOF_NOT_ACCEPTED,
-            "the opening binding source disagrees with the ask's program provenance",
+            "the binding source disagrees with the ask's program provenance",
         ));
     }
     Ok(reach)
 }
 
-fn verify_owner_and_step_up(
+#[allow(clippy::too_many_arguments)]
+fn verify_answerer_and_step_up(
     read: &ReadState,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
     args: &AnswerArgs,
-    direct: &Direct<'_>,
-    choice: OpeningChoice,
-) -> Result<VerifiedOwner, Refusal> {
-    direct
-        .binding
-        .check(direct.call, direct.origin, direct.actor, choice, args.proof)?;
+    power_direct: &PowerDirect<'_>,
+    power_name: &Name,
+    reach: Reach,
+    place: &core_rows::scope::Place,
+) -> Result<VerifiedAnswerer, Refusal> {
+    let direct = &power_direct.direct;
+    direct.binding.check_for(
+        direct.call,
+        direct.origin,
+        direct.actor,
+        args.reply,
+        args.proof,
+        power_direct.grant_target,
+    )?;
     let by = part_b::person_of(cx)?;
     let ProvedActor::Person(proved) = direct.actor else {
         return Err(Refusal::new(
             core_checkin::words::OWNER_ONLY,
-            "an opening answer requires a proved Owner person",
+            "a missing-power answer requires a proved person",
         ));
     };
     if by != proved.person || direct.binding.owner != proved.person {
         return Err(Refusal::new(
             core_checkin::words::OWNER_ONLY,
-            "the context actor does not match the proved Owner",
+            "the context actor does not match the proved answerer",
         ));
     }
     let live_kind = read.folded.people.kind(&by).ok_or_else(|| {
         Refusal::new(
             core_checkin::words::NOT_AN_OWNER,
-            "the answering Owner is not in the vault",
+            "the answerer is not in the vault",
         )
     })?;
     if live_kind != direct.binding.owner_kind {
         return Err(Refusal::new(
             core_checkin::words::PROOF_NOT_ACCEPTED,
-            "the opening binding Owner kind does not match People's live record",
+            "the binding kind does not match People's live record",
         ));
     }
-    if !judge::proved_owner(read, direct.actor) {
-        return Err(Refusal::new(
-            core_people::words::NOT_OWNER_GRADE,
-            "an opening answer requires a live Owner proved at owner grade",
-        ));
+
+    if power_direct.requires_owner {
+        if !judge::proved_owner(read, direct.actor) {
+            return Err(Refusal::new(
+                core_people::words::NOT_OWNER_GRADE,
+                "a risky power answer requires a live Owner proved at owner grade",
+            ));
+        }
+        verify_live_credential(read, proved, true)?;
+        if facts.owner_access() != OwnerAccess::Direct {
+            return Err(Refusal::new(
+                core_checkin::words::OWNER_ONLY,
+                "only a live Owner acting directly may answer a risky power ask",
+            ));
+        }
+        judge::more_than_a_sign_in(read, direct.actor)?;
+        if let Some((_, row, idle)) = judge::sudo_in_place_of_a_key(read, direct.actor)
+            && core_checkin::sudo_in_force(Some(row), facts.times.authority, idle).is_none()
+        {
+            return Err(Refusal::new(
+                core_checkin::words::SUDO_LAPSED,
+                "the sudo step-up lapsed before this answer",
+            ));
+        }
+        let live_owners = live_owners_map(read);
+        if !live_owners.contains_key(&by) {
+            return Err(Refusal::new(
+                core_checkin::words::NOT_AN_OWNER,
+                "only a live Owner may answer a risky power ask",
+            ));
+        }
+        return Ok(VerifiedAnswerer {
+            answerer: by,
+            strength: proved.strength,
+            live_authorizers: live_owners,
+        });
     }
-    verify_live_credential(read, proved)?;
-    if facts.owner_access() != OwnerAccess::Direct {
-        return Err(Refusal::new(
-            core_checkin::words::OWNER_ONLY,
-            "only a live Owner acting directly may answer an opening ask",
-        ));
-    }
-    judge::more_than_a_sign_in(read, direct.actor)?;
-    if let Some((_, row, idle)) = judge::sudo_in_place_of_a_key(read, direct.actor)
-        && core_checkin::sudo_in_force(Some(row), facts.times.authority, idle).is_none()
-    {
-        return Err(Refusal::new(
-            core_checkin::words::SUDO_LAPSED,
-            "the sudo step-up lapsed before this opening answer",
-        ));
-    }
-    let live_owners = live_owners_map(read);
-    if !live_owners.contains_key(&by) {
-        return Err(Refusal::new(
-            core_checkin::words::NOT_AN_OWNER,
-            "only a live Owner may answer an opening ask",
-        ));
-    }
-    Ok(VerifiedOwner {
-        owner: by,
+
+    // Non-risky missing power: a reached authorized holder (or live Owner) may answer.
+    verify_live_credential(read, proved, false)?;
+    let answer_verb = part_b::checkin::verbs()
+        .into_iter()
+        .find(|v| v.decl.name == ANSWER)
+        .ok_or_else(|| {
+            Refusal::new(
+                core_checkin::words::OTHER_ACT,
+                "checkin.answer verb missing",
+            )
+        })?;
+    judge::judge_power_under(
+        read,
+        &answer_verb.decl,
+        power_name,
+        reach,
+        direct.actor,
+        None,
+        place,
+    )?;
+    let mut live_authorizers = live_owners_map(read);
+    live_authorizers.insert(by, live_kind);
+    Ok(VerifiedAnswerer {
+        answerer: by,
         strength: proved.strength,
-        live_owners,
+        live_authorizers,
     })
 }
 
-fn verify_live_credential(read: &ReadState, proved: &Proved) -> Result<(), Refusal> {
+fn verify_live_credential(
+    read: &ReadState,
+    proved: &Proved,
+    require_owner_grade: bool,
+) -> Result<(), Refusal> {
     let people = &read.folded.people;
     match proved.kind {
-        core_people::ProofKind::Key { key, class } => verify_live_key(people, proved, key, class),
+        core_people::ProofKind::Key { key, class } => {
+            verify_live_key(people, proved, key, class, require_owner_grade)
+        }
         core_people::ProofKind::SignIn => {
+            if !require_owner_grade {
+                if !people.is_in(&proved.person) {
+                    return Err(Refusal::new(
+                        core_checkin::words::NOT_ON_RUNG,
+                        "the answerer is not in the vault",
+                    ));
+                }
+                return Ok(());
+            }
             let hosted = matches!(read.folded.rooting(), Rooting::Hosted { .. });
             let first = people.first_person() == Some(proved.person);
             if !hosted || !first || people.owner_key_required() || !proved.owner_grade {
@@ -397,7 +547,7 @@ fn verify_live_credential(read: &ReadState, proved: &Proved) -> Result<(), Refus
             if read.folded.rooted
                 || read.folded.rooting() != Rooting::None
                 || !first
-                || !proved.owner_grade
+                || (require_owner_grade && !proved.owner_grade)
             {
                 return Err(Refusal::new(
                     core_people::words::NOT_OWNER_GRADE,
@@ -414,6 +564,7 @@ fn verify_live_key(
     proved: &Proved,
     key: core_secret::PublicKey,
     class: KeyClass,
+    require_owner_grade: bool,
 ) -> Result<(), Refusal> {
     let Some(rec) = people.key_record(&key) else {
         return Err(Refusal::new(
@@ -424,21 +575,23 @@ fn verify_live_key(
     let live_record = rec.person == proved.person
         && rec.class == class
         && rec.state == KeyState::With
-        && rec.owner_grade;
+        && (!require_owner_grade || rec.owner_grade);
     if !live_record {
         return Err(Refusal::new(
             core_people::words::NOT_OWNER_GRADE,
-            "the answering key is not a live owner-grade key of this Owner",
+            "the answering key is not a live key of this answerer",
         ));
     }
     match class {
         KeyClass::Device | KeyClass::Passkey => {
             let live = core_people::proof::resolve_key(people, &key)?;
-            if live.person != proved.person || !live.owner_grade || live.strength < proved.strength
+            if live.person != proved.person
+                || (require_owner_grade && !live.owner_grade)
+                || live.strength < proved.strength
             {
                 return Err(Refusal::new(
                     core_people::words::NOT_OWNER_GRADE,
-                    "the answering key does not hold the proved owner-grade strength",
+                    "the answering key does not hold the proved strength",
                 ));
             }
         }
@@ -448,7 +601,7 @@ fn verify_live_key(
                 && people.kit_anchor_of(&proved.person).is_some()
                 && !rec.limited
                 && proved.strength >= Strength::Key
-                && proved.owner_grade;
+                && (!require_owner_grade || proved.owner_grade);
             if !kit_live {
                 return Err(Refusal::new(
                     core_people::words::NOT_OWNER_GRADE,
@@ -460,7 +613,7 @@ fn verify_live_key(
     Ok(())
 }
 
-fn verify_live_owner_reach(
+fn verify_live_answer_reach(
     read: &ReadState,
     actor: &ProvedActor,
     reach: Reach,
@@ -490,7 +643,7 @@ fn check_program_rules(
     ask: &AskRow,
     args: &AnswerArgs,
     program: bool,
-    live_owners: &BTreeMap<PersonId, PersonKind>,
+    live_authorizers: &BTreeMap<PersonId, PersonKind>,
 ) -> Result<(), Refusal> {
     if !program {
         return Ok(());
@@ -502,7 +655,7 @@ fn check_program_rules(
         ));
     }
     if args.proof != ProofKind::HolderKey
-        || live_owners.len() != 1
+        || live_authorizers.len() != 1
         || ask.to != AskTo::OwnProof(ask.asker)
     {
         return Err(Refusal::new(

@@ -1,18 +1,24 @@
-//! Resume path for approved opening holds (`ApproveAlways` key-only, `ApproveAlways` attached
-//! write, and single-machine local `ApproveOnce` attached write).
+//! Unified resume and commit revalidation for approved missing-power holds:
+//! - keyless `ApproveAlways` standing requests (`OpeningOutcome::KeyOpened`),
+//! - attached `checkin.request_opening` writes (`OpeningOutcome::TargetDone`),
+//! - sole-Owner caller-program `ApproveOnce` confirmations, and
+//! - direct `held::hold_for_power` targets (`ApproveOnce` single-use Grant basis or `ApproveAlways`
+//!   standing Grant, returning raw target output).
 //!
-//! Rechecks exact caller, place, declaration identity, `K` against the effective target
-//! (including `frame.place`), ordinary powers, named/bound versions, reaches, independent
-//! Check-in prerequisites, and live opening standing at resume and at commit.
+//! Rechecks exact caller, place, run ceiling, declaration/pack pins, target power/key, ordinary
+//! powers, named/bound versions, reaches, independent Check-in waits, issuer standing, and exact
+//! basis at resume and commit. Never falls back from stale `ApproveAlways` to `Once`.
 
-use super::{PROGRAM_TAG, decl_digest, is_registered_owner_access_key};
+use super::{decl_digest, is_registered_owner_access_key};
 use crate::Gate;
 use crate::call::hands::opening as hands_opening;
-use crate::call::held::{FrozenActor, HeldAct, ProgramOpeningMeta, held_key};
+use crate::call::held::{
+    self, FrozenActor, HeldAct, ProgramOpeningMeta, ResolvedPowerHold, held_key,
+};
 use crate::call::nested::opening as nested_opening;
 use crate::call::{
-    AskedToRead, Flight, FromOuter, Stage, Waits, go_on, here, judge_flight, owner_access, pins,
-    refuse, seed_spent, spent_proof, unstored,
+    AskedToRead, Flight, FromOuter, Stage, Waits, go_on, here, judge_flight, nested, owner_access,
+    pins, refuse, run_cut, seed_spent, session, spent_proof, unstored,
 };
 use crate::core_body::part_a::pack::opening_control;
 use crate::core_body::part_b::opening_request::OpeningOutcome;
@@ -28,9 +34,10 @@ use core_gate_read::opening::{REQUEST_OPENING, normalize_reach};
 use core_people::ProofKind;
 use core_rows::store::{Batch, Expected, Marker, RowKey, View};
 
-/// Returns `Some(approved_grant)` if `held` is a resumed opening attached write whose output
-/// should be wrapped into [`OpeningOutcome::TargetDone`], along with whether it was approved via
-/// `ApproveOnce` (so its kept answer is withheld on repeats).
+/// Returns `Some((approved_grant, is_once))` if `held` is a resumed `checkin.request_opening`
+/// attached write whose output should be wrapped into [`OpeningOutcome::TargetDone`].
+/// Direct `held::hold_for_power` targets (`wrap_opening_outcome == false`) and sole-Owner program
+/// holds return `None` so they keep raw target output.
 pub(crate) fn attached_opening_outcome_meta(
     read: &ReadState,
     held: &HeldAct,
@@ -39,7 +46,8 @@ pub(crate) fn attached_opening_outcome_meta(
         return None;
     }
     let (ask, _) = core_checkin::read_ask(&read.snapshot, held.ask).ok()?;
-    if !core_checkin::ask::opening::is_opening(&ask) {
+    let meta = held::resolve_power_hold(held, &ask)?;
+    if !meta.attached || !meta.wrap_opening_outcome || meta.reheld_ordinary {
         return None;
     }
     let settlement = ask.settlement.as_ref()?;
@@ -63,18 +71,15 @@ pub(crate) fn program_opening_meta(read: &ReadState, held: &HeldAct) -> Option<P
     }
     let meta = held.origin.program_opening_meta()?;
     let (ask, _) = core_checkin::read_ask(&read.snapshot, held.ask).ok()?;
-    if !core_checkin::ask::opening::is_opening(&ask)
-        || !ask.act.reaches.contains(&PROGRAM_TAG)
-        || ask.to != AskTo::OwnProof(ask.asker)
-    {
+    if !ask.is_power_ask() || !ask.is_program_power_ask() || ask.to != AskTo::OwnProof(ask.asker) {
         return None;
     }
     let settlement = ask.settlement.as_ref()?;
     (settlement.reply == Reply::ApproveOnce).then_some(meta)
 }
 
-/// Bound Owner-access decision covering both regular calls (`owner_access::decide_bound`) and
-/// resumed sole-Owner caller-program `ApproveOnce` holds.
+/// Bound Owner-access decision covering regular calls (`owner_access::decide_bound`) and resumed
+/// sole-Owner caller-program `ApproveOnce` holds.
 pub(crate) fn decide_bound(
     read: &ReadState,
     f: &Flight,
@@ -88,8 +93,8 @@ pub(crate) fn decide_bound(
     owner_access::decide_bound(read, f, judged)
 }
 
-/// Commit-time GA-2 and Owner-access revalidation covering both regular calls and resumed
-/// sole-Owner caller-program `ApproveOnce` holds.
+/// Commit-time GA-2 and missing-power revalidation covering regular calls, resumed sole-Owner
+/// program `ApproveOnce` holds, and resumed direct `held::hold_for_power` `ApproveOnce` calls.
 pub(crate) fn judge_again_for_commit_bound(
     read: &ReadState,
     f: &Flight,
@@ -141,6 +146,14 @@ pub(crate) fn judge_again_for_commit_bound(
                 "the approved sole-Owner program opening could not be spent at commit",
             ));
         }
+        return Ok((allowed, under, pins, Some(spend)));
+    }
+    if let Some((held, _)) = &f.resumed
+        && held::power::is_direct_once_power_resume(read, held)
+        && used_once == Some(held.ask)
+    {
+        let (allowed, under, pins, spend) =
+            held::power::verify_once_commit_basis(read, f, judged, held)?;
         return Ok((allowed, under, pins, Some(spend)));
     }
     owner_access::judge_again_for_commit_bound(read, f, judged, used, used_once)
@@ -300,8 +313,32 @@ pub(crate) fn resume_opening(
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
-    let from_outer = FromOuter::of_row(&row.origin);
+    let mut from_outer = FromOuter::of_row(&row.origin);
     let actor = row.actor.thaw();
+    let pending_cut = run_cut::read_pending_launch(
+        &read.snapshot,
+        row.call,
+        row.request,
+        &row.verb,
+        actor.holder(),
+    );
+    let scoped_cut_lost = matches!(
+        from_outer.scope,
+        Some(session::RunScope::Work { work, .. })
+            if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
+                .map_or(true, |p| p.is_some())
+    );
+    let resume_cut_err = match pending_cut {
+        Ok(Some(pending)) => {
+            from_outer.launch_cut = Some(pending.cut);
+            from_outer.launch_hold_ceiling = Some(pending.hold_ceiling);
+            from_outer.original_launch_place = Some(pending.launch_place);
+            None
+        }
+        Ok(None) if scoped_cut_lost => Some(run_cut::run_narrowed()),
+        Ok(None) => None,
+        Err(r) => Some(r),
+    };
     let mut flight = Flight {
         call: row.call,
         row: verb.clone(),
@@ -320,18 +357,29 @@ pub(crate) fn resume_opening(
         heard: None,
         hooks_floor: None,
     };
+    if let Some(r) = resume_cut_err {
+        return refuse(gate, &flight, None, r, Stage::Judging, times);
+    }
+
+    let Some(meta) = held::resolve_power_hold(&row, &ask) else {
+        let r = Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "missing power-hold metadata on resumed held act",
+        );
+        return refuse(gate, &flight, None, r, Stage::Write, times);
+    };
 
     let Some(settlement) = &ask.settlement else {
         let r = Refusal::new(
             core_checkin::words::NOT_A_GO,
-            "the opening ask has no affirmative settlement",
+            "the ask has no affirmative settlement",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     };
     if !matches!(settlement.reply, Reply::ApproveOnce | Reply::ApproveAlways) {
         let r = Refusal::new(
             core_checkin::words::NOT_A_GO,
-            "the opening ask did not settle with an approval",
+            "the ask did not settle with an approval",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
@@ -339,29 +387,28 @@ pub(crate) fn resume_opening(
     let Some((_, slot, joined)) = hands_opening::local_slot(&read.snapshot, &ask, &row) else {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the local opening reservation does not match this held act",
+            "the local reservation does not match this held act",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     };
     let Some((_, approved_grant)) = joined.approval else {
         let r = Refusal::new(
             core_checkin::words::NOT_A_GO,
-            "the local opening reservation is not approved",
+            "the local reservation is not approved",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     };
 
-    let ask_is_program =
-        ask.act.reaches.contains(&PROGRAM_TAG) || matches!(ask.to, AskTo::OwnProof(_));
+    let ask_is_program = ask.is_program_power_ask() || matches!(ask.to, AskTo::OwnProof(_));
     let program_meta = row.origin.program_opening_meta();
     if program_meta.is_some() != ask_is_program {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the opening ask program provenance disagrees with its held act",
+            "the ask program provenance disagrees with its held act",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
-    if let Some(meta) = program_meta {
+    if let Some(pmeta) = program_meta {
         let live_proved = match recheck_program_opening(
             read,
             &row,
@@ -370,12 +417,12 @@ pub(crate) fn resume_opening(
             &slot,
             settlement,
             approved_grant,
-            meta,
+            pmeta,
         ) {
             Ok(proved) => proved,
             Err(r) => return refuse(gate, &flight, None, r, Stage::Write, times),
         };
-        if meta.direct_only {
+        if pmeta.direct_only {
             flight.origin = Origin::Host;
             flight.actor = ProvedActor::Person(live_proved);
         }
@@ -383,7 +430,7 @@ pub(crate) fn resume_opening(
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
 
-    if row.verb == REQUEST_OPENING {
+    if !meta.attached || row.verb == REQUEST_OPENING {
         return resume_key_only(
             gate,
             read,
@@ -391,6 +438,7 @@ pub(crate) fn resume_opening(
             &row,
             version,
             &slot,
+            &meta,
             settlement.reply,
             approved_grant,
             clear,
@@ -406,6 +454,7 @@ pub(crate) fn resume_opening(
         &verb,
         &ask,
         &slot,
+        &meta,
         settlement,
         approved_grant,
         times,
@@ -422,13 +471,13 @@ fn recheck_caller_place_and_decl(
     let FrozenActor::Person(proved) = &row.actor else {
         return Err(Refusal::new(
             core_checkin::words::OTHER_ACT,
-            "an opening held act requires a proved person caller",
+            "a missing-power held act requires a proved person caller",
         ));
     };
     if proved.person != ask.asker || !read.folded.people.is_in(&proved.person) {
         return Err(Refusal::new(
             core_grant::words::NOT_STANDING,
-            "the opening requester is no longer standing in the vault",
+            "the requester is no longer standing in the vault",
         ));
     }
     if let ProofKind::Key { key, .. } = proved.kind
@@ -436,26 +485,26 @@ fn recheck_caller_place_and_decl(
     {
         return Err(Refusal::new(
             core_people::words::KEY_NOT_BOUND,
-            "the opening requester's key is no longer bound",
+            "the requester's key is no longer bound",
         ));
     }
     let holder = Holder::person(proved.person);
     if row.for_whom.is_some_and(|who| who != holder) {
         return Err(Refusal::new(
             core_checkin::words::OTHER_ACT,
-            "the opening held act must act for the requester alone",
+            "the held act must act for the requester alone",
         ));
     }
     if !matches!(row.origin.thaw(), Origin::Host) {
         return Err(Refusal::new(
             core_checkin::words::OTHER_ACT,
-            "the opening held act requires a direct caller origin",
+            "the held act requires a direct caller origin",
         ));
     }
     if row.place != ask.act.place {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the opening held act place disagrees with its ask",
+            "the held act place disagrees with its ask",
         ));
     }
     judge::parent_chain_of(read, &row.place)?;
@@ -464,7 +513,7 @@ fn recheck_caller_place_and_decl(
     {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the verb declaration changed while the opening act was held",
+            "the verb declaration changed while the act was held",
         ));
     }
     Ok(())
@@ -478,6 +527,7 @@ fn resume_key_only(
     row: &HeldAct,
     version: Id,
     slot: &crate::kinds::opening::Binding,
+    meta: &ResolvedPowerHold,
     reply: Reply,
     approved_grant: Option<GrantId>,
     clear: Vec<Marker>,
@@ -486,37 +536,48 @@ fn resume_key_only(
     if reply != Reply::ApproveAlways || slot.attached {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "a key-only opening completes only under ApproveAlways",
+            "a keyless standing request completes only under ApproveAlways",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
     let Some(grant_id) = approved_grant else {
         let r = Refusal::new(
             core_grant::words::UNKNOWN_GRANT,
-            "key-only ApproveAlways is missing its recorded GrantId",
+            "keyless ApproveAlways is missing its recorded GrantId",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     };
-    if !is_registered_owner_access_key(read, &slot.key) {
+    if meta.legacy_key.is_some() && !is_registered_owner_access_key(read, &slot.key) {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
             "the requested opening key is no longer registered",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
-    let key_grant_ok = read.folded.grant.standing_of(&Holder::person(slot.requester)).into_iter().any(|g| g.id == grant_id)
+    let key_grant_ok = read
+        .folded
+        .grant
+        .standing_of(&Holder::person(slot.requester))
+        .into_iter()
+        .any(|g| g.id == grant_id)
         && read.folded.grant.grant(&grant_id).is_some_and(|(g, _)| {
             g.holder == Holder::person(slot.requester)
+                && g.powers.contains(&meta.power)
                 && matches!(
                     g.giver,
                     core_grant::Giver::Person(giver)
-                        if core_grant::judge::is_owner(giver, &read.folded.grant, &read.folded.people)
+                        if !meta.requires_owner()
+                            || core_grant::judge::is_owner(
+                                giver,
+                                &read.folded.grant,
+                                &read.folded.people
+                            )
                 )
         });
     if !key_grant_ok {
         let r = Refusal::new(
             crate::call::words::OWNER_ACCESS_CHANGED,
-            "the Grant recorded for this key-only opening no longer stands",
+            "the Grant recorded for this standing request no longer stands",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
@@ -534,7 +595,7 @@ fn resume_key_only(
     if effect != row.effect {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the key-only opening frame no longer matches the asked effect",
+            "the standing request frame no longer matches the asked effect",
         );
         return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
     }
@@ -564,7 +625,7 @@ fn resume_key_only(
         Err(_) => {
             let r = Refusal::new(
                 core_checkin::words::OTHER_EFFECT,
-                "the opening reservation changed before key-only completion",
+                "the reservation changed before standing request completion",
             );
             return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
         }
@@ -622,27 +683,33 @@ fn resume_attached(
     verb: &VerbRow,
     ask: &AskRow,
     slot: &crate::kinds::opening::Binding,
+    meta: &ResolvedPowerHold,
     settlement: &core_checkin::ask::Settlement,
     approved_grant: Option<GrantId>,
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
+    let target_matches = if let Some(legacy_key) = &meta.legacy_key {
+        opening_control(&read.tables, &verb.entry.decl).as_ref() == Some(legacy_key)
+    } else {
+        verb.entry.decl.power == meta.power
+    };
     if !verb.entry.decl.is_write()
         || matches!(verb.body, VerbBody::NotHere)
         || (settlement.reply == Reply::ApproveOnce
             && row.origin.program_opening_meta().is_none()
             && !matches!(verb.body, VerbBody::Pack(_)))
-        || opening_control(&read.tables, &verb.entry.decl).as_ref() != Some(&slot.key)
+        || !target_matches
     {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the attached target verb no longer pairs with the approved opening key",
+            "the attached target verb no longer pairs with the approved power",
         );
         return refuse(gate, &flight, None, r, Stage::Write, times);
     }
 
-    // Revalidate ordinary powers, effective place (including frame.place), audience, money, AND
-    // ordinary Check-in wait rules.
+    // Revalidate ordinary powers (or verified direct Once basis), effective place, audience,
+    // money, AND ordinary Check-in wait rules.
     let judged = match judge_flight(gate, read, &flight, true) {
         Ok(j) => j,
         Err(r) => return refuse(gate, &flight, None, r, Stage::Write, times),
@@ -652,7 +719,7 @@ fn resume_attached(
     {
         let r = Refusal::new(
             core_checkin::words::OTHER_EFFECT,
-            "the attached target effective place no longer matches the approved opening",
+            "the attached target effective place no longer matches the approved ask",
         );
         return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
     }
@@ -670,29 +737,64 @@ fn resume_attached(
         return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
     }
 
-    // Verify live opening standing before executing anything (no fallback from ApproveAlways to Once).
-    let bound = decide_bound(read, &flight, &judged);
-    let standing_ok = match settlement.reply {
-        Reply::ApproveAlways => approved_grant.is_some() && bound.grant() == approved_grant,
-        Reply::ApproveOnce => approved_grant.is_none() && bound.once() == Some(row.ask),
-        _ => false,
-    };
-    if !standing_ok || !bound.is_open() {
-        let r = Refusal::new(
-            crate::call::words::OWNER_ACCESS_CHANGED,
-            "the approved Owner opening no longer stands at resume",
-        );
-        return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+    // Verify exact live standing basis before executing anything (no stale always-to-once fallback!).
+    if meta.legacy_key.is_some() {
+        let bound = decide_bound(read, &flight, &judged);
+        let standing_ok = match settlement.reply {
+            Reply::ApproveAlways => approved_grant.is_some() && bound.grant() == approved_grant,
+            Reply::ApproveOnce => approved_grant.is_none() && bound.once() == Some(row.ask),
+            _ => false,
+        };
+        if !standing_ok || !bound.is_open() {
+            let r = Refusal::new(
+                crate::call::words::OWNER_ACCESS_CHANGED,
+                "the approved opening no longer stands at resume",
+            );
+            return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+        }
+    } else {
+        match settlement.reply {
+            Reply::ApproveAlways => {
+                if let Err(r) =
+                    held::power::verify_direct_always_grant(read, &judged, approved_grant)
+                {
+                    return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+                }
+            }
+            Reply::ApproveOnce => {
+                if approved_grant.is_some() {
+                    let r = Refusal::new(
+                        crate::call::words::OWNER_ACCESS_CHANGED,
+                        "ApproveOnce cannot carry a standing GrantId",
+                    );
+                    return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+                }
+            }
+            _ => {
+                let r = Refusal::new(
+                    core_checkin::words::NOT_A_GO,
+                    "the ask did not settle with an approval",
+                );
+                return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+            }
+        }
     }
 
-    // An Owner's opening yes covers this held act's ordinary Check-in wait ONLY when Check-in
-    // itself judges that the exact opening settlement (treated as a one-time go, never
-    // `StopAsking`) would have settled that ordinary ask as an immediate Go.
+    // An approval covers this held act's ordinary Check-in wait ONLY when Check-in itself judges
+    // that the exact settlement (treated as a one-time go, never `StopAsking`) would have settled
+    // that ordinary ask as an immediate Go.
     if let Waits::Ask { plan, ladder } = &judged.wait {
-        let live_holders: std::collections::BTreeSet<core_people::PersonId> =
+        let mut live_holders: std::collections::BTreeSet<core_people::PersonId> =
             core_grant::owners(&read.folded.grant, &read.folded.people)
                 .into_iter()
                 .collect();
+        if !meta.requires_owner() {
+            for &auth in &settlement.by {
+                if read.folded.people.is_in(&auth) {
+                    live_holders.insert(auth);
+                }
+            }
+        }
         if !core_checkin::ask::settlement_would_settle_ordinary_go(
             plan,
             ladder,
@@ -703,10 +805,14 @@ fn resume_attached(
         ) {
             let r = Refusal::new(
                 core_checkin::words::OTHER_ACT,
-                "an opening approval does not satisfy an independent Check-in wait",
+                "a missing-power approval does not satisfy an independent Check-in wait",
             );
             return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
         }
+    }
+
+    if let Err(r) = nested::port_door_again(gate, read, &flight.origin, &flight.row.owner) {
+        return refuse(gate, &flight, Some(&judged), r, Stage::Judging, times);
     }
 
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
@@ -735,10 +841,10 @@ fn recheck_program_opening(
             "a sole-Owner program opening requires an attached write",
         ));
     }
-    if !ask.act.reaches.contains(&PROGRAM_TAG) || ask.to != AskTo::OwnProof(ask.asker) {
+    if !ask.is_program_power_ask() || ask.to != AskTo::OwnProof(ask.asker) {
         return Err(Refusal::new(
             core_checkin::words::PROOF_NOT_ACCEPTED,
-            "the opening ask is not a valid sole-Owner program OwnProof ask",
+            "the ask is not a valid sole-Owner program OwnProof ask",
         ));
     }
     if settlement.reply != Reply::ApproveOnce
@@ -815,25 +921,23 @@ fn recheck_program_opening(
             ));
         }
         crate::call::callers_admit(&verb.entry.decl, &verb.owner, &Origin::Host)?;
-    } else {
-        if !matches!(
-            thawed_origin,
-            Origin::Nested {
-                outer,
-                carried: None,
-                ..
-            } if outer == meta.outer
-        ) || read
-            .tables
-            .verbs
-            .get(&row.verb)
-            .is_some_and(|entry| entry.direct_only_in_program)
-        {
-            return Err(Refusal::new(
-                core_checkin::words::OTHER_EFFECT,
-                "nested program target origin or direct-only constraint changed while held",
-            ));
-        }
+    } else if !matches!(
+        thawed_origin,
+        Origin::Nested {
+            outer,
+            carried: None,
+            ..
+        } if outer == meta.outer
+    ) || read
+        .tables
+        .verbs
+        .get(&row.verb)
+        .is_some_and(|entry| entry.direct_only_in_program)
+    {
+        return Err(Refusal::new(
+            core_checkin::words::OTHER_EFFECT,
+            "nested program target origin or direct-only constraint changed while held",
+        ));
     }
     Ok(live_proved)
 }

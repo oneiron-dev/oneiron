@@ -163,11 +163,7 @@ impl Lab {
         let row = core_checkin::read_ask(&self.rows(), asked.ask).unwrap().0;
         AnswerArgs {
             ask: asked.ask,
-            reply: match choice {
-                OpeningChoice::ApproveOnce => Reply::ApproveOnce,
-                OpeningChoice::ApproveAlways => Reply::ApproveAlways,
-                OpeningChoice::Deny => Reply::Deny,
-            },
+            reply: choice,
             proof: self.owner_proof(),
             effect: row.act.effect,
         }

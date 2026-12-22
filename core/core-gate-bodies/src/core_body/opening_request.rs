@@ -7,7 +7,11 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes;
 use core_decls::grant::GrantId;
-pub use core_gate_read::opening::REQUEST_OPENING;
+pub use core_gate_read::opening::{
+    GrantBeneficiary, GrantChangeTarget, LegacyOpeningChoice, OfferedAnswer, OpeningChoice,
+    OpeningPreview, OpeningRequest, OpeningSource, OpeningTarget, ProposedGrantTerms,
+    REQUEST_OPENING, answer_consequence, decode_legacy_preview, engine_warning,
+};
 use core_grant::Reach;
 use core_pack_api::{ActContext, Undo};
 use core_rows::store::View;

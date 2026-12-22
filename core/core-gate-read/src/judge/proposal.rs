@@ -136,7 +136,7 @@ fn decode_opening_request(args: &[u8]) -> Option<OpeningRequest> {
     (canonical == args).then_some(request)
 }
 
-fn is_registered_owner_access_key(read: &ReadState, key: &Name) -> bool {
+pub fn is_registered_owner_access_key(read: &ReadState, key: &Name) -> bool {
     if !is_owner_open_key_name(key) || core_grant::judge::setting_key_power(key).is_none() {
         return false;
     }
