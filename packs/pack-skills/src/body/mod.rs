@@ -2,6 +2,7 @@
 //! what the act's view gives, cut to the call's place; a write answers ids, states and counts and a batch.
 
 mod read;
+mod tree;
 mod write;
 
 pub use write::content_hash;

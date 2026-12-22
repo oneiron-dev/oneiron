@@ -3,6 +3,7 @@
 //! The reads: one version, the versions at a place, the versions in use that fit a task's words, the loads
 //! recorded, and a callable resolved for its runner. A read answers what the act's view gives and nothing more.
 
+use super::tree::PinnedFiles;
 use super::{Act, Version, decode, encode, file_key, no_such_skill, refuse};
 use crate::board_section::{Cell, CellValue, Count, Part, STATUS_IN_USE, SectionAnswer, SectionRequest, TypedRow, WhoFilter, window};
 use crate::callable::{Ancestor, GuestTier, callable_script, callable_tier, matches_shape};
@@ -11,7 +12,7 @@ use crate::site_folder::{SITE_FILE, SiteFolder, SitePage};
 use crate::{NO_FILLER, keys, kinds, port, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::memory::{EntityId, Query, TABLE_ENTITY};
+use core_pack_api::rows::memory::{Query, TABLE_ENTITY};
 use core_pack_api::rows::store::{BlobHash, ByteRange};
 use core_pack_api::{Answer, PortAnswer, PortCall};
 use std::collections::BTreeMap;
@@ -63,11 +64,12 @@ fn within(text: &str, max: usize, what: &str) -> Result<(), Refusal> {
     if text.len() > max { refuse(words::PAST_CEILING, format!("{what} has at most {max} bytes")) } else { Ok(()) }
 }
 
-/// `skills.get`.
+/// `skills.get`; with `text`, the version's pinned files whole.
 pub(crate) fn get(act: &Act, args: GetArgs) -> Result<Answer, Refusal> {
     let version = act.version(args.skill).ok_or_else(no_such_skill)?;
-    let text = if args.text { Some(act.memory().read_document(act.view, EntityId(version.id)).ok_or_else(no_such_skill)?) } else { None };
-    read(&Got { seen: version.seen(), text })
+    let whole = args.text.then(|| PinnedFiles::read(act, &version)).transpose()?;
+    let (text, files) = whole.map(PinnedFiles::into_parts).unzip();
+    read(&Got { seen: version.seen(), text, files: files.unwrap_or_default() })
 }
 
 /// `skills.list`.

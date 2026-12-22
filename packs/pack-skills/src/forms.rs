@@ -4,7 +4,10 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
-use serde::{Deserialize, Serialize};
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::fmt;
+use std::marker::PhantomData;
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -99,7 +102,35 @@ pub struct SkillSeen {
     pub written: Moment,
 }
 
-/// `skills.get`: one version by its id; `text`: also the whole `SKILL.md`.
+/// Reads a field added at the end of a published form. Postcard applies no `serde(default)` at the end of its
+/// input: a form that ends before the field reads as the field's default. Any byte there must read as the whole
+/// field, so a cut or malformed tree is refused and never taken for one left out.
+fn tail<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    struct Tail<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for Tail<T> {
+        type Value = T;
+        fn expecting(&self, to: &mut fmt::Formatter<'_>) -> fmt::Result {
+            to.write_str("a field added at the end of a form")
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut rest: A) -> Result<T, A::Error> {
+            // Postcard gives no size hint when fewer bytes than fields are left: for one field, none.
+            if rest.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            Ok(rest.next_element()?.unwrap_or_default())
+        }
+    }
+    if from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    from.deserialize_tuple(1, Tail(PhantomData))
+}
+
+/// `skills.get`: one version by its id; `text`: the whole version, its `SKILL.md` and the files beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetArgs {
     pub skill: Id,
@@ -110,6 +141,14 @@ pub struct GetArgs {
 pub struct Got {
     pub seen: SkillSeen,
     pub text: Option<String>,
+    /// With the text, the files beside `SKILL.md` in the byte order of their paths: the two make `seen.hash` by
+    /// [`crate::content_hash`]. (Added at the end: an answer with no file is, byte for byte, the form before it.)
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "tail"
+    )]
+    pub files: Vec<FilePart>,
 }
 
 /// `skills.list`: the versions shown at the call's place. `name`: only that skill's; `states` empty: in use only.
@@ -228,6 +267,14 @@ pub struct ForkArgs {
     pub name: String,
     pub version: String,
     pub file: Option<String>,
+    /// The files beside the fork's `SKILL.md`, in place of the parent's whole tree: an empty list is a tree with
+    /// no file. `None` inherits the parent's. (Added at the end: a form that ends at `file` reads as `None`.)
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tail"
+    )]
+    pub files: Option<Vec<FilePart>>,
 }
 
 /// What `save` and `fork` answer: ids, a state and counts, no word of the skill.

@@ -93,7 +93,13 @@ fn a_callable_in_use_is_resolved_by_exact_hash_to_its_program_with_the_calls_arg
 fn a_fork_takes_its_own_name_names_its_parent_keeps_the_text_the_needs_and_the_tier_and_the_parent_stands() {
     let mut vault = installed();
     let parent: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(skill_file("triage-inbox", "Read the newest ten.")) }, home());
-    let fork = |name: &str| ForkArgs { parent: parent.skill, name: name.to_owned(), version: "1".to_owned(), file: None };
+    let fork = |name: &str| ForkArgs {
+        parent: parent.skill,
+        name: name.to_owned(),
+        version: "1".to_owned(),
+        file: None,
+        files: None,
+    };
     assert_eq!(refused(vault.owner_answer(verbs::FORK, &fork("triage-inbox"), home())).word, words::FORK_KEEPS_NAME);
     let forked: Saved = vault.owner(verbs::FORK, &fork("triage-inbox-mine"), home());
     let got = get(&mut vault, forked.skill);

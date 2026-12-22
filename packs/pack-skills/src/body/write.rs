@@ -6,6 +6,7 @@
 //! One life for every birth. A changed byte is a new version beside the old one. What the caller or the file says
 //! of the bytes decides nothing: the proved writer of the act and the fit step decide the state at birth.
 
+use super::tree::{self, PinnedFiles};
 use super::{Act, Meta, Version, encode, file_key, hex, in_use, load_key, no_such_skill, refuse, skill_key, state_key, surface_of, version_at, versions_at};
 use crate::fit_rule::{FitInput, FitKind, FitOutcome, ScanGovernance, ScanRisk, ScanVerdict, StaticScan, fit_package};
 use crate::fork_identity::fork_instruction_text;
@@ -122,24 +123,24 @@ pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
     birth(act, Birth { text: args.file, files: args.files, mark: (args.protected && act.by_a_person()).then_some(true), origin, parent: None })
 }
 
-/// `skills.fork`: the parent's real files under a name and a version of the fork's own. The identity is changed
-/// in `SKILL.md` before the tree is hashed, and the parent's stored needs are declared again in it.
+/// `skills.fork`: the parent's pinned files, or the ones handed in for them, under a name and a version of the
+/// fork's own. The identity is changed in `SKILL.md` before the tree is hashed, and the parent's stored needs are
+/// declared again in it.
 pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let parent = act.version(args.parent).ok_or_else(no_such_skill)?;
     if args.name == parent.name {
         return refuse(words::FORK_KEEPS_NAME, "a fork takes a name of its own; the parent keeps its name");
     }
-    let text = match args.file {
-        Some(text) => text,
-        None => act.memory().read_document(act.view, EntityId(parent.id)).ok_or_else(no_such_skill)?,
+    let (text, files) = match (args.file, args.files) {
+        (Some(text), Some(files)) => (text, files),
+        (None, Some(files)) => (tree::text(act, &parent)?, files),
+        (changed, None) => {
+            let (kept, files) = PinnedFiles::read(act, &parent)?.into_parts();
+            (changed.unwrap_or(kept), files)
+        }
     };
     let text = fork_instruction_text(&text, &args.name, &args.version, &parent.surface())
         .or_else(|_| refuse(words::FILE_UNREADABLE, "the frontmatter of the fork's SKILL.md does not read"))?;
-    let mut files = Vec::new();
-    for (number, file) in super::files_at(act.view, &act.cx.place, parent.id) {
-        let bytes = super::read::file_bytes(act, parent.id, number, &file)?;
-        files.push(FilePart { path: file.path, bytes });
-    }
     // The fork keeps the tier of its parent's name: a protected skill's fork is protected.
     birth(act, Birth { text, files, mark: parent.tier, origin: Origin::Written, parent: Some(parent.id) })
 }
