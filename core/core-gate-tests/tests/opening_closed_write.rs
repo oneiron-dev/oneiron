@@ -2522,3 +2522,949 @@ mod pre_wait {
 fn opening_before_the_wait() {
     pre_wait::run_test();
 }
+
+mod pre_wait_packs {
+    use super::*;
+    use core_gate::call::read_measurement;
+    use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, RoomAdd};
+    use core_gate::words::{INPUT_UNREADABLE, OPENING_REQUIRED};
+    use core_pack::verbs::ACCEPT_UPGRADE;
+    use core_pack::words::UPGRADE_WAITS;
+    use core_rows::memory::{Source, Writer, WriterClass};
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+    const PACK_PREWAIT: Name = Name::new("prewait_pack");
+    const VERB_PACK_WRITE: Name = Name::new("prewait_pack.write");
+    const VERB_PACK_UNKEYED: Name = Name::new("prewait_pack.unkeyed");
+    const VERB_PACK_INNER: Name = Name::new("prewait_pack.inner");
+    const KIND_PACK_MARK: Name = Name::new("prewait_pack.marker");
+    const KIND_PACK_REC: Name = Name::new("prewait_pack.record");
+    const EFFECT_PACK_MARK: Name = Name::new("prewait_pack.mark");
+    const WORD_PACK_CLOSED: Name = Name::new("prewait_pack.closed");
+    const WORD_PACK_FRAME: Name = Name::new("prewait_pack.frame");
+    const WORD_REACHES_OTHER: Name = Name::new("gate.reaches_other_word");
+
+    static PACK_BEFORE_WAIT_RUNS: AtomicUsize = AtomicUsize::new(0);
+    static PACK_CALL_RUNS: AtomicUsize = AtomicUsize::new(0);
+    static INNER_CALL_RUNS: AtomicUsize = AtomicUsize::new(0);
+    // 0 = unsignalled UPGRADE_WAITS; 1 = matching bound UPGRADE_WAITS;
+    // 2 = bound UPGRADE_WAITS with different why; 3 = bound different word;
+    // 4 = body returns Ok(()) despite reaches error.
+    static REACHES_BODY_MODE: AtomicU8 = AtomicU8::new(0);
+
+    fn pack_mark_key(label: &str) -> RowKey {
+        RowKey::new(KIND_PACK_MARK, format!("pack-prewait:{label}").into_bytes())
+    }
+
+    fn record_kind_decl() -> KindDecl {
+        KindDecl::new(KIND_PACK_REC, KIND_PACK_REC, Shape::Record)
+    }
+
+    fn prewait_pack_decl() -> Declaration {
+        let mut d = Declaration::new(PACK_PREWAIT, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds
+            .push(KindDecl::new(KIND_PACK_MARK, KIND_PACK_MARK, Shape::Table));
+        d.kinds.push(record_kind_decl());
+        d.effects.push(EffectDecl {
+            name: EFFECT_PACK_MARK,
+            guarded: false,
+        });
+        d.words.error_words = vec![WORD_PACK_CLOSED, WORD_PACK_FRAME];
+        let inp = Name::new("prewait_pack.in");
+        let out = Name::new("prewait_pack.out");
+        let make_write = |verb: Name| {
+            VerbDecl::write(
+                verb,
+                inp.clone(),
+                out.clone(),
+                REVERSIBLE_WORK,
+                Undo::ByVerb {
+                    verb: VERB_PACK_WRITE,
+                },
+                &[EFFECT_PACK_MARK],
+            )
+        };
+        d.verbs = vec![
+            make_write(VERB_PACK_WRITE),
+            make_write(VERB_PACK_UNKEYED),
+            make_write(VERB_PACK_INNER),
+        ];
+        d.keys.push(owner_open_decl(&VERB_PACK_WRITE));
+        d
+    }
+
+    fn pack_closed_family() -> Refusal {
+        Refusal::new(WORD_PACK_CLOSED, "pack prewait owner branch closed")
+    }
+
+    fn decode_tag(input: &[u8]) -> Option<String> {
+        let frame = postcard::from_bytes::<ActInput>(input).ok()?;
+        postcard::from_bytes::<String>(&frame.args).ok()
+    }
+
+    /// Shared predicate called by BOTH `CompiledBody::before_wait` and `CompiledBody::call`.
+    fn shared_pack_predicate(
+        verb: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<String, Refusal> {
+        let Some(tag) = decode_tag(input) else {
+            return Err(Refusal::new(WORD_PACK_FRAME, "unreadable pack frame"));
+        };
+        let mut parts = tag.splitn(2, ':');
+        let mode = parts.next().unwrap_or("");
+        let label = parts.next().unwrap_or(&tag).to_string();
+        let family = pack_closed_family();
+        let pack_key = owner_open_key(VERB_PACK_WRITE.as_str()).expect("pack owner_open key");
+
+        // Exercise pure read-only facts on `core` and `view` to confirm they work without poisoning
+        // and leave zero measurement leak during `before_wait`.
+        let _ = view.get(&pack_mark_key("probe-read-target"));
+        let _ = core
+            .memory()
+            .read_row(view, &pack_mark_key("probe-read-row"));
+        let owners = core.owners()?;
+        assert!(
+            !owners.is_empty(),
+            "read-only owners() returns vault Owners"
+        );
+        assert!(!core.called_by_a_body());
+        assert_eq!(core.calling_pack(), None);
+        let _ = core.setting_at(&pack_key, &cx.place)?;
+
+        match mode {
+            "bind" => {
+                if core.owner_access().is_open() {
+                    Ok(label)
+                } else {
+                    Err(core.deny_opening(family))
+                }
+            }
+            "narrow_ok" => {
+                let _ = core.owner_access();
+                Ok(label)
+            }
+            "check_only" => {
+                let _ = core.owner_access();
+                Err(family)
+            }
+            "no_check" => Err(core.deny_opening(family)),
+            "diff_why" => {
+                let _ = core.owner_access();
+                let _ = core.deny_opening(family);
+                Err(Refusal::new(WORD_PACK_CLOSED, "altered why after signal"))
+            }
+            "fabricate" => Err(Refusal::new(
+                OPENING_REQUIRED,
+                format!("An Owner opening is required for {pack_key}."),
+            )),
+            "poison_call_verb" => {
+                let inner = core.call_verb(&VERB_PACK_INNER, input);
+                assert!(
+                    matches!(inner, InnerCall::Refused(_)),
+                    "call_verb inside before_wait must refuse: {inner:?}"
+                );
+                let _ = core.owner_access();
+                Err(core.deny_opening(family))
+            }
+            "poison_call_port" => {
+                let port = PortCall::new(Name::new("prewait_pack.port"), Name::new("send"));
+                let ans = core.call_port(&port, b"payload", None);
+                assert!(
+                    matches!(ans, PortAnswer::Refused(_)),
+                    "call_port inside before_wait must refuse: {ans:?}"
+                );
+                let _ = core.owner_access();
+                Err(core.deny_opening(family))
+            }
+            "poison_stage_blob" => {
+                let staged = core.stage_blob(b"staged-bytes");
+                assert!(staged.is_err(), "stage_blob inside before_wait must refuse");
+                let _ = core.owner_access();
+                Err(core.deny_opening(family))
+            }
+            "poison_put_record" => {
+                let writer = core.memory().writer().unwrap_or(Writer {
+                    id: cx.actor.id,
+                    class: WriterClass::Human,
+                });
+                let wcx = WriteContext { writer, at: cx.at };
+                let rec = NewRecord {
+                    place: cx.place,
+                    text: "poisoned record".into(),
+                    fields: BTreeMap::new(),
+                    source: Source::UserStated,
+                    level: 0,
+                    written_from: Vec::new(),
+                    origin: b"poison-put-record".to_vec(),
+                };
+                let put = core
+                    .memory()
+                    .put_record(view, &record_kind_decl(), &wcx, rec);
+                assert!(
+                    put.is_err(),
+                    "memory().put_record inside before_wait must refuse"
+                );
+                let _ = core.owner_access();
+                Err(core.deny_opening(family))
+            }
+            "poison_after_signal" => {
+                let _ = core.owner_access();
+                let signalled = core.deny_opening(family);
+                let inner = core.call_verb(&VERB_PACK_INNER, input);
+                assert!(
+                    matches!(inner, InnerCall::Refused(_)),
+                    "call_verb after signal must still refuse and poison"
+                );
+                Err(signalled)
+            }
+            other => {
+                let _ = verb;
+                panic!("unexpected prewait_pack mode: {other}")
+            }
+        }
+    }
+
+    struct PreWaitPackBody(Pin);
+
+    impl CompiledBody for PreWaitPackBody {
+        fn pin(&self) -> Pin {
+            self.0.clone()
+        }
+
+        fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+            if *verb == VERB_PACK_INNER {
+                return true;
+            }
+            let Some(tag) = decode_tag(input) else {
+                return false;
+            };
+            !tag.starts_with("unreadable:")
+        }
+
+        fn before_wait(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<(), Refusal> {
+            PACK_BEFORE_WAIT_RUNS.fetch_add(1, Ordering::SeqCst);
+            if *name == VERB_PACK_WRITE || *name == VERB_PACK_UNKEYED {
+                shared_pack_predicate(name, cx, view, input, core).map(|_| ())
+            } else {
+                Ok(())
+            }
+        }
+
+        fn hook(
+            &self,
+            _hook: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if *name == VERB_PACK_INNER {
+                INNER_CALL_RUNS.fetch_add(1, Ordering::SeqCst);
+                return Ok(Answer {
+                    output: b"inner-ok".to_vec(),
+                    ..Answer::default()
+                });
+            }
+            PACK_CALL_RUNS.fetch_add(1, Ordering::SeqCst);
+            let label = shared_pack_predicate(name, cx, view, input, core)?;
+            let draft = Draft::of(pack_mark_key(&label), KIND_PACK_MARK, cx.place, &cx.actor);
+            Ok(Answer {
+                output: format!("pack-applied:{label}").into_bytes(),
+                batch: Batch::new().put(draft),
+                ..Answer::default()
+            })
+        }
+    }
+
+    fn reaches_accept_upgrade_body(
+        _cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        facts: &CoreFacts<'_>,
+    ) -> Result<CoreAnswer, Refusal> {
+        let frame: ActInput = postcard::from_bytes(input)
+            .map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, "bad frame"))?;
+        let decl = Declaration::decode(&frame.args)?;
+        let exact_why = format!(
+            "the changed declaration of the pack {} waits for the Owner: only the Owner's own pack.accept_upgrade takes it",
+            decl.name
+        );
+        match REACHES_BODY_MODE.load(Ordering::SeqCst) {
+            0 => {
+                // Unsignalled matching refusal (mirrors unmodified pack::accept_upgrade).
+                if facts.called_by.is_some() || !facts.owner_access().is_open() {
+                    return Err(Refusal::new(UPGRADE_WAITS, exact_why));
+                }
+                Ok(CoreAnswer {
+                    output: b"upgrade-open".to_vec(),
+                    ..CoreAnswer::default()
+                })
+            }
+            1 => {
+                // Matching bound denial via facts.owner_access() + facts.deny_opening().
+                if facts.called_by.is_some() {
+                    return Err(Refusal::new(UPGRADE_WAITS, exact_why));
+                }
+                if !facts.owner_access().is_open() {
+                    return Err(facts.deny_opening(Refusal::new(UPGRADE_WAITS, exact_why)));
+                }
+                Ok(CoreAnswer {
+                    output: b"upgrade-open".to_vec(),
+                    ..CoreAnswer::default()
+                })
+            }
+            2 => {
+                // Bound denial with a different `why` -> must NOT replace reaches' orig_err.
+                if !facts.owner_access().is_open() {
+                    return Err(
+                        facts.deny_opening(Refusal::new(UPGRADE_WAITS, "different why from body"))
+                    );
+                }
+                Ok(CoreAnswer::default())
+            }
+            3 => {
+                // Bound denial with a different `word` -> must NOT replace reaches' orig_err.
+                if !facts.owner_access().is_open() {
+                    return Err(facts.deny_opening(Refusal::new(WORD_REACHES_OTHER, exact_why)));
+                }
+                Ok(CoreAnswer::default())
+            }
+            4 => {
+                // Body returns Ok despite reaches returning Err -> must NOT replace orig_err.
+                let _ = facts.owner_access();
+                Ok(CoreAnswer::default())
+            }
+            other => panic!("unexpected REACHES_BODY_MODE: {other}"),
+        }
+    }
+
+    fn reaches_ok_room_add_body(
+        _cx: &ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _facts: &CoreFacts<'_>,
+    ) -> Result<CoreAnswer, Refusal> {
+        Ok(CoreAnswer {
+            output: b"room-add-ok".to_vec(),
+            ..CoreAnswer::default()
+        })
+    }
+
+    fn open_asks_at(env: &mut Env, place: Place) -> Vec<OpenAskSeen> {
+        let none = postcard::to_allocvec(&()).expect("encodes");
+        let (raw, _) = env.owner_done(Name::new("checkin.open_asks"), none, place);
+        postcard::from_bytes(&raw).expect("open asks")
+    }
+
+    fn confirm_one_ask_at(env: &mut Env, place: Place) {
+        let asks = open_asks_at(env, place);
+        assert_eq!(asks.len(), 1, "one open ask at {place:?}: {asks:?}");
+        let answer = AnswerArgs {
+            ask: asks[0].ask,
+            reply: Reply::ApproveOnce,
+            proof: core_checkin::ProofKind::HolderKey,
+            effect: asks[0].effect,
+        };
+        let bytes = postcard::to_allocvec(&answer).expect("encodes");
+        env.owner_done(Name::new("checkin.answer"), bytes, place);
+        let t = env.next_time();
+        let report = env.gate.tick(t, TickBudget::default());
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+
+    fn deny_all_asks(env: &mut Env, place: Place) {
+        for ask in open_asks_at(env, place) {
+            let answer = AnswerArgs {
+                ask: ask.ask,
+                reply: Reply::Deny,
+                proof: core_checkin::ProofKind::HolderKey,
+                effect: ask.effect,
+            };
+            let bytes = postcard::to_allocvec(&answer).expect("encodes");
+            env.owner_done(Name::new("checkin.answer"), bytes, place);
+        }
+    }
+
+    fn invite_agent(env: &mut Env, label: &str) -> Device {
+        let invite = InviteArgs {
+            kind: PersonKind::Agent,
+            label: label.into(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: false,
+        };
+        let bytes = postcard::to_allocvec(&invite).expect("encodes");
+        let (raw, _) = env.owner_done(Name::new("people.invite"), bytes, vault_place());
+        let handed: HandedValue = postcard::from_bytes(&raw).expect("handed");
+        let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+        let secret: [u8; 32] = handed.value.as_slice().try_into().expect("secret");
+        let mut keys = Keystore::in_memory();
+        let key = keys.generate();
+        let t = env.next_time();
+        let joined = accept_on_own_proof(
+            &mut env.gate,
+            &keys,
+            &key,
+            invited.invitation,
+            secret,
+            &format!("join-{label}"),
+            vault_place(),
+            t,
+        )
+        .expect("agent accepts");
+        assert!(matches!(joined, CallAnswer::Done { .. }), "{joined:?}");
+        Device {
+            id: invited.person,
+            keys,
+            key,
+        }
+    }
+
+    fn open_packs_env() -> (Env, Declaration) {
+        let probe_decl = fixture_decl();
+        let pack_decl = prewait_pack_decl();
+        let probe_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(Probe(probe_decl.pin()));
+        let pack_body: Arc<dyn CompiledBody + Send + Sync> =
+            Arc::new(PreWaitPackBody(pack_decl.pin()));
+        let gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![probe_decl.clone(), pack_decl.clone()],
+            bodies: vec![probe_body.clone(), pack_body.clone()],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Ann".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+        let owner = gate.first_person().expect("first person");
+        let mut env = Env {
+            gate,
+            owner,
+            clock: 1_100,
+        };
+        for decl in [&probe_decl, &pack_decl] {
+            env.owner_done(Name::new("pack.install"), decl.encode(), vault_place());
+            let t = env.next_time();
+            let report = env.gate.tick(t, TickBudget::default());
+            assert!(report.refused.is_empty(), "{:?}", report.refused);
+        }
+        (env, pack_decl)
+    }
+
+    fn install_reaches_test_bodies(env: &mut Env, pack_decl: &Declaration) {
+        let probe_decl = fixture_decl();
+        let probe_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(Probe(probe_decl.pin()));
+        let pack_body: Arc<dyn CompiledBody + Send + Sync> =
+            Arc::new(PreWaitPackBody(pack_decl.pin()));
+        let mut core_d = core_gate::tables::core_decl().expect("core decl");
+        core_d.words.error_words.push(WORD_REACHES_OTHER);
+        let mut core_verbs = core_gate::core_body::all();
+        for cv in &mut core_verbs {
+            if cv.decl.name == ACCEPT_UPGRADE {
+                cv.run = reaches_accept_upgrade_body;
+            } else if cv.decl.name == ADD_TO_ROOM {
+                cv.run = reaches_ok_room_add_body;
+            }
+        }
+        let snap = env.gate.store.snapshot();
+        let compiled_decls = vec![probe_decl, pack_decl.clone()];
+        let compiled_bodies = vec![probe_body, pack_body];
+        let tables = core_gate::tables::build_tables(&core_d, &compiled_decls, &snap)
+            .expect("tables with reaches test bodies");
+        let verbs =
+            core_gate::verbs::build_verb_table(&tables, &core_verbs, &compiled_bodies, &snap)
+                .expect("verb table with reaches test bodies");
+        env.gate.tables = Arc::new(tables);
+        env.gate.verbs = Arc::new(verbs);
+    }
+
+    pub(super) fn run_test() {
+        let (mut env, pack_decl) = open_packs_env();
+        let place = world("pack-prewait-world");
+        let pack_key = owner_open_key(VERB_PACK_WRITE.as_str()).expect("pack owner_open key");
+        let pack_verb_decl = pack_decl
+            .verbs
+            .iter()
+            .find(|v| v.name == VERB_PACK_WRITE)
+            .expect("pack write decl")
+            .clone();
+        let family = pack_closed_family();
+
+        let bob = env.invite("Bob");
+        pre_wait::give_id(
+            &mut env,
+            Holder::person(bob.id),
+            &[
+                VERB_PACK_WRITE,
+                VERB_PACK_UNKEYED,
+                VERB_PACK_INNER,
+                VERB_WRITE,
+                ACCEPT_UPGRADE,
+                powers::WORK,
+                powers::READ,
+            ],
+        );
+        pre_wait::set_mode_for(&mut env, Whom::Person(bob.id), Mode::AlwaysAsk);
+
+        // 1. Signalling pack `before_wait` under AlwaysAsk:
+        //    FIRST answer Refused (NOT Held), exact gate.opening_required, exact why,
+        //    opening_key == Some(K), refused receipt stored, zero AskRow / HeldAct / notices /
+        //    launch draft / money hold, zero target writes, zero measurement leak, and
+        //    CompiledBody::call was NOT invoked!
+        PACK_BEFORE_WAIT_RUNS.store(0, Ordering::SeqCst);
+        PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+        let before = pre_wait::wait_counts(&env);
+        let (req1, ans1) = env.device_call(&bob, VERB_PACK_WRITE, "bind:closed-1", place);
+        let (r1, rec1) = refused(ans1);
+        assert_eq!(r1, required(&pack_key));
+        assert_eq!(
+            r1.why,
+            format!("An Owner opening is required for {pack_key}.")
+        );
+        assert_eq!(opening_key(&r1, &VERB_PACK_WRITE), Some(pack_key.clone()));
+        assert_eq!(
+            (rec1.verb.clone(), rec1.word.clone(), rec1.end),
+            (VERB_PACK_WRITE, Some(OPENING_REQUIRED), ReceiptEnd::Refused)
+        );
+        let stored1 = read_receipt(&env.gate.store.snapshot(), &rec1.id).expect("stored receipt");
+        assert_eq!(
+            (stored1.verb, stored1.word, stored1.end),
+            (VERB_PACK_WRITE, Some(OPENING_REQUIRED), ReceiptEnd::Refused)
+        );
+        pre_wait::assert_zero_wait_delta(&before, &pre_wait::wait_counts(&env), "pack signalling");
+        assert!(
+            env.gate
+                .store
+                .snapshot()
+                .get(&pack_mark_key("closed-1"))
+                .is_none(),
+            "refused pack pre-wait must write zero target rows"
+        );
+        assert_eq!(
+            PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst),
+            1,
+            "before_wait must run once"
+        );
+        assert_eq!(
+            PACK_CALL_RUNS.load(Ordering::SeqCst),
+            0,
+            "CompiledBody::call must NOT be invoked when before_wait denies"
+        );
+        let meas = read_measurement(&env.gate.store.snapshot(), &req1.call);
+        assert!(
+            meas.is_none_or(|m| m.served.is_empty()),
+            "pack before_wait probe reads must never leak into gate.measurement"
+        );
+        assert_eq!(
+            closed_write(&pack_verb_decl, OwnerAccess::Closed, &family),
+            None,
+            "pack pre-wait refusal must leave zero leaked standalone denial"
+        );
+        // Retell of same CallId repeats exact bound refusal with zero wait artifacts and zero call.
+        let (r1_retell, rec1_retell) = refused(env.tell(&bob, &req1));
+        assert_eq!(r1_retell, r1);
+        assert_eq!(rec1_retell.word, Some(OPENING_REQUIRED));
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 0);
+        pre_wait::assert_zero_wait_delta(
+            &before,
+            &pre_wait::wait_counts(&env),
+            "retell of pack pre-wait refusal",
+        );
+
+        // Non-binding / negative controls on before_wait stay Held under AlwaysAsk, with call == 0.
+        for (verb, tag) in [
+            (VERB_PACK_WRITE, "narrow_ok:neg-narrow"),
+            (VERB_PACK_WRITE, "check_only:neg-check"),
+            (VERB_PACK_WRITE, "no_check:neg-nocheck"),
+            (VERB_PACK_WRITE, "diff_why:neg-diffwhy"),
+            (VERB_PACK_WRITE, "fabricate:neg-fab"),
+            (VERB_PACK_UNKEYED, "bind:neg-unkeyed"),
+        ] {
+            PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+            let (_, ans) = env.device_call(&bob, verb.clone(), tag, place);
+            assert!(
+                matches!(ans, CallAnswer::Held { .. }),
+                "negative control {verb}/{tag} must stay Held: {ans:?}"
+            );
+            assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 0);
+            assert_eq!(
+                closed_write(&pack_verb_decl, OwnerAccess::Closed, &family),
+                None,
+                "negative control {verb}/{tag} must leak zero standalone denial"
+            );
+        }
+        deny_all_asks(&mut env, place);
+
+        // 2. Poison guard: calling forbidden CoreCalls / mutating MemoryCalls methods, catching the
+        //    refusal, and returning Err(core.deny_opening(family)) (or signalling before poisoning)
+        //    MUST be poisoned and discarded -> falls through to Held with zero inner calls/effects.
+        for tag in [
+            "poison_call_verb:p1",
+            "poison_call_port:p2",
+            "poison_stage_blob:p3",
+            "poison_put_record:p4",
+            "poison_after_signal:p5",
+        ] {
+            PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+            INNER_CALL_RUNS.store(0, Ordering::SeqCst);
+            let (_, ans) = env.device_call(&bob, VERB_PACK_WRITE, tag, place);
+            assert!(
+                matches!(ans, CallAnswer::Held { .. }),
+                "poisoned before_wait ({tag}) must be discarded and fall through to Held: {ans:?}"
+            );
+            assert_eq!(
+                INNER_CALL_RUNS.load(Ordering::SeqCst),
+                0,
+                "poisoned before_wait ({tag}) must never invoke inner verbs"
+            );
+            assert_eq!(
+                PACK_CALL_RUNS.load(Ordering::SeqCst),
+                0,
+                "poisoned before_wait ({tag}) must not invoke CompiledBody::call"
+            );
+            assert_eq!(
+                closed_write(&pack_verb_decl, OwnerAccess::Closed, &family),
+                None,
+                "poisoned before_wait ({tag}) must leak zero standalone denial"
+            );
+        }
+        assert!(
+            env.gate
+                .store
+                .snapshot()
+                .scan(&KIND_PACK_REC, b"")
+                .is_empty(),
+            "poisoned put_record must write zero records"
+        );
+        deny_all_asks(&mut env, place);
+
+        // 3. Frame validation precedence (`reads_input`):
+        //    Unreadable frame returns gate.input_unreadable (NOT gate.opening_required and NOT Held),
+        //    never invokes before_wait or call, and creates zero wait artifacts.
+        let before_unreadable = pre_wait::wait_counts(&env);
+        PACK_BEFORE_WAIT_RUNS.store(0, Ordering::SeqCst);
+        PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+        let (_, ans_unreadable) =
+            env.device_call(&bob, VERB_PACK_WRITE, "unreadable:closed-1", place);
+        let (r_unreadable, rec_unreadable) = refused(ans_unreadable);
+        assert_eq!(
+            r_unreadable.word, INPUT_UNREADABLE,
+            "unreadable frame must return gate.input_unreadable, got: {r_unreadable:?}"
+        );
+        assert_eq!(rec_unreadable.word, Some(INPUT_UNREADABLE));
+        assert_eq!(opening_key(&r_unreadable, &VERB_PACK_WRITE), None);
+        assert_eq!(
+            PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst),
+            0,
+            "reads_input failure must stop ahead of before_wait"
+        );
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 0);
+        pre_wait::assert_zero_wait_delta(
+            &before_unreadable,
+            &pre_wait::wait_counts(&env),
+            "unreadable frame",
+        );
+
+        // Raw invalid args bytes inside a valid ActInput also return gate.input_unreadable.
+        let bad_args_req = CallReq {
+            call: CallId::of(&[b"pack-prewait-bad-args"]),
+            verb: VERB_PACK_WRITE,
+            input: ActInput {
+                args: vec![0xff, 0xff, 0xff],
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place,
+        };
+        let (r_bad_args, _) = refused(env.tell(&bob, &bad_args_req));
+        assert_eq!(r_bad_args.word, INPUT_UNREADABLE);
+        assert_eq!(opening_key(&r_bad_args, &VERB_PACK_WRITE), None);
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+
+        // 4. Silent pack & opened caller controls:
+        // 4a. Silent pack (`Probe` uses default `CompiledBody::before_wait` -> Ok(())) waits under AlwaysAsk.
+        let (_, silent_ans) = env.device_call(&bob, VERB_WRITE, "silent-wait-1", place);
+        assert!(
+            matches!(silent_ans, CallAnswer::Held { .. }),
+            "silent pack using default before_wait must still wait (Held): {silent_ans:?}"
+        );
+        deny_all_asks(&mut env, place);
+
+        // 4b. Direct Owner under AlwaysAsk: waits (Held), skips before_wait, succeeds once confirmed.
+        let dana = env.invite("Dana");
+        env.owner_confirmed(
+            Name::new("grant.make_owner"),
+            postcard::to_allocvec(&Holder::person(dana.id)).expect("encodes"),
+        );
+        pre_wait::set_mode_for(&mut env, Whom::Person(dana.id), Mode::AlwaysAsk);
+        PACK_BEFORE_WAIT_RUNS.store(0, Ordering::SeqCst);
+        PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+        let (_, direct_ans) = env.device_call(&dana, VERB_PACK_WRITE, "bind:direct-ok", place);
+        assert!(
+            matches!(direct_ans, CallAnswer::Held { .. }),
+            "Direct Owner must wait under AlwaysAsk: {direct_ans:?}"
+        );
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 0);
+        confirm_one_ask_at(&mut env, place);
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 1);
+        let direct_row = env
+            .gate
+            .store
+            .snapshot()
+            .get(&pack_mark_key("direct-ok"))
+            .expect("direct owner marker written after confirmation");
+        assert_eq!(
+            direct_row.read::<Holder>().unwrap(),
+            Holder::person(dana.id)
+        );
+
+        // 4c. Live Named opening: waits (Held), skips before_wait, succeeds once confirmed;
+        //     taking back the Grant re-closes and restores gate.opening_required.
+        let named_grant = pre_wait::give_id(
+            &mut env,
+            Holder::person(bob.id),
+            &[setting_key_power(&pack_key).expect("pack setting key power")],
+        );
+        PACK_BEFORE_WAIT_RUNS.store(0, Ordering::SeqCst);
+        PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+        let (_, named_ans) = env.device_call(&bob, VERB_PACK_WRITE, "bind:named-ok", place);
+        assert!(
+            matches!(named_ans, CallAnswer::Held { .. }),
+            "Named-opened caller must wait under AlwaysAsk: {named_ans:?}"
+        );
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 0);
+        confirm_one_ask_at(&mut env, place);
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 1);
+        assert!(
+            env.gate
+                .store
+                .snapshot()
+                .get(&pack_mark_key("named-ok"))
+                .is_some(),
+            "named-opened pack write succeeds once confirmed"
+        );
+        pre_wait::take_back(&mut env, named_grant);
+        let (_, reclosed_named) =
+            env.device_call(&bob, VERB_PACK_WRITE, "bind:reclosed-named", place);
+        let (r_reclosed_named, _) = refused(reclosed_named);
+        assert_eq!(r_reclosed_named, required(&pack_key));
+
+        // 4d. Settled Setting (`SettingOpen`): waits (Held), skips before_wait, succeeds once confirmed.
+        env.set_key(pack_key.clone(), Value::Bool(true));
+        PACK_BEFORE_WAIT_RUNS.store(0, Ordering::SeqCst);
+        PACK_CALL_RUNS.store(0, Ordering::SeqCst);
+        let (_, setting_ans) = env.device_call(&bob, VERB_PACK_WRITE, "bind:setting-ok", place);
+        assert!(
+            matches!(setting_ans, CallAnswer::Held { .. }),
+            "SettingOpen caller must wait under AlwaysAsk: {setting_ans:?}"
+        );
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 0);
+        confirm_one_ask_at(&mut env, place);
+        assert_eq!(PACK_BEFORE_WAIT_RUNS.load(Ordering::SeqCst), 0);
+        assert_eq!(PACK_CALL_RUNS.load(Ordering::SeqCst), 1);
+        assert!(
+            env.gate
+                .store
+                .snapshot()
+                .get(&pack_mark_key("setting-ok"))
+                .is_some(),
+            "setting-opened pack write succeeds once confirmed"
+        );
+        env.set_key(pack_key.clone(), Value::Bool(false));
+
+        // 5. Earlier exit on `reaches` (`_reaching`) in `act_facts`:
+        //    Test with `pack.accept_upgrade` (in `BRING_INTO_FORCE`, keyed by
+        //    `owner_open.pack.accept_upgrade`) and `scope.add_to_room` (successful `reaches`
+        //    returning extra guarded effects).
+        let upgrade_key =
+            owner_open_key(ACCEPT_UPGRADE.as_str()).expect("pack.accept_upgrade owner_open key");
+        let mut upgraded_decl = pack_decl.clone();
+        upgraded_decl.version = Version::new(1, 0, 1);
+        let upgrade_req = |tag: &str, payload: Vec<u8>| CallReq {
+            call: CallId::of(&[b"reaches-upgrade", tag.as_bytes()]),
+            verb: ACCEPT_UPGRADE,
+            input: ActInput {
+                args: payload,
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place: vault_place(),
+        };
+
+        // 5a. Unmodified real `pack.accept_upgrade` (unsignalled): reaches returns UPGRADE_WAITS,
+        //     pure body returns unsignalled UPGRADE_WAITS -> propagates UPGRADE_WAITS unchanged.
+        let before_real_upg = pre_wait::wait_counts(&env);
+        let (r_real_upg, _) =
+            refused(env.tell(&bob, &upgrade_req("real-unsig", upgraded_decl.encode())));
+        assert_eq!(r_real_upg.word, UPGRADE_WAITS);
+        assert_eq!(opening_key(&r_real_upg, &ACCEPT_UPGRADE), None);
+        pre_wait::assert_zero_wait_delta(
+            &before_real_upg,
+            &pre_wait::wait_counts(&env),
+            "unmodified pack.accept_upgrade reaches error",
+        );
+
+        // Install test bodies for `pack.accept_upgrade` and `scope.add_to_room` to exercise
+        // matching bound denial, non-matching why/word, Ok body on Err reaches, and Ok reaches.
+        install_reaches_test_bodies(&mut env, &pack_decl);
+
+        // 5b. Matching bound core denial on terminal `reaches` error -> converts to gate.opening_required!
+        REACHES_BODY_MODE.store(1, Ordering::SeqCst);
+        let before_match = pre_wait::wait_counts(&env);
+        let (r_match, rec_match) =
+            refused(env.tell(&bob, &upgrade_req("match-bound", upgraded_decl.encode())));
+        assert_eq!(r_match, required(&upgrade_key));
+        assert_eq!(
+            r_match.why,
+            format!("An Owner opening is required for {upgrade_key}.")
+        );
+        assert_eq!(
+            opening_key(&r_match, &ACCEPT_UPGRADE),
+            Some(upgrade_key.clone())
+        );
+        assert_eq!(
+            (rec_match.verb, rec_match.word, rec_match.end),
+            (ACCEPT_UPGRADE, Some(OPENING_REQUIRED), ReceiptEnd::Refused)
+        );
+        pre_wait::assert_zero_wait_delta(
+            &before_match,
+            &pre_wait::wait_counts(&env),
+            "matching bound reaches denial",
+        );
+        assert_eq!(
+            closed_write(
+                &core_gate::tables::core_decl()
+                    .expect("core decl")
+                    .verbs
+                    .into_iter()
+                    .find(|v| v.name == ACCEPT_UPGRADE)
+                    .expect("accept_upgrade decl"),
+                OwnerAccess::Closed,
+                &r_real_upg,
+            ),
+            None,
+            "_reaching and bind_reaches_error must never leak a standalone denial slot"
+        );
+
+        // 5c. Unsignalled body (mode 0) -> propagates UPGRADE_WAITS unchanged.
+        REACHES_BODY_MODE.store(0, Ordering::SeqCst);
+        let (r_unsig, _) =
+            refused(env.tell(&bob, &upgrade_req("mode-unsig", upgraded_decl.encode())));
+        assert_eq!(r_unsig.word, UPGRADE_WAITS);
+        assert_eq!(r_unsig.why, r_real_upg.why);
+        assert_eq!(opening_key(&r_unsig, &ACCEPT_UPGRADE), None);
+
+        // 5d. Non-matching `why` from body (mode 2) -> propagates UPGRADE_WAITS unchanged.
+        REACHES_BODY_MODE.store(2, Ordering::SeqCst);
+        let (r_diff_why, _) =
+            refused(env.tell(&bob, &upgrade_req("mode-diff-why", upgraded_decl.encode())));
+        assert_eq!(r_diff_why.word, UPGRADE_WAITS);
+        assert_eq!(r_diff_why.why, r_real_upg.why);
+        assert_eq!(opening_key(&r_diff_why, &ACCEPT_UPGRADE), None);
+
+        // 5e. Non-matching `word` from body (mode 3) -> propagates UPGRADE_WAITS unchanged.
+        REACHES_BODY_MODE.store(3, Ordering::SeqCst);
+        let (r_diff_word, _) =
+            refused(env.tell(&bob, &upgrade_req("mode-diff-word", upgraded_decl.encode())));
+        assert_eq!(r_diff_word.word, UPGRADE_WAITS);
+        assert_eq!(r_diff_word.why, r_real_upg.why);
+        assert_eq!(opening_key(&r_diff_word, &ACCEPT_UPGRADE), None);
+
+        // 5f. Body returning Ok despite reaches error (mode 4) -> propagates UPGRADE_WAITS unchanged.
+        REACHES_BODY_MODE.store(4, Ordering::SeqCst);
+        let (r_body_ok, _) =
+            refused(env.tell(&bob, &upgrade_req("mode-body-ok", upgraded_decl.encode())));
+        assert_eq!(r_body_ok.word, UPGRADE_WAITS);
+        assert_eq!(r_body_ok.why, r_real_upg.why);
+        assert_eq!(opening_key(&r_body_ok, &ACCEPT_UPGRADE), None);
+
+        // 5g. Independent validation error in reaches (malformed declaration) under mode 1 ->
+        //     never converted to gate.opening_required.
+        REACHES_BODY_MODE.store(1, Ordering::SeqCst);
+        let (r_bad_decl, _) =
+            refused(env.tell(&bob, &upgrade_req("bad-decl", vec![0xff, 0xff, 0xff])));
+        assert_ne!(r_bad_decl.word, OPENING_REQUIRED);
+        assert_eq!(opening_key(&r_bad_decl, &ACCEPT_UPGRADE), None);
+
+        // 5h. Successful `reaches` call is NEVER converted into a denial and keeps extra guarded
+        //     effects: an Agent calling `scope.add_to_room` with `History::Full` returns
+        //     `Ok({WORLD_WIDENING})` from `reaches`; under NeverAsk for REVERSIBLE_WORK, the
+        //     extra guarded effect is preserved and causes Held (never converted to a denial)!
+        let scout = invite_agent(&mut env, "ScoutPackPreWait");
+        pre_wait::give_id(
+            &mut env,
+            Holder::person(scout.id),
+            &[powers::WORK, powers::READ],
+        );
+        pre_wait::set_mode_for(&mut env, Whom::Person(scout.id), Mode::NeverAsk);
+        let room_add = RoomAdd {
+            room: Id::of(TEST_P, &[b"reaches-ok-room"]),
+            who: env.owner.0,
+            history: History::Full,
+            role: None,
+        };
+        let room_req = CallReq {
+            call: CallId::of(&[b"reaches-ok-add-to-room"]),
+            verb: ADD_TO_ROOM,
+            input: ActInput {
+                args: postcard::to_allocvec(&room_add).expect("encodes"),
+                place: Some(place),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place,
+        };
+        let room_ans = env.tell(&scout, &room_req);
+        assert!(
+            matches!(room_ans, CallAnswer::Held { .. }),
+            "successful reaches with extra guarded effects must NOT be converted into a denial and must preserve the guarded wait: {room_ans:?}"
+        );
+        deny_all_asks(&mut env, place);
+
+        // 5i. Open caller (`Direct` Owner) on `pack.accept_upgrade` succeeds when `reaches` returns Ok
+        //     (never converted into `gate.opening_required`).
+        REACHES_BODY_MODE.store(1, Ordering::SeqCst);
+        let (owner_upg_out, owner_upg_rec) =
+            env.owner_done(ACCEPT_UPGRADE, upgraded_decl.encode(), vault_place());
+        assert_eq!(owner_upg_out, b"upgrade-open".to_vec());
+        assert_eq!(owner_upg_rec.end, ReceiptEnd::Applied);
+    }
+}
+
+#[test]
+fn opening_before_the_wait_packs() {
+    pre_wait_packs::run_test();
+}

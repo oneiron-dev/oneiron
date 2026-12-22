@@ -2082,15 +2082,30 @@ pub(super) fn act_facts(
         };
         // What a verb reaches ends no act: a denial signalled in it stays in its own run, bound nowhere.
         let active_cut = run_cut::cut_for(read, f)?;
-        let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
-        let _reaching = owner_access::BoundRun::open(false);
-        let reached = core_gate_bodies::core_body::reaches(
-            &judged.verb.name,
-            &judged.context(),
-            &view,
-            &f.input,
-            &core,
-        )?;
+        let reached = {
+            let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
+            let _reaching = owner_access::BoundRun::open(false);
+            core_gate_bodies::core_body::reaches(
+                &judged.verb.name,
+                &judged.context(),
+                &view,
+                &f.input,
+                &core,
+            )
+        };
+        let reached = match reached {
+            Ok(reached) => reached,
+            Err(orig_err) => {
+                return Err(before_wait::bind_reaches_error(
+                    gate,
+                    read,
+                    f,
+                    judged,
+                    active_cut.as_ref(),
+                    orig_err,
+                ));
+            }
+        };
         let declared = judged.verb.effects.iter().cloned().collect();
         more.extend(
             core_checkin::undeclared_guarded(&declared, &reached)
@@ -2285,6 +2300,21 @@ fn to_the_hold(
             );
             return Err((r, Some(Box::new(judged)), Stage::Judging));
         }
+        // TRUST-N7: a frame its own pack cannot read as the verb's input form is refused here,
+        // ahead of `before_wait` and ahead of holding (on both normal `go_on` and paid `hold_before`).
+        if matches!(judged.wait, Waits::Ask { .. })
+            && let VerbBody::Pack(body) = &f.row.body
+            && !body.reads_input(&judged.verb.name, &f.input)
+        {
+            let unreadable = Refusal::new(
+                crate::words::INPUT_UNREADABLE,
+                format!(
+                    "the pack of {} cannot read this frame as the verb's input form; nothing of it is held",
+                    judged.verb.name
+                ),
+            );
+            return Err((unreadable, Some(Box::new(judged)), Stage::Judging));
+        }
         if !f.from_outer.before_wait_probed.get()
             && matches!(judged.wait, Waits::Ask { .. })
             && matches!(f.row.body, VerbBody::Core(_))
@@ -2293,6 +2323,15 @@ fn to_the_hold(
             && owner_access::opening_would_open(read, &judged.verb.name)
             && owner_access::decide(read, f, &judged) == core_decls::grant::OwnerAccess::Closed
             && let Err(r) = before_wait::check_core(gate, read, f, &judged, active_cut.as_ref())
+        {
+            return Err((r, Some(Box::new(judged)), Stage::Judging));
+        }
+        if matches!(judged.wait, Waits::Ask { .. })
+            && let VerbBody::Pack(body) = &f.row.body
+            && owner_access::opening_would_open(read, &judged.verb.name)
+            && owner_access::decide(read, f, &judged) == core_decls::grant::OwnerAccess::Closed
+            && let Err(r) =
+                before_wait::check_pack(gate, read, f, &judged, active_cut.as_ref(), body.as_ref())
         {
             return Err((r, Some(Box::new(judged)), Stage::Judging));
         }
@@ -2448,19 +2487,6 @@ fn to_the_end(
     if !f.went_on_before()
         && let Waits::Ask { plan, ladder } = &judged.wait
     {
-        // TRUST-N7: a frame its own pack cannot read as the verb's input form is refused here, never held.
-        if let VerbBody::Pack(body) = &f.row.body
-            && !body.reads_input(&judged.verb.name, &f.input)
-        {
-            let unreadable = Refusal::new(
-                crate::words::INPUT_UNREADABLE,
-                format!(
-                    "the pack of {} cannot read this frame as the verb's input form; nothing of it is held",
-                    judged.verb.name
-                ),
-            );
-            return refuse(gate, &f, Some(&judged), unreadable, Stage::Judging, times);
-        }
         if let Some(cut) = &f.from_outer.launch_cut {
             match run_cut::pending_launch_draft(&read, &f, &judged, cut) {
                 Ok(draft) => gate.pending_hold_cut = Some((f.call, draft)),

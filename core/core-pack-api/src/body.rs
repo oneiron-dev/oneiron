@@ -586,6 +586,22 @@ pub trait CompiledBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal>;
 
+    /// Pure pre-wait opening check: the Gate asks this pack before opening an ask (`Waits::Ask`)
+    /// on a fresh keyed write whose Owner-access decision is `Closed`. Default `Ok(())` (silent).
+    /// Implementing packs share one predicate with `call`, decode with the family's current forms,
+    /// stop at the first independent failure or narrow route, and return `Err(core.deny_opening(r))`
+    /// ONLY at a terminal Closed end. Never mutates or relies on nested calls, ports, or effects.
+    fn before_wait(
+        &self,
+        _name: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _core: &dyn CoreCalls,
+    ) -> Result<(), Refusal> {
+        Ok(())
+    }
+
     /// Runs a hook of this pack. A hook never grants: its outcomes are only those of
     /// [`HookOutcome`], checked against its declaration by [`check_outcomes`].
     fn hook(
