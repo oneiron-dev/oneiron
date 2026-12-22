@@ -3,7 +3,7 @@
 
 use super::kept::{self, Ask, ReadAsk, owner_words};
 use super::{Call, refuse};
-use crate::forms::{End, ReadRoomArgs, RoomAfter, RoomFrom, RoomPage, TurnMark, TurnSeen};
+use crate::forms::{End, ReadRoomInput, RoomAfter, RoomFrom, RoomPage, TurnMark, TurnSeen};
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -37,12 +37,13 @@ pub(super) fn since(
     let mut took = Vec::new();
     let mut others = Vec::new();
     loop {
-        let ask = ReadRoomArgs {
+        let ask = ReadRoomInput {
             room,
             after: read_on.map(RoomFrom::Read),
             rows: Some(page as u32),
             order: None,
             limit: None,
+            exchange: false,
         };
         let answer = kept::keep(call, Ask::Read(ReadAsk::Room(ask), page))?;
         let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| {

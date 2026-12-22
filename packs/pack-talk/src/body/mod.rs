@@ -13,7 +13,7 @@ mod stream;
 mod watch;
 
 use crate::forms::{
-    AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomArgs,
+    AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomInput,
     ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
 };
 use crate::turn_plan::Ceilings;
@@ -303,7 +303,7 @@ impl CompiledBody for TalkBody {
                 format!("{name} writes nothing in this build: its row is not built"),
             ))
         } else if is(&verbs::READ_ROOM) {
-            let args: ReadRoomArgs = self.args(name, cx, input)?;
+            let args: ReadRoomInput = self.args(name, cx, input)?;
             // rows 0 stays refused in its own words; after them it names the read that gives headers alone.
             let rows = self
                 .page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)

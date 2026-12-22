@@ -7,7 +7,7 @@ use super::{Call, done, refuse};
 use crate::forms::{AnsweredLink, LastActivities, ReadLastActivityArgs, RoomLastActivity};
 use crate::forms::{
     AskAgainArgs, End, HeadMoveArgs, HeadMoved, Message, MessageSeen, OpenAsk, OpenAsks, Posted,
-    QuoteStrip, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs,
+    QuoteStrip, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs,
     ReadTurnModelsArgs, RepliesPage, RoomAfter, RoomFrom, RoomOrder, RoomPage, SessionCloseArgs,
     SessionClosed, SpanRead, StreamEnded, StripState, ThreadPage, Turn, TurnHeader, TurnModel,
     TurnModels, TurnSeen,
@@ -83,7 +83,7 @@ pub(crate) enum Ask {
 
 /// The six reads.
 pub(crate) enum ReadAsk {
-    Room(ReadRoomArgs),
+    Room(ReadRoomInput),
     Thread(ReadThreadArgs),
     Replies(ReadRepliesArgs),
     Turn(ReadTurnArgs),
@@ -1266,7 +1266,7 @@ struct Freshness {
 /// reader's view. Judge its sources before discarding any of the bodies.
 fn room_page(
     call: &Call<'_>,
-    args: &ReadRoomArgs,
+    args: &ReadRoomInput,
     mut turns: Vec<TurnSeen>,
     next_after: Option<RoomAfter>,
     head: Option<Id>,
@@ -1283,6 +1283,12 @@ fn room_page(
         ),
         None => (turns, Vec::new()),
     };
+    // From the same view of each turn its own read gives: nothing more is read, and nothing stored.
+    let exchanges = if args.exchange {
+        crate::exchange::of_page(&turns)
+    } else {
+        Vec::new()
+    };
     let page = RoomPage {
         turns,
         next_after,
@@ -1291,7 +1297,11 @@ fn room_page(
         turn_headers,
     };
     done(
-        &crate::forms::RoomPageWithSources { page, word_sources },
+        &crate::forms::RoomPageWithSources {
+            page,
+            word_sources,
+            exchanges,
+        },
         Batch::new(),
     )
 }

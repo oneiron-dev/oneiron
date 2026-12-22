@@ -3,7 +3,7 @@
 //! count, `:`, then those bytes. `opened` names the last N bytes of the preceding post
 //! instead. Message cuts can be anywhere *inside* a record, but speakers cannot share one.
 use crate::forms::{
-    End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, TurnRead, TurnSeen,
+    End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, TurnExchange, TurnRead, TurnSeen,
 };
 use std::collections::BTreeSet;
 
@@ -12,6 +12,17 @@ impl TurnRead {
         let exchange = turn.as_ref().and_then(project);
         Self { turn, exchange }
     }
+}
+
+/// The framed turns of a page, in its order, each with the exchange [`TurnRead::of`] gives it.
+pub(crate) fn of_page(turns: &[TurnSeen]) -> Vec<TurnExchange> {
+    let framed = |seen: &TurnSeen| {
+        Some(TurnExchange {
+            turn: seen.turn,
+            exchange: project(seen)?,
+        })
+    };
+    turns.iter().filter_map(framed).collect()
 }
 
 fn project(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {

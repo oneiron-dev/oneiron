@@ -161,6 +161,7 @@ fn empty_room_page() -> Answer {
                 turn_headers: Vec::new(),
             },
             word_sources: Vec::new(),
+            exchanges: Vec::new(),
         },
         Batch::new(),
     )

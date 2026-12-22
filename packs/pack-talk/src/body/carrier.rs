@@ -12,7 +12,7 @@ use super::kept::{self, AnsweringTurn, Ask, IndexedAsk, IndexedJobEnd, IndexedRo
 use super::{Call, done, refuse};
 use crate::forms::{
     Addressed, CarryArgs, Decision, End, Handler, ItemDecision, PartArgs, PlaceAsk, PlaceAsksArgs,
-    PostArgs, ReadRoomArgs, RoomAfter, RoomPage, RoutedAsks, Turn, TurnMark, TurnPlacing,
+    PostArgs, ReadRoomInput, RoomAfter, RoomPage, RoutedAsks, Turn, TurnMark, TurnPlacing,
     WaitReason, WakeArgs, WakeClock, WakeLine, WakeMark,
 };
 use crate::kept_forms::{
@@ -1510,12 +1510,13 @@ pub(crate) fn room_head(call: &Call<'_>, room: Id) -> Result<Option<Id>, Refusal
     let page = call
         .body
         .page_rows(call.cx, Some(1), &keys::READ_ROOM_PAGE_MAX)?;
-    let read = ReadRoomArgs {
+    let read = ReadRoomInput {
         room,
         after: None,
         rows: Some(1),
         order: None,
         limit: None,
+        exchange: false,
     };
     let answer = kept::keep(call, Ask::Read(ReadAsk::Room(read), page))?;
     let got: RoomPage = postcard::from_bytes(&answer.output).map_err(|_| {

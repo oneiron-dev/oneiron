@@ -519,7 +519,8 @@ impl<'de> Deserialize<'de> for RoomFrom {
 /// `talk.read.room`: the room's turns by time then id, in `order` (`None`: oldest first). `rows`: at most 256;
 /// `None`: 256. `after`: go on from that turn (the value a read gave, or a turn's id). `limit`: the turns as
 /// headers ([`TurnHeader`]), each message's body cut to that many bytes, 0 its first line alone; `None`: the turns
-/// whole, every body in full, as every read had before it could choose.
+/// whole, every body in full, as every read had before it could choose. These bytes, as every
+/// caller from before `exchange` sends them, are a whole [`ReadRoomInput`] that does not ask for it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRoomArgs {
     pub room: Id,
@@ -529,6 +530,37 @@ pub struct ReadRoomArgs {
     pub order: Option<RoomOrder>,
     #[serde(default)]
     pub limit: Option<BodyLimit>,
+}
+
+/// `talk.read.room`'s arguments as the door and the body read them: [`ReadRoomArgs`], then whether
+/// the read asks for the turns' exchanges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReadRoomInput {
+    pub room: Id,
+    pub after: Option<RoomFrom>,
+    pub rows: Option<u32>,
+    #[serde(default)]
+    pub order: Option<RoomOrder>,
+    #[serde(default)]
+    pub limit: Option<BodyLimit>,
+    /// `true`: each framed turn comes with its `exchange`, exactly as `talk.read.turn` gives it.
+    /// With a `limit` the turns come as headers, and the limit is the most of a body the read
+    /// gives: no header has an exchange.
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "read_asked"
+    )]
+    pub exchange: bool,
+}
+
+/// Text asks for an option, so the door's schema lists the field as one a call may leave out; bytes
+/// that end before it leave it out too.
+fn read_asked<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    if from.is_human_readable() {
+        return Ok(Option::deserialize(from)?.unwrap_or_default());
+    }
+    read_tail(from)
 }
 
 /// The most bytes of each message's body a read of a room gives; 0: headers alone (each message's first line).
@@ -719,21 +751,47 @@ impl Serialize for RoomPage {
             page.serialize_field("turn_headers", &self.turn_headers)?;
             return page.end();
         }
-        let headers = !self.turn_headers.is_empty();
+        PageText {
+            page: self,
+            turns: &self.turns,
+        }
+        .serialize(to)
+    }
+}
+
+/// A page's text, its turns written as `turns` writes them.
+struct PageText<'a, T> {
+    page: &'a RoomPage,
+    turns: &'a [T],
+}
+
+impl<T: Serialize> Serialize for PageText<'_, T> {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let headers = !self.page.turn_headers.is_empty();
         let mut page = to.serialize_struct("RoomPage", 6 + usize::from(headers))?;
-        page.serialize_field("after", &self.read_on)?;
-        page.serialize_field("head", &self.head)?;
-        page.serialize_field("more", &self.next_after.is_some())?;
-        page.serialize_field("next_after", &self.next_after)?;
-        page.serialize_field("read_on", &self.read_on)?;
+        page.serialize_field("after", &self.page.read_on)?;
+        page.serialize_field("head", &self.page.head)?;
+        page.serialize_field("more", &self.page.next_after.is_some())?;
+        page.serialize_field("next_after", &self.page.next_after)?;
+        page.serialize_field("read_on", &self.page.read_on)?;
         if headers {
-            page.serialize_field("turn_headers", &self.turn_headers)?;
+            page.serialize_field("turn_headers", &self.page.turn_headers)?;
         } else {
             page.skip_field("turn_headers")?;
         }
-        page.serialize_field("turns", &self.turns)?;
+        page.serialize_field("turns", self.turns)?;
         page.end()
     }
+}
+
+/// A turn of a page's text, with its exchange when it is a framed turn and the read asked.
+#[derive(Serialize)]
+struct TurnText<'a> {
+    #[serde(flatten)]
+    turn: &'a TurnSeen,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    exchange: Option<&'a [ExchangeRun; 2]>,
 }
 
 /// A turn on this page that carries the Owner's words for the reader.
@@ -743,77 +801,179 @@ pub struct WordSource {
     pub relayed: bool,
 }
 
+/// A framed turn on this page and its exchange, exactly as `talk.read.turn` gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnExchange {
+    pub turn: Id,
+    pub exchange: [ExchangeRun; 2],
+}
+
 /// The registered room answer. Its postcard prefix is exactly `RoomPage`, which old
-/// callers can still construct and read. In JSON the new field sits beside `turns`.
+/// callers can still construct and read. In JSON `word_sources` sits beside `turns`, and
+/// each exchange on its own turn, as `exchange`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomPageWithSources {
     pub page: RoomPage,
     pub word_sources: Vec<WordSource>,
+    /// The page's framed turns, in its order, when the read asked for their exchanges.
+    /// With none the answer is, byte for byte, what it was before a read could ask.
+    pub exchanges: Vec<TurnExchange>,
 }
 
 impl Serialize for RoomPageWithSources {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         if !to.is_human_readable() {
-            return (&self.page, &self.word_sources).serialize(to);
+            let unasked = (&self.page, &self.word_sources);
+            if self.exchanges.is_empty() {
+                return unasked.serialize(to);
+            }
+            return (unasked, &self.exchanges).serialize(to);
         }
         #[derive(Serialize)]
-        struct Text<'a> {
+        struct Text<'a, P> {
             #[serde(flatten)]
-            page: &'a RoomPage,
+            page: P,
             word_sources: &'a [WordSource],
         }
+        if self.exchanges.is_empty() {
+            return Text {
+                page: &self.page,
+                word_sources: &self.word_sources,
+            }
+            .serialize(to);
+        }
+        let mut exchanges = self.exchanges.iter().peekable();
+        let turns: Vec<_> = self
+            .page
+            .turns
+            .iter()
+            .map(|turn| TurnText {
+                turn,
+                exchange: exchanges
+                    .next_if(|e| e.turn == turn.turn)
+                    .map(|e| &e.exchange),
+            })
+            .collect();
         Text {
-            page: &self.page,
+            page: PageText {
+                page: &self.page,
+                turns: &turns,
+            },
             word_sources: &self.word_sources,
         }
         .serialize(to)
     }
 }
 
+/// A page's text as it is read: every field by its name, for the door's schema walker.
+#[derive(Deserialize)]
+struct PageFields {
+    turns: Vec<TurnFields>,
+    next_after: Option<RoomAfter>,
+    head: Option<Id>,
+    #[serde(default)]
+    read_on: Option<RoomAfter>,
+    #[serde(default)]
+    turn_headers: Vec<TurnHeader>,
+    #[serde(default)]
+    word_sources: Vec<WordSource>,
+}
+
+/// A turn of that text: the fields of a [`TurnSeen`], then its exchange.
+#[derive(Deserialize)]
+struct TurnFields {
+    turn: Id,
+    row: Turn,
+    messages: Vec<MessageSeen>,
+    end: End,
+    #[serde(default)]
+    answered: Option<AnsweredLink>,
+    #[serde(default)]
+    exchange: Option<[ExchangeRun; 2]>,
+}
+
+impl PageFields {
+    /// The answer with each exchange taken off its turn, as the bytes hold it.
+    fn apart(self) -> RoomPageWithSources {
+        let mut turns = Vec::with_capacity(self.turns.len());
+        let mut exchanges = Vec::new();
+        for seen in self.turns {
+            let turn = seen.turn;
+            exchanges.extend(
+                seen.exchange
+                    .map(|exchange| TurnExchange { turn, exchange }),
+            );
+            turns.push(TurnSeen {
+                turn,
+                row: seen.row,
+                messages: seen.messages,
+                end: seen.end,
+                answered: seen.answered,
+            });
+        }
+        RoomPageWithSources {
+            page: RoomPage {
+                turns,
+                next_after: self.next_after,
+                head: self.head,
+                read_on: self.read_on,
+                turn_headers: self.turn_headers,
+            },
+            word_sources: self.word_sources,
+            exchanges,
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for RoomPageWithSources {
     fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
-        // Name the fields explicitly for the door's schema walker.
         #[derive(Deserialize)]
-        struct Fields {
-            turns: Vec<TurnSeen>,
-            next_after: Option<RoomAfter>,
-            head: Option<Id>,
-            #[serde(default)]
-            read_on: Option<RoomAfter>,
-            #[serde(default)]
-            turn_headers: Vec<TurnHeader>,
-            #[serde(default, deserialize_with = "read_tail")]
+        struct Wire {
+            page: RoomPage,
+            #[serde(deserialize_with = "read_tail")]
             word_sources: Vec<WordSource>,
+            #[serde(deserialize_with = "read_tail")]
+            exchanges: Vec<TurnExchange>,
         }
-        let Fields {
-            turns,
-            next_after,
-            head,
-            read_on,
-            turn_headers,
-            word_sources,
-        } = Fields::deserialize(from)?;
-        let page = RoomPage {
-            turns,
-            next_after,
-            head,
-            read_on,
-            turn_headers,
+        let read = if from.is_human_readable() {
+            PageFields::deserialize(from)?.apart()
+        } else {
+            let Wire {
+                page,
+                word_sources,
+                exchanges,
+            } = Wire::deserialize(from)?;
+            Self {
+                page,
+                word_sources,
+                exchanges,
+            }
         };
+        let page = &read.page;
         let mut ids = page
             .turns
             .iter()
             .map(|t| t.turn)
             .chain(page.turn_headers.iter().map(|h| h.turn));
         let mut seen = std::collections::BTreeSet::new();
-        for source in &word_sources {
+        for source in &read.word_sources {
             if source.relayed || !seen.insert(source.turn) || !ids.any(|id| id == source.turn) {
                 return Err(serde::de::Error::custom(
                     "expected distinct direct word sources in page order",
                 ));
             }
         }
-        Ok(Self { page, word_sources })
+        let mut turns = page.turns.iter();
+        if !read
+            .exchanges
+            .iter()
+            .all(|e| turns.any(|t| t.turn == e.turn))
+        {
+            return Err(serde::de::Error::custom(
+                "expected exchanges of distinct turns in page order",
+            ));
+        }
+        Ok(read)
     }
 }
 
@@ -1827,7 +1987,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<SessionClosed>(names::SESSION_CLOSED);
     w.form::<LinkOriginArgs>(names::LINK_ORIGIN_ARGS);
     w.form::<Linked>(names::LINKED);
-    w.form::<ReadRoomArgs>(names::READ_ROOM_ARGS);
+    w.form::<ReadRoomInput>(names::READ_ROOM_ARGS);
     w.form::<RoomPageWithSources>(names::ROOM_PAGE);
     w.form::<ReadThreadArgs>(names::READ_THREAD_ARGS);
     w.form::<ThreadPage>(names::THREAD_PAGE);
