@@ -8,6 +8,11 @@
 //! comes the board's state. The opener rides only on the opening turn. Parts waiting on another
 //! pack or on the core have a marked place below, never a stand-in.
 
+mod fork;
+mod offered;
+
+pub use offered::{LocalTool, LocalToolSource};
+
 use super::run::{WIRE_TEACHING, shown_text, source_of};
 use super::encode;
 use crate::forms::*;
@@ -32,11 +37,12 @@ const BOARD_STEP: Purpose = Purpose::new("loop.board.step");
 /// when those wakes exist. NAMES[rooms]: no rooms pack has published its claim verb; the sentence keeps the old name.
 pub const WAKE_GRAMMAR: &str = "A turn that an event started closes with <turn wake=\"...\" response=\"optional\"/>; wake names the event: inbox, task or room. Read the live state first. To answer in a room, take the eligible claim first (rooms.claim, or the turn an accepted offer binds). HeldBy or NotAddressed means no ordinary room reply. response=\"optional\" is about speech only: no output for the room is a valid completion.";
 
-/// One window built for one model call: the call as model-routing reads it, the journal of its request, and the
-/// window as `loop.window` answers it.
+/// One window built for one model call: the call as model-routing reads it, the journal of its request, what the
+/// request took of the run's recorded context (None: it has none), and the window as `loop.window` answers it.
 pub struct Built {
     pub call: CallAsked,
     pub made: RequestMade,
+    pub context: Option<ContextMade>,
     pub window: Window,
 }
 
@@ -151,8 +157,15 @@ fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, Row
 
 /// The window of the next model call of `run`, from the rows the act's view gives. Err with the pack's word: the
 /// view shows no text of the row the step is written from (the new turn), or no version of a child's definition,
-/// and no model is called.
-pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatRun, kept: &[KeptStep]) -> Result<Built, Name> {
+/// and no model is called. `tools`: what a host installed beside the body, offered to a run whose context chose it.
+pub fn build(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    tools: Option<&dyn LocalToolSource>,
+    run: &SeatRun,
+    kept: &[KeptStep],
+) -> Result<Built, Name> {
     let source = source_of(run).ok_or(words::NO_SOURCE)?;
     // Part 5, read first: with no new turn shown there is no window.
     let task = shown_text(view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
@@ -163,13 +176,18 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     // an agent to its definition; the soul is in no published field. NEEDS[persona.kit.compile]: persona publishes
     // no kit compile yet (its names give `persona.standing.compile`). NEEDS[board grammar]: context-board publishes
     // no read of its grammar.
-    let mut system_prompt = model_request::system_prompt(&format!("{WIRE_TEACHING} Write the program in {}.", language(cx)), WAKE_GRAMMAR, "", "");
+    // A child with a recorded context (`fork`) has THAT context's instructions, which the assembler puts before the
+    // teaching (`assemble_fork`): its definition is not read beside it, and leads nothing here.
+    let context = fork::recorded(cx, core, tools, run)?;
+    let declared = context.as_ref().map_or("", |context| context.declared());
+    let teaching = format!("{WIRE_TEACHING} Write the program in {}.", language(cx));
+    let mut system_prompt = model_request::system_prompt(&teaching, WAKE_GRAMMAR, "", declared);
     let mut prefix_rows = Vec::new();
-    if let Some(child) = &run.child {
+    if let Some(context) = &context {
+        prefix_rows = context.versions();
+    } else if let Some(child) = &run.child {
         let (text, version) = instructions(core, child)?;
-        if !text.trim().is_empty() {
-            system_prompt = format!("The instructions of this agent:\n{text}\n\n{system_prompt}");
-        }
+        system_prompt = model_request::led_by_instructions(&text, system_prompt);
         prefix_rows.push(version);
     }
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
@@ -183,8 +201,14 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     if !log_rows.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
     }
+    // A context whose kind is given no ambient part is not read one either: no pin and no memory is asked for.
+    let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
     // Part 4, state only. List the board's rows after the steps, just as in the request.
-    let (board_state, board_rows) = board(core, run, kept, &source);
+    let (board_state, board_rows) = if ambient {
+        board(core, run, kept, &source)
+    } else {
+        Default::default()
+    };
     let board_rode = board_state.is_some();
     if board_rode {
         parts.push(WindowPart {
@@ -193,7 +217,11 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         });
     }
     // Part 6, MEMORIES.
-    let (memory_note, memory_rows) = memories(cx, core, &task, &source);
+    let (memory_note, memory_rows) = if ambient {
+        memories(cx, core, &task, &source)
+    } else {
+        Default::default()
+    };
     if !memory_rows.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Memories, rows: memory_rows });
     }
@@ -205,10 +233,9 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
     // The journal's digest covers what the step is ABOUT: the row it is written from with its words, the prefix, the
     // opener and the kept steps. The parts a query reads (the board's state, MEMORIES) are not in it: a row that
     // arrives between the opening try and the sending try changes what is sent, never whether the step sends. The
-    // sending try sends what it reads then.
+    // sending try sends what it reads then. It is made below, from the system text as it was assembled.
     let kept_closed: Vec<(u64, &StepClosed)> = kept.iter().filter_map(|step| step.closed.as_ref().map(|closed| (step.step, closed))).collect();
-    let digest = Id::of(REQUEST_DIGEST, &[&encode(&(&source, &task, &system_prompt, &opener, &kept_closed))]);
-    let assembled = model_request::assemble_request(RequestParts {
+    let request = RequestParts {
         system_prompt,
         task: &task,
         self_brief: None,
@@ -220,8 +247,25 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         continuation: None,
         turn_interrupts: None,
         wire: WIRE_TEACHING,
-        wake_line: opener,
-    });
+        wake_line: opener.clone(),
+    };
+    let assembled = match &context {
+        Some(context) => request.assemble_fork(context.kind(), context.rendered()),
+        None => model_request::assemble_request(request),
+    };
+    let system = system_of(&assembled);
+    let about = encode(&(&source, &task, &system, &opener, &kept_closed));
+    let made = context.as_ref().map(|context| context.made(&system));
+    let (bind, specs) = match &context {
+        Some(context) => (context.bind(), context.specs()),
+        None => (Bind::Role(outside::MODEL_ROLE.to_owned()), Vec::new()),
+    };
+    // With a recorded context the request is about its choices too: what the opened part keeps of them is what the
+    // sending try sends, or nothing is sent. With none the digest is of the bytes it always was.
+    let digest = match &made {
+        Some(made) => Id::of(REQUEST_DIGEST, &[&about, &encode(&(&bind, &specs, made))]),
+        None => Id::of(REQUEST_DIGEST, &[&about]),
+    };
     let earlier = if kept.iter().any(|step| step.closed.as_ref().is_some_and(|closed| closed.replied.is_some())) { EarlierLines::RetainedLog } else { EarlierLines::Cold };
     let action = if earlier == EarlierLines::Cold { RequestAction::First } else { RequestAction::Continue };
     // `assemble_request` puts the board after the steps and bindings brief, before MEMORIES and
@@ -240,8 +284,26 @@ pub fn build(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: &SeatR
         .collect();
     // The request names the role it is bound to; model-routing chooses the offer and names its route in its answer.
     // This pack judges no route and no level of what leaves.
-    let call = CallAsked { bind: Bind::Role(outside::MODEL_ROLE.to_owned()), messages: messages.clone(), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
-    let made = RequestMade { digest, earlier, board_rode, action };
+    let call = CallAsked {
+        bind,
+        messages: messages.clone(),
+        tools: specs,
+        params: BTreeMap::new(),
+        schema: None,
+        deadline: run.wrap_at,
+        nobody_waits: false,
+        voice: None,
+    };
+    let request = RequestMade { digest, earlier, board_rode, action };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
-    Ok(Built { call, made, window: Window { messages, parts, left_out: Vec::new() } })
+    let window = Window { messages, parts, left_out: Vec::new() };
+    Ok(Built { call, made: request, context: made, window })
+}
+
+/// The system text of a request, as it is sent.
+fn system_of(assembled: &model_request::AssembledRequest) -> String {
+    let messages = assembled.messages.iter();
+    let system = messages.filter(|message| message.role == model_request::Role::System);
+    let parts = system.flat_map(|message| message.parts.iter());
+    parts.map(String::as_str).collect()
 }

@@ -68,6 +68,34 @@ pub struct StepRow {
 pub enum StepPart {
     Opened(StepOpened),
     Closed(StepClosed),
+    /// The opened part of a step whose run has a recorded context, with what the request takes of it. A run with none
+    /// keeps `Opened`: the rows written before this part, and their bytes, stand as they are.
+    OpenedInContext {
+        opened: StepOpened,
+        context: ContextMade,
+    },
+}
+
+/// What a run's recorded context (`agentdef.resolve`, asked for the run) gave one request: evidence of what was sent,
+/// never what a later request is made from (every try asks for the recorded context again, through its own view). It
+/// holds references and fingerprints and no word of the instructions, so an erased version leaves none here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextMade {
+    /// The kind of context, as agent-definitions names it (`role`, `function`).
+    pub kind: String,
+    /// The fingerprint of the request's whole system text, as sent: the effective instructions once, and the teaching.
+    pub prefix: Id,
+    /// The exact versions the instructions were made from, root first.
+    pub chain: Vec<agentdef::VersionRef>,
+    /// The fingerprint of the last change on the way, as it was recorded: one made for a single launch stands in no
+    /// saved version. None: no change.
+    pub change: Option<Id>,
+    /// The models the call was narrowed to, in order (an empty list admits none); None: the house's routing.
+    pub models: Option<Vec<String>>,
+    /// The tool connectors chosen, by name.
+    pub connectors: Vec<String>,
+    /// The tools offered of them, as `<connector>/<tool>`.
+    pub tools: Vec<String>,
 }
 
 /// What a step's request is made from and which try sends it, committed in a try of its own BEFORE the request
@@ -218,6 +246,13 @@ pub enum StepShown {
     Whole { step: u64, opened: Option<StepOpened>, closed: Option<StepClosed> },
     Console { step: u64, console: Option<String> },
     Acts { step: u64, acts: Vec<Id>, turn: Option<Id> },
+    /// [`StepShown::Whole`] of a step whose run has a recorded context, with what its request took of it.
+    InContext {
+        step: u64,
+        opened: Option<StepOpened>,
+        closed: Option<StepClosed>,
+        context: ContextMade,
+    },
 }
 
 /// The input of a moment verb: the run and the step it is the moment of.
@@ -436,6 +471,8 @@ pub struct ToolSpec {
 pub enum Bind {
     Role(String),
     Purpose(String),
+    /// A role narrowed to the models a run's recorded context asks for, in its order; an empty list admits none.
+    Scoped { role: String, models: Vec<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -495,6 +532,207 @@ pub struct DefinitionSeenHead {
     pub name: String,
     pub description: String,
     pub instructions: String,
+}
+
+/// NAMES[agent-definitions]: `agentdef.resolve` (a read, under the power of `agentdef.get`): what a run was started
+/// with, field for field in the order of its published wire.
+pub mod agentdef {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::Place;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct VersionRef {
+        pub definition: Id,
+        pub version: u32,
+    }
+
+    /// The input of `agentdef.resolve`. This pack asks `Run` alone; the other two hold their places on the wire.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ResolveAsked {
+        /// The choice of a new launch.
+        Select {
+            own: VersionRef,
+            kind: String,
+            template: Option<String>,
+            one_shot: Option<Patch>,
+        },
+        /// The recorded context of one child.
+        Run { child: Id },
+        /// One version as its author wrote it.
+        Inspect { version: VersionRef },
+    }
+
+    /// One entry of a definition's document: no parent is the root; no text is a zone, a text is a block.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Entry {
+        pub id: String,
+        pub parent: Option<String>,
+        pub key: String,
+        pub labels: Vec<String>,
+        pub text: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Edit {
+        /// The entry of this id takes this text.
+        Replace(String, String),
+        Drop(String),
+        Add(Entry),
+    }
+
+    /// The change one version, or one launch, makes to its base. A list that is not there inherits; an empty list is
+    /// a list with nothing in it.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Patch {
+        pub base: Option<VersionRef>,
+        pub pin: bool,
+        pub edits: Vec<Edit>,
+        pub models: Option<Vec<String>>,
+        pub connectors: Option<Vec<String>>,
+        pub verbs: Option<Vec<Name>>,
+        pub places: Option<Vec<Place>>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct SkillRef {
+        pub name: String,
+        pub min_version: Option<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Bound {
+        pub verbs: Vec<Name>,
+        pub places: Vec<Place>,
+        pub propose_only: bool,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct DialValue {
+        pub key: Name,
+        pub value: Value,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Definition {
+        pub name: String,
+        pub description: String,
+        pub instructions: String,
+        pub skills: Vec<SkillRef>,
+        pub connectors: Vec<String>,
+        pub models: Vec<String>,
+        pub voice: Option<String>,
+        pub persona_hole: Option<String>,
+        pub seat: Option<Name>,
+        pub bound: Bound,
+        pub dials: Vec<DialValue>,
+    }
+
+    /// What `agentdef.resolve` answers, or no value: a run from before contexts were recorded.
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Resolved {
+        pub kind: String,
+        /// The exact versions, root through leaf.
+        pub chain: Vec<VersionRef>,
+        /// The effective fields; `instructions` is the text rendered from the entries.
+        pub fields: Definition,
+        pub entries: Vec<Entry>,
+        /// The leaf's change.
+        pub delta: Option<Patch>,
+        pub from_child: Option<Id>,
+    }
+}
+
+/// NAMES[tool-connectors]: `tools.catalog`, the read of the tool servers shown at a place and of their tools, spelt as
+/// its forms write them. It carries no schema of a tool's arguments.
+pub mod connectors {
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::base::register::Name;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct CatalogArgs {
+        pub server: Option<Id>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Transport {
+        Requests { endpoint: String },
+        Described { endpoint: String },
+        Module { pack: Name },
+        ChildProcess,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ServerState {
+        Pending,
+        Stamped,
+        Active,
+        Disabled,
+        Removed,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ServerSeen {
+        pub server: Id,
+        pub name: String,
+        pub transport: Transport,
+        pub revision: String,
+        pub state: ServerState,
+        pub declaration_hash: Id,
+        pub qualified: bool,
+        pub slate: Option<Id>,
+        pub slate_waiting: Option<Id>,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ToolClass {
+        Read,
+        Write,
+        Destructive,
+        Send,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum DataClass {
+        Public,
+        Personal,
+        Secret,
+        Header,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum ToolState {
+        Flagged,
+        Staged,
+        Admitted,
+        HeldIssuer,
+        Dropped,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct ToolSeen {
+        pub server: Id,
+        pub name: String,
+        pub description: String,
+        pub class: ToolClass,
+        pub data_ceiling: DataClass,
+        pub price_micros: Option<u64>,
+        pub hash: Id,
+        pub state: ToolState,
+        pub finding: Option<String>,
+        pub sends_outward: bool,
+        pub rules_not_run: Vec<String>,
+        pub not_enforced_yet: Vec<String>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Catalog {
+        pub servers: Vec<ServerSeen>,
+        pub tools: Vec<ToolSeen>,
+    }
 }
 
 // ---- NAMES[context-board]: `board.frame.peek` (a read; `board.frame.build`'s twin that keeps no frame) ----

@@ -14,7 +14,7 @@
 //! or a child's start began, so every forward it made would be refused `gate.not_a_carry_entry` (need CARRY-SEAT).
 //! The step is closed `NotCarried` and the run fails with `loop.program_not_carried`.
 
-use super::window::{self, Built};
+use super::window::{self, Built, LocalToolSource};
 use super::{decode, encode};
 use crate::forms::*;
 use crate::reply_heal::heal_reply;
@@ -192,9 +192,16 @@ struct Try<'a> {
     kind: &'a KindDecl,
     run: SeatRun,
     source: RowKey,
+    /// The tools the host installed beside the body.
+    tools: Option<&'a dyn LocalToolSource>,
 }
 
 impl Try<'_> {
+    /// The window of the next model call: the one builder, for the try that opens a step and the try that sends it.
+    fn window(&self, kept: &[KeptStep]) -> Result<Built, Name> {
+        window::build(self.cx, self.view, self.core, self.tools, &self.run, kept)
+    }
+
     /// One part of one step, written once FROM the row the step is written from (a part that stands refuses).
     fn put(&self, step: u64, half: Half, part: StepPart) -> Result<Batch, Refusal> {
         let writer = WriteContext { writer: self.core.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside }), at: self.cx.at };
@@ -224,12 +231,16 @@ impl Try<'_> {
 
     /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
     fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        let request = match window::build(self.cx, self.view, self.core, &self.run, kept) {
-            Ok(Built { made, .. }) => made,
+        let (request, context) = match self.window(kept) {
+            Ok(Built { made, context, .. }) => (made, context),
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
         let opened = StepOpened { frame: None, fold_epoch: None, request, calls_at: self.run.landed + 1 };
-        let batch = self.put(step, Half::Opened, StepPart::Opened(opened))?;
+        let part = match context {
+            Some(context) => StepPart::OpenedInContext { opened, context },
+            None => StepPart::Opened(opened),
+        };
+        let batch = self.put(step, Half::Opened, part)?;
         let left = self.run.left.clone().unwrap_or_default();
         Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left }).ending_in(words::STEP_OPENED) })
     }
@@ -245,7 +256,7 @@ impl Try<'_> {
         if opened.calls_at < self.run.landed {
             return self.close_failed(step, StepEnd::NotConfirmed);
         }
-        let (call, made) = match window::build(self.cx, self.view, self.core, &self.run, kept) {
+        let (call, made) = match self.window(kept) {
             Ok(Built { call, made, .. }) => (call, made),
             Err(word) => return self.close_failed(step, StepEnd::Failed { word }),
         };
@@ -304,7 +315,14 @@ impl Try<'_> {
     }
 }
 
-pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: &KindDecl, args: &[u8]) -> Result<Answer, Refusal> {
+pub(super) fn run(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    tools: Option<&dyn LocalToolSource>,
+    kind: &KindDecl,
+    args: &[u8],
+) -> Result<Answer, Refusal> {
     let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
     let Some(source) = source_of(&run) else {
         return Ok(ended(SeatEnd::Failed { word: words::NO_SOURCE }));
@@ -321,7 +339,7 @@ pub(super) fn run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, kind: 
     if run.wrap_at.is_some_and(|wrap| wrap <= cx.at) {
         return Ok(ended(SeatEnd::Ended).ending_in(words::LANDED));
     }
-    let this = Try { cx, view, core, kind, run, source };
+    let this = Try { cx, view, core, kind, run, source, tools };
     match kept.split_last() {
         Some((last, before)) if last.closed.is_none() => match &last.opened {
             Some(opened) => this.send(last.step, opened, before),

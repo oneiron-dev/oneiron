@@ -1,5 +1,7 @@
 //! The rows of the catalogue: read for a call, put and removed by a steward, and the two jobs.
 
+mod fork;
+
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
 use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of};
@@ -207,7 +209,10 @@ impl Act<'_> {
             models: &catalogue.models,
             localities: &localities,
         };
-        let mut binding = role_binding::bind(bind, kind, &from)?;
+        // A scoped bind's own models narrow and order what the role is bound to, before this machine's word on each
+        // offer: what is able below is in the scope's order, and an offer outside it is never told as resting.
+        let bound = role_binding::bind(bind, kind, &from)?;
+        let mut binding = fork::scoped(bound, bind, &catalogue.offers);
         let health = self.health_bounds();
         let (bound, mut unable) = (std::mem::take(&mut binding.able), std::mem::take(&mut binding.unable));
         for offer in bound.into_iter().take(bounds::LIST_ENTRIES) {
@@ -300,7 +305,7 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {
     let (what, name) = match bind {
-        Bind::Role(role) => ("role", role),
+        Bind::Role(role) | Bind::Scoped { role, .. } => ("role", role),
         Bind::Purpose(purpose) => ("purpose", purpose),
     };
     let shown: String = name.chars().take(64).collect();

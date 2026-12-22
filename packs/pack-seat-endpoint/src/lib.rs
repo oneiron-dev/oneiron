@@ -44,6 +44,10 @@ pub mod outside {
     pub const DISPATCH_SEAT_NOTE: Name = Name::new("dispatch.seat.note");
     // NAMES[agentdef]
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
+    /// What a run was started with, under the power of [`AGENTDEF_GET`]: a forked child's effective instructions.
+    pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
+    /// The Gate's word for a verb no installed pack declares: an agent-definitions from before that read, or none.
+    pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
     // model-routing (landed)
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
     /// The attempt whose answer the Gate does not keep: the agent's words leave with the agent (the lead's ERASE-1).

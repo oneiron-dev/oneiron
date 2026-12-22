@@ -24,7 +24,7 @@ const ROUTE_SELECTORS: [&str; 4] = ["model", "models", "route", "provider"];
 
 /// The bounds of a call, checked before anything is bound or sent.
 pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
-    let (Bind::Role(name) | Bind::Purpose(name)) = &call.bind;
+    let (Bind::Role(name) | Bind::Purpose(name) | Bind::Scoped { role: name, .. }) = &call.bind;
     bounded_name(name, "the role or purpose")?;
     let over = call.messages.len() > bounds::PARTS || call.tools.len() > bounds::PARTS || call.params.len() > bounds::LIST_ENTRIES || call.messages.iter().any(|message| message.parts.len() > bounds::PARTS);
     if over {

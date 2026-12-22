@@ -266,3 +266,24 @@ The pure modules are in PORTED.md.
 ## Names other packs lean on
 NAMES.md in the builder's job folder holds them all: the three entries of `dispatch.seat`, the kind `loop.step` and its
 forms, the read `loop.steps`, the four moments, the six keys, the words.
+
+## A child's recorded context (`body/window/fork.rs`, `body/window/offered.rs`)
+- A child's start carries an anchor, never instructions. For a child's run every window asks `agentdef.resolve` for the
+  context RECORDED for that child (`Run`, the id in the run's own reference), never for a new choice (`Select`). No
+  recorded context, or an agent-definitions from before that read (`gate.no_such_verb`): the version the start names is
+  read as before, and the request and its digest keep their bytes. Any other answer than the whole context is
+  `loop.definition_not_shown`: nothing is sent, and no other definition takes its place.
+- `RequestParts::assemble_fork` puts the rendered instructions once before the teaching. A `function` is given no board
+  and no MEMORIES, and neither is read for it; every other kind is given both, as fresh as before.
+- The models go as `Bind::Scoped` (a role and an ordered list, model-routing's own case): it narrows and orders what the
+  role is bound to and lifts no check. A list asked for and empty admits none; no list at all is `Bind::Role`.
+- The tools of the chosen connectors come from two places. A host may install its own (`AgentLoop::with_local_tools`):
+  their actual specs ride in the request. Where the tools pack is installed, `tools.catalog` gives names and states:
+  they are told by name in the teaching, and no spec is made of one. This pack's Grant does NOT ask for that read's
+  power, nor does agent-dispatch's: until the Owner gives it to both, the read is refused and is no candidate. No host
+  installs a tool today. A tool described is no Grant, and no native tool call of a reply is run.
+- The opened part of such a step (`StepPart::OpenedInContext`, shown as `StepShown::InContext`) keeps the versions in
+  order, the fingerprints of the system text as sent and of the last change, and the choices: no word of a definition.
+  The digest covers them, so what the step opened with is what is sent, or the step closes `loop.request_changed`.
+- The doors are `tests/fork_context.rs`. Their `agentdef.resolve` is a stand-in at its published wire, in the real
+  agent-definitions' body: it goes when that pack answers the read itself.

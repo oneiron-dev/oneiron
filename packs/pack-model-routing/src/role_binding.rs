@@ -41,7 +41,7 @@ pub struct Binding {
 /// The role a bind names: a purpose names its role (old `purpose_key`, `ModelManifest::binding`).
 pub fn role_of(bind: &Bind, purposes: &BTreeMap<String, String>) -> Option<String> {
     let role = match bind {
-        Bind::Role(role) => role,
+        Bind::Role(role) | Bind::Scoped { role, .. } => role,
         Bind::Purpose(purpose) => purposes.get(purpose)?,
     };
     // A name over the bound or empty names no role.

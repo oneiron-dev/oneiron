@@ -6,6 +6,8 @@
 //! no copy of the agent's words). What the endpoint answered is handed back as the try's exhaust, bytes as they came: the
 //! seat runs nothing and calls no verb for the agent (DISP-I7).
 
+mod fork;
+
 use crate::forms::*;
 use crate::{PACK, ROLE, STREAM_ANSWER, outside, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
@@ -169,7 +171,8 @@ impl SeatEndpoint {
             Some(child) => GetArgs { definition: child.definition, version: Some(child.version) },
             None => GetArgs { definition: run.agent, version: None },
         };
-        let seen: DefinitionSeen = match done_bytes(core.call_verb(&outside::AGENTDEF_GET, &frame(&asked)))? {
+        let saved = core.call_verb(&outside::AGENTDEF_GET, &frame(&asked));
+        let mut seen: DefinitionSeen = match done_bytes(saved)? {
             Ok(bytes) => decode(&bytes, "the answer of agentdef.get")?,
             Err(word) => return Ok(failed(word)),
         };
@@ -184,6 +187,12 @@ impl SeatEndpoint {
         let shown = offers(core)?;
         if let Err(word) = may_attempt(&shown, slug) {
             return Ok(failed(word));
+        }
+        // A forked child is sent the instructions it was started with; its seat and its endpoint are the ones above.
+        match fork::instructions(core, &run)? {
+            Ok(Some(rendered)) => seen.fields.instructions = rendered,
+            Ok(None) => {}
+            Err(word) => return Ok(failed(word)),
         }
         // THE PERSONA HOLE (the continuity plan, N3): a definition that names one is sent the kit of its agent, as
         // `persona` compiles it for this try, in every request: a try of this seat is ONE request, the first model

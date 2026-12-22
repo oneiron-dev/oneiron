@@ -43,8 +43,14 @@ pub(super) fn steps(cx: &ActContext, view: &dyn View, args: &[u8]) -> Result<Vec
         Projection::CountOnly => Vec::new(),
         Projection::Whole => page
             .iter()
-            .map(|step| {
-                StepShown::Whole { step: step.step, opened: step.opened.clone(), closed: step.closed.clone().map(|closed| shown_closed(closed, reply_most, console_most)) }
+            .map(|kept| {
+                let (step, opened) = (kept.step, kept.opened.clone());
+                let closed = kept.closed.clone();
+                let closed = closed.map(|closed| shown_closed(closed, reply_most, console_most));
+                match kept.context.clone() {
+                    Some(context) => StepShown::InContext { step, opened, closed, context },
+                    None => StepShown::Whole { step, opened, closed },
+                }
             })
             .collect(),
         Projection::ConsolesOnly => page.iter().map(|step| StepShown::Console { step: step.step, console: step.closed.as_ref().map(|closed| cut_to(&closed.console, console_most)) }).collect(),

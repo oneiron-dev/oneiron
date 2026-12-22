@@ -222,6 +222,14 @@ pub mod outside {
     pub const BOARD_FRAME_PEEK: Name = Name::new("board.frame.peek");
     /// agent-definitions' read of one version of a definition: a child's instructions (the window's prefix).
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
+    /// agent-definitions' read of what a run was started with, under the power of [`AGENTDEF_GET`]: a forked child's
+    /// effective instructions, models and tool connectors.
+    pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
+    /// The Gate's word for a verb no installed pack declares: an agent-definitions from before that read, or none.
+    pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
+    /// The tools pack's read of its servers and their tools. This pack's own Grant does not ask for its power: the
+    /// catalogue is read where the Owner gave it to every holder on the way, and is no candidate anywhere else.
+    pub const TOOLS_CATALOG: Name = Name::new("tools.catalog");
     /// recall's ask: what the vault holds that bears on the new turn (the window's MEMORIES).
     pub const RECALL_ASK: Name = Name::new("recall.ask");
     // NAMES[tasks]: a wake caused by a task's fact; the step is written from the task's entity.

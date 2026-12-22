@@ -186,6 +186,40 @@ pub fn assemble_request(parts: RequestParts<'_>) -> AssembledRequest {
     AssembledRequest { messages, console_slot }
 }
 
+/// The kind of context that is given no ambient part: a function reads its instructions and its input.
+pub const KIND_FUNCTION: &str = "function";
+
+/// Whether a run whose context is of `kind` is given the parts nobody named for it: the board's state and MEMORIES.
+#[must_use]
+pub fn has_ambient(kind: &str) -> bool {
+    kind != KIND_FUNCTION
+}
+
+/// The system prompt an agent's instructions lead; blank instructions lead nothing.
+#[must_use]
+pub fn led_by_instructions(instructions: &str, teaching: String) -> String {
+    if instructions.trim().is_empty() {
+        return teaching;
+    }
+    format!("The instructions of this agent:\n{instructions}\n\n{teaching}")
+}
+
+impl RequestParts<'_> {
+    /// The request of a run with a recorded context: today's assembler, its system prompt led by `rendered`, the
+    /// effective instructions as they were rendered from their versions, and the ambient parts dropped for a `kind`
+    /// that is given none. `self.system_prompt` is the teaching ALONE: instructions put there too would ride twice.
+    #[must_use]
+    pub fn assemble_fork(self, kind: &str, rendered: &str) -> AssembledRequest {
+        let ambient = has_ambient(kind);
+        assemble_request(RequestParts {
+            system_prompt: led_by_instructions(rendered, self.system_prompt),
+            board_state: self.board_state.filter(|_| ambient),
+            memory_note: self.memory_note.filter(|_| ambient),
+            ..self
+        })
+    }
+}
+
 /// The approved note's message on a turn of a continued run: every turn from the continued step on carries it,
 /// just before the turn's instruction; a turn before that step carries none.
 #[must_use]

@@ -555,6 +555,10 @@ pub enum Bind {
     Role(String),
     /// A purpose of `model.purposes` (`extraction`), which names its role.
     Purpose(String),
+    /// A role narrowed to the models its caller names, in the caller's order (the models a run's resolved context
+    /// asks for): the role's own offers of those models and no other, each judged as every bound offer is. An empty
+    /// list admits NONE: a caller with no list of its own names the role alone.
+    Scoped { role: String, models: Vec<String> },
 }
 
 /// The input of every kind of call (`model.generate` and the rest).

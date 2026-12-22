@@ -19,15 +19,21 @@ use serde::de::DeserializeOwned;
 
 use std::sync::Arc;
 
+/// What `loop.window` says beside the word when it can build none.
+const WINDOW_NOT_SHOWN: &str = "the view shows no text of the row the step is written from, or no \
+                                version of the child's definition";
+
 pub struct AgentLoop {
     declaration: Declaration,
     local_steps: Option<Arc<dyn carry::LocalStepSource>>,
+    local_tools: Option<Arc<dyn window::LocalToolSource>>,
 }
 
 pub fn body() -> AgentLoop {
     AgentLoop {
         declaration: crate::declaration(),
         local_steps: None,
+        local_tools: None,
     }
 }
 
@@ -36,6 +42,7 @@ pub fn body_at_the_door() -> AgentLoop {
     AgentLoop {
         declaration: crate::declaration::declaration_at_the_door(),
         local_steps: None,
+        local_tools: None,
     }
 }
 
@@ -46,6 +53,19 @@ pub fn body_with_local_steps(source: impl carry::LocalStepSource + 'static) -> A
     AgentLoop {
         declaration: crate::declaration(),
         local_steps: Some(Arc::new(source)),
+        local_tools: None,
+    }
+}
+
+impl AgentLoop {
+    /// This body beside the tools a host installed on this machine, as the host describes them. A run whose recorded
+    /// context chose their connectors is offered them in its request; every other run is offered none, as before.
+    #[must_use]
+    pub fn with_local_tools(self, source: impl window::LocalToolSource + 'static) -> AgentLoop {
+        AgentLoop {
+            local_tools: Some(Arc::new(source)),
+            ..self
+        }
     }
 }
 
@@ -111,7 +131,9 @@ impl CompiledBody for AgentLoop {
         } else if name == &verbs::WINDOW {
             let asked: WindowAsked = decode(&args, "the input of loop.window")?;
             let kept = crate::steps::kept_steps(view, &asked.run.id);
-            let built = window::build(cx, view, core, &asked.run, &kept).map_err(|word| Refusal::new(word, "the view shows no text of the row the step is written from, or no version of the child's definition"))?;
+            let tools = self.local_tools.as_deref();
+            let built = window::build(cx, view, core, tools, &asked.run, &kept);
+            let built = built.map_err(|word| Refusal::new(word, WINDOW_NOT_SHOWN))?;
             encode(&built.window)
         } else if name == &verbs::STEPS {
             steps::steps(cx, view, &args)?
@@ -130,7 +152,7 @@ impl CompiledBody for AgentLoop {
                 .iter()
                 .find(|kind| kind.name == crate::kinds::STEP)
                 .expect("the pack declares its kind");
-            return run::run(cx, view, core, kind, &args);
+            return run::run(cx, view, core, self.local_tools.as_deref(), kind, &args);
         } else {
             return Err(Refusal::new(
                 words::UNREADABLE,
