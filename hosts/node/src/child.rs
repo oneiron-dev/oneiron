@@ -91,6 +91,7 @@ use linux::{Confinement, ProcessHandle, ended_unreaped, enter, landlock_version,
 #[cfg(not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))]
 #[cfg_attr(not(unix), allow(dead_code))]
 mod elsewhere {
+    use std::path::Path;
     use std::{ffi::CString, fs::File, io, path::PathBuf};
     fn unsupported<T>() -> io::Result<T> {
         Err(io::ErrorKind::Unsupported.into())
