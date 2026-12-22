@@ -20,6 +20,7 @@
 
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
+use core_gate::effect::plain_read::PlainRead;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::host::named::Job;
 use core_pack_api::outside::named::Endpoint;
@@ -91,6 +92,15 @@ impl OutsidePort for Beside {
         wire_bytes: &[u8],
     ) -> Result<Box<dyn Job>, Refusal> {
         self.inner.start_named(endpoint, sent_under, wire_bytes)
+    }
+    /// The inner port's plain read of any host, in the loop as every read outside.
+    fn send_plain_read(
+        &self,
+        act: Id,
+        request: &[u8],
+        read: &PlainRead,
+    ) -> Result<SendOutcome, Refusal> {
+        self.inner.send_plain_read(act, request, read)
     }
     fn on_open(&self, read: &core_gate::types::ReadState) -> Result<(), Refusal> {
         self.inner.on_open(read)

@@ -42,6 +42,7 @@
 
 pub mod broker;
 mod paid;
+pub mod plain_read;
 mod read;
 pub(crate) mod renewal;
 pub mod rows;
@@ -64,6 +65,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_pack_api::outside::named::Endpoint;
 use core_rows::store::{Batch, Expected, View};
+use plain_read::PlainRead;
 use rows::{intent_draft, request_digest};
 
 pub(crate) use broker::{clean_request, declared, declared_by};
@@ -177,6 +179,23 @@ pub trait OutsidePort {
         let why = "this port starts no named send";
         Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
     }
+    /// Need G26: sends ONE plain read of any host ([`PlainRead`]), whose host no row of its pack's
+    /// table names: `request` is its [`WireRequest`], with no login placed. The port sends it to
+    /// [`PlainRead::host`] and nowhere else, follows no redirect, and asks
+    /// [`PlainRead::outside_the_floor`] of the addresses that host leads to before it connects to
+    /// one. `Err`: the refusal, and nothing left. The default is CLOSED: a port that does not fill
+    /// it refuses with `gate.not_available_here`, and sends nothing, through [`OutsidePort::send`]
+    /// neither.
+    fn send_plain_read(
+        &self,
+        act: Id,
+        request: &[u8],
+        read: &PlainRead,
+    ) -> Result<SendOutcome, Refusal> {
+        let _ = (act, request, read);
+        let why = "this port sends no plain read of any host";
+        Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
+    }
     /// Called once when the Gate finishes opening a vault, before returning the opened `Gate`.
     fn on_open(&self, _read: &crate::types::ReadState) -> Result<(), Refusal> {
         Ok(())
@@ -274,6 +293,9 @@ pub mod words {
     pub const ENVELOPE_MISSING: Name = Name::new("gate.envelope_missing");
     /// A request through an operation declared a read outside is not one the pack's table of request classes sorts as a read.
     pub const READ_NOT_A_READ: Name = Name::new("gate.read_outside_not_a_read");
+    /// G26: a plain read of any host goes to a destination the floor of its row holds, or to one that floor cannot
+    /// judge: nothing was sent and nobody was connected to.
+    pub const DESTINATION_REFUSED: Name = Name::new("gate.destination_refused");
     /// A pack's request that names no kept login is one no row of the pack's own table of request classes covers.
     pub const REQUEST_NOT_DECLARED: Name = Name::new("gate.request_not_declared");
     /// A request a body handed in carries a login of its own: the header a login is placed in, or a value the keystore knows.
@@ -311,6 +333,7 @@ pub mod words {
             ENVELOPE_RECIPIENTS_DIFFER,
             ENVELOPE_MISSING,
             READ_NOT_A_READ,
+            DESTINATION_REFUSED,
             REQUEST_NOT_DECLARED,
             REQUEST_CARRIES_LOGIN,
             OPERATION_NOT_DECLARED,

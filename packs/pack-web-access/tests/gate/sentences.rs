@@ -1,6 +1,6 @@
 //! The sentences of the gate (pack brief web-access, section 6) that can be proved on the core as it is, each
 //! named as its sentence or as the half of it that is proved. The others are NOT PASSED with their need in
-//! `NOTES.md`: a request with no secret to any host (G26) for every sentence that reads a page from a web server.
+//! `NOTES.md`. A page read from a web server through the base host (G26) is in `host_exit.rs`.
 
 use crate::harness::*;
 use core_gate::core_body::part_a::memory as memory_verbs;
@@ -50,7 +50,7 @@ fn words_query(words: &str) -> memory_verbs::SearchQuery {
 }
 
 /// Sentences 2, 7 and 8, PROVED ON ONE PATH ONLY: a page that reached the pack through a filler of `web.render`
-/// (the renderer pack of `harness.rs`). A page read from a web server the host runs is not proved (G26).
+/// (the renderer pack of `harness.rs`). A page kept from a web server through the base host is not tried.
 /// Sentence 2: the first keep stores one version row whose stored source is `imported`; a keep of the same text
 /// leaves Memory's rows exactly as they were; a changed text is a second version row of the same page.
 /// Sentence 7: a member who cannot read the home place finds the page neither by words at her place, nor by a
@@ -103,7 +103,7 @@ fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whol
     }
 }
 
-/// Sentence 6, PROVED ON ONE PATH ONLY (pages through a filler of `web.render`; a web server the host runs is G26):
+/// Sentence 6, PROVED ON ONE PATH ONLY (pages through a filler of `web.render`; not from a web server):
 /// a walk of three pages lands them in one commit (every page row carries the one act that wrote it); a second
 /// run writes nothing (Memory's rows are equal before and after it). The walk closed in the middle is not tried.
 #[test]

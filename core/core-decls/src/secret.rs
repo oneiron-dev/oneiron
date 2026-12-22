@@ -54,6 +54,36 @@ impl RequestShape {
     pub fn setting_naming_the_host(&self) -> Option<&str> {
         self.host.strip_prefix(Self::NAMED_BY_SETTING)
     }
+
+    /// G26, the host of the one row that names no host: this marker and the name of a Setting of the pack's own, the
+    /// floor (a list of host names, addresses and networks). The row covers a plain read of any host outside that
+    /// floor: a `GET` with no kept login, no header of its own and no body. It covers no other request, no login's
+    /// use and no look-up, and a row that names the host sorts a request first. A marker, never a host's name.
+    pub const ANY_HOST_UNDER: &'static str = "@any-host-under:";
+
+    /// The row of a plain read of any host under the floor the Setting `floor` holds
+    /// ([`RequestShape::ANY_HOST_UNDER`]).
+    pub fn a_plain_read_of_any_host_under(floor: &Name) -> RequestShape {
+        RequestShape {
+            host: format!("{}{}", Self::ANY_HOST_UNDER, floor.as_str()),
+            method: "GET".into(),
+            path: "/**".into(),
+            class: RequestClass::Read,
+        }
+    }
+
+    /// True for a row at [`RequestShape::ANY_HOST_UNDER`], whatever else it says.
+    pub fn names_no_host(&self) -> bool {
+        self.host.starts_with(Self::ANY_HOST_UNDER)
+    }
+
+    /// The name of the Setting that holds the floor of a row
+    /// [`RequestShape::a_plain_read_of_any_host_under`] makes. A row at that marker with another method, path or
+    /// class has none, and covers nothing.
+    pub fn floor_of_any_host(&self) -> Option<&str> {
+        let whole = self.method == "GET" && self.path == "/**" && self.class == RequestClass::Read;
+        self.host.strip_prefix(Self::ANY_HOST_UNDER).filter(|_| whole)
+    }
 }
 
 /// A pack's table of request classes, as data (step 2, 5.2, D10). The Gate hands it down.
@@ -103,5 +133,25 @@ mod tests {
             assert_eq!(form::decode::<SealedFormatDecl>(&form::encode(&declared).unwrap()), Ok(declared));
         }
         assert!(form::decode::<CapsuleClass>(&form::encode(&"KeptForDays").unwrap()).is_err(), "a pack cannot add a class");
+    }
+
+    /// G26: the row of any host has one shape. Its floor is read from that shape alone: the marker with another
+    /// method, path or class, and a row that names a host, have none.
+    #[test]
+    fn a_row_of_any_host_has_a_floor_in_its_one_shape_alone() {
+        let floor = Name::new("web.destinations.floor");
+        let row = RequestShape::a_plain_read_of_any_host_under(&floor);
+        assert_eq!((row.floor_of_any_host(), row.names_no_host()), (Some(floor.as_str()), true));
+        let changed = [
+            RequestShape { method: "POST".into(), ..row.clone() },
+            RequestShape { path: "/public/**".into(), ..row.clone() },
+            RequestShape { class: RequestClass::Pay, ..row.clone() },
+        ];
+        for changed in changed {
+            assert_eq!(changed.floor_of_any_host(), None, "{changed:?}");
+            assert!(changed.names_no_host(), "{changed:?}");
+        }
+        let named = RequestShape { host: "pages.example.com".into(), ..row };
+        assert_eq!((named.floor_of_any_host(), named.names_no_host()), (None, false));
     }
 }

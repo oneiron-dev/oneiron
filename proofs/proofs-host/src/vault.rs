@@ -28,7 +28,7 @@ use core_people::{PersonId, Presented};
 use core_secret::{KeyHandle, Keystore};
 use core_setting::SettingPlace;
 use core_vault::SignedAct;
-use host_node::outside::{Network, NoPath, Reached, SharedPath};
+use host_node::outside::{Address, Network, NoPath, Reached, SharedPath};
 use host_node::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
 use host_node::{Host, Opening};
 use serde::Serialize;
@@ -92,9 +92,18 @@ impl Build {
     }
 
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
-    /// loopback. The host's table names no look-up path: a pack shapes its own look-up.
+    /// loopback. The host's table names no look-up path: a pack shapes its own look-up. The service stands in the
+    /// place of the far side `name` has ([`Address::StandIn`]), so a floor that holds this machine's loopback does
+    /// not hold it for a plain read of any host.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
-        self.network.leads_to.insert(name.to_string(), Reached { address: service.address().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false });
+        let address = Address::StandIn(service.address());
+        let row = Reached {
+            address,
+            look_up: None,
+            over_tls: false,
+            leaves_in_the_clear_beyond_this_machine: false,
+        };
+        self.network.leads_to.insert(name.to_string(), row);
         self
     }
 
@@ -102,7 +111,14 @@ impl Build {
     /// trusts `authority` beside the roots built into it. The service's certificate is still checked against
     /// that root and against `name`.
     pub fn reaching_over_tls(mut self, name: &str, service: &Service, authority: &Authority) -> Build {
-        self.network.leads_to.insert(name.to_string(), Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false });
+        let address = Address::StandIn(service.address());
+        let row = Reached {
+            address,
+            look_up: None,
+            over_tls: true,
+            leaves_in_the_clear_beyond_this_machine: false,
+        };
+        self.network.leads_to.insert(name.to_string(), row);
         self.network.more_trusted_roots.push(authority.root());
         self
     }

@@ -43,11 +43,19 @@
 //!
 //! A named send (`OutsidePort::start_named`) is made of the same parts, to the endpoint it names and
 //! to no row of the table, and its answer is handed back as it comes, by a job of its own: `named`.
+//!
+//! A plain read of any host (`OutsidePort::send_plain_read`) goes to the host its address names. One the table names
+//! leaves as that row says. Any other is resolved when the read leaves, once, and is reached at its address's port:
+//! over TLS, or in the clear when the address says `http` (such a read carries no login). Every address the read
+//! would connect to is judged by the read's floor before the first connect ([`PlainRead::outside_the_floor`]), the
+//! address of a row [`Address::Fixed`] too, and the read connects to those addresses and asks nobody again. One
+//! that the floor holds refuses the read with the floor's word: nobody was connected to.
 
 mod named;
 
 use core_base::fingerprint::Id;
 use core_base::register::Refusal;
+use core_gate::effect::plain_read::PlainRead;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::host::named::Job;
 use core_pack_api::FarAnswer;
@@ -94,6 +102,11 @@ pub enum Address {
     /// [`Reached::leaves_in_the_clear_beyond_this_machine`], and in no other way. The far side's certificate is
     /// checked against the NAME, as for a fixed address, never against an address the name resolved to.
     ResolvedAtPort(u16),
+    /// One socket address the opener puts in the place of a far side's own: a test's stand-in service, which listens
+    /// on this machine's loopback. As [`Address::Fixed`] in everything but one: a plain read of any host is judged by
+    /// the name alone, since the address says nothing of where that name leads. No command line makes such a row
+    /// ([`crate::program::network_of`]).
+    StandIn(SocketAddr),
 }
 
 impl From<SocketAddr> for Address {
@@ -298,6 +311,31 @@ fn no_session(destination: &str, error: &std::io::Error) -> String {
 enum Lost {
     BeforeAnyByte(String),
     AfterBytesLeft,
+    /// The floor of a plain read holds an address the read would connect to: nobody was connected to.
+    InTheFloor(Refusal),
+}
+
+/// Where one request goes: the name its far side is known by, the row that says how it leaves, and, of a plain read
+/// of any host, the read whose floor judges the addresses.
+struct Way<'a> {
+    name: &'a str,
+    reached: &'a Reached,
+    read: Option<&'a PlainRead>,
+}
+
+/// The row of a host the opener's table does not name, for a plain read of it: the host's address, or the ones its
+/// name has when the read leaves.
+fn row_of(read: &PlainRead) -> Reached {
+    let address = match read.host().parse() {
+        Ok(address) => Address::Fixed(SocketAddr::new(address, read.port())),
+        Err(_) => Address::ResolvedAtPort(read.port()),
+    };
+    Reached {
+        address,
+        look_up: None,
+        over_tls: !read.in_the_clear(),
+        leaves_in_the_clear_beyond_this_machine: read.in_the_clear(),
+    }
 }
 
 /// The headers this port writes itself. A request's own headers name none of them, in any letter case, nor the
@@ -322,16 +360,44 @@ impl HttpPort {
     /// anybody is asked for the name). The refusal names the two fields.
     fn reached(&self, destination: &str) -> Result<&Reached, String> {
         let reached = self.network.leads_to.get(destination).ok_or_else(|| format!("this host is handed no address for the destination {destination:?}"))?;
-        let on_this_machine = matches!(reached.address, Address::Fixed(address) if address.ip().is_loopback());
+        let on_this_machine = match reached.address {
+            Address::Fixed(address) | Address::StandIn(address) => address.ip().is_loopback(),
+            Address::ResolvedAtPort(_) => false,
+        };
         if reached.over_tls || on_this_machine || reached.leaves_in_the_clear_beyond_this_machine {
             return Ok(reached);
         }
         Err(format!("the destination {destination:?} leads beyond this machine, or wherever its name resolves, and its row of the network table does not say `over_tls`: a request, and a login placed in it, leaves in the clear only when the row says `leaves_in_the_clear_beyond_this_machine`"))
     }
 
-    /// The send of `wire`: its own headers after the act's id, the header the login was placed in last.
-    fn send_wire(&self, act: Id, wire: &WireRequest) -> Result<FarAnswer, Lost> {
-        let reached = self.reached(&wire.destination).map_err(Lost::BeforeAnyByte)?;
+    /// One request and what became of it. `read`: it is a plain read of any host. `Err`: that read's floor refused it.
+    fn sent(&self, act: Id, request: &[u8], read: Option<&PlainRead>) -> Result<SendOutcome, Refusal> {
+        let Some(mut wire) = WireRequest::read(request) else {
+            let why = "the port was handed no wire request".to_string();
+            return Ok(SendOutcome::Failed { why });
+        };
+        let outcome = self.send_wire(act, &wire, read);
+        wipe(&mut wire);
+        match outcome {
+            Ok(answer) => Ok(SendOutcome::Sent { answer: answer.encode() }),
+            Err(Lost::BeforeAnyByte(why)) => Ok(SendOutcome::Failed { why }),
+            Err(Lost::AfterBytesLeft) => Ok(SendOutcome::Unknown),
+            Err(Lost::InTheFloor(refusal)) => Err(refusal),
+        }
+    }
+
+    /// The send of `wire`: its own headers after the act's id, the header the login was placed in last. `read`: a
+    /// plain read of any host, which leaves for a host the table does not name too.
+    fn send_wire(&self, act: Id, wire: &WireRequest, read: Option<&PlainRead>) -> Result<FarAnswer, Lost> {
+        let named = self.network.leads_to.contains_key(&wire.destination);
+        let unnamed = read.filter(|_| !named).map(|read| (read.host(), row_of(read)));
+        let way = match &unnamed {
+            Some((name, reached)) => Way { name, reached, read },
+            None => {
+                let reached = self.reached(&wire.destination).map_err(Lost::BeforeAnyByte)?;
+                Way { name: &wire.destination, reached, read }
+            }
+        };
         if let Some(name) = a_header_written_for_it(wire) {
             return Err(Lost::BeforeAnyByte(format!("the request's own headers name {name:?}, a header this host or the broker writes")));
         }
@@ -340,7 +406,7 @@ impl HttpPort {
         let headers: Vec<(&str, &[u8])> = [(ACT_HEADER, act_id.as_bytes())].into_iter().chain(own).chain(placed(wire)).collect();
         let head = head_of(&wire.method, &wire.destination, &wire.path, &wire.query, &headers, wire.payload.len())
             .ok_or_else(|| Lost::BeforeAnyByte("the request's method, path, destination or a header is not one line of HTTP".to_string()))?;
-        self.perform(&wire.destination, reached, &wire.method, &head, &wire.payload, wire.within_ms)
+        self.perform(way, &wire.method, &head, &wire.payload, wire.within_ms)
     }
 
     /// The look-up of `wire`: `GET <look-up path><act's id>` at the request's own destination, with the login
@@ -349,7 +415,8 @@ impl HttpPort {
         let asked = self.reached(&wire.destination).ok().and_then(|reached| Some((reached, reached.look_up.as_ref()?)));
         let Some((reached, path)) = asked else { return LookUp::CannotTell };
         let Some(head) = head_of("GET", &wire.destination, &format!("{path}{}", act.to_hex()), &[], &placed(wire).collect::<Vec<_>>(), 0) else { return LookUp::CannotTell };
-        match self.perform(&wire.destination, reached, "GET", &head, &[], wire.within_ms) {
+        let way = Way { name: &wire.destination, reached, read: None };
+        match self.perform(way, "GET", &head, &[], wire.within_ms) {
             Ok(answer) if answer.status == 200 => LookUp::Sent { answer: answer.encode() },
             Ok(answer) if answer.status == 404 => LookUp::NotThere,
             _ => LookUp::CannotTell,
@@ -359,15 +426,22 @@ impl HttpPort {
     /// One request and its whole answer, inside the deadline: in the clear, or inside a TLS session of its own
     /// when the destination's row says so. `within_ms`, the time the Gate says an awaited send has left (MW-1),
     /// stands in place of the network's one deadline.
-    fn perform(&self, destination: &str, reached: &Reached, method: &str, head: &[u8], payload: &[u8], within_ms: Option<u64>) -> Result<FarAnswer, Lost> {
+    fn perform(&self, way: Way, method: &str, head: &[u8], payload: &[u8], within_ms: Option<u64>) -> Result<FarAnswer, Lost> {
+        let Way { name: destination, reached, read } = way;
         let timeout = within_ms.map_or(self.network.deadline, Duration::from_millis);
         let until = Instant::now() + core_pack_api::runner::limit_wait(timeout);
         let before = |why: String| Lost::BeforeAnyByte(why);
         // A session that cannot be made connects nowhere.
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
         let addresses = match reached.address {
-            Address::Fixed(address) => vec![address],
+            Address::Fixed(address) | Address::StandIn(address) => vec![address],
             Address::ResolvedAtPort(port) => self.network.resolver.addresses(destination, port),
+        };
+        // The one place that knows where a plain read would connect to, before it connects.
+        let judged = read.filter(|_| !matches!(reached.address, Address::StandIn(_)));
+        let addresses = match judged {
+            Some(read) => read.outside_the_floor(addresses).map_err(Lost::InTheFloor)?,
+            None => addresses,
         };
         let mut socket = Bounded { socket: connected(destination, &addresses, until).map_err(before)?, until, wrote: false };
         let Some(mut session) = session else { return self.dispatch(&mut socket, None, method, head, payload) };
@@ -476,16 +550,12 @@ impl HttpPort {
 
 impl OutsidePort for HttpPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
-        let Some(mut wire) = WireRequest::read(request) else {
-            return SendOutcome::Failed { why: "the port was handed no wire request".to_string() };
-        };
-        let outcome = self.send_wire(act, &wire);
-        wipe(&mut wire);
-        match outcome {
-            Ok(answer) => SendOutcome::Sent { answer: answer.encode() },
-            Err(Lost::BeforeAnyByte(why)) => SendOutcome::Failed { why },
-            Err(Lost::AfterBytesLeft) => SendOutcome::Unknown,
-        }
+        let sent = self.sent(act, request, None);
+        sent.unwrap_or_else(|refusal| SendOutcome::Failed { why: refusal.to_string() })
+    }
+
+    fn send_plain_read(&self, act: Id, request: &[u8], read: &PlainRead) -> Result<SendOutcome, Refusal> {
+        self.sent(act, request, Some(read))
     }
 
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
@@ -493,7 +563,7 @@ impl OutsidePort for HttpPort {
         // The look-up's own request (the pack shaped it) is one request like a send, and its answer goes back
         // unread; for a send's request this port asks its own question by the act's id.
         let told = match wire.is_look_up {
-            true => self.send_wire(act, &wire).map_or(LookUp::CannotTell, |answer| LookUp::Answered { answer: answer.encode() }),
+            true => self.send_wire(act, &wire, None).map_or(LookUp::CannotTell, |answer| LookUp::Answered { answer: answer.encode() }),
             false => self.look_up_wire(act, &wire),
         };
         wipe(&mut wire);

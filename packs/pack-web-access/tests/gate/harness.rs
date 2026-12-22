@@ -3,8 +3,7 @@
 //! its links): it answers from the pages a test gives it, so a test can change a page between two keeps. The plain
 //! read leaves through `web.exit.page`. A base host that reaches no destination fills no `web.exit`, so the plain
 //! read is not installed there (`gate.not_available_here`) and the ladder goes on to the renderer; a host that
-//! reaches a web server fills it, and the Gate refuses a read to a host no row covers (G26), which ends the ladder
-//! (`host_exit.rs`).
+//! reaches a web server fills it, and reads the page from that server (`host_exit.rs`).
 
 #![allow(dead_code)]
 
@@ -90,10 +89,16 @@ pub fn vault_with_renderer() -> (Vault, Pages) {
 /// The same vault on a base host whose network leads `host` to the stand-in web server `service`: the host then
 /// fills `web.exit`, and the Gate judges each plain read.
 pub fn vault_with_renderer_reaching(host: &str, service: &Service) -> (Vault, Pages) {
+    vault_with_renderer_on(|build| build.reaching(host, service))
+}
+
+/// The same vault on a base host whose network is as `network` makes it.
+pub fn vault_with_renderer_on(network: impl FnOnce(Build) -> Build) -> (Vault, Pages) {
     let pages: Pages = Arc::default();
     let renderer = Renderer { declaration: renderer_declaration(), pages: pages.clone() };
-    let build = Build::default().with_pack(declaration(), body()).with_pack(renderer_declaration(), renderer).reaching(host, service);
-    (vault_of(build, &[]), pages)
+    let build = Build::default().with_pack(declaration(), body());
+    let build = build.with_pack(renderer_declaration(), renderer);
+    (vault_of(network(build), &[]), pages)
 }
 
 /// The same vault with one more pack of a test beside the renderer, installed after it.

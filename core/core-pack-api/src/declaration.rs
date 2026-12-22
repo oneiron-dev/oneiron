@@ -264,13 +264,17 @@ pub struct PortCall {
     /// The caller's stated deadline of an awaited send ([`PortCall::until`], need MW-16); none: none is stated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<core_rows::scope::Moment>,
+    /// The address of this plain read says `http` ([`PortCall::in_the_clear`], need G26). It is said by the call a
+    /// body makes and is in no stored or carried form: a call that is read from bytes leaves over TLS.
+    #[serde(skip)]
+    pub in_the_clear: bool,
 }
 
 impl PortCall {
     /// The operation of the port, with no filler named: a line of a declaration, or a call of an operation that
     /// leaves the vault.
     pub fn new(port: Name, operation: Name) -> PortCall {
-        PortCall { port, operation, filler: None, at: None, until: None }
+        PortCall { port, operation, filler: None, at: None, until: None, in_the_clear: false }
     }
     /// The same call of an operation INSIDE the vault, judged AT `place` (the packs' needs TASK-FILL-PLACE and
     /// C-9): the filler's entry gets it as `cx.place` and may write its rows there. Only a pack's OWN act may name
@@ -289,6 +293,13 @@ impl PortCall {
     /// end a wait sooner than that Setting does, and it says nothing on a call that is not an awaited send.
     pub fn until(self, deadline: core_rows::scope::Moment) -> PortCall {
         PortCall { until: Some(deadline), ..self }
+    }
+    /// The same plain read of any host (`RequestShape::ANY_HOST_UNDER`, need G26) of an address that says `http`: it
+    /// leaves in the clear, at port 80 when the address names none. Without it such a read leaves over TLS, as an
+    /// `https` address says, and never in the clear in its place. It says nothing on any other call, nor of a host
+    /// whose way the machine's own network table states.
+    pub fn in_the_clear(self) -> PortCall {
+        PortCall { in_the_clear: true, ..self }
     }
     /// The same operation, filled by this pack for this call.
     pub fn filled_by(self, pack: Name) -> PortCall {

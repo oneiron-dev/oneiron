@@ -4,7 +4,8 @@
 //! Kept: the renderers are tried one after another in the order of `web.render.order`, never two at once; the next
 //! runs only on a typed failure, a renderer that is not installed, or text under `web.fetch.min_text_bytes`; the
 //! first success stops; a failure that ends the ladder (the floor, another site, an unsafe hop) stops it with its
-//! word. The plain read follows each redirect itself, one request through `web.exit.page` a hop. A refusal of the
+//! word. The plain read follows each redirect itself, one request through `web.exit.page` a hop; the Gate and the
+//! host judge each by the same floor, on the host it names and on every address that host leads to. A refusal of the
 //! host ends the ladder too (old `ladder_end`, FIX 6101): only a transport failure lets the next renderer try. A
 //! filler whose act is held is waited on, and one that is done with no answer at hand ends the ladder: neither is a
 //! failed renderer.
@@ -76,6 +77,10 @@ const TRANSPORT_WORDS: &[&str] = &["gate.send_failed", "gate.read_outcome_unknow
 
 /// The host's word for a machine that fills no `web.exit`: the plain read is not installed here, like a renderer.
 const NO_EXIT_HERE: &str = "gate.not_available_here";
+
+/// The Gate's and the host's word for a hop the floor holds: the host its address names, or an address that host leads
+/// to, which this pack never sees. The floor is this pack's, and so is the word the page ends in.
+const IN_THE_FLOOR: &str = "gate.destination_refused";
 
 /// The core's words for "no filler of the port here": the call names none, the pack named fills no such operation,
 /// the pack is not installed, switched off or removed (core `call/nested.rs`, `filler_entry`, `route_open_now`).
@@ -182,12 +187,18 @@ pub fn hop_request(target: &Url) -> RequestFrame {
     RequestFrame { host, method: "GET".into(), path: target.path().into(), query, ..RequestFrame::default() }
 }
 
+/// The call of one hop: over TLS, and in the clear for an address that says `http` alone.
+fn hop_call(target: &Url) -> PortCall {
+    let call = PortCall::new(ports::EXIT, ports::EXIT_PAGE);
+    if target.scheme() == "http" { call.in_the_clear() } else { call }
+}
+
 /// The plain read: one request a hop through `web.exit.page`; each redirect checked here before it leaves.
 fn plain_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, first: &Url) -> Tried {
     let mut target = first.clone();
     let mut chain = BTreeSet::from([target.to_string()]);
     let read = loop {
-        let sent = core.call_port(&PortCall::new(ports::EXIT, ports::EXIT_PAGE), &hop_request(&target).encode(), None);
+        let sent = core.call_port(&hop_call(&target), &hop_request(&target).encode(), None);
         let far = match sent {
             PortAnswer::Answered(bytes) => match FarAnswer::read(&bytes) {
                 Some(far) => far,
@@ -195,6 +206,7 @@ fn plain_read(core: &dyn CoreCalls, rules: &Rules, hop_rules: &HopRules<'_>, fir
             },
             // No exit on this machine: no request was made and no destination judged; the plain read is missing.
             PortAnswer::Refused(refusal) if refusal.word.as_str() == NO_EXIT_HERE => return Tried::Missing,
+            PortAnswer::Refused(refusal) if refusal.word.as_str() == IN_THE_FLOOR => break Err(HopRefused::Floor(redact(target.as_str())).into()),
             // A transport failure lets the next renderer try; any other refusal of the host ends the ladder.
             PortAnswer::Refused(refusal) if TRANSPORT_WORDS.contains(&refusal.word.as_str()) => break Err(failed(RenderFailure::Transport, refusal.word.clone(), refusal.to_string())),
             PortAnswer::Refused(refusal) => break Err(ended(refusal)),

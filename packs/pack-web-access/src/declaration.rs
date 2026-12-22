@@ -160,7 +160,7 @@ fn role_presets() -> Vec<RolePreset> {
 /// The table of outside requests (D10): each provider's search, of the class pay with the provider's key. The
 /// providers' page calls (Tavily `/extract`, Exa `/contents`, context.dev `/v1/web/scrape`, Tinyfish's fetch, Octen
 /// `/extract`) are not declared: no code of this build sends them (a page is read by the ladder). The plain read of
-/// a page goes to any host and has no row: the core has no row "any host, read" yet (need G26).
+/// a page goes to any host outside [`keys::DESTINATIONS_FLOOR`], with no secret in it (need G26).
 pub fn requests() -> Vec<RequestShape> {
     let pay = |host: &str, method: &str, path: &str| RequestShape { host: host.into(), method: method.into(), path: path.into(), class: RequestClass::Pay };
     vec![
@@ -170,5 +170,6 @@ pub fn requests() -> Vec<RequestShape> {
         pay("api.context.dev", "POST", "/v1/web/search"),
         pay("api.search.tinyfish.ai", "GET", "/"),
         pay("api.octen.ai", "POST", "/search"),
+        RequestShape::a_plain_read_of_any_host_under(&keys::DESTINATIONS_FLOOR),
     ]
 }

@@ -4,7 +4,7 @@
 //! the redaction of a login, the link list), `web_fetch/render.rs` (`parse_web_url`, `redirect_destination`,
 //! `redirect_target`), `web_fetch/rungs.rs` (`is_followed_redirect`, `next_hop`) and `web_fetch/context.rs` (the
 //! pinned origin). The floor on destinations is judged here on the address a hop names, before it leaves; the
-//! broker judges the address a name resolves to (need G26).
+//! Gate judges that host again and the base host every address its name resolves to (`gate.destination_refused`).
 
 use crate::words;
 use core_pack_api::base::register::Name;

@@ -4,9 +4,13 @@
 //! first, in a short commit of its own ([`ReadLeft`]): the port, the operation and the request's key, no content.
 //! A PAID read (need WEB-N2: its pack's table sorts the request as `Pay`) goes the same way and leaves ONCE for its
 //! act: that same commit writes the act's one row of it, and the act run again is handed its first answer (`paid`).
+//!
+//! A read to a host no row of its pack's table names leaves under the pack's row of any host, when it declares one,
+//! and under that row's floor (G26, [`plain_read`]).
 
 use super::broker::{self, Leaving};
 use super::paid::{self, PaidRead};
+use super::plain_read;
 use super::rows::{Carried, IntentKey, ReadLeft, reads_left_of};
 use super::{SendOutcome, words};
 use crate::Gate;
@@ -67,7 +71,9 @@ pub(crate) fn read_outside_of_act(
     // The Grants the act runs under still stand, asked again at this door, also for a read that is repeated: a
     // Grant taken back since the judgement (by a call this body made itself) ends the running act before it reads.
     commit::power_still_stands(&gate.folded, &header.under)?;
-    let is_paid = broker::sorted_at_the_read_door(gate, &header.verb, request)?;
+    let plain = plain_read::at_the_door(gate, &header.verb, call.in_the_clear, request)?;
+    // A plain read of any host is no paid one: the rows that name a host sort a request first.
+    let is_paid = plain.is_none() && broker::sorted_at_the_read_door(gate, &header.verb, request)?;
     let digest = super::rows::request_digest(&call.port, request);
     let mut left = ReadLeft {
         key: IntentKey {
@@ -116,6 +122,7 @@ pub(crate) fn read_outside_of_act(
         called_by: None,
         within_ms: None,
         paid_read: is_paid,
+        plain: plain.as_ref(),
     };
     broker::preflight(gate, &view, &leaving)?;
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:

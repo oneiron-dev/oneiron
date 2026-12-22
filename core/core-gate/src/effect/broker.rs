@@ -8,6 +8,7 @@
 //! `PlacedRequest::strip_answer`, `Keystore::mask_known_values`); what is here is the Gate's part:
 //! fetching the record and the table, the binding's purpose, the wire frame, the wipe.
 
+use super::plain_read::PlainRead;
 use super::rows::{Carried, IntentRow, RequestFrame, WireRequest};
 use super::{LookUp, OutsidePort, SendOutcome, renewal, words};
 use crate::Gate;
@@ -16,7 +17,7 @@ use core_base::register::{Name, Refusal};
 use core_pack_api::FarAnswer;
 use core_scope::audience::Shown;
 use core_secret::CustodyRecord;
-use core_decls::secret::RequestTable;
+use core_decls::secret::{RequestShape, RequestTable};
 use core_secret::broker::{
     AdmittedUse, Binding, OutsideRequest as BrokerRequest, PlacedRequest, UseAsk,
     admit_uncovered_paid_read, admit_use,
@@ -60,11 +61,26 @@ pub(super) struct Leaving<'a> {
     /// Need WEB-N2: the request is a paid read (`super::paid`), which goes on its act's hold, or with none where no
     /// line covers it: its act's row of it stands before it leaves.
     pub paid_read: bool,
+    /// G26: the request is a plain read of any host, as the read door let it through ([`super::plain_read`]).
+    pub plain: Option<&'a PlainRead>,
 }
 
 impl<'a> Leaving<'a> {
     pub fn of(row: &'a IntentRow) -> Leaving<'a> {
-        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false, called_by: row.called_by.as_ref(), within_ms: None, paid_read: false }
+        Leaving {
+            verb: &row.verb,
+            hold: row.hold,
+            carried: row.carried.as_ref(),
+            request: &row.request,
+            sent_under: row.key.sent_under(),
+            number: row.key.number,
+            may_repeat: row.idempotent_outside,
+            is_look_up: false,
+            called_by: row.called_by.as_ref(),
+            within_ms: None,
+            paid_read: false,
+            plain: None,
+        }
     }
 }
 
@@ -91,6 +107,10 @@ fn route_check(leaving: &Leaving) -> Result<(), Refusal> {
 /// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4). A paid read of an act that holds
 /// nothing is one no line covers: it is admitted as that, and as nothing else (need WEB-N2, its row's money rule).
 fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
+    // A plain read of any host was judged at the read door, against its floor and its pack's rows: it names no login.
+    if leaving.plain.is_some() {
+        return Ok(None);
+    }
     match leaving.called_by {
         Some(pack) => declared_by(&gate.tables, view, Some(pack), leaving.verb, frame)?,
         None => declared(&gate.tables, view, leaving.verb, frame)?,
@@ -119,12 +139,14 @@ fn table_of(tables: &core_pack::Tables, view: &dyn View, verb: &Name) -> Request
 /// The table of request classes of `pack` (D10); empty for none or one that declares none. MW-1: a row at the host
 /// a Setting names (`RequestShape::NAMED_BY_SETTING`) is read with that Setting's value at the vault in `view` as
 /// its host, when the key is the pack's own and its value a text that is not empty; else it covers nothing.
-fn table_of_pack(tables: &core_pack::Tables, view: &dyn View, pack: Option<&Name>) -> RequestTable {
+/// G26: a row of any host (`RequestShape::ANY_HOST_UNDER`) is not among them: no effect, no login's use and no
+/// look-up leaves under it, and the read door alone reads it ([`super::plain_read::at_the_door`]).
+pub(super) fn table_of_pack(tables: &core_pack::Tables, view: &dyn View, pack: Option<&Name>) -> RequestTable {
     let Some(pack) = pack else { return RequestTable::default() };
     let mut table = crate::tables::requests_for_broker(tables, pack).cloned().unwrap_or_default();
-    let own = |key: &str| key.strip_prefix(pack.as_str()).is_some_and(|rest| rest.starts_with('.'));
+    table.shapes.retain(|shape| !RequestShape::names_no_host(shape));
     let host_named = |key: &str| {
-        let key = Name::parse(key).ok().filter(|key| own(key.as_str()))?;
+        let key = own_key(pack, key)?;
         crate::tables::value_at_vault(view, &tables.keys, &key)?.as_text().map(str::trim).filter(|host| !host.is_empty()).map(str::to_string)
     };
     table.shapes.retain_mut(|shape| match shape.setting_naming_the_host().map(str::to_string) {
@@ -134,8 +156,14 @@ fn table_of_pack(tables: &core_pack::Tables, view: &dyn View, pack: Option<&Name
     table
 }
 
+/// The Setting a row of `pack` names, when its key is one of the pack's own.
+pub(super) fn own_key(pack: &Name, key: &str) -> Option<Name> {
+    let own = key.strip_prefix(pack.as_str()).is_some_and(|rest| rest.starts_with('.'));
+    Name::parse(key).ok().filter(|_| own)
+}
+
 /// What a request in the contract's form asks of the far side, as the broker sorts it: the host, the method, the path.
-fn asked_of(frame: &RequestFrame) -> BrokerRequest {
+pub(super) fn asked_of(frame: &RequestFrame) -> BrokerRequest {
     BrokerRequest { host: frame.host.clone(), method: frame.method.clone(), path: frame.path.clone() }
 }
 
@@ -297,8 +325,15 @@ fn handed<T>(
     said
 }
 
-/// One send, its answer stripped. The placed request wipes its copy of the value when it is dropped here.
+/// One send, its answer stripped. The placed request wipes its copy of the value when it is dropped here. A plain
+/// read of any host is handed to the port with its floor: the port's refusal of an address the floor holds is the
+/// read's own, and nothing left.
 pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Sent, Refusal> {
+    if let Some(plain) = leaving.plain {
+        let ask = |wire: &[u8]| port.send_plain_read(leaving.sent_under, wire, plain);
+        let (said, placed, used) = with_wire(gate, view, leaving, port, false, ask)?;
+        return Ok(stripped(gate, said?, placed.as_ref(), used));
+    }
     Ok(send_or_later(gate, view, leaving, port, false)?.expect("a send that is not run beside the loop answers"))
 }
 
@@ -318,7 +353,11 @@ fn send_or_later(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Out
         sent = with_wire(gate, view, leaving, port, true, |wire| port.send(leaving.sent_under, wire))?;
     }
     let (outcome, placed, used) = sent;
-    let placed = placed.as_ref();
+    Ok(Some(stripped(gate, outcome, placed.as_ref(), used)))
+}
+
+/// What the port said of one send, with every secret value stripped from it.
+fn stripped(gate: &Gate, outcome: SendOutcome, placed: Option<&PlacedRequest>, used: Option<CustodyReceipt>) -> Sent {
     let mut withheld = None;
     let outcome = match outcome {
         SendOutcome::Sent { answer } => {
@@ -333,7 +372,7 @@ fn send_or_later(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Out
         }
         SendOutcome::Unknown => SendOutcome::Unknown,
     };
-    Ok(Some(Sent { outcome, used, withheld }))
+    Sent { outcome, used, withheld }
 }
 
 /// What a look-up found, its answer stripped; and the broker's receipt of the use of a secret.

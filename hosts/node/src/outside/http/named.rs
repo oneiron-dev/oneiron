@@ -284,6 +284,10 @@ impl Worker {
             Ok(()) => End::Answered,
             Err(Lost::BeforeAnyByte(why)) => End::BeforeBytes { why },
             Err(Lost::AfterBytesLeft) => End::Unknown,
+            // The floor of a plain read of any host: no named send is judged by one.
+            Err(Lost::InTheFloor(refusal)) => End::BeforeBytes {
+                why: refusal.to_string(),
+            },
         });
     }
 }

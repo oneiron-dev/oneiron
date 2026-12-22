@@ -256,8 +256,8 @@ mod declared_keys {
 
 /// The plain read through the body, on a bench whose exit answers as a web server would (the old cases of
 /// `crates/oneiron-web-fetch/src/web_fetch/tests.rs`: a page, a redirect, a 404, a body over the ceiling, an address
-/// of the floor, a login). The bench stands where the Gate and the host stand; the real vault cannot send the plain
-/// read yet (need G26).
+/// of the floor, a login). The bench stands where the Gate and the host stand; the plain read of the real vault is in
+/// `tests/gate/host_exit.rs`.
 mod plain_read_on_a_bench {
     use crate::forms::{FetchArgs, Page, RenderAnswer, Rendered};
     use crate::*;
