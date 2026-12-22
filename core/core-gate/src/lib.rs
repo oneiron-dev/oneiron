@@ -266,6 +266,8 @@ impl Gate {
         handle.keep_index(core_gate_read::judge::THREADS_BY_PLACE);
         handle.keep_index(core_gate_read::judge::THREADS_BY_MEMBER);
         handle.keep_index(kinds::RECEIPT_BY_TIME);
+        // Half a pair whose other row is gone is found by what it names (row vault-ids-bind-a-number-once).
+        handle.keep_index(kinds::model_numbers::LONG_BY_NAMED);
         let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,

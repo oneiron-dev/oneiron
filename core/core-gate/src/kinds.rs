@@ -115,6 +115,9 @@ opened! {
     pub mod opening;
 }
 
+/// The short numbers a model writes in place of full ids (row vault-ids-bind-a-number-once).
+pub mod model_numbers;
+
 pub fn kinds() -> Vec<KindDecl> {
     vec![
         KindDecl::new(KIND_RECEIPT, TABLE_RECEIPT, Shape::Table),
@@ -157,5 +160,8 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_RUN_CUT, TABLE_RUN_CUT, Shape::Table),
         KindDecl::new(KIND_RUN_CUT_PENDING, TABLE_RUN_CUT_PENDING, Shape::Table)
             .stays_on_one_machine("a pending launch cut stays on the machine that holds the launch ask"),
+        model_numbers::declaration(model_numbers::NUMBER),
+        model_numbers::declaration(model_numbers::LONG),
+        model_numbers::declaration(model_numbers::SHORT),
     ]
 }
