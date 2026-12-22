@@ -63,7 +63,7 @@ fn non_linux_refuses_every_native_launch() {
         tokenizer: "blake3:0".into(),
         template: "none".into(),
         runtime: "neon-cpu-test".into(),
-        features: vec!["cpu".into()],
+        features: "cpu".into(),
         backend: "cpu".into(),
         library_version: "1.0.0-test".into(),
         kernel_sha256: "0".into(),
@@ -205,12 +205,7 @@ mod linux_proofs {
             tokenizer: obs["tokenizer"].as_str().expect("tokenizer").into(),
             template: obs["template"].as_str().expect("template").into(),
             runtime: obs["runtime"].as_str().expect("runtime").into(),
-            features: obs["features"]
-                .as_array()
-                .expect("features")
-                .iter()
-                .map(|v| v.as_str().expect("feature").into())
-                .collect(),
+            features: obs["features"].as_str().expect("features").into(),
             backend: obs["backend"].as_str().expect("backend").into(),
             library_version: obs["library_version"]
                 .as_str()
@@ -218,6 +213,210 @@ mod linux_proofs {
                 .into(),
             kernel_sha256: obs["kernel_sha256"].as_str().expect("kernel_sha256").into(),
         }
+    }
+
+    fn assert_observe_wire_shape(obs: &Value, expected_model_pin: &str) {
+        let obj = obs.as_object().expect("observe output must be JSON object");
+        assert_eq!(
+            obj.len(),
+            8,
+            "observe output must have exact 8 pin keys, got {obj:?}"
+        );
+        for key in [
+            "model",
+            "tokenizer",
+            "template",
+            "runtime",
+            "features",
+            "backend",
+            "library_version",
+            "kernel_sha256",
+        ] {
+            assert!(
+                obj.get(key).and_then(Value::as_str).is_some(),
+                "observe missing string pin key {key}"
+            );
+        }
+        for forbidden in [
+            "backend_epoch",
+            "kind",
+            "epoch",
+            "pages",
+            "model_bytes",
+            "input_encoding",
+        ] {
+            assert!(
+                !obj.contains_key(forbidden),
+                "observe output must not contain {forbidden}"
+            );
+        }
+        assert_eq!(obs["model"], expected_model_pin);
+        assert_eq!(obs["tokenizer"], expected_model_pin);
+        assert_eq!(obs["template"], "none");
+        assert_eq!(obs["backend"], "cpu");
+    }
+
+    fn assert_hello_wire_shape(hello: &Value, request_id: u64, expected_pins: &Value) -> String {
+        assert_eq!(hello["v"], 1);
+        assert_eq!(hello["op"], "hello");
+        assert_eq!(hello["request_id"], request_id);
+        let epoch = hello["epoch"]
+            .as_str()
+            .expect("hello envelope epoch")
+            .to_string();
+        assert!(!epoch.is_empty(), "hello epoch must be non-empty");
+        let body = hello["body"]
+            .as_object()
+            .expect("hello body must be JSON object");
+        assert!(!body.contains_key("v"), "v must live in envelope only");
+        for legacy in ["kind", "backend", "identity"] {
+            assert!(
+                !body.contains_key(legacy),
+                "hello body must not carry legacy top-level key {legacy}"
+            );
+        }
+        assert_eq!(body["schema"], 1);
+        assert_eq!(body["model"], expected_pins["model"]);
+        assert_eq!(body["epoch"], epoch);
+
+        let worker = body["worker"]
+            .as_object()
+            .expect("hello.body.worker object");
+        assert_eq!(
+            worker.len(),
+            4,
+            "hello.body.worker must have exact 4 keys, got {worker:?}"
+        );
+        assert_eq!(worker["kind"], "neon-decode");
+        assert_eq!(worker["backend"], expected_pins["backend"]);
+        assert!(
+            worker["build_evidence"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty()),
+            "hello.body.worker.build_evidence must be a non-empty JSON string"
+        );
+        let identity = worker["identity"]
+            .as_object()
+            .expect("hello.body.worker.identity object");
+        assert_eq!(
+            identity.len(),
+            9,
+            "worker.identity must have exact 9 keys, got {identity:?}"
+        );
+        for key in [
+            "model",
+            "tokenizer",
+            "template",
+            "runtime",
+            "features",
+            "backend",
+            "library_version",
+            "kernel_sha256",
+        ] {
+            assert_eq!(
+                identity.get(key),
+                Some(&expected_pins[key]),
+                "worker.identity.{key} must match observe pin"
+            );
+        }
+        assert_eq!(identity["backend_epoch"], epoch);
+
+        assert!(
+            body["versions"].is_object(),
+            "hello.body.versions must be an object"
+        );
+        assert!(
+            body["stats"].is_object(),
+            "hello.body.stats must be an object"
+        );
+        let caps = body["capabilities"]
+            .as_object()
+            .expect("hello.body.capabilities object");
+        assert_eq!(caps["input_encodings"], json!(["text_json"]));
+        assert!(
+            !caps.contains_key("sessions"),
+            "hello.body.capabilities must not contain sessions"
+        );
+        let ops: BTreeSet<&str> = caps["ops"]
+            .as_array()
+            .expect("capabilities.ops array")
+            .iter()
+            .map(|v| v.as_str().expect("op must be string"))
+            .collect();
+        for required_op in ["hello", "generate", "cancel", "stats", "drain", "shutdown"] {
+            assert!(
+                ops.contains(required_op),
+                "capabilities.ops missing {required_op}"
+            );
+        }
+        for cap_key in [
+            "stream",
+            "tool_calls",
+            "token_ids",
+            "drafting",
+            "scheduling",
+        ] {
+            assert!(
+                caps.contains_key(cap_key),
+                "hello.body.capabilities missing {cap_key}"
+            );
+        }
+        epoch
+    }
+
+    fn assert_final_wire_shape(
+        final_frame: &Value,
+        request_id: u64,
+        epoch: &str,
+        expected_model_pin: &str,
+        expected_worker: &Value,
+    ) {
+        assert_eq!(final_frame["v"], 1);
+        assert_eq!(final_frame["op"], "final");
+        assert_eq!(final_frame["request_id"], request_id);
+        assert_eq!(final_frame["epoch"], epoch);
+        let body = final_frame["body"]
+            .as_object()
+            .expect("final body must be object");
+        assert!(!body.contains_key("v"), "v must live in envelope only");
+        assert_eq!(body["outcome"], "done");
+        assert_eq!(body["model"], expected_model_pin);
+        assert_eq!(body["message"]["role"], "assistant");
+        assert!(body["message"]["content"].is_string());
+        let finish_reason = body["finish_reason"]
+            .as_str()
+            .expect("final.body.finish_reason");
+        assert!(
+            matches!(finish_reason, "stop" | "length"),
+            "unexpected finish_reason {finish_reason}"
+        );
+        let usage = body["usage"].as_object().expect("final.body.usage object");
+        let prompt_tokens = usage["prompt_tokens"].as_u64().expect("prompt_tokens");
+        let completion_tokens = usage["completion_tokens"]
+            .as_u64()
+            .expect("completion_tokens");
+        let total_tokens = usage["total_tokens"].as_u64().expect("total_tokens");
+        assert_eq!(total_tokens, prompt_tokens + completion_tokens);
+        let calls = usage["inference_calls"]
+            .as_array()
+            .expect("inference_calls");
+        assert_eq!(calls.len(), 1);
+        let call = calls[0]
+            .as_object()
+            .expect("inference_calls[0] must be object");
+        assert_eq!(
+            call.len(),
+            4,
+            "inference_calls[0] must have exact 4 keys, got {call:?}"
+        );
+        assert!(
+            !call.contains_key("prompt_tokens"),
+            "inference_calls[0] must not contain prompt_tokens"
+        );
+        assert_eq!(&call["worker"], expected_worker);
+        assert!(call["output_tokens"].as_u64().is_some());
+        assert_eq!(call["end_reason"], finish_reason);
+        assert!(call["ttft_us"].as_u64().is_some());
     }
 
     fn send_json(lease: &mut host_node::child::native::NativeChildLease, value: &Value) {
@@ -236,11 +435,16 @@ mod linux_proofs {
             .expect("send frame with region");
     }
 
-    fn recv_json(lease: &mut host_node::child::native::NativeChildLease) -> Value {
-        let raw = lease
-            .recv_frame(Duration::from_secs(5))
-            .expect("recv frame");
+    fn recv_json_timeout(
+        lease: &mut host_node::child::native::NativeChildLease,
+        timeout: Duration,
+    ) -> Value {
+        let raw = lease.recv_frame(timeout).expect("recv frame");
         serde_json::from_slice(&raw).expect("valid codec v1 json")
+    }
+
+    fn recv_json(lease: &mut host_node::child::native::NativeChildLease) -> Value {
+        recv_json_timeout(lease, Duration::from_secs(5))
     }
 
     #[test]
@@ -291,16 +495,22 @@ mod linux_proofs {
         );
 
         let obs: Value = serde_json::from_slice(&obs_raw).expect("observe JSON");
+        assert_observe_wire_shape(&obs, &expected_model_pin);
         assert_eq!(obs["model"], expected_model_pin);
         assert_eq!(obs["tokenizer"], expected_model_pin);
         assert_eq!(obs["template"], "none");
+        assert_eq!(obs["runtime"], "neon-cpu-test");
+        assert_eq!(obs["features"], "cpu");
         assert_eq!(obs["backend"], "cpu");
+        assert_eq!(obs["library_version"], "1.0.0-test");
         assert_eq!(obs["kernel_sha256"], expected_exe_sha256);
-        assert_eq!(obs["model_bytes"], model_bytes.len());
-        let observe_epoch = obs["epoch"].as_str().expect("observe epoch");
-        assert_eq!(observe_epoch.len(), 32);
+        assert!(obs.get("epoch").is_none());
+        assert!(obs.get("model_bytes").is_none());
 
         let pins = pins_from_observe(&obs);
+        let decoded_pins: NativePins =
+            serde_json::from_slice(&obs_raw).expect("observe deserializes directly to NativePins");
+        assert_eq!(decoded_pins, pins);
         let mut lease = supervisor
             .serve(&spec, &pins, &model_bytes)
             .expect("serve starts under confinement");
@@ -368,15 +578,18 @@ mod linux_proofs {
             &json!({"v": 1, "op": "hello", "request_id": 1, "body": {}}),
         );
         let hello = recv_json(&mut lease);
+        let serve_epoch = assert_hello_wire_shape(&hello, 1, &obs);
         assert_eq!(hello["v"], 1);
         assert_eq!(hello["op"], "hello");
         assert_eq!(hello["request_id"], 1);
-        let serve_epoch = hello["epoch"].as_str().expect("serve epoch").to_string();
+        assert_eq!(hello["epoch"].as_str().expect("serve epoch"), serve_epoch);
         assert_eq!(serve_epoch.len(), 32);
-        assert_ne!(serve_epoch, observe_epoch);
-        assert_eq!(hello["body"]["kind"], "neon-decode");
-        assert_eq!(hello["body"]["backend"], "cpu");
+        assert_eq!(hello["body"]["schema"], 1);
         assert_eq!(hello["body"]["model"], expected_model_pin);
+        assert_eq!(hello["body"]["epoch"], serve_epoch);
+        assert_eq!(hello["body"]["worker"]["kind"], "neon-decode");
+        assert_eq!(hello["body"]["worker"]["backend"], "cpu");
+        assert_eq!(hello["body"]["worker"]["build_evidence"], "unknown");
         assert_eq!(
             hello["body"]["capabilities"]["input_encodings"],
             json!(["text_json"])
@@ -410,6 +623,13 @@ mod linux_proofs {
         assert_eq!(recv_json(&mut lease)["op"], "admitted");
         assert_eq!(recv_json(&mut lease)["op"], "first_token");
         let probe_final = recv_json(&mut lease);
+        assert_final_wire_shape(
+            &probe_final,
+            2,
+            &serve_epoch,
+            &expected_model_pin,
+            &hello["body"]["worker"],
+        );
         assert_eq!(probe_final["op"], "final");
         assert_eq!(probe_final["request_id"], 2);
         assert_eq!(probe_final["epoch"], serve_epoch);
@@ -453,6 +673,13 @@ mod linux_proofs {
         assert_eq!(recv_json(&mut lease)["op"], "admitted");
         assert_eq!(recv_json(&mut lease)["op"], "first_token");
         let moon_final = recv_json(&mut lease);
+        assert_final_wire_shape(
+            &moon_final,
+            3,
+            &serve_epoch,
+            &expected_model_pin,
+            &hello["body"]["worker"],
+        );
         assert_eq!(moon_final["op"], "final");
         assert_eq!(moon_final["body"]["finish_reason"], "length");
         assert_eq!(
@@ -502,13 +729,19 @@ mod linux_proofs {
             &mut lease,
             &json!({"v": 1, "op": "drain", "request_id": 5, "body": {}}),
         );
-        assert_eq!(recv_json(&mut lease)["op"], "drain");
+        let drained = recv_json(&mut lease);
+        assert_eq!(drained["v"], 1);
+        assert_eq!(drained["op"], "drained");
+        assert_eq!(drained["body"], json!({"drained": true}));
 
         send_json(
             &mut lease,
             &json!({"v": 1, "op": "shutdown", "request_id": 6, "body": {}}),
         );
-        assert_eq!(recv_json(&mut lease)["op"], "shutdown");
+        let shutdown = recv_json(&mut lease);
+        assert_eq!(shutdown["v"], 1);
+        assert_eq!(shutdown["op"], "shutdown");
+        assert_eq!(shutdown["body"], json!({}));
 
         let status = lease.reap().expect("clean reap after shutdown");
         assert!(status.success(), "expected clean exit 0, got {status}");
@@ -694,7 +927,9 @@ fn main() {{
             &mut lease,
             &json!({"v": 1, "op": "shutdown", "request_id": 2, "body": {}}),
         );
-        assert_eq!(recv_json(&mut lease)["op"], "shutdown");
+        let shutdown = recv_json(&mut lease);
+        assert_eq!(shutdown["op"], "shutdown");
+        assert_eq!(shutdown["body"], json!({}));
         assert!(lease.reap().expect("reap restored").success());
         assert!(dir_entries(run_root.path()).is_empty());
     }
@@ -914,7 +1149,9 @@ fn main() {{
             &mut clean,
             &json!({"v": 1, "op": "shutdown", "request_id": 2, "body": {}}),
         );
-        assert_eq!(recv_json(&mut clean)["op"], "shutdown");
+        let shutdown = recv_json(&mut clean);
+        assert_eq!(shutdown["op"], "shutdown");
+        assert_eq!(shutdown["body"], json!({}));
         assert!(clean.reap().expect("clean reap").success());
         assert!(dir_entries(run_root.path()).is_empty());
     }
@@ -1039,7 +1276,7 @@ fn main() {{
             tokenizer: "blake3:0".into(),
             template: "none".into(),
             runtime: "hostile".into(),
-            features: Vec::new(),
+            features: String::new(),
             backend: "cpu".into(),
             library_version: "0".into(),
             kernel_sha256: "0".into(),
@@ -1193,7 +1430,7 @@ fn main() {
             tokenizer: "blake3:0".into(),
             template: "none".into(),
             runtime: "edge".into(),
-            features: Vec::new(),
+            features: String::new(),
             backend: "cpu".into(),
             library_version: "0".into(),
             kernel_sha256: "0".into(),
@@ -1386,7 +1623,7 @@ fn main() {
             tokenizer: "blake3:0".into(),
             template: "none".into(),
             runtime: "revoke-race".into(),
-            features: Vec::new(),
+            features: String::new(),
             backend: "cpu".into(),
             library_version: "0".into(),
             kernel_sha256: "0".into(),
@@ -1782,5 +2019,238 @@ fn main() {
             }
             assert!(dir_entries(run_root.path()).is_empty());
         }
+    }
+
+    #[test]
+    fn released_neon_worker_end_to_end() {
+        let (stage1_path, release_path, gguf_path) = match (
+            std::env::var_os("NEON_STAGE1"),
+            std::env::var_os("NEON_RELEASE"),
+            std::env::var_os("KEEPSAKE_GGUF"),
+        ) {
+            (None, None, None) => return,
+            (Some(stage1), Some(release), Some(gguf)) => {
+                assert!(
+                    !stage1.is_empty() && !release.is_empty() && !gguf.is_empty(),
+                    "NEON_STAGE1, NEON_RELEASE, and KEEPSAKE_GGUF must all be non-empty when set"
+                );
+                (
+                    PathBuf::from(stage1),
+                    PathBuf::from(release),
+                    PathBuf::from(gguf),
+                )
+            }
+            (stage1, release, gguf) => panic!(
+                "NEON_STAGE1, NEON_RELEASE, and KEEPSAKE_GGUF must all be set together (got NEON_STAGE1={}, NEON_RELEASE={}, KEEPSAKE_GGUF={})",
+                stage1.is_some(),
+                release.is_some(),
+                gguf.is_some(),
+            ),
+        };
+
+        let release_bytes = fs::read(&release_path).unwrap_or_else(|err| {
+            panic!(
+                "read NEON_RELEASE JSON at {} (exists={}, parent_exists={}, stage1={} exists={}, gguf={} exists={}, cwd={:?}): {err}",
+                release_path.display(),
+                release_path.exists(),
+                release_path.parent().is_some_and(Path::exists),
+                stage1_path.display(),
+                stage1_path.exists(),
+                gguf_path.display(),
+                gguf_path.exists(),
+                std::env::current_dir(),
+            )
+        });
+        let release: Value =
+            serde_json::from_slice(&release_bytes).expect("parse NEON_RELEASE JSON");
+        let model_bytes = fs::read(&gguf_path)
+            .unwrap_or_else(|err| panic!("read KEEPSAKE_GGUF at {}: {err}", gguf_path.display()));
+        let expected_model_pin = format!("blake3:{}", blake3_hex(&model_bytes));
+        assert_eq!(expected_model_pin.len(), 7 + 64);
+
+        let build = pinned_program(&stage1_path);
+        assert!(build.args.is_empty());
+        let supervisor = NativeSupervisor::new(vec![build.clone()]);
+        let run_root = tempfile::tempdir_in("/tmp").expect("run root");
+
+        let mut budget = default_budget();
+        budget.step = Duration::from_secs(60);
+        budget.memory_bytes = 4 << 30;
+        let spec = NativeLaunchSpec {
+            build: build.hash,
+            grant: grant("released-neon-worker"),
+            budget: budget.clone(),
+            pages: 2,
+            input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+            run_root: Some(run_root.path().to_path_buf()),
+        };
+
+        // (a) observe behind the confined Linux lease.
+        let obs_raw = match supervisor.observe(&spec, &model_bytes) {
+            Ok(bytes) => bytes,
+            Err(refusal) if refusal.word == FENCE_NOT_PROVED => {
+                assert_not_proved_allowed();
+                return;
+            }
+            Err(refusal) => panic!("released worker observe failed: {refusal:?}"),
+        };
+        assert!(
+            !obs_raw.contains(&b'\n'),
+            "observe output must be a single JSON line"
+        );
+        assert!(
+            dir_entries(run_root.path()).is_empty(),
+            "observe must remove private run dir on completion"
+        );
+        let obs: Value = serde_json::from_slice(&obs_raw).expect("parse observe JSON");
+        assert_observe_wire_shape(&obs, &expected_model_pin);
+        for key in [
+            "runtime",
+            "features",
+            "backend",
+            "library_version",
+            "kernel_sha256",
+        ] {
+            let expected = release[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("NEON_RELEASE missing string key {key}"));
+            assert_eq!(
+                obs[key].as_str(),
+                Some(expected),
+                "observe key {key} must equal NEON_RELEASE"
+            );
+        }
+
+        // (b) serve with those 8 pins and verify hello.
+        let pins: NativePins =
+            serde_json::from_slice(&obs_raw).expect("observe pins deserialize to NativePins");
+        assert_eq!(pins, pins_from_observe(&obs));
+        let mut lease = supervisor
+            .serve(&spec, &pins, &model_bytes)
+            .expect("released worker serve must reach ready");
+        let run_dir = lease.run_dir().to_path_buf();
+        assert!(run_dir.exists(), "active lease run dir must exist");
+
+        send_json(
+            &mut lease,
+            &json!({"v": 1, "op": "hello", "request_id": 1, "body": {}}),
+        );
+        let hello = recv_json_timeout(&mut lease, Duration::from_secs(60));
+        let epoch = assert_hello_wire_shape(&hello, 1, &obs);
+
+        // (c) Qualification probe: empty text_json region, temperature 0, max_tokens 1.
+        let probe_region = br#"{"text":""}"#;
+        assert_eq!(probe_region.len(), 11);
+        send_json_with_region(
+            &mut lease,
+            &json!({
+                "v": 1,
+                "op": "generate",
+                "request_id": 2,
+                "epoch": epoch,
+                "body": {
+                    "input": {
+                        "buffer_id": 1,
+                        "fd_index": 0,
+                        "offset": 0,
+                        "length": probe_region.len(),
+                        "encoding": "text_json"
+                    },
+                    "params": {"temperature": 0, "max_tokens": 1},
+                    "stream": false
+                }
+            }),
+            probe_region,
+        );
+        let mut final_frame = None;
+        for _ in 0..32 {
+            let ev = recv_json_timeout(&mut lease, Duration::from_secs(60));
+            assert_eq!(ev["v"], 1);
+            assert_eq!(ev["request_id"], 2);
+            assert_eq!(ev["epoch"], epoch);
+            assert!(
+                ev["body"].as_object().is_some_and(|b| !b.contains_key("v")),
+                "v must not appear inside event body: {ev}"
+            );
+            let op = ev["op"].as_str().expect("event op");
+            if op == "final" {
+                final_frame = Some(ev);
+                break;
+            }
+            assert!(
+                !matches!(op, "refused" | "released" | "error"),
+                "qualification probe failed before final: {ev}"
+            );
+        }
+        let final_frame = final_frame.expect("qualification probe must end in op == final");
+        assert_final_wire_shape(
+            &final_frame,
+            2,
+            &epoch,
+            &expected_model_pin,
+            &hello["body"]["worker"],
+        );
+        assert_eq!(
+            final_frame["body"]["usage"]["inference_calls"][0]["output_tokens"],
+            1
+        );
+
+        // (d) Clean teardown: drain -> drained, shutdown -> shutdown, reap -> exit 0, run dir gone.
+        send_json(
+            &mut lease,
+            &json!({"v": 1, "op": "drain", "request_id": 3, "epoch": epoch, "body": {}}),
+        );
+        let drained = recv_json_timeout(&mut lease, Duration::from_secs(60));
+        assert_eq!(drained["v"], 1);
+        assert_eq!(drained["op"], "drained");
+        assert_eq!(drained["body"], json!({"drained": true}));
+
+        send_json(
+            &mut lease,
+            &json!({"v": 1, "op": "shutdown", "request_id": 4, "epoch": epoch, "body": {}}),
+        );
+        let shutdown = recv_json_timeout(&mut lease, Duration::from_secs(60));
+        assert_eq!(shutdown["v"], 1);
+        assert_eq!(shutdown["op"], "shutdown");
+        assert_eq!(shutdown["body"], json!({}));
+
+        let status = lease.reap().expect("reap released worker after shutdown");
+        assert_eq!(
+            status.code(),
+            Some(0),
+            "released worker must exit cleanly with code 0, got {status}"
+        );
+        assert!(!run_dir.exists(), "run folder must be removed after reap");
+        assert!(
+            dir_entries(run_root.path()).is_empty(),
+            "no residual entries in run_root after reap"
+        );
+
+        // (e) Pin mismatch refusal: change one character in features, serve fails and cleans up.
+        let mut mismatched_pins = pins.clone();
+        let replacement = match mismatched_pins.features.pop() {
+            Some('x') => 'y',
+            Some(_) | None => 'x',
+        };
+        mismatched_pins.features.push(replacement);
+        assert_ne!(mismatched_pins.features, pins.features);
+
+        let mismatch_spec = NativeLaunchSpec {
+            grant: grant("released-neon-worker-pin-mismatch"),
+            ..spec
+        };
+        let err = supervisor
+            .serve(&mismatch_spec, &mismatched_pins, &model_bytes)
+            .err()
+            .expect("pin mismatch must refuse serve before ready");
+        assert_eq!(
+            err.word, CHILD_NOT_STARTED,
+            "pin mismatch must fail before ready with CHILD_NOT_STARTED, got {err:?}"
+        );
+        assert!(
+            dir_entries(run_root.path()).is_empty(),
+            "run folder must be removed after pin mismatch refusal"
+        );
+        println!("released_neon_worker_end_to_end: all 5 steps ok");
     }
 }

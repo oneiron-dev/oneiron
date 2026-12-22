@@ -89,7 +89,7 @@ pub struct NativePins {
     pub tokenizer: String,
     pub template: String,
     pub runtime: String,
-    pub features: Vec<String>,
+    pub features: String,
     pub backend: String,
     pub library_version: String,
     pub kernel_sha256: String,
@@ -290,6 +290,24 @@ impl NativeRunning {
         }
     }
 
+    fn wait_guest_reaped(&self) {
+        linux::wait_guest_ended(&self.guest.1);
+        // A pidfd signals readability as soon as the guest enters EXIT_ZOMBIE, before init or a
+        // subreaper finishes reaping the reparented grandchild. Wait briefly while `/proc/<pid>`
+        // still reports a zombie/dead task so callers observe the child tree fully reaped.
+        let stat_path = format!("/proc/{}/stat", self.guest.0);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while let Ok(stat) = std::fs::read_to_string(&stat_path) {
+            let state = stat
+                .rsplit_once(") ")
+                .and_then(|(_, rest)| rest.bytes().next());
+            if !matches!(state, Some(b'Z' | b'X' | b'x')) || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     fn kill_and_cleanup(&self) {
         self.close_gate();
         {
@@ -298,7 +316,7 @@ impl NativeRunning {
                 linux::kill_group(child.id(), SIGKILL);
                 let _ = child.kill();
                 let _ = child.wait();
-                linux::wait_guest_ended(&self.guest.1);
+                self.wait_guest_reaped();
             }
         }
         self.cleanup_files();
@@ -315,7 +333,7 @@ impl NativeRunning {
         linux::kill_group(child.id(), SIGKILL);
         self.reaped.store(true, Ordering::SeqCst);
         let status = child.wait().ok();
-        linux::wait_guest_ended(&self.guest.1);
+        self.wait_guest_reaped();
         status
     }
 
@@ -1367,7 +1385,7 @@ mod tests {
                 .into(),
             template: "none".into(),
             runtime: "neon-cpu".into(),
-            features: vec!["cpu".into()],
+            features: "cpu".into(),
             backend: "cpu".into(),
             library_version: "1.0.0".into(),
             kernel_sha256: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
@@ -1415,7 +1433,21 @@ mod tests {
             "kernel_sha256",
         ] {
             assert!(pins_obj.contains_key(key), "missing pins key {key}");
+            assert!(
+                pins_obj[key].is_string(),
+                "pins key {key} must be a JSON string"
+            );
         }
+    }
+
+    #[test]
+    fn native_pins_rejects_array_features() {
+        let mut val = serde_json::to_value(sample_pins()).expect("serialize pins");
+        val["features"] = serde_json::json!(["cpu"]);
+        assert!(
+            serde_json::from_value::<NativePins>(val).is_err(),
+            "NativePins must reject JSON array for features"
+        );
     }
 
     #[test]
@@ -1541,7 +1573,7 @@ mod tests {
             tokenizer in "[a-z0-9:]{1,32}",
             template in "[a-z0-9_-]{1,16}",
             runtime in "[a-z0-9_-]{1,16}",
-            features in proptest::collection::vec("[a-z0-9_-]{1,12}", 0..4),
+            features in "[a-z0-9,_-]{0,48}",
             backend in "[a-z0-9_-]{1,16}",
             library_version in "[0-9.]{1,16}",
             kernel_sha256 in "[0-9a-f]{1,64}",
@@ -1557,6 +1589,10 @@ mod tests {
                 kernel_sha256,
             };
             let encoded = serde_json::to_vec(&pins).expect("serialize");
+            let value: Value = serde_json::from_slice(&encoded).expect("json value");
+            let obj = value.as_object().expect("json object");
+            prop_assert_eq!(obj.len(), 8);
+            prop_assert!(obj.values().all(Value::is_string));
             let decoded: NativePins = serde_json::from_slice(&encoded).expect("deserialize");
             prop_assert_eq!(decoded, pins);
         }

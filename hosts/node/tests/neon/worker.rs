@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const RUNTIME_NAME: &str = "neon-cpu-test";
 const BACKEND_NAME: &str = "cpu";
@@ -643,6 +643,7 @@ fn sha256(input: &[u8]) -> [u8; 32] {
 // Strict JSON parser (rejects duplicate keys) and encoder
 // -----------------------------------------------------------------------------
 
+#[allow(dead_code)]
 #[derive(Clone, Debug, PartialEq)]
 enum Json {
     Null,
@@ -687,13 +688,6 @@ impl Json {
     fn as_bool(&self) -> Option<bool> {
         match self {
             Json::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    fn as_arr(&self) -> Option<&[Json]> {
-        match self {
-            Json::Arr(a) => Some(a),
             _ => None,
         }
     }
@@ -936,18 +930,6 @@ fn json_escape(s: &str) -> String {
     out
 }
 
-fn json_string_array(items: &[String]) -> String {
-    let mut out = String::from("[");
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push_str(&json_escape(item));
-    }
-    out.push(']');
-    out
-}
-
 // -----------------------------------------------------------------------------
 // Config and Identity
 // -----------------------------------------------------------------------------
@@ -958,7 +940,7 @@ struct Identity {
     tokenizer: String,
     template: String,
     runtime: String,
-    features: Vec<String>,
+    features: String,
     backend: String,
     library_version: String,
     kernel_sha256: String,
@@ -972,7 +954,7 @@ impl Identity {
             json_escape(&self.tokenizer),
             json_escape(&self.template),
             json_escape(&self.runtime),
-            json_string_array(&self.features),
+            json_escape(&self.features),
             json_escape(&self.backend),
             json_escape(&self.library_version),
             json_escape(&self.kernel_sha256),
@@ -981,6 +963,14 @@ impl Identity {
             s.push_str(&format!(",\"backend_epoch\":{}", json_escape(ep)));
         }
         s
+    }
+
+    fn worker_json(&self, epoch: &str) -> String {
+        format!(
+            "{{\"kind\":\"neon-decode\",\"backend\":{},\"identity\":{{{}}},\"build_evidence\":\"unknown\"}}",
+            json_escape(&self.backend),
+            self.to_json_fields(Some(epoch)),
+        )
     }
 }
 
@@ -1037,19 +1027,12 @@ fn parse_config(path: &Path, require_pins: bool) -> Result<LaunchConfig, String>
                 .map(str::to_string)
                 .ok_or_else(|| format!("pins missing string key {k}"))
         };
-        let features = pins_obj
-            .get("features")
-            .and_then(Json::as_arr)
-            .ok_or("pins missing features array")?
-            .iter()
-            .map(|v| v.as_str().map(str::to_string).ok_or("non-string feature"))
-            .collect::<Result<Vec<_>, _>>()?;
         Some(Identity {
             model: get_str("model")?,
             tokenizer: get_str("tokenizer")?,
             template: get_str("template")?,
             runtime: get_str("runtime")?,
-            features,
+            features: get_str("features")?,
             backend: get_str("backend")?,
             library_version: get_str("library_version")?,
             kernel_sha256: get_str("kernel_sha256")?,
@@ -1232,6 +1215,22 @@ fn send_envelope(
     send_frame(writer, json.as_bytes())
 }
 
+fn send_call_event(
+    writer: &Mutex<UnixStream>,
+    op: &str,
+    request_id: u64,
+    epoch: &str,
+    seq: u64,
+    body_json: &str,
+) -> Result<(), String> {
+    let json = format!(
+        "{{\"v\":1,\"op\":{},\"request_id\":{request_id},\"epoch\":{},\"seq\":{seq},\"body\":{body_json}}}",
+        json_escape(op),
+        json_escape(epoch),
+    );
+    send_frame(writer, json.as_bytes())
+}
+
 // -----------------------------------------------------------------------------
 // Serve Loop & Deterministic CPU Continuation
 // -----------------------------------------------------------------------------
@@ -1292,11 +1291,19 @@ fn serve_connection(
             "hello" => {
                 drop(frame.fds);
                 let hello_body = format!(
-                    "{{\"kind\":\"neon-decode\",\"backend\":\"cpu\",\"model\":{},\"capabilities\":{{\"input_encodings\":[\"text_json\"]}},\"identity\":{{{}}}}}",
+                    "{{\"schema\":1,\"model\":{},\"worker\":{},\"epoch\":{},\"versions\":{{\"neon-decode\":{},\"kernel\":{}}},\"stats\":{{\"gpu_bytes\":0,\"cache_pages\":{pages}}},\"capabilities\":{{\"ops\":[\"hello\",\"generate\",\"cancel\",\"stats\",\"drain\",\"shutdown\"],\"input_encodings\":[\"text_json\"],\"stream\":true,\"tool_calls\":false,\"token_ids\":true,\"drafting\":false,\"scheduling\":\"serial\"}}}}",
                     json_escape(&identity.model),
-                    identity.to_json_fields(Some(&epoch)),
+                    identity.worker_json(&epoch),
+                    json_escape(&epoch),
+                    json_escape(&identity.library_version),
+                    json_escape(&identity.kernel_sha256),
                 );
                 send_envelope(&writer, "hello", request_id, &epoch, &hello_body)?;
+            }
+            "stats" => {
+                drop(frame.fds);
+                let stats_body = format!("{{\"gpu_bytes\":0,\"cache_pages\":{pages}}}");
+                send_envelope(&writer, "stats", request_id, &epoch, &stats_body)?;
             }
             "generate" => {
                 if let Some(ep) = req_epoch
@@ -1361,24 +1368,12 @@ fn serve_connection(
                 drop(frame.fds);
                 draining = true;
                 join_all(&active);
-                send_envelope(
-                    &writer,
-                    "drain",
-                    request_id,
-                    &epoch,
-                    "{\"status\":\"drained\"}",
-                )?;
+                send_envelope(&writer, "drained", request_id, &epoch, "{\"drained\":true}")?;
             }
             "shutdown" => {
                 drop(frame.fds);
                 join_all(&active);
-                send_envelope(
-                    &writer,
-                    "shutdown",
-                    request_id,
-                    &epoch,
-                    "{\"status\":\"ok\"}",
-                )?;
+                send_envelope(&writer, "shutdown", request_id, &epoch, "{}")?;
                 break;
             }
             _ => {
@@ -1567,15 +1562,19 @@ fn run_generate_call(
     writer: &Mutex<UnixStream>,
     cancelled: &AtomicBool,
 ) {
+    let started = Instant::now();
+    let mut seq = 1u64;
     if stream {
-        let _ = send_envelope(writer, "accepted", request_id, epoch, "{}");
+        let _ = send_call_event(writer, "accepted", request_id, epoch, seq, "{}");
+        seq += 1;
         for _ in 0..max_tokens {
             if cancelled.load(Ordering::SeqCst) {
-                let _ = send_envelope(
+                let _ = send_call_event(
                     writer,
                     "released",
                     request_id,
                     epoch,
+                    seq,
                     "{\"outcome\":\"cancelled\"}",
                 );
                 return;
@@ -1583,11 +1582,12 @@ fn run_generate_call(
             thread::sleep(Duration::from_millis(15));
         }
         if cancelled.load(Ordering::SeqCst) {
-            let _ = send_envelope(
+            let _ = send_call_event(
                 writer,
                 "released",
                 request_id,
                 epoch,
+                seq,
                 "{\"outcome\":\"cancelled\"}",
             );
             return;
@@ -1638,23 +1638,28 @@ fn run_generate_call(
     } else {
         String::new()
     };
+    let prompt_tokens = prompt_ids.len();
+    let completion_tokens = out_ids.len();
+    let total_tokens = prompt_tokens + completion_tokens;
+    let ttft_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     let final_body = format!(
-        "{{\"message\":{{\"role\":\"assistant\",\"content\":{}}},\"finish_reason\":{},\"end_reason\":{},\"usage\":{{\"prompt_tokens\":{},\"output_tokens\":{},\"inference_calls\":[{{\"output_tokens\":{},\"worker\":{{\"kind\":\"neon-decode\",\"backend\":\"cpu\",\"identity\":{{{}}}}}}}]}}{extra_ids}}}",
+        "{{\"outcome\":\"done\",\"model\":{},\"message\":{{\"role\":\"assistant\",\"content\":{}}},\"finish_reason\":{},\"usage\":{{\"prompt_tokens\":{prompt_tokens},\"completion_tokens\":{completion_tokens},\"total_tokens\":{total_tokens},\"inference_calls\":[{{\"worker\":{},\"output_tokens\":{completion_tokens},\"end_reason\":{},\"ttft_us\":{ttft_us}}}]}}{extra_ids}}}",
+        json_escape(&identity.model),
         json_escape(&content),
         json_escape(finish_reason),
+        identity.worker_json(epoch),
         json_escape(finish_reason),
-        prompt_ids.len(),
-        out_ids.len(),
-        out_ids.len(),
-        identity.to_json_fields(Some(epoch)),
     );
 
     if !stream {
-        let _ = send_envelope(writer, "accepted", request_id, epoch, "{}");
+        let _ = send_call_event(writer, "accepted", request_id, epoch, seq, "{}");
+        seq += 1;
     }
-    let _ = send_envelope(writer, "admitted", request_id, epoch, "{}");
-    let _ = send_envelope(writer, "first_token", request_id, epoch, "{}");
-    let _ = send_envelope(writer, "final", request_id, epoch, &final_body);
+    let _ = send_call_event(writer, "admitted", request_id, epoch, seq, "{}");
+    seq += 1;
+    let _ = send_call_event(writer, "first_token", request_id, epoch, seq, "{}");
+    seq += 1;
+    let _ = send_call_event(writer, "final", request_id, epoch, seq, &final_body);
 }
 
 fn run() -> Result<(), String> {
@@ -1685,7 +1690,7 @@ fn run() -> Result<(), String> {
         tokenizer: model_hash,
         template: "none".into(),
         runtime: RUNTIME_NAME.into(),
-        features: vec![FEATURE_CPU.into()],
+        features: FEATURE_CPU.into(),
         backend: BACKEND_NAME.into(),
         library_version: LIBRARY_VERSION.into(),
         kernel_sha256: exe_sha256,
@@ -1693,13 +1698,7 @@ fn run() -> Result<(), String> {
 
     match socket_path {
         None => {
-            let line = format!(
-                "{{\"kind\":\"neon-decode\",\"epoch\":{},\"pages\":{},\"input_encoding\":\"text_json\",\"model_bytes\":{},{}}}\n",
-                json_escape(&epoch),
-                config.pages,
-                model_bytes.len(),
-                identity.to_json_fields(None),
-            );
+            let line = format!("{{{}}}\n", identity.to_json_fields(None));
             let mut out = io::stdout().lock();
             out.write_all(line.as_bytes())
                 .and_then(|()| out.flush())
