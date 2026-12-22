@@ -67,7 +67,22 @@ fn the_losses_the_declaration_names_no_effect_that_sends_or_spends_no_login_and_
     assert!(d.effects.iter().all(|e| !e.guarded), "the pack reaches no guarded effect");
     assert!(d.verbs.iter().all(|v| v.money.is_none() && v.ports.is_empty() && v.on_outcome.is_none() && !v.reads_recipients));
     assert!(d.ports_offered.is_empty() && d.requests.shapes.is_empty(), "no port and no request leaves the vault");
-    assert!(d.keys.iter().all(|k| k.set_by != core_pack_api::decls::setting::SetBy::Risky), "no key is risky: the pack reaches none of the four losses");
+    let risky: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
+        .map(|k| k.name.clone())
+        .collect();
+    assert_eq!(
+        risky,
+        vec![
+            crate::keys::PLACE_FLOOR,
+            crate::keys::VERIFIED_MAX_AGE_SECS,
+            crate::keys::COMPLAINT_PAUSE_PPM,
+            crate::keys::CONTACT_WITHOUT_RECORDED_OBJECTION,
+        ],
+        "the four keys guarding outbound compliance are risky"
+    );
     // The Grant it asks for itself. The power of the send it stands before: the core runs a blocking hook only for
     // an act its pack's own Grant reaches; the pack sends nothing: no code of it calls a send (the next test).
     // Memory's read: the claims it reads. Nothing that writes, and no power of Grant's own.

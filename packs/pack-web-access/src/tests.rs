@@ -270,7 +270,7 @@ mod declared_keys {
     fn the_floor_on_destinations_is_the_one_risky_key() {
         let decl = declaration();
         let risky: Vec<_> = decl.keys.iter().filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky).map(|k| k.name.clone()).collect();
-        assert_eq!(risky, vec![keys::DESTINATIONS_FLOOR]);
+        assert_eq!(risky, vec![keys::DESTINATIONS_FLOOR, keys::CRAWL_OTHER_SITES]);
         let floor = decl.keys.iter().find(|k| k.name == keys::DESTINATIONS_FLOOR).unwrap();
         assert_eq!(floor.rule, CompareRule::SupersetIsStricter);
     }

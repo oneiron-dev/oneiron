@@ -101,7 +101,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The turns of a call are written by default. OFF is the stricter value: nothing of the call is kept. It
         // is what the body is handed where the Setting cannot be read (a lost default, a row that does not read),
         // and where the vault and a project differ, off holds (the old record: "the choice did not read" kept none).
-        KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&vault_and_project),
+        KeyDecl::new(keys::TRANSCRIPTS_KEEP, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&vault_and_project).risky(),
         // The notice a call others hear opens with: on by default, independent of the keeping
         // above. OFF is the stricter value: it is what the body is handed where the Setting cannot
         // be read, and where the vault and a project differ, off holds.
@@ -111,7 +111,8 @@ fn declared_keys() -> Vec<KeyDecl> {
             Value::Bool(false),
             CompareRule::FalseIsStricter,
         )
-        .at(&vault_and_project),
+        .at(&vault_and_project)
+        .risky(),
         // The cadence of the old voice chunker: a clause of a reply ends at one of these marks, or at white space
         // once it holds this many words.
         KeyDecl::new(keys::CLAUSE_PUNCTUATION, Value::Text(DEFAULT_PUNCTUATION.to_string()), Value::Text(DEFAULT_PUNCTUATION.to_string()), CompareRule::NotComparable),

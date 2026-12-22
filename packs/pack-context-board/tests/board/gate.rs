@@ -163,3 +163,71 @@ fn a_build_that_names_an_earlier_frame_answers_only_the_changed_lines_an_unknown
     let stale = refused(vault.owner_answer(verbs::EXPAND, &ExpandArgs { run: run(), frame: first.frame.expect("kept"), row: seeds }, home()));
     assert_eq!(stale.word.as_str(), "board.stale_frame", "{stale}");
 }
+
+/// Ordinary numeric knob (`board.budget.total`, `SmallerIsStricter`, default `1_200`):
+/// an authorized holder loosens it to `5_000` (and moves looser/tighter in either direction without
+/// refusal or ask) at Project P with nothing set at the vault; reading and building a board at P
+/// receive `5_000`, while the vault and Project Q still read and build with the shipped default `1_200`.
+#[test]
+fn project_loosens_board_budget_total_past_shipped_default_while_vault_and_other_project_keep_default() {
+    use core_gate::core_body::part_a::setting::{READ, SET};
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::decls::setting::{SettingPlace, SlotValue, ValueInForce};
+    use core_pack_api::rows::scope::Axis;
+
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let p = vault.start_project("P", home().world);
+    let q = vault.start_project("Q", home().world);
+    let Axis::One(p_id) = p.project else {
+        panic!("project P has a project id");
+    };
+
+    // An authorized non-Owner holder moves the ordinary ordered key looser and tighter at Project P
+    // without refusal or ask.
+    let member = vault.let_in("member-p", Some(p));
+    vault.give(
+        Holder::person(member.person),
+        None,
+        &[SET],
+        core_grant::Reach::Vault,
+    );
+    for target in [5_000, 8_000, 5_000] {
+        let slot = SlotValue {
+            key: keys::BUDGET_TOTAL,
+            place: SettingPlace::Project(p_id),
+            value: Value::Int(target),
+        };
+        let answer = vault.call_signed(&member.key, SET, &slot, p);
+        assert!(
+            matches!(answer, CallAnswer::Done { .. }),
+            "authorized holder moves board.budget.total to {target} at P without refusal or ask: {answer:?}"
+        );
+    }
+
+    let read_p: ValueInForce = vault.owner(READ, &keys::BUDGET_TOTAL, p);
+    let read_vault: ValueInForce = vault.owner(READ, &keys::BUDGET_TOTAL, home());
+    let read_q: ValueInForce = vault.owner(READ, &keys::BUDGET_TOTAL, q);
+    assert_eq!(read_p.value, Value::Int(5_000));
+    assert_eq!(read_vault.value, Value::Int(1_200));
+    assert_eq!(read_q.value, Value::Int(1_200));
+
+    let frame_p: Frame = vault.owner(
+        verbs::FRAME_BUILD,
+        &step("budget-p", Part::State, Some(SHELF)),
+        p,
+    );
+    let frame_vault: Frame = vault.owner(
+        verbs::FRAME_BUILD,
+        &step("budget-vault", Part::State, Some(SHELF)),
+        home(),
+    );
+    let frame_q: Frame = vault.owner(
+        verbs::FRAME_BUILD,
+        &step("budget-q", Part::State, Some(SHELF)),
+        q,
+    );
+    assert_eq!(frame_p.budget_tokens, 5_000, "board build in P receives 5_000, not 1_200");
+    assert_eq!(frame_vault.budget_tokens, 1_200, "board build at vault keeps default 1_200");
+    assert_eq!(frame_q.budget_tokens, 1_200, "board build in Q keeps default 1_200");
+}

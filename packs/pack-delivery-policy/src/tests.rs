@@ -38,7 +38,17 @@ fn at_minute(minute: u64) -> u64 {
 fn the_declaration_has_five_normal_keys_one_read_verb_and_one_hook() {
     let d = declaration();
     assert_eq!(d.keys.len(), 5);
-    assert!(d.keys.iter().all(|k| k.set_by != SetBy::Risky), "ruling (a): all five keys are NORMAL");
+    let risky: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|k| k.set_by == SetBy::Risky)
+        .map(|k| k.name.clone())
+        .collect();
+    assert_eq!(
+        risky,
+        vec![keys::WINDOW, keys::REPEAT_COOLDOWN, keys::PACE],
+        "the three outbound delivery guards are risky"
+    );
     assert_eq!(d.verbs.len(), 1);
     assert_eq!(d.hooks.len(), 1);
     assert!(d.kinds.is_empty() && d.jobs.is_empty(), "the pack keeps no row and arms no job");

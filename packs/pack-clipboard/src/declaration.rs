@@ -99,9 +99,11 @@ fn declared_keys() -> Vec<KeyDecl> {
         // person's only copy, so the larger keeps more and is stricter, and absent (clean nothing) is the strictest
         // end: an unreadable row reads as absent and nothing is deleted behind it.
         KeyDecl::new(keys::CLEANUP_SIZE_BYTES, Value::Absent, Value::Absent, CompareRule::LargerIsStricter)
-            .absent(AbsentEnd::Strictest, ValueType::Int),
+            .absent(AbsentEnd::Strictest, ValueType::Int)
+            .risky(),
         KeyDecl::new(keys::CLEANUP_AGE_DAYS, Value::Absent, Value::Absent, CompareRule::LargerIsStricter)
-            .absent(AbsentEnd::Strictest, ValueType::Int),
+            .absent(AbsentEnd::Strictest, ValueType::Int)
+            .risky(),
         KeyDecl::new(keys::CLEANUP_LOW_DISK, Value::Bool(true), Value::Bool(true), CompareRule::NotComparable),
         KeyDecl::new(keys::CLEANUP_LOW_DISK_FREE_BYTES, Value::Int(LOW_DISK_FREE_BYTES), Value::Int(LOW_DISK_FREE_BYTES), CompareRule::NotComparable),
         KeyDecl::new(keys::CLEANUP_EVERY, every.clone(), every, CompareRule::NotComparable)

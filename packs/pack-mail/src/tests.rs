@@ -102,7 +102,14 @@ fn every_request_the_wire_shapes_is_listed_once_with_its_class() {
 fn every_key_has_todays_value_as_its_default_and_the_two_that_widen_who_reads_a_mailbox_start_risky() {
     let decl = declaration();
     let risky: Vec<&Name> = decl.keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| &key.name).collect();
-    assert_eq!(risky, [&keys::EXPORT_MEMBERS_MAILBOXES, &keys::SEARCH_ORGANISATION_WIDE]);
+    assert_eq!(
+        risky,
+        [
+            &keys::COPY_FORGET_WHEN_SERVICE_DELETES,
+            &keys::EXPORT_MEMBERS_MAILBOXES,
+            &keys::SEARCH_ORGANISATION_WIDE,
+        ]
+    );
     let default = |name: &Name| decl.keys.iter().find(|key| &key.name == name).expect("declared").default.clone();
     assert_eq!((default(&keys::EXPORT_MEMBERS_MAILBOXES), default(&keys::SEARCH_ORGANISATION_WIDE)), (Value::Bool(false), Value::Bool(false)));
     assert_eq!(default(&keys::COPY_SKIP_LABELS), Value::List(vec![Value::Text("SPAM".into()), Value::Text("TRASH".into())]), "Trash and spam are not copied");

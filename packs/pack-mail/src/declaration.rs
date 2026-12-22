@@ -173,7 +173,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::COPY_RECENT_DAYS, RECENT_DAYS, CompareRule::NotComparable),
         KeyDecl::new(keys::COPY_SKIP_LABELS, skip.clone(), skip, CompareRule::NotComparable),
         int(keys::COPY_PAGE_SIZE, PAGE_SIZE, CompareRule::NotComparable),
-        off(keys::COPY_FORGET_WHEN_SERVICE_DELETES),
+        off(keys::COPY_FORGET_WHEN_SERVICE_DELETES).risky(),
         int(keys::PACE_UNITS_A_MINUTE, UNITS_A_MINUTE, CompareRule::NotComparable),
         int(keys::PACE_COPY_UNITS_A_MINUTE, COPY_UNITS_A_MINUTE, CompareRule::NotComparable),
         int(keys::PACE_MEGABYTES_A_DAY, MEGABYTES_A_DAY, CompareRule::NotComparable),

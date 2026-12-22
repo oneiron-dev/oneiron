@@ -167,7 +167,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PRICE, PRICE_MILLIONTHS),
         int(keys::SEARCH_RESULTS, SEARCH_RESULTS).at(&[PlaceKind::Vault, PlaceKind::Person]),
         KeyDecl::new(keys::RENDER_ORDER, order.clone(), order, CompareRule::NotComparable),
-        KeyDecl::new(keys::CRAWL_OTHER_SITES, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter),
+        KeyDecl::new(keys::CRAWL_OTHER_SITES, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
         int(keys::FETCH_MAX_BYTES, MAX_BYTES),
         int(keys::FETCH_REDIRECT_HOPS, REDIRECT_HOPS),
         int(keys::FETCH_MIN_TEXT_BYTES, MIN_TEXT_BYTES),

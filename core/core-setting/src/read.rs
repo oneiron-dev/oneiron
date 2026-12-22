@@ -101,20 +101,24 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
 
 /// The value in force of `key` for a reader `at`, from one view (one moment, SG-3).
 ///
-/// - A key with an order: the strictest wins. The start is the vault's row, else the accepted
-///   default; every row below the vault meets it, along every parent line.
-/// - A key with no order: the narrowest row decides, else the vault's row, else the default.
+/// - A risky key (`mark_in_force == SetBy::Risky`) with an order: the strictest wins. The start is
+///   the vault's row, else the accepted default; every row below the vault meets it, along every
+///   parent line.
+/// - An ordinary key (`mark_in_force == SetBy::Normal`), or a key with no order: the narrowest
+///   rank that holds a row decides, else the vault's row, else the accepted default.
 /// - A missing row below the vault is no bound of its own; at the vault it reads as the accepted
 ///   default; a lost or unreadable default reads as the strictest; a row that cannot be read
 ///   counts as the strictest value (SG-2), never as "no limit".
 pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt) -> Result<InForce, Refusal> {
     let decl = keys.require(key)?;
+    let mark = read_mark(view, decl);
     let slot = |place: &SettingPlace| read_slot(view, decl, place);
-    Ok(walk(decl, at, slot, read_default(view, decl)))
+    Ok(walk(decl, mark, at, slot, read_default(view, decl)))
 }
 
 fn walk(
     decl: &KeyDecl,
+    mark: SetBy,
     at: &ReadAt,
     slot: impl Fn(&SettingPlace) -> (SlotRead, SlotStanding),
     default: DefaultRead,
@@ -131,13 +135,14 @@ fn walk(
     } else {
         (SlotRead::NoRow, SlotStanding::Empty)
     };
-    resolve(decl, &below, vault, default)
+    resolve(decl, mark, &below, vault, default)
 }
 
 /// The pure walk behind [`value_in_force`]: rows below the vault narrowest first, the vault's
-/// row, and the accepted default.
+/// row, the accepted default, and the key's mark in force.
 pub(crate) fn resolve(
     decl: &KeyDecl,
+    mark: SetBy,
     below: &[(Rank, SettingPlace, SlotRead, SlotStanding)],
     vault: (SlotRead, SlotStanding),
     default: DefaultRead,
@@ -163,7 +168,7 @@ pub(crate) fn resolve(
         (SlotRead::NoRow, DefaultRead::Unreadable) => (strictest(), Source::Unreadable(None), SlotStanding::Unreadable),
     };
 
-    if decl.rule.has_meet() {
+    if mark == SetBy::Risky && decl.rule.has_meet() {
         let rows_below = below.iter().filter_map(|(_, _, read, _)| as_value(read));
         let value = meet_many(decl, std::iter::once(start.clone()).chain(rows_below), &strictest())
             .unwrap_or_else(strictest);
@@ -180,7 +185,7 @@ pub(crate) fn resolve(
         return InForce { value, source, standing };
     }
 
-    // No order: the narrowest rank that holds a row decides.
+    // Ordinary key, or a key with no order: the narrowest rank that holds a row decides.
     let mut ranks: BTreeMap<Rank, Vec<(SettingPlace, &SlotRead, SlotStanding)>> = BTreeMap::new();
     for (rank, place, read, standing) in below {
         if *read != SlotRead::NoRow {
@@ -196,7 +201,7 @@ pub(crate) fn resolve(
     }
     // The rows of the deciding rank take part: the read's standing is the worst of them.
     let standing = rows.iter().fold(SlotStanding::Empty, |w, r| w.worse(r.2));
-    // Two parents at one distance that disagree on a key with no order are a conflict, read as a conflict in a slot
+    // Two parents at one distance that disagree are a conflict, read as a conflict in a slot
     // with no common value is: the key's strictest is in force (`slot.rs`, `agreed`).
     if rows.iter().any(|(_, other, _)| *other != read) {
         return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };

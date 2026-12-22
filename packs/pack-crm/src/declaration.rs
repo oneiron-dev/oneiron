@@ -195,8 +195,8 @@ fn declared_keys() -> Vec<KeyDecl> {
             let every = Trigger::Every { period_ms: ENROL_EVERY_MS, first: None }.to_value();
             KeyDecl::new(keys::ENROL_EVERY, every.clone(), every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::ENROL_SCAN], waits_cleared: Vec::new() })
         },
-        // On, a step's copy is reviewed by a person before its first send.
-        KeyDecl::new(keys::COPY_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter),
+        // On, a step's copy is reviewed by a person before its first send (an act in the world).
+        KeyDecl::new(keys::COPY_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
     ]
 }
 

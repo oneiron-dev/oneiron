@@ -201,6 +201,7 @@ fn role_table_key() -> KeyDecl {
         Value::Map(BTreeMap::new()),
         CompareRule::SubsetPerEntryIsStricter,
     )
+    .risky()
 }
 
 /// The Store's feed retention (the Store stands below Setting and cannot name `KeyDecl`). A longer
@@ -291,6 +292,7 @@ fn invitation_lasts_key() -> KeyDecl {
     };
     KeyDecl::new(keys::INVITATION_LASTS_MS, Value::Int(INVITATION_LASTS_DEFAULT_MS), Value::Int(0), CompareRule::SmallerIsStricter)
         .refuses_work(WorkBound::Expiry, Some(carrier))
+        .risky()
 }
 
 /// The default bound on one staging of large bytes: 64 MiB.

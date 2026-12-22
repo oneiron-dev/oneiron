@@ -277,9 +277,9 @@ fn a_feed_entry_names_the_slot_that_changed() {
 
 // --- the value in force (SG-2, SG-3) ---------------------------------------------------------
 
-/// Cards T28 and T30: a family of keys holds one value per item (a line); an item's row meets the vault's as a
-/// machine's does, a key with no order reads the item's own row, another item reads the vault's, and the slot of an
-/// item's row reads back from a feed entry's key.
+/// Cards T28 and T30: a family of keys holds one value per item (a line); for an ordinary key the item's own row
+/// wins over the vault's while an item with no row reads the vault's, a key with no order reads the item's own row,
+/// and the slot of an item's row reads back from a feed entry's key.
 #[test]
 fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
     use PlaceKind::*;
@@ -301,7 +301,16 @@ fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
     assert_eq!((in_a.value, in_a.source), (Value::Int(4), Source::Row(SettingPlace::Item(a))));
     assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value, Value::Int(10), "another item reads the vault's");
     set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Vault, Value::Int(2));
-    assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(a)).value, Value::Int(2), "the vault's tighter row binds every item");
+    assert_eq!(
+        read(&store, &keys, &PER_LINE, &ReadAt::item(a)).value,
+        Value::Int(4),
+        "an ordinary key's item row wins over the vault's"
+    );
+    assert_eq!(
+        read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value,
+        Value::Int(2),
+        "an item with no row still reads the vault's"
+    );
     set_now(&store, &mut w, &keys, &LINE_MODEL, SettingPlace::Item(b), text("remote"));
     assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(b)).value, text("remote"), "no order: the item's own row decides");
     assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(a)).value, text("local"));
@@ -827,7 +836,8 @@ fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_cl
 }
 
 /// A value fitted from runs (old FIX 6038): a project's fit is its own and never the vault's; a fit with no runs is no
-/// fit; a fit never widens what the rows allow; a key with no order uses its fit at the fit's own slot.
+/// fit; on an ordinary key the fit stands, while on a risky ordered key a fit never widens what the rows allow; a key
+/// with no order uses its fit at the fit's own slot.
 #[test]
 fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
     let (store, mut w, keys) = opened();
@@ -837,7 +847,25 @@ fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
     assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(4));
     assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, Value::Int(10), "never the vault's");
     apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(50), 3).unwrap(), "a wider fit");
-    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10), "a fit never widens");
+    assert_eq!(
+        fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
+            .unwrap()
+            .value,
+        Value::Int(50),
+        "an ordinary key's fit stands"
+    );
+    apply(
+        &mut w,
+        move_mark(&store.snapshot(), &keys, &CAP, SetBy::Risky, &owner()).unwrap(),
+        "mark cap risky",
+    );
+    assert_eq!(
+        fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
+            .unwrap()
+            .value,
+        Value::Int(10),
+        "a risky key's fit never widens"
+    );
     apply(&mut w, record_fit(&store.snapshot(), &keys, in_a, Value::Int(1), 0).unwrap(), "no runs of its own");
     assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10));
     let model = SlotId { key: MODEL, place: SettingPlace::Vault };

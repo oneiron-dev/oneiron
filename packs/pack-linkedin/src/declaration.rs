@@ -90,7 +90,14 @@ pub fn declaration() -> Declaration {
 fn declared_keys() -> Vec<KeyDecl> {
     // Off: no send writes to a list of people in one act. LinkedIn restricts an account that writes to many people
     // at a machine's pace; the owner turns it on for his own account ("your account, your risk").
-    let sweeps = KeyDecl::new(keys::SWEEPS, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).at(&[PlaceKind::Vault]);
+    let sweeps = KeyDecl::new(
+        keys::SWEEPS,
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky();
     // NOT DECLARED YET: `linkedin.inbox.first_read` (7 days). No code of this pack can apply it: the first pull is
     // the channels pack's job, not declared yet, and a page's time labels are read as text (NOTES.md).
     vec![sweeps]

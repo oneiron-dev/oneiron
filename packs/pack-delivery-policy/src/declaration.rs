@@ -57,16 +57,19 @@ fn declared_keys() -> Vec<KeyDecl> {
     // (CHOICE[deliv-3]: none ships). The strictest holds the whole day: a row that cannot be read, or a conflict,
     // reads as "hold", never as "no window".
     let window = KeyDecl::new(keys::WINDOW, Value::List(Vec::new()), whole_day(), CompareRule::SupersetIsStricter)
-        .at(&vault_person);
+        .at(&vault_person)
+        .risky();
     let closed = KeyDecl::new(keys::WINDOW_CLOSED, name(window_closed::QUIET_THEN_WAIT), name(window_closed::WAIT), CompareRule::NotComparable)
         .at(&vault_person);
     // The larger is stricter: a longer cooldown drops more repeats. 0 is off.
     let cooldown = KeyDecl::new(keys::REPEAT_COOLDOWN, Value::Int(REPEAT_COOLDOWN_SECONDS), Value::Int(i64::MAX), CompareRule::LargerIsStricter)
-        .at(&[PlaceKind::Vault]);
+        .at(&[PlaceKind::Vault])
+        .risky();
     // Rows a sender brings, each with its reason; more rows pace more. No strictest can be said: every row names
     // one platform and the platforms are no closed list, so no list of rows paces every send (NOTES.md).
     let pace = KeyDecl::new(keys::PACE, Value::List(Vec::new()), Value::List(Vec::new()), CompareRule::SupersetIsStricter)
-        .at(&[PlaceKind::Vault]);
+        .at(&[PlaceKind::Vault])
+        .risky();
     let over = KeyDecl::new(keys::PACE_OVER, name(PACE_OVER_WAIT_THEN_WARN), name(PACE_OVER_WAIT_THEN_WARN), CompareRule::NotComparable)
         .at(&[PlaceKind::Vault]);
     vec![window, closed, cooldown, pace, over]

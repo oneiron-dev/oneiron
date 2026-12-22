@@ -474,7 +474,7 @@ fn the_two_keys_are_settings_at_a_machine() {
     // The keys sit at a machine and nowhere else.
     let at_vault = core_setting::set(&w.store.snapshot(), &keys, &KEY_RESIDENCE, SettingPlace::Vault, Value::Int(3));
     assert!(at_vault.is_err());
-    // The finding of machine-14: with an order, the machine's row meets the vault's default.
+    // An ordinary key with an order still resolves by nearest rank: the machine's own row wins over the default.
     let ordered = KeyTable::build(
         [core_decls::setting::KeyDecl::new(KEY_RESIDENCE, Value::Int(2), Value::Int(1), core_decls::setting::CompareRule::SmallerIsStricter)
             .at(&[core_decls::setting::PlaceKind::Machine])]
@@ -483,7 +483,7 @@ fn the_two_keys_are_settings_at_a_machine() {
     )
     .unwrap();
     let met = value_in_force(&w.store.snapshot(), &ordered, &KEY_RESIDENCE, &at(laptop)).unwrap().value;
-    assert_eq!(met, Value::Int(2), "a full copy at one machine would read as shallow");
+    assert_eq!(met, Value::Int(6), "an ordinary ordered key reads the machine's own row");
     // The home pick's value is written from Machine's part.
     let home_pick = core_setting::set(&w.store.snapshot(), &keys, &KEY_HOME_PICK, SettingPlace::Machine(w.home.0), home_pick_value(&w.part, &w.home)).unwrap();
     apply(&mut w.wh, home_pick).unwrap();

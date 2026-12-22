@@ -195,6 +195,7 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::SmallerIsStricter,
         )
         .refuses_work(WorkBound::Count, Some(Carrier::Loss(Loss::MoneyLeaving)))
+        .risky()
     };
     vec![
         count(keys::MAX_OPEN),

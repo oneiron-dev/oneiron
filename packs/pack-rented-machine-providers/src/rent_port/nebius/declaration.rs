@@ -58,6 +58,7 @@ fn settings() -> Vec<KeyDecl> {
             CompareRule::SmallerIsStricter,
         )
         .refuses_work(WorkBound::Count, Some(Carrier::Loss(Loss::MoneyLeaving)))
+        .risky()
     };
     let empty = Value::Map(Default::default());
     vec![

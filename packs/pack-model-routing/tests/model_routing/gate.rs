@@ -120,3 +120,80 @@ fn a_served_call_names_the_model_admitted_and_beside_it_the_model_the_provider_s
     assert_eq!(answered.partial.map(|failure| failure.class), Some(FailureClass::RateLimited));
     assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "a part that failed starts no rest of the offer");
 }
+
+/// Ordinary `TrueIsStricter` boolean knob (`model.prefer_local`):
+/// vault sets `model.prefer_local = true`, Project P overrides it to `false` -> reading at P
+/// yields `false` (and `model.offers` keeps the remote offer first), while vault and Project Q
+/// read `true` (and `model.offers` moves the local offer first).
+#[test]
+fn project_overrides_vault_model_prefer_local_true_to_false_while_vault_and_other_project_keep_true() {
+    use core_gate::core_body::part_a::setting::READ;
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::setting::{SlotValue, ValueInForce};
+    use core_pack_api::rows::scope::Axis;
+
+    let mut vault = vault_with(&[
+        offered("filler-a", serves),
+        Offered {
+            on_this_machine: true,
+            ..offered("filler-b", serves)
+        },
+    ]);
+    assert!(vault.tick_after(24 * 60 * 60 * 1000).refused.is_empty());
+
+    let p = vault.start_project("P", home().world);
+    let q = vault.start_project("Q", home().world);
+    let Axis::One(p_id) = p.project else {
+        panic!("project P has a project id");
+    };
+
+    let vault_set = vault.set(None, keys::PREFER_LOCAL, Value::Bool(true));
+    assert!(
+        matches!(vault_set, CallAnswer::Done { .. }),
+        "vault sets model.prefer_local = true: {vault_set:?}"
+    );
+    let p_set = vault.owner_answer(
+        SET,
+        &SlotValue {
+            key: keys::PREFER_LOCAL,
+            place: SettingPlace::Project(p_id),
+            value: Value::Bool(false),
+        },
+        p,
+    );
+    assert!(
+        matches!(p_set, CallAnswer::Done { .. }),
+        "project P overrides model.prefer_local = false: {p_set:?}"
+    );
+
+    let read_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
+    let read_vault: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, home());
+    let read_q: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, q);
+    assert_eq!(read_p.value, Value::Bool(false));
+    assert_eq!(read_vault.value, Value::Bool(true));
+    assert_eq!(read_q.value, Value::Bool(true));
+
+    let asked = OffersAsked {
+        bind: Bind::Role("chat".to_string()),
+        kind: CallKind::Generate,
+    };
+    let first_offer = |vault: &mut Vault, place| {
+        let shown: OffersShown = vault.owner(verbs::OFFERS, &asked, place);
+        shown.able.first().expect("an able offer").offer.clone()
+    };
+    assert_eq!(
+        first_offer(&mut vault, home()),
+        offer_of("filler-b"),
+        "vault reads prefer_local = true and prefers local offer"
+    );
+    assert_eq!(
+        first_offer(&mut vault, q),
+        offer_of("filler-b"),
+        "project Q inherits prefer_local = true and prefers local offer"
+    );
+    assert_eq!(
+        first_offer(&mut vault, p),
+        offer_of("filler-a"),
+        "project P overrides prefer_local = false and keeps season order"
+    );
+}

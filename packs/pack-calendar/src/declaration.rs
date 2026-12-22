@@ -143,8 +143,15 @@ fn declared_keys() -> Vec<KeyDecl> {
     // The two keys the pull reads and the one the invitation reads. The keys of what is not built yet (the
     // review's switch, the screen, the search's page) are not declared: no code reads them. The level of an account
     // as a source is read outside this pack, at the account's row, where the lineage of what it brought leads.
-    // The owner's rule for invitations, a default with its key and no fixed refusal: NORMAL. On is the stricter.
-    let agreement = KeyDecl::new(keys::INVITE_REQUIRES_AGREEMENT, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).sync(Sync::Install);
+    // Guards outbound calendar invitations (an act in the world): RISKY. On is the stricter.
+    let agreement = KeyDecl::new(
+        keys::INVITE_REQUIRES_AGREEMENT,
+        Value::Bool(true),
+        Value::Bool(true),
+        CompareRule::TrueIsStricter,
+    )
+    .sync(Sync::Install)
+    .risky();
     // The import Setting, declared exactly as the core's helper does (any other shape admits nothing): one risky
     // value at each account's row, off by default, that only the Owner's own act sets.
     let import_settles = core_pack_api::decls::setting::import_settles_key(keys::IMPORT_SETTLES, &[kinds::ACCOUNT]);

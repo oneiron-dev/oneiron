@@ -358,13 +358,7 @@ pub fn quorum_of(value: &Value) -> Option<u32> {
 pub fn setting_keys() -> Vec<KeyDecl> {
     let at = [PlaceKind::Vault, PlaceKind::Project];
     let mut keys = vec![
-        KeyDecl::new(
-            keys::RUNG_WAIT_MS,
-            Value::Int(DAY_MS),
-            Value::Int(i64::MAX),
-            CompareRule::LargerIsStricter,
-        )
-        .at(&at),
+        KeyDecl::new(keys::RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // A guard before a loss that cannot be undone (a vault deleted, a person erased): risky (card T10); off by
         // default (the owner's ruling ERASE-WAIT, 2 Dec 2026).
         KeyDecl::new(
@@ -376,28 +370,10 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         .at(&at)
         .risky(),
         // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
-        KeyDecl::new(
-            keys::SURE_AT_PERMILLE,
-            Value::Int(950),
-            Value::Int(1001),
-            CompareRule::LargerIsStricter,
-        )
-        .at(&at),
-        KeyDecl::new(
-            keys::AGENT_RUNG_WAIT_MS,
-            Value::Int(DAY_MS),
-            Value::Int(i64::MAX),
-            CompareRule::LargerIsStricter,
-        )
-        .at(&at),
+        KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at).risky(),
+        KeyDecl::new(keys::AGENT_RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // TRIAL[checkin-12]: the act table marks Q "yes" or "optional" and gives no number and no rule for when a quorum is wanted; built: a key whose default 0 wants none, and whose unreadable value is never met (it holds).
-        KeyDecl::new(
-            keys::QUORUM_HOLDERS,
-            Value::Int(0),
-            Value::Int(i64::MAX),
-            CompareRule::LargerIsStricter,
-        )
-        .at(&at),
+        KeyDecl::new(keys::QUORUM_HOLDERS, Value::Int(0), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // Card T23-FIRST-KEY: the shorter mode is the stricter, and 0 asks a fresh login for every risky change. Risky:
         // a longer mode loosens what stands before a risky change.
         KeyDecl::new(

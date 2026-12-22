@@ -92,12 +92,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     let strict = Value::Text(STRICT_PLACE_DEFAULT.into());
     vec![
         KeyDecl::new(keys::STRICT_PLACE, strict.clone(), strict, CompareRule::NotComparable),
-        KeyDecl::new(keys::PLACE_FLOOR, Value::Int(PLACE_FLOOR_DEFAULT), Value::Int(1000), CompareRule::LargerIsStricter),
+        KeyDecl::new(keys::PLACE_FLOOR, Value::Int(PLACE_FLOOR_DEFAULT), Value::Int(1000), CompareRule::LargerIsStricter).risky(),
         // CHOICE[COMP-2]: a stale row asks; it does not refuse.
-        KeyDecl::new(keys::VERIFIED_MAX_AGE_SECS, Value::Int(VERIFIED_MAX_AGE_SECS_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter),
+        KeyDecl::new(keys::VERIFIED_MAX_AGE_SECS, Value::Int(VERIFIED_MAX_AGE_SECS_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter).risky(),
         // A mail provider's complaint threshold, kept as a default with that reason (brief, ruling b).
-        KeyDecl::new(keys::COMPLAINT_PAUSE_PPM, Value::Int(COMPLAINT_PAUSE_PPM_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter),
-        KeyDecl::new(keys::CONTACT_WITHOUT_RECORDED_OBJECTION, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter),
+        KeyDecl::new(keys::COMPLAINT_PAUSE_PPM, Value::Int(COMPLAINT_PAUSE_PPM_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter).risky(),
+        KeyDecl::new(keys::CONTACT_WITHOUT_RECORDED_OBJECTION, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).risky(),
     ]
 }
 

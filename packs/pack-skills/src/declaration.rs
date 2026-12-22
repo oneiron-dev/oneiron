@@ -91,7 +91,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let flag = |name: Name, default: bool, strictest: bool, rule: CompareRule| KeyDecl::new(name, Value::Bool(default), Value::Bool(strictest), rule).at(&vault);
     vec![
         KeyDecl::new(keys::INDEX_LINE_TOKENS, Value::Int(INDEX_LINE_TOKENS_DEFAULT), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault, PlaceKind::Project]),
-        flag(keys::ASK_ON_MORE_NEEDS, true, true, CompareRule::TrueIsStricter),
+        flag(keys::ASK_ON_MORE_NEEDS, true, true, CompareRule::TrueIsStricter).risky(),
         // CHOICE[skills-risky-keys]: text of the identity tier and text and code from outside steer an agent, so the
         // four keys that let them land with no person's word are risky.
         flag(keys::PROTECTED_AGENT_ADMIT, false, false, CompareRule::FalseIsStricter).risky(),

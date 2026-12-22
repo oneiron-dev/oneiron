@@ -42,6 +42,6 @@ impl ReadAt {
             }
             other => other,
         };
-        Ok(walk(decl, self, slot, default))
+        Ok(walk(decl, read_mark(view, decl), self, slot, default))
     }
 }
