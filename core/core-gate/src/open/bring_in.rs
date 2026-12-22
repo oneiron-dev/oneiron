@@ -132,6 +132,8 @@ impl Gate {
         let committed = commit::commit_at(self, plan, times);
         staged.iter().for_each(|hash| commit::unstage_blob(self, hash));
         committed?;
+        // The archive of an older build may carry the access records of the Owner's reads: they leave as after an open.
+        self.standing_access = Default::default();
         rebuild_with(self, &core_decl()?)?;
         read_back(self, times)?;
         Ok(brought.report)

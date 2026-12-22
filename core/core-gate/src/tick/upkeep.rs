@@ -34,6 +34,8 @@ pub(super) fn idle_past_retention(gate: &Gate, reader: &[u8], now: Moment) -> bo
 /// compacts nothing (a compaction loses no row, so waiting costs only room).
 pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
     super::markers::latch_stale_vector_markers(gate);
+    // Before the prune: no reader then holds the feed of the last standing access records that left.
+    super::standing_access::pass_the_last_page(gate, pass);
     match feed_retention_ms(gate) {
         Ok(ms) => {
             if let Err(r) = crate::commit::prune_feed(gate, pass.times.recording, ms) {
@@ -42,6 +44,8 @@ pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         Err(r) => pass.refuse(r),
     }
+    // After the prune: the image written behind the last of them then holds no feed of them.
+    super::standing_access::compact_behind_the_last(gate, pass);
     match super::number_in_force(gate, &crate::tables::keys::COMPACTION_THRESHOLD_BYTES, crate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES) {
         Ok(bytes) => {
             if let Err(r) = crate::commit::compact_past_image(gate, bytes) {

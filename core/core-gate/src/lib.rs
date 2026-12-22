@@ -199,6 +199,9 @@ pub struct Gate {
     /// (a copy that has not joined is never sealed under). Those two change no Setting row, so the key's change hook
     /// does not see them. Memory of this open Gate only.
     pub(crate) parked_seals_owed: bool,
+    /// How far the standing access records of the Owner's reads have left the store (`tick::standing_access`): looked
+    /// for from the start after an open and after an archive was brought in. Memory of this open Gate only.
+    pub(crate) standing_access: tick::standing_access::StandingAccess,
     /// Row m3-notes-reads-flat-in-old-vault: the newest commit whose feed entries the waits' reader of the tick
     /// (`tick::waits`) has looked through whole, while its cursor stays behind them (a page of the Gate's own receipts
     /// is not acknowledged): a later tick looks at the entries after it only, since an entry wakes only a wait
@@ -297,6 +300,7 @@ impl Gate {
             staged_parts: Vec::new(),
             told_held: Default::default(),
             parked_seals_owed: true,
+            standing_access: Default::default(),
             waits_looked_through: 0,
             fresh: Arc::new(open::SecretFresh),
             feed_held: Default::default(),

@@ -111,6 +111,10 @@ pub const WORK_INNER_DECIDED: Name = Name::new("gate.inner_decided");
 /// for each redacted row that a held, waiting or measured act names, keyed by the row: the sweep reads every held
 /// and waiting act, and takes what the Gate kept of the acts that are done and had read that row.
 pub const WORK_REDACTION_SWEEP: Name = Name::new("gate.redaction_sweep");
+/// Standing access records of the Owner's reads, or receipt lines that name one, left the store, and the log that
+/// still carries them is not compacted yet (`tick::standing_access`): owed in the first commit that takes a page of
+/// them out, cleared once the log was compacted behind the last.
+pub const WORK_STANDING_ACCESS: Name = Name::new("gate.standing_access");
 
 opened! {
     #[cfg_attr(

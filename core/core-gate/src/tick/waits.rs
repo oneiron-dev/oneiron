@@ -98,11 +98,13 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     // Every row of a receipt is the Gate's own, the head and lines of an arrival's receipt too (q20: with those
     // counted as news, two joined machines with no writer fed each other's readers through the path). A FULL page of
     // them (more waits behind it) is passed, as Hear passes one: one commit for a full page cannot feed itself.
+    // An access record that left is the Gate's own as well (`standing_access::is_own`).
     let more = page.through < gate.seq();
-    let only_own = page.items.iter().all(|i| crate::kinds::is_receipt_kind(&i.entry.kind)) && !more && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
+    let only_own = page.items.iter().all(|i| super::standing_access::is_own(&i.entry)) && !more && !super::upkeep::idle_past_retention(gate, FEED_READER, pass.times.recording);
     if woke == 0 && (!whole || only_own) {
         if whole && let Some(newest) = newest {
             gate.waits_looked_through = gate.waits_looked_through.max(newest);
+            gate.standing_access.looked_through(FEED_READER.to_vec(), page.through);
         }
         return;
     }

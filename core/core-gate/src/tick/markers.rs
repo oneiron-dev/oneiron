@@ -137,6 +137,11 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
         what: "Gate: an intent whose outcome is not recorded; effect::work, called once",
         drain: open_intents,
     },
+    MarkerDrain {
+        work: crate::kinds::WORK_STANDING_ACCESS,
+        what: "Gate: the access records of the Owner's reads that stood when this Gate opened, and the receipt lines that name one, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
+        drain: super::standing_access::take_a_page_out,
+    },
 ];
 
 /// Step 2: every family of [`MARKERS`], in order.

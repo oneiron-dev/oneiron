@@ -49,7 +49,7 @@ struct Stretch {
     more: bool,
     /// The page held a change of a kind the pack hears (told here, told elsewhere, or of a row it may not read).
     heard_kinds: bool,
-    /// The page held something else than the Gate's own receipts and their signatures.
+    /// How many changes of the page are not the Gate's own ([`super::standing_access::is_own`]).
     others: usize,
     /// The page was full and ended with this stretch holding a change and room for more.
     room: bool,
@@ -151,7 +151,7 @@ fn stretch_within(gate: &Gate, pass: &Pass<'_>, pack: &Name, job: &JobDecl, limi
             before = ended;
         }
         last = Some(entry.seq);
-        out.others += usize::from(!crate::kinds::is_receipt_kind(&entry.kind));
+        out.others += usize::from(!super::standing_access::is_own(entry));
         // Memory's archive of a row of a heard kind is a mark beside the row: told, with the row's key, of a row
         // the pack was told of before and that still stands. Nothing of the row or of the mark is handed over.
         if entry.kind == core_rows::memory::KIND_ARCHIVE_MARK && !entry.deleted {
@@ -280,6 +280,8 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
             let mut c = CoreCommit::new(gate, VERB_HEAR, &[reader.as_slice(), &found.through.to_be_bytes()].concat());
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });
             pass.landed(land(gate, c, pass.times)?);
+        } else {
+            gate.standing_access.looked_through(reader, found.through);
         }
         return Ok(passed && found.more);
     }
