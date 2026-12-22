@@ -297,6 +297,8 @@ pub(crate) struct GateCalls<'g> {
     agent_run: Option<core_pack_api::body::AgentRun>,
     /// Trusted Gate-only provenance when this outer act is a direct sole-Owner caller program.
     outer_program_owner: Option<opening::OuterProgramOwner>,
+    /// Write-side producer observations recorded via `CoreCalls::note_run_fact` during this run.
+    run_facts: RefCell<Vec<core_pack_api::run_evidence::ProducerFact>>,
     /// Marks the live execution span of a pack body for forwarded run-cut provenance.
     _cut_body_scope: super::run_cut::PackBodyScope,
 }
@@ -372,6 +374,7 @@ impl<'g> GateCalls<'g> {
             plain_carry_work: None,
             agent_run: None,
             outer_program_owner: None,
+            run_facts: RefCell::new(Vec::new()),
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
         }
     }
@@ -504,6 +507,10 @@ impl<'g> GateCalls<'g> {
 
     pub(super) fn take_exact_grants(&self) -> Result<Option<super::ExactGrants>, Refusal> {
         self.exact_grants.take().transpose()
+    }
+
+    pub(super) fn take_run_facts(&self) -> Vec<core_pack_api::run_evidence::ProducerFact> {
+        std::mem::take(&mut *self.run_facts.borrow_mut())
     }
 
     pub(crate) fn finish(
@@ -1524,6 +1531,10 @@ fn wake_pause_tag(row: &core_rows::store::Row) -> Option<bool> {
 }
 
 impl CoreCalls for GateCalls<'_> {
+    fn note_run_fact(&self, fact: core_pack_api::run_evidence::ProducerFact) {
+        self.run_facts.borrow_mut().push(fact);
+    }
+
     calls_grants::slot_expect_grants!();
 
     calls_memory::slot_memory!();

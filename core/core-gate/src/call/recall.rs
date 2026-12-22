@@ -229,6 +229,7 @@ fn lookup(
         paid: Default::default(),
         floor: view.served_floor(),
         owner_access: None,
+        run_facts: Vec::new(),
     };
     Ok(Lookup { out, document })
 }

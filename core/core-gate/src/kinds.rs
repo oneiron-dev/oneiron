@@ -2,7 +2,7 @@
 //! already made"), their tables and the markers of work the Gate owes itself.
 
 use core_base::register::Name;
-use core_rows::store::{KindDecl, RowIndex, Shape};
+use core_rows::store::{KindDecl, OverLive, RowIndex, Shape};
 
 /// Receipts. They travel: proof is the vault's, not one machine's.
 pub const TABLE_RECEIPT: Name = Name::new("gate.receipt");
@@ -57,6 +57,19 @@ pub const TABLE_HEARD: Name = Name::new("gate.heard");
 pub const KIND_HEARD: Name = Name::new("gate.heard");
 pub const TABLE_MEASUREMENT: Name = Name::new("gate.measurement");
 pub const KIND_MEASUREMENT: Name = Name::new("gate.measurement");
+/// Receipt-keyed typed call/try/producer/settlement measurement (row gate-bind-call-measures-to-tries).
+/// Stays on the machine that committed the receipt; never imaged, never replicated, never a receipt line.
+pub const TABLE_RUN_MEASURE: Name = Name::new("gate.run_measure");
+pub const KIND_RUN_MEASURE: Name = Name::new("gate.run_measure");
+/// Gate-local point/prefix indexes backing keyed joins and erase/redaction sweeps for `gate.run_measure`.
+/// Stays on one machine; never imaged, never replicated, never a receipt line.
+pub const TABLE_RUN_MEASURE_INDEX: Name = Name::new("gate.run_measure_index");
+pub const KIND_RUN_MEASURE_INDEX: Name = Name::new("gate.run_measure_index");
+
+/// True for the Gate-local run measurement kinds (kept off receipt lines and feed wakeups).
+pub fn is_run_measure_kind(kind: &Name) -> bool {
+    [KIND_RUN_MEASURE, KIND_RUN_MEASURE_INDEX].contains(kind)
+}
 /// The image a hand-over of the home sealed for the next home (card T26), keyed by the call that made it, written in
 /// the hand-over's own commit: a repeat of that call hands it again when the answer was lost or the offer's own
 /// commit failed. Sealed to the next home's key; this machine cannot open it.
@@ -163,6 +176,19 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("an act that waits on a held inner act is run again by the machine that keeps both"),
         KindDecl::new(KIND_MEASUREMENT, TABLE_MEASUREMENT, Shape::Table)
             .stays_on_one_machine("a measurement stays on the machine that measured"),
+        {
+            let mut kind = KindDecl::new(KIND_RUN_MEASURE, TABLE_RUN_MEASURE, Shape::Table)
+                .stays_on_one_machine("a run measurement stays local to the machine and try");
+            kind.over_live = OverLive::NotImaged;
+            kind
+        },
+        {
+            let mut kind =
+                KindDecl::new(KIND_RUN_MEASURE_INDEX, TABLE_RUN_MEASURE_INDEX, Shape::Table)
+                .stays_on_one_machine("run measurement point indexes stay local to the machine");
+            kind.over_live = OverLive::NotImaged;
+            kind
+        },
         KindDecl::new(RELAY_SOURCE, RELAY_SOURCE, Shape::Table),
         KindDecl::new(KIND_CALL, TABLE_CALL, Shape::Table)
             .stays_on_one_machine("the answer kept for a repeat is this machine's (GA-3)"),

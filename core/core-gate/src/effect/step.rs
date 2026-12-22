@@ -150,11 +150,58 @@ pub(super) fn land(
         Some((request, answer)) => (Some(request), answer),
         None => (None, None),
     };
-    let plan = CommitPlan { header: header_of(row), end, word, batch, arrived: Vec::new(), acts: Vec::new(), clear, keep_answer };
-    let done = match request {
-        Some(request) => commit::commit_call_at(gate, plan, times, request)?,
-        None => commit::commit_at(gate, plan, times)?,
+    let output_digest = keep_answer
+        .as_deref()
+        .map(commit::run_measure::output_digest);
+    let snap = gate.store.snapshot();
+    let served = row
+        .read
+        .iter()
+        .map(|(k, v)| (k.clone(), *v, snap.get(k).map_or(row.place, |r| r.place)))
+        .collect();
+    drop(snap);
+    let ctx = commit::run_measure::CallContext {
+        request_digest: request.unwrap_or(row.request_digest),
+        output_digest,
+        is_read: false,
+        is_plain_read: false,
+        is_money_hold: false,
+        is_wait_call: false,
+        has_prior_stage: true,
+        producer: row.sent_by.as_ref().map(|pin| commit::run_measure::ProducerWitness {
+            pack: pin.name.clone(),
+            version: pin.version,
+            pin_hash: pin.hash,
+            verb: row.verb.clone(),
+        }),
+        agent_id: None,
+        work_of_try: Some(row.work),
+        served,
+        inner_read: Vec::new(),
+        outer_read: Vec::new(),
+        run_facts: Vec::new(),
+        held_id: None,
+        ask_id: row.ask.map(|a| a.ask).or_else(|| row.answer_bound.map(|a| a.ask)),
+        outcome_of_call: None,
     };
+    let plan = CommitPlan {
+        header: header_of(row),
+        end,
+        word,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear,
+        keep_answer,
+    };
+    let done = commit::commit_measured_at(
+        gate,
+        plan,
+        times,
+        request,
+        commit::Said::default(),
+        ctx,
+    )?;
     Ok(done.receipt)
 }
 

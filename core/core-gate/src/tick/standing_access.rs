@@ -85,7 +85,7 @@ impl Default for Left {
 /// receipt, or an access record that left.
 pub(super) fn is_own(change: &FeedEntry) -> bool {
     let record_left = change.deleted && change.key.table == TABLE_OWNER_ACCESS;
-    record_left || is_receipt_kind(&change.kind)
+    record_left || is_receipt_kind(&change.kind) || crate::kinds::is_run_measure_kind(&change.kind)
 }
 
 /// The moves of the cursors to where their readers looked, for a commit that lands now.

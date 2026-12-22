@@ -20,7 +20,10 @@ fn only_its_receipt(ops: &[Op], receipt: &ReceiptId, call: &CallId) -> bool {
     let mut measured = false;
     ops.iter().all(|op| match op {
         Op::Put { key, .. } if *key == measurement => !std::mem::replace(&mut measured, true),
-        Op::Put { key, .. } => is_its_row(key, receipt),
+        Op::Put { key, .. } => {
+            is_its_row(key, receipt)
+                || crate::commit::run_measure::is_plain_read_measure_key(key, receipt)
+        }
         _ => false,
     })
 }

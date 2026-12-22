@@ -665,7 +665,18 @@ fn resume_key_only(
         clear,
         keep_answer: Some(output.clone()),
     };
-    match crate::commit::commit_call_at(gate, plan, times, row.request) {
+    let mut resume_ctx = crate::commit::run_measure::CallContext::for_request(row.request);
+    resume_ctx.output_digest = Some(crate::commit::run_measure::output_digest(&output));
+    resume_ctx.held_id = Some(row.id);
+    resume_ctx.ask_id = Some(row.ask);
+    match crate::commit::commit_measured_at(
+        gate,
+        plan,
+        times,
+        Some(row.request),
+        crate::commit::Said::default(),
+        resume_ctx,
+    ) {
         Ok(done) => CallAnswer::Done {
             output,
             receipt: done.receipt,

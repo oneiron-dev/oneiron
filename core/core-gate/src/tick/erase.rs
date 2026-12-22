@@ -227,7 +227,9 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // too, found by the erased keys their measurement rows name, in a commit of its own before the compaction.
     let now = gate.store.snapshot();
     let reached: Vec<RowKey> = core_memory::erase_case(&now, &asked).map(|(_, case)| case.reach.into_iter().collect()).unwrap_or_default();
-    let read = crate::call::drop_kept_of_rows_read(&now, &[std::slice::from_ref(&asked), &reached[..]].concat());
+    let all_erased = [std::slice::from_ref(&asked), &reached[..]].concat();
+    let read = crate::call::drop_kept_of_rows_read(&now, &all_erased)
+        .and(crate::commit::run_measure::sweep_erased_or_redacted(&now, &all_erased));
     drop(now);
     if !read.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(read), times)?;
@@ -276,7 +278,12 @@ pub(super) fn sweep_after_redactions(gate: &mut Gate, pass: &mut Pass<'_>) {
             if !sent.is_empty() {
                 land(gate, CoreCommit::new(gate, work.clone(), &marker.key).batch(sent), pass.times)?;
             }
-            let read = crate::call::drop_kept_of_rows_read(&gate.store.snapshot(), std::slice::from_ref(&redacted));
+            let snap = gate.store.snapshot();
+            let read = crate::call::drop_kept_of_rows_read(&snap, std::slice::from_ref(&redacted))
+                .and(crate::commit::run_measure::sweep_erased_or_redacted(
+                    &snap,
+                    std::slice::from_ref(&redacted),
+                ));
             if !read.is_empty() {
                 land(gate, CoreCommit::new(gate, work.clone(), &marker.key).batch(read), pass.times)?;
             }

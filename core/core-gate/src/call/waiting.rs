@@ -546,7 +546,49 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
     };
     // Need N4: as the receipt of a hold says it (`held::hold_act`).
     let made = super::made_with::kept(view, f);
-    match crate::commit::commit_made_with_at(gate, plan, times, Some(f.request), made.into()) {
+    let read_state = gate.read_state(times);
+    let active_cut = super::run_cut::cut_for(&read_state, f).ok().flatten();
+    let outer_read = match &f.origin {
+        crate::types::Origin::Nested { read: above, .. } => above
+            .iter()
+            .map(|(k, v)| (k.clone(), *v, view.get(k).map_or(row.at, |r| r.place)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let wait_ctx = crate::commit::run_measure::CallContext {
+        request_digest: f.request,
+        output_digest: None,
+        is_read: !judged.verb.is_write(),
+        is_plain_read: false,
+        is_money_hold: false,
+        is_wait_call: true,
+        has_prior_stage: true,
+        producer: None,
+        agent_id: active_cut
+            .as_ref()
+            .map(|a| a.record.agent)
+            .or_else(|| {
+                super::run_cut::agent_run_of(&read_state, f, active_cut.as_ref()).map(|r| r.agent)
+            }),
+        work_of_try: f
+            .work_of_try()
+            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
+        served: Vec::new(),
+        inner_read: Vec::new(),
+        outer_read,
+        run_facts: Vec::new(),
+        held_id: Some(judge::held_of(f.call)),
+        ask_id: None,
+        outcome_of_call: None,
+    };
+    match crate::commit::commit_measured_at(
+        gate,
+        plan,
+        times,
+        Some(f.request),
+        made.into(),
+        wait_ctx,
+    ) {
         Ok(done) => CallAnswer::Held { held: judge::held_of(f.call), receipt: done.receipt },
         Err(r) => CallAnswer::Refused { refusal: r, receipt: None },
     }

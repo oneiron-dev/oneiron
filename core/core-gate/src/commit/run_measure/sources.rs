@@ -1,0 +1,747 @@
+//! Typed source dependency witnesses, reverse point-prefix indexes, and erase/redaction/source-loss
+//! invalidation and sweep for `gate.run_measure`.
+//!
+//! Row keys here are Gate-internal dependency witnesses only: no raw text, note, claim, argument,
+//! or payload bytes are ever stored. Every reverse index entry is keyed by
+//! `[b'd', source_hash(33), target_tag(1), target_id(33)]` (68 bytes) inside
+//! `gate.run_measure_index`.
+
+use super::{RunMeasure, measure_key};
+use crate::kinds::{KIND_RUN_MEASURE_INDEX, TABLE_RUN_MEASURE, TABLE_RUN_MEASURE_INDEX};
+use crate::types::ReceiptId;
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::Name;
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Expected, Op, Row, RowKey, Stamp, View};
+use core_vault::SignedAct;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) const PURPOSE_DEP_KEY: Purpose = Purpose::new("gate.run_measure.dep_key");
+pub(crate) const PURPOSE_INDEX_KEY: Purpose = Purpose::new("gate.run_measure.index_key");
+
+pub(super) const PREFIX_DEP: u8 = b'd';
+pub(super) const TARGET_MEASURE: u8 = b'm';
+pub(super) const TARGET_INDEX: u8 = b'i';
+
+/// Why a receipt measurement or pending index entry depends on a source row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum DepRole {
+    /// Row served to this act's view (`out.served`).
+    Served,
+    /// Row read by an inner act (`out.read_inside`).
+    InnerRead,
+    /// Row read by an outer act (`Origin::Nested { read, .. }`).
+    OuterRead,
+    /// Row changed (put or deleted) by this commit.
+    Changed,
+    /// Owning row backing a verified producer fact.
+    ProducerSource,
+    /// Backing row carried across a keyed join (standing task, start locator, plan, opening, hold).
+    JoinedSource,
+}
+
+/// Internal typed source dependency witness (exact key, version, place; never raw text/payload).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceWitness {
+    pub key: RowKey,
+    pub version: Id,
+    pub place: Place,
+    pub role: DepRole,
+    /// True when deletion/loss of this row (not only erase or redaction) invalidates the
+    /// dependent measure or pending index entry.
+    pub required_live: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum DepTarget {
+    Measure(ReceiptId),
+    Index(Vec<u8>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct SourceDepEntry {
+    pub source: RowKey,
+    pub target: DepTarget,
+    pub version: Id,
+    pub required_live: bool,
+}
+
+/// Overlay view combining the pre-commit snapshot with the commit's staged ops (zero-copy borrow).
+pub(super) struct CommitView<'a> {
+    pub before: &'a dyn View,
+    pub staged: BTreeMap<&'a RowKey, Option<&'a Row>>,
+}
+
+impl<'a> CommitView<'a> {
+    pub(super) fn new(before: &'a dyn View, ops: &'a [Op]) -> Self {
+        let mut staged = BTreeMap::new();
+        for op in ops {
+            match op {
+                Op::Put { key, row } => {
+                    staged.insert(key, Some(row));
+                }
+                Op::Delete { key } => {
+                    staged.insert(key, None);
+                }
+                _ => {}
+            }
+        }
+        Self { before, staged }
+    }
+}
+
+impl View for CommitView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        match self.staged.get(key) {
+            Some(Some(row)) => Some((*row).clone()),
+            Some(None) => None,
+            None => self.before.get(key),
+        }
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut merged: BTreeMap<Vec<u8>, Row> =
+            self.before.scan(table, prefix).into_iter().collect();
+        for (key, row) in &self.staged {
+            if key.table == *table && key.key.starts_with(prefix) {
+                match row {
+                    Some(r) => {
+                        merged.insert(key.key.clone(), (*r).clone());
+                    }
+                    None => {
+                        merged.remove(&key.key);
+                    }
+                }
+            }
+        }
+        merged.into_iter().collect()
+    }
+
+    fn seq(&self) -> u64 {
+        self.before.seq()
+    }
+}
+
+/// Source rows erased, redacted, or deleted in the current commit.
+#[derive(Default)]
+pub(super) struct LostSources {
+    pub erased: BTreeSet<RowKey>,
+    pub redacted: BTreeSet<RowKey>,
+    pub deleted: BTreeSet<RowKey>,
+}
+
+impl LostSources {
+    pub(super) fn is_empty(&self) -> bool {
+        self.erased.is_empty() && self.redacted.is_empty() && self.deleted.is_empty()
+    }
+}
+
+pub(super) fn source_hash(key: &RowKey) -> Id {
+    Id::of(PURPOSE_DEP_KEY, &[key.table.as_str().as_bytes(), &key.key])
+}
+
+pub(super) fn dep_prefix(key: &RowKey) -> Vec<u8> {
+    let mut out = Vec::with_capacity(34);
+    out.push(PREFIX_DEP);
+    out.extend_from_slice(&source_hash(key).to_stored());
+    out
+}
+
+pub(super) fn dep_key_for_measure(source: &RowKey, receipt: ReceiptId) -> RowKey {
+    let mut key = Vec::with_capacity(68);
+    key.push(PREFIX_DEP);
+    key.extend_from_slice(&source_hash(source).to_stored());
+    key.push(TARGET_MEASURE);
+    key.extend_from_slice(&receipt.0.to_stored());
+    RowKey::new(TABLE_RUN_MEASURE_INDEX, key)
+}
+
+pub(super) fn dep_key_for_index(source: &RowKey, index_key: &[u8]) -> RowKey {
+    let target = Id::of(PURPOSE_INDEX_KEY, &[index_key]);
+    let mut key = Vec::with_capacity(68);
+    key.push(PREFIX_DEP);
+    key.extend_from_slice(&source_hash(source).to_stored());
+    key.push(TARGET_INDEX);
+    key.extend_from_slice(&target.to_stored());
+    RowKey::new(TABLE_RUN_MEASURE_INDEX, key)
+}
+
+/// True when `key` is a reverse-dependency entry belonging exclusively to `receipt`.
+pub(super) fn is_measure_dep_key_for_receipt(key: &RowKey, receipt: &ReceiptId) -> bool {
+    key.table == TABLE_RUN_MEASURE_INDEX
+        && key.key.len() == 68
+        && key.key[0] == PREFIX_DEP
+        && key.key[34] == TARGET_MEASURE
+        && key.key[35..] == receipt.0.to_stored()
+}
+
+/// Single-pass bitmask over a commit's ops so fast-path commits skip `CommitView`, `IndexBook`,
+/// loss collection, and irrelevant join passes.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct OpsMask {
+    pub has_lost_candidate: bool,
+    pub has_run_cut: bool,
+    pub has_run_work: bool,
+    pub has_run_try: bool,
+    pub has_line_hold: bool,
+    pub has_opening: bool,
+    pub has_outcome_owed: bool,
+    pub has_local_non_transient_put: bool,
+}
+
+impl OpsMask {
+    pub(super) fn scan(ops: &[Op], stamped_start: usize, acts: &[SignedAct]) -> Self {
+        let mut mask = Self::default();
+        for (idx, op) in ops.iter().enumerate() {
+            match op {
+                Op::Put { key, row } => {
+                    let t = &key.table;
+                    if *t == core_memory::shapes::TABLE_MARK
+                        || (row.kind == core_people::person::KIND_PERSON
+                            && *t == core_rows::memory::TABLE_ENTITY)
+                    {
+                        mask.has_lost_candidate = true;
+                    }
+                    if idx >= stamped_start {
+                        if *t == crate::kinds::TABLE_RUN_CUT {
+                            mask.has_run_cut = true;
+                        } else if *t == core_run::TABLE_WORK {
+                            mask.has_run_work = true;
+                        } else if *t == core_run::TABLE_TRY {
+                            mask.has_run_try = true;
+                        } else if *t == core_line::TABLE_HOLD && row.kind == core_line::KIND_HOLD {
+                            mask.has_line_hold = true;
+                        } else if *t == crate::kinds::opening::OPENING_TABLE {
+                            mask.has_opening = true;
+                        } else if *t == core_run::TABLE_OUTCOME_OWED {
+                            mask.has_outcome_owed = true;
+                        }
+                        if !is_transient_lifecycle_table(t) {
+                            mask.has_local_non_transient_put = true;
+                        }
+                    }
+                }
+                Op::Delete { key } => {
+                    let t = &key.table;
+                    if !is_transient_lifecycle_table(t) {
+                        mask.has_lost_candidate = true;
+                    }
+                    if idx >= stamped_start && *t == crate::kinds::opening::OPENING_TABLE {
+                        mask.has_opening = true;
+                    }
+                }
+                Op::Owe { work, .. } => {
+                    if idx >= stamped_start && *work == crate::kinds::WORK_OUTCOME_OWED {
+                        mask.has_outcome_owed = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !mask.has_lost_candidate
+            && acts
+                .iter()
+                .any(|a| a.body.kind == core_people::acts::KIND_PERSON_PUT_OUT)
+        {
+            mask.has_lost_candidate = true;
+        }
+        mask
+    }
+
+    pub(super) fn has_any_join_op(self) -> bool {
+        self.has_run_cut
+            || self.has_run_work
+            || self.has_run_try
+            || self.has_line_hold
+            || self.has_opening
+            || self.has_outcome_owed
+    }
+}
+
+/// Tables whose normal lifecycle deletes do not indicate loss of a backing source row.
+pub(crate) fn is_transient_lifecycle_table(table: &Name) -> bool {
+    table.is_under(&core_memory::index::INDEX_PREFIX)
+        || matches!(
+            table.as_str(),
+            "gate.held"
+                | "gate.waiting"
+                | "gate.run_cut_pending"
+                | "gate.act_seed"
+                | "gate.paid_read"
+                | "gate.measurement"
+                | "gate.run_measure"
+                | "gate.run_measure_index"
+                | "gate.receipt"
+                | "gate.receipt_of_arrival"
+                | "gate.receipt_line"
+                | "gate.receipt_line_here"
+                | "gate.receipt_signature"
+                | "gate.receipt_place_opening"
+                | "gate.call"
+                | "gate.heard"
+                | "gate.read_left"
+                | "gate.local"
+                | "gate.run_layout"
+                | "run.ready"
+                | "run.open_try"
+                | "run.wait_index"
+                | "run.served"
+                | "run.pack_work"
+                | "run.done_with_a_hold"
+                | "run.outcome_owed"
+                | "run.wait"
+                | "run.owned"
+                | "line.work"
+                | "memory.owner_access"
+                | "memory.erase_swept"
+                | "memory.erased_by_key"
+                | "store.feed_cursor"
+                | "schedule.due_index"
+        )
+}
+
+/// Inspects committed ops (local and arrived) and signed acts for erased, redacted, or deleted
+/// source rows.
+pub(super) fn collect_lost_sources(
+    before: &dyn View,
+    after: &CommitView<'_>,
+    ops: &[Op],
+    acts: &[SignedAct],
+) -> LostSources {
+    let mut lost = LostSources::default();
+
+    for op in ops {
+        match op {
+            Op::Put { key, row } => {
+                if key.table == core_memory::shapes::TABLE_MARK
+                    && let Some(target) = core_memory::row_of_mark_key(key)
+                {
+                    if row.kind == core_memory::shapes::KIND_REDACTION_MARK {
+                        lost.redacted.insert(target);
+                    } else if let Some(mark) = row.read::<core_memory::Mark>() {
+                        match mark {
+                            core_memory::Mark::Erased { .. } => {
+                                if let Some((_, case)) = core_memory::erase_case(after, &target)
+                                    .or_else(|| core_memory::erase_case(before, &target))
+                                {
+                                    for reached in case.reach {
+                                        lost.erased.insert(reached);
+                                    }
+                                }
+                                lost.erased.insert(target);
+                            }
+                            core_memory::Mark::Redacted { .. } => {
+                                lost.redacted.insert(target);
+                            }
+                            core_memory::Mark::Deleted { .. } => {
+                                lost.deleted.insert(target);
+                            }
+                        }
+                    }
+                }
+                if row.kind == core_people::person::KIND_PERSON
+                    && key.table == core_rows::memory::TABLE_ENTITY
+                    && let Ok(entity) =
+                        postcard::from_bytes::<core_rows::memory::EntityBody>(&row.body)
+                    && entity.kind == core_people::person::KIND_PERSON
+                    && entity.fields.get("standing").map(String::as_str) == Some("out")
+                {
+                    lost.erased.insert(key.clone());
+                }
+            }
+            Op::Delete { key } => {
+                if !is_transient_lifecycle_table(&key.table) {
+                    lost.deleted.insert(key.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for act in acts {
+        if act.body.kind == core_people::acts::KIND_PERSON_PUT_OUT
+            && let Ok(put_out) =
+                postcard::from_bytes::<core_people::acts::PutOut>(&act.body.payload)
+        {
+            lost.erased.insert(RowKey::by_id(
+                core_rows::memory::TABLE_ENTITY,
+                put_out.person.0,
+            ));
+        }
+    }
+
+    lost
+}
+
+/// Checks whether a single witnessed source row still stands in `view`.
+pub(super) fn witness_stands(view: &dyn View, dep: &SourceWitness) -> bool {
+    match core_memory::mark_of(view, &dep.key) {
+        Some(core_memory::Mark::Erased { .. }) => return false,
+        Some(core_memory::Mark::Redacted { .. }) => {
+            if !view
+                .get(&dep.key)
+                .is_some_and(|row| row.version() == dep.version)
+            {
+                return false;
+            }
+        }
+        Some(core_memory::Mark::Deleted { .. }) if dep.required_live => return false,
+        Some(core_memory::Mark::Deleted { .. }) | None => {}
+    }
+    if dep.required_live && view.get(&dep.key).is_none() {
+        return false;
+    }
+    true
+}
+
+/// Checks whether every witnessed dependency still stands in `view`.
+pub(super) fn all_witnesses_stand(view: &dyn View, deps: &[SourceWitness]) -> bool {
+    deps.iter().all(|dep| witness_stands(view, dep))
+}
+
+/// Deduplicates and normalizes a list of source witnesses by `RowKey`, retaining one latest
+/// post-write version per key and preserving the strongest `required_live` and `DepRole`.
+pub(super) fn normalize_witnesses(raw: Vec<SourceWitness>) -> Vec<SourceWitness> {
+    let mut by_key: BTreeMap<RowKey, SourceWitness> = BTreeMap::new();
+    for w in raw {
+        if is_transient_lifecycle_table(&w.key.table) {
+            continue;
+        }
+        by_key
+            .entry(w.key.clone())
+            .and_modify(|existing| {
+                let incoming_is_write =
+                    matches!(w.role, DepRole::Changed | DepRole::ProducerSource);
+                let existing_is_write =
+                    matches!(existing.role, DepRole::Changed | DepRole::ProducerSource);
+                if incoming_is_write || !existing_is_write {
+                    existing.version = w.version;
+                    existing.place = w.place;
+                }
+                existing.required_live |= w.required_live;
+                if w.role < existing.role {
+                    existing.role = w.role;
+                }
+            })
+            .or_insert(w);
+    }
+    by_key.into_values().collect()
+}
+
+/// Emits `Op::Put` reverse dependency entries for a `RunMeasure`'s `required_live` sources only.
+/// Non-`required_live` dependencies (`Served`, `InnerRead`, `OuterRead`, ordinary `Changed`) are
+/// stored directly in `RunMeasure.dependencies` and swept on rare erase/redaction commits without
+/// per-row index amplification on ordinary reads and writes.
+pub(super) fn measure_dep_ops(
+    receipt: ReceiptId,
+    deps: &[SourceWitness],
+    place: Place,
+    stamp: &Stamp,
+) -> Vec<Op> {
+    if !deps.iter().any(|d| d.required_live) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen_keys: BTreeSet<RowKey> = BTreeSet::new();
+    for dep in deps {
+        if !dep.required_live {
+            continue;
+        }
+        let key = dep_key_for_measure(&dep.key, receipt);
+        if !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        let entry = SourceDepEntry {
+            source: dep.key.clone(),
+            target: DepTarget::Measure(receipt),
+            version: dep.version,
+            required_live: true,
+        };
+        if let Ok(body) = postcard::to_allocvec(&entry) {
+            out.push(Op::Put {
+                key,
+                row: Row::new(KIND_RUN_MEASURE_INDEX, place, *stamp, body),
+            });
+        }
+    }
+    out
+}
+
+/// Emits `Op::Put` reverse dependency entries for a pending index entry's `required_live` sources.
+pub(super) fn index_dep_ops(
+    index_key: &[u8],
+    deps: &[SourceWitness],
+    place: Place,
+    stamp: &Stamp,
+) -> Vec<Op> {
+    if !deps.iter().any(|d| d.required_live) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut seen_keys: BTreeSet<RowKey> = BTreeSet::new();
+    for dep in deps {
+        if !dep.required_live {
+            continue;
+        }
+        let key = dep_key_for_index(&dep.key, index_key);
+        if !seen_keys.insert(key.clone()) {
+            continue;
+        }
+        let entry = SourceDepEntry {
+            source: dep.key.clone(),
+            target: DepTarget::Index(index_key.to_vec()),
+            version: dep.version,
+            required_live: true,
+        };
+        if let Ok(body) = postcard::to_allocvec(&entry) {
+            out.push(Op::Put {
+                key,
+                row: Row::new(KIND_RUN_MEASURE_INDEX, place, *stamp, body),
+            });
+        }
+    }
+    out
+}
+
+/// Computes all `Op::Delete` invalidation ops for erased, redacted, or lost required sources in the
+/// current commit, sweeping both dependent `RunMeasure` rows AND pending index entries (plus their
+/// reverse index entries) atomically before any later act can reuse them.
+pub(super) fn invalidation_ops(
+    before: &dyn View,
+    _after: &CommitView<'_>,
+    lost: &LostSources,
+) -> (Vec<Op>, BTreeSet<Vec<u8>>) {
+    let mut deletes: BTreeSet<RowKey> = BTreeSet::new();
+    let mut existing_deletes: BTreeSet<RowKey> = BTreeSet::new();
+    let mut swept_indexes: BTreeSet<Vec<u8>> = BTreeSet::new();
+
+    // 1. O(1) prefix lookup for deleted `required_live` sources.
+    for source in &lost.deleted {
+        if lost.erased.contains(source) || lost.redacted.contains(source) {
+            continue;
+        }
+        for (raw_dep_key, dep_row) in before.scan(&TABLE_RUN_MEASURE_INDEX, &dep_prefix(source)) {
+            let dep_key = RowKey::new(TABLE_RUN_MEASURE_INDEX, raw_dep_key);
+            let Some(entry) = dep_row.read::<SourceDepEntry>() else {
+                existing_deletes.insert(dep_key);
+                continue;
+            };
+            if entry.source != *source || !entry.required_live {
+                continue;
+            }
+            existing_deletes.insert(dep_key);
+            match entry.target {
+                DepTarget::Measure(receipt) => {
+                    let mkey = measure_key(&receipt);
+                    if let Some(mrow) = before.get(&mkey) {
+                        existing_deletes.insert(mkey);
+                        if let Some(measured) = mrow.read::<RunMeasure>() {
+                            for dep in &measured.dependencies {
+                                if dep.required_live {
+                                    deletes.insert(dep_key_for_measure(&dep.key, receipt));
+                                }
+                            }
+                        }
+                    }
+                }
+                DepTarget::Index(idx_bytes) => {
+                    swept_indexes.insert(idx_bytes.clone());
+                    let ikey = RowKey::new(TABLE_RUN_MEASURE_INDEX, idx_bytes.clone());
+                    if let Some(irow) = before.get(&ikey) {
+                        existing_deletes.insert(ikey);
+                        for dep in super::joins::sources_of_index_row(&idx_bytes, &irow) {
+                            if dep.required_live {
+                                deletes.insert(dep_key_for_index(&dep.key, &idx_bytes));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. On erase, redaction, or person put_out, scan local measures and pending indexes once to
+    // sweep every dependent entry (including non-`required_live` served/read/changed dependencies).
+    if !lost.erased.is_empty() || !lost.redacted.is_empty() {
+        let affected: BTreeSet<&RowKey> = lost.erased.iter().chain(lost.redacted.iter()).collect();
+
+        for (raw_mkey, mrow) in before.scan(&TABLE_RUN_MEASURE, &[]) {
+            let Some(measured) = mrow.read::<RunMeasure>() else {
+                continue;
+            };
+            if measured
+                .dependencies
+                .iter()
+                .any(|d| affected.contains(&d.key))
+            {
+                existing_deletes.insert(RowKey::new(TABLE_RUN_MEASURE, raw_mkey));
+                for dep in &measured.dependencies {
+                    if dep.required_live {
+                        deletes.insert(dep_key_for_measure(&dep.key, measured.receipt));
+                    }
+                }
+            }
+        }
+
+        for (raw_ikey, irow) in before.scan(&TABLE_RUN_MEASURE_INDEX, &[]) {
+            if raw_ikey.first() == Some(&PREFIX_DEP) {
+                match irow.read::<SourceDepEntry>() {
+                    None => {
+                        existing_deletes.insert(RowKey::new(TABLE_RUN_MEASURE_INDEX, raw_ikey));
+                    }
+                    Some(entry) if affected.contains(&entry.source) => {
+                        existing_deletes.insert(RowKey::new(TABLE_RUN_MEASURE_INDEX, raw_ikey));
+                    }
+                    Some(_) => {}
+                }
+                continue;
+            }
+            let deps = super::joins::sources_of_index_row(&raw_ikey, &irow);
+            if deps.iter().any(|d| affected.contains(&d.key)) {
+                swept_indexes.insert(raw_ikey.clone());
+                existing_deletes.insert(RowKey::new(TABLE_RUN_MEASURE_INDEX, raw_ikey.clone()));
+                for dep in &deps {
+                    if dep.required_live {
+                        deletes.insert(dep_key_for_index(&dep.key, &raw_ikey));
+                    }
+                }
+            }
+        }
+    }
+
+    for key in deletes {
+        if !existing_deletes.contains(&key) && before.get(&key).is_some() {
+            existing_deletes.insert(key);
+        }
+    }
+    let ops = existing_deletes
+        .into_iter()
+        .map(|key| Op::Delete { key })
+        .collect();
+    (ops, swept_indexes)
+}
+
+/// True when `view` holds at least one measure or pending index entry depending on `key`.
+/// Used by `call::held::owed_by_a_redaction` so redaction sweeps (and WAL compaction) always fire.
+pub(crate) fn has_dependent_measures(view: &dyn View, key: &RowKey) -> bool {
+    for (_, mrow) in view.scan(&TABLE_RUN_MEASURE, &[]) {
+        if let Some(measured) = mrow.read::<RunMeasure>()
+            && measured.dependencies.iter().any(|d| d.key == *key)
+        {
+            return true;
+        }
+    }
+    for (raw_ikey, irow) in view.scan(&TABLE_RUN_MEASURE_INDEX, &[]) {
+        if raw_ikey.first() == Some(&PREFIX_DEP) {
+            if let Some(entry) = irow.read::<SourceDepEntry>()
+                && entry.source == *key
+            {
+                return true;
+            }
+        } else if super::joins::sources_of_index_row(&raw_ikey, &irow)
+            .iter()
+            .any(|d| d.key == *key)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Builds a sweep `Batch` for `tick::erase` (`sweep` and `sweep_after_redactions`) deleting every
+/// remaining `RunMeasure`, pending index entry, and reverse dependency entry referencing any row in
+/// `keys`, before log compaction.
+pub(crate) fn sweep_erased_or_redacted(view: &dyn View, keys: &[RowKey]) -> Batch {
+    if keys.is_empty() {
+        return Batch::new();
+    }
+    let mut status: BTreeMap<&RowKey, (bool, bool, Option<Id>)> = BTreeMap::new();
+    for source in keys {
+        status.entry(source).or_insert_with(|| {
+            let mark = core_memory::mark_of(view, source);
+            let is_erased = matches!(mark, Some(core_memory::Mark::Erased { .. }));
+            let is_redacted = matches!(mark, Some(core_memory::Mark::Redacted { .. }));
+            let current_ver = view.get(source).map(|r| r.version());
+            (is_erased, is_redacted, current_ver)
+        });
+    }
+    let is_stale = |key: &RowKey, ver: Id, required_live: bool| -> bool {
+        let Some(&(is_erased, is_redacted, current_ver)) = status.get(key) else {
+            return false;
+        };
+        if is_erased {
+            return true;
+        }
+        if is_redacted {
+            return current_ver != Some(ver);
+        }
+        required_live && current_ver.is_none()
+    };
+
+    let mut deletes: BTreeSet<RowKey> = BTreeSet::new();
+
+    for (raw_mkey, mrow) in view.scan(&TABLE_RUN_MEASURE, &[]) {
+        let Some(measured) = mrow.read::<RunMeasure>() else {
+            continue;
+        };
+        if measured
+            .dependencies
+            .iter()
+            .any(|d| is_stale(&d.key, d.version, d.required_live))
+        {
+            deletes.insert(RowKey::new(TABLE_RUN_MEASURE, raw_mkey));
+            for dep in &measured.dependencies {
+                if dep.required_live {
+                    deletes.insert(dep_key_for_measure(&dep.key, measured.receipt));
+                }
+            }
+        }
+    }
+
+    for (raw_ikey, irow) in view.scan(&TABLE_RUN_MEASURE_INDEX, &[]) {
+        if raw_ikey.first() == Some(&PREFIX_DEP) {
+            let dep_key = RowKey::new(TABLE_RUN_MEASURE_INDEX, raw_ikey);
+            let Some(entry) = irow.read::<SourceDepEntry>() else {
+                deletes.insert(dep_key);
+                continue;
+            };
+            if is_stale(&entry.source, entry.version, entry.required_live) {
+                deletes.insert(dep_key);
+                match entry.target {
+                    DepTarget::Measure(receipt) => {
+                        deletes.insert(measure_key(&receipt));
+                    }
+                    DepTarget::Index(idx_bytes) => {
+                        deletes.insert(RowKey::new(TABLE_RUN_MEASURE_INDEX, idx_bytes));
+                    }
+                }
+            }
+            continue;
+        }
+        let deps = super::joins::sources_of_index_row(&raw_ikey, &irow);
+        if deps
+            .iter()
+            .any(|d| is_stale(&d.key, d.version, d.required_live))
+        {
+            deletes.insert(RowKey::new(TABLE_RUN_MEASURE_INDEX, raw_ikey.clone()));
+            for dep in &deps {
+                if dep.required_live {
+                    deletes.insert(dep_key_for_index(&dep.key, &raw_ikey));
+                }
+            }
+        }
+    }
+
+    let mut batch = Batch::new();
+    for key in deletes {
+        if let Some(row) = view.get(&key)
+            && [TABLE_RUN_MEASURE, TABLE_RUN_MEASURE_INDEX].contains(&key.table)
+        {
+            batch = batch
+                .expect(key.clone(), Expected::Version(row.version()))
+                .delete(key);
+        }
+    }
+    batch
+}

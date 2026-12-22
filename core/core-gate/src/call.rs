@@ -3036,6 +3036,8 @@ pub(crate) struct BodyOut {
     /// The Owner-access opening actually used by this body run (`Direct`, `Named`, or `SettingOpen`),
     /// revalidated freshly at commit.
     owner_access: Option<core_decls::grant::OwnerAccess>,
+    /// Write-side producer observations collected from `CoreCalls::note_run_fact` during this run.
+    run_facts: Vec<core_pack_api::run_evidence::ProducerFact>,
 }
 
 /// How a body's run ended, when it did not refuse.
@@ -3133,6 +3135,7 @@ fn open_held_step(
         paid: Default::default(),
         floor: None,
         owner_access: None,
+        run_facts: Vec::new(),
     })
 }
 
@@ -3325,6 +3328,7 @@ fn run_body_with_input(
                 } else {
                     owner_tracker.used()
                 },
+                run_facts: Vec::new(),
             }))
         }
         VerbBody::Pack(body) => {
@@ -3503,6 +3507,7 @@ fn run_body_with_input(
             let carried_answer = calls.read_a_carried_answer();
             let paid_read = calls.made_a_paid_read();
             let owner_used = calls.owner_access_used();
+            let run_facts = calls.take_run_facts();
             let (outside, bound, inside, staged, read_bytes) = (*calls).finish()?;
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
@@ -3644,6 +3649,7 @@ fn run_body_with_input(
                 } else {
                     owner_used
                 },
+                run_facts,
             }))
         }
     }
@@ -4837,7 +4843,71 @@ fn write(
         made_with,
         cost: out.paid.cost,
     };
-    let committed = plain_read::commit_act(gate, plan.clone(), times, f, judged, said, plain);
+    let outer_read = match &f.origin {
+        Origin::Nested { read: above, .. } => above
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    *v,
+                    read.snapshot.get(k).map_or(place, |r| r.place),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let inner_read = out
+        .read_inside
+        .iter()
+        .filter_map(|k| {
+            read.snapshot
+                .get(k)
+                .map(|r| (k.clone(), r.version(), r.place))
+        })
+        .collect();
+    let measure_ctx = commit::run_measure::CallContext {
+        request_digest: f.request,
+        output_digest: Some(commit::run_measure::output_digest(&output)),
+        is_read: read_only,
+        is_plain_read: plain,
+        is_money_hold: false,
+        is_wait_call: false,
+        has_prior_stage: f.hold.is_some() || f.resumed.is_some() || f.waited.is_some(),
+        producer: commit::run_measure::compiled_producer_witness(
+            gate,
+            &judged.owner,
+            &judged.verb.name,
+        ),
+        agent_id: active_pre
+            .as_ref()
+            .map(|a| a.record.agent)
+            .or_else(|| run_cut::agent_run_of(&read, f, active_pre.as_ref()).map(|r| r.agent)),
+        work_of_try: f
+            .work_of_try()
+            .or_else(|| active_pre.as_ref().map(|a| core_run::WorkId(a.record.work))),
+        served: out
+            .served
+            .into_iter()
+            .filter(|s| !commit::run_measure::is_transient_lifecycle_table(&s.key.table))
+            .map(|s| (s.key, s.version, s.place))
+            .collect(),
+        inner_read,
+        outer_read,
+        run_facts: out.run_facts,
+        held_id: f.resumed.as_ref().map(|(h, _)| h.id),
+        ask_id: f.resumed.as_ref().map(|(h, _)| h.ask),
+        outcome_of_call: outcome_of_call_arg(&f.origin, &judged.input.args),
+    };
+    let committed = plain_read::commit_act(
+        gate,
+        plan.clone(),
+        times,
+        f,
+        judged,
+        said,
+        plain,
+        measure_ctx,
+    );
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);
@@ -4881,7 +4951,8 @@ fn stale(
                 .and(f.ends_the_wait(&gate.store.snapshot(), Some(&crate::words::STALE), None))
                 .and(seed_kept(f, plan.header.place));
             only.clear = f.cleared_by_a_refusal();
-            match land_refusal(gate, f, only, times) {
+            let stale_ctx = refusal_measure_ctx(gate, f, None, plan.header.place, times);
+            match land_refusal(gate, f, only, stale_ctx, times) {
                 Ok(receipt) => Some(receipt),
                 Err(r) => return unstored(r),
             }
@@ -5049,10 +5120,19 @@ fn refuse_with(
         clear: f.cleared_by_a_refusal(),
         keep_answer: None,
     };
+    let refusal_ctx = refusal_measure_ctx(gate, f, judged, place, times);
     let landed = if ends_inner {
-        commit::commit_call_at(gate, plan, times, f.request).map(|done| done.receipt)
+        commit::commit_measured_at(
+            gate,
+            plan,
+            times,
+            Some(f.request),
+            commit::Said::default(),
+            refusal_ctx,
+        )
+        .map(|done| done.receipt)
     } else {
-        land_refusal(gate, f, plan, times)
+        land_refusal(gate, f, plan, refusal_ctx, times)
     };
     match landed {
         Ok(receipt) => CallAnswer::Refused {
@@ -5184,9 +5264,18 @@ fn drop_waiting(
         clear,
         keep_answer: None,
     };
-    let receipt = commit::commit_call_at(gate, plan, times, row.request)
-        .ok()
-        .map(|done| done.receipt);
+    let mut drop_ctx = commit::run_measure::CallContext::for_request(row.request);
+    drop_ctx.held_id = Some(judge::held_of(row.call));
+    let receipt = commit::commit_measured_at(
+        gate,
+        plan,
+        times,
+        Some(row.request),
+        commit::Said::default(),
+        drop_ctx,
+    )
+    .ok()
+    .map(|done| done.receipt);
     // The inner acts this act's body left held (the one it waited on, and any other) end with it.
     end_inner_acts_of(gate, row.call, times);
     CallAnswer::Refused { refusal, receipt }
@@ -5214,15 +5303,69 @@ fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
 
 /// Lands a refusal's plan. A fresh act writes it with the key of its call (an open stage of the
 /// same request ends with it); a resumed act without, so its key stays "held" with its held row.
+fn outcome_of_call_arg(origin: &Origin, args: &[u8]) -> Option<CallId> {
+    if !matches!(origin, Origin::Outcome { .. }) {
+        return None;
+    }
+    postcard::from_bytes::<core_pack_api::OutcomeTold>(args)
+        .ok()
+        .map(|told| CallId(told.act))
+}
+
+fn refusal_measure_ctx(
+    gate: &Gate,
+    f: &Flight,
+    judged: Option<&Judged>,
+    place: Place,
+    times: Times,
+) -> commit::run_measure::CallContext {
+    let snap = gate.store.snapshot();
+    let outer_read = match &f.origin {
+        Origin::Nested { read: above, .. } => above
+            .iter()
+            .map(|(k, v)| (k.clone(), *v, snap.get(k).map_or(place, |r| r.place)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let read = gate.read_state(times);
+    let active_cut = run_cut::cut_for(&read, f).ok().flatten();
+    commit::run_measure::CallContext {
+        request_digest: f.request,
+        output_digest: None,
+        is_read: judged.is_some_and(|j| !j.verb.is_write()),
+        is_plain_read: false,
+        is_money_hold: false,
+        is_wait_call: false,
+        has_prior_stage: true,
+        producer: None,
+        agent_id: active_cut
+            .as_ref()
+            .map(|a| a.record.agent)
+            .or_else(|| run_cut::agent_run_of(&read, f, active_cut.as_ref()).map(|r| r.agent)),
+        work_of_try: f
+            .work_of_try()
+            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
+        served: Vec::new(),
+        inner_read: Vec::new(),
+        outer_read,
+        run_facts: Vec::new(),
+        held_id: f.resumed.as_ref().map(|(h, _)| h.id),
+        ask_id: f.resumed.as_ref().map(|(h, _)| h.ask),
+        outcome_of_call: judged.and_then(|j| outcome_of_call_arg(&f.origin, &j.input.args)),
+    }
+}
+
 fn land_refusal(
     gate: &mut Gate,
     f: &Flight,
     plan: CommitPlan,
+    ctx: commit::run_measure::CallContext,
     times: Times,
 ) -> Result<Receipt, Refusal> {
     let made = made_with::kept(&gate.store.snapshot(), f);
     let request = f.resumed.is_none().then_some(f.request);
-    commit::commit_made_with_at(gate, plan, times, request, made.into()).map(|done| done.receipt)
+    commit::commit_measured_at(gate, plan, times, request, made.into(), ctx)
+        .map(|done| done.receipt)
 }
 
 /// After the commit landed: with no root, the folded state is made again from the rows (they ARE
@@ -5957,8 +6100,18 @@ pub(crate) fn drop_held_clearing(
     };
     // The key of the call keeps the drop, with its receipt (TEAM-27): the same request told again
     // under this call id is told how the act ended; called under a new id, it asks again.
-    let receipt =
-        commit::commit_call_at(gate, plan, times, row.request).map(|done| done.receipt)?;
+    let mut drop_ctx = commit::run_measure::CallContext::for_request(row.request);
+    drop_ctx.held_id = Some(row.id);
+    drop_ctx.ask_id = Some(row.ask);
+    let receipt = commit::commit_measured_at(
+        gate,
+        plan,
+        times,
+        Some(row.request),
+        commit::Said::default(),
+        drop_ctx,
+    )
+    .map(|done| done.receipt)?;
     session::retire_dropped_direct(gate, &row.origin, row.call);
     Ok(receipt)
 }

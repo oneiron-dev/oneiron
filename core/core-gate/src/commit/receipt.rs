@@ -458,7 +458,11 @@ pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds:
 pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
     let unnamed = |key: &RowKey, row: &Row| {
         let index_entry = key.table.is_under(&core_memory::index::INDEX_PREFIX);
-        index_entry || is_receipt_kind(&key.table) || is_receipt_kind(&row.kind)
+        index_entry
+            || is_receipt_kind(&key.table)
+            || is_receipt_kind(&row.kind)
+            || crate::kinds::is_run_measure_kind(&key.table)
+            || crate::kinds::is_run_measure_kind(&row.kind)
     };
     let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
     let mut changed = BTreeMap::new();

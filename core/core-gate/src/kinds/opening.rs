@@ -53,6 +53,32 @@ pub struct Joined {
     pub approval: Option<(ReceiptId, Option<GrantId>)>,
 }
 
+/// Read-only typed snapshot of a `gate.opening` row (never exposes free-text reason).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SlotSnapshot {
+    Waiting(Binding),
+    Denied(Binding, Moment),
+    Approved(Binding),
+    Released(Moment),
+}
+
+/// Inspects a stored `gate.opening` row without exposing any free-text reason.
+pub(crate) fn inspect_slot(row: &Row) -> Option<SlotSnapshot> {
+    if row.kind != TABLE {
+        return None;
+    }
+    let slot: Slot = row.read_in_form().ok()?;
+    Some(match slot {
+        Slot::Held(binding, Stage::Waiting { .. }) => SlotSnapshot::Waiting(binding),
+        Slot::Held(binding, Stage::Denied(at)) => SlotSnapshot::Denied(binding, at),
+        Slot::Held(binding, Stage::Approved { .. }) => SlotSnapshot::Approved(binding),
+        Slot::Released(at) => SlotSnapshot::Released(at),
+    })
+}
+
+/// The Gate-local opening reservation table name.
+pub(crate) const OPENING_TABLE: Name = TABLE;
+
 #[derive(Serialize, Deserialize)]
 enum Slot {
     Held(Binding, Stage),

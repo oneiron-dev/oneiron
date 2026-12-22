@@ -161,6 +161,21 @@ pub struct Reading {
 
 pub(crate) const TABLE: Name = Name::new("gate.meter");
 
+/// Read-only inspection of a committed `gate.meter` row's closed hold image (no payload/strings).
+/// Returns `(effect, hold_row, is_measured)` when the meter row carries a closed real `HoldRow`.
+pub(crate) fn inspect_closed(row: &core_rows::store::Row) -> Option<(Id, HoldRow, bool)> {
+    if row.kind != TABLE {
+        return None;
+    }
+    let meter: Meter = row.read_in_form().ok()?;
+    let (end, hold) = meter.closed?;
+    Some((
+        meter.quote.effect,
+        hold,
+        matches!(end, End::Measured { .. }),
+    ))
+}
+
 pub(crate) fn conflict() -> Refusal {
     Refusal::new(
         Name::new("gate.meter_conflict"),

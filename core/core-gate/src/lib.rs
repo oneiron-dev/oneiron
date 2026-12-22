@@ -252,6 +252,20 @@ pub struct Gate {
     pub(crate) index_embedder: IndexEmbedderState,
 }
 
+impl Gate {
+    opened! {
+    /// Exact-id lookup of the Gate-local typed measurement stamped with `receipt`.
+    /// Returns `None` for unverified arrivals, old heads without a measure, or invalidated sources.
+    #[allow(dead_code)]
+    pub fn measure_for_receipt(
+        &self,
+        receipt: &types::ReceiptId,
+    ) -> Option<commit::run_measure::RunMeasure> {
+        commit::run_measure::measure_for_receipt(&self.store.snapshot(), receipt)
+    }
+    }
+}
+
 /// The most turn rows [`Gate::turns_came_in`] keeps in memory.
 pub const CAME_IN_MOST: usize = 4096;
 

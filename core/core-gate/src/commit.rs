@@ -61,6 +61,9 @@ mod open_held;
 mod open_held_tests;
 mod read_wait;
 mod receipt;
+opened! {
+pub mod run_measure;
+}
 #[cfg(test)]
 mod stamp_tests;
 #[cfg(test)]
@@ -77,6 +80,12 @@ pub(crate) use call_key::{request_digest, same_request};
 pub(crate) use check::check_batch;
 pub(crate) use check::{Within, check_kept_rows_over, check_side_rows_over};
 pub(crate) use open_held::plan_open_held;
+#[cfg(feature = "opened_for_its_tests")]
+#[doc(hidden)]
+pub use run_measure::measure_for_receipt;
+#[cfg(not(feature = "opened_for_its_tests"))]
+#[allow(unused_imports)]
+pub(crate) use run_measure::measure_for_receipt;
 
 /// A body's batch names no row's readers: the Gate alone sets them (the served floor, run 1; from run 2 the commit sets
 /// them for every put). Refused by its own word, naming the key, for a pack's body and a core body alike. The core's own
@@ -261,13 +270,15 @@ pub mod words {
 
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
-    vec![
+    let mut all = vec![
         call_key::PURPOSE_REQUEST,
         crate::types::ReceiptId::PURPOSE,
         receipt::PURPOSE_LINE,
         receipt::PURPOSE_RECEIPT_SIGNATURE,
         crate::budget::PURPOSE,
-    ]
+    ];
+    all.extend(run_measure::purposes());
+    all
 }
 
 /// The holder of the Store's one write handle, and the proof of the last commit it applied.
@@ -337,7 +348,7 @@ pub(crate) fn commit_acts_at(
     plan: CommitPlan,
     times: Times,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    land_with_outcomes(gate, plan, times, None, Said::default(), false)
+    land_with_outcomes(gate, plan, times, None, Said::default(), false, None)
 }
 
 /// What the receipt of an act a body ran for says beside its plan, as `call` read it from the body's answer. Every
@@ -363,6 +374,7 @@ impl From<Option<core_rows::act::MadeWith>> for Said {
 
 /// [`commit_at`], or with a `request` [`commit_call_at`], for an act a body ran for: its receipt says what made
 /// the act's words and what the act paid ([`Said`]).
+#[allow(dead_code)]
 pub(crate) fn commit_made_with_at(
     gate: &mut Gate,
     plan: CommitPlan,
@@ -370,18 +382,42 @@ pub(crate) fn commit_made_with_at(
     request: Option<Id>,
     said: Said,
 ) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request, said, false).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, said, false, None).map(|(done, _)| done)
+}
+
+/// [`commit_made_with_at`] carrying call-side run measurement context for stamping inside this commit.
+pub(crate) fn commit_measured_at(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    request: Option<Id>,
+    said: Said,
+    measure: run_measure::CallContext,
+) -> Result<CommitDone, Refusal> {
+    land_with_outcomes(gate, plan, times, request, said, false, Some(measure)).map(|(done, _)| done)
 }
 
 /// [`commit_made_with_at`] with no request, for a plain read `call` judged (`call::plain_read`): its commit waits for
 /// the disk when its final ops hold its receipt's own rows alone (`read_wait`), and lands at once otherwise.
+#[allow(dead_code)]
 pub(crate) fn commit_plain_read_at(
     gate: &mut Gate,
     plan: CommitPlan,
     times: Times,
     said: Said,
 ) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, None, said, true).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, None, said, true, None).map(|(done, _)| done)
+}
+
+/// [`commit_plain_read_at`] carrying call-side run measurement context while retaining plain-read batching.
+pub(crate) fn commit_plain_read_measured_at(
+    gate: &mut Gate,
+    plan: CommitPlan,
+    times: Times,
+    said: Said,
+    measure: run_measure::CallContext,
+) -> Result<CommitDone, Refusal> {
+    land_with_outcomes(gate, plan, times, None, said, true, Some(measure)).map(|(done, _)| done)
 }
 
 /// The word the verdict row of `step` carries, when the fold did not count its act
@@ -464,7 +500,8 @@ fn land(
     times: Times,
     request: Option<Id>,
 ) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request, Said::default(), false).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, Said::default(), false, None)
+        .map(|(done, _)| done)
 }
 
 /// The basis the next commit of `call` that ends in `end` stamps its rows with (the id of its receipt): for a row
@@ -480,6 +517,7 @@ fn land_with_outcomes(
     request: Option<Id>,
     said: Said,
     may_wait: bool,
+    measure_ctx: Option<run_measure::CallContext>,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
     let before = gate.store.snapshot();
@@ -715,6 +753,8 @@ fn land_with_outcomes(
         },
         cost: said.cost,
     };
+    let ops_before_receipt = ops.len();
+    let mut has_signature = false;
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
         expects.push(Expectation {
@@ -741,9 +781,28 @@ fn land_with_outcomes(
         let signed = machine_key
             .map(|key| receipt::signature_rows(&receipt, &travelling, &gate.keystore, &key, &stamp))
             .unwrap_or_default();
+        has_signature = !signed.is_empty();
         ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
     }
 
+    // Stamp Gate-local receipt measurements inside this commit, after receipt lines & signature so
+    // measurement adds no world-visible line, never flips Did::Read to Did::Act, and never vetoes.
+    let run_measure_ops = run_measure::commit_ops(
+        gate,
+        &before,
+        &plan.header,
+        plan.end,
+        &plan.acts,
+        &plan.clear,
+        &ops[..ops_before_receipt],
+        stamped_start,
+        &receipt,
+        with_receipt,
+        has_signature,
+        &stamp,
+        measure_ctx,
+    );
+    ops.extend(run_measure_ops);
     ops.extend(text_witness_ops);
     let change = Change { expects, ops };
     // The step profile: the write path carries the handle of the host's call this commit is for.

@@ -776,12 +776,52 @@ pub(crate) fn hold_for_power(
         clear: Vec::new(),
         keep_answer: None,
     };
-    match crate::commit::commit_made_with_at(
+    let active_cut = crate::call::run_cut::cut_for(read, f).ok().flatten();
+    let outer_read = match &f.origin {
+        Origin::Nested { read: above, .. } => above
+            .iter()
+            .map(|(k, v)| {
+                (
+                    k.clone(),
+                    *v,
+                    read.snapshot
+                        .get(k)
+                        .map_or(hold.effective_place, |r| r.place),
+                )
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let open_ctx = crate::commit::run_measure::CallContext {
+        request_digest: f.request,
+        output_digest: None,
+        is_read: !f.row.entry.decl.is_write(),
+        is_plain_read: false,
+        is_money_hold: false,
+        is_wait_call: true,
+        has_prior_stage: true,
+        producer: None,
+        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
+            crate::call::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
+        }),
+        work_of_try: f
+            .work_of_try()
+            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
+        served: Vec::new(),
+        inner_read: Vec::new(),
+        outer_read,
+        run_facts: Vec::new(),
+        held_id: Some(row.id),
+        ask_id: Some(row.ask),
+        outcome_of_call: None,
+    };
+    match crate::commit::commit_measured_at(
         gate,
         plan,
         times,
         Some(f.request),
         crate::call::made_with::kept(&read.snapshot, f).into(),
+        open_ctx,
     ) {
         Ok(done) => CallAnswer::Held {
             held: row.id,

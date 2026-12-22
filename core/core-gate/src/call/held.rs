@@ -914,6 +914,7 @@ pub(crate) fn owed_by_a_redaction(
             || handed.contains(row)
             || origins.iter().any(|origin| origin.names_row(row))
             || !crate::effect::drop_kept_of_row(view, row).is_empty()
+            || crate::commit::run_measure::has_dependent_measures(view, row)
     });
     named.fold(Batch::new(), |batch, row| {
         batch.owe(
@@ -1435,12 +1436,47 @@ pub(super) fn hold_quote_act(
         clear: f.clear.clone(),
         keep_answer: None,
     };
-    match crate::commit::commit_made_with_at(
+    let active_cut = super::run_cut::cut_for(read, f).ok().flatten();
+    let outer_read = match &f.origin {
+        Origin::Nested { read: above, .. } => above
+            .iter()
+            .map(|(k, v)| {
+                let p = read.snapshot.get(k).map_or(judged.input.place, |r| r.place);
+                (k.clone(), *v, p)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let hold_ctx = crate::commit::run_measure::CallContext {
+        request_digest: f.request,
+        output_digest: None,
+        is_read: !judged.verb.is_write(),
+        is_plain_read: false,
+        is_money_hold: false,
+        is_wait_call: true,
+        has_prior_stage: true,
+        producer: None,
+        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
+            super::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
+        }),
+        work_of_try: f
+            .work_of_try()
+            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
+        served: Vec::new(),
+        inner_read: Vec::new(),
+        outer_read,
+        run_facts: Vec::new(),
+        held_id: Some(row.id),
+        ask_id: Some(ask.id),
+        outcome_of_call: None,
+    };
+    match crate::commit::commit_measured_at(
         gate,
         commit_plan,
         times,
         Some(f.request),
         super::made_with::kept(&read.snapshot, f).into(),
+        hold_ctx,
     ) {
         Ok(done) => CallAnswer::Held {
             held: row.id,
@@ -1908,12 +1944,47 @@ fn open_hold(
         keep_answer: None,
     };
     // Need N4: the receipt of the hold says what made the words the ask is about, as the try keeps it at the hold.
-    match crate::commit::commit_made_with_at(
+    let active_cut = super::run_cut::cut_for(read, f).ok().flatten();
+    let outer_read = match &f.origin {
+        Origin::Nested { read: above, .. } => above
+            .iter()
+            .map(|(k, v)| {
+                let p = read.snapshot.get(k).map_or(judged.input.place, |r| r.place);
+                (k.clone(), *v, p)
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    let hold_ctx = crate::commit::run_measure::CallContext {
+        request_digest: f.request,
+        output_digest: None,
+        is_read: !judged.verb.is_write(),
+        is_plain_read: false,
+        is_money_hold: false,
+        is_wait_call: true,
+        has_prior_stage: true,
+        producer: None,
+        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
+            super::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
+        }),
+        work_of_try: f
+            .work_of_try()
+            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
+        served: Vec::new(),
+        inner_read: Vec::new(),
+        outer_read,
+        run_facts: Vec::new(),
+        held_id: Some(row.id),
+        ask_id: Some(ask.id),
+        outcome_of_call: None,
+    };
+    match crate::commit::commit_measured_at(
         gate,
         plan,
         times,
         Some(f.request),
         super::made_with::kept(&read.snapshot, f).into(),
+        hold_ctx,
     ) {
         Ok(done) => CallAnswer::Held {
             held: row.id,

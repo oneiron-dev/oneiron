@@ -34,6 +34,7 @@ pub(super) fn is_plain_read(
 
 /// The commit of an act its body ran for: a read that did not go on from a hold has no key of a call, and a plain
 /// read's (`plain`, [`is_plain_read`]) may wait for the disk.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn commit_act(
     gate: &mut Gate,
     plan: CommitPlan,
@@ -42,16 +43,18 @@ pub(super) fn commit_act(
     judged: &Judged,
     said: commit::Said,
     plain: bool,
+    measure: commit::run_measure::CallContext,
 ) -> Result<CommitDone, Refusal> {
     if plain {
-        return commit::commit_plain_read_at(gate, plan, times, said);
+        return commit::commit_plain_read_measured_at(gate, plan, times, said, measure);
     }
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
-    commit::commit_made_with_at(
+    commit::commit_measured_at(
         gate,
         plan,
         times,
         (!read_only || f.went_on_before()).then_some(f.request),
         said,
+        measure,
     )
 }

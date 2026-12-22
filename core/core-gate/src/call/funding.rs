@@ -80,7 +80,18 @@ fn take_money(
                 clear: Vec::new(),
                 keep_answer: None,
             };
-            if let Err(r) = commit::commit_at(gate, plan, times) {
+            let active_cut = super::run_cut::cut_for(read, f).ok().flatten();
+            let mut ctx = commit::run_measure::CallContext::for_request(f.request);
+            ctx.is_money_hold = true;
+            ctx.agent_id = active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
+                super::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
+            });
+            ctx.work_of_try = f
+                .work_of_try()
+                .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work)));
+            if let Err(r) =
+                commit::commit_measured_at(gate, plan, times, None, commit::Said::default(), ctx)
+            {
                 return Ok(Funding::Stopped(unstored(r)));
             }
             f.hold = Some(hold);
