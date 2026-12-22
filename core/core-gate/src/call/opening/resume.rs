@@ -52,10 +52,7 @@ pub(crate) fn attached_opening_outcome_meta(
 
 /// Returns `Some(meta)` when `held` is a resumed sole-Owner caller-program `ApproveOnce` opening
 /// hold (not wrapped as `OpeningOutcome::TargetDone`).
-pub(crate) fn program_opening_meta(
-    read: &ReadState,
-    held: &HeldAct,
-) -> Option<ProgramOpeningMeta> {
+pub(crate) fn program_opening_meta(read: &ReadState, held: &HeldAct) -> Option<ProgramOpeningMeta> {
     if held.verb == REQUEST_OPENING
         || held
             .origin
@@ -270,7 +267,10 @@ fn decide_resumed_program_opening(
     }
 }
 
-fn pause_after_in_force(read: &ReadState, chain: &core_scope::ParentChain) -> core_decls::setting::Value {
+fn pause_after_in_force(
+    read: &ReadState,
+    chain: &core_scope::ParentChain,
+) -> core_decls::setting::Value {
     let key = core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS;
     if read.tables.keys.get(&key).is_none() {
         return core_decls::setting::Value::Absent;
@@ -404,8 +404,9 @@ pub(crate) fn resume_opening(
         flight,
         &row,
         &verb,
+        &ask,
         &slot,
-        settlement.reply,
+        settlement,
         approved_grant,
         times,
         asked,
@@ -619,14 +620,18 @@ fn resume_attached(
     flight: Flight,
     row: &HeldAct,
     verb: &VerbRow,
+    ask: &AskRow,
     slot: &crate::kinds::opening::Binding,
-    reply: Reply,
+    settlement: &core_checkin::ask::Settlement,
     approved_grant: Option<GrantId>,
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
     if !verb.entry.decl.is_write()
         || matches!(verb.body, VerbBody::NotHere)
+        || (settlement.reply == Reply::ApproveOnce
+            && row.origin.program_opening_meta().is_none()
+            && !matches!(verb.body, VerbBody::Pack(_)))
         || opening_control(&read.tables, &verb.entry.decl).as_ref() != Some(&slot.key)
     {
         let r = Refusal::new(
@@ -637,7 +642,7 @@ fn resume_attached(
     }
 
     // Revalidate ordinary powers, effective place (including frame.place), audience, money, AND
-    // independent Check-in prerequisites (never letting an opening yes satisfy an unrelated wait).
+    // ordinary Check-in wait rules.
     let judged = match judge_flight(gate, read, &flight, true) {
         Ok(j) => j,
         Err(r) => return refuse(gate, &flight, None, r, Stage::Write, times),
@@ -667,7 +672,7 @@ fn resume_attached(
 
     // Verify live opening standing before executing anything (no fallback from ApproveAlways to Once).
     let bound = decide_bound(read, &flight, &judged);
-    let standing_ok = match reply {
+    let standing_ok = match settlement.reply {
         Reply::ApproveAlways => approved_grant.is_some() && bound.grant() == approved_grant,
         Reply::ApproveOnce => approved_grant.is_none() && bound.once() == Some(row.ask),
         _ => false,
@@ -680,13 +685,28 @@ fn resume_attached(
         return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
     }
 
-    // Preserve every independent Check-in prerequisite: never let an opening yes satisfy an unrelated wait.
-    if matches!(judged.wait, Waits::Ask { .. }) {
-        let r = Refusal::new(
-            core_checkin::words::OTHER_ACT,
-            "an opening approval does not satisfy an independent Check-in wait",
-        );
-        return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+    // An Owner's opening yes covers this held act's ordinary Check-in wait ONLY when Check-in
+    // itself judges that the exact opening settlement (treated as a one-time go, never
+    // `StopAsking`) would have settled that ordinary ask as an immediate Go.
+    if let Waits::Ask { plan, ladder } = &judged.wait {
+        let live_holders: std::collections::BTreeSet<core_people::PersonId> =
+            core_grant::owners(&read.folded.grant, &read.folded.people)
+                .into_iter()
+                .collect();
+        if !core_checkin::ask::settlement_would_settle_ordinary_go(
+            plan,
+            ladder,
+            ask.asker,
+            &ask.never_answers,
+            settlement,
+            &live_holders,
+        ) {
+            let r = Refusal::new(
+                core_checkin::words::OTHER_ACT,
+                "an opening approval does not satisfy an independent Check-in wait",
+            );
+            return refuse(gate, &flight, Some(&judged), r, Stage::Write, times);
+        }
     }
 
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
@@ -787,8 +807,7 @@ fn recheck_program_opening(
     }
     let thawed_origin = row.origin.thaw();
     if meta.direct_only {
-        if !matches!(thawed_origin, Origin::Host)
-            || !verb.entry.decl.callers.is_holders_of_power()
+        if !matches!(thawed_origin, Origin::Host) || !verb.entry.decl.callers.is_holders_of_power()
         {
             return Err(Refusal::new(
                 core_checkin::words::OTHER_EFFECT,

@@ -1331,27 +1331,32 @@ fn check_answerer(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn check_proof(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
-    if given.proof == ProofKind::ModelJudgement {
+fn check_proof_kind(wanted: &ProofWanted, proof: ProofKind) -> Result<(), Refusal> {
+    if proof == ProofKind::ModelJudgement {
         return Err(Refusal::new(
             words::MODEL_IS_NO_PROOF,
             "a model's judgement routes an ask; it is never proof of someone's right",
         ));
     }
-    let Some(accepted) = &ask.proof.answer else {
+    let Some(accepted) = &wanted.answer else {
         return Err(Refusal::new(
             words::NO_ANSWER_WANTED,
             "this ask wants a delay window, not an answer: an Owner objects or lets it pass",
         ));
     };
-    if !accepted.contains(&given.proof)
-        || !matches!(given.proof, ProofKind::ConfirmByHand | ProofKind::HolderKey)
+    if !accepted.contains(&proof)
+        || !matches!(proof, ProofKind::ConfirmByHand | ProofKind::HolderKey)
     {
         return Err(Refusal::new(
             words::PROOF_NOT_ACCEPTED,
             "this ask does not accept that proof",
         ));
     }
+    Ok(())
+}
+
+fn check_proof(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
+    check_proof_kind(&ask.proof, given.proof)?;
     if given.proof == ProofKind::HolderKey && given.strength < Strength::Key {
         return Err(Refusal::new(
             words::PROOF_NOT_ACCEPTED,
@@ -1575,19 +1580,117 @@ pub fn settle_handover(
 /// asked ([`AskTo::Payer`]), or when the payer also stands on a later rung and could do the act
 /// itself without asking (one answer of one person for the one exact effect). A quorum and a delay
 /// window still want the ladder's own answer.
-fn payers_go_settles(ask: &AskRow, payer: PersonId, now_values: &AnswererNow) -> bool {
-    if matches!(ask.to, AskTo::Payer(_)) {
+fn payers_rung_go_settles(
+    to: AskTo,
+    proof: &ProofWanted,
+    rungs: &[Rung],
+    rung: usize,
+    payer: PersonId,
+    may_answer: bool,
+) -> bool {
+    if matches!(to, AskTo::Payer(_)) {
         return true;
     }
-    let on_a_later_rung = ask
-        .rungs
+    let on_a_later_rung = rungs
         .iter()
-        .skip(ask.rung as usize + 1)
+        .skip(rung + 1)
         .any(|r| r.people.contains(&payer));
-    on_a_later_rung
-        && now_values.may_answer
-        && ask.proof.quorum.is_none()
-        && ask.proof.window_ms.is_none()
+    on_a_later_rung && may_answer && proof.quorum.is_none() && proof.window_ms.is_none()
+}
+
+fn payers_go_settles(ask: &AskRow, payer: PersonId, now_values: &AnswererNow) -> bool {
+    payers_rung_go_settles(
+        ask.to,
+        &ask.proof,
+        &ask.rungs,
+        ask.rung as usize,
+        payer,
+        now_values.may_answer,
+    )
+}
+
+fn answerer_settles_initial_rung(
+    plan: &AskPlan,
+    ladder: &Ladder,
+    asker: PersonId,
+    never_answers: &BTreeSet<Id>,
+    by: PersonId,
+) -> bool {
+    if let AskTo::OwnProof(actor) = plan.to {
+        // Only the acting Owner confirms on own proof; other Owners on rung 1 may only object.
+        if by != actor {
+            return false;
+        }
+    } else {
+        // CK-2: nobody settles their own ask (neither the opener nor its lineage/forks).
+        if by == asker || never_answers.contains(&by.0) {
+            return false;
+        }
+        let Some(first_rung) = ladder.rungs.first() else {
+            return false;
+        };
+        if !first_rung.people.contains(&by) {
+            return false;
+        }
+    }
+    if ladder
+        .rungs
+        .first()
+        .is_some_and(|rung| rung.kind == RungKind::Payer)
+    {
+        return payers_rung_go_settles(plan.to, &plan.proof, &ladder.rungs, 0, by, true);
+    }
+    true
+}
+
+/// Whether an opening ask's `settlement` (treated as a one-time go for this act, never
+/// `StopAsking`) would have settled an ordinary Check-in ask of `(plan, ladder)` for `asker`
+/// and `never_answers` against `live_holders` as an immediate `Go`.
+///
+/// Reuses Check-in's own answerer, proof, payer-rung, quorum, and window rules so the Gate
+/// never duplicates Check-in policy.
+pub fn settlement_would_settle_ordinary_go(
+    plan: &AskPlan,
+    ladder: &Ladder,
+    asker: PersonId,
+    never_answers: &BTreeSet<Id>,
+    settlement: &Settlement,
+    live_holders: &BTreeSet<PersonId>,
+) -> bool {
+    if settlement.how != SettledBy::Answer || !settlement.reply.is_go() || settlement.by.is_empty()
+    {
+        return false;
+    }
+    let Some(proof) = settlement.proof else {
+        return false;
+    };
+    if check_proof_kind(&plan.proof, proof).is_err() {
+        return false;
+    }
+    // A fresh ordinary ask has not yet passed any delay/objection window.
+    if plan.proof.window_ms.is_some() {
+        return false;
+    }
+    let mut eligible = BTreeSet::new();
+    for &by in &settlement.by {
+        if !answerer_settles_initial_rung(plan, ladder, asker, never_answers, by) {
+            return false;
+        }
+        eligible.insert(by);
+    }
+    if eligible.is_empty() {
+        return false;
+    }
+    match plan.proof.quorum {
+        None => true,
+        Some(quorum) => {
+            let live_votes = eligible
+                .iter()
+                .filter(|person| live_holders.contains(person))
+                .count() as u32;
+            live_votes >= quorum
+        }
+    }
 }
 
 // TRIAL[checkin-9]: step 3 says "approve and stop asking" is also a give of Grant (1.8); built as a standing mode row (rung 0), since a Grant gives powers, not modes.
@@ -2345,5 +2448,309 @@ mod handover_settle_tests {
             .word,
             words::ALREADY_SETTLED
         );
+    }
+}
+
+#[cfg(test)]
+mod opening_settles_ordinary_tests {
+    use super::*;
+    use crate::act::{Undo, classes};
+    use core_grant::Reach;
+    use core_rows::scope::Axis;
+    use core_rows::store::{Change, Stamp};
+    use core_store::Store;
+
+    const P: Purpose = Purpose::new("test.opening_settles_ordinary");
+
+    fn tid(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    fn person(s: &str) -> PersonId {
+        PersonId(tid(s))
+    }
+
+    fn place() -> Place {
+        Place {
+            world: tid("world"),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::Whole,
+        }
+    }
+
+    fn here(ms: u64) -> Here {
+        Here {
+            machine: tid("machine-1"),
+            copy: tid("copy-1"),
+            now: Moment(ms),
+        }
+    }
+
+    fn plan(
+        to: AskTo,
+        answer: Option<&[ProofKind]>,
+        quorum: Option<u32>,
+        window_ms: Option<u64>,
+    ) -> AskPlan {
+        AskPlan {
+            to,
+            proof: ProofWanted {
+                answer: answer.map(|list| list.iter().copied().collect()),
+                quorum,
+                window_ms,
+            },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        }
+    }
+
+    fn ladder(rungs: Vec<(RungKind, Vec<PersonId>)>) -> Ladder {
+        Ladder {
+            rungs: rungs
+                .into_iter()
+                .map(|(kind, people)| Rung {
+                    kind,
+                    people,
+                    waits_ms: None,
+                })
+                .collect(),
+            skipped: Vec::new(),
+        }
+    }
+
+    fn settlement(reply: Reply, by: Vec<PersonId>, proof: Option<ProofKind>) -> Settlement {
+        Settlement {
+            reply,
+            by,
+            proof,
+            how: SettledBy::Answer,
+            effect: tid("effect"),
+            at: Moment(100),
+        }
+    }
+
+    /// Runs a real ordinary `open` + `answer` (treating the opening approval as `ApproveOnce`,
+    /// never `StopAsking`) and reports whether it settled immediately as a `Go`.
+    fn real_ordinary_answer_settles_go(
+        p: &AskPlan,
+        l: &Ladder,
+        asker_id: PersonId,
+        never_answers: &BTreeSet<Id>,
+        s: &Settlement,
+        live_holders: &BTreeSet<PersonId>,
+    ) -> bool {
+        if s.how != SettledBy::Answer || !s.reply.is_go() || s.by.len() != 1 {
+            return false;
+        }
+        let Some(proof) = s.proof else {
+            return false;
+        };
+        let (store, mut writer) = Store::open_in_memory();
+        let act = Act {
+            held_act: tid("held"),
+            effect: s.effect,
+            class: classes::REVERSIBLE_WORK,
+            reaches: BTreeSet::new(),
+            undo: Undo::Undoable,
+            reach: Reach::Vault,
+            place: place(),
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let asker = Asker {
+            person: asker_id,
+            kind: PersonKind::Agent,
+            lineage: never_answers.iter().copied().collect(),
+            run: None,
+            fork: None,
+            pack: None,
+            slot: None,
+            longer_wait_ms: None,
+            cutoff: None,
+        };
+        let (row, batch) = open(&store.snapshot(), p, &act, &asker, l.clone(), &here(10))
+            .expect("ordinary ask opens");
+        let stamp = Stamp {
+            who: tid("gate"),
+            when: Moment(10),
+            basis: tid("basis"),
+            machine: tid("machine-1"),
+        };
+        writer
+            .apply(Change::from_batch(batch, &stamp))
+            .expect("apply open");
+        let given = AnswerGiven {
+            ask: row.id,
+            by: s.by[0],
+            reply: Reply::ApproveOnce,
+            proof,
+            strength: if proof == ProofKind::HolderKey {
+                Strength::Key
+            } else {
+                Strength::HostWord
+            },
+            effect: s.effect,
+        };
+        let now = AnswererNow {
+            may_answer: true,
+            live_holders: live_holders.clone(),
+        };
+        match answer(&store.snapshot(), &given, &now, &here(20)) {
+            Ok(outcome) => outcome.settlement.is_some_and(|st| st.reply.is_go()),
+            Err(_) => false,
+        }
+    }
+
+    #[test]
+    fn settlement_matches_ordinary_answer_across_plans_rungs_proofs_quorums_and_windows() {
+        let agent = person("agent");
+        let owner = person("owner");
+        let other = person("other");
+        let helper = person("helper");
+        let never: BTreeSet<Id> = [agent.0].into_iter().collect();
+        let owners_live: BTreeSet<PersonId> = [owner].into_iter().collect();
+        let empty_live: BTreeSet<PersonId> = BTreeSet::new();
+
+        let hk: &[ProofKind] = &[ProofKind::ConfirmByHand, ProofKind::HolderKey];
+        let hand_only: &[ProofKind] = &[ProofKind::ConfirmByHand];
+        let key_only: &[ProofKind] = &[ProofKind::HolderKey];
+
+        let plans = [
+            plan(AskTo::Ladder, Some(hk), None, None),
+            plan(AskTo::Ladder, Some(hand_only), None, None),
+            plan(AskTo::Ladder, Some(key_only), None, None),
+            plan(AskTo::Ladder, None, None, None),
+            plan(AskTo::Ladder, Some(hk), Some(1), None),
+            plan(AskTo::Ladder, Some(hk), Some(2), None),
+            plan(AskTo::Ladder, Some(hk), None, Some(60_000)),
+            plan(AskTo::OwnProof(owner), Some(hk), None, None),
+            plan(AskTo::OwnProof(owner), Some(hand_only), None, None),
+            plan(AskTo::OwnProof(owner), Some(hk), None, Some(60_000)),
+            plan(AskTo::OwnProof(other), Some(hk), None, None),
+            plan(AskTo::Payer(owner), Some(hk), None, None),
+            plan(AskTo::Payer(other), Some(hk), None, None),
+            plan(AskTo::OtherOwners, None, None, Some(60_000)),
+        ];
+
+        let ladders = [
+            ladder(vec![]),
+            ladder(vec![(RungKind::Owners, vec![owner])]),
+            ladder(vec![
+                (RungKind::Holders, vec![helper]),
+                (RungKind::Owners, vec![owner]),
+            ]),
+            ladder(vec![(RungKind::Payer, vec![owner])]),
+            ladder(vec![
+                (RungKind::Payer, vec![owner]),
+                (RungKind::Holders, vec![helper]),
+            ]),
+            ladder(vec![
+                (RungKind::Payer, vec![owner]),
+                (RungKind::Holders, vec![helper]),
+                (RungKind::Owners, vec![owner]),
+            ]),
+            ladder(vec![(RungKind::Owners, vec![owner, other])]),
+        ];
+
+        let proofs = [
+            None,
+            Some(ProofKind::HolderKey),
+            Some(ProofKind::ConfirmByHand),
+            Some(ProofKind::ModelJudgement),
+            Some(ProofKind::Quorum),
+            Some(ProofKind::DelayWindow),
+        ];
+
+        let replies = [Reply::ApproveOnce, Reply::ApproveAlways, Reply::Deny];
+        let answerers = [owner, agent, other];
+
+        for p in &plans {
+            for l in &ladders {
+                for &by in &answerers {
+                    for &proof in &proofs {
+                        for &reply in &replies {
+                            let s = settlement(reply, vec![by], proof);
+                            for live in [&owners_live, &empty_live] {
+                                let predicted = settlement_would_settle_ordinary_go(
+                                    p, l, agent, &never, &s, live,
+                                );
+                                let actual =
+                                    real_ordinary_answer_settles_go(p, l, agent, &never, &s, live);
+                                assert_eq!(
+                                    predicted, actual,
+                                    "mismatch for plan={p:?} ladder={l:?} by={by:?} proof={proof:?} reply={reply:?} live={live:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settlement_rejects_silence_self_lineage_duplicate_quorum_and_accepts_distinct_quorum() {
+        let agent = person("agent");
+        let lineage_owner = person("lineage-owner");
+        let owner1 = person("owner1");
+        let owner2 = person("owner2");
+        let never: BTreeSet<Id> = [agent.0, lineage_owner.0].into_iter().collect();
+        let both_live: BTreeSet<PersonId> = [owner1, owner2].into_iter().collect();
+
+        let hk: &[ProofKind] = &[ProofKind::ConfirmByHand, ProofKind::HolderKey];
+        let l = ladder(vec![(
+            RungKind::Owners,
+            vec![owner1, owner2, lineage_owner],
+        )]);
+
+        // Silence settlement never counts as an answer settlement.
+        let mut silence = settlement(Reply::ApproveOnce, vec![owner1], Some(ProofKind::HolderKey));
+        silence.how = SettledBy::Silence;
+        assert!(!settlement_would_settle_ordinary_go(
+            &plan(AskTo::Ladder, Some(hk), None, None),
+            &l,
+            agent,
+            &never,
+            &silence,
+            &both_live,
+        ));
+
+        // CK-2 lineage member cannot settle the ordinary ask even if listed on the rung.
+        let lineage_s = settlement(
+            Reply::ApproveAlways,
+            vec![lineage_owner],
+            Some(ProofKind::HolderKey),
+        );
+        assert!(!settlement_would_settle_ordinary_go(
+            &plan(AskTo::Ladder, Some(hk), None, None),
+            &l,
+            agent,
+            &never,
+            &lineage_s,
+            &both_live,
+        ));
+
+        // Quorum=2 rejects duplicate votes from the same owner, accepts two distinct live owners.
+        let q2 = plan(AskTo::Ladder, Some(hk), Some(2), None);
+        let dup = settlement(
+            Reply::ApproveOnce,
+            vec![owner1, owner1],
+            Some(ProofKind::HolderKey),
+        );
+        assert!(!settlement_would_settle_ordinary_go(
+            &q2, &l, agent, &never, &dup, &both_live,
+        ));
+        let distinct = settlement(
+            Reply::ApproveOnce,
+            vec![owner1, owner2],
+            Some(ProofKind::HolderKey),
+        );
+        assert!(settlement_would_settle_ordinary_go(
+            &q2, &l, agent, &never, &distinct, &both_live,
+        ));
     }
 }

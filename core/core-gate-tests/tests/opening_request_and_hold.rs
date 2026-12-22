@@ -2551,8 +2551,9 @@ fn check_item_5_approve_once_single_machine() {
     );
     let _ = expect_held(env.tell(&agent, &fresh_req), "fresh request asks anew");
 
-    // Independent Check-in prerequisite (`AlwaysAsk` mode row on `EFFECT_GUARDED`): opening yes
-    // MUST NEVER bypass an independent Check-in wait!
+    // Independent Check-in prerequisite (`AlwaysAsk` mode row on `EFFECT_GUARDED`): when the
+    // Owner's `HolderKey` opening yes would settle that ordinary Check-in ask immediately as a
+    // `Go` (Owner on rung 0, proof accepted, no quorum/window), the attached act executes once.
     {
         let whom = Whom::Person(agent.id);
         let author = Author::PolicyHolder(env.owner);
@@ -2571,6 +2572,7 @@ fn check_item_5_approve_once_single_machine() {
             vault_place(),
         );
     }
+    let runs_before_guarded = env.write_runs.load(Ordering::SeqCst);
     let guarded_req = env.request_opening_req(
         "item5-guarded",
         key_of(&VERB_WRITE_GUARDED),
@@ -2597,12 +2599,72 @@ fn check_item_5_approve_once_single_machine() {
         "guarded ApproveOnce",
     );
     let t_g = env.next_time();
-    let (ref_g, _) = expect_refused(
+    let _ = expect_done(
         resume_held(&mut env.gate, held_g, t_g),
-        "independent Check-in wait must not be bypassed by opening yes",
+        "ordinary wait settled immediately by Owner's opening yes runs attached act once",
     );
-    assert_eq!(ref_g.word, core_checkin::words::OTHER_ACT);
-    assert!(env.marker("guarded-1").is_none());
+    assert_eq!(
+        env.write_runs.load(Ordering::SeqCst) - runs_before_guarded,
+        1,
+        "guarded attached act executes once"
+    );
+    let m_g = env
+        .marker("guarded-1")
+        .expect("guarded marker written once");
+    assert_eq!(m_g.actor, Holder::person(agent.id));
+    let t_g2 = env.next_time();
+    let _ = expect_refused(
+        resume_held(&mut env.gate, held_g, t_g2),
+        "second resume of guarded held act must not re-execute",
+    );
+    assert_eq!(
+        env.write_runs.load(Ordering::SeqCst) - runs_before_guarded,
+        1,
+        "no second execution of guarded attached act"
+    );
+
+    // When the ordinary Check-in wait CANNOT be settled immediately by the Owner's opening answer
+    // (a non-Owner power holder with NeverAsk stands on rung 0 ahead of Owners, so the Owner is
+    // not reached on the initial rung), resume MUST still refuse `checkin.other_act` and write
+    // nothing.
+    let helper = env.invite("GuardedHolder", PersonKind::Human);
+    env.give(Holder::person(helper.id), &[VERB_WRITE_GUARDED]);
+    env.never_ask(helper.id);
+    let unsettled_req = env.request_opening_req(
+        "item5-guarded-unsettled",
+        key_of(&VERB_WRITE_GUARDED),
+        "guarded wait whose initial rung does not reach Owner",
+        Some(OpeningTarget {
+            verb: VERB_WRITE_GUARDED,
+            frame: frame(&"guarded-unsettled".to_string()),
+        }),
+        vault_place(),
+    );
+    let (held_u, _) = expect_held(
+        env.tell(&agent, &unsettled_req),
+        "unsettled guarded request_opening",
+    );
+    let u_preview = env
+        .open_asks_owner()
+        .into_iter()
+        .find(|a| {
+            a.opening
+                .as_ref()
+                .is_some_and(|p| p.key == key_of(&VERB_WRITE_GUARDED))
+        })
+        .and_then(|a| a.opening)
+        .expect("unsettled guarded preview");
+    let _ = expect_done(
+        env.owner_answer_opening(&u_preview, OpeningChoice::ApproveOnce, ProofKind::HolderKey),
+        "unsettled guarded ApproveOnce",
+    );
+    let t_u = env.next_time();
+    let (ref_u, _) = expect_refused(
+        resume_held(&mut env.gate, held_u, t_u),
+        "ordinary wait not reached by Owner on initial rung must refuse OTHER_ACT",
+    );
+    assert_eq!(ref_u.word, core_checkin::words::OTHER_ACT);
+    assert!(env.marker("guarded-unsettled").is_none());
 }
 
 /// Matrix Item 6: `ApproveAlways` followed by two new actions and one `grant.take_back` ->

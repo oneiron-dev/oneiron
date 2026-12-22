@@ -10,7 +10,8 @@ use crate::types::{HeldId, Origin};
 use core_checkin::{AskRow, AskState, OpenAsk};
 use core_decls::grant::owner_open_key;
 use core_gate_read::opening::{
-    OpeningBinding, OpeningChoice, OpeningRequest, OpeningTarget, REQUEST_OPENING, normalize_reach,
+    OpeningBinding, OpeningChoice, OpeningRequest, OpeningSource, OpeningTarget, REQUEST_OPENING,
+    normalize_reach,
 };
 use core_pack_api::ActInput;
 use core_people::PersonId;
@@ -201,8 +202,20 @@ pub(crate) fn local_write(read: &ReadState, binding: &OpeningBinding) -> bool {
     let Some(row) = read.verbs.get(&target.verb) else {
         return false;
     };
+    // Compiled pack bodies (`VerbBody::Pack`) return `PackAnswer` and cannot emit authority-log
+    // signed acts, so an Owner's local `ApproveOnce` always lands their one write. Core bodies
+    // (`VerbBody::Core`) can emit signed acts folded under the signer's Owner access (where a
+    // non-Owner's local `ApproveOnce` cannot make the signed act count in the fold); keep
+    // `ApproveOnce` for sole-Owner caller-program confirmations where the Owner signs with his
+    // own holder key (`owner_grade_at` holds in the fold).
+    let body_admits_once = match (&row.body, &binding.source) {
+        (crate::verbs::VerbBody::Pack(_), _) => true,
+        (crate::verbs::VerbBody::Core(_), OpeningSource::Program { .. }) => true,
+        (crate::verbs::VerbBody::Core(_), OpeningSource::Direct) => false,
+        (crate::verbs::VerbBody::NotHere, _) => false,
+    };
     row.entry.decl.is_write()
-        && !matches!(row.body, crate::verbs::VerbBody::NotHere)
+        && body_admits_once
         && opening_control(&read.tables, &row.entry.decl).as_ref() == Some(&binding.request.key)
         && read.folded.machine.everyone_in() == [core_machine::MachineId(read.machine)]
 }
