@@ -9,6 +9,11 @@
 //! door goes first; the tick's report says `more` while some are left, and no other tick is asked for. Each is one
 //! commit, planned on the store as the commit before it left it. That commit clears the marker, or keeps the place the
 //! pass came to.
+//!
+//! What is owed is given or found to be nothing, and is never dropped ([`Next`]). While the numbers of a hand-over come
+//! in, the next one of a prefix may be one that cannot be told yet: a token is here and its high water is not. The
+//! marker then stands, and the pass owes one for the row it goes past. That holds no other row up and asks for no other
+//! tick; the first tick after the missing rows came gives the number.
 
 use super::{CoreCommit, PURPOSE_TICK, Pass, land};
 use crate::Gate;
@@ -191,17 +196,28 @@ fn plan(view: &dyn View, named: &Named, key: &RowKey, row: &Row) -> Option<Batch
     Some(model_numbers::read_by(batch, readers))
 }
 
-/// The next number the row at `key` lacks, as the batch that gives it, and whether it is the row's last. `None` where
-/// it lacks none, where the rows in `view` allow none, and where a delete or an erase keeps the row out.
-fn next(gate: &Gate, view: &dyn View, key: &RowKey, row: &Row) -> Option<(Batch, bool)> {
+/// What the numbers owe one row now.
+enum Next {
+    /// Nothing, for good: all it names has a number, or a delete or an erase keeps the row out.
+    Done,
+    /// It names something with no number, and the rows held here allow none now. The row stays owed: until the missing
+    /// rows came, or for good where a number was given twice and is another's.
+    Deferred,
+    /// The batch that gives its next number. `last`: with it, all the row names has one.
+    Planned { batch: Batch, last: bool },
+}
+
+/// What the row at `key` is owed on the rows in `view`. Of the things it names, the first that can be numbered now is.
+/// One that cannot holds no other up, and is never counted as numbered.
+fn next(gate: &Gate, view: &dyn View, key: &RowKey, row: &Row) -> Next {
     let named = unnumbered(gate, view, &row.kind, key, row.place);
     let kept_out = || core_memory::admit_way_in(view, key, core_memory::WayIn::Arrival).is_err();
     if named.is_empty() || kept_out() {
-        return None;
+        return Next::Done;
     }
-    let mut plans = named.iter().filter_map(|named| plan(view, named, key, row));
-    let batch = plans.next()?;
-    Some((batch, plans.next().is_none()))
+    let last = named.len() == 1;
+    let planned = named.iter().find_map(|named| plan(view, named, key, row));
+    planned.map_or(Next::Deferred, |batch| Next::Planned { batch, last })
 }
 
 /// Lands one commit of the numbers. False when it was refused: its marker, or the pass, stands for the next tick.
@@ -247,12 +263,16 @@ pub(super) fn give(gate: &mut Gate, pass: &mut Pass<'_>) {
         let key = decode_row_key(&marker.key);
         loop {
             let view = gate.store.snapshot();
-            let next = key
-                .as_ref()
-                .and_then(|key| next(gate, &view, key, &view.get(key)?));
-            let Some((batch, last)) = next else {
-                idle.push(marker);
-                break;
+            let row = key.as_ref().and_then(|key| Some((key, view.get(key)?)));
+            let next = row.map_or(Next::Done, |(key, row)| next(gate, &view, key, &row));
+            let (batch, last) = match next {
+                Next::Planned { batch, last } => (batch, last),
+                // The marker stands, and the next tick asks again.
+                Next::Deferred => break,
+                Next::Done => {
+                    idle.push(marker);
+                    break;
+                }
             };
             if !pass.take() {
                 return;
@@ -318,7 +338,8 @@ fn row_past(
 
 /// The one pass of a term over the rows that no marker names: those of an old vault, of a copy the numbers were handed
 /// to, and of the time a hand-over that was called off lasted. Each commit keeps the place it came to, so a pass cut
-/// short goes on from there.
+/// short goes on from there. A row it can give no number yet does not stop it: that row is owed a marker, and is met
+/// again by it.
 fn give_to_older_rows(gate: &mut Gate, pass: &mut Pass<'_>, term: Id) {
     let kinds = gate.tables.kinds.iter();
     let tables: BTreeSet<Name> = kinds.map(|kind| kind.what.table.clone()).collect();
@@ -331,18 +352,30 @@ fn give_to_older_rows(gate: &mut Gate, pass: &mut Pass<'_>, term: Id) {
         let past = |after: Option<&RowKey>| row_past(&view, &tables, after);
         let first = past(from.through.as_ref());
         let mut rows = std::iter::successors(first, |(key, _)| past(Some(key)));
-        let (mut through, mut found) = (from.through, None);
+        let (mut through, mut writes, mut given) = (from.through, Batch::new(), false);
         for (key, row) in rows.by_ref().take(ROWS_AT_ONCE) {
-            found = next(gate, &view, &key, &row);
+            let last = match next(gate, &view, &key, &row) {
+                Next::Done => true,
+                // The commit that goes past the row owes its marker.
+                Next::Deferred => {
+                    writes = writes.owe(WORK_MODEL_IDS, encode_row_key(&key));
+                    true
+                }
+                Next::Planned { batch, last } => {
+                    writes = writes.and(batch);
+                    given = true;
+                    last
+                }
+            };
             // A row with another number to come is met again.
-            if !matches!(found, Some((_, false))) {
+            if last {
                 through = Some(key);
             }
-            if found.is_some() {
+            if given {
                 break;
             }
         }
-        let whole = found.is_none() && rows.next().is_none();
+        let whole = !given && rows.next().is_none();
         let subject = through.as_ref().map(encode_row_key).unwrap_or_default();
         let came_to = Older {
             term,
@@ -352,8 +385,7 @@ fn give_to_older_rows(gate: &mut Gate, pass: &mut Pass<'_>, term: Id) {
         let place = crate::open::vault_place();
         let kept = Draft::in_form(older_key(), kinds::KIND_LOCAL, place, &came_to)
             .expect("a term and a row key encode");
-        let batch = found.map_or_else(Batch::new, |(batch, _)| batch);
-        let commit = CoreCommit::new(gate, WORK_MODEL_IDS, &subject).batch(batch.put(kept));
+        let commit = CoreCommit::new(gate, WORK_MODEL_IDS, &subject).batch(writes.put(kept));
         if !landed(gate, pass, commit) {
             return;
         }
