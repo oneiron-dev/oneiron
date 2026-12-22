@@ -705,6 +705,14 @@ impl<'g> GateCalls<'g> {
         if let Some((dropped, refusal)) = &self.dropped
             && *dropped == held
         {
+            let key = crate::effect::IntentKey { call: slot, number: 0 };
+            if self.gate.try_borrow().is_ok_and(|g| {
+                g.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown)
+                    || g.named_denial(key).is_some()
+                    || super::held::is_policy_stopped(&g.store.snapshot(), &held)
+            }) {
+                self.walk_stopped.set(true);
+            }
             let InnerCall::Refused(refusal) = self.inner_refused(refusal.clone()) else {
                 return Ok(None);
             };
@@ -718,6 +726,17 @@ impl<'g> GateCalls<'g> {
         })?;
         let now = gate.store.snapshot();
         let Some(kept) = crate::commit::find_call(&now, &slot) else {
+            if let Some(ended) = super::held::read_named_refusal(&now, &slot) {
+                let key = crate::effect::IntentKey { call: slot, number: 0 };
+                if gate.named_answer(key, None)
+                    == Some(core_pack_api::outside::named::Outcome::Unknown)
+                    || gate.named_denial(key).is_some()
+                    || super::held::is_policy_stopped(&now, &held)
+                {
+                    self.walk_stopped.set(true);
+                }
+                return Err(Refusal::new(ended.word, ended.why));
+            }
             return Ok(None);
         };
         let receipt = crate::commit::read_receipt(&now, &kept.receipt).ok_or_else(|| {
@@ -748,6 +767,12 @@ impl<'g> GateCalls<'g> {
             || (kept.end == crate::types::ReceiptEnd::IntentWritten && gate.has_named_attempt(key))
         {
             return Ok(Some(PortAnswer::Held(HeldAct(held.0))));
+        }
+        if gate.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown)
+            || gate.named_denial(key).is_some()
+            || super::held::is_policy_stopped(&now, &held)
+        {
+            self.walk_stopped.set(true);
         }
         let (answer, read) = match (&self.handed, kept.answer) {
             (Some((handed_held, handed)), None) if *handed_held == held => {
@@ -947,9 +972,11 @@ impl<'g> GateCalls<'g> {
         {
             // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
             let key = crate::effect::IntentKey { call: req.call, number: 0 };
-            if refusal.word == crate::budget::unavailable().word
-                || self.gate.try_borrow().is_ok_and(|g| g.named_answer(key, None).is_some())
-            {
+            if self.gate.try_borrow().is_ok_and(|g| {
+                g.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown)
+                    || g.named_denial(key).is_some()
+                    || super::held::is_policy_stopped(&g.store.snapshot(), &inner_held)
+            }) {
                 self.walk_stopped.set(true);
             }
             return self.inner_refused(refusal.clone());
@@ -1026,9 +1053,17 @@ impl<'g> GateCalls<'g> {
         let ran = run_nested(&mut gate, req, origin, of_first, from_outer, self.times);
         if slot.is_some() {
             let stop = match &ran.0 {
-                CallAnswer::Held { receipt, .. } => receipt.word.is_some()
-                    || gate.has_named_attempt(key),
-                _ => gate.named_answer(key, None) == Some(core_pack_api::outside::named::Outcome::Unknown),
+                CallAnswer::Held { receipt, .. } => {
+                    receipt.word.is_some()
+                        || gate.has_named_attempt(key)
+                        || super::held::is_policy_held_or_stopped(&gate.store.snapshot(), &inner_held)
+                }
+                _ => {
+                    gate.named_answer(key, None)
+                        == Some(core_pack_api::outside::named::Outcome::Unknown)
+                        || gate.named_denial(key).is_some()
+                        || super::held::is_policy_stopped(&gate.store.snapshot(), &inner_held)
+                }
             };
             if stop { self.walk_stopped.set(true); }
         }

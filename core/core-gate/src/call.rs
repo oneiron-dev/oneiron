@@ -270,6 +270,7 @@ pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
         nested::runner::PURPOSE_RUNNER_ACT,
         run_cut::PURPOSE_RUN_CUT,
         run_cut::PURPOSE_AGENT_RUN,
+        held::PURPOSE_POLICY_HOLD_EFFECT,
     ]
 }
 
@@ -1150,6 +1151,16 @@ fn admit_with_outer(
         .is_some()
     {
         return Err(unstored(crate::budget::refused()).into());
+    }
+    if let Some(ended) = held::read_named_refusal(&read.snapshot, &flight.call) {
+        if ended.request != flight.request {
+            return Err(unstored(Refusal::new(
+                crate::words::CALL_ID_REUSED,
+                "the call id was used for another request",
+            ))
+            .into());
+        }
+        return Err(unstored(Refusal::new(ended.word, ended.why)).into());
     }
     Ok(flight)
 }
@@ -2285,7 +2296,8 @@ fn to_the_hold(
         }
     } else if let Some((held, _)) = &f.resumed {
         // GA-4: only for the exact effect that was asked about.
-        let effect = judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
+        let base_effect = judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
+        let effect = held::expected_resumed_effect(&read.snapshot, held, base_effect);
         if effect != held.effect {
             let r = Refusal::new(
                 core_checkin::words::OTHER_EFFECT,
@@ -4264,6 +4276,9 @@ fn write(
             }
         }
         batch = batch.and(opening::release_if_held(&read.snapshot, held));
+        if held::is_policy_hold(&read.snapshot, held) {
+            batch = batch.and(held::clear_policy_hold(&read.snapshot, &held.id));
+        }
         batch = waiting::inner_decided(
             &read.snapshot,
             &held.id,
@@ -4607,7 +4622,25 @@ fn refuse_with(
     } else {
         &f.notes
     };
+    let named_key = crate::effect::IntentKey { call: f.call, number: 0 };
+    let named_refusal = if f.waited.as_ref().is_some_and(|w| w.inner == named_key.awaited())
+        && gate.has_named_attempt(named_key)
+    {
+        held::put_named_refusal(
+            &gate.store.snapshot(),
+            f.call,
+            place,
+            held::NamedRefusal {
+                request: f.request,
+                word: refusal.word.clone(),
+                why: refusal.why.clone(),
+            },
+        )
+    } else {
+        Batch::new()
+    };
     let batch = bookkeeping
+        .and(named_refusal)
         .and(give_back(gate, f, times))
         .and(f.ends_the_wait(&gate.store.snapshot(), Some(&refusal.word), None))
         .and(measurement::row(
@@ -4740,15 +4773,29 @@ fn drop_waiting(
         end: ReceiptEnd::Dropped,
         word: Some(refusal.word.clone()),
         // A wait two deep: an act that waits on this one is owed its next run, with this drop's word.
-        batch: waiting::inner_decided(
-            &gate.store.snapshot(),
-            &judge::held_of(row.call),
-            Some(&refusal.word),
-            None,
-            Batch::new()
-                .expect(key.clone(), Expected::Version(version))
-                .delete(key),
-        ),
+        batch: {
+            let snapshot = gate.store.snapshot();
+            let propagate = if held::is_policy_re_refused(&snapshot, &inner) {
+                held::put_policy_hold(
+                    &snapshot,
+                    judge::held_of(row.call),
+                    row.at,
+                    held::PolicyHoldState::ReRefused,
+                )
+            } else {
+                Batch::new()
+            };
+            waiting::inner_decided(
+                &snapshot,
+                &judge::held_of(row.call),
+                Some(&refusal.word),
+                None,
+                Batch::new()
+                    .expect(key.clone(), Expected::Version(version))
+                    .delete(key)
+                    .and(propagate),
+            )
+        },
         arrived: Vec::new(),
         acts: Vec::new(),
         clear,
@@ -5074,7 +5121,9 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
     };
     // A still-denied policy after an approval is not a failed offer. Propagate
     // the stop up the waiting chain without asking a caller to choose again.
-    if row.inner_dropped.as_ref() == Some(&crate::budget::unavailable().word) {
+    if row.inner_dropped.as_ref() == Some(&crate::budget::unavailable().word)
+        && held::is_policy_re_refused(&read.snapshot, &inner)
+    {
         return (drop_waiting(gate, inner, row, version, clear, Some(crate::budget::unavailable()), times), asked);
     }
     let Some(verb) = read.verbs.get(&row.verb).cloned() else {
@@ -5274,6 +5323,16 @@ pub(crate) fn drop_held_clearing(
         origin: row.origin.thaw(),
         proved: None,
     };
+    let policy_denied = if held::is_policy_hold(&read.snapshot, &row) {
+        held::put_policy_hold(
+            &read.snapshot,
+            row.id,
+            row.place,
+            held::PolicyHoldState::Denied,
+        )
+    } else {
+        Batch::new()
+    };
     let plan = CommitPlan {
         header,
         end: ReceiptEnd::Dropped,
@@ -5285,7 +5344,8 @@ pub(crate) fn drop_held_clearing(
             None,
             close
                 .expect(key.clone(), Expected::Version(version))
-                .delete(key),
+                .delete(key)
+                .and(policy_denied),
         )
         .and(seed_spent(&read.snapshot, &row.call))
         .and(run_cut::delete_pending_launch(&read.snapshot, row.call)),

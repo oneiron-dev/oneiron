@@ -1049,14 +1049,159 @@ pub(super) fn hold_act(
     open_hold(gate, read, f, judged, plan, ladder, times, None)
 }
 
+/// Purpose for deriving a distinct ask effect id when a named-send policy hold opens for an act
+/// whose base effect already has an earlier Check-in ask in `checkin.ask` (for example, an
+/// ordinary Check-in ask spent before hitting a policy hold).
+pub(super) const PURPOSE_POLICY_HOLD_EFFECT: core_base::fingerprint::Purpose =
+    core_base::fingerprint::Purpose::new("gate.policy_hold_effect");
+
+const POLICY_HOLD_PREFIX: &[u8] = b"named_policy_hold:";
+const NAMED_REFUSAL_PREFIX: &[u8] = b"named_refusal:";
+
+/// Gate-local record in `gate.local` tracking a named-send policy hold on a held id.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum PolicyHoldState {
+    /// Currently held in `gate.held` by a named-send policy hold under `ask` (`round == 0` uses
+    /// the base effect; `round > 0` derives `policy_hold_effect(base_effect, round)`).
+    Held { ask: AskId, round: u32 },
+    /// The policy hold ended without a go (denied, withdrawn, or dropped): any outer walk stops.
+    Denied,
+    /// The policy hold was approved while policy remained unsatisfied and re-refused (or an outer
+    /// wait was dropped propagating that re-refusal): waiting propagation stops with
+    /// `budget::unavailable()`.
+    ReRefused,
+}
+
+/// Gate-local record in `gate.local` remembering a named-attempt call that ended `Refused`
+/// (where `call_key` clears an `IntentWritten` row), so repeats return the refusal instead of
+/// re-running the call into a conflict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct NamedRefusal {
+    pub request: Id,
+    pub word: Name,
+    pub why: String,
+}
+
+fn policy_hold_key(id: &HeldId) -> RowKey {
+    let stored = id.0.to_stored();
+    let mut key = Vec::with_capacity(POLICY_HOLD_PREFIX.len() + stored.len());
+    key.extend_from_slice(POLICY_HOLD_PREFIX);
+    key.extend_from_slice(&stored);
+    RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+fn named_refusal_key(call: &CallId) -> RowKey {
+    let stored = call.0.to_stored();
+    let mut key = Vec::with_capacity(NAMED_REFUSAL_PREFIX.len() + stored.len());
+    key.extend_from_slice(NAMED_REFUSAL_PREFIX);
+    key.extend_from_slice(&stored);
+    RowKey::new(crate::kinds::TABLE_LOCAL, key)
+}
+
+fn policy_hold_effect(base_effect: Id, round: u32) -> Id {
+    if round == 0 {
+        base_effect
+    } else {
+        Id::of(
+            PURPOSE_POLICY_HOLD_EFFECT,
+            &[&base_effect.to_stored(), &round.to_le_bytes()],
+        )
+    }
+}
+
+fn read_policy_hold(view: &dyn View, id: &HeldId) -> Option<PolicyHoldState> {
+    view.get(&policy_hold_key(id))?.read()
+}
+
+pub(super) fn is_policy_hold(view: &dyn View, held: &HeldAct) -> bool {
+    matches!(
+        read_policy_hold(view, &held.id),
+        Some(PolicyHoldState::Held { ask, .. }) if ask == held.ask
+    )
+}
+
+pub(super) fn is_policy_re_refused(view: &dyn View, id: &HeldId) -> bool {
+    matches!(read_policy_hold(view, id), Some(PolicyHoldState::ReRefused))
+}
+
+pub(super) fn is_policy_stopped(view: &dyn View, id: &HeldId) -> bool {
+    matches!(
+        read_policy_hold(view, id),
+        Some(PolicyHoldState::Denied | PolicyHoldState::ReRefused)
+    )
+}
+
+pub(super) fn is_policy_held_or_stopped(view: &dyn View, id: &HeldId) -> bool {
+    read_policy_hold(view, id).is_some()
+}
+
+pub(super) fn expected_resumed_effect(view: &dyn View, held: &HeldAct, base_effect: Id) -> Id {
+    match read_policy_hold(view, &held.id) {
+        Some(PolicyHoldState::Held { ask, round }) if ask == held.ask => {
+            policy_hold_effect(base_effect, round)
+        }
+        _ => base_effect,
+    }
+}
+
+pub(super) fn put_policy_hold(
+    view: &dyn View,
+    id: HeldId,
+    place: Place,
+    state: PolicyHoldState,
+) -> Batch {
+    let key = policy_hold_key(&id);
+    crate::budget::pin(view, key.clone()).put(Draft::of(key, crate::kinds::KIND_LOCAL, place, &state))
+}
+
+pub(super) fn clear_policy_hold(view: &dyn View, id: &HeldId) -> Batch {
+    let key = policy_hold_key(id);
+    match view.get(&key) {
+        Some(row) => Batch::new()
+            .expect(key.clone(), Expected::Version(row.version()))
+            .delete(key),
+        None => Batch::new(),
+    }
+}
+
+pub(super) fn read_named_refusal(view: &dyn View, call: &CallId) -> Option<NamedRefusal> {
+    view.get(&named_refusal_key(call))?.read()
+}
+
+pub(super) fn put_named_refusal(
+    view: &dyn View,
+    call: CallId,
+    place: Place,
+    ended: NamedRefusal,
+) -> Batch {
+    let key = named_refusal_key(&call);
+    crate::budget::pin(view, key.clone()).put(Draft::of(key, crate::kinds::KIND_LOCAL, place, &ended))
+}
+
 /// An issuer refusal is an ask, not a failed offer. A yes resumes the same
 /// flight through admission; it never supplies a Line permit.
 pub(super) fn policy_hold(gate: &mut Gate, f: &Flight, judged: &Judged, reason: Name, times: Times) -> CallAnswer {
     use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
-    if f.resumed.is_some() {
-        return refuse(gate, f, Some(judged), crate::budget::unavailable(), Stage::Judging, times);
-    }
     let read = gate.read_state(times);
+    if let Some((held, _)) = &f.resumed
+        && is_policy_hold(&read.snapshot, held)
+    {
+        let mark = put_policy_hold(
+            &read.snapshot,
+            held.id,
+            judged.input.place,
+            PolicyHoldState::ReRefused,
+        );
+        return super::refuse_with(
+            gate,
+            f,
+            Some(judged),
+            crate::budget::unavailable(),
+            Stage::Judging,
+            times,
+            mark,
+        );
+    }
     let plan = AskPlan {
         to: AskTo::Ladder,
         proof: ProofWanted { answer: Some([ProofKind::ConfirmByHand].into_iter().collect()), quorum: None, window_ms: None },
@@ -1077,9 +1222,26 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
             receipt: None,
         };
     }
-    let facts = match super::act_facts(gate, read, f, judged) {
+    let mut facts = match super::act_facts(gate, read, f, judged) {
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    let policy_round = if word.is_some() {
+        let base_effect = facts.act.effect;
+        let mut round = 0u32;
+        loop {
+            facts.act.effect = policy_hold_effect(base_effect, round);
+            let ask_id = core_checkin::ask_id(&facts.act);
+            if read.snapshot.get(&core_checkin::ask_key(ask_id)).is_none() {
+                break round;
+            }
+            round = match round.checked_add(1) {
+                Some(next) => next,
+                None => return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Judging, times),
+            };
+        }
+    } else {
+        0
     };
     let by_pack = f.from_outer.by_pack.as_ref();
     let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
@@ -1155,9 +1317,43 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
         seq: judged.seq,
     };
     let key = held_key(&row.id);
-    let batch = ask_batch
-        .expect(key.clone(), Expected::Absent)
+    let (prior, held_expected) = match &f.resumed {
+        Some((prev_held, prev_version)) if word.is_some() => {
+            if prev_held.id != row.id {
+                return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Write, times);
+            }
+            let spent = match core_checkin::spend(
+                &read.snapshot,
+                prev_held.ask,
+                prev_held.id.0,
+                prev_held.effect,
+                &super::here(gate, times),
+            ) {
+                Ok(spent) => spent,
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+            };
+            let release_opening = super::opening::release_if_held(&read.snapshot, prev_held);
+            (spent.and(release_opening), Expected::Version(*prev_version))
+        }
+        _ => (Batch::new(), Expected::Absent),
+    };
+    let batch = prior
+        .and(ask_batch)
+        .expect(key.clone(), held_expected)
         .put(Draft::of(key, KIND_HELD, judged.input.place, &row));
+    let batch = if word.is_some() {
+        batch.and(put_policy_hold(
+            &read.snapshot,
+            row.id,
+            judged.input.place,
+            PolicyHoldState::Held {
+                ask: ask.id,
+                round: policy_round,
+            },
+        ))
+    } else {
+        batch
+    };
     // A policy change at dispatch moves the sender from waiting to held.
     // Leave the outer wait intact: nothing has been offered to the caller.
     let batch = match &f.waited {

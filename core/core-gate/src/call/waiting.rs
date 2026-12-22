@@ -365,9 +365,15 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
             Ok(spent) => {
                 let own_row = super::held_key(&held.id);
                 let release_opening = super::opening::release_if_held(&view, held);
+                let clear_policy = if super::held::is_policy_hold(&view, held) {
+                    super::held::clear_policy_hold(&view, &held.id)
+                } else {
+                    Batch::new()
+                };
                 before
                     .and(spent)
                     .and(release_opening)
+                    .and(clear_policy)
                     .expect(own_row.clone(), Expected::Version(*version))
                     .delete(own_row)
             }

@@ -188,6 +188,8 @@ struct Probe {
     reads: AtomicUsize,
     handed: Mutex<Vec<Outcome>>,
     fallback: AtomicUsize,
+    fallback_conflicts: AtomicUsize,
+    observed_refusals: Mutex<Vec<Name>>,
 }
 struct Controlled(Arc<Probe>);
 impl Job for Controlled {
@@ -458,31 +460,139 @@ impl CompiledBody for Body {
                 .get(&source())
                 .map(|r| BoundEnvelope::of_row(source(), r.version(), id("payer")));
             let slot = PortCall::new(SLOT, RUN).filled_by(WIRE);
+            if args == b"check_fill_outcome_unknown" || args == b"check_fill_outcome_denied" {
+                if let Some(prior) = core.fill_outcome(&slot) {
+                    match prior {
+                        PortAnswer::Answered(bytes) if bytes == b"unknown" => {
+                            let conflict = core.call_port(&slot, b"ordinary", None);
+                            assert!(
+                                matches!(
+                                    conflict,
+                                    PortAnswer::Refused(ref r)
+                                        if r.word == Name::new("gate.meter_conflict")
+                                ),
+                                "fill_outcome unknown must stop fallback: {conflict:?}"
+                            );
+                            self.1.fallback_conflicts.fetch_add(1, SeqCst);
+                            answer.output = bytes;
+                            return Ok(answer);
+                        }
+                        PortAnswer::Refused(r) => {
+                            self.1.fallback.fetch_add(1, SeqCst);
+                            self.1
+                                .observed_refusals
+                                .lock()
+                                .unwrap()
+                                .push(r.word.clone());
+                            let conflict = core.call_port(&slot, b"ordinary", None);
+                            assert!(
+                                matches!(
+                                    conflict,
+                                    PortAnswer::Refused(ref fr)
+                                        if fr.word == Name::new("gate.meter_conflict")
+                                ),
+                                "fill_outcome denied policy hold must stop fallback: {conflict:?}"
+                            );
+                            self.1.fallback_conflicts.fetch_add(1, SeqCst);
+                            return Err(match conflict {
+                                PortAnswer::Refused(fr) => fr,
+                                _ => r,
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+            }
             match core.call_port(&slot, &args, bound.as_ref()) {
                 PortAnswer::Held(_) if args == b"abort" => return Err(denied()),
                 PortAnswer::Held(h) => return Ok(Answer::waiting_on(h)),
-                PortAnswer::Answered(bytes) => answer.output = bytes,
+                PortAnswer::Answered(bytes) => {
+                    if bytes == b"unknown" {
+                        let conflict = core.call_port(&slot, b"ordinary", None);
+                        assert!(
+                            matches!(
+                                conflict,
+                                PortAnswer::Refused(ref r)
+                                    if r.word == Name::new("gate.meter_conflict")
+                            ),
+                            "after-byte unknown must refuse fallback with gate.meter_conflict: {conflict:?}"
+                        );
+                        self.1.fallback_conflicts.fetch_add(1, SeqCst);
+                    }
+                    answer.output = bytes;
+                }
                 PortAnswer::Refused(r) => {
                     self.1.fallback.fetch_add(1, SeqCst);
-                    let _ = core.call_port(&slot, b"fallback", None);
-                    return Err(r);
+                    self.1
+                        .observed_refusals
+                        .lock()
+                        .unwrap()
+                        .push(r.word.clone());
+                    if args == b"ordinary_budget_err"
+                        || args == b"err_on_fail"
+                        || args == b"err_on_unknown"
+                        || args == b"fallback_on_refused"
+                    {
+                        match core.call_port(&slot, b"ordinary", None) {
+                            PortAnswer::Held(h) => return Ok(Answer::waiting_on(h)),
+                            PortAnswer::Answered(bytes) => {
+                                answer.output = bytes;
+                            }
+                            PortAnswer::Refused(fr) => {
+                                if fr.word == Name::new("gate.meter_conflict") {
+                                    self.1.fallback_conflicts.fetch_add(1, SeqCst);
+                                }
+                                return Err(
+                                    if args == b"err_on_unknown" || args == b"fallback_on_refused" {
+                                        fr
+                                    } else {
+                                        r
+                                    },
+                                );
+                            }
+                            other => panic!("unexpected fallback answer: {other:?}"),
+                        }
+                    } else {
+                        let _ = core.call_port(&slot, b"fallback", None);
+                        return Err(r);
+                    }
                 }
                 _ => panic!("the filler did not hand over its answer"),
             }
         } else {
             assert_eq!(verb, &FILL);
-            *self.1.key.lock().unwrap() = Some(IntentKey {
-                call: CallId(cx.act),
-                number: 0,
-            });
+            if args == b"ordinary_budget_err" {
+                return Err(Refusal::new(
+                    Name::new("gate.budget_unavailable"),
+                    "non-named inner budget unavailable",
+                ));
+            }
+            if args != b"fallback" {
+                *self.1.key.lock().unwrap() = Some(IntentKey {
+                    call: CallId(cx.act),
+                    number: 0,
+                });
+            }
             if let Some(outcome) = core.named_outcome() {
                 assert_eq!(core.named_outcome(), None);
+                self.1.handed.lock().unwrap().push(outcome.clone());
+                if args == b"err_on_fail" && matches!(outcome, Outcome::Failed { .. }) {
+                    return Err(Refusal::new(
+                        Name::new("test.before_bytes"),
+                        "before bytes failure",
+                    ));
+                }
+                if args == b"err_on_unknown" && matches!(outcome, Outcome::Unknown) {
+                    return Err(Refusal::new(
+                        Name::new("test.after_bytes_unknown"),
+                        "after bytes unknown",
+                    ));
+                }
                 answer.output = match &outcome {
                     Outcome::Finished(done) => done.answer.clone(),
                     Outcome::Failed { .. } => b"failed".to_vec(),
                     Outcome::Unknown => b"unknown".to_vec(),
                 };
-                self.1.handed.lock().unwrap().push(outcome);
             } else {
                 let request = if args == b"ordinary" {
                     args
@@ -546,6 +656,10 @@ fn cap(g: &mut Gate, limit: u64, ms: u64) {
 }
 fn write_cap(g: &mut Gate, limit: u64, ms: u64, previous: Option<policy::Entry>) {
     let owner = g.first_person().unwrap().0;
+    write_cap_for(g, owner, limit, ms, previous);
+}
+fn write_cap_for(g: &mut Gate, payer: Id, limit: u64, ms: u64, previous: Option<policy::Entry>) {
+    let owner = g.first_person().unwrap().0;
     let change = policy::Change {
         source: previous
             .as_ref()
@@ -556,7 +670,7 @@ fn write_cap(g: &mut Gate, limit: u64, ms: u64, previous: Option<policy::Entry>)
         words: "signed ceiling".into(),
         spoken_at: Moment(ms),
         limits: vec![policy::Limit {
-            scope: scope(owner),
+            scope: scope(payer),
             aliases: vec![],
             owner,
             kind: policy::Kind::Ceiling,
@@ -574,11 +688,16 @@ fn write_cap(g: &mut Gate, limit: u64, ms: u64, previous: Option<policy::Entry>)
 }
 impl Fixture {
     fn open(&self, ms: u64) -> Gate {
+        self.open_with_issuer(ms, true)
+    }
+    fn open_with_issuer(&self, ms: u64, with_issuer: bool) -> Gate {
         let mut ports = Ports::default();
         ports
             .outside
             .insert(SEND, Arc::new(Controlled(self.probe.clone())));
-        ports.named_issuer = Some(Arc::new(Decision));
+        if with_issuer {
+            ports.named_issuer = Some(Arc::new(Decision));
+        }
         let packs = [MODEL, WIRE, BUDGET];
         Gate::open(OpenArgs {
             store: StoreAt::Folder(self.dir.path().join("data")),
@@ -937,6 +1056,7 @@ fn lost_after_a_piece_is_never_resent_or_returned() {
     assert_eq!(f.meter(&g).hold, before.hold);
     assert_eq!(f.probe.ends.load(SeqCst), 0);
     assert_eq!(f.probe.fallback.load(SeqCst), 0);
+    assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 1);
     assert!(
         g.finish_metered(
             &before.admission.lease,
@@ -982,6 +1102,10 @@ fn only_a_sure_non_send_returns_the_exposure() {
         );
         assert_eq!(f.launches(), 1);
         assert_eq!(f.probe.fallback.load(SeqCst), 0);
+        assert_eq!(
+            f.probe.fallback_conflicts.load(SeqCst),
+            if before { 0 } else { 1 }
+        );
     }
 }
 #[test]
@@ -1008,4 +1132,635 @@ fn ordinary_awaited_send_uses_ordinary_port() {
     complete(&mut g, &req, 2001, b"ordinary");
     assert_eq!(f.launches(), 0);
     assert_eq!(f.probe.ordinary.load(SeqCst), 1);
+}
+
+struct TestPerson {
+    id: core_people::PersonId,
+    device: core_secret::Keystore,
+    key: core_secret::KeyHandle,
+}
+
+fn invite_person(g: &mut Gate, label: &str, powers: &[Name], ms: u64) -> TestPerson {
+    use core_decls::grant::{Holder, powers as grant_powers};
+    use core_gate::call::HandedValue;
+    use core_gate::core_body::part_b::people;
+    use core_grant::{GrantKind, Reach, fold::Give};
+    use core_people::{PersonKind, Presented};
+
+    let args = people::InviteArgs {
+        kind: PersonKind::Human,
+        label: label.into(),
+        lasts: 86_400_000,
+        by_link: true,
+        asks_account: false,
+    };
+    let link_bytes = apply(g, Name::new("people.invite"), encode(&args), ms);
+    let link: HandedValue = postcard::from_bytes(&link_bytes).unwrap();
+    let invited: people::Invited = postcard::from_bytes(&link.answer).unwrap();
+    let secret = link.value.try_into().unwrap();
+
+    let mut device = core_secret::Keystore::in_memory();
+    let key = device.generate();
+    let call = CallId::of(&[b"join", label.as_bytes(), &ms.to_be_bytes()]);
+    let joined = at(ms + 100);
+    let message =
+        core_people::invitee::invitee_message(&g.challenge_for(call, joined), &invited.invitation);
+    let presented = Presented::Key {
+        key: device.public(&key).unwrap(),
+        signature: device
+            .sign(&key, core_people::invitee::PURPOSE_INVITEE_PROOF, &message)
+            .unwrap(),
+    };
+    let accept = |signed| {
+        let with = people::AcceptWith::Key {
+            class: core_people::acts::KeyClass::Device,
+            signed,
+        };
+        let accept_args = people::AcceptArgs {
+            invitation: invited.invitation,
+            secret,
+            with,
+        };
+        CallReq {
+            call,
+            verb: people::ACCEPT_INVITE,
+            input: ActInput {
+                args: encode(&accept_args),
+                ..Default::default()
+            }
+            .encode(),
+            place: place(),
+            presented: presented.clone(),
+            for_whom: None,
+        }
+    };
+    let body = g.prepare_invitee_accept(&accept(None), joined).unwrap();
+    let signed = core_vault::SignedAct::sign(body, &device, &key).unwrap();
+    match g.call(accept(Some(signed)), joined) {
+        CallAnswer::Done { .. } => {}
+        other => panic!("accept_invite failed: {other:?}"),
+    }
+
+    let mut power_set: std::collections::BTreeSet<Name> = powers.iter().cloned().collect();
+    power_set.insert(grant_powers::READ);
+    let give = Give {
+        holder: Holder::person(invited.person),
+        role: None,
+        powers: power_set,
+        reach: Reach::Vault,
+        kind: GrantKind::Ordinary,
+        line_maxima: Default::default(),
+        widens: None,
+    };
+    apply(g, Name::new("grant.give"), encode(&give), ms + 200);
+    TestPerson {
+        id: invited.person,
+        device,
+        key,
+    }
+}
+
+fn call_as(g: &mut Gate, who: &TestPerson, mut req: CallReq, ms: u64) -> CallAnswer {
+    let message = g.challenge_for(req.call, at(ms)).message();
+    let signature = who
+        .device
+        .sign(&who.key, core_people::proof::PURPOSE_CALLER_PROOF, &message)
+        .unwrap();
+    req.presented = core_people::Presented::Key {
+        key: who.device.public(&who.key).unwrap(),
+        signature,
+    };
+    g.call(req, at(ms))
+}
+
+#[test]
+fn uncovered_dispatch_recheck_failure_enters_policy_hold() {
+    // 0: covering signed limit installed before launch (fresh.amount 7 != attempt.amount 0)
+    // 1: budget.limits.read disabled (budget pack switched off) before launch
+    // 2: budget.limits corrupted before launch
+    // 3: ports.named_issuer absent on reopen before launch
+    for mode in 0..4 {
+        let (f, mut g) = Fixture::setup(true);
+        let owner = g.first_person().unwrap();
+        let (req, _rx) = begin(&mut g, 2000);
+        let key = f.key();
+        let snap = g.store_snapshot();
+        let intent = read_intent(&snap, &key).unwrap().unwrap();
+        assert!(
+            intent.hold.is_none(),
+            "mode {mode}: expected uncovered intent"
+        );
+        assert!(
+            g.read_metered(key.sent_under(), at(2000))
+                .unwrap()
+                .is_none(),
+            "mode {mode}: uncovered intent has no meter row"
+        );
+
+        match mode {
+            0 => cap(&mut g, 7, 2001),
+            1 => {
+                apply(&mut g, Name::new("pack.switch_off"), encode(&BUDGET), 2001);
+            }
+            2 => {
+                apply(&mut g, CHANGE, vec![], 2001);
+            }
+            _ => {
+                drop(g);
+                g = f.open_with_issuer(2001, false);
+            }
+        }
+
+        for t in 2002..2008 {
+            tick(&mut g, t);
+        }
+
+        assert_eq!(f.launches(), 0, "mode {mode}: must not launch");
+        assert_eq!(f.probe.fallback.load(SeqCst), 0, "mode {mode}: no fallback");
+        assert!(
+            f.probe.handed.lock().unwrap().is_empty(),
+            "mode {mode}: policy hold is not a failed offer"
+        );
+        assert!(
+            matches!(retell(&mut g, &req, 2010), CallAnswer::Held { .. }),
+            "mode {mode}: outer call must remain Held until policy hold resolves"
+        );
+        let snap = g.store_snapshot();
+        let filler_held_id = core_gate::judge::held_of(key.call);
+        assert!(
+            call::read_waiting(&snap, &filler_held_id).is_some(),
+            "mode {mode}: outer WaitingAct must remain intact"
+        );
+        let (held, _) = call::read_held(&snap, &filler_held_id)
+            .unwrap_or_else(|| panic!("mode {mode}: expected policy HeldAct"));
+        let (ask, _) = core_checkin::read_ask(&snap, held.ask).unwrap();
+        assert!(ask.state.is_waiting(), "mode {mode}: ask must be waiting");
+        assert_eq!(ask.act.held_act, held.id.0);
+        assert_eq!(ask.act.effect, held.effect);
+        assert!(
+            core_checkin::open_asks(&snap, owner)
+                .iter()
+                .any(|open| open.id == held.ask),
+            "mode {mode}: policy ask must be visible to Owner"
+        );
+        let ask_count_before = snap.scan(&core_checkin::TABLE_ASK, &[]).len();
+
+        // Approving the policy hold while policy is still unsatisfied must re-refuse cleanly
+        // with gate.budget_unavailable and without opening a second ask.
+        let approve = core_gate::core_body::part_b::checkin::AnswerArgs {
+            ask: held.ask,
+            effect: held.effect,
+            reply: core_checkin::Reply::ApproveOnce,
+            proof: core_checkin::ProofKind::ConfirmByHand,
+        };
+        apply(&mut g, Name::new("checkin.answer"), encode(&approve), 2020);
+        for t in 2021..2028 {
+            tick(&mut g, t);
+        }
+        let snap = g.store_snapshot();
+        assert_eq!(
+            snap.scan(&core_checkin::TABLE_ASK, &[]).len(),
+            ask_count_before,
+            "mode {mode}: re-refusal must not grow ask count"
+        );
+        assert!(call::read_held(&snap, &filler_held_id).is_none());
+        match retell(&mut g, &req, 2030) {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, Name::new("gate.budget_unavailable"));
+            }
+            other => panic!("mode {mode}: expected gate.budget_unavailable refusal, got {other:?}"),
+        }
+        assert_eq!(f.launches(), 0);
+        assert_eq!(f.probe.fallback.load(SeqCst), 0);
+    }
+}
+
+#[test]
+fn unrelated_waiting_act_observes_budget_unavailable_refusal() {
+    let (f, mut g) = Fixture::setup(true);
+    let bob = invite_person(&mut g, "member-one", &[GENERATE, FILL], 1800);
+
+    // Bob calls GENERATE with "ordinary_budget_err". First GENERATE triggers an ordinary Check-in
+    // ask; once approved, GENERATE calls FILL which triggers its own ordinary Check-in ask;
+    // once approved, FILL (with NO named send) returns Err(gate.budget_unavailable).
+    // call::run_again MUST run GENERATE's body again so GENERATE observes the refusal and runs
+    // its ordinary fallback cleanly instead of being dropped.
+    let call_id = CallId::of(&[b"unrelated-budget-refusal"]);
+    let req = CallReq {
+        call: call_id,
+        verb: GENERATE,
+        input: ActInput {
+            args: b"ordinary_budget_err".to_vec(),
+            ..Default::default()
+        }
+        .encode(),
+        place: place(),
+        presented: core_people::Presented::OneMachine,
+        for_whom: None,
+    };
+    let ans = call_as(&mut g, &bob, req.clone(), 2200);
+    let CallAnswer::Held {
+        held: outer_held_id,
+        ..
+    } = ans
+    else {
+        panic!("expected outer Held: {ans:?}");
+    };
+    let (outer_held, _) = call::read_held(&g.store_snapshot(), &outer_held_id).unwrap();
+    let approve_outer = core_gate::core_body::part_b::checkin::AnswerArgs {
+        ask: outer_held.ask,
+        effect: outer_held.effect,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+    };
+    apply(
+        &mut g,
+        Name::new("checkin.answer"),
+        encode(&approve_outer),
+        2210,
+    );
+    tick(&mut g, 2211);
+
+    // Now GENERATE resumed, called FILL, and FILL is held on its own ordinary Check-in ask.
+    let owner = g.first_person().unwrap();
+    let open = core_checkin::open_asks(&g.store_snapshot(), owner);
+    assert_eq!(open.len(), 1, "expected inner FILL ordinary ask");
+    let inner_ask_id = open[0].id;
+    let (inner_ask, _) = core_checkin::read_ask(&g.store_snapshot(), inner_ask_id).unwrap();
+    let approve_inner = core_gate::core_body::part_b::checkin::AnswerArgs {
+        ask: inner_ask.id,
+        effect: inner_ask.act.effect,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+    };
+    apply(
+        &mut g,
+        Name::new("checkin.answer"),
+        encode(&approve_inner),
+        2220,
+    );
+
+    // Tick so FILL runs -> returns Err(gate.budget_unavailable) -> GENERATE runs again -> observes
+    // gate.budget_unavailable -> calls ordinary fallback (which waits for ordinary Check-in ask
+    // too since Bob has role: None, then runs ordinary send!).
+    for t in 2221..2226 {
+        tick(&mut g, t);
+    }
+    assert_eq!(
+        *f.probe.observed_refusals.lock().unwrap(),
+        vec![Name::new("gate.budget_unavailable")],
+        "outer waiting act must rerun and observe gate.budget_unavailable"
+    );
+    assert_eq!(f.probe.fallback.load(SeqCst), 1);
+    assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 0);
+
+    // Approve the fallback FILL's ordinary ask and verify the outer act completes cleanly.
+    let open = core_checkin::open_asks(&g.store_snapshot(), owner);
+    assert_eq!(open.len(), 1, "expected fallback FILL ordinary ask");
+    let (fb_ask, _) = core_checkin::read_ask(&g.store_snapshot(), open[0].id).unwrap();
+    let approve_fb = core_gate::core_body::part_b::checkin::AnswerArgs {
+        ask: fb_ask.id,
+        effect: fb_ask.act.effect,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+    };
+    apply(
+        &mut g,
+        Name::new("checkin.answer"),
+        encode(&approve_fb),
+        2240,
+    );
+    for t in 2241..2252 {
+        tick(&mut g, t);
+        match call_as(&mut g, &bob, req.clone(), t) {
+            CallAnswer::Held { .. } => continue,
+            CallAnswer::Done { output, .. } => {
+                assert_eq!(output, b"ordinary");
+                assert_eq!(f.probe.ordinary.load(SeqCst), 1);
+                return;
+            }
+            other => panic!("unexpected answer: {other:?}"),
+        }
+    }
+    panic!("unrelated waiting act did not finish after fallback");
+}
+
+#[test]
+fn ordinary_checkin_resume_opens_policy_hold_and_rerefusal_stops() {
+    let (f, mut g) = Fixture::setup(true);
+    let owner = g.first_person().unwrap();
+    let bob = invite_person(&mut g, "member-two", &[GENERATE, FILL], 1800);
+
+    // Open a Credit line for Bob and install an exhausted signed ceiling (5 < quote 7) so
+    // prepare_named triggers a policy hold on Bob's first body execution after his ordinary
+    // Check-in ask is approved.
+    let bob_spec = LineSpec {
+        payer: bob.id.0,
+        unit: unit(),
+        place: place(),
+        issuer: Some(MachineId(g.machine())),
+    };
+    let bob_line: LineId = postcard::from_bytes(&apply(
+        &mut g,
+        Name::new("line.open"),
+        encode(&bob_spec),
+        2100,
+    ))
+    .unwrap();
+    *f.probe.line.lock().unwrap() = Some(bob_line);
+    write_cap_for(&mut g, bob.id.0, 5, 2150, None);
+
+    let call_id = CallId::of(&[b"ordinary-then-policy-hold"]);
+    let req = CallReq {
+        call: call_id,
+        verb: GENERATE,
+        input: ActInput {
+            args: encode(&policy::Snapshot::default()),
+            ..Default::default()
+        }
+        .encode(),
+        place: place(),
+        presented: core_people::Presented::OneMachine,
+        for_whom: None,
+    };
+    let first = call_as(&mut g, &bob, req.clone(), 2200);
+    let CallAnswer::Held {
+        held: outer_held_id,
+        ..
+    } = first
+    else {
+        panic!("expected outer ordinary Held: {first:?}");
+    };
+    let (outer_held, _) = call::read_held(&g.store_snapshot(), &outer_held_id).unwrap();
+    let approve_outer = core_gate::core_body::part_b::checkin::AnswerArgs {
+        ask: outer_held.ask,
+        effect: outer_held.effect,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+    };
+    apply(
+        &mut g,
+        Name::new("checkin.answer"),
+        encode(&approve_outer),
+        2205,
+    );
+    tick(&mut g, 2206);
+
+    // GENERATE resumed and called FILL, which now stands on its OWN ordinary Check-in ask.
+    let snap = g.store_snapshot();
+    let open = core_checkin::open_asks(&snap, owner);
+    assert_eq!(open.len(), 1, "expected FILL ordinary ask");
+    let ordinary_ask_id = open[0].id;
+    let (ordinary_ask, _) = core_checkin::read_ask(&snap, ordinary_ask_id).unwrap();
+    assert!(ordinary_ask.state.is_waiting());
+    let held_id = core_gate::HeldId(ordinary_ask.act.held_act);
+    let (ordinary_held, _) = call::read_held(&snap, &held_id).unwrap();
+    assert_eq!(ordinary_held.ask, ordinary_ask_id);
+    assert!(call::read_waiting(&snap, &held_id).is_some());
+    let asks_before_policy = snap.scan(&core_checkin::TABLE_ASK, &[]).len();
+
+    // Owner approves FILL's ordinary Check-in ask.
+    let approve_ordinary = core_gate::core_body::part_b::checkin::AnswerArgs {
+        ask: ordinary_ask_id,
+        effect: ordinary_held.effect,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+    };
+    apply(
+        &mut g,
+        Name::new("checkin.answer"),
+        encode(&approve_ordinary),
+        2210,
+    );
+    for t in 2211..2215 {
+        tick(&mut g, t);
+    }
+
+    // FILL's ordinary ask must now be Spent, and a NEW live policy-hold ask must exist on held_id
+    // while GENERATE remains waiting on held_id.
+    let snap = g.store_snapshot();
+    let (ordinary_after, _) = core_checkin::read_ask(&snap, ordinary_ask_id).unwrap();
+    assert_eq!(ordinary_after.state, core_checkin::AskState::Spent);
+    assert_eq!(
+        snap.scan(&core_checkin::TABLE_ASK, &[]).len(),
+        asks_before_policy + 1
+    );
+    let (policy_held, _) = call::read_held(&snap, &held_id)
+        .expect("resumed ordinary ask hitting prepare_named failure must open a policy hold");
+    assert_ne!(policy_held.ask, ordinary_ask_id);
+    assert!(
+        call::read_waiting(&snap, &held_id).is_some(),
+        "outer caller must remain waiting while policy hold is open"
+    );
+    let (policy_ask, _) = core_checkin::read_ask(&snap, policy_held.ask).unwrap();
+    assert!(policy_ask.state.is_waiting());
+    assert_eq!(policy_ask.act.held_act, policy_held.id.0);
+    assert_eq!(policy_ask.act.effect, policy_held.effect);
+    assert!(
+        core_checkin::open_asks(&snap, owner)
+            .iter()
+            .any(|open| open.id == policy_held.ask)
+    );
+    assert!(matches!(
+        call_as(&mut g, &bob, req.clone(), 2216),
+        CallAnswer::Held { .. }
+    ));
+    assert_eq!(f.launches(), 0);
+
+    // Approving the policy hold while policy is still unsatisfied must refuse with
+    // gate.budget_unavailable without opening another policy ask.
+    let approve_policy = core_gate::core_body::part_b::checkin::AnswerArgs {
+        ask: policy_held.ask,
+        effect: policy_held.effect,
+        reply: core_checkin::Reply::ApproveOnce,
+        proof: core_checkin::ProofKind::ConfirmByHand,
+    };
+    apply(
+        &mut g,
+        Name::new("checkin.answer"),
+        encode(&approve_policy),
+        2220,
+    );
+    for t in 2221..2228 {
+        tick(&mut g, t);
+    }
+    let snap = g.store_snapshot();
+    assert_eq!(
+        snap.scan(&core_checkin::TABLE_ASK, &[]).len(),
+        asks_before_policy + 1,
+        "re-refusal must not open a second policy hold"
+    );
+    assert!(call::read_held(&snap, &held_id).is_none());
+    match call_as(&mut g, &bob, req.clone(), 2230) {
+        CallAnswer::Refused { refusal, .. } => {
+            assert_eq!(refusal.word, Name::new("gate.budget_unavailable"));
+        }
+        other => panic!("expected gate.budget_unavailable after policy re-refusal: {other:?}"),
+    }
+    assert_eq!(f.launches(), 0);
+}
+
+#[test]
+fn before_byte_failure_allows_fallback_while_unknown_and_denied_prepare_policy_hold_stop_walk() {
+    // Part 1: Before-byte non-policy failure (End::BeforeBytes, filler returns Err) allows a real
+    // outer fallback call_port to run and succeed.
+    {
+        let (f, mut g) = Fixture::setup(true);
+        cap(&mut g, 14, 1800);
+        let req = request(&g, GENERATE, b"err_on_fail".to_vec(), 2000);
+        assert!(matches!(
+            g.call(req.clone(), at(2000)),
+            CallAnswer::Held { .. }
+        ));
+        let first_key = f.key();
+        f.push(vec![Event::End(End::BeforeBytes {
+            why: "closed".into(),
+        })]);
+        complete(&mut g, &req, 2001, b"ordinary");
+        assert_eq!(f.launches(), 1);
+        assert!(f.probe.fallback.load(SeqCst) >= 1);
+        assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 0);
+        assert_eq!(f.probe.ordinary.load(SeqCst), 1);
+        let m = g
+            .read_metered(first_key.sent_under(), at(2100))
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.stage, meter::Stage::Returned);
+        assert_eq!((m.count.held, m.count.spent), (0, 0));
+    }
+
+    // Part 2: Before-byte non-policy failure via server entry removed before launch also allows
+    // a real outer fallback call_port.
+    {
+        let (f, mut g) = Fixture::setup(true);
+        cap(&mut g, 14, 1800);
+        let req = request(&g, GENERATE, b"err_on_fail".to_vec(), 2000);
+        assert!(matches!(
+            g.call(req.clone(), at(2000)),
+            CallAnswer::Held { .. }
+        ));
+        let first_key = f.key();
+        set(&mut g, None, 2001);
+        complete(&mut g, &req, 2002, b"ordinary");
+        assert_eq!(f.launches(), 0);
+        assert!(f.probe.fallback.load(SeqCst) >= 1);
+        assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 0);
+        assert_eq!(f.probe.ordinary.load(SeqCst), 1);
+        let m = g
+            .read_metered(first_key.sent_under(), at(2100))
+            .unwrap()
+            .unwrap();
+        assert_eq!(m.stage, meter::Stage::Returned);
+    }
+
+    // Part 3: After-byte Outcome::Unknown with filler returning Err stops the walk and actively
+    // refuses the outer fallback call_port with gate.meter_conflict.
+    {
+        let (f, mut g) = Fixture::setup(true);
+        cap(&mut g, 14, 1800);
+        let req = request(&g, GENERATE, b"err_on_unknown".to_vec(), 2000);
+        assert!(matches!(
+            g.call(req.clone(), at(2000)),
+            CallAnswer::Held { .. }
+        ));
+        f.push(vec![
+            head(),
+            Event::Chunk(b"a".to_vec()),
+            Event::End(End::Unknown),
+        ]);
+        for t in 2001..2012 {
+            tick(&mut g, t);
+        }
+        match retell(&mut g, &req, 2020) {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, Name::new("gate.meter_conflict"));
+            }
+            other => panic!("expected gate.meter_conflict refusal, got {other:?}"),
+        }
+        assert_eq!(f.launches(), 1);
+        assert_eq!(f.probe.fallback.load(SeqCst), 1);
+        assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 1);
+        assert_eq!(f.probe.ordinary.load(SeqCst), 0);
+        assert_eq!(f.meter(&g).stage, meter::Stage::Unknown);
+    }
+
+    // Part 4: Denied AND withdrawn prepare_named policy holds (no IntentRow / Attempt written)
+    // BOTH stop the walk and actively refuse any outer fallback call_port with gate.meter_conflict.
+    for (withdraw, use_fill_outcome) in [(false, false), (true, false), (false, true)] {
+        let (f, mut g) = Fixture::setup(true);
+        cap(&mut g, 5, 1800);
+        let arg = if use_fill_outcome {
+            b"check_fill_outcome_denied".to_vec()
+        } else {
+            b"fallback_on_refused".to_vec()
+        };
+        let req = request(&g, GENERATE, arg, 2000);
+        assert!(matches!(
+            g.call(req.clone(), at(2000)),
+            CallAnswer::Held { .. }
+        ));
+        let key = f.key();
+        assert!(
+            read_intent(&g.store_snapshot(), &key).unwrap().is_none(),
+            "prepare_named failure must leave no IntentRow"
+        );
+        let (held, _) =
+            call::read_held(&g.store_snapshot(), &core_gate::judge::held_of(key.call)).unwrap();
+        if withdraw {
+            let w = core_gate::core_body::part_b::checkin::WithdrawArgs {
+                ask: held.ask,
+                why: core_checkin::WithdrawReason::RunCancelled,
+            };
+            apply(
+                &mut g,
+                core_gate::core_body::part_b::checkin::WITHDRAW,
+                encode(&w),
+                2010,
+            );
+        } else {
+            let deny = core_gate::core_body::part_b::checkin::AnswerArgs {
+                ask: held.ask,
+                effect: held.effect,
+                reply: core_checkin::Reply::Deny,
+                proof: core_checkin::ProofKind::ConfirmByHand,
+            };
+            apply(&mut g, Name::new("checkin.answer"), encode(&deny), 2010);
+        }
+        for t in 2011..2020 {
+            tick(&mut g, t);
+        }
+        match retell(&mut g, &req, 2025) {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, Name::new("gate.meter_conflict"));
+            }
+            other => panic!(
+                "expected gate.meter_conflict after denied/withdrawn prepare_named hold, got {other:?}"
+            ),
+        }
+        assert_eq!(f.launches(), 0);
+        assert_eq!(f.probe.fallback.load(SeqCst), 1);
+        assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 1);
+        assert_eq!(f.probe.ordinary.load(SeqCst), 0);
+    }
+
+    // Part 5: fill_outcome observing Outcome::Unknown also stops fallback call_port with
+    // gate.meter_conflict.
+    {
+        let (f, mut g) = Fixture::setup(true);
+        cap(&mut g, 14, 1800);
+        let req = request(&g, GENERATE, b"check_fill_outcome_unknown".to_vec(), 2000);
+        assert!(matches!(
+            g.call(req.clone(), at(2000)),
+            CallAnswer::Held { .. }
+        ));
+        f.push(vec![
+            head(),
+            Event::Chunk(b"a".to_vec()),
+            Event::End(End::Unknown),
+        ]);
+        complete(&mut g, &req, 2001, b"unknown");
+        assert_eq!(f.launches(), 1);
+        assert_eq!(f.probe.fallback_conflicts.load(SeqCst), 1);
+        assert_eq!(f.probe.ordinary.load(SeqCst), 0);
+    }
 }
