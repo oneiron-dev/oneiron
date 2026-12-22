@@ -6320,12 +6320,14 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
+ "host-job-unit",
  "host-node",
  "postcard",
  "proofs-harness",
  "proofs-outside-service",
  "proofs-test-client",
  "serde",
+ "serde_json",
  "tempfile",
 ]
 

@@ -1,0 +1,906 @@
+//! A home served IN THIS PROCESS, and a company at work on it: a lead, a rival lead and a carrier with keys of
+//! their own, a room, a compute line, and a stand-in for the unit a detached job runs as. [`Served`] is a
+//! [`Home`] whose clock and host a test holds; [`Company`] stands on it:
+//!
+//! ```text
+//! let c = Company::open(host_home::linked::linked);
+//! c.limits(&[(None, 50), (Some(&c.team.lead), 50)]);
+//! let order = c.order(&c.team, "a job", 6_000);
+//! let key = c.running(&order);
+//! c.finish(key, 0, 2_500);
+//! ```
+//!
+//! No pack is named here but by the words of its verbs: a test hands its packs in ([`Linking`]). Values are the
+//! door's JSON, and every step is a call at a door.
+
+pub mod clock;
+pub mod table;
+
+use crate::output_of;
+use crate::program::{
+    Home, Made, Seat, fed, files_of, given, note, now_ms, read, said, text, wait_for, with, word,
+};
+use core_gate::meter::Reading;
+use core_gate::types::Times;
+use core_pack_api::ContentHash;
+use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
+use core_pack_api::base::hex;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::pack_holder;
+use core_pack_api::decls::schedule::Trigger;
+use core_pack_api::rows::scope::Moment;
+use host_job_unit::{Backend, Cause, End, Error, Observation, Plan};
+use host_node::detached::Dispatch;
+use host_node::door;
+use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
+use host_node::program::Linked;
+use host_node::{Host, Opening};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::ops::Deref;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::path::Path;
+use std::process::{Command, Output};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// The packs a test's program links, handed to this laboratory.
+pub type Linking = fn() -> Linked;
+
+/// An id of a test's own.
+pub fn id(label: &str) -> Id {
+    Id::of(Purpose::new("proofs.seats"), &[label.as_bytes()])
+}
+
+/// `seen` shows `wanted`: every field that is named has that value, at any depth; a list is the whole list.
+#[track_caller]
+pub fn shows(seen: &Value, wanted: Value) {
+    fn fits(seen: &Value, wanted: &Value) -> bool {
+        match (seen, wanted) {
+            (Value::Object(seen), Value::Object(wanted)) => wanted
+                .iter()
+                .all(|(name, value)| seen.get(name).is_some_and(|seen| fits(seen, value))),
+            (Value::Array(seen), Value::Array(wanted)) => {
+                seen.len() == wanted.len()
+                    && seen
+                        .iter()
+                        .zip(wanted)
+                        .all(|(seen, wanted)| fits(seen, wanted))
+            }
+            _ => seen == wanted,
+        }
+    }
+    assert!(fits(seen, &wanted), "{seen}\ndoes not show\n{wanted}");
+}
+
+/// [`shows`], its fields written as JSON: `shows!(seen, {"phase": "Running", "result": null})`.
+#[macro_export]
+macro_rules! shows {
+    ($seen:expr, $($wanted:tt)+) => {
+        $crate::seats::shows(&$seen, serde_json::json!($($wanted)+))
+    };
+}
+
+/// The word of a refused call: `refuses!(home.refused(&seat, verb, args) => "grant.missing_power")`.
+#[macro_export]
+macro_rules! refuses {
+    ($call:expr => $word:expr) => {
+        assert_eq!($call, $word)
+    };
+}
+
+/// The bytes of an id as a caller's key, the door's JSON.
+pub fn key_of(id: &Value) -> Value {
+    json!(read::<Id>(id).to_stored().to_vec())
+}
+
+/// The words a door's JSON writes a plain value in postcard with (`args_raw`).
+pub fn raw(value: &impl Serialize) -> String {
+    hex::encode(&postcard::to_allocvec(value).expect("plain data"))
+}
+
+/// A door of the test's own while `run` runs on it: `answer` gives each request's reply, or none, and the caller finds
+/// the path closed.
+pub fn at_a_door<T: Send>(
+    folder: &Path,
+    mut answer: impl FnMut(&Value) -> Option<Value>,
+    run: impl FnOnce(&Path) -> T + Send,
+) -> T {
+    let path = folder.join("between");
+    let _ = std::fs::remove_file(&path);
+    let listener = UnixListener::bind(&path).expect("a door of the test's own");
+    thread::scope(|scope| {
+        let caller = scope.spawn(|| {
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| run(&path)));
+            let _ = UnixStream::connect(&path);
+            result
+        });
+        for mut stream in listener.incoming().map(|stream| stream.expect("a caller")) {
+            let mut line = String::new();
+            let read = BufReader::new(&stream).read_line(&mut line);
+            if read.expect("a line") == 0 {
+                break;
+            }
+            let request = serde_json::from_str(&line).expect("a request");
+            if let Some(reply) = answer(&request) {
+                let _ = writeln!(stream, "{reply}");
+            }
+        }
+        caller
+            .join()
+            .expect("the caller")
+            .unwrap_or_else(|why| resume_unwind(why))
+    })
+}
+
+/// A [`Home`] served in this process: its clock stands still until a test moves it.
+pub struct Served {
+    home: Home,
+    linked: Linking,
+    change: Box<dyn Fn(&mut Opening)>,
+    serving: Option<JoinHandle<Host>>,
+    host: Option<Host>,
+}
+
+impl Deref for Served {
+    type Target = Home;
+    fn deref(&self) -> &Home {
+        &self.home
+    }
+}
+
+impl Drop for Served {
+    fn drop(&mut self) {
+        if let Some(serving) = self.serving.take() {
+            let _ = self.home.ask("stop", json!({}));
+            let _ = serving.join();
+        }
+    }
+}
+
+impl Served {
+    /// A new vault with these packs installed, a word each, served, its clock at the machine's own time.
+    pub fn with(linked: Linking, packs: &str) -> Served {
+        Served::changed(linked, packs, |_| ())
+    }
+
+    /// The same, each opening of the vault changed by `change` first: a port, a network, one more pack.
+    pub fn changed(
+        linked: Linking,
+        packs: &str,
+        change: impl Fn(&mut Opening) + 'static,
+    ) -> Served {
+        let packs: Vec<&str> = packs.split_whitespace().collect();
+        Served::on(Home::copied(&packs, &[]), linked, Box::new(change))
+    }
+
+    /// A home whose vault is made, served.
+    fn on(home: Home, linked: Linking, change: Box<dyn Fn(&mut Opening)>) -> Served {
+        home.machine.at(now_ms());
+        let mut served = Served {
+            home,
+            linked,
+            change,
+            serving: None,
+            host: None,
+        };
+        served.open();
+        served.home.status = served.ask("status", json!({}))["result"].take();
+        served
+    }
+
+    /// The opening this home is opened with.
+    pub fn opening(&self) -> Opening {
+        let (mut opening, packs) = (self.machine.opening(), (self.linked)());
+        opening.compiled = packs.compiled;
+        opening.bodies = packs.bodies;
+        opening.forms = packs.forms;
+        (self.change)(&mut opening);
+        opening
+    }
+
+    /// Opens the vault and serves it at both doors.
+    pub fn open(&mut self) {
+        self.host = Some(crate::open(self.opening()));
+        self.serve();
+    }
+
+    /// Serves the open host at both doors again.
+    pub fn serve(&mut self) {
+        let mut host = self.host.take().expect("an open host");
+        let (owner, seats) = (self.door.clone(), self.seats.clone());
+        let serving = thread::spawn(move || {
+            host.serve_with_seats(&owner, Some(&seats))
+                .expect("the doors are served");
+            host
+        });
+        wait_for("the doors", || {
+            assert!(!serving.is_finished(), "the host ended early");
+            (UnixStream::connect(&self.seats).is_ok() && UnixStream::connect(&self.door).is_ok())
+                .then_some(())
+        });
+        self.serving = Some(serving);
+    }
+
+    /// Stops the doors and hands out the host, still open.
+    pub fn stop(&mut self) -> &mut Host {
+        if let Some(serving) = self.serving.take() {
+            self.ask("stop", json!({}));
+            self.host = Some(serving.join().expect("the host ends well"));
+        }
+        self.host.as_mut().expect("an open host")
+    }
+
+    /// Stops the doors and closes the vault: the folders are free afterwards.
+    pub fn close(&mut self) {
+        self.stop();
+        self.host.take().expect("an open host").close();
+    }
+
+    pub fn reopen(&mut self) {
+        self.close();
+        self.open();
+    }
+
+    /// The clock 100 ms on, and one whole turn of the host with nobody at its door.
+    pub fn pass(&self) {
+        self.machine.later(100);
+        self.ask("status", json!({}));
+        thread::sleep(Duration::from_millis(55));
+    }
+
+    pub fn passes(&self, n: usize) {
+        (0..n).for_each(|_| self.pass());
+    }
+
+    /// Passes until `there` gives a value.
+    pub fn until<T>(&self, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
+        for _ in 0..200 {
+            if let Some(value) = there() {
+                return value;
+            }
+            self.pass();
+        }
+        panic!("no pass brought {what}")
+    }
+}
+
+impl Home {
+    /// The Owner sets a key at one place: the id of the act that is his signed revision.
+    pub fn set_at(&self, key: &str, place: impl Serialize, value: impl Serialize) -> Value {
+        let args = json!({"key": key, "place": place, "value": value});
+        self.owner_act(&self.place, "setting.set", args)["receipt"]["acts"][0].take()
+    }
+
+    /// This home's machine as a caller: its own signer, the key of `keys/`.
+    pub fn machine_seat(&self) -> Seat {
+        Seat {
+            id: self.status["machine"].clone(),
+            folder: self.machine.keys(),
+        }
+    }
+
+    /// A seat's call in the home's world that is done: its output and its receipt.
+    pub fn act(&self, seat: &Seat, verb: &str, args: Value) -> Value {
+        let mut answer = self.call_as(seat, &self.place, verb, args);
+        assert_eq!(answer["result"]["answer"], "done", "{verb}: {answer}");
+        answer["result"].take()
+    }
+
+    /// `oneiron hook <args>` of a seat in a room of the home's world, not yet run.
+    pub fn hook(&self, seat: &Seat, room: &Value, args: &[&str]) -> Command {
+        self.hook_at(seat, &self.place, room, args)
+    }
+
+    /// The same in a room of another place.
+    pub fn hook_at(&self, seat: &Seat, place: &Value, room: &Value, args: &[&str]) -> Command {
+        let mut command = self.program();
+        command.env(door::DOOR_VAR, &self.seats);
+        command.arg("--as").arg(&seat.folder).arg("hook").args(args);
+        command.args(["--place", &place.to_string(), "--room", text(room)]);
+        command
+    }
+
+    /// What `hook start` shows a seat in a session.
+    pub fn briefing(&self, seat: &Seat, room: &Value, session: &str, query: &str) -> String {
+        let args = ["start", "--session", session, "--query", query];
+        said(output_of(&mut self.hook(seat, room, &args)))
+    }
+
+    /// A request note of an agent's, for the handler of this kind: its id.
+    pub fn asks_for(&self, seat: &Seat, kind: &str, words: &str) -> Value {
+        let (title, tag) = (
+            format!("request {kind}: {words}"),
+            format!("request-{kind}"),
+        );
+        let note = note("observation", &title, words, &["request", &tag]);
+        let args = with(&note, json!({"source": "Generated"}));
+        self.by(seat, "notes.create", args)["note"].take()
+    }
+
+    /// The Owner's door's reply to a request as another door took it ([`at_a_door`]).
+    pub fn passes_on(&self, request: &Value) -> Value {
+        let mut reply = self.ask(text(&request["method"]), request["params"].clone());
+        reply["id"] = request["id"].clone();
+        reply
+    }
+
+    /// The word a seat's call in the home's world is refused with.
+    pub fn refused(&self, seat: &Seat, verb: &str, args: Value) -> String {
+        word(&self.call_as(seat, &self.place, verb, args)).to_owned()
+    }
+
+    /// Each call of the seat's, a list of `[verb, args, word]`, is refused with its word.
+    #[track_caller]
+    pub fn refused_each(&self, seat: &Seat, calls: Value) {
+        for call in calls.as_array().expect("a list of calls") {
+            let word = self.refused(seat, text(&call[0]), call[1].clone());
+            assert_eq!(word, text(&call[2]), "{call}");
+        }
+    }
+
+    /// The word the Owner's call in the home's world is refused with.
+    pub fn owner_refused(&self, verb: &str, args: Value) -> String {
+        let call = json!({"verb": verb, "args": args, "place": self.place});
+        word(&self.ask("call", call)).to_owned()
+    }
+
+    /// The seat is in the room, and reads all of it.
+    pub fn enters(&self, room: &Value, seat: &Seat) {
+        let args = json!({"room": room, "who": seat.id, "history": "Full", "role": null});
+        self.owner("scope.add_to_room", args);
+    }
+
+    /// The Owner tells the clock of leads "paused" or "resumed".
+    pub fn wakes(&self, state: &str) {
+        self.note("observation", state, state, &["wake-pause"]);
+    }
+
+    /// A task of the Owner's in `place`: its id.
+    pub fn task(&self, place: &Value, line: &str, to: Option<&Seat>, more: Value) -> Value {
+        let brief = json!({"objective": line, "intent": "", "limits": [], "read_first": [], "done_means": [], "ask_when": []});
+        let args = json!({"line": line, "role": "Task", "assignee": to.map(|seat| &seat.id), "brief": brief, "parent": null, "waits_on": [],
+            "due": null, "type_ref": null, "open_to_take": false, "watch": false, "origin": null, "written_from": []});
+        self.owner_at(place, "tasks.create", with(&args, more))["task"].take()
+    }
+
+    /// A model `fam/<name>-1` behind one offer `name` of a provider of its own, with an account the vault signs in to
+    /// or with none.
+    pub fn offers(&self, name: &str, paid: &str, account: bool) {
+        let (provider, model) = (format!("prov-{name}"), format!("fam/{name}-1"));
+        let login =
+            account.then(|| json!({"login": id(&format!("login {name}")), "account": id(name)}));
+        self.owner("model.provider.put", json!({"name": provider, "filler": "wire_chat", "locality": "ThirdParty", "host": format!("{name}.invalid"), "base_path": "/v1", "login": login, "codecs": {"Generate": "openai.chat"},
+            "requests_a_minute": 0, "cache": {"warm_secs": 0, "long_warm_secs": 0, "blocks": 0}, "prepaid": false, "sends_output_cap": false, "max_output_tokens": 0}));
+        self.owner("model.model.put", json!({"id": model, "kinds": ["Generate"], "takes_images": false, "takes_audio": false, "context_tokens": 32_768, "max_output_tokens": 4_096, "descriptions": [model, "", "", ""], "scores": [], "retires_at": null, "abilities": [],
+            "prices": {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "image": 0, "audio_in_second": 0, "audio_out_second": 0}}));
+        self.owner("model.offer.put", json!({"name": name, "model": model, "provider": provider, "wire_model": name, "kinds": ["Generate"], "paid": paid}));
+    }
+
+    /// The Owner's order of offers for hard work: his signed rule.
+    pub fn house_order(&self, offers: &[&str]) -> Value {
+        let list: Vec<Value> = offers.iter().map(|offer| json!({"Text": offer})).collect();
+        let hard = json!({"Map": {"build.hard": {"List": list}, "review.hard": {"List": list}}});
+        self.set_at("model.roles", "Vault", hard)
+    }
+
+    /// A team whose lead and carrier are the clock's `company`, in a room of their own; the pack of the jobs may read
+    /// their tasks.
+    pub fn team(&self, company: &str, maxima: Value) -> Team {
+        let lead = self.seat(&format!("lead-{company}"));
+        let carrier = self.seat(&format!("carrier-{company}"));
+        let room = self.room(&[&lead, &carrier]);
+        self.member(&lead);
+        let grant = self.grant_of(&lead, LEAD, maxima);
+        self.grant_of(&carrier, CARRIER, json!({}));
+        let jobs = json!(pack_holder(&Name::new("gpu")));
+        self.give(
+            jobs,
+            &["tasks.get", "tasks.brief", "memory.read", "model.offers"],
+        );
+        Team {
+            lead,
+            carrier,
+            room,
+            grant,
+        }
+    }
+
+    /// An ordinary Grant of these powers, a word each, that may draw on lines up to these maxima.
+    pub fn grant_of(&self, seat: &Seat, powers: &str, maxima: Value) -> String {
+        let powers: Vec<&str> = powers.split_whitespace().collect();
+        given(&self.owner_act(&self.place, "grant.give", json!({"holder": seat.holder(), "role": null, "powers": powers, "reach": {"At": self.place}, "kind": "Ordinary", "line_maxima": maxima, "widens": null})))
+    }
+
+    /// The ticket of a job: a task the Owner makes and the lead dispatches to the carrier, the lead's request note,
+    /// a workload pinned, and an order for this machine. `change` alters the pin and the order before they are used.
+    /// Nothing is authorized yet ([`Home::authorized`]).
+    pub fn ticket(
+        &self,
+        team: &Team,
+        label: &str,
+        cutoff_ms: u64,
+        change: impl FnOnce(&mut Value, &mut Value),
+    ) -> Value {
+        let task = self.task(&self.place, label, None, json!({}));
+        let gives = json!({"gives": [{"task": task, "to": team.carrier.id}]});
+        self.by(&team.lead, "tasks.dispatch", gives);
+        let given = self.dispatched(&team.lead, &task);
+        let ticket = id(label);
+        let words = format!("ticket:{}", ticket.to_hex());
+        let request = self.asks_for(&team.lead, "job", &words);
+        let (now, input) = (self.machine.now().max(now_ms()), file_hash(INPUT));
+        let spec = UnitSpec {
+            entry: ENTRY.into(),
+            pin: ContentHash::of(WORKER),
+            inputs: vec![(DATA.into(), ContentHash::of(INPUT))],
+            tasks: 16,
+            grace_ms: 1_000,
+        };
+        let mut pin = json!({"scope_form": UNIT, "spec": postcard::to_allocvec(&spec).expect("plain data"), "args": [ENTRY, DATA, hex::encode(&input), "local-unit", "1", "exact"],
+            "outputs": ["RESULT", "VERDICT", "COMPLETE"], "network": "none", "require": [], "retry_safe": false, "resumable": false,
+            "request": {"threads": 2, "memory_mib": 64, "disk_mib": 128, "devices": [], "tools": [], "whole_machine": false}});
+        let mut order = json!({"workload": null, "request": null, "cutoff_ms": cutoff_ms, "limits": {"machines": [self.status["machine"]], "devices": [], "caps": []},
+            "wishes": {"machine": null, "warm": [], "role": ""}, "class": "Normal", "wait": {"Until": now + cutoff_ms + 600_000}, "retry_on": [], "rent_from": null, "after": null, "output_to": request});
+        change(&mut pin, &mut order);
+        order["workload"] = self.by(&team.lead, "gpu.workload.pin", pin.clone())["workload"].take();
+        json!({"ticket": ticket, "assignment": given, "need": label, "prompt": format!("run {label}"), "difficulty": "Hard", "deliverable": pin["outputs"][0],
+            "target": {"place": self.place, "lead": team.lead.id, "carrier": team.carrier.id, "room": team.room, "request": request, "task": task, "dispatch": given["given"], "attempt": given["attempt"], "grant": team.grant},
+            "budget": cutoff_ms.div_ceil(1_000), "unit": "second", "deadline": now + cutoff_ms + 1_200_000, "entry": ENTRY, "inputs": [[DATA, input]],
+            "model": "local-unit", "revision": "1", "rule": "exact", "verdict_file": "VERDICT", "recipient": team.lead.id, "order": order})
+    }
+
+    /// How a task was dispatched, as the pack of the jobs reads it: the suffix a reader asks `tasks.get` for.
+    pub fn dispatched(&self, reader: &Seat, task: &Value) -> Value {
+        // The suffix's form is the pack's: it is named by the field of a [`Dispatch`] that has it.
+        type Form<T> = fn(Dispatch) -> T;
+        fn decoded<T: DeserializeOwned + Serialize>(_: Form<T>, bytes: &[u8]) -> Value {
+            json!(crate::decode::<Option<T>>(bytes).expect("the task is dispatched"))
+        }
+        let ask = json!({"verb": "tasks.get", "place": self.place, "args_raw": raw(&(read::<Id>(task), true))});
+        let answer = self.tell_as(reader, ask);
+        let bytes = hex::decode_vec(text(&answer["result"]["output_raw"])).expect("hex");
+        let (body, length) = bytes.split_last_chunk::<4>().expect("the suffix's length");
+        let from = body.len() - u32::from_le_bytes(*length) as usize;
+        decoded(|dispatch| dispatch.assignment, &body[from..])
+    }
+
+    /// The lead authorizes the ticket.
+    pub fn authorized(&self, team: &Team, ticket: &Value) {
+        let named = self.by(&team.lead, "gpu.order.authorize", ticket.clone());
+        assert_eq!(named, ticket["ticket"]);
+    }
+
+    /// The lead cancels an order nothing ran for, and this machine publishes that end: the kept result.
+    pub fn called_off(&self, team: &Team, order: &Value) -> Value {
+        let cancel = json!({"order": order, "why": "gpu.cancelled", "key": null});
+        self.by(&team.lead, "gpu.order.cancel", cancel);
+        let finish = json!({"order": order, "last": null, "verdict": "gpu.cancelled"});
+        self.by(&self.machine_seat(), "gpu.result.finish", finish)
+    }
+
+    /// The carrier places the order of an authorized ticket: its id.
+    pub fn placed(&self, team: &Team, ticket: &Value) -> Value {
+        self.by(&team.carrier, "gpu.order.place_bound", json!({"ticket": ticket["ticket"], "request": ticket["target"]["request"], "expected": ticket}))["order"].take()
+    }
+}
+
+/// The two seats a job goes between, their room, and the lead's Grant its tickets name.
+pub struct Team {
+    pub lead: Seat,
+    pub carrier: Seat,
+    pub room: Value,
+    pub grant: String,
+}
+
+/// What a lead of a [`Company`] may do beside a member's own work.
+pub const LEAD: &str = "\
+    memory.read model.offers tasks.get tasks.brief tasks.dispatch notes.create gpu.workload.pin \
+    gpu.order.authorize gpu.order.place gpu.order.read gpu.order.list gpu.order.by_key gpu.order.bound \
+    gpu.order.for_ticket gpu.order.cancel gpu.output.read gpu.order.status gpu.result.read gpu.report.page \
+    gpu.report.ack talk.turn.post talk.read.room talk.read.turn setting.read";
+
+/// What a carrier may do: nothing that authorizes, and nothing that pays.
+pub const CARRIER: &str = "\
+    memory.read tasks.get tasks.brief gpu.order.by_key gpu.order.place_bound gpu.result.delivery \
+    gpu.result.reconcile talk.turn.job_end talk.wake.read talk.wake.take talk.read.place_asks \
+    talk.turn.carry_answer";
+
+const ENTRY: &str = "bin/worker";
+const DATA: &str = "data/in.txt";
+const WORKER: &[u8] = b"#!/bin/sh\nexit 0\n";
+const INPUT: &[u8] = b"pinned input\n";
+
+/// A served home where jobs run: the packs of a build installed, a team and a rival team at one carrier, a compute
+/// line of 200 seconds, and the unit's stand-in behind the local scope. No limit is signed yet.
+pub struct Company {
+    pub home: Served,
+    pub team: Team,
+    /// Another lead in the same room, with the same powers under a Grant of their own.
+    pub rival: Team,
+    pub line: Value,
+    pub unit: Arc<Unit>,
+}
+
+impl Deref for Company {
+    type Target = Served;
+    fn deref(&self) -> &Served {
+        &self.home
+    }
+}
+
+impl Company {
+    /// The company, the Owner's rule naming the team's lead as the one the room's items go to.
+    pub fn open(linked: Linking) -> Company {
+        let company = Company::of_equals(linked);
+        company.carries(&company.team.room, &company.team.lead, &[]);
+        company
+    }
+
+    /// The company with no such rule: two leads alike. Made once in this process and copied for each test: the same
+    /// people, room and line, in folders of its own.
+    pub fn of_equals(linked: Linking) -> Company {
+        static MADE: OnceLock<(Made, Value)> = OnceLock::new();
+        let (files, facts) = MADE.get_or_init(|| Company::made(linked));
+        let mut home = Home::unmade(&[]);
+        home.put(files);
+        home.place = facts["place"].clone();
+        let seat = |label: &str| Seat {
+            id: facts[label].clone(),
+            folder: home.file(label),
+        };
+        let team = |label: &str| Team {
+            lead: seat(label),
+            carrier: seat("carrier-pine"),
+            room: facts["room"].clone(),
+            grant: text(&facts[format!("grant of {label}")]).to_owned(),
+        };
+        let (team, rival, unit) = (team("lead-pine"), team("rival"), Arc::new(Unit::default()));
+        let scope = LocalScope {
+            machine: read(&facts["machine"]),
+            place: read(&home.place),
+            room: read(&team.room),
+            lead: read(&team.lead.id),
+            mirror: home.file("mirror"),
+            state: home.file("state"),
+            scratch: home.file("scratch"),
+            account: "worker-acct".into(),
+            line: read(&facts["line"]),
+            unit: Name::new("second"),
+        };
+        let backend = unit.clone();
+        let change = move |opening: &mut Opening| {
+            local_scope::install(opening, scope.clone(), backend.clone()).expect("the local scope")
+        };
+        Company {
+            home: Served::on(home, linked, Box::new(change)),
+            team,
+            rival,
+            line: facts["line"].clone(),
+            unit,
+        }
+    }
+
+    /// The files of a company, and the ids of what is in it.
+    fn made(linked: Linking) -> (Made, Value) {
+        let mut home = Served::with(
+            linked,
+            "talk notes tasks model wire_chat budget linux-scope gpu",
+        );
+        home.never_ask();
+        let line = home.owner("line.open", json!({"payer": home.first_person(), "unit": {"class": "ComputeSeconds", "name": "second"}, "place": home.place, "issuer": null}));
+        let maxima = json!({(text(&line)): 200});
+        let team = home.team("pine", maxima.clone());
+        let rival = home.seat("rival");
+        home.member(&rival);
+        home.enters(&team.room, &rival);
+        let grant = home.grant_of(&rival, LEAD, maxima);
+        let machine = json!({"Machine": home.status["machine"]});
+        let own = [
+            "gpu.result.observe",
+            "gpu.result.finish",
+            "gpu.report.intake",
+        ];
+        home.give(
+            json!({"kind": "Machine", "id": home.status["machine"]}),
+            &own,
+        );
+        let (period_ms, first) = (50, None);
+        let often = Trigger::Every { period_ms, first }.to_value();
+        home.set("gpu.loop.place_every", json!(often));
+        home.set("gpu.loop.serve_every", json!(often));
+        home.set_at("line.cap", json!({"Item": line}), json!({"Int": 200}));
+        let filler = json!({"Text": "linux-scope"});
+        home.set_at("gpu.scope.filled_by", &machine, filler);
+        home.set_at("gpu.machine.execution", &machine, json!({"Name": "on"}));
+        home.offers("alpha", "Plan", true);
+        home.house_order(&["alpha"]);
+        home.wake_limits(1, 60);
+        home.wakes("resumed");
+        let facts = json!({"place": home.place, "machine": home.status["machine"], "line": line, "room": team.room, "lead-pine": team.lead.id, "carrier-pine": team.carrier.id, "rival": rival.id, "grant of lead-pine": team.grant, "grant of rival": grant});
+        home.close();
+        let mut files = files_of(home.machine.folder(), home.machine.folder());
+        for (name, bytes) in [("mirror/bin/worker", WORKER), ("mirror/data/in.txt", INPUT)] {
+            files.push((name.into(), 0o600, bytes.to_vec()));
+        }
+        // An empty file makes each folder of the scope's.
+        files.extend(["state", "scratch"].map(|name| (format!("{name}/made"), 0o600, vec![])));
+        (files, facts)
+    }
+
+    /// The Owner's switch of this machine, "on" or "off", and the passes until the machine's own offer says so.
+    pub fn execution(&self, state: &str) {
+        let machine = json!({"Machine": self.status["machine"]});
+        self.set_at("gpu.machine.execution", machine, json!({"Name": state}));
+        self.passes(2);
+    }
+
+    /// The Owner's cap of the compute line.
+    pub fn cap(&self, seconds: u64) {
+        let cap = json!({"Int": seconds});
+        self.set_at("line.cap", json!({"Item": self.line}), cap);
+    }
+
+    /// The words of `oneiron job authorize` for a job whose offer is still to be chosen: a ticket without what the
+    /// choice fills in. `product` is what the worker hands in: "Result", "Review" or "Ideas".
+    pub fn dispatch(&self, team: &Team, label: &str, product: &str, more: Value) -> Value {
+        let mut ticket = self.ticket(team, label, 8_000, |pin, _| {
+            pin["outputs"][0] = json!(product.to_uppercase());
+            pin["args"] = json!(pin["args"].as_array().expect("its words")[..3]);
+        });
+        let chosen = "deliverable budget model revision rule verdict_file recipient";
+        let fields = ticket.as_object_mut().expect("a ticket");
+        chosen
+            .split(' ')
+            .for_each(|field| drop(fields.remove(field)));
+        let own = json!({"role": "build", "effort": "high", "offer": null, "product": product});
+        with(&with(&ticket, own), more)
+    }
+
+    /// `oneiron job authorize` of the team's lead in `place`, with these words on its input.
+    pub fn authorize(&self, team: &Team, place: &Value, words: &str) -> Output {
+        let mut command = self.program();
+        command.env(door::DOOR_VAR, &self.seats);
+        command.arg("--as").arg(&team.lead.folder);
+        command.args([
+            "job",
+            "authorize",
+            "--args-stdin",
+            "--place",
+            &place.to_string(),
+        ]);
+        fed(&mut command, words.as_bytes())
+    }
+
+    /// The authorized ticket of a dispatch.
+    pub fn chosen(&self, team: &Team, dispatch: &Value) -> Value {
+        let ticket = said(self.authorize(team, &self.place, &dispatch.to_string()));
+        serde_json::from_str(&ticket).expect("a ticket")
+    }
+
+    /// A detached job of the team's, chosen, authorized and placed: its ticket and its order.
+    pub fn detached(&self, team: &Team, label: &str) -> (Value, Value) {
+        let ticket = self.chosen(team, &self.dispatch(team, label, "Result", json!({})));
+        let order = self.placed(team, &ticket);
+        (ticket, order)
+    }
+
+    /// One limit of the Owner's on the compute line: for the whole place, or one person.
+    pub fn limit(&self, person: Option<&Seat>, cap: u64) -> Value {
+        json!({"scope": {"line": {"provider": "linux-scope", "payer": self.first_person(), "class": "ComputeSeconds", "unit": "second"}, "place": self.place, "account": null,
+                "person": person.map(|seat| &seat.id), "tree": null, "project": null, "purpose": null},
+            "aliases": [], "owner": self.first_person(), "kind": "Authority", "from": 0, "until": u64::MAX / 2, "zone": "UTC", "windows": [], "cap": cap, "max_price": null, "slots": null, "permission": id("permission")})
+    }
+
+    /// The Owner signs limits as the first revision of the document `source`.
+    pub fn sign(&self, source: &str, limits: Vec<Value>) {
+        self.owner("budget.limits.change", json!({"source": source, "place": self.place, "revision": 1, "replaces": null, "words": "The limits of the unit.", "spoken_at": self.machine.now(), "limits": limits}));
+    }
+
+    /// The Owner signs plain caps: the place's, and each named person's.
+    pub fn limits(&self, caps: &[(Option<&Seat>, u64)]) {
+        let limits = caps.iter().map(|(person, cap)| self.limit(*person, *cap));
+        self.sign("caps", limits.collect());
+    }
+
+    /// Caps nobody reaches.
+    pub fn ample(&self) {
+        let [lead, rival] = [&self.team, &self.rival].map(|team| Some(&team.lead));
+        self.limits(&[(None, 200), (lead, 200), (rival, 200)]);
+    }
+
+    /// A job of the team's, authorized and placed: the order's id.
+    pub fn order(&self, team: &Team, label: &str, cutoff_ms: u64) -> Value {
+        self.order_of(team, &self.ticket(team, label, cutoff_ms, |_, _| ()))
+    }
+
+    pub fn order_of(&self, team: &Team, ticket: &Value) -> Value {
+        self.authorized(team, ticket);
+        self.placed(team, ticket)
+    }
+
+    /// The order as the Owner reads it.
+    pub fn read(&self, order: &Value) -> Value {
+        self.owner("gpu.order.read", json!({"order": order}))
+    }
+
+    /// The order's newest attempt, when it is in this phase: its key.
+    pub fn attempt(&self, order: &Value, phase: &str) -> Option<Id> {
+        let attempts = self.read(order)["attempts"].take();
+        let newest = &attempts.as_array()?.last()?[1];
+        (newest["phase"] == phase).then(|| read(&newest["key"]))
+    }
+
+    /// Passes until the order's newest attempt is in this phase: its key.
+    pub fn reach(&self, order: &Value, phase: &str) -> Id {
+        self.until(&format!("the phase {phase}"), || self.attempt(order, phase))
+    }
+
+    pub fn running(&self, order: &Value) -> Id {
+        self.reach(order, "Running")
+    }
+
+    /// The attempt's unit ends by itself, `ran_ms` after its start; the clock stands just past it.
+    pub fn finish(&self, attempt: Id, exit: i32, ran_ms: u64) {
+        self.ended(attempt, Cause::Exited, Some(exit), ran_ms);
+    }
+
+    pub fn ended(&self, attempt: Id, cause: Cause, exit: Option<i32>, ran_ms: u64) {
+        let empty = self.unit.end(attempt, cause, exit, ran_ms);
+        self.machine.at(self.machine.now().max(empty + 100));
+    }
+
+    /// The worker's files: the ticket's product, its verdict, and the word that it is complete.
+    pub fn hands_in(&self, attempt: Id, ticket: &Value, words: &str, verdict: &str) {
+        let folder = self.file("scratch").join(attempt.to_hex());
+        let name = text(&ticket["deliverable"]);
+        let product = format!("{}{}", &name[..1], name[1..].to_lowercase());
+        let digest = file_hash(words.as_bytes());
+        let complete = json!({"ticket": ticket["ticket"], "product": product, "digest": digest, "reported_model": "fam/alpha-1@rev"}).to_string();
+        for (name, words) in [(name, words), ("VERDICT", verdict), ("COMPLETE", &complete)] {
+            std::fs::write(folder.join(name), words).expect("an output");
+        }
+    }
+
+    /// Passes until the order's result is kept: `gpu.result.read` as the team's lead sees it.
+    pub fn result(&self, order: &Value) -> Value {
+        self.until("the result", || {
+            let seen = self.by(&self.team.lead, "gpu.result.read", json!({"order": order}));
+            (!seen["result"].is_null() && !seen["report"].is_null()).then_some(seen)
+        })
+    }
+
+    /// A job run from its order to its kept result, the worker's files in place: the result.
+    pub fn done(&self, ticket: &Value, order: &Value, words: &str, verdict: &str) -> Value {
+        let attempt = self.running(order);
+        self.hands_in(attempt, ticket, words, verdict);
+        self.finish(attempt, 0, 1_100);
+        self.result(order)
+    }
+
+    /// The Gate's own reading of an attempt's hold; the doors are shut for it and served again.
+    pub fn metered(&mut self, attempt: Id) -> Option<Reading> {
+        let recording = Moment(self.machine.now());
+        let now = Times {
+            recording,
+            authority: recording,
+        };
+        let reading = self.home.stop().gate().read_metered(attempt, now);
+        self.home.serve();
+        reading.expect("the reading")
+    }
+
+    /// What is held and what is spent of the compute line.
+    pub fn line(&self) -> (u64, u64) {
+        let seen = self.owner("line.read", json!({"line": self.line}));
+        (read(&seen["held"]), read(&seen["spent"]))
+    }
+}
+
+pub(crate) fn private(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+        .expect("a private folder");
+}
+
+/// The stand-in for the machine's service manager: it starts nothing, keeps what it was asked, and shows each unit
+/// as a test says ([`Unit::end`], [`Unit::show`]); live when nothing was said.
+#[derive(Default)]
+pub struct Unit(Mutex<Units>);
+
+#[derive(Default)]
+struct Units {
+    plans: Vec<Plan>,
+    stops: Vec<Id>,
+    seen: BTreeMap<Id, Observation>,
+    /// The answer of the next launch is lost.
+    lost: bool,
+}
+
+impl Unit {
+    fn units(&self) -> MutexGuard<'_, Units> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Every launch, in order.
+    pub fn launches(&self) -> Vec<Plan> {
+        self.units().plans.clone()
+    }
+
+    /// How often this attempt was asked to stop.
+    pub fn stops(&self, attempt: Id) -> usize {
+        let stops = &self.units().stops;
+        stops.iter().filter(|key| **key == attempt).count()
+    }
+
+    pub fn show(&self, attempt: Id, seen: Observation) {
+        self.units().seen.insert(attempt, seen);
+    }
+
+    /// The attempt's tree is empty `ran_ms` after its start: that moment.
+    pub fn end(&self, attempt: Id, cause: Cause, exit: Option<i32>, ran_ms: u64) -> u64 {
+        let mut units = self.units();
+        let of_it = |plan: &&Plan| plan.request.key == attempt;
+        let plan = units
+            .plans
+            .iter()
+            .rfind(of_it)
+            .expect("the unit was launched");
+        let (key, unit, start) = (attempt, plan.unit.clone(), plan.start);
+        let empty = Moment(start.0 + ran_ms);
+        let release = id(&format!("{} is empty at {}", attempt.to_hex(), empty.0));
+        let end = End {
+            key,
+            unit,
+            start,
+            empty,
+            cause,
+            exit,
+            release,
+        };
+        units.seen.insert(attempt, Observation::Empty(end));
+        empty.0
+    }
+
+    /// The answer of the next launch is lost, and nothing can be said of its unit until a test shows it.
+    pub fn loses_the_next_answer(&self) {
+        self.units().lost = true;
+    }
+}
+
+impl Backend for Unit {
+    fn isolate(&self, _: &Plan) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn arm(&self, _: &Plan, _: &Path) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn exec(&self, plan: &Plan) -> Result<(), Error> {
+        let key = plan.request.key;
+        let mut units = self.units();
+        units.plans.push(plan.clone());
+        if std::mem::take(&mut units.lost) {
+            units.seen.insert(key, Observation::Unknown);
+            return Err(Error::Unknown);
+        }
+        units.seen.entry(key).or_insert(Observation::Live);
+        Ok(())
+    }
+
+    fn observe(&self, plan: &Plan) -> Result<Observation, Error> {
+        let seen = self.units().seen.get(&plan.request.key).cloned();
+        Ok(seen.unwrap_or(Observation::Live))
+    }
+
+    fn stop(&self, plan: &Plan) -> Result<(), Error> {
+        self.units().stops.push(plan.request.key);
+        Ok(())
+    }
+}

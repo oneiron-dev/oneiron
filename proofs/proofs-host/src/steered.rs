@@ -1,0 +1,142 @@
+//! A pack's own body with one step of a test's in front of it: for a race between two calls that read the same state,
+//! for a row that no verb of this build writes, and for a view that is watched.
+//!
+//! ```text
+//! let steps = Steps::default();
+//! let build = Build::default().with_pack(declaration(), Steered::new(body(), steps.clone()));
+//! let kept = steps.keep_aside(verbs::TAKE);      // the next take is read and refused, uncommitted
+//! ```
+//!
+//! The Gate judges what a step answers as it judges every answer of the pack's: a step can NOT write a row of another
+//! pack, nor commit over a row its own call did not read.
+
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::View;
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, TestRun};
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// The word a call that is kept aside is refused with.
+pub const KEPT_ASIDE: Name = Name::new("proofs.kept_aside");
+
+/// One call of the body, as the Gate makes it.
+pub struct SteeredCall<'a> {
+    pub cx: &'a ActContext,
+    pub view: &'a dyn View,
+    pub core: &'a dyn CoreCalls,
+    name: &'a Name,
+    input: &'a [u8],
+    body: &'a dyn CompiledBody,
+}
+
+impl SteeredCall<'_> {
+    /// What the pack's own body answers.
+    pub fn answer(&self) -> Result<Answer, Refusal> {
+        self.answer_over(self.view)
+    }
+
+    /// The same, when it reads `view`.
+    pub fn answer_over(&self, view: &dyn View) -> Result<Answer, Refusal> {
+        self.body.call(self.name, self.cx, view, self.input, self.core)
+    }
+}
+
+type Step = Box<dyn FnOnce(SteeredCall<'_>) -> Result<Answer, Refusal> + Send>;
+
+/// The step that waits for the next call of a verb: one at a time.
+#[derive(Clone, Default)]
+pub struct Steps(Arc<Mutex<Option<(Name, Step)>>>);
+
+impl Steps {
+    /// The next call of `verb` is answered by `step` instead of the body alone.
+    pub fn next(&self, verb: Name, step: impl FnOnce(SteeredCall<'_>) -> Result<Answer, Refusal> + Send + 'static) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((verb, Box::new(step)));
+    }
+
+    /// The next call of `verb` is read now and kept aside, uncommitted: it is refused with [`KEPT_ASIDE`], and
+    /// [`Aside::commit`] commits it later as it was read.
+    pub fn keep_aside(&self, verb: Name) -> Aside {
+        let kept = Aside { answer: Arc::default(), verb: verb.clone(), steps: self.clone() };
+        let keep = kept.answer.clone();
+        self.next(verb, move |call| {
+            *keep.lock().unwrap_or_else(PoisonError::into_inner) = Some(call.answer()?);
+            Err(Refusal::new(KEPT_ASIDE, "this call is kept aside"))
+        });
+        kept
+    }
+}
+
+/// A call kept aside by [`Steps::keep_aside`].
+pub struct Aside {
+    answer: Arc<Mutex<Option<Answer>>>,
+    verb: Name,
+    steps: Steps,
+}
+
+impl Aside {
+    /// The next call of the same verb commits what was read when this one was kept.
+    pub fn commit(self) {
+        let answer = self.answer.lock().unwrap_or_else(PoisonError::into_inner).take().expect("a call was kept aside");
+        self.steps.next(self.verb, move |call| {
+            // The Gate holds a commit to what its own call read.
+            let _ = call.answer();
+            Ok(answer)
+        });
+    }
+}
+
+/// A pack's body that takes its [`Steps`] first.
+pub struct Steered {
+    pin: Pin,
+    body: Box<dyn CompiledBody + Send + Sync>,
+    steps: Steps,
+}
+
+impl Steered {
+    pub fn new(body: impl CompiledBody + Send + Sync + 'static, steps: Steps) -> Steered {
+        Steered::pinned(body.pin(), body, steps)
+    }
+
+    /// The body under the pin of another declaration: an earlier version of the pack.
+    pub fn pinned(pin: Pin, body: impl CompiledBody + Send + Sync + 'static, steps: Steps) -> Steered {
+        Steered { pin, body: Box::new(body), steps }
+    }
+}
+
+impl CompiledBody for Steered {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let step = self.steps.0.lock().unwrap_or_else(PoisonError::into_inner).take_if(|(verb, _)| verb == name);
+        let call = SteeredCall { cx, view, core, name, input, body: &*self.body };
+        match step {
+            Some((_, step)) => step(call),
+            None => call.answer(),
+        }
+    }
+
+    fn before_wait(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<(), Refusal> {
+        self.body.before_wait(name, cx, view, input, core)
+    }
+
+    fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        self.body.hook(hook, cx, view, point)
+    }
+
+    fn budget_progress(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+        self.body.budget_progress(hook, cx, view, point)
+    }
+
+    fn test_run(&self) -> TestRun {
+        self.body.test_run()
+    }
+
+    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        self.body.read_look_up(operation, answer)
+    }
+
+    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+        self.body.reads_input(verb, input)
+    }
+}

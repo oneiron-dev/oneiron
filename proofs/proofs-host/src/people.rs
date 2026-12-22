@@ -3,6 +3,7 @@
 
 use crate::{Vault, decode, done};
 use core_gate::call::HandedValue;
+use core_gate::core_body::part_b::grant::MAKE_OWNER;
 use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_grant::Reach;
@@ -36,6 +37,14 @@ impl Vault {
     /// it writes is written as a model's output.
     pub fn let_in_agent(&mut self, label: &str, member_at: Option<Place>) -> LetIn {
         self.let_in_of_kind(PersonKind::Agent, label, member_at)
+    }
+
+    /// [`Vault::let_in`] for a second Owner.
+    pub fn let_in_owner(&mut self, label: &str) -> LetIn {
+        let second = self.let_in(label, None);
+        let made = self.owner_answer(MAKE_OWNER, &Holder::person(second.person), core_vault::log::log_place());
+        self.done_or_confirmed(made, &MAKE_OWNER);
+        second
     }
 
     fn let_in_of_kind(&mut self, kind: PersonKind, label: &str, member_at: Option<Place>) -> LetIn {

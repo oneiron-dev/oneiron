@@ -30,10 +30,10 @@ pub struct Called {
     pub refused: Option<String>,
 }
 
-/// The pack's body: it keeps the name of the verb it calls.
+/// The pack's body: it keeps the name of the verb it calls, or is told it in the call ([`calling_any`]).
 pub struct CallingPack {
     declaration: Declaration,
-    calls: Name,
+    calls: Option<Name>,
 }
 
 /// The declaration and the body of a pack that calls `verb`: hand both to `Build::with_pack`, and the
@@ -46,7 +46,20 @@ pub fn calling(verb: Name) -> (Declaration, CallingPack) {
     d.verbs = vec![VerbDecl::write(CALL, Name::new("caller.args"), Name::new("caller.called"), Name::new("checkin.class.reversible_work"), Undo::Unstated, &[EFFECT_CALLED_ROWS])];
     d.jobs = vec![JobDecl::new(CALL, When::Every { period_ms: EVERY_MS }).on_the_home_machine().may_be_taken_again()];
     d.grant_asked = GrantAsked { powers: [CALL, verb.clone()].into_iter().collect() };
-    (d.clone(), CallingPack { declaration: d, calls: verb })
+    (d.clone(), CallingPack { declaration: d, calls: Some(verb) })
+}
+
+/// The same pack for any verb of `verbs`, named with its frame in each call ([`args_for`]). It has no job.
+pub fn calling_any(verbs: impl IntoIterator<Item = Name>) -> (Declaration, CallingPack) {
+    let (mut d, _) = calling(CALL);
+    d.jobs.clear();
+    d.grant_asked.powers.extend(verbs);
+    (d.clone(), CallingPack { declaration: d, calls: None })
+}
+
+/// The arguments of [`CALL`] that make a pack of [`calling_any`] call `verb` with `frame`.
+pub fn args_for(verb: &Name, frame: &ActInput) -> Vec<u8> {
+    postcard::to_allocvec(&(verb, frame.encode())).expect("plain data")
 }
 
 impl CompiledBody for CallingPack {
@@ -58,12 +71,16 @@ impl CompiledBody for CallingPack {
     /// inner act that waits makes this act wait on it.
     fn call(&self, _name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args = postcard::from_bytes::<ActInput>(input).map(|frame| frame.args).unwrap_or_default();
-        let called = match core.call_verb(&self.calls, &ActInput { args, ..ActInput::default() }.encode()) {
-            InnerCall::Done(output) => Called { verb: self.calls.clone(), done: Some(output), refused: None },
-            InnerCall::Refused(refusal) => Called { verb: self.calls.clone(), done: None, refused: Some(refusal.word.as_str().to_string()) },
+        let (verb, frame) = match &self.calls {
+            Some(verb) => (verb.clone(), ActInput { args, ..ActInput::default() }.encode()),
+            None => postcard::from_bytes(&args).expect("the arguments of args_for"),
+        };
+        let called = match core.call_verb(&verb, &frame) {
+            InnerCall::Done(output) => Called { verb, done: Some(output), refused: None },
+            InnerCall::Refused(refusal) => Called { verb, done: None, refused: Some(refusal.word.as_str().to_string()) },
             InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
             // Done, and its answer is not at hand: this stand-in records no bytes, as it did before the contract told the two apart.
-            InnerCall::DoneNotAtHand(_) => Called { verb: self.calls.clone(), done: Some(Vec::new()), refused: None },
+            InnerCall::DoneNotAtHand(_) => Called { verb, done: Some(Vec::new()), refused: None },
         };
         let key = RowKey::new(TABLE_CALLED, cx.at.0.to_be_bytes().to_vec());
         let batch = Batch::new().put(Draft::of(key, KIND_CALLED, cx.place, &called));

@@ -10,7 +10,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_people::{PersonId, Presented};
 use core_project::moves::{NewCard, birth_of, root_id};
-use core_project::{CardId, ProjectId, Revision, SignedRevision, Slice};
+use core_project::{CardId, ProjectId, Revision, Seats, SignedRevision, Slice};
 use core_secret::KeyHandle;
 use std::sync::PoisonError;
 
@@ -83,6 +83,24 @@ impl Vault {
     /// Add a member to the project's current roster, without changing their Grants.
     /// As in `start_project`, the Owner signs on the vault's first machine.
     pub fn seat_on_project(&mut self, place: Place, member: PersonId) {
+        self.revise_seats(place, |seats| {
+            // Signed seats are in id order, with each member listed once.
+            if let Err(index) = seats.members.binary_search(&member) {
+                seats.members.insert(index, member);
+            }
+        });
+    }
+
+    /// The project's members and its lead are these from now on; the board and every Grant stay.
+    pub fn set_project_seats(&mut self, place: Place, members: &[PersonId], lead: Option<PersonId>) {
+        self.revise_seats(place, |seats| {
+            seats.members = members.to_vec();
+            seats.members.sort();
+            seats.lead = lead;
+        });
+    }
+
+    fn revise_seats(&mut self, place: Place, change: impl FnOnce(&mut Seats)) {
         assert!(
             !self.joining && !self.hosted,
             "the Owner's key is kept on the vault's first machine"
@@ -92,11 +110,11 @@ impl Vault {
         };
         let mut revision: Revision =
             self.owner(project_verbs::DRAFT_REVISION, &ProjectId(id), place);
-        // Signed seats are in id order, with each member listed once.
-        let Err(index) = revision.seats.members.binary_search(&member) else {
+        let before = revision.seats.clone();
+        change(&mut revision.seats);
+        if revision.seats == before {
             return;
-        };
-        revision.seats.members.insert(index, member);
+        }
 
         let owner = self.owner_person();
         let keys = self.host().gate().speaking_keys();

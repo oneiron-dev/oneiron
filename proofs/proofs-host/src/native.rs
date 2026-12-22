@@ -1,0 +1,520 @@
+//! The house of a resident lead: a vault served by the program ([`Home`]), the lead P with its folder `NEW` and the kit
+//! in it, the carrier P that wakes it, and another company Q beside them. What runs for the lead is a stand-in harness
+//! ([`House::harness`]) that calls the kit's own MCP server; the clock's journal is read as the clock writes it
+//! ([`House::events`]).
+//!
+//! ```text
+//! let Some(house) = in_a_house(module_path!(), "native_wake", &[]) else { return };
+//! house.limits(1, 20, 60);
+//! house.control("resumed");
+//! house.timer(1, &[]);
+//! ```
+//!
+//! The seats and their records are what `tools/m3` leaves of a company, but for its place: the clock serves a whole
+//! world, and the tools give a company a project.
+
+use crate::output_of;
+use crate::program::{Home, Seat, output, program, script, wait_for, with};
+use core_gate::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
+use core_pack_api::base::hex;
+use core_pack_api::rows::scope::Moment;
+use host_node::door;
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+/// What the carrier may do: the powers of `tools/m3/carrier.sh`.
+const CARRIES: [&str; 3] = ["talk.wake.read", "talk.wake.take", "talk.turn.job_end"];
+
+/// The stand-in harness. It reads `plan` beside itself (`{"mode", "nonce", "answer"}`), writes to `trace` what it was
+/// started with, writes a note titled with the nonce through the kit's MCP server, and says the answer. In the mode
+/// `hold` it waits for the file `finish` first; in the mode `tree` it and a program that left its session hear TERM
+/// and stay.
+const HARNESS: &str = r#"#!/usr/bin/python3 -I
+import json, os, pathlib, signal, subprocess, sys, time
+root = pathlib.Path(__file__).parent
+plan = json.loads((root/'plan').read_text())
+def trace(event, **details):
+    row = dict(event=event, at=time.monotonic_ns()//1000000, pid=os.readlink('/proc/self'), nonce=plan['nonce'], **details)
+    with open(root/'trace', 'ab', buffering=0) as f:
+        f.write((json.dumps(row)+'\n').encode())
+trace('start', cwd=os.getcwd(), argv=sys.argv[1:], stdin=sys.stdin.read(), env=dict(os.environ), session=os.environ['ONEIRON_SESSION'])
+server = json.loads(pathlib.Path('.mcp.json').read_text())['mcpServers']['oneiron']
+p = subprocess.Popen([server['command']] + server['args'], env={**os.environ, **server['env']},
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def rpc(method, params, i=None):
+    print(json.dumps(dict(jsonrpc='2.0', method=method, params=params, **({'id': i} if i else {}))), file=p.stdin, flush=True)
+    if i: return json.loads(p.stdout.readline())['result']
+rpc('initialize', dict(protocolVersion='2025-06-18', capabilities={}, clientInfo=dict(name='stand-in', version='1')), 1)
+rpc('notifications/initialized', {})
+note = dict(kind='decision', title=plan['nonce'], text='from the harness', tags=['audit'], about=[], source='Observed',
+            overrides=dict(extraction=None, level=None, retention=None, archive_after_days=None), written_from=[], origin=None)
+result = rpc('tools/call', dict(name='notes_create', arguments=dict(args=note)), 2)
+assert not result.get('isError'), result
+body = json.loads(result['content'][0]['text'])
+p.stdin.close()
+assert p.wait() == 0
+trace('mcp', actor=body['receipt']['actor']['id'], note=body['output']['note'])
+if plan['mode'] == 'tree':
+    signal.signal(signal.SIGTERM, lambda sig, frame: trace('term'))
+    if not os.fork():
+        os.setsid()
+        trace('detached')
+    while True: signal.pause()
+while plan['mode'] == 'hold' and not (root/'finish').exists(): time.sleep(.01)
+print(plan['answer'], flush=True)
+trace('exit')
+"#;
+
+/// One company of the house: its lead, its room and its place.
+pub struct Company {
+    pub lead: Seat,
+    pub room: Value,
+    pub place: Value,
+}
+
+/// A house with its vault open.
+pub struct House {
+    pub vault: Home,
+    pub p: Company,
+    pub q: Company,
+    pub carrier: Seat,
+    /// The HOME of the clocks and turns.
+    home: PathBuf,
+}
+
+/// Runs the test `test` of the module `module` in a process of its own with this environment, whose HOME is a house's:
+/// the clock and the turn read HOME from their process. In that process it gives the house; in the one that started
+/// it, `None` once the test passed there.
+pub fn in_a_house(module: &str, test: &str, env: &[(&str, &str)]) -> Option<House> {
+    const HERE: &str = "PROOFS_HOUSE";
+    if std::env::var_os(HERE).is_some() {
+        return Some(House::with_home(
+            std::env::var_os("HOME").map(PathBuf::from),
+        ));
+    }
+    let home = tempfile::tempdir().expect("a home folder");
+    let name = module
+        .split_once("::")
+        .map_or(test.to_string(), |(_, path)| format!("{path}::{test}"));
+    let mut again = Command::new(std::env::current_exe().expect("a test knows its program"));
+    again
+        .args(["--exact", &name, "--nocapture"])
+        .envs(env.iter().copied())
+        .env(HERE, "1")
+        .env("HOME", home.path());
+    let ran = again.output().expect("the test starts again");
+    let said = String::from_utf8_lossy(&ran.stdout);
+    assert!(
+        ran.status.success() && said.contains("1 passed"),
+        "{said}{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    None
+}
+
+/// A file only its owner reads: how the clock wants its profile.
+pub fn protected(path: &Path, text: &str) {
+    fs::write(path, text).expect("a file is written");
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600)).expect("its mode is set");
+}
+
+/// The rows of a file of JSON lines; none when it is not there yet.
+pub fn json_lines(path: &Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("a row is JSON"))
+        .collect()
+}
+
+/// The arguments of `notes.create` for a note of the kind `plan`.
+pub fn plan_note(title: &str, text: &str, tags: &[&str]) -> Value {
+    json!({"kind": "plan", "title": title, "tags": tags, "about": [], "text": text, "source": "Observed",
+        "overrides": {"extraction": null, "level": null, "retention": null, "archive_after_days": null}, "written_from": [], "origin": null})
+}
+
+impl House {
+    /// A new house with a HOME of its own for its clocks. A test that calls the clock or the turn in its own process
+    /// begins with [`in_a_house`] instead.
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> House {
+        House::with_home(None)
+    }
+
+    fn with_home(home: Option<PathBuf>) -> House {
+        let vault = Home::with(&["notes", "talk"]);
+        vault.never_ask();
+        for kind in ["plan", "decision"] {
+            let of = json!({"kind": kind, "name": kind, "extraction": "allowed", "level": "vault", "retention": "durable", "archive_after_days": null});
+            vault.owner("notes.kind.register", of);
+        }
+        let home = home.unwrap_or_else(|| vault.file("home"));
+        fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).expect("the home is private");
+        let carrier = vault.seat("carrier-P");
+        let company = |name: &str, place: Value| {
+            let lead = vault.seat(&format!("lead-{name}"));
+            vault.member_at(&lead, &place);
+            let room = vault.owner_at(&place, "scope.make_room", Value::Null);
+            for seat in [&lead, &carrier] {
+                if name == "P" || seat.id == lead.id {
+                    let add =
+                        json!({"room": room, "who": seat.id, "history": "Full", "role": null});
+                    vault.owner_at(&place, "scope.add_to_room", add);
+                }
+            }
+            record(name, &lead, &room, &place);
+            Company { lead, room, place }
+        };
+        let p = company("P", vault.place.clone());
+        let q = company("Q", crate::program::world());
+        vault.give(carrier.holder(), &CARRIES);
+        record("P", &carrier, &p.room, &p.place);
+        fs::create_dir(vault.file("NEW")).expect("the lead's folder");
+        let house = House {
+            vault,
+            p,
+            q,
+            carrier,
+            home,
+        };
+        house.kit_in(&house.file("NEW"), "unknown");
+        house
+    }
+
+    /// The installed kit in `folder`, made when it is not there, for a harness of this model.
+    pub fn kit_in(&self, folder: &Path, model: &str) {
+        fs::create_dir_all(folder.join(".oneiron")).expect("the kit's folder");
+        let env = json!({"ONEIRON_DOOR": self.vault.seats, "ONEIRON_PLACE": self.p.place.to_string(), "ONEIRON_ROOM": self.p.room,
+            "ONEIRON_HARNESS": "claude-code", "ONEIRON_MODEL": model});
+        let server =
+            json!({"command": program(), "args": ["--as", self.p.lead.folder, "mcp"], "env": env});
+        let servers = json!({"mcpServers": {"oneiron": server}}).to_string();
+        fs::write(folder.join(".mcp.json"), &servers).expect("the kit's servers");
+        fs::write(folder.join(".oneiron/kit.txt"), servers).expect("the kit");
+    }
+
+    /// A path in the house: `lead-P`, `carrier-P` and `lead-Q` are key folders, each with its record `.made`.
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.vault.file(name)
+    }
+
+    /// The Owner's limits of the lead's wakes: seconds between two, how many an hour, seconds for one.
+    pub fn limits(&self, gap: u64, per_hour: u64, deadline: u64) {
+        let fields = json!({"gap_s": {"Int": gap}, "per_hour": {"Int": per_hour}, "deadline_s": {"Int": deadline}});
+        let world = self.p.place["world"].as_str().expect("a world");
+        self.vault
+            .set("talk.wake.clock", json!({"Map": {world: {"Map": fields}}}));
+    }
+
+    /// The Owner's word on the wakes: `resumed` or `paused`.
+    pub fn control(&self, word: &str) {
+        self.vault.owner(
+            "notes.create",
+            plan_note(word, "the Owner's word", &["wake-pause"]),
+        );
+    }
+
+    /// The lead sets its next wake, not before this second since 1970.
+    pub fn timer(&self, second: u64, tags: &[&str]) {
+        let title = format!("wake not before {second}");
+        let note = plan_note(
+            &title,
+            "the next wake's reason: check the ledger",
+            &[&["wake"], tags].concat(),
+        );
+        self.vault.by(&self.p.lead, "notes.create", note);
+    }
+
+    /// The wake as the vault has it.
+    pub fn wake(&self) -> Value {
+        self.vault.owner(
+            "talk.wake.read",
+            json!({"room": self.p.room, "lead": self.p.lead.id, "page": 64}),
+        )
+    }
+
+    /// The room of a company, as the Owner reads it.
+    pub fn room(&self, company: &Company) -> Value {
+        self.vault.owner_at(
+            &company.place,
+            "talk.read.room",
+            json!({"room": company.room, "after": null, "rows": 64}),
+        )
+    }
+
+    /// A turn in the room of a company by its verb (`talk.turn.post`, `talk.turn.job_end`), the Owner's when no seat is
+    /// named: its id.
+    pub fn post(
+        &self,
+        seat: Option<&Seat>,
+        company: &Company,
+        verb: &str,
+        text: &str,
+        end: &str,
+    ) -> String {
+        let head = if verb == "talk.turn.post" {
+            self.room(company)["head"].take()
+        } else {
+            Value::Null
+        };
+        let placing = json!({"room": company.room, "thread": null, "head": head, "answers": null, "addressed": [], "once_for": null,
+            "continues": null, "regenerates": null, "started_session": null});
+        let args =
+            json!({"placing": placing, "parts": [{"text": text, "quote": null}], "end": end});
+        let posted = match seat {
+            None => self.vault.owner_at(&company.place, verb, args),
+            Some(seat) => output(self.vault.call_as(seat, &company.place, verb, args)),
+        };
+        posted["turn"].as_str().expect("a turn").into()
+    }
+
+    /// Every receipt of the vault, oldest first.
+    pub fn receipts(&self) -> Vec<Value> {
+        let (mut all, mut after) = (Vec::new(), None);
+        loop {
+            let ask = ReceiptsRecordAsk {
+                from: Moment(0),
+                to: Moment(u64::MAX),
+                after,
+                under: None,
+                order: ReceiptsOrder::Oldest,
+                size: Some(64),
+            };
+            let raw = hex::encode(&postcard::to_allocvec(&ask).expect("plain data"));
+            let mut page = door::ask(
+                &self.vault.door,
+                "call",
+                &json!({"verb": "vault.receipts", "args_raw": raw}),
+            )
+            .expect("the door answers");
+            let raw = page["result"]["output_raw"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{page}"));
+            let read: ReceiptsPage =
+                postcard::from_bytes(&hex::decode_vec_any_case(raw).expect("hex")).expect("a page");
+            all.append(
+                page["result"]["output"]["receipts"]
+                    .as_array_mut()
+                    .expect("receipts"),
+            );
+            after = read.next;
+            if after.is_none() {
+                return all;
+            }
+        }
+    }
+
+    /// How often `person` was answered by `verb`.
+    pub fn count(&self, verb: &str, person: &Value) -> usize {
+        self.receipts()
+            .iter()
+            .filter(|r| r["verb"] == verb && &r["actor"]["id"] == person)
+            .count()
+    }
+
+    /// Waits until the carrier reads the wake once more: a clock runs and has looked.
+    pub fn next_look(&self) {
+        let before = self.count("talk.wake.read", &self.carrier.id);
+        wait_for("a look of the clock", || {
+            (self.count("talk.wake.read", &self.carrier.id) > before).then_some(())
+        });
+    }
+
+    /// The clock's journal of this house, its rows of `kind`.
+    pub fn events(&self, kind: &str) -> Vec<Value> {
+        let world = self.p.place["world"].as_str().expect("a world");
+        let journal = self
+            .home
+            .join(".oneiron/clock")
+            .join(self.vault.status["vault"].as_str().expect("a vault"))
+            .join(world)
+            .join("events.jsonl");
+        json_lines(&journal)
+            .into_iter()
+            .filter(|event| event["kind"] == kind)
+            .collect()
+    }
+
+    /// Waits for the end of the `n`-th attempt and gives its row.
+    pub fn end(&self, n: usize) -> Value {
+        wait_for("the attempt's end", || {
+            self.events("end").into_iter().nth(n - 1)
+        })
+    }
+
+    /// The clock's profile of this house, without what runs for the lead.
+    pub fn profile(&self) -> Value {
+        json!({"vault": self.vault.status["vault"], "place": self.p.place, "room": self.p.room, "lead": self.p.lead.id, "carrier": self.carrier.id,
+            "seats": self.vault.seats, "carrier_key": self.carrier.folder, "lead_key": self.p.lead.folder, "new": self.file("NEW")})
+    }
+
+    /// The stand-in harness as a program in the house.
+    pub fn harness(&self) -> PathBuf {
+        script(self.vault.machine.folder(), "harness", HARNESS)
+    }
+
+    /// What the harness does at its next start and what it says at its end: the nonce it titles its note with.
+    pub fn plan(&self, mode: &str, answer: impl FnOnce(&str) -> String) -> String {
+        let nonce = door::fresh_name();
+        let answer = answer(&nonce);
+        fs::write(
+            self.file("plan"),
+            json!({"mode": mode, "nonce": nonce, "answer": answer}).to_string(),
+        )
+        .expect("the plan");
+        nonce
+    }
+
+    /// What the harness wrote of itself, its rows of `event`.
+    pub fn trace(&self, event: &str) -> Vec<Value> {
+        json_lines(&self.file("trace"))
+            .into_iter()
+            .filter(|row| row["event"] == event)
+            .collect()
+    }
+
+    /// `oneiron host clock <profile>`, not started.
+    pub fn clock(&self, profile: &Path) -> Command {
+        let mut command = Command::new(program());
+        command
+            .env_clear()
+            .env("HOME", &self.home)
+            .args(["host", "clock"])
+            .arg(profile);
+        command
+    }
+
+    /// The exit code of a clock that does not arm, and what it said on its standard error.
+    pub fn clock_refuses(&self, profile: &Path) -> (Option<i32>, String) {
+        let out = output_of(&mut self.clock(profile));
+        (
+            out.status.code(),
+            String::from_utf8(out.stderr).expect("text"),
+        )
+    }
+}
+
+/// A door with nothing behind it but the test's own answers. It gives a connection a reply a line, and keeps what it
+/// heard.
+pub struct StandInDoor {
+    folder: tempfile::TempDir,
+    pub door: PathBuf,
+    heard: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+impl StandInDoor {
+    /// `reply` is told the method and its params, and gives the `result` or the `error` in an object; `null` hangs up
+    /// without an answer.
+    pub fn new(reply: impl Fn(&str, &Value) -> Value + Send + Sync + 'static) -> StandInDoor {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let door = folder.path().join("door");
+        let listener = UnixListener::bind(&door).expect("the door opens");
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let (kept, reply) = (heard.clone(), Arc::new(reply));
+        std::thread::spawn(move || {
+            for peer in listener.incoming().flatten() {
+                let (kept, reply) = (kept.clone(), reply.clone());
+                std::thread::spawn(move || {
+                    for line in BufReader::new(&peer).lines().map_while(Result::ok) {
+                        let request: Value =
+                            serde_json::from_str(&line).expect("a request is JSON");
+                        let method = request["method"].as_str().expect("a method");
+                        kept.lock()
+                            .expect("what it heard")
+                            .push((method.to_owned(), request["params"].clone()));
+                        let answer = reply(method, &request["params"]);
+                        if answer.is_null() {
+                            return;
+                        }
+                        let answer = with(&answer, json!({"jsonrpc": "2.0", "id": request["id"]}));
+                        if writeln!(&peer, "{answer}").is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        StandInDoor {
+            folder,
+            door,
+            heard,
+        }
+    }
+
+    /// Methods and params, oldest first, since it was last asked.
+    pub fn heard(&self) -> Vec<(String, Value)> {
+        std::mem::take(&mut *self.heard.lock().expect("what it heard"))
+    }
+
+    /// A folder with a key of a seat's own.
+    pub fn key_folder(&self) -> PathBuf {
+        let folder = self.folder.path().join("seat");
+        if !folder.exists() {
+            door::OwnKey::make(&folder).expect("a key folder");
+        }
+        folder
+    }
+}
+
+/// The answer to `challenge`: one that any key may sign.
+pub fn any_challenge() -> Value {
+    json!({"challenge": {"vault": null, "machine": format!("01{}", "07".repeat(32)), "nonce": vec![7; 32], "at": 1}})
+}
+
+/// The record of a seat beside its key folder, as `tools/m3` writes it when it made the seat.
+fn record(company: &str, seat: &Seat, room: &Value, place: &Value) {
+    let text = |id: &Value| id.as_str().expect("an id").to_owned();
+    let (person, room, key) = (text(&seat.id), text(room), json!(seat.key().public()));
+    let made =
+        format!("company={company}\nperson={person}\nplace={place}\nroom={room}\nkey={key}\n");
+    protected(&seat.folder.with_added_extension("made"), &made);
+}
+
+/// A clock that runs; [`Clock::stop`] ends it as its keeper does, a drop kills it.
+pub struct Clock(Option<Child>);
+
+impl Clock {
+    pub fn start(house: &House, profile: &Path) -> Clock {
+        let clock = house
+            .clock(profile)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn();
+        Clock(Some(clock.expect("the clock starts")))
+    }
+
+    /// Ends it with the signal `name` (`-TERM`); it must end well, and have said nothing.
+    pub fn stop(mut self, name: &str) {
+        let mut clock = self.0.take().expect("the clock runs");
+        let sent = Command::new("/bin/kill")
+            .args([name, &clock.id().to_string()])
+            .status();
+        assert!(sent.expect("kill runs").success());
+        wait_for("the clock's end", || {
+            clock.try_wait().expect("the clock's state")
+        });
+        let out = clock.wait_with_output().expect("its output");
+        assert!(
+            out.status.success() && out.stdout.is_empty() && out.stderr.is_empty(),
+            "{out:?}"
+        );
+    }
+
+    /// Kills it, as a crash does.
+    pub fn kill(self) {}
+}
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        if let Some(mut clock) = self.0.take() {
+            let _ = clock.kill();
+            let _ = clock.wait();
+        }
+    }
+}

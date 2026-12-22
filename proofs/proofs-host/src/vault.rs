@@ -6,17 +6,19 @@ use core_checkin::{
     AskId, Author, Mode, ModeRow, ModeRowId, ProofKind, Reply, Subject, Whom, classes, mode_row_id,
 };
 use core_gate::core_body::part_a::memory as memory_verbs;
+use core_gate::core_body::part_a::scope as scope_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange, OpenAskSeen};
 use core_gate::core_body::part_b::people as people_verbs;
 use core_gate::core_body::part_b::grant::GIVE;
+use core_gate::core_body::part_b::machine::NAME_AGENT;
 use core_gate::core_body::part_b::line as line_verbs;
 use core_gate::words::SIGN_THIS_FIRST;
 use core_gate::tables::keys::KEEP_WHAT_WAS_SENT;
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, Receipt, ReceiptEnd};
 use core_grant::fold::Give;
-use core_grant::{GrantKind, HolderPerson, Reach};
+use core_grant::{GrantId, GrantKind, HolderPerson, Reach};
 use core_line::{LineId, LineSpec, Unit};
 use core_machine::MachineId;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -56,6 +58,8 @@ pub struct Build {
     /// The gate on the raise of the policy's signature line (the base host's `Opening::line_raise_allowed`): false
     /// by default, as in the base host; on only in a test that asks for it ([`Build::allowing_line_raise`]).
     pub line_raise_allowed: bool,
+    /// What a test changes in every opening, last ([`Build::opening_with`]).
+    pub prepare: Option<Arc<dyn Fn(&mut Opening) + Send + Sync>>,
 }
 
 impl Default for Build {
@@ -72,6 +76,7 @@ impl Default for Build {
             network,
             outside: Default::default(),
             line_raise_allowed: false,
+            prepare: None,
         }
     }
 }
@@ -89,6 +94,12 @@ impl Build {
     /// It can NOT add a verb, job or hook: a bodyless declaration that names one stops the build.
     pub fn with_declaration(mut self, declaration: Declaration) -> Build {
         self.compiled.push(declaration);
+        self
+    }
+
+    /// The same build whose openings `prepare` changes last: for a part of the host that installs itself in one.
+    pub fn opening_with(mut self, prepare: impl Fn(&mut Opening) + Send + Sync + 'static) -> Build {
+        self.prepare = Some(Arc::new(prepare));
         self
     }
 
@@ -164,6 +175,17 @@ pub struct Vault {
     calls: u64,
 }
 
+/// The device's keys ([`Vault::device_keys`]).
+pub struct DeviceKeys(Arc<Mutex<Keystore>>);
+
+impl DeviceKeys {
+    /// The proof of `key` over the message of a call's challenge.
+    pub fn proof(&self, key: &KeyHandle, challenge: &[u8]) -> Presented {
+        let device = self.0.lock().expect("the device");
+        Presented::Key { key: device.public(key).expect("a key of the device"), signature: device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, challenge).expect("the device's key signs") }
+    }
+}
+
 impl Vault {
     /// A rooted vault on a new machine, opened through the base host with `build`. Nothing is installed yet.
     pub fn open(build: Build) -> Vault {
@@ -198,6 +220,7 @@ impl Vault {
             outside,
             fences,
             line_raise_allowed,
+            prepare,
         } = self.build.clone();
         let start = match (self.joining, self.hosted) {
             (true, _) => core_gate::open::Start::Joining,
@@ -210,6 +233,9 @@ impl Vault {
             let runner = Runner::new(fences).unwrap_or_else(|refusal| panic!("the runner takes the interpreters: {refusal}"));
             let budget = RunnerBudget { fuel: 100_000, step: Duration::from_secs(10), setting: Name::new("proofs.runner_step_budget") };
             opening.ports.runner = Some(Box::new(BoundedRunner { runner, budget }));
+        }
+        if let Some(prepare) = prepare {
+            prepare(&mut opening);
         }
         self.host = Some(open(opening));
     }
@@ -262,8 +288,7 @@ impl Vault {
     /// The proof of `key` on the device for the call `call`: its signature over a challenge the host makes for it now.
     fn proof_of(&mut self, call: CallId, key: &KeyHandle) -> Presented {
         let challenge = self.host().challenge(call);
-        let device = self.device.lock().expect("the device");
-        Presented::Key { key: device.public(key).expect("a key of the device"), signature: device.sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &challenge.message()).expect("the device's key signs") }
+        self.device_keys().proof(key, &challenge.message())
     }
 
     /// One call of the person whose key is on the device, whose device SIGNS the acts the Gate asks of it ("sign
@@ -273,7 +298,13 @@ impl Vault {
     /// their own act; it does NOT make the act allowed (the Gate judges that), signs nothing the Gate did not ask
     /// for, gives no Grant and lifts no hold.
     pub fn call_signed<T: Serialize>(&mut self, key: &KeyHandle, verb: Name, args: &T, place: Place) -> CallAnswer {
-        let (call, input) = (self.step(), frame_of(args).encode());
+        self.call_frame_signed(Some(*key), verb, frame_of(args), place)
+    }
+
+    /// [`Vault::call_signed`] with a whole frame, or the Owner's call (`None`).
+    pub fn call_frame_signed(&mut self, who: Option<KeyHandle>, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        let Some(key) = &who else { return self.call(None, verb, frame, place) };
+        let (call, input) = (self.step(), frame.encode());
         for _round in 0..8 {
             let answer = self.tell(call, key, verb.clone(), input.clone(), place);
             // The frames are read as the device key's own (the readout is the asking seat's alone).
@@ -286,9 +317,46 @@ impl Vault {
             let signed = frames.into_iter().map(|frame| SignedAct::sign(frame, &device, key).expect("the device keeps the key the Gate asks to sign with")).collect();
             drop(device);
             self.host().gate().hand_signed_acts(call, signed);
-            self.machine.later(10);
         }
         panic!("the Gate asks the device to sign one act a round, and the call ends within eight rounds")
+    }
+
+    /// One call under an id the test names: told again with the same `name` it is the same call.
+    pub fn call_named(&mut self, name: &str, key: &KeyHandle, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        self.tell(CallId::of(&[name.as_bytes()]), key, verb, frame.encode(), place)
+    }
+
+    /// The keys on the device, for a test that holds the vault's Gate itself, without a host.
+    pub fn device_keys(&self) -> DeviceKeys {
+        DeviceKeys(self.device.clone())
+    }
+
+    /// One call the machine proves with its OWN key, also on the first machine, which signs its calls with the
+    /// Owner's ([`Vault::as_this_machine`]): its actor is the machine.
+    pub fn as_the_machine<T: Serialize>(&mut self, verb: Name, args: &T, place: Place) -> CallAnswer {
+        let call = self.step();
+        let message = self.host().challenge(call).message();
+        let key = self.host().gate().peer_signer().expect("the machine has a key of its own").public();
+        let keys = Keystore::read(&self.machine.keys()).expect("the machine's keystore reads");
+        let signer = keys.signer_for(&KeyHandle(key.id()), core_people::proof::PURPOSE_CALLER_PROOF).expect("the machine's key signs its calls");
+        let presented = Presented::Key { key, signature: signer.sign(&message) };
+        self.host().call(CallReq { call, verb, input: frame_of(args).encode(), presented, for_whom: None, place })
+    }
+
+    /// The Owner makes a room at `place` and adds `people`, who see all of it.
+    pub fn make_room(&mut self, place: Place, people: &[PersonId]) -> Id {
+        let room = self.owner_at(scope_verbs::MAKE_ROOM, &scope_verbs::Nothing, place);
+        for who in people {
+            self.add_to_room(place, room, *who);
+        }
+        room
+    }
+
+    /// The Owner adds a person to a room; they see all of it.
+    pub fn add_to_room(&mut self, place: Place, room: Id, who: PersonId) {
+        let add = scope_verbs::RoomAdd { room, who: who.0, history: scope_verbs::History::Full, role: None };
+        let frame = ActInput { place: Some(place), ..frame_of(&add) };
+        done(self.owner_frame(scope_verbs::ADD_TO_ROOM, frame, place), &scope_verbs::ADD_TO_ROOM);
     }
 
     /// One call of a person who SIGNED IN at this hosted machine and presents no key (card T23): our host vouches
@@ -423,8 +491,12 @@ impl Vault {
 
     /// The Owner confirms one open ask by hand, over its exact effect.
     fn answer(&mut self, ask: &OpenAskSeen) {
+        self.answer_as(None, ask);
+    }
+
+    fn answer_as(&mut self, who: Option<KeyHandle>, ask: &OpenAskSeen) {
         let confirm = AnswerArgs { ask: ask.ask, reply: Reply::ApproveOnce, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-        done(self.owner_answer(checkin_verbs::ANSWER, &confirm, core_vault::log::log_place()), &checkin_verbs::ANSWER);
+        done(self.call(who, checkin_verbs::ANSWER, frame_of(&confirm), core_vault::log::log_place()), &checkin_verbs::ANSWER);
     }
 
     /// The Owner confirms his one open ask. No tick.
@@ -451,11 +523,16 @@ impl Vault {
 
     /// The Owner confirms the open ask of THIS held act, whatever else is open. No tick.
     pub fn answer_the_ask_of(&mut self, held: HeldId) {
-        let asks = self.open_asks();
+        self.answer_the_ask_as(None, held);
+    }
+
+    /// The same by another Owner's key (`None`: the first Owner's): nobody answers an ask his own act opened.
+    pub fn answer_the_ask_as(&mut self, who: Option<KeyHandle>, held: HeldId) {
+        let asks: Vec<OpenAskSeen> = self.done_by(who, checkin_verbs::OPEN_ASKS, &(), core_vault::log::log_place());
         // An ask's id is made from the held act and the effect it asks about (`core_checkin::ask::ask_id`).
         let of_the_held_act = |ask: &&OpenAskSeen| ask.ask == AskId::of(&[&held.0.to_stored(), &ask.effect.to_stored()]);
         let Some(ask) = asks.iter().find(of_the_held_act) else { panic!("no open ask of the held act {held:?}: {asks:?}") };
-        self.answer(ask);
+        self.answer_as(who, ask);
     }
 
     /// An act of the Owner's with `verb` that is done at once, or held for his own confirm and then confirmed:
@@ -485,14 +562,29 @@ impl Vault {
     /// verb. It takes the place of the start a machine or another pack has: "always ask". (A person's own reversible
     /// work starts at "never ask" with no row, whatever their role.)
     pub fn never_ask_for_reversible_work(&mut self) {
-        self.reversible_work_row(Whom::Everyone, Mode::NeverAsk);
+        self.never_ask_for(classes::REVERSIBLE_WORK);
+    }
+
+    /// The same row for another class of acts (`core_checkin::classes`).
+    pub fn never_ask_for(&mut self, class: Name) {
+        self.class_row(class, Whom::Everyone, Mode::NeverAsk);
     }
 
     /// The Owner writes his row at the vault "always ask before this person's reversible work": the one row that
     /// makes a person with no role wait for an ask. Takes the person's id as `Holder::person` does, and gives the
     /// row's id, by which he takes it back.
     pub fn always_ask_for_reversible_work_of(&mut self, person: impl Into<Id>) -> ModeRowId {
-        self.reversible_work_row(Whom::Person(PersonId(person.into())), Mode::AlwaysAsk)
+        self.always_ask_for(classes::REVERSIBLE_WORK, person)
+    }
+
+    /// The same row for another class of acts of this person's.
+    pub fn always_ask_for(&mut self, class: Name, person: impl Into<Id>) -> ModeRowId {
+        self.class_row(class, Whom::Person(PersonId(person.into())), Mode::AlwaysAsk)
+    }
+
+    /// The Owner writes his row at the vault "always ask before an act with this effect", for everyone.
+    pub fn always_ask_for_effect(&mut self, effect: Name) -> ModeRowId {
+        self.mode_row_about(Subject::Effect(effect), Whom::Everyone, Mode::AlwaysAsk)
     }
 
     /// The Owner takes back a mode row of his.
@@ -500,8 +592,12 @@ impl Vault {
         self.change_mode_row(&ModeChange::Clear(row));
     }
 
-    fn reversible_work_row(&mut self, whom: Whom, mode: Mode) -> ModeRowId {
-        let about = Subject::Class(classes::REVERSIBLE_WORK);
+    /// The Owner's row at the vault for one class of acts.
+    pub fn class_row(&mut self, class: Name, whom: Whom, mode: Mode) -> ModeRowId {
+        self.mode_row_about(Subject::Class(class), whom, mode)
+    }
+
+    fn mode_row_about(&mut self, about: Subject, whom: Whom, mode: Mode) -> ModeRowId {
         let author = Author::PolicyHolder(self.owner_person());
         let id = mode_row_id(&about, &Reach::Vault, &whom, &author);
         let row = ModeRow { id, about, at: Reach::Vault, whom, mode, author };
@@ -517,9 +613,30 @@ impl Vault {
 
     /// The Owner gives `holder` a Grant with the core's own verb: a role, powers by name, a reach.
     pub fn give(&mut self, holder: Holder, role: Option<Name>, powers: &[Name], reach: Reach) {
-        let give = Give::new(holder, role, powers.iter().cloned().collect(), reach, GrantKind::Ordinary);
+        self.give_of_kind(holder, role, powers, reach, GrantKind::Ordinary);
+    }
+
+    /// The same for a Grant of any kind (a Delegate's, one that ends): the Grant's id.
+    pub fn give_of_kind(&mut self, holder: Holder, role: Option<Name>, powers: &[Name], reach: Reach, kind: GrantKind) -> GrantId {
+        let give = Give::new(holder, role, powers.iter().cloned().collect(), reach, kind);
         let given = self.owner_answer(GIVE, &give, core_vault::log::log_place());
-        self.done_or_confirmed(given, &GIVE);
+        let (_, receipt) = self.settled(given).unwrap_or_else(|(refusal, _)| panic!("the Owner gives: {refusal}"));
+        let [act] = receipt.acts.as_slice() else { panic!("one signed act: {receipt:?}") };
+        GrantId::of(&[&act.0.to_stored()])
+    }
+
+    /// The Owner names the agent `person` on this machine: from then on what it does here is an agent's own work.
+    pub fn name_agent(&mut self, person: PersonId) {
+        let machine = self.host().gate().machine();
+        let named = self.owner_answer(NAME_AGENT, &(person, machine, None::<Id>), core_vault::log::log_place());
+        self.done_or_confirmed(named, &NAME_AGENT);
+    }
+
+    /// The Owner takes up another version of an installed pack; the build that is open holds its body.
+    pub fn accept_upgrade(&mut self, declaration: &Declaration) {
+        const ACCEPT: Name = Name::new("pack.accept_upgrade");
+        let taken = self.owner_frame(ACCEPT, ActInput { args: declaration.encode(), ..ActInput::default() }, core_vault::log::log_place());
+        self.done_or_confirmed(taken, &ACCEPT);
     }
 
     /// The Owner asks for the erase of one row at `place` with the core's own verb and confirms it (the ask his
@@ -546,6 +663,31 @@ impl Vault {
     pub fn set(&mut self, who: Option<KeyHandle>, key: Name, value: SettingValue) -> CallAnswer {
         let slot = SlotValue { key, place: SettingPlace::Vault, value };
         self.call(who, setting_verbs::SET, frame_of(&slot), core_vault::log::log_place())
+    }
+
+    /// The Owner puts a Setting in force at the vault, with his confirm where it needs one.
+    pub fn put_setting(&mut self, key: Name, value: SettingValue) {
+        self.put_setting_at(key, SettingPlace::Vault, value);
+    }
+
+    /// The same at the place `at`.
+    pub fn put_setting_at(&mut self, key: Name, at: SettingPlace, value: SettingValue) {
+        let answer = self.set_signed_at(None, key, at, value);
+        self.done_or_confirmed(answer, &setting_verbs::SET);
+    }
+
+    /// The Owner clears a Setting of his at the vault.
+    pub fn clear_setting(&mut self, key: Name) {
+        let slot = setting_verbs::Slot { key, place: SettingPlace::Vault };
+        let answer = self.owner_answer(setting_verbs::CLEAR, &slot, core_vault::log::log_place());
+        self.done_or_confirmed(answer, &setting_verbs::CLEAR);
+    }
+
+    /// Every row as stored, and the vault open again.
+    pub fn rows_and_reopen(&mut self) -> Vec<(RowKey, Row)> {
+        let rows = self.stored_rows();
+        self.reopen();
+        rows
     }
 
     /// A Setting set at the vault with the core's own verb, SIGNED by whoever sets it: the Owner (`None`, whose key

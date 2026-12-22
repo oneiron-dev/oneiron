@@ -18,6 +18,7 @@
 //!   "as a machine" exists ([`Vault::as_this_machine`]).
 //! - [`calling_pack`]: a small pack whose one verb calls a verb it is given by name, so that a call "as another
 //!   pack" exists.
+//! - [`Steered`]: a pack's body with one step of the test's in front of it, for a race or a row of an earlier build.
 //! - The stand-in service of `proofs-outside-service` ([`Service`], [`Route`], [`Answer`]) and
 //!   [`Build::reaching`], which leads a destination's name to it; over TLS, with a throw-away [`Authority`],
 //!   [`Build::reaching_over_tls`].
@@ -26,15 +27,25 @@
 //! core's, called as the Owner, or a tick.
 
 mod archive;
+pub mod between;
 pub mod calling_pack;
+pub mod kit;
 mod large_bytes;
+pub mod models;
+pub mod native;
+pub mod openings;
+pub mod mcp;
 mod people;
+pub mod program;
+pub mod seats;
 mod second_machine;
 mod signed_set_at;
+pub mod stage;
 mod started_project;
+mod steered;
 mod vault;
 
-pub use core_grant::setting_key_power;
+pub use core_grant::{GrantId, setting_key_power};
 pub use core_line::{LineId, Unit, UnitClass};
 pub use core_setting::SettingPlace;
 pub use host_node::outside::{Address, HttpPort, Network, Reached, Resolver};
@@ -42,7 +53,8 @@ pub use host_node::{Host, Opening};
 pub use people::{LetIn, host_account};
 pub use proofs_harness::recording::holds;
 pub use proofs_outside_service::{Answer, Authority, Certified, Mode, Route, Seen, Service, an_address_that_refuses};
-pub use vault::{Build, Vault};
+pub use steered::{Aside, KEPT_ASIDE, Steered, SteeredCall, Steps};
+pub use vault::{Build, DeviceKeys, Vault};
 
 use core_gate::open::FORMAT_STAMP;
 use core_gate::types::{CallAnswer, CallId, Clock, Receipt, Times};
@@ -236,6 +248,7 @@ pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
 }
 
 /// The output and the receipt of a call that must be done.
+#[track_caller]
 pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {
     match answer {
         CallAnswer::Done { output, receipt } => (output, receipt),
@@ -244,11 +257,13 @@ pub fn done(answer: CallAnswer, verb: &Name) -> (Vec<u8>, Receipt) {
 }
 
 /// The refusal of a call that must be refused.
+#[track_caller]
 pub fn refused(answer: CallAnswer) -> Refusal {
     refused_with_receipt(answer).0
 }
 
 /// The refusal of a call that must be refused, with the receipt the Gate wrote of it when it wrote one.
+#[track_caller]
 pub fn refused_with_receipt(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
     match answer {
         CallAnswer::Refused { refusal, receipt } => (refusal, receipt),

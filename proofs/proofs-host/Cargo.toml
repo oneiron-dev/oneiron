@@ -13,6 +13,7 @@ layer = "proof"
 test = false
 
 [dependencies]
+host-job-unit = { path = "../../hosts/job-unit" }
 host-node = { workspace = true }
 proofs-harness = { workspace = true }
 proofs-outside-service = { workspace = true }
@@ -32,6 +33,7 @@ core-store = { workspace = true }
 core-vault = { workspace = true }
 postcard = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 tempfile = { workspace = true }
 
 # The crate's own tests use each helper once, on the core alone.

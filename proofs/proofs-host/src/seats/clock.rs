@@ -1,0 +1,336 @@
+//! The clock of leads, `oneiron host clock`, on a [`Home`]: the Owner's Settings that arm it, the profile it is
+//! started with, the program run beside a test, and a receiver outside it that keeps what it accepted.
+
+use super::{Team, id, private};
+use crate::program::{Home, Seat, now_ms, program, read, script, text, wait_for};
+use core_pack_api::base::fingerprint::Id;
+use host_node::clock::handoff::{Acceptance, Outcome, Reply, Request, Status};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+
+impl Home {
+    /// How often the clock may wake a lead of the home's world: the least gap in seconds, and the most in an hour.
+    pub fn wake_limits(&self, gap_s: u64, per_hour: u64) {
+        let limits = json!({"gap_s": {"Int": gap_s}, "per_hour": {"Int": per_hour}, "deadline_s": {"Int": 120}});
+        self.set(
+            "talk.wake.clock",
+            json!({"Map": {(text(&self.place["world"])): {"Map": limits}}}),
+        );
+    }
+
+    /// The Owner signs where a lead's open items go: asks by relay, jobs by ticket, and each kind of `to` to a
+    /// person. The act that is the rule's revision.
+    pub fn carries(&self, room: &Value, lead: &Seat, to: &[(&str, &Value)]) -> Value {
+        let kind = |via: &str, kind: &str| json!({"via": {"Text": via}, "accepts": {"List": [{"Text": kind}]}});
+        let mut handlers =
+            json!({"ask": {"Map": kind("relay", "ask")}, "job": {"Map": kind("ticket", "job")}});
+        for (name, person) in to {
+            let mut entry = kind("person", name);
+            entry["to"] = json!({"Text": person});
+            handlers[*name] = json!({"Map": entry});
+        }
+        let entry = json!({"room": {"Text": room}, "lead": {"Text": lead.id}, "handlers": {"Map": handlers}});
+        self.set_at(
+            "talk.carry",
+            "Vault",
+            json!({"Map": {(format!("{}:*:*:*", text(&self.place["world"]))): {"Map": entry}}}),
+        )
+    }
+
+    /// What the clock knows of a lead: `talk.wake.read`.
+    pub fn wake(&self, team: &Team) -> Value {
+        self.owner(
+            "talk.wake.read",
+            json!({"room": team.room, "lead": team.lead.id, "page": 64}),
+        )
+    }
+
+    /// The profile of the clock for this team, its harness a script of the shell that is run in the folder `new`.
+    pub fn profile(&self, team: &Team, harness: &str, receivers: &[&Peer]) -> PathBuf {
+        for seat in [&team.lead, &team.carrier] {
+            let folder = seat.folder.to_str().expect("a plain path");
+            let company = folder
+                .rsplit('-')
+                .next()
+                .expect("the folder is <role>-<company>");
+            let (person, room) = (text(&seat.id), text(&team.room));
+            let (place, key) = (&self.place, json!(seat.key().public()));
+            let made = format!(
+                "company={company}\nperson={person}\nroom={room}\nplace={place}\nkey={key}\n"
+            );
+            let path = seat.folder.with_added_extension("made");
+            std::fs::write(&path, made).expect("the seat's record");
+            private(&path);
+        }
+        let new = self.file("new");
+        std::fs::create_dir_all(&new).expect("the lead's folder");
+        private(&new);
+        private(&self.file("home"));
+        let harness = script(
+            self.machine.folder(),
+            "harness",
+            &format!("#!/bin/sh\nset -eu\n{harness}"),
+        );
+        let server = json!({"command": program(), "args": ["--as", team.lead.folder, "mcp"],
+            "env": {"ONEIRON_DOOR": self.seats, "ONEIRON_PLACE": self.place.to_string(), "ONEIRON_ROOM": team.room, "ONEIRON_HARNESS": "claude-code", "ONEIRON_MODEL": "unknown"}});
+        let servers = json!({"mcpServers": {"oneiron": server}}).to_string();
+        std::fs::write(new.join(".mcp.json"), servers).expect("the lead's servers");
+        let receiver = |peer: &&Peer| json!({"person": peer.seat, "socket": peer.socket});
+        let receivers: Vec<Value> = receivers.iter().map(receiver).collect();
+        let profile = json!({"vault": self.status["vault"], "place": self.place, "room": team.room, "lead": team.lead.id, "carrier": team.carrier.id, "seats": self.seats,
+            "carrier_key": team.carrier.folder, "lead_key": team.lead.folder, "new": new, "program": program(), "harness": harness, "resume": "fixed-session", "receivers": receivers});
+        let file = self.file("profile");
+        std::fs::write(&file, profile.to_string()).expect("the profile");
+        private(&file);
+        host_node::clock::read_profile(&file).expect("a profile the clock takes");
+        file
+    }
+
+    /// The clock's own record of what it did, one kind of event.
+    pub fn clock_events(&self, kind: &str) -> Vec<Value> {
+        let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
+        let record = self.file(&format!("home/.oneiron/clock/{vault}/{world}/events.jsonl"));
+        let lines = std::fs::read_to_string(record).unwrap_or_default();
+        let events = lines
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line));
+        let events = events.map(|event| event.expect("an event"));
+        events.filter(|event| event["kind"] == kind).collect()
+    }
+}
+
+/// A program's home where the clock carries for one team, and a receiver for each kind of request.
+pub struct Carrying {
+    pub peers: Vec<Peer>,
+    pub team: Team,
+    pub home: Home,
+    profile: PathBuf,
+}
+
+impl Carrying {
+    pub fn to(kinds: &[&str], harness: &str) -> Carrying {
+        let home = Home::with(&["notes", "talk", "tasks", "gpu"]);
+        home.never_ask();
+        let team = home.team("orchard", json!({}));
+        let peers: Vec<Peer> = kinds
+            .iter()
+            .map(|kind| Peer::listen(&home, &team.room, kind))
+            .collect();
+        let routes: Vec<_> = kinds
+            .iter()
+            .zip(&peers)
+            .map(|(kind, peer)| (*kind, &peer.seat))
+            .collect();
+        home.carries(&team.room, &team.lead, &routes);
+        home.wake_limits(1, 8);
+        let profile = home.profile(&team, harness, &peers.iter().collect::<Vec<_>>());
+        Carrying {
+            peers,
+            team,
+            home,
+            profile,
+        }
+    }
+
+    pub fn start(&self) -> Clock {
+        Clock::start(&self.home, &self.profile)
+    }
+
+    /// The items of the room that are open, as the Owner reads them.
+    pub fn open(&self) -> Value {
+        self.home
+            .owner("talk.read.place_asks", json!({"room": self.team.room}))
+    }
+
+    pub fn is_open(&self, item: &Value) -> bool {
+        self.open()["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|entry| &entry["id"] == item))
+    }
+
+    /// Some once every receiver has accepted an item.
+    pub fn all_accepted(&self) -> Option<()> {
+        self.peers
+            .iter()
+            .all(|peer| !peer.accepted().is_empty())
+            .then_some(())
+    }
+
+    /// A turn of the lead's to the Owner: an ask of his.
+    pub fn ask_owner(&self) -> Value {
+        let to = json!([{"Person": self.home.first_person()}]);
+        self.home.by(
+            &self.team.lead,
+            "talk.turn.post",
+            self.home.post(&self.team.room, "Which plan?", to),
+        )["turn"]
+            .take()
+    }
+}
+
+/// The clock, running.
+pub struct Clock(Option<Child>);
+
+impl Clock {
+    pub fn start(home: &Home, profile: &Path) -> Clock {
+        let mut clock = home.program();
+        clock.args(["host", "clock"]).arg(profile);
+        clock.stdout(Stdio::null()).stderr(Stdio::piped());
+        Clock(Some(clock.spawn().expect("the clock starts")))
+    }
+
+    /// Waits until `there` gives a value, the clock alive all the while.
+    pub fn until<T>(&mut self, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
+        let child = self.0.as_mut().expect("the clock runs");
+        wait_for(what, || {
+            if let Some(status) = child.try_wait().expect("the clock's state") {
+                let said = child.stderr.take().map(std::io::read_to_string);
+                panic!("the clock ended early: {status}: {said:?}");
+            }
+            there()
+        })
+    }
+
+    /// Longer than the clock is ever idle: what it had to do is done.
+    pub fn idles(&mut self) {
+        let since = now_ms();
+        self.until("an idle clock", || (now_ms() > since + 5_000).then_some(()));
+    }
+
+    /// Ends the clock as a service manager does; it must end well.
+    pub fn stop(mut self) {
+        let mut child = self.0.take().expect("the clock runs");
+        let mut kill = std::process::Command::new("kill");
+        let told = kill.args(["-TERM", &child.id().to_string()]).status();
+        assert!(told.expect("kill").success());
+        assert!(child.wait().expect("the clock ends").success());
+    }
+}
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+type Kept = Arc<Mutex<BTreeMap<Id, Reply>>>;
+type Heard = Arc<Mutex<Vec<Request>>>;
+
+/// A receiver outside the clock: a person of the vault at a socket of their own, who accepts each item once and
+/// answers a look-up from what they kept.
+pub struct Peer {
+    pub seat: Value,
+    pub socket: PathBuf,
+    kept: Kept,
+    heard: Heard,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl Peer {
+    /// A person in the team's room who may post there, listening for items of this kind.
+    pub fn listen(home: &Home, room: &Value, kind: &str) -> Peer {
+        let seat = home.seat(kind);
+        home.enters(room, &seat);
+        home.give(seat.holder(), &["talk.turn.post"]);
+        let socket = home.file(&format!("{kind}.sock"));
+        let listener = UnixListener::bind(&socket).expect("the receiver's socket");
+        private(&socket);
+        let (kept, heard) = (Kept::default(), Heard::default());
+        let (keeps, hears) = (kept.clone(), heard.clone());
+        let worker = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.expect("a caller");
+                let mut line = String::new();
+                if BufReader::new(&stream)
+                    .read_line(&mut line)
+                    .expect("a line")
+                    == 0
+                {
+                    break;
+                }
+                let request: Request =
+                    serde_json::from_str(&line).expect("a request of the clock's");
+                let mut kept = keeps.lock().expect("what was kept");
+                let reply = match &request {
+                    Request::Lookup(key) => kept.get(&key.item).cloned().unwrap_or(Reply::Missing),
+                    Request::Accept { binding, .. } => {
+                        let (item, binding) = (binding.key.item, binding.clone());
+                        let receipt = id(&item.to_hex());
+                        let accepted = Reply::Accepted(Acceptance { binding, receipt });
+                        let before = kept.insert(item, accepted.clone());
+                        assert!(before.is_none(), "an item is handed over once");
+                        accepted
+                    }
+                };
+                writeln!(stream, "{}", json!(reply)).expect("the clock reads");
+                hears.lock().expect("what was heard").push(request);
+            }
+        });
+        Peer {
+            seat: seat.id,
+            socket,
+            kept,
+            heard,
+            worker: Some(worker),
+        }
+    }
+
+    /// Every request so far.
+    pub fn heard(&self) -> Vec<Request> {
+        self.heard.lock().expect("what was heard").clone()
+    }
+
+    /// The items handed over so far, each with its words.
+    pub fn accepted(&self) -> Vec<(Acceptance, String)> {
+        let kept = self.kept.lock().expect("what was kept");
+        let accepted = |request| {
+            let Request::Accept { binding, text } = request else {
+                return None;
+            };
+            match &kept[&binding.key.item] {
+                Reply::Accepted(accepted) => Some((accepted.clone(), text)),
+                Reply::Finished(outcome) => Some((outcome.accepted.clone(), text)),
+                other => panic!("{other:?}"),
+            }
+        };
+        self.heard().into_iter().filter_map(accepted).collect()
+    }
+
+    /// The item's outcome, with these words, stands from now on.
+    pub fn finishes(&self, item: &Value, status: Status, words: &str) -> Outcome {
+        let item: Id = read(item);
+        let (answer, text) = (id(words), words.to_owned());
+        let mut kept = self.kept.lock().expect("what was kept");
+        let accepted = match &kept[&item] {
+            Reply::Accepted(accepted) => accepted.clone(),
+            Reply::Finished(outcome) => outcome.accepted.clone(),
+            other => panic!("{other:?}"),
+        };
+        let outcome = Outcome {
+            accepted,
+            answer,
+            status,
+            text,
+        };
+        kept.insert(item, Reply::Finished(outcome.clone()));
+        outcome
+    }
+}
+
+impl Drop for Peer {
+    fn drop(&mut self) {
+        let _ = UnixStream::connect(&self.socket);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
