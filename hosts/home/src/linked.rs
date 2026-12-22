@@ -1,6 +1,10 @@
 //! The packs this program links: each declaration with its body and forms, or a declaration alone.
 //! The Gate keeps each linked body inert until the Owner installs it with `pack.install`.
 
+// The path is said whole: tests and examples take this file in by its own path.
+#[path = "linked/training.rs"]
+mod training;
+
 use core_pack_api::{FormWalker, WorkTry};
 use host_node::program::Linked;
 use pack_model_wire::Wire;
@@ -310,7 +314,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_experiment_loop::declaration(),
             pack_experiment_loop::body(),
-            no_forms,
+            training::experiment,
         )
         .pack(
             pack_google_workspace::declaration(),
@@ -359,7 +363,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_model_training::declaration(),
             pack_model_training::body(),
-            no_forms,
+            training::train,
         )
         .pack(
             pack_native_mail::declaration(),
@@ -425,7 +429,11 @@ fn rest_of_the_tree() -> Linked {
             pack_self_heal::body(),
             no_forms,
         )
-        .pack(pack_skills::declaration(), pack_skills::body(), no_forms)
+        .pack(
+            pack_skills::declaration(),
+            pack_skills::body(),
+            training::skills,
+        )
         .pack(
             pack_source_import::declaration(),
             pack_source_import::body(),
@@ -469,7 +477,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_typed_judgments::declaration(),
             pack_typed_judgments::body(),
-            no_forms,
+            training::judge,
         )
         .pack(
             pack_vault_federation::declaration(),
