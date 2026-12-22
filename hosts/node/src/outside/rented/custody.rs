@@ -251,6 +251,18 @@ impl RentedScope {
         job.save(self.home.as_ref());
     }
 
+    // A force passes a stop that is under way: every new request for one reaches the provider until the job ended.
+    fn kill(&self, job: &mut Journal) {
+        if job.end.is_some() {
+            return;
+        }
+        job.stopping = true;
+        job.save(self.home.as_ref());
+        self.provider.kill(&job.assignment.asset);
+        job.end = self.provider.end();
+        job.save(self.home.as_ref());
+    }
+
     pub(super) fn refresh(&self, job: &mut Journal) {
         if job.end.is_some() {
             return;
@@ -291,7 +303,10 @@ impl RentedScope {
             }
             "stop" => {
                 job.prepare(home, op, request);
-                self.stop(&mut job);
+                match super::stop_of(&request.payload)? {
+                    (_, true) => self.kill(&mut job),
+                    (_, false) => self.stop(&mut job),
+                }
             }
             "forget" if job.all_home() => {
                 job.staged.clear();

@@ -153,6 +153,14 @@ impl Backend for Linux {
             .ok_or(Error::Unknown)
     }
 
+    /// SIGKILL to every process of the unit. The manager then takes the unit down as it does any that died.
+    fn kill(&self, plan: &Plan) -> Result<(), Error> {
+        let service = format!("{}.service", plan.unit);
+        run("systemctl", &words(["kill", "--signal=SIGKILL", &service]))
+            .map(drop)
+            .ok_or(Error::Unknown)
+    }
+
     fn disarm(&self, plan: &Plan) -> Result<(), Error> {
         let units = armed_units(plan);
         let stop: Vec<String> = ["stop".to_string()]

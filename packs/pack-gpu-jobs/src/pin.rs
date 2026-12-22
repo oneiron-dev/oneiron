@@ -10,10 +10,34 @@ use std::collections::BTreeMap;
 use crate::declaration::defaults;
 use crate::forms::{DeviceClaim, Request, Sharing, WorkloadPin};
 use crate::{keys, purposes};
-use core_pack_api::SettingsInForce;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::{ContentHash, SettingsInForce};
+use serde::{Deserialize, Serialize};
+
+/// The scope form of a workload that runs as one unit of the Linux host.
+pub(crate) const UNIT_SCOPE_FORM: Name = Name::new("linux-scope.form.unit");
+
+/// The spec of such a workload, mirrored by its postcard wire alone: the form is the host's (`UnitSpec` of `host-node`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct WireUnitSpec {
+    pub entry: String,
+    pub pin: ContentHash,
+    pub inputs: Vec<(String, ContentHash)>,
+    pub tasks: u32,
+    pub grace_ms: u64,
+}
+
+/// The job's own grace: how long its unit may take to end once it is told to, before it is killed. It is pinned with
+/// the workload. `None`: this pack does not read the spec of that scope form.
+pub fn grace_ms(pin: &WorkloadPin) -> Option<u64> {
+    if pin.scope_form != UNIT_SCOPE_FORM {
+        return None;
+    }
+    let spec: WireUnitSpec = postcard::from_bytes(&pin.spec).ok()?;
+    Some(spec.grace_ms)
+}
 
 /// The grammar of a name a pin carries. Old: `NAME_GRAMMAR`.
 const NAME_GRAMMAR: &str = "a name of 1-64 characters a-z, 0-9, '-', '_' or '.'";

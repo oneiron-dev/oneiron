@@ -33,6 +33,9 @@ const SCOPE: Name = Name::new("gpu.scope");
 const JOURNAL: Name = Name::new("linux-scope.journal");
 const OUTCOME: Name = Name::new("linux-scope.outcome");
 const RECEIPT: &str = "/scope/receipt";
+/// What the journal calls a pending force stop. It leaves by the same operation as a graceful one; the name keeps
+/// the two apart, so that a pending graceful stop does not swallow a force.
+const FORCED_STOP: Name = Name::new("linux-scope.host.stop_force");
 const BAD_INPUT: Name = Name::new("linux-scope.input_unreadable");
 const BAD_ANSWER: Name = Name::new("linux-scope.answer_unreadable");
 const UNANSWERED: Name = Name::new("linux-scope.host_unanswered");

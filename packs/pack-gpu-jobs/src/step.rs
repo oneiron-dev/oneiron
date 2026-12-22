@@ -36,6 +36,14 @@ fn checkpoint_percent(used_ms: u64, maximum_ms: u64) -> u8 {
     CHECKPOINT_PERCENTS.into_iter().rev().find(|percent| reached(used_ms, maximum_ms, *percent)).unwrap_or(0)
 }
 
+/// The whole percent of `maximum_ms` that passed between `started_at` and `now`, 100 at the most: what a checkpoint
+/// signal asked for out of turn (a stop somebody asked for) says of the maximum.
+pub fn percent_used(started_at: Moment, maximum_ms: u64, now: Moment) -> u8 {
+    let used = u128::from(now.0.saturating_sub(started_at.0)) * 100;
+    let percent = used.checked_div(u128::from(maximum_ms)).unwrap_or(100);
+    percent.min(100) as u8
+}
+
 /// What became due between `last_step` and `now` for an attempt started at `started_at` with the maximum
 /// `maximum_ms`, in the old order: a checkpoint, the warning, the stop. As the old `record_usage`, a step that
 /// passes several checkpoint percents gives the highest alone; the warning is due once, at the step that

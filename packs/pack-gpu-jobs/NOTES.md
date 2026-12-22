@@ -63,6 +63,48 @@ No core file was changed. `CORE-CHANGE-REQUESTS.md` holds the requests GPU-N1 an
 of the tenth run (an envelope of more than one row), GPU-N4 of the eleventh (whether a held fill still waits) and GPU-N5 of the fourteenth (the request a kept fill was started with); every other need this pack met is one its brief lists by its
 id (below).
 
+## A stop has a kind (Tue 22 Dec 2026): graceful or force
+
+`gpu.order.cancel` and the operation `gpu.scope.stop` name the kind of the stop at the END of their forms, and may
+leave it out: then it is graceful, and the bytes are the ones from before the kinds. `CancelArgs` and `ScopeKey` stay
+as they were for the callers that build them; the body reads `CancelRequest` and sends `ScopeStop`, which are those
+forms with the kind behind them. A kind this pack does not know does not read. It is never taken for a graceful one.
+
+**The rule** (`src/stop.rs`, values in and values out; the base host's tick reads the same one). The strongest kind
+asked for is in force: `StopKind` is ordered, so a repeat changes nothing, a graceful request after a force changes
+nothing, and a force takes the place of a graceful stop at the next pass. A graceful stop of a resumable workload
+first sends `Signal::Checkpoint` once; the stop follows a complete checkpoint newer than the request, or the job's own
+grace counted from the signal, whichever is first. The grace is the one in the unit's pinned spec (`pin::grace_ms`): a
+scope form this pack does not read has no grace here, and its stop follows at the next pass. No key and no power is
+new: whoever may cancel may ask for either kind.
+
+**The record** is the order's `gpu.cancel` row, which `gpu.order.read` shows as `cancelled`: the strongest kind asked
+for, the moment the workload was told to write, the latest complete checkpoint newer than the request, the strongest
+stop sent to the scope and not refused there (`sent`: no proof of an end) and, written with the attempt's end and
+never before it, the kind that ended the job (`ended_by`; none when it ended by itself). A stored row reads only when
+its bytes are the ones its form writes, so the row leaves out what is not known: a row from before the kinds reads on,
+as a graceful stop with nothing more known. The verbs answer `CancelSeen`, the same fields with none left out, because
+an answer is read by the order of its fields.
+
+**What the scope tells.** `gpu.scope.look_up` may answer the state and behind it what else the scope knows of the key:
+the strongest stop it put to the unit, and the latest complete checkpoint. A scope that answers the state alone is
+served on: the row then says what was sent, and no checkpoint is recorded.
+
+**Until the unit is seen empty** the attempt has no end, and its device and its hold stay taken. A force is asked at
+every pass until then, a graceful stop at every pass that sees the unit running. The base host's tick does the same
+for its own units: what the backend refused is put again at the next tick, and a stop whose grace has passed with the
+unit still there is put again as a kill.
+
+Not built, and why:
+
+- The base host's own scope (`linux-scope.host`) hands no signal to a unit and is told of no checkpoint: there is no
+  agreed way between a unit and its host for either. A resumable job there has its grace once and is then stopped, and
+  its record names no checkpoint after the request. The row that gives the unit such a way fills `told.checkpoint`.
+- A resume is a new order whose arguments name the recorded checkpoint. Nothing places one by itself.
+- PACK.md says nothing of the kinds: its bytes are part of the pinned declaration.
+
+Doors: `tests/gpu_stop_graceful_and_force.rs`, a program of its own.
+
 ## The fourteenth run (Thu 3 Dec 2026): a create that left is judged by what it was asked with
 
 A mend run on the second reading of the thirteenth run: one HIGH (money), one MED, two LOW.

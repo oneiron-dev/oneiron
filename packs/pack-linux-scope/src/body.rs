@@ -1,9 +1,10 @@
 use crate::forms::{
-    JournalRow, Pending, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutputAsk, ScopeSignal, ScopeState,
+    JournalRow, Pending, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutputAsk, ScopeSeen, ScopeSignal,
+    ScopeState, ScopeStop, StopKind,
 };
 use crate::{
-    BAD_ANSWER, BAD_INPUT, BAD_ROW, HOST, JOURNAL, LinuxScopeBody, OUTCOME, Op, PACK, PORT,
-    RECEIPT, UNANSWERED,
+    BAD_ANSWER, BAD_INPUT, BAD_ROW, FORCED_STOP, HOST, JOURNAL, LinuxScopeBody, OUTCOME, Op, PACK,
+    PORT, RECEIPT, UNANSWERED,
 };
 use core_pack_api::base::{
     Id,
@@ -51,7 +52,8 @@ impl Op {
         match self {
             Self::Describe => decode::<()>(args).is_some(),
             Self::Launch => decode::<ScopeLaunch>(args).is_some(),
-            Self::LookUp | Self::Stop | Self::Forget => decode::<ScopeKey>(args).is_some(),
+            Self::LookUp | Self::Forget => decode::<ScopeKey>(args).is_some(),
+            Self::Stop => decode::<ScopeStop>(args).is_some(),
             Self::Signal => decode::<ScopeSignal>(args).is_some(),
             Self::Output => decode::<ScopeOutputAsk>(args).is_some(),
         }
@@ -123,7 +125,9 @@ impl Op {
         args: Vec<u8>,
     ) -> Result<Answer, Refusal> {
         let far = self.read_host(core, args)?;
-        let observed: ScopeState = decode(&far.body).ok_or_else(bad_answer)?;
+        let ScopeSeen {
+            state: observed, ..
+        } = decode(&far.body).ok_or_else(bad_answer)?;
         let stored = view.get(&RowKey::by_id(JOURNAL, key));
         let mut journal = match &stored {
             Some(row) if row.place.is_inside(&cx.place) => read_journal(row, &key.to_stored())?,
@@ -151,11 +155,13 @@ impl Op {
         })
     }
 
+    /// Sends the effect to the host once, and journals it as pending under `operation`.
     fn request(
         self,
         cx: &ActContext,
         view: &dyn View,
         core: &dyn CoreCalls,
+        operation: Name,
         key: Id,
         args: Vec<u8>,
     ) -> Result<Answer, Refusal> {
@@ -171,7 +177,7 @@ impl Op {
             },
         };
         if stored.is_some()
-            && let Some(answer) = self.already_requested(&journal)
+            && let Some(answer) = self.already_requested(&journal, &operation)
         {
             return Ok(answer);
         }
@@ -182,7 +188,7 @@ impl Op {
             journal.state = ScopeState::CannotTell;
         }
         journal.pending = Some(Pending {
-            operation: self.under(PORT),
+            operation,
             request,
             at: cx.at,
         });
@@ -200,13 +206,19 @@ impl Op {
         }
     }
 
-    fn already_requested(self, journal: &JournalRow) -> Option<Answer> {
+    fn already_requested(self, journal: &JournalRow, operation: &Name) -> Option<Answer> {
         // A launch spends the key, not the particular cutoff computed by the serving pass.
         // Until its outcome arrives a repeat keeps the attempt Asked, just like the first call.
         if let Some(pending) = &journal.pending {
+            // A force passes a graceful stop that is pending. Nothing passes a pending force but the forget's own rule.
             let waits = matches!(self, Self::Launch | Self::Forget)
-                || pending.operation == self.under(PORT);
+                || pending.operation == *operation
+                || (self == Self::Stop && pending.operation == FORCED_STOP);
             return waits.then(|| self.unconfirmed());
+        }
+        // A unit that is stopping is not empty yet: a force still has something to end, and is asked until it has.
+        if *operation == FORCED_STOP && journal.state == ScopeState::Stopping {
+            return None;
         }
         match (self, &journal.state) {
             (Self::Launch, ScopeState::NotKnown) => None,
@@ -376,15 +388,23 @@ impl CompiledBody for LinuxScopeBody {
             }
             Op::Launch => {
                 let key = input::<ScopeLaunch>(&args)?.key;
-                op.request(cx, view, core, key, args)
+                op.request(cx, view, core, op.under(PORT), key, args)
             }
-            Op::Stop | Op::Forget => {
+            Op::Stop => {
+                let ScopeStop { key, kind } = input(&args)?;
+                let operation = match kind.unwrap_or_default() {
+                    StopKind::Graceful => op.under(PORT),
+                    StopKind::Force => FORCED_STOP,
+                };
+                op.request(cx, view, core, operation, key, args)
+            }
+            Op::Forget => {
                 let key = input::<ScopeKey>(&args)?.key;
-                op.request(cx, view, core, key, args)
+                op.request(cx, view, core, op.under(PORT), key, args)
             }
             Op::Signal => {
                 let key = input::<ScopeSignal>(&args)?.key;
-                op.request(cx, view, core, key, args)
+                op.request(cx, view, core, op.under(PORT), key, args)
             }
         }
     }

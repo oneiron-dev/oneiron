@@ -10,8 +10,8 @@ use core_pack_api::{
     LookUpVerdict, OutcomeTold, OutsideOutcome, PortAnswer, PortCall, RequestFrame, RequestKey,
 };
 use forms::{
-    End, JournalRow, Pending, Request, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk,
-    ScopeSignal, ScopeState, Signal,
+    CheckpointSeen, End, JournalRow, Pending, Request, ScopeKey, ScopeLaunch, ScopeOutput,
+    ScopeOutputAsk, ScopeSeen, ScopeSignal, ScopeState, ScopeStop, ScopeTold, Signal, StopKind,
 };
 use std::cell::RefCell;
 
@@ -472,6 +472,102 @@ fn reentering_a_pending_mutation_keeps_the_first_request() {
         assert_eq!(written(&replay), None);
         assert!(gate.sent.borrow().is_empty());
     }
+}
+
+/// A force passes a graceful stop that is pending and one the host took, and is asked until the unit is seen to have
+/// ended. Nothing passes a pending force: not a graceful stop, and not the late answer to the one before it.
+#[test]
+fn a_force_stop_passes_a_graceful_one_and_is_passed_by_none() {
+    let key = id("scope key");
+    let stop = |kind| postcard::to_allocvec(&ScopeStop { key, kind }).unwrap();
+    let (graceful, force) = (stop(None), stop(Some(StopKind::Force)));
+    assert_eq!(graceful, postcard::to_allocvec(&ScopeKey { key }).unwrap());
+    // One stop over `journal`: the row it writes, if any, and the bodies that reached the host.
+    let ask = |journal: &JournalRow, args: &Vec<u8>, number| {
+        let request = RequestKey {
+            act: id("this act"),
+            number,
+        };
+        let gate = Gate::answering(PortAnswer::Journalled(request));
+        let held = Journal::holding(journal);
+        let answer = run(Op::Stop, &cx(9), &held, args.clone(), &gate).unwrap();
+        let sent: Vec<_> = gate.sent.take();
+        let bodies: Vec<_> = sent.into_iter().map(|(_, frame)| frame.body).collect();
+        (written(&answer), bodies)
+    };
+    let nothing = (None, vec![]);
+    let row = |state| JournalRow {
+        key,
+        state,
+        pending: None,
+        updated_at: Moment(1),
+    };
+    let (asked, sent) = ask(&row(running()), &graceful, 1);
+    let asked = asked.expect("a graceful stop is pending");
+    assert_eq!(sent, vec![graceful.clone()]);
+    assert_eq!(ask(&asked, &graceful, 2), nothing);
+
+    let (forced, sent) = ask(&asked, &force, 3);
+    let forced = forced.expect("a force is pending in its place");
+    assert_eq!(sent, vec![force.clone()]);
+    let pending = forced.pending.clone().expect("a force is pending");
+    assert_eq!((pending.request.number, pending.at), (3, Moment(9)));
+    assert_eq!(ask(&forced, &force, 4), nothing);
+    assert_eq!(ask(&forced, &graceful, 5), nothing);
+    let answered = |number| OutcomeTold {
+        act: id("this act"),
+        request: number,
+        port: PORT,
+        outcome: OutsideOutcome::Sent {
+            answer: FarAnswer {
+                status: 200,
+                body: postcard::to_allocvec(&ScopeState::Stopping).unwrap(),
+                ..FarAnswer::default()
+            }
+            .encode(),
+        },
+    };
+    let held = Journal::holding(&forced);
+    assert_eq!(
+        settle(&held, answered(1)),
+        None,
+        "the graceful one's answer"
+    );
+    let taken = settle(&held, answered(3)).expect("the force's own answer");
+    assert_eq!((taken.state, taken.pending), (ScopeState::Stopping, None));
+
+    // The host took a stop and the unit is not empty yet: a graceful one has nothing to add, a force has.
+    let stopping = row(ScopeState::Stopping);
+    assert_eq!(ask(&stopping, &graceful, 6), nothing);
+    assert_eq!(ask(&stopping, &force, 7).1, vec![force.clone()]);
+    assert_eq!(ask(&row(ended()), &force, 8), nothing);
+}
+
+/// What the host tells beside the state reaches the caller as the host sent it; the journal keeps the state alone.
+#[test]
+fn a_look_up_hands_on_the_stop_and_the_checkpoint_the_host_tells_of() {
+    let key = id("scope key");
+    let seen = ScopeSeen {
+        state: ScopeState::Stopping,
+        told: Some(ScopeTold {
+            stop: Some(StopKind::Force),
+            checkpoint: Some(CheckpointSeen {
+                digest: BlobHash::of(b"checkpoint"),
+                at: Moment(7),
+            }),
+        }),
+    };
+    let body = postcard::to_allocvec(&seen).unwrap();
+    let ask = |body: Vec<u8>| {
+        let args = postcard::to_allocvec(&ScopeKey { key }).unwrap();
+        let gate = Gate::replying(200, body);
+        run(Op::LookUp, &cx(9), &Journal::default(), args, &gate)
+    };
+    let looked = ask(body.clone()).unwrap();
+    assert_eq!(looked.output, body);
+    assert_eq!(written(&looked).unwrap().state, ScopeState::Stopping);
+    let cut = ask(body[..body.len() - 1].to_vec());
+    assert_eq!(cut.unwrap_err().word, BAD_ANSWER);
 }
 
 #[test]

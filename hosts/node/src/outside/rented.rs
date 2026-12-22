@@ -95,6 +95,10 @@ pub trait Transport: Send + Sync {
     fn start(&self, asset: &Asset, launch: &[u8], until: u64);
     fn signal(&self, asset: &Asset, signal: &[u8]);
     fn stop(&self, asset: &Asset);
+    /// Kills the whole job at once, also while it is stopping. A provider with no such call is asked to stop again.
+    fn kill(&self, asset: &Asset) {
+        self.stop(asset);
+    }
     fn end(&self) -> Option<Exit>;
     fn range(&self, name: &str, from: u64, len: u64) -> Option<Vec<u8>>;
     fn inventory(&self) -> Inventory;
@@ -234,6 +238,18 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     rest.is_empty().then_some(value)
 }
 
+// ScopeStop: the key, then the kind of the stop when the request names one (0 graceful, 1 force).
+fn stop_of(body: &[u8]) -> Option<(Id, bool)> {
+    if let Some(key) = decode::<Id>(body) {
+        return Some((key, false));
+    }
+    match decode::<(Id, Option<u8>)>(body)? {
+        (key, Some(0)) => Some((key, false)),
+        (key, Some(1)) => Some((key, true)),
+        _ => None,
+    }
+}
+
 fn wire(act: Id, bytes: &[u8]) -> Option<WireRequest> {
     let request: WireRequest = decode(bytes)?;
     (request.act == act && !request.destination.is_empty()).then_some(request)
@@ -319,7 +335,8 @@ impl RentedScope {
             "signal" if decode::<ScopeSignal>(body)?.key == self.key => {
                 self.effect(job?, op, request)
             }
-            "stop" | "forget" if decode::<Id>(body)? == self.key => self.effect(job?, op, request),
+            "stop" if stop_of(body)?.0 == self.key => self.effect(job?, op, request),
+            "forget" if decode::<Id>(body)? == self.key => self.effect(job?, op, request),
             "output" => {
                 let ask: ScopeOutputAsk = decode(body)?;
                 if ask.key != self.key {
@@ -373,5 +390,27 @@ impl OutsidePort for RentedScope {
             },
             None => LookUp::CannotTell,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pack_gpu_jobs::forms::{ScopeStop, StopKind};
+
+    /// The bytes of a stop as the pack that asks for it writes them. A kind this scope does not know is no stop.
+    #[test]
+    fn a_stop_is_read_as_the_pack_writes_it() {
+        let key = Id::of(Purpose::new("test.rented_scope"), &[b"job"]);
+        for (kind, by_force) in [
+            (None, false),
+            (Some(StopKind::Graceful), false),
+            (Some(StopKind::Force), true),
+        ] {
+            let bytes = encode(&ScopeStop { key, kind });
+            assert_eq!(stop_of(&bytes), Some((key, by_force)), "{kind:?}");
+        }
+        assert_eq!(stop_of(&encode(&(key, Some(2u8)))), None);
+        assert_eq!(stop_of(&encode(&(key, Some(1u8), 0u8))), None);
     }
 }

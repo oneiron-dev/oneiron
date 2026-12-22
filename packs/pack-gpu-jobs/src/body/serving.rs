@@ -10,10 +10,10 @@ use crate::fleet::disk::Book;
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, KeepFree, OfferRow,
     OpenRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport,
-    PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal,
-    ScopeState, Signal, WorkloadRow,
+    PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen,
+    ScopeSignal, ScopeState, ScopeStop, ScopeTold, Signal, StopKind, WorkloadPin, WorkloadRow,
 };
-use crate::{blocker, fit, keys, kinds, ports, step, words, write_off};
+use crate::{blocker, fit, keys, kinds, ports, step, stop, words, write_off};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -516,21 +516,23 @@ fn launched(
 
 /// The stop of one attempt at the scope: the attempt's row as the scope's answer leaves it.
 /// The key of the request is read from the attempt's row at `attempt_key`: the call is bound to that row.
+/// A graceful stop names no kind, so it has the bytes a scope read before there were two.
 fn stopped(
     call: &Call,
     order_key: &RowKey,
     attempt_key: &RowKey,
     attempt: &AttemptRow,
+    kind: StopKind,
     filler: &Name,
     bound: bool,
 ) -> Result<Result<AttemptRow, Answer>, Refusal> {
     let port = scope_port_call(call, ports::SCOPE_STOP, filler, order_key, bound);
+    let request = ScopeStop {
+        key: attempt.key,
+        kind: Some(kind).filter(|kind| *kind != StopKind::Graceful),
+    };
     Ok(
-        match call.ask::<_, ScopeState>(
-            &port,
-            &ScopeKey { key: attempt.key },
-            Some(attempt_key),
-        ) {
+        match call.ask::<_, ScopeState>(&port, &request, Some(attempt_key)) {
             // An end the stop answers is not written here: the pass that looks the key up next brings its outputs home
             // and writes the end with them, so the scope is never told to forget a payload that is not home.
             Ok(ScopeState::Ended { .. }) | Err(PortAnswer::DoneNotAtHand(_)) => Ok(AttemptRow {
@@ -541,6 +543,75 @@ fn stopped(
             Err(other) => Err(not_answered(other)?),
         },
     )
+}
+
+/// Sends one signal to an attempt's workload, and says whether it is on its way. One held for an ask is: it leaves on
+/// the Owner's yes.
+fn signalled(call: &Call, port: &PortCall, key: Id, signal: Signal, attempt_key: &RowKey) -> bool {
+    let request = encode(&ScopeSignal { key, signal });
+    !matches!(
+        call.call_of(port, &request, Some(attempt_key)),
+        PortAnswer::Refused(_)
+    )
+}
+
+/// The pin of the workload an order runs, when this act is shown it.
+fn pinned(call: &Call, order_key: &RowKey) -> Option<WorkloadPin> {
+    let order: OrderRow = call.row(order_key)?;
+    let row: WorkloadRow = call.row(&RowKey::by_id(kinds::WORKLOAD, order.workload))?;
+    Some(row.pin)
+}
+
+/// One step of a stop somebody asked for: what is due of it now. A resumable workload that runs is told here to write
+/// its checkpoint, once; `cancel` then holds the moment.
+fn stop_step(
+    call: &Call,
+    cancel: &mut CancelRow,
+    attempt: &AttemptRow,
+    running: bool,
+    signal_port: &PortCall,
+    order_key: &RowKey,
+    attempt_key: &RowKey,
+) -> stop::Due {
+    let (now, started) = (call.cx.at, attempt.started_at);
+    let pin = pinned(call, order_key);
+    let due = stop::due(cancel, pin.as_ref(), now);
+    if due != stop::Due::Checkpoint || !running {
+        return due;
+    }
+    let percent = attempt.cutoff_at.map_or(0, |cutoff| {
+        step::percent_used(started, cutoff.0.saturating_sub(started.0), now)
+    });
+    let signal = Signal::Checkpoint(percent);
+    if !signalled(call, signal_port, attempt.key, signal, attempt_key) {
+        return stop::due_untold(cancel, pin.as_ref(), now);
+    }
+    cancel.checkpoint_asked_at = Some(now);
+    due
+}
+
+/// `batch` with the order's cancel row put as `cancel` holds it, when it stands otherwise. When `attempt` has an end the
+/// row says which stop ended the job; `told` is the scope's own word on it.
+pub(super) fn record_stop(
+    call: &Call,
+    batch: Batch,
+    order: Id,
+    cancel: Option<CancelRow>,
+    told: Option<&ScopeTold>,
+    attempt: &AttemptRow,
+) -> Result<Batch, Refusal> {
+    let Some(mut cancel) = cancel else {
+        return Ok(batch);
+    };
+    if let Some(end) = &attempt.end {
+        cancel.ended_by = stop::ended_by(&cancel, told, &end.cause);
+    }
+    let key = super::part(kinds::CANCEL, order, &[]);
+    if call.row::<CancelRow>(&key).as_ref() == Some(&cancel) {
+        return Ok(batch);
+    }
+    let draft = call.draft_beside(&RowKey::by_id(kinds::ORDER, order), key, &cancel)?;
+    Ok(call.put_as_read(batch, draft))
 }
 
 /// `gpu.attempt.write_off`: the Owner closes an attempt whose end cannot be confirmed, or one that ended at its scope
@@ -717,6 +788,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 )
             }) {
                 Ok(Ok(Some(attempt))) => {
+                    let cancel = call.row(&super::part(kinds::CANCEL, id, &[]));
+                    batch = record_stop(call, batch, id, cancel, None, &attempt)?;
                     batch = batch
                         .expect(attempt_key.clone(), Expected::Absent)
                         .put(call.draft_beside(&order_key, attempt_key, &attempt)?);
@@ -736,12 +809,12 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         // longer than the window the attempt is unconfirmed, so that the Owner can write it off.
         let is_bound = super::orders::order_binding(call, id).is_some();
         let look_up_port = scope_port_call(call, ports::SCOPE_LOOK_UP, &filler, &order_key, is_bound);
-        let state: ScopeState = match call.ask(
+        let ScopeSeen { state, told } = match call.ask(
             &look_up_port,
             &ScopeKey { key: attempt.key },
             Some(&attempt_key),
         ) {
-            Ok(state) => state,
+            Ok(seen) => seen,
             Err(PortAnswer::Held(held)) => return Ok(Answer::waiting_on(held)),
             Err(_) => {
                 let since = attempt.lookup_erred_since.unwrap_or(call.cx.at);
@@ -765,20 +838,34 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 continue;
             }
         };
-        let cancelled = call
+        let running = matches!(state, ScopeState::Running { .. });
+        let signal_port = scope_port_call(call, ports::SCOPE_SIGNAL, &filler, &order_key, is_bound);
+        let mut cancel = call
             .row::<CancelRow>(&super::part(kinds::CANCEL, id, &[]))
-            .is_some();
+            .map(|row| stop::heard(row, told.as_ref()));
+        let cancelled = cancel.is_some();
+        let due = cancel.as_mut().map(|row| {
+            stop_step(
+                call,
+                row,
+                &attempt,
+                running,
+                &signal_port,
+                &order_key,
+                &attempt_key,
+            )
+        });
         // A running attempt with a cutoff: the checkpoint signals and the warning that became due since the last
         // pass, each once in order; at its maximum it is stopped. A signal is safe to repeat.
         let mut at_its_maximum = false;
         if let (ScopeState::Running { .. }, Some(cutoff)) = (&state, attempt.cutoff_at) {
-            for due in step::due(
+            for at_step in step::due(
                 attempt.started_at,
                 cutoff.0.saturating_sub(attempt.started_at.0),
                 last_pass.unwrap_or(attempt.started_at),
                 call.cx.at,
             ) {
-                let signal = match due {
+                let signal = match at_step {
                     step::Due::Checkpoint(percent) => Signal::Checkpoint(percent),
                     step::Due::Warning => Signal::Warning,
                     step::Due::Stop => {
@@ -786,39 +873,59 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                         continue;
                     }
                 };
-                let signal_port =
-                    scope_port_call(call, ports::SCOPE_SIGNAL, &filler, &order_key, is_bound);
-                let _ = call.call_of(
-                    &signal_port,
-                    &encode(&ScopeSignal {
-                        key: attempt.key,
-                        signal,
-                    }),
-                    Some(&attempt_key),
-                );
+                // A stop that is due is put to the unit with no signal before it, and a stop that had the workload told
+                // to write a checkpoint in this pass does not have it told twice.
+                let instead = match due {
+                    Some(stop::Due::Stop(_)) => true,
+                    Some(stop::Due::Checkpoint) => matches!(signal, Signal::Checkpoint(_)),
+                    _ => false,
+                };
+                if !instead {
+                    signalled(call, &signal_port, attempt.key, signal, &attempt_key);
+                }
             }
         }
         let mut after = lookup_result(call, &mut batch, id, n, &attempt, &state);
-        if (cancelled || at_its_maximum) && matches!(state, ScopeState::Running { .. }) {
-            // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement. A stop
-            // is safe to repeat: it is asked at every pass while the scope says running, and counted once.
-            match stopped(call, &order_key, &attempt_key, &after, &filler, is_bound) {
-                Ok(Ok(after)) => {
-                    if attempt.phase != AttemptPhase::Stopping {
+        let gone = matches!(state, ScopeState::Ended { .. } | ScopeState::NotKnown);
+        // A stop is safe to repeat, and is counted once. A graceful one is asked at every pass while the scope says
+        // running; a force at every pass until the scope says ended, also over a graceful stop under way.
+        let ask = match due {
+            Some(stop::Due::Stop(StopKind::Force)) if !gone => Some(StopKind::Force),
+            Some(stop::Due::Stop(kind)) if running => Some(kind),
+            _ if running && at_its_maximum => Some(StopKind::Graceful),
+            _ => None,
+        };
+        if let Some(kind) = ask {
+            match stopped(
+                call,
+                &order_key,
+                &attempt_key,
+                &after,
+                kind,
+                &filler,
+                is_bound,
+            ) {
+                Ok(Ok(taken)) => {
+                    let first = cancel.as_ref().is_none_or(|row| row.sent.is_none());
+                    if first && attempt.phase != AttemptPhase::Stopping {
                         report.stopped.push((id, n));
                     }
-                    if after != attempt {
-                        batch = call.put_as_read(
-                            batch,
-                            call.draft_beside(&order_key, attempt_key, &after)?,
-                        );
+                    if let Some(row) = &mut cancel {
+                        row.sent = row.sent.max(Some(kind));
+                    }
+                    // A force is asked again of a unit this pass saw stopping: what it saw stands over an answer that
+                    // cannot tell.
+                    if running || taken.phase == AttemptPhase::Stopping {
+                        after = taken;
                     }
                 }
                 Ok(Err(waits)) => return Ok(waits),
+                // A stop the scope refuses leaves this attempt as it is; the pass goes on to the next placement.
+                Err(_) if running => after = attempt.clone(),
                 Err(_) => {}
             }
-            continue;
         }
+        batch = record_stop(call, batch, id, cancel, told.as_ref(), &after)?;
         if after == attempt {
             continue;
         }
@@ -835,12 +942,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             let batch_before_outputs = batch.clone();
             let mut fetched_bytes: BTreeMap<String, Vec<u8>> = BTreeMap::new();
             let mut any_output_refused = false;
-            let declared = call
-                .row::<OrderRow>(&order_key)
-                .and_then(|order| {
-                    call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))
-                })
-                .map(|row| row.pin.outputs)
+            let declared = pinned(call, &order_key)
+                .map(|pin| pin.outputs)
                 .unwrap_or_default();
             let mut owed = false;
             for output in outputs

@@ -47,20 +47,21 @@ use host_job_unit::{
     Backend, Bounds, Cause, End as UnitEnd, Error as UnitError, JobControl, Request as UnitRequest,
 };
 use pack_budget_presets::{kinds as budget_kinds, limits_snapshot, policy};
+use pack_gpu_jobs::declaration::defaults::OFFER_STALE_AFTER_MS;
 use pack_gpu_jobs::fleet::admission::{
     self, AdmissionRecord, EffectiveMarks, Observations, VerifiedMark,
 };
 use pack_gpu_jobs::fleet::snapshot::{Load, Sample, Snapshot, Stamp};
 use pack_gpu_jobs::fleet::{self, STALE_AFTER_MS};
 use pack_gpu_jobs::forms::{
-    AttemptPhase, AttemptRef, AttemptRow, ChargeRef, End as GpuEnd, EndEvidence, Finish, JobTicket,
-    NETWORK_NONE, OrderRow, OrderState, OrderStateRow, OutputStored, PlacementRow, RunningHere,
-    ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, Wait,
-    WorkloadRow,
+    AttemptPhase, AttemptRef, AttemptRow, CancelRow, ChargeRef, End as GpuEnd, EndEvidence, Finish,
+    JobTicket, NETWORK_NONE, OrderRow, OrderState, OrderStateRow, OutputStored, PlacementRow,
+    RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSeen,
+    ScopeSignal, ScopeState, ScopeStop, ScopeTold, StopKind, Wait, WorkloadPin, WorkloadRow,
 };
 use pack_gpu_jobs::{
-    jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, scope_bounds, verbs as gpu_verbs,
-    words as gpu_words,
+    fit, jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, pin as gpu_pin, scope_bounds,
+    stop as gpu_stop, verbs as gpu_verbs, words as gpu_words,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
@@ -515,6 +516,9 @@ struct VaultFacts {
     room_valid: bool,
     line_generation: Option<u64>,
     cancelled_orders: BTreeSet<Id>,
+    /// The stop due now of each local placement whose order is cancelled, by `attempt_key`; `None` while the job
+    /// still has the time to write its checkpoint. A cancelled order with no entry here is stopped at once.
+    stops_due: BTreeMap<Id, Option<StopKind>>,
     /// Keyed by `attempt_key` -> `(order_id, attempt_n, ticket_deadline)`
     placements: BTreeMap<Id, (Id, u16, Option<Moment>)>,
     /// Local placement keys whose bound `JobTicket` satisfies all local-scope constraints.
@@ -583,6 +587,16 @@ struct Runtime {
     durable: DurableState,
     facts: VaultFacts,
     reports: Reports,
+    /// The strongest stop the backend took for each unit, and when. Not durable: after a restart a unit that is not
+    /// empty is stopped anew, and an end no stop is known for is told without one.
+    stops: BTreeMap<Id, StopPut>,
+}
+
+/// One stop the backend took for a unit. It is no proof that the unit is empty.
+#[derive(Clone, Copy, Debug)]
+struct StopPut {
+    kind: StopKind,
+    at: Moment,
 }
 
 /// Private local-scope host adapter wired into `Opening.ports.outside["linux-scope.host"]`.
@@ -662,6 +676,7 @@ impl LocalScopePort {
             durable,
             facts,
             reports: Reports::after(&read.snapshot, actual_machine),
+            stops: BTreeMap::new(),
         };
         if recover_missing_attempts(&mut rt) {
             let _ = rt.durable.save(&self.scope.state);
@@ -703,8 +718,10 @@ impl LocalScopePort {
     }
 
     /// Runs at the start of `Gate::tick`: refreshes vault facts, enforces active place pause and
-    /// order cancellations by requesting stops immediately, and polls backend observations on live
-    /// units.
+    /// order cancellations by requesting the stops that are due (at once, but for a resumable job
+    /// that still writes its checkpoint), and polls backend observations on live units. A stop the
+    /// backend refused, a stronger one, and one whose grace passed with the unit still there are
+    /// requested again.
     fn run_on_tick(&self, read: &ReadState) {
         let facts = collect_vault_facts(read, &self.scope, read.machine);
         let mut guard = self.lock_runtime();
@@ -728,11 +745,25 @@ impl LocalScopePort {
                 Ok(state) => state.must_stop_on_tick(key, &rt.facts.resumed_notes),
                 Err(_) => true,
             };
-            if (paused || cancelled || native_paused)
+            let paused = (paused || native_paused).then_some(StopKind::Graceful);
+            let asked = cancelled.then(|| match rt.facts.stops_due.get(&key) {
+                Some(due) => *due,
+                None => Some(StopKind::Graceful),
+            });
+            if let Some(kind) = paused.max(asked.flatten())
                 && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
-                && matches!(record.state, JournalState::Intent | JournalState::Running)
+                && matches!(
+                    record.state,
+                    JournalState::Intent | JournalState::Running | JournalState::Stopping
+                )
             {
-                let _ = stop_record(rt, self.backend.as_ref(), self.clock.as_ref(), &record);
+                let _ = put_stop(
+                    rt,
+                    self.backend.as_ref(),
+                    self.clock.as_ref(),
+                    &record,
+                    kind,
+                );
             }
             if meta.observed_end.is_none()
                 && let Ok(Some(end)) = poll_unit_end(rt, self.backend.as_ref(), key)
@@ -1486,8 +1517,13 @@ impl LocalScopePort {
             None,
         );
         let _ = rt.durable.save(&self.scope.state);
+        // The unit has no way to tell of a checkpoint yet, so the scope tells of none.
+        let told = rt.stops.get(&key).map(|put| ScopeTold {
+            stop: Some(put.kind),
+            checkpoint: None,
+        });
         SendOutcome::Sent {
-            answer: far_answer(200, encode(&state)),
+            answer: far_answer(200, encode(&ScopeSeen { state, told })),
         }
     }
 
@@ -1496,11 +1532,12 @@ impl LocalScopePort {
             act: wire.act,
             number: u32::from(wire.number),
         };
-        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(&wire.payload) else {
+        let Some(ScopeStop { key, kind }) = decode_exact::<ScopeStop>(&wire.payload) else {
             return SendOutcome::Failed {
-                why: "malformed ScopeKey payload".into(),
+                why: "malformed ScopeStop payload".into(),
             };
         };
+        let kind = kind.unwrap_or_default();
         let mut guard = self.lock_runtime();
         let Some(rt) = guard.as_mut() else {
             return SendOutcome::Failed {
@@ -1525,8 +1562,9 @@ impl LocalScopePort {
                 Some(&record),
             ),
             Ok(Some(record)) => {
-                match stop_record(rt, self.backend.as_ref(), self.clock.as_ref(), &record) {
-                    Ok(_) => ScopeState::Stopping,
+                let (backend, clock) = (self.backend.as_ref(), self.clock.as_ref());
+                match put_stop(rt, backend, clock, &record, kind) {
+                    Ok(()) => ScopeState::Stopping,
                     Err(_) => ScopeState::CannotTell,
                 }
             }
@@ -1599,6 +1637,7 @@ impl LocalScopePort {
         let state = if let Some(meta) = rt.durable.attempts.get_mut(&key) {
             if meta.observed_end.is_some() {
                 meta.forgotten = true;
+                rt.stops.remove(&key);
                 let scratch = self.scope.scratch.join(key.to_hex());
                 let _ = fs::remove_dir_all(&scratch);
                 ScopeState::NotKnown
@@ -2669,6 +2708,13 @@ impl UnitManager for LocalUnitManager<'_> {
             .stop(key, self.backend)
             .map_err(|_| job_journal::Error::Uncertain)
     }
+
+    fn kill(&self, unit: &str) -> Result<(), job_journal::Error> {
+        let key = parse_unit_key(unit).ok_or(job_journal::Error::Invalid)?;
+        self.job_control
+            .kill(key, self.backend)
+            .map_err(|_| job_journal::Error::Uncertain)
+    }
 }
 
 fn parse_unit_key(unit: &str) -> Option<Id> {
@@ -2677,11 +2723,43 @@ fn parse_unit_key(unit: &str) -> Option<Id> {
     Id::from_stored(&bytes)
 }
 
+/// Whether the job's own grace has passed since `at`. A job whose spec is not at hand has a grace without end here:
+/// its unit kills it by the grace it was launched with.
+fn grace_passed(rt: &Runtime, clock: &dyn Clock, key: Id, at: Moment) -> bool {
+    let grace = rt.facts.placement_specs.get(&key).map(|spec| spec.grace_ms);
+    let passed = clock.now().authority.0.saturating_sub(at.0);
+    grace.is_some_and(|grace| passed >= grace)
+}
+
+/// Puts a stop to the unit of `record`, unless one at least as strong stands: the backend took it, and the job's grace
+/// has not passed since. A unit that is still there once it has is killed, whatever the kind of its stop. The strongest
+/// kind the backend took is kept in mind. An error says that the backend took nothing: the caller asks again.
+fn put_stop(
+    rt: &mut Runtime,
+    backend: &dyn Backend,
+    clock: &dyn Clock,
+    record: &Record,
+    kind: StopKind,
+) -> Result<(), job_journal::Error> {
+    let key = record.key;
+    let put = rt.stops.get(&key).copied();
+    let late = put.is_some_and(|put| grace_passed(rt, clock, key, put.at));
+    if put.is_some_and(|put| put.kind >= kind) && !late {
+        return Ok(());
+    }
+    let kind = put.map_or(kind, |put| put.kind.max(kind));
+    stop_record(rt, backend, clock, record, late || kind == StopKind::Force)?;
+    let at = clock.now().authority;
+    rt.stops.insert(key, StopPut { kind, at });
+    Ok(())
+}
+
 fn stop_record(
     rt: &Runtime,
     backend: &dyn Backend,
     clock: &dyn Clock,
     record: &Record,
+    by_kill: bool,
 ) -> Result<Record, job_journal::Error> {
     let now = clock.now().authority;
     let sig = rt.stop_signer.sign(&encode(&record.request));
@@ -2701,7 +2779,11 @@ fn stop_record(
         now,
         launch_req: None,
     };
-    rt.journal.stop(&record.request, &sig, &env, &manager)
+    if by_kill {
+        rt.journal.kill(&record.request, &sig, &env, &manager)
+    } else {
+        rt.journal.stop(&record.request, &sig, &env, &manager)
+    }
 }
 
 fn poll_unit_end(
@@ -3095,6 +3177,25 @@ fn open_or_create_signers(signer_dir: &Path) -> Result<(PurposeSigner, PurposeSi
     Ok((start, stop))
 }
 
+/// The stop due now of a job whose order is cancelled, by the rule the serving loop goes by. The loop tells the
+/// workload to write its checkpoint; when it has not by the end of the window past which a silent machine counts as
+/// gone, and of the job's own grace, no loop serves here, and the job is stopped as it is.
+fn stop_due(
+    cancel: &CancelRow,
+    pin: &WorkloadPin,
+    window_ms: u64,
+    now: Moment,
+) -> Option<StopKind> {
+    let unheard = window_ms.saturating_add(gpu_pin::grace_ms(pin).unwrap_or(0));
+    match gpu_stop::due(cancel, Some(pin), now) {
+        gpu_stop::Due::Stop(kind) => Some(kind),
+        gpu_stop::Due::Checkpoint if fit::window_passed(cancel.at, now, unheard) => {
+            Some(cancel.kind)
+        }
+        gpu_stop::Due::Checkpoint | gpu_stop::Due::Wait => None,
+    }
+}
+
 fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> VaultFacts {
     let view = &read.snapshot;
     let owners = read.folded.owners().to_vec();
@@ -3141,6 +3242,12 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         }
     }
 
+    let stale_after = gpu
+        .get(&gpu_keys::OFFER_STALE_AFTER_MS)
+        .and_then(Value::as_int)
+        .unwrap_or(OFFER_STALE_AFTER_MS);
+    let window_ms = u64::try_from(stale_after).unwrap_or(0);
+    let mut stops_due = BTreeMap::new();
     let mut placements = BTreeMap::new();
     let mut valid_bindings = BTreeSet::new();
     let mut placement_outputs = BTreeMap::new();
@@ -3172,6 +3279,13 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
                 .get(&RowKey::by_id(gpu_kinds::WORKLOAD, order_row.workload))
                 .and_then(|r| r.read_in_form::<WorkloadRow>().ok())
         {
+            if let Some(cancel) = view
+                .get(&gpu_part(gpu_kinds::CANCEL, order_id, &[]))
+                .and_then(|r| r.read_in_form::<CancelRow>().ok())
+            {
+                let due = stop_due(&cancel, &workload.pin, window_ms, read.times.authority);
+                stops_due.insert(placement.key, due);
+            }
             placement_outputs.insert(placement.key, workload.pin.outputs);
             if let Some(spec) = decode_exact::<UnitSpec>(&workload.pin.spec) {
                 placement_specs.insert(placement.key, spec);
@@ -3223,6 +3337,7 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         room_valid,
         line_generation,
         cancelled_orders,
+        stops_due,
         placements,
         valid_bindings,
         placement_outputs,
@@ -4121,5 +4236,272 @@ mod tests {
             expected_nine.version = RECEIPTS_VERSION;
             prop_assert_eq!(loaded_nine, expected_nine);
         }
+    }
+
+    /// A unit that keeps what it is asked, takes it or refuses it, and never gets empty.
+    #[derive(Default)]
+    struct AskedUnit {
+        asked: Mutex<Vec<&'static str>>,
+        refuses: std::cell::Cell<bool>,
+    }
+
+    impl AskedUnit {
+        fn ask(&self, what: &'static str) -> Result<(), UnitError> {
+            self.asked.lock().expect("one thread").push(what);
+            if self.refuses.get() {
+                Err(UnitError::Unknown)
+            } else {
+                Ok(())
+            }
+        }
+
+        fn asked(&self) -> Vec<&'static str> {
+            self.asked.lock().expect("one thread").clone()
+        }
+    }
+
+    impl Backend for AskedUnit {
+        fn isolate(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn arm(&self, _: &host_job_unit::Plan, _: &Path) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn exec(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            Ok(())
+        }
+
+        fn observe(
+            &self,
+            _: &host_job_unit::Plan,
+        ) -> Result<host_job_unit::Observation, UnitError> {
+            Ok(host_job_unit::Observation::Live)
+        }
+
+        fn stop(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            self.ask("stop")
+        }
+
+        fn kill(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
+            self.ask("kill")
+        }
+    }
+
+    struct At(u64);
+
+    impl Clock for At {
+        fn now(&self) -> core_gate::types::Times {
+            core_gate::types::Times {
+                recording: Moment(self.0),
+                authority: Moment(self.0),
+            }
+        }
+    }
+
+    const GRACE_MS: u64 = 5_000;
+
+    fn unit_spec() -> UnitSpec {
+        UnitSpec {
+            entry: "run.sh".into(),
+            pin: ContentHash::of(b"run"),
+            inputs: Vec::new(),
+            tasks: 1,
+            grace_ms: GRACE_MS,
+        }
+    }
+
+    /// One unit that runs, with the journals the local scope keeps of it below `root`.
+    fn running_unit(root: &Path, unit: &AskedUnit) -> (Runtime, Record) {
+        let dir = |name: &str| {
+            let dir = root.join(name);
+            ensure_protected_dir(&dir).expect("a folder of its own");
+            dir
+        };
+        let mirror = dir("mirror");
+        fs::write(mirror.join("run.sh"), b"run").expect("an entry");
+        let machine = MachineId(tid("machine"));
+        let (key, starter) = (tid("unit"), tid("starter"));
+        let spec = unit_spec();
+        let request = JournalRequest {
+            key,
+            issuer: machine,
+            generation: 1,
+            order: tid("order"),
+            attempt: 1,
+            pin: spec.pin,
+            starter,
+            machine,
+            resource: Resource::Cpu,
+            threads: 1,
+            memory_bytes: 1,
+            disk_bytes: 1,
+            entry: mirror.join(&spec.entry),
+            args: Vec::new(),
+            valid_from: Moment(0),
+            expires: Moment(u64::MAX / 2),
+            cutoff: Moment(u64::MAX / 2),
+        };
+        let unit_request = UnitRequest {
+            key,
+            entry: PathBuf::from(&spec.entry),
+            mirror,
+            pin: spec.pin,
+            args: Vec::new(),
+            inputs: Vec::new(),
+            scratch: dir("scratch"),
+            outputs: Vec::new(),
+            account: "worker".into(),
+            bounds: Bounds {
+                memory_bytes: 1,
+                tasks: 1,
+                disk_bytes: 1,
+                device: None,
+                maximum_ms: 10 * GRACE_MS,
+                grace_ms: GRACE_MS,
+            },
+        };
+        let journal_dir = dir("journal");
+        let (start_signer, stop_signer) = open_or_create_signers(&dir("signer")).expect("signers");
+        let rt = Runtime {
+            machine,
+            journal: Journal::init(&journal_dir, machine).expect("a journal"),
+            journal_dir,
+            job_control: JobControl::open(&dir("units")).expect("unit control"),
+            start_signer,
+            stop_signer,
+            durable: DurableState::default(),
+            facts: VaultFacts {
+                execution_on: true,
+                filled_by_linux_scope: true,
+                network_empty: true,
+                k1_resumed: true,
+                room_valid: true,
+                line_generation: None,
+                cancelled_orders: BTreeSet::new(),
+                stops_due: BTreeMap::new(),
+                placements: BTreeMap::new(),
+                valid_bindings: BTreeSet::new(),
+                placement_outputs: BTreeMap::new(),
+                placement_specs: BTreeMap::from([(key, spec)]),
+                detached_tickets: BTreeMap::new(),
+                detached_valid: BTreeSet::new(),
+                native_vault_valid: BTreeSet::new(),
+                resumed_notes: BTreeMap::new(),
+                before_send_failed: BTreeSet::new(),
+                marks: EffectiveMarks::defaults(),
+                measured: false,
+            },
+            reports: Reports {
+                membership: 1,
+                boot: 1,
+                seq: 0,
+                last: None,
+                next: None,
+            },
+            stops: BTreeMap::new(),
+        };
+        let env = LocalEnv {
+            now: Moment(0),
+            machine,
+            signer: rt.start_signer.public(),
+            generation: 1,
+            starter,
+            enabled: true,
+            paused: false,
+            scratch: &rt.journal_dir,
+        };
+        let manager = LocalUnitManager {
+            job_control: &rt.job_control,
+            backend: unit,
+            now: Moment(0),
+            launch_req: Some((&unit_request, &|| Ok(()))),
+        };
+        let signature = rt.start_signer.sign(&encode(&request));
+        let started = rt.journal.start(&request, &signature, &env, &manager);
+        let record = started.expect("the unit runs");
+        (rt, record)
+    }
+
+    /// Within the job's grace a graceful stop is asked of the unit once, however often it is put. Past it the unit is
+    /// killed, and the stop that ended it is still a graceful one.
+    #[test]
+    fn a_graceful_stop_is_put_as_a_kill_once_the_grace_has_passed() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let unit = AskedUnit::default();
+        let (mut rt, record) = running_unit(root.path(), &unit);
+        for (at, asked) in [
+            (1_000, vec!["stop"]),
+            (5_999, vec!["stop"]),
+            (6_000, vec!["stop", "kill"]),
+            (10_999, vec!["stop", "kill"]),
+            (11_000, vec!["stop", "kill", "kill"]),
+        ] {
+            put_stop(&mut rt, &unit, &At(at), &record, StopKind::Graceful).expect("it is taken");
+            assert_eq!(unit.asked(), asked, "at {at}");
+        }
+        assert_eq!(rt.stops[&record.key].kind, StopKind::Graceful);
+    }
+
+    /// A force kills the unit at once, also in the grace of a graceful stop, and once. A kill the unit refused is no
+    /// stop it took: it is asked again. What is put after a force asks nothing of the unit until the grace has passed
+    /// with the unit still there.
+    #[test]
+    fn a_force_stop_is_put_over_a_graceful_one_until_the_unit_takes_it() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let unit = AskedUnit::default();
+        let (mut rt, record) = running_unit(root.path(), &unit);
+        let (graceful, force) = (StopKind::Graceful, StopKind::Force);
+        let put = |rt: &mut Runtime, at, kind| put_stop(rt, &unit, &At(at), &record, kind);
+        put(&mut rt, 1_000, graceful).expect("it is taken");
+        unit.refuses.set(true);
+        assert!(put(&mut rt, 1_001, force).is_err());
+        assert_eq!(rt.stops[&record.key].kind, graceful);
+        unit.refuses.set(false);
+        put(&mut rt, 1_002, force).expect("it is taken");
+        assert_eq!(unit.asked(), ["stop", "kill", "kill"]);
+        for kind in [graceful, force] {
+            put(&mut rt, 6_001, kind).expect("nothing is left to ask");
+        }
+        assert_eq!(unit.asked().len(), 3);
+        put(&mut rt, 6_002, graceful).expect("it is taken");
+        assert_eq!(unit.asked(), ["stop", "kill", "kill", "kill"]);
+        assert_eq!(rt.stops[&record.key].kind, force);
+    }
+
+    /// The tick leaves a resumable job the time for its checkpoint. A job that no loop told of it within the window
+    /// of a silent machine and its own grace is stopped as it is.
+    #[test]
+    fn the_tick_leaves_a_resumable_job_the_time_for_its_checkpoint() {
+        let due = |cancel: &CancelRow, resumable, now| {
+            let pin = WorkloadPin {
+                spec: encode(&unit_spec()),
+                scope_form: UNIT,
+                args: Vec::new(),
+                request: Default::default(),
+                network: NETWORK_NONE,
+                require: Vec::new(),
+                outputs: Vec::new(),
+                retry_safe: true,
+                resumable,
+            };
+            stop_due(cancel, &pin, 10_000, Moment(now))
+        };
+        let asked = |kind| {
+            let row = gpu_stop::asked(None, gpu_words::STOPPED, kind, Moment(1_000));
+            row.expect("a first request")
+        };
+        let (graceful, force) = (StopKind::Graceful, StopKind::Force);
+        assert_eq!(due(&asked(graceful), false, 1_000), Some(graceful));
+        assert_eq!(due(&asked(force), true, 1_000), Some(force));
+        assert_eq!(due(&asked(graceful), true, 16_000), None);
+        assert_eq!(due(&asked(graceful), true, 16_001), Some(graceful));
+        let told = CancelRow {
+            checkpoint_asked_at: Some(Moment(20_000)),
+            ..asked(graceful)
+        };
+        assert_eq!(due(&told, true, 24_999), None);
+        assert_eq!(due(&told, true, 25_000), Some(graceful));
     }
 }

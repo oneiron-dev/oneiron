@@ -4,7 +4,7 @@ pub(super) mod wake;
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
 use crate::forms::{
-    Blocker, CallerKey, CancelArgs, CancelRow, DrainClearRow, MachineRef, MachineSeen,
+    Blocker, CallerKey, CancelRequest, CancelRow, DrainClearRow, MachineRef, MachineSeen,
     NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow,
     OrderSeen, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored, OutputsSeen,
     PlaceArgs, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen,
@@ -13,7 +13,7 @@ use crate::forms::{
     BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath, TicketSeen,
 };
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
-use crate::{kinds, purposes, verbs, words};
+use crate::{kinds, purposes, stop, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::fingerprint::file_hash;
@@ -923,11 +923,15 @@ fn for_ticket(call: &Call) -> Result<Answer, Refusal> {
 /// its end is not known) the cancel is recorded and the order stays where that attempt's end can still land: the
 /// machine that serves the attempt stops it at its next pass, and the placing loop closes the order as cancelled
 /// once the end is in. It is never placed again.
+///
+/// The request names the kind of the stop, or none: then it is graceful. The strongest kind asked for is in force: a
+/// force takes the place of a graceful stop under way, and any other request after the first changes nothing.
 pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
-    let CancelArgs {
+    let CancelRequest {
         order: id,
         why,
         key,
+        kind,
     } = call.args()?;
     // By the caller's key the order is the one that stands under it. When none stands nothing is placed and nothing
     // is written: a later place under the same key is a new order.
@@ -951,15 +955,6 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
     ) {
         return Err(refuse(words::ORDER_CLOSED, "the order is closed already"));
     }
-    if call
-        .row::<CancelRow>(&part(kinds::CANCEL, id, &[]))
-        .is_some()
-    {
-        return Ok(answer(&OrderOutcome {
-            order: id,
-            state: state.state,
-        }));
-    }
     let last = call.placements(id).last().map(|(n, _)| *n);
     let attempt_open = last.is_some_and(|n| {
         call.attempts(id)
@@ -967,16 +962,27 @@ pub(super) fn cancel(call: &Call) -> Result<Answer, Refusal> {
             .find(|(m, _)| *m == n)
             .is_none_or(|(_, attempt)| attempt.end.is_none())
     });
-    // The order is still open as this call read it: a pass that closed it since makes this write stale.
-    let recorded = Batch::new()
-        .expect(part(kinds::OPEN, id, &[]), Expected::Present)
-        .put(call.draft(
-            part(kinds::CANCEL, id, &[]),
-            &CancelRow {
-                why,
-                at: call.cx.at,
-            },
-        )?);
+    let cancel_key = part(kinds::CANCEL, id, &[]);
+    let standing = call.row::<CancelRow>(&cancel_key);
+    // Once the job ended there is nothing left to end: a stronger request changes nothing either.
+    let asked = stop::asked(standing.as_ref(), why, kind.unwrap_or_default(), call.cx.at)
+        .filter(|_| standing.is_none() || attempt_open);
+    let Some(mut cancel) = asked else {
+        return Ok(answer(&OrderOutcome {
+            order: id,
+            state: state.state,
+        }));
+    };
+    if !attempt_open {
+        cancel.ended_by = Some(cancel.kind);
+    }
+    // The order is still open as this call read it: a pass that closed it since makes this write stale. So does another
+    // request or a pass that wrote the cancel: a graceful stop is never written over a force. The row lies where the
+    // order lies, so whoever may stop the order may ask for the stronger kind.
+    let recorded = call.put_as_read(
+        Batch::new().expect(part(kinds::OPEN, id, &[]), Expected::Present),
+        call.draft_beside(&RowKey::by_id(kinds::ORDER, id), cancel_key, &cancel)?,
+    );
     if attempt_open {
         return Ok(Answer {
             batch: recorded,
@@ -1036,7 +1042,9 @@ pub(super) fn order_seen(call: &Call, id: Id) -> Result<OrderSeen, Refusal> {
         order: id,
         row,
         state,
-        cancelled: call.row(&part(kinds::CANCEL, id, &[])),
+        cancelled: call
+            .row::<CancelRow>(&part(kinds::CANCEL, id, &[]))
+            .map(CancelRow::seen),
         placements: call.placements(id),
         attempts: call.attempts(id),
         outputs: outputs_of(call, id),

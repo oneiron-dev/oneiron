@@ -13,7 +13,8 @@
 //! [`fit`] with [`device`] and [`scope_bounds`] (whether an order fits a machine), [`blocker`] (the one list of
 //! reasons), [`rank`] and [`place`] (who starts first, and where), [`after`] (what follows an
 //! attempt's end), [`decider`] (a slot and its lawful options), [`pin`] (the pinned workload and its shape),
-//! [`quote`], [`step`] and [`write_off`] (the quote, the end and the write-off of a rented attempt);
+//! [`quote`], [`step`] and [`write_off`] (the quote, the end and the write-off of a rented attempt), [`stop`] (what a
+//! graceful and a force stop ask of a running job next);
 //! `body` (the verbs and the two loops).
 
 pub mod after;
@@ -31,6 +32,7 @@ pub mod quote;
 pub mod rank;
 pub mod scope_bounds;
 pub mod step;
+pub mod stop;
 pub mod write_off;
 
 #[cfg(test)]
@@ -295,9 +297,12 @@ pub mod ports {
     pub const SCOPE_DESCRIBE: Name = Name::new("gpu.scope.describe");
     /// Start one workload under a key: request `forms::ScopeLaunch`, answer `forms::ScopeState`. A write.
     pub const SCOPE_LAUNCH: Name = Name::new("gpu.scope.launch");
-    /// Stop the workload of a key: request `forms::ScopeKey`, answer `forms::ScopeState`. A write.
+    /// Stop the workload of a key: request `forms::ScopeStop`, answer `forms::ScopeState`. A write; safe to repeat.
+    /// Graceful, or no kind: the whole unit is told to end, and is killed once the job's own grace has passed. Force:
+    /// the whole unit is killed at once, also while a graceful stop is under way.
     pub const SCOPE_STOP: Name = Name::new("gpu.scope.stop");
-    /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeState`. A read.
+    /// What became of a key: request `forms::ScopeKey`, answer `forms::ScopeSeen` (a `forms::ScopeState`, and after it
+    /// the stop the scope put to the key and its workload's latest complete checkpoint, when it can tell). A read.
     pub const SCOPE_LOOK_UP: Name = Name::new("gpu.scope.look_up");
     /// A stretch of one output's bytes: request `forms::ScopeOutputAsk`, answer the bytes. A read.
     pub const SCOPE_OUTPUT: Name = Name::new("gpu.scope.output");

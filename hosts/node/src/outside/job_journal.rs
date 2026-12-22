@@ -106,6 +106,10 @@ pub trait UnitManager {
     fn create(&self, intent: &Record) -> Result<(), Error>;
     fn inspect(&self, unit: &str) -> Result<Probe, Error>;
     fn stop(&self, unit: &str) -> Result<(), Error>;
+    /// Kills the whole unit at once, also while it is stopping. A manager that cannot answers an error, never `Ok`.
+    fn kill(&self, _unit: &str) -> Result<(), Error> {
+        Err(Error::Uncertain)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,13 +306,34 @@ impl Journal {
         env: &dyn Environment,
         manager: &dyn UnitManager,
     ) -> Result<Record, Error> {
+        self.stop_by(req, signature, env, |unit| manager.stop(unit))
+    }
+
+    /// The force stop: the same journal steps under the same signature, and the whole unit is killed at once.
+    pub fn kill(
+        &self,
+        req: &Request,
+        signature: &Signature,
+        env: &dyn Environment,
+        manager: &dyn UnitManager,
+    ) -> Result<Record, Error> {
+        self.stop_by(req, signature, env, |unit| manager.kill(unit))
+    }
+
+    fn stop_by(
+        &self,
+        req: &Request,
+        signature: &Signature,
+        env: &dyn Environment,
+        ask: impl FnOnce(&str) -> Result<(), Error>,
+    ) -> Result<Record, Error> {
         let mut locked = self.lock()?;
         locked.authorize(req, None, signature, STOP, env)?;
         if !locked.snapshot.jobs.get(&req.key).is_some_and(Job::live) {
             return locked.publish(req, State::Closed);
         }
         let record = locked.publish(req, State::Stopping)?;
-        manager.stop(&record.unit).map_err(|_| Error::Uncertain)?;
+        ask(&record.unit).map_err(|_| Error::Uncertain)?;
         Ok(record)
     }
 }

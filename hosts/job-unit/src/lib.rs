@@ -130,7 +130,13 @@ pub trait Backend {
     fn arm(&self, plan: &Plan, recorder: &Path) -> Result<(), Error>;
     fn exec(&self, plan: &Plan) -> Result<(), Error>;
     fn observe(&self, plan: &Plan) -> Result<Observation, Error>;
+    /// Tells the whole unit to end; the host kills it once the plan's grace has passed.
     fn stop(&self, plan: &Plan) -> Result<(), Error>;
+    /// Kills the whole unit at once, also while it is stopping. A backend that cannot says so: the caller then knows
+    /// that nothing was killed, and asks again.
+    fn kill(&self, _plan: &Plan) -> Result<(), Error> {
+        Err(Error::Unknown)
+    }
     /// Takes back a unit whose start was barred, armed or not made at all. `Ok` only when nothing
     /// of it can start later; asked again it answers the same.
     fn disarm(&self, plan: &Plan) -> Result<(), Error> {
@@ -239,11 +245,25 @@ impl JobControl {
     /// Requests that the host authority stop `key`, without recording an end. Only a later
     /// [`JobControl::collect`] observing an empty unit records an [`End`].
     pub fn stop(&self, key: Id, backend: &dyn Backend) -> Result<(), Error> {
+        self.unless_ended(key, |plan| backend.stop(plan))
+    }
+
+    /// Requests that the host authority kill the whole unit of `key` at once. As for [`JobControl::stop`], no end is
+    /// recorded: only an empty unit that is observed later is one.
+    pub fn kill(&self, key: Id, backend: &dyn Backend) -> Result<(), Error> {
+        self.unless_ended(key, |plan| backend.kill(plan))
+    }
+
+    fn unless_ended(
+        &self,
+        key: Id,
+        ask: impl FnOnce(&Plan) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let plan = self.journal.plan(key)?.ok_or(Error::Unknown)?;
         if self.journal.end(key)?.is_some() {
             return Ok(());
         }
-        backend.stop(&plan)
+        ask(&plan)
     }
 
     /// The recorded end of `key`, without asking any host: `None` until one is recorded.

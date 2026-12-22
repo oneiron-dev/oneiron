@@ -812,9 +812,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                 .as_ref()
                 .is_some_and(|e| is_measured_presend_veto(call, &order, a, e))
         });
-        let cancelled = call
-            .row::<CancelRow>(&part(kinds::CANCEL, id, &[]))
-            .is_some();
+        let cancel = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[]));
+        let cancelled = cancel.is_some();
         if let Some((n, placement)) = last_placement {
             let split = multi_device(&state.offers, placement.machine);
             let mut count_active = |order: &OrderRow| {
@@ -865,6 +864,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             &ended,
                         )?,
                     );
+                    let batch = std::mem::take(&mut state.batch);
+                    state.batch =
+                        super::serving::record_stop(call, batch, id, cancel, None, &ended)?;
                     close(
                         call,
                         &mut state.batch,

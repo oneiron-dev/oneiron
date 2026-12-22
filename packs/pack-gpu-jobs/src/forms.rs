@@ -329,11 +329,89 @@ pub struct OpenRow {
     pub since: Moment,
 }
 
-/// A `gpu.cancel` row. `why` is a word of the caller's choice among this pack's words, or `gpu.stopped`.
+/// How a job is stopped. The order is the strength: the strongest kind asked so far is in force. So a repeat changes
+/// nothing, a graceful request after a force changes nothing, and a force takes the place of a graceful one under way.
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum StopKind {
+    /// A resumable workload is told to write a checkpoint first. Then its whole unit is told to end, and is killed
+    /// once the job's own grace has passed. A request that names no kind asks for this one.
+    #[default]
+    Graceful,
+    /// The whole unit is killed at once: no checkpoint is asked for and no grace is waited out.
+    Force,
+}
+
+impl StopKind {
+    fn is_graceful(&self) -> bool {
+        *self == StopKind::Graceful
+    }
+}
+
+/// A complete checkpoint of a resumable workload, as its scope tells of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointSeen {
+    pub digest: BlobHash,
+    /// The moment it was complete.
+    pub at: Moment,
+}
+
+/// A `gpu.cancel` row as it is STORED: the stop somebody asked for, and what became of it. `why` is a word of the
+/// caller's choice among this pack's words, or `gpu.stopped`. A stored row reads only when its bytes are the ones its
+/// form writes. So what is not known is left out, and a row from before the two kinds reads as what it was: a graceful
+/// stop of which nothing more is known.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelRow {
     pub why: Name,
+    /// The moment of the first request. A stronger one that follows does not move it.
     pub at: Moment,
+    /// The strongest kind asked for.
+    #[serde(default, skip_serializing_if = "StopKind::is_graceful")]
+    pub kind: StopKind,
+    /// The moment the workload was told to write a checkpoint before a graceful stop. The job's grace counts from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_asked_at: Option<Moment>,
+    /// The latest complete checkpoint newer than the request: what a resume starts from. `None`: none was recorded
+    /// after the request, and a resume starts from the `checkpoint` of the attempt's end, when that names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CheckpointSeen>,
+    /// The strongest stop sent to the scope and not refused there. It proves no end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<StopKind>,
+    /// The kind of the stop that ended the job. It is written with the job's end and never before it; `None` when the
+    /// job ended by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_by: Option<StopKind>,
+}
+
+impl CancelRow {
+    /// The row as the verbs answer it.
+    pub fn seen(self) -> CancelSeen {
+        CancelSeen {
+            why: self.why,
+            at: self.at,
+            kind: self.kind,
+            checkpoint_asked_at: self.checkpoint_asked_at,
+            checkpoint: self.checkpoint,
+            sent: self.sent,
+            ended_by: self.ended_by,
+        }
+    }
+}
+
+/// A `gpu.cancel` row as the verbs answer it: the fields of `CancelRow`. An answer is read by the order of its fields,
+/// so it leaves none out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelSeen {
+    pub why: Name,
+    pub at: Moment,
+    pub kind: StopKind,
+    pub checkpoint_asked_at: Option<Moment>,
+    pub checkpoint: Option<CheckpointSeen>,
+    pub sent: Option<StopKind>,
+    pub ended_by: Option<StopKind>,
 }
 
 /// Within one company's share only. An order with no steering row starts at Middle.
@@ -676,6 +754,59 @@ pub struct CancelArgs {
     pub key: Option<Vec<u8>>,
 }
 
+/// The whole input of `gpu.order.cancel`: `CancelArgs`, then the kind of the stop at the end of the form. With no kind
+/// its bytes are those of `CancelArgs`, so the callers and the frames of before the kind ask for a graceful stop.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct CancelRequest {
+    /// The order's id. Not read when `key` is present.
+    pub order: Id,
+    pub why: Name,
+    /// The caller's key, in the place of the order's id, as in `CancelArgs`.
+    #[serde(default, deserialize_with = "absent_at_the_end")]
+    pub key: Option<Vec<u8>>,
+    /// `graceful` or `force`. Left out: graceful.
+    #[serde(default, deserialize_with = "kind_at_the_end")]
+    pub kind: Option<StopKind>,
+}
+
+// A field left out of the bytes has no tag, so a kind can follow only a key whose tag is written, present or not.
+impl Serialize for CancelRequest {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let with_kind = self.kind.is_some();
+        let with_key = with_kind || self.key.is_some();
+        let fields = 2 + usize::from(with_key) + usize::from(with_kind);
+        let mut form = to.serialize_struct("CancelRequest", fields)?;
+        form.serialize_field("order", &self.order)?;
+        form.serialize_field("why", &self.why)?;
+        if with_key {
+            form.serialize_field("key", &self.key)?;
+        }
+        if with_kind {
+            form.serialize_field("kind", &self.kind)?;
+        }
+        form.end()
+    }
+}
+
+/// Reads the kind of a stop at the END of its form: bytes that end before it name none. Anything else there is one
+/// whole kind or the form does not read: a kind this pack does not know is never taken for a graceful stop.
+fn kind_at_the_end<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<StopKind>, D::Error> {
+    if from.is_human_readable() {
+        return Option::deserialize(from);
+    }
+    let bytes = remaining_bytes(from)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    match postcard::take_from_bytes(&bytes) {
+        Ok((kind, [])) => Ok(kind),
+        _ => Err(serde::de::Error::custom("unknown kind of stop")),
+    }
+}
+
 /// What `place`, `place_open` and `cancel` answer: the order and its state. Ids and states, no word of content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderOutcome {
@@ -689,7 +820,7 @@ pub struct OrderSeen {
     pub order: Id,
     pub row: OrderRow,
     pub state: OrderStateRow,
-    pub cancelled: Option<CancelRow>,
+    pub cancelled: Option<CancelSeen>,
     pub placements: Vec<(u16, PlacementRow)>,
     pub attempts: Vec<(u16, AttemptRow)>,
     /// The outputs of the order that have a row: the attempt's number, the output's name, and the row (hash, bytes,
@@ -1105,10 +1236,23 @@ pub struct ScopeLaunch {
     pub outputs: Vec<String>,
 }
 
-/// The request of `gpu.scope.stop` and `gpu.scope.look_up`.
+/// The request of `gpu.scope.look_up` and `gpu.scope.forget`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeKey {
     pub key: Id,
+}
+
+/// The request of `gpu.scope.stop`: the key, then the kind of the stop. No kind is a graceful stop, and the bytes are
+/// then those of `ScopeKey`. At the end of the form and left out of the bytes when absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeStop {
+    pub key: Id,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "kind_at_the_end"
+    )]
+    pub kind: Option<StopKind>,
 }
 
 /// What the serving machine tells a running workload.
@@ -1145,6 +1289,28 @@ pub enum ScopeState {
     Ended { end: End, outputs: Vec<ScopeOutput> },
     /// The scope cannot tell (it lost its own record): the attempt stays unconfirmed.
     CannotTell,
+}
+
+/// What a scope can tell of a key beside its state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeTold {
+    /// The strongest stop it put to the key's unit; `None`: it put none.
+    pub stop: Option<StopKind>,
+    /// The workload's latest COMPLETE checkpoint.
+    pub checkpoint: Option<CheckpointSeen>,
+}
+
+/// The answer of `gpu.scope.look_up`: the state, then what else the scope can tell. A scope that can tell nothing more
+/// answers the bytes of `ScopeState`. At the end of the form and left out of the bytes when absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeSeen {
+    pub state: ScopeState,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_at_the_end"
+    )]
+    pub told: Option<ScopeTold>,
 }
 
 /// The request of `gpu.scope.output`: a stretch of one output's bytes. The answer is the bytes.
@@ -1418,7 +1584,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<OrderAnswer>(names::ORDER_SEEN);
     w.form::<CallerKey>(names::CALLER_KEY);
     w.form::<OrderFound>(names::ORDER_FOUND);
-    w.form::<CancelArgs>(names::CANCEL_ARGS);
+    w.form::<CancelRequest>(names::CANCEL_ARGS);
     w.form::<SteerArgs>(names::STEER_ARGS);
     w.form::<SteerOutcome>(names::STEER_OUTCOME);
     w.form::<OrderOutcome>(names::ORDER_OUTCOME);
@@ -1437,7 +1603,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<PassReport>(names::PASS_REPORT);
     w.form::<ScopeFacts>(names::SCOPE_FACTS);
     w.form::<ScopeLaunch>(names::SCOPE_LAUNCH);
-    w.form::<ScopeKey>(names::SCOPE_KEY);
+    w.form::<ScopeStop>(names::SCOPE_KEY);
     w.form::<ScopeState>(names::SCOPE_STATE);
     w.form::<ScopeSignal>(names::SCOPE_SIGNAL);
     w.form::<ScopeOutputAsk>(names::SCOPE_OUTPUT_ASK);

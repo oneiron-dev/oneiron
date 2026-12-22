@@ -21,7 +21,9 @@ right before `exec`. A refusal is recorded with its word (`<key>.barred`), the u
 cannot be shown gone keeps its claim and no end, and `collect` takes it back later.
 `collect` asks the host (`observe`) until an
 end is final and keeps that one end (`Late` when the unit was empty only after its deadline; the end
-is kept); `end` reads the kept end and asks nobody.
+is kept); `end` reads the kept end and asks nobody. `stop` has the backend tell the whole unit to end
+(it is killed once the grace has passed), `kill` has it kill the whole unit at once, also while it is
+stopping. Neither records an end: only a unit seen empty is one. A backend that cannot kill says so.
 
 The evidence protocol, the same for `Linux` and for any controlled backend: `arm(plan, recorder)`
 establishes a cutoff and a host recorder; `observe` answers `Empty` only for a whole unit the host
@@ -49,6 +51,8 @@ systemd's system instance holds everything, driven by `systemd-run`, `systemctl`
   privileged `ExecStopPost`; then the timer `<unit>-cutoff.timer`, due one margin before `term`,
   whose service notes the moment in `<journal>/<unit>.cutoff` and stops the service.
 - `exec`: `systemctl start <unit>.service`.
+- `stop`: `systemctl stop --no-block <unit>.service`. `kill`: `systemctl kill --signal=SIGKILL
+  <unit>.service`, which reaches every process of the unit.
 - `observe`: `systemctl show` and `busctl get-property` of the service and of its cutoff, and the
   kernel's `cgroup.events` of the slice: `Empty` only when the service is inactive and the slice
   holds no process.
@@ -111,6 +115,6 @@ rm -rf <journal> <scratch>
   `enforce_before_exec`, `whole_tree_deadline`, `durable_single_end`) runs the production
   `JobControl` with a controlled backend and a pinned CPU input, offline, with no account, service
   or device of the host. `tests/barred_before_exec.rs` does the same for a refused start. The
-  `disarm` of `Linux` has not run against a service manager.
+  `disarm` and the `kill` of `Linux` have not run against a service manager.
 - The disposable Linux run of `host-job-unit-qualify`: NOT RUN in this cut, and owed. No result of
   the local contract stands in for it.

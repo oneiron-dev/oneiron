@@ -121,10 +121,39 @@ pub struct ScopeLaunch {
     pub outputs: Vec<String>,
 }
 
-/// The request of `gpu.scope.stop` and `gpu.scope.look_up`.
+/// The request of `gpu.scope.look_up` and `gpu.scope.forget`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScopeKey {
     pub key: Id,
+}
+
+/// How a job is stopped. A force is the stronger one: nothing takes it back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StopKind {
+    #[default]
+    Graceful,
+    Force,
+}
+
+/// The request of `gpu.scope.stop`. No kind is a graceful stop, and the bytes are then those of `ScopeKey`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeStop {
+    pub key: Id,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_at_the_end"
+    )]
+    pub kind: Option<StopKind>,
+}
+
+/// Reads a field at the END of a form that is left out of the bytes when absent. A tail that is no such field reads
+/// as absent here, and the strict reader (`body::decode`) then refuses the bytes, which are not those of the form.
+fn absent_at_the_end<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    Ok(Option::<T>::deserialize(from).unwrap_or(None))
 }
 
 /// What the serving machine tells a running workload.
@@ -166,6 +195,33 @@ pub enum ScopeState {
     },
     /// The scope cannot tell (it lost its own record): the attempt stays unconfirmed.
     CannotTell,
+}
+
+/// A complete checkpoint of a resumable workload: its digest and the moment it was complete.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointSeen {
+    pub digest: BlobHash,
+    pub at: Moment,
+}
+
+/// What a scope can tell of a key beside its state: the strongest stop it put to the key's unit, and the workload's
+/// latest complete checkpoint.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeTold {
+    pub stop: Option<StopKind>,
+    pub checkpoint: Option<CheckpointSeen>,
+}
+
+/// The answer of `gpu.scope.look_up`: the state, then what else the host can tell, left out of the bytes when absent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScopeSeen {
+    pub state: ScopeState,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "absent_at_the_end"
+    )]
+    pub told: Option<ScopeTold>,
 }
 
 /// The request of `gpu.scope.output`: a stretch of one output's bytes. The answer is the bytes.
@@ -212,7 +268,7 @@ pub(crate) fn walk<W: FormWalker>(w: &mut W) {
     w.form::<()>(names::NOTHING);
     w.form::<ScopeFacts>(names::SCOPE_FACTS);
     w.form::<ScopeLaunch>(names::SCOPE_LAUNCH);
-    w.form::<ScopeKey>(names::SCOPE_KEY);
+    w.form::<ScopeStop>(names::SCOPE_KEY);
     w.form::<ScopeState>(names::SCOPE_STATE);
     w.form::<ScopeSignal>(names::SCOPE_SIGNAL);
     w.form::<ScopeOutputAsk>(names::SCOPE_OUTPUT_ASK);

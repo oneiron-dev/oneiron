@@ -6,6 +6,7 @@ use super::Call;
 use super::orders::{exact, workload_id_at};
 use super::{encode, refuse};
 use crate::forms::{Difficulty, JobTicket, NETWORK_NONE, WorkloadPin};
+use crate::pin::{UNIT_SCOPE_FORM, WireUnitSpec};
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::hex;
@@ -13,7 +14,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::{SlotStanding, Value as SettingValue, ValueInForce};
 use core_pack_api::rows::form;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::{ActInput, Answer, ContentHash, InnerCall};
+use core_pack_api::{ActInput, Answer, InnerCall};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,7 +24,6 @@ pub(super) const COMPLETE_FILE: &str = "COMPLETE";
 pub(super) const PRODUCT_MAX_BYTES: usize = 65_536;
 pub(super) const COMPLETE_MAX_BYTES: usize = 4_096;
 const VERDICT_MAX_BYTES: usize = 256;
-const UNIT_SCOPE_FORM: Name = Name::new("linux-scope.form.unit");
 const DETACHED_FACTS: Name = Name::new("gate.internal.detached_facts");
 const MODEL_ROLES_KEY: Name = Name::new("model.roles");
 const MODEL_OFFERS_VERB: Name = Name::new("model.offers");
@@ -38,15 +38,6 @@ fn invalid() -> Refusal {
         words::INVALID_BINDING,
         "no valid detached job plan binding here for this caller",
     )
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct WireUnitSpec {
-    entry: String,
-    pin: ContentHash,
-    inputs: Vec<(String, ContentHash)>,
-    tasks: u32,
-    grace_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

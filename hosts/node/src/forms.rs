@@ -1058,4 +1058,53 @@ mod tests {
             Err("the field [1]: invalid value: integer, expected u8".to_string())
         );
     }
+
+    /// Row gpu-stop-graceful-and-force: a caller names the kind of a GPU job's stop in JSON, and the form's schema shows
+    /// both kinds and needs neither. The JSON of before the kinds gives the bytes of before them. A kind that is neither
+    /// of the two is refused here: it is never taken for a graceful stop.
+    #[test]
+    fn a_gpu_stop_names_its_kind_at_the_door() {
+        use pack_gpu_jobs::forms::{CancelArgs, CancelRequest, StopKind, names};
+        use pack_gpu_jobs::{verbs, words};
+        use serde_json::json;
+        let core = core_gate::tables::core_decl().expect("the core's declaration");
+        let forms = Forms::of(
+            &core,
+            &[pack_gpu_jobs::declaration()],
+            &[pack_gpu_jobs::forms],
+        );
+        let schema = forms.schema(&names::CANCEL_ARGS).expect("a walked form");
+        assert_eq!(schema["required"], json!(["order", "why"]));
+        let kind = &schema["properties"]["kind"]["anyOf"][0]["enum"];
+        assert_eq!(*kind, json!(["graceful", "force"]));
+
+        let order = Id::from_stored(&[1; 33]).expect("an id of the first rule");
+        let read = |args: Value| {
+            let bytes = forms.args(&verbs::ORDER_CANCEL, &args.to_string(), None);
+            bytes.expect("the door has its form")
+        };
+        let old = CancelArgs {
+            order,
+            why: words::STOPPED,
+            key: None,
+        };
+        assert_eq!(
+            read(json!({"order": order, "why": words::STOPPED})),
+            Ok(postcard::to_allocvec(&old).unwrap())
+        );
+        for (kind, text) in [(StopKind::Graceful, "graceful"), (StopKind::Force, "force")] {
+            let named = CancelRequest {
+                order,
+                why: words::STOPPED,
+                key: None,
+                kind: Some(kind),
+            };
+            assert_eq!(
+                read(json!({"order": order, "why": words::STOPPED, "kind": text})),
+                Ok(postcard::to_allocvec(&named).unwrap())
+            );
+        }
+        let refused = read(json!({"order": order, "why": words::STOPPED, "kind": "hard"}));
+        assert!(refused.is_err(), "{refused:?}");
+    }
 }
