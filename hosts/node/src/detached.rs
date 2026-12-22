@@ -918,20 +918,21 @@ pub(crate) mod tests {
         assert!(!dispatch_matches_ticket(&asked, &ticket));
     }
 
-    /// A dispatch that does not read, an offer asked for that cannot be paid by a plan, and a catalogue that does not answer
-    /// each give no ticket.
+    /// The lane named behind a frozen plan changes nothing of the plan, and is none itself.
     #[test]
     fn a_lane_part_leaves_the_plan_as_it_was_frozen() {
-        let dispatch = sample_dispatch();
-        let mut ticket = prepare(&dispatch, &sample_catalogue()).expect("prepare succeeds");
+        let dispatch = dispatch();
+        let mut ticket = prepare(&dispatch, &offers()).expect("prepare succeeds");
         let frozen = decode_plan_v1(&ticket.rule).expect("canonical selection");
-        let lane = format!("{LANE_V1}build:{}", tid("admission epoch").to_hex());
+        let lane = format!("{LANE_V1}build:{}", id("admission epoch").to_hex());
         ticket.rule.push_str(&lane);
         assert_eq!(decode_plan_v1(&ticket.rule), Some(frozen));
         assert!(dispatch_matches_ticket(&dispatch, &ticket));
         assert_eq!(decode_plan_v1(&lane), None);
     }
 
+    /// A dispatch that does not read, an offer asked for that cannot be paid by a plan, and a catalogue that does not answer
+    /// each give no ticket.
     #[test]
     fn prepare_rejects_invalid_and_ineligible() {
         let changes: [(fn(&mut Dispatch, &mut Offers), Error); 8] = [
