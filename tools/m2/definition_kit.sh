@@ -24,6 +24,8 @@
 #   THE DEFINITION NAMES THE RUNNER, whatever --harness or the environment says: HARNESS is its seat and ONEIRON_MODEL,
 #   exported, the first of its models in the Owner's order (`unknown` when it names none: the house's routing chooses). Both
 #   are the caller's own again when another company is attached. A seat is data: compared and printed, never run.
+#   A DEFINITION IS AT HAND FOR ITS OWN COMPANY ALONE, once its attach is green or its record is read (DEFINITION_NAME). An
+#   attach that ends red leaves nothing of it in the shell that sourced this, and the next company takes nothing over from it.
 #   THE SEAT loop is the vault's own. Its lead is handed its identity and no harness's files; for one that was admitted the
 #   Owner's side keeps lead-<company>.resident.json, the reference the native host reads (hosts/node/src/clock/native.rs,
 #   ResidentReference). Nothing is started here.
@@ -110,11 +112,11 @@ definition_whose() {
 }
 ! declare -F definition_leave > /dev/null || definition_leave   # this file is sourced again: the caller's own first
 declare -gA DEFINITION_HAD=() DEFINITION_PUT=(); DEFINITION_NAME=""
-# definition_leave [<company>]: no definition is at hand (with a company, only when it was another's), and the runner is the
-# caller's own
+# definition_leave [<company>]: no definition is at hand, and the runner is the caller's own. With a company, its own stays, and
+# no other: what is at hand under no DEFINITION_NAME was read by an attach that did not end green, and is nobody's
 definition_leave() {
   local v whose
-  [ $# = 0 ] || case "$DEFINITION_NAME" in ""|"$1") return 0 ;; esac
+  [ $# = 0 ] || case "$DEFINITION_NAME" in "") ;; "$1") return 0 ;; esac
   for v in HARNESS ONEIRON_MODEL; do
     [ "${#DEFINITION_HAD[@]}" -gt 0 ] || break
     whose=$(definition_whose "$v")
@@ -314,11 +316,11 @@ definition_done() {
 }
 
 # ---- THE KIT (kit in attach.sh). definition_of <company>: its definition is at hand, read by its record when this shell
-# has not attached it; a plain company has none (DEFINITION_ID is empty)
+# has not attached it; a plain company has none (DEFINITION_ID is empty), nor has one whose definition is not read to the end
 definition_of() {
   definition_leave "$1"
   [ "$DEFINITION_NAME" != "$1" ] && [ -f "$FA/lead-$1.made" ] && grep -q '^definition=' "$FA/lead-$1.made" || return 0
-  definition_show "$LEAD" "$COMPANY" || return 1
+  definition_show "$LEAD" "$COMPANY" || { definition_leave; return 1; }
   definition_recorded "$1"
   DEFINITION_NAME=$1
 }

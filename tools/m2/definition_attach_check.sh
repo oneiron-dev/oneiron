@@ -34,6 +34,10 @@
 #               the place and the room once
 #   callers     sourced, a definition names the harness and the model for its own lead alone, whether the two are the
 #               shell's own or local to the function that attached, as in the moves of tools/m3
+#   leftover    an attach that ended red once the definition was read, a first one or a reprint, for a harness's seat or the
+#               loop's, leaves nothing of it in the shell that sourced it: the next company, by its record and no attach of
+#               its own, has its own kit byte for byte, under the caller's harness and model, and people.read refused to its
+#               key is red. Nor is anything taken over from an attach that never ended, or from a record not read to the end
 #   bash tools/m2/definition_attach_check.sh
 # One line a case. The last line is "attach-takes-a-saved-definition green", or "... red: <the first thing not as expected>".
 # Exit 0, 1.
@@ -253,6 +257,19 @@ none_of() {
   sed -e "s|$T|/T|g" -e "s|${HERE%/tools/m2}|/R|g" "$1" > "$T/bare"
   ! grep -qiE -- "${2//$T//T}" "$T/bare" || red "$C: $3: $(grep -m 1 -iE -- "${2//$T//T}" "$T/bare" | cut -c 1-300)"
 }
+# at_hand: what this shell holds of a definition, by name: DEFINITION_ID, DEFINITION_POWERS, DEFINITION_SEAT and every other
+# variable of the kit's that is not empty, but its one constant and the two lists of whose the runner is. runner: the harness and
+# the model this shell would run, and whether the model is exported
+at_hand() { local v; for v in $(compgen -v DEFINITION_ | grep -vxE 'DEFINITION_(ALONE|HAD|PUT)'); do local -n held=$v; [ -z "${held[*]-}" ] || printf '%s ' "$v"; done; }
+runner() { echo "${HARNESS-none} ${ONEIRON_MODEL-none} $(printenv ONEIRON_MODEL || echo not exported)"; }
+# unmoved <what> <runner>: <what> ended red in this very shell. Nothing of a definition is at hand, the runner is the caller's
+# still, and old, whose record is read and which is not attached again, has its own kit byte for byte
+unmoved() {
+  [ -z "$(at_hand)" ] || red "$C: $1 left at hand: $(at_hand)"
+  [ "$(runner)" = "$2" ] || red "$C: $1 left the runner $(runner), not $2"
+  attached old && kit old > "$T/kit" || red "$C: $1, and then old: $WHY"
+  same "$T/old.kit" "$T/kit" "$1, and then the kit of old is another"
+}
 # stages <company>: the file of its stages. left <company>: what lies beside the vault under its name
 stages() { echo "$FA/.stages/$1.stages"; }
 left() { ls -A "$FA" "$FA/.stages" 2> /dev/null | grep -E "^((lead|attach)-)?$1(\.|\$)" | tr '\n' ' '; }
@@ -447,6 +464,7 @@ for cut in "before owner people.enrol_key" "after owner people.enrol_key" "after
   n=$((n + 1)); : > "$T/calls"; saved "p$n" claude-code '["model-p"]'; own_keys "p$n"; vault "V['cut'] = '$cut'"
   definition_leave; ! attach "p$n" "$REF" && [ -z "${HARNESS-}${ONEIRON_MODEL-}" ] && [ ! -e "$FA/lead-p$n.made" ] || red "$C: an attach with no answer $cut was green, or names a runner"
   [ "$(stat -c %a "$(stages "p$n")")" = 600 ] || red "$C: $cut: what was begun is not kept to its owner"
+  ( unmoved "an attach with no answer $cut" "none none not exported" ) || exit 1   # looked at aside: what goes on next goes on from the red attach itself
   attach "p$n" && attached "p$n" || red "$C: $cut: not gone on with: $WHY"
   asked 1 'resident admit'; asked 1 'owner-a key new'; asked 1 'owner-b key new'; asked 0 'people\.(invite|accept)|grant\.|project[-.]'; [ ! -e "$(stages "p$n")" ] || red "$C: $cut: the stages are still there"
   keyed "p$n" a && keyed "p$n" b && says "V['made']['$LEAD']['definition'] == '$(id_of "definition p$n")' and V['rooms'][json.dumps(json.loads('$COMPANY'), sort_keys=True)] == '$ROOM' and V['in'].count(['$ROOM', '$LEAD']) == 1" \
@@ -532,6 +550,7 @@ attached old && kit old > "$T/kit" && as_kit=$(printenv ONEIRON_MODEL || echo no
 export ONEIRON_MODEL; attach co2; HARNESS=sol; attach old && kit old > "$T/kit" || red "$C: $WHY"
 [ "$HARNESS $(printenv ONEIRON_MODEL)" = "sol mine" ] && grep -q 'ONEIRON_HARNESS=sol' "$T/kit" || red "$C: set since: $HARNESS $ONEIRON_MODEL"
 ! attach co2 "$REF_CO" && [ "$HARNESS $ONEIRON_MODEL" = "sol mine" ] || red "$C: a red attach names the runner: $HARNESS $ONEIRON_MODEL"
+[ -z "$(at_hand)" ] && attached old && kit old > "$T/kit.red" || red "$C: a red attach left at hand: $(at_hand) $WHY"; same "$T/kit" "$T/kit.red" "after a red attach the kit of old, under the caller's own two, is another"
 moved() { local HARNESS="" ONEIRON_MODEL=""; attach "$1" && [ "$HARNESS $(printenv ONEIRON_MODEL)" = "$2" ]; }
 export -n ONEIRON_MODEL; HARNESS=grok ONEIRON_MODEL=model-g; moved co2 "grok model-g" && attach old && kit old > "$T/kit" || red "$C: $WHY"
 [ "$HARNESS $ONEIRON_MODEL $(printenv ONEIRON_MODEL || echo not exported)" = "grok model-g not exported" ] && grep -q 'ONEIRON_HARNESS=grok' "$T/kit" || red "$C: the shell's own, which are the definition's by chance, were changed after a move: ${HARNESS-none} ${ONEIRON_MODEL-none}"
@@ -539,8 +558,41 @@ HARNESS=codex ONEIRON_MODEL=mine; attach co && moved co2 "grok model-g" && [ "$H
 [ "$HARNESS $ONEIRON_MODEL $(printenv ONEIRON_MODEL || echo not exported)" = "codex mine not exported" ] || red "$C: with a move in between the shell has not its own again: $HARNESS $ONEIRON_MODEL"
 both() { local HARNESS=sol ONEIRON_MODEL=own; attach co2 && attach old && [ "$HARNESS $ONEIRON_MODEL" = "sol own" ]; }
 both && [ "$HARNESS $ONEIRON_MODEL" = "codex mine" ] || red "$C: a function that attached both has not its own again, or changed the shell's: $HARNESS $ONEIRON_MODEL $WHY"
+attach co2 && vault "V['cut'] = 'before seat people.read'" && ! moved co "claude-code model-b" && attached old && kit old > "$T/kit" || red "$C: $WHY"
+[ "$(runner)" = "codex mine not exported" ] || red "$C: with a move in between that ended red the shell has not its own again: $(runner)"; none_of "$T/kit" 'model-g|definition' "with a move in between that ended red the next company's kit has the definition's"
 attach co2 && . "$HERE/attach.sh" && trial_vault && [ "$HARNESS $ONEIRON_MODEL" = "codex mine" ] || red "$C: with the file sourced again: $HARNESS $ONEIRON_MODEL"
 echo "$C: the harness and the model are the caller's own again for the next company, unset, set, exported or set since, the shell's or a function's"
+
+C=leftover; definition_leave; unset ONEIRON_MODEL; HARNESS=claude-code ONEIRON_MODEL=mine; was="claude-code mine not exported"
+# a first attach that ends red after its admission, whose profile was read: a harness's seat, and the vault's own
+for seat in codex loop; do
+  : > "$T/calls"; WHY=""; saved "red-$seat" "$seat" '["model-x"]'; vault "V['cut'] = 'before owner people.enrol_key'"
+  ! attach "red-$seat" "$REF" && [[ "$WHY" = "people.enrol_key of the lead's key on A was refused: "* ]] || red "$C: $seat: green, or its own red answer is lost: $WHY"
+  asked 1 'resident admit'; unmoved "an attach for the seat $seat that ended red after its admission" "$was"
+  # the next company may be of a definition too: it is held to its own, and not to the REF of the one that ended red
+  attached co && kit co > "$T/kit" || red "$C: $seat, and then the lead of another definition: $WHY"; same "$T/co.kit" "$T/kit" "$seat, and then the kit of another definition's lead is another"
+done
+# a reprint that ends red after its definition was read again: B's key, which is asked last, speaks for somebody else since
+saved twin sol '["model-t"]'; own_keys twin; REF_TWIN=$REF; attach twin "$REF" || red "$C: $WHY"
+vault "V['keys'][open('$FAR/lead-twin/key.public').read()] = '$(rec old person)'"
+for ref in "" "$REF_TWIN"; do
+  : > "$T/calls"; WHY=""; ! attach twin ${ref:+"$ref"} && [[ "$WHY" = "people.read on B with the lead's key was "* ]] || red "$C: a reprint: green, or its own red answer is lost: $WHY"
+  asked 1 'resident show'; unmoved "a reprint${ref:+ with its REF} that ended red at the lead's key on B" "$was"
+done
+# the lead of a bound with no memory.read passes with people.read refused to it (keys, above); that bound is not old's
+saved blind codex '[]'; now blind "{'max_powers': ['notes.create', 'people.enrol_key']}"; vault "V['cut'] = 'before seat people.enrol_key'"
+! attach blind "$REF" && [[ "$WHY" = "people.enrol_key of the lead's key on B "* ]] || red "$C: blind: green, or its own red answer is lost: $WHY"
+attached old && vault "V['deny'] = 'memory.read'" || red "$C: $WHY"
+for side in a b; do
+  WHY=""; ! speaks "$side" 5 && [[ "$WHY" = "people.read on ${side^^} with the lead's key was refused: refused (grant.missing_power)"* ]] || red "$C: people.read was refused to old's key on ${side^^}, and it passed by the bound of a definition that is not its own: $WHY"
+done
+vault "V['deny'] = ''"; speaks a 5 && speaks b 5 || red "$C: old, refused nothing: $WHY"
+# an attach that never ended (its shell was interrupted) has cleared nothing of what it had read: reading the next record does
+definition_ref twin "$REF_TWIN" && attached twin && definition_show "$LEAD" "$COMPANY" && [ -n "$DEFINITION_ID" ] && [ -n "$DEFINITION_POWERS" ] && [ -n "$DEFINITION_SEAT" ] || red "$C: the definition of twin was not read: $WHY"
+attached old && unmoved "the record of old read after an attach that never ended" "$was"
+# a record's definition whose reading ends red once its profile is there: the line that says it is retired has no standard error
+now twin "{'retired': True}"; attached twin && ! definition_of twin 2>&- && [ -z "$(at_hand)" ] || red "$C: a definition whose reading ended red is at hand: $(at_hand)"
+echo "$C: after an attach or a reprint that ended red nothing of its definition is at hand: the next company has its own kit, and people.read refused to its key is red"
 
 C=invitation; : > "$T/calls"; unset HARNESS ONEIRON_MODEL
 attach old && kit old > "$T/kit" && kit old owner > "$T/owner" || red "$C: $WHY"

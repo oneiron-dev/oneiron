@@ -245,12 +245,18 @@ lead_owners_confirm() {
 
 # attach <company> [<REF>]: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and company_project.sh its home).
 # With the REF of a saved definition (definition_kit.sh) the lead is the agent its version's admission makes, at the place it
-# was saved at: no invited one with the member role, and no project of its own
-attach() {
-  local name=$1 k m enrol call enrol_b call_b rc asked
+# was saved at: no invited one with the member role, and no project of its own. A red end, whichever act it came from, leaves
+# nothing of a definition at hand (definition_leave); WHY and the exit are that act's
+attach() { attach_acts "$@" || { local rc=$?; definition_leave; return "$rc"; }; }
+attach_acts() {
+  local name=$1 k m enrol call enrol_b call_b rc asked ref
   KA=$FA/lead-$name; KB=$TB/lead-$name
   definition_ref "$@" || return 1
-  if [ -f "$FA/lead-$name.made" ]; then attached "$name" && definition_reprint "$name" && speaks a 30 && { [ -n "$DEFINITION_ONE_KEY" ] || speaks b 60; } && definition_done "$name"; return; fi
+  if [ -f "$FA/lead-$name.made" ]; then
+    # attached leaves whatever no green attach put at hand, the REF just asked for too: it is put back, for the reprint is held to it
+    ref=$DEFINITION_REF
+    attached "$name" && DEFINITION_REF=$ref && definition_reprint "$name" && speaks a 30 && { [ -n "$DEFINITION_ONE_KEY" ] || speaks b 60; } && definition_done "$name"; return
+  fi
   { [ ! -e "$KA" ] || definition_key "$name" a; } && { on_b "[ ! -e $(printf %q "$KB") ]" || definition_key "$name" b; } \
     || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; definition_half "$name"; return 1; }
   pack_in notes && pack_in talk || return 1
