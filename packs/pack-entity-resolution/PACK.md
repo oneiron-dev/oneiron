@@ -6,7 +6,9 @@ alias, a sound and a handle are hints, not identifiers. The vector of public des
 candidates and removes none.
 
 - `resolve.read`: the links of turns, or every link that names an entity, decided again for the reader.
-- `resolve.need`: call it before acting for a person named in talk. Go ahead only on `Settled`.
+- `resolve.need`: call it before acting for a person named in talk. Work inside the vault (a note, a read, a local task,
+  talk) is never held by a name: go ahead on any answer; `Proceed` lists who it may be. For an act that leaves the vault
+  (a message sent, an order placed) pass `leaves_vault: true` and go ahead only on `Settled`.
 - `resolve.settle` / `resolve.unsettle`: a person's answer, and taking it back where it still matches.
 - `resolve.recheck`: the late pass.
 

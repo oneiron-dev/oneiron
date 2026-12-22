@@ -425,7 +425,11 @@ fn everyone_of_that_label_or_former_name_is_a_candidate_once_in_the_order_of_the
         all,
         "the stored link holds them too"
     );
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: said }, home());
+    let to_send = NeedArgs {
+        mention: said,
+        leaves_vault: true,
+    };
+    let need: NeedOutput = vault.owner(verbs::NEED, &to_send, home());
     let Need::Asked { candidates } = need.need else {
         panic!("one of three is no one: {need:?}")
     };

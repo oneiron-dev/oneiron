@@ -6,6 +6,7 @@
 //! so is "PASSED against a test pack in the place of tagging (a Record of Memory's)".
 
 mod forbidden_batches;
+mod inside_work;
 mod tag_stand_in;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -61,6 +62,11 @@ fn observe_at(vault: &mut Vault, turn: &RowKey, spans: &[(u32, u32)], observed_a
     let observation = Observation { envelope, mentions, relations: None, mood: Mood { whole: None, carried: false, parts: vec![] }, context_links: vec![], speaker_links: vec![], observed_at, messages: vec![] };
     let _: Id = vault.owner(tag_stand_in::OBSERVE, &Observe { turn: turn.clone(), observation }, home());
     spans.iter().map(|(start, end)| MentionAt { turn: turn.clone(), message: 0, start: *start, end: *end }).collect()
+}
+
+/// The arguments of a sender's need: its act leaves the vault.
+fn to_send(mention: &MentionAt) -> NeedArgs {
+    NeedArgs { mention: mention.clone(), leaves_vault: true }
 }
 
 fn read(vault: &mut Vault, turn: &RowKey) -> Vec<(MentionAt, Binding, Rung)> {
@@ -150,7 +156,7 @@ fn a_need_for_a_mention_with_no_link_answers_no_link_and_the_sender_does_not_go_
     person(&mut vault, "Ann Lee", home());
     let said = turn(&mut vault, "send it to Ann Lee");
     let mentions = observe(&mut vault, &said, &[(11, 18)]);
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mentions[0].clone() }, home());
+    let need: NeedOutput = vault.owner(verbs::NEED, &to_send(&mentions[0]), home());
     assert_eq!(need.need, Need::NoLink, "no stored link: the answer is not Settled, so the caller does not act");
 }
 
@@ -256,7 +262,7 @@ fn an_unknown_name_yields_one_provisional_row_inside_one_act_and_someone_new_put
     let last = observe(&mut vault, &fourth, &[(0, 8)]);
     vault.tick_after(1_000);
     assert_eq!(links(&mut vault, &fourth)[0].binding, Binding::Provisional(made), "after the take-back the next mention finds the provisional row and nobody known");
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: last[0].clone() }, home());
+    let need: NeedOutput = vault.owner(verbs::NEED, &to_send(&last[0]), home());
     assert_eq!(need.need, Need::Asked { candidates: vec![] }, "and a sender does not go ahead");
     assert_eq!(stored_of_kind(&mut vault, &kinds::PROVISIONAL), 1, "still one provisional row");
     let again: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention: one[0].clone() }, home());
@@ -345,7 +351,7 @@ fn two_candidates_and_a_need_answer_asked_the_link_is_left_unsure_and_a_settle_l
     let said = turn(&mut vault, "send it to Ann Lee");
     let mentions = observe(&mut vault, &said, &[(11, 18)]);
     vault.tick_after(1_000);
-    let (need, word): (NeedOutput, _) = owner_word(&mut vault, verbs::NEED, &NeedArgs { mention: mentions[0].clone() });
+    let (need, word): (NeedOutput, _) = owner_word(&mut vault, verbs::NEED, &to_send(&mentions[0]));
     assert_eq!(word, Some(pack_entity_resolution::words::ASKED), "the receipt of the need ends in the word of its answer");
     let Need::Asked { mut candidates } = need.need else { panic!("two candidates are asked about: {need:?}") };
     candidates.sort();
@@ -355,14 +361,14 @@ fn two_candidates_and_a_need_answer_asked_the_link_is_left_unsure_and_a_settle_l
     assert_eq!(links(&mut vault, &said)[0].state, LinkState::Unsure);
     let (chosen, word): (SettleOutput, _) = owner_word(&mut vault, verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Entity(a) });
     assert_eq!((chosen.binding, word), (Binding::Known(a), Some(pack_entity_resolution::words::KNOWN)));
-    let (need, word): (NeedOutput, _) = owner_word(&mut vault, verbs::NEED, &NeedArgs { mention: mentions[0].clone() });
+    let (need, word): (NeedOutput, _) = owner_word(&mut vault, verbs::NEED, &to_send(&mentions[0]));
     assert_eq!((need.need, word), (Need::Settled(a), Some(pack_entity_resolution::words::KNOWN)), "a settled mention lets the sender go ahead");
 
     // A later mention of the name is undecided: the sender is not let through on the older, settled one.
     let later = turn(&mut vault, "Ann Lee again");
     observe(&mut vault, &later, &[(0, 7)]);
     vault.tick_after(1_000);
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mentions[0].clone() }, home());
+    let need: NeedOutput = vault.owner(verbs::NEED, &to_send(&mentions[0]), home());
     let Need::Asked { mut candidates } = need.need else { panic!("an undecided mention of the name stops the act: {need:?}") };
     candidates.sort();
     assert_eq!(candidates, both, "the caller is answered by the open link of the name, not by the mention it picked");
@@ -383,7 +389,7 @@ fn a_settle_takes_only_one_of_the_asks_candidates_and_a_need_does_not_rewrite_an
 
     let (apart, word): (SettleOutput, _) = owner_word(&mut vault, verbs::SETTLE, &SettleArgs { mention: mentions[0].clone(), choice: Choice::Apart(three[2]) });
     assert_eq!((apart.binding, word), (Binding::Candidates(three[..2].to_vec()), Some(pack_entity_resolution::words::CANDIDATES)));
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mentions[0].clone() }, home());
+    let need: NeedOutput = vault.owner(verbs::NEED, &to_send(&mentions[0]), home());
     assert_eq!(need.need, Need::Asked { candidates: three[..2].to_vec() }, "two are left: the sender does not go ahead");
     let stored = stored_links(&mut vault);
     assert_eq!((stored[0].state, stored[0].rung), (LinkState::Settled, Rung::Settled), "the need left the person's answer as it was");
@@ -419,7 +425,7 @@ fn erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entit
 }
 
 fn need_of(vault: &mut Vault, mention: &MentionAt) -> Need {
-    let need: NeedOutput = vault.owner(verbs::NEED, &NeedArgs { mention: mention.clone() }, home());
+    let need: NeedOutput = vault.owner(verbs::NEED, &to_send(mention), home());
     need.need
 }
 

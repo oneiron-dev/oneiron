@@ -5,7 +5,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -130,17 +130,37 @@ pub struct ReadOutput {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedArgs {
     pub mention: MentionAt,
+    /// Whether the act LEAVES THE VAULT: a message sent, an order placed, any act on the world outside. Only such an
+    /// act waits for a person while nobody confirmed the name, so its caller MUST say `true`. `false`, or left out:
+    /// work inside the vault (a note, a read, a local task, talk), which a name never holds.
+    #[serde(default, deserialize_with = "flag_at_the_end")]
+    pub leaves_vault: bool,
 }
 
-/// What `resolve.need` answers. Only `Settled` lets the caller go ahead.
+/// Reads a flag added at the END of a published form: bytes that end where it would stand, a form written before it,
+/// read as not set. `serde(default)` does that for JSON alone: postcard has no word for "no more fields". Any other
+/// fault stays one, so a byte that is no flag is never taken for work inside the vault.
+fn flag_at_the_end<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    bool::deserialize(from).or_else(|fault| {
+        let ended = postcard::Error::DeserializeUnexpectedEnd.to_string();
+        if fault.to_string() == ended { Ok(false) } else { Err(fault) }
+    })
+}
+
+/// What `resolve.need` answers. Work inside the vault goes ahead on every answer it is given (`Settled`, `Proceed`,
+/// `NoLink`) and is never given `Asked`. An act that leaves the vault goes ahead on `Settled` alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Need {
     /// The mention is bound to this entity.
     Settled(EntityId),
-    /// The binding is unsure: the question was put (or is due); the caller does not go ahead.
+    /// Of an act that leaves the vault: the binding is unsure, the question was put (or is due), and the caller does
+    /// not go ahead until the name is settled (`resolve.settle`).
     Asked { candidates: Vec<EntityId> },
     /// No link the caller is shown for that mention.
     NoLink,
+    /// Of work inside the vault: nobody confirmed the name, and the caller goes ahead. The entities it may be, of
+    /// those the caller is shown (none: nobody is known by it). Last, so the answers before it keep their numbers.
+    Proceed { candidates: Vec<EntityId> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

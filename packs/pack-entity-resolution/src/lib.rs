@@ -46,7 +46,8 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     /// Read links, by turn or by the entity they name, decided again for the reader.
     pub const READ: Name = Name::new("resolve.read");
-    /// Before an act for a person named by a mention: the settled entity, or "asked".
+    /// Before an act for a person named by a mention: who it is. While nobody confirmed the name, an act that leaves
+    /// the vault is "asked"; work inside the vault goes ahead.
     pub const NEED: Name = Name::new("resolve.need");
     /// A person's answer: this mention is that entity, is someone new, or is not that entity.
     pub const SETTLE: Name = Name::new("resolve.settle");
@@ -75,11 +76,12 @@ pub mod words {
     use core_pack_api::base::register::Name;
     /// A done `resolve.need`, `resolve.settle` or `resolve.unsettle`: the mention is bound to one entity.
     pub const KNOWN: Name = Name::new("resolve.known");
-    /// A done `resolve.settle` or `resolve.unsettle`: two or more candidates stay (or none).
+    /// A done `resolve.settle` or `resolve.unsettle`: two or more candidates stay (or none). A done `resolve.need` of
+    /// work inside the vault, on a name nobody confirmed: the caller goes ahead.
     pub const CANDIDATES: Name = Name::new("resolve.candidates");
     /// A done `resolve.settle` with "someone new" (an entity was put), or a take-back to a provisional entity.
     pub const NEW: Name = Name::new("resolve.new");
-    /// A done `resolve.need` that did not let the caller go ahead: the binding is unsure.
+    /// A done `resolve.need` that did not let an act that leaves the vault go ahead: the binding is unsure.
     pub const ASKED: Name = Name::new("resolve.asked");
     /// The words a done act's receipt can end in.
     pub const RECEIPTS: &[Name] = &[KNOWN, CANDIDATES, NEW, ASKED];

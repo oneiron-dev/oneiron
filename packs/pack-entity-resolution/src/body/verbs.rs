@@ -132,7 +132,8 @@ impl ResolveBody {
         done(&ReadOutput { links }, Batch::new())
     }
 
-    /// `resolve.need`: the settled entity, or "asked". CHOICE[JUDGE-G1]: while the core's `checkin.decide` (need G9)
+    /// `resolve.need`: the settled entity, or "asked". Only an act that leaves the vault is asked about: work inside
+    /// it goes ahead on any name, and writes nothing. CHOICE[JUDGE-G1]: while the core's `checkin.decide` (need G9)
     /// is not built, no question is put; the link is written unsure with its candidates and the caller does not
     /// go ahead.
     pub(super) fn need(&self, cx: &ActContext, view: &dyn View, args: NeedArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -145,12 +146,22 @@ impl ResolveBody {
             (Binding::Known(entity), LinkState::Suggested | LinkState::Settled) if readable(entity) => Need::Settled(*entity),
             (binding, _) => Need::Asked { candidates: rungs::entities(binding).into_iter().filter(|entity| readable(entity)).collect() },
         };
+        // Work inside the vault is never held for a name, its own or another mention's: it is told who the name may
+        // be, and the link stays the lookup's suggestion (unsure is of a question that is due, and none is).
+        if !args.leaves_vault {
+            let (need, word) = match own {
+                Need::Asked { candidates } => (Need::Proceed { candidates }, words::CANDIDATES),
+                known => (known, words::KNOWN),
+            };
+            let answer = done(&NeedOutput { mention: args.mention, need }, Batch::new())?;
+            return Ok(answer.ending_in(word));
+        }
         // The old rule read the NEWEST saved mention of the name before the act, not the one the caller picked (old
         // `I/act_now.rs` lines 42 to 56). A link holds no word and no moment of its turn, so the rule here is the
         // stricter one: any other link the caller is shown that still weighs this entity among several stops the act.
         let open = match &own {
             Need::Settled(entity) => links_where(view, &cx.place, |other| other.mention != link.mention && matches!(&other.binding, Binding::Candidates(several) if several.contains(entity))).into_iter().next().map(|(_, other)| rungs::entities(&other.binding)),
-            Need::Asked { .. } | Need::NoLink => None,
+            Need::Asked { .. } | Need::Proceed { .. } | Need::NoLink => None,
         };
         // A link a person settled is left as it is, "apart" too: only the lookup's own suggestion is marked unsure.
         let batch = match (&own, link.state) {
