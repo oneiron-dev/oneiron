@@ -8,6 +8,7 @@ use core_pack_api::{Declaration, Version};
 use pack_tasks::forms::{CreateArgs, Created};
 use proofs_host::{Build, Vault};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -158,6 +159,11 @@ impl Repo {
         self.commit()
     }
 
+    fn prepare_queue(&self) {
+        self.git(&["clone", "--bare", ".", self.remote.path().to_str().unwrap()]);
+        self.write("untracked", "private\n");
+    }
+
     fn caller(&self) -> Vec<String> {
         vec![
             self.git(&["symbolic-ref", "HEAD"]),
@@ -185,6 +191,7 @@ impl Repo {
         assert_eq!(reply["calls"], json!([]), "{reply}");
         let outcome = &reply["outcome"];
         assert_eq!(outcome["conflict"], true, "{reply}");
+        assert!(outcome["hand"].is_null());
         for key in ["tree", "handin", "hand_in", "H"] {
             assert!(outcome[key].is_null());
         }
@@ -256,6 +263,7 @@ fn shape(r: &Repo, base: &str, target: &str) {
         place,
     );
     let work = due.task.to_hex();
+    assert!(!work.is_empty());
     let call = r.queued(
         base,
         target,
@@ -263,7 +271,28 @@ fn shape(r: &Repo, base: &str, target: &str) {
         &work,
     );
     assert_eq!(call["kinds"], json!({"pack-notes":"changes"}));
+    let hand = call["hand"].as_str().unwrap();
     let tip = r.bare(&["rev-parse", "shared"]);
+    let expected = BTreeSet::from([SOURCE, OWN, COPY]);
+    let raw = r.git(&["diff", "--name-only", "--no-renames", "-z", base, hand]);
+    let stamped = r.bare(&["diff", "--name-only", "--no-renames", "-z", base, &tip]);
+    assert_eq!(
+        raw.split_terminator('\0').collect::<BTreeSet<_>>(),
+        expected,
+        "raw hand-in {hand} against {base}"
+    );
+    assert_eq!(
+        stamped.split_terminator('\0').collect::<BTreeSet<_>>(),
+        expected,
+        "stamped tip {tip} against {base}"
+    );
+    assert_eq!(r.show(hand, "example"), "landed\nlater\n");
+    assert_eq!(
+        run(Command::new("git")
+            .current_dir(r.remote.path())
+            .args(["show", &format!("{tip}:example")])),
+        "landed\nlater\n"
+    );
     assert_eq!(r.bare(&["rev-parse", "shared^"]), base);
     assert_eq!(r.bare(&["rev-parse", "published"]), target);
     r.bare(&["merge-base", "--is-ancestor", target, &tip]);
@@ -283,7 +312,6 @@ fn shape(r: &Repo, base: &str, target: &str) {
     let pin = pins[COPY].as_str().unwrap();
     assert_eq!(pin, pin_line(&after));
     assert_eq!(*pins, json!({(COPY):pin}));
-    let hand = call["hand"].as_str().unwrap();
     for path in [SOURCE, OWN, COPY] {
         let raw = r.show(base, path).replace(ADD, "").replace(MARK, "");
         assert_eq!(r.show(hand, path), raw);
@@ -339,6 +367,111 @@ fn refusals(r: &Repo, root: &str, base: &str, code: &str) {
     r.conflict(&clash, code);
     r.conflict(&partial, code);
     assert!(r.conflict(&copy, &copy).contains("pin"));
+}
+
+#[test]
+fn restored_deletion_conflicts_at_either_edge() {
+    let r = Repo::seed();
+    r.write("example", "A\nB\nC\n");
+    r.commit();
+    r.write("example", "A\nC\n");
+    let deletion = r.commit();
+    r.write("example", "A\nB\nD\n");
+    let right = r.commit();
+    r.write("example", "D\nB\nC\n");
+    let left = r.commit();
+    r.write("example", "A\nB");
+    let at_end = r.commit();
+    r.write("example", "A\nD\n");
+    let adjacent = r.commit();
+    r.write("example", "A\nC\nB\n");
+    let beyond_context = r.commit();
+    r.write("multi", "A\nB1\nB2\nC\n");
+    r.write("bridge", "A\nB\nB\nC\n");
+    r.commit();
+    r.write("multi", "A2\nC\n");
+    let multi_deletion = r.commit();
+    r.write("multi", "A2\nB1\nB2\nD\n");
+    let multi_restored = r.commit();
+    r.write("bridge", "A2\nB\nC\n");
+    let bridge_deletion = r.commit();
+    r.write("bridge", "A2\nB\nB\nD\n");
+    let bridge_restored = r.commit();
+    r.prepare_queue();
+    r.conflict(&right, &deletion);
+    r.conflict(&left, &deletion);
+    r.conflict(&at_end, &deletion);
+    r.conflict(&adjacent, &deletion);
+    r.conflict(&multi_restored, &multi_deletion);
+    r.conflict(&bridge_restored, &bridge_deletion);
+    let call = r.queued(&beyond_context, &deletion, json!({"state":"wait"}), "");
+    let hand = call["hand"].as_str().unwrap();
+    assert_eq!(r.show(hand, "example"), "A\nB\nC\nB\n");
+}
+
+#[test]
+fn content_inverse_keeps_later_executable_bit() {
+    let r = Repo::seed();
+    r.write("example", "landed\nother\n");
+    let edit = r.commit();
+    assert!(
+        r.git(&["ls-tree", &edit, "--", "example"])
+            .starts_with("100644 blob ")
+    );
+    run(Command::new("chmod")
+        .arg("+x")
+        .arg(r.local.path().join("example")));
+    let executable = r.commit();
+    r.write("example", "landed\nlater\n");
+    let later = r.commit();
+    r.write("example", "landed\nlanded\n");
+    let repeated = r.commit();
+    run(Command::new("chmod")
+        .arg("-x")
+        .arg(r.local.path().join("example")));
+    let mode_undone = r.commit();
+    r.prepare_queue();
+    r.conflict(&mode_undone, &executable);
+    for (base, expected) in [
+        (&executable, "before\nother\n"),
+        (&later, "before\nlater\n"),
+        (&repeated, "before\nlanded\n"),
+    ] {
+        let call = r.queued(base, &edit, json!({"state":"wait"}), "");
+        let hand = call["hand"].as_str().unwrap();
+        assert_eq!(r.show(hand, "example"), expected);
+        assert_eq!(
+            call["stamp"]["tree"],
+            r.git(&["rev-parse", &format!("{hand}^{{tree}}")])
+        );
+        assert!(
+            r.git(&["ls-tree", hand, "--", "example"])
+                .starts_with("100755 blob ")
+        );
+    }
+}
+
+#[test]
+fn removing_repinned_caller_reaches_pin_check() {
+    const EXTRA: &str = "packs/pack-notes/tests/extra.rs";
+    let r = Repo::seed();
+    r.write(EXTRA, &r.show("HEAD", COPY));
+    let caller = r.commit();
+    r.insert(SOURCE, "    d.kinds = declared_kinds();", ADD);
+    let stamped = r.addition();
+    assert_ne!(r.show(&caller, EXTRA), r.show(&stamped, EXTRA));
+    assert_eq!(r.show(&stamped, EXTRA), r.show(&stamped, COPY));
+    r.insert(EXTRA, "const PIN: &str =", MARK);
+    let edited = r.commit();
+    r.prepare_queue();
+    let reason = r.conflict(&stamped, &caller);
+    assert!(reason.contains("pin"), "{reason}");
+    assert!(
+        !reason.contains("file changed or already undone"),
+        "{reason}"
+    );
+    let reason = r.conflict(&edited, &caller);
+    assert!(!reason.contains("pin"), "{reason}");
 }
 
 #[test]
