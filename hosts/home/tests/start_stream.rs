@@ -848,3 +848,90 @@ fn sessionless_recalls_complete_room_turn_over_score_bytes() {
         assert!(f.opening(&r).contains(id));
     });
 }
+
+/// Row start-newest-notes-count-research: the newest research a person wrote is read, shown and taken back as its newest
+/// decision and its newest result are, in the plain start and in the Board's. What starts keep for themselves under
+/// that kind (the map of a long start, a mark ended with no turn) is not the person's research.
+#[test]
+fn the_newest_research_stands_as_the_newest_decision_and_result_do() {
+    let kinds = ["decision", "result", "research"];
+    for board in [false, true] {
+        attached(board, |f| {
+            // The notes pack ships the kind `research`; a company registers the other two.
+            for kind in ["decision", "result"] {
+                f.owner(
+                    "notes.kind.register",
+                    json!({"kind":kind,"name":kind,"level":"vault",
+                    "extraction":"allowed","retention":"durable","archive_after_days":null}),
+                );
+            }
+            if board {
+                f.set("board.recall.push_floor", 1);
+            }
+            let write = |kind: &str, title: &str, tags: &[&str], level: Value| {
+                let mut args = plan(title, "under the amber bough", tags);
+                args["kind"] = json!(kind);
+                args["overrides"]["level"] = level;
+                f.create(args)
+            };
+            let turn = || {
+                f.machine.later(1);
+                let out = f.hook(&["start"], json!({"session_id":"pier","prompt":"amber"}));
+                f.hook(
+                    &["end"],
+                    json!({"session_id":"pier","asked":"amber","said":"finished"}),
+                );
+                out
+            };
+            let newest = |out: &str, kind: &str| -> Vec<String> {
+                let mark = format!("; your newest {kind})");
+                let lines = out.lines().filter(|l| l.ends_with(&mark));
+                lines
+                    .map(|l| l["- note ".len()..].split(':').next().unwrap().to_string())
+                    .collect()
+            };
+
+            let first = kinds.map(|kind| write(kind, &format!("first {kind}"), &[], Value::Null));
+            let out = turn();
+            for (kind, id) in kinds.iter().zip(&first) {
+                assert_eq!(&newest(&out, kind), std::slice::from_ref(id), "{out}");
+            }
+
+            // The starts' own notes, each newer than the person's research, written as the hook writes them.
+            let own = [
+                (hook::START_MAP_TITLE, hook::START_MAP_TAG),
+                (hook::ENDED_NO_TURN_TITLE, hook::ENDED_NO_TURN_TAG),
+            ]
+            .map(|(title, tag)| write("research", title, &[tag], json!("explicit_only")));
+            let out = turn();
+            for (kind, id) in kinds.iter().zip(&first) {
+                // The Board shows what changed: nothing did.
+                let shown = if board {
+                    &[][..]
+                } else {
+                    std::slice::from_ref(id)
+                };
+                assert_eq!(newest(&out, kind), shown, "{out}");
+                assert!(!out.contains(&format!("- removed {kind}")), "{out}");
+            }
+            assert!(own.iter().all(|id| !out.contains(id)), "{out}");
+
+            // Two of each kind in one turn: both stand, the newest first, and the Board takes the earlier one back.
+            let later = ["second", "third"]
+                .map(|n| kinds.map(|kind| write(kind, &format!("{n} {kind}"), &[], Value::Null)));
+            let out = turn();
+            for (i, kind) in kinds.iter().enumerate() {
+                assert_eq!(
+                    newest(&out, kind),
+                    [&later[1][i], &later[0][i]].map(String::as_str),
+                    "{out}"
+                );
+                let removed = format!("- removed {kind} {}", first[i]);
+                assert_eq!(out.lines().any(|l| l == removed), board, "{out}");
+                let again = format!("- note {}", first[i]);
+                assert!(!board || !out.contains(&again), "{out}");
+            }
+            assert!(own.iter().all(|id| !out.contains(id)), "{out}");
+        });
+    }
+}

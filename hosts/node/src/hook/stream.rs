@@ -69,7 +69,9 @@ const PROFILE: &str = "board.start.ranking";
 const JUDGE: &str = "board.start.judge";
 const FIT: &str = "board.start.fit";
 const LABELS: &str = "board.start.labels_min";
-const BOARD: [&str; 9] = [FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE, JUDGE, FIT, LABELS];
+const BOARD: [&str; 9] = [
+    FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE, JUDGE, FIT, LABELS,
+];
 const RECALL: [&str; 3] = [
     "recall.fusion.list_depth",
     "recall.decay.half_life",
@@ -217,7 +219,9 @@ type Judge = fn(&Request<'_>, &Hit) -> Option<Judgment>;
 static JUDGE_START: OnceLock<Judge> = OnceLock::new();
 
 pub fn install_judge(judge: Judge) {
-    JUDGE_START.set(judge).expect("one judgment policy per host");
+    JUDGE_START
+        .set(judge)
+        .expect("one judgment policy per host");
 }
 
 pub const TIERS: [&str; 3] = ["Title", "Snippet", "Whole"];
@@ -256,12 +260,19 @@ pub fn present(
 ) -> Display {
     let base = usize::from(hit.reference.kind == "turn");
     let mut display = Display {
-        line: hit.text.clone(), tier: base, judgment: None, smaller: Vec::new(),
+        line: hit.text.clone(),
+        tier: base,
+        judgment: None,
+        smaller: Vec::new(),
     };
     let Some(req) = request.filter(|req| {
-        Instant::now() < req.deadline && !req.scope["person"].is_null()
-            && !hit.version.is_null() && !req.task.trim().is_empty()
-    }) else { return display };
+        Instant::now() < req.deadline
+            && !req.scope["person"].is_null()
+            && !hit.version.is_null()
+            && !req.task.trim().is_empty()
+    }) else {
+        return display;
+    };
     let Some(mut decision) = JUDGE_START.get().and_then(|judge| judge(req, hit)) else {
         return display;
     };
@@ -281,7 +292,11 @@ pub fn present(
     });
     decision.target = target;
     if let Some(target) = target.filter(|_| admitted) {
-        let title = if base == 0 { hit.text.clone() } else { format!("- turn {} at {}", r.id, r.at) };
+        let title = if base == 0 {
+            hit.text.clone()
+        } else {
+            format!("- turn {} at {}", r.id, r.at)
+        };
         let mut levels = vec![(0, title)];
         if base == 1 {
             levels.push((1, hit.text.clone()));

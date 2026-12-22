@@ -159,7 +159,9 @@ impl Unit {
         self
     }
     fn reduce(&mut self) -> bool {
-        if let Some((_, display)) = &mut self.display && display.reduce() {
+        if let Some((_, display)) = &mut self.display
+            && display.reduce()
+        {
             self.lines[0].clone_from(&display.line);
             self.part.first.clone_from(&display.line);
             return true;
@@ -167,9 +169,13 @@ impl Unit {
         false
     }
     fn recoverable(&self) -> bool {
-        self.rank.is_none() || self.display.as_ref().is_some_and(|(_, display)| {
-            display.judgment.as_ref().is_some_and(|j| j.target.is_some())
-        })
+        self.rank.is_none()
+            || self.display.as_ref().is_some_and(|(_, display)| {
+                display
+                    .judgment
+                    .as_ref()
+                    .is_some_and(|j| j.target.is_some())
+            })
     }
     fn key(&self) -> String {
         format!("{}:{}", self.group, self.id)
@@ -205,7 +211,7 @@ impl Frame {
     pub fn new(policy: Policy, answers: &BTreeMap<&str, Result<Value, String>>) -> Self {
         let mut complete = BTreeSet::new();
         let listed = |key: &str| answers.get(key)?.as_ref().ok()?["output"].as_array();
-        for kind in [PLAN_KIND, "decision", "result"] {
+        for kind in std::iter::once(PLAN_KIND).chain(NEWEST_KINDS) {
             if listed(kind).is_some_and(|list| list.len() < PLANS) {
                 complete.insert(kind);
                 if kind == PLAN_KIND {
@@ -301,10 +307,9 @@ impl Frame {
                 continue;
             };
             if !current.contains(key) && self.complete.contains(group) {
-                if matches!(
-                    group,
-                    "plan" | "project" | "decision" | "result" | "direction" | "handover"
-                ) {
+                if NEWEST_KINDS.contains(&group)
+                    || matches!(group, "plan" | "project" | "direction" | "handover")
+                {
                     self.reserved.insert(id.into());
                 }
                 let line = format!("- removed {group} {id}");
@@ -317,16 +322,30 @@ impl Frame {
         let (mut notes, mut turns) = (self.policy.count.saturating_mul(2), self.policy.count);
         let mut cut = 0;
         for hit in hits {
-            let left = if hit.reference.kind == "note" { &mut notes } else { &mut turns };
-            let request = self.policy.judging.as_ref().map(|settings| stream::Request {
-                settings,
-                scope,
-                task,
-                deadline: self.policy.deadline,
-                bytes: self.policy.bytes,
-            });
+            let left = if hit.reference.kind == "note" {
+                &mut notes
+            } else {
+                &mut turns
+            };
+            let request = self
+                .policy
+                .judging
+                .as_ref()
+                .map(|settings| stream::Request {
+                    settings,
+                    scope,
+                    task,
+                    deadline: self.policy.deadline,
+                    bytes: self.policy.bytes,
+                });
             let mut display = stream::present(request.as_ref(), &hit, *left > 0, || {
-                outcome::body(hook, &hit.reference.kind, &hit.reference.id, &hit.version, self.policy.bytes)
+                outcome::body(
+                    hook,
+                    &hit.reference.kind,
+                    &hit.reference.id,
+                    &hit.version,
+                    self.policy.bytes,
+                )
             });
             let index = display.judgment.as_mut().map(|decision| {
                 self.model_calls += decision.calls;
@@ -339,7 +358,12 @@ impl Frame {
             }
             *left -= 1;
             let r = hit.reference;
-            let mut unit = Unit::new("recall", &r.id, std::slice::from_ref(&display.line), hit.read);
+            let mut unit = Unit::new(
+                "recall",
+                &r.id,
+                std::slice::from_ref(&display.line),
+                hit.read,
+            );
             unit.display = index.map(|i| (i, display));
             unit.refs.push(format!("{} {}", r.kind, r.id));
             unit.part.name = format!("recalled {}", r.kind);
@@ -644,7 +668,10 @@ impl Frame {
                     trace["bytes"] = json!(bytes(&unit.lines));
                 }
             }
-            let judge = self.policy.judging.as_ref()
+            let judge = self
+                .policy
+                .judging
+                .as_ref()
                 .filter(|_| !self.judgments.is_empty())
                 .map_or("off", |settings| settings.mode);
             let outcome = if Instant::now() >= self.policy.deadline {
