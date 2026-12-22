@@ -9,8 +9,12 @@
 //! ([`a_record_stood`]), as a standing vault keeps its own.
 
 use super::*;
-use core_rows::memory::{OwnerAccess, OwnerAct};
-use core_rows::scope::Moment;
+use crate::core_body::part_a::memory::{PutRecordInput, SeenRow, StateClaimInput};
+use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
+use core_rows::memory::{
+    ApprovalState, BeliefState, ClaimBody, EntityBody, OwnerAccess, OwnerAct, RecordBody,
+};
+use core_rows::scope::{Moment, Window};
 use core_rows::store::RowKey;
 
 fn a_page() -> RowKey {
@@ -29,6 +33,72 @@ fn left_by(gate: &Gate, receipt: &crate::types::Receipt) -> Vec<OwnerAccess> {
 
 fn the_record(act: OwnerAct, ms: u64, receipt: &crate::types::Receipt) -> Vec<OwnerAccess> {
     vec![OwnerAccess { row: a_page(), act, at: Moment(ms), call: receipt.call.0 }]
+}
+
+/// The row an answer of `memory.read_row` gives.
+fn row_given(output: &[u8]) -> SeenRow {
+    let given: Option<SeenRow> = postcard::from_bytes(output).expect("an answer of read_row");
+    given.expect("the row is given")
+}
+
+/// `seen` is the row at `key` as A wrote it: of its `kind`, at home, in A's name, holding `body`.
+fn assert_as_a_wrote<T>(seen: &SeenRow, a: &Member, key: &RowKey, kind: Name, body: T)
+where
+    T: std::fmt::Debug + PartialEq + serde::de::DeserializeOwned,
+{
+    assert_eq!(seen.key, *key, "the row of this key is given");
+    assert_eq!(seen.row.kind, kind, "a row of its kind is given");
+    assert_eq!(seen.row.place, home(), "the row is given at its place");
+    assert_eq!(seen.row.stamp.who, a.person, "A wrote it");
+    let given = seen.row.read::<T>();
+    assert_eq!(given, Some(body), "the row is given as A wrote it");
+}
+
+/// What the row of A's diary page holds (the page's words are its document's).
+fn as_put_by_a() -> EntityBody {
+    let mut body = EntityBody::new(PAGE, "a page");
+    body.level = core_rows::scope::level::PRIVATE;
+    body
+}
+
+/// A as the writer a claim or a record of A's names.
+fn a_as_writer(a: &Member) -> Writer {
+    Writer {
+        id: a.person,
+        class: WriterClass::Human,
+    }
+}
+
+/// What the claim holds that A states with `said` at `ms`: A's own word, believed from then on.
+fn as_stated_by(a: &Member, said: StateClaimInput, ms: u64) -> ClaimBody {
+    ClaimBody {
+        subject: said.subject,
+        predicate: said.predicate,
+        value: said.value,
+        holds: said.holds,
+        believed: Window {
+            from: Some(Moment(ms)),
+            until: None,
+        },
+        writer: a_as_writer(a),
+        source: said.source,
+        level: said.level,
+        belief: BeliefState::Believed,
+        approval: ApprovalState::Approved,
+        supersedes: None,
+        replaced_by: None,
+    }
+}
+
+/// What the record holds that A puts with `put`.
+fn as_recorded_by(a: &Member, put: PutRecordInput) -> RecordBody {
+    RecordBody {
+        text: put.text,
+        fields: put.fields,
+        writer: a_as_writer(a),
+        source: put.source,
+        level: put.level,
+    }
 }
 
 /// The Owner's call of a pack's verb at home.
@@ -91,7 +161,7 @@ fn b_is_handed_no_receipt_line_of_as_held_page_once_it_does_not_stand() {
 #[test]
 fn the_owner_reads_as_held_page_on_each_path_and_one_record_names_row_act_and_time() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let (mut gate, _a, _b) = a_wrote_a_page(&dir);
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
     assert_eq!(records(&gate), Vec::new(), "no record before the Owner's first read");
     let (output, receipt) = done(as_owner(&mut gate, "the Owner peeks", &PEEK, &"a-diary".to_string(), 5_000));
     let peek: Peek = postcard::from_bytes(&output).expect("a peek");
@@ -103,9 +173,13 @@ fn the_owner_reads_as_held_page_on_each_path_and_one_record_names_row_act_and_ti
     let kind = crate::core_body::part_a::memory::KindSelection { kind: PAGE, limit: 0 };
     let (output, receipt) = done(call(&mut gate, "the Owner lists pages", "memory.read_by_kind", &kind, home(), at(5_200)));
     assert!(output.len() > 40, "the Owner's list holds A's page");
+    let listed: Vec<SeenRow> = postcard::from_bytes(&output).expect("a list of rows");
+    assert_eq!(listed.len(), 1, "the list is A's page and no other row");
+    assert_as_a_wrote(&listed[0], &a, &a_page(), PAGE, as_put_by_a());
     assert_eq!(left_by(&gate, &receipt), Vec::new(), "nor does the list");
     let (output, receipt) = done(call(&mut gate, "the Owner reads the row", "memory.read_row", &a_page(), home(), at(5_300)));
     assert!(output.len() > 40, "the Owner is given A's page");
+    assert_as_a_wrote(&row_given(&output), &a, &a_page(), PAGE, as_put_by_a());
     assert_eq!(left_by(&gate, &receipt), Vec::new(), "nor does the row's");
     let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
     let (output, receipt) = done(call(&mut gate, "the Owner searches", "memory.search", &query, home(), at(5_400)));
@@ -176,7 +250,16 @@ fn the_owners_edit_and_archive_are_recorded_and_as_log_shows_them_and_bs_shows_n
 fn a_body_in_the_owners_act_cannot_write_rewrite_or_delete_an_access_record() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, _b) = a_wrote_a_page(&dir);
-    let (_, read) = done(call(&mut gate, "the Owner reads the document", "memory.read_document", &page("a-diary"), home(), at(5_000)));
+    let (output, read) = done(call(
+        &mut gate,
+        "the Owner reads the document",
+        "memory.read_document",
+        &page("a-diary"),
+        home(),
+        at(5_000),
+    ));
+    let words: Option<String> = postcard::from_bytes(&output).expect("a text");
+    assert_eq!(words.as_deref(), Some(WORDS), "the Owner reads A's words");
     assert_eq!(left_by(&gate, &read), Vec::new(), "the Owner's read leaves no record");
     // From here on `read` is a read recorded before: the steps below forge beside its record, rewrite and delete it.
     let read = a_record_stood(&mut gate, "a read before", a_page(), OwnerAct::Read, 5_050);
@@ -297,11 +380,17 @@ fn the_owner_given_a_claim_about_or_a_row_from_as_held_page_or_an_export_leaves_
     let from = crate::core_body::part_a::memory::PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "a summary".into(), fields: Default::default(), source: Source::Inferred, level: 0, written_from: vec![a_page()], origin: b"from the page".to_vec() };
     let record: RowKey = output(as_member_at(&mut gate, &a, "A writes a record from its page", &Name::new("memory.put_record"), &from, 5_100));
     assert_eq!(records(&gate), Vec::new(), "A's own acts leave no record");
-    for (row, ms) in [(claim, 6_000), (record, 6_100)] {
+    let mut given = Vec::new();
+    for (row, ms) in [(&claim, 6_000), (&record, 6_100)] {
         let (output, receipt) = done(call(&mut gate, &format!("the Owner reads {row:?}"), "memory.read_row", &row, home(), at(ms)));
         assert!(output.len() > 40, "the Owner is given the row");
         assert_eq!(left_by(&gate, &receipt), Vec::new(), "the row's read leaves no record");
+        given.push(row_given(&output));
     }
+    let stated = as_stated_by(&a, claim_about(page("a-diary")), 5_000);
+    assert_as_a_wrote(&given[0], &a, &claim, KIND_CLAIM, stated);
+    let recorded = as_recorded_by(&a, from);
+    assert_as_a_wrote(&given[1], &a, &record, KIND_RECORD, recorded);
     let (_, receipt) = done(call(&mut gate, "the Owner exports the vault", "replica.export", &(), vault_place(), at(7_000)));
     assert_eq!(left_by(&gate, &receipt), Vec::new(), "the export leaves no record");
     assert_eq!(records(&gate), Vec::new(), "and the log is empty after all of them");

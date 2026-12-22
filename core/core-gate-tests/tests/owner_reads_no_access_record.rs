@@ -128,12 +128,15 @@ impl CompiledBody for StandIn {
     }
 }
 
+/// The rows by their key, each with its label. A row given twice fails: the map would hide it.
 fn labelled(rows: impl IntoIterator<Item = SeenRow>) -> Labelled {
-    let label = |seen: SeenRow| {
+    let mut listed = Labelled::new();
+    for seen in rows {
         let body: EntityBody = seen.row.read().expect("an entity's body reads");
-        (seen.key, body.label)
-    };
-    rows.into_iter().map(label).collect()
+        let twice = listed.insert(seen.key, body.label);
+        assert_eq!(twice, None, "a row is given twice");
+    }
+    listed
 }
 
 /// A member let in with the member's role at home and the power to list the tasks.
@@ -416,17 +419,27 @@ fn the_owner_lists_a_members_held_tasks_again_and_again_and_no_access_record_is_
         "after the Owner's six lists"
     );
 
+    // The first answer of the list by kind and of each row, whole: the second round is held to it.
+    let mut first_list = None;
+    let mut first_rows = BTreeMap::new();
     for _ in 0..2 {
         let kind = KindSelection {
             kind: PAGE,
             limit: 0,
         };
-        let rows: Vec<SeenRow> = vault.done(None, &READ_BY_KIND, &kind, home());
+        let list = vault.output(None, &READ_BY_KIND, &kind, home());
+        let rows: Vec<SeenRow> = postcard::from_bytes(&list).expect("the list by kind");
+        assert_eq!(rows.len(), PAGES_HELD, "each page Ann holds, listed once");
         assert_eq!(labelled(rows), pages, "every page Ann holds, by its kind");
+        let first = first_list.get_or_insert_with(|| list.clone());
+        assert_eq!(list, *first, "each list by kind answers the same bytes");
         for (key, label) in tasks.iter().chain(&pages) {
-            let row: Option<SeenRow> = vault.done(None, &READ_ROW, key, home());
+            let read = vault.output(None, &READ_ROW, key, home());
+            let row: Option<SeenRow> = postcard::from_bytes(&read).expect("the row");
             let one = Labelled::from([(key.clone(), label.clone())]);
             assert_eq!(labelled(row), one, "the Owner reads {label}");
+            let first = first_rows.entry(key).or_insert_with(|| read.clone());
+            assert_eq!(read, *first, "each read of {label} answers the same bytes");
         }
     }
     assert_eq!(

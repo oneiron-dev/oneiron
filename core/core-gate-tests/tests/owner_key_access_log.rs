@@ -39,7 +39,8 @@ use core_pack_api::{
 };
 use core_people::{PersonId, PersonKind, Presented};
 use core_rows::memory::{
-    OwnerAccess, OwnerAct, Source, TABLE_HOLDERS, TABLE_OWNER_ACCESS, TABLE_RECORD, record_key,
+    OwnerAccess, OwnerAct, RecordBody, Source, TABLE_HOLDERS, TABLE_OWNER_ACCESS, TABLE_RECORD,
+    Writer, WriterClass, record_key,
 };
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{KindDecl, ReaderRule, RowKey, Shape, View};
@@ -651,6 +652,29 @@ fn decode_records(bytes: &[u8]) -> Vec<OwnerAccess> {
     postcard::from_bytes(bytes).expect("Vec<OwnerAccess>")
 }
 
+/// `raw`, the answer of a `memory.read_row`, gives the held note at `row` as `holder` wrote it: the
+/// key asked for, the holder's name on it and the holder's own words. Another's note fails here.
+fn assert_given_note(raw: &[u8], row: &RowKey, holder: &Device, text: &str, place: Place) {
+    let seen: Option<SeenRow> = postcard::from_bytes(raw).expect("Option<SeenRow>");
+    let seen = seen.expect("the held row is given");
+    let written = RecordBody {
+        text: text.into(),
+        fields: BTreeMap::new(),
+        writer: Writer {
+            id: holder.id.0,
+            class: WriterClass::Human,
+        },
+        source: Source::UserStated,
+        level: 0,
+    };
+    assert_eq!(seen.key, *row, "the row asked for is given");
+    assert_eq!(seen.row.kind, KIND_HELD_NOTE, "a held note is given");
+    assert_eq!(seen.row.place, place, "the note is given at its place");
+    assert_eq!(seen.row.stamp.who, holder.id.0, "its holder wrote it");
+    let given = seen.row.body::<RecordBody>();
+    assert_eq!(given, Some(written), "the note is given as written");
+}
+
 #[test]
 fn owner_key_access_log() {
     let mut env = Env::new();
@@ -777,12 +801,16 @@ fn owner_key_access_log() {
             .expect("seen row a")
             .is_some()
     );
+    let nadias_words = "Nadia private diary words";
+    assert_given_note(&raw_owner_a, &row_a, &nadia, nadias_words, home);
     let (raw_owner_b, _) = env.owner_done(VERB_MEMORY_READ_ROW, &row_b, home);
     assert!(
         postcard::from_bytes::<Option<SeenRow>>(&raw_owner_b)
             .expect("seen row b")
             .is_some()
     );
+    let tomass_words = "Tomas private journal words";
+    assert_given_note(&raw_owner_b, &row_b, &tomas, tomass_words, home);
 
     assert_eq!(
         env.table_scan_records(None),
@@ -1021,6 +1049,7 @@ fn owner_key_access_log() {
     // Owner reads row_a once more -> the log stays as it was.
     let (raw_owner_a2, _) = env.owner_done(VERB_MEMORY_READ_ROW, &row_a, home);
     assert_eq!(raw_owner_a2, raw_owner_a, "the Owner is given the same row");
+    assert_given_note(&raw_owner_a2, &row_a, &nadia, nadias_words, home);
     assert_eq!(
         env.table_scan_records(None),
         table_before_clara,

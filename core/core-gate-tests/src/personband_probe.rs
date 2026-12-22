@@ -799,7 +799,15 @@ fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
     assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's held page is there");
     // The Owner reads and edits A's pages, and no record of it is written.
     for (named, ms) in [("a-diary", 3_200), ("sealed-a", 3_300)] {
-        done(call(&mut gate, &format!("the Owner reads {named}"), "memory.read_document", &page(named), home(), at(ms)));
+        let words: Option<String> = output(call(
+            &mut gate,
+            &format!("the Owner reads {named}"),
+            "memory.read_document",
+            &page(named),
+            home(),
+            at(ms),
+        ));
+        assert_eq!(words.as_deref(), Some(WORDS), "the words of {named}");
         let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page(named), offset: 0, remove: 0, insert: "Seen. ".into(), source: Source::UserStated, written_from: Vec::new() };
         let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("an edit encodes"), ..ActInput::default() };
         done(call_framed(&mut gate, &format!("the Owner edits {named}"), &Name::new("memory.edit_document"), frame, home(), at(ms + 50)));
@@ -830,7 +838,15 @@ fn the_owner_erases_a_held_page_and_its_holders_row_goes_with_it() {
     let (mut gate, a, _b) = a_wrote_a_page(&dir);
     let key = core_memory::shapes::entity_key(page("a-diary"));
     assert!(gate.store.snapshot().get(&core_memory::holders_key(&key)).is_some(), "Memory wrote the page's holders row");
-    done(call(&mut gate, "the Owner reads A's page before the erase", "memory.read_document", &page("a-diary"), home(), at(4_900)));
+    let words: Option<String> = output(call(
+        &mut gate,
+        "the Owner reads A's page before the erase",
+        "memory.read_document",
+        &page("a-diary"),
+        home(),
+        at(4_900),
+    ));
+    assert_eq!(words.as_deref(), Some(WORDS), "A's words before the erase");
     let logged = |gate: &Gate| {
         let snapshot = gate.store.snapshot();
         core_memory::owner_access_of(&snapshot, Some(&key)).len()
