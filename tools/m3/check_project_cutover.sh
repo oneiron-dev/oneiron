@@ -652,6 +652,8 @@ owner_call(
 )
 new_seat_2 = WORK_PATH / "seats" / "orch-clean-new"
 (new_seat_2 / ".oneiron").mkdir(mode=0o700, parents=True, exist_ok=True)
+table_place_2 = new_world_place()
+table_json_2 = address.canonical_place_json(table_place_2)
 (new_seat_2 / ".oneiron" / "kit.txt").write_text(
     address.render_kit(
         name="orch_clean",
@@ -665,6 +667,7 @@ new_seat_2 = WORK_PATH / "seats" / "orch-clean-new"
         vault_short=VAULT_SHORT,
         harness="antigravity",
         model="test-orch-model",
+        table=table_json_2,
     ),
     encoding="utf-8",
 )
@@ -700,12 +703,81 @@ rec2_after = address.parse_made(rec2_path)
 assert rec2_after.project == ROOT_ID and address.same_place(rec2_after.place, ROOT_PLACE) and rec2_after.room == HOUSE_ROOM
 assert rec2_after.work_place is None and rec2_after.work_room is None
 
-# Read back lasting root place/room and preserved harness/model from active kit.
-kit2_text = (new_seat_2 / ".oneiron" / "kit.txt").read_text(encoding="utf-8")
+# Read back lasting root place/room and verify full Antigravity kit structure & preserved metadata.
+kit2_path = new_seat_2 / ".oneiron" / "kit.txt"
+kit2_text = kit2_path.read_text(encoding="utf-8")
 assert address.canonical_place_json(ROOT_PLACE) in kit2_text
 assert HOUSE_ROOM in kit2_text
-assert "test-orch-model" in kit2_text and "antigravity" in kit2_text
 assert OWNER_SOCK not in kit2_text
+assert "Antigravity: three files" in kit2_text, "regenerated Antigravity kit lost Antigravity header"
+assert "plugin.json" in kit2_text and "mcp_config.json" in kit2_text and "hooks.json" in kit2_text, (
+    "regenerated Antigravity kit must preserve plugin.json, mcp_config.json, and hooks.json"
+)
+assert "Native Claude" not in kit2_text and ".mcp.json" not in kit2_text, (
+    "Antigravity kit was corrupted into Claude-Code shape"
+)
+assert '"antigravity ONEIRON_MODEL=' not in kit2_text and "ONEIRON_HARNESS=antigravity ONEIRON_MODEL=test-orch-model ONEIRON_MODEL=" not in kit2_text
+
+import shlex
+kit2_json_objs = []
+for _line in kit2_text.splitlines():
+    _s = _line.strip()
+    if _s.startswith("{"):
+        kit2_json_objs.append(json.loads(_s))
+
+plugin_objs_2 = [o for o in kit2_json_objs if o.get("name") == "oneiron-vault"]
+assert len(plugin_objs_2) == 1, f"expected 1 Antigravity plugin.json object, got {plugin_objs_2!r}"
+
+local_mcp_2 = [
+    o["mcpServers"]["oneiron"]
+    for o in kit2_json_objs
+    if isinstance(o.get("mcpServers"), dict)
+    and isinstance(o["mcpServers"].get("oneiron"), dict)
+    and isinstance(o["mcpServers"]["oneiron"].get("env"), dict)
+]
+assert len(local_mcp_2) == 1, f"expected 1 local mcp_config.json entry, got {local_mcp_2!r}"
+assert local_mcp_2[0]["env"]["ONEIRON_HARNESS"] == "antigravity", f"corrupted harness: {local_mcp_2[0]['env']!r}"
+assert local_mcp_2[0]["env"]["ONEIRON_MODEL"] == "test-orch-model", f"corrupted model: {local_mcp_2[0]['env']!r}"
+assert local_mcp_2[0]["env"]["ONEIRON_ROOM"] == HOUSE_ROOM
+assert address.same_place(local_mcp_2[0]["env"]["ONEIRON_PLACE"], ROOT_PLACE)
+
+hooks_objs_2 = [o for o in kit2_json_objs if isinstance(o.get("oneiron"), dict)]
+assert len(hooks_objs_2) == 2, f"expected local and far hooks.json objects, got {len(hooks_objs_2)}"
+for _hobj in hooks_objs_2:
+    assert "PreInvocation" in _hobj["oneiron"] and "Stop" in _hobj["oneiron"]
+    _cmd = _hobj["oneiron"]["PreInvocation"][0]["command"]
+    assert "ONEIRON_HARNESS=antigravity" in _cmd
+    assert "ONEIRON_MODEL=test-orch-model" in _cmd
+    assert table_json_2 in _cmd, f"ONEIRON_TABLE lost from Antigravity hooks.json: {_cmd!r}"
+
+meta2_rt = address.extract_kit_metadata([kit2_path])
+assert meta2_rt.harness == "antigravity", f"extract_kit_metadata returned wrong harness: {meta2_rt.harness!r}"
+assert meta2_rt.model == "test-orch-model", f"extract_kit_metadata returned wrong model: {meta2_rt.model!r}"
+assert meta2_rt.table == table_json_2, f"extract_kit_metadata lost ONEIRON_TABLE: {meta2_rt.table!r} != {table_json_2!r}"
+
+# Also verify space-containing model names round-trip cleanly on Antigravity kits.
+_spaced_kit = WORK_PATH / "ag-spaced.txt"
+_spaced_kit.write_text(
+    address.render_kit(
+        name="orch_clean",
+        program=ONEIRON,
+        key=str(orch_clean_key),
+        seat_door=SEATS_SOCK,
+        place=ROOT_PLACE,
+        room=HOUSE_ROOM,
+        lead=orch_clean,
+        owner=OWNER,
+        vault_short=VAULT_SHORT,
+        harness="antigravity",
+        model="Model With Spaces (v2)",
+        table=table_json_2,
+    ),
+    encoding="utf-8",
+)
+_spaced_meta = address.extract_kit_metadata([_spaced_kit])
+assert _spaced_meta.harness == "antigravity"
+assert _spaced_meta.model == "Model With Spaces (v2)"
+assert _spaced_meta.table == table_json_2
 
 # Verify orch_clean can read and speak in house room, is refused member access to atelier's child company,
 # and atelier was NOT added to house_room automatically.
@@ -1209,6 +1281,573 @@ assert f"plan-{move6['maps']['notes'][n6_own_pre]}.md" in wb_notes, f"pre-cutove
 assert not any(move6["maps"]["notes"][n6_carried_file] in f for f in wb_notes), "carried file note must stay excluded from way-back"
 assert wb_turns == [f"{t6_post}.txt"], f"translated carried turn must stay excluded from way-back turns; got {wb_turns}"
 print("passed: case 6 carrier record, FromNow helper window, codex kit, and later way-back")
+
+
+# ==============================================================================
+# CASE 7: Regression (Defect 2) — _reconcile_wake mid-copy / retry convergence
+#         with wake-taken note AND with a new mid-copy wake note (WakeMark)
+# ==============================================================================
+# 7a: Mid-copy source edit on a resident with a wake-taken note (Pass 2 resets copied
+#     wake-taken note and advances pin -> _reconcile_wake must re-translate cleanly).
+wt_mid_key = FA / "lead-wt_mid"
+wt_mid = admit_with_key("wt_mid", wt_mid_key)
+old_place_7a = new_world_place()
+old_room_7a = owner_call("scope.make_room", None, place=old_place_7a)
+owner_call("scope.add_to_room", {"room": old_room_7a, "who": wt_mid, "history": "Full", "role": None}, place=old_place_7a)
+give_member(wt_mid, old_place_7a)
+t7a_hist = post_turn(None, old_place_7a, old_room_7a, "Historic owner turn already covered by wake-taken.")
+n7a_taken = create_note(None, old_place_7a, "observation", "history carried at the move", t7a_hist, tags=["wake-taken"])
+n7a_doc = create_note(wt_mid_key, old_place_7a, "observation", "Working note", "Initial text v1.")
+rec7a_path = FA / "lead-wt_mid.made"
+rec7a_path.write_text(
+    "\n".join(
+        [
+            "company=wt_mid",
+            f"person={wt_mid}",
+            f"place={address.canonical_place_json(old_place_7a)}",
+            f"room={old_room_7a}",
+            "made_at=2026-12-01 14:00:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec7a_path, 0o600)
+
+mut7a = {"done": False}
+
+
+def mutate_7a_once(info):
+    if info["pass"] == 1 and not mut7a["done"]:
+        mut7a["done"] = True
+        v = seat_call(wt_mid_key, "notes.brief.view", {"note": n7a_doc}, place=old_place_7a)
+        seat_call(
+            wt_mid_key,
+            "memory.edit_document",
+            {
+                "entity": n7a_doc,
+                "at": v["note"]["pin"],
+                "replace": "Updated text v2 mid-copy.",
+                "source": "Observed",
+                "written_from": [],
+            },
+            place=old_place_7a,
+        )
+
+
+counts_7a = rehome_resident.rehome_resident(
+    rec7a_path,
+    program=ONEIRON,
+    owner_door=OWNER_SOCK,
+    seats_door=SEATS_SOCK,
+    after_copy_hook=mutate_7a_once,
+)
+assert mut7a["done"] is True
+assert counts_7a == {"before": {"notes": 2, "turns": 1, "grants": 1}, "after": {"notes": 2, "turns": 1, "grants": 1}}, (
+    f"unexpected Case 7a counts: {counts_7a!r}"
+)
+rec7a_after = address.parse_made(rec7a_path)
+move7a = json.loads(address.move_record_path(rec7a_path).read_text(encoding="utf-8"))
+new_wt_7a = owner_call("notes.brief.view", {"note": move7a["maps"]["notes"][n7a_taken]}, place=rec7a_after.place)
+assert new_wt_7a["text"] == move7a["maps"]["turns"][t7a_hist], (
+    f"Pass 2 wake-taken text was not re-translated: {new_wt_7a['text']!r}"
+)
+_, wline_7a, _ = run_wake("read", rec7a_after.place, rec7a_after.room, wt_mid)
+assert wline_7a == "nothing due", f"expected nothing due after Pass 2 wake-taken convergence, got {wline_7a!r}"
+
+# 7a-retry: Crash after Pass 1 with a wake-taken note followed by CLI retry.
+wt_crash_key = FA / "lead-wt_crash"
+wt_crash = admit_with_key("wt_crash", wt_crash_key)
+old_place_7b = new_world_place()
+old_room_7b = owner_call("scope.make_room", None, place=old_place_7b)
+owner_call("scope.add_to_room", {"room": old_room_7b, "who": wt_crash, "history": "Full", "role": None}, place=old_place_7b)
+give_member(wt_crash, old_place_7b)
+t7b_hist = post_turn(None, old_place_7b, old_room_7b, "Historic owner turn before crash-retry.")
+n7b_taken = create_note(None, old_place_7b, "observation", "history carried at the move", t7b_hist, tags=["wake-taken"])
+rec7b_path = FA / "lead-wt_crash.made"
+rec7b_path.write_text(
+    "\n".join(
+        [
+            "company=wt_crash",
+            f"person={wt_crash}",
+            f"place={address.canonical_place_json(old_place_7b)}",
+            f"room={old_room_7b}",
+            "made_at=2026-12-01 14:05:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec7b_path, 0o600)
+try:
+    rehome_resident.rehome_resident(
+        rec7b_path,
+        program=ONEIRON,
+        owner_door=OWNER_SOCK,
+        seats_door=SEATS_SOCK,
+        after_copy_hook=crash_after_copies,
+    )
+    raise AssertionError("expected SimulatedCrash in Case 7b")
+except SimulatedCrash:
+    pass
+counts_7b = run_cutover_cli(rec7b_path)
+assert counts_7b == {"before": {"notes": 1, "turns": 1, "grants": 1}, "after": {"notes": 1, "turns": 1, "grants": 1}}
+rec7b_after = address.parse_made(rec7b_path)
+move7b = json.loads(address.move_record_path(rec7b_path).read_text(encoding="utf-8"))
+new_wt_7b = owner_call("notes.brief.view", {"note": move7b["maps"]["notes"][n7b_taken]}, place=rec7b_after.place)
+assert new_wt_7b["text"] == move7b["maps"]["turns"][t7b_hist]
+_, wline_7b, _ = run_wake("read", rec7b_after.place, rec7b_after.room, wt_crash)
+assert wline_7b == "nothing due", f"expected nothing due after crash-retry wake-taken, got {wline_7b!r}"
+
+# 7b: Mid-copy new wake note taken at source (no wake-taken note, unchanged turn_map).
+wm_mid_key = FA / "lead-wm_mid"
+wm_mid = admit_with_key("wm_mid", wm_mid_key)
+old_place_7c = new_world_place()
+old_room_7c = owner_call("scope.make_room", None, place=old_place_7c)
+owner_call("scope.add_to_room", {"room": old_room_7c, "who": wm_mid, "history": "Full", "role": None}, place=old_place_7c)
+give_member(wm_mid, old_place_7c)
+t7c_1 = post_turn(None, old_place_7c, old_room_7c, "Initial owner turn taken via WakeMark.")
+_, took_7c_1, _ = run_wake("take", old_place_7c, old_room_7c, wm_mid)
+assert took_7c_1.startswith("taken:"), f"expected initial wake take to consume turn, got {took_7c_1!r}"
+_, read_7c_1, _ = run_wake("read", old_place_7c, old_room_7c, wm_mid)
+assert read_7c_1 == "nothing due", f"expected nothing due at source before cutover, got {read_7c_1!r}"
+
+rec7c_path = FA / "lead-wm_mid.made"
+rec7c_path.write_text(
+    "\n".join(
+        [
+            "company=wm_mid",
+            f"person={wm_mid}",
+            f"place={address.canonical_place_json(old_place_7c)}",
+            f"room={old_room_7c}",
+            "made_at=2026-12-01 14:10:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec7c_path, 0o600)
+
+mut7c = {"done": False, "wake_note": None}
+
+
+def add_and_take_wake_note_once(info):
+    if info["pass"] == 1 and not mut7c["done"]:
+        mut7c["done"] = True
+        # Write a due wake note at source and take it at source (turn_map stays unchanged!).
+        mut7c["wake_note"] = create_note(
+            wm_mid_key,
+            old_place_7c,
+            "observation",
+            "wake at 1",
+            "Mid-copy scheduled wake note.",
+            tags=["wake"],
+        )
+        _, took_mid, _ = run_wake("take", old_place_7c, old_room_7c, wm_mid)
+        assert took_mid.startswith("taken:"), f"expected mid-copy wake note to be taken at source, got {took_mid!r}"
+        _, read_mid, _ = run_wake("read", old_place_7c, old_room_7c, wm_mid)
+        assert read_mid == "nothing due", f"expected nothing due at source after mid-copy take, got {read_mid!r}"
+
+
+counts_7c = rehome_resident.rehome_resident(
+    rec7c_path,
+    program=ONEIRON,
+    owner_door=OWNER_SOCK,
+    seats_door=SEATS_SOCK,
+    after_copy_hook=add_and_take_wake_note_once,
+)
+assert mut7c["done"] is True
+assert counts_7c == {"before": {"notes": 1, "turns": 1, "grants": 1}, "after": {"notes": 1, "turns": 1, "grants": 1}}, (
+    f"unexpected Case 7c counts: {counts_7c!r}"
+)
+rec7c_after = address.parse_made(rec7c_path)
+_, wline_7c_dest, _ = run_wake("read", rec7c_after.place, rec7c_after.room, wm_mid)
+assert wline_7c_dest == "nothing due", (
+    f"migrated mid-copy taken wake note must NOT remain due at destination; got {wline_7c_dest!r}"
+)
+print("passed: case 7 _reconcile_wake Pass 2 & crash-retry converge cleanly for wake-taken and mid-copy wake notes")
+
+
+# ==============================================================================
+# CASE 8: Regression (Defect 3) — --root A -> B -> A root-lead transition
+# ==============================================================================
+root_a_key = FA / "lead-root_a"
+root_a = admit_with_key("root_a", root_a_key)
+root_b_key = FA / "lead-root_b"
+root_b = admit_with_key("root_b", root_b_key)
+
+old_place_8a = new_world_place()
+old_room_8a = owner_call("scope.make_room", None, place=old_place_8a)
+owner_call("scope.add_to_room", {"room": old_room_8a, "who": root_a, "history": "Full", "role": None}, place=old_place_8a)
+rec8a_path = FA / "lead-root_a.made"
+rec8a_path.write_text(
+    "\n".join(
+        [
+            "company=root_a",
+            f"person={root_a}",
+            f"place={address.canonical_place_json(old_place_8a)}",
+            f"room={old_room_8a}",
+            "made_at=2026-12-01 15:00:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec8a_path, 0o600)
+
+old_place_8b = new_world_place()
+old_room_8b = owner_call("scope.make_room", None, place=old_place_8b)
+owner_call("scope.add_to_room", {"room": old_room_8b, "who": root_b, "history": "Full", "role": None}, place=old_place_8b)
+rec8b_path = FA / "lead-root_b.made"
+rec8b_path.write_text(
+    "\n".join(
+        [
+            "company=root_b",
+            f"person={root_b}",
+            f"place={address.canonical_place_json(old_place_8b)}",
+            f"room={old_room_8b}",
+            "made_at=2026-12-01 15:05:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec8b_path, 0o600)
+
+# A -> B
+run_cutover_cli(rec8a_path, root=True)
+assert owner_call("project.read_root_lead", None) == root_a
+run_cutover_cli(rec8b_path, root=True)
+assert owner_call("project.read_root_lead", None) == root_b
+
+# B -> A via a fresh record for Person root_a (directly exercising main --root project.revise path)
+root_a_ret_key = FA / "lead-root_a_ret"
+shutil.copytree(root_a_key, root_a_ret_key)
+os.chmod(root_a_ret_key, 0o700)
+old_place_8a2 = new_world_place()
+old_room_8a2 = owner_call("scope.make_room", None, place=old_place_8a2)
+owner_call("scope.add_to_room", {"room": old_room_8a2, "who": root_a, "history": "Full", "role": None}, place=old_place_8a2)
+rec8a2_path = FA / "lead-root_a_ret.made"
+rec8a2_path.write_text(
+    "\n".join(
+        [
+            "company=root_a_ret",
+            f"person={root_a}",
+            f"place={address.canonical_place_json(old_place_8a2)}",
+            f"room={old_room_8a2}",
+            "made_at=2026-12-01 15:10:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec8a2_path, 0o600)
+run_cutover_cli(rec8a2_path, root=True)
+assert owner_call("project.read_root_lead", None) == root_a, "A -> B -> A root-lead return failed"
+seats_8 = owner_call("project.read_seats", ROOT_ID)
+assert seats_8["lead"] == root_a and OWNER in seats_8["board"]
+
+# Also verify A -> B -> A via re-running already-published records!
+run_cutover_cli(rec8b_path, root=True)
+assert owner_call("project.read_root_lead", None) == root_b
+run_cutover_cli(rec8a_path, root=True)
+assert owner_call("project.read_root_lead", None) == root_a
+print("passed: case 8 --root A -> B -> A root-lead transition succeeds cleanly")
+
+
+# ==============================================================================
+# CASE 9: Regression (Defect 4, SECURITY) — _classify_roster never broadens sight
+#         for FromNow lead / carrier OR keyless multi-stretch gap members
+# ==============================================================================
+# 9a-i: FromNow lead in company mode (pre-join turn exists) MUST be refused cleanly.
+fn_lead_co_key = FA / "lead-fn_lead_co"
+fn_lead_co = admit_with_key("fn_lead_co", fn_lead_co_key)
+old_place_9a = new_world_place()
+old_room_9a = owner_call("scope.make_room", None, place=old_place_9a)
+t9a_secret = post_turn(None, old_place_9a, old_room_9a, "Secret owner turn before lead joined FromNow.")
+time.sleep(0.02)
+owner_call("scope.add_to_room", {"room": old_room_9a, "who": fn_lead_co, "history": "FromNow", "role": None}, place=old_place_9a)
+give_member(fn_lead_co, old_place_9a)
+assert len(seat_call(fn_lead_co_key, "talk.read.room", {"room": old_room_9a, "after": None, "rows": None}, place=old_place_9a)["turns"]) == 0
+
+rec9a_path = FA / "lead-fn_lead_co.made"
+rec9a_orig = "\n".join(
+    [
+        "company=fn_lead_co",
+        f"person={fn_lead_co}",
+        f"place={address.canonical_place_json(old_place_9a)}",
+        f"room={old_room_9a}",
+        "made_at=2026-12-01 16:00:00",
+    ]
+) + "\n"
+rec9a_path.write_text(rec9a_orig, encoding="utf-8")
+os.chmod(rec9a_path, 0o600)
+rooms_before_9a = {r["room"] for r in owner_call("scope.read_rooms", None)}
+rc9a, out9a, err9a = run_cutover_cli(rec9a_path, expect_ok=False)
+assert rc9a != 0 and not out9a.strip()
+assert rec9a_path.read_text(encoding="utf-8") == rec9a_orig
+assert {r["room"] for r in owner_call("scope.read_rooms", None)} == rooms_before_9a
+assert len(seat_call(fn_lead_co_key, "talk.read.room", {"room": old_room_9a, "after": None, "rows": None}, place=old_place_9a)["turns"]) == 0
+
+# 9a-ii: FromNow lead in --root mode preserves exact FromNow window in work_room (sees 0 pre-join turns).
+fn_lead_root_key = FA / "lead-fn_lead_root"
+fn_lead_root = admit_with_key("fn_lead_root", fn_lead_root_key)
+old_place_9b = new_world_place()
+old_room_9b = owner_call("scope.make_room", None, place=old_place_9b)
+t9b_secret = post_turn(None, old_place_9b, old_room_9b, "Pre-join owner turn hidden from FromNow root lead.")
+time.sleep(0.02)
+owner_call("scope.add_to_room", {"room": old_room_9b, "who": fn_lead_root, "history": "FromNow", "role": None}, place=old_place_9b)
+give_member(fn_lead_root, old_place_9b)
+assert len(seat_call(fn_lead_root_key, "talk.read.room", {"room": old_room_9b, "after": None, "rows": None}, place=old_place_9b)["turns"]) == 0
+
+rec9b_path = FA / "lead-fn_lead_root.made"
+rec9b_path.write_text(
+    "\n".join(
+        [
+            "company=fn_lead_root",
+            f"person={fn_lead_root}",
+            f"place={address.canonical_place_json(old_place_9b)}",
+            f"room={old_room_9b}",
+            "made_at=2026-12-01 16:05:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec9b_path, 0o600)
+counts_9b = run_cutover_cli(rec9b_path, root=True)
+assert counts_9b == {"before": {"notes": 0, "turns": 1, "grants": 1}, "after": {"notes": 0, "turns": 1, "grants": 1}}
+rec9b_after = address.parse_made(rec9b_path)
+assert rec9b_after.work_place is not None and rec9b_after.work_room is not None
+# Owner sees the migrated turn in work_room, while FromNow lead sees 0 pre-join turns!
+assert len(owner_call("talk.read.room", {"room": rec9b_after.work_room, "after": None, "rows": None}, place=rec9b_after.work_place)["turns"]) == 1
+assert len(seat_call(fn_lead_root_key, "talk.read.room", {"room": rec9b_after.work_room, "after": None, "rows": None}, place=rec9b_after.work_place)["turns"]) == 0
+t9b_after = post_turn(None, rec9b_after.work_place, rec9b_after.work_room, "Post-cutover turn visible to FromNow root lead.", head=None)
+seen_9b_after = seat_call(fn_lead_root_key, "talk.read.room", {"room": rec9b_after.work_room, "after": None, "rows": None}, place=rec9b_after.work_place)["turns"]
+assert [t["turn"] for t in seen_9b_after] == [t9b_after]
+
+# 9a-iii: FromNow carrier (both 5-verb non-reading carrier refused AND reading FromNow carrier preserved).
+fn_car_lead_key = FA / "lead-fn_car_co"
+fn_car_lead = admit_with_key("fn_car_co", fn_car_lead_key)
+fn_car_key = FA / "carrier-fn_car_co"
+fn_car = admit_with_key("carrier-fn_car_co", fn_car_key)
+old_place_9c = new_world_place()
+old_room_9c = owner_call("scope.make_room", None, place=old_place_9c)
+owner_call("scope.add_to_room", {"room": old_room_9c, "who": fn_car_lead, "history": "Full", "role": None}, place=old_place_9c)
+give_member(fn_car_lead, old_place_9c)
+g9c_car = give_powers(fn_car, old_place_9c, carrier_powers)
+t9c_secret = post_turn(fn_car_lead_key, old_place_9c, old_room_9c, "Turn posted before carrier joined FromNow.")
+time.sleep(0.02)
+owner_call("scope.add_to_room", {"room": old_room_9c, "who": fn_car, "history": "FromNow", "role": None}, place=old_place_9c)
+
+rec9c_path = FA / "lead-fn_car_co.made"
+rec9c_orig = "\n".join(
+    [
+        "company=fn_car_co",
+        f"person={fn_car_lead}",
+        f"place={address.canonical_place_json(old_place_9c)}",
+        f"room={old_room_9c}",
+        "made_at=2026-12-01 16:10:00",
+    ]
+) + "\n"
+rec9c_path.write_text(rec9c_orig, encoding="utf-8")
+os.chmod(rec9c_path, 0o600)
+fn_car_pub = (fn_car_key / "key.public").read_text(encoding="utf-8").strip()
+car9c_path = FA / "carrier-fn_car_co.made"
+car9c_path.write_text(
+    "\n".join(
+        [
+            "company=fn_car_co",
+            f"person={fn_car}",
+            f"grant={g9c_car}",
+            f"place={address.canonical_place_json(old_place_9c)}",
+            f"room={old_room_9c}",
+            f"key={fn_car_pub}",
+            f"key_b={fn_car_pub}",
+            "made_at=2026-12-01 16:10:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(car9c_path, 0o600)
+rc9c, out9c, err9c = run_cutover_cli(rec9c_path, expect_ok=False)
+assert rc9c != 0 and not out9c.strip() and fn_car in err9c
+assert rec9c_path.read_text(encoding="utf-8") == rec9c_orig
+
+# Reading FromNow carrier: has talk.read.room, sees 0 pre-join turns -> seated FromNow after copy_turns!
+give_powers(fn_car, old_place_9c, [verbs_map["talk.read.room"]])
+assert len(seat_call(fn_car_key, "talk.read.room", {"room": old_room_9c, "after": None, "rows": None}, place=old_place_9c)["turns"]) == 0
+counts_9c_ok = run_cutover_cli(rec9c_path)
+assert counts_9c_ok == {"before": {"notes": 0, "turns": 1, "grants": 3}, "after": {"notes": 0, "turns": 1, "grants": 3}}
+rec9c_after = address.parse_made(rec9c_path)
+assert len(seat_call(fn_car_key, "talk.read.room", {"room": rec9c_after.room, "after": None, "rows": None}, place=rec9c_after.place)["turns"]) == 0
+
+# 9b: Keyless member who joined before turn 1 -> left -> missed turn 2 -> rejoined FromNow
+#     (multi-stretch gap) MUST NOT be misclassified as Full.
+gap_lead_key = FA / "lead-gap_co"
+gap_lead = admit_with_key("gap_co", gap_lead_key)
+gap_member = admit_with_key("gap_keyless", None)
+old_place_9d = new_world_place()
+old_room_9d = owner_call("scope.make_room", None, place=old_place_9d)
+owner_call("scope.add_to_room", {"room": old_room_9d, "who": gap_lead, "history": "Full", "role": None}, place=old_place_9d)
+owner_call("scope.add_to_room", {"room": old_room_9d, "who": gap_member, "history": "Full", "role": None}, place=old_place_9d)
+give_member(gap_lead, old_place_9d)
+time.sleep(0.02)
+t9d_1 = post_turn(None, old_place_9d, old_room_9d, "Turn 1 while gap_member is present.")
+time.sleep(0.02)
+owner_call("scope.remove_from_room", {"room": old_room_9d, "who": gap_member}, place=old_place_9d)
+time.sleep(0.02)
+t9d_gap = post_turn(None, old_place_9d, old_room_9d, "Secret Turn 2 sent during gap_member absence.")
+time.sleep(0.02)
+owner_call("scope.add_to_room", {"room": old_room_9d, "who": gap_member, "history": "FromNow", "role": None}, place=old_place_9d)
+
+roster_9d = owner_call("scope.read_roster", {"of": old_room_9d, "within": {"from": None, "until": None}, "labels": False}, place=old_place_9d)
+gm_row = next(m for m in roster_9d["members"] if m["who"] == gap_member)
+assert gm_row["in_now"] is True and len(gm_row["stretches"]) == 2
+
+rec9d_path = FA / "lead-gap_co.made"
+rec9d_orig = "\n".join(
+    [
+        "company=gap_co",
+        f"person={gap_lead}",
+        f"place={address.canonical_place_json(old_place_9d)}",
+        f"room={old_room_9d}",
+        "made_at=2026-12-01 16:20:00",
+    ]
+) + "\n"
+rec9d_path.write_text(rec9d_orig, encoding="utf-8")
+os.chmod(rec9d_path, 0o600)
+rc9d, out9d, err9d = run_cutover_cli(rec9d_path, expect_ok=False)
+assert rc9d != 0 and not out9d.strip() and gap_member in err9d, (
+    f"multi-stretch keyless member must be refused, got rc={rc9d} err={err9d!r}"
+)
+assert rec9d_path.read_text(encoding="utf-8") == rec9d_orig
+print("passed: case 9 SECURITY _classify_roster protects FromNow lead/carrier and rejects keyless multi-stretch gaps")
+
+
+# ==============================================================================
+# CASE 10: Regression (Defect 5) — --root Talk-only Grant accounting &
+#          old_place == root_place with old_room != house_room protection
+# ==============================================================================
+# 10a: Clean --root cutover with Talk-only Grant for lead at old_place != root_place:
+#      no grant inventory mismatch and ZERO duplicate Talk Grants at root_place.
+talk_orch_key = FA / "lead-talk_orch"
+talk_orch = admit_with_key("talk_orch", talk_orch_key)
+old_place_10a = new_world_place()
+old_room_10a = owner_call("scope.make_room", None, place=old_place_10a)
+owner_call("scope.add_to_room", {"room": old_room_10a, "who": talk_orch, "history": "Full", "role": None}, place=old_place_10a)
+talk_live_powers_10 = sorted({verbs_map["talk.read.room"], verbs_map["talk.turn.post"]})
+g10a_talk = give_powers(talk_orch, old_place_10a, talk_live_powers_10)
+
+rec10a_path = FA / "lead-talk_orch.made"
+rec10a_path.write_text(
+    "\n".join(
+        [
+            "company=talk_orch",
+            f"person={talk_orch}",
+            f"place={address.canonical_place_json(old_place_10a)}",
+            f"room={old_room_10a}",
+            "made_at=2026-12-01 17:00:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec10a_path, 0o600)
+
+rooms_before_10a = {r["room"] for r in owner_call("scope.read_rooms", None)}
+counts_10a = run_cutover_cli(rec10a_path, root=True)
+assert counts_10a == {"before": {"notes": 0, "turns": 0, "grants": 1}, "after": {"notes": 0, "turns": 0, "grants": 1}}, (
+    f"unexpected Case 10a counts: {counts_10a!r}"
+)
+assert {r["room"] for r in owner_call("scope.read_rooms", None)} == rooms_before_10a
+rec10a_after = address.parse_made(rec10a_path)
+assert rec10a_after.project == ROOT_ID and address.same_place(rec10a_after.place, ROOT_PLACE) and rec10a_after.room == HOUSE_ROOM
+assert rec10a_after.work_place is None and rec10a_after.work_room is None
+
+# Verify EXACTLY ONE standing Talk Grant at ROOT_PLACE for talk_orch (zero duplicates!).
+door_10 = rehome_resident.VaultDoor(ONEIRON, OWNER_SOCK, SEATS_SOCK)
+root_grants_10a = rehome_resident.inventory_grants(door_10.call, OWNER, {talk_orch}, ROOT_PLACE)
+assert len(root_grants_10a) == 1, f"expected exactly 1 Talk Grant at root_place, got {len(root_grants_10a)}: {root_grants_10a!r}"
+assert len(seat_call(talk_orch_key, "talk.read.room", {"room": HOUSE_ROOM, "after": None, "rows": None}, place=ROOT_PLACE)["turns"]) >= 1
+post_turn(talk_orch_key, ROOT_PLACE, HOUSE_ROOM, "Talk-only orchestrator speaking in house room.", confirm_if_held=True)
+
+# Completed repeat must agree on counts and still leave exactly 1 Talk Grant!
+counts_10a_rep = run_cutover_cli(rec10a_path, root=True)
+assert counts_10a_rep == counts_10a
+assert len(rehome_resident.inventory_grants(door_10.call, OWNER, {talk_orch}, ROOT_PLACE)) == 1
+
+# 10b: --root when old_place == root_place and old_room != house_room:
+#      MUST NOT leak private turns into house_room or drop source notes!
+#      Test both (i) a non-house room inside root_place (1 exact root room) and
+#      (ii) a second room directly at exact root_place (2 exact root rooms).
+root_priv_key = FA / "lead-root_priv"
+root_priv = admit_with_key("root_priv", root_priv_key)
+sub_place_10b = {
+    "world": ROOT_PLACE["world"],
+    "facet": "Whole",
+    "relationship": {"One": "01" + secrets.token_hex(32)},
+    "project": "Whole",
+}
+old_room_10b = owner_call("scope.make_room", None, place=sub_place_10b)
+assert old_room_10b != HOUSE_ROOM
+owner_call("scope.add_to_room", {"room": old_room_10b, "who": root_priv, "history": "Full", "role": None}, place=sub_place_10b)
+t10b_priv = post_turn(None, sub_place_10b, old_room_10b, "Confidential turn inside non-house room under root_place.")
+n10b_root = create_note(None, ROOT_PLACE, "observation", "Root note 10b", "Root note must never be dropped.")
+
+rec10b_path = FA / "lead-root_priv.made"
+rec10b_orig = "\n".join(
+    [
+        "company=root_priv",
+        f"person={root_priv}",
+        f"place={address.canonical_place_json(ROOT_PLACE)}",
+        f"room={old_room_10b}",
+        "made_at=2026-12-01 17:10:00",
+    ]
+) + "\n"
+rec10b_path.write_text(rec10b_orig, encoding="utf-8")
+os.chmod(rec10b_path, 0o600)
+
+house_turns_before_10b = len(rehome_resident.read_all_turns(door_10.call, OWNER, ROOT_PLACE, HOUSE_ROOM))
+root_lead_before_10b = owner_call("project.read_root_lead", None)
+
+rc10b, out10b, err10b = run_cutover_cli(rec10b_path, root=True, expect_ok=False)
+assert rc10b != 0 and not out10b.strip(), f"expected refusal for old_place==root_place with old_room!=house_room, got rc={rc10b} out={out10b!r}"
+assert rec10b_path.read_text(encoding="utf-8") == rec10b_orig
+assert owner_call("project.read_root_lead", None) == root_lead_before_10b
+assert len(rehome_resident.read_all_turns(door_10.call, OWNER, ROOT_PLACE, HOUSE_ROOM)) == house_turns_before_10b, (
+    "private turns MUST NOT leak into public house_room"
+)
+assert owner_call("notes.brief.view", {"note": n10b_root}, place=ROOT_PLACE)["text"] == "Root note must never be dropped."
+assert t10b_priv in rehome_resident.read_all_turns(door_10.call, OWNER, sub_place_10b, old_room_10b)
+
+# 10c: --root when old_place == root_place and old_room == house_room (already at root house):
+#      succeeds cleanly without sweeping child-company notes under root_place.
+rec10c_path = FA / "lead-root_house_only.made"
+root_house_key = FA / "lead-root_house_only"
+root_house_person = admit_with_key("root_house_only", root_house_key)
+owner_call("scope.add_to_room", {"room": HOUSE_ROOM, "who": root_house_person, "history": "Full", "role": None}, place=ROOT_PLACE)
+rec10c_path.write_text(
+    "\n".join(
+        [
+            "company=root_house_only",
+            f"person={root_house_person}",
+            f"place={address.canonical_place_json(ROOT_PLACE)}",
+            f"room={HOUSE_ROOM}",
+            "made_at=2026-12-01 17:12:00",
+        ]
+    )
+    + "\n",
+    encoding="utf-8",
+)
+os.chmod(rec10c_path, 0o600)
+counts_10c = run_cutover_cli(rec10c_path, root=True)
+assert counts_10c == {"before": {"notes": 0, "turns": 0, "grants": 0}, "after": {"notes": 0, "turns": 0, "grants": 0}}
+assert owner_call("project.read_root_lead", None) == root_house_person
+rec10c_after = address.parse_made(rec10c_path)
+assert rec10c_after.project == ROOT_ID and address.same_place(rec10c_after.place, ROOT_PLACE) and rec10c_after.room == HOUSE_ROOM
+print("passed: case 10 --root Talk-only grant accounting (no duplicates) & old_place==root_place non-house room guard")
 PY
 
 stop_door

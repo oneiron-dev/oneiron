@@ -808,8 +808,8 @@ def _classify_roster(
     old_turns: dict[str, dict[str, Any]],
     lead: str,
     carrier_person: str | None,
-) -> tuple[list[str], list[dict[str, Any]], dict[str, str]]:
-    """Classify active non-owner room members into Full helpers, FromNow members, and custom roles."""
+) -> tuple[list[str], list[dict[str, Any]], dict[str, str], str, str | None]:
+    """Classify active non-owner room members (including lead and carrier) without broadening sight."""
     members = old_roster["members"]
     owner_member = next((m for m in members if m["who"] == door.owner), None)
     owner_starts = [
@@ -828,6 +828,9 @@ def _classify_roster(
     full_helpers: list[str] = []
     from_now_members: list[dict[str, Any]] = []
     custom_roles: dict[str, str] = {}
+    lead_history = "Full"
+    lead_seen_in_roster = False
+    carrier_history: str | None = None
 
     for m in members:
         who = m["who"]
@@ -836,58 +839,87 @@ def _classify_roster(
         role = m.get("role")
         if isinstance(role, str) and role and role != DEFAULT_ROOM_ROLE:
             custom_roles[who] = role
-        if who == lead or who == carrier_person:
-            continue
 
-        join_starts = [
-            s["from"]
-            for s in m.get("stretches", [])
-            if isinstance(s, dict) and isinstance(s.get("from"), int)
-        ]
-        member_join = min(join_starts) if join_starts else None
+        stretches = [s for s in m.get("stretches", []) if isinstance(s, dict)]
 
         if who in door.key_folders and _can_read_room(door.call, who, old_place, old_room):
             m_turns = read_all_turns(door.call, who, old_place, old_room)
             seen_ids = {tid for tid, t in m_turns.items() if t.get("messages")}
-            m_roster = read_room_roster(door.call, who, old_place, old_room)
-            m_owner = next((x for x in m_roster["members"] if x["who"] == door.owner), None)
-            m_owner_starts = [
-                s["from"]
-                for s in (m_owner or {}).get("stretches", [])
-                if isinstance(s, dict) and isinstance(s.get("from"), int)
-            ]
-            m_owner_start = min(m_owner_starts) if m_owner_starts else None
-            sight_cut = (
-                owner_start is not None
-                and m_owner_start is not None
-                and m_owner_start > owner_start
-            )
+            sight_cut = False
+            try:
+                m_roster = read_room_roster(door.call, who, old_place, old_room)
+            except DoorCallError as exc:
+                if exc.held:
+                    raise
+                m_roster = None
+            if m_roster is not None:
+                m_owner = next((x for x in m_roster["members"] if x["who"] == door.owner), None)
+                m_owner_starts = [
+                    s["from"]
+                    for s in (m_owner or {}).get("stretches", [])
+                    if isinstance(s, dict) and isinstance(s.get("from"), int)
+                ]
+                m_owner_start = min(m_owner_starts) if m_owner_starts else None
+                sight_cut = (
+                    owner_start is not None
+                    and m_owner_start is not None
+                    and m_owner_start > owner_start
+                )
 
             if seen_ids == all_turn_ids:
                 if sight_cut and not all_turn_ids:
-                    from_now_members.append({"who": who, "role": role})
-                elif sight_cut:
-                    # Joined FromNow before all existing turns; Full exposes no hidden turn.
-                    full_helpers.append(who)
+                    classification = "FromNow"
                 else:
-                    full_helpers.append(who)
+                    classification = "Full"
             elif len(seen_ids) == 0 and who not in turn_authors:
-                from_now_members.append({"who": who, "role": role})
+                classification = "FromNow"
             else:
                 raise CutoverError(
                     f"room member {who} has a partial history window ({len(seen_ids)}/{len(all_turn_ids)} turns visible); "
                     "cannot reconcile without broadening access or dropping visible history; retaining old address"
                 )
         else:
-            if earliest_turn_at is None or (member_join is not None and member_join <= earliest_turn_at):
+            if earliest_turn_at is None:
+                classification = "Full"
+            elif len(stretches) != 1:
+                raise CutoverError(
+                    f"room member {who} has a multi-stretch roster history ({len(stretches)} stretches) "
+                    "and cannot verify Full vs FromNow sight across gaps; refusing to broaden access; retaining old address"
+                )
+            else:
+                s0 = stretches[0]
+                s_from = s0.get("from")
+                s_until = s0.get("until")
+                if isinstance(s_from, int) and s_until is None and s_from <= earliest_turn_at:
+                    classification = "Full"
+                else:
+                    raise CutoverError(
+                        f"room member {who} joined after existing turns and has no key or talk.read.room access "
+                        "to verify Full vs FromNow sight; refusing to broaden access; retaining old address"
+                    )
+
+        if who == lead:
+            lead_seen_in_roster = True
+            lead_history = classification
+            if classification == "FromNow":
+                from_now_members.append({"who": who, "role": role})
+        elif who == carrier_person:
+            carrier_history = classification
+            if classification == "FromNow":
+                from_now_members.append({"who": who, "role": role})
+        else:
+            if classification == "Full":
                 full_helpers.append(who)
             else:
-                raise CutoverError(
-                    f"room member {who} joined after existing turns and has no key available to verify Full vs FromNow sight; "
-                    "refusing to broaden access; retaining old address"
-                )
+                from_now_members.append({"who": who, "role": role})
 
-    return full_helpers, from_now_members, custom_roles
+    if not lead_seen_in_roster and all_turn_ids:
+        raise CutoverError(
+            f"lead {lead} is not an active member of source room {old_room}; "
+            "refusing to broaden access to existing turns; retaining old address"
+        )
+
+    return full_helpers, from_now_members, custom_roles, lead_history, carrier_history
 
 
 def _note_fingerprint(
@@ -1041,8 +1073,9 @@ def _reconcile_wake(
             translated = _translate_wake_taken_text(old_view["text"], all_id_map, extras)
             new_view = door.call(writer, "notes.brief.view", target_place, {"note": new_nid})
             if new_view["text"] != translated:
+                pin = new_view["note"]["pin"]
                 digest = hashlib.sha256(
-                    json.dumps([new_nid, target_place, translated], sort_keys=True).encode()
+                    json.dumps([new_nid, target_place, pin, translated], sort_keys=True).encode()
                 ).hexdigest()[:24]
                 door.call(
                     writer,
@@ -1050,7 +1083,7 @@ def _reconcile_wake(
                     target_place,
                     {
                         "entity": new_nid,
-                        "at": new_view["note"]["pin"],
+                        "at": pin,
                         "replace": translated,
                         "source": "Imported",
                         "written_from": [],
@@ -1063,8 +1096,23 @@ def _reconcile_wake(
         # when migrated turns/wakes would otherwise re-fire before the first poll, creating 0 extra notes.
         dest_wake = read_wake_state(door.call, door.owner, target_place, target_room, lead)
         if dest_wake is not None and str(dest_wake.get("line") or "").startswith("due now:"):
+            wake_note_new_ids = sorted(
+                note_map[nid]
+                for nid, row in src_notes.items()
+                if "wake" in (row.get("tags") or ()) and nid in note_map
+            )
             digest = hashlib.sha256(
-                json.dumps([target_room, lead, sorted(turn_map.values())]).encode()
+                json.dumps(
+                    [
+                        target_room,
+                        lead,
+                        sorted(turn_map.values()),
+                        wake_note_new_ids,
+                        dest_wake.get("takes"),
+                        dest_wake.get("line"),
+                    ],
+                    sort_keys=True,
+                ).encode()
             ).hexdigest()[:24]
             door.call(
                 door.owner,
@@ -1136,6 +1184,133 @@ def _verify_words_and_turns(
             raise CutoverError(f"copied turn {new_tid} words mismatch against {old_tid}")
 
 
+def _ensure_root_lead(
+    door: VaultDoor,
+    root_id: str,
+    root_place: dict[str, Any],
+    lead: str,
+) -> None:
+    """Name `lead` on the root project's lead seat via signed lead frame and `project.revise`, keeping board."""
+    root_seats_before = door.call(door.owner, "project.read_seats", None, root_id)
+    if not isinstance(root_seats_before, dict):
+        raise CutoverError(f"could not read root project seats: {root_seats_before!r}")
+    board_before = list(root_seats_before.get("board") or [])
+    current_root_lead = door.call(door.owner, "project.read_root_lead", None, None)
+    if current_root_lead != lead:
+        draft = door.call(door.owner, "project.draft_revision", None, root_id)
+        head_id = draft.get("follows") if isinstance(draft, dict) else None
+        lead_frame = door.owner_project_frame({"lead": lead})
+        if lead_frame.get("project") != root_id or not address.same_place(lead_frame.get("place"), root_place):
+            raise CutoverError(f"signed lead frame did not match root project: {lead_frame!r}")
+        args_raw = lead_frame.get("args_raw")
+        if not isinstance(args_raw, str) or not args_raw:
+            raise CutoverError(f"signed lead frame lacked args_raw: {lead_frame!r}")
+        args_digest = hashlib.sha256(args_raw.encode("ascii")).hexdigest()
+        rev_digest = hashlib.sha256(
+            json.dumps([root_id, head_id, lead, args_digest], sort_keys=True).encode("utf-8")
+        ).hexdigest()[:24]
+        try:
+            door.owner_call_raw(
+                "project.revise",
+                args_raw,
+                place=root_place,
+                once=f"rehome-root-lead-{root_id}-{lead}-{rev_digest}",
+            )
+        except DoorCallError as exc:
+            if "project.not_on_head" not in str(exc) or door.call(door.owner, "project.read_root_lead", None, None) != lead:
+                raise
+
+    if door.call(door.owner, "project.read_root_lead", None, None) != lead:
+        raise CutoverError(f"project.read_root_lead did not report {lead} after project.revise")
+    root_seats_after = door.call(door.owner, "project.read_seats", None, root_id)
+    if (
+        not isinstance(root_seats_after, dict)
+        or root_seats_after.get("lead") != lead
+        or door.owner not in (root_seats_after.get("board") or ())
+        or not set(board_before).issubset(set(root_seats_after.get("board") or ()))
+    ):
+        raise CutoverError(f"root project board or lead verification failed: {root_seats_after!r}")
+
+
+def _effective_grant_powers_at(grant: dict[str, Any], place: dict[str, Any]) -> set[str]:
+    removed: set[str] = set()
+    for n in grant.get("narrowings") or ():
+        if not isinstance(n, dict):
+            continue
+        at = n.get("at")
+        if at == "Vault" or (
+            isinstance(at, dict)
+            and set(at.keys()) == {"At"}
+            and address.place_inside(place, address.normalize_place(at["At"]))
+        ):
+            for p in n.get("removes") or ():
+                if isinstance(p, str):
+                    removed.add(p)
+    return {p for p in (grant.get("powers") or ()) if isinstance(p, str) and p not in removed}
+
+
+def _is_plain_talk_grant_for_lead(
+    grant: dict[str, Any],
+    lead: str,
+    talk_powers: set[str],
+) -> bool:
+    has_narrowings = any(
+        isinstance(n, dict) and bool(n.get("removes"))
+        for n in (grant.get("narrowings") or ())
+    )
+    return (
+        grant.get("role") is None
+        and grant.get("kind") == "Ordinary"
+        and (grant.get("holder") or {}) == {"kind": "Person", "id": lead}
+        and not grant.get("line_maxima")
+        and not has_narrowings
+        and set(grant.get("powers") or ()).issubset(talk_powers)
+    )
+
+
+def _match_house_talk_grants(
+    src_grants: dict[str, dict[str, Any]],
+    dest_lead_grants: dict[str, dict[str, Any]],
+    lead: str,
+    root_place: dict[str, Any],
+    talk_powers: set[str],
+) -> dict[str, str]:
+    """Map source Talk-only Grants of `lead` onto existing standing Talk Grant(s) at `root_place`."""
+    role_free_dest = {
+        gid: _effective_grant_powers_at(g, root_place)
+        for gid, g in sorted(dest_lead_grants.items())
+        if g.get("role") is None
+        and g.get("kind") == "Ordinary"
+        and (g.get("holder") or {}) == {"kind": "Person", "id": lead}
+    }
+    union_dest_powers: set[str] = set().union(*role_free_dest.values()) if role_free_dest else set()
+    matched: dict[str, str] = {}
+    for src_gid, g in sorted(src_grants.items()):
+        if not _is_plain_talk_grant_for_lead(g, lead, talk_powers):
+            raise CutoverError(
+                f"non-Talk grant {src_gid} appeared at source during clean --root cutover; "
+                "refusing to broaden root grants; rerun to establish a private work slice"
+            )
+        need = set(g.get("powers") or ())
+        exact = [gid for gid, powers in role_free_dest.items() if powers == need]
+        if exact:
+            matched[src_gid] = exact[0]
+            continue
+        superset = [gid for gid, powers in role_free_dest.items() if need.issubset(powers)]
+        if superset:
+            matched[src_gid] = superset[0]
+            continue
+        if need.issubset(union_dest_powers):
+            overlapping = [gid for gid, powers in role_free_dest.items() if need & powers]
+            if overlapping:
+                matched[src_gid] = overlapping[0]
+                continue
+        raise CutoverError(
+            f"source Talk grant {src_gid} for {lead} is not covered by standing house Talk grant at root"
+        )
+    return matched
+
+
 # --- Main orchestration -----------------------------------------------------------------------
 
 
@@ -1202,6 +1377,8 @@ def rehome_resident(
         and rec.room == move_rec["new"]["room"]
         and rec.project == move_rec["new"]["project"]
     ):
+        if mode == "root" and door.call(door.owner, "project.read_root_lead", None, None) != lead:
+            _ensure_root_lead(door, root_id, root_place, lead)
         return _verify_completed_repeat(door, record_path, rec, carrier_rec, move_rec, root_id, root_place)
 
     # Already-at-target check when no prior move_rec exists.
@@ -1232,6 +1409,32 @@ def rehome_resident(
     if lead not in in_vault:
         raise CutoverError(f"lead Person {lead} is not in the vault; refusing to invite anew")
 
+    # Guard --root when old_place == root_place BEFORE any vault mutation or root-wide note scan:
+    # never copy a non-house private room into the public house room or drop root-level notes.
+    already_at_root_house = False
+    if root_mode and address.same_place(old_place, root_place):
+        root_rooms = door.call(door.owner, "scope.read_rooms", root_place, None) or []
+        exact_root_rooms = [
+            entry["room"]
+            for entry in root_rooms
+            if isinstance(entry, dict)
+            and isinstance(entry.get("room"), str)
+            and address.same_place(entry.get("place"), root_place)
+        ]
+        if len(exact_root_rooms) > 1:
+            raise CutoverError(
+                f"multiple rooms stand at exact root place ({', '.join(exact_root_rooms)}); "
+                "refusing --root cutover; retaining old address"
+            )
+        if len(exact_root_rooms) == 1 and exact_root_rooms[0] == old_room:
+            already_at_root_house = True
+        else:
+            house_desc = exact_root_rooms[0] if exact_root_rooms else "none"
+            raise CutoverError(
+                f"source record stands at root place with non-house room {old_room} (house room is {house_desc}); "
+                "refusing to copy private room into house room or drop root-level notes; retaining old address"
+            )
+
     # Discover existing key folders beside the record (never reading private key bytes).
     probe_places = [old_place]
     if move_rec and isinstance(move_rec.get("target"), dict) and move_rec["target"].get("place"):
@@ -1252,76 +1455,99 @@ def rehome_resident(
         fallback_key=str(record_path.parent / f"lead-{company}"),
     )
 
-    # Read source room roster, turns, grants, and readers.
-    old_roster = read_room_roster(door.call, door.owner, old_place, old_room)
-    in_now_set = {m["who"] for m in old_roster["members"] if m.get("in_now")}
-    old_turns = read_all_turns(door.call, door.owner, old_place, old_room)
-
-    # Validate every turn author has key access and is in the active room roster (or Owner).
-    for tid, seen in old_turns.items():
-        if not seen.get("messages"):
-            continue
-        author = seen["row"]["author"]
-        if author != door.owner:
-            if author not in door.key_folders:
-                raise CutoverError(
-                    f"source turn {tid} author {author} has no key folder available; retaining old address"
-                )
-            if author not in in_now_set:
-                raise CutoverError(
-                    f"source turn {tid} author {author} is no longer in the source room; "
-                    "cannot replay without broadening room access; retaining old address"
-                )
-
-    # Classify roster members (Full helpers, FromNow members, custom roles).
     carrier_person = carrier_rec.person if carrier_rec is not None else None
-    full_helpers, from_now_members, custom_roles = _classify_roster(
-        door, old_place, old_room, old_roster, old_turns, lead, carrier_person
-    )
+    if already_at_root_house:
+        in_now_set: set[str] = set()
+        old_turns: dict[str, dict[str, Any]] = {}
+        full_helpers: list[str] = []
+        from_now_members: list[dict[str, Any]] = []
+        custom_roles: dict[str, str] = {}
+        lead_history = "Full"
+        carrier_history: str | None = None
+        grant_holders: set[str] = {lead}
+        note_readers: list[str] = [door.owner]
+        src_grants_0: dict[str, dict[str, Any]] = {}
+        src_notes_0: dict[str, dict[str, Any]] = {}
+        src_archived_0: dict[str, str] = {}
+    else:
+        # Read source room roster, turns, grants, and readers.
+        old_roster = read_room_roster(door.call, door.owner, old_place, old_room)
+        in_now_set = {m["who"] for m in old_roster["members"] if m.get("in_now")}
+        old_turns = read_all_turns(door.call, door.owner, old_place, old_room)
 
-    # Determine participating standing Grant holders at exact `At(old_place)`.
-    exact_old_grants = all_exact_standing_grants(door.call, door.owner, old_place)
-    grant_holders: set[str] = {lead}
-    if carrier_person is not None:
-        grant_holders.add(carrier_person)
-    for who in in_now_set:
-        if who != door.owner:
-            grant_holders.add(who)
-    for g in exact_old_grants:
-        h = g.get("holder")
-        if isinstance(h, dict) and h.get("kind") == "Person":
-            pid = h.get("id")
-            if isinstance(pid, str) and pid != door.owner and pid in in_vault:
-                grant_holders.add(pid)
-        elif isinstance(h, dict) and h.get("kind") != "Person":
+        # Validate every turn author has key access and is in the active room roster (or Owner).
+        for tid, seen in old_turns.items():
+            if not seen.get("messages"):
+                continue
+            author = seen["row"]["author"]
+            if author != door.owner:
+                if author not in door.key_folders:
+                    raise CutoverError(
+                        f"source turn {tid} author {author} has no key folder available; retaining old address"
+                    )
+                if author not in in_now_set:
+                    raise CutoverError(
+                        f"source turn {tid} author {author} is no longer in the source room; "
+                        "cannot replay without broadening room access; retaining old address"
+                    )
+
+        # Classify roster members (Full helpers, FromNow members, custom roles, lead & carrier history).
+        full_helpers, from_now_members, custom_roles, lead_history, carrier_history = _classify_roster(
+            door, old_place, old_room, old_roster, old_turns, lead, carrier_person
+        )
+
+        # In company mode, `company_home` always seats `lead` with Full history before `copy_turns`.
+        # Refuse before creating any child company if `lead` had a narrower FromNow window hiding prior turns.
+        has_word_turns_0 = any(t.get("messages") for t in old_turns.values())
+        if not root_mode and lead_history != "Full" and has_word_turns_0:
             raise CutoverError(
-                f"exact-place standing Grant {g.get('id')} has non-Person holder {h!r}; retaining old address"
+                f"lead {lead} has a narrower FromNow history window in source room {old_room}; "
+                "company_home seats the lead with Full history so cutover would broaden access; retaining old address"
             )
 
-    # Determine participating note readers (Owner + lead/helpers who have keys & note read access; never carrier).
-    note_readers: list[str] = [door.owner]
-    for who in [lead, *full_helpers, *(m["who"] for m in from_now_members), *sorted(grant_holders)]:
-        if who in note_readers or who == carrier_person:
-            continue
-        if who in door.key_folders and _can_read_notes(door.call, who, old_place):
-            note_readers.append(who)
+        # Determine participating standing Grant holders at exact `At(old_place)`.
+        exact_old_grants = all_exact_standing_grants(door.call, door.owner, old_place)
+        grant_holders = {lead}
+        if carrier_person is not None:
+            grant_holders.add(carrier_person)
+        for who in in_now_set:
+            if who != door.owner:
+                grant_holders.add(who)
+        for g in exact_old_grants:
+            h = g.get("holder")
+            if isinstance(h, dict) and h.get("kind") == "Person":
+                pid = h.get("id")
+                if isinstance(pid, str) and pid != door.owner and pid in in_vault:
+                    grant_holders.add(pid)
+            elif isinstance(h, dict) and h.get("kind") != "Person":
+                raise CutoverError(
+                    f"exact-place standing Grant {g.get('id')} has non-Person holder {h!r}; retaining old address"
+                )
 
-    # Initial source inventories.
-    src_grants_0 = inventory_grants(door.call, door.owner, grant_holders, old_place)
-    src_notes_0 = inventory_notes(door.call, note_readers, old_place, strict_writers=True)
-    extra_cands = list(rec.referenced_ids)
-    for n in src_notes_0.values():
-        for ab in n.get("about") or ():
-            if isinstance(ab, str):
-                extra_cands.append(ab)
-    src_archived_0 = discover_archived_notes(
-        door.call,
-        note_readers,
-        old_place,
-        extra_cands,
-        set(src_notes_0.keys()),
-        set(old_turns.keys()),
-    )
+        # Determine participating note readers (Owner + lead/helpers who have keys & note read access; never carrier).
+        note_readers = [door.owner]
+        for who in [lead, *full_helpers, *(m["who"] for m in from_now_members), *sorted(grant_holders)]:
+            if who in note_readers or who == carrier_person:
+                continue
+            if who in door.key_folders and _can_read_notes(door.call, who, old_place):
+                note_readers.append(who)
+
+        # Initial source inventories.
+        src_grants_0 = inventory_grants(door.call, door.owner, grant_holders, old_place)
+        src_notes_0 = inventory_notes(door.call, note_readers, old_place, strict_writers=True)
+        extra_cands = list(rec.referenced_ids)
+        for n in src_notes_0.values():
+            for ab in n.get("about") or ():
+                if isinstance(ab, str):
+                    extra_cands.append(ab)
+        src_archived_0 = discover_archived_notes(
+            door.call,
+            note_readers,
+            old_place,
+            extra_cands,
+            set(src_notes_0.keys()),
+            set(old_turns.keys()),
+        )
 
     # Check whether an in-progress move journal matches this exact source & mode.
     reusable_journal = (
@@ -1369,6 +1595,8 @@ def rehome_resident(
     work_place: dict[str, Any] | None = None
     work_room: str | None = None
     defer_house_join = False
+    needs_work_slice = False
+    talk_powers: set[str] = set()
 
     # --- Establish destination ---
     if not root_mode:
@@ -1401,8 +1629,9 @@ def rehome_resident(
         ):
             raise CutoverError(f"child project seats verification failed: {child_seats!r}")
 
-        # Seat affiliated carrier (if in old room) and restore any custom room roles.
-        if carrier_person is not None and carrier_person in in_now_set:
+        # Seat affiliated carrier (only if Full in old room; FromNow carrier is seated after copy_turns)
+        # and restore any custom room roles.
+        if carrier_person is not None and carrier_person in in_now_set and carrier_history == "Full":
             _ensure_room_member(
                 door.call, door.owner, new_place, new_room, carrier_person,
                 history="Full", role=custom_roles.get(carrier_person),
@@ -1420,10 +1649,7 @@ def rehome_resident(
         # Root mode (--root): never launch a child company.
         talk_powers = _talk_live_powers(door.call, door.owner)
         has_non_talk_grant = any(
-            g.get("role") is not None
-            or not set(g.get("powers") or ()).issubset(talk_powers)
-            or (g.get("holder") or {}).get("id") != lead
-            or g.get("kind") != "Ordinary"
+            not _is_plain_talk_grant_for_lead(g, lead, talk_powers)
             for g in src_grants_0.values()
         )
         has_extra_audience = any(who not in (door.owner, lead) for who in in_now_set)
@@ -1431,7 +1657,7 @@ def rehome_resident(
         needs_work_slice = (
             journal.get("work") is not None
             or (
-                not address.same_place(old_place, root_place)
+                not already_at_root_house
                 and (
                     bool(src_notes_0)
                     or bool(src_archived_0)
@@ -1444,39 +1670,7 @@ def rehome_resident(
         )
 
         # 2a. Name this Person on the root lead seat via signed lead frame and project.revise, keeping board.
-        root_seats_before = door.call(door.owner, "project.read_seats", None, root_id)
-        if not isinstance(root_seats_before, dict):
-            raise CutoverError(f"could not read root project seats: {root_seats_before!r}")
-        board_before = list(root_seats_before.get("board") or [])
-        current_root_lead = door.call(door.owner, "project.read_root_lead", None, None)
-        if current_root_lead != lead:
-            lead_frame = door.owner_project_frame({"lead": lead})
-            if lead_frame.get("project") != root_id or not address.same_place(lead_frame.get("place"), root_place):
-                raise CutoverError(f"signed lead frame did not match root project: {lead_frame!r}")
-            args_raw = lead_frame.get("args_raw")
-            if not isinstance(args_raw, str) or not args_raw:
-                raise CutoverError(f"signed lead frame lacked args_raw: {lead_frame!r}")
-            try:
-                door.owner_call_raw(
-                    "project.revise",
-                    args_raw,
-                    place=root_place,
-                    once=f"rehome-root-lead-{root_id}-{lead}",
-                )
-            except DoorCallError as exc:
-                if "project.not_on_head" not in str(exc) or door.call(door.owner, "project.read_root_lead", None, None) != lead:
-                    raise
-
-        if door.call(door.owner, "project.read_root_lead", None, None) != lead:
-            raise CutoverError(f"project.read_root_lead did not report {lead} after project.revise")
-        root_seats_after = door.call(door.owner, "project.read_seats", None, root_id)
-        if (
-            not isinstance(root_seats_after, dict)
-            or root_seats_after.get("lead") != lead
-            or door.owner not in (root_seats_after.get("board") or ())
-            or not set(board_before).issubset(set(root_seats_after.get("board") or ()))
-        ):
-            raise CutoverError(f"root project board or lead verification failed: {root_seats_after!r}")
+        _ensure_root_lead(door, root_id, root_place, lead)
 
         # 2b/2c. If private history exists, establish a distinct relationship slice under root
         # and defer `house_room.join` until after copies so its role-free Talk Grant at root
@@ -1532,13 +1726,15 @@ def rehome_resident(
             if not isinstance(linked, dict) or linked.get("room") != work_room or linked.get("project") != root_id:
                 raise CutoverError(f"scope.link_room_project failed for working room: {linked!r}")
 
-            # Seat ONLY the former audience (lead, full helpers, carrier if in old room) in work_room.
-            for who in [lead, *full_helpers]:
+            # Seat ONLY Full former audience members before copy_turns; FromNow lead/carrier/helpers
+            # are seated with history="FromNow" only after copy_turns converges.
+            pre_seat = ([lead] if lead_history == "Full" else []) + list(full_helpers)
+            for who in pre_seat:
                 _ensure_room_member(
                     door.call, door.owner, work_place, work_room, who,
                     history="Full", role=custom_roles.get(who),
                 )
-            if carrier_person is not None and carrier_person in in_now_set:
+            if carrier_person is not None and carrier_person in in_now_set and carrier_history == "Full":
                 _ensure_room_member(
                     door.call, door.owner, work_place, work_room, carrier_person,
                     history="Full", role=custom_roles.get(carrier_person),
@@ -1629,13 +1825,32 @@ def rehome_resident(
                         f"source turn {tid} author {author} cannot be reconciled; retaining old address"
                     )
 
+            if root_mode and not needs_work_slice and (src_notes or src_archived or src_word_turns):
+                raise CutoverError(
+                    "private notes or turns arrived at source during clean --root cutover; "
+                    "refusing to copy into root house room; rerun to establish a private work slice"
+                )
+
             snap_grants = set(src_grants.keys())
             snap_notes = _note_fingerprint(door.call, src_notes, old_place)
             snap_archived = dict(src_archived)
             snap_turns = _turn_fingerprint(src_turns)
 
             # 1) Copy Grants BEFORE any resident writes at destination.
-            if src_grants:
+            # In clean --root mode (`target_place == root_place`), source Talk-only Grants for `lead`
+            # are already satisfied by `house_room.join`'s standing Talk Grant at root_place:
+            # account for them directly without minting duplicate identical Talk Grants.
+            house_satisfied_grants = False
+            if root_mode and not needs_work_slice:
+                if src_grants:
+                    dest_lead_grants = inventory_grants(door.call, door.owner, {lead}, target_place)
+                    grant_map = _match_house_talk_grants(
+                        src_grants, dest_lead_grants, lead, target_place, talk_powers
+                    )
+                    house_satisfied_grants = True
+                else:
+                    grant_map = {}
+            elif src_grants:
                 grant_map = rehome_grants.copy_grants(
                     door.call,
                     door.owner,
@@ -1763,14 +1978,27 @@ def rehome_resident(
                 tid for tid, s in dest_turns.items() if s.get("messages")
             } - set(preexisting["turns"])
 
-            if (
-                set(grant_map.keys()) != set(recheck_grants.keys())
-                or len(set(grant_map.values())) != len(grant_map)
-                or moved_grants != set(grant_map.values())
-            ):
-                raise CutoverError(
-                    f"grant inventory mismatch: before={len(recheck_grants)} mapped={len(grant_map)} moved={len(moved_grants)}"
-                )
+            if house_satisfied_grants:
+                _match_house_talk_grants(recheck_grants, dest_grants, lead, target_place, talk_powers)
+                if (
+                    set(grant_map.keys()) != set(recheck_grants.keys())
+                    or not set(grant_map.values()).issubset(set(dest_grants.keys()))
+                    or moved_grants
+                ):
+                    raise CutoverError(
+                        f"grant inventory mismatch: before={len(recheck_grants)} mapped={len(grant_map)} moved={len(moved_grants)}"
+                    )
+                after_grants_count = len(recheck_grants)
+            else:
+                if (
+                    set(grant_map.keys()) != set(recheck_grants.keys())
+                    or len(set(grant_map.values())) != len(grant_map)
+                    or moved_grants != set(grant_map.values())
+                ):
+                    raise CutoverError(
+                        f"grant inventory mismatch: before={len(recheck_grants)} mapped={len(grant_map)} moved={len(moved_grants)}"
+                    )
+                after_grants_count = len(moved_grants)
             if (
                 set(note_map.keys()) != set(recheck_notes.keys())
                 or len(set(note_map.values())) != len(note_map)
@@ -1847,7 +2075,7 @@ def rehome_resident(
             final_after = {
                 "notes": len(moved_notes),
                 "turns": len(moved_turns),
-                "grants": len(moved_grants),
+                "grants": after_grants_count,
             }
             if final_before != final_after:
                 raise CutoverError(f"before/after count mismatch: {final_before} != {final_after}")
@@ -1863,16 +2091,18 @@ def rehome_resident(
 
         # Seat FromNow members ONLY after all copies and rechecks converge so their
         # sight window starts strictly after migrated turns and never narrows copy_turns.
-        for fm in from_now_members:
-            _ensure_room_member(
-                door.call,
-                door.owner,
-                target_place,
-                target_room,
-                fm["who"],
-                history="FromNow",
-                role=fm.get("role"),
-            )
+        if from_now_members and not (root_mode and not needs_work_slice):
+            time.sleep(0.005)
+            for fm in from_now_members:
+                _ensure_room_member(
+                    door.call,
+                    door.owner,
+                    target_place,
+                    target_room,
+                    fm["who"],
+                    history="FromNow",
+                    role=fm.get("role"),
+                )
 
     if defer_house_join:
         new_room = house_room.join(door.call, door.owner, root_place, [lead])
@@ -2118,7 +2348,7 @@ def _verify_completed_repeat(
         "after": {
             "notes": len(set(dest_notes.keys()) & set(note_map.values())),
             "turns": len(set(dest_turns.keys()) & set(turn_map.values())),
-            "grants": len(set(dest_grants.keys()) & set(grant_map.values())),
+            "grants": sum(1 for new_gid in grant_map.values() if new_gid in dest_grants),
         },
     }
 

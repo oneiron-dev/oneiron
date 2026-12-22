@@ -494,7 +494,7 @@ def _parse_kit_text(text: str, meta: KitMetadata) -> None:
                     meta.vault_host = seat["host"]
             continue
 
-        # JSON MCP lines (claude-code, antigravity, sol)
+        # JSON MCP and hook lines (claude-code, antigravity, sol)
         if s.startswith("{"):
             try:
                 obj = json.loads(s)
@@ -509,18 +509,88 @@ def _parse_kit_text(text: str, meta: KitMetadata) -> None:
                             meta.harness = env["ONEIRON_HARNESS"]
                         if isinstance(env.get("ONEIRON_MODEL"), str) and env["ONEIRON_MODEL"]:
                             meta.model = _clean_model(env["ONEIRON_MODEL"])
-                    # Sol /usr/bin/env args: ["ONEIRON_HARNESS=sol", "ONEIRON_MODEL=...", ...]
                     args = oneiron.get("args")
-                    if isinstance(args, list):
+                    cmd_bin = oneiron.get("command")
+                    if cmd_bin == "/usr/bin/env" and isinstance(args, list):
+                        # Sol /usr/bin/env args: ["ONEIRON_HARNESS=sol", "ONEIRON_MODEL=...", ...]
                         for tok in args:
                             if not isinstance(tok, str):
                                 continue
-                            if tok.startswith("ONEIRON_HARNESS="):
-                                meta.harness = tok.split("=", 1)[1]
-                            elif tok.startswith("ONEIRON_MODEL="):
-                                meta.model = _clean_model(tok.split("=", 1)[1])
-                            elif not meta.table and tok.startswith("ONEIRON_TABLE="):
-                                meta.table = canonical_place_json(tok.split("=", 1)[1])
+                            k, sep, v = tok.partition("=")
+                            if not sep:
+                                continue
+                            if k == "ONEIRON_HARNESS" and v:
+                                meta.harness = v
+                            elif k == "ONEIRON_MODEL" and v:
+                                meta.model = _clean_model(v)
+                            elif k == "ONEIRON_TABLE" and v and not meta.table:
+                                try:
+                                    meta.table = canonical_place_json(v)
+                                except ValueError:
+                                    pass
+                    elif cmd_bin in ("bash", "ssh") and isinstance(args, list):
+                        # Far ssh MCP lines carry shell-quoted KEY=VAL tokens (e.g. seat_vars).
+                        for tok in args:
+                            if not isinstance(tok, str):
+                                continue
+                            if not (tok.startswith("env ") or tok.startswith("ONEIRON_")):
+                                continue
+                            try:
+                                words = shlex.split(tok)
+                            except ValueError:
+                                continue
+                            for w in words:
+                                k, sep, v = w.partition("=")
+                                if not sep:
+                                    continue
+                                if k == "ONEIRON_HARNESS" and v:
+                                    meta.harness = v
+                                elif k == "ONEIRON_MODEL" and v:
+                                    meta.model = _clean_model(v)
+                                elif k == "ONEIRON_TABLE" and v and not meta.table:
+                                    try:
+                                        meta.table = canonical_place_json(v)
+                                    except ValueError:
+                                        pass
+            elif isinstance(obj, dict) and isinstance(obj.get("oneiron"), dict):
+                # Antigravity hooks.json line: {"oneiron": {"PreInvocation": [...], "Stop": [...]}}
+                for event_hooks in obj["oneiron"].values():
+                    if not isinstance(event_hooks, list):
+                        continue
+                    for entry in event_hooks:
+                        if not isinstance(entry, dict):
+                            continue
+                        cmd = entry.get("command")
+                        if not isinstance(cmd, str) or not cmd:
+                            continue
+                        try:
+                            words = shlex.split(cmd)
+                        except ValueError:
+                            continue
+                        env_words: list[str] = []
+                        for idx in range(min(len(words), 6)):
+                            if words[idx] == "env" and idx + 1 < len(words):
+                                env_words = words[idx + 1 :]
+                                break
+                            if words[idx] == "ssh" and idx + 1 < len(words):
+                                try:
+                                    env_words = shlex.split(words[-1])
+                                except ValueError:
+                                    env_words = []
+                                break
+                        for w in env_words:
+                            k, sep, v = w.partition("=")
+                            if not sep:
+                                continue
+                            if k == "ONEIRON_HARNESS" and v:
+                                meta.harness = v
+                            elif k == "ONEIRON_MODEL" and v:
+                                meta.model = _clean_model(v)
+                            elif k == "ONEIRON_TABLE" and v and not meta.table:
+                                try:
+                                    meta.table = canonical_place_json(v)
+                                except ValueError:
+                                    pass
             continue
 
         # export lines (claude-code, table export, native loop)
