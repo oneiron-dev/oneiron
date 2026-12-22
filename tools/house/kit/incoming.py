@@ -8,9 +8,9 @@ here in the order of an album's way:
 
   prove    before, the relay. Whether the source has this event and the relay's binding stands, by
            `talk.relay.read`, which changes nothing: no other role can ask that. refs: none.
-  stage    request, the file worker. Pins every item at the transfer place, in the source's order;
-           an item the source cannot give is a labelled absence. refs: per item {name, bytes,
-           digest} or {name, absent}.
+  stage    request, the file worker. Pins every item at the room's own place, in the source's
+           order; an item the source cannot give is a labelled absence. refs: per item {name,
+           bytes, digest} or {name, absent}.
   say      request, the relay. input.items is what `stage` answered. Says the album by
            `talk.relay.say` alone, as one message made from the source's own record: a label per
            item, a notice for what is absent, then the caption, once and literal. refs: the turn.
@@ -36,25 +36,34 @@ THE SOURCE is a Unix socket the profile names: a connection a question, one JSON
   {"album": {route, id}} answers {route, id, at, sender, caption, items: [{item, name, media_type,
   bytes}]}, which never changes under its id: an edit is another event. {"item": {route, id, item}}
   answers {"bytes": <base64>} or {"unavailable": <why>}. Either may answer {"withdrawn": true}.
-  Silence and noise are no answer: the launch waits, and no item is absent by them.
+  Silence and noise are no answer: the launch waits, and no item is absent by them. More bytes
+  than this kit carries are an answer, ended or not: the item is too large, whatever length was
+  named for it.
+THE READERS of a pin are the room's and the place's: it is a file of the room's own place, as any
+other there. A member of the room, or a reader of the place, reads it once he holds
+`artifacts.read` there, as the role of a member or a guest gives it. The relay's four powers read
+no file.
 THE PROOF, before the first item is fetched, before each is pinned, when all are, and at every
 delivery and replay: the vault; the place's enrolment names this room and lead; the Owner, the
 lead, the worker and the relay are four people of the room now; the relay holds one Grant and no
-other, the Owner's own, of the four relay powers at this place; at the transfer place nobody but
-the lead and the worker holds one, and the lead may read there; the source has this event on this
-route, from this sender, unchanged. What the relay is bound to, the worker cannot read: `prove`
-asks for that before `stage`, the Gate judges it at `say`, and `deliver` finds it in the turn. Nor
-is a scoped worker shown a Grant over the whole vault, so one is not seen here. The Gate checks
-band and Grant again whenever the lead reads a pin.
-THE GRANTS it needs: the worker `memory.read` and `talk.read.room` at the place, and `memory.read`,
-`artifacts.upload`, `artifacts.read`, `artifacts.list` and `artifacts.version.archive` at the
-transfer place; the lead `memory.read` and `artifacts.read` there.
+other, the Owner's own, of the four relay powers at this place; the lead may read files here; the
+source has this event on this route, from this sender, unchanged. What the relay is bound to, the
+worker cannot read: `prove` asks for that before `stage`, the Gate judges it at `say`, and
+`deliver` finds it in the turn. Nor is a scoped worker shown a Grant that reaches beyond the place,
+as one over the whole vault does: the relay's is not seen here, and the lead's does not count. The
+Gate checks band and Grant again whenever a pin is read.
+THE GRANTS it needs, all at the place: the worker `memory.read`, `talk.read.room`,
+`artifacts.upload`, `artifacts.read`, `artifacts.list` and `artifacts.version.archive`; the lead the
+role of a member or a guest, or `artifacts.read` by name.
 THE JOURNAL (`state`, one launch at a time) keeps each intent before its effect and one outcome
 after. One route and id is one content: another revision under it is `relay.source_conflict`, here
-as at the Gate. A lost answer is `unknown`; the next launch settles it by what stands at the
-transfer place, or by asking again under the same key. An album that can no longer be proved before
-its handles are out is withdrawn for good: its pins are archived, and nobody reads them. While one
-cannot be archived, the answer is `unknown`.
+as at the Gate, and so are other bytes for an item whose upload was tried. An item the source has
+no more, when its upload was tried and has not landed, is absent like any other; should that upload
+land after all, it is a file of the place, and the item stays absent. A lost answer is `unknown`;
+the next launch settles it by what stands at the place, or by asking again under the same key. An
+album that can no longer be proved before its handles are out is withdrawn for good: its pins are
+archived, and no read answers an archived version. While one cannot be archived, the answer is
+`unknown`.
 """
 
 import base64
@@ -81,7 +90,9 @@ EXTRACTED = "FILES-EXTRACTED"
 EXTRACT_TAG = "extract-file"
 PLACES = "talk.lead.places"
 RELAY_POWERS = {"talk.relay.read", "talk.relay.say", "talk.relay.press", "notes.relay_stop"}
-READER_POWERS = {"memory.read", "artifacts.read"}
+# Either lets the lead read a file of the place: a role that has the power, or the power by name.
+READER_ROLES = {"member", "guest"}
+READER_POWER = "artifacts.read"
 CONFLICT = "relay.source_conflict"
 ABSENT = {
     "unavailable": "the source could not give it",
@@ -99,20 +110,22 @@ ENROLMENT = ("vault", "place", "room", "lead")
 FRAME = {*ENROLMENT, "phase", "source", "revision", "settings", "input"}
 ROUTE = {"relay", "binding", "route", "sender", "source", "state"}
 ROLES = {
-    "files": {"role", *ENROLMENT, *ROUTE, "worker", "grant", "transfer", "box"},
+    "files": {"role", *ENROLMENT, *ROUTE, "worker", "grant", "box"},
     "relay": {"role", *ENROLMENT, *ROUTE},
-    "lead": {"role", *ENROLMENT, "transfer", "box"},
+    "lead": {"role", *ENROLMENT, "box"},
 }
 PATHS = {"source", "state", "box"}
-A_PLACE = {"place", "transfer"}
 RECORD = {"route", "id", "at", "sender", "caption", "items"}
 ITEM = {"item", "name", "media_type", "bytes"}
 
 FRAME_BYTES = 1 << 20
 ITEMS = 99
 ITEM_BYTES = 20 << 20
+ITEM_BASE64 = (ITEM_BYTES + 2) // 3 * 4
 NAME_BYTES = 120
 PAGE = 100
+# The number of the version a new file begins with.
+FIRST = 1
 ARCHIVE_FILES = 512
 ARCHIVE_BYTES = 64 << 20
 ARCHIVE_DEPTH = 32
@@ -222,7 +235,7 @@ def read_profile(role):
     except (ValueError, RecursionError):
         raise Stop("refused", "profile.malformed") from None
     require(has(profile, ROLES[role]) and profile["role"] == role, "profile.other-role")
-    require(all(isinstance(value, dict) if name in A_PLACE else is_text(value)
+    require(all(isinstance(value, dict) if name == "place" else is_text(value)
                 for name, value in profile.items())
             and all(os.path.isabs(profile[name]) for name in PATHS & set(profile)),
             "profile.malformed")
@@ -301,6 +314,13 @@ class Door:
 
 # The source.
 
+# How an answer with an item's bytes begins, whether it is ever ended or not.
+BYTES_BEGUN = re.compile(rb'\s*\{\s*"bytes"\s*:\s*"([A-Za-z0-9+/=\\]*)')
+
+
+class TooLarge(Exception):
+    """The source has more bytes for an item than this kit carries."""
+
 
 def is_item(item):
     # A photo from a phone may come with no name and no type: both are only words here.
@@ -326,7 +346,7 @@ class Source:
 
     def ask(self, what, **more):
         question = encode({what: {"route": self.route, "id": self.event, **more}})
-        most = ITEM_BYTES * 4 // 3 + FRAME_BYTES
+        most = ITEM_BASE64 + FRAME_BYTES
         until = time.monotonic() + SOURCE_SECONDS
         reply = bytearray()
         try:
@@ -343,6 +363,10 @@ class Source:
             answer = decode(bytes(reply))
             encode(answer).encode()
         except (OSError, ValueError, RecursionError):
+            # Of an item's bytes, more than enough may have come: no end of them makes it less.
+            begun = BYTES_BEGUN.match(reply) if what == "item" else None
+            if begun and len(begun[1]) > ITEM_BASE64:
+                raise TooLarge from None
             raise Stop("waiting", "source.no-answer") from None
         require(answer != {"withdrawn": True}, "source.withdrawn")
         return answer
@@ -362,7 +386,10 @@ class Source:
         """The item's bytes and None, or None and the word for why it is absent."""
         if item["bytes"] is not None and item["bytes"] > ITEM_BYTES:
             return None, "too-large"
-        reply = self.ask("item", item=item["item"])
+        try:
+            reply = self.ask("item", item=item["item"])
+        except TooLarge:
+            return None, "too-large"
         if has(reply, {"unavailable"}):
             return None, "unavailable"
         try:
@@ -429,7 +456,8 @@ def notice(items):
 
 
 def shown(order, sent, outcome):
-    """An item as `stage` answers it, without where it is pinned: that is for the lead alone."""
+    """An item as `stage` answers it, without where it is pinned: the relay is handed this, and has
+    no part in the files."""
     told = {"name": safe_name(order, sent["name"])}
     if "absent" in outcome:
         return {**told, "absent": outcome["absent"]}
@@ -611,18 +639,17 @@ class Worker:
     def key(self, verb, what):
         frame, profile = self.frame, self.profile
         return key_of(frame["vault"], frame["place"], verb, profile["worker"],
-                      [profile["route"], frame["source"], what], frame["revision"],
-                      profile["transfer"])
+                      [profile["route"], frame["source"], what], frame["revision"])
 
-    def at_transfer(self, verb, arguments):
-        return self.door.call(verb, self.profile["transfer"], arguments)
+    def at_place(self, verb, arguments):
+        return self.door.call(verb, self.profile["place"], arguments)
 
     # The proof.
 
     def prove(self):
         """Everything the album rests on, read now. Answers the source's own record of it."""
         profile, door = self.profile, self.door
-        place, transfer, room = profile["place"], profile["transfer"], profile["room"]
+        place, room = profile["place"], profile["room"]
         lead, worker, relay = profile["lead"], profile["worker"], profile["relay"]
         entry = dig(door.call("setting.read", place, PLACES),
                     "value", "Map", place.get("world"), "Map")
@@ -637,15 +664,9 @@ class Worker:
         standing = [grant for grant, state in door.call("grant.show", place, None)["grants"]
                     if state == "Standing"]
         self.check_relay([grant for grant in standing if grant["holder"] == person(relay)])
-        # Any Grant into the transfer place's world counts, whatever it is for.
-        there = [grant for grant in standing
-                 if dig(grant, "reach", "At", "world") == transfer.get("world")]
-        require(transfer.get("world") != place.get("world")
-                and all(grant["holder"] in map(person, four - {relay}) for grant in there),
-                "transfer.not-private")
-        require(any(grant["holder"] == person(lead) and grant["reach"] == {"At": transfer}
-                    and READER_POWERS <= set(grant["powers"]) and not grant["narrowings"]
-                    for grant in there), "transfer.lead-cannot-read")
+        require(any(grant["holder"] == person(lead) and grant["reach"] == {"At": place}
+                    and (grant["role"] in READER_ROLES or READER_POWER in grant["powers"])
+                    and not grant["narrowings"] for grant in standing), "place.lead-cannot-read")
         return self.source.album()
 
     def check_relay(self, grants):
@@ -684,8 +705,9 @@ class Worker:
             if "name" not in intent:
                 continue
             try:
-                # An upload, whether its answer came or not.
-                pin = pin or self.landed(key, intent)
+                # An upload, whether its answer came or not: one given up may have landed since.
+                if not dig(pin, "file"):
+                    pin = self.landed(key, intent)
                 if pin:
                     self.archive(pin)
             except Stop as stop:
@@ -700,17 +722,19 @@ class Worker:
         version = {"file": pin["file"], "version": pin["version"]}
         key = self.key(verb, pin["file"])
         self.journal.once(key, self.album, {"archive": version}, lambda: self.door.write(
-            verb, self.profile["transfer"], version, key))
+            verb, self.profile["place"], version, key))
 
     # The pins.
 
     def read(self, file, version, length):
-        return self.at_transfer("artifacts.read", {
+        return self.at_place("artifacts.read", {
             "artifact": artifact(file), "version": version, "from": 0, "len": length})
 
+    def row(self, file):
+        return self.at_place("memory.read_row", artifact(file))["row"]
+
     def band(self, file):
-        row = self.at_transfer("memory.read_row", artifact(file))
-        return row["row"]["body"]["level"]
+        return self.row(file)["body"]["level"]
 
     def pin(self, file, made, intent):
         """What is kept of a stored item: enough to know it again, whole and at its band."""
@@ -718,12 +742,14 @@ class Worker:
                 "band": self.band(file), "bytes": intent["bytes"], "digest": intent["digest"]}
 
     def landed(self, key, intent):
-        """The pin of an upload whose answer was lost, by what stands at the transfer place."""
+        """The pin of an upload whose answer was lost, by what stands at the place. Others store
+        files there too, and versions of any: the pin is this worker's own file as it began."""
         after = None
-        while page := self.at_transfer("artifacts.list", {"after": after, "count": PAGE}):
+        while page := self.at_place("artifacts.list", {"after": after, "count": PAGE}):
             for seen in page:
-                if seen["name"] == intent["name"] and seen["head"] is not None:
-                    whole = self.read(seen["file"], seen["head"], None)
+                if (seen["name"] == intent["name"] and seen["head"] is not None
+                        and self.row(seen["file"])["stamp"]["who"] == self.profile["worker"]):
+                    whole = self.read(seen["file"], FIRST, None)
                     require(sha(bytes(whole["bytes"])) == intent["digest"], CONFLICT)
                     pin = self.pin(seen["file"], whole, intent)
                     self.journal.settle(key, pin)
@@ -742,14 +768,20 @@ class Worker:
         data, absent = self.source.fetch(sent)
         self.prove()
         if absent:
-            self.journal.intend(key, self.album, {"absent": absent}, {"absent": absent})
-            return {"absent": absent}
+            outcome = {"absent": absent}
+            if absent == "unavailable" and intent is not None:
+                # Its upload was tried and has not landed, and the source has it no more. That is no
+                # other content, as other bytes are: this item alone does not come.
+                self.journal.settle(key, outcome)
+            else:
+                self.journal.intend(key, self.album, outcome, outcome)
+            return outcome
         # The stored name carries the key: a lost answer is looked up by it.
         name = f"{key[:16]}-{safe_name(order, sent['name'])}"
         intent = {"name": name, "bytes": len(data), "digest": sha(data)}
 
         def upload():
-            made = self.door.write("artifacts.upload", self.profile["transfer"], {
+            made = self.door.write("artifacts.upload", self.profile["place"], {
                 "file": None, "name": name, "media_type": media_type(sent), "bytes": list(data),
                 "fork_from": None, "made_from": None}, key)
             return self.pin(made["file"], made, intent)
@@ -821,7 +853,7 @@ class Worker:
         if "absent" in item:
             told.update(absent=item["absent"], notice=ABSENT[item["absent"]])
         else:
-            told.update(bytes=pin["bytes"], sha256=pin["digest"], place=self.profile["transfer"],
+            told.update(bytes=pin["bytes"], sha256=pin["digest"], place=self.profile["place"],
                         artifact=artifact(pin["file"]), version=pin["version"])
         return (encode(told) + "\n").encode()
 
@@ -938,12 +970,12 @@ def extract(frame, profile, door):
     require((note["note"], note["pin"]) == (frame["source"], frame["revision"]) and text == asked
             and EXTRACT_TAG in note["tags"] and note["writer"] == note["editor"]
             and note["writer"] in (profile["lead"], door.owner), "extract.not-instructed")
-    whole = door.call("artifacts.read", profile["transfer"], {
+    whole = door.call("artifacts.read", profile["place"], {
         "artifact": asked["artifact"], "version": asked["version"], "from": 0, "len": None})
     data = bytes(whole["bytes"])
     require(sha(data) == asked["digest"], "pin.changed")
     key = key_of(frame["vault"], profile["place"], "extract", profile["lead"], frame["source"],
-                 frame["revision"], [profile["transfer"], profile["box"]])
+                 frame["revision"], profile["box"])
     name = f"extract-{key[:16]}"
     return [put_folder(profile["box"], EXTRACTED, name, unpacked(data))], "ok"
 

@@ -1,6 +1,6 @@
 //! The Owner's album on a real vault: through the file worker, the relay and the lead's box it is
-//! one turn and one wake, its bytes are pinned where the lead alone reads them, and withdrawn on
-//! its way it leaves nothing to read.
+//! one turn and one wake, its bytes are pinned where the room reads them, and withdrawn on its way
+//! it leaves nothing to read.
 use host_node::door::{self, OwnKey};
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};
@@ -32,6 +32,9 @@ const WORKER_POWERS: [&str; 5] = [
 ];
 const DENIED: &str = "grant.missing_power";
 const CONFLICT: &str = "relay.source_conflict";
+/// What the program may answer to an upload that it does not make now.
+const STALE: &str = r#"echo '{"code":1, "data":{"word":"gate.stale"}}'"#;
+const HELD: &str = r#"echo '{"answer":"held"}'"#;
 
 /// What `python3` answers to `code`, given `input`: this test's digests and archives are made by
 /// neither the kit nor the vault.
@@ -145,7 +148,17 @@ impl Owner {
     fn give(&self, who: &Value, powers: &[&str], place: &Value, kind: Value) -> Value {
         let grant = json!({"holder":person(who), "powers":powers, "role":null,
             "reach":{"At":place}, "kind":kind, "line_maxima":{}, "widens":null});
-        let made = self.call(place, "grant.give", grant);
+        self.grant(place, "grant.give", grant)
+    }
+
+    /// The role of a member at this place; the id of its Grant.
+    fn make_member(&self, who: &Value, place: &Value) -> Value {
+        let role = json!({"holder":person(who), "role":"member", "reach":{"At":place}});
+        self.grant(place, "grant.give_role", role)
+    }
+
+    fn grant(&self, place: &Value, verb: &str, args: Value) -> Value {
+        let made = self.call(place, verb, args);
         let changed = made["receipt"]["changed"].as_array().unwrap();
         let row = changed
             .iter()
@@ -275,6 +288,12 @@ impl Source {
         sha256(record.to_string().as_bytes())
     }
 
+    /// What the source answers for an item from now on.
+    fn now_answers(&self, item: &str, answer: Value) {
+        let mut held = self.held.lock().unwrap();
+        held.items.insert(item.to_owned(), Some(answer));
+    }
+
     fn withdraw(&self, id: &str) {
         self.held.lock().unwrap().albums.remove(id);
     }
@@ -308,14 +327,18 @@ struct Kit {
     source: Source,
     place: Value,
     room: Value,
-    /// The transfer place, and the worker's Grant there.
-    transfer: Value,
+    /// Another world, where the outsider is a member as the lead and the peer are here.
+    elsewhere: Value,
+    /// The Grants of the worker's powers over files and of the lead's role.
     custody: Value,
+    leads_role: Value,
     lead: Seat,
     relay: Seat,
     worker: Seat,
     peer: Seat,
     carrier: Seat,
+    /// Alone of them all in no room here.
+    outsider: Seat,
     grant: Value,
     binding: Value,
 }
@@ -369,30 +392,27 @@ impl Kit {
             assert!(installed.status.success(), "{installed:?}");
         }
         let status = door::ask(&owner.door, "status", &json!({})).unwrap()["result"].take();
-        let [place, transfer]: [Value; 2] =
+        let [place, elsewhere]: [Value; 2] =
             [(); 2].map(|()| serde_json::from_str(&door::new_world_place()).unwrap());
         let room = owner.at(&place, "scope.make_room", Value::Null);
-        let seat = |label| enrol(&owner, &machine, &status, &place, &room, label);
-        let [lead, relay, worker, peer, carrier] =
-            ["lead", "relay", "worker", "peer", "carrier"].map(seat);
-        for member in [&lead, &peer] {
-            let role = json!({"holder":person(&member.id), "role":"member", "reach":{"At":place}});
-            owner.at(&place, "grant.give_role", role);
+        let seat = |label| enrol(&owner, &machine, &status, &place, label);
+        let [lead, relay, worker, peer, carrier, outsider] =
+            ["lead", "relay", "worker", "peer", "carrier", "outsider"].map(seat);
+        for member in [&lead, &relay, &worker, &peer, &carrier] {
+            let joins = json!({"room":room, "who":member.id, "history":"Full", "role":null});
+            owner.at(&place, "scope.add_to_room", joins);
         }
+        let leads_role = owner.make_member(&lead.id, &place);
+        owner.make_member(&peer.id, &place);
+        owner.make_member(&outsider.id, &elsewhere);
         let ordinary = json!("Ordinary");
-        owner.give(
-            &lead.id,
-            &["memory.read", "artifacts.read"],
-            &transfer,
-            ordinary.clone(),
-        );
         owner.give(
             &worker.id,
             &["memory.read", "talk.read.room"],
             &place,
             ordinary.clone(),
         );
-        let custody = owner.give(&worker.id, &WORKER_POWERS, &transfer, ordinary.clone());
+        let custody = owner.give(&worker.id, &WORKER_POWERS, &place, ordinary.clone());
         owner.give(
             &carrier.id,
             &["talk.wake.read", "talk.wake.take"],
@@ -411,13 +431,15 @@ impl Kit {
             source,
             place,
             room,
-            transfer,
+            elsewhere,
             custody,
+            leads_role,
             lead,
             relay,
             worker,
             peer,
             carrier,
+            outsider,
             grant: Value::Null,
             binding: Value::Null,
         };
@@ -490,7 +512,6 @@ impl Kit {
             profile["grant"] = self.grant.clone();
         }
         if role != "relay" {
-            profile["transfer"] = self.transfer.clone();
             profile["box"] = json!(self.folder("box"));
         }
         profile
@@ -563,6 +584,50 @@ impl Kit {
         reply
     }
 
+    /// Launches it with a program that answers its first call of `verb` by the shell line `first`,
+    /// and keeps what that call was given.
+    fn launch_but(
+        &self,
+        op: &str,
+        frame: &Value,
+        profile: &Value,
+        verb: &str,
+        first: &str,
+    ) -> Value {
+        let (script, once) = (self.folder("program.sh"), self.folder("once"));
+        let _ = fs::remove_file(&once);
+        let (real, seen) = (self.program.display(), once.display());
+        let text = format!(
+            r#"#!/bin/sh
+real='{real}'
+case " $* " in *" {verb} "*)
+    if ! [ -e '{seen}' ]
+    then
+        cat > '{seen}'
+        exec < '{seen}'
+        {first}
+        exit 1
+    fi
+esac
+exec "$real" "$@"
+"#
+        );
+        fs::write(&script, text).unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
+        self.launch(op, frame, profile, |launch| {
+            launch.env("ONEIRON_PROGRAM", &script);
+        })
+    }
+
+    /// `stage`, where the first upload is answered so; and what that upload was given.
+    fn stage_but(&self, id: &str, revision: &str, first: &str) -> (Value, Value) {
+        let frame = self.frame("request", id, revision, json!({}));
+        let files = self.profile("files");
+        let reply = self.launch_but("stage", &frame, &files, "artifacts.upload", first);
+        let given = fs::read(self.folder("once")).unwrap();
+        (reply, serde_json::from_slice(&given).unwrap())
+    }
+
     fn run(&self, op: &str, source: &str, revision: &str, input: Value) -> Value {
         let (role, phase) = match op {
             "prove" => ("relay", "before"),
@@ -595,17 +660,34 @@ impl Kit {
         self.run("deliver", id, revision, json!({"turn":turn}))
     }
 
-    /// An album taken the whole way: its turn and its handles, in order.
+    /// An album sent and taken the whole way: its turn and its handles, in order.
     fn carry(&self, id: &str, caption: &str, items: &[Item]) -> (Value, Vec<Value>) {
-        let revision = self.source.send(id, caption, items);
-        done(self.prove(id, &revision));
-        let staged = done(self.stage(id, &revision));
-        let turn = done(self.say(id, &revision, &staged))[0].take();
-        let handles = done(self.deliver(id, &revision, &turn));
-        let read = |path: &Value| {
-            serde_json::from_slice(&fs::read(path.as_str().unwrap()).unwrap()).unwrap()
-        };
-        (turn, handles.as_array().unwrap().iter().map(read).collect())
+        self.take(id, &self.source.send(id, caption, items))
+    }
+
+    fn take(&self, id: &str, revision: &str) -> (Value, Vec<Value>) {
+        done(self.prove(id, revision));
+        let staged = done(self.stage(id, revision));
+        let turn = done(self.say(id, revision, &staged))[0].take();
+        let handles = done(self.deliver(id, revision, &turn));
+        (turn, handed(&handles))
+    }
+
+    /// The one text of a turn, as the lead reads it.
+    fn words(&self, turn: &Value) -> String {
+        let asked = json!({"room":self.room, "turn":turn});
+        let read = self.by(&self.lead, &self.place, "talk.read.turn", asked);
+        let seen = read.unwrap();
+        let text = seen["turn"]["messages"][0]["text"].as_str();
+        text.unwrap().to_owned()
+    }
+
+    /// The bytes a seat reads of the file a handle names, or the word it is refused with.
+    fn opens(&self, seat: &Seat, handle: &Value) -> Result<Value, String> {
+        let (artifact, version) = (&handle["artifact"], &handle["version"]);
+        let whole = json!({"artifact":artifact, "version":version, "from":0, "len":null});
+        let read = self.by(seat, &handle["place"], "artifacts.read", whole);
+        read.map(|mut read| read["bytes"].take())
     }
 
     /// How many turns stand in the room.
@@ -621,20 +703,22 @@ impl Kit {
         self.by(&self.carrier, &self.place, verb, asked).unwrap()
     }
 
-    /// Every file at the transfer place, as the worker sees them: name, and whether a version still
-    /// stands.
-    fn pins(&self) -> Vec<(String, bool)> {
+    /// Every file at the place, as the worker sees them.
+    fn listed(&self) -> Vec<Value> {
         let asked = json!({"after":null, "count":100});
-        let listed = self
-            .by(&self.worker, &self.transfer, "artifacts.list", asked)
-            .unwrap();
+        let listed = self.by(&self.worker, &self.place, "artifacts.list", asked);
+        listed.unwrap().as_array().unwrap().clone()
+    }
+
+    /// The name of each, and whether a version of it still stands.
+    fn pins(&self) -> Vec<(String, bool)> {
         let pin = |seen: &Value| {
             (
                 seen["name"].as_str().unwrap().to_owned(),
                 !seen["head"].is_null(),
             )
         };
-        listed.as_array().unwrap().iter().map(pin).collect()
+        self.listed().iter().map(pin).collect()
     }
 
     fn standing(&self) -> usize {
@@ -646,15 +730,8 @@ impl Kit {
     }
 }
 
-/// An agent of the vault with a key of its own, in the room.
-fn enrol(
-    owner: &Owner,
-    machine: &Machine,
-    status: &Value,
-    place: &Value,
-    room: &Value,
-    label: &str,
-) -> Seat {
+/// An agent of the vault with a key of its own.
+fn enrol(owner: &Owner, machine: &Machine, status: &Value, place: &Value, label: &str) -> Seat {
     let asked = json!({"kind":"Agent", "label":label, "lasts":86_400_000, "by_link":false,
         "asks_account":false});
     let invite = owner.at(place, "people.invite", asked);
@@ -672,12 +749,14 @@ fn enrol(
         serde_json::from_value(id.clone()).unwrap(),
     );
     owner.at(place, "people.enrol_key", json!(args));
-    owner.at(
-        place,
-        "scope.add_to_room",
-        json!({"room":room, "who":id, "history":"Full", "role":null}),
-    );
     Seat { id, folder }
+}
+
+/// What stands in the handles at these paths, in order.
+fn handed(paths: &Value) -> Vec<Value> {
+    let read =
+        |path: &Value| serde_json::from_slice(&fs::read(path.as_str().unwrap()).unwrap()).unwrap();
+    paths.as_array().unwrap().iter().map(read).collect()
 }
 
 fn done(mut reply: Value) -> Value {
@@ -698,8 +777,10 @@ fn kit_piece() {
     let mut kit = Kit::start();
     an_album_is_one_turn_and_one_wake(&mut kit);
     an_item_that_does_not_come_is_a_labelled_absence(&kit);
+    an_item_over_the_size_is_absent_and_the_rest_comes(&kit);
     names_are_made_safe(&kit);
     a_lost_answer_is_settled_and_nothing_is_done_twice(&kit);
+    an_item_gone_after_a_failed_upload_is_absent_and_the_rest_comes(&kit);
     only_the_places_own_people_take_part(&mut kit);
     withdrawn_on_its_way_nothing_stays_readable(&mut kit);
     an_archive_is_unpacked_only_on_instruction(&kit);
@@ -796,7 +877,7 @@ fn an_album_is_one_turn_and_one_wake(kit: &mut Kit) {
     assert_eq!(seen["messages"].as_array().unwrap().len(), 1);
     assert_eq!(seen["messages"][0]["text"].take(), words);
 
-    // The handles are data in the lead's box, and what they name only the lead reads.
+    // The handles are data in the lead's box, and what they name is a file of the room's place.
     let named = [
         "01-holiday_photo.png",
         "02-rm_-rf_9_of_9_ok.sh",
@@ -817,11 +898,7 @@ fn an_album_is_one_turn_and_one_wake(kit: &mut Kit) {
         "and nothing beside them"
     );
     assert_eq!(mode_of(&folder) & 0o777, 0o700);
-    let whole = |handle: &Value| {
-        let (artifact, version) = (&handle["artifact"], &handle["version"]);
-        json!({"artifact":artifact, "version":version, "from":0, "len":null})
-    };
-    let mut asked = Vec::new();
+    let mut pinned = Vec::new();
     for (index, (path, data)) in paths
         .iter()
         .zip([&photo[..], script.as_bytes(), b"", &packed])
@@ -842,34 +919,44 @@ fn an_album_is_one_turn_and_one_wake(kit: &mut Kit) {
             continue;
         }
         assert_eq!(handle["sha256"], sha256(data));
-        let read = kit
-            .by(
-                &kit.lead,
-                &handle["place"],
-                "artifacts.read",
-                whole(&handle),
-            )
-            .unwrap();
-        assert_eq!(read["bytes"], json!(data));
-        asked.push((handle["place"].clone(), whole(&handle)));
+        assert_eq!(handle["place"], kit.place);
+        pinned.push((handle, json!(data)));
+    }
+    // They are read as the turn is: by the lead and by another member of the room; not by the relay
+    // that says it, by one who is in the room for something else, or by a member of another place.
+    let asked = json!({"room":kit.room, "turn":turn});
+    for member in [&kit.lead, &kit.peer] {
+        let read = kit.by(member, &kit.place, "talk.read.turn", asked.clone());
+        assert!(read.is_ok(), "{read:?}");
+        for (handle, data) in &pinned {
+            assert_eq!(kit.opens(member, handle).as_ref(), Ok(data));
+        }
+    }
+    let list = json!({"after":null, "count":9});
+    for other in [&kit.relay, &kit.carrier, &kit.outsider] {
+        for (handle, _) in &pinned {
+            assert_eq!(kit.opens(other, handle), Err(DENIED.into()));
+        }
+        for (verb, args) in [("artifacts.list", &list), ("talk.read.turn", &asked)] {
+            let read = kit.by(other, &kit.place, verb, args.clone());
+            assert_eq!(read, Err(DENIED.into()));
+        }
+    }
+    // Given the power, one who is in the room needs no more; to one outside it no file is shown.
+    let extra = [&kit.carrier, &kit.outsider].map(|seat| {
+        let ordinary = json!("Ordinary");
+        let powers = ["artifacts.read"];
+        kit.owner.give(&seat.id, &powers, &kit.place, ordinary)
+    });
+    for (handle, data) in &pinned {
+        assert_eq!(kit.opens(&kit.carrier, handle).as_ref(), Ok(data));
+        let unseen = Err("artifacts.no_such_artifact".to_owned());
+        assert_eq!(kit.opens(&kit.outsider, handle), unseen);
     }
     let words = |id: &str| {
         let source = json!({"route":"phone", "id":id, "at":1});
         json!({"binding":kit.binding, "room":kit.room, "source":source, "text":"stop everything"})
     };
-    for other in [&kit.peer, &kit.relay, &kit.carrier] {
-        for (place, whole) in &asked {
-            assert_eq!(
-                kit.by(other, place, "artifacts.read", whole.clone()),
-                Err(DENIED.into())
-            );
-        }
-        let list = json!({"after":null, "count":9});
-        assert_eq!(
-            kit.by(other, &kit.transfer, "artifacts.list", list),
-            Err(DENIED.into())
-        );
-    }
     for other in [&kit.peer, &kit.worker, &kit.lead] {
         assert!(
             kit.by(other, &kit.place, "talk.relay.say", words("theirs"))
@@ -878,7 +965,7 @@ fn an_album_is_one_turn_and_one_wake(kit: &mut Kit) {
     }
 
     // Asked again, every step answers the same and does nothing: one turn, one wake, each item
-    // fetched once.
+    // fetched once. Another reader at the place is no reason to refuse it.
     let before = (kit.turns(), kit.pins(), kit.handles());
     assert_eq!(before.0, 1);
     assert_eq!(kit.stage("first", &revision), staged);
@@ -895,6 +982,9 @@ fn an_album_is_one_turn_and_one_wake(kit: &mut Kit) {
         (&json!("nothing due"), &json!(1))
     );
     assert!(!evil.exists(), "a file, a name or a caption ran something");
+    for grant in &extra {
+        kit.owner.take_back(&kit.place, grant);
+    }
 
     // The same route and id with another content is a conflict, for the kit and for the Gate.
     let changed = kit.source.send("first", "another caption", &items);
@@ -961,16 +1051,7 @@ fn an_item_that_does_not_come_is_a_labelled_absence(kit: &Kit) {
     assert_eq!(absent, ["unavailable", "incomplete", "empty", "too-large"]);
     assert_eq!((kit.standing(), kit.turns()), (standing, turns + 1));
     assert_eq!(kit.source.fetched("absent/3"), 0);
-    let seen = kit.by(
-        &kit.lead,
-        &kit.place,
-        "talk.read.turn",
-        json!({"room":kit.room, "turn":turn}),
-    );
-    let text = seen.unwrap()["turn"]["messages"][0]["text"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let text = kit.words(&turn);
     assert_eq!(text.matches("NOT AVAILABLE").count(), 4);
     assert!(
         text.contains("Notice: 4 of 4 did not arrive") && !text.contains("Caption"),
@@ -988,18 +1069,21 @@ fn an_item_that_does_not_come_is_a_labelled_absence(kit: &Kit) {
         "waiting",
         "source.no-answer",
     );
+    // Nor has one that sends noise, however much of it.
+    let noise = json!({"log":"x".repeat(30 << 20)});
+    kit.source.now_answers("silent/1", noise);
+    answers(
+        &kit.stage("silent", &revision),
+        "waiting",
+        "source.no-answer",
+    );
     answers(
         &kit.deliver("silent", &revision, &turn),
         "refused",
         "album.not-staged",
     );
     let come = json!({"bytes":base64(b"here now")});
-    kit.source
-        .held
-        .lock()
-        .unwrap()
-        .items
-        .insert("silent/1".into(), Some(come));
+    kit.source.now_answers("silent/1", come);
     let staged = kit.stage("silent", &revision);
     answers(&staged, "done", "ok");
     assert_eq!(staged["refs"][1]["digest"], sha256(b"here now"));
@@ -1008,6 +1092,34 @@ fn an_item_that_does_not_come_is_a_labelled_absence(kit: &Kit) {
         1,
         "what was pinned is not asked for again"
     );
+}
+
+/// The source has more of an item than the kit carries, and named no length for it or one that is
+/// too small: that item alone is absent, and the rest is pinned and handed over.
+fn an_item_over_the_size_is_absent_and_the_rest_comes(kit: &Kit) {
+    // 27 MiB of zeros.
+    let film = json!({"bytes":"AAAA".repeat(9 << 20)});
+    let of_length = |bytes: Value| Item {
+        bytes,
+        answer: Some(film.clone()),
+        ..gone("film.mp4")
+    };
+    let items = [
+        of_length(Value::Null),
+        file("note.txt", "text/plain", b"small"),
+        of_length(json!(9)),
+    ];
+    let standing = kit.standing();
+    let (turn, handles) = kit.carry("film", "", &items);
+    let absent: Vec<_> = handles
+        .iter()
+        .map(|handle| handle["absent"].as_str())
+        .collect();
+    assert_eq!(absent, [Some("too-large"), None, Some("too-large")]);
+    assert_eq!(kit.opens(&kit.lead, &handles[1]), Ok(json!(b"small")));
+    assert_eq!(kit.standing(), standing + 1);
+    let text = kit.words(&turn);
+    assert!(text.contains("Notice: 2 of 3 did not arrive"), "{text}");
 }
 
 fn names_are_made_safe(kit: &Kit) {
@@ -1042,73 +1154,100 @@ fn names_are_made_safe(kit: &Kit) {
 /// The program answers something else once: nothing, after it did what it was asked, or that it
 /// will not now. The client says so, and the next launch finds out what stands and goes on.
 fn a_lost_answer_is_settled_and_nothing_is_done_twice(kit: &Kit) {
-    let launch = |op: &str, role: &str, revision: &str, input: &Value, verb: &str, first: &str| {
-        let (script, once) = (kit.folder("program.sh"), kit.folder("once"));
-        let _ = fs::remove_file(&once);
-        let (real, seen) = (kit.program.display(), once.display());
-        let text = format!(
-            r#"#!/bin/sh
-real='{real}'
-case " $* " in *" {verb} "*)
-    if ! [ -e '{seen}' ]
-    then
-        : > '{seen}'
-        {first}
-        exit 1
-    fi
-esac
-exec "$real" "$@"
-"#
-        );
-        fs::write(&script, text).unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o700)).unwrap();
-        let frame = kit.frame("request", "lost", revision, input.clone());
-        kit.launch(op, &frame, &kit.profile(role), |launch| {
-            launch.env("ONEIRON_PROGRAM", &script);
-        })
-    };
     let lost = "\"$real\" \"$@\" > /dev/null";
     let revision = kit
         .source
         .send("lost", "", &[file("one.txt", "text/plain", b"only once")]);
     let (standing, turns) = (kit.standing(), kit.turns());
-    let stage =
-        |verb: &str, first: &str| launch("stage", "files", &revision, &json!({}), verb, first);
-    let stale = r#"echo '{"code":1, "data":{"word":"gate.stale"}}'"#;
-    answers(&stage("artifacts.upload", stale), "waiting", "gate.stale");
-    answers(
-        &stage("artifacts.upload", r#"echo '{"answer":"held"}'"#),
-        "waiting",
-        "door.held",
-    );
+    let (reply, mut theirs) = kit.stage_but("lost", &revision, STALE);
+    answers(&reply, "waiting", "gate.stale");
+    let (reply, _) = kit.stage_but("lost", &revision, HELD);
+    answers(&reply, "waiting", "door.held");
     assert_eq!(
         kit.standing(),
         standing,
         "not now is no withdrawal, and nothing was stored"
     );
-    answers(
-        &stage("artifacts.upload", lost),
-        "unknown",
-        "door.no-answer",
-    );
+    // The place is not the worker's alone. A member's file of the very same name is not the one
+    // that is missing, and a member's version of that one is not what was sent.
+    let store = |args: &Value| {
+        let stored = kit.by(&kit.peer, &kit.place, "artifacts.upload", args.clone());
+        stored.unwrap()
+    };
+    theirs["bytes"] = json!(b"another's");
+    let other = store(&theirs)["file"].take();
+    let (reply, _) = kit.stage_but("lost", &revision, lost);
+    answers(&reply, "unknown", "door.no-answer");
     assert_eq!(
         kit.standing(),
-        standing + 1,
+        standing + 2,
         "it was stored, and only its answer was lost"
     );
+    let same_name = |seen: &Value| seen["name"] == theirs["name"] && seen["file"] != other;
+    let own = kit.listed().into_iter().find(same_name).unwrap();
+    theirs["file"] = own["file"].clone();
+    assert_eq!(store(&theirs)["version"], 2);
     let fetched = kit.source.fetched("lost/0");
     let staged = done(kit.stage("lost", &revision));
     assert_eq!(
         (kit.standing(), kit.source.fetched("lost/0")),
-        (standing + 1, fetched)
+        (standing + 2, fetched)
     );
 
-    let items = json!({"items":staged});
-    let reply = launch("say", "relay", &revision, &items, "talk.relay.say", lost);
+    let frame = kit.frame("request", "lost", &revision, json!({"items":staged}));
+    let relay = kit.profile("relay");
+    let reply = kit.launch_but("say", &frame, &relay, "talk.relay.say", lost);
     answers(&reply, "unknown", "door.no-answer");
     let turn = done(kit.say("lost", &revision, &staged))[0].take();
     assert_eq!(kit.turns(), turns + 1);
-    done(kit.deliver("lost", &revision, &turn));
+    let handles = handed(&done(kit.deliver("lost", &revision, &turn)));
+    assert_eq!(kit.opens(&kit.lead, &handles[0]), Ok(json!(b"only once")));
+}
+
+/// An upload that did not land is tried again with what the source has by then. Nothing any more is
+/// an item that did not come, and the rest does; other bytes are another content.
+fn an_item_gone_after_a_failed_upload_is_absent_and_the_rest_comes(kit: &Kit) {
+    let items = [
+        file("clip.mp4", "video/mp4", b"a clip"),
+        file("rest.txt", "text/plain", b"the rest"),
+    ];
+    let gone = json!({"unavailable":"expired"});
+    for (id, first, reason) in [("stale", STALE, "gate.stale"), ("held", HELD, "door.held")] {
+        let standing = kit.standing();
+        let revision = kit.source.send(id, "", &items);
+        let (reply, _) = kit.stage_but(id, &revision, first);
+        answers(&reply, "waiting", reason);
+        kit.source.now_answers(&format!("{id}/0"), gone.clone());
+        let (turn, handles) = kit.take(id, &revision);
+        assert_eq!(handles[0]["absent"], "unavailable");
+        assert_eq!(kit.opens(&kit.lead, &handles[1]), Ok(json!(b"the rest")));
+        let text = kit.words(&turn);
+        assert!(text.contains("Notice: 1 of 2 did not arrive"), "{text}");
+        assert_eq!(kit.standing(), standing + 1);
+    }
+
+    // What was held may land when its item is given up already: the item stays absent, and the file
+    // goes with the album when that is withdrawn.
+    let standing = kit.standing();
+    let revision = kit.source.send("late", "", &items);
+    let (_, held) = kit.stage_but("late", &revision, HELD);
+    kit.source.now_answers("late/0", gone);
+    let staged = kit.stage("late", &revision);
+    answers(&staged, "done", "items-absent");
+    let landed = kit.by(&kit.worker, &kit.place, "artifacts.upload", held);
+    assert!(landed.is_ok(), "{landed:?}");
+    assert_eq!(kit.stage("late", &revision), staged);
+    assert_eq!(kit.standing(), standing + 2);
+    kit.source.withdraw("late");
+    answers(&kit.stage("late", &revision), "refused", "source.withdrawn");
+    assert_eq!(kit.standing(), standing);
+
+    let revision = kit.source.send("swapped", "", &items);
+    kit.stage_but("swapped", &revision, STALE);
+    let swapped = json!({"bytes":base64(b"a film")});
+    kit.source.now_answers("swapped/0", swapped);
+    answers(&kit.stage("swapped", &revision), "refused", CONFLICT);
+    assert_eq!(kit.standing(), standing);
 }
 
 /// Source route, sender, binding, lead, room and readers: each is proved before anything is stored.
@@ -1122,23 +1261,16 @@ fn only_the_places_own_people_take_part(kit: &mut Kit) {
         assert_eq!(kit.source.fetched("proof/0"), 0);
     };
 
-    // Another reader at the transfer place, or a relay with one Grant more, there or here.
+    // A relay with one Grant more, or a lead who could not open what is pinned for him.
     let ordinary = json!("Ordinary");
-    let extra = kit.owner.give(
-        &kit.peer.id,
-        &["artifacts.read"],
-        &kit.transfer,
-        ordinary.clone(),
-    );
-    refuses(kit, "transfer.not-private");
-    kit.owner.take_back(&kit.transfer, &extra);
-    for place in [&kit.transfer, &kit.place] {
-        let extra = kit
-            .owner
-            .give(&kit.relay.id, &["artifacts.read"], place, ordinary.clone());
-        refuses(kit, "relay.other-grants");
-        kit.owner.take_back(place, &extra);
-    }
+    let extra = kit
+        .owner
+        .give(&kit.relay.id, &["artifacts.read"], &kit.place, ordinary);
+    refuses(kit, "relay.other-grants");
+    kit.owner.take_back(&kit.place, &extra);
+    kit.owner.take_back(&kit.place, &kit.leads_role);
+    refuses(kit, "place.lead-cannot-read");
+    kit.leads_role = kit.owner.make_member(&kit.lead.id, &kit.place);
 
     // Another lead enrolled at the place, or one of the four no longer in the room.
     kit.enrol_place(&kit.peer.id);
@@ -1278,28 +1410,11 @@ fn withdrawn_on_its_way_nothing_stays_readable(kit: &mut Kit) {
         "album.withdrawn",
     );
 
-    // A reader let in at the transfer place ends it too.
-    let (revision, turn) = said(kit, "peered");
-    let extra = kit.owner.give(
-        &kit.peer.id,
-        &["memory.read"],
-        &kit.transfer,
-        json!("Ordinary"),
-    );
-    answers(
-        &kit.deliver("peered", &revision, &turn),
-        "refused",
-        "transfer.not-private",
-    );
-    kit.owner.take_back(&kit.transfer, &extra);
-    let before = (before.0, before.1 + 1, before.2);
-    assert_eq!(state(kit), before);
-
-    // So does a pin the Owner erased. That one the worker cannot find any more, and calls unknown;
-    // the other is archived all the same.
+    // A pin the Owner erased ends it too. That one the worker cannot find any more, and calls
+    // unknown; the other is archived all the same.
     let (revision, turn) = said(kit, "erased");
     let all = json!({"after":null, "count":100});
-    let listed = kit.owner.at(&kit.transfer, "artifacts.list", all);
+    let listed = kit.owner.at(&kit.place, "artifacts.list", all);
     let standing = |seen: &&Value| !seen["head"].is_null();
     let mut standing = listed.as_array().unwrap().iter().filter(standing);
     let first = standing.find(|seen| seen["name"].as_str().unwrap().ends_with("-01-a.txt"));
@@ -1309,7 +1424,7 @@ fn withdrawn_on_its_way_nothing_stays_readable(kit: &mut Kit) {
         .map(|at| u8::from_str_radix(&file[at..at + 2], 16).unwrap())
         .collect();
     let row = json!({"table":"memory.entity", "key":key});
-    kit.owner.at(&kit.transfer, "memory.erase", row);
+    kit.owner.at(&kit.place, "memory.erase", row);
     assert_eq!(kit.standing(), before.0 + 1);
     answers(
         &kit.deliver("erased", &revision, &turn),
@@ -1319,10 +1434,10 @@ fn withdrawn_on_its_way_nothing_stays_readable(kit: &mut Kit) {
     let before = (before.0, before.1 + 1, before.2);
     assert_eq!(state(kit), before);
 
-    // The worker itself loses the transfer place: what it cannot archive it calls unknown, until it
-    // can.
+    // The worker itself loses its powers over files: what it cannot archive it calls unknown, until
+    // it can.
     let revision = kit.source.send("locked", "", &items());
-    let (owner, place, custody) = (kit.owner.clone(), kit.transfer.clone(), kit.custody.clone());
+    let (owner, place, custody) = (kit.owner.clone(), kit.place.clone(), kit.custody.clone());
     kit.source
         .meanwhile("locked/1", move || owner.take_back(&place, &custody));
     answers(
@@ -1333,7 +1448,7 @@ fn withdrawn_on_its_way_nothing_stays_readable(kit: &mut Kit) {
     kit.custody = kit.owner.give(
         &kit.worker.id,
         &WORKER_POWERS,
-        &kit.transfer,
+        &kit.place,
         json!("Ordinary"),
     );
     assert_eq!(kit.standing(), before.0 + 1);
@@ -1474,7 +1589,7 @@ fn a_launch_is_bound_to_its_role(kit: &Kit) {
     refuses("deliver", &frame, &files, "frame.other-phase");
     for field in ["vault", "place", "room", "lead"] {
         let mut other = frame.clone();
-        other[field] = kit.transfer["world"].clone();
+        other[field] = kit.elsewhere["world"].clone();
         refuses("stage", &other, &files, "frame.not-enrolled");
     }
     let mut keyed = files.clone();
