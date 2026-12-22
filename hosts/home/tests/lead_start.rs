@@ -97,7 +97,7 @@ impl Drop for Stop<'_> {
     }
 }
 
-fn vault(board: bool, test: impl FnOnce(&Case, &str, &str)) {
+fn vault(board: bool, test: impl FnOnce(&Case, &str, (&str, &str))) {
     let place = Place::whole_world(Id::of(Purpose::new("test.lead"), &[b"tide"]));
     let mut v = Vault::open(build());
     // Install on the same time scale as the command that will serve the vault.
@@ -181,13 +181,17 @@ fn vault(board: bool, test: impl FnOnce(&Case, &str, &str)) {
         relationship: Axis::One(Id::of(Purpose::new("test.lead"), &[b"inlet"])),
         ..place
     };
-    test(&c, &room(place), &room(other));
+    test(&c, &room(place), (&room(other), &json!(other).to_string()));
 }
 
 impl Case {
     fn call(&self, p: &Person, verb: &str, args: Value) -> Value {
+        self.call_at(&self.place.to_string(), p, verb, args)
+    }
+    fn call_at(&self, place: &str, p: &Person, verb: &str, args: Value) -> Value {
         let key = OwnKey::open(&p.key).unwrap();
-        let params = json!({"verb":verb,"args":args,"place":self.place});
+        let place: Value = serde_json::from_str(place).unwrap();
+        let params = json!({"verb":verb,"args":args,"place":place});
         let (reply, _) = door::call_as(&self.door, &key, &params.to_string()).unwrap();
         assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
         assert_eq!(reply["result"]["receipt"]["actor"]["id"], p.id);
@@ -205,10 +209,13 @@ impl Case {
         );
     }
     fn note(&self, kind: &str, title: &str, text: &str, tags: &[&str]) -> String {
+        self.note_at(&self.place.to_string(), kind, title, text, tags)
+    }
+    fn note_at(&self, place: &str, kind: &str, title: &str, text: &str, tags: &[&str]) -> String {
         let params = json!({"kind":kind,"title":title,"text":text,"tags":tags,"about":[],
             "source":"UserStated","written_from":[],"origin":null,
             "overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null}});
-        self.call(&self.lead, "notes.create", params)["note"]
+        self.call_at(place, &self.lead, "notes.create", params)["note"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -265,7 +272,8 @@ impl Case {
         assert!(r.bytes <= r.byte_limit);
         assert_eq!(r.blake3, hex::encode(&file_hash(o.fitted.as_bytes())));
         assert_eq!(r.model_calls, 0);
-        let posted = self.call(
+        let posted = self.call_at(
+            i.place,
             &self.lead,
             "talk.read.turn",
             json!({"room":i.room,"turn":o.turn}),
@@ -386,7 +394,7 @@ fn cursor(i: &Input<'_>, r: &StartReceipt) -> PathBuf {
 
 #[test]
 fn lead_start() {
-    vault(true, |c, room, other| {
+    vault(true, |c, room, (other, there)| {
         let place = c.place.to_string();
         let i = input(c, room, &place);
         assert!(
@@ -398,7 +406,9 @@ fn lead_start() {
             .is_err()
         );
         c.set("board.start.rank_ms", 5000);
-        let charter = c.note(
+        // A start shows the notes inside its place, and `there` is inside `place`: both rooms' starts show this one.
+        let charter = c.note_at(
+            there,
             "plan",
             "Rules",
             "Watch the tide.\nCheck the mast.",
@@ -406,6 +416,16 @@ fn lead_start() {
         );
         let handover = c.note("plan", "carried ledger", "Find the blueprints.", &[]);
         let plan = c.note("plan", "Today", "Check the moorings.", &[]);
+        // "Today" is newer than the handover: ONE line names that, with the call that reads it whole.
+        let read = format!(
+            "memory.read_document_at {{\"document\":{{\"entity\":\"{handover}\",\"fork\":null}},\"at\":null}}"
+        );
+        let named = |data: &str| {
+            let head = format!("- note {handover}: \"carried ledger\" (");
+            data.lines()
+                .any(|l| l.starts_with(&head) && l.ends_with(&read))
+                && !data.contains("Find the blueprints.")
+        };
         let decision = c.note("decision", "Mend the sail", "Canvas chosen.", &[]);
         let result = c.note("result", "Deck dry", "Deck inspected.", &[]);
         let old = c.note("memory", "Fresnel lens", "lighthouse", &[]);
@@ -438,7 +458,7 @@ fn lead_start() {
         for word in [
             "Watch the tide.",
             "Check the mast.",
-            "Find the blueprints.",
+            read.as_str(),
             "Check the moorings.",
             "Mend the sail",
             "Deck dry",
@@ -449,6 +469,7 @@ fn lead_start() {
         ] {
             assert_eq!(data.matches(word).count(), 1, "{word}: {data}");
         }
+        assert!(named(&data), "{data}");
         for (kind, id) in [
             ("charter", &charter),
             ("plan", &plan),
@@ -574,7 +595,7 @@ fn lead_start() {
         let (g, cold, data) = c.step(&i);
         assert_eq!(cold.frame, "keyframe");
         assert_ne!(cold.epoch, reset.epoch);
-        assert!(data.contains("Save the charts.") && data.contains("Find the blueprints."));
+        assert!(data.contains("Save the charts.") && named(&data), "{data}");
         c.end(&i, &g);
         fs::remove_file(cursor(&i, &cold)).unwrap();
         let lost = Input {
@@ -586,7 +607,9 @@ fn lead_start() {
         assert_ne!(again.epoch, cold.epoch);
         assert!(data.contains("Save the charts.") && data.contains("Replace the moorings."));
         c.end(&lost, &h);
+        // A place holds one room, and a turn is posted at the place of its room.
         let switched = Input {
+            place: there,
             room: other,
             prior: Some(&h),
             ..i

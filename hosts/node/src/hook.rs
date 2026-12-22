@@ -82,6 +82,10 @@
 //!   `session:` line, read cut in the start's last request, no request more), or the page holds none. A start of a
 //!   session that opened a turn before, and a start that names no session, show what they showed before; only a first
 //!   start pays the two requests more (the key's proofs, and the reads).
+//!   A HANDOVER UNDER A NEWER PLAN (row start-omits-carried-handover-under-plan): once the person has written a plan of
+//!   its own after that handover, a first start gives of the handover ONE line: its id, its title and the ONE call that
+//!   reads it whole. Its text is neither read nor shown. A wake the person set is a note of kind `plan` too (tagged
+//!   [`WAKE_TAG`]) and no such plan; a plan written before the handover is none either.
 //!   THE OPENING NAMES WHAT WAS CARRIED (row m3-opening-names-what-was-carried): a start with a key folder, of a named
 //!   session, in a room the folder does not note as opened by that session ([`SESSIONS_OPENED`]) reads what was carried
 //!   in its last request (their proofs come with the first) and opens its turn after it, in one request of its own: its
@@ -641,6 +645,9 @@ fn with_map_layout(
 /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the first words of the title a move-in
 /// gives each note it carries in for a seat ("carried <its path in the folder>": tools/m3/move_resident_in.sh).
 pub const CARRIED: &str = "carried ";
+/// The tag of a wake a person set. Kept as a note of kind [`PLAN_KIND`], it says when to wake the person and why, and is
+/// no plan of its work.
+const WAKE_TAG: &str = "wake";
 /// The kind of a seat's carried memory notes (the move-in registers it at the seat's place).
 pub const MEMORY_KIND: &str = "memory";
 /// How many of the place's newest memory notes a first start lists, the seat's carried ones among them by title.
@@ -839,11 +846,82 @@ fn carried_turns(room: Option<&str>, turns: &[Value], recalled: &[String]) -> Ve
         .collect()
 }
 
+/// The newest handover carried for a person (its own newest plan titled [`CARRIED`]), as a first start gives it (row
+/// start-omits-carried-handover-under-plan). Only [`Handover::Whole`] has a text to read and to show, so a start can do
+/// neither with a handover that a newer plan of the person's own stands over.
+enum Handover {
+    /// The person has written no plan of its own since: the text, whole.
+    Whole(Value),
+    /// It has: ONE line, the note's id and title and the call that reads it.
+    Named(Value),
+}
+
+impl Handover {
+    /// The handover among the person's own plans, newest first. A wake it set since (tagged [`WAKE_TAG`]) is no plan of
+    /// its own: a person that has only set one is still shown the handover whole.
+    fn of(plans: &[Value]) -> Option<Handover> {
+        let at = plans
+            .iter()
+            .position(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)))?;
+        let wake = |p: &Value| {
+            p["tags"]
+                .as_array()
+                .is_some_and(|tags| tags.iter().any(|t| t == WAKE_TAG))
+        };
+        let note = plans[at].clone();
+        Some(if plans[..at].iter().all(wake) {
+            Handover::Whole(note)
+        } else {
+            Handover::Named(note)
+        })
+    }
+
+    fn note(&self) -> &Value {
+        match self {
+            Handover::Whole(note) | Handover::Named(note) => note,
+        }
+    }
+
+    /// The note whose text a first start reads and shows; none when it gives the one line.
+    fn text(&self) -> Option<&Value> {
+        match self {
+            Handover::Whole(note) => Some(note),
+            Handover::Named(_) => None,
+        }
+    }
+
+    /// The ONE line of a handover whose text is not shown, as a part of the start, and how the opening names it: never
+    /// as lines that were shown. The line ends with the part's own call, the read [`Part::document`] names, as it is run.
+    fn line(note: &Value) -> (Part, String) {
+        let id = text_of(&note["note"]);
+        let title = one_line(&text_of(&note["title"]), 200);
+        let verb = "memory.read_document_at";
+        let args = format!(
+            "{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null}}",
+            note["note"]
+        );
+        let line = view::line(format!(
+            "- note {}: \"{title}\" (the handover carried for you; you have a newer plan of your own, so its text is not shown); read it whole: {}",
+            view::titled(&*id, &title),
+            view::call(format!("{verb} {args}"))
+        ));
+        let name = view::line(format!(
+            "the one line of the handover carried for you, note {}",
+            view::thing(&*id)
+        ));
+        let part = Part::of(&line, 1, name, verb, &args, None);
+        let named = format!(
+            "the handover \"{title}\" (note {id}, one line with the call that reads it, its text not shown)"
+        );
+        (part, named)
+    }
+}
+
 /// The reads of what was carried, in their order: the place's newest memory notes, the handover's text (when there is
-/// one) and each of `turns` whole.
+/// one to show) and each of `turns` whole.
 fn carried_calls(
     room: Option<&str>,
-    handover: Option<&Value>,
+    handover: Option<&Handover>,
     turns: &[Value],
 ) -> Vec<(&'static str, String)> {
     let mut calls: Vec<(&str, String)> = vec![(
@@ -853,7 +931,7 @@ fn carried_calls(
             json!(MEMORY_KIND)
         ),
     )];
-    if let Some(note) = handover {
+    if let Some(note) = handover.and_then(Handover::text) {
         calls.push(("memory.read_document_at", format!("{{\"document\":{{\"entity\":{},\"fork\":null}},\"at\":null,\"offset\":0,\"count\":{DIRECTION_SHOWN}}}", note["note"])));
     }
     let room_id = room.unwrap_or_default();
@@ -4637,14 +4715,12 @@ impl Hook {
             }
         };
         let plans = own_of(PLAN_KIND, &mut person);
-        let handover = plans
-            .iter()
-            .find(|p| p["title"].as_str().is_some_and(|t| t.starts_with(CARRIED)))
-            .cloned();
+        let handover = Handover::of(&plans);
+        let carried = handover.as_ref().map(Handover::note);
         let carrying = board.is_some() && session.is_some();
         let plan = plans
             .iter()
-            .find(|p| !carrying || Some(*p) != handover.as_ref())
+            .find(|p| !carrying || Some(*p) != carried)
             .cloned();
         // After the plan, where the person stands, whatever the words: of each kind its own newest note, and with it
         // every other note of the kind it wrote in the same turn of its room (since the start that opened that turn).
@@ -4680,7 +4756,7 @@ impl Hook {
         // head with the ONE call that gives its lines again, the call the start read them by.
         let projects_at = lines.len();
         for note in &plans {
-            if carrying && Some(note) == handover.as_ref() {
+            if carrying && Some(note) == carried {
                 continue;
             }
             let tags: Vec<&str> = note["tags"]
@@ -5022,6 +5098,8 @@ impl Hook {
         };
         let carry_calls: Vec<(&str, String)> = if carrying {
             handover
+                .as_ref()
+                .and_then(Handover::text)
                 .iter()
                 .map(|n| {
                     (
@@ -5481,7 +5559,15 @@ impl Hook {
             if let Some(line) = swap {
                 b.add(Unit::new("notice", "swap", &[line], String::new()));
             }
-            if let (Some(note), Some(read)) = (&handover, carried_answers.pop()) {
+            if let Some(Handover::Named(note)) = handover.as_ref().filter(|_| carrying) {
+                let (part, named) = Handover::line(note);
+                b.add(
+                    Unit::note("handover", note, &[part.first])
+                        .carried(named)
+                        .once(),
+                );
+            }
+            if let (Some(Handover::Whole(note)), Some(read)) = (&handover, carried_answers.pop()) {
                 match read {
                     Ok(value) => {
                         let data = &value["output"];
@@ -5759,7 +5845,8 @@ impl Hook {
 
     /// THE FIRST START OF A SESSION (row m3-first-start-shows-what-was-carried): the lines of what was carried for
     /// `person`, ONE request at the door after the one that gives the key's proofs: the newest handover carried for it
-    /// (`handover`, its own newest plan titled [`CARRIED`]) whole, as the charter is shown; the titles of its carried
+    /// (`handover`, its own newest plan titled [`CARRIED`]) whole, as the charter is shown, or its ONE line when a newer
+    /// plan of the person's own stands over it ([`Handover`]); the titles of its carried
     /// memory notes, each with the one call that reads it; its last Complete turns of the room's page (`turns`, newest
     /// first, at most [`FIRST_TURNS`]) read whole, shown oldest first. A note or turn the recall already shows
     /// (`recalled`) is not shown twice. A memory list refused says nothing (a place with no kind `memory`); the
@@ -5770,7 +5857,7 @@ impl Hook {
         room: Option<&str>,
         session: &str,
         person: &Value,
-        handover: Option<&Value>,
+        handover: Option<&Handover>,
         turns: &[Value],
         recalled: &[String],
         unread: &mut Vec<Unread>,
@@ -5809,14 +5896,15 @@ impl Hook {
     /// The lines of what was carried for `person` from the answers to [`carried_calls`] (in their order), and the ONE
     /// line the opening names them by (row m3-opening-names-what-was-carried): each carried part the lines show, with
     /// its count, after [`CARRIED_SHOWN`]: the handover by its title, the memory notes and the kept turns, each by its
-    /// ids. A part not shown (refused, or none) is not named; nothing shown, no line.
+    /// ids. A part not shown (refused, or none) is not named, and a handover given in one line is named as that; nothing
+    /// shown, no line.
     #[allow(clippy::too_many_arguments)]
     fn carried_shown(
         &self,
         room: Option<&str>,
         session: &str,
         person: &Value,
-        handover: Option<&Value>,
+        handover: Option<&Handover>,
         recalled: &[String],
         answered: Vec<Result<Value, String>>,
         unread: &mut Vec<Unread>,
@@ -5845,7 +5933,13 @@ impl Hook {
                 .collect(),
             _ => Vec::new(),
         };
-        if let Some(note) = handover {
+        if let Some(Handover::Named(note)) = handover {
+            let (part, name) = Handover::line(note);
+            named.push(name);
+            lines.push(part.first.clone());
+            parts.push(part);
+        }
+        if let Some(Handover::Whole(note)) = handover {
             match answered.next() {
                 Some(Ok(read)) => {
                     let read = read.get("output").cloned().unwrap_or(Value::Null);
@@ -6426,6 +6520,85 @@ mod tests {
             let page = json!({"turns": [{"turn": "t", "messages": [{"text": text}]}]});
             assert_eq!(start(&page), (true, None));
         }
+    }
+
+    /// Row start-omits-carried-handover-under-plan: a plan of the person's own written after the newest carried handover
+    /// leaves it one line; a wake, an older plan and a handover carried since do not.
+    #[test]
+    fn a_handover_is_whole_until_a_plan_stands_over_it() {
+        let [today, yesterday, handover, again, wake] = [
+            ("today", "Today", vec![]),
+            ("yesterday", "Yesterday", vec![]),
+            ("handover", "carried HANDOVER.md", vec![]),
+            ("again", "carried STATE.md", vec![]),
+            ("wake", "wake not before 1", vec!["wake", "wake-entry:gull"]),
+        ]
+        .map(|(note, title, tags)| json!({"note": note, "title": title, "tags": tags}));
+        let given = |plans: &[&Value]| {
+            let plans: Vec<Value> = plans.iter().map(|p| (*p).clone()).collect();
+            Handover::of(&plans).map(|h| (text_of(&h.note()["note"]), h.text().is_some()))
+        };
+        let whole = |id: &str| Some((id.to_string(), true));
+        let named = |id: &str| Some((id.to_string(), false));
+        assert_eq!(given(&[]), None);
+        assert_eq!(given(&[&today, &wake]), None);
+        assert_eq!(given(&[&handover]), whole("handover"));
+        assert_eq!(given(&[&handover, &yesterday]), whole("handover"));
+        assert_eq!(given(&[&wake, &handover]), whole("handover"));
+        assert_eq!(given(&[&today, &handover]), named("handover"));
+        assert_eq!(given(&[&wake, &today, &handover]), named("handover"));
+        assert_eq!(given(&[&today, &wake, &handover]), named("handover"));
+        assert_eq!(given(&[&again, &today, &handover]), whole("again"));
+    }
+
+    /// The line is ONE whatever the title holds, and it ends with the call of its own part, as it is run.
+    #[test]
+    fn a_handovers_one_line_ends_with_the_call_that_reads_it() {
+        let note = json!({"note": "h1", "title": "carried HANDOVER.md\n(of the quay)"});
+        let (part, named) = Handover::line(&note);
+        assert_eq!((part.lines, part.first.lines().count()), (1, 1));
+        let head = "- note h1: \"carried HANDOVER.md (of the quay)\" (";
+        assert!(part.first.starts_with(head), "{}", part.first);
+        let read = r#"memory.read_document_at {"document":{"entity":"h1","fork":null},"at":null}"#;
+        assert!(part.first.ends_with(&format!(": {read}")), "{}", part.first);
+        assert_eq!(part.call, format!("{READ_AGAIN}{read}"));
+        // The same read a part shown whole names, whatever the order its fields are printed in.
+        let asked = |call: &str| {
+            let (_, args) = call.rsplit_once("memory.read_document_at ").unwrap();
+            serde_json::from_str::<Value>(args).unwrap()
+        };
+        let whole = Part::document("", 1, String::new(), &note["note"], None);
+        assert_eq!(asked(&part.call), asked(&whole.call));
+        assert!(!named.contains(" lines"), "{named}");
+    }
+
+    /// In the model view the line gives the note's number in both of its places and the title once, so the call is run
+    /// as it stands there too; the opening the start posts names the note by its full id in every view.
+    #[test]
+    fn a_handovers_one_line_holds_its_number_alone_in_the_model_view() {
+        view::open(Some("model"));
+        let id = "ab".repeat(33);
+        let listed = |note: &str| json!([{"note": note, "title": "carried HANDOVER.md"}]);
+        let (full, shown) = (listed(&id), listed("no7"));
+        let answer = json!({"result": {"output": &full, "model_output": shown}});
+        view::heard("notes.list", &answer);
+        let (part, named) = Handover::line(&full[0]);
+        let mut opening = view::Opening::default();
+        let line = opening.line(&part.first);
+        assert!(
+            line.starts_with("- note no7: \"carried HANDOVER.md\" ("),
+            "{line}"
+        );
+        let read = r#"memory.read_document_at {"document":{"entity":"no7","fork":null},"at":null}"#;
+        assert!(line.ends_with(&format!(": {read}")), "{line}");
+        assert!(!line.contains(&id), "{line}");
+        // The line has given the title: a head that comes after it says the number alone, and the same call.
+        assert_eq!(
+            opening.part(&part.name, &part.call),
+            format!("the one line of the handover carried for you, note no7{READ_AGAIN}{read}")
+        );
+        assert!(part.first.contains(&id) && named.contains(&id), "{named}");
+        view::open(None);
     }
 
     /// Row m3-opening-names-carried-outside-asks: the turns the move carried from outside the vault are counted by kind,

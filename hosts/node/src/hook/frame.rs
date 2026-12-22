@@ -108,6 +108,7 @@ pub(super) struct Unit {
     part: Part,
     refs: Vec<String>,
     carried: Option<String>,
+    once: bool,
     rank: Option<RankedLine>,
     display: Option<(usize, stream::Display)>,
     shown: bool,
@@ -135,6 +136,7 @@ impl Unit {
             part,
             refs: vec![],
             carried: None,
+            once: false,
             rank: None,
             display: None,
             shown: false,
@@ -160,6 +162,12 @@ impl Unit {
     }
     pub fn carried(mut self, named: String) -> Self {
         self.carried = Some(named);
+        self
+    }
+    /// A line in place of a text (row start-omits-carried-handover-under-plan): only for a session that was shown
+    /// neither, so a later start says nothing of it.
+    pub fn once(mut self) -> Self {
+        self.once = true;
         self
     }
     pub fn with_refs(mut self, refs: Vec<String>) -> Self {
@@ -313,7 +321,9 @@ impl Frame {
                 return true;
             }
             let key = u.key();
-            current.insert(key.clone()) && cursor.delivered.get(&key) != u.revision.as_ref()
+            let told = cursor.delivered.get(&key);
+            let news = told != u.revision.as_ref() && !(u.once && told.is_some());
+            current.insert(key) && news
         });
         for key in cursor.delivered.keys() {
             let Some((group, id)) = key.split_once(':') else {
