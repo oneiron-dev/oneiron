@@ -639,3 +639,190 @@ fn claude_kit_events() {
         far(&seat);
     });
 }
+
+/// Serves a vault of its own, with a board, to one test.
+fn boarded(test: impl FnOnce(&Seat)) {
+    let mut seat = Seat::new(true);
+    fs::create_dir(seat.path("home")).unwrap();
+    let socket = seat.path("seat door");
+    let owner = seat.path("owner");
+    thread::scope(|scope| {
+        let host = scope.spawn(|| {
+            let mut opening = seat.machine.opening();
+            let build = board_build();
+            opening.compiled = build.compiled;
+            opening.bodies = build.bodies;
+            opening.forms = vec![
+                pack_notes::forms,
+                pack_talk::forms,
+                pack_context_board::forms,
+            ];
+            proofs_host::open(opening)
+                .serve_with_seats(&owner, Some(&socket))
+                .unwrap();
+        });
+        let since = Instant::now();
+        while UnixStream::connect(&socket).is_err() {
+            assert!(!host.is_finished() && since.elapsed() < Duration::from_secs(20));
+            thread::yield_now();
+        }
+        let _stop = Stop(owner.clone());
+        seat.room = seat.attach();
+        test(&seat);
+    });
+}
+
+fn refuses_without_writing(seat: &Seat, claude: &Claude) {
+    let before = claude.bytes();
+    let output = seat.installer("local").output().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && said.contains("conflicting Oneiron"),
+        "{said}"
+    );
+    assert_eq!(claude.bytes(), before);
+}
+
+/// Leaves a copy whose settings name `env`'s seat and run one line at a compaction.
+fn leave_hook(claude: &Claude, line: &str, env: &Value) -> Value {
+    println!("{line}"); // Says which line it was, if a test fails.
+    let hook = group("compact", line);
+    claude.leave(
+        &json!({"env":env, "hooks":{"SessionStart":[hook]}}),
+        &json!({"oneiron":claude.server}),
+    );
+    hook
+}
+
+/// A line that reaches Oneiron after another command or through another program does not
+/// prove its seat, whichever the settings name.
+#[test]
+fn a_chained_or_wrapped_hook_cannot_hide_another_seat() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let own = seat.variables();
+        let other = swap(&own, "Picker", "Packer");
+        for line in [
+            r#"cd "$CLAUDE_PROJECT_DIR" && oneiron hook compact"#,
+            "export ONEIRON_AS=/other/key; oneiron hook start",
+            "/usr/bin/env ONEIRON_AS=/other/key oneiron hook end",
+            "env -u X oneiron hook compact",
+            "timeout 10 oneiron hook end",
+            "weigh || oneiron hook end",
+            "weigh | oneiron hook end",
+            "cd /baskets\noneiron hook end",
+            "env -i ONEIRON_AS=/other/key oneiron hook end",
+            "env -S'oneiron --as /other/key hook end'",
+            "env -u echo oneiron hook end",
+            "scales run -- oneiron --as '/other key' hook end",
+            r#"bash -lc 'cd "$CLAUDE_PROJECT_DIR" && oneiron hook compact'"#,
+            r#"echo "$(oneiron hook end)""#,
+            "echo oneiron hook end | sh",
+            // Where sh is dash, & ends the echo and Oneiron runs.
+            "echo weigh &>/dev/null oneiron hook end",
+            r#"bin=~/bin/oneiron; [ -x "$bin" ] && exec "$bin" hook end"#,
+        ] {
+            for env in [&other, &own] {
+                leave_hook(&claude, line, env);
+                refuses_without_writing(seat, &claude);
+            }
+        }
+    });
+}
+
+/// Another seat's key counts under any server name and behind env, and so does this seat's.
+#[test]
+fn an_mcp_server_behind_env_must_also_match_the_seat() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let (program, env) = (&claude.server["command"], &claude.server["env"]);
+        let leave = |command: &str, args: Value| {
+            println!("{command} {args}");
+            let backup = json!({"command":command, "args":args, "env":env});
+            let servers = json!({"oneiron":claude.server, "backup":backup});
+            claude.leave(&claude.settings, &servers);
+            servers
+        };
+        for (command, args) in [
+            (
+                "/usr/bin/env",
+                json!([program, "--as", "/other/key", "mcp"]),
+            ),
+            (
+                "/usr/bin/env",
+                json!(["ONEIRON_AS=/other/key", "oneiron", "mcp"]),
+            ),
+            (
+                "env",
+                json!(["-u", "X", program, "--as", "/other/key", "mcp"]),
+            ),
+            ("env", json!(["-S", "oneiron --as /other/key mcp"])),
+            (
+                "timeout",
+                json!(["60", "oneiron", "--as", "/other/key", "mcp", "--full"]),
+            ),
+        ] {
+            leave(command, args);
+            refuses_without_writing(seat, &claude);
+        }
+        let servers = leave("/usr/bin/env", json!([program, "--as", seat.key, "mcp"]));
+        run(&mut seat.installer("local"), "");
+        let [_, mcp, _] = claude.files();
+        assert_eq!(read(&mcp)["mcpServers"], servers);
+    });
+}
+
+/// What we can't read, or read as a comment or as text to print, is no Oneiron hook.
+#[test]
+fn an_unrelated_hook_stays_however_it_is_quoted() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let kit = &claude.settings["hooks"]["SessionStart"][0];
+        for line in [
+            "weigh --zero # don't block",
+            "weigh <<'EOF'\nit's nine baskets\nEOF",
+            r#"weigh "nine baskets"#,
+            "weigh 'nine baskets",
+            "weigh --zero # don't run oneiron hook compact here",
+            "weigh && echo 'oneiron hook compact'",
+            "python3 ~/oneiron/scales/hook.py compact",
+        ] {
+            let unrelated = leave_hook(&claude, line, &seat.variables());
+            run(&mut seat.installer("local"), "");
+            let [settings, _, _] = claude.files();
+            assert_eq!(
+                read(&settings)["hooks"]["SessionStart"],
+                json!([unrelated, kit])
+            );
+        }
+    });
+}
+
+/// A comment starts only where a word does and ends with its line, and an open quote or a
+/// heredoc leaves Oneiron's name in sight.
+#[test]
+fn a_quote_or_a_comment_cannot_hide_another_seat() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let other = swap(&seat.variables(), "Picker", "Packer");
+        for line in [
+            "oneiron hook compact # don't block",
+            r#"oneiron hook compact "nine baskets"#,
+            "oneiron hook compact 'nine baskets",
+            "weigh <<EOF | oneiron hook end\nit's nine baskets\nEOF",
+            "weigh <<EOF\necho don't\nEOF\noneiron hook end\necho it's",
+            "weigh baskets#9 && oneiron hook end",
+            "weigh --zero # don't block \\\noneiron hook end",
+            r#"weigh "$(weigh "9 # baskets")" && oneiron hook end"#,
+        ] {
+            leave_hook(&claude, line, &other);
+            refuses_without_writing(seat, &claude);
+        }
+        // The same comment on this seat's own line leaves it to be replaced.
+        let line = "oneiron hook compact # don't block";
+        leave_hook(&claude, line, &seat.variables());
+        run(&mut seat.installer("local"), "");
+        let [settings, _, _] = claude.files();
+        assert_eq!(read(&settings)["hooks"], claude.settings["hooks"]);
+    });
+}

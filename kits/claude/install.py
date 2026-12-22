@@ -33,6 +33,22 @@ sys.exit(subprocess.run(sys.argv[1:], input=json.dumps(end).encode()).returncode
 # Entries that agree on these are one seat's, whatever program, model or budget they name.
 SEAT = ("ONEIRON_AS", "ONEIRON_DOOR", "ONEIRON_PLACE", "ONEIRON_ROOM")
 
+ENV = ("env", "/usr/bin/env")
+SHELLS = ("sh", "bash", "dash", "zsh")
+# These never run their words, so Oneiron's name is data to them.
+PRINTS = ("echo", "printf", "grep", "logger", "test", "[")
+# What may stand before a command and leaves its first word the program.
+LEAD = re.compile(r"(?:(?:/usr/bin/)?env|exec|if|then|elif|else|while|until|do|!|\{)\Z|[A-Za-z_]\w*=")
+
+# Shell text is blanks, comments, redirections, words (a pipe is kept as one) and what ends a command.
+# The rest we can't read: an open quote, a heredoc, arithmetic, a substitution with quotes of its own, or
+# what only some shells know, as &> is.
+WORD = r"""(?:[^ \t\n;&|()<>'"`$\\]|\\.|'[^']*'|\$\{\w+\}|\$(?!['"{(\[])""" \
+       r"""|"(?:[^"`$\\]|\\.|\$\{\w+\}|\$(?![{(\[]))*")+"""
+SHELL = re.compile(r"(?:[ \t]|\\\n)+|#[^\n]*"
+                   rf"|(?P<redirect>[0-9]*(?:[<>]&|>[>|]|<>|[<>])[ \t]*{WORD})"
+                   rf"|(?P<end>\|\||[;)\n]|&(?!>)|\((?!\())|(?P<word>\||{WORD})|(?P<unread>.)", re.DOTALL)
+
 
 def unique(pairs):
     result = {}
@@ -100,6 +116,29 @@ def hook_group(words):
     return {"hooks": [{"type": "command", "command": "exec " + shlex.join(words)}]}
 
 
+def unquote(word):
+    """A shell word as its program gets it, but for its variables."""
+    def value(piece):
+        single, double, escaped = piece.groups("")
+        return single + re.sub(r'\\(?:\n|([$`"\\]))', r"\1", double) + escaped
+    return re.sub(r"""\\\n|'([^']*)'|"((?:[^"\\]|\\.)*)"|\\(.)""", value, word, flags=re.DOTALL)
+
+
+def shell_commands(text):
+    """The words of each command in shell text, its redirections last. ValueError if we can't read it."""
+    commands = [([], [])]
+    for token in SHELL.finditer(text):
+        kind = token.lastgroup
+        if kind == "unread":
+            raise ValueError("shell text that we can't read")
+        if kind == "end":
+            commands.append(([], []))
+        elif kind:
+            words, redirects = commands[-1]
+            (words if kind == "word" else redirects).append(unquote(token[0]))
+    return [words + redirects for words, redirects in commands]
+
+
 def split_bindings(words):
     named = list(takewhile(lambda word: re.match(r"[A-Za-z_][A-Za-z_0-9]*=", word), words))
     return named, words[len(named):]
@@ -109,13 +148,14 @@ def invocation(line):
     """Unwrap the kit's commands without executing any of them."""
     host, named = None, []
     if isinstance(line, str):
-        named, words = split_bindings(shlex.split(line))
+        (words,) = shell_commands(line.strip(" \t\n"))  # More than one command proves no seat.
+        named, words = split_bindings(words)
         if words[:1] == ["exec"]:
             words = words[1:]
     else:
         words = line  # Direct argv starts with a program, even if its path contains '='.
     while words:
-        if words[0] == "env":
+        if words[0] in ENV:
             bindings, words = split_bindings(words[1:])
             named.extend(bindings)
         elif words[:4] == ["python3", "-I", "-c", FAILURE]:
@@ -132,28 +172,49 @@ def is_oneiron(words, program):
     return bool(words) and (words[0] == program or os.path.basename(words[0]) == "oneiron")
 
 
-def invokes(line, program, verb):
-    """Recognize more forms than we can prove safe to replace, regardless of action."""
-    _, _, words = invocation(line)
-    if not words:
-        return False
-    if is_oneiron(words, program):
-        args = words[3:] if words[1:2] == ["--as"] else words[1:]
-        return args[:1] == [verb]
+def bare(text):
+    """Without the quotes and escapes that another shell or program may still take off."""
+    return re.sub(r"\\\n|['\"\\]", "", text)
 
-    # Shell scripts and bare ssh commands are not the kit's trusted adapters.
-    executable = os.path.basename(words[0])
-    if executable in ("sh", "bash", "dash", "zsh") and len(words) >= 3 and words[1] in ("-c", "-lc"):
-        if words[2].startswith('exec "$0" ') and words[3:4] == ["ssh"]:  # attach.sh's far entry
-            return invokes(words[3:], program, verb)
-        return invokes(words[2], program, verb)
-    if executable == "ssh":
-        args = words[1:]
-        while args and args[0].startswith("-"):
-            args = args[2:] if args[0] in ("-o", "-p", "-i", "-l", "-F", "-J") else args[1:]
-        # ssh joins the words after the host for the remote shell.
-        return invokes(" ".join(args[1:]), program, verb)
-    return False
+
+def live(line):
+    """Each command of shell text or of a direct argv, but for the words that are only data.
+
+    Any program may run the words after it. What PRINTS get is data, unless a pipe may take it to a shell.
+    """
+    commands = shell_commands(line) if isinstance(line, str) else [line]
+    piped = any("|" in words for words in commands)
+    for words in commands:
+        lead = list(takewhile(LEAD.match, words))
+        run = words[len(lead):]
+        tool = os.path.basename(run[0]) if run and not piped else None
+        if tool in PRINTS:
+            continue
+        if tool in SHELLS and run[1:2] in (["-c"], ["-lc"]) and run[2:]:
+            yield from live(run[2])
+            words = lead + run[3:]
+        yield bare("\0".join(words))
+
+
+def invokes(line, program, verb):
+    """Recognize more forms than we can prove safe to replace, regardless of action.
+
+    What names Oneiron and the verb counts if we can't read it, or if a variable may be either of them.
+    """
+    if not isinstance(line, str):
+        line = [str(word) for word in line or ()]
+    oneiron = rf"(?:oneiron[\w.-]*|{re.escape(bare(program))})"
+    text = bare(line if isinstance(line, str) else "\0".join(line))
+    if not (re.search(oneiron, text, re.I) and re.search(rf"\b{verb}\b", text)):
+        return False
+    gap = r"[\s\0,}\])]+"
+    key = rf"{gap}(?:--as[^\s\0]*{gap}[^\0]*?{gap})?"
+    verb += r"(?![\w./-])"
+    run = re.compile(rf"{oneiron}{key}(?:{verb}|\$)|\$\{{?\w+{key}{verb}", re.I)
+    try:
+        return any(run.search(command) for command in live(line))
+    except ValueError:
+        return True
 
 
 def seat_of(line, env, program):
