@@ -1,0 +1,181 @@
+macro_rules! slot_setting_at_row {
+    () => {
+    // Need G80: the calling pack's own key at a row of its own kind, read through the act's own view and snapshot.
+    fn setting_at_row(
+        &self,
+        key: &Name,
+        kind: &Name,
+        row: &RowKey,
+        person: Option<core_base::fingerprint::Id>,
+    ) -> Result<core_decls::setting::Value, Refusal> {
+        if let Some(refusal) = self.stopped.borrow().clone() {
+            return Err(refusal);
+        }
+        let machine = self
+            .gate
+            .try_borrow()
+            .map_err(|_| {
+                Refusal::new(
+                    super::words::NESTED_TOO_DEEP,
+                    "the Gate is already lent to a call of this body",
+                )
+            })?
+            .machine;
+        // A person's own value at a row is read by that person or for them: the fit of the core's own verb, asked
+        // with the act's first caller and the one the act is for.
+        let fits = |row: &core_setting::RowPlace, slot: &core_setting::SettingPlace| {
+            let actor = self.chain.first().map(|h| h.id);
+            let act = actor.map(|actor| core_setting::ActAt {
+                place: &self.place,
+                actor,
+                for_whom: self.for_whom.map_or(actor, |h| h.id),
+                machine,
+                row: Some(row),
+            });
+            match act.is_some_and(|act| core_setting::slot_fits(&act, slot)) {
+                true => Ok(()),
+                false => Err(Refusal::new(
+                    crate::core_body::part_a::words::OUTSIDE_THE_PLACE,
+                    "a person's own value at a row is read by that person, or by an act made for them, at the row's own place",
+                )),
+            }
+        };
+        crate::judge::setting_at_row(
+            self.header.memory.act_view(),
+            machine,
+            &self.pack,
+            key,
+            kind,
+            row,
+            person,
+            &fits,
+        )
+    }
+    };
+}
+pub(super) use slot_setting_at_row;
+
+macro_rules! slot_setting_at {
+    () => {
+        // Need TAG-N4 of the fan-out: the calling pack's own key at a place inside the place this act was judged at.
+        fn setting_at(
+            &self,
+            key: &Name,
+            place: &Place,
+        ) -> Result<core_decls::setting::Value, Refusal> {
+            if !self.header.memory.act_view().run_sight_admits_place(place) {
+                return Err(super::run_cut::run_narrowed());
+            }
+            let (view, at) = self.setting_reader(place)?;
+            Ok(core_setting::value_at_place(
+                &view.whole(),
+                &view.tables().keys,
+                &self.pack,
+                key,
+                &self.place,
+                place,
+                &at,
+            )?
+            .value)
+        }
+    };
+}
+pub(super) use slot_setting_at;
+
+macro_rules! slot_setting_of_person {
+    () => {
+        // Need SHARE-PERSON-KEY of the fan-out: one person's value of the calling pack's own key. The pack's own act is
+        // the one whose first caller is the pack itself and that no body called: a body of another pack that calls back
+        // into this pack's verb inside the pack's own job reads as an act by hand of that job's first caller.
+        fn setting_of_person(
+            &self,
+            key: &Name,
+            person: core_base::fingerprint::Id,
+        ) -> Result<core_decls::setting::Value, Refusal> {
+            if !self
+                .header
+                .memory
+                .act_view()
+                .run_sight_admits_place(&self.place)
+            {
+                return Err(super::run_cut::run_narrowed());
+            }
+            let (view, at) = self.setting_reader(&self.place)?;
+            let reader = match self.chain.first() {
+                Some(first)
+                    if *first == core_decls::grant::pack_holder(&self.pack)
+                        && !self.called_by_a_body() =>
+                {
+                    core_setting::PersonReader::PacksOwnAct
+                }
+                Some(first) => core_setting::PersonReader::ByHand {
+                    actor: first.id,
+                    for_whom: self.for_whom.map_or(first.id, |h| h.id),
+                },
+                None => {
+                    return Err(Refusal::new(
+                        core_setting::words::ANOTHER_PERSONS_VALUE,
+                        "an act with no proved caller reads no person's value",
+                    ));
+                }
+            };
+            Ok(core_setting::value_of_person(
+                &view.whole(),
+                &view.tables().keys,
+                &self.pack,
+                key,
+                person,
+                reader,
+                &at,
+            )?
+            .value)
+        }
+    };
+}
+pub(super) use slot_setting_of_person;
+
+macro_rules! slot_setting_origin {
+    () => {
+        // Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value with the signed acts that set it, each named from
+        // the vault's log of acts (its moment, and the person its frame names, else the person its key speaks for), and
+        // the key's mark. An act whose person People cannot name is left out.
+        fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
+            let (view, at) = self.setting_reader(&self.place)?;
+            let gate = self.gate.try_borrow().map_err(|_| {
+                Refusal::new(
+                    super::words::NESTED_TOO_DEEP,
+                    "the Gate is already lent to a call of this body",
+                )
+            })?;
+            let origin = core_setting::value_with_origin(
+                &view.whole(),
+                &gate.folded.setting,
+                &view.tables().keys,
+                &self.pack,
+                key,
+                &at,
+                gate.folded.rooted,
+            )?;
+            let named = |act: &core_base::fingerprint::Id| {
+                let signed = core_vault::log::act(&view.whole(), &core_vault::ActId(*act))?;
+                let who = signed.body.actor.or_else(|| {
+                    gate.folded
+                        .people
+                        .person_of_key(&signed.body.signer)
+                        .map(Into::into)
+                })?;
+                Some(core_pack_api::SigningAct {
+                    act: *act,
+                    at: signed.body.at,
+                    who: Holder::person(who),
+                })
+            };
+            Ok(core_pack_api::SettingOrigin {
+                value: origin.in_force.value,
+                mark: origin.mark,
+                acts: origin.acts.iter().filter_map(named).collect(),
+            })
+        }
+    };
+}
+pub(super) use slot_setting_origin;
