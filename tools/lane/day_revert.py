@@ -1,8 +1,10 @@
 """Prepare a mechanical inverse for the ordinary hand-in queue (python3 -I -B)."""
 
-from difflib import SequenceMatcher
+from bisect import bisect_left
+from collections import Counter, namedtuple
 from functools import cache
 import importlib.util
+from itertools import takewhile
 from pathlib import Path
 import re
 import subprocess
@@ -95,62 +97,145 @@ def _store(scratch, text):
     return scratch.git("hash-object", "-w", "--stdin", data=text.encode()).strip()
 
 
+# One side's change between two anchors, in source lines. A hunk whose edge
+# lines repeat can slide: start:end is the lowest place for it, as in Git, and
+# an edit above has to end by top. reach goes out to lines that occur once.
+_Edit = namedtuple("_Edit", "start end lines top reach")
+
+
+def _table(source, other):
+    # The longest common subsequence, bit-parallel: a row for every prefix of
+    # source, with a clear bit at each line of other that lengthens the match.
+    columns = {}
+    for column, line in enumerate(other):
+        columns[line] = columns.get(line, 0) | 1 << column
+    rows = [(1 << len(other)) - 1]
+    for line in source:
+        row = rows[-1]
+        found = row & columns.get(line, 0)
+        rows.append((row + found | row - found) & rows[0])
+    return rows
+
+
+def _distance(left, right):
+    matched = len(right) - _table(left, right)[-1].bit_count()
+    return len(left) + len(right) - 2 * matched
+
+
+def _alignment(source, other):
+    # One longest alignment as line pairs, and always the same extreme one:
+    # walking back, it gives up a line of other before a line of source.
+    rows = _table(source, other)
+    pairs = set()
+    column = len(other)
+    for index in reversed(range(len(source))):
+        while column and rows[index + 1] >> column - 1 & 1:
+            column -= 1
+        if column and source[index] == other[column - 1]:
+            column -= 1
+            pairs.add((index, column))
+    return pairs
+
+
+def _anchors(source, other):
+    # Reversing both sides gives the opposite extreme. Every longest alignment
+    # lies between the two, so a pair in both is a pair in all of them.
+    ends = len(source) - 1, len(other) - 1
+    reverse = _alignment(source[::-1], other[::-1])
+    return sorted(_alignment(source, other) & {(ends[0] - i, ends[1] - j) for i, j in reverse})
+
+
+def _trim(old, new):
+    # The lines both begin with, then the lines the rest of both end with.
+    def common(left, right):
+        return sum(1 for _ in takewhile(lambda pair: pair[0] == pair[1], zip(left, right)))
+
+    head = common(old, new)
+    return head, common(old[head:][::-1], new[head:][::-1])
+
+
+def _place(old, new):
+    # How many lines one hunk leaves alone before and after it in its lowest
+    # place, and before it in its highest.
+    head, tail = _trim(old, new)
+    _, top = _trim(old[::-1], new[::-1])
+    if len(old) + len(new) - 2 * (head + tail) > _distance(old, new):
+        return 0, 0, 0  # It takes several hunks, with no one way to place them.
+    lines, over = new[head:len(new) - tail], old[top:head]
+    if over and head + tail == len(old) and lines + over == over + lines:
+        top -= 1  # The insertion repeats what it slides over: nothing holds it.
+    return head, tail, top
+
+
 def _edits(source, target):
-    matcher = SequenceMatcher(None, source, target, autojunk=False)
-    return [(i, j, target[a:b]) for op, i, j, a, b in matcher.get_opcodes() if op != "equal"]
+    anchors = _anchors(source, target)
+    count = Counter(source) + Counter(target)
+    marks = [-1, *(i for i, _ in anchors if count[source[i]] == 2), len(source)]
+    edits = []
+    i = j = 0
+    for stop, to in [*anchors, (len(source), len(target))]:
+        old, new = source[i:stop], target[j:to]
+        if old != new:
+            head, tail, top = _place(old, new)
+            lines = new[head:len(new) - tail]
+            mark = bisect_left(marks, stop)
+            reach = marks[mark - 1] + 1, marks[mark]
+            edits.append(_Edit(i + head, stop - tail, lines, i + top, reach))
+        i, j = stop + 1, to + 1
+    return edits
 
 
 def _stripped(lines):
-    return [line.rstrip("\r\n") for line in lines]
+    return {line.rstrip("\r\n") for line in lines}
 
 
-def _touching_conflict(prev, curr):
-    if prev[0] == prev[1] or curr[0] == curr[1]:
+def _restored(edit, later):
+    # Both bring in a line, and no line that occurs once stands between them: a
+    # repeated one cannot tell on which side of it the restored text belongs.
+    near = edit.reach[0] <= later.reach[1] and later.reach[0] <= edit.reach[1]
+    return near and not _stripped(edit.lines).isdisjoint(_stripped(later.lines))
+
+
+def _entangled(edit, later):
+    # Either may lie within the other, or an insertion lost a line that held it.
+    if edit.end > later.top and later.end > edit.top:
         return True
-    left, right = _stripped(prev[2]), _stripped(curr[2])
-    return bool(left and right and not set(left).isdisjoint(right))
+    beside = edit.end == later.start or later.end == edit.start
+    return beside and (edit.start == edit.end or later.start == later.end)
 
 
-def _seam_conflict(source, cursor, prev, curr):
-    if prev is None or prev[3] == curr[3]:
-        return False
-    if curr[0] == cursor:
-        return _touching_conflict(prev, curr)
-    left, right = _stripped(prev[2]), _stripped(curr[2])
-    mid = _stripped(source[cursor:curr[0]])
-    if prev[0] == prev[1] and left + mid == mid + left:
-        return True
-    if curr[0] == curr[1] and right + mid == mid + right:
-        return True
-    if not left or not right:
-        return False
-    return any(
-        left[-k:] == right[:k] and left[-k:] + mid == mid + left[-k:]
-        for k in range(1, min(len(left), len(right)) + 1)
-    )
+def _refuse_ambiguous(path, source, current, ours, theirs):
+    for edit in ours:
+        if any(_restored(edit, later) for later in theirs):
+            raise ValueError(f"already restored lines: {path}")
+        if any(_entangled(edit, later) for later in theirs):
+            raise ValueError(f"overlapping edits: {path}")
+    # The round trip passes on a duplicate, so ask once more without alignments:
+    # an edit that does not lead away from today's text is in it already.
+    away = _distance(source, current)
+    for edit in ours:
+        undone = source[:edit.start] + edit.lines + source[edit.end:]
+        if _distance(undone, current) <= away:
+            raise ValueError(f"already restored lines: {path}")
 
 
 def _combine(path, source, target, current, *, undo):
     # Both sets of edits are in source coordinates. Adjacent lines can
     # change independently; overlapping ranges or two insertions at the
     # same gap have no unique resolution. Never search for a nearby match.
-    edits = [(*e, True) for e in _edits(source, target)]
-    edits += [(*e, False) for e in _edits(source, current)]
+    ours, theirs = _edits(source, target), _edits(source, current)
+    if undo:
+        _refuse_ambiguous(path, source, current, ours, theirs)
     result = []
     cursor = 0
     previous = None
-    for edit in sorted(edits):
-        start, end, lines, _ = edit
-        if start < cursor or (previous is not None and previous[:2] == (start, end)):
+    for start, end, lines, *_ in sorted(ours + theirs):
+        if start < cursor or previous == (start, end):
             raise ValueError(f"overlapping edits: {path}")
-        # On undo, reject zero-width insertions touching an adjacent edit and
-        # adjacent replacements whose restored lines already appear at the seam.
-        if undo and _seam_conflict(source, cursor, previous, edit):
-            raise ValueError(f"already restored lines: {path}")
         result.extend(source[cursor:start])
         result.extend(lines)
         cursor = end
-        previous = edit
+        previous = start, end
     result.extend(source[cursor:])
     return result
 

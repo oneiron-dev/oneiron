@@ -21,6 +21,15 @@ const COPY: &str = "packs/pack-notes/tests/notes_read_row_key.rs";
 const ADD: &str = "    d.words.purposes.push(Name::new(\"notes.first\"));\n";
 const LATER: &str = "    d.words.receipt_words.push(Name::new(\"notes.later\"));\n";
 const MARK: &str = "// Beside a generated line.\n";
+/// A function that ends in the same line as the one above it.
+const HELPER: &str = "fn helper() {\n}\n";
+const BLOCK: &str = "fn a() {
+}
+fn helper() {
+}
+const X: i32 = 1;
+const Y: i32 = 2;
+";
 const DRIVER: &str = r#"
 import importlib.util, json, subprocess, sys
 from pathlib import Path
@@ -408,6 +417,67 @@ fn restored_deletion_conflicts_at_either_edge() {
     let call = r.queued(&beyond_context, &deletion, json!({"state":"wait"}), "");
     let hand = call["hand"].as_str().unwrap();
     assert_eq!(r.show(hand, "example"), "A\nB\nC\nB\n");
+}
+
+#[test]
+fn restored_deletion_conflicts_beside_repeated_lines() {
+    let lines = |text: &str| text.replace(' ', "\n") + "\n";
+    // Each file before its landing, as landed, and today.
+    let mut files = vec![(
+        "block",
+        BLOCK.to_owned(),
+        BLOCK.replace(HELPER, ""),
+        BLOCK.replace("X: i32 = 1", "X: i32 = 2"),
+    )];
+    for (path, before, landed, today) in [
+        ("edit_after", "A B A C", "A C", "A B A D"),
+        ("added_after", "A B A C", "A C", "A B A E C"),
+        ("edit_before", "C A B A M", "C A M", "D A B A M"),
+        ("repeats_below", "A B C A C", "A C A C", "A B D A C"),
+        ("masked", "A B Z B C", "A2 Z B C", "A2 B B D"),
+    ] {
+        files.push((path, lines(before), lines(landed), lines(today)));
+    }
+    let r = Repo::seed();
+    for (path, before, ..) in &files {
+        r.write(path, before);
+    }
+    r.commit();
+    let mut landings = Vec::new();
+    for (path, _, landed, _) in &files {
+        r.write(path, landed);
+        landings.push(r.commit());
+    }
+    for (path, .., today) in &files {
+        r.write(path, today);
+    }
+    let today = r.commit();
+    r.prepare_queue();
+    for ((path, ..), landing) in files.iter().zip(&landings) {
+        let reason = r.conflict(&today, landing);
+        assert_eq!(reason, format!("already restored lines: {path}"));
+    }
+}
+
+#[test]
+fn deletion_beside_repeated_lines_reverts_under_independent_edits() {
+    let r = Repo::seed();
+    r.write("block", BLOCK);
+    r.commit();
+    let landed = BLOCK.replace(HELPER, "");
+    r.write("block", &landed);
+    let deletion = r.commit();
+    let edits = [("Y: i32 = 2", "Y: i32 = 3"), ("fn a()", "fn b()")];
+    let later = edits.map(|(old, new)| {
+        r.write("block", &landed.replace(old, new));
+        r.commit()
+    });
+    r.prepare_queue();
+    for ((old, new), base) in edits.into_iter().zip(&later) {
+        let call = r.queued(base, &deletion, json!({"state":"wait"}), "");
+        let hand = call["hand"].as_str().unwrap();
+        assert_eq!(r.show(hand, "block"), BLOCK.replace(old, new));
+    }
 }
 
 #[test]
