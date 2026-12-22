@@ -34,6 +34,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod model_ids;
+mod setting_help;
 
 /// The word of a line whose arguments are not the verb's form: nothing reaches the Gate.
 pub const DOOR_FRAME: &str = "host.door_frame";
@@ -305,14 +306,16 @@ impl Forms {
 
     /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
     /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
-    /// walked no such form.
+    /// walked no such form. The forms of Setting's two writes also say which keys are about claims, and show one
+    /// whole call ([`setting_help`]).
     pub fn schema(&self, form: &Name) -> Option<Value> {
         if self.bytes.contains(form) {
             return Some(
                 serde_json::json!({"anyOf": [{"type": "string", "description": "the bytes as hex text"}, {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 255}}]}),
             );
         }
-        self.typed.get(form).map(|typed| typed.fields().clone())
+        let fields = self.typed.get(form)?.fields().clone();
+        Some(setting_help::annotated(form, fields))
     }
 
     /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
