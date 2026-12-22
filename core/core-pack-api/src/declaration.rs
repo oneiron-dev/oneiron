@@ -1018,6 +1018,13 @@ pub struct Declaration {
     /// form: the core reads the frame around it alone. A form that no offer and no other form names is idle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forms: Vec<FormDecl>,
+    /// The kinds of definition this pack understands (a board, a start: [`crate::definition`]), each with the block
+    /// kinds it reads in one, and where it has them the presets it ships and the policy its author wrote. A
+    /// declaration that names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: name a kind that is not this pack's own text entity laid out as a tree, or a file this
+    /// declaration does not list; make a definition, or give anybody a read or a write of one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub definitions: Vec<crate::definition::DefinitionDecl>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -1090,6 +1097,7 @@ impl Declaration {
             runs_caller_program: Vec::new(),
             plain_reads: Vec::new(),
             forms: Vec::new(),
+            definitions: Vec::new(),
         }
     }
 
@@ -1109,6 +1117,12 @@ impl Declaration {
     /// `request` or `answer`. `None`: this declaration does not state its shape.
     pub fn form(&self, name: &Name) -> Option<&FormDecl> {
         self.forms.iter().find(|form| &form.name == name)
+    }
+
+    /// What this pack says of the definitions kept as `kind`: which block kinds it reads there. `None`: it
+    /// understands no such definition.
+    pub fn definition(&self, kind: &Name) -> Option<&crate::definition::DefinitionDecl> {
+        self.definitions.iter().find(|definition| definition.kind == *kind)
     }
 
     /// The same declaration with every list in one order, so that two declarations that say the
@@ -1176,6 +1190,10 @@ impl Declaration {
         d.never_sent_again.sort();
         d.parent_fields.sort();
         d.forms.sort();
+        d.definitions.sort_by(|a, b| a.kind.cmp(&b.kind));
+        for definition in &mut d.definitions {
+            definition.sort();
+        }
         d
     }
 

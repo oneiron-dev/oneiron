@@ -9,6 +9,8 @@ use crate::{CORE, CORE_PREFIXES, words};
 use core_base::register::{Name, Refusal};
 use std::collections::BTreeSet;
 
+mod definitions;
+
 /// The prefixes a declaration's names must sit under: the pack's own name; for the core's own
 /// declaration, the names of the notions.
 pub fn own_prefixes(decl: &Declaration) -> Vec<Name> {
@@ -72,6 +74,7 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
 /// - the pack declares itself out of no guarded effect: a write names the effects it reaches;
 /// - a hook returns only outcomes its phase allows, and a pack with no body declares nothing to run.
 /// - a sealed format's purpose is under the pack's own name, is a purpose the pack declares, and is named once.
+/// - a definition is kept as a text entity of the pack's own laid out as a tree, and names declared files alone.
 /// - a form it declares is under the pack's own name, and is declared once.
 ///
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
@@ -106,6 +109,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
             return Err(Refusal::new(words::KEEPER_PORT_CORE_ONLY, format!("the pack {pack} declares the kind {} with a keeper port: only the core's own kinds name one", kind.name)));
         }
     }
+    definitions::check(decl, &mut seen)?;
     for verb in &decl.verbs {
         if !under_own(&prefixes, &verb.name) {
             return not_own("verb", &verb.name);
