@@ -14,7 +14,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// Today's bound on an intent's text (the old `LENS_INTENT_MAX_BYTES`).
 pub const INTENT_TEXT_MAX: i64 = 16_384;
