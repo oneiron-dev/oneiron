@@ -158,6 +158,8 @@ pub struct MemberFold {
     pub current: Option<Window>,
     /// The role now, when in and when the log carries one.
     pub role: Option<Name>,
+    /// Earliest explicit leave/remove moment after any erasure, when the log holds an end line.
+    pub earliest_end: Option<Moment>,
 }
 
 /// The change log of one roster (a room or a private thread).
@@ -375,6 +377,7 @@ impl ChangeLog {
                 stretches: counted.iter().map(|(a, w)| Window { from: Some(a.at), until: w.until }).collect(),
                 current,
                 role: pick.into_iter().reduce(|x, y| roles.stricter_of(&x, &y)),
+                earliest_end: ends.iter().map(|e| e.at).min(),
             })
         };
         // Which adds and role sets count, worked out from the earliest line on (a line has more

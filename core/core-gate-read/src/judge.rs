@@ -1501,7 +1501,15 @@ pub fn setting_at_row(
 /// store by the holder until the rooms change (`View::kept_from`; row m3-hook-reads-flat-with-the-companies: every act
 /// read every room of the vault again, so a seat's reads grew with each seat attached anywhere).
 fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
-    let what = [b"gate.scope.room_sights/".as_slice(), &holder.to_stored()].concat();
+    let house_place = crate::folded::house_room_place();
+    let is_house_agent =
+        crate::folded::is_house_room_agent(&house_place, *holder, &read.folded.people);
+    let what = [
+        b"gate.scope.room_sights/".as_slice(),
+        &holder.to_stored(),
+        &[u8::from(is_house_agent)],
+    ]
+    .concat();
     let tables = [core_scope::TABLE_ROOM];
     if let Some(kept) = read
         .snapshot
@@ -1515,7 +1523,7 @@ fn room_sights_of(read: &ReadState, holder: &Id) -> Vec<Sight> {
         .scan(&core_scope::TABLE_ROOM, b"")
         .into_iter()
         .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok())
-        .flat_map(|room| room.sights_of(holder))
+        .flat_map(|room| room.sights_of_with_implicit(holder, is_house_agent && *room.place() == house_place))
         .collect();
     if let Ok(bytes) = postcard::to_allocvec(&sights) {
         read.snapshot.keep_from(&what, &tables, &bytes);
@@ -1805,18 +1813,40 @@ fn rows_filed_at(view: &dyn View, index: &RowIndex, place: &Place) -> Vec<(Vec<u
 /// [`THREADS_BY_PLACE`] and [`ROOMS_BY_PLACE`], and by a scan of each table where it does not.
 // TRIAL[gate-g3-12]: the frame of an input names no destination, only a place and people; the destination is found as the private thread or room whose place is the act's place. Where several private threads sit at that place, Scope's rule gives the roster of them all (`core_scope::thread::destination_at`).
 fn destination_roster(view: &dyn View, place: &Place) -> Roster {
+    destination_roster_with_people(view, place, None)
+}
+
+fn destination_roster_with_people(
+    view: &dyn View,
+    place: &Place,
+    people: Option<&core_people::PeoplePart>,
+) -> Roster {
     let threads: Vec<PrivateThread> = rows_filed_at(view, &THREADS_BY_PLACE, place)
         .into_iter()
         .filter_map(|(_, row)| PrivateThread::from_bytes(&row.body).ok())
         .collect();
-    if let Some(roster) = core_scope::thread::destination_at(&threads, place) {
+    if let Some(mut roster) = core_scope::thread::destination_at(&threads, place) {
+        if let Some(people) = people {
+            roster
+                .members
+                .retain(|m| people.standing(&PersonId(m.who)) != Some(core_people::Standing::Out));
+        }
         return roster;
     }
     for (_, row) in rows_filed_at(view, &ROOMS_BY_PLACE, place) {
         if let Ok(room) = RoomRoster::from_bytes(&row.body)
             && room.place() == place
         {
-            return room.roster();
+            let implicit = people
+                .map(|p| crate::folded::house_room_agents(room.place(), p))
+                .unwrap_or_default();
+            let mut roster = room.roster_with_implicit(&implicit);
+            if let Some(people) = people {
+                roster.members.retain(|m| {
+                    people.standing(&PersonId(m.who)) != Some(core_people::Standing::Out)
+                });
+            }
+            return roster;
         }
     }
     nobody_at(place)
@@ -1858,7 +1888,8 @@ pub fn audience_and_route(
         });
     }
     let now = read.times.authority;
-    let mut destination = destination_roster(&read.snapshot, &input.place);
+    let mut destination =
+        destination_roster_with_people(&read.snapshot, &input.place, Some(&read.folded.people));
     let mut contacts = Vec::new();
     for named in &input.audience {
         match named {

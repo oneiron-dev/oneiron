@@ -127,6 +127,10 @@ pub struct Mover<'a> {
     /// them (People's `erased_before` says no): an add of them that knew their erasure is taken. `None`: nobody; a
     /// person the roster's log holds erased stays refused. It reaches no other person and no other kind of line.
     pub let_back_in: Option<Id>,
+    /// The person this act's remove/leave/thread-start acts on who is an implicit member of the
+    /// house room (a live admitted agent at the vault's default place). `None` for every ordinary
+    /// room and for every non-agent or unadmitted person.
+    pub implicit_member: Option<Id>,
 }
 
 /// What the part keeps of one act that counted: the line it carried, and the counted acts of
@@ -316,7 +320,7 @@ impl FoldRule for RosterActs {
             // The room the thread hangs in, as this act was proved to know it: for every starter
             // the room is among the acts the start was written after.
             let room = part.rooms.get(&made.room()).ok_or_else(|| never_made(&made.room()))?.as_known_by(&part.after(&from, &made.room()));
-            if PrivateThread::start_seeded(&room, *made.place(), &actor, mover.standing, first.at(), made.seed())?.roster != made {
+            if PrivateThread::start_seeded_with_implicit(&room, *made.place(), &actor, mover.standing, mover.implicit_member == Some(actor.who), first.at(), made.seed())?.roster != made {
                 return Err(not_as_made(act));
             }
             let thread = made.thread();

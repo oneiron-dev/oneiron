@@ -3,12 +3,17 @@
 
 mod laboratory;
 
+use core_gate::core_body::part_a::project::READ_SEATS;
 use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, History, START_THREAD, ThreadAdd};
 use core_gate::types::CallAnswer;
-use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::decls::grant::{GrantKind, Holder, Reach};
+use core_pack_api::rows::scope::Window;
+use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
 use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::{powers, verbs, words};
+use serde::Deserialize;
+use std::collections::BTreeSet;
 
 const TALKS: &[Name] = &[powers::READ, powers::POST];
 
@@ -239,4 +244,306 @@ fn former_member_with_only_narrower_private_thread_turn_is_refused_at_root() {
     lab.leave(former);
     shown_at(&mut lab, narrower, former, turn);
     hidden_at(&mut lab, room.place, former, turn);
+}
+
+#[derive(Debug, Deserialize)]
+struct ProjectSeats {
+    lead: Option<Id>,
+    board: Vec<Id>,
+    members: Vec<Id>,
+    #[allow(dead_code)]
+    parents: Vec<Id>,
+}
+
+fn default_house_place() -> Place {
+    core_vault::log::log_place()
+}
+
+fn house_roster_in_now(lab: &mut Lab, house: Room) -> BTreeSet<Id> {
+    let roster: Option<ScopeRoster> = lab.vault.owner(
+        READ_ROSTER,
+        &ScopeRosterQuery {
+            of: house.id,
+            within: Window::ALWAYS,
+            labels: false,
+        },
+        house.place,
+    );
+    roster
+        .expect("owner reads house room roster")
+        .members
+        .into_iter()
+        .filter(|m| m.in_now)
+        .map(|m| m.who)
+        .collect()
+}
+
+fn admit_agent_without_join(lab: &mut Lab, label: &str) -> LetIn {
+    let agent = lab.vault.let_in_agent(label, None);
+    lab.vault.name_agent(agent.person);
+    agent
+}
+
+/// Vault with a house room at the default place: admitting a new agent puts it on the house room's
+/// roster with its role-free Talk Grant (no separate room-join act), lets it read and post with its
+/// own key, and grants no project seat or access to child rooms.
+#[test]
+fn admitted_agent_automatically_joins_existing_house_room_and_stays_isolated() {
+    let mut lab = Lab::open();
+    let house_place = default_house_place();
+    let house = lab.make_room(house_place);
+    lab.enter(house);
+    let welcome = lab.post(None, lab.to(&[]), "welcome home");
+
+    let child = lab.make_room(inside(house_place, "other company"));
+    let proj_place = lab.vault.start_project("child proj", house_place.world);
+    let Axis::One(proj_id) = proj_place.project else {
+        panic!("expected started project place");
+    };
+    let proj_room = lab.make_room(proj_place);
+
+    lab.enter(child);
+    let secret_child = lab.post(None, lab.to(&[]), "private child turn").turn;
+    lab.enter(proj_room);
+    let secret_proj = lab.post(None, lab.to(&[]), "private project turn").turn;
+    lab.enter(house);
+
+    // Admit a new agent with NO `scope.add_to_room` and NO `grant.give`.
+    let agent = admit_agent_without_join(&mut lab, "auto-house-agent");
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, agent.person.0].into()
+    );
+
+    // Exactly one standing root Grant: role-free, Ordinary, At(house_place), Talk read+post.
+    let root_grants: Vec<_> = lab
+        .vault
+        .standing_grants()
+        .into_iter()
+        .filter(|g| {
+            g.holder == Holder::person(agent.person)
+                && (g.reach == Reach::Vault || g.reach == Reach::At(house_place))
+        })
+        .collect();
+    assert_eq!(root_grants.len(), 1, "{root_grants:?}");
+    assert_eq!(root_grants[0].role, None);
+    assert_eq!(root_grants[0].kind, GrantKind::Ordinary);
+    assert_eq!(root_grants[0].reach, Reach::At(house_place));
+    assert_eq!(
+        root_grants[0].powers,
+        [powers::READ, powers::POST].into_iter().collect()
+    );
+
+    // Reads and posts in the house room with its own key.
+    assert_eq!(texts(&lab.page(Some(agent.key))), ["welcome home"]);
+    let posted = lab.post(Some(agent.key), lab.to(&[]), "agent reporting in");
+    assert_ne!(posted.turn, welcome.turn);
+    assert_eq!(
+        texts(&lab.page(Some(agent.key))),
+        ["welcome home", "agent reporting in"]
+    );
+    assert_eq!(
+        lab.read_turn(Some(agent.key), posted.turn)
+            .turn
+            .map(|t| t.turn),
+        Some(posted.turn)
+    );
+
+    // Grants no project seat and no access to child relationship or started project rooms.
+    let seats: Option<ProjectSeats> = lab.vault.owner(READ_SEATS, &proj_id, proj_place);
+    let seats = seats.expect("started project has seats");
+    assert!(
+        !seats.members.contains(&agent.person.0)
+            && !seats.board.contains(&agent.person.0)
+            && seats.lead != Some(agent.person.0)
+    );
+    for (target, secret) in [(child, secret_child), (proj_room, secret_proj)] {
+        lab.enter(target);
+        let empty = lab.page(Some(agent.key));
+        assert!(empty.turns.is_empty() && empty.head.is_none());
+        hidden_at(&mut lab, target.place, agent, secret);
+        assert_eq!(
+            lab.refused(Some(agent.key), verbs::TURN_POST, &turn_in(target.id)),
+            words::NOT_IN_ROOM
+        );
+    }
+
+    // Reopening the vault preserves automatic membership and access.
+    lab.enter(house);
+    lab.vault.reopen();
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, agent.person.0].into()
+    );
+    let reopened = lab.post(Some(agent.key), lab.to(&[]), "after reopen");
+    assert_ne!(reopened.turn, posted.turn);
+}
+
+/// An agent admitted BEFORE the house room exists joins automatically once the house room is made.
+#[test]
+fn preexisting_agent_automatically_joins_house_room_when_created() {
+    let mut lab = Lab::open();
+    let house_place = default_house_place();
+
+    let agent = admit_agent_without_join(&mut lab, "preexisting-agent");
+    assert!(
+        lab.vault
+            .standing_grants()
+            .into_iter()
+            .all(|g| g.holder != Holder::person(agent.person)),
+        "no house-room Grant before the house room exists"
+    );
+
+    let house = lab.make_room(house_place);
+    lab.enter(house);
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, agent.person.0].into()
+    );
+
+    let opened = lab.post(None, lab.to(&[]), "house opened");
+    assert_eq!(texts(&lab.page(Some(agent.key))), ["house opened"]);
+    let reply = lab.post(Some(agent.key), lab.to(&[]), "preexisting agent speaking");
+    assert_ne!(reply.turn, opened.turn);
+    assert_eq!(
+        texts(&lab.page(Some(agent.key))),
+        ["house opened", "preexisting agent speaking"]
+    );
+}
+
+/// Removing an agent from the vault takes it off the house room's roster and refuses reads/posts
+/// immediately while leaving other admitted agents unaffected.
+#[test]
+fn removed_from_vault_agent_is_immediately_off_house_room_and_refused() {
+    let mut lab = Lab::open();
+    let house = lab.make_room(default_house_place());
+    lab.enter(house);
+
+    let victim = admit_agent_without_join(&mut lab, "removed-vault-agent");
+    let survivor = admit_agent_without_join(&mut lab, "surviving-vault-agent");
+    let first = lab.post(Some(victim.key), lab.to(&[]), "before removal");
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, victim.person.0, survivor.person.0].into()
+    );
+
+    lab.vault.remove_person(victim.person);
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, survivor.person.0].into()
+    );
+    assert!(
+        lab.vault
+            .standing_grants()
+            .into_iter()
+            .all(|g| g.holder != Holder::person(victim.person)),
+        "removed agent holds no standing Grant"
+    );
+
+    let read_args = ReadRoomArgs {
+        room: house.id,
+        after: None,
+        rows: None,
+        order: None,
+        limit: None,
+    };
+    let _ = lab.refused(Some(victim.key), verbs::READ_ROOM, &read_args);
+    let _ = lab.refused(
+        Some(victim.key),
+        verbs::READ_TURN,
+        &ReadTurnArgs {
+            room: house.id,
+            turn: first.turn,
+        },
+    );
+    let _ = lab.refused(Some(victim.key), verbs::TURN_POST, &turn_in(house.id));
+
+    let next = lab.post(Some(survivor.key), lab.to(&[]), "survivor continues");
+    assert_ne!(next.turn, first.turn);
+    assert_eq!(
+        texts(&lab.page(Some(survivor.key))),
+        ["before removal", "survivor continues"]
+    );
+}
+
+/// An unadmitted / external key cannot read or post in the house room.
+#[test]
+fn unadmitted_external_key_cannot_read_or_post_in_house_room() {
+    let mut lab = Lab::open();
+    let house = lab.make_room(default_house_place());
+    lab.enter(house);
+    let owner_turn = lab.post(None, lab.to(&[]), "owner house words");
+
+    let external = lab.vault.unadmitted_key();
+    let read_args = ReadRoomArgs {
+        room: house.id,
+        after: None,
+        rows: None,
+        order: None,
+        limit: None,
+    };
+    let _ = lab.refused(Some(external), verbs::READ_ROOM, &read_args);
+    let _ = lab.refused(
+        Some(external),
+        verbs::READ_TURN,
+        &ReadTurnArgs {
+            room: house.id,
+            turn: owner_turn.turn,
+        },
+    );
+    let _ = lab.refused(Some(external), verbs::TURN_POST, &turn_in(house.id));
+    assert_eq!(texts(&lab.page(None)), ["owner house words"]);
+}
+
+/// An agent removed from the house room by `scope.remove_from_room` while staying in the vault
+/// stays out when another agent is admitted, until explicitly added back.
+#[test]
+fn owner_removed_house_room_agent_stays_out_when_another_agent_is_admitted() {
+    let mut lab = Lab::open();
+    let house = lab.make_room(default_house_place());
+    lab.enter(house);
+
+    let agent_a = admit_agent_without_join(&mut lab, "house-removed-a");
+    let first = lab.post(Some(agent_a.key), lab.to(&[]), "a before removal");
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, agent_a.person.0].into()
+    );
+
+    lab.vault.machine.later(1_000);
+    lab.leave(agent_a);
+    assert_eq!(house_roster_in_now(&mut lab, house), [lab.owner].into());
+    let read_args = ReadRoomArgs {
+        room: house.id,
+        after: None,
+        rows: None,
+        order: None,
+        limit: None,
+    };
+    let _ = lab.refused(Some(agent_a.key), verbs::READ_ROOM, &read_args);
+    let _ = lab.refused(Some(agent_a.key), verbs::TURN_POST, &turn_in(house.id));
+
+    // Admitting agent B adds B and does NOT bring A back.
+    let agent_b = admit_agent_without_join(&mut lab, "house-newcomer-b");
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, agent_b.person.0].into()
+    );
+    let b_post = lab.post(Some(agent_b.key), lab.to(&[]), "b speaking in house");
+    assert_ne!(b_post.turn, first.turn);
+    assert_eq!(
+        texts(&lab.page(Some(agent_b.key))),
+        ["a before removal", "b speaking in house"]
+    );
+    let _ = lab.refused(Some(agent_a.key), verbs::READ_ROOM, &read_args);
+    let _ = lab.refused(Some(agent_a.key), verbs::TURN_POST, &turn_in(house.id));
+
+    // Explicit `scope.add_to_room` brings A back.
+    lab.join(agent_a);
+    assert_eq!(
+        house_roster_in_now(&mut lab, house),
+        [lab.owner, agent_a.person.0, agent_b.person.0].into()
+    );
+    let back = lab.post(Some(agent_a.key), lab.to(&[]), "a welcomed back");
+    assert_ne!(back.turn, b_post.turn);
 }

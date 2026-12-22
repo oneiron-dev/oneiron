@@ -1039,7 +1039,9 @@ fn freeze_roster_sights(read: &ReadState, holder: &Id) -> Vec<(Id, Place, Vec<Si
         ) else {
             continue;
         };
-        let sights = room.sights_of(holder);
+        let implicit =
+            core_gate_read::folded::is_house_room_agent(room.place(), *holder, &read.folded.people);
+        let sights = room.sights_of_with_implicit(holder, implicit);
         if !sights.is_empty() {
             out.push((id, row.place, sights));
         }

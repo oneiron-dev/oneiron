@@ -769,7 +769,16 @@ impl<'a> PackProbeCalls<'a> {
         let row = whole.get(&RowKey::by_id(core_scope::TABLE_ROOM, room))?;
         let roster = core_scope::room::RoomRoster::from_bytes(&row.body).ok()?;
         let same_place = *roster.place() == self.judged.input.place;
-        Some(same_place && roster.state_of(&person) == core_scope::room::RoomState::In)
+        let implicit = core_gate_read::folded::is_house_room_agent(
+            roster.place(),
+            person,
+            &self.read.folded.people,
+        );
+        Some(
+            same_place
+                && roster.state_of_with_implicit(&person, implicit)
+                    == core_scope::room::RoomState::In,
+        )
     }
 
     fn check_person_own_power(&self, person: Id, power: &Name) -> Option<bool> {

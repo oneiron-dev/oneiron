@@ -178,13 +178,34 @@ impl RoomRoster {
         match fold.get(who) {
             None => RoomState::NotIn,
             Some(f) if f.is_in => RoomState::In,
-            Some(f) if f.windows.is_empty() => RoomState::NotIn,
-            Some(_) => RoomState::Out,
+            Some(f) if !f.windows.is_empty() || f.earliest_end.is_some() => RoomState::Out,
+            Some(_) => RoomState::NotIn,
+        }
+    }
+
+    fn state_in_with_implicit(
+        &self,
+        fold: &BTreeMap<Id, MemberFold>,
+        who: &Id,
+        implicit_member: bool,
+    ) -> RoomState {
+        match fold.get(who) {
+            Some(f) if f.is_in => RoomState::In,
+            Some(f) if !f.windows.is_empty() || f.earliest_end.is_some() => RoomState::Out,
+            _ if implicit_member && !self.log.is_erased(who) => RoomState::In,
+            _ => RoomState::NotIn,
         }
     }
 
     pub fn state_of(&self, who: &Id) -> RoomState {
         Self::state_in(&self.fold(), who)
+    }
+
+    /// State of `who` in this room, treating `who` as implicitly in when `implicit_member` is true
+    /// (live admitted agent on the house room) unless the room log has explicitly removed, left,
+    /// or erased `who`.
+    pub fn state_of_with_implicit(&self, who: &Id, implicit_member: bool) -> RoomState {
+        self.state_in_with_implicit(&self.fold(), who, implicit_member)
     }
 
     /// The role of a member now.
@@ -357,8 +378,25 @@ impl RoomRoster {
 
     /// The member leaves. What they wrote stays.
     pub fn leave(&self, actor: &Actor, at: Moment) -> Result<Changed<RoomRoster>, Refusal> {
-        ROOM_LIFE.go(self.state_of(&actor.who), RoomMove::Leave, RoomState::Out)?;
-        Ok(self.with(at, actor.who, Basis::Roster, ChangeWhat::Leave { who: actor.who }))
+        self.leave_with_implicit(actor, false, at)
+    }
+
+    /// [`Self::leave`] when `actor` may be an implicit house-room member (`implicit_member`).
+    pub fn leave_with_implicit(
+        &self,
+        actor: &Actor,
+        implicit_member: bool,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, Refusal> {
+        let fold = self.fold();
+        let state = self.state_in_with_implicit(&fold, &actor.who, implicit_member);
+        ROOM_LIFE.go(state, RoomMove::Leave, RoomState::Out)?;
+        let on = if Self::state_in(&fold, &actor.who) == RoomState::In {
+            Basis::Roster
+        } else {
+            Basis::Outside
+        };
+        Ok(self.with(at, actor.who, on, ChangeWhat::Leave { who: actor.who }))
     }
 
     /// Removes a member, by a member whose role allows it. From `at` on the removed member is
@@ -373,6 +411,19 @@ impl RoomRoster {
             .map_err(RoomMoveRefusal::into_refusal)
     }
 
+    /// [`Self::remove_by`] when `who` may be an implicit house-room member (`implicit_member`).
+    pub fn remove_by_with_implicit(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        implicit_member: bool,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, Refusal> {
+        self.remove_by_checked_with_implicit(actor, standing, who, implicit_member, at)
+            .map_err(RoomMoveRefusal::into_refusal)
+    }
+
     /// [`Self::remove_by`] distinguishing a mover-authority refusal from every other refusal.
     pub fn remove_by_checked(
         &self,
@@ -381,12 +432,25 @@ impl RoomRoster {
         who: Id,
         at: Moment,
     ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
+        self.remove_by_checked_with_implicit(actor, standing, who, false, at)
+    }
+
+    /// [`Self::remove_by_checked`] when `who` may be an implicit house-room member (`implicit_member`).
+    pub fn remove_by_checked_with_implicit(
+        &self,
+        actor: &Actor,
+        standing: VaultStanding,
+        who: Id,
+        implicit_member: bool,
+        at: Moment,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
         let fold = self.fold();
         let on = self
             .require_powers(&fold, actor, standing, &ChangeWhat::Remove { who })
             .map_err(RoomMoveRefusal::Authority)?;
+        let state = self.state_in_with_implicit(&fold, &who, implicit_member);
         ROOM_LIFE
-            .go(Self::state_in(&fold, &who), RoomMove::Remove, RoomState::Out)
+            .go(state, RoomMove::Remove, RoomState::Out)
             .map_err(RoomMoveRefusal::Other)?;
         Ok(self.with(at, actor.who, on, ChangeWhat::Remove { who }))
     }
@@ -418,8 +482,8 @@ impl RoomRoster {
             ChangeWhat::Add { who, .. } if *who == mover.who && mover.kind == ActorKind::Agent => known.join_by_itself(&actor, mover.agent_joins_by_itself, line.at())?,
             ChangeWhat::Add { who, history, role } => known.add_judged(&actor, mover.standing, *who, *history, role.clone(), line.at(), mover.let_back_in == Some(*who))?,
             ChangeWhat::SetRole { who, role } => known.set_role_by(&actor, mover.standing, *who, role.clone(), line.at())?,
-            ChangeWhat::Leave { .. } => known.leave(&actor, line.at())?,
-            ChangeWhat::Remove { who } => known.remove_by(&actor, mover.standing, *who, line.at())?,
+            ChangeWhat::Leave { .. } => known.leave_with_implicit(&actor, mover.implicit_member == Some(actor.who), line.at())?,
+            ChangeWhat::Remove { who } => known.remove_by_with_implicit(&actor, mover.standing, *who, mover.implicit_member == Some(*who), line.at())?,
             ChangeWhat::Erase { who } => {
                 crate::acts::erasure_proved(mover, who)?;
                 known.erase(*who, mover.who, line.at())
@@ -437,23 +501,77 @@ impl RoomRoster {
     /// Who is in the room now, each with the window of their membership and their role: the value
     /// the audience rule and Check-in's ladder are handed (step 2, 4.1).
     pub fn roster(&self) -> Roster {
-        let members = self
-            .fold()
-            .into_values()
+        self.roster_with_implicit(&[])
+    }
+
+    /// [`Self::roster`], also including each id in `implicit_agents` that has not been explicitly
+    /// removed, left, or erased from this room.
+    pub fn roster_with_implicit(&self, implicit_agents: &[Id]) -> Roster {
+        let fold = self.fold();
+        let mut by_who: BTreeMap<Id, Member> = fold
+            .values()
             .filter(|f| f.is_in)
-            .map(|f| Member { who: f.who, window: f.current.unwrap_or_default(), role: f.role })
+            .map(|f| {
+                (
+                    f.who,
+                    Member {
+                        who: f.who,
+                        window: f.current.unwrap_or_default(),
+                        role: f.role.clone(),
+                    },
+                )
+            })
             .collect();
-        Roster { of: self.room, members }
+        for &who in implicit_agents {
+            if by_who.contains_key(&who) {
+                continue;
+            }
+            if self.state_in_with_implicit(&fold, &who, true) == RoomState::In {
+                by_who.insert(
+                    who,
+                    Member {
+                        who,
+                        window: crate::Window::ALWAYS,
+                        role: Some(self.roles.on_add().clone()),
+                    },
+                );
+            }
+        }
+        Roster {
+            of: self.room,
+            members: by_who.into_values().collect(),
+        }
     }
 
     /// What membership lets `who` see: the room's place, in each window of their membership,
     /// ended ones too (SP-3: what was written before a removal stays readable, nothing after it).
     /// The Gate adds these to the reader's scope value. Nothing outside the room's place (SP-2).
     pub fn sights_of(&self, who: &Id) -> Vec<Sight> {
-        self.fold()
-            .get(who)
-            .map(|f| f.windows.iter().map(|w| Sight { place: self.place, window: *w, floor: level::RESTRICTED }).collect())
-            .unwrap_or_default()
+        self.sights_of_with_implicit(who, false)
+    }
+
+    /// [`Self::sights_of`], treating `who` as an implicit house-room member when `implicit_member`
+    /// is true (live admitted agent on the house room).
+    pub fn sights_of_with_implicit(&self, who: &Id, implicit_member: bool) -> Vec<Sight> {
+        let fold = self.fold();
+        let sight = |window| Sight {
+            place: self.place,
+            window,
+            floor: level::RESTRICTED,
+        };
+        match fold.get(who) {
+            Some(f) if !f.windows.is_empty() => f.windows.iter().copied().map(sight).collect(),
+            Some(f) if implicit_member && f.earliest_end.is_some() => {
+                vec![sight(crate::Window {
+                    from: None,
+                    until: f.earliest_end,
+                })]
+            }
+            Some(_) | None if implicit_member && !self.log.is_erased(who) => {
+                vec![sight(crate::Window::ALWAYS)]
+            }
+            _ => Vec::new(),
+        }
     }
 
     /// The merge of two machines' copies of one room's roster (SP-4).
@@ -686,5 +804,110 @@ mod tests {
             r.remove_by_checked(&first, Other, id("absent"), Moment(4)),
             Err(RoomMoveRefusal::Other(ref e)) if e.word == WORD_NO_SUCH_MOVE
         ));
+    }
+
+    #[test]
+    fn implicit_house_room_membership_respects_explicit_removal_readd_and_erasure() {
+        use VaultStanding::Owner;
+        let owner = human(id("owner"));
+        let agent_a = id("agent-a");
+        let agent_b = id("agent-b");
+        let r = RoomRoster::make(
+            id("house"),
+            Place::whole_world(id("house-world")),
+            RoomRoles::shipped(),
+            &owner,
+            Moment(1),
+        )
+        .unwrap()
+        .roster;
+
+        // Implicit agent A is on the roster and has full sight without an explicit Add.
+        assert_eq!(r.state_of(&agent_a), RoomState::NotIn);
+        assert_eq!(r.state_of_with_implicit(&agent_a, true), RoomState::In);
+        assert!(r.roster_with_implicit(&[agent_a]).member(&agent_a).is_some());
+        assert_eq!(
+            r.sights_of_with_implicit(&agent_a, true)[0].window,
+            Window::ALWAYS
+        );
+        let seen = r
+            .read_by_with_implicit(&owner.who, Owner, &Window::ALWAYS, &[agent_a])
+            .expect("owner reads roster");
+        assert!(seen.iter().any(|m| m.who == agent_a && m.in_now));
+
+        // Explicit remove of implicit agent A succeeds, moves A to Out, and persists when agent B joins.
+        let removed = r
+            .remove_by_with_implicit(&owner, Owner, agent_a, true, Moment(10))
+            .expect("owner removes implicit agent A");
+        let r_out = removed.roster;
+        assert_eq!(r_out.state_of_with_implicit(&agent_a, true), RoomState::Out);
+        assert_eq!(r_out.state_of_with_implicit(&agent_b, true), RoomState::In);
+        assert!(
+            r_out
+                .roster_with_implicit(&[agent_a, agent_b])
+                .member(&agent_a)
+                .is_none()
+        );
+        assert!(
+            r_out
+                .roster_with_implicit(&[agent_a, agent_b])
+                .member(&agent_b)
+                .is_some()
+        );
+        assert_eq!(
+            r_out.sights_of_with_implicit(&agent_a, true)[0].window,
+            Window {
+                from: None,
+                until: Some(Moment(10)),
+            }
+        );
+        // Removing A a second time is refused; take_line accepts the removal only with implicit_member.
+        assert_eq!(
+            r_out
+                .remove_by_with_implicit(&owner, Owner, agent_a, true, Moment(11))
+                .unwrap_err()
+                .word,
+            WORD_NO_SUCH_MOVE
+        );
+        let first_line = r.log().heads();
+        let mover_ok = crate::acts::Mover {
+            standing: Owner,
+            implicit_member: Some(agent_a),
+            ..crate::test_values::person(owner.who)
+        };
+        let mover_no = crate::acts::Mover {
+            standing: Owner,
+            ..crate::test_values::person(owner.who)
+        };
+        assert_eq!(
+            r.take_line(&removed.line, &first_line, &mover_ok).unwrap(),
+            r_out
+        );
+        assert_eq!(
+            r.take_line(&removed.line, &first_line, &mover_no)
+                .unwrap_err()
+                .word,
+            WORD_NO_SUCH_MOVE
+        );
+
+        // SP-4: a concurrent Add made without seeing the Remove loses to the Remove.
+        let concurrent_add = r
+            .add_by(&owner, Owner, agent_a, History::Full, None, Moment(12))
+            .unwrap()
+            .roster;
+        let merged = r_out.merge(&concurrent_add).unwrap();
+        assert_eq!(merged.state_of_with_implicit(&agent_a, true), RoomState::Out);
+
+        // An explicit re-add after the Remove brings A back in.
+        let readded = r_out
+            .add_by(&owner, Owner, agent_a, History::Full, None, Moment(20))
+            .unwrap()
+            .roster;
+        assert_eq!(readded.state_of_with_implicit(&agent_a, true), RoomState::In);
+
+        // An erased agent stays out even when passed as implicit_member.
+        let erased = r.erase(agent_a, owner.who, Moment(30)).roster;
+        assert_eq!(erased.state_of_with_implicit(&agent_a, true), RoomState::NotIn);
+        assert!(erased.sights_of_with_implicit(&agent_a, true).is_empty());
     }
 }

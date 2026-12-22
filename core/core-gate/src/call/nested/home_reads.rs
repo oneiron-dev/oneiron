@@ -462,8 +462,14 @@ fn gpu_authority(nested: &GateCalls<'_>, input: &[u8]) -> InnerCall {
                 ))
                 .and_then(|row| core_scope::room::RoomRoster::from_bytes(&row.body).ok())
                 .is_some_and(|roster| {
+                    let implicit = core_gate_read::folded::is_house_room_agent(
+                        roster.place(),
+                        person,
+                        &gate.folded.people,
+                    );
                     *roster.place() == place
-                        && roster.state_of(&person) == core_scope::room::RoomState::In
+                        && roster.state_of_with_implicit(&person, implicit)
+                            == core_scope::room::RoomState::In
                 })
         }
         _ => false,

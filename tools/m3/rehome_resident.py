@@ -35,7 +35,6 @@ if str(KIT_DIR) not in sys.path:
     sys.path.insert(0, str(KIT_DIR))
 
 import address  # noqa: E402
-import house_room  # noqa: E402
 import rehome_grants  # noqa: E402
 import rehome_notes  # noqa: E402
 import rehome_talk  # noqa: E402
@@ -1184,6 +1183,32 @@ def _verify_words_and_turns(
             raise CutoverError(f"copied turn {new_tid} words mismatch against {old_tid}")
 
 
+def _ensure_house_room(door: VaultDoor, root_place: dict[str, Any]) -> str:
+    """Return the one house room at exact `root_place`, creating it if absent.
+
+    Admitted agents join the house room with role-free Talk read/post powers automatically,
+    so no per-agent `house_room.join` act is needed.
+    """
+    rooms = door.call(door.owner, "scope.read_rooms", root_place, None)
+    if not isinstance(rooms, list):
+        raise CutoverError(f"scope.read_rooms returned unexpected shape: {rooms!r}")
+    exact = [
+        entry["room"]
+        for entry in rooms
+        if isinstance(entry, dict)
+        and isinstance(entry.get("room"), str)
+        and address.same_place(entry.get("place"), root_place)
+    ]
+    if len(exact) > 1:
+        raise CutoverError(f"multiple rooms stand at exact root place: {', '.join(exact)}")
+    if len(exact) == 1:
+        return exact[0]
+    room_id = door.call(door.owner, "scope.make_room", root_place, None)
+    if not isinstance(room_id, str) or not room_id:
+        raise CutoverError(f"scope.make_room returned invalid house room id: {room_id!r}")
+    return room_id
+
+
 def _ensure_root_lead(
     door: VaultDoor,
     root_id: str,
@@ -1594,7 +1619,6 @@ def rehome_resident(
     stages_to_clean: list[Path] = []
     work_place: dict[str, Any] | None = None
     work_room: str | None = None
-    defer_house_join = False
     needs_work_slice = False
     talk_powers: set[str] = set()
 
@@ -1672,14 +1696,13 @@ def rehome_resident(
         # 2a. Name this Person on the root lead seat via signed lead frame and project.revise, keeping board.
         _ensure_root_lead(door, root_id, root_place, lead)
 
-        # 2b/2c. If private history exists, establish a distinct relationship slice under root
-        # and defer `house_room.join` until after copies so its role-free Talk Grant at root
-        # cannot shadow the member Grant during Check-in evaluation of `copy_turns` at work_place.
-        defer_house_join = False
+        # 2b. Ensure the one house room exists at exact `root_place` (every admitted agent is
+        # automatically on its roster with role-free Talk read/post powers, no per-agent join needed).
+        house_room_id = _ensure_house_room(door, root_place)
+        new_project, new_place, new_room = root_id, root_place, house_room_id
+
+        # 2c. If private history exists, establish a distinct relationship slice under root.
         if needs_work_slice:
-            defer_house_join = True
-            new_project, new_place = root_id, root_place
-            new_room = (journal.get("new") or {}).get("room") or ""
             existing_work = journal.get("work") if isinstance(journal.get("work"), dict) else None
             if existing_work and existing_work.get("place"):
                 work_place = address.normalize_place(existing_work["place"])
@@ -1742,8 +1765,6 @@ def rehome_resident(
 
             target_place, target_room, target_project = work_place, work_room, root_id
         else:
-            house_room_id = house_room.join(door.call, door.owner, root_place, [lead])
-            new_project, new_place, new_room = root_id, root_place, house_room_id
             target_place, target_room, target_project = new_place, new_room, root_id
 
     # Capture pre-existing rows at target ONCE before our first copy pass.
@@ -1838,7 +1859,7 @@ def rehome_resident(
 
             # 1) Copy Grants BEFORE any resident writes at destination.
             # In clean --root mode (`target_place == root_place`), source Talk-only Grants for `lead`
-            # are already satisfied by `house_room.join`'s standing Talk Grant at root_place:
+            # are already satisfied by the automatic standing house-room Talk Grant at root_place:
             # account for them directly without minting duplicate identical Talk Grants.
             house_satisfied_grants = False
             if root_mode and not needs_work_slice:
@@ -2103,11 +2124,6 @@ def rehome_resident(
                     history="FromNow",
                     role=fm.get("role"),
                 )
-
-    if defer_house_join:
-        new_room = house_room.join(door.call, door.owner, root_place, [lead])
-        journal["new"] = {"place": new_place, "room": new_room, "project": new_project}
-        address.save_json_file(move_path, journal)
 
     # --- Stage and commit replacement record, kits, indexes, and carrier record ---
     new_carrier_grant: str | None = None

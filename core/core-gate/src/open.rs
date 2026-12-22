@@ -816,7 +816,13 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     batch = batch.and(core_memory::index::order_owed(&view, vault_place().world));
     // The views of the fold that stay on one machine, where one is missing or differs (GRANT-ROW, need LANE-N4):
     // Grant's rows and Project's states in force, as a copy that joined folded them before it held their places.
-    batch = batch.and(grant_rows_missing(gate)).and(core_project::moves::fold_unfolded(&view, &core_gate_read::fold::project_handed(&gate.folded)));
+    batch = batch
+        .and(grant_rows_missing(gate))
+        .and(core_gate_read::fold::house_agents_rows(&view, &gate.folded))
+        .and(core_project::moves::fold_unfolded(
+            &view,
+            &core_gate_read::fold::project_handed(&gate.folded),
+        ));
     if batch.is_empty() {
         return Ok(());
     }

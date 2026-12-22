@@ -320,8 +320,34 @@ fn invite(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     Ok(CoreAnswer { output: output(&invited), batch, acts: Vec::new() })
 }
 
+fn unrooted_house_agents(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    add_agent: Option<PersonId>,
+    remove_person: Option<PersonId>,
+) -> Batch {
+    let place = core_gate_read::folded::house_room_place();
+    let house_room = facts
+        .folded
+        .scope
+        .rooms
+        .values()
+        .find(|r| *r.place() == place)
+        .map(|r| (r.room(), *r.place()));
+    let mut agents = core_gate_read::folded::house_room_agents(&place, &facts.folded.people);
+    if let Some(p) = add_agent {
+        agents.push(p.0);
+    }
+    if let Some(p) = remove_person {
+        agents.retain(|id| *id != p.0);
+    }
+    core_scope::house_agents::rewrite_rows(view, house_room, &agents)
+}
+
 fn accept(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: InvitationArgs = args(&ACCEPT, input)?;
+    let kind =
+        core_people::invitation::read_invitation(view, &a.invitation).map(|(inv, _)| inv.kind);
     let accepted = core_people::invitation::accept(view, &a.invitation, facts.machine, cx.at, cx.place)?;
     if accepted.admission.is_some() {
         // TRIAL[verbs-b-8]: the accept's commit appends the admission the INVITER signed (people-7); `ActDraft` is re-signed by the acting key, so an act signed by someone else cannot travel in a `CoreAnswer`. The Gate calls `core_people::invitation::accept` itself and appends `Accepted::admission` as it is.
@@ -331,7 +357,13 @@ fn accept(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
         ));
     }
     let ends = disarm_invitation_end(view, facts, &a.invitation)?;
-    Ok(CoreAnswer { output: output(&accepted.person), batch: accepted.batch.and(ends), acts: Vec::new() })
+    let house = unrooted_house_agents(
+        view,
+        facts,
+        (kind == Some(PersonKind::Agent)).then_some(accepted.person),
+        None,
+    );
+    Ok(CoreAnswer { output: output(&accepted.person), batch: accepted.batch.and(ends).and(house), acts: Vec::new() })
 }
 
 /// Never run: the accept needs the proved invitee's key and appends an act their device signed, so
@@ -369,7 +401,13 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     }
     let moved = core_people::person::put_out(view, &f.people, a.person, a.how, cx.place, f.rooted)?;
     let holder = core_decls::grant::Holder::person(a.person);
-    let standing: Vec<core_grant::GrantId> = f.grant.standing_of(&holder).iter().map(|g| g.id).collect();
+    let standing: Vec<core_grant::GrantId> = f
+        .grant
+        .standing_of(&holder)
+        .iter()
+        .filter(|g| !f.grant.is_house_room_grant(&g.id))
+        .map(|g| g.id)
+        .collect();
     if f.rooted {
         // TRIAL[verbs-b-9]: one act carries several signed acts that depend on each other (the owner keys' removals, the put-out, then Grant's take-backs); the Gate must sign them in this order, each with the one before as a parent, and fold each before the next in the one commit.
         let mut acts = Vec::new();
@@ -405,7 +443,8 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     // Each take-back's batch rewrote the whole part against this view; one rewrite of the last part holds them all.
     core_grant::fold::holder_went_out(&mut part, a.person, None);
     let grants_batch = core_grant::rows::rewrite_rows(view, &part, &super::vault_place());
-    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
+    let house = unrooted_house_agents(view, facts, None, Some(a.person));
+    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch).and(house), acts: Vec::new() })
 }
 
 /// An Owner (or a caller with an active `people.owner_open.let_back_in` opening) lets a person who
@@ -461,7 +500,8 @@ fn let_back_in(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
         &super::chain_of(&core_grant::Reach::Vault),
         &super::vault_place(),
     )?;
-    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch), acts: Vec::new() })
+    let house = core_gate_read::fold::house_agents_rows_for(view, &f.scope, &people);
+    Ok(CoreAnswer { output: Vec::new(), batch: moved.batch.and(grants_batch).and(house), acts: Vec::new() })
 }
 
 /// Enrol a key. With the key's own pins ([`EnrolPinnedKeyArgs`]) the enroller first signs the offer of them, and the

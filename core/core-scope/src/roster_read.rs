@@ -62,12 +62,60 @@ impl RoomRoster {
     /// The room's people as `reader` may see them within `asked`: `None` unless the reader is in the room now or is
     /// the vault's Owner (`standing`, Grant's answer, proved by the Gate), who sees the whole history, in the room or not.
     pub fn read_by(&self, reader: &Id, standing: VaultStanding, asked: &Window) -> Option<Vec<SeenMember>> {
-        let sight: Vec<Window> = match (standing, self.state_of(reader)) {
+        self.read_by_with_implicit(reader, standing, asked, &[])
+    }
+
+    /// [`Self::read_by`], treating each id in `implicit_agents` as implicitly in this room unless
+    /// the room log explicitly removed, left, or erased them.
+    pub fn read_by_with_implicit(
+        &self,
+        reader: &Id,
+        standing: VaultStanding,
+        asked: &Window,
+        implicit_agents: &[Id],
+    ) -> Option<Vec<SeenMember>> {
+        let reader_implicit = implicit_agents.contains(reader);
+        let sight: Vec<Window> = match (standing, self.state_of_with_implicit(reader, reader_implicit)) {
             (VaultStanding::Owner, _) => vec![Window::ALWAYS],
-            (_, RoomState::In) => self.sights_of(reader).into_iter().map(|s| s.window).collect(),
+            (_, RoomState::In) => self
+                .sights_of_with_implicit(reader, reader_implicit)
+                .into_iter()
+                .map(|s| s.window)
+                .collect(),
             _ => return None,
         };
-        Some(seen(self.fold(), &sight, asked))
+        let mut fold = self.fold();
+        for &who in implicit_agents {
+            if self.log().is_erased(&who) {
+                continue;
+            }
+            match fold.get_mut(&who) {
+                Some(f) if f.is_in => {}
+                Some(f) if !f.windows.is_empty() || f.earliest_end.is_some() => {
+                    if f.stretches.is_empty() && f.earliest_end.is_some() {
+                        f.stretches.push(Window {
+                            from: None,
+                            until: f.earliest_end,
+                        });
+                    }
+                }
+                _ => {
+                    fold.insert(
+                        who,
+                        MemberFold {
+                            who,
+                            is_in: true,
+                            windows: vec![Window::ALWAYS],
+                            stretches: vec![Window::ALWAYS],
+                            current: Some(Window::ALWAYS),
+                            role: Some(self.roles().on_add().clone()),
+                            earliest_end: None,
+                        },
+                    );
+                }
+            }
+        }
+        Some(seen(fold, &sight, asked))
     }
 }
 

@@ -753,6 +753,14 @@ fn make_room(
     if let Some(description) = &description {
         rows = rows.and(description::put(&made.roster, description));
     }
+    if !facts.folded.rooted && cx.place == core_gate_read::folded::house_room_place() {
+        let agents = core_gate_read::folded::house_room_agents(&cx.place, &facts.folded.people);
+        rows = rows.and(core_scope::house_agents::rewrite_rows(
+            view,
+            Some((room, cx.place)),
+            &agents,
+        ));
+    }
     let (batch, acts) = change_of(facts, act, rows);
     Ok(CoreAnswer { acts, ..answer(&room, batch) })
 }
@@ -849,8 +857,10 @@ fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Core
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
     let checked = owner_standing(cx, facts);
+    let implicit =
+        core_gate_read::folded::is_house_room_agent(roster.place(), a.who, &facts.folded.people);
     let changed = roster
-        .remove_by_checked(&mover, checked.standing(), a.who, cx.at)
+        .remove_by_checked_with_implicit(&mover, checked.standing(), a.who, implicit, cx.at)
         .map_err(|err| map_room_move(checked, facts, err))?;
     Ok(write_room(facts, Some(&row), &changed))
 }
@@ -858,7 +868,13 @@ fn remove_from_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Core
 fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let room: Id = args(&leave_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, room)?;
-    let changed = roster.leave(&actor(cx, facts)?, cx.at)?;
+    let mover = actor(cx, facts)?;
+    let implicit = core_gate_read::folded::is_house_room_agent(
+        roster.place(),
+        mover.who,
+        &facts.folded.people,
+    );
+    let changed = roster.leave_with_implicit(&mover, implicit, cx.at)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -868,10 +884,11 @@ fn leave_room(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 fn start_thread_standing(
     room: &RoomRoster,
     starter: &Actor,
+    implicit_member: bool,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
 ) -> CheckedStanding {
-    if room.state_of(&starter.who) == RoomState::In {
+    if room.state_of_with_implicit(&starter.who, implicit_member) == RoomState::In {
         CheckedStanding::Other { eligible_closed: false }
     } else {
         owner_standing(cx, facts)
@@ -883,12 +900,18 @@ fn start_thread(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     let starter = actor(cx, facts)?;
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
     let room_roster = RoomRoster::from_bytes(&row.body)?;
-    let checked = start_thread_standing(&room_roster, &starter, cx, facts);
-    let started = PrivateThread::start_in_checked(
+    let implicit = core_gate_read::folded::is_house_room_agent(
+        room_roster.place(),
+        starter.who,
+        &facts.folded.people,
+    );
+    let checked = start_thread_standing(&room_roster, &starter, implicit, cx, facts);
+    let started = PrivateThread::start_in_checked_with_implicit(
         &room_roster,
         cx.place,
         &starter,
         checked.standing(),
+        implicit,
         cx.at,
     )
     .map_err(|err| map_thread_move(checked, facts, err))?;
@@ -976,7 +999,11 @@ fn room_roster_seen(
     let room = RoomRoster::from_bytes(&row.body).ok()?;
     let place = *room.place();
     inside_act_place(cx, &place).ok()?;
-    Some((place, room.read_by(reader, read_standing(facts), within)))
+    let implicit = core_gate_read::folded::house_room_agents(&place, &facts.folded.people);
+    Some((
+        place,
+        room.read_by_with_implicit(reader, read_standing(facts), within, &implicit),
+    ))
 }
 
 fn roster_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, query: &ScopeRosterQuery) -> Option<ScopeRoster> {
@@ -1037,13 +1064,18 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Ro
         .filter_map(|(_, row)| RoomRoster::from_bytes(&row.body).ok());
     let mut out = Vec::new();
     for room in rooms {
+        let implicit =
+            core_gate_read::folded::house_room_agents(room.place(), &facts.folded.people);
         if inside_act_place(cx, room.place()).is_ok()
-            && room.read_by(&reader, standing, &Window::ALWAYS).is_some()
+            && room
+                .read_by_with_implicit(&reader, standing, &Window::ALWAYS, &implicit)
+                .is_some()
         {
             let base = ScopeRoom {
                 room: room.room(),
                 place: *room.place(),
-                in_now: room.state_of(&reader) == RoomState::In,
+                in_now: room.state_of_with_implicit(&reader, implicit.contains(&reader))
+                    == RoomState::In,
             };
             out.push(RoomEntry::new(base, description::read(view, base.room)));
         }

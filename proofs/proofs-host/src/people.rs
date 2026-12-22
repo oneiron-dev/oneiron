@@ -3,13 +3,15 @@
 
 use crate::{Vault, decode, done};
 use core_gate::call::HandedValue;
-use core_gate::core_body::part_b::grant::MAKE_OWNER;
-use core_gate::core_body::part_b::people::{self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
+use core_gate::core_body::part_b::grant::{self as grant_verbs, MAKE_OWNER, Shown as GrantsShown};
+use core_gate::core_body::part_b::people::{
+    self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited, PutOutArgs,
+};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_grant::Reach;
+use core_grant::{Grant, GrantState, Reach};
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::rows::scope::Place;
-use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, PutOutHow, possession_message};
 use core_people::{PersonId, PersonKind};
 use core_secret::KeyHandle;
 
@@ -88,5 +90,31 @@ impl Vault {
             self.give(Holder::person(invited.person), Some(roles::MEMBER), &[], Reach::At(reach));
         }
         invited.person
+    }
+
+    /// Generates a fresh key on the test device that has not been enrolled or admitted to the vault.
+    pub fn unadmitted_key(&mut self) -> KeyHandle {
+        self.device.lock().expect("the device").generate()
+    }
+
+    /// Removes `person` from the vault as the Owner (`people.put_out` with `PutOutHow::Remove`).
+    pub fn remove_person(&mut self, person: PersonId) {
+        let place = core_vault::log::log_place();
+        let ans = self.owner_answer(
+            people_verbs::PUT_OUT,
+            &PutOutArgs { person, how: PutOutHow::Remove },
+            place,
+        );
+        self.done_or_confirmed(ans, &people_verbs::PUT_OUT);
+    }
+
+    /// All currently standing Grants visible to the Owner (`grant.show`).
+    pub fn standing_grants(&mut self) -> Vec<Grant> {
+        let shown: GrantsShown = self.owner(grant_verbs::SHOW, &(), core_vault::log::log_place());
+        shown
+            .grants
+            .into_iter()
+            .filter_map(|(grant, state)| (state == GrantState::Standing).then_some(grant))
+            .collect()
     }
 }

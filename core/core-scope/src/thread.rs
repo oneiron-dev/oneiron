@@ -186,7 +186,18 @@ impl PrivateThread {
         standing: VaultStanding,
         at: Moment,
     ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
-        Self::start_seeded_checked(room, place, starter, standing, at, None)
+        Self::start_seeded_checked_with_implicit(room, place, starter, standing, false, at, None)
+    }
+
+    pub fn start_in_checked_with_implicit(
+        room: &RoomRoster,
+        place: Place,
+        starter: &Actor,
+        standing: VaultStanding,
+        implicit_member: bool,
+        at: Moment,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        Self::start_seeded_checked_with_implicit(room, place, starter, standing, implicit_member, at, None)
     }
 
     /// [`Self::start`], checked, of the thread whose id is the fingerprint of its start and of
@@ -198,7 +209,19 @@ impl PrivateThread {
     /// show the thread to the room, and a place that covers the room's would show the room's rows
     /// to someone in the thread who is not in the room.
     pub fn start_seeded(room: &RoomRoster, place: Place, starter: &Actor, standing: VaultStanding, at: Moment, seed: Option<Id>) -> Result<Changed<PrivateThread>, Refusal> {
-        Self::start_seeded_checked(room, place, starter, standing, at, seed)
+        Self::start_seeded_with_implicit(room, place, starter, standing, false, at, seed)
+    }
+
+    pub fn start_seeded_with_implicit(
+        room: &RoomRoster,
+        place: Place,
+        starter: &Actor,
+        standing: VaultStanding,
+        implicit_member: bool,
+        at: Moment,
+        seed: Option<Id>,
+    ) -> Result<Changed<PrivateThread>, Refusal> {
+        Self::start_seeded_checked_with_implicit(room, place, starter, standing, implicit_member, at, seed)
             .map_err(ThreadMoveRefusal::into_refusal)
     }
 
@@ -211,6 +234,18 @@ impl PrivateThread {
         at: Moment,
         seed: Option<Id>,
     ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        Self::start_seeded_checked_with_implicit(room, place, starter, standing, false, at, seed)
+    }
+
+    pub fn start_seeded_checked_with_implicit(
+        room: &RoomRoster,
+        place: Place,
+        starter: &Actor,
+        standing: VaultStanding,
+        implicit_member: bool,
+        at: Moment,
+        seed: Option<Id>,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
         if room.log().is_empty() {
             return Err(ThreadMoveRefusal::Other(Refusal::new(
                 words::LOG_INCOMPLETE,
@@ -220,7 +255,9 @@ impl PrivateThread {
                 ),
             )));
         }
-        if standing != VaultStanding::Owner && room.state_of(&starter.who) != RoomState::In {
+        if standing != VaultStanding::Owner
+            && room.state_of_with_implicit(&starter.who, implicit_member) != RoomState::In
+        {
             return Err(ThreadMoveRefusal::Authority(Refusal::new(
                 words::NOT_A_MEMBER,
                 format!(

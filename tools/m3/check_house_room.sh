@@ -353,7 +353,7 @@ expect(
     f"expected existing house room {existing_house_room}, got {joined_room}",
 )
 
-# Check roster includes all three (Owner, Orchestrator, lead_a).
+# Check roster includes the Owner and every admitted agent (orch, lead_a, other_lead).
 roster = call(
     owner,
     "scope.read_roster",
@@ -362,8 +362,8 @@ roster = call(
 )
 members_in = {m["who"] for m in roster["members"] if m.get("in_now")}
 expect(
-    members_in == {owner, orch, lead_a},
-    f"expected roster {{owner, orch, lead_a}}, got {members_in}",
+    members_in == {owner, orch, lead_a, other_lead},
+    f"expected roster {{owner, orch, lead_a, other_lead}}, got {members_in}",
 )
 
 # Check Grants: role-free, exact live Talk read+post powers from pack.list_verbs, reach At(root).
@@ -630,7 +630,7 @@ for agent_label, agent in (("orch", orch), ("lead_a", lead_a)):
         "grant.missing_power",
     )
 
-# Confirm other_room still contains ONLY Owner's original turn, and other_lead (not in house_room)
+# Confirm other_room still contains ONLY Owner's original turn, and other_lead
 # retains full read + write access to other_room!
 other_check = call(
     other_lead,

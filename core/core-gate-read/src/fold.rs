@@ -399,6 +399,12 @@ fn step(work: &mut Work<'_>, folded: &Folded, cx: &FoldContext<'_>, act: &Signed
     if judged.is_err() {
         return Ok(FoldStep { outcome: FoldOutcome::Refused, batch, next });
     }
+    if next.people != folded.people
+        || next.scope != folded.scope
+        || !next.grant.stored_eq(&folded.grant)
+    {
+        next.sync_house_room_grants();
+    }
     let b = wake_batch(work, folded, &next);
     batch = batch.and(work.take_in(b));
     let b = views(work, folded, &next, cx, Folding::OneStep);
@@ -591,6 +597,7 @@ fn fold_acts(
         old_powers::sync_folded_grant_translations(&mut at_trunk, view, cx.tables, true);
     }
     if trunk == order.len() {
+        at_trunk.sync_house_room_grants();
         return Ok((at_trunk, verdicts));
     }
     // The second pass: Vault's order, unchanged, against every proved end these acts hold.
@@ -668,6 +675,7 @@ fn fold_acts(
                 judged.verdict = Verdict::CountsForNothing(core_grant::words::CONCURRENT_TAKE_BACK);
             }
         }
+        f.sync_house_room_grants();
         verdicts.extend(rest);
         return Ok((f, verdicts));
     }
@@ -1645,7 +1653,24 @@ fn fold_scope(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Signe
         let p = core_people::PersonId(*who);
         !f.people.erased_by(&p).is_empty() && !f.people.erased_before(&p, &act.body.parents, &f.values.ancestry)
     });
-    let mover = Mover { before: &before, who: person.0, kind, standing, agent_joins_by_itself, erased: None, let_back_in };
+    let implicit_member = core_scope::roster_rows::implicit_member_in(&parts).and_then(|(room_id, who)| {
+        f.scope.rooms.get(&room_id).filter(|r| *r.place() == vault_place())?;
+        let p = core_people::PersonId(who);
+        let is_agent = f.people.kind(&p) == Some(core_people::PersonKind::Agent);
+        let in_at_act = f.people.is_in(&p)
+            || !f.people.erased_before(&p, &act.body.parents, &f.values.ancestry);
+        (is_agent && in_at_act).then_some(who)
+    });
+    let mover = Mover {
+        before: &before,
+        who: person.0,
+        kind,
+        standing,
+        agent_joins_by_itself,
+        erased: None,
+        let_back_in,
+        implicit_member,
+    };
     SCOPE_RULE.fold_act(&mut f.scope, &parts, &mover)
 }
 
@@ -1749,11 +1774,34 @@ enum Folding {
     Again,
 }
 
+/// Local `scope.house_agents` projection rows from `(scope, people)`: one row for the house room
+/// at `vault_place()` holding the sorted live admitted agent ids, or deleted when no house room
+/// exists. Empty batch when the store already matches.
+pub fn house_agents_rows_for(
+    view: &dyn View,
+    scope: &core_scope::acts::Rosters,
+    people: &core_people::PeoplePart,
+) -> Batch {
+    let place = vault_place();
+    let house_room = scope
+        .rooms
+        .values()
+        .find(|r| *r.place() == place)
+        .map(|r| (r.room(), *r.place()));
+    let agents = crate::folded::house_room_agents(&place, people);
+    core_scope::house_agents::rewrite_rows(view, house_room, &agents)
+}
+
+/// [`house_agents_rows_for`] from one folded state.
+pub fn house_agents_rows(view: &dyn View, folded: &Folded) -> Batch {
+    house_agents_rows_for(view, &folded.scope, &folded.people)
+}
+
 /// Every view of a part that changed, rewritten from the part after the act.
 fn views(view: &dyn View, before: &Folded, after: &Folded, cx: &FoldContext<'_>, folding: Folding) -> Batch {
     let place = vault_place();
     let mut batch = Batch::new();
-    if before.grant != after.grant {
+    if !before.grant.stored_eq(&after.grant) {
         // A fold made again can drop a Grant the fold before it held (a take-back that arrived late
         // reaches its give): in a rooted vault that standing row is deleted, not left. One act at the
         // tip only adds or changes rows.
@@ -1777,6 +1825,9 @@ fn views(view: &dyn View, before: &Folded, after: &Folded, cx: &FoldContext<'_>,
         // deleted where the fold no longer holds it): the body writes no roster row in a rooted vault,
         // so a room made there is read from these.
         batch = batch.and(core_scope::acts::rewrite_rows(view, &after.scope));
+    }
+    if before.people != after.people || before.scope != after.scope {
+        batch = batch.and(house_agents_rows(view, after));
     }
     if before.owners() != after.owners() || before.rooted != after.rooted {
         batch = batch.and(project_rows(view, after));

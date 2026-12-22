@@ -345,6 +345,30 @@ impl Entry {
 /// Grant's part of the folded state: every Grant given (ended ones stay, so a second take-back
 /// writes nothing, GR-6), by holder; a person's own yeses; the passes; the pacts with their guest
 /// Grants, apart. Filled only by [`fold_act`] or, with no root, from rows.
+/// Talk read power carried by an admitted agent's automatic house-room Grant.
+pub const HOUSE_ROOM_TALK_READ: Name = Name::new("talk.read.room");
+/// Talk post power carried by an admitted agent's automatic house-room Grant.
+pub const HOUSE_ROOM_TALK_POST: Name = Name::new("talk.turn.post");
+
+/// Deterministic Grant id for an admitted agent's automatic role-free house-room Talk Grant.
+pub fn house_room_talk_grant_id(agent: PersonId, house_room: Id) -> GrantId {
+    GrantId::of(&[b"house_room.talk", &agent.0.to_stored(), &house_room.to_stored()])
+}
+
+fn house_room_grant_table() -> [u8; 32] {
+    *core_rows::form::pin_of_stored(PURPOSE_DEFAULT_GRANTS, b"house_room.talk").as_bytes()
+}
+
+fn grant_narrows_power_at(g: &Grant, place: &Place, power: &Name) -> bool {
+    g.narrowings.iter().any(|n| {
+        n.removes.contains(power)
+            && match &n.at {
+                Reach::Vault => true,
+                Reach::At(outer) => place.is_inside(outer),
+            }
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GrantPart {
     pub(crate) grants: BTreeMap<GrantId, Entry>,
@@ -373,30 +397,132 @@ pub struct GrantPart {
     /// `setting.key.<K>` powers (keyed by that same Grant's id).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) translated_grants: BTreeMap<GrantId, BTreeMap<Name, crate::act_power::TranslatedGrantPower>>,
+    /// Derived standing role-free Talk Grants for agents currently on the house room's roster.
+    /// Recomputed deterministically from `(people, scope)` and never persisted as `grant.grant` rows.
+    #[serde(skip)]
+    pub(crate) house_room_grants: BTreeMap<GrantId, Grant>,
+    #[serde(skip)]
+    pub(crate) house_room_by_holder: BTreeMap<Holder, GrantId>,
 }
 
 impl GrantPart {
+    /// True when `id` is a derived automatic house-room Talk Grant rather than a persisted Grant.
+    pub fn is_house_room_grant(&self, id: &GrantId) -> bool {
+        self.house_room_grants.contains_key(id)
+    }
+
+    /// True when the persisted portion of two Grant parts (excluding derived house-room Grants)
+    /// is identical.
+    pub fn stored_eq(&self, other: &Self) -> bool {
+        self.grants == other.grants
+            && self.by_holder == other.by_holder
+            && self.own_data == other.own_data
+            && self.passes == other.passes
+            && self.pacts == other.pacts
+            && self.take_backs == other.take_backs
+            && self.first_done == other.first_done
+            && self.imported_role_table == other.imported_role_table
+            && self.role_powers == other.role_powers
+            && self.legacy_openings == other.legacy_openings
+            && self.legacy_take_backs == other.legacy_take_backs
+            && self.translated_grants == other.translated_grants
+    }
+
+    /// Recomputes derived standing role-free Talk Grants at `house_room` for `members`.
+    ///
+    /// Agents who already hold an explicit standing role-free Ordinary Grant covering both Talk
+    /// powers at exact `At(house_place)` are skipped so no duplicate standing root Grant is minted.
+    pub fn sync_house_room_grants(&mut self, house_room: Option<(Id, Place)>, members: &[PersonId]) {
+        self.house_room_grants.clear();
+        self.house_room_by_holder.clear();
+        let Some((room_id, house_place)) = house_room else {
+            return;
+        };
+        let table = house_room_grant_table();
+        let powers: BTreeSet<Name> = [HOUSE_ROOM_TALK_READ, HOUSE_ROOM_TALK_POST]
+            .into_iter()
+            .collect();
+        for &agent in members {
+            let holder = Holder::person(agent);
+            let covered = self.by_holder.get(&holder).into_iter().flatten().any(|gid| {
+                self.stands_with_parents(gid, 0)
+                    && self.grants.get(gid).is_some_and(|e| {
+                        let g = &e.grant;
+                        g.role.is_none()
+                            && g.kind == GrantKind::Ordinary
+                            && g.reach == Reach::At(house_place)
+                            && g.powers.contains(&HOUSE_ROOM_TALK_READ)
+                            && g.powers.contains(&HOUSE_ROOM_TALK_POST)
+                            && !grant_narrows_power_at(g, &house_place, &HOUSE_ROOM_TALK_READ)
+                            && !grant_narrows_power_at(g, &house_place, &HOUSE_ROOM_TALK_POST)
+                    })
+            });
+            if covered {
+                continue;
+            }
+            let id = house_room_talk_grant_id(agent, room_id);
+            let grant = Grant::new(
+                id,
+                holder,
+                None,
+                powers.clone(),
+                Reach::At(house_place),
+                Giver::Build { table },
+                None,
+                GrantKind::Ordinary,
+            );
+            self.house_room_grants.insert(id, grant);
+            self.house_room_by_holder.insert(holder, id);
+        }
+    }
+
     /// A Grant and its standing.
     pub fn grant(&self, id: &GrantId) -> Option<(&Grant, GrantState)> {
-        self.grants.get(id).map(|e| (&e.grant, e.state))
+        self.grants
+            .get(id)
+            .map(|e| (&e.grant, e.state))
+            .or_else(|| self.house_room_grants.get(id).map(|g| (g, GrantState::Standing)))
     }
-    /// The standing Grants of a holder, in id order.
+    /// The standing Grants of a holder, explicit Grants in id order followed by any derived
+    /// automatic house-room Talk Grant (so an explicit role Grant at a narrower place is never
+    /// shadowed by the role-free house-room Grant during Check-in evaluation).
     ///
     /// A Delegate's Grant whose parent Grant has ended has no standing: it is met with its parent
     /// at each use, so the stored state says what the judgement on use says.
     pub fn standing_of(&self, holder: &Holder) -> Vec<&Grant> {
-        self.by_holder
+        let mut out: Vec<&Grant> = self
+            .by_holder
             .get(holder)
             .into_iter()
             .flatten()
             .filter(|id| self.stands_with_parents(id, 0))
             .filter_map(|id| self.grants.get(id))
             .map(|e| &e.grant)
-            .collect()
+            .collect();
+        if let Some(gid) = self.house_room_by_holder.get(holder)
+            && let Some(g) = self.house_room_grants.get(gid)
+        {
+            out.push(g);
+        }
+        out
     }
-    /// Every Grant of a holder, standing or ended, in id order.
+    /// Every Grant of a holder, standing or ended, explicit Grants in id order followed by any
+    /// derived automatic house-room Talk Grant.
     pub(crate) fn all_of(&self, holder: &Holder) -> Vec<&Grant> {
-        self.by_holder.get(holder).into_iter().flatten().filter_map(|id| self.grants.get(id)).map(|e| &e.grant).collect()
+        let mut out: Vec<&Grant> = self
+            .by_holder
+            .get(holder)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.grants.get(id))
+            .map(|e| &e.grant)
+            .collect();
+        if let Some(gid) = self.house_room_by_holder.get(holder)
+            && let Some(g) = self.house_room_grants.get(gid)
+        {
+            out.push(g);
+        }
+        out
     }
     /// Standing, and for a Delegate's Grant, its chain of parents standing too.
     fn stands_with_parents(&self, id: &GrantId, depth: u8) -> bool {
@@ -429,9 +555,12 @@ impl GrantPart {
             cause: r.cause.unwrap_or(EndCause::TakenBack),
         })
     }
-    /// Every Grant with its standing, in id order.
+    /// Every Grant with its standing, explicit Grants in id order followed by derived house-room Grants.
     pub fn all(&self) -> impl Iterator<Item = (&Grant, GrantState)> {
-        self.grants.values().map(|e| (&e.grant, e.state))
+        self.grants
+            .values()
+            .map(|e| (&e.grant, e.state))
+            .chain(self.house_room_grants.values().map(|g| (g, GrantState::Standing)))
     }
     pub fn own_data_grant(&self, id: &GrantId) -> Option<(&OwnDataGrant, GrantState)> {
         self.own_data.get(id).map(|(g, s)| (g, *s))
@@ -2038,12 +2167,16 @@ pub fn chain_to_owner(part: &GrantPart, id: GrantId) -> Result<Vec<GrantId>, Ref
     let mut chain = Vec::new();
     let mut at = id;
     for _ in 0..64 {
-        let e = part.grants.get(&at).ok_or_else(|| refuse(words::NO_CHAIN_TO_OWNER, "a link of the chain is missing"))?;
+        let (grant, _) = part
+            .grant(&at)
+            .ok_or_else(|| refuse(words::NO_CHAIN_TO_OWNER, "a link of the chain is missing"))?;
         chain.push(at);
-        if is_owner_grant(&e.grant) || matches!(e.grant.giver, Giver::Build { .. } | Giver::Root) {
+        if is_owner_grant(grant) || matches!(grant.giver, Giver::Build { .. } | Giver::Root) {
             return Ok(chain);
         }
-        at = e.grant.parent.ok_or_else(|| refuse(words::NO_CHAIN_TO_OWNER, "a Grant names no parent and no root"))?;
+        at = grant.parent.ok_or_else(|| {
+            refuse(words::NO_CHAIN_TO_OWNER, "a Grant names no parent and no root")
+        })?;
     }
     Err(refuse(words::NO_CHAIN_TO_OWNER, "the chain does not end"))
 }

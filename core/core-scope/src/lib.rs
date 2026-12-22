@@ -40,6 +40,7 @@ pub mod audience;
 pub mod contact;
 pub mod description;
 pub mod disclosure;
+pub mod house_agents;
 pub mod log;
 pub mod placement;
 pub mod reader;
@@ -277,6 +278,7 @@ pub const KIND_ROOM_ROSTER: Name = Name::new("scope.room_roster");
 pub const KIND_THREAD_AUDIENCE: Name = Name::new("scope.thread_audience");
 /// One row per contact given a scope ([`contact::ContactScope`]), keyed by the contact's id.
 pub const TABLE_CONTACT: Name = Name::new("scope.contact");
+pub use house_agents::{KIND_HOUSE_AGENTS, TABLE_HOUSE_AGENTS};
 
 /// One kind of row Scope keeps, as the Gate declares it to the Store. Scope cannot name the Store's
 /// `KindDecl`; each of these is `KindDecl::new(kind, table, Shape::Table)` with the travel said here.
@@ -301,6 +303,13 @@ pub fn kinds() -> Vec<ScopeKind> {
         kind: description::TABLE_DESCRIPTION,
         table: description::TABLE_DESCRIPTION,
         stays_on_one_machine: Some("each machine reads the description from the signed making"),
+    });
+    kinds.push(ScopeKind {
+        kind: house_agents::KIND_HOUSE_AGENTS,
+        table: house_agents::TABLE_HOUSE_AGENTS,
+        stays_on_one_machine: Some(
+            "each machine projects the live admitted agents for the house room from its own fold",
+        ),
     });
     kinds
 }

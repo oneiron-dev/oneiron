@@ -195,6 +195,25 @@ pub fn addition_in(act: &ActParts) -> Option<Id> {
     }
 }
 
+/// For a room remove/leave line or private-thread start, the `(room_id, subject)` pair so the Gate
+/// can hand in [`crate::acts::Mover::implicit_member`] when `subject` is an implicit house-room
+/// agent on `room_id`.
+pub fn implicit_member_in(act: &ActParts) -> Option<(Id, Id)> {
+    if act.kind == ACT_ROOM_LINE {
+        let line = core_rows::form::decode::<LineOfAct>(&act.payload).ok()?;
+        match line.line.what() {
+            ChangeWhat::Remove { who } | ChangeWhat::Leave { who } => Some((line.roster, *who)),
+            _ => None,
+        }
+    } else if act.kind == ACT_THREAD_STARTED {
+        let made: PrivateThread = core_rows::form::decode(&act.payload).ok()?;
+        let first = made.log().lines().next()?;
+        Some((made.room(), first.by()))
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -198,7 +198,9 @@ pub(crate) fn owner_grant_at(person: PersonId, part: &GrantPart, people: &People
 /// `#vault-authority`), while every narrowing and every lowered maximum does, known or not
 /// ("revocations project onto concurrent history", the same anchor; GR-3).
 pub(crate) fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
-    let e = part.grants.get(id)?;
+    let Some(e) = part.grants.get(id) else {
+        return at.is_none().then(|| part.house_room_grants.get(id)).flatten().map(Cow::Borrowed);
+    };
     if let Some(act) = at.and_then(|a| a.act) {
         // Card T2: the Grant as it stood for this act, with every narrowing that had not seen it.
         if !stands_for(part, id, &act) {

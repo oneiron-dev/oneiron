@@ -711,6 +711,134 @@ fn the_first_commit_makes_the_first_person_owner_and_one_machine_reads_its_rows(
     assert_eq!(again.unwrap_err().word, words::FIRST_GRANTS_TWICE);
 }
 
+#[test]
+fn house_room_sync_grants_talk_powers_deduplicates_and_does_not_shadow_member_role() {
+    let mut v = Vault::new(&["owner"]);
+    let agent = PersonId::of(&[b"agent"]);
+    v.people.admit(agent, core_people::PersonKind::Agent);
+    let root = Place::whole_world(world());
+    let child = Place {
+        relationship: Axis::One(id("child-work")),
+        ..root
+    };
+    let room = id("house-room");
+    v.part.sync_house_room_grants(Some((room, root)), &[agent]);
+
+    // Exactly one standing role-free Talk Grant at At(root).
+    let holder = Holder::person(agent);
+    let standing = v.part.standing_of(&holder);
+    assert_eq!(standing.len(), 1);
+    assert_eq!(standing[0].role, None);
+    assert_eq!(standing[0].reach, Reach::At(root));
+    let expected: BTreeSet<Name> = [fold::HOUSE_ROOM_TALK_READ, fold::HOUSE_ROOM_TALK_POST]
+        .into_iter()
+        .collect();
+    assert_eq!(standing[0].powers, expected);
+    assert!(v.part.is_house_room_grant(&standing[0].id));
+    assert!(
+        judge(
+            &holder,
+            &fold::HOUSE_ROOM_TALK_READ,
+            &Reach::At(root),
+            &v.part,
+            &v.table,
+            &v.people,
+            &no_chain(),
+            Moment(10),
+        )
+        .is_yes()
+    );
+    assert!(
+        judge(
+            &holder,
+            &fold::HOUSE_ROOM_TALK_POST,
+            &Reach::At(root),
+            &v.part,
+            &v.table,
+            &v.people,
+            &no_chain(),
+            Moment(10),
+        )
+        .is_yes()
+    );
+    assert!(
+        !judge(
+            &holder,
+            &powers::READ,
+            &Reach::At(root),
+            &v.part,
+            &v.table,
+            &v.people,
+            &no_chain(),
+            Moment(10),
+        )
+        .is_yes()
+    );
+
+    // An explicit role Grant at a child place is returned ahead of the house-room Grant,
+    // so Check-in evaluates the child place under the role rather than role=None.
+    let act_child = v.give_act(
+        "owner",
+        holder,
+        Some(roles::MEMBER),
+        &[],
+        Reach::At(child),
+        GrantKind::Ordinary,
+    );
+    v.fold(&act_child).unwrap();
+    let child_gid = GrantId::of(&[&act_child.id().0.to_stored()]);
+    v.part.sync_house_room_grants(Some((room, root)), &[agent]);
+    let role_table_with_talk = {
+        let mut presets = BTreeMap::new();
+        presets.insert(
+            roles::MEMBER,
+            [fold::HOUSE_ROOM_TALK_POST].into_iter().collect(),
+        );
+        with_presets(default_role_table(), &presets)
+    };
+    let verdict = judge(
+        &holder,
+        &fold::HOUSE_ROOM_TALK_POST,
+        &Reach::At(child),
+        &v.part,
+        &role_table_with_talk,
+        &v.people,
+        &no_chain(),
+        Moment(12),
+    )
+    .into_result()
+    .expect("allowed at child");
+    assert_eq!(verdict.under[0].basis, Basis::Grant(child_gid));
+
+    // When an explicit role-free Grant covers both Talk powers at At(root), no duplicate is added.
+    let act_root = v.give_act(
+        "owner",
+        holder,
+        None,
+        &[fold::HOUSE_ROOM_TALK_READ, fold::HOUSE_ROOM_TALK_POST],
+        Reach::At(root),
+        GrantKind::Ordinary,
+    );
+    v.fold(&act_root).unwrap();
+    v.part.sync_house_room_grants(Some((room, root)), &[agent]);
+    let root_standing: Vec<_> = v
+        .part
+        .standing_of(&holder)
+        .into_iter()
+        .filter(|g| g.reach == Reach::At(root))
+        .collect();
+    assert_eq!(root_standing.len(), 1);
+    assert!(!v.part.is_house_room_grant(&root_standing[0].id));
+
+    // Removing the agent from members clears any derived house-room Grant immediately.
+    let other = PersonId::of(&[b"other-agent"]);
+    v.people.admit(other, core_people::PersonKind::Agent);
+    v.part.sync_house_room_grants(Some((room, root)), &[other]);
+    assert_eq!(v.part.standing_of(&Holder::person(other)).len(), 1);
+    v.part.sync_house_room_grants(Some((room, root)), &[]);
+    assert!(v.part.standing_of(&Holder::person(other)).is_empty());
+}
+
 #[path = "tests_for_another.rs"]
 mod tests_for_another;
 #[path = "tests_give_ends.rs"]

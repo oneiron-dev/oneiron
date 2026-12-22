@@ -780,14 +780,14 @@ assert _spaced_meta.model == "Model With Spaces (v2)"
 assert _spaced_meta.table == table_json_2
 
 # Verify orch_clean can read and speak in house room, is refused member access to atelier's child company,
-# and atelier was NOT added to house_room automatically.
+# and atelier is automatically on the house room's roster as an admitted agent.
 assert len(seat_call(orch_clean_key, "talk.read.room", {"room": HOUSE_ROOM, "after": None, "rows": None}, place=ROOT_PLACE)["turns"]) >= 1
 post_turn(orch_clean_key, ROOT_PLACE, HOUSE_ROOM, "Orchestrator reporting from the root house room.", confirm_if_held=True)
 rc_deny, _, _ = seat_call(orch_clean_key, "notes.list", {}, place=rec1_after.place, expect_done=False)
 assert rc_deny != 0, "root orchestrator must NOT hold a member Grant over child companies"
 house_roster = owner_call("scope.read_roster", {"of": HOUSE_ROOM, "within": {"from": None, "until": None}, "labels": False}, place=ROOT_PLACE)
 house_in = {m["who"] for m in house_roster["members"] if m["in_now"]}
-assert orch_clean in house_in and atelier not in house_in, "other leads join the house only when named by Owner"
+assert orch_clean in house_in and atelier in house_in, "every admitted agent is automatically on the house room roster"
 print("passed: case 2 --root clean Orchestrator lands directly at root, kit reads back root place/room, no child company")
 
 
@@ -873,12 +873,12 @@ house_turns_after_3 = len(
 )
 assert house_turns_after_3 == house_turns_before_3, "private turns must not land in the public house feed"
 
-# Former audience preserved in work_room; helper NOT in house_room; orch_priv has NO member Grant over atelier!
+# Former audience preserved in work_room; helper is automatically in house_room; orch_priv has NO member Grant over atelier!
 work_roster_3 = owner_call("scope.read_roster", {"of": rec3_after.work_room, "within": {"from": None, "until": None}, "labels": False}, place=rec3_after.work_place)
 work_in_3 = {m["who"] for m in work_roster_3["members"] if m["in_now"]}
 assert work_in_3 == {OWNER, orch_priv, helper}
 house_roster_3 = owner_call("scope.read_roster", {"of": HOUSE_ROOM, "within": {"from": None, "until": None}, "labels": False}, place=ROOT_PLACE)
-assert helper not in {m["who"] for m in house_roster_3["members"] if m["in_now"]}
+assert helper in {m["who"] for m in house_roster_3["members"] if m["in_now"]}
 rc_deny_3, _, _ = seat_call(orch_priv_key, "notes.list", {}, place=rec1_after.place, expect_done=False)
 assert rc_deny_3 != 0, "orch_priv must NOT get a member Grant over child companies"
 # orch_priv CAN read/write its private slice and read/post in house_room!

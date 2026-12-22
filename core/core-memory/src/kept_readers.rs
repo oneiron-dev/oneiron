@@ -34,7 +34,7 @@ use core_rows::scope::{Moment, Place, Sight};
 use core_rows::store::{Row, RowKey, View};
 use core_scope::room::RoomRoster;
 use core_scope::thread::PrivateThread;
-use core_scope::{ScopeValue, TABLE_ROOM, TABLE_THREAD};
+use core_scope::{ScopeValue, TABLE_HOUSE_AGENTS, TABLE_ROOM, TABLE_THREAD};
 use std::cell::OnceCell;
 
 /// One folded room or private-thread roster for a single reader.
@@ -58,11 +58,12 @@ pub struct Rosters<'v> {
 /// The bytes of roster bodies [`kept_sights`] keeps on one thread before it lets them go.
 pub const SIGHTS_KEPT_BYTES: usize = 16 << 20;
 
-/// The windows a roster body gives a reader, by the kind of roster (0 a room, 1 a private thread), the reader and the
+/// The windows a roster body gives a reader, by the kind of roster (0 a room, 1 a private thread,
+/// 2 a room where the reader is projected as an implicit house-room agent), the reader and the
 /// body's exact bytes.
 #[derive(Default)]
 struct KeptSights {
-    by_kind: [std::collections::HashMap<Id, std::collections::HashMap<Vec<u8>, Vec<Sight>>>; 2],
+    by_kind: [std::collections::HashMap<Id, std::collections::HashMap<Vec<u8>, Vec<Sight>>>; 3],
     bytes: usize,
 }
 
@@ -117,11 +118,11 @@ impl<'v> Rosters<'v> {
             // The fold is a function of those two tables and the reader alone, so it is kept beside the store by the
             // reader (`View::kept_from`) until either table changes; a view that keeps nothing folds as before.
             let what = [
-                b"memory.kept_readers.folded.v2/".as_slice(),
+                b"memory.kept_readers.folded.v3/".as_slice(),
                 &self.reader.to_stored(),
             ]
             .concat();
-            let tables = [TABLE_ROOM, TABLE_THREAD];
+            let tables = [TABLE_ROOM, TABLE_THREAD, TABLE_HOUSE_AGENTS];
             if let Some(kept) = self
                 .view
                 .kept_from(&what, &tables)
@@ -130,14 +131,19 @@ impl<'v> Rosters<'v> {
                 return kept;
             }
             let rooms = self.view.scan(&TABLE_ROOM, b"").into_iter().map(|(k, r)| {
-                let sights = kept_sights(0, &self.reader, &r.body, || {
+                let room_id = Id::from_stored(&k);
+                let implicit = room_id.is_some_and(|id| {
+                    core_scope::house_agents::contains(self.view, id, &self.reader)
+                });
+                let kind = if implicit { 2 } else { 0 };
+                let sights = kept_sights(kind, &self.reader, &r.body, || {
                     RoomRoster::from_bytes(&r.body)
-                        .map(|room| room.sights_of(&self.reader))
+                        .map(|room| room.sights_of_with_implicit(&self.reader, implicit))
                         .unwrap_or_default()
                 });
                 FoldedRoster {
                     thread: false,
-                    id: Id::from_stored(&k),
+                    id: room_id,
                     place: r.place,
                     sights,
                 }

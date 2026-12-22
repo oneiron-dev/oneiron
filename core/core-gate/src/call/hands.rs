@@ -894,6 +894,8 @@ pub(super) fn run(
         Step::Accept => {
             // TRIAL[gate-j1-15]: step 3, 1.6 row "accept" names "the invited person" as the one who accepts, and People's `prove` proves only a person who is in (`Presented` has no form for an invitee, the invitation names no key and holds no secret); built: the accept is the act of whoever holds `people.accept` (an Owner), for the person the invitation names.
             let a: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
+            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
+                .map(|(inv, _)| inv.kind);
             let accepted = core_people::invitation::accept(
                 &view,
                 &a.invitation,
@@ -931,9 +933,16 @@ pub(super) fn run(
                 }
                 None => Vec::new(),
             };
+            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
+                let mut people = read.folded.people.clone();
+                people.admit(accepted.person, core_people::PersonKind::Agent);
+                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
+            } else {
+                Batch::new()
+            };
             let mut out = plain(
                 part_b::output(&accepted.person),
-                accepted.batch.and(ends),
+                accepted.batch.and(ends).and(house),
                 &view,
             );
             out.acts = admission;
@@ -954,6 +963,8 @@ pub(super) fn run(
                 &view, &proved, a.secret,
             )?);
             let signed = sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop();
+            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
+                .map(|(inv, _)| inv.kind);
             let accepted = core_people::invitee::accept_by_account(
                 &view,
                 &proved,
@@ -963,9 +974,16 @@ pub(super) fn run(
                 cx.place,
             )?;
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
+            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
+                let mut people = read.folded.people.clone();
+                people.admit(accepted.person, core_people::PersonKind::Agent);
+                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
+            } else {
+                Batch::new()
+            };
             let mut out = plain(
                 part_b::output(&accepted.person),
-                accepted.batch.and(ends),
+                accepted.batch.and(ends).and(house),
                 &view,
             );
             out.acts = accepted.admission.into_iter().collect();
@@ -982,6 +1000,8 @@ pub(super) fn run(
             let people::AcceptWith::Key { signed, .. } = a.with else {
                 return Err(accept_proof_differs());
             };
+            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
+                .map(|(inv, _)| inv.kind);
             let accepted = core_people::invitee::accept_by_invitee(
                 &view,
                 &proved,
@@ -991,9 +1011,16 @@ pub(super) fn run(
                 cx.place,
             )?;
             let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
+            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
+                let mut people = read.folded.people.clone();
+                people.admit(accepted.person, core_people::PersonKind::Agent);
+                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
+            } else {
+                Batch::new()
+            };
             let mut out = plain(
                 part_b::output(&accepted.person),
-                accepted.batch.and(ends),
+                accepted.batch.and(ends).and(house),
                 &view,
             );
             // Appended as it is: the invitee's own device signed it.

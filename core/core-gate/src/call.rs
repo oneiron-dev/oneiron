@@ -5232,6 +5232,7 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
         Name::new("grant"),
         Name::new("setting"),
         Name::new("machine"),
+        Name::new("scope"),
         core_rows::memory::TABLE_ENTITY,
     ];
     if !gate.folded.rooted && parts.iter().any(changed) {
@@ -6536,10 +6537,18 @@ mod relay {
         if *roster.place() != place {
             return Err(denied());
         }
-        if !members
-            .iter()
-            .all(|member| roster.state_of(member) == RoomState::In)
-        {
+        if !members.iter().all(|member| {
+            let pid = core_people::PersonId(*member);
+            read.folded.people.is_in(&pid)
+                && roster.state_of_with_implicit(
+                    member,
+                    core_gate_read::folded::is_house_room_agent(
+                        roster.place(),
+                        *member,
+                        &read.folded.people,
+                    ),
+                ) == RoomState::In
+        }) {
             return Err(denied());
         }
         Ok((key, row.version()))

@@ -37,6 +37,40 @@ use std::sync::OnceLock;
 /// A store that holds a vault id is folded from its log, never from its rows (VA-12).
 pub const ROOTED_STORE: Name = Name::new("gate.rooted_store");
 
+/// The vault's default place, where the house room stands (`core_vault::log::log_place`).
+pub fn house_room_place() -> core_rows::scope::Place {
+    core_vault::log::log_place()
+}
+
+/// True when `place` is the vault's default place and `who` is currently a live admitted agent.
+pub fn is_house_room_agent(
+    place: &core_rows::scope::Place,
+    who: Id,
+    people: &core_people::PeoplePart,
+) -> bool {
+    let p = PersonId(who);
+    *place == house_room_place()
+        && people.is_in(&p)
+        && people.kind(&p) == Some(core_people::PersonKind::Agent)
+}
+
+/// All currently-admitted agents of `people` when `place` is the vault's default place; empty for
+/// every other place.
+pub fn house_room_agents(
+    place: &core_rows::scope::Place,
+    people: &core_people::PeoplePart,
+) -> Vec<Id> {
+    if *place != house_room_place() {
+        return Vec::new();
+    }
+    people
+        .everyone_in()
+        .into_iter()
+        .filter(|p| people.kind(p) == Some(core_people::PersonKind::Agent))
+        .map(|p| p.0)
+        .collect()
+}
+
 /// The folded state: each notion's own part. With a root it is made from the authority log
 /// through the fold step; with no root (start C) from the rows of this one machine. Each notion
 /// is handed the same value either way.
@@ -252,7 +286,29 @@ impl Folded {
         f.refresh_role_table(view, &cx.tables.keys);
         crate::fold::old_powers::sync_folded_grant_translations(&mut f, view, cx.tables, true);
         f.refresh_owners();
+        f.sync_house_room_grants();
         Ok(f)
+    }
+
+    /// Recomputes derived standing role-free Talk Grants at the vault's default place for every
+    /// live admitted agent currently on the house room's roster.
+    pub fn sync_house_room_grants(&mut self) {
+        let place = house_room_place();
+        let Some(room) = self.scope.rooms.values().find(|r| *r.place() == place) else {
+            self.grant.sync_house_room_grants(None, &[]);
+            return;
+        };
+        let members: Vec<PersonId> = self
+            .people
+            .everyone_in()
+            .into_iter()
+            .filter(|p| {
+                self.people.kind(p) == Some(core_people::PersonKind::Agent)
+                    && room.state_of_with_implicit(&p.0, true) == core_scope::room::RoomState::In
+            })
+            .collect();
+        self.grant
+            .sync_house_room_grants(Some((room.room(), place)), &members);
     }
 
     /// Card T26 (MA-6): start C with the one machine named by its signing key (the public half of the
