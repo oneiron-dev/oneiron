@@ -5,7 +5,7 @@
 use super::lookup::{mentions_of, provisional_row, tag_read};
 use super::{ResolveBody, TURNS_CEILING, confirmed, done, done_as, entity_key, link_of, links_where, shows, writer};
 use crate::forms::{Binding, Choice, Link, LinkState, Need, NeedArgs, NeedOutput, Provisional, ReadArgs, ReadOutput, RecheckOutput, Rung, SettleArgs, SettleOutput, UnsettleArgs, UnsettleOutput};
-use crate::rungs::{self, same_name};
+use crate::rungs;
 use crate::{keys, kinds, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{EntityBody, EntityId, NewEntity, Source, WriterClass};
@@ -72,12 +72,23 @@ impl ResolveBody {
                     let mentions = mentions_of(&turn, &observation);
                     // The stored links first: the rungs run only when a mention has no link this reader is shown.
                     let stored: Vec<Option<Link>> = mentions.iter().map(|mention| link_of(view, mention).filter(|(row, _)| row.place.is_inside(&cx.place)).map(|(_, link)| link)).collect();
-                    let decided = if stored.iter().all(Option::is_some) {
+                    let linked: Vec<bool> = stored.iter().map(Option::is_some).collect();
+                    let decided = if linked.iter().all(|linked| *linked) {
                         Vec::new()
                     } else {
                         // A provisional row is its observation's place's own: the turn's place, where the reader is shown it.
                         let place = core.memory().read_row(view, &turn).map_or(cx.place, |row| row.place);
-                        self.decide_turn(view, core, place, &turn, &observation, &labels, &by_name, None)
+                        self.decide_turn(
+                            view,
+                            core,
+                            place,
+                            &turn,
+                            &observation,
+                            &labels,
+                            &linked,
+                            &by_name,
+                            None,
+                        )
                     };
                     for (index, (mention, stored)) in mentions.into_iter().zip(stored).enumerate() {
                         match stored {
@@ -234,10 +245,16 @@ impl ResolveBody {
             };
             if let Some((place, provisional)) = named_on_its_row {
                 batch = batch.and(self.put_provisional(cx, view, core, place, &Provisional { someone: None, ..provisional.clone() })?);
-                // The key finds an entity by itself when its kind and its own label are the row's: a link to it is
-                // the key's, not this row's, and stays. Any other entity (one this pack put, or a person confirmed
-                // under another label) is found through the row alone.
-                let by_its_own_label = core.memory().read_row(view, &entity_key(entity)).is_some_and(|found| found.kind.as_str() == provisional.kind && found.read::<EntityBody>().is_some_and(|body| same_name(&body.label, &provisional.name)));
+                // The key finds an entity by itself when its kind is the row's and one of its own names (its label
+                // or an alias) is the row's: a link to it is the key's, not this row's, and stays. Any other entity
+                // (one this pack put, or a person confirmed under a name not their own) is found through the row
+                // alone.
+                let by_its_own_name = core
+                    .memory()
+                    .read_row(view, &entity_key(entity))
+                    .filter(|found| found.kind.as_str() == provisional.kind)
+                    .and_then(|found| found.read::<EntityBody>())
+                    .is_some_and(|body| rungs::is_called(&body, &provisional.name));
                 let back_to = Binding::Provisional(provisional.id);
                 let mut turns_read = 0;
                 for (other_row, other) in links_where(view, &cx.place, |other| other.mention != link.mention && other.binding == link.binding) {
@@ -249,7 +266,7 @@ impl ResolveBody {
                     // is bound to no row it may not be of, and its observation heard again decides it.
                     let back = if other.before.as_ref().is_some_and(|before| before.binding == back_to) {
                         rungs::unsettled(&other, cx.at)
-                    } else if by_its_own_label || !rungs::could_be_through_the_row(&other) {
+                    } else if by_its_own_name || !rungs::could_be_through_the_row(&other) {
                         None
                     } else if turns_read == TAKE_BACK_TURNS_CEILING {
                         Some(Link { state: LinkState::Unsure, at: cx.at, ..other })

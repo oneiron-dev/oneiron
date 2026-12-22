@@ -14,6 +14,7 @@ use core_pack_api::rows::store::{Batch, Indexed, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PlaceFrom, Undo, VerbDecl, Version, read_input};
 use pack_entity_resolution::tag_forms::{Freshness, Observation, ReadArgs, ReadOutput, TurnObserved};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const PACK: Name = Name::new("tag");
 pub const OBSERVATION: Name = Name::new("tag.observation");
@@ -76,10 +77,17 @@ pub fn declaration() -> Declaration {
     d
 }
 
-pub struct TagStandIn(Declaration);
+/// The stand-in and the label map its `tag.read` answers: a label -> the kind of thing it names.
+pub struct TagStandIn(Declaration, BTreeMap<String, String>);
 
 pub fn body() -> TagStandIn {
-    TagStandIn(declaration())
+    body_naming(&[("person", PERSON), ("place", PLACE)])
+}
+
+/// The stand-in with another label map in force, as an Owner's `tag.labels` may name any kind.
+pub fn body_naming(labels: &[(&str, Name)]) -> TagStandIn {
+    let named = |(label, kind): &(&str, Name)| (label.to_string(), kind.as_str().to_string());
+    TagStandIn(declaration(), labels.iter().map(named).collect())
 }
 
 fn writer(cx: &ActContext) -> WriteContext {
@@ -134,7 +142,7 @@ impl CompiledBody for TagStandIn {
             }
             // The label map: label -> the kind of thing it names (here the name of an entity kind); no other label
             // names an entity (a pronoun's label stays out).
-            let labels = [("person".to_string(), PERSON.as_str().to_string()), ("place".to_string(), PLACE.as_str().to_string())].into_iter().collect();
+            let labels = self.1.clone();
             done(&ReadOutput { turns, labels, relations: Default::default() }, Batch::new())
         } else if name == &PUT_TURN || name == &PUT_TURN_BY {
             let (text, author) = if name == &PUT_TURN {

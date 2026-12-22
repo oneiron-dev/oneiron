@@ -5,7 +5,7 @@
 
 use crate::forms::{Binding, Choice, Earlier, Link, LinkState, Rung};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::memory::{EntityBody, EntityId};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes of the role words file this code reads (a ceiling in code; the file is the pack's own).
@@ -285,6 +285,22 @@ pub fn same_name(a: &str, b: &str) -> bool {
     normal_form(a) == normal_form(b)
 }
 
+/// Every name an entity goes by, each an exact key: its label, then its aliases, which are the values of its fields
+/// `alias.<decimal ordinal>` (a former name is one). A field that merely begins so holds no name.
+pub fn names_of(body: &EntityBody) -> impl Iterator<Item = &str> {
+    let is_alias = |field: &str| {
+        let ordinal = field.strip_prefix("alias.").unwrap_or_default();
+        !ordinal.is_empty() && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let aliases = body.fields.iter().filter(move |(field, _)| is_alias(field));
+    std::iter::once(body.label.as_str()).chain(aliases.map(|(_, name)| name.as_str()))
+}
+
+/// Whether the key finds an entity by a name: one of its own names is that name.
+pub fn is_called(body: &EntityBody, name: &str) -> bool {
+    names_of(body).any(|own| same_name(own, name))
+}
+
 /// One mention's decision: its binding, the rung, how sure. `None`: the mention names nothing to link.
 pub type Decision = Option<(Binding, Rung, f32)>;
 
@@ -316,6 +332,20 @@ pub fn inherited_from(antecedents: Vec<Option<u32>>, context: &[(u32, Option<Bin
         }
     }
     slots
+}
+
+/// The mentions whose names are to be looked up: those with no stored link (`linked`), and each earlier mention of
+/// the turn that one of them takes its link from.
+pub fn owed(inherit: &[Option<Inherit>], linked: &[bool]) -> Vec<bool> {
+    let has_no_link = |at| linked.get(at) != Some(&true);
+    let mut owed: Vec<bool> = (0..inherit.len()).map(has_no_link).collect();
+    // An antecedent is always an earlier mention, so going from the last to the first marks a whole chain of them.
+    for at in (0..inherit.len()).rev() {
+        if let (true, Some(Inherit::InTurn(from))) = (owed[at], &inherit[at]) {
+            owed[*from] = true;
+        }
+    }
+    owed
 }
 
 /// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338): no link to take and no name:

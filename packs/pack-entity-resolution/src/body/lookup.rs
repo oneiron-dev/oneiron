@@ -39,9 +39,10 @@ pub(super) struct Mint<'a> {
     at: Moment,
 }
 
-/// The entities of a kind by the normal form of their label, read ONCE for an act (when the search for a name of
-/// that kind comes back full) and kept for every later mention of the act, as `made` is kept. At most
-/// `ROWS_CEILING` entities of a kind are read: an entity past that number is not found by its name (NOTES.md, open).
+/// The entities of a kind by the normal form of each of their names (`rungs::names_of`), read ONCE for an act (when
+/// it first looks up a name of that kind) and kept for every later mention of the act, as `made` is kept. At most
+/// `ROWS_CEILING` entities of a kind are read: one past that number is found by the word search or not at all
+/// (NOTES.md, open).
 #[derive(Default)]
 pub(super) struct ByName(RefCell<BTreeMap<String, BTreeMap<String, Vec<EntityId>>>>);
 
@@ -52,7 +53,9 @@ impl ByName {
             let mut names: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
             for seen in core.memory().read_rows(view, &TABLE_ENTITY, &Filter { kinds: vec![kind.clone()], ..Filter::default() }, ROWS_CEILING) {
                 if let (Some(body), Some(id)) = (seen.row.read::<EntityBody>(), seen.key.key.get(..33).and_then(Id::from_stored)) {
-                    names.entry(rungs::normal_form(&body.label)).or_default().push(EntityId(id));
+                    for own in rungs::names_of(&body) {
+                        names.entry(rungs::normal_form(own)).or_default().push(EntityId(id));
+                    }
                 }
             }
             names
@@ -81,7 +84,17 @@ impl ResolveBody {
             // The job acts at the vault's level. A provisional row is its observation's place's own; the key searches
             // every entity this act is shown, and `resolve.read` cuts a link to what its reader reads.
             let mint = Mint { made: &mut made, confirmed: &mut confirmed, observation: &change.key, at: cx.at };
-            let decisions = self.decide_turn(view, core, observed.place, &turn, &observation, &labels, &by_name, Some(mint));
+            let decisions = self.decide_turn(
+                view,
+                core,
+                observed.place,
+                &turn,
+                &observation,
+                &labels,
+                &[],
+                &by_name,
+                Some(mint),
+            );
             for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
                 let Some((binding, rung, confidence)) = decision else { continue };
                 let stored = link_of(view, &mention).map(|(_, link)| link);
@@ -130,8 +143,24 @@ impl ResolveBody {
     /// The decision for every mention of an observation, IN ITS ORDER. With `mint` (the entry that hears) a name
     /// nothing names makes its provisional row, which the next mention of that name finds. Without it (a read) the
     /// mention is `Candidates([])` by the rung `Minted`: what a reader is served where nothing matched.
+    ///
+    /// `linked` says of each mention whether its stored link is what the caller answers (none for the entry that
+    /// hears): its name is then not looked up, unless a mention with no link takes its link from it (`rungs::owed`).
+    /// A lookup is given every entity row, and the Gate records the Owner as a reader of each one held by another
+    /// (`memory.owner_access`): a read of a turn already linked must not do that for an answer it does not use.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn decide_turn(&self, view: &dyn View, core: &dyn CoreCalls, place: Place, turn: &RowKey, observation: &Observation, labels: &BTreeMap<String, String>, by_name: &ByName, mut mint: Option<Mint<'_>>) -> Vec<Decision> {
+    pub(super) fn decide_turn(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        place: Place,
+        turn: &RowKey,
+        observation: &Observation,
+        labels: &BTreeMap<String, String>,
+        linked: &[bool],
+        by_name: &ByName,
+        mut mint: Option<Mint<'_>>,
+    ) -> Vec<Decision> {
         let texts = message_texts(view, core, &observation.messages);
         let context: Vec<(u32, Option<Binding>)> = observation
             .context_links
@@ -150,7 +179,12 @@ impl ResolveBody {
         let names: Vec<Option<Named<'_>>> = observation
             .mentions
             .iter()
-            .map(|m| labels.get(&m.label).and_then(|kind| mention_text(&texts, m.message, m.start, m.end).map(|name| Named { name, kind, label: &m.label })))
+            .zip(rungs::owed(&inherit, linked))
+            .map(|(m, owed)| {
+                let kind = labels.get(&m.label).filter(|_| owed)?;
+                let name = mention_text(&texts, m.message, m.start, m.end)?;
+                Some(Named { name, kind, label: &m.label })
+            })
             .collect();
         let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
         let possessor = author_of(view, core, turn);
@@ -277,25 +311,27 @@ pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Resu
 }
 
 
-/// The key's real entities for a name: what the core's search finds by the name's words, kept to entities OF THE
-/// KIND the label map names whose label is that name (old `T/provisional.rs` line 141: the lookups are by kind; a
-/// person's mention is not known by a place's or a message's label). Need G11: the core's read by a field's exact
-/// value, with archived rows, is not built; the word search stands for the key until it is, and an archived entity
-/// is not found.
+/// The key's real entities for a name: the entities OF THE KIND the label map names that go by that name, by their
+/// label or an alias (`rungs::is_called`; old `T/provisional.rs` line 141: the lookups are by kind; a person's
+/// mention is not known by a place's or a message's label). Need G11: the core's read by a field's exact value, with
+/// archived rows, is not built; the word search and the read of the kind's entities, joined, stand for the key until
+/// it is, and an archived entity is not found.
 fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>, by_name: &ByName) -> Vec<EntityId> {
     let query = Query { words: Some(named.name.to_string()), tables: vec![TABLE_ENTITY], limit: SEARCH_CEILING, ..Query::default() };
     let hits = core.memory().plain_search(view, &query);
-    // The search takes no kind, so its cut comes BEFORE the filter by kind: a search that came back full may have
-    // lost the name's entity among turns and messages that say the name. Then the entities of the kind are read,
-    // once for the act, and their labels compared (until need G11 gives the read by a field's exact value).
-    let mut found: Vec<EntityId> = match (hits.len() >= SEARCH_CEILING, Name::parse(named.kind)) {
-        (true, Ok(kind)) => by_name.named(view, core, kind, named.name),
-        _ => hits
-            .into_iter()
-            .filter(|found| found.row.kind.as_str() == named.kind && found.row.read::<EntityBody>().is_some_and(|body| same_name(&body.label, named.name)))
-            .filter_map(|found| Id::from_stored(found.hit.row.key.get(..33)?).map(EntityId))
-            .collect(),
-    };
+    let mut found: Vec<EntityId> = hits
+        .into_iter()
+        .filter(|found| found.row.kind.as_str() == named.kind && found.row.read::<EntityBody>().is_some_and(|body| rungs::is_called(&body, named.name)))
+        .filter_map(|found| Id::from_stored(found.hit.row.key.get(..33)?).map(EntityId))
+        .collect();
+    // The search alone may miss an entity of the name. It takes no kind, so its cut comes BEFORE the filter by kind:
+    // one that came back full may have lost the entity among turns and messages that say the name. And the word
+    // index does not hold every entity: a kind may declare no words, and a row back from the archive is indexed at a
+    // later tick. One the search does find must not pass for the only one, so the entities of the kind are always
+    // read too, once for the act (until need G11 gives the read by a field's exact value).
+    if let Ok(kind) = Name::parse(named.kind) {
+        found.extend(by_name.named(view, core, kind, named.name));
+    }
     found.retain(|entity| super::entity_key(entity) != *turn);
     found.sort();
     found.dedup();

@@ -10,6 +10,27 @@
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
 
+## What the row `resolve-person-by-former-name` changed
+- AN ALIAS IS AN EXACT KEY (`rungs::names_of`, `rungs::is_called`). An entity goes by its label and by the values of
+  its fields `alias.<decimal ordinal>` (a former name), each compared as a label always was: case and runs of white
+  space set aside, no part of a name, no sound. Of whatever kind the label map names. The take-back of a confirm asks
+  the same question, so it leaves a link the key made by an alias. The tests are in `tests/former_person_name.rs`.
+- EVERY LOOKUP READS THE ENTITIES OF THE KIND (`lookup::keyed`), once for an act, and joins them to what the word
+  search finds; before, only when the search came back full. The index does not hold every entity: `people.person`
+  declares no words, and a row back from the archive is indexed at a later tick. One it does hold must not pass for
+  the only one of the name, or the mention is known where there are two candidates.
+- A READ LOOKS UP ONLY THE NAMES IT MUST (`rungs::owed`): those of mentions with no stored link, and of an earlier
+  mention one of them goes back to. Before, one mention that never gets a link (a date) had every name of its turn
+  looked up at each read, for answers the read then dropped.
+- THE COST, measured on the builders' machine. The core has no read by kind: `read_rows` is given the whole table of
+  entities and cuts to the kind after. A read that looks a name up took 8 to 10 ms before, and takes 26, 40 and 77 ms
+  with 250, 1,000 and 4,000 entities. And the Gate counts every row so given as served: an Owner's read that looks a
+  name up puts him down in `memory.owner_access` as a reader of every entity row that another person holds (a private
+  note), though nothing of it is answered. That is so only while a mention of the turn has no stored link, and never
+  in the entry that hears, whose act is given no such row. G11 ends both.
+- NOT PROVED BY A TEST: that the word search's own hits are kept by an alias too (the read of the kind finds all the
+  same, up to its 100,000 entities).
+
 ## What the third mend run changed (the reading after the second: 1 heavy line, 5 medium)
 - ONE TAKE-BACK GOES ONE STEP BACK (`rungs::settled`). A link that already holds a person's answer is itself what
   the next answer keeps as `before`; before this run the FIRST `before` was kept, so the take-back of a later answer
@@ -35,8 +56,8 @@
   then let the tagger read the turn again: the put of the link was refused `memory.not_shown` and the refusal
   stopped the whole heard stretch, at every replay. The mention is now passed over and the rest of the stretch is
   linked: `a_replay_of_a_turn_whose_link_went_with_an_erased_entity_does_not_refuse_the_entry_that_hears`.
-- THE ENTITIES OF A KIND ARE READ ONCE FOR AN ACT (`lookup::ByName`), when the search for a name comes back full,
-  and kept in a map by the normal form of their label.
+- THE ENTITIES OF A KIND ARE READ ONCE FOR AN ACT (`lookup::ByName`), at its first lookup of a name of the kind (until
+  the row above: when the search came back full), and kept in a map by the normal form of their names.
 - THE TAKE-BACK OF A CONFIRM READS AT MOST 256 TURNS (`verbs::TAKE_BACK_TURNS_CEILING`), and only of links that
   could be the row's by their own fields (`rungs::could_be_through_the_row`: not a person's answer; made by the key
   or taken from an antecedent). Past the ceiling a link is left unsure with its binding.
@@ -50,9 +71,9 @@
   "someone new" answer put is erased is the core's (ENTRES-N3, below under the erase).
 - THE TAKE-BACK OF A CONFIRM CLOSES THE SEND. `resolve.unsettle` clears the row and sets back to the provisional id
   every link that names the entity AND whose own mention gives this row's id (read from the link's own observation;
-  an observation not shown counts as this row's), unless the entity's own kind and label are the row's (then the key
-  finds it by itself). So a "Bobby" confirmed as a person of another label, taken back, leaves no later "Bobby"
-  settled, and a mention of the person's own label stays known.
+  an observation not shown counts as this row's), unless the entity is of the row's kind and goes by the row's name,
+  by its label or an alias (then the key finds it by itself). So a "Bobby" confirmed as a person who does not go by
+  it, taken back, leaves no later "Bobby" settled, and a mention of the person's own name stays known.
 - A LINK WITH NO CANDIDATE LEFT TAKES AN ANSWER: nothing found, a role phrase of a turn with no author, an entity
   that is gone, an "apart" of the only one. "Someone new" makes the provisional row from the mention's OWN
   observation (`row_anew`) and puts the entity; an entity of the label's kind may be chosen (`rungs::settled`,
@@ -70,8 +91,8 @@
   test keeps are held): no number of links refuses an act. `resolve.input_too_large` is left for a read of more
   than 4,096 turns.
 - THE KEY'S SEARCH: the core's query takes no kind (`Query` has words, vector, tables and a limit), so the cut at
-  256 hits comes before the filter by kind. When the search comes back full, the entities of the kind are read
-  (`read_rows` with `Filter.kinds`, at most 100,000) and their labels compared. G11 stays the need.
+  256 hits comes before the filter by kind. So the entities of the kind are read too (`read_rows` with
+  `Filter.kinds`, at most 100,000) and their names compared. G11 stays the need.
 - An answer of `tag.read` that does not decode refuses the act with `resolve.observation_unreadable`.
 - The candidates are sorted and deduplicated after the row's entity is added to the key's hits.
 
@@ -204,8 +225,8 @@ settled (above); the stored row is the core's to take.
     again; not built. The link's moment is not asked before the read (it would leave a send open where a row named
     the entity before the answer taken back), so every link of the person's own name the key made is still read,
     up to the ceiling.
-  - The search for a name that comes back full reads at most 100,000 entities of the kind: an entity past that
-    number is NOT found by its name, with no refusal (the mention then makes a provisional row). G11 ends it.
+  - A lookup reads at most 100,000 entities of the kind: one past that number is found where the word search has it,
+    and else NOT by its name, with no refusal (the mention then makes a provisional row). G11 ends it.
   - The entry that hears reads every link at the observation's place once in an act that makes a provisional row
     (for the carry of a confirm); a settle or a take-back that makes a row anew reads them once more.
   - A MENTION WHOSE LINK KEY AN ERASE TOOK HAS NO LINK ANY MORE (the erase of an entity its link named as a source
@@ -213,8 +234,7 @@ settled (above); the stored row is the core's to take.
     passes it over (above); `resolve.need` answers `NoLink` for it and a settle `resolve.no_such_mention`: nobody can
     answer for that mention again. It would take the core (ENTRES-N7), or a link key with a part that changes, which
     is a published key.
-  - NOT PROVED BY A TEST in this run: `ByName` (needs 256 hits of one name), the ceiling of the take-back (needs
-    more than 256 links).
+  - NOT PROVED BY A TEST in this run: the ceiling of the take-back (needs more than 256 links).
   - AN ARCHIVE OF A PERSON KEEPS THE STORED LINK AND THE PERSON'S ANSWER OVER A REPLAY
     (`an_archive_of_the_person_keeps_the_stored_link_and_the_persons_answer_over_a_replay_of_the_observation`), by
     two parts of which each alone is enough (run with each switched off, and with both): the entry that hears leaves
@@ -234,9 +254,7 @@ settled (above); the stored row is the core's to take.
 - A COST, bounded in the third mend run: the take-back of a settle that named an entity on a provisional row calls
   `tag.read` once for each OTHER link that names that entity and could be the row's, at most 256 times.
 - NOT PROVED BY A TEST (built, read, not run through a door): the second page of the links (a test needs 100,001
-  links); the read of the entities of a kind when the search comes back full (a test needs 256 indexed rows that
-  say one name); the refusal `resolve.observation_unreadable`
-  (a test needs a tagger that answers another form).
+  links); the refusal `resolve.observation_unreadable` (a test needs a tagger that answers another form).
 - NOT DONE: the take-back of "someone new" does not archive the entity it had put (need ENTRES-N5: an archive passes
   the Gate, but no call restores an archived row and a put at its key is refused, so the same answer could not be
   given again; tried in the second mend run and taken out; not built in the third either: the row would have to
