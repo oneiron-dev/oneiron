@@ -3,12 +3,13 @@
 
 mod base;
 mod gpu_order;
+mod receipt;
 mod take;
 
 use crate::declaration::declaration;
 use crate::forms::{
     ComputeAsk, ComputeKey, ComputeState, PartPin, PinDispatchArgs, PrepareArgs, Prepared,
-    RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, Score, StartArgs,
+    RunDetails, RunOutcome, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, Score, StartArgs,
     StartOutsideArgs, gpu,
 };
 use crate::pure::{self, CutRow};
@@ -440,10 +441,13 @@ impl TrainBody {
         Ok(())
     }
 
-    /// The batch that writes a run's row again at the place it stands, with the state given.
+    /// The batch that writes a run's row again at the place it stands, with the state given. Its receipt goes with
+    /// it: what a launch or a take added to `body` (`receipt::add_launch`, `receipt::add_take`), and what the row
+    /// itself proves of them.
     pub(crate) fn put_run(&self, row: &Row, run: Id, body: &RunRow) -> Batch {
+        let body = receipt::completed(row, body);
         let draft =
-            Draft::in_form(run_key(run), kinds::RUN, row.place, body).expect("a run row encodes");
+            Draft::in_form(run_key(run), kinds::RUN, row.place, &body).expect("a run row encodes");
         Batch::new().put(draft)
     }
 
@@ -599,13 +603,19 @@ impl TrainBody {
                 sources: side.groups.len() as u32,
             });
         }
-        let (training, held_out) = (pins[0].clone(), pins[1].clone());
+        let prepared = Prepared {
+            run,
+            training: pins[0].clone(),
+            held_out: pins[1].clone(),
+            exact_overlaps: cut.exact_overlaps,
+            left_out: cut.left_out.into_iter().collect(),
+        };
         let body = RunRow {
             seat: args.seat,
             started_by: cx.actor.id,
             made_at: cx.at,
-            training: training.clone(),
-            held_out: held_out.clone(),
+            training: prepared.training.clone(),
+            held_out: prepared.held_out.clone(),
             others_joined: cut.others_joined.clone(),
             runs_on: RunsOn::NotYet,
             base: None,
@@ -617,20 +627,11 @@ impl TrainBody {
             sets,
             probes: None,
             writes: Vec::new(),
+            receipt: Some(receipt::of_cut(cx, args.held_out_permille, &prepared)),
         };
         let draft =
             Draft::in_form(run_key(run), kinds::RUN, cx.place, &body).expect("a run row encodes");
-        let left_out = cut.left_out.into_iter().collect();
-        done(
-            &Prepared {
-                run,
-                training,
-                held_out,
-                exact_overlaps: cut.exact_overlaps,
-                left_out,
-            },
-            batch.put(draft),
-        )
+        done(&prepared, batch.put(draft))
     }
 
     /// The spec handed to the compute: the training part's hash, the base pin, the recipe and the pack's probes (their
@@ -702,6 +703,7 @@ impl TrainBody {
             key: args.run,
             workload: args.workload,
         };
+        receipt::add_pinned(cx, &mut body);
         self.outcome(args.run, &row, body)
     }
 
@@ -758,6 +760,7 @@ impl TrainBody {
         body.probes = args.probes;
         body.writes = args.writes;
         body.state = pin.state;
+        receipt::add_pinned(cx, body);
         Ok(Ok(()))
     }
 
@@ -905,6 +908,11 @@ impl TrainBody {
             Err(wait) => return Ok(wait),
         };
         body.state = RunState::Ordered { order: order.order };
+        let ordered = RunDetails {
+            order: Some(order.order),
+            ..RunDetails::default()
+        };
+        receipt::add_launch(&mut body, ordered);
         self.outcome(args.run, &row, body)
     }
 
@@ -1353,7 +1361,7 @@ impl TrainBody {
         )
     }
 
-    /// `train.read`: one run at the call's place, with its score.
+    /// `train.read`: one run at the call's place, with its score and the files of its result.
     fn read(
         &self,
         cx: &ActContext,
@@ -1365,7 +1373,14 @@ impl TrainBody {
         let score = view
             .get(&beside_run(run, b"score"))
             .and_then(|r| r.read_in_form::<Score>().ok());
-        done(&RunSeen { run, row, score }, Batch::new())
+        let files = receipt::files_beside(view, run);
+        let seen = RunSeen {
+            run,
+            row,
+            score,
+            files,
+        };
+        done(&seen, Batch::new())
     }
 
     /// `train.list`: every run at the call's place that the actor is shown.

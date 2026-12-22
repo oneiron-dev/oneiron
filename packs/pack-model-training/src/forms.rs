@@ -8,6 +8,10 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
 
+#[path = "run_details.rs"]
+mod run_details;
+pub use run_details::{RunDetails, RunReceipt};
+
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -271,22 +275,28 @@ pub struct RunRow {
     /// The records of the set's two parts (training, then held-out); a part an erase took is gone from Memory.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<Id>,
-    /// The pack's probes, pinned at the dispatch outside (in the spec as well). Always written (`None` too): the
-    /// row is stored by name, but `train.read` answers it inside `RunSeen` by position, where a skipped field
-    /// would shift `score`.
+    /// The pack's probes, pinned at the dispatch outside (in the spec as well). Always written (`None` too), as the
+    /// rows that stand were: a row is read back only as the bytes it would be written to.
     #[serde(default)]
     pub probes: Option<ProbePlan>,
     /// The files the recipe writes, by kind (old `CheckpointFileKind`): only these are admitted as the run's files.
     #[serde(default)]
     pub writes: Vec<(FileKind, String)>,
+    /// How the run came to be. `None`: the run was prepared before runs had a receipt; its row holds none, and is
+    /// written again as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<RunReceipt>,
 }
 
-/// `train.read`'s answer.
+/// `train.read`'s answer: the run's row with its receipt, and what stands beside the run, its score and its files.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "run_details::Answered", into = "run_details::Answered")]
 pub struct RunSeen {
     pub run: Id,
     pub row: RunRow,
     pub score: Option<Score>,
+    /// The files a take kept as the run's result, each by its pin, in path order.
+    pub files: Vec<FilePin>,
 }
 
 /// `train.list`'s answer: the runs the caller is shown at the call's place.

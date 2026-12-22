@@ -79,6 +79,7 @@ fn the_trainers_workload_names_its_outputs_and_the_base_and_never_the_held_out_p
         sets: vec![id(b"training record"), id(b"held-out record")],
         probes: None,
         writes: Vec::new(),
+        receipt: None,
     };
     let spec = crate::body::TrainBody::spec_of(&run, &base, "lora-small", None);
     let writes = vec![(crate::forms::FileKind::Weights, "adapter_model.safetensors".to_string()), (crate::forms::FileKind::AdapterConfig, "adapter_config.json".to_string())];
