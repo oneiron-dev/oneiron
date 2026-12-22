@@ -72,6 +72,8 @@
 use crate::Host;
 use crate::forms::unquoted;
 use crate::outside::Given;
+mod company_frame;
+
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::tick::TickBudget;
@@ -453,6 +455,10 @@ impl Host {
             "seal_row" if side == Side::Owners => self.door_seal_row(&params),
             "open_sealed_row" if side == Side::Owners => self.door_open_sealed_row(&params),
             "seal_row" | "open_sealed_row" => Err(not_the_owners_side("seal_row and open_sealed_row are taken on the Owner's side of the door alone")),
+            "project_frame" if side == Side::Owners => self.door_project_frame(request.params),
+            "project_frame" => Err(not_the_owners_side(
+                "project_frame is taken on the Owner's side of the door alone",
+            )),
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
             "answer_pairing" | "give" | "prove" => Err(not_the_owners_side("answer_pairing, give and prove are taken on the Owner's side of the door alone")),

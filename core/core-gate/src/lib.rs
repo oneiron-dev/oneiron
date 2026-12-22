@@ -87,6 +87,7 @@ pub mod open; // G6
 pub mod effect; // G7
 pub mod receive; // G7
 mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opened there
+pub mod company_frame;
 pub mod tick; // G7
 
 pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};

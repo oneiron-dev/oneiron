@@ -237,6 +237,11 @@ pub fn main_with_ports(
             Err(e) => bad(&format!("the row's key is no JSON: {e}")),
         },
         ["open"] => open_sealed(),
+        ["project-frame", request] => match serde_json::from_str::<Value>(request) {
+            Ok(Value::Object(map)) => through_door("project_frame", Value::Object(map)),
+            Ok(_) => bad("project-frame expects a JSON object"),
+            Err(e) => bad(&format!("project-frame is no JSON: {e}")),
+        },
         ["status"] => through_door("status", json!({})),
         ["form-schema", form] => through_door("form_schema", json!({"form": form})),
         ["stop"] => through_door("stop", json!({})),
@@ -327,6 +332,7 @@ impl Program {
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
         eprintln!("usage: {p} host update --offer <program file> --record <release record>");
+        eprintln!("usage: {p} project-frame <json>");
         ExitCode::from(2)
     }
 

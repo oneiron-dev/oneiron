@@ -11,7 +11,13 @@
 //! Project checks the signature and the seat. A revision names its signer, who must be the proved actor.
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
-use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
+use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
+use core_base::fingerprint::Id;
+use core_rows::scope::Place;
+use core_rows::store::{Batch, Draft, Expected, RowKey};
+use core_scope::roles::RoomRoles;
+use core_scope::room::RoomRoster;
+use core_scope::{Actor, ActorKind, KIND_ROOM_ROSTER, TABLE_ROOM};
 use core_checkin::classes;
 use core_decls::grant::powers;
 use core_grant::RoleTable;
@@ -87,7 +93,14 @@ fn start_decl() -> VerbDecl {
     // No tear-down verb is built, so a start cannot say how it is undone.
     VerbDecl {
         power: core_project::powers::START,
-        ..VerbDecl::write(START, F_START, F_STARTED, classes::REVERSIBLE_WORK, Undo::Unstated, &[EFFECT_SEATS])
+        ..VerbDecl::write(
+            START,
+            F_START,
+            F_STARTED,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[EFFECT_SEATS, super::scope::EFFECT_ROSTER],
+        )
     }
 }
 fn draft_revision_decl() -> VerbDecl {
@@ -177,9 +190,61 @@ fn dismiss(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     Ok(answer(&card, batch))
 }
 
+fn room_at(view: &dyn View, place: &Place) -> Option<Id> {
+    view.scan(&TABLE_ROOM, b"")
+        .into_iter()
+        .find_map(|(_, row)| {
+            RoomRoster::from_bytes(&row.body)
+                .ok()
+                .filter(|r| r.place() == place)
+                .map(|r| r.room())
+        })
+}
+
+fn home_room_creation(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    person: PersonId,
+    place: Place,
+    at: core_rows::scope::Moment,
+    expected_room: Id,
+) -> Result<(Batch, Vec<ActDraft>), Refusal> {
+    inside_act_place(cx, &place)?;
+    let maker = Actor { who: person.0, kind: ActorKind::Human };
+    let made = RoomRoster::make_at(place, RoomRoles::shipped(), &maker, at)?;
+    if made.roster.room() != expected_room {
+        return Err(Refusal::new(
+            core_project::words::BIRTH_NOT_CARD,
+            "the signed birth home room does not match Scope's room for this place",
+        ));
+    }
+    let standing = room_at(view, &place);
+    if let Some(other) = standing.filter(|room| *room != made.roster.room()) {
+        return Err(Refusal::new(
+            core_scope::words::PLACE_HAS_A_ROOM,
+            format!("the place already holds room {}; a place holds one room", other.to_hex()),
+        ));
+    }
+    if standing.is_some() {
+        return Ok((Batch::new(), Vec::new()));
+    }
+    if facts.folded.rooted {
+        let (kind, payload) = core_scope::acts::room_made(&made.roster, None);
+        Ok((Batch::new(), vec![ActDraft { kind, payload }]))
+    } else {
+        let key = RowKey::by_id(TABLE_ROOM, made.roster.room());
+        let batch = Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::new(key, KIND_ROOM_ROSTER, *made.roster.place(), made.roster.to_bytes()));
+        Ok((batch, Vec::new()))
+    }
+}
+
 /// Start: the card confirmed by the human it was shown to, as a holder of the power to start a
 /// project at every parent (Project's own judgement, with the role table the Gate's Setting holds).
-// TRIAL[verbs-a-25]: Project's notes have the Gate make the home room with Scope's `RoomRoster::make` in this commit, and Scope's say a home room is not kept there (its roster is Project's); neither it nor the project's Grants are written here.
+/// When the signed birth binds Scope's deterministic room id for the child place, the matching
+/// Scope room-made act is emitted in the same commit.
 fn start(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: StartInput = args(&start_decl(), cx, input)?;
     let (person, _) = person_of(cx, facts)?;
@@ -197,7 +262,29 @@ fn start(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
     let table = RoleTable::read_in_force(role_table.as_ref());
     let values = StartValues { grant: &facts.folded.grant, role_table: table.as_ref(), now: facts.times.authority };
     let confirmed = core_project::moves::confirm(view, a.card, &birth, &values, &handed(facts))?;
-    Ok(answer(&Started { project: confirmed.project, home_room: confirmed.home_room }, confirmed.batch))
+    let mut batch = confirmed.batch;
+    let mut acts = Vec::new();
+    if !batch.is_empty() {
+        let card = core_project::moves::card(view, a.card)
+            .ok_or_else(|| Refusal::new(core_project::words::CARD_MISSING, "no such card"))?;
+        if confirmed.home_room == core_project::moves::scope_home_room_of(&card, person) {
+            let (room_batch, room_acts) = home_room_creation(
+                cx,
+                view,
+                facts,
+                person,
+                birth.body.place,
+                card.at,
+                confirmed.home_room,
+            )?;
+            batch = batch.and(room_batch);
+            acts.extend(room_acts);
+        }
+    }
+    Ok(CoreAnswer {
+        acts,
+        ..answer(&Started { project: confirmed.project, home_room: confirmed.home_room }, batch)
+    })
 }
 
 /// The body of the next change, from the revision in force: the caller edits it, signs it on its

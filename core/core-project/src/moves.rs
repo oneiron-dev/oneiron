@@ -174,6 +174,37 @@ pub fn birth_of(card: &Card) -> Revision {
     }
 }
 
+/// Scope's real room id for a card's projected child place, made with shipped roles by `maker`
+/// at the card's moment (`card.at`).
+pub fn scope_home_room_of(card: &Card, maker: PersonId) -> Id {
+    let project = project_of_card(card.card);
+    let place = place_of(project, card.proposed.world);
+    core_scope::room::RoomRoster::id_of(
+        &place,
+        &core_scope::roles::RoomRoles::shipped(),
+        &maker.0,
+        card.at,
+    )
+}
+
+/// The birth revision a card's confirm signs with a chosen home room: either the legacy
+/// [`home_room_of`] or Scope's real room id from [`scope_home_room_of`].
+pub fn birth_of_with_home_room(card: &Card, home_room: Id) -> Revision {
+    Revision { home_room, ..birth_of(card) }
+}
+
+fn confirmed_home_room(view: &dyn View, project: ProjectId) -> Id {
+    read_in_force(view, project)
+        .map(|f| f.home_room)
+        .or_else(|| {
+            history(view, project)
+                .into_iter()
+                .find(|r| r.body.kind == RevisionKind::Birth)
+                .map(|r| r.body.home_room)
+        })
+        .unwrap_or_else(|| home_room_of(project))
+}
+
 /// The values the confirm's judgement of Grant is handed: the Gate's role table (already read;
 /// Project cannot name Setting's `Value`) and Grant's part.
 pub struct StartValues<'a> {
@@ -199,7 +230,26 @@ pub struct Confirmed {
 pub fn confirm(view: &dyn View, card: CardId, birth: &SignedRevision, start: &StartValues, handed: &Handed) -> Result<Confirmed, Refusal> {
     let (card_row, mut body) = read_card(view, card)?;
     match body.state {
-        CardState::Confirmed(project) => return Ok(Confirmed { project, home_room: home_room_of(project), batch: Batch::new() }),
+        CardState::Confirmed(project) => {
+            birth.check_form()?;
+            let confirmer = signer_of(birth, handed)?;
+            shown_to_a_human(&body, confirmer, handed.people)?;
+            let home_room = confirmed_home_room(view, project);
+            let expected = birth_of_with_home_room(&body, home_room);
+            if birth.body != expected {
+                if birth.body.home_room != home_room {
+                    return Err(Refusal::new(
+                        words::HOME_ROOM_FIXED,
+                        "a project's home room is set at its birth",
+                    ));
+                }
+                return Err(Refusal::new(
+                    words::BIRTH_NOT_CARD,
+                    "the signed birth is not the card's",
+                ));
+            }
+            return Ok(Confirmed { project, home_room, batch: Batch::new() });
+        }
         CardState::Dismissed => return Err(Refusal::new(words::CARD_CLOSED, "the card was dismissed")),
         CardState::Open => {}
     }
@@ -207,10 +257,15 @@ pub fn confirm(view: &dyn View, card: CardId, birth: &SignedRevision, start: &St
     birth.check_form()?;
     let confirmer = signer_of(birth, handed)?;
     shown_to_a_human(&body, confirmer, handed.people)?;
-    let draft = birth_of(&body);
-    if birth.body != draft {
+    let legacy = birth_of(&body);
+    let scoped = birth_of_with_home_room(&body, scope_home_room_of(&body, confirmer));
+    let draft = if birth.body == legacy {
+        legacy
+    } else if birth.body == scoped {
+        scoped
+    } else {
         return Err(Refusal::new(words::BIRTH_NOT_CARD, "the signed birth is not the card's"));
-    }
+    };
     let project = draft.project;
     check_seated(handed.people, &draft.seats)?;
     check_links_and_slice(view, project, &draft)?;
@@ -237,7 +292,7 @@ pub fn confirm(view: &dyn View, card: CardId, birth: &SignedRevision, start: &St
         .expect(key.clone(), Expected::Version(card_row.version()))
         .put(Draft::of(key, KIND_CARD, card_row.place, &body))
         .and(refresh_with(view, project, std::slice::from_ref(birth), handed)?.1);
-    Ok(Confirmed { project, home_room: home_room_of(project), batch })
+    Ok(Confirmed { project, home_room: draft.home_room, batch })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -432,7 +487,9 @@ pub fn seal(view: &dyn View, signed: &SignedRevision, handed: &Handed) -> Result
     }
     let fixed = match &f {
         Some(f) => signed.body.home_room == f.home_room && signed.body.place == f.place,
-        None => signed.body.home_room == home_room_of(project) && held.iter().any(|r| r.body.place == signed.body.place),
+        None => held
+            .iter()
+            .any(|r| r.body.home_room == signed.body.home_room && r.body.place == signed.body.place),
     };
     if !fixed {
         return Err(Refusal::new(words::HOME_ROOM_FIXED, "a seal keeps the project's home room and place"));
@@ -668,3 +725,4 @@ pub fn first_commit(view: &dyn View, first: PersonId, first_kind: PersonKind, va
         .put(Draft::of(marker, KIND_ROOT, vault_place, &root));
     Ok((root, batch))
 }
+
