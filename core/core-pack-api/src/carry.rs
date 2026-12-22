@@ -12,8 +12,9 @@ use crate::declaration::VerbPattern;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_rows::scope::Place;
+use core_rows::store::RowKey;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One carry a bridge declares: the entry whose run or try forwards, the verbs it may forward, and in what kind of
 /// life its session lives. The Gate opens a session for it ONLY in the commit of a call of `entry` whose proved actor
@@ -67,13 +68,106 @@ pub struct Narrowing {
 const RUN_CUT_TAG: u8 = 0xFC;
 const RUN_CUT_MAGIC: [u8; 4] = [RUN_CUT_TAG, b'R', b'C', 0x01];
 
+/// Target constraint for one write verb under a [`RunCut`] proposal-only rule.
+///
+/// Intersecting two distinct subjects yields [`ProposalTarget::Empty`], which admits no row
+/// (never widens and never reverts to unrestricted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProposalTarget {
+    /// Only invocations targeting this exact canonical row are admitted, and only as proposals.
+    Row(RowKey),
+    /// Disjoint target constraints intersected to empty: no invocation of this verb is admitted.
+    Empty,
+}
+
+impl ProposalTarget {
+    /// Intersects two target constraints for the same verb.
+    pub fn meet(&self, other: &ProposalTarget) -> ProposalTarget {
+        match (self, other) {
+            (ProposalTarget::Row(a), ProposalTarget::Row(b)) if a == b => {
+                ProposalTarget::Row(a.clone())
+            }
+            _ => ProposalTarget::Empty,
+        }
+    }
+
+    /// True when `row` satisfies this target constraint.
+    pub fn allows_row(&self, row: &RowKey) -> bool {
+        matches!(self, ProposalTarget::Row(expected) if expected == row)
+    }
+
+    /// The single admitted target row, or `None` when intersected to [`ProposalTarget::Empty`].
+    pub fn row(&self) -> Option<&RowKey> {
+        match self {
+            ProposalTarget::Row(row) => Some(row),
+            ProposalTarget::Empty => None,
+        }
+    }
+}
+
+/// Proposal-only write constraints carried inside a [`RunCut`].
+///
+/// Terms union across layers (`all_writes` ORs; per-verb keys union), while target constraints
+/// for the same verb intersect via [`ProposalTarget::meet`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunProposals {
+    /// When true, every otherwise allowed write in the run (and descendants) waits as a proposal.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub all_writes: bool,
+    /// Per-verb proposal-only rules, each bound to a canonical target row (or `Empty` after
+    /// disjoint intersection). Never adds a verb to [`RunCut::verbs`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub verbs: BTreeMap<Name, ProposalTarget>,
+}
+
+impl RunProposals {
+    /// True when no proposal constraint is set.
+    pub fn is_empty(&self) -> bool {
+        !self.all_writes && self.verbs.is_empty()
+    }
+
+    /// True when `verb` (if a write) is forced to wait as a proposal by these terms.
+    pub fn forces_proposal(&self, verb: &Name) -> bool {
+        self.all_writes || self.verbs.contains_key(verb)
+    }
+
+    /// The target constraint bound to `verb`, if any.
+    pub fn target_for(&self, verb: &Name) -> Option<&ProposalTarget> {
+        self.verbs.get(verb)
+    }
+
+    /// True when `row` satisfies any per-verb target constraint on `verb`.
+    pub fn allows_target(&self, verb: &Name, row: &RowKey) -> bool {
+        self.verbs
+            .get(verb)
+            .is_none_or(|target| target.allows_row(row))
+    }
+
+    /// Combines two proposal constraint sets across layers: terms union, per-verb target
+    /// constraints intersect.
+    pub fn meet(&self, other: &RunProposals) -> RunProposals {
+        let mut verbs = self.verbs.clone();
+        for (verb, target) in &other.verbs {
+            verbs
+                .entry(verb.clone())
+                .and_modify(|existing| *existing = existing.meet(target))
+                .or_insert_with(|| target.clone());
+        }
+        RunProposals {
+            all_writes: self.all_writes || other.all_writes,
+            verbs,
+        }
+    }
+}
+
 /// Optional restriction wrapped around a declared Run entry's [`crate::body::ActInput`] for
-/// `Gate::call`: exact allowed verbs and/or a union of allowed places.
+/// `Gate::call`: exact allowed verbs, a union of allowed places, and/or proposal-only write rules.
 ///
 /// Absence (`None`) of an axis adds no restriction on that axis; an explicit empty set (`Some(empty)`)
 /// admits nothing on that axis. Within `places`, membership is OR via [`Place::is_inside`] on all
 /// four axes; between layers, restrictions combine with AND ([`RunCut::meet`]), where an empty
-/// intersection stays `Some(empty)` and never reverts to `None`.
+/// intersection stays `Some(empty)` and never reverts to `None`, proposal terms union across
+/// layers, and per-verb proposal target constraints intersect.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunCut {
     /// Exact allowed verb names; `None` adds no verb restriction, `Some(empty)` allows no verb.
@@ -83,6 +177,10 @@ pub struct RunCut {
     /// restriction, `Some(empty)` allows no place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub places: Option<BTreeSet<Place>>,
+    /// Proposal-only write constraints; omitted from canonical bytes when empty so R-only frames
+    /// keep their exact bytes.
+    #[serde(default, skip_serializing_if = "RunProposals::is_empty")]
+    pub proposals: RunProposals,
 }
 
 impl RunCut {
@@ -145,7 +243,28 @@ impl RunCut {
             .is_none_or(|allowed| allowed.iter().any(|outer| place.is_inside(outer)))
     }
 
+    /// Marks every otherwise allowed write in this run (and its descendants) as proposal-only.
+    /// Never adds a verb or widens places; reads remain reads.
+    pub fn propose_writes(mut self) -> Self {
+        self.proposals.all_writes = true;
+        self
+    }
+
+    /// Marks every invocation of `verb` as proposal-only and restricts it to the canonical row
+    /// `subject`. Never adds `verb` to `self.verbs`. Calling this twice for the same `verb` with
+    /// distinct subjects intersects the target constraint to [`ProposalTarget::Empty`].
+    pub fn propose_only(mut self, verb: Name, subject: RowKey) -> Self {
+        let next = ProposalTarget::Row(subject);
+        self.proposals
+            .verbs
+            .entry(verb)
+            .and_modify(|existing| *existing = existing.meet(&next))
+            .or_insert(next);
+        self
+    }
+
     /// Intersects two run cuts (AND between layers). An empty intersection stays `Some(empty)`.
+    /// Proposal terms union across layers while per-verb target constraints intersect.
     pub fn meet(&self, other: &RunCut) -> RunCut {
         let verbs = match (&self.verbs, &other.verbs) {
             (None, None) => None,
@@ -159,7 +278,12 @@ impl RunCut {
             (None, Some(b)) => Some(b.clone()),
             (Some(a), Some(b)) => Some(meet_place_unions(a, b)),
         };
-        RunCut { verbs, places }
+        let proposals = self.proposals.meet(&other.proposals);
+        RunCut {
+            verbs,
+            places,
+            proposals,
+        }
     }
 }
 
@@ -240,6 +364,7 @@ mod run_cut_tests {
         let cut = RunCut {
             verbs: Some(BTreeSet::from([Name::new("notes.read")])),
             places: Some(BTreeSet::from([place(b"w1", Some(b"p1"))])),
+            ..RunCut::default()
         };
         let framed = cut.frame(&entry);
         assert!(RunCut::is_framed(&framed));
@@ -339,6 +464,7 @@ mod run_cut_tests {
                 samples.push(RunCut {
                     verbs: vs.clone(),
                     places: ps.clone(),
+                    ..RunCut::default()
                 });
             }
         }
@@ -346,6 +472,7 @@ mod run_cut_tests {
         let bottom = RunCut {
             verbs: Some(BTreeSet::new()),
             places: Some(BTreeSet::new()),
+            ..RunCut::default()
         };
 
         for a in &samples {
@@ -417,10 +544,12 @@ mod run_cut_tests {
         let a = RunCut {
             verbs: Some(BTreeSet::from([Name::new("a.x")])),
             places: Some(BTreeSet::from([p1])),
+            ..RunCut::default()
         };
         let b = RunCut {
             verbs: Some(BTreeSet::from([Name::new("a.y")])),
             places: Some(BTreeSet::from([p2])),
+            ..RunCut::default()
         };
         let m = a.meet(&b);
         assert_eq!(m.verbs, Some(BTreeSet::new()));
@@ -432,10 +561,120 @@ mod run_cut_tests {
         let wide = RunCut {
             verbs: None,
             places: Some(BTreeSet::from([w1])),
+            ..RunCut::default()
         };
         let narrow = wide.meet(&a);
         assert!(narrow.allows_place(&p1));
         assert!(!narrow.allows_place(&w1));
         assert!(!narrow.allows_place(&p2));
+    }
+
+    #[test]
+    fn r_only_frame_bytes_match_legacy_two_field_encoding() {
+        #[derive(Serialize, Deserialize)]
+        struct LegacyRunCut {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            verbs: Option<BTreeSet<Name>>,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            places: Option<BTreeSet<Place>>,
+        }
+
+        let entry = ActInput {
+            place: Some(place(b"w1", Some(b"p1"))),
+            args: b"payload".to_vec(),
+            ..ActInput::default()
+        };
+        let cases = [
+            (None, None),
+            (Some(BTreeSet::from([Name::new("notes.read")])), None),
+            (None, Some(BTreeSet::from([place(b"w1", Some(b"p1"))]))),
+            (
+                Some(BTreeSet::from([Name::new("notes.read")])),
+                Some(BTreeSet::from([place(b"w1", Some(b"p1"))])),
+            ),
+        ];
+        for (verbs, places) in cases {
+            let cut = RunCut {
+                verbs: verbs.clone(),
+                places: places.clone(),
+                ..RunCut::default()
+            };
+            let legacy = LegacyRunCut { verbs, places };
+            let legacy_cut_bytes = core_rows::form::encode(&legacy).expect("legacy encodes");
+            let entry_bytes = entry.encode();
+            let mut expected = Vec::new();
+            expected.extend_from_slice(&RUN_CUT_MAGIC);
+            expected.extend_from_slice(&(legacy_cut_bytes.len() as u32).to_be_bytes());
+            expected.extend_from_slice(&legacy_cut_bytes);
+            expected.extend_from_slice(&(entry_bytes.len() as u32).to_be_bytes());
+            expected.extend_from_slice(&entry_bytes);
+
+            let actual = cut.frame(&entry);
+            assert_eq!(actual, expected, "R-only frame bytes must stay identical");
+            let (decoded, inner) = RunCut::unframe(&expected).unwrap().unwrap();
+            assert_eq!(decoded, cut);
+            assert!(decoded.proposals.is_empty());
+            assert_eq!(inner, entry_bytes);
+        }
+    }
+
+    #[test]
+    fn proposals_meet_unions_terms_intersects_targets_and_never_adds_verb() {
+        let archive = Name::new("memory.archive");
+        let other = Name::new("notes.write");
+        let row_a = RowKey::new(Name::new("memory.entity"), b"row-a".to_vec());
+        let row_b = RowKey::new(Name::new("memory.entity"), b"row-b".to_vec());
+
+        let restricted = RunCut {
+            verbs: Some(BTreeSet::from([other.clone()])),
+            ..RunCut::default()
+        }
+        .propose_only(archive.clone(), row_a.clone());
+        assert!(!restricted.allows_verb(&archive));
+        assert!(restricted.allows_verb(&other));
+        assert!(restricted.proposals.forces_proposal(&archive));
+        assert!(!restricted.proposals.forces_proposal(&other));
+
+        let all_w = RunCut::default().propose_writes();
+        let only_a = RunCut::default().propose_only(archive.clone(), row_a.clone());
+        let only_b = RunCut::default().propose_only(archive.clone(), row_b.clone());
+        let only_other_a = RunCut::default().propose_only(other.clone(), row_a.clone());
+
+        let combined = all_w.meet(&only_a);
+        assert!(combined.proposals.all_writes);
+        assert_eq!(
+            combined.proposals.target_for(&archive),
+            Some(&ProposalTarget::Row(row_a.clone()))
+        );
+        assert_eq!(only_a.meet(&all_w), combined);
+        assert_eq!(combined.meet(&combined), combined);
+
+        let union_verbs = only_a.meet(&only_other_a);
+        assert!(union_verbs.proposals.forces_proposal(&archive));
+        assert!(union_verbs.proposals.forces_proposal(&other));
+        assert!(union_verbs.proposals.allows_target(&archive, &row_a));
+        assert!(!union_verbs.proposals.allows_target(&archive, &row_b));
+        assert!(union_verbs.proposals.allows_target(&other, &row_a));
+
+        let disjoint = only_a.meet(&only_b);
+        assert!(disjoint.proposals.forces_proposal(&archive));
+        assert_eq!(
+            disjoint.proposals.target_for(&archive),
+            Some(&ProposalTarget::Empty)
+        );
+        assert!(!disjoint.proposals.allows_target(&archive, &row_a));
+        assert!(!disjoint.proposals.allows_target(&archive, &row_b));
+        assert_eq!(disjoint.meet(&only_a), disjoint);
+
+        let entry = ActInput {
+            args: b"run-payload".to_vec(),
+            ..ActInput::default()
+        };
+        for sample in [all_w, only_a, combined, disjoint] {
+            let framed = sample.frame(&entry);
+            let (decoded, inner) = RunCut::unframe(&framed).unwrap().unwrap();
+            assert_eq!(decoded, sample);
+            assert_eq!(inner, entry.encode());
+        }
     }
 }

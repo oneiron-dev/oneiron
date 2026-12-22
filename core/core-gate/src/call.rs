@@ -74,6 +74,7 @@ mod recall;
 #[cfg(test)]
 mod receipt_words_tests;
 pub(crate) mod run_cut;
+pub(crate) mod run_proposal;
 // Both the reusable connections and the named reply streams belong to this open
 // Gate. A new book on reopen has neither the old readers nor permission to resend.
 #[path = "call"]
@@ -774,6 +775,9 @@ pub(crate) struct FromOuter {
     pub(crate) scope: Option<session::RunScope>,
     /// Active run-cut reference propagated down nested calls and checked before repeat.
     pub(crate) run_cut: Option<run_cut::RunCutRef>,
+    /// Frozen narrowed-run / run-proposal binding restored from `FrozenOrigin::RunBound` on
+    /// resume or `run_again` and propagated in-memory to nested calls of that single approval.
+    pub(crate) frozen_run_bound: Option<run_proposal::RunBoundMeta>,
     /// Live plain Run carry work id (for `CoreCalls::agent_run` on plain Run carry sessions).
     pub(crate) plain_carry_work: Option<core_run::WorkId>,
     /// Parsed launch-time `RunCut` consumed at a declared Run entry for the proved caller itself.
@@ -795,9 +799,13 @@ impl FromOuter {
     /// body called it, and the run the origin keeps (none for a row written before).
     fn of_row(origin: &FrozenOrigin) -> FromOuter {
         let by_pack = origin.called_by();
+        let frozen_run_bound = origin.run_bound().cloned();
+        let run_cut = frozen_run_bound.as_ref().map(|b| b.run_cut);
         FromOuter {
             by_pack,
             scope: origin.scope(),
+            run_cut,
+            frozen_run_bound,
             ..FromOuter::default()
         }
     }
@@ -1312,8 +1320,17 @@ fn flight_of_with_outer(
     let hearing = heard::is_hearing(&read.tables, &origin);
     callers_admit_at(&row.entry.decl, &row.owner, &origin, hearing, work_entry)
         .map_err(unstored)?;
-    let actor =
-        prove_flight_actor(gate, read, &req, &origin, of_first, bound, times).map_err(unstored)?;
+    let actor = prove_flight_actor(
+        gate,
+        read,
+        &req,
+        &origin,
+        of_first,
+        bound,
+        from_outer.frozen_run_bound.as_ref(),
+        times,
+    )
+    .map_err(unstored)?;
     let request = commit::request_digest(&req, &actor.holder());
     match run_cut::consume_launch_cut(read, &mut req, &origin, &actor, &row) {
         Ok(Some(cut)) => {
@@ -1344,6 +1361,7 @@ fn flight_of_with_outer(
     Ok(flight)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prove_flight_actor(
     gate: &Gate,
     read: &ReadState,
@@ -1351,6 +1369,7 @@ fn prove_flight_actor(
     origin: &Origin,
     of_first: FirstProof,
     bound: Option<&BoundKey>,
+    frozen_run_bound: Option<&run_proposal::RunBoundMeta>,
     times: Times,
 ) -> Result<ProvedActor, Refusal> {
     if let Some(bound) = bound {
@@ -1381,6 +1400,15 @@ fn prove_flight_actor(
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
         // Need G34: a forward, and every act under it, keeps what the session proved: `of_first`
         // never puts owner grade back or clears the sign-in mark on it (DESIGN-READING line 5).
+        Origin::Nested {
+            outer,
+            chain,
+            carried: Some(carried),
+            ..
+        } if *outer != carried.step && frozen_run_bound.is_some() => {
+            let bound = frozen_run_bound.expect("checked is_some");
+            run_proposal::prove_nested_under_resumed(read, bound, carried, *outer, chain, &req.verb)
+        }
         Origin::Nested {
             carried: Some(_), ..
         } => judge::prove_actor(read, req, origin, &challenge),
@@ -1699,7 +1727,16 @@ pub(crate) fn judge_flight(
         ..
     } = &f.origin
     {
-        core_gate_read::carry::input_bound(read, carried, core_run::WorkId(carried.work), &input)?;
+        if let Some(bound) = &f.from_outer.frozen_run_bound {
+            run_proposal::input_bound(read, carried, bound, &input)?;
+        } else {
+            core_gate_read::carry::input_bound(
+                read,
+                carried,
+                core_run::WorkId(carried.work),
+                &input,
+            )?;
+        }
     }
     let power = match (&firing, &f.origin) {
         (Some(fp), _) => judge::judge_power_under(
@@ -1761,7 +1798,16 @@ pub(crate) fn judge_flight(
         ..
     } = &f.origin
     {
-        core_gate_read::carry::line_bound(read, carried, core_run::WorkId(carried.work), &money)?;
+        if let Some(bound) = &f.from_outer.frozen_run_bound {
+            run_proposal::line_bound(read, carried, bound, &money)?;
+        } else {
+            core_gate_read::carry::line_bound(
+                read,
+                carried,
+                core_run::WorkId(carried.work),
+                &money,
+            )?;
+        }
     }
     // GA-8: a read never waits; Check-in is not asked.
     let mut judged = Judged {
@@ -1791,6 +1837,12 @@ pub(crate) fn judge_flight(
     judged.wait = if matches!(f.origin, Origin::Outcome { .. } | Origin::Work { .. })
         || heard::is_hearing(&read.tables, &f.origin)
     {
+        if active_cut
+            .as_ref()
+            .is_some_and(|active| run_proposal::is_forced_proposal(active, f, &judged))
+        {
+            return Err(run_cut::run_narrowed());
+        }
         outcome_is_told(gate, read, f, &judged)?
     } else if decide_wait {
         let mut facts = act_facts(gate, read, f, &judged)?;
@@ -1798,6 +1850,10 @@ pub(crate) fn judge_flight(
         // whichever power it is judged under, is the pack's act under its own standing Grant. Check-in decides: for
         // the pack's reversible work its mode starts at never-ask, and a row of the Owner's still holds the act.
         facts.standing_grant = is_a_packs_own_work(f, firing.is_some());
+        if let Some(active) = &active_cut {
+            facts.run_proposal = run_proposal::is_forced_proposal(active, f, &judged);
+            facts.never_answers = run_proposal::never_answers(read, active);
+        }
         // The door asks the port, and only when the mode composed reads its answer ("ask when unsure"); the
         // judgement takes the answer as a value.
         let model = gate
@@ -1835,21 +1891,25 @@ pub(crate) fn judge_flight(
         {
             body_would_answer(gate, read, f, &judged)?;
         }
-        // Need G34, until the second run builds held forwards: a forward, or an act under one, that would wait for
-        // an ask is refused whole, so no frozen actor outlives its session (DESIGN-READING line 8).
-        // The same refusal protects any scoped cut path that would lose its reference if held.
+        if facts.run_proposal && !matches!(wait, Waits::Ask { .. }) {
+            return Err(run_cut::run_narrowed());
+        }
+        // Need G34: outside a scoped cut run, an ordinary forward (or act under one) that would
+        // wait for an ask stays refused with `gate.carry_would_hold`. Inside a scoped cut run,
+        // `held::hold_act` freezes the immutable `RunBound` reference so it never resumes bare.
         if matches!(wait, Waits::Ask { .. })
-            && (matches!(
+            && active_cut.is_none()
+            && matches!(
                 f.origin,
                 Origin::Nested {
                     carried: Some(_),
                     ..
                 }
-            ) || active_cut.is_some())
+            )
         {
             return Err(Refusal::new(
                 core_gate_read::carry::words::CARRY_WOULD_HOLD,
-                "a forward or narrowed run act that would wait for an ask is refused so it never resumes bare",
+                "a forward that would wait for an ask is refused",
             ));
         }
         if let Some(active) = &active_cut {
@@ -2395,7 +2455,12 @@ fn go_on(gate: &mut Gate, f: Flight, times: Times, asked: &mut Vec<AskedToRead>)
     for part in gate.staged_parts.split_off(staged_before) {
         commit::unstage_blob(gate, &part);
     }
-    let told = gate.told_held.remove(&call) && !told_again_by_the_core;
+    let carry_leak_refused = matches!(
+        &answer,
+        CallAnswer::Refused { refusal, .. }
+            if refusal.word == core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT
+    );
+    let told = gate.told_held.remove(&call) && (!told_again_by_the_core || carry_leak_refused);
     let ended_refused = match &answer {
         CallAnswer::Held { .. } | CallAnswer::Done { .. } => false,
         // A resumed act that is still held after a refusal ("sign this first", `refuse`) has not ended.
@@ -2539,12 +2604,22 @@ fn to_the_end(
             return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
         }
         Ok(Ran::WaitsOn(inner, random, awaited)) => {
-            if f.from_outer.launch_cut.is_some()
-                || run_cut::cut_for(&read, &f).ok().flatten().is_some()
+            let active_cut = match run_cut::cut_for(&read, &f) {
+                Ok(active) => active,
+                Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Body, times),
+            };
+            if active_cut.is_none()
+                && matches!(
+                    f.origin,
+                    Origin::Nested {
+                        carried: Some(_),
+                        ..
+                    }
+                )
             {
                 let r = Refusal::new(
                     core_gate_read::carry::words::CARRY_WOULD_HOLD,
-                    "a narrowed run act cannot park waiting on an inner ask",
+                    "a forward cannot park waiting on an inner ask",
                 );
                 return refuse(gate, &f, Some(&judged), r, Stage::Body, times);
             }
@@ -3354,6 +3429,12 @@ fn run_body_with_input(
                 active_cut.as_ref().map(run_cut::ActiveCut::reference),
                 plain_carry,
                 agent_run,
+            )
+            .with_frozen_run_bound(
+                f.from_outer
+                    .frozen_run_bound
+                    .as_ref()
+                    .map(run_proposal::RunBoundMeta::for_nested),
             )
             .with_owner_access(owner_decision)
             .with_waiting_inner(waiting_inner)
@@ -4798,7 +4879,7 @@ fn refuse_with(
         ))
         .and(seed_kept(f, place));
     let (mut batch, ends_inner) = end_awaited_inner(gate, f, &refusal.word, stage, batch, times);
-    if ends_inner && f.resumed.is_some() {
+    if (ends_inner && f.resumed.is_some()) || f.waited.is_some() {
         batch = batch.and(run_cut::delete_pending_launch(
             &gate.store.snapshot(),
             f.call,
@@ -4937,7 +5018,8 @@ fn drop_waiting(
                 Batch::new()
                     .expect(key.clone(), Expected::Version(version))
                     .delete(key)
-                    .and(propagate),
+                    .and(propagate)
+                    .and(run_cut::delete_pending_launch(&snapshot, row.call)),
             )
         },
         arrived: Vec::new(),
@@ -5094,11 +5176,11 @@ pub(crate) fn held_rows_stand(gate: &Gate, read: &ReadState, row: &HeldAct) -> b
     if !row.origin.rows_stand(&read.snapshot) {
         return false;
     }
-    let Some(verb) = read
-        .verbs
-        .get(&row.verb)
-        .filter(|_| !row.origin.named_rows().is_empty() || row.origin.callee_rows().is_some())
-    else {
+    let Some(verb) = read.verbs.get(&row.verb).filter(|_| {
+        !row.origin.named_rows().is_empty()
+            || row.origin.callee_rows().is_some()
+            || row.origin.run_bound().is_some_and(|b| b.subject.is_some())
+    }) else {
         return true;
     };
     let flight = Flight {
@@ -5209,11 +5291,13 @@ fn resume_held_asked(
         &row.verb,
         actor.holder(),
     );
-    let scoped_cut_lost = matches!(
-        from_outer.scope,
-        Some(session::RunScope::Work { work, .. })
-            if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work)).map_or(true, |p| p.is_some())
-    );
+    let scoped_cut_lost = from_outer.run_cut.is_none()
+        && matches!(
+            from_outer.scope,
+            Some(session::RunScope::Work { work, .. })
+                if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
+                    .map_or(true, |p| p.is_some())
+        );
     let resume_cut_err = match pending_cut {
         Ok(Some(pending)) => {
             from_outer.launch_cut = Some(pending.cut);
@@ -5286,27 +5370,53 @@ pub fn run_again(gate: &mut Gate, inner: HeldId, clear: Vec<Marker>, times: Time
     }
     // An answer handed to this act that was made from a row which was erased, or redacted since it was served, is
     // handed to no body: the act ends here, and the answer leaves with its row.
-    if row.handed.as_ref().is_some_and(|handed| !handed.stands(&read.snapshot)) {
+    if !row.origin.rows_stand(&read.snapshot)
+        || row
+            .handed
+            .as_ref()
+            .is_some_and(|handed| !handed.stands(&read.snapshot))
+    {
         return (drop_waiting(gate, inner, row, version, clear, Some(nested::bound_row_changed()), times), asked);
     }
     if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
         return (unstored(r), asked);
     }
-    let from_outer = FromOuter::of_row(&row.origin);
-    let scoped_cut_lost = matches!(
-        from_outer.scope,
-        Some(session::RunScope::Work { work, .. })
-            if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work)).map_or(true, |p| p.is_some())
+    let mut from_outer = FromOuter::of_row(&row.origin);
+    let actor = row.actor.thaw();
+    let pending_cut = run_cut::read_pending_launch(
+        &read.snapshot,
+        row.call,
+        row.request,
+        &row.verb,
+        actor.holder(),
     );
-    if scoped_cut_lost {
-        let why = Some(run_cut::run_narrowed());
-        return (drop_waiting(gate, inner, row, version, clear, why, times), asked);
+    let scoped_cut_lost = from_outer.run_cut.is_none()
+        && matches!(
+            from_outer.scope,
+            Some(session::RunScope::Work { work, .. })
+                if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
+                    .map_or(true, |p| p.is_some())
+        );
+    match pending_cut {
+        Ok(Some(pending)) => {
+            from_outer.launch_cut = Some(pending.cut);
+            from_outer.launch_hold_ceiling = Some(pending.hold_ceiling);
+            from_outer.original_launch_place = Some(pending.launch_place);
+        }
+        Ok(None) if scoped_cut_lost => {
+            let why = Some(run_cut::run_narrowed());
+            return (drop_waiting(gate, inner, row, version, clear, why, times), asked);
+        }
+        Ok(None) => {}
+        Err(r) => {
+            return (drop_waiting(gate, inner, row, version, clear, Some(r), times), asked);
+        }
     }
     let flight = Flight {
         call: row.call,
         row: verb,
         origin: row.origin.thaw(),
-        actor: row.actor.thaw(),
+        actor,
         request: row.request,
         input: row.input,
         place: row.place,

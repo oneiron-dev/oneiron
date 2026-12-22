@@ -381,6 +381,15 @@ fn show_held(ask: &mut part_b::checkin::OpenAskSeen, held: &super::HeldAct) {
             through: Some(pack.clone()),
         }));
     }
+    if let Some((key, shown)) = origin.run_bound().and_then(|b| b.subject.as_ref())
+        && !ask.named.iter().any(|n| n.key == *key)
+    {
+        ask.named.push(NamedRowShown {
+            key: key.clone(),
+            shown: *shown,
+            through: None,
+        });
+    }
 }
 
 /// The route of `verb`, when its step needs the Gate's hands in a vault rooted as `rooted` says.

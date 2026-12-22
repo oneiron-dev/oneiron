@@ -939,6 +939,7 @@ fn compute_spawn_cut(
     let bound_cut = RunCut {
         verbs: None,
         places: Some(bound_places),
+        ..RunCut::default()
     };
     let narrowing_cut = match &args.narrowing {
         None => RunCut::default(),
@@ -951,12 +952,14 @@ fn compute_spawn_cut(
             RunCut {
                 verbs: Some(n.verbs.iter().cloned().collect()),
                 places: Some(places),
+                ..RunCut::default()
             }
         }
     };
     let spawn_place_cut = RunCut {
         verbs: None,
         places: Some(BTreeSet::from([spawn_place])),
+        ..RunCut::default()
     };
     let mut cut = bound_cut.meet(&narrowing_cut).meet(&spawn_place_cut);
     if let Some(lc) = launch_cut {

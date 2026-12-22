@@ -206,6 +206,14 @@ pub enum FrozenOrigin {
         owner_key: core_secret::PublicKey,
         direct_only: bool,
     },
+    /// Immutable narrowed-run / run-proposal binding carried across `gate.held` and `gate.waiting`:
+    /// preserves the `RunCutRecord` reference, recorded carriage, run/parent identities,
+    /// forced-proposal flag, and any frozen `propose_only` subject row version.
+    /// Trailing positional variant: rows written before read unchanged.
+    RunBound {
+        act: Box<FrozenOrigin>,
+        bound: super::run_proposal::RunBoundMeta,
+    },
 }
 
 /// Frozen opening-hold metadata extracted from [`FrozenOrigin::Opening`].
@@ -314,6 +322,28 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. } => act.thaw(),
+            FrozenOrigin::RunBound { act, bound } => match act.thaw() {
+                Origin::Nested {
+                    outer,
+                    chain,
+                    fills,
+                    in_fill,
+                    audience,
+                    bound: rows,
+                    read,
+                    carried,
+                } => Origin::Nested {
+                    outer,
+                    chain,
+                    fills,
+                    in_fill,
+                    audience,
+                    bound: rows,
+                    read,
+                    carried: bound.carried.clone().or(carried),
+                },
+                other => other,
+            },
         }
     }
     }
@@ -338,7 +368,8 @@ impl FrozenOrigin {
             }
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.called_by(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.called_by(),
             _ => None,
         }
     }
@@ -432,10 +463,15 @@ impl FrozenOrigin {
                 .is_some_and(|stands| stands.version() == *version),
             None => callee.get(row).is_none(),
         };
+        let subject = self
+            .run_bound()
+            .and_then(|bound| bound.subject.as_ref())
+            .is_none_or(theirs);
         callers
             && self
                 .callee_rows()
                 .is_none_or(|(_, rows)| rows.iter().all(theirs))
+            && subject
     }
 
     /// The rows the held act's call named that were read through the caller's view, each with the version that view
@@ -446,7 +482,8 @@ impl FrozenOrigin {
             FrozenOrigin::CalleeRows { act, .. } => act.named_rows(),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.named_rows(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.named_rows(),
             _ => Vec::new(),
         }
     }
@@ -459,7 +496,8 @@ impl FrozenOrigin {
             FrozenOrigin::CalleeRows { pack, rows, .. } => Some((pack, rows)),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.callee_rows(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.callee_rows(),
             _ => None,
         }
     }
@@ -493,7 +531,9 @@ impl FrozenOrigin {
             | FrozenOrigin::NamedRows { act, .. }
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. } => act.outer(),
-            FrozenOrigin::Scoped { act, .. } | FrozenOrigin::Opening { act, .. } => act.outer(),
+            FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.outer(),
             FrozenOrigin::ProgramOpening { act, outer, .. } => act.outer().or(Some(*outer)),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
@@ -523,6 +563,15 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. } => act.rows_stand(view),
+            FrozenOrigin::RunBound { act, bound } => {
+                let subject_stands = match &bound.subject {
+                    Some((row, Some(revision))) => {
+                        stands_at(view, row, revision) && read_stands(view, row, revision)
+                    }
+                    _ => true,
+                };
+                subject_stands && act.rows_stand(view)
+            }
             _ => true,
         }
     }
@@ -541,6 +590,9 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. } => act.names_row(key),
+            FrozenOrigin::RunBound { act, bound } => {
+                bound.subject.as_ref().is_some_and(|(row, _)| row == key) || act.names_row(key)
+            }
             _ => false,
         }
     }
@@ -569,7 +621,8 @@ impl FrozenOrigin {
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.scope(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.scope(),
             _ => None,
         }
     }
@@ -589,6 +642,12 @@ impl FrozenOrigin {
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. } => act.bound_rows(out),
+            FrozenOrigin::RunBound { act, bound } => {
+                if let Some((row, Some(_))) = &bound.subject {
+                    out.insert(row.clone());
+                }
+                act.bound_rows(out);
+            }
             _ => {}
         }
     }
@@ -632,7 +691,8 @@ impl FrozenOrigin {
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. } => act.opening_meta(),
+            | FrozenOrigin::ProgramOpening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.opening_meta(),
             _ => None,
         }
     }
@@ -676,7 +736,30 @@ impl FrozenOrigin {
             | FrozenOrigin::CalledBy { act, .. }
             | FrozenOrigin::CalleeRows { act, .. }
             | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. } => act.program_opening_meta(),
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::RunBound { act, .. } => act.program_opening_meta(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn with_run_bound(self, bound: super::run_proposal::RunBoundMeta) -> FrozenOrigin {
+        FrozenOrigin::RunBound {
+            act: Box::new(self),
+            bound,
+        }
+    }
+
+    pub(crate) fn run_bound(&self) -> Option<&super::run_proposal::RunBoundMeta> {
+        match self {
+            FrozenOrigin::RunBound { bound, .. } => Some(bound),
+            FrozenOrigin::BoundFill { fill, .. } => fill.run_bound(),
+            FrozenOrigin::ReadRows { act, .. }
+            | FrozenOrigin::NamedRows { act, .. }
+            | FrozenOrigin::CalledBy { act, .. }
+            | FrozenOrigin::CalleeRows { act, .. }
+            | FrozenOrigin::Scoped { act, .. }
+            | FrozenOrigin::Opening { act, .. }
+            | FrozenOrigin::ProgramOpening { act, .. } => act.run_bound(),
             _ => None,
         }
     }
@@ -842,6 +925,7 @@ impl Cover {
             return None;
         };
         if judged.power.is_proposal_grant()
+            || held.origin.run_bound().is_some_and(|b| b.forced_proposal)
             || held
                 .origin
                 .opening_meta()
@@ -914,6 +998,7 @@ impl Cover {
             || (judged.owner == self.pack
                 && facts.act.class == core_checkin::classes::REVERSIBLE_WORK);
         !judged.power.is_proposal_grant()
+            && !facts.run_proposal
             && class
             && named
             && money
@@ -1243,9 +1328,15 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
     } else {
         0
     };
+    let active_cut = match super::run_cut::cut_for(read, f) {
+        Ok(active) => active,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
     let by_pack = f.from_outer.by_pack.as_ref();
     let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
-    let callees_view = judged.view(read);
+    let callees_view = super::run_cut::apply_sight(judged.view(read), active_cut.as_ref());
+    let callers_view =
+        super::run_cut::apply_sight(judged.callers_view(read, by_pack), active_cut.as_ref());
     let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| {
         CalleeSight {
             pack,
@@ -1256,20 +1347,35 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
     });
     let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(
         &f.input,
-        &judged.callers_view(read, by_pack),
+        &callers_view,
         core_verb_by_no_pack,
         callee,
     ) {
         Ok(origin) => origin.scoped(super::session::kept(gate, f)),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
+    let origin = match active_cut.as_ref() {
+        Some(active) => {
+            let forced = super::run_proposal::is_forced_proposal(active, f, judged);
+            let subject =
+                match super::run_proposal::freeze_subject(active, f, judged, &callees_view) {
+                    Ok(subject) => subject,
+                    Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+                };
+            super::run_proposal::wrap_origin(origin, f, active, forced, subject)
+        }
+        None => origin,
+    };
     let pack = match &f.actor {
         ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
         _ => None,
     };
-    // TRIAL[gate-g6-11]: the asker's lineage and forks (CK-2) are Run's; no run is named for a call, so only the asker itself never answers.
     // A policy notice is the issuer's question (as for an unknown send),
     // not the person's own ask. The frozen act still names its proved actor.
+    let (run, lineage) = match active_cut.as_ref() {
+        Some(active) => super::run_proposal::asker_run_and_lineage(read, active),
+        None => (None, BTreeSet::new()),
+    };
     let (person, kind) = if word.is_some() {
         (core_people::PersonId(gate.machine), core_people::PersonKind::Agent)
     } else {
@@ -1278,8 +1384,8 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
     let asker = Asker {
         person,
         kind,
-        lineage: BTreeSet::new(),
-        run: None,
+        lineage,
+        run,
         fork: None,
         pack,
         slot: None,

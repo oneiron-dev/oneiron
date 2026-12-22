@@ -1090,6 +1090,7 @@ fn gate_cut_follows_agent_work() {
             FILLER_FILL,
         ])),
         places: Some(BTreeSet::from([fx.proj_a])),
+        ..RunCut::default()
     };
 
     // 3a. Allowed effect + nested ok + nested blocked + fill + descendant enqueue, with TryAgainAfter across reopen!
@@ -1445,6 +1446,7 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
         let wide_cut = RunCut {
             verbs: None,
             places: None,
+            ..RunCut::default()
         };
         let keep_ok_plan = StepPlan {
             tag: "keep-ok-after-extra-grants".into(),
@@ -1619,6 +1621,7 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
         let cut_a = RunCut {
             verbs: None,
             places: Some(BTreeSet::from([fx.proj_a])),
+            ..RunCut::default()
         };
         let sess_a_plan = StepPlan {
             tag: "session-a-forward-b".into(),
@@ -1751,6 +1754,7 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
         let cut = RunCut {
             verbs: Some(BTreeSet::from([TARGET_WRITE_OK])),
             places: Some(BTreeSet::from([fx.proj_a])),
+            ..RunCut::default()
         };
         let plan = StepPlan {
             tag: "after-checkin-widen".into(),
@@ -1842,6 +1846,7 @@ fn forwarded_target_run_narrowed_is_masked() {
     let cut_a = RunCut {
         verbs: None,
         places: Some(BTreeSet::from([fx.proj_a])),
+        ..RunCut::default()
     };
     let narrowed_canary = "private-canary-narrowed";
     let narrowed_plan = StepPlan {
@@ -1877,6 +1882,7 @@ fn forwarded_target_run_narrowed_is_masked() {
     let cut_verbs_a = RunCut {
         verbs: Some(BTreeSet::from([TARGET_WRITE_OK])),
         places: Some(BTreeSet::from([fx.proj_a])),
+        ..RunCut::default()
     };
     let nested_spoof_plan = StepPlan {
         tag: "nested-spoof".into(),

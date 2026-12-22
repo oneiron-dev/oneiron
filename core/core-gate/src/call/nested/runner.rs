@@ -286,7 +286,10 @@ impl GateCalls<'_> {
             ));
         }
         self.route_through(gate, &call.port, None)?;
-        if let Some(cut_ref) = &self.run_cut {
+        if let Some(bound) = &self.frozen_run_bound {
+            let read = gate.read_state(self.times);
+            let _ = super::super::run_proposal::resolve_frozen_cut(&read, bound)?;
+        } else if let Some(cut_ref) = &self.run_cut {
             let read = gate.read_state(self.times);
             let _ = super::super::run_cut::verify_ref(&read, cut_ref)?;
         }

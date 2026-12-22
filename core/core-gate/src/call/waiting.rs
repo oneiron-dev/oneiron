@@ -326,10 +326,56 @@ pub(crate) fn wake_parked(view: &dyn View, batch: Batch) -> Batch {
 
 /// The one commit that keeps the act of `f` under `inner` ([`keep`], [`park_for_policy`]).
 fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, random: [u8; 32], awaited: Option<Awaited>, times: Times) -> CallAnswer {
-    let view = gate.store.snapshot();
-    if let Err(r) = GATE_LIFE.go(ActState::Go, ActMove::WaitOnInner, ActState::Held).and_then(|_| super::refused_for_a_packs_input(&gate.read_state(times), f).map_or(Ok(()), Err)) {
+    let read = gate.read_state(times);
+    let view = &read.snapshot;
+    if let Err(r) = GATE_LIFE
+        .go(ActState::Go, ActMove::WaitOnInner, ActState::Held)
+        .and_then(|_| super::refused_for_a_packs_input(&read, f).map_or(Ok(()), Err))
+    {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
+    let active_cut = match super::run_cut::cut_for(&read, f) {
+        Ok(active) => active,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+    };
+    let origin = FrozenOrigin::freeze(&f.origin)
+        .calling(f.from_outer.by_pack.as_ref())
+        .scoped(super::session::kept(gate, f));
+    let origin = match active_cut.as_ref() {
+        Some(active) => {
+            let prior_bound = f
+                .resumed
+                .as_ref()
+                .and_then(|(h, _)| h.origin.run_bound())
+                .or(f.from_outer.frozen_run_bound.as_ref());
+            let forced = prior_bound.map_or_else(
+                || super::run_proposal::is_forced_proposal(active, f, judged),
+                |b| b.forced_proposal,
+            );
+            let subject = match prior_bound.and_then(|b| b.subject.clone()) {
+                Some(subj) => Some(subj),
+                None => {
+                    let callees_view =
+                        super::run_cut::apply_sight(judged.view(&read), Some(active));
+                    match super::run_proposal::freeze_subject(active, f, judged, &callees_view) {
+                        Ok(subj) => subj,
+                        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+                    }
+                }
+            };
+            super::run_proposal::wrap_origin(origin, f, active, forced, subject)
+        }
+        None => origin,
+    };
+    let pending_launch = match &f.from_outer.launch_cut {
+        Some(cut) if view.get(&super::run_cut::pending_key(f.call)).is_none() => {
+            match super::run_cut::pending_launch_draft(&read, f, judged, cut) {
+                Ok(draft) => Some(draft),
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+            }
+        }
+        _ => None,
+    };
     let row = WaitingAct {
         call: f.call,
         verb: judged.verb.name.clone(),
@@ -340,10 +386,9 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         for_whom: f.for_whom,
         // With the pack whose body called this act, as a held act keeps it, so its run again is told the same calling
         // pack (`run_again`).
-        // And with the run it belongs to, so its run again shares the run's session lanes.
-        origin: FrozenOrigin::freeze(&f.origin)
-            .calling(f.from_outer.by_pack.as_ref())
-            .scoped(super::session::kept(gate, f)),
+        // And with the run it belongs to, so its run again shares the run's session lanes
+        // and frozen run-cut binding.
+        origin,
         request: f.request,
         inner,
         inner_dropped: None,
@@ -357,16 +402,28 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         Some(w) => w.ends().expect(key.clone(), Expected::Absent),
         None => Batch::new().expect(key.clone(), Expected::Absent),
     };
+    let before = match pending_launch {
+        Some(draft) => before
+            .expect(draft.key.clone(), Expected::Absent)
+            .put(draft),
+        None => before,
+    };
     // GA-4, GA-9: the answer of an act resumed from its own ask is spent here, expecting the ask as
     // read, and its held row leaves: of two resumes one lands, and the act is admitted once.
     let before = match &f.resumed {
         None => before,
-        Some((held, version)) => match core_checkin::spend(&view, held.ask, held.id.0, held.effect, &super::here(gate, times)) {
+        Some((held, version)) => match core_checkin::spend(
+            view,
+            held.ask,
+            held.id.0,
+            held.effect,
+            &super::here(gate, times),
+        ) {
             Ok(spent) => {
                 let own_row = super::held_key(&held.id);
-                let release_opening = super::opening::release_if_held(&view, held);
-                let clear_policy = if super::held::is_policy_hold(&view, held) {
-                    super::held::clear_policy_hold(&view, &held.id)
+                let release_opening = super::opening::release_if_held(view, held);
+                let clear_policy = if super::held::is_policy_hold(view, held) {
+                    super::held::clear_policy_hold(view, &held.id)
                 } else {
                     Batch::new()
                 };
@@ -385,7 +442,14 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
     // with the act's one hold; `tick` sends it after this commit (`effect::work`).
     // TRIAL[mw1-resumed-bind]: an act resumed from its own ask spends its answer above, before the send leaves, where an act that is not kept waiting binds it in the journal (C29); the journal is handed the act's own origin, so it binds nothing.
     let mut journalled = match &awaited {
-        Some(awaited) => match crate::effect::journal_with(&view, &header, &awaited.outside, f.hold, &awaited.facts, times) {
+        Some(awaited) => match crate::effect::journal_with(
+            view,
+            &header,
+            &awaited.outside,
+            f.hold,
+            &awaited.facts,
+            times,
+        ) {
             Ok(batch) => batch,
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
         },
@@ -406,14 +470,17 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         header,
         end: if named { ReceiptEnd::IntentWritten } else { ReceiptEnd::Held },
         word: None,
-        batch: before.put(Draft::of(key, KIND_WAITING, row.at, &row)).and(super::seed_spent(&view, &f.call)).and(journalled),
+        batch: before
+            .put(Draft::of(key, KIND_WAITING, row.at, &row))
+            .and(super::seed_spent(view, &f.call))
+            .and(journalled),
         arrived: Vec::new(),
         acts: Vec::new(),
         clear: f.clear.clone(),
         keep_answer: None,
     };
     // Need N4: as the receipt of a hold says it (`held::hold_act`).
-    let made = super::made_with::kept(&view, f);
+    let made = super::made_with::kept(view, f);
     match crate::commit::commit_made_with_at(gate, plan, times, Some(f.request), made.into()) {
         Ok(done) => CallAnswer::Held { held: judge::held_of(f.call), receipt: done.receipt },
         Err(r) => CallAnswer::Refused { refusal: r, receipt: None },

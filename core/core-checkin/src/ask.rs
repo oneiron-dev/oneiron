@@ -520,10 +520,11 @@ pub struct Asker {
 }
 
 impl Asker {
-    /// The ids that never answer this ask: the asker, its lineage and its forks.
+    /// The ids that never answer this ask: the asker, its real run, its lineage and its forks.
     pub fn never_answers(&self) -> BTreeSet<Id> {
         let mut out = self.lineage.clone();
         out.insert(self.person.0);
+        out.extend(self.run);
         out.extend(self.fork);
         out
     }
@@ -2560,5 +2561,31 @@ mod opening_settles_ordinary_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn asker_never_answers_binds_person_run_fork_and_lineage() {
+        let agent = person("run-agent");
+        let ancestor = person("ancestor-agent");
+        let human = person("commissioning-human");
+        let run_id = Id::of(Purpose::new("test.ask.run"), &[b"run-1"]);
+        let fork_id = Id::of(Purpose::new("test.ask.run"), &[b"fork-1"]);
+        let asker = Asker {
+            person: agent,
+            kind: PersonKind::Agent,
+            lineage: [ancestor.0].into_iter().collect(),
+            run: Some(run_id),
+            fork: Some(fork_id),
+            pack: None,
+            slot: None,
+            longer_wait_ms: None,
+            cutoff: None,
+        };
+        let never = asker.never_answers();
+        assert!(never.contains(&agent.0));
+        assert!(never.contains(&ancestor.0));
+        assert!(never.contains(&run_id));
+        assert!(never.contains(&fork_id));
+        assert!(!never.contains(&human.0));
     }
 }

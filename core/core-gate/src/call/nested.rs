@@ -260,6 +260,9 @@ pub(crate) struct GateCalls<'g> {
     scope: Option<super::session::RunScope>,
     /// Active run-cut reference carried from Gate-only context to nested calls, fills, and runner.
     pub(super) run_cut: Option<super::run_cut::RunCutRef>,
+    /// Frozen narrowed-run / run-proposal binding propagated in-memory to nested calls of a single
+    /// resumed approval (never granted to a fresh `forward`).
+    pub(super) frozen_run_bound: Option<super::run_proposal::RunBoundMeta>,
     /// Active plain carry work id (for `agent_run` on plain Run carry sessions).
     plain_carry_work: Option<core_run::WorkId>,
     /// Gate-proved active agent run exposed by `CoreCalls::agent_run`.
@@ -337,6 +340,7 @@ impl<'g> GateCalls<'g> {
             waiting_outer_view: RefCell::new(None),
             scope: None,
             run_cut: None,
+            frozen_run_bound: None,
             plain_carry_work: None,
             agent_run: None,
             outer_program_owner: None,
@@ -395,6 +399,17 @@ impl<'g> GateCalls<'g> {
             run_cut,
             plain_carry_work,
             agent_run,
+            ..self
+        }
+    }
+
+    /// Carries the verified frozen run-cut binding into nested calls of one resumed approval.
+    pub(crate) fn with_frozen_run_bound(
+        self,
+        frozen_run_bound: Option<super::run_proposal::RunBoundMeta>,
+    ) -> GateCalls<'g> {
+        GateCalls {
+            frozen_run_bound,
             ..self
         }
     }
@@ -915,6 +930,7 @@ impl<'g> GateCalls<'g> {
         };
         let from_outer = super::FromOuter {
             run_cut: self.run_cut,
+            frozen_run_bound: self.frozen_run_bound.clone(),
             plain_carry_work: self.plain_carry_work,
             ..Default::default()
         };
@@ -1019,6 +1035,9 @@ impl<'g> GateCalls<'g> {
         let from_outer = super::FromOuter {
             scope: self.scope,
             run_cut: self.run_cut,
+            frozen_run_bound: (!forwarded)
+                .then(|| self.frozen_run_bound.clone())
+                .flatten(),
             plain_carry_work: self.plain_carry_work,
             program_opening,
             ..from_outer
@@ -1941,7 +1960,10 @@ impl CoreCalls for GateCalls<'_> {
             Some(at),
             Some((carried, call)),
         );
-        if matches!(answer, InnerCall::Done(_) | InnerCall::DoneNotAtHand(_)) {
+        if matches!(
+            answer,
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) | InnerCall::Held(_)
+        ) {
             self.carried_answer.set(true);
         }
         answer

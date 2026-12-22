@@ -342,6 +342,7 @@ pub(crate) fn consume_launch_cut(
             "malformed run cut frame",
         ));
     };
+    super::run_proposal::validate_cut_shapes(read, &cut)?;
     req.input = inner;
     if is_dispatch {
         spawn::record_original_spawn(req.call, &req.input, req.place, actor.holder());
@@ -559,6 +560,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
             parent_id = prev.parent;
         }
     }
+    super::run_proposal::validate_cut_shapes(read, &effective_cut).map_err(|_| run_narrowed())?;
     if let Some(hc) = args.hold_ceiling {
         ceilings.push(hc);
     }
@@ -614,6 +616,9 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
 pub(crate) fn cut_for(read: &ReadState, f: &Flight) -> Result<Option<ActiveCut>, Refusal> {
     if spawn::is_production_dispatch_spawn(read, &f.row) {
         spawn::verify_no_spawn_rewrite(f)?;
+    }
+    if let Some(bound) = &f.from_outer.frozen_run_bound {
+        return super::run_proposal::resolve_frozen_cut_for_flight(read, f, bound).map(Some);
     }
     match &f.origin {
         Origin::Work { pack, work } => resolve_work_cut(read, WorkId(*work), Some(pack)),
@@ -823,6 +828,7 @@ pub(crate) fn admit_cut(
     {
         admit_cut_reach(&active.record.cut, &fill.on_the_way.reach)?;
     }
+    super::run_proposal::admit_cut_proposals(active, f, input)?;
     Ok(())
 }
 
@@ -983,9 +989,9 @@ pub(crate) fn check_pre_commit_cut(
     Ok(active)
 }
 
-/// Deletes any pending launch cut row for `f.call` when `f` is resuming from a hold.
+/// Deletes any pending launch cut row for `f.call` when `f` is resuming from a hold or wait.
 pub(crate) fn delete_pending_if_resumed(view: &dyn View, f: &Flight) -> Batch {
-    if f.resumed.is_some() {
+    if f.resumed.is_some() || f.waited.is_some() {
         delete_pending_launch(view, f.call)
     } else {
         Batch::new()
@@ -1007,6 +1013,7 @@ pub(crate) fn admit_cut_pre_commit(
     check_write_places(&read.snapshot, active, batch)?;
     let firing = judge::firing_power(read, &f.origin, &judged.verb, &judged.input.place);
     admit_cut(active, f, &judged.input, firing.as_ref())?;
+    super::run_proposal::check_pre_commit_subject(read, active, f, judged)?;
     if active.is_carrier_work_try(f) {
         return Ok(());
     }

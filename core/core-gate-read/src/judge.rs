@@ -1378,6 +1378,12 @@ pub struct WaitFacts {
     /// reaches an effect its pack declares guarded (the words of a search sent to a hub), which Check-in, knowing the
     /// core's guarded effects alone, would take for ordinary work (checkin-14).
     pub persons_default: bool,
+    /// True when an active `RunCut` forces this write to wait as a proposal (`propose_writes` or
+    /// `propose_only`), routed through [`proposal_grant::proposal_wait`]. Reads stay reads.
+    pub run_proposal: bool,
+    /// Additional CK-2 self-answer exclusions bound by the Gate (real run id and agent ancestors;
+    /// never a human merely because they commissioned work).
+    pub never_answers: BTreeSet<Id>,
 }
 
 impl WaitFacts {
@@ -1682,7 +1688,16 @@ pub fn wait_facts_reaching(
         GuardedEffect::of_name(name).is_none() && declared.is_some_and(|effect| effect.guarded)
     };
     let persons_default = person.is_some() && !act.reaches.iter().any(guarded_by_its_pack);
-    WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false, persons_default }
+    WaitFacts {
+        act,
+        actor: checkin_actor,
+        held,
+        granted: BTreeSet::new(),
+        standing_grant: false,
+        persons_default,
+        run_proposal: false,
+        never_answers: BTreeSet::new(),
+    }
 }
 
 /// The pause of an unused app's or agent's Grant (the owner's ruling on handing someone access, S19): a Grant the call
@@ -1773,11 +1788,11 @@ fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
 /// unsure". A value, so that the judgement holds no port: the Gate's door asks its sure-model port when this says
 /// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
 pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
-    let proposal_basis =
-        !facts.act.reads_only && proposal_grant::is_proposal_basis(&read.folded.grant, power);
+    let proposal_wait = !facts.act.reads_only
+        && (facts.run_proposal || proposal_grant::is_proposal_basis(&read.folded.grant, power));
     let mode = proposal_grant::mode_for(
         mode_composed(&read_mode_rows(&read.snapshot), &shipped_role_defaults(), facts, power),
-        proposal_basis,
+        proposal_wait,
     );
     reads_a_model_under(&mode, facts)
 }
@@ -1803,13 +1818,14 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
     let defaults = shipped_role_defaults();
     let proposal_basis =
         !facts.act.reads_only && proposal_grant::is_proposal_basis(&read.folded.grant, power);
+    let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
     let mode = proposal_grant::mode_for(
         mode_composed(&rows, &defaults, facts, power),
-        proposal_basis,
+        proposal_wait,
     );
     // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
     let model = model.filter(|_| reads_a_model_under(&mode, facts));
-    let standing = (!proposal_basis)
+    let standing = (!proposal_wait)
         .then(|| standing_row(&rows, &facts.act, &facts.actor, &power.chain))
         .flatten();
     let classes = act_classes();
@@ -1839,7 +1855,7 @@ pub fn does_it_wait_paying(read: &ReadState, facts: &WaitFacts, power: &Power, m
     let decision = proposal_grant::proposal_wait(
         &input,
         &guards_in_force(read, facts, power),
-        proposal_basis,
+        proposal_wait,
     );
     let plan = match (decision, pays) {
         (Decision::Refuse(r), _) => return Err(r),
@@ -1896,6 +1912,7 @@ fn ladder_for(read: &ReadState, facts: &WaitFacts, power: &Power, plan: &AskPlan
     };
     let mut never: BTreeSet<Id> = [facts.actor.person.0].into_iter().collect();
     never.extend(proposal_grant::proposal_holders(grant, &power.allowed));
+    never.extend(facts.never_answers.iter().copied());
     Ok(ladder(plan.to, &values, &facts.act, &never, rows, defaults, &power.chain, rung_wait))
 }
 
@@ -3118,6 +3135,53 @@ mod tests {
         let set: BTreeSet<&Name> = w.iter().collect();
         assert_eq!(set.len(), w.len(), "no word twice");
         assert!(w.iter().all(|x| x.is_under(&n("gate"))));
+    }
+
+    #[test]
+    fn run_proposal_forces_proposal_wait_and_excludes_lineage_without_touching_reads() {
+        let v = vault();
+        let mut p = People::new(&["ann", "parent-agent"], &["scribe"]);
+        let scribe = p.holder("scribe");
+        p.give(scribe, &[powers::READ, n("notes.write"), n("notes.list")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+
+        let w_req = request(&p, "scribe", "notes.write", ActInput::default());
+        let w_j = judged(&read, &w_req).expect("scribe holds notes.write");
+        let mut w_facts =
+            wait_facts(&read, w_j.call, &w_j.verb, &w_req.input, &w_j.actor, &w_j.power);
+        assert!(matches!(
+            does_it_wait(&read, &w_facts, &w_j.power, None),
+            Ok(Waits::Go(_))
+        ));
+
+        w_facts.run_proposal = true;
+        w_facts.never_answers.insert(p.person("parent-agent").0);
+        assert!(!reads_a_model(&read, &w_facts, &w_j.power));
+        let Waits::Ask { plan, ladder } =
+            does_it_wait(&read, &w_facts, &w_j.power, None).expect("forced proposal waits")
+        else {
+            panic!("run_proposal must force Ask");
+        };
+        assert_eq!(plan.mode, Mode::AlwaysAsk);
+        assert_eq!(plan.silence, core_checkin::Silence::Hold);
+        let asked: Vec<PersonId> = ladder
+            .rungs
+            .iter()
+            .flat_map(|r| r.people.iter().copied())
+            .collect();
+        assert!(asked.contains(&p.person("ann")));
+        assert!(!asked.contains(&p.person("parent-agent")));
+        assert!(!asked.contains(&p.person("scribe")));
+
+        let r_req = request(&p, "scribe", "notes.list", ActInput::default());
+        let r_j = judged(&read, &r_req).expect("scribe holds notes.list");
+        let mut r_facts =
+            wait_facts(&read, r_j.call, &r_j.verb, &r_req.input, &r_j.actor, &r_j.power);
+        r_facts.run_proposal = true;
+        assert!(matches!(
+            does_it_wait(&read, &r_facts, &r_j.power, None),
+            Ok(Waits::Go(GoBasis::Read))
+        ));
     }
 }
 
