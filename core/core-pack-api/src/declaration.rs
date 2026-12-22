@@ -5,7 +5,8 @@
 //! The kinds, keys and jobs are the lower notions' own declaration types (`core_rows::store::KindDecl`,
 //! `core_decls::setting::KeyDecl`, `core_decls::schedule::JobDecl`; step 2, 4.2: "each notion defines the
 //! declaration of its own handle"). Pack defines the form of a verb's declaration, the hooks, the
-//! ports, the words, the Grants asked for, the files, and the bundle that holds them all.
+//! ports, the shapes of its forms, the words, the Grants asked for, the files, and the bundle that
+//! holds them all.
 
 use crate::words;
 use core_base::register::{Name, Refusal};
@@ -14,7 +15,8 @@ use core_decls::schedule::JobDecl;
 use core_decls::secret::{RequestTable, SealedFormatDecl};
 use core_decls::setting::{KeyDecl, Loss, Value};
 use core_rows::store::KindDecl;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -760,6 +762,114 @@ pub trait NameTables {
 }
 
 // ---------------------------------------------------------------------------------------------
+// The shapes of its forms (ARCH-0053)
+// ---------------------------------------------------------------------------------------------
+
+/// A form of the pack's own: the name its offers already say, and the shape behind it. An offer says a form's name in
+/// one of six places: [`VerbDecl::input`] and [`VerbDecl::output`]; [`PortDecl::input`] and [`PortDecl::output`] of a
+/// whole port; [`PortOperation::request`] and [`PortOperation::answer`] of an operation. Every place that says one
+/// name means the one form declared under it, so a form that is shared is declared once.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FormDecl {
+    pub name: Name,
+    pub shape: FormShape,
+}
+
+/// The shape of a form: what its bytes hold, in the order they hold it. The bytes are the postcard bytes of one Rust
+/// type ([`crate::FormWalker`]) and name no field and no case, so a place in `Tuple`, `Record` or `OneOf` is meaning:
+/// these lists are never sorted, and another order is another shape.
+///
+/// A shape is written by its variant's name in snake case (`text`, `one_of`), in a PACK.md as in the stored bytes. The
+/// words are in the pin of every declaration that states a form: another word for one is another pin.
+///
+/// A shape nests at most [`FORM_DEPTH_LIMIT`] levels: bytes that nest deeper do not read as one, in any format.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormShape {
+    /// No bytes: a form that says nothing, or a case that carries nothing.
+    Nothing,
+    Bool,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    F32,
+    F64,
+    /// Words in UTF-8; a name and a single character are written so too.
+    Text,
+    /// A run of bytes with its length before it; an id is written so too. As the shape of a whole form: the bytes
+    /// taken as they come, with no length ([`crate::FormWalker::bytes`]).
+    Bytes,
+    /// One value, or none.
+    Optional(#[serde(deserialize_with = "read_one_level_down")] Box<FormShape>),
+    /// Any number of values of one shape.
+    List(#[serde(deserialize_with = "read_one_level_down")] Box<FormShape>),
+    /// Any number of pairs of a key and its value.
+    Map {
+        #[serde(deserialize_with = "read_one_level_down")]
+        key: Box<FormShape>,
+        #[serde(deserialize_with = "read_one_level_down")]
+        value: Box<FormShape>,
+    },
+    /// Values without names, each of its own shape; an array of a fixed length is written so too.
+    Tuple(#[serde(deserialize_with = "read_one_level_down")] Vec<FormShape>),
+    /// Named fields, every one of them always there.
+    Record(#[serde(deserialize_with = "read_one_level_down")] Vec<FieldDecl>),
+    /// One of these named cases; the bytes say which by its place in the list.
+    OneOf(#[serde(deserialize_with = "read_one_level_down")] Vec<FieldDecl>),
+    /// The form of this name: how a shape shares a part with other forms, and how it holds itself.
+    Form(Name),
+}
+
+/// One field of a [`FormShape::Record`], or one case of a [`FormShape::OneOf`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct FieldDecl {
+    pub name: String,
+    pub shape: FormShape,
+}
+
+/// The levels a [`FormShape`] may nest, the shape itself counted: a text is one level, a list of texts two. A read uses
+/// stack for every level, and a declaration is read from the bytes a stranger's pack came with, so the read counts the
+/// levels and refuses what lies below the last one before it reads it, as the read of a Setting's value does
+/// (`core_decls::setting::VALUE_DEPTH_LIMIT`). A form that holds itself says its own name and needs no levels for it.
+pub const FORM_DEPTH_LIMIT: usize = 64;
+
+thread_local! {
+    /// The shapes, one inside the other, whose read is under way on this thread.
+    static LEVELS_BEING_READ: Cell<usize> = const { Cell::new(0) };
+}
+
+/// The inside of one shape being read: counted from its making to its drop, also when the read fails or unwinds.
+struct LevelBeingRead;
+
+impl Drop for LevelBeingRead {
+    fn drop(&mut self) {
+        LEVELS_BEING_READ.set(LEVELS_BEING_READ.get() - 1);
+    }
+}
+
+/// Reads what a [`FormShape`] holds, one level below it. The shape at the top is the first level, so one at the last
+/// level that has room for another is refused here, full or empty, before anything it holds is read.
+fn read_one_level_down<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> Result<T, D::Error> {
+    LEVELS_BEING_READ.set(LEVELS_BEING_READ.get() + 1);
+    let _counted = LevelBeingRead;
+    if LEVELS_BEING_READ.get() >= FORM_DEPTH_LIMIT {
+        return Err(serde::de::Error::custom(format_args!(
+            "the shape of a form nests at most {FORM_DEPTH_LIMIT} levels"
+        )));
+    }
+    T::deserialize(from)
+}
+
+// ---------------------------------------------------------------------------------------------
 // The body's form (DESIGN.md 4.6)
 // ---------------------------------------------------------------------------------------------
 
@@ -900,6 +1010,14 @@ pub struct Declaration {
     /// any-host floor, even when a provider's paid GET has the same destination and path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plain_reads: Vec<(Name, Name)>,
+    /// The forms its offers name, each with its shape ([`FormDecl`], ARCH-0053): what each verb, each port it offers
+    /// and each operation of one takes and gives. A form here is under the pack's own name and is declared once; the
+    /// shape of another owner's form is that owner's to state, and a form declared nowhere stays a name alone. A
+    /// declaration that names none keeps the bytes and the pin it had before this item existed.
+    /// It can NOT: change what a verb or a port is called with, widen what the pack may do, or have the core read a
+    /// form: the core reads the frame around it alone. A form that no offer and no other form names is idle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forms: Vec<FormDecl>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -971,6 +1089,7 @@ impl Declaration {
             direct_only: Vec::new(),
             runs_caller_program: Vec::new(),
             plain_reads: Vec::new(),
+            forms: Vec::new(),
         }
     }
 
@@ -986,10 +1105,17 @@ impl Declaration {
         self.runs_caller_program.contains(verb) && verb.is_under(&self.name)
     }
 
+    /// The form an offer of this declaration says by `name`: a verb's `input` or `output`, a port's, an operation's
+    /// `request` or `answer`. `None`: this declaration does not state its shape.
+    pub fn form(&self, name: &Name) -> Option<&FormDecl> {
+        self.forms.iter().find(|form| &form.name == name)
+    }
+
     /// The same declaration with every list in one order, so that two declarations that say the
     /// same thing encode to the same bytes. Lists are sorted by their name (a file by its path, a
     /// request shape by host, method and path); lists inside the lower notions' types that are
     /// sets are sorted too. A list a duplicate sits in keeps both copies: `validate` refuses it.
+    /// The places inside a form are no set and stay as they were declared ([`FormShape`]).
     pub fn canonical(&self) -> Declaration {
         let mut d = self.clone();
         d.kinds.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1049,6 +1175,7 @@ impl Declaration {
         d.named_by_callers.sort();
         d.never_sent_again.sort();
         d.parent_fields.sort();
+        d.forms.sort();
         d
     }
 

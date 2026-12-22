@@ -191,6 +191,33 @@ fn validate_refuses_hook_outcomes_their_point_does_not_allow() {
     refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
 }
 
+/// A pack states the shape of a form of its own, and once: a form of the core's or of another pack's is refused, for
+/// its owner states its shape, and so is a second shape under one name, the same one or another.
+#[test]
+fn validate_refuses_a_form_that_is_not_the_packs_own_or_is_declared_twice() {
+    use crate::declaration::{FormDecl, FormShape};
+    let form = |name, shape| FormDecl {
+        name: n(name),
+        shape,
+    };
+    let declaring = |forms| {
+        let mut d = notes();
+        d.forms = forms;
+        validate(&d)
+    };
+    let text = || form("notes.text", FormShape::Text);
+    let count = form("notes.count", FormShape::U32);
+    declaring(vec![text(), count]).expect("two forms of the pack's own");
+    for not_its_own in ["memory.record", "mail.draft", "notes2.note"] {
+        let forms = vec![form(not_its_own, FormShape::Text)];
+        refused_with(declaring(forms), words::NOT_UNDER_OWN_NAME);
+    }
+    for second in [FormShape::Text, FormShape::U32] {
+        let forms = vec![text(), form("notes.text", second)];
+        refused_with(declaring(forms), words::DECLARED_TWICE);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Putting a build together
 // ---------------------------------------------------------------------------------------------

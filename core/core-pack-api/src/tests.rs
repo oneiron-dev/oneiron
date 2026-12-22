@@ -3,6 +3,7 @@
 
 use crate::*;
 
+mod declared_forms;
 mod look_up;
 mod one_row_and_goes_with;
 mod owners_and_verb_forms;

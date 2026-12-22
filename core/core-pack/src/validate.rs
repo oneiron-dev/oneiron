@@ -72,6 +72,7 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
 /// - the pack declares itself out of no guarded effect: a write names the effects it reaches;
 /// - a hook returns only outcomes its phase allows, and a pack with no body declares nothing to run.
 /// - a sealed format's purpose is under the pack's own name, is a purpose the pack declares, and is named once.
+/// - a form it declares is under the pack's own name, and is declared once.
 ///
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
 /// verbs carries that as data (`VerbEntry::holds_on_silence`).
@@ -212,6 +213,14 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
         seen.once("port", &port.name)?;
         seen.once_in_list(&port.name, "operation", &port.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>())?;
+    }
+    // ARCH-0053: the owner of a form states its shape, once: a second shape under one name would leave each offer that
+    // names it with two, and a shape for another owner's form would speak for that owner.
+    for form in &decl.forms {
+        if !under_own(&prefixes, &form.name) {
+            return not_own("form", &form.name);
+        }
+        seen.once("form", &form.name)?;
     }
     seen.once_in_list(pack, "port it fills", &decl.ports_filled)?;
     seen.once_in_list(pack, "kind it hears", &decl.hears)?;

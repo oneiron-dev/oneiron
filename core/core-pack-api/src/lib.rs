@@ -62,10 +62,11 @@ pub use body::{
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
 pub use declaration::{
     Access, ActorClass, BodyForm, Callers, ContentHash, DECLARATION_FORMAT, Declaration,
-    EffectDecl, FileDecl, GrantAsked, HookAt, HookDecl, HostMoment, KeyValue, MoneyOut, NameTable,
-    NameTables, NameUsed, OutcomeKind, PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl,
-    PortOperation, Quote, Reach, RiskyAsked, RolePreset, ShownTo, TrustAsked, Undo, VerbDecl,
-    VerbPattern, VerbSelector, Version, Words, WorkDecl, run_before, verb_run_before,
+    EffectDecl, FORM_DEPTH_LIMIT, FieldDecl, FileDecl, FormDecl, FormShape, GrantAsked, HookAt,
+    HookDecl, HostMoment, KeyValue, MoneyOut, NameTable, NameTables, NameUsed, OutcomeKind,
+    PayerLine, Phase, Pin, PlaceFrom, PortCall, PortDecl, PortOperation, Quote, Reach, RiskyAsked,
+    RolePreset, ShownTo, TrustAsked, Undo, VerbDecl, VerbPattern, VerbSelector, Version, Words,
+    WorkDecl, run_before, verb_run_before,
 };
 pub use forms::{FormNames, FormWalker, named_by};
 pub use outside::{
