@@ -7,6 +7,12 @@ This pack decides which machine runs a work order, and when.
 - Place an order (`gpu.order.place`): a pinned workload, a request (threads, memory, disk, devices, a named tool),
   an optional cutoff, limits and wishes. A workload that opens a network is placed with `gpu.order.place_open`,
   which asks first.
+- Say when a lead's job may start (`gpu.order.authorize`, with `options` beside the ticket): its kind, an estimate,
+  now or in the hours, an end, the storage it needs, the machines it never runs on, a shorter wait or run than the
+  ticket's, and a note. The kinds that `gpu.window.kinds` lists (none by default) wait for the daily hours of
+  `gpu.window.hours`, 11:00 to 13:00 in Japan. The order stands under the same id meanwhile, holds nothing, and says
+  why it waits and until when. A job whose end comes before the next opening and its estimate
+  (`gpu.window.estimate_ms`, an hour, when it gives none) starts at once. The estimate stops nothing; the end does.
 - Read why an order waits (`gpu.order.read`): its state lists every reason, each a word of this pack, with the
   machine it is about and the earliest moment it could clear.
 - Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped. By the key the

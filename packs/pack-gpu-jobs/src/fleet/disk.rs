@@ -153,7 +153,7 @@ fn known(disk: &Disk) -> Option<&Reading> {
 }
 
 /// A place has the disks of every lane it lies in, and of those that lie in it. A foreign lane's are not its own.
-fn serves(disk: &Disk, place: &Place) -> bool {
+pub(super) fn serves(disk: &Disk, place: &Place) -> bool {
     let lane = &disk.mount.lane;
     place.is_inside(lane) || lane.is_inside(place)
 }

@@ -10,6 +10,7 @@ pub mod measured;
 pub mod pool;
 pub mod snapshot;
 pub mod wake;
+pub mod window;
 pub use snapshot::{Snapshot, assess};
 
 use super::body::{Call, answer, refuse};
@@ -183,6 +184,7 @@ mod machine {
             .at(&machine)
             .risky(),
         ]);
+        window::declare(d);
     }
 
     pub(super) fn call(name: &Name, c: &Call) -> Option<Result<Answer, Refusal>> {
@@ -714,14 +716,22 @@ fn compose_assessment(
 /// observation with its latest authentic sample. Never projects the issuer's own
 /// machine Settings onto peers. During a local serving pass for `machine`, delegates
 /// to [`at_offer_live`] so the serving node always checks its own live policy.
+///
+/// `terms` is what its lead bound beside the order, when an order stands that has any: it is
+/// asked first, at a placement and at a launch alike ([`window::Terms::vetoes`]).
 pub(crate) fn at_offer(
     c: &Call,
     asker: &disk::Asker,
+    terms: Option<&window::Terms>,
     pin: &WorkloadPin,
     order: &OrderRow,
     machine: Id,
     offer: &OfferRow,
 ) -> Result<Vec<Blocker>, Refusal> {
+    let bound = terms.map(|terms| terms.vetoes(c, order, &asker.place, machine));
+    if let Some(bound) = bound.filter(|reasons| !reasons.is_empty()) {
+        return Ok(bound);
+    }
     if SERVING_MACHINE.with(|slot| slot.get()) == Some(machine) {
         return at_offer_live(c, asker, pin, order, machine, offer);
     }

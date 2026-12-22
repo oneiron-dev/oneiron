@@ -7,6 +7,7 @@ use super::orders::output_key;
 use super::place_exit;
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
 use crate::fleet::disk::Book;
+use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, KeepFree, OfferRow,
     OpenRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport,
@@ -213,6 +214,7 @@ fn start_blocker(
     book: &Book,
     id: Id,
     order: &OrderRow,
+    terms: Option<&Terms>,
     pinned: &WorkloadRow,
     placement: &PlacementRow,
     offer: &OfferRow,
@@ -231,7 +233,8 @@ fn start_blocker(
         Ok(Some(words::WORKLOAD_SHAPE))
     } else {
         let (machine, key) = (placement.machine, Some(placement.key));
-        let blocked = place_exit::blockers(call, book, id, order, pinned, machine, offer, key)?;
+        let blocked =
+            place_exit::blockers(call, book, id, order, terms, pinned, machine, offer, key)?;
         if let Some(reason) = blocked.first() {
             return Ok(Some(refused_launch(&reason.word)));
         }
@@ -377,14 +380,13 @@ fn launched(
     let is_bound = binding.is_some();
     let susp_key = meter_suspension_key(id, n);
     let current_susp: Option<MeterSuspension> = call.row(&susp_key);
+    let terms = Terms::of(call, id);
     let attempt = AttemptRow {
         phase: AttemptPhase::Asked,
         key: placement.key,
         machine: placement.machine,
         try_number: u32::from(n),
-        cutoff_at: order
-            .cutoff_ms
-            .map(|ms| Moment(call.cx.at.0.saturating_add(ms))),
+        cutoff_at: window::cutoff_at(terms.as_ref(), &order, call.cx.at),
         started_at: call.cx.at,
         end: None,
         unconfirmed_since: None,
@@ -403,6 +405,7 @@ fn launched(
         book,
         id,
         &order,
+        terms.as_ref(),
         &pinned,
         placement,
         offer,

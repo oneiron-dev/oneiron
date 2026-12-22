@@ -6,6 +6,7 @@ use super::results;
 use super::serving::{self, MeterSuspension};
 use super::{Call, answer, encode, part, refuse};
 use crate::fleet::disk::Book;
+use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRow, Blocker, CancelRow, OrderRef, OrderRow, OrderState, OrderStateRow,
     OrderStatusSeen, PlacementRow, Report, ReportAck, ReportHandover, ReportIntake, ReportItem,
@@ -488,6 +489,7 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
         }
     }
     let state_row = orders::visible_state(call, id).ok_or_else(no_order)?;
+    let terms = Terms::of(call, id);
     let placements = call.placements(id);
     let attempts = call.attempts(id);
     let cancel_row = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[]));
@@ -521,9 +523,7 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
                     args: pinned.pin.args.clone(),
                     request: order_row.request.clone(),
                     devices: placement.devices.clone(),
-                    cutoff_at: order_row
-                        .cutoff_ms
-                        .map(|ms| Moment(call.cx.at.0.saturating_add(ms))),
+                    cutoff_at: window::cutoff_at(terms.as_ref(), &order_row, call.cx.at),
                     require: Book::read(call).launch_bounds(&pinned.pin, placement.key),
                     network: pinned.pin.network.clone(),
                     outputs: pinned.pin.outputs.clone(),
@@ -577,7 +577,9 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
         suspension,
         cancel_row.as_ref(),
         offer_stale,
-        bound.ticket.deadline,
+        terms
+            .and_then(|terms| terms.end())
+            .unwrap_or(bound.ticket.deadline),
         call.cx.at,
     );
 

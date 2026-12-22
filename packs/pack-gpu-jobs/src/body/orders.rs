@@ -3,6 +3,7 @@
 pub(super) mod wake;
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
+use crate::fleet::window::{self, Authorisation, JobOptions};
 use crate::forms::{
     Blocker, CallerKey, CancelRequest, CancelRow, DrainClearRow, MachineRef, MachineSeen,
     NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow,
@@ -13,7 +14,7 @@ use crate::forms::{
     BoundOrder, DispatchQuery, DispatchSeen, JobTicket, Redemption, ReturnPath, TicketSeen,
 };
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
-use crate::{kinds, purposes, stop, verbs, words};
+use crate::{blocker, kinds, purposes, stop, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::fingerprint::file_hash;
@@ -43,7 +44,8 @@ pub(super) fn workload_id_at(place: &Place, pin: &WorkloadPin) -> Id {
 const CALLER_KEY_BYTES_CEILING: usize = 256;
 
 /// The arguments of `gpu.order.place`, and the caller's key when one follows them: the form's bytes, then the key as
-/// bytes with their length. A frame with no key reads as it always did.
+/// bytes with their length. A frame with no key reads as it always did. The options of a job bind with its lead's
+/// ticket alone: a frame that carries them here is refused, never placed without them.
 fn place_args(call: &Call) -> Result<(PlaceArgs, Option<Vec<u8>>), Refusal> {
     let (args, rest) = postcard::take_from_bytes::<PlaceArgs>(&call.input.args).map_err(|_| {
         refuse(
@@ -54,12 +56,18 @@ fn place_args(call: &Call) -> Result<(PlaceArgs, Option<Vec<u8>>), Refusal> {
     if rest.is_empty() {
         return Ok((args, None));
     }
-    let key: Vec<u8> = postcard::from_bytes(rest).map_err(|_| {
+    let (key, tail) = postcard::take_from_bytes::<Vec<u8>>(rest).map_err(|_| {
         refuse(
             words::INPUT_UNREADABLE,
             "what follows the arguments does not read as a caller's key",
         )
     })?;
+    if [rest, tail].iter().any(|b| b.starts_with(&window::TAG)) {
+        return Err(refuse(
+            words::INVALID_BINDING,
+            "an order placed here is not put off and takes no job options: they bind with a lead's ticket",
+        ));
+    }
     Ok((args, Some(key)))
 }
 
@@ -227,6 +235,7 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
         id,
         row,
         Batch::new().expect(binding, Expected::Absent),
+        None,
     )
 }
 
@@ -306,12 +315,20 @@ fn build_order(
     })
 }
 
-/// Both entrances publish the same order, open marker and initial state in one commit.
-fn place_new(call: &Call, id: Id, row: OrderRow, batch: Batch) -> Result<Answer, Refusal> {
+/// Every entrance publishes the same order, open marker and initial state in one commit. `closed`: why no pass places
+/// it yet, when that is known already.
+fn place_new(
+    call: &Call,
+    id: Id,
+    row: OrderRow,
+    batch: Batch,
+    closed: Option<Blocker>,
+) -> Result<Answer, Refusal> {
     let key = RowKey::by_id(kinds::ORDER, id);
+    let blocked = Vec::from_iter(closed);
     let state = OrderState::Open {
-        blocked: Vec::new(),
-        earliest: None,
+        earliest: blocker::earliest(&blocked),
+        blocked,
     };
     let batch = batch
         .expect(key.clone(), Expected::Absent)
@@ -382,6 +399,11 @@ pub(super) fn binding_key(order: Id) -> RowKey {
 
 pub(super) fn order_binding(call: &Call, id: Id) -> Option<Binding> {
     call.row(&binding_key(id))
+}
+
+/// The ticket an order is bound to, redeemed or not.
+pub(crate) fn bound_ticket(call: &Call, id: Id) -> Option<JobTicket> {
+    order_binding(call, id).map(|bound| bound.ticket)
 }
 
 pub(crate) fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
@@ -753,12 +775,14 @@ fn direct_lead(call: &Call, ticket: &JobTicket) -> Result<(), Refusal> {
 }
 
 fn authorize(call: &Call) -> Result<Answer, Refusal> {
-    let ticket: JobTicket = exact(&call.input.args)?;
+    let asked = Authorisation::decode(&call.input.args).ok_or_else(invalid)?;
+    let (ticket, options) = asked.into_parts();
     direct_lead(call, &ticket)?;
     let key = ticket_key(call, ticket.ticket);
     let existing = call.row::<Id>(&key);
+    // The same ticket with other options, with new ones or with none is not the same authority.
     if let Some(id) = existing
-        && binding(call, id)?.ticket != ticket
+        && (binding(call, id)?.ticket != ticket || !window::same(call, id, options.as_ref()))
     {
         return Err(conflict());
     }
@@ -773,10 +797,15 @@ fn authorize(call: &Call) -> Result<Answer, Refusal> {
     if existing.is_some() {
         return Ok(answer(&ticket.ticket));
     }
-    reserve(call, key, ticket)
+    reserve(call, key, ticket, options)
 }
 
-fn reserve(call: &Call, key: RowKey, ticket: JobTicket) -> Result<Answer, Refusal> {
+fn reserve(
+    call: &Call,
+    key: RowKey,
+    ticket: JobTicket,
+    options: Option<JobOptions>,
+) -> Result<Answer, Refusal> {
     let mut done = answer(&ticket.ticket);
     let id = ticket_order(&ticket);
     let order = RowKey::by_id(kinds::ORDER, id);
@@ -792,7 +821,10 @@ fn reserve(call: &Call, key: RowKey, ticket: JobTicket) -> Result<Answer, Refusa
     {
         return Ok(wait);
     }
-    let (_, batch) = prepare_bound(call, &ticket)?;
+    let (_, mut batch) = prepare_bound(call, &ticket)?;
+    if let Some(options) = options {
+        batch = window::bind(call, id, &ticket, options, batch)?;
+    }
     let authority = Binding {
         ticket,
         authorised_by: call.cx.act,
@@ -851,10 +883,13 @@ fn place_bound(call: &Call) -> Result<Answer, Refusal> {
     if super::detached::is_plan_v1(&authority.ticket.rule) {
         super::detached::verify_place_bound_plan_v1(call, &authority.ticket)?;
     }
-    let (row, batch) = prepare_bound(call, &authority.ticket)?;
+    let (mut row, batch) = prepare_bound(call, &authority.ticket)?;
+    // The carrier's frame names no options, so it can not leave them out either: they stand beside the binding.
+    let closed = window::redeem(call, id, &mut row)?;
+    let batch = window::record(call, batch, id, closed.as_ref())?;
     authority.placed = true;
     let batch = call.put_as_read(batch, call.draft(binding_key(id), &authority)?);
-    place_new(call, id, row, batch)
+    place_new(call, id, row, batch, closed)
 }
 
 fn bound(call: &Call) -> Result<Answer, Refusal> {

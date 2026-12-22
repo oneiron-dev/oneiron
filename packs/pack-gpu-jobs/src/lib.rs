@@ -436,6 +436,12 @@ pub mod words {
     /// An attempt whose end is not known: it is not launched again.
     pub const ATTEMPT_UNCONFIRMED: Name = Name::new("gpu.attempt_unconfirmed");
     pub const WAIT_OVER: Name = Name::new("gpu.wait_over");
+    /// The job waits for the daily hours of its kind (`gpu.window.hours`).
+    pub const WINDOW_CLOSED: Name = Name::new("gpu.window_closed");
+    /// The end its lead bound to the job came: nothing of it starts any more.
+    pub const END_PASSED: Name = Name::new("gpu.end_passed");
+    /// The machine's snapshot does not show the storage the job's lead named.
+    pub const STORAGE_ABSENT: Name = Name::new("gpu.storage_absent");
     // A rented box.
     /// `gpu.rent.accounts` names no account for the order's line.
     pub const NO_ACCOUNT: Name = Name::new("gpu.no_account");
@@ -549,6 +555,9 @@ pub mod words {
         ATTEMPT_OPEN,
         ATTEMPT_UNCONFIRMED,
         WAIT_OVER,
+        WINDOW_CLOSED,
+        END_PASSED,
+        STORAGE_ABSENT,
         NO_ACCOUNT,
         BOX_HAS_NO_END,
         NOT_THE_ORDERS_LINE,

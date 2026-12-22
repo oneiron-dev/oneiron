@@ -48,6 +48,7 @@ pub fn clearing(word: &Name) -> Clearing {
         PRESSURE_UNKNOWN,
         FREE_MEMORY_UNKNOWN,
         DISK_UNKNOWN,
+        STORAGE_ABSENT,
     ]) || crate::fleet::boxes::is_cooldown_word(word)
     {
         Clearing::Standing
@@ -55,7 +56,7 @@ pub fn clearing(word: &Name) -> Clearing {
         Clearing::Capability
     } else if among(&[DEVICE_BUSY, MEMORY_BUSY, THREADS_BUSY, DISK_SHORT, KEEP_FREE]) {
         Clearing::Capacity
-    } else if among(&[AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED]) {
+    } else if among(&[AFTER_ORDER, CAP_FULL, RETRY_NOT_BEFORE, ATTEMPT_OPEN, ATTEMPT_UNCONFIRMED, WINDOW_CLOSED]) {
         Clearing::Condition
     } else {
         Clearing::Fault
@@ -87,6 +88,7 @@ pub fn key_of(word: &Name) -> Option<Name> {
         (FREE_MEMORY_LOW, keys::MACHINE_FREE_FLOOR_PERMILLE),
         (PRESSURE_UNKNOWN, keys::MACHINE_PRESSURE_HIGH_PERMILLE),
         (FREE_MEMORY_UNKNOWN, keys::MACHINE_FREE_FLOOR_PERMILLE),
+        (WINDOW_CLOSED, crate::fleet::window::HOURS),
     ];
     pairs.into_iter().find(|(reason, _)| reason == word).map(|(_, key)| key)
 }

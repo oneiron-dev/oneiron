@@ -28,7 +28,15 @@ impl PassState<'_> {
             .iter()
             .map(|(machine, offer)| {
                 super::place_exit::blockers(
-                    self.call, &self.book, job.id, &job.order, &pinned, *machine, offer, None,
+                    self.call,
+                    &self.book,
+                    job.id,
+                    &job.order,
+                    job.terms.as_ref(),
+                    &pinned,
+                    *machine,
+                    offer,
+                    None,
                 )
             })
             .collect::<Result<_, _>>()?;

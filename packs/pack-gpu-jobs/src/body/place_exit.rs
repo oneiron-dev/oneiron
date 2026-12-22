@@ -4,6 +4,7 @@ use super::orders::workload_id_at;
 use super::{Call, answer, encode, numbered, part, refuse};
 use crate::fleet::boxes::{Evidence, Said, looked_up};
 use crate::fleet::disk::{Asker, Book};
+use crate::fleet::window::Terms;
 use crate::forms::{
     AdmissionArgs, AttemptPhase, AttemptRow, Blocker, BoxRow, BoxState, LaneAdmission, LaneExpiry,
     OfferRow, OrderClass, OrderRow, PlacementRow, RentLookUp, RentState, UnknownBoxRow,
@@ -149,6 +150,7 @@ pub(super) fn asker<'a>(call: &Call, book: &'a Book, id: Id, placed: Option<Id>)
 
 /// A fresh advert is necessary, not sufficient. In particular the Owner can close
 /// a lane between placement and serving. A running key never passes through here.
+/// `terms` is what its lead bound beside the order, as the caller read it for this act.
 /// `placed` is the key of the placement the machine is about to serve; `None` while a place is looked for.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn blockers(
@@ -156,13 +158,15 @@ pub(super) fn blockers(
     book: &Book,
     id: Id,
     order: &OrderRow,
+    terms: Option<&Terms>,
     pinned: &WorkloadRow,
     machine: Id,
     offer: &OfferRow,
     placed: Option<Id>,
 ) -> Result<Vec<Blocker>, Refusal> {
     let asker = asker(call, book, id, placed);
-    let mut blocked = crate::fleet::at_offer(call, &asker, &pinned.pin, order, machine, offer)?;
+    let mut blocked =
+        crate::fleet::at_offer(call, &asker, terms, &pinned.pin, order, machine, offer)?;
     if !blocked.is_empty() {
         return Ok(blocked);
     }
@@ -231,7 +235,7 @@ fn fits(
         network: row.pin.network.clone(),
         placed_at: call.cx.at,
     };
-    let live = crate::fleet::at_offer(call, asker, &row.pin, &order, args.machine, offer)?;
+    let live = crate::fleet::at_offer(call, asker, None, &row.pin, &order, args.machine, offer)?;
     Ok(live.is_empty() && fits_now(call, &order, row, offer))
 }
 

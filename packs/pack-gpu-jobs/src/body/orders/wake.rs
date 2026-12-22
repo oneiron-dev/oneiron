@@ -301,7 +301,7 @@ pub(super) fn enqueue(call: &Call, want: Wake) -> Result<Answer, Refusal> {
     batch = batch
         .expect(key.clone(), Expected::Absent)
         .put(call.draft(key, &intake)?);
-    place_new(call, id, row, batch)
+    place_new(call, id, row, batch, None)
 }
 
 // Never infer no-start from age or from an unanswered placement. Compare

@@ -127,13 +127,15 @@ impl<'de> Deserialize<'de> for BoundInput {
     }
 }
 
-/// Replace just the input codec. The public Redemption type and the form name stay put.
+/// Replace just the input codecs. The public Redemption and JobTicket types and the form names stay put.
 pub(super) fn walk(w: &mut impl FormWalker) {
     struct Bound<'a, W>(&'a mut W);
     impl<W: FormWalker> FormWalker for Bound<'_, W> {
         fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
             if name == forms::names::REDEMPTION {
                 self.0.form::<BoundInput>(name);
+            } else if name == forms::names::JOB_TICKET {
+                self.0.form::<super::window::Authorisation>(name);
             } else {
                 self.0.form::<T>(name);
             }

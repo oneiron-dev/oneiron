@@ -267,22 +267,23 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Not deferred on purpose: an order that waits for another order's end is not due yet.
+    /// Not deferred on purpose: an order that waits for another order's end, or for the daily hours of its kind,
+    /// is not due yet.
     fn due(&self) -> bool {
         !self
             .blocked
             .iter()
-            .any(|reason| reason.word == words::AFTER_ORDER)
+            .any(|reason| [words::AFTER_ORDER, words::WINDOW_CLOSED].contains(&reason.word))
     }
 
     /// The placer checks these gates before it can admit work. A machine
     /// assignment by itself (including a change of offer) proves no such progress.
     fn held(&self) -> bool {
         !self.in_flight
-            && self
-                .blocked
-                .iter()
-                .any(|reason| reason.word == words::AFTER_ORDER || reason.word == words::CAP_FULL)
+            && self.blocked.iter().any(|reason| {
+                let gates = [words::AFTER_ORDER, words::CAP_FULL, words::WINDOW_CLOSED];
+                gates.contains(&reason.word)
+            })
     }
 }
 

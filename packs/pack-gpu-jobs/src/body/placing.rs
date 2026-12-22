@@ -11,6 +11,7 @@ use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
 use crate::fleet::cache::Warm;
 use crate::fleet::disk::{self, Book};
+use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
     Decision, End, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport,
@@ -63,11 +64,15 @@ struct Waiting {
     scope: Option<Place>,
     company: Option<Id>,
     steering: Option<SteerRow>,
+    /// What its lead bound beside it, and why that keeps it from every machine at this pass.
+    terms: Option<Terms>,
+    closed: Option<Blocker>,
 }
 
-/// True when an ended attempt is a proved zero-use measured admission veto taken before
-/// any launch was asked of the scope. Such a refusal is not a workload failure and does
-/// not consume the finite after-retry count or strand `retry_safe = false`.
+/// True when an ended attempt is a proved zero-use veto taken before any launch was asked
+/// of the scope: a measured admission, or the daily hours that closed between the placement
+/// and the launch. Such a refusal is not a workload failure and does not consume the finite
+/// after-retry count or strand `retry_safe = false`.
 /// So is the veto of a leased disk; the same word on a request with the scalar alone is not.
 /// And so is a carrier's cooldown that was recorded since the placement.
 fn is_measured_presend_veto(
@@ -89,6 +94,7 @@ fn is_measured_presend_veto(
         && end.exit.is_none()
         && end.checkpoint.is_none()
         && (crate::fleet::admission::is_admission_word(&end.cause)
+            || end.cause == words::WINDOW_CLOSED
             || crate::fleet::boxes::is_cooldown_word(&end.cause)
             || of_a_leased_disk())
 }
@@ -146,7 +152,7 @@ impl Waiting {
         caps: &BTreeMap<String, Value>,
         capped: &BTreeMap<String, u32>,
     ) -> Vec<Blocker> {
-        let mut blocked = Vec::new();
+        let mut blocked = Vec::from_iter(self.closed.clone());
         if let Some(at) = self.state.retry_not_before.filter(|at| *at > call.cx.at) {
             blocked.push(Blocker {
                 clears_at: Some(at),
@@ -541,9 +547,7 @@ impl PassState<'_> {
             &self.book.borne_by_scalar(key, &order.request),
             &devices,
             key,
-            order
-                .cutoff_ms
-                .map(|ms| Moment(self.now.0.saturating_add(ms))),
+            window::cutoff_at(job.terms.as_ref(), order, self.now),
         );
         write_state(
             self.call,
@@ -640,6 +644,10 @@ impl PassState<'_> {
         line.push(job.id);
         if job.expired(self.now) {
             return self.record_give_up(job, words::WAIT_OVER);
+        }
+        if job.terms.is_some() {
+            let batch = std::mem::take(&mut self.batch);
+            self.batch = window::record(self.call, batch, job.id, job.closed.as_ref())?;
         }
         match self.evaluate(job, false)? {
             FitOutcome::Ready(chosen) => self.plan_start(job, chosen, position, weight),
@@ -1015,6 +1023,21 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             )?;
             continue;
         }
+        // The end its lead bound came, or its workload was withdrawn: nothing of it starts any more, held or not.
+        let terms = Terms::of(call, id);
+        if let Some(why) = terms.as_ref().and_then(|terms| terms.over(call, &order)) {
+            close(
+                call,
+                &mut state.batch,
+                &mut state.report,
+                id,
+                OrderStateRow {
+                    state: OrderState::GivenUp { why },
+                    ..order_state
+                },
+            )?;
+            continue;
+        }
         // Both writes compare revisions: this batch expects the side row as this pass read it,
         // and a steer's batch expects the order's state as it read it. A steer and a pass made
         // from the same read never both land.
@@ -1042,6 +1065,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             scope,
             company,
             steering,
+            closed: terms.as_ref().and_then(|terms| terms.closed(call)),
+            terms,
         });
     }
     let ranked = rank::rank(
@@ -1122,6 +1147,9 @@ fn close(
     report.closed.push(id);
     Ok(())
 }
+
+#[cfg(test)]
+mod window_tests;
 
 #[cfg(test)]
 mod steer_proptests {
