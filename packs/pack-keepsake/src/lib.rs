@@ -250,14 +250,8 @@ mod unit_tests {
             .expect("Member role preset");
         assert!(member_preset.powers.contains(&verbs::READ));
         assert!(member_preset.powers.contains(&verbs::TALK));
+        assert!(member_preset.powers.contains(&verbs::PROPOSE));
         assert!(decl.grant_asked.powers.is_empty());
-        assert!(
-            decl.words
-                .role_presets
-                .iter()
-                .all(|p| !p.powers.contains(&verbs::PROPOSE))
-        );
-
         assert!(
             decl.words
                 .role_presets

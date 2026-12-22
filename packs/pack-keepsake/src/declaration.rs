@@ -201,7 +201,7 @@ pub fn declaration() -> Declaration {
     ];
     d.words.role_presets = vec![RolePreset {
         role: roles::MEMBER,
-        powers: vec![verbs::READ, verbs::TALK],
+        powers: vec![verbs::READ, verbs::TALK, verbs::PROPOSE],
     }];
     d
 }

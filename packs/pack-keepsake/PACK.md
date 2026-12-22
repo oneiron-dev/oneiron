@@ -12,7 +12,8 @@ installs it.
   without being a named parent.
 - `keepsake.talk` (included in the `Member` role preset): grants `keepsake.talk` at the
   covered place. A room roster entry alone does not, and neither does being a parent.
-- `keepsake.propose` (no role preset): grants `keepsake.propose` at the covered place.
+- `keepsake.propose` (included in the `Member` role preset): grants `keepsake.propose` at the
+  covered place.
 - `keepsake.archive`, `keepsake.restore` and `keepsake.delete` (no role preset): three
   separate powers, each granting the verb of its own name at the covered place and neither
   of the other two.
