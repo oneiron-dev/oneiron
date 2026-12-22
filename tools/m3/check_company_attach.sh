@@ -6,21 +6,33 @@
 # library (tools/m3/move_company_in.sh) is sourced and its own attach is called. What stands in: the door, a program of
 # this check's that writes down every call, keeps the vault's people, cards, projects, rooms, Grants and notes in a file,
 # answers in the landed shapes (project-frame as the row gives it) and refuses what the door refuses; machine B, a folder
-# here; pack_in, which finds every pack in force; and speaks, which asks that door once. The cases, a line each:
+# here; pack_in, which finds every pack in force; and speaks, which asks that door once. That door answers a named call told
+# again as the Gate does (core-gate, commit/call_key.rs): the same request has its first answer and does nothing, another
+# request under the name is refused, and a refusal keeps no name. The cases, a line each:
 #   fresh     a fresh name: the door sees the agent invited and accepted, a card for a child of the root project led by it,
 #             the start signed for that card, its room linked and the agent added to it, and the role member At the child;
 #             the record names that person, project, place and room, each once. No id is drawn and no room is made;
 #   again     attach told again: the same names from the record, whose bytes stand, and no word of the Owner's;
 #   old       a record of before, which names no project: read as it is, its bytes stand;
-#   stopped   an attachment whose every act in turn is refused, and one whose every answer in turn is lost: each try is
-#             red, the next goes on, and at the end one person leads one project with one room;
+#   stopped   an attachment whose every act in turn is refused, one whose every answer in turn is lost, and one whose every
+#             call in turn is lost before it: each try is red, the next goes on, and at the end one person, invited once,
+#             leads one project, started from the one card proposed, with one room and one role;
+#   reply     company_home alone, the answer to its card lost: the next try, which names fewer helpers, has that same card.
+#             A card the door refused is asked for with other helpers. An invitation that is over is followed by one more,
+#             and a home begun anew, its stages moved away, has a new person;
 #   wrong     another project, place, world or room than the one asked for, a start with no room and a held start: red by
 #             name, with no Grant given and no record;
+#   unproved  an accept that says done and names nobody or another, a link that names no room or no project, an add whose
+#             roster is another room's, no room's, without members or without the person: red, and no stage is kept for it;
 #   enrolment B's key refused after A's was enrolled: red; the folders moved away, the next try has the same person,
 #             project and room, one role, and a new name for the new key's call;
-#   table     the second role at the lane's table, once, though the try after it was stopped;
+#   table     the second role at the lane's table, once, though the try after it was stopped. Once it is asked for, given or
+#             its answer lost, a try that names another table or none is red and names the first; one refused is let go;
+#   names     the companies orchard.stages and orchard beside one another, whichever comes first; no name holds a /; a file
+#             of stages left under its name of before goes on;
 #   helpers   company_home alone for a person attached before, with two helpers: one card, one project, one room with all of
-#             them in it, no Grant and no person made; told again it says the same; a stranger to the card is refused;
+#             them in it, no Grant and no person made; told again it says the same; a stranger to the card is refused. From
+#             the record a helper is one who is in the room and on the project, and neither alone is enough;
 #   move      the move in, the way back and the move in again: what they keep in the record is added after its lines, which
 #             stand; the start line names the child's place and room.
 # The last line is "company attachment green", or "company attachment red: <the first answer not expected>". Exit 0, 1, 2.
@@ -91,16 +103,24 @@ if actor is None: refuse("people.key_not_bound", "the key speaks for nobody")
 if key is not None and not any(g["holder"]["id"] == actor and g["reach"] == {"At": at} for g in v["grants"]):
     refuse("grant.none", "no Grant reaches this place")
 
-# a fault of this check's: refuse it, hold it, do it and lose the answer, or do it and say something else
+# a fault of this check's: refuse it, hold it, lose the call before it is done (drop), do it and lose the answer, or do it
+# and say something else: other fields (say) or another output (out)
 fault = next((f for f in v["faults"] if f["verb"] == (verb + " card" if verb == "project-frame" and args else verb)), None)
 if fault: v["faults"].remove(fault)
 do = fault["do"] if fault else None
 if do == "refuse": refuse("check.refused", "refused by this check")
+if do == "drop": v["calls"].pop(); save(); sys.exit(124)
 receipt = {"actor": {"id": actor, "kind": "Person"}, "changed": [], "end": "Done", "verb": verb}
 if do == "hold":
     save(); print(json.dumps({"answer": "held", "output": None, "receipt": dict(receipt, end="Held")})); sys.exit(0)
 
-if verb == "id": out = dict(place(None), world=new("world"), project="Whole")
+# a call told again by its name: its first answer, and nothing is done
+request = [verb, args, given.get("args-raw"), at, actor]
+named = v["named_calls"].get(given.get("call"))
+if named and named["request"] != request: refuse("gate.call_id_reused", "the call id was used for another request")
+
+if named: out = named["out"]
+elif verb == "id": out = dict(place(None), world=new("world"), project="Whole")
 elif verb == "project-frame": out = frame(args["card"]) if args else {"place": place(v["root"]), "project": v["root"]}
 elif verb == "key new":
     if rest[1:2] != ["--person"]: usage("key new <folder> --person <person>")
@@ -118,7 +138,7 @@ elif verb == "people.accept":
     out = asked[0]; v["people"][out] = asked[1]
 elif verb == "people.read": out = {"labels": [], "people": [[p, "Human" if p == v["owner"] else "Agent"] for p in v["people"]]}
 elif verb == "people.enrol_key":
-    if v["named_calls"].setdefault(given["call"], given["args-raw"]) != given["args-raw"]: refuse("gate.call_id_reused", "this name was told with other arguments")
+    if "call" not in given: refuse("check.unnamed", "an enrolment is told under a name")
     person = json.loads(bytes.fromhex(given["args-raw"]))["person"]
     if key is not None and person != actor: refuse("people.not_yours", "another person's key")
     v["keys"][given["args-raw"]] = person; out = None
@@ -135,6 +155,9 @@ elif verb == "project.start":
         v["projects"][born["project"]] = {"card": card, "room": new("room")}
         v["rooms"][v["projects"][born["project"]]["room"]] = {"at": born["place"], "in": [v["owner"]], "linked": None}
     out = {"home_room": v["projects"][born["project"]]["room"], "project": born["project"]}
+elif verb == "project.read_seats":
+    born = v["projects"].get(args)
+    out = {k: v["cards"][born["card"]]["card"][k] for k in ("lead", "board", "members", "parents")} if born else None
 elif verb == "scope.make_room":
     out = new("room"); v["rooms"][out] = {"at": at, "in": [v["owner"]], "linked": None}
 elif verb == "scope.link_room_project":
@@ -162,10 +185,11 @@ elif verb == "talk.read.room":
     room_here(args["room"], at); out = {"head": None, "next_after": None, "turns": []}
 else: usage("no such verb of the stand-in door: " + verb)
 
+if given.get("call") and not named: v["named_calls"][given["call"]] = {"request": request, "out": out}
 save()
 if do == "lose": sys.exit(124)
 if do == "say":
-    out = {k: x for k, x in dict(out, **fault["say"]).items() if x is not None}
+    out = fault["out"] if "out" in fault else {k: x for k, x in dict(out, **fault["say"]).items() if x is not None}
 print(json.dumps({"answer": "done", "output": out, "receipt": receipt} if words[0] == "call" else out))
 PY
 
@@ -187,6 +211,8 @@ def home(name, *others):
     began = {p: x for p, x in v["projects"].items() if x and v["cards"][x["card"]]["card"]["name"] == name}
     need(len(began) == 1, f"{name} has {len(began)} started projects")
     (project, born), = began.items()
+    cards = [c for c, x in v["cards"].items() if x["card"]["name"] == name]
+    need(cards == [born["card"]], f"{len(cards)} cards were proposed for {name}, not the started one alone")
     asked = v["cards"][born["card"]]
     lead = asked["card"]["lead"]
     need(asked == {"shown_to": v["owner"], "card": {"name": name, "goal": None, "lead": lead, "board": [v["owner"]], "members": [lead, *others],
@@ -202,6 +228,8 @@ def home(name, *others):
 if what in ("attached", "fresh"):
     lead, project, place, room = home(name)
     need([p for p, label in v["people"].items() if label == name] == [lead], f"{name} is not one person, the lead of its project")
+    invited = [p for p, label in v["invited"].values() if label == name]
+    need(invited == [lead], f"{len(invited)} invitations were made for {name}, not the lead's alone")
     table = json.loads(sys.argv[6]) if len(sys.argv) > 6 else None
     roles = [g for g in v["grants"] if g["holder"]["id"] == lead]
     role = lambda at: {"holder": {"kind": "Person", "id": lead}, "role": "member", "reach": {"At": at}}
@@ -213,8 +241,11 @@ if what in ("attached", "fresh"):
     record = dict(record)
     need([record["company"], record["person"], record["project"], record["room"]] == [name, lead, project, room], f"the record says {record}")
     need(json.loads(record["place"]) == place and " " not in record["place"], f"the record's place is {record['place']}")
-    need(lines("places") == [record["place"]] and lines("rooms") == [f"{room} {record['place']}"], "places and rooms do not hold the home, once")
-    need(not os.path.exists(os.path.join(fa, f"lead-{name}.stages")), "the stages are left behind the record")
+    made = [dict(l.split("=", 1) for l in lines(f)) for f in os.listdir(fa) if f.startswith("lead-") and f.endswith(".made")]
+    need(sorted(lines("places")) == sorted(m["place"] for m in made) and sorted(lines("rooms")) == sorted(f"{m['room']} {m['place']}" for m in made),
+        "places and rooms do not hold each home that has a record, once")
+    for left in (f".stages/{name}.stages", f"lead-{name}.stages"):
+        need(not os.path.isfile(os.path.join(fa, left)), "the stages are left behind the record")
     print(lead, project, room, record["place"])
 if what == "fresh":
     # what the door saw, in its order, each once
@@ -225,7 +256,12 @@ if what == "fresh":
     need(signed == {"card": v["projects"][project]["card"], "signed": {"project": project, "signer": v["owner"]}}, f"the start was signed as {signed}")
     need(seen["scope.link_room_project"]["args"] == {"room": room, "project": project} and seen["scope.link_room_project"]["at"] == place, "the link is another's")
     need(seen["scope.add_to_room"]["args"] == {"room": room, "who": lead, "history": "Full", "role": None} and seen["scope.add_to_room"]["at"] == place, "the add is another's")
-    need({c["call"] for c in calls if c["call"]} == {f"m2-attach-{name}-{lead[:12]}", f"m2-attach-{name}-b-{lead[:12]}"}, "the enrolments' names changed")
+    need({c["call"] for c in calls if c["call"] and c["verb"] == "people.enrol_key"} == {f"m2-attach-{name}-{lead[:12]}", f"m2-attach-{name}-b-{lead[:12]}"}, "the enrolments' names changed")
+    # the acts that would make a second thing when told again have a name each, one mark in the three; no other call has one
+    named = {c["verb"]: c["call"] for c in calls if c["call"] and c["verb"] != "people.enrol_key"}
+    mark = named.get("people.invite", "").removeprefix(f"m2-attach-{name}-").removesuffix("-invite")
+    need(mark and named == {x: f"m2-attach-{name}-{mark}-{act}" for x, act in (("people.invite", "invite"), ("project.propose", "propose"), ("grant.give_role", "member"))},
+        f"the names of the acts are {named}")
 if what == "home":
     _, project, place, room = home(name, *sys.argv[5:])
     print(project, room, json.dumps(place, separators=(",", ":")))
@@ -272,6 +308,8 @@ stops() {
 }
 # goes <company>: attach is green
 goes() { WHY=""; attach "$1" 2>> "$T/said" || red "$CASE: $WHY"; }
+# kept <company> <stage>: the company's stages, in the folder they have to themselves, hold a line of that stage
+kept() { grep -q "^$2=." "$FA/.stages/$1.stages"; }
 # admit <name>: a person already in the vault, as SOMEONE
 admit() {
   owner call people.invite "{\"kind\":\"Agent\",\"label\":\"$1\",\"lasts\":86400000,\"by_link\":false,\"asks_account\":false}" > "$T/admit" || red "$CASE: $1 was not invited"
@@ -321,13 +359,26 @@ sys.exit(0 if since == ["project-frame", "project.propose", "project-frame", "pr
   "$V/vault.json" "$n" 2> "$KEEP/said" || red "helpers: the Owner's calls were $(cat "$KEEP/said")"
 cmp -s "$FA/lead-grove.made" "$T/record" || red "helpers: company_home wrote into the old record"
 # a record that names the home stands for it, with no stages beside it: no second home, and a helper is who is in its room
-sed -i "s|^place=.*|project=$PROJECT\nplace=$COMPANY|; s|^room=.*|room=$ROOM|" "$FA/lead-grove.made"; rm -f "$FA/lead-grove.stages"; PROJECT=""
+# and on its project
+sed -i "s|^place=.*|project=$PROJECT\nplace=$COMPANY|; s|^room=.*|room=$ROOM|" "$FA/lead-grove.made"; rm "$FA/.stages/grove.stages" || red "helpers: no stages"; PROJECT=""
 company_home grove "$person" "$one" || red "helpers: from the record: $WHY"
 same "the home from its record" "$PROJECT $ROOM $COMPANY" "$had"
 company_home grove "$person" "$SOMEONE" && red "helpers: a stranger came into the home in the record"
 company_home grove "$one" && red "helpers: the home in the record was given to another person"
 judge home grove "$one" "$two"
-echo "helpers: one card, one project and one room for the person and both helpers, no Grant and nobody made; told again the same, a stranger to it refused"
+# neither the room alone nor the project alone makes a helper: the stranger is let into the room, and a helper is out of it
+owner call scope.add_to_room --place "$COMPANY" "$(fill "$M2_ROOM_ADD" ROOM "$ROOM" PERSON "$SOMEONE")" > "$T/out" || red "helpers: the stranger was not let into the room"
+company_home grove "$person" "$SOMEONE" && red "helpers: one who is in the room alone, and not on the project, was taken for a helper of the home"
+[[ "$WHY" = *"do not show ${SOMEONE:0:12} as a member"* ]] || red "helpers: the one in the room alone was refused by '$WHY'"
+company_home grove "$person" "$one" "$two" || red "helpers: from the record, both: $WHY"
+for says in null '{}' "{\"members\":\"$one\"}"; do
+  faults "[{\"verb\":\"project.read_seats\",\"do\":\"say\",\"out\":$says}]"
+  company_home grove "$person" "$one" && red "helpers: seats that read $says showed a helper on the project"
+done
+python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1])); v["rooms"][sys.argv[2]]["in"].remove(sys.argv[3]); json.dump(v, open(sys.argv[1], "w"))' "$V/vault.json" "$ROOM" "$two" || red "helpers: no helper to take out of the room"
+company_home grove "$person" "$two" && red "helpers: one who is on the project alone, and not in the room, was taken for a helper of the home"
+echo "helpers: one card, one project and one room for the person and both helpers, no Grant and nobody made; told again the same, a stranger to it refused, and so is one in the room alone or on the project alone"
 
 # ---- stopped: every act of the home in turn refused, then every answer in turn lost
 acts='people.invite people.accept project-frame project.propose project-frame_card project.start scope.link_room_project scope.add_to_room notes.kind.register grant.give_role machine.name_agent'
@@ -335,14 +386,45 @@ each() { python3 -I -c 'import json, sys; print(json.dumps([{"verb": x.replace("
 vault refused; faults "$(each refuse)"
 for act in $acts; do stops vineyard "check.refused"; [[ "$WHY" = *"${act%_card}"* ]] || red "refused: '$WHY' does not name $act"; done
 goes vineyard; judge attached vineyard 1
-# a lost accept or add is seen in the vault's own people and roster; a lost Grant is given again, the same and no wider
+# a lost accept or add is seen in the vault's own people and roster; a lost invitation, card or Grant is told again by its
+# name and is not done twice: one invitation, one card, which is the one started, and one Grant
 vault lost; faults "$(each lose)"
 for act in $acts; do
   [ "$act" != scope.add_to_room ] || continue
   stops vineyard "gave exit 124"; [[ "$WHY" = *"${act%_card}"* ]] || red "lost: '$WHY' does not name $act"
 done
-goes vineyard; judge attached vineyard 2
-echo "stopped: after a refusal, and after a lost answer, of each act in turn, one person leads one project with one room"
+goes vineyard; judge attached vineyard 1
+# the call lost before its act looks the same from here: the next try is the one that does it
+vault unheard; faults "$(each drop)"
+for act in $acts; do stops vineyard "gave exit 124"; [[ "$WHY" = *"${act%_card}"* ]] || red "unheard: '$WHY' does not name $act"; done
+goes vineyard; judge attached vineyard 1
+echo "stopped: after a refusal, a lost answer and a lost call of each act in turn, one person, invited once, leads one project, started from the one card proposed, with one room and one role"
+
+# ---- reply: the card of a home with two helpers is proposed and its answer is lost
+vault reply; admit grove; person=$SOMEONE; admit pruner; one=$SOMEONE; admit picker; two=$SOMEONE; admit stranger
+faults '[{"verb":"project.propose","do":"lose"}]'
+company_home grove "$person" "$one" "$two" && red "reply: a card whose answer was lost was taken as read"
+company_home grove "$person" "$SOMEONE" && red "reply: a stranger to the card whose answer was lost came into the home"
+company_home grove "$person" "$one" || red "reply: told again with one of the two helpers: $WHY"
+company_home grove "$person" "$one" "$two" || red "reply: told again with both: $WHY"
+judge home grove "$one" "$two"
+# a card the door refused was not made: the next try may ask for other helpers
+vault refusal; admit grove; person=$SOMEONE; admit pruner
+company_home grove "$person" "01$(printf '8%.0s' {1..64})" && red "reply: one who is not in the vault came into the home"
+[[ "$WHY" = *project.not_in_the_vault* ]] || red "reply: one who is not in the vault was refused by '$WHY'"
+company_home grove "$person" "$SOMEONE" || red "reply: after a card that was refused: $WHY"
+judge home grove "$SOMEONE"
+# an invitation that is over is followed by one more, with a name of its own: the answer to it may be lost too
+vault over; faults '[{"verb":"people.accept","do":"refuse"}]'; stops vineyard "people.accept"
+python3 -I -c 'import json, sys
+v = json.load(open(sys.argv[1])); v["invited"].clear(); json.dump(v, open(sys.argv[1], "w"))' "$V/vault.json" || red "over: the invitation is not over"
+faults '[{"verb":"people.invite","do":"lose"}]'; stops vineyard "people.invite"
+goes vineyard; judge attached vineyard 1
+# a home begun anew is another: with the stages moved away nothing is told under a name of before
+vault anew; faults '[{"verb":"machine.name_agent","do":"refuse"}]'; stops vineyard "machine.name_agent"; had="$LEAD $PROJECT"
+mv "$FA/.stages/vineyard.stages" "$T/moved" || red "anew: no stages"
+goes vineyard; [ "${had% *}" != "$LEAD" ] && [ "${had#* }" != "$PROJECT" ] || red "anew: the person or the project of before came back"
+echo "reply: the card whose answer was lost is the one started, whichever of its helpers the next try names; a refused card is let go, an invitation that is over is followed by one more, and a home begun anew has a new person"
 
 # ---- wrong: the door names another than the one asked for, or holds the start
 vault wrong
@@ -367,6 +449,30 @@ done
 goes meadow; judge attached meadow 1
 echo "wrong: another place, world, project or room than the one asked for, and a held start, stop it by name with no Grant and no record"
 
+# ---- unproved: the door says done and does not name what it was asked for
+n=0
+for says in null 7 '{"person":null}' "\"$other\""; do
+  vault "unproved$((n += 1))"; faults "[{\"verb\":\"people.accept\",\"do\":\"say\",\"out\":$says}]"
+  company_lead vine && red "unproved: an accept that answered $says let the lead in"
+  [[ "$WHY" = "people.accept on A "* ]] && kept vine invited && ! kept vine person || red "unproved: an accept that answered $says was kept, or stopped by '$WHY'"
+  company_lead vine 2> /dev/null && kept vine person || red "unproved: the lead, whom the vault's people have, was not taken as in: $WHY"
+done
+vault unlinked; admit grove; links=('"say":{"room":null}' '"say":{"project":null}' '"say":{"room":null,"project":null}' '"out":null')
+faults "[$(printf '{"verb":"scope.link_room_project","do":"say",%s}\n' "${links[@]}" | paste -sd,)]"
+for says in "${links[@]}"; do
+  company_home grove "$SOMEONE" && red "unproved: a link that answered $says linked the room"
+  [[ "$WHY" = *"another room or project"* ]] && kept grove room && ! kept grove linked || red "unproved: a link that answered $says was kept, or stopped by '$WHY'"
+done
+company_home grove "$SOMEONE" && kept grove linked || red "unproved: the link that names both was refused: $WHY"
+judge home grove
+for says in "{\"of\":\"$other\",\"members\":null}" '{"of":null}' '{"members":null}' '{"members":[]}'; do
+  vault "unproved$((n += 1))"; admit grove; faults "[{\"verb\":\"scope.add_to_room\",\"do\":\"say\",\"say\":$says}]"
+  company_home grove "$SOMEONE" && red "unproved: an add whose roster has $says seated the person"
+  [[ "$WHY" = *"or another room's"* ]] && kept grove linked && ! kept grove seated || red "unproved: an add whose roster has $says was kept, or stopped by '$WHY'"
+  company_home grove "$SOMEONE" && kept grove seated || red "unproved: the person, whom the room's roster has, was not taken as in: $WHY"
+done
+echo "unproved: an accept, a link and an add that say done and do not name the person, the room and the project asked for are red, and no stage is kept"
+
 # ---- enrolment, and the role at the lane's table
 vault enrolment; M2_ALSO_AT=$(wide "$world" "{\"One\":\"$root\"}")
 faults '[{"verb":"machine.name_agent","do":"refuse"}]'
@@ -379,9 +485,41 @@ mv "$FA/lead-hedge" "$FA/moved" && mv "$TB/lead-hedge" "$TB/moved" || red "enrol
 goes hedge
 same "the home after the stopped enrolment" "$LEAD $PROJECT $ROOM $COMPANY" "$had"
 judge attached hedge 1 "$M2_ALSO_AT"
-unset M2_ALSO_AT
 echo "enrolment: stopped after A's key, the next try has the same person, project and room, one role, and enrols its new keys"
-echo "table: the second role at the lane's table, once"
+
+# ---- table: the role at the lane's table stands and the try is stopped. A later one that names another, or none, is red
+one=$M2_ALSO_AT; two=$(wide "$world" "{\"One\":\"$other\"}")
+# others: tries that name no table and another table are red by the name of the first, and nothing is told at the table
+others() {
+  for M2_ALSO_AT in "" "$two"; do stops hedge "$one"; [ -f "$FA/.stages/hedge.stages" ] || red "$CASE: the stages went with a try that was refused"; done
+  unset M2_ALSO_AT; stops hedge "$one"
+}
+vault table; M2_ALSO_AT=$one; faults '[{"verb":"machine.name_agent","do":"refuse"}]'
+stops hedge "machine.name_agent"; others
+M2_ALSO_AT=$one; goes hedge; judge attached hedge 1 "$one"
+# the same when the role was given and its answer was lost: nothing but the asking says that it may stand
+vault untold; unset M2_ALSO_AT; faults '[{"verb":"machine.name_agent","do":"refuse"}]'; stops hedge "machine.name_agent"
+M2_ALSO_AT=$one; faults '[{"verb":"grant.give_role","do":"lose"}]'; stops hedge "gave exit 124"; others
+M2_ALSO_AT=$one; goes hedge; judge attached hedge 1 "$one"
+# a role the door refused stands nowhere: the next try may name another table
+vault let-go; unset M2_ALSO_AT; faults '[{"verb":"machine.name_agent","do":"refuse"}]'; stops hedge "machine.name_agent"
+M2_ALSO_AT=$one; faults '[{"verb":"grant.give_role","do":"refuse"}]'; stops hedge "check.refused"
+M2_ALSO_AT=$two; goes hedge; judge attached hedge 1 "$two"
+unset M2_ALSO_AT
+echo "table: the second role at the lane's table, once; a try after it that names another table or none is red, whether the role's answer came or was lost, and a role that was refused is let go"
+
+# ---- names: a company named as the file of another's stages was
+vault names; goes orchard.stages; goes orchard
+judge attached orchard.stages 1; judge attached orchard 1
+vault crossed; faults '[{"verb":"machine.name_agent","do":"refuse"}]'
+stops orchard "machine.name_agent"; goes orchard.stages; goes orchard
+judge attached orchard.stages 1; judge attached orchard 1
+n=$(told); stops ../lead-orchard "holds no /"; same "the Owner's calls for a name with a /" "$(told)" "$n"
+# the file of a try made before the stages had a folder of their own
+vault before; faults '[{"verb":"machine.name_agent","do":"refuse"}]'; stops orchard "machine.name_agent"; had="$LEAD $PROJECT $ROOM"
+grep -v '^calls=\|^asked=' "$FA/.stages/orchard.stages" > "$FA/lead-orchard.stages" && rm -r "$FA/.stages" || red "before: no stages"
+goes orchard; same "the home of a try of before" "$LEAD $PROJECT $ROOM" "$had"; judge attached orchard 1
+echo "names: orchard.stages and orchard stand beside one another, whichever came first, a name with a / is refused, and a file of stages of before goes on"
 
 # ---- move
 vault move; mkdir -p "$V/folder" && printf 'The hives are fed until May.\n' > "$V/folder/HANDOVER.md" || red "move: no folder"

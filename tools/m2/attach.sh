@@ -231,7 +231,7 @@ lead_owners_confirm() {
 
 # attach <company>: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and company_project.sh its home)
 attach() {
-  local name=$1 k m enrol call enrol_b call_b rc
+  local name=$1 k m enrol call enrol_b call_b rc asked
   KA=$FA/lead-$name; KB=$TB/lead-$name
   if [ -f "$FA/lead-$name.made" ]; then attached "$name" && speaks a 30 && speaks b 60; return; fi
   [ ! -e "$KA" ] && on_b "[ ! -e $(printf %q "$KB") ]" \
@@ -243,13 +243,21 @@ attach() {
     [ "$(jget "$T/kind.$k" answer)" = done ] || { WHY="notes.kind.register of the kind $k at the company's place on A did not answer done: $(first "$T/kind.$k")"; return 1; }
   done
   if ! home_did member "$COMPANY"; then
-    ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
+    ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role --call "$HOME_CALLS-member" "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
     [ "$(jget "$T/role" answer)" = done ] || { WHY="grant.give_role of member at the company's place to the lead on A did not answer done: $(first "$T/role")"; return 1; }
     home_keep member "$COMPANY" || return 1
   fi
-  # M2_ALSO_AT (tools/m2/lane.sh): a second place where the lead is a member too, the lane's table's place
+  # M2_ALSO_AT (tools/m2/lane.sh): a second place where the lead is a member too, the lane's table's place. The place is kept
+  # before the role is asked for there, for the role may stand though its answer was lost: a later try that names another
+  # table, or none, is red, so that no role is left standing at a place the record does not name. A first asking that the
+  # door refused gave no role, and lets the place go
+  asked=$(home_had table_asked); asked=${asked:-$(home_had table)}
+  [ -z "$asked" ] || [ "$asked" = "${M2_ALSO_AT:-}" ] \
+    || { WHY="an earlier try of $name asked for its lead's role at the table's place $asked, where it may stand, and this one names ${M2_ALSO_AT:-no table} (M2_ALSO_AT): attach it again with M2_ALSO_AT set to that first place ($HOME_STAGES)"; return 1; }
   if [ -n "${M2_ALSO_AT:-}" ] && [ "$M2_ALSO_AT" != "$COMPANY" ] && ! home_did table "$M2_ALSO_AT"; then
-    ask "grant.give_role of member at the table's place to the lead on A" "$T/role.t" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$M2_ALSO_AT")" || return 1
+    [ -n "$asked" ] || home_keep table_asked "$M2_ALSO_AT" || return 1
+    ask "grant.give_role of member at the table's place to the lead on A" "$T/role.t" oa call grant.give_role --call "$HOME_CALLS-table" "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$M2_ALSO_AT")" \
+      || { [ -n "$asked" ] || ! home_refused "$T/role.t" || home_keep table_asked ""; return 1; }
     [ "$(jget "$T/role.t" answer)" = done ] || { WHY="grant.give_role of member at the table's place to the lead on A did not answer done: $(first "$T/role.t")"; return 1; }
     home_keep table "$M2_ALSO_AT" || return 1
   fi

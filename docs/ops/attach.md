@@ -315,8 +315,9 @@ A company's home is a child of the vault's root project, in the vault's own worl
 leads it, the Owner is its board, its place is the company's place and the room its signed start makes is the company's
 room; no World is made and no place is drawn. The record `lead-<company>.made` names it in the line `project=`. A record
 of before has no such line and is read as it is. An attachment that ended red goes on when it is told again: what the door
-answered done is kept in `lead-<company>.stages` beside the vault until the record is written, so the next try has the
-same person, project and room. When the first try had made the key folders, move them away on both machines first, as the
+answered done is kept in `.stages/<company>.stages` beside the vault until the record is written, with the names its acts
+are told under, so the next try has the same person, project and room, also after an answer that was lost. It must name
+the `M2_ALSO_AT` of the first. When the first try had made the key folders, move them away on both machines first, as the
 red line says; their key may be enrolled already, so delete them once the new ones speak. To begin with a new person and a
 new home instead, move the stages file away too. `bash tools/m3/check_company_attach.sh` checks this offline.
 
