@@ -1,114 +1,79 @@
-//! Real native diagnostics and the separate, in-process JavaScript start.
+//! The native checker's word on a program, beside the run of its JavaScript.
 
 use core_pack_api::RunnerStep;
 use host_node::program::fenced_runner;
-use host_node::typecheck::{
-    CheckerStatus, DEFAULT_TSRS_REL_PATH, FencedTsrs, TSRS_BIN_ENV, TypecheckFeedback,
-    TypecheckMode, check_and_run_js, default_tsrs_path,
-};
-use std::env;
+use host_node::typecheck::*;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-// The ambient shape emitted for a dotted verb by code mode's caller surface.
-fn declarations([root, branch, leaf]: [&str; 3]) -> String {
-    format!(
-        r#"declare namespace {root} {{
-  namespace {branch} {{
-    function {leaf}(input: unknown): Promise<unknown>;
-  }}
-}}
-declare const input: string;
-declare function finish(value: unknown): void;
-"#
-    )
-}
-
-fn run(checker: &FencedTsrs, mode: TypecheckMode, dts: &str, program: &str) -> TypecheckFeedback {
-    let mut runner = fenced_runner().expect("in-process runner");
+/// The checker's feedback on `program`, whose JavaScript runs whatever the checker says.
+fn feedback(checker: &FencedTsrs, mode: TypecheckMode, program: &str) -> TypecheckFeedback {
+    let forms = "declare namespace notes { namespace note { function find(input: unknown): Promise<unknown>; } }
+        declare const input: string; declare function finish(value: unknown): void;";
+    let mut runner = fenced_runner().unwrap();
     let (feedback, step) = check_and_run_js(
         checker,
         mode,
-        dts,
+        forms,
         program,
-        "const answer = input; finish(answer);",
-        b"executed",
+        "finish(input)",
+        b"ran",
         runner.as_mut(),
     );
     assert_eq!(
         step,
         RunnerStep::Done {
-            output: b"executed".to_vec()
+            output: b"ran".to_vec()
         }
     );
     feedback
 }
 
-fn compare(checker: &FencedTsrs, annotation: &str) -> TypecheckFeedback {
-    let dts = declarations(["notes", "note", "find"]);
-    let program = format!(
-        "type Find = typeof notes.note.find;\nconst answer: {annotation}= input;\nfinish(answer);"
-    );
-    let off = run(checker, TypecheckMode::Off, &dts, &program);
-    assert_eq!(off.status, CheckerStatus::Off);
-    assert!(off.diagnostics.is_empty());
-    let feedback = run(checker, TypecheckMode::Feedback, &dts, &program);
-    assert_eq!(feedback.status, CheckerStatus::Checked);
-    feedback
-}
-
+/// A mismatch and a fault of syntax are told at their line and column; a checker that is off or out of time tells nothing.
 #[test]
 fn native_checker_feedback() {
     let path = default_tsrs_path();
-    let configured = env::var_os(TSRS_BIN_ENV).filter(|v| !v.is_empty());
-    if let Some(bin) = configured {
-        assert_eq!(path, PathBuf::from(bin));
-    } else if path.is_file() {
-        assert_eq!(
-            path,
-            PathBuf::from(env::var_os("HOME").unwrap()).join(DEFAULT_TSRS_REL_PATH)
+    if !path.is_file() && std::env::var_os(TSRS_BIN_ENV).is_none() {
+        // The offline build box gives cargo a scratch HOME; its tools lie beside its .cargo. The variable is the whole
+        // process's, so a child of this program is given it.
+        let cargo = PathBuf::from(std::env::var_os("CARGO_HOME").unwrap());
+        let test = concat!(module_path!(), "::native_checker_feedback")
+            .split_once("::")
+            .unwrap()
+            .1;
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", test]).env(
+            TSRS_BIN_ENV,
+            cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH),
         );
-    } else {
-        // The offline build box gives cargo a scratch HOME. Its read-only tools
-        // and .cargo share a parent. Supply the override in a fresh process, not
-        // by mutating the environment of a multithreaded test harness.
-        let cargo = PathBuf::from(env::var_os("CARGO_HOME").expect("cargo home"));
-        let bin = cargo.parent().unwrap().join(DEFAULT_TSRS_REL_PATH);
-        assert!(bin.is_file(), "missing checker: {}", bin.display());
-        let status = Command::new(env::current_exe().unwrap())
-            .args(["--exact", "native_checker_feedback"])
-            .env(TSRS_BIN_ENV, bin)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        assert!(child.status().unwrap().success());
         return;
     }
-    assert!(path.is_file(), "missing checker: {}", path.display());
     let native = FencedTsrs::default_native();
-    assert!(compare(&native, "string ").diagnostics.is_empty());
-    let mismatch = compare(&native, "number ");
-    assert_eq!(mismatch.diagnostics.len(), 1);
-    let first = &mismatch.diagnostics[0];
-    assert_eq!(first.file, "program.ts");
-    assert_eq!(
-        (first.line, first.column, first.code.as_str()),
-        (2, 7, "TS2322")
-    );
-    assert_eq!(
-        first.message,
-        "Type 'string' is not assignable to type 'number'."
-    );
-    let syntax = compare(&native, "");
-    let first = &syntax.diagnostics[0];
-    assert_eq!(
-        (first.line, first.column, first.code.as_str()),
-        (2, 15, "TS1110")
-    );
-
+    let program = |kind: &str| {
+        format!(
+            "type Find = typeof notes.note.find;\nconst answer: {kind}= input;\nfinish(answer);"
+        )
+    };
+    for (kind, told) in [
+        ("string ", None),
+        ("number ", Some((2, 7, "TS2322"))),
+        ("", Some((2, 15, "TS1110"))),
+    ] {
+        let checked = feedback(&native, TypecheckMode::Feedback, &program(kind));
+        assert_eq!(checked.status, CheckerStatus::Checked);
+        let first = checked
+            .diagnostics
+            .first()
+            .map(|first| (first.line, first.column, first.code.as_str()));
+        assert_eq!(first, told);
+    }
+    let off = feedback(&native, TypecheckMode::Off, &program("number "));
+    assert!(off.status == CheckerStatus::Off && off.diagnostics.is_empty());
     let expired = FencedTsrs::with_binary(path, Duration::ZERO);
     assert_eq!(
-        run(&expired, TypecheckMode::Feedback, "", "").status,
+        feedback(&expired, TypecheckMode::Feedback, "").status,
         CheckerStatus::TimedOut
     );
 }

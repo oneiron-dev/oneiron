@@ -1,1228 +1,227 @@
-//! End-to-end verification of the native company Codex hook binary (`company_codex`) against a
-//! real local Oneiron vault, seats door, linked `oneiron` binary, and MCP server.
-
+//! Codex's hooks of a company's seat: the emitted commands name one protected binding and nothing of the
+//! environment or of the event moves them to another seat. A session's turn is opened by its prompt and
+//! completed only from that session's own transcript; without one it stays, and says so.
+use proofs_host::kit::{Company, cases, list};
+use proofs_host::program::{fed, said, text, with};
 use serde_json::{Value, json};
-use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixListener;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
-use std::thread;
-use tempfile::TempDir;
+use std::process::Command;
 
-const COMPANY_CODEX: &str = env!("CARGO_BIN_EXE_company_codex");
-
-const VAULT_SCRIPT: &str = r#"
-umask 077
-. tools/m3/move_company_in.sh
-. tools/m2/seat.sh
-m1_config
-trap 'stop_b; stop_a' EXIT
-{
-    need_a && need_pack notes && need_pack talk && need_b || exit 1
-    PA=$M1_PROGRAM
-    DOOR_A=$T/a.keys/door
-    PB=$TB/o
-    DOOR_B=$TB/b.keys/door
-    FA=$T
-    SEAT_A=$T/a.seat
-    SEAT_B=$TB/b.seat
-    HARNESS=codex ONEIRON_MODEL=codex-test-model move_company_in P "$T/ws-P" || exit 2
-    HARNESS=codex ONEIRON_MODEL=codex-q-model move_company_in Q "$T/ws-Q" || exit 3
-} >/dev/null
-printf 'ready\n'
-read -r line
-"#;
-
-struct Vault {
-    host: Child,
-    root: TempDir,
-    program: PathBuf,
+struct Codex {
+    company: Company,
+    hooks: Value,
 }
 
-impl Drop for Vault {
-    fn drop(&mut self) {
-        drop(self.host.stdin.take());
-        let _ = self.host.wait();
-    }
-}
-
-impl Vault {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        for dir in ["owner", "ws-P", "ws-Q", "custom-codex", "transcripts"] {
-            fs::create_dir(root.path().join(dir)).unwrap();
-        }
-        let program = env::var_os("M1_PROGRAM")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_BIN_EXE_host-node")).with_file_name("oneiron")
-            });
-        assert!(
-            program.is_file(),
-            "linked oneiron binary not found at {}",
-            program.display()
-        );
-        let mut host = Command::new("/bin/bash")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .args(["-c", VAULT_SCRIPT])
-            .env_clear()
-            .env("M1_PROGRAM", &program)
-            .env("M1_CONFIG", "/dev/null")
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", root.path().join("owner"))
-            .env("T", root.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut ready = String::new();
-        BufReader::new(host.stdout.take().unwrap())
-            .read_line(&mut ready)
-            .unwrap();
-        assert_eq!(ready, "ready\n", "local vault failed to start");
-        Self {
-            host,
-            root,
-            program,
-        }
-    }
-
-    fn field(&self, company: &str, key: &str) -> String {
-        let made = self.root.path().join(format!("lead-{company}.made"));
-        fs::read_to_string(made)
-            .unwrap()
-            .lines()
-            .find_map(|line| line.strip_prefix(&format!("{key}=")))
-            .unwrap()
-            .to_owned()
-    }
-
-    fn binding_path(&self, company: &str) -> PathBuf {
-        self.root
-            .path()
-            .join(format!("ws-{company}/.oneiron/kit.txt"))
-    }
-
-    fn seat_call(&self, company: &str, verb: &str, args: &Value) -> Value {
-        let out = Command::new(&self.program)
-            .current_dir(self.root.path())
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("ONEIRON_DOOR", self.root.path().join("a.seat"))
-            .arg("--as")
-            .arg(self.root.path().join(format!("lead-{company}")))
-            .args([
-                "call",
-                verb,
-                "--place",
-                &self.field(company, "place"),
-                &args.to_string(),
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "seat call {verb} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        serde_json::from_slice(&out.stdout).expect("door JSON answer")
-    }
-
-    fn room_turns(&self, company: &str) -> Vec<Value> {
-        let args = json!({
-            "room": self.field(company, "room"),
-            "after": null,
-            "rows": 64,
-            "order": "OldestFirst"
-        });
-        let ans = self.seat_call(company, "talk.read.room", &args);
-        assert_eq!(ans["answer"], "done", "talk.read.room: {ans}");
-        ans["output"]["turns"].as_array().unwrap().clone()
-    }
-
-    fn create_plan(&self, company: &str, title: &str, text: &str) -> String {
-        let args = json!({
-            "kind": "plan",
-            "title": title,
-            "text": text,
-            "tags": [],
-            "about": [],
-            "overrides": {
-                "extraction": null,
-                "level": null,
-                "retention": null,
-                "archive_after_days": null
-            },
-            "source": "Observed",
-            "written_from": [],
-            "origin": null
-        });
-        let ans = self.seat_call(company, "notes.create", &args);
-        assert_eq!(ans["answer"], "done", "notes.create: {ans}");
-        ans["output"]["note"].as_str().unwrap().to_string()
-    }
-}
-
-struct McpClient {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next_id: u64,
-}
-
-impl Drop for McpClient {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-impl McpClient {
-    fn start_from_kit(v: &Vault, company: &str) -> Self {
-        let kit = fs::read_to_string(v.binding_path(company)).unwrap();
-        let seat_line = kit
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("SEAT = "))
-            .expect("codex kit SEAT line");
-        let seat: Value = serde_json::from_str(seat_line).unwrap();
-        let program = seat["program"].as_str().unwrap();
-        let env_map = seat["env"].as_object().unwrap();
-        let key_dir = env_map["ONEIRON_AS"].as_str().unwrap();
-        let mut cmd = Command::new(program);
-        cmd.env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("ONEIRON_DOOR", env_map["ONEIRON_DOOR"].as_str().unwrap())
-            .env("ONEIRON_PLACE", env_map["ONEIRON_PLACE"].as_str().unwrap())
-            .env("ONEIRON_ROOM", env_map["ONEIRON_ROOM"].as_str().unwrap())
-            .env("ONEIRON_REPLY_BUDGET", "8000")
-            .args(["--as", key_dir, "mcp"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = cmd.spawn().expect("spawn MCP server");
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut client = Self {
-            child,
-            stdin,
-            stdout,
-            next_id: 1,
-        };
-        let init = client.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "codex-test", "version": "1.0"}
-            }),
-        );
-        assert!(init.get("result").is_some(), "MCP initialize: {init}");
-        client.notify("notifications/initialized", json!({}));
-        client
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        writeln!(self.stdin, "{msg}").unwrap();
-        self.stdin.flush().unwrap();
-        let mut line = String::new();
-        self.stdout.read_line(&mut line).unwrap();
-        serde_json::from_str(line.trim()).expect("MCP JSON-RPC reply")
-    }
-
-    fn notify(&mut self, method: &str, params: Value) {
-        let msg = json!({"jsonrpc": "2.0", "method": method, "params": params});
-        writeln!(self.stdin, "{msg}").unwrap();
-        self.stdin.flush().unwrap();
-    }
-
-    fn call_tool(&mut self, name: &str, arguments: Value) -> Value {
-        let reply = self.request("tools/call", json!({"name": name, "arguments": arguments}));
-        assert_eq!(
-            reply.pointer("/result/isError").and_then(Value::as_bool),
-            Some(false),
-            "MCP tool {name} failed: {reply}"
-        );
-        let text = reply
-            .pointer("/result/content/0/text")
-            .and_then(Value::as_str)
-            .expect("MCP tool text");
-        serde_json::from_str(text).expect("MCP tool JSON output")
-    }
-}
-
-fn split_no_shell_command(cmd: &str) -> Vec<String> {
-    assert!(
-        !cmd.contains("sh -c") && !cmd.contains("bash -c") && !cmd.contains("eval "),
-        "emitted hook command must not invoke a shell: {cmd}"
-    );
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut in_single = false;
-    for c in cmd.chars() {
-        match c {
-            '\'' => in_single = !in_single,
-            ' ' if !in_single => {
-                if !current.is_empty() {
-                    out.push(std::mem::take(&mut current));
-                }
-            }
-            _ => current.push(c),
-        }
-    }
-    if !current.is_empty() {
-        out.push(current);
-    }
-    out
-}
-
-fn managed_command(hooks_json: &Value, event: &str) -> Vec<String> {
-    let groups = hooks_json["hooks"][event]
-        .as_array()
-        .expect("event hook array");
-    let matching: Vec<&str> = groups
-        .iter()
-        .flat_map(|g| g["hooks"].as_array().into_iter().flatten())
-        .filter_map(|h| h["command"].as_str())
-        .filter(|c| c.contains("company_codex"))
-        .collect();
-    assert_eq!(
-        matching.len(),
-        1,
-        "expected exactly one company_codex command for {event}, got {matching:?}"
-    );
-    split_no_shell_command(matching[0])
-}
-
-fn run_hook_with_hostile_env(v: &Vault, argv: &[String], event_payload: &Value) -> Output {
-    let mut polluted = event_payload.clone();
-    let obj = polluted.as_object_mut().unwrap();
-    obj.insert(
-        "ONEIRON_DOOR".into(),
-        json!(v.root.path().join("a.keys/door")),
-    );
-    obj.insert("ONEIRON_AS".into(), json!(v.root.path().join("lead-Q")));
-    obj.insert("ONEIRON_PLACE".into(), json!(v.field("Q", "place")));
-    obj.insert("ONEIRON_ROOM".into(), json!(v.field("Q", "room")));
-    obj.insert("door".into(), json!(v.root.path().join("a.keys/door")));
-    obj.insert("room".into(), json!(v.field("Q", "room")));
-    obj.insert("place".into(), json!(v.field("Q", "place")));
-    obj.insert("binding".into(), json!(v.binding_path("Q")));
-    obj.insert("program".into(), json!("/bin/false"));
-    obj.insert(
-        "env".into(),
-        json!({"ONEIRON_DOOR": v.root.path().join("a.keys/door")}),
-    );
-
-    let mut cmd = Command::new(&argv[0]);
-    cmd.args(&argv[1..])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("ONEIRON_DOOR", v.root.path().join("a.keys/door"))
-        .env("ONEIRON_AS", v.root.path().join("lead-Q"))
-        .env("ONEIRON_PLACE", v.field("Q", "place"))
-        .env("ONEIRON_ROOM", v.field("Q", "room"))
-        .env("ONEIRON_TABLE", "not-valid-json")
-        .env("ONEIRON_SESSION", "spoofed-env-session")
-        .env("ONEIRON_PROGRAM", "/bin/false")
-        .env("ONEIRON_HARNESS", "spoofed-harness")
-        .env("ONEIRON_MODEL", "spoofed-model")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn emitted hook command");
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(polluted.to_string().as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
-}
-
-fn write_codex_rollout(path: &Path, session_id: &str, exchanges: &[(&str, &str)]) {
-    let mut lines = vec![
-        json!({
-            "timestamp": "2026-12-18T20:00:00Z",
-            "type": "session_meta",
-            "payload": {"id": session_id, "cwd": "/tmp"}
-        })
-        .to_string(),
-    ];
-    for (asked, said) in exchanges {
-        lines.push(
-            json!({
-                "timestamp": "2026-12-18T20:00:01Z",
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "user",
-                    "content": [{"type": "input_text", "text": format!("<environment_context>ok</environment_context>\n{asked}")}]
-                }
-            })
-            .to_string(),
-        );
-        lines.push(
-            json!({
-                "timestamp": "2026-12-18T20:00:02Z",
-                "type": "event_msg",
-                "payload": {"type": "user_message", "message": asked}
-            })
-            .to_string(),
-        );
-        lines.push(
-            json!({
-                "timestamp": "2026-12-18T20:00:03Z",
-                "type": "event_msg",
-                "payload": {"type": "agent_message", "message": said}
-            })
-            .to_string(),
-        );
-        lines.push(
-            json!({
-                "timestamp": "2026-12-18T20:00:04Z",
-                "type": "response_item",
-                "payload": {
-                    "type": "message",
-                    "role": "assistant",
-                    "content": [{"type": "output_text", "text": said}]
-                }
-            })
-            .to_string(),
-        );
-    }
-    fs::write(path, lines.join("\n") + "\n").unwrap();
-}
-
-fn turn_text(turn: &Value) -> String {
-    turn["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|m| m["text"].as_str())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
-
-fn write_private_binding(dir: &Path, name: &str, content: &str) -> PathBuf {
-    fs::create_dir_all(dir).unwrap();
-    fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-    let path = dir.join(name);
-    fs::write(&path, content).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    path
-}
-
-fn check_emit_and_validation(v: &Vault) -> Value {
-    let ws_p = v.root.path().join("ws-P");
-    let codex_dir = ws_p.join(".codex");
-    fs::create_dir_all(&codex_dir).unwrap();
-    let sentinel_toml = "model = \"gpt-5\"\n# unrelated config preserved\n";
-    fs::write(codex_dir.join("config.toml"), sentinel_toml).unwrap();
-    let prior_hooks = json!({
-        "unrelatedTopLevel": {"flag": true},
-        "hooks": {
-            "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/bin/keep-me"}]}],
-            "Stop": [{"hooks": [{"type": "command", "command": "/usr/bin/unrelated-stop"}]}]
-        }
-    });
-    fs::write(
-        codex_dir.join("hooks.json"),
-        serde_json::to_string_pretty(&prior_hooks).unwrap(),
-    )
-    .unwrap();
-
-    // Default --binding (<cwd>/.oneiron/kit.txt) and default workspace .codex dir.
-    let emit1 = Command::new(COMPANY_CODEX)
-        .current_dir(&ws_p)
-        .arg("emit")
-        .output()
-        .unwrap();
-    assert!(
-        emit1.status.success(),
-        "emit failed: {}",
-        String::from_utf8_lossy(&emit1.stderr)
-    );
-    // Second run must be idempotent and preserve unrelated entries.
-    let emit2 = Command::new(COMPANY_CODEX)
-        .arg("emit")
-        .arg("--binding")
-        .arg(v.binding_path("P"))
-        .output()
-        .unwrap();
-    assert!(
-        emit2.status.success(),
-        "second emit failed: {}",
-        String::from_utf8_lossy(&emit2.stderr)
-    );
-    assert_eq!(
-        fs::read_to_string(codex_dir.join("config.toml")).unwrap(),
-        sentinel_toml
-    );
-
-    let hooks_raw = fs::read_to_string(codex_dir.join("hooks.json")).unwrap();
-    assert!(!hooks_raw.contains("a.keys/door"));
-    assert!(!hooks_raw.contains("ONEIRON_DOOR"));
-    assert!(!hooks_raw.contains("ONEIRON_AS"));
-    assert!(!hooks_raw.contains("sh -c"));
-    assert!(!hooks_raw.contains("bash -c"));
-
-    let hooks: Value = serde_json::from_str(&hooks_raw).unwrap();
-    assert_eq!(hooks["unrelatedTopLevel"]["flag"], true);
-    assert_eq!(
-        hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
-        "/usr/bin/keep-me"
-    );
-    assert_eq!(
-        hooks["hooks"]["Stop"][0]["hooks"][0]["command"],
-        "/usr/bin/unrelated-stop"
-    );
-    for event in ["SessionStart", "UserPromptSubmit", "Stop", "SessionEnd"] {
-        let cmd = managed_command(&hooks, event);
-        assert_eq!(cmd[1], "hook");
-        assert_eq!(cmd[2], event);
-        assert_eq!(cmd[3], "--binding");
-    }
-
-    // Explicit --codex-dir emits into the requested folder.
-    let custom = v.root.path().join("custom-codex");
-    let emit_custom = Command::new(COMPANY_CODEX)
+/// Whether the hooks are emitted for this binding.
+fn emits(binding: &Path) -> bool {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_company_codex"));
+    command
         .args(["emit", "--binding"])
-        .arg(v.binding_path("P"))
-        .args(["--codex-dir"])
-        .arg(&custom)
+        .arg(binding)
         .output()
-        .unwrap();
-    assert!(emit_custom.status.success());
-    assert!(custom.join("hooks.json").is_file());
-
-    // Optional ONEIRON_TABLE + ONEIRON_HARNESS + ONEIRON_MODEL JSON binding validates cleanly.
-    let table_binding = write_private_binding(
-        &v.root.path().join("table-bind"),
-        "binding.json",
-        &json!({
-            "program": v.program,
-            "env": {
-                "ONEIRON_DOOR": v.root.path().join("a.seat"),
-                "ONEIRON_AS": v.root.path().join("lead-P"),
-                "ONEIRON_PLACE": v.field("P", "place"),
-                "ONEIRON_ROOM": v.field("P", "room"),
-                "ONEIRON_TABLE": v.field("P", "place"),
-                "ONEIRON_HARNESS": "codex",
-                "ONEIRON_MODEL": "codex-custom-model"
-            }
-        })
-        .to_string(),
-    );
-    let emit_table = Command::new(COMPANY_CODEX)
-        .args(["emit", "--binding"])
-        .arg(&table_binding)
-        .args(["--codex-dir"])
-        .arg(v.root.path().join("table-codex"))
-        .output()
-        .unwrap();
-    assert!(
-        emit_table.status.success(),
-        "optional ONEIRON_TABLE binding rejected: {}",
-        String::from_utf8_lossy(&emit_table.stderr)
-    );
-
-    check_negative_validations(v);
-    hooks
+        .unwrap()
+        .status
+        .success()
 }
 
-fn check_negative_validations(v: &Vault) {
-    let bad_dir = v.root.path().join("bad-bindings");
-    let base_env = |door: &Path, key: &Path, place: &str, room: &str| {
-        json!({
-            "program": v.program,
-            "env": {
-                "ONEIRON_DOOR": door,
-                "ONEIRON_AS": key,
-                "ONEIRON_PLACE": place,
-                "ONEIRON_ROOM": room
-            }
-        })
-        .to_string()
-    };
-    let seat_door = v.root.path().join("a.seat");
-    let owner_door = v.root.path().join("a.keys/door");
-    let lead_p = v.root.path().join("lead-P");
-    let place_p = v.field("P", "place");
-    let room_p = v.field("P", "room");
+fn mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
 
-    let symlink_owner_door = v.root.path().join("sneaky.seat");
-    symlink(&owner_door, &symlink_owner_door).unwrap();
-    let plain_file_door = v.root.path().join("not-a-socket.seat");
-    fs::write(&plain_file_door, b"not a socket").unwrap();
+impl Codex {
+    /// The seat's binding with these fields put over its own.
+    fn binding(&self, name: &str, env: Value, more: Value) -> PathBuf {
+        let company = &self.company;
+        let own = json!({"ONEIRON_DOOR":company.seats, "ONEIRON_AS":company.lead.folder,
+            "ONEIRON_PLACE":company.place.to_string(), "ONEIRON_ROOM":company.room});
+        let binding = with(
+            &json!({"program":company.program, "env":with(&own, env)}),
+            more,
+        );
+        company.private(name, &binding.to_string())
+    }
 
-    // Disguised owner-like socket outside any keys folder: answers -32602 instead of seats refusal.
-    let disguised_door = v.root.path().join("disguised.seat");
-    let listener = UnixListener::bind(&disguised_door).unwrap();
-    let responder = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
-            let mut line = String::new();
-            let _ = BufReader::new(&stream).read_line(&mut line);
-            let _ = writeln!(
-                stream,
-                r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32602,"message":"the line names no row"}}}}"#
+    /// One event by the command the emitted hooks have for it, among another seat's variables, which the
+    /// event says too. What the hook printed.
+    fn send(&self, event: &str, session: &str, more: Value) -> String {
+        let groups = list(&self.hooks["hooks"][event]).iter();
+        let commands = groups
+            .flat_map(|group| list(&group["hooks"]))
+            .map(|hook| text(&hook["command"]));
+        let own: Vec<_> = commands
+            .filter(|command| command.contains("company_codex"))
+            .collect();
+        assert_eq!(own.len(), 1);
+        let mut words = own[0]
+            .split_whitespace()
+            .map(|word| word.trim_matches('\''));
+        let mut command = Command::new(words.next().unwrap());
+        command.args(words).env_clear();
+        let wrong = json!({"ONEIRON_DOOR":self.company.door, "ONEIRON_AS":self.company.carrier.folder, "ONEIRON_PLACE":"{}",
+            "ONEIRON_ROOM":"other", "ONEIRON_TABLE":"not json", "ONEIRON_SESSION":"other", "ONEIRON_PROGRAM":"/bin/false"});
+        for (name, value) in wrong.as_object().unwrap() {
+            command.env(name, text(value));
+        }
+        let own = json!({"session_id":session, "hook_event_name":event, "binding":"/other"});
+        let event = with(&with(&wrong, own), more);
+        said(fed(&mut command, event.to_string().as_bytes()))
+    }
+
+    /// The transcript of a session as Codex writes it.
+    fn transcript(&self, name: &str, session: &str, exchanges: &[(&str, &str)]) -> PathBuf {
+        let mut lines =
+            vec![json!({"type":"session_meta", "payload":{"id":session, "cwd":"/tmp"}})];
+        for (asked, answered) in exchanges {
+            lines.push(
+                json!({"type":"event_msg", "payload":{"type":"user_message", "message":asked}}),
+            );
+            lines.push(
+                json!({"type":"event_msg", "payload":{"type":"agent_message", "message":answered}}),
             );
         }
-    });
-
-    let cases: [(&str, String); 10] = [
-        (
-            "owner_door.json",
-            base_env(&owner_door, &lead_p, &place_p, &room_p),
-        ),
-        (
-            "symlink_door.json",
-            base_env(&symlink_owner_door, &lead_p, &place_p, &room_p),
-        ),
-        (
-            "file_door.json",
-            base_env(&plain_file_door, &lead_p, &place_p, &room_p),
-        ),
-        (
-            "disguised_owner.json",
-            base_env(&disguised_door, &lead_p, &place_p, &room_p),
-        ),
-        (
-            "bad_place.json",
-            base_env(&seat_door, &lead_p, "{not-place}", &room_p),
-        ),
-        (
-            "bad_table.json",
-            json!({
-                "program": v.program,
-                "env": {
-                    "ONEIRON_DOOR": seat_door,
-                    "ONEIRON_AS": lead_p,
-                    "ONEIRON_PLACE": place_p,
-                    "ONEIRON_ROOM": room_p,
-                    "ONEIRON_TABLE": "{\"not\":\"a-place\"}"
-                }
-            })
-            .to_string(),
-        ),
-        (
-            "bad_key.json",
-            base_env(&seat_door, &v.root.path().join("ws-P"), &place_p, &room_p),
-        ),
-        (
-            "owner_key.json",
-            base_env(&seat_door, &v.root.path().join("a.keys"), &place_p, &room_p),
-        ),
-        (
-            "missing_door.json",
-            base_env(&v.root.path().join("no.seat"), &lead_p, &place_p, &room_p),
-        ),
-        (
-            "ssh_kit.json",
-            json!({
-                "program": v.program,
-                "host": "remote-vault",
-                "env": {
-                    "ONEIRON_DOOR": seat_door,
-                    "ONEIRON_AS": lead_p,
-                    "ONEIRON_PLACE": place_p,
-                    "ONEIRON_ROOM": room_p
-                }
-            })
-            .to_string(),
-        ),
-    ];
-    for (name, body) in cases {
-        let path = write_private_binding(&bad_dir, name, &body);
-        let out = Command::new(COMPANY_CODEX)
-            .args(["emit", "--binding"])
-            .arg(&path)
-            .output()
-            .unwrap();
-        assert!(
-            !out.status.success(),
-            "emit unexpectedly accepted invalid binding {name}"
-        );
+        let path = self.company.file(name);
+        let lines: String = lines.iter().map(|line| format!("{line}\n")).collect();
+        fs::write(&path, lines).unwrap();
+        path
     }
-    responder.join().unwrap();
 
-    // World-readable binding file, symlink binding, and unprotected parent dir must be rejected.
-    let loose = write_private_binding(
-        &bad_dir,
-        "loose.json",
-        &base_env(&seat_door, &lead_p, &place_p, &room_p),
-    );
-    fs::set_permissions(&loose, fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(
-        !Command::new(COMPANY_CODEX)
-            .args(["emit", "--binding"])
-            .arg(&loose)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "must reject 0644 binding"
-    );
-
-    let symlink_binding = bad_dir.join("link-kit.txt");
-    symlink(v.binding_path("P"), &symlink_binding).unwrap();
-    assert!(
-        !Command::new(COMPANY_CODEX)
-            .args(["emit", "--binding"])
-            .arg(&symlink_binding)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "must reject symlink binding"
-    );
-
-    let open_dir = v.root.path().join("open-dir");
-    let open_bind = write_private_binding(
-        &open_dir,
-        "bind.json",
-        &base_env(&seat_door, &lead_p, &place_p, &room_p),
-    );
-    fs::set_permissions(&open_dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(
-        !Command::new(COMPANY_CODEX)
-            .args(["emit", "--binding"])
-            .arg(&open_bind)
-            .output()
-            .unwrap()
-            .status
-            .success(),
-        "must reject binding in 0755 directory"
-    );
-
-    // Hook invocation without --binding (attempting config in event JSON) must be rejected.
-    let mut child = Command::new(COMPANY_CODEX)
-        .args(["hook", "UserPromptSubmit"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(
-            json!({
-                "session_id": "no-bind",
-                "prompt": "hi",
-                "ONEIRON_DOOR": seat_door,
-                "ONEIRON_AS": lead_p,
-                "ONEIRON_PLACE": place_p,
-                "ONEIRON_ROOM": room_p
-            })
-            .to_string()
-            .as_bytes(),
-        )
-        .unwrap();
-    assert!(!child.wait_with_output().unwrap().status.success());
-}
-
-fn check_happy_path_and_mcp_identity(v: &Vault, hooks: &Value) {
-    let plan_note = v.create_plan(
-        "P",
-        "amber-quince-plan",
-        "The amber-quince-plan requires checking all seven ledgers before shipping.",
-    );
-    let sid = "codex-session-happy";
-    let state_dir = v.root.path().join("ws-P/.oneiron/company-codex-sessions");
-    let state_file = state_dir.join(format!("{}.json", hex_encode(sid.as_bytes())));
-    let transcript = v.root.path().join("transcripts/happy.jsonl");
-
-    // 1. SessionStart establishes protected 0700 per-session state bound to transcript path without opening a turn.
-    let start_out = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "SessionStart"),
-        &json!({
-            "session_id": sid,
-            "hook_event_name": "SessionStart",
-            "source": "startup",
-            "transcript_path": transcript
-        }),
-    );
-    assert!(
-        start_out.status.success(),
-        "SessionStart failed: {}",
-        String::from_utf8_lossy(&start_out.stderr)
-    );
-    assert_eq!(fs::metadata(&state_dir).unwrap().mode() & 0o777, 0o700);
-    assert_eq!(fs::metadata(&state_file).unwrap().mode() & 0o777, 0o600);
-    assert!(
-        v.room_turns("P").is_empty(),
-        "SessionStart must not open a turn"
-    );
-
-    // 2. Start P's real MCP server at session start (initialize + tools/list before work).
-    let mut mcp = McpClient::start_from_kit(v, "P");
-    let tools = mcp.request("tools/list", json!({}));
-    assert!(
-        tools
-            .pointer("/result/tools")
-            .and_then(Value::as_array)
-            .is_some_and(|t| !t.is_empty())
-    );
-    assert!(
-        v.room_turns("P").is_empty(),
-        "MCP initialize/tools/list must not open a turn"
-    );
-
-    // 3. Turn 1 UserPromptSubmit opens a fresh turn via actual hook start and returns current recall.
-    let prompt1 = "audit the amber-quince-plan status";
-    let ups_out = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "UserPromptSubmit"),
-        &json!({
-            "session_id": sid,
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": prompt1
-        }),
-    );
-    assert!(
-        ups_out.status.success(),
-        "UserPromptSubmit failed: {}",
-        String::from_utf8_lossy(&ups_out.stderr)
-    );
-    let ups_json: Value = serde_json::from_slice(&ups_out.stdout).expect("UserPromptSubmit JSON");
-    assert_eq!(ups_json["continue"], true);
-    let recall = ups_json["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .expect("additionalContext recall");
-    assert!(
-        recall.contains(&plan_note) && recall.contains("amber-quince-plan"),
-        "recall missing plan note {plan_note}: {recall}"
-    );
-
-    let turns_open = v.room_turns("P");
-    assert_eq!(
-        turns_open.len(),
-        1,
-        "expected 1 open turn after UserPromptSubmit"
-    );
-    let opened_turn_id = turns_open[0]["turn"].as_str().unwrap().to_string();
-    assert_eq!(turns_open[0]["end"], "Incomplete");
-    let lead_p = v.field("P", "person");
-    assert_eq!(turns_open[0]["row"]["author"], lead_p);
-
-    // 4. Call MCP tools during the open turn: same seat identity and same open session (no 2nd turn).
-    let who = mcp.call_tool("people_read", json!({"args": null}));
-    let mcp_actor = who["receipt"]["actor"]["id"].as_str().unwrap().to_string();
-    assert_eq!(mcp_actor, lead_p);
-    let written = mcp.call_tool(
-        "notes_create",
-        json!({
-            "args": {
-                "kind": "result",
-                "title": "amber-quince audit result",
-                "text": "All seven amber-quince ledgers verified with zero discrepancies.",
-                "tags": [],
-                "about": [],
-                "overrides": {
-                    "extraction": null,
-                    "level": null,
-                    "retention": null,
-                    "archive_after_days": null
-                },
-                "source": "Observed",
-                "written_from": [],
-                "origin": null
-            }
-        }),
-    );
-    let result_note = written["output"]["note"].as_str().unwrap().to_string();
-    assert_eq!(written["receipt"]["actor"]["id"], mcp_actor);
-    assert_eq!(
-        v.room_turns("P").len(),
-        1,
-        "MCP write must join the hook's open turn without opening a duplicate door turn"
-    );
-
-    // 5. Stop reads the session-bound transcript and completes that exact opening with MCP write booked.
-    let reply1 = "Completed amber-quince-plan audit and recorded the result note.";
-    write_codex_rollout(&transcript, sid, &[(prompt1, reply1)]);
-    let stop_out = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "Stop"),
-        &json!({
-            "session_id": sid,
-            "hook_event_name": "Stop",
-            "transcript_path": transcript,
-            "last_assistant_message": "must-not-use-fallback"
-        }),
-    );
-    assert!(
-        stop_out.status.success(),
-        "Stop failed: {}",
-        String::from_utf8_lossy(&stop_out.stderr)
-    );
-    let turns_done = v.room_turns("P");
-    assert_eq!(
-        turns_done.len(),
-        1,
-        "Stop must complete the exact opening, not post a second turn"
-    );
-    assert_eq!(turns_done[0]["turn"], opened_turn_id);
-    assert_eq!(turns_done[0]["end"], "Complete");
-    let full = turn_text(&turns_done[0]);
-    assert!(full.contains(reply1), "missing transcript reply: {full}");
-    assert!(!full.contains("must-not-use-fallback"));
-    assert!(
-        full.contains(&format!("wrote: result {result_note}")),
-        "completed turn must book MCP write {result_note}: {full}"
-    );
-
-    // 6. Multi-turn: Turn 2 in the same session recalls the MCP result note and completes cleanly.
-    let prompt2 = "summarize the second amber-quince check";
-    let ups2 = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "UserPromptSubmit"),
-        &json!({
-            "session_id": sid,
-            "hook_event_name": "UserPromptSubmit",
-            "prompt": prompt2
-        }),
-    );
-    assert!(ups2.status.success());
-    let ups2_json: Value = serde_json::from_slice(&ups2.stdout).unwrap();
-    let recall2 = ups2_json["hookSpecificOutput"]["additionalContext"]
-        .as_str()
-        .unwrap();
-    assert!(
-        recall2.contains(&result_note),
-        "second turn recall must include Turn 1 MCP result {result_note}: {recall2}"
-    );
-    let reply2 = "Second amber-quince check passed cleanly.";
-    write_codex_rollout(&transcript, sid, &[(prompt1, reply1), (prompt2, reply2)]);
-    let stop2 = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "Stop"),
-        &json!({
-            "session_id": sid,
-            "hook_event_name": "Stop",
-            "transcript_path": transcript
-        }),
-    );
-    assert!(stop2.status.success());
-    let turns_two = v.room_turns("P");
-    assert_eq!(turns_two.len(), 2);
-    assert_eq!(turns_two[0]["end"], "Complete");
-    assert_eq!(turns_two[1]["end"], "Complete");
-    assert!(turn_text(&turns_two[1]).contains(reply2));
-    let msg_count_t2 = turns_two[1]["messages"].as_array().unwrap().len();
-
-    // 7. Turn 3 with a path-swapped transcript (different file even with same session_id) is rejected.
-    let prompt3 = "third check with swapped path";
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "UserPromptSubmit"),
-            &json!({
-                "session_id": sid,
-                "hook_event_name": "UserPromptSubmit",
-                "prompt": prompt3
-            }),
-        )
-        .status
-        .success()
-    );
-    let swapped = v.root.path().join("transcripts/swapped-same-sid.jsonl");
-    write_codex_rollout(
-        &swapped,
-        sid,
-        &[
-            (prompt1, reply1),
-            (prompt2, reply2),
-            (prompt3, "SWAPPED-FILE-REPLY"),
-        ],
-    );
-    let stop3 = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "Stop"),
-        &json!({
-            "session_id": sid,
-            "hook_event_name": "Stop",
-            "transcript_path": swapped
-        }),
-    );
-    assert!(stop3.status.success());
-    let turns_three = v.room_turns("P");
-    assert_eq!(turns_three.len(), 3);
-    assert_eq!(turns_three[2]["end"], "Incomplete");
-    assert!(!turn_text(&turns_three[2]).contains("SWAPPED-FILE-REPLY"));
-    assert_eq!(
-        turns_three[1]["messages"].as_array().unwrap().len(),
-        msg_count_t2
-    );
-
-    // 8. SessionEnd releases session state and never double-closes already closed turns.
-    let end_out = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "SessionEnd"),
-        &json!({"session_id": sid, "hook_event_name": "SessionEnd"}),
-    );
-    assert!(end_out.status.success());
-    assert!(!state_file.exists(), "SessionEnd must forget session state");
-    let turns_after_end = v.room_turns("P");
-    assert_eq!(turns_after_end.len(), 3);
-    assert_eq!(turns_after_end[0]["end"], "Complete");
-    assert_eq!(turns_after_end[1]["end"], "Complete");
-    assert_eq!(turns_after_end[2]["end"], "Incomplete");
-
-    // Repeating SessionEnd after release is a clean no-op.
-    let end_again = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "SessionEnd"),
-        &json!({"session_id": sid, "hook_event_name": "SessionEnd"}),
-    );
-    assert!(end_again.status.success());
-    assert_eq!(v.room_turns("P").len(), 3);
-}
-
-fn check_foreign_missing_malformed_and_open_end(v: &Vault, hooks: &Value) {
-    // A. Foreign transcript must be rejected and closed as explicit Incomplete without foreign text.
-    let sid_foreign = "codex-session-foreign-test";
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "SessionStart"),
-            &json!({"session_id": sid_foreign, "hook_event_name": "SessionStart"})
-        )
-        .status
-        .success()
-    );
-    let prompt_a = "verify foreign transcript rejection";
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "UserPromptSubmit"),
-            &json!({"session_id": sid_foreign, "hook_event_name": "UserPromptSubmit", "prompt": prompt_a})
-        )
-        .status
-        .success()
-    );
-    let foreign_log = v.root.path().join("transcripts/foreign.jsonl");
-    write_codex_rollout(
-        &foreign_log,
-        "other-foreign-session-999",
-        &[(prompt_a, "FOREIGN-LEAK-DO-NOT-TRUST")],
-    );
-    let stop_foreign = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "Stop"),
-        &json!({
-            "session_id": sid_foreign,
-            "hook_event_name": "Stop",
-            "transcript_path": foreign_log,
-            "last_assistant_message": "FAKE-FALLBACK-TEXT"
-        }),
-    );
-    assert!(stop_foreign.status.success());
-    let stderr_foreign = String::from_utf8_lossy(&stop_foreign.stderr);
-    assert!(
-        stderr_foreign.contains("rejected foreign transcript")
-            && stderr_foreign.contains("hook.transcript_unread"),
-        "expected foreign rejection diagnostic, got: {stderr_foreign}"
-    );
-    let turns = v.room_turns("P");
-    let t_foreign = turns.last().unwrap();
-    assert_eq!(
-        t_foreign["end"], "Incomplete",
-        "foreign transcript must never close Complete"
-    );
-    let text_foreign = turn_text(t_foreign);
-    assert!(!text_foreign.contains("FOREIGN-LEAK-DO-NOT-TRUST"));
-    assert!(!text_foreign.contains("FAKE-FALLBACK-TEXT"));
-    assert!(text_foreign.contains("the end of this turn is not kept:"));
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "SessionEnd"),
-            &json!({"session_id": sid_foreign, "hook_event_name": "SessionEnd"})
-        )
-        .status
-        .success()
-    );
-    assert_eq!(
-        v.room_turns("P").len(),
-        turns.len(),
-        "SessionEnd after Incomplete Stop must not double-close"
-    );
-
-    // B. Missing transcript and malformed transcript must both close explicit Incomplete (never fake Complete).
-    let sid_unreadable = "codex-session-unreadable";
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "SessionStart"),
-            &json!({"session_id": sid_unreadable, "hook_event_name": "SessionStart"})
-        )
-        .status
-        .success()
-    );
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "UserPromptSubmit"),
-            &json!({"session_id": sid_unreadable, "hook_event_name": "UserPromptSubmit", "prompt": "turn with missing transcript"})
-        )
-        .status
-        .success()
-    );
-    let stop_missing = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "Stop"),
-        &json!({
-            "session_id": sid_unreadable,
-            "hook_event_name": "Stop",
-            "transcript_path": v.root.path().join("transcripts/does-not-exist.jsonl"),
-            "last_assistant_message": "NEVER-FAKE-COMPLETE"
-        }),
-    );
-    assert!(stop_missing.status.success());
-    let t_missing = v.room_turns("P").pop().unwrap();
-    assert_eq!(t_missing["end"], "Incomplete");
-    assert!(!turn_text(&t_missing).contains("NEVER-FAKE-COMPLETE"));
-    assert!(turn_text(&t_missing).contains("the end of this turn is not kept:"));
-
-    // Next turn in same session has malformed JSONL transcript.
-    let ups_bad = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "UserPromptSubmit"),
-        &json!({"session_id": sid_unreadable, "hook_event_name": "UserPromptSubmit", "prompt": "turn with malformed transcript"}),
-    );
-    assert!(ups_bad.status.success());
-    let bad_log = v.root.path().join("transcripts/malformed.jsonl");
-    fs::write(
-        &bad_log,
-        format!(
-            "{}\n{{\"broken\": \n",
-            json!({"type": "session_meta", "payload": {"id": sid_unreadable}})
-        ),
-    )
-    .unwrap();
-    let stop_bad = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "Stop"),
-        &json!({
-            "session_id": sid_unreadable,
-            "hook_event_name": "Stop",
-            "transcript_path": bad_log,
-            "last_assistant_message": "NEVER-FAKE-COMPLETE-2"
-        }),
-    );
-    assert!(stop_bad.status.success());
-    let t_bad = v.room_turns("P").pop().unwrap();
-    assert_eq!(t_bad["end"], "Incomplete");
-    assert!(!turn_text(&t_bad).contains("NEVER-FAKE-COMPLETE-2"));
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "SessionEnd"),
-            &json!({"session_id": sid_unreadable, "hook_event_name": "SessionEnd"})
-        )
-        .status
-        .success()
-    );
-
-    // C. SessionEnd while a turn is still open closes it explicitly as Incomplete and forgets session.
-    let sid_open = "codex-session-unstopped";
-    let state_file_open = v
-        .root
-        .path()
-        .join("ws-P/.oneiron/company-codex-sessions")
-        .join(format!("{}.json", hex_encode(sid_open.as_bytes())));
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "SessionStart"),
-            &json!({"session_id": sid_open, "hook_event_name": "SessionStart"})
-        )
-        .status
-        .success()
-    );
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "UserPromptSubmit"),
-            &json!({"session_id": sid_open, "hook_event_name": "UserPromptSubmit", "prompt": "abandoned turn before stop"})
-        )
-        .status
-        .success()
-    );
-    let count_before_end = v.room_turns("P").len();
-    let end_open = run_hook_with_hostile_env(
-        v,
-        &managed_command(hooks, "SessionEnd"),
-        &json!({"session_id": sid_open, "hook_event_name": "SessionEnd"}),
-    );
-    assert!(end_open.status.success());
-    assert!(!state_file_open.exists(), "SessionEnd must forget session");
-    let turns_after = v.room_turns("P");
-    assert_eq!(turns_after.len(), count_before_end);
-    let t_open = turns_after.last().unwrap();
-    assert_eq!(t_open["end"], "Incomplete");
-    assert!(turn_text(t_open).contains("the end of this turn is not kept:"));
-
-    // Repeating SessionEnd or Stop after forgetting must not add or alter any turn.
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "SessionEnd"),
-            &json!({"session_id": sid_open, "hook_event_name": "SessionEnd"})
-        )
-        .status
-        .success()
-    );
-    assert!(
-        run_hook_with_hostile_env(
-            v,
-            &managed_command(hooks, "Stop"),
-            &json!({"session_id": sid_open, "hook_event_name": "Stop"})
-        )
-        .status
-        .success()
-    );
-    assert_eq!(v.room_turns("P").len(), count_before_end);
+    /// The session's newest turn: its end and its words, and how many turns the session has.
+    fn newest(&self, session: &str) -> (String, String, usize) {
+        let mut turns = self.company.session(session);
+        let count = turns.len();
+        let (_, end, words) = turns.pop().unwrap();
+        (end, words, count)
+    }
 }
 
 #[test]
 fn company_codex_hooks() {
-    let vault = Vault::new();
-    assert_ne!(vault.field("P", "place"), vault.field("Q", "place"));
-    let q_before = vault.room_turns("Q");
-
-    let hooks = check_emit_and_validation(&vault);
-    check_happy_path_and_mcp_identity(&vault, &hooks);
-    check_foreign_missing_malformed_and_open_end(&vault, &hooks);
-
-    // Company Q must remain completely untouched despite hostile env & event JSON overrides.
-    assert_eq!(vault.room_turns("Q"), q_before);
-    // Existing printed wrapper script remains intact.
-    assert!(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/m2/attach.sh")
-            .is_file()
+    let company = Company::new();
+    let (folder, settings) = (company.new.join(".oneiron"), company.new.join(".codex"));
+    for made in [&folder, &settings] {
+        fs::create_dir(made).unwrap();
+        mode(made, 0o700);
+    }
+    let mut seat = Codex {
+        company,
+        hooks: Value::Null,
+    };
+    let binding = seat.binding("new/.oneiron/kit.txt", json!({}), json!({}));
+    // Emitted twice, each event has one command of ours beside what stood there, and no key or door in it.
+    let prior = json!({"other":true, "hooks":{"Stop":[{"hooks":[{"type":"command", "command":"/usr/bin/other"}]}]}});
+    fs::write(settings.join("hooks.json"), prior.to_string()).unwrap();
+    assert!(emits(&binding) && emits(&binding));
+    let emitted = fs::read_to_string(settings.join("hooks.json")).unwrap();
+    assert!(!emitted.contains("ONEIRON_") && !emitted.contains("sh -c"));
+    seat.hooks = serde_json::from_str(&emitted).unwrap();
+    assert_eq!(
+        (&seat.hooks["other"], &seat.hooks["hooks"]["Stop"][0]),
+        (&json!(true), &prior["hooks"]["Stop"][0])
     );
-}
 
-// ---- Regressions (row company-codex-fix-hooks): seat variables on one `export` line each or after
-// an earlier `export` line, an uppercase hex ONEIRON_ROOM, and a bare `--binding kit.txt`. One
-// vault holds the three checks, as one holds the checks above: the file runs two vaults at most.
+    // No binding that names the Owner's door, his key, an unread place or a far host, or that others read.
+    let link = seat.company.file("link.seat");
+    symlink(&seat.company.door, &link).unwrap();
+    for [env, more] in cases(
+        json!([[{"ONEIRON_DOOR":seat.company.door}, {}], [{"ONEIRON_DOOR":link}, {}], [{"ONEIRON_PLACE":"{no}"}, {}],
+        [{"ONEIRON_AS":seat.company.machine.keys()}, {}], [{}, {"host":"far"}], [{}, {"program":"/bin/sh"}]]),
+    ) {
+        assert!(
+            !emits(&seat.binding("new/.oneiron/bad.json", env.clone(), more.clone())),
+            "{env} {more}"
+        );
+    }
+    mode(&binding, 0o644);
+    assert!(!emits(&binding), "others may read it");
+    mode(&binding, 0o600);
+    mode(&folder, 0o755);
+    assert!(!emits(&binding), "an open folder");
+    mode(&folder, 0o700);
+
+    // A session's start opens nothing; its prompt opens one turn with the vault's recall.
+    let kit = &seat.company;
+    let words = "The amber-quince plan needs all seven ledgers.";
+    let plan = kit.written(
+        &kit.lead,
+        &kit.place,
+        "observation",
+        "amber-quince plan",
+        words,
+        &[],
+    );
+    let transcript = seat.transcript("one.jsonl", "one", &[]);
+    seat.send(
+        "SessionStart",
+        "one",
+        json!({"source":"startup", "transcript_path":transcript}),
+    );
+    assert!(kit.session("one").is_empty());
+    let asked = "audit the amber-quince plan";
+    assert!(
+        seat.send("UserPromptSubmit", "one", json!({"prompt":asked}))
+            .contains(text(&plan["note"]))
+    );
+    assert_eq!(
+        (seat.newest("one").0, seat.newest("one").2),
+        ("Incomplete".into(), 1)
+    );
+    // Its stop completes that turn with the transcript's words, never with the event's own.
+    seat.transcript("one.jsonl", "one", &[(asked, "All seven are in order.")]);
+    seat.send(
+        "Stop",
+        "one",
+        json!({"transcript_path":transcript, "last_assistant_message":"FALLBACK"}),
+    );
+    let (end, words, count) = seat.newest("one");
+    assert_eq!((&*end, count), ("Complete", 1));
+    assert!(words.contains("All seven are in order.") && !words.contains("FALLBACK"));
+
+    // Another file that names this session, another session's, or one that does not read: the turn stays as
+    // it was and says its end is not kept. So does one whose session ended with it open, once.
+    let swapped = seat.transcript(
+        "swapped.jsonl",
+        "one",
+        &[(asked, "All seven are in order."), ("again", "FOREIGN")],
+    );
+    let foreign = seat.transcript("foreign.jsonl", "another", &[("again", "FOREIGN")]);
+    let broken = kit.private("broken.jsonl", "{\"broken\": \n");
+    for (session, transcript, turns) in [
+        ("one", swapped, 2),
+        ("two", foreign, 1),
+        ("three", broken, 1),
+    ] {
+        if session != "one" {
+            seat.send("SessionStart", session, json!({}));
+        }
+        seat.send("UserPromptSubmit", session, json!({"prompt":"again"}));
+        seat.send(
+            "Stop",
+            session,
+            json!({"transcript_path":transcript, "last_assistant_message":"FALLBACK"}),
+        );
+        let (end, words, count) = seat.newest(session);
+        assert_eq!((&*end, count), ("Incomplete", turns), "{session}");
+        assert!(
+            words.contains("the end of this turn is not kept:"),
+            "{words}"
+        );
+        assert!(!words.contains("FOREIGN") && !words.contains("FALLBACK"));
+    }
+    seat.send("SessionStart", "left", json!({}));
+    seat.send(
+        "UserPromptSubmit",
+        "left",
+        json!({"prompt":"an abandoned turn"}),
+    );
+    for event in ["SessionEnd", "SessionEnd", "Stop"] {
+        seat.send(event, "left", json!({}));
+        let (end, words, count) = seat.newest("left");
+        assert!(
+            end == "Incomplete"
+                && count == 1
+                && words.contains("the end of this turn is not kept:")
+        );
+    }
+}

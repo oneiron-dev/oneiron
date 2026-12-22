@@ -1235,302 +1235,208 @@ mod tests {
     use super::*;
     use crate::hook::ASKED;
 
-    fn handed_end(session: Option<&str>, asked: Option<&str>, said: Option<&str>) -> Handed {
+    fn end_of(asked: Option<&str>, said: &str) -> Handed {
         let mut end = Handed {
-            asked: asked.map(str::to_string),
-            session: session.map(str::to_string),
+            asked: asked.map(str::to_owned),
+            session: Some("s".into()),
             ..Handed::default()
         };
-        if let Some(s) = said {
-            end.work.text(s);
-        }
+        end.work.text(said);
         end
     }
 
-    #[test]
-    fn bound_ask_distinguishes_long_shared_prefix_and_promptless() {
-        let prefix = "shared context sentence ".repeat(120);
-        let ask_x = format!("{prefix}final instruction: audit ledger A.");
-        let ask_y = format!("{prefix}final instruction: audit ledger B.");
-        let bound_x = BoundAsk::of(&ask_x);
-        assert!(matches!(bound_x, BoundAsk::Named(_)));
-        assert!(!bound_x.contradicts_ask(&ask_x));
-        assert!(bound_x.contradicts_ask(&ask_y));
-        assert!(!same_session_and_ask("s", "s", Some(&ask_y), Some(&ask_x)));
-        assert!(same_session_and_ask("s", "s", Some(&ask_x), Some(&ask_x)));
-
-        let promptless = BoundAsk::of("   \n\t ");
-        assert_eq!(promptless, BoundAsk::Promptless);
-        assert!(!promptless.contradicts_ask(&ask_x));
-        assert!(!promptless.contradicts_ask(&ask_y));
+    fn file_of(folder: &Path, mark: &str) -> String {
+        std::fs::read_to_string(open_file(folder, mark)).unwrap()
     }
 
+    /// A mark is bound to its turn, its room and the whole of its ask, of which it keeps no word: only the end of that ask
+    /// in that room takes it away, or one that names no ask or was killed. A mark with no ask is anybody's.
     #[test]
     fn open_mark_binds_turn_and_digest_without_prompt_text_and_gates_consumption() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
-        let secret_ask = "confidential prompt text alpha unique-sentinel-999";
-        bind_open_mark(folder, "s1", None, "r1", "t-open-1", secret_ask);
-        let raw = std::fs::read_to_string(open_file(folder, "s1")).unwrap();
-        assert!(!raw.contains("confidential") && !raw.contains("unique-sentinel-999"));
-        let parsed = OpenMark::parse(&raw).unwrap();
-        assert_eq!(parsed.room.as_deref(), Some("r1"));
-        assert_eq!(parsed.turn.as_deref(), Some("t-open-1"));
-        assert_eq!(parsed.asks, Some(BoundAsk::of(secret_ask)));
-        assert!(parsed.interrupted_by("different ask").is_some());
-        assert!(parsed.interrupted_by(secret_ask).is_none());
-
-        let wrong_end = handed_end(Some("s1"), Some("different ask"), Some("done"));
-        assert!(!should_close_mark(folder, "s1", &wrong_end, Some("r1")));
-        let right_end = handed_end(Some("s1"), Some(secret_ask), Some("done"));
-        assert!(should_close_mark(folder, "s1", &right_end, Some("r1")));
-        assert!(!should_close_mark(folder, "s1", &right_end, Some("r2")));
-        let no_ask_end = handed_end(Some("s1"), None, Some("done"));
-        assert!(should_close_mark(folder, "s1", &no_ask_end, Some("r1")));
-        let killed_end = handed_end(
-            Some("s1"),
-            Some("the start of session s1 by its hook"),
-            Some(&format!("{ENDED_WITHOUT_END_MARK}harness gone")),
+        let ask = "a confidential sentence ".repeat(120) + "audit ledger A.";
+        let other = ask.replace("ledger A", "ledger B");
+        bind_open_mark(folder, "s", None, "r1", "t1", &ask);
+        assert!(!file_of(folder, "s").contains("confidential"));
+        let mark = OpenMark::read(folder, "s").unwrap();
+        assert_eq!(
+            (mark.room.as_deref(), mark.turn.as_deref()),
+            (Some("r1"), Some("t1"))
         );
-        assert!(should_close_mark(folder, "s1", &killed_end, Some("r1")));
-
-        // Old-format mark (no asks line) is always consumed.
-        mark_open(folder, "legacy");
-        assert!(should_close_mark(folder, "legacy", &wrong_end, Some("r1")));
-        // Promptless mark is always consumed.
-        bind_open_mark(folder, "ss", None, "r1", "t-ss", "");
-        assert!(should_close_mark(folder, "ss", &wrong_end, Some("r1")));
-        assert!(
-            OpenMark::read(folder, "ss")
-                .unwrap()
-                .interrupted_by("new ask")
-                .is_none()
-        );
+        assert!(mark.interrupted_by(&other).is_some() && mark.interrupted_by(&ask).is_none());
+        let killed = format!("{ENDED_WITHOUT_END_MARK}harness gone");
+        for (asked, said, room, closes) in [
+            (Some(ask.as_str()), "done", "r1", true),
+            (Some(&other), "done", "r1", false),
+            (Some(&ask), "done", "r2", false),
+            (None, "done", "r1", true),
+            (
+                Some("the start of session s by its hook"),
+                &killed,
+                "r1",
+                true,
+            ),
+        ] {
+            assert_eq!(
+                should_close_mark(folder, "s", &end_of(asked, said), Some(room)),
+                closes
+            );
+        }
+        mark_open(folder, "old form");
+        bind_open_mark(folder, "no ask", None, "r1", "t2", " \n");
+        for mark in ["old form", "no ask"] {
+            assert!(should_close_mark(
+                folder,
+                mark,
+                &end_of(Some(&other), "done"),
+                Some("r1")
+            ));
+            assert!(
+                OpenMark::read(folder, mark)
+                    .unwrap()
+                    .interrupted_by(&ask)
+                    .is_none()
+            );
+        }
     }
 
-    /// Row hook-resume-one-door-chooser: the one chooser takes, of the door's marks in the room
-    /// whose server lives, the newest promptless one; never one bound to a named ask, never one of
-    /// another room (whatever the kinship: these marks' servers share this test's harness), never
-    /// one whose server is gone (a pid no process has, or this process's pid with another start
-    /// time); adopting it takes that mark alone and leaves every other mark as it was.
+    /// Of the door's marks, a start takes the newest one of its room that holds no ask and whose server lives, and leaves
+    /// every other as it was.
     #[test]
     fn the_one_door_chooser_takes_the_rooms_newest_live_promptless_door_alone() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
-        let door = |n: &str| format!("{DOOR_SESSION}{n}");
-        let (older, newer, named) = (door("80-older"), door("81-newer"), door("82-named"));
-        let elsewhere = door("83-elsewhere");
-        for (mark, room, turn, ask) in [
-            (&older, "r1", "t-80", ""),
-            (&newer, "r1", "t-81", ""),
-            (&named, "r1", "t-82", "a named ask"),
-            (&elsewhere, "r2", "t-83", ""),
+        let doors = [
+            "80-older",
+            "81-newer",
+            "82-named",
+            "83-elsewhere",
+            "84-dead",
+            "85-reused",
+        ];
+        let doors = doors.map(|door| format!("{DOOR_SESSION}{door}"));
+        let [older, newer, named, elsewhere, dead, reused] = &doors;
+        for (mark, room, ask) in [
+            (older, "r1", ""),
+            (newer, "r1", ""),
+            (named, "r1", "an ask"),
+            (elsewhere, "r2", ""),
         ] {
-            bind_open_mark(folder, mark, None, room, turn, ask);
+            bind_open_mark(folder, mark, None, room, "t", ask);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        // the newest marks of r1, of the old format (no machine line: their server is looked at
-        // on any machine), whose servers are gone
-        let (dead, reused) = (door("84-dead"), door("85-reused"));
-        let me = std::process::id();
-        for (mark, server) in [
-            (&dead, "999999999/1".to_string()),
-            (&reused, format!("{me}/1")),
-        ] {
-            let text = format!("{mark}\n{}\n1/1\n{server}\n{ROOM_LINE}r1\n", u128::MAX);
+        // The newest of all, but their servers are gone: no process has the one's number, and the other's is this
+        // process's with another start time.
+        for (mark, server) in [(dead, 999_999_999), (reused, std::process::id())] {
+            let text = format!("{mark}\n{}\n1/1\n{server}/1\n{ROOM_LINE}r1\n", u128::MAX);
             std::fs::write(open_file(folder, mark), text).unwrap();
         }
-        let choose =
-            |session: &str, room: Option<&str>| find_adoptable_door(folder, Some(session), room);
-        assert_eq!(choose("s1", Some("r1")).as_deref(), Some(newer.as_str()));
-        assert_eq!(
-            choose("s1", Some("r2")).as_deref(),
-            Some(elsewhere.as_str())
-        );
-        assert_eq!(
-            choose("s1", Some("r3")),
-            None,
-            "no door's turn stands open in r3"
-        );
-        assert_eq!(
-            choose("s1", None),
-            None,
-            "a start told no room takes no room's turn"
-        );
-        assert_eq!(
-            choose(&older, Some("r1")),
-            None,
-            "a door's own session adopts none"
-        );
-        let others = [&older, &named, &elsewhere, &dead, &reused];
-        let read = |mark: &str| std::fs::read_to_string(open_file(folder, mark)).unwrap();
-        let before: Vec<String> = others.iter().map(|m| read(m)).collect();
-        adopt_door_mark(folder, "s1", &newer, None, Some("r1"), "adopted hook task");
-        assert!(
-            !open_file(folder, &newer).exists(),
-            "the adopted mark is taken"
-        );
-        assert_eq!(
-            OpenMark::read(folder, "s1").unwrap().took,
-            vec![newer.clone()]
-        );
-        let after: Vec<String> = others.iter().map(|m| read(m)).collect();
-        assert_eq!(after, before, "every other mark stays as it was");
-        assert_eq!(choose("s2", Some("r1")).as_deref(), Some(older.as_str()));
+        let chosen = |session: &str, room| find_adoptable_door(folder, Some(session), room);
+        for (session, room, door) in [
+            ("s1", Some("r1"), Some(newer)),
+            ("s1", Some("r2"), Some(elsewhere)),
+            ("s1", Some("r3"), None),
+            ("s1", None, None),
+            (older, Some("r1"), None),
+        ] {
+            assert_eq!(chosen(session, room).as_ref(), door, "{session} {room:?}");
+        }
+        let others = || [older, named, elsewhere, dead, reused].map(|mark| file_of(folder, mark));
+        let before = others();
+        adopt_door_mark(folder, "s1", newer, None, Some("r1"), "adopted hook task");
+        assert!(!open_file(folder, newer).exists() && others() == before);
+        assert_eq!(OpenMark::read(folder, "s1").unwrap().took, [newer.clone()]);
+        assert_eq!(chosen("s2", Some("r1")).as_ref(), Some(older));
     }
 
+    /// An end takes the turn its mark names and no other, not even an older one of the same ask; one whose ask the mark does
+    /// not hold takes none, and one that was interrupted is never completed.
     #[test]
     fn end_matcher_binds_mark_turn_and_rejects_stale_and_interrupted_openings() {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path();
-        let me = json!("p1");
-        let t_y = json!({
-            "turn": "t-y",
-            "end": "Incomplete",
-            "row": {"author": "p1", "at": 20},
-            "messages": [{"text": format!("{OPENED}: 0 lines\nsession: s\n{ASKED}ask Y")}]
-        });
-        let t_ss = json!({
-            "turn": "t-ss",
-            "end": "Incomplete",
-            "row": {"author": "p1", "at": 10},
-            "messages": [{"text": format!("{OPENED}: 0 lines\nsession: s\n{ASKED}")}]
-        });
-
-        // Bound mark on t-y rejects contradicting ask Z and never falls through to t-ss.
-        bind_open_mark(folder, "s", None, "r1", "t-y", "ask Y");
-        let turns = vec![t_y.clone(), t_ss.clone()];
-        let end_z = handed_end(Some("s"), Some("ask Z"), Some("ans Z"));
-        let matcher_z = EndMatcher::new(Some(folder), Some("s"), &end_z, Some("ask Z"), &[], "r1");
-        assert!(matcher_z.pick_open(&turns, &me).is_none());
-
-        let end_y = handed_end(Some("s"), Some("ask Y"), Some("ans Y"));
-        let matcher_y = EndMatcher::new(Some(folder), Some("s"), &end_y, Some("ask Y"), &[], "r1");
-        assert_eq!(
-            matcher_y
-                .pick_open(&turns, &me)
-                .map(|t| t["turn"].as_str().unwrap()),
-            Some("t-y")
+        let turn = |id: &str, end: &str, ask: &str| {
+            json!({"turn": id, "end": end, "row": {"author": "p1", "at": 20},
+                "messages": [{"text": format!("{OPENED}: 0 lines\nsession: s\n{ASKED}{ask}")}]})
+        };
+        let open = "Incomplete";
+        let (stale, first, second) = (
+            turn("stale", open, ""),
+            turn("first", open, "ask Y"),
+            turn("second", open, "ask Y"),
         );
-
-        // Even after t-y completes and mark is removed, dropped-start end Z must NOT hijack
-        // the older stale promptless t-ss.
-        mark_closed(folder, "s");
-        let t_y_done = json!({
-            "turn": "t-y",
-            "end": "Complete",
-            "row": {"author": "p1", "at": 20},
-            "messages": [{"text": format!("{OPENED}: 0 lines\nsession: s\n{ASKED}ask Y")}]
-        });
-        let turns_after_done = vec![t_y_done, t_ss.clone()];
-        let matcher_stale =
-            EndMatcher::new(Some(folder), Some("s"), &end_z, Some("ask Z"), &[], "r1");
-        assert!(matcher_stale.pick_open(&turns_after_done, &me).is_none());
-        assert!(
-            !turns_after_done
-                .iter()
-                .any(|t| matcher_stale.stops_scan(t, &me))
-        );
-
-        // Bound turn explicitly selects the bound opening even when an older competing turn
-        // with the same ask exists, and refuses to fall through if the bound turn is settled.
-        let t_old = json!({
-            "turn": "t-old",
-            "end": "Incomplete",
-            "row": {"author": "p1", "at": 15},
-            "messages": [{"text": format!("{OPENED}: 0 lines\nsession: s\n{ASKED}ask Y")}]
-        });
-        let t_bound = json!({
-            "turn": "t-bound",
-            "end": "Incomplete",
-            "row": {"author": "p1", "at": 12},
-            "messages": [{"text": format!("{OPENED}: 0 lines\nsession: s\n{ASKED}ask Y")}]
-        });
-        bind_open_mark(folder, "s", None, "r1", "t-bound", "ask Y");
-        let competing = vec![t_old.clone(), t_bound];
-        let matcher_bound =
-            EndMatcher::new(Some(folder), Some("s"), &end_y, Some("ask Y"), &[], "r1");
-        assert_eq!(
-            matcher_bound
-                .pick_open(&competing, &me)
-                .map(|t| t["turn"].as_str().unwrap()),
-            Some("t-bound")
-        );
-
-        // Pending interrupted turn in sessions-interrupted must never be completed by a late end.
-        mark_closed(folder, "s");
+        let ended = turn("first", "Complete", "ask Y");
         let record = InterruptedRecord {
             session: "s".into(),
-            place: None,
-            room: "r1".into(),
-            turn: "t-old".into(),
-            asks: AskDigest::of("ask Y"),
-            took: vec![],
-            why: "interrupted".into(),
-            at: 99,
-        };
-        persist_interrupted(folder, &record).unwrap();
-        let matcher_int =
-            EndMatcher::new(Some(folder), Some("s"), &end_y, Some("ask Y"), &[], "r1");
-        assert!(matcher_int.pick_open(&[t_old], &me).is_none());
-    }
-
-    #[test]
-    fn failure_event_json_takes_unread_path_without_stop() {
-        let stop_failure = Handed::of(
-            &json!({
-                "hook_event_name": "StopFailure",
-                "session_id": "s1",
-                "error": "rate_limit",
-                "error_details": "429 too many requests",
-                "last_assistant_message": "stale partial"
-            })
-            .to_string(),
-        );
-        assert_eq!(stop_failure.session.as_deref(), Some("s1"));
-        assert!(stop_failure.work.spoken().is_empty());
-        assert!(
-            stop_failure
-                .unread
-                .as_deref()
-                .is_some_and(|w| w.contains("StopFailure") && w.contains("rate_limit"))
-        );
-        assert!(stop_failure.whole().starts_with(UNREAD));
-
-        let session_end = Handed::of(
-            &json!({
-                "hook_event_name": "SessionEnd",
-                "session_id": "s1",
-                "reason": "interrupted"
-            })
-            .to_string(),
-        );
-        assert!(session_end.work.spoken().is_empty());
-        assert!(
-            session_end
-                .unread
-                .as_deref()
-                .is_some_and(|w| w.contains("SessionEnd") && w.contains("interrupted"))
-        );
-    }
-
-    #[test]
-    fn interrupted_record_round_trips_without_prompt_text() {
-        let dir = tempfile::tempdir().unwrap();
-        let record = InterruptedRecord {
-            session: "s1".into(),
             place: Some(r#"{"world":"01aa"}"#.into()),
             room: "r1".into(),
-            turn: "t1".into(),
-            asks: AskDigest::of("secret prompt text"),
+            turn: "first".into(),
+            asks: AskDigest::of("ask Y"),
             took: vec![],
-            why: "session s1 started a new ask before this turn ended".into(),
-            at: 12345,
+            why: "a new ask".into(),
+            at: 99,
         };
-        persist_interrupted(dir.path(), &record).unwrap();
-        let raw = std::fs::read_to_string(interrupted_file(dir.path(), "r1", "t1")).unwrap();
-        assert!(!raw.contains("secret prompt text"));
-        let parsed = InterruptedRecord::from_json(&serde_json::from_str(&raw).unwrap()).unwrap();
-        assert_eq!(parsed, record);
+        for (mark, turns, asked, interrupted, picks) in [
+            (
+                Some("first"),
+                [&first, &stale],
+                "ask Y",
+                false,
+                Some("first"),
+            ),
+            (Some("first"), [&first, &stale], "ask Z", false, None),
+            (None, [&ended, &stale], "ask Z", false, None),
+            (
+                Some("second"),
+                [&first, &second],
+                "ask Y",
+                false,
+                Some("second"),
+            ),
+            (None, [&first, &first], "ask Y", true, None),
+        ] {
+            mark_closed(folder, "s");
+            if let Some(turn) = mark {
+                bind_open_mark(folder, "s", None, "r1", turn, "ask Y");
+            }
+            if interrupted {
+                persist_interrupted(folder, &record).unwrap();
+            }
+            let end = end_of(Some(asked), "an answer");
+            let matcher = EndMatcher::new(Some(folder), Some("s"), &end, Some(asked), &[], "r1");
+            let turns = turns.map(Value::clone);
+            let picked = matcher.pick_open(&turns, &json!("p1"));
+            assert_eq!(
+                picked.map(|turn| turn["turn"].as_str().unwrap()),
+                picks,
+                "{mark:?} {asked}"
+            );
+        }
+        let kept = std::fs::read_to_string(interrupted_file(folder, "r1", "first")).unwrap();
+        let read = InterruptedRecord::from_json(&serde_json::from_str(&kept).unwrap());
+        assert!(read == Some(record) && !kept.contains("ask Y"));
+    }
+
+    /// The event of a harness that failed or was interrupted is an end that could not be read, whatever was half said.
+    #[test]
+    fn failure_event_json_takes_unread_path_without_stop() {
+        for (event, why) in [
+            (
+                json!({"hook_event_name": "StopFailure", "error": "rate_limit", "last_assistant_message": "half"}),
+                "rate_limit",
+            ),
+            (
+                json!({"hook_event_name": "SessionEnd", "reason": "interrupted"}),
+                "interrupted",
+            ),
+        ] {
+            let end = Handed::of(&event.to_string());
+            let unread = end.unread.clone().unwrap();
+            assert!(
+                unread.contains(event["hook_event_name"].as_str().unwrap()) && unread.contains(why)
+            );
+            assert!(end.work.spoken().is_empty() && end.whole().starts_with(UNREAD));
+        }
     }
 }

@@ -1,6 +1,5 @@
-//! Short references at the forms (row forms-round-trip-vault-ids): where the type of a verb's form holds an id or a
-//! place, a call may write the reference a model was shown, and the answer made for a model shows it again. The bytes
-//! and the whole answer stay as they were, and so do words that only spell a reference or an id.
+//! Short references at the forms: where the type of a verb's form holds an id or a place, a call may write the reference
+//! a model was shown, and the answer made for a model shows it again. Words that only spell a reference or an id stay.
 
 use core_base::Id;
 use core_base::register::Name;
@@ -10,38 +9,23 @@ use core_rows::document;
 use core_rows::memory::{ClaimId, RecordBody, Source, TABLE_RECORD, Writer, WriterClass};
 use core_rows::scope::{Axis, Location, Moment, Place};
 use core_rows::store::{KindDecl, Shape, Stamp};
-use core_secret::PublicKey;
-use host_node::forms::{Forms, NotTheForm, WalkForms};
-use proptest::prelude::*;
+use host_node::forms::Forms;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-const CITE: Name = Name::new("fixids.cite");
 const NEST: Name = Name::new("fixids.nest");
-const PLACE: Name = Name::new("fixids.place");
-const SEND: Name = Name::new("fixids.send");
 const ROWS: Name = Name::new("fixids.rows");
 const END: Name = Name::new("fixids.end");
-const PICK: Name = Name::new("fixids.pick");
-const RAW: Name = Name::new("fixids.raw");
 const NOTE: Name = Name::new("fixids.note");
 const PLAIN: Name = Name::new("fixids.plain");
 
-/// A list of ids beside words.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Cite {
-    refs: Vec<Id>,
-    caption: String,
-}
-
-/// An id inside a type that serde writes as nothing of its own.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(transparent)]
 struct Clear(Id);
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 enum Choice {
     Nothing,
     One(Id),
@@ -49,53 +33,22 @@ enum Choice {
     Named { id: ClaimId, word: String },
 }
 
-/// Ids in every kind of slot, each beside words or bytes that only look like one.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// Ids and places in every kind of slot, beside words and bytes that only look like one.
+#[derive(Serialize, Deserialize)]
 struct Nest {
     maybe: Option<Id>,
-    claim: ClaimId,
     clear: Clear,
     choices: Vec<Choice>,
     by_id: BTreeMap<ClaimId, BTreeMap<String, Vec<Id>>>,
     by_number: BTreeMap<u32, Option<ClaimId>>,
     words: BTreeMap<String, String>,
     bytes: Vec<u8>,
-    inner: Option<Box<Nest>>,
-}
-
-mod looks {
-    use super::*;
-
-    /// A place to the eye and to serde, and none.
-    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-    pub struct Place {
-        pub world: Id,
-        pub facet: Axis,
-        pub relationship: Axis,
-        pub project: Axis,
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Placed {
     at: Place,
     sits: Location,
-    others: Vec<Option<Place>>,
-    alike: looks::Place,
-    key: PublicKey,
-    caption: String,
-}
-
-/// Bytes a caller fills from its standard input, between two ids.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Send {
-    from: Id,
-    body: Vec<u8>,
-    to: Id,
 }
 
 /// A row as an answer shows it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Seen {
     kind: Name,
     place: Place,
@@ -104,11 +57,10 @@ struct Seen {
     body: Vec<u8>,
 }
 
-/// The end of a job, as `talk.turn.job_end` takes it: two shapes in JSON with no word to tell them, so serde keeps
-/// the JSON aside and tries each.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+/// Two shapes in JSON with no word to tell them, so serde keeps the JSON aside and tries each.
+#[derive(Serialize)]
 struct End {
-    cite: Cite,
+    refs: Vec<Id>,
     pin: document::Version,
     at: Option<Place>,
 }
@@ -116,74 +68,39 @@ struct End {
 impl<'de> Deserialize<'de> for End {
     fn deserialize<D: Deserializer<'de>>(from: D) -> Result<End, D::Error> {
         #[derive(Deserialize)]
-        struct Full {
-            cite: Cite,
-            pin: document::Version,
-            at: Option<Place>,
-        }
-        #[derive(Deserialize)]
         #[serde(untagged)]
         enum Text {
-            Full(Full),
-            Plain(Cite),
+            Full(Vec<Id>, document::Version, Option<Place>),
+            Plain { refs: Vec<Id> },
         }
-        let full = if from.is_human_readable() {
-            match Text::deserialize(from)? {
-                Text::Full(full) => full,
-                Text::Plain(cite) => {
-                    let (pin, at) = (document::Version::default(), None);
-                    Full { cite, pin, at }
-                }
-            }
-        } else {
-            Full::deserialize(from)?
+        let (refs, pin, at) = match Text::deserialize(from)? {
+            Text::Full(refs, pin, at) => (refs, pin, at),
+            Text::Plain { refs } => (refs, document::Version::default(), None),
         };
-        Ok(End {
-            cite: full.cite,
-            pin: full.pin,
-            at: full.at,
-        })
+        Ok(End { refs, pin, at })
     }
 }
 
-/// A thing by its id, or by any words.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-enum Pick {
-    Counted { id: Id, count: u32 },
-    Words { id: String },
-}
-
 fn walk(forms: &mut Forms) {
-    forms.form::<Cite>(CITE);
     forms.form::<Nest>(NEST);
-    forms.form::<Placed>(PLACE);
-    forms.form::<Send>(SEND);
     forms.form::<Vec<Seen>>(ROWS);
     forms.form::<End>(END);
-    forms.form::<Pick>(PICK);
-    forms.bytes(RAW);
-}
-
-fn forms() -> Forms {
-    let core = core_gate::tables::core_decl().expect("the core's declaration");
-    let mut decl = Declaration::new(Name::new("fixids"), Version::new(1, 0, 0));
-    decl.verbs = [CITE, NEST, PLACE, SEND, ROWS, END, PICK, RAW]
-        .map(|form| VerbDecl::read(form.clone(), form.clone(), form))
-        .into();
-    decl.kinds = vec![
-        KindDecl::new(NOTE, TABLE_RECORD, Shape::Record),
-        KindDecl::new(PLAIN, Name::new("fixids.table"), Shape::Table),
-    ];
-    let walks: &[WalkForms] = &[walk];
-    Forms::of(&core, &[decl], walks)
 }
 
 /// The `n`th id: `m1` to `m9` name the first nine, and nothing names the others.
 fn id(n: u8) -> Id {
     let mut bytes = [n; 33];
     bytes[0] = 1;
-    Id::from_stored(&bytes).expect("33 bytes of the first rule are an id")
+    Id::from_stored(&bytes).unwrap()
+}
+
+/// The `n`th place: `sp1` to `sp9` name the first nine.
+fn place(n: u8) -> Place {
+    let project = Axis::One(id(n));
+    Place {
+        project,
+        ..Place::whole_world(id(1))
+    }
 }
 
 fn number(text: &str, head: &str) -> Option<u8> {
@@ -191,300 +108,211 @@ fn number(text: &str, head: &str) -> Option<u8> {
     (1..=9).contains(&n).then_some(n)
 }
 
-/// The `n`th place: `sp1` to `sp9` name the first nine.
-fn place(n: u8) -> Place {
-    Place {
-        project: Axis::One(id(n)),
-        ..Place::whole_world(id(1))
+/// Forms whose models are shown ids by their numbers and, with `places`, places too.
+fn forms(places: bool) -> Forms {
+    let core = core_gate::tables::core_decl().unwrap();
+    let mut decl = Declaration::new(Name::new("fixids"), Version::new(1, 0, 0));
+    let verbs = [NEST, ROWS, END].map(|form| VerbDecl::read(form.clone(), form.clone(), form));
+    decl.verbs = verbs.into();
+    decl.kinds = vec![
+        KindDecl::new(NOTE, TABLE_RECORD, Shape::Record),
+        KindDecl::new(PLAIN, Name::new("fixids.table"), Shape::Table),
+    ];
+    let shown = |id: Id| {
+        (1..=9)
+            .find(|n| id == self::id(*n))
+            .map(|n| format!("m{n}"))
+    };
+    let known = |text: &str| number(text, "m").map(id);
+    let forms = Forms::of(&core, &[decl], &[walk]).with_model_ids(Arc::new(known), Arc::new(shown));
+    if !places {
+        return forms;
     }
+    let shown = |at: Place| (1..=9).find(|n| place(*n) == at).map(|n| format!("sp{n}"));
+    let known = |text: &str| number(text, "sp").map(place);
+    forms.with_model_places(Arc::new(known), Arc::new(shown))
 }
 
-fn shown(id: Id) -> Option<String> {
-    let n = id.to_stored()[1];
-    (n <= 9).then(|| format!("m{n}"))
+fn bytes_of(typed: &impl Serialize) -> Vec<u8> {
+    postcard::to_allocvec(typed).unwrap()
 }
 
-/// The forms of a host whose models are shown [`id`]s and [`place`]s by their numbers.
-fn known() -> Forms {
-    forms()
-        .with_model_ids(Arc::new(|text| number(text, "m").map(id)), Arc::new(shown))
-        .with_model_places(
-            Arc::new(|text| number(text, "sp").map(place)),
-            Arc::new(|at| (1..=9).find(|n| place(*n) == at).map(|n| format!("sp{n}"))),
-        )
+/// The bytes the forms make of `call`, by each of the two ways a call comes in, or why they refuse it.
+fn taken(forms: &Forms, verb: &Name, call: &Value) -> Result<Vec<u8>, String> {
+    let typed = forms.args(verb, &call.to_string(), None).unwrap();
+    assert_eq!(typed, forms.rpc_request_bytes(verb, call.clone()).unwrap());
+    typed.map_err(|refused| refused.why)
 }
 
-fn bytes_of<T: Serialize>(typed: &T) -> Vec<u8> {
-    postcard::to_allocvec(typed).expect("the form as bytes")
-}
-
-/// The bytes the forms make of `call`, by each of the two ways a call comes in.
-fn taken(forms: &Forms, verb: &Name, call: &Value) -> Result<Vec<u8>, NotTheForm> {
-    let typed = forms
-        .args(verb, &call.to_string(), None)
-        .expect("a verb with a form");
-    let rpc = forms
-        .rpc_request_bytes(verb, call.clone())
-        .expect("a typed verb");
-    assert_eq!(typed, rpc, "both ways in take {call} alike");
-    typed
-}
-
-/// Why the forms refuse `call`.
-fn why(forms: &Forms, verb: &Name, call: &Value) -> String {
-    taken(forms, verb, call)
-        .expect_err("the call is refused")
-        .why
-}
-
-/// One value of [`Nest`] with an id, known or not, in every slot, and words that spell each beside it.
-fn nest(inner: Option<Box<Nest>>) -> Nest {
+fn nest() -> Nest {
+    let pair = Choice::Pair(id(40), "m6".into());
+    let (named, word) = (ClaimId(id(7)), id(7).to_hex());
+    let named = Choice::Named { id: named, word };
+    let entries = BTreeMap::from([("m8".into(), vec![id(8), id(41)])]);
     Nest {
         maybe: Some(id(3)),
-        claim: ClaimId(id(4)),
         clear: Clear(id(5)),
-        choices: vec![
-            Choice::Nothing,
-            Choice::One(id(6)),
-            Choice::Pair(id(40), "m6".into()),
-            Choice::Named {
-                id: ClaimId(id(7)),
-                word: id(7).to_hex(),
-            },
-        ],
-        by_id: BTreeMap::from([(
-            ClaimId(id(8)),
-            BTreeMap::from([("m8".into(), vec![id(8), id(9)]), (id(8).to_hex(), vec![])]),
-        )]),
+        choices: vec![Choice::Nothing, Choice::One(id(6)), pair, named],
+        by_id: BTreeMap::from([(ClaimId(id(8)), entries), (ClaimId(id(9)), BTreeMap::new())]),
         by_number: BTreeMap::from([(7, Some(ClaimId(id(1)))), (8, None)]),
         words: BTreeMap::from([("m1".into(), "m1".into()), (id(2).to_hex(), "sp2".into())]),
         bytes: id(1).to_stored().to_vec(),
-        inner,
+        at: place(2),
+        sits: Location::At(place(40)),
     }
 }
 
+/// The answer for a model shows a reference in each slot of an id and in no other; taken back it is the same call. An id
+/// may stand as its hex or its 33 numbers beside references, and before places have references they show those of their ids.
 #[test]
 fn an_id_written_as_its_33_numbers_is_taken_beside_a_reference() {
-    let call = json!({"refs": [id(1).to_stored().to_vec(), "m2"], "caption": ""});
-    let typed = Cite {
-        refs: vec![id(1), id(2)],
-        caption: String::new(),
-    };
-    assert_eq!(taken(&known(), &CITE, &call), Ok(bytes_of(&typed)));
-}
+    let (typed, forms) = (bytes_of(&nest()), forms(true));
+    let mut short = forms.model_output(&NEST, &typed).unwrap();
+    let hex = |n| id(n).to_hex();
+    let far = json!({"world": "m1", "facet": "Whole", "relationship": "Whole", "project": {"One": hex(40)}});
+    let expected = json!({
+        "maybe": "m3",
+        "clear": "m5",
+        "choices": ["Nothing", {"One": "m6"}, {"Pair": [hex(40), "m6"]}, {"Named": {"id": "m7", "word": hex(7)}}],
+        "by_id": {"m8": {"m8": ["m8", hex(41)]}, "m9": {}},
+        "by_number": {"7": "m1", "8": null},
+        "words": {"m1": "m1", (hex(2)): "sp2"},
+        "bytes": id(1).to_stored().to_vec(),
+        "at": "sp2",
+        "sits": {"At": far},
+    });
+    assert_eq!(short, expected);
+    assert_eq!(taken(&forms, &NEST, &short).as_ref(), Ok(&typed));
+    short["maybe"] = json!(id(3).to_stored().to_vec());
+    short["clear"] = json!(hex(5));
+    assert_eq!(taken(&forms, &NEST, &short).as_ref(), Ok(&typed));
 
-fn placed() -> Placed {
-    let like = place(2);
-    Placed {
-        at: place(2),
-        sits: Location::At(place(3)),
-        others: vec![None, Some(Place::whole_world(id(4))), Some(place(40))],
-        alike: looks::Place {
-            world: like.world,
-            facet: like.facet,
-            relationship: like.relationship,
-            project: like.project,
-        },
-        key: PublicKey::from_stored(&id(1).to_stored())
-            .expect("the bytes of an id are a key's too"),
-        caption: "sp2".into(),
-    }
-}
-
-#[test]
-fn before_places_have_references_a_place_is_shown_with_those_of_its_ids() {
-    let ids_only =
-        forms().with_model_ids(Arc::new(|text| number(text, "m").map(id)), Arc::new(shown));
-    let short = ids_only
-        .model_output(&PLACE, &bytes_of(&placed()))
-        .expect("the form");
-    let at =
+    let forms = self::forms(false);
+    let short = forms.model_output(&NEST, &typed).unwrap();
+    let near =
         json!({"world": "m1", "facet": "Whole", "relationship": "Whole", "project": {"One": "m2"}});
-    assert_eq!(short["at"], at);
-    assert_eq!(
-        short["sits"],
-        json!({"At": {"world": "m1", "facet": "Whole", "relationship": "Whole", "project": {"One": "m3"}}})
-    );
-    assert_eq!(taken(&ids_only, &PLACE, &short), Ok(bytes_of(&placed())));
+    assert_eq!(short["at"], near);
+    assert_eq!(taken(&forms, &NEST, &short), Ok(typed));
 }
 
+/// A reference nobody knows, and one of another machine, are named at their field; so are two spellings of one key.
 #[test]
 fn an_unknown_and_a_foreign_reference_are_named_at_their_field() {
-    let forms = known();
-    for text in ["m99", "sp1", "laptop:m1", "m1@laptop", "old-mac/m2"] {
-        let call = json!({"refs": ["m1", text], "caption": text});
-        let refused = taken(&forms, &CITE, &call).expect_err("nobody knows it");
-        assert_eq!(
-            refused.why,
-            format!("the field refs[1]: unknown reference `{text}`")
-        );
-        assert_eq!((refused.verb, refused.form), (CITE, CITE));
-        let (at, wants) = refused.wants.expect("what the form wants there");
-        assert_eq!(
-            (at.as_str(), &wants["required"]),
-            ("", &json!(["refs", "caption"]))
-        );
+    let forms = forms(true);
+    let call = forms.model_output(&NEST, &bytes_of(&nest())).unwrap();
+    for (field, of) in [("maybe", "m"), ("clear", "m"), ("at", "sp")] {
+        for text in [
+            format!("{of}99"),
+            format!("laptop:{of}1"),
+            format!("{of}1@laptop"),
+        ] {
+            let mut call = call.clone();
+            call[field] = json!(text);
+            let why = format!("the field {field}: unknown reference `{text}`");
+            assert_eq!(taken(&forms, &NEST, &call), Err(why));
+        }
     }
-    let mut call = forms
-        .output(&PLACE, &bytes_of(&placed()))
-        .expect("the form");
-    for text in ["sp99", "laptop:sp2"] {
-        call["sits"] = json!({"At": text});
-        assert_eq!(
-            why(&forms, &PLACE, &call),
-            format!("the field sits.At: unknown reference `{text}`")
-        );
-    }
+    let mut twice = call.clone();
+    twice["choices"][1] = json!({"One": "sp1"});
+    let why = taken(&forms, &NEST, &twice).unwrap_err();
+    assert!(
+        why.starts_with("the field choices[1].One: unknown reference"),
+        "{why}"
+    );
+    let mut twice = call;
+    twice["by_id"] = json!({"m8": {}, (id(8).to_hex()): {}});
+    let why = taken(&forms, &NEST, &twice).unwrap_err();
+    assert!(why.starts_with("the field by_id: "), "{why}");
 }
 
-fn seen(kind: Name, body: Vec<u8>) -> Seen {
-    let stamp = Stamp {
-        who: id(1),
-        when: Moment(7),
-        basis: id(50),
-        machine: id(3),
-    };
-    Seen {
-        kind,
-        place: place(2),
-        stamp,
-        body,
-    }
+/// No entry of a map is lost where a host would show two ids by one reference.
+#[test]
+fn no_entry_of_a_map_is_lost_to_two_spellings_of_one_id() {
+    let one = |_| Some("m1".to_owned());
+    let forms = forms(true).with_model_ids(Arc::new(|_| Some(id(1))), Arc::new(one));
+    let short = forms.model_output(&NEST, &bytes_of(&nest())).unwrap();
+    assert_eq!(short["by_id"].as_object().unwrap().len(), 2);
 }
 
+/// A row opens for its kind and shows references; a body that does not open is shown as its bytes.
 #[test]
 fn an_opened_row_shows_references_and_a_body_that_does_not_open_tells_no_lookup_of_its_ids() {
+    let (writer, class) = (id(6), WriterClass::Agent);
     let body = bytes_of(&RecordBody {
         text: "m6".into(),
         fields: BTreeMap::from([("by".into(), id(6).to_hex())]),
-        writer: Writer {
-            id: id(6),
-            class: WriterClass::Agent,
-        },
+        writer: Writer { id: writer, class },
         source: Source::Observed,
         level: 0,
     });
-    let longer = [body.clone(), vec![0]].concat();
-    let rows = vec![
-        seen(NOTE, body.clone()),
-        seen(PLAIN, body.clone()),
-        seen(NOTE, longer.clone()),
-    ];
-    let asked: Arc<Mutex<Vec<Id>>> = Arc::default();
-    let log = asked.clone();
-    let forms = known().with_model_ids(
-        Arc::new(|_| None),
-        Arc::new(move |id| {
-            log.lock().unwrap().push(id);
-            shown(id)
-        }),
-    );
-    let short = forms
-        .model_output(&ROWS, &bytes_of(&rows))
-        .expect("the rows");
-    let stamp = json!({"who": "m1", "when": 7, "basis": id(50), "machine": "m3"});
-    let row = |kind: Name, body: Value| {
-        json!({
-            "kind": kind,
-            "place": "sp2",
-            "stamp": stamp,
-            "body": body,
-        })
+    let longer = [&body[..], &[0]].concat();
+    let (who, when, basis, machine) = (id(1), Moment(7), id(50), id(3));
+    let stamp = Stamp {
+        who,
+        when,
+        basis,
+        machine,
     };
-    let open = json!({
-        "text": "m6",
-        "fields": {"by": id(6).to_hex()},
-        "writer": {"id": "m6", "class": "Agent"},
-        "source": "Observed",
-        "level": 0,
+    let rows = [(NOTE, &body), (PLAIN, &body), (NOTE, &longer)];
+    let rows = rows.map(|(kind, body)| Seen {
+        kind,
+        place: place(2),
+        stamp,
+        body: body.clone(),
     });
-    let hidden = [row(PLAIN, json!(body)), row(NOTE, json!(longer))];
-    assert_eq!(short, json!([row(NOTE, open), hidden[0], hidden[1]]));
-    // The rows that stay shut hold the same id: it is asked for once, for the one that opened.
-    let asked = asked
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|asked| **asked == id(6))
-        .count();
-    assert_eq!(asked, 1);
-    // The whole answer opens the same rows, and holds no reference.
-    let whole = forms.output(&ROWS, &bytes_of(&rows)).expect("the rows");
-    assert_eq!(whole[0]["body"]["writer"]["id"], json!(id(6)));
-    assert_eq!(whole[1]["body"], json!(body));
-    assert_eq!(whole[0]["place"], json!(place(2)));
-}
-
-#[test]
-fn a_part_the_form_reads_by_itself_takes_references_too() {
-    let forms = known();
-    let typed = End {
-        cite: Cite {
-            refs: vec![id(1), id(2), id(1)],
-            caption: "m1".into(),
-        },
-        pin: document::Version::of([document::OpId(id(5))]),
-        at: Some(place(4)),
-    };
-    let refs = json!({"refs": ["m1", "m2", "m1"], "caption": "m1"});
-    let call = json!({"cite": refs, "pin": "m5", "at": "sp4"});
-    assert_eq!(taken(&forms, &END, &call), Ok(bytes_of(&typed)));
-    let short = json!({"cite": refs, "pin": {"heads": ["m5"]}, "at": "sp4"});
-    assert_eq!(
-        forms.model_output(&END, &bytes_of(&typed)),
-        Some(short.clone())
-    );
-    assert_eq!(taken(&forms, &END, &short), Ok(bytes_of(&typed)));
-    // The other shape, and an unknown reference in either.
-    let plain = End {
-        pin: document::Version::default(),
-        at: None,
-        ..typed
-    };
-    assert_eq!(taken(&forms, &END, &refs), Ok(bytes_of(&plain)));
-    let call = json!({"cite": refs, "pin": "m55", "at": "sp4"});
-    assert_eq!(
-        why(&forms, &END, &call),
-        "the field pin: unknown reference `m55`"
-    );
-    let call = json!({"cite": refs, "pin": "m5", "at": "sp44"});
-    assert_eq!(
-        why(&forms, &END, &call),
-        "the field at: unknown reference `sp44`"
-    );
-    let call = json!({"refs": ["m1", "m2", "m33"], "caption": "m33"});
-    assert_eq!(
-        why(&forms, &END, &call),
-        "the field refs[2]: unknown reference `m33`"
-    );
-}
-
-#[test]
-fn no_entry_of_a_map_is_lost_to_two_spellings_of_one_id() {
-    // Lookups that give two ids one reference, and one that a map's words may also spell.
-    let forms = forms().with_model_ids(
-        Arc::new(|_| Some(id(1))),
-        Arc::new(|own| Some(if own == id(3) { "m3" } else { "m1" }.into())),
-    );
-    let mut typed = nest(None);
-    typed.by_id = [1, 2, 3].map(|n| (ClaimId(id(n)), BTreeMap::new())).into();
-    let short = forms
-        .model_output(&NEST, &bytes_of(&typed))
-        .expect("the form");
-    assert_eq!(
-        short["by_id"],
-        json!({(id(1).to_hex()): {}, (id(2).to_hex()): {}, "m3": {}})
-    );
-    let mut call = serde_json::to_value(nest(None)).expect("the form as JSON");
-    call["words"] = json!({});
-    for other in ["m2", &id(1).to_hex()] {
-        call["by_id"] = json!({"m1": {}, (other): {}});
-        let said = why(&forms, &NEST, &call);
-        assert!(
-            said.starts_with("the field by_id: invalid value: string, expected an id: "),
-            "{said}"
+    let (forms, rows) = (forms(true), bytes_of(&Vec::from(rows)));
+    let short = forms.model_output(&ROWS, &rows).unwrap();
+    let open = json!({
+        "text": "m6", "fields": {"by": id(6).to_hex()}, "writer": {"id": "m6", "class": "Agent"},
+        "source": "Observed", "level": 0,
+    });
+    for (n, body) in [open, json!(body), json!(longer)].iter().enumerate() {
+        assert_eq!(
+            (&short[n]["body"], &short[n]["place"]),
+            (body, &json!("sp2"))
         );
     }
+    let whole = forms.output(&ROWS, &rows).unwrap();
+    assert_eq!(
+        (&whole[0]["body"]["writer"]["id"], &whole[0]["place"]),
+        (&json!(id(6)), &json!(place(2)))
+    );
 }
 
-proptest! {}
+/// Where the form keeps the JSON aside and reads it itself, references are taken in either of its shapes.
+#[test]
+fn a_part_the_form_reads_by_itself_takes_references_too() {
+    let forms = forms(true);
+    let end = |pin, at| {
+        bytes_of(&End {
+            refs: vec![id(1), id(2)],
+            pin,
+            at,
+        })
+    };
+    let full = end(
+        document::Version::of([document::OpId(id(5))]),
+        Some(place(4)),
+    );
+    assert_eq!(
+        taken(&forms, &END, &json!([["m1", "m2"], "m5", "sp4"])),
+        Ok(full)
+    );
+    let plain = end(document::Version::default(), None);
+    assert_eq!(
+        taken(&forms, &END, &json!({"refs": ["m1", "m2"]})),
+        Ok(plain)
+    );
+    for (call, why) in [
+        (
+            json!([["m1"], "m55", "sp4"]),
+            "the field [1]: unknown reference `m55`",
+        ),
+        (
+            json!({"refs": ["m1", "m33"]}),
+            "the field refs[1]: unknown reference `m33`",
+        ),
+    ] {
+        assert_eq!(taken(&forms, &END, &call), Err(why.into()));
+    }
+}

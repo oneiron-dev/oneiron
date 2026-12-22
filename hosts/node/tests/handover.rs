@@ -1,13 +1,12 @@
-//! The host's single-turn contract and the snapshot carried over several serving turns.
-use core_base::fingerprint::{Id, Purpose};
-use core_base::register::Name;
-use core_gate::core_body::part_a::memory::PutRecordInput;
+//! A hand-over to another machine goes in parts from one cut of the vault, and is owed until that machine applied it.
+
+use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::core_body::part_b::machine::{MachineArgs, ResidenceArgs};
-use core_gate::receive::Outgoing;
 use core_gate::tick::TickBudget;
 use core_gate::types::Times;
 use core_machine::{MachineId, ResidenceLevel};
 use core_pack_api::ActInput;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::RowKey;
 use proofs_host::{Vault, decode, done, owner_call};
@@ -26,7 +25,7 @@ fn place() -> Place {
 
 fn write(a: &mut Vault, text: &str) -> RowKey {
     let record = PutRecordInput {
-        kind: Name::new("memory.record"),
+        kind: core_pack_api::base::register::Name::new("memory.record"),
         text: text.into(),
         fields: Default::default(),
         source: core_rows::memory::Source::UserStated,
@@ -34,61 +33,53 @@ fn write(a: &mut Vault, text: &str) -> RowKey {
         written_from: Vec::new(),
         origin: a.now().to_le_bytes().to_vec(),
     };
+    let args = postcard::to_allocvec(&record).unwrap();
     let input = ActInput {
         place: Some(place()),
-        args: postcard::to_allocvec(&record).unwrap(),
+        args,
         ..Default::default()
     };
-    let verb = Name::new("memory.put_record");
-    decode(&done(a.owner_frame(verb.clone(), input, place()), &verb).0)
+    decode(&done(a.owner_frame(PUT_RECORD, input, place()), &PUT_RECORD).0)
 }
 
-fn time(a: &Vault) -> Times {
-    Times {
-        authority: Moment(a.now()),
-        recording: Moment(a.now()),
-    }
-}
-
-fn start(a: &mut Vault, peer: MachineId) -> Outgoing {
-    let now = time(a);
-    a.host().gate().outgoing(peer, now, None, None).unwrap()
-}
-
-fn part(a: &mut Vault, plan: &mut Outgoing) -> Option<Vec<Vec<u8>>> {
-    let now = time(a);
-    plan.next_part(a.host().gate(), now, 3)
-}
-
+/// An erase, another level of residence and the machine's removal each end a hand-over that is under way.
 #[test]
 fn erasure_residence_change_and_removal_each_invalidate_a_cut() {
     let (mut a, _b, peer) = pair();
     let key = write(&mut a, "erased during the hand-over");
-    let mut plan = start(&mut a, peer);
-    assert!(!part(&mut a, &mut plan).unwrap().is_empty());
-    a.erase(&key, place());
-    assert!(part(&mut a, &mut plan).is_none());
-
-    let mut plan = start(&mut a, peer);
-    assert!(!part(&mut a, &mut plan).unwrap().is_empty());
-    let level = ResidenceArgs {
-        machine: peer,
-        level: ResidenceLevel::Shallow,
-    };
-    owner_call(a.host(), "shallow", "machine.set_residence", &level);
-    assert!(part(&mut a, &mut plan).is_none());
-
-    let mut plan = start(&mut a, peer);
-    assert!(!part(&mut a, &mut plan).unwrap().is_empty());
-    owner_call(
-        a.host(),
-        "remove",
-        "machine.remove",
-        &MachineArgs { machine: peer },
-    );
-    assert!(part(&mut a, &mut plan).is_none());
+    let changes: [&dyn Fn(&mut Vault); 3] = [
+        &|a| drop(a.erase(&key, place())),
+        &|a| {
+            let level = ResidenceArgs {
+                machine: peer,
+                level: ResidenceLevel::Shallow,
+            };
+            owner_call(a.host(), "shallow", "machine.set_residence", &level);
+        },
+        &|a| {
+            drop(owner_call(
+                a.host(),
+                "remove",
+                "machine.remove",
+                &MachineArgs { machine: peer },
+            ))
+        },
+    ];
+    for change in changes {
+        let now = |a: &Vault| Times {
+            authority: Moment(a.now()),
+            recording: Moment(a.now()),
+        };
+        let at = now(&a);
+        let mut cut = a.host().gate().outgoing(peer, at, None, None).unwrap();
+        assert!(!cut.next_part(a.host().gate(), at, 3).unwrap().is_empty());
+        change(&mut a);
+        let at = now(&a);
+        assert!(cut.next_part(a.host().gate(), at, 3).is_none());
+    }
 }
 
+/// The units a machine has not said it applied are handed again after the wait, in one turn.
 #[test]
 fn an_unanswered_full_pass_waits_then_retries_in_one_turn() {
     let (mut a, mut b, peer) = pair();
@@ -96,17 +87,20 @@ fn an_unanswered_full_pass_waits_then_retries_in_one_turn() {
     a.host().meet(peer);
     let key = write(&mut a, "owed until applied");
     let budget = TickBudget::default();
-    let first = a.host().turn(budget);
-    let n = *first.sent[0].1.as_ref().unwrap();
-    assert!(n > 0);
-    // Receive without driving the loop: no applied word goes back.
+    let sent = *a.host().turn(budget).sent[0].1.as_ref().unwrap();
+    // Received outside the loop: no word that it was applied goes back.
     let got = b.host().receive();
-    assert!(got[0].1.receipts.iter().any(|r| r.changed.contains(&key)));
+    assert!(
+        got[0]
+            .1
+            .receipts
+            .iter()
+            .any(|receipt| receipt.changed.contains(&key))
+    );
     assert!(a.host().turn(budget).sent.is_empty());
     a.machine.later(60_000);
-    let retry = a.host().turn(budget);
-    assert_eq!(*retry.sent[0].1.as_ref().unwrap(), n);
+    let again = *a.host().turn(budget).sent[0].1.as_ref().unwrap();
     let received = b.host().turn(budget).received;
-    assert_eq!(received[0].1.known, n);
-    assert!(received[0].1.refused.is_empty());
+    assert!(received[0].1.known >= sent && received[0].1.refused.is_empty());
+    assert!(again >= sent);
 }

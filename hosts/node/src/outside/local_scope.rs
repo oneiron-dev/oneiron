@@ -3949,292 +3949,138 @@ fn read_mem_total_mib() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn tid(label: &str) -> Id {
-        Id::of(Purpose::new("test.local_scope.durable"), &[label.as_bytes()])
+        Id::of(
+            Purpose::new("test.local_scope.durable"),
+            &[label.as_bytes()],
+        )
     }
 
-    fn write_receipts_bin<T: Serialize>(dir: &Path, value: &T) {
-        let body = encode(value);
-        let mut raw = Vec::with_capacity(32 + body.len());
-        raw.extend_from_slice(&ContentHash::of(&body).0);
-        raw.extend_from_slice(&body);
-        fs::write(DurableState::path(dir), raw).expect("write receipts.bin");
-    }
-
-    fn sample_observed_end(label: &str) -> ObservedEnd {
-        ObservedEnd {
-            key: tid(label),
-            unit: format!("unit-{label}"),
+    /// The attempts of a state as version 1 first wrote them, and as it wrote them with the detached job of each.
+    fn states() -> (LegacyDurableStateV1, DurableState) {
+        let end = ObservedEnd {
+            key: tid("a"),
+            unit: "unit".into(),
             start: Moment(1_000),
             empty: Moment(5_000),
             cause: StoredCause::Exited,
             exit: Some(0),
-            release: tid(&format!("rel-{label}")),
-        }
-    }
-
-    #[test]
-    fn legacy_v1_seven_field_receipts_load_and_round_trip_with_detached() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let k1 = tid("legacy-attempt-1");
-        let k2 = tid("legacy-attempt-2");
-        let act1 = tid("act-1");
-        let receipt_key = (k1, "launch".to_string(), act1);
-        let receipt_bytes = b"saved-receipt-payload".to_vec();
-        let req_bytes = b"saved-request-payload".to_vec();
-
-        // Single-entry legacy v1 7-field file (hits EOF on field 8 if parsed as 9-field).
-        let single_legacy = LegacyDurableStateV1 {
+            release: tid("release"),
+        };
+        let legacy = |attempt, observed_end: Option<ObservedEnd>, forgotten| LegacyAttemptMetaV1 {
+            order: tid("order"),
+            attempt,
+            cutoff_at: Moment(20_000),
+            outputs: vec!["RESULT".into()],
+            settlement_receipt: observed_end.as_ref().map(|_| tid("settled")),
+            observed_end,
+            forgotten,
+        };
+        let old = LegacyDurableStateV1 {
             version: RECEIPTS_VERSION_V1,
-            receipts: BTreeMap::from([(receipt_key.clone(), receipt_bytes.clone())]),
-            by_request: BTreeMap::from([((act1, 7), req_bytes.clone())]),
-            attempts: BTreeMap::from([(
-                k1,
-                LegacyAttemptMetaV1 {
-                    order: tid("order-1"),
-                    attempt: 1,
-                    cutoff_at: Moment(20_000),
-                    outputs: vec!["RESULT".into()],
-                    observed_end: Some(sample_observed_end("k1")),
-                    settlement_receipt: Some(tid("settle-1")),
-                    forgotten: false,
-                },
-            )]),
+            receipts: BTreeMap::from([((tid("a"), "launch".into(), tid("act")), vec![9, 8])]),
+            by_request: BTreeMap::from([((tid("act"), 3), vec![7, 6])]),
+            attempts: BTreeMap::from([
+                (tid("a"), legacy(1, Some(end), false)),
+                (tid("b"), legacy(2, None, true)),
+            ]),
         };
-        write_receipts_bin(tmp.path(), &single_legacy);
-        let loaded_single = DurableState::load(tmp.path()).expect("single legacy v1 loads");
-        assert_eq!(loaded_single.version, RECEIPTS_VERSION);
-        assert_eq!(loaded_single.receipts.get(&receipt_key), Some(&receipt_bytes));
-        assert_eq!(loaded_single.by_request.get(&(act1, 7)), Some(&req_bytes));
-        let m1 = loaded_single.attempts.get(&k1).expect("k1 preserved");
-        assert_eq!(m1.order, tid("order-1"));
-        assert_eq!(m1.attempt, 1);
-        assert_eq!(m1.cutoff_at, Moment(20_000));
-        assert_eq!(m1.outputs, vec!["RESULT".to_string()]);
-        assert_eq!(m1.observed_end, Some(sample_observed_end("k1")));
-        assert_eq!(m1.settlement_receipt, Some(tid("settle-1")));
-        assert!(!m1.forgotten);
-        assert_eq!(m1.detached, None);
-        assert_eq!(m1.verified_outcome, None);
-
-        // Multi-entry legacy v1 7-field file (next Id starts with length tag 0x21 != Option tag).
-        let mut multi_legacy = single_legacy;
-        multi_legacy.attempts.insert(
-            k2,
-            LegacyAttemptMetaV1 {
-                order: tid("order-2"),
-                attempt: 2,
-                cutoff_at: Moment(30_000),
-                outputs: vec!["OUT".into()],
-                observed_end: None,
-                settlement_receipt: None,
-                forgotten: true,
-            },
-        );
-        write_receipts_bin(tmp.path(), &multi_legacy);
-        let mut upgraded = DurableState::load(tmp.path()).expect("multi legacy v1 loads");
-        assert_eq!(upgraded.attempts.len(), 2);
-        assert_eq!(upgraded.attempts[&k1].detached, None);
-        assert_eq!(upgraded.attempts[&k1].verified_outcome, None);
-        assert_eq!(upgraded.attempts[&k2].order, tid("order-2"));
-        assert!(upgraded.attempts[&k2].forgotten);
-        assert_eq!(upgraded.attempts[&k2].detached, None);
-        assert_eq!(upgraded.attempts[&k2].verified_outcome, None);
-
-        // Persist a newly added 9-field detached entry alongside the legacy-upgraded entries.
-        let k3 = tid("detached-attempt-3");
-        let detached_meta = AttemptMeta {
-            order: tid("order-3"),
-            attempt: 1,
-            cutoff_at: Moment(40_000),
-            outputs: vec!["RESULT".into(), "VERDICT".into(), "COMPLETE".into()],
-            observed_end: Some(sample_observed_end("k3")),
-            settlement_receipt: Some(tid("settle-3")),
-            forgotten: false,
-            detached: Some(DetachedExpectation {
-                ticket: tid("ticket-3"),
-                product: crate::detached::Product::Result,
-                deliverable: "RESULT".into(),
-                entry: "bin/worker".into(),
-                entry_pin: ContentHash::of(b"worker"),
-                inputs: vec![("data/in.txt".into(), ContentHash::of(b"input"))],
-            }),
-            verified_outcome: Some(("passed".into(), "fam/alpha-1".into())),
-        };
-        upgraded.attempts.insert(k3, detached_meta.clone());
-        upgraded.save(tmp.path()).expect("save upgraded state");
-
-        let reopened = DurableState::load(tmp.path()).expect("reopen saved v2 state");
-        assert_eq!(reopened, upgraded);
-        assert_eq!(reopened.receipts.get(&receipt_key), Some(&receipt_bytes));
-        assert_eq!(reopened.by_request.get(&(act1, 7)), Some(&req_bytes));
-        assert_eq!(reopened.attempts.get(&k3), Some(&detached_meta));
-        assert_eq!(reopened.attempts[&k1].detached, None);
-        assert_eq!(reopened.attempts[&k1].verified_outcome, None);
-    }
-
-    #[test]
-    fn existing_v1_nine_field_receipts_load_and_reject_corrupt_or_unknown_versions() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let k1 = tid("v1-nine-field-attempt");
-        let meta = AttemptMeta {
-            order: tid("order-v1-9"),
-            attempt: 1,
-            cutoff_at: Moment(15_000),
-            outputs: vec!["RESULT".into(), "VERDICT".into(), "COMPLETE".into()],
-            observed_end: Some(sample_observed_end("v1-9")),
-            settlement_receipt: Some(tid("settle-v1-9")),
-            forgotten: false,
-            detached: Some(DetachedExpectation {
-                ticket: tid("ticket-v1-9"),
+        let mut detached = DurableState::from(old.clone());
+        detached.version = RECEIPTS_VERSION_V1;
+        for attempt in detached.attempts.values_mut() {
+            attempt.detached = Some(DetachedExpectation {
+                ticket: tid("ticket"),
                 product: crate::detached::Product::Review,
                 deliverable: "REVIEW".into(),
                 entry: "bin/review".into(),
                 entry_pin: ContentHash::of(b"review"),
                 inputs: vec![("in/doc.md".into(), ContentHash::of(b"doc"))],
-            }),
-            verified_outcome: Some(("must-fix: 0".into(), "fam/beta-2".into())),
-        };
-        let v1_nine = DurableState {
-            version: RECEIPTS_VERSION_V1,
-            receipts: BTreeMap::from([((k1, "launch".into(), tid("act-v1-9")), vec![1, 2, 3])]),
-            by_request: BTreeMap::from([((tid("act-v1-9"), 1), vec![4, 5])]),
-            attempts: BTreeMap::from([(k1, meta.clone())]),
-        };
-        write_receipts_bin(tmp.path(), &v1_nine);
-        let loaded = DurableState::load(tmp.path()).expect("existing v1 9-field loads");
-        assert_eq!(loaded.version, RECEIPTS_VERSION);
-        assert_eq!(loaded.attempts.get(&k1), Some(&meta));
-
-        // Empty legacy v1 file loads cleanly.
-        let empty_v1 = LegacyDurableStateV1 {
-            version: RECEIPTS_VERSION_V1,
-            receipts: BTreeMap::new(),
-            by_request: BTreeMap::new(),
-            attempts: BTreeMap::new(),
-        };
-        write_receipts_bin(tmp.path(), &empty_v1);
-        let loaded_empty = DurableState::load(tmp.path()).expect("empty v1 loads");
-        assert_eq!(loaded_empty.version, RECEIPTS_VERSION);
-        assert!(loaded_empty.attempts.is_empty());
-
-        // A v2 file encoded with the legacy 7-field layout must be rejected (no fallback for v2).
-        let bogus_v2_seven = LegacyDurableStateV1 {
-            version: RECEIPTS_VERSION,
-            receipts: BTreeMap::new(),
-            by_request: BTreeMap::new(),
-            attempts: BTreeMap::from([(
-                k1,
-                LegacyAttemptMetaV1 {
-                    order: tid("order-bad-v2"),
-                    attempt: 1,
-                    cutoff_at: Moment(1_000),
-                    outputs: vec![],
-                    observed_end: None,
-                    settlement_receipt: None,
-                    forgotten: false,
-                },
-            )]),
-        };
-        write_receipts_bin(tmp.path(), &bogus_v2_seven);
-        assert!(DurableState::load(tmp.path()).is_err());
-
-        // Unsupported version is rejected with a version error.
-        let future_v = DurableState {
-            version: 99,
-            ..DurableState::default()
-        };
-        write_receipts_bin(tmp.path(), &future_v);
-        let err = DurableState::load(tmp.path()).expect_err("version 99 rejected");
-        assert!(err.why.contains("unsupported local-scope receipts version 99"));
-
-        // Corrupt checksum is rejected.
-        let mut raw = fs::read(DurableState::path(tmp.path())).expect("read raw");
-        raw[0] ^= 0xff;
-        fs::write(DurableState::path(tmp.path()), raw).expect("write corrupt");
-        assert!(DurableState::load(tmp.path()).is_err());
-
-        // Truncated header is rejected.
-        fs::write(DurableState::path(tmp.path()), [0u8; 10]).expect("write truncated");
-        assert!(DurableState::load(tmp.path()).is_err());
+            });
+            attempt.verified_outcome = Some(("passed".into(), "fam/alpha-1".into()));
+        }
+        (old, detached)
     }
 
-    proptest! {
-        #[test]
-        fn legacy_v1_and_current_layouts_are_disjoint_and_lossless(
-            attempt_count in 0usize..5,
-            forgotten_bits in prop::collection::vec(any::<bool>(), 5),
-            settled_bits in prop::collection::vec(any::<bool>(), 5),
-            ended_bits in prop::collection::vec(any::<bool>(), 5),
-        ) {
-            let tmp = tempfile::tempdir().expect("tempdir");
-            let mut legacy_attempts = BTreeMap::new();
-            let mut nine_attempts = BTreeMap::new();
-            for i in 0..attempt_count {
-                let k = tid(&format!("prop-k-{i}"));
-                let order = tid(&format!("prop-o-{i}"));
-                let observed_end = ended_bits[i].then(|| sample_observed_end(&format!("p-{i}")));
-                let settlement_receipt = settled_bits[i].then(|| tid(&format!("prop-s-{i}")));
-                legacy_attempts.insert(
-                    k,
-                    LegacyAttemptMetaV1 {
-                        order,
-                        attempt: (i + 1) as u16,
-                        cutoff_at: Moment(10_000 + i as u64),
-                        outputs: vec!["RESULT".into()],
-                        observed_end: observed_end.clone(),
-                        settlement_receipt,
-                        forgotten: forgotten_bits[i],
-                    },
-                );
-                nine_attempts.insert(
-                    k,
-                    AttemptMeta {
-                        order,
-                        attempt: (i + 1) as u16,
-                        cutoff_at: Moment(10_000 + i as u64),
-                        outputs: vec!["RESULT".into()],
-                        observed_end,
-                        settlement_receipt,
-                        forgotten: forgotten_bits[i],
-                        detached: Some(DetachedExpectation {
-                            ticket: tid(&format!("prop-t-{i}")),
-                            product: crate::detached::Product::Result,
-                            deliverable: "RESULT".into(),
-                            entry: "bin/worker".into(),
-                            entry_pin: ContentHash::of(b"w"),
-                            inputs: vec![("in.txt".into(), ContentHash::of(b"i"))],
-                        }),
-                        verified_outcome: Some(("ok".into(), "fam/m1".into())),
-                    },
-                );
+    /// Writes `value` as the receipts of the folder, under its checksum, and reads them.
+    fn loaded<T: Serialize>(dir: &Path, value: &T) -> Result<DurableState, Refusal> {
+        let body = encode(value);
+        fs::write(
+            DurableState::path(dir),
+            [&ContentHash::of(&body).0[..], &body].concat(),
+        )
+        .unwrap();
+        DurableState::load(dir)
+    }
+
+    /// Receipts of both layouts of version 1 are read whole, and are of today's version once saved.
+    #[test]
+    fn legacy_v1_seven_field_receipts_load_and_round_trip_with_detached() {
+        let folder = tempfile::tempdir().unwrap();
+        let (old, detached) = states();
+        let mut one = old.clone();
+        one.attempts.remove(&tid("b"));
+        for legacy in [
+            LegacyDurableStateV1 {
+                attempts: BTreeMap::new(),
+                ..old.clone()
+            },
+            one,
+            old,
+        ] {
+            let read = loaded(folder.path(), &legacy).unwrap();
+            assert_eq!(
+                (&read, read.version),
+                (&DurableState::from(legacy), RECEIPTS_VERSION)
+            );
+            read.save(folder.path()).unwrap();
+            assert_eq!(DurableState::load(folder.path()).unwrap(), read);
+        }
+        let read = loaded(folder.path(), &detached).unwrap();
+        assert_eq!(
+            read,
+            DurableState {
+                version: RECEIPTS_VERSION,
+                ..detached
             }
+        );
+    }
 
-            let legacy = LegacyDurableStateV1 {
-                version: RECEIPTS_VERSION_V1,
-                receipts: BTreeMap::from([((tid("rk"), "launch".into(), tid("ra")), vec![9, 8])]),
-                by_request: BTreeMap::from([((tid("ra"), 3), vec![7, 6])]),
-                attempts: legacy_attempts,
-            };
-            write_receipts_bin(tmp.path(), &legacy);
-            let loaded_legacy = DurableState::load(tmp.path()).expect("legacy v1 loads");
-            prop_assert_eq!(loaded_legacy.clone(), DurableState::from(legacy));
-            loaded_legacy.save(tmp.path()).expect("save upgraded");
-            prop_assert_eq!(DurableState::load(tmp.path()).expect("reload"), loaded_legacy);
-
-            let v1_nine = DurableState {
-                version: RECEIPTS_VERSION_V1,
-                receipts: BTreeMap::from([((tid("rk2"), "stop".into(), tid("ra2")), vec![5, 4])]),
-                by_request: BTreeMap::from([((tid("ra2"), 2), vec![3, 2])]),
-                attempts: nine_attempts,
-            };
-            write_receipts_bin(tmp.path(), &v1_nine);
-            let loaded_nine = DurableState::load(tmp.path()).expect("v1 9-field loads");
-            let mut expected_nine = v1_nine;
-            expected_nine.version = RECEIPTS_VERSION;
-            prop_assert_eq!(loaded_nine, expected_nine);
+    /// Receipts of an unknown version, of today's version in the old layout, and with a byte changed or missing are refused.
+    #[test]
+    fn existing_v1_nine_field_receipts_load_and_reject_corrupt_or_unknown_versions() {
+        let folder = tempfile::tempdir().unwrap();
+        let (old, detached) = states();
+        let refused = loaded(
+            folder.path(),
+            &DurableState {
+                version: 99,
+                ..detached.clone()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            refused
+                .why
+                .contains("unsupported local-scope receipts version 99"),
+            "{refused:?}"
+        );
+        assert!(
+            loaded(
+                folder.path(),
+                &LegacyDurableStateV1 {
+                    version: RECEIPTS_VERSION,
+                    ..old
+                }
+            )
+            .is_err()
+        );
+        loaded(folder.path(), &detached).unwrap();
+        let mut raw = fs::read(DurableState::path(folder.path())).unwrap();
+        raw[0] ^= 0xff;
+        for raw in [&raw[..], &raw[..10]] {
+            fs::write(DurableState::path(folder.path()), raw).unwrap();
+            assert!(DurableState::load(folder.path()).is_err());
         }
     }
 

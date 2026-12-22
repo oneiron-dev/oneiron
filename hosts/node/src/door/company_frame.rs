@@ -91,186 +91,78 @@ impl Host {
 mod tests {
     use super::super::Side;
     use crate::{Host, Opening};
-
     use serde_json::{Value, json};
 
-    fn open_host(dir: &tempfile::TempDir) -> Host {
-        let opening = Opening {
-            first_person: "Owner".into(),
-            ..Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"))
-        };
-        Host::open(opening).expect("host opens")
-    }
-
-    fn ask(host: &mut Host, side: Side, method: &str, params: Value) -> Value {
-        let line =
-            json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
-        let (reply, _) = host.answer_line(&line, side, None);
-        serde_json::from_str(&reply).expect("valid JSON-RPC reply")
-    }
-
+    /// The Owner's side frames what starting a proposed project and naming the root's lead take, and each is done as
+    /// framed.
     #[test]
     fn owner_side_frames_and_runs_child_start_and_root_lead() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut host = open_host(&dir);
-        let owner = host.gate.first_person().expect("owner").0.to_hex();
-
-        let root = ask(&mut host, Side::Owners, "project_frame", json!({}))["result"].clone();
-        let root_id = root["project"].as_str().expect("root id").to_string();
-        let root_place = root["place"].clone();
-        let world = root_place["world"].as_str().expect("world").to_string();
-
-        // Admit two agents.
-        let inv1 = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({
-                "verb": "people.invite",
-                "call": "inv1",
-                "args": {"kind": "Agent", "label": "lead1", "lasts": 86400000, "by_link": false, "asks_account": false}
-            }),
+        let dir = tempfile::tempdir().unwrap();
+        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let mut host = Host::open(Opening {
+            first_person: "Owner".into(),
+            ..opening
+        })
+        .unwrap();
+        let owner = host.gate.first_person().unwrap().0.to_hex();
+        let mut ask = |method: &str, params: Value| -> Value {
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            let (reply, _) = host.answer_line(&line.to_string(), Side::Owners, None);
+            serde_json::from_str::<Value>(&reply).unwrap()["result"].take()
+        };
+        let mut calls = 0;
+        let mut call =
+            |ask: &mut dyn FnMut(&str, Value) -> Value, verb: &str, mut params: Value| {
+                calls += 1;
+                params["verb"] = json!(verb);
+                params["call"] = json!(format!("call {calls}"));
+                let mut result = ask("call", params);
+                assert_eq!(result["answer"], "done", "{verb}: {result}");
+                result["output"].take()
+            };
+        let root = ask("project_frame", json!({}));
+        let agents = ["one", "two"].map(|label| {
+            let invite = json!({"kind": "Agent", "label": label, "lasts": 86_400_000, "by_link": false, "asks_account": false});
+            let invited = call(&mut ask, "people.invite", json!({"args": invite}));
+            call(&mut ask, "people.accept", json!({"args": {"invitation": invited["invitation"]}}));
+            invited["person"].clone()
+        });
+        let card = json!({
+            "name": "atelier", "goal": null, "lead": agents[0], "board": [owner], "members": [owner, agents[0]],
+            "parents": [root["project"]], "world": root["place"]["world"], "slice": {"places": null, "powers": null},
+        });
+        let card = call(
+            &mut ask,
+            "project.propose",
+            json!({"args": {"card": card, "shown_to": owner}}),
         );
-        let agent1 = inv1["result"]["output"]["person"]
-            .as_str()
-            .expect("agent1")
-            .to_string();
-        let inv1_id = inv1["result"]["output"]["invitation"]
-            .as_str()
-            .expect("inv1_id");
-        let acc1 = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({"verb": "people.accept", "call": "acc1", "args": {"invitation": inv1_id}}),
+        let child = ask("project_frame", json!({"card": card}));
+        assert_eq!(child["place"]["project"], json!({"One": child["project"]}));
+        let started = call(
+            &mut ask,
+            "project.start",
+            json!({"args_raw": child["args_raw"]}),
         );
-        assert_eq!(acc1["result"]["answer"], "done");
+        let rooms = call(&mut ask, "scope.read_rooms", json!({}));
+        assert_eq!(rooms.as_array().unwrap().len(), 1);
+        assert_eq!(
+            (&rooms[0]["room"], &rooms[0]["place"]),
+            (&started["home_room"], &child["place"])
+        );
 
-        let inv2 = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({
-                "verb": "people.invite",
-                "call": "inv2",
-                "args": {"kind": "Agent", "label": "lead2", "lasts": 86400000, "by_link": false, "asks_account": false}
-            }),
+        let lead = ask("project_frame", json!({"lead": agents[1]}));
+        assert_eq!(
+            (&lead["project"], &lead["place"]),
+            (&root["project"], &root["place"])
         );
-        let agent2 = inv2["result"]["output"]["person"]
-            .as_str()
-            .expect("agent2")
-            .to_string();
-        let inv2_id = inv2["result"]["output"]["invitation"]
-            .as_str()
-            .expect("inv2_id");
-        let acc2 = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({"verb": "people.accept", "call": "acc2", "args": {"invitation": inv2_id}}),
+        call(
+            &mut ask,
+            "project.revise",
+            json!({"place": root["place"], "args_raw": lead["args_raw"]}),
         );
-        assert_eq!(acc2["result"]["answer"], "done");
-
-        // Propose child card under root in root's world.
-        let prop = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({
-                "verb": "project.propose",
-                "call": "propose-co",
-                "args": {
-                    "card": {
-                        "name": "atelier",
-                        "goal": null,
-                        "lead": agent1,
-                        "board": [owner],
-                        "members": [owner, agent1],
-                        "parents": [root_id],
-                        "world": world,
-                        "slice": {"places": null, "powers": null}
-                    },
-                    "shown_to": owner
-                }
-            }),
+        assert_eq!(
+            call(&mut ask, "project.read_root_lead", json!({})),
+            agents[1]
         );
-        assert_eq!(prop["result"]["answer"], "done", "{prop}");
-        let card_id = prop["result"]["output"]
-            .as_str()
-            .expect("card_id")
-            .to_string();
-
-        // Frame card and start child project.
-        let card_frame = ask(
-            &mut host,
-            Side::Owners,
-            "project_frame",
-            json!({"card": card_id}),
-        )["result"]
-            .clone();
-        let child_id = card_frame["project"]
-            .as_str()
-            .expect("child_id")
-            .to_string();
-        let child_place = card_frame["place"].clone();
-        assert_eq!(child_place["project"], json!({"One": child_id}));
-        let start_args_raw = card_frame["args_raw"].as_str().expect("args_raw");
-
-        let started = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({"verb": "project.start", "call": "start-co", "args_raw": start_args_raw}),
-        );
-        assert_eq!(started["result"]["answer"], "done", "{started}");
-        let home_room = started["result"]["output"]["home_room"]
-            .as_str()
-            .expect("home_room")
-            .to_string();
-
-        // Default Owner scope.read_rooms lists the real home room.
-        let rooms = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({"verb": "scope.read_rooms", "call": "rooms"}),
-        );
-        assert_eq!(rooms["result"]["answer"], "done", "{rooms}");
-        let listed = rooms["result"]["output"].as_array().expect("rooms list");
-        assert_eq!(listed.len(), 1);
-        assert_eq!(listed[0]["room"], home_room);
-        assert_eq!(listed[0]["place"], child_place);
-
-        // Name agent2 as root lead and verify project.read_root_lead and Owner on board.
-        let lead_frame = ask(
-            &mut host,
-            Side::Owners,
-            "project_frame",
-            json!({"lead": agent2}),
-        )["result"]
-            .clone();
-        assert_eq!(lead_frame["project"], root_id);
-        assert_eq!(lead_frame["place"], root_place);
-        let revise_args_raw = lead_frame["args_raw"].as_str().expect("lead args_raw");
-        let revised = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({
-                "verb": "project.revise",
-                "call": "revise-root",
-                "place": root_place,
-                "args_raw": revise_args_raw
-            }),
-        );
-        assert_eq!(revised["result"]["answer"], "done", "{revised}");
-
-        let got_lead = ask(
-            &mut host,
-            Side::Owners,
-            "call",
-            json!({"verb": "project.read_root_lead", "call": "read-root-lead"}),
-        );
-        assert_eq!(got_lead["result"]["output"], agent2);
     }
 }

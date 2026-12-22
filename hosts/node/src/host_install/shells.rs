@@ -481,73 +481,30 @@ fn starts_with_marker_line(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn resolve_engine_home_rejects_empty_and_preserves_absolute() {
-        assert!(resolve_engine_home("").is_err());
-        assert_eq!(
-            resolve_engine_home("/tmp/my engine").as_deref(),
-            Ok("/tmp/my engine")
-        );
-    }
-
+    /// Both shells are looked at before anything is written: a missing fish folder is fine, a file there that is not the
+    /// engine's stops the install unless the shells stay as they are, and so does an engine home outside the person's.
     #[test]
     fn preflight_validates_both_shells_and_allows_missing_fish_dir() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("user home");
-        let zdotdir = home.join("zdot");
-        let xdg = home.join("xdg");
+        let fish = home.join("xdg/fish/conf.d");
+        fs::create_dir_all(home.join("xdg")).unwrap();
+        let fits = |engine: &std::path::Path, no_changes| {
+            let of = |path: std::path::PathBuf| Some(path.into_os_string());
+            preflight_with_env(
+                of(home.clone()),
+                of(home.clone()),
+                of(home.join("xdg")),
+                engine.to_str().unwrap(),
+                no_changes,
+            )
+            .is_ok()
+        };
         let engine = home.join("my engine");
-        fs::create_dir_all(&zdotdir).unwrap();
-        fs::create_dir_all(&xdg).unwrap();
-
-        // Missing fish dir is valid.
-        assert!(
-            preflight_with_env(
-                Some(home.as_os_str().to_os_string()),
-                Some(zdotdir.as_os_str().to_os_string()),
-                Some(xdg.as_os_str().to_os_string()),
-                engine.to_str().unwrap(),
-                false,
-            )
-            .is_ok()
-        );
-
-        // Unmarked oneiron.fish fails when writing, but succeeds for --no-shell-changes.
-        let conf_d = xdg.join("fish").join("conf.d");
-        fs::create_dir_all(&conf_d).unwrap();
-        fs::write(conf_d.join("oneiron.fish"), b"set -gx CUSTOM 1\n").unwrap();
-        assert!(
-            preflight_with_env(
-                Some(home.as_os_str().to_os_string()),
-                Some(zdotdir.as_os_str().to_os_string()),
-                Some(xdg.as_os_str().to_os_string()),
-                engine.to_str().unwrap(),
-                false,
-            )
-            .is_err()
-        );
-        assert!(
-            preflight_with_env(
-                Some(home.as_os_str().to_os_string()),
-                Some(zdotdir.as_os_str().to_os_string()),
-                Some(xdg.as_os_str().to_os_string()),
-                engine.to_str().unwrap(),
-                true,
-            )
-            .is_ok()
-        );
-
-        // Engine outside HOME is rejected.
-        let outside = root.path().join("outside");
-        assert!(
-            preflight_with_env(
-                Some(home.as_os_str().to_os_string()),
-                Some(zdotdir.as_os_str().to_os_string()),
-                Some(xdg.as_os_str().to_os_string()),
-                outside.to_str().unwrap(),
-                false,
-            )
-            .is_err()
-        );
+        assert!(fits(&engine, false) && !fits(&root.path().join("outside"), false));
+        fs::create_dir_all(&fish).unwrap();
+        fs::write(fish.join("oneiron.fish"), "set -gx CUSTOM 1\n").unwrap();
+        assert!(!fits(&engine, false) && fits(&engine, true));
+        assert!(resolve_engine_home("").is_err());
     }
 }

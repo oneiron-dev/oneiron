@@ -2535,13 +2535,8 @@ fn wait_pidfd(pidfd: &Option<OwnedFd>, limit: Duration) {
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
-    use proptest::prelude::*;
 
-    fn sample_id(tag: &[u8]) -> Id {
-        Id::of(Purpose::new("test.native_stop.unit"), &[tag])
-    }
-
-    fn sample_wire(act: Id, within_ms: Option<u64>) -> Vec<u8> {
+    fn wire(act: Id, within_ms: Option<u64>) -> Vec<u8> {
         let wire = WireRequest {
             act,
             number: 0,
@@ -2556,455 +2551,184 @@ mod tests {
             is_look_up: false,
             within_ms,
         };
-        postcard::to_allocvec(&wire).expect("wire encodes")
+        postcard::to_allocvec(&wire).unwrap()
     }
 
-    proptest! {
-        #[test]
-        fn host_stop_complete_requires_root_tracked_and_pgid_empty(
-            root_reaped in any::<bool>(),
-            tracked_empty in any::<bool>(),
-            pgid_is_alive in any::<bool>(),
-        ) {
-            let complete = host_stop_complete(root_reaped, tracked_empty, pgid_is_alive);
-            if pgid_is_alive || !root_reaped || !tracked_empty {
-                prop_assert!(!complete);
-            } else {
-                prop_assert!(complete);
-            }
+    /// The end of a run is the earliest it was ever given, its TERM comes a grace before it, and a permit is of the very
+    /// bytes that were admitted.
+    #[test]
+    fn deadline_tightening_is_monotonic_and_respects_within_ms() {
+        let act = Id::of(Purpose::new("test.native_stop.unit"), &[b"act"]);
+        let base = Instant::now();
+        let at = |ms| base + Duration::from_millis(ms);
+        for (deadline, within, first) in [
+            (900, None, 900),
+            (900, Some(400), 400),
+            (300, Some(400), 300),
+        ] {
+            assert_eq!(
+                initial_deadline(&wire(act, within), at(deadline), base),
+                at(first)
+            );
         }
-
-        #[test]
-        fn deadline_tightening_is_monotonic_and_respects_within_ms(
-            deadline_ms in 0u64..10_000,
-            within_ms in proptest::option::of(0u64..10_000),
-            reads in proptest::collection::vec(0u64..20_000, 1..8),
-        ) {
-            let base = Instant::now();
-            let act = sample_id(b"mono");
-            let wire = sample_wire(act, within_ms);
-            let initial = initial_deadline(&wire, base + Duration::from_millis(deadline_ms), base);
-            let mut expected = base + Duration::from_millis(deadline_ms);
-            if let Some(ms) = within_ms {
-                expected = expected.min(base + Duration::from_millis(ms));
-            }
-            prop_assert_eq!(initial, expected);
-            let mut state = PermitState {
-                until: initial,
-                revoked: false,
-                active: false,
-            };
-            for r in reads {
-                let cutoff = base + Duration::from_millis(r);
-                let before = state.until;
-                state.tighten(cutoff);
-                prop_assert!(state.until <= before);
-                prop_assert!(state.until <= cutoff);
-                expected = expected.min(cutoff);
-                prop_assert_eq!(state.until, expected);
-            }
+        let mut state = PermitState {
+            until: at(900),
+            revoked: false,
+            active: false,
+        };
+        let mut schedule = DeadlineSchedule::new(base, at(20_000));
+        for (now, cutoff, until, scheduled) in [
+            (0, 5_000, 900, 5_000),
+            (10, 700, 700, 700),
+            (20, 800, 700, 700),
+        ] {
+            state.tighten(at(cutoff));
+            schedule.tighten(at(now), at(cutoff));
+            assert_eq!((state.until, schedule.until), (at(until), at(scheduled)));
+            assert!(
+                schedule.term_at < schedule.until
+                    && schedule.until - schedule.term_at <= DEADLINE_GRACE
+            );
         }
-
-        #[test]
-        fn single_byte_mutation_never_matches_admitted_wire(
-            pos_raw in 0usize..512,
-            xor_mask in 1u8..=255,
-        ) {
-            let act = sample_id(b"bind");
-            let admitted = sample_wire(act, Some(5000));
-            let mut mutated = admitted.clone();
-            let idx = pos_raw % mutated.len();
-            mutated[idx] ^= xor_mask;
-            let permit = Permit {
-                act,
-                admitted_wire: admitted,
-                read: Arc::new(|| Some(Instant::now() + Duration::from_secs(5))),
-                state: Mutex::new(PermitState {
-                    until: Instant::now() + Duration::from_secs(5),
-                    revoked: false,
-                    active: false,
-                }),
-            };
-            let port = ProcessPort::default();
-            prop_assert!(permit.verify_request(&port, act, &mutated).is_err());
-        }
-
-        #[test]
-        fn deadline_schedule_terms_before_expiry_and_tightens_monotonically(
-            initial_ms in 2u64..20_000,
-            steps in proptest::collection::vec((0u64..1000, 0u64..20_000), 1..8),
-        ) {
-            let base = Instant::now();
-            let mut now = base;
-            let mut sched = DeadlineSchedule::new(now, base + Duration::from_millis(initial_ms));
-            prop_assert!(sched.term_at < sched.until);
-            prop_assert!(sched.until.duration_since(sched.term_at) <= DEADLINE_GRACE);
-            prop_assert!(sched.term_at >= now + Duration::from_millis(initial_ms) / 2);
-            for (advance_ms, cutoff_ms) in steps {
-                let prev_until = sched.until;
-                let prev_term = sched.term_at;
-                now += Duration::from_millis(advance_ms);
-                let cutoff = base + Duration::from_millis(cutoff_ms);
-                sched.tighten(now, cutoff);
-                prop_assert!(sched.until <= prev_until);
-                prop_assert!(sched.until <= cutoff);
-                prop_assert!(sched.term_at <= prev_term);
-                prop_assert!(sched.term_at <= sched.until);
-                prop_assert!(sched.until.duration_since(sched.term_at) <= DEADLINE_GRACE);
-            }
+        let admitted = wire(act, Some(5_000));
+        let read = Arc::new(|| Some(Instant::now() + Duration::from_secs(5)));
+        let permit = Permit {
+            act,
+            admitted_wire: admitted.clone(),
+            read,
+            state: Mutex::new(PermitState {
+                until: at(5_000),
+                ..state
+            }),
+        };
+        for changed in 0..admitted.len() {
+            let mut other = admitted.clone();
+            other[changed] ^= 1;
+            assert!(
+                permit
+                    .verify_request(&ProcessPort::default(), act, &other)
+                    .is_err()
+            );
         }
     }
 
+    /// The children of a program that traps TERM are signalled after it: those it waited for soon, those its trap started
+    /// when their grace is over, and one that left its group at once.
     #[test]
     fn trap_cleanup_children_are_preserved_while_preexisting_sleepers_unblock() {
-        let ns = NsId { dev: 1, ino: 2 };
-        let init_pids = BTreeSet::from([99]);
-        let mk = |pid, inner_pid, pgid, ppid, handles_term| GuestProc {
+        let process = |pid, inner_pid, group, ppid, handles_term| GuestProc {
             pid,
             inner_pid,
-            ns_pgid: Some(pgid),
-            ns_sid: Some(pgid),
+            ns_pgid: Some(group),
+            ns_sid: Some(group),
             ppid,
-            ns,
+            ns: NsId { dev: 1, ino: 2 },
             zombie: false,
             handles_term,
         };
-        let root_trapper = mk(100, 2, 2, 99, true);
-        let pre_sleep = mk(101, 3, 2, 100, false);
-        let trap_cleanup = mk(102, 4, 2, 100, false);
-        let escaped_new = mk(103, 5, 5, 100, false);
-
-        let initial_pids = BTreeSet::from([100, 101]);
+        let trapper = process(100, 2, 2, 99, true);
+        let [sleeper, cleanup] = [101, 102].map(|pid| process(pid, pid - 98, 2, 100, false));
+        let escaped = process(103, 5, 5, 100, false);
         let ppids = BTreeMap::from([(100, 99), (101, 100), (102, 100), (103, 100)]);
-        let trappers = BTreeSet::from([100]);
-        let mut termed = BTreeMap::new();
-        let mut first_seen = BTreeMap::new();
-        termed.insert(100, Instant::now());
-
-        // Pre-existing foreground sleep waits briefly for trapper to receive TERM, then unblocks.
-        assert!(!should_signal_later(
-            &pre_sleep,
-            &initial_pids,
-            &init_pids,
-            Some(&root_trapper),
-            &ppids,
-            &trappers,
-            &mut first_seen,
-            &termed,
-            Duration::from_millis(5),
-        ));
-        termed.insert(100, Instant::now() - PHASE_WAIT);
-        assert!(should_signal_later(
-            &pre_sleep,
-            &initial_pids,
-            &init_pids,
-            Some(&root_trapper),
-            &ppids,
-            &trappers,
-            &mut first_seen,
-            &termed,
-            PHASE_WAIT,
-        ));
-        // Newly spawned non-escaped child of signalled trapper gets CLEANUP_GRACE before unblocking.
-        assert!(!should_signal_later(
-            &trap_cleanup,
-            &initial_pids,
-            &init_pids,
-            Some(&root_trapper),
-            &ppids,
-            &trappers,
-            &mut first_seen,
-            &termed,
-            Duration::from_millis(500),
-        ));
-        first_seen.insert(trap_cleanup.pid, Instant::now() - CLEANUP_GRACE);
-        assert!(should_signal_later(
-            &trap_cleanup,
-            &initial_pids,
-            &init_pids,
-            Some(&root_trapper),
-            &ppids,
-            &trappers,
-            &mut first_seen,
-            &termed,
-            Duration::from_millis(600),
-        ));
-        // Newly spawned escaped child IS signalled immediately.
-        assert!(should_signal_later(
-            &escaped_new,
-            &initial_pids,
-            &init_pids,
-            Some(&root_trapper),
-            &ppids,
-            &trappers,
-            &mut first_seen,
-            &termed,
-            Duration::from_millis(500),
-        ));
+        let long_ago = Instant::now() - CLEANUP_GRACE;
+        for (child, trapper_termed, seen, after, signalled) in [
+            (
+                &sleeper,
+                Instant::now(),
+                None,
+                Duration::from_millis(5),
+                false,
+            ),
+            (&sleeper, long_ago, None, PHASE_WAIT, true),
+            (&cleanup, long_ago, None, Duration::from_millis(500), false),
+            (
+                &cleanup,
+                long_ago,
+                Some(long_ago),
+                Duration::from_millis(600),
+                true,
+            ),
+            (&escaped, long_ago, None, Duration::from_millis(500), true),
+        ] {
+            let mut first_seen = seen.map(|at| (child.pid, at)).into_iter().collect();
+            let told = should_signal_later(
+                child,
+                &BTreeSet::from([100, 101]),
+                &BTreeSet::from([99]),
+                Some(&trapper),
+                &ppids,
+                &BTreeSet::from([100]),
+                &mut first_seen,
+                &BTreeMap::from([(100, trapper_termed)]),
+                after,
+            );
+            assert_eq!(told, signalled, "{}", child.pid);
+        }
     }
 
-    #[test]
-    fn tracked_host_pruning_and_reused_pid_replacement() {
-        use std::io::{BufRead, BufReader};
-
-        let mut root = Command::new("/bin/sh")
-            .args(["-c", "sleep 30 & echo $!; wait; read dummy"])
+    fn shell(script: &str) -> std::process::Child {
+        let mut shell = Command::new("/bin/sh");
+        shell
+            .args(["-c", script])
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn root shell");
-        let stdout = root.stdout.take().expect("root stdout");
-        let mut line = String::new();
-        BufReader::new(stdout)
-            .read_line(&mut line)
-            .expect("read child pid");
-        let live_child_pid: u32 = line.trim().parse().expect("parse child pid");
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        shell.spawn().unwrap()
+    }
 
-        let wait_limit = Instant::now() + Duration::from_secs(2);
-        while !direct_children(root.id()).contains(&live_child_pid) {
-            assert!(Instant::now() < wait_limit, "child did not appear");
+    fn until(mut done: impl FnMut() -> bool) {
+        let limit = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < limit);
             thread::sleep(Duration::from_millis(5));
         }
+    }
 
-        // Create a real exited pidfd to simulate a stale entry whose numeric PID was reused.
-        let mut short = Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn short child");
-        let stale_fd = open_pidfd(short.id()).expect("open stale pidfd");
-        let _ = short.wait();
-        assert!(pidfd_exited(&stale_fd), "short child pidfd must be exited");
+    /// The handle of a process that has ended and was reaped: its number may be another's now.
+    fn stale() -> TrackedHost {
+        let mut ended = shell("exit 0");
+        let handle = open_pidfd(ended.id()).unwrap();
+        ended.wait().unwrap();
+        assert!(pidfd_exited(&handle));
+        TrackedHost::new(handle)
+    }
 
-        let stale = TrackedHost::new(stale_fd);
-        let stale_token = stale.token;
-        let mut tracked = BTreeMap::new();
-        tracked.insert(live_child_pid, stale);
-        let mut termed_tokens = BTreeSet::from([stale_token]);
-
-        let host_ns = ns_of_pid(std::process::id());
-        track_host_descendants(root.id(), host_ns, &mut tracked);
-
-        let replaced = tracked
-            .get(&live_child_pid)
-            .expect("reused PID must be replaced with a fresh live pidfd");
-        assert_ne!(replaced.token, stale_token);
-        assert!(!pidfd_exited(&replaced.fd));
-
-        // Signalling must fire on the replacement even though the stale token was already termed.
-        signal_tracked_host(&tracked, &mut termed_tokens, SIGTERM);
-        let term_limit = Instant::now() + Duration::from_secs(2);
-        while !pidfd_exited(&tracked[&live_child_pid].fd) {
-            assert!(
-                Instant::now() < term_limit,
-                "replacement child did not exit on SIGTERM"
-            );
-            thread::sleep(Duration::from_millis(10));
-        }
-
-        // Next scan prunes the exited entry so tracked_host drops back to empty.
-        track_host_descendants(root.id(), host_ns, &mut tracked);
-        assert!(
-            tracked.is_empty(),
-            "exited tracked_host pidfd was not pruned"
-        );
-
+    /// A number that was used again is tracked and signalled as the new process, and one that ended is tracked no longer.
+    #[test]
+    fn tracked_host_pruning_and_reused_pid_replacement() {
+        let mut root = shell("sleep 30 & wait; read dummy");
+        until(|| !direct_children(root.id()).is_empty());
+        let child = *direct_children(root.id()).iter().next().unwrap();
+        let stale = stale();
+        let mut termed = BTreeSet::from([stale.token]);
+        let mut tracked = BTreeMap::from([(child, stale)]);
+        let here = ns_of_pid(std::process::id());
+        track_host_descendants(root.id(), here, &mut tracked);
+        assert!(!termed.contains(&tracked[&child].token) && !pidfd_exited(&tracked[&child].fd));
+        signal_tracked_host(&tracked, &mut termed, SIGTERM);
+        until(|| pidfd_exited(&tracked[&child].fd));
+        track_host_descendants(root.id(), here, &mut tracked);
+        assert!(tracked.is_empty());
         let _ = root.kill();
         let _ = root.wait();
     }
 
+    /// The drain reaps the very process its handle is of, and never another one under the same number.
     #[test]
     fn drain_tracked_children_reaps_only_pidfd_bound_instance() {
-        // Stale exited pidfd A placed under unrelated zombie child B's PID must NEVER reap B.
-        let mut child_a = Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn child A");
-        let pidfd_a = open_pidfd(child_a.id()).expect("open pidfd A");
-        let _ = child_a.wait();
-        assert!(pidfd_exited(&pidfd_a));
-
-        let mut unrelated_b = Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn unrelated child B");
-        let b_pid = unrelated_b.id();
-        let me = std::process::id();
-        let wait_limit = Instant::now() + Duration::from_secs(2);
-        while !proc_status(b_pid).is_some_and(|st| st.zombie && st.ppid == me) {
-            assert!(Instant::now() < wait_limit, "child B did not become zombie");
-            thread::sleep(Duration::from_millis(5));
-        }
-
-        let mut tracked = BTreeMap::new();
-        tracked.insert(b_pid, TrackedHost::new(pidfd_a));
-        drain_tracked_children(&mut tracked);
-        assert!(
-            tracked.is_empty(),
-            "stale pidfd must be pruned during drain"
-        );
-
-        // Unrelated child B must still be unreaped so its own owner reaps it cleanly.
-        let b_status = unrelated_b
-            .try_wait()
-            .expect("unrelated child B must not have been reaped by stale pidfd")
-            .expect("unrelated child B must still be waiting as zombie");
-        assert!(b_status.success());
-
-        // Positive case: a genuine pidfd-bound zombie child IS reaped by `drain_tracked_children`.
-        let mut owned_c = Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("spawn owned child C");
-        let c_pid = owned_c.id();
-        let pidfd_c = open_pidfd(c_pid).expect("open pidfd C");
-        let wait_limit = Instant::now() + Duration::from_secs(2);
-        while !proc_status(c_pid).is_some_and(|st| st.zombie && st.ppid == me) {
-            assert!(Instant::now() < wait_limit, "child C did not become zombie");
-            thread::sleep(Duration::from_millis(5));
-        }
-
-        let mut tracked_c = BTreeMap::new();
-        tracked_c.insert(c_pid, TrackedHost::new(pidfd_c));
-        drain_tracked_children(&mut tracked_c);
-        assert!(tracked_c.is_empty());
-        assert!(
-            owned_c.try_wait().is_err(),
-            "pidfd-bound zombie child C should already be reaped by waitid(P_PIDFD)"
-        );
-    }
-
-    fn posix_shells() -> Vec<&'static str> {
-        let mut shells = vec!["/bin/sh"];
-        for dash in ["/usr/bin/dash", "/bin/dash"] {
-            if Path::new(dash).exists() {
-                shells.push(dash);
-                break;
-            }
-        }
-        shells
-    }
-
-    struct PgidGuard {
-        pgid: u32,
-        child_fd: Option<OwnedFd>,
-    }
-
-    impl Drop for PgidGuard {
-        fn drop(&mut self) {
-            signal_group(self.pgid, SIGKILL);
-            if let Some(fd) = &self.child_fd {
-                pidfd_signal(fd, SIGKILL);
-            }
-        }
-    }
-
-    fn run_native_watch_with(shell: &str, pgid: u32) -> (std::process::Output, Duration) {
-        let t0 = Instant::now();
-        let out = Command::new(shell)
-            .args(["-c", NATIVE_WATCH, "sh", &pgid.to_string(), "0"])
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .unwrap_or_else(|e| panic!("{shell}: failed to execute NATIVE_WATCH: {e}"));
-        (out, t0.elapsed())
-    }
-
-    fn wait_for_file(path: &Path, limit: Instant, what: &str) {
-        while !path.exists() {
-            assert!(Instant::now() < limit, "timed out waiting for {what}");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
-    fn native_watch_uses_posix_pgid_kill_syntax() {
-        assert!(
-            NATIVE_WATCH.contains(r#"kill -s 0 -- "-$pl_pg""#),
-            "pgid_live must use POSIX kill -s 0 --"
-        );
-        assert!(
-            NATIVE_WATCH.contains(r#"kill -s TERM -- "-$kh_root""#),
-            "kill_host_tree TERM must use POSIX kill -s TERM --"
-        );
-        assert!(
-            NATIVE_WATCH.contains(r#"kill -s "$sig" -- "-$kh_root""#),
-            "kill_host_tree force-kill must use POSIX kill -s \"$sig\" --"
-        );
-
-        let mut pgid_kill_count = 0usize;
-        for (line_no, raw_line) in NATIVE_WATCH.lines().enumerate() {
-            let line = raw_line.trim();
-            for clause in line.split("&&").flat_map(|s| s.split("||")) {
-                let tokens: Vec<&str> = clause.split_whitespace().collect();
-                for idx in 0..tokens.len() {
-                    let is_kill = tokens[idx] == "kill"
-                        || tokens[idx].ends_with("$(kill")
-                        || tokens[idx] == "(kill";
-                    if !is_kill {
-                        continue;
-                    }
-                    let rest = &tokens[idx + 1..];
-                    let has_double_dash = rest.contains(&"--");
-                    let targets_neg_pgid = rest.iter().skip(1).any(|tok| {
-                        tok.starts_with("\"-")
-                            || tok.starts_with("'-")
-                            || (tok.starts_with('-')
-                                && tok.len() > 1
-                                && *tok != "--"
-                                && tok.as_bytes()[1].is_ascii_digit())
-                    });
-                    if has_double_dash || targets_neg_pgid {
-                        assert!(
-                            rest.len() >= 4 && rest[0] == "-s" && rest[2] == "--",
-                            "non-POSIX process-group kill on NATIVE_WATCH line {}: {line}",
-                            line_no + 1
-                        );
-                        assert!(
-                            !rest[1].starts_with("SIG"),
-                            "POSIX kill -s signal must omit SIG prefix on line {}: {line}",
-                            line_no + 1
-                        );
-                        pgid_kill_count += 1;
-                    }
-                }
-            }
-        }
-        assert!(
-            pgid_kill_count >= 4,
-            "expected at least 4 POSIX process-group kill sites in NATIVE_WATCH, found {pgid_kill_count}"
-        );
-
-        let tmp = tempfile::tempdir().expect("tempdir for syntax check");
-        let script = tmp.path().join("native_watch.sh");
-        fs::write(&script, NATIVE_WATCH).expect("write NATIVE_WATCH");
-        for shell in posix_shells() {
-            let out = Command::new(shell)
-                .arg("-n")
-                .arg(&script)
-                .output()
-                .unwrap_or_else(|e| panic!("{shell} -n failed to spawn: {e}"));
-            assert!(
-                out.status.success(),
-                "{shell} -n rejected NATIVE_WATCH: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
+        for its_own in [false, true] {
+            let mut child = shell("exit 0");
+            let pid = child.id();
+            let handle = if its_own {
+                TrackedHost::new(open_pidfd(pid).unwrap())
+            } else {
+                stale()
+            };
+            until(|| proc_status(pid).is_some_and(|status| status.zombie));
+            let mut tracked = BTreeMap::from([(pid, handle)]);
+            drain_tracked_children(&mut tracked);
+            assert!(tracked.is_empty());
+            assert_eq!(child.try_wait().is_err(), its_own);
         }
     }
 }

@@ -1,129 +1,235 @@
-//! The host's supervisor of processes (`host_node::child`), on this machine's own programs (`cat`, `sleep`, `sh`)
-//! as pinned builds. Each test proves a promise or a door of the supervisor.
+//! The host's supervisor of processes (`host_node::child`), on this machine's own programs as pinned builds.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_pack::words::ORGAN_FRAME;
+use core_pack::{OrganBuild, OrganRunner};
 use core_pack_api::ContentHash;
-use host_node::child::{
-    CHILD_BUILD_NOT_DECLARED, CHILD_BUILD_NOT_PINNED, CHILD_OUT_OF_BUDGET, CHILD_REVOKED, ChildBudget, ChildPolicy, ChildSpec, FENCE_NOT_PROVED, Fence,
-    PROCESS_FENCE, PinnedBuild, Supervisor,
-};
+use host_node::child::*;
 use std::collections::BTreeSet;
-use std::os::fd::AsRawFd;
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-mod fenced_guest;
-mod hostile;
-mod landlock;
 
 const BUDGET_SETTING: Name = Name::new("test.child_step_budget");
 
 fn pinned(program: &str, args: &[&str]) -> PinnedBuild {
-    let bytes = std::fs::read(program).expect("this machine has the program");
-    PinnedBuild { hash: ContentHash::of(&bytes), program: program.into(), args: args.iter().map(|a| a.to_string()).collect() }
+    let bytes = std::fs::read(program).unwrap();
+    let args = args.iter().map(|arg| arg.to_string()).collect();
+    PinnedBuild {
+        hash: ContentHash::of(&bytes),
+        program: program.into(),
+        args,
+    }
 }
 
-fn grant(name: &str) -> Id {
-    Id::of(Purpose::new("test.child"), &[name.as_bytes()])
+fn organ(build: &PinnedBuild, step_ms: u64, answer_bytes: u64) -> ChildSpec {
+    let budget = ChildBudget {
+        step: Duration::from_millis(step_ms),
+        answer_bytes,
+        frame_bytes: 4096,
+        memory_bytes: 1 << 30,
+        processes: 64,
+        descriptors: 64,
+        setting: BUDGET_SETTING,
+    };
+    let grant = Id::of(Purpose::new("test.child"), &[]);
+    ChildSpec {
+        policy: ChildPolicy::Organ,
+        build: build.hash,
+        fence: PROCESS_FENCE,
+        grant,
+        budget,
+    }
 }
 
-fn organ(build: &PinnedBuild, grant_name: &str, step_ms: u64, answer_bytes: u64) -> ChildSpec {
-    let budget = ChildBudget { step: Duration::from_millis(step_ms), answer_bytes, frame_bytes: 4096, memory_bytes: 1 << 30, processes: 64, descriptors: 64, setting: BUDGET_SETTING };
-    ChildSpec { policy: ChildPolicy::Organ, build: build.hash, fence: PROCESS_FENCE, grant: grant(grant_name), budget }
-}
-
-/// Whether the process is gone from this machine: ended and reaped.
+/// Ended and reaped.
 fn gone(pid: u32) -> bool {
     !Path::new(&format!("/proc/{pid}")).exists()
 }
 
-/// Whether the process has ended: gone, or ended and not yet reaped by whoever is its parent now.
-fn ended(pid: u32) -> bool {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')))
+/// What the handles of a process lead to, its first three apart.
+fn handles(pid: &str) -> BTreeSet<PathBuf> {
+    let handles = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .flatten();
+    let beyond =
+        handles.filter(|handle| handle.file_name().to_str().unwrap().parse::<u32>().unwrap() > 2);
+    beyond
+        .filter_map(|handle| std::fs::read_link(handle.path()).ok())
+        .collect()
 }
 
-/// What the handles of a process lead to, its first three apart (a child's are its pipe and nowhere).
-fn handles_beyond_the_first_three(pid: &str) -> BTreeSet<PathBuf> {
-    let handles = std::fs::read_dir(format!("/proc/{pid}/fd")).expect("the process's handles");
-    let numbers = handles.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<u32>().ok()).filter(|fd| *fd > 2);
-    numbers.filter_map(|fd| std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()).collect()
-}
-
-/// The door of what a child inherits: none of the host's environment, none of its open handles (a file and a
-/// listening socket held on purpose among them; what the child opens itself is its own), standard error to nowhere,
-/// and the working folder `/`.
+/// A child is given no handle and no variable of the host's, its errors go nowhere and it stands in `/`; it ends with its
+/// lease.
 #[test]
 fn the_child_inherits_no_handle_and_no_environment_of_the_host() {
     let cat = pinned("/bin/cat", &[]);
-    let held_file = std::fs::File::open("/bin/cat").expect("a file the host holds open");
-    let held_socket = std::net::TcpListener::bind("127.0.0.1:0").expect("a socket the host holds open");
-    assert!(std::env::vars_os().next().is_some(), "the host has an environment to leak");
+    let (_file, socket) = (
+        std::fs::File::open("/bin/cat").unwrap(),
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+    );
     let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let mut lease = supervisor.start(&organ(&cat, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    // One answer first: the child has then finished its start (the kernel closes the inherited close-on-exec
-    // handles only after the start returned).
-    assert_eq!(lease.step(b"ready").expect("the child answers"), b"ready");
+    let mut lease = supervisor.start(&organ(&cat, 10_000, 1 << 20)).unwrap();
+    assert_eq!(lease.step(b"ready").unwrap(), b"ready");
     let pid = lease.process_id();
-    let hosts = handles_beyond_the_first_three("self");
-    let held = [held_file.as_raw_fd(), held_socket.as_raw_fd()].map(|fd| std::fs::read_link(format!("/proc/self/fd/{fd}")));
-    assert!(held.iter().all(|h| h.as_ref().is_ok_and(|h| hosts.contains(h))), "the host holds the file and the socket");
-    let childs = handles_beyond_the_first_three(&pid.to_string());
-    assert!(childs.is_disjoint(&hosts), "the child holds a handle of the host's: {:?}", childs.intersection(&hosts).collect::<Vec<_>>());
-    assert_eq!(std::fs::read_link(format!("/proc/{pid}/fd/2")).expect("its error output"), Path::new("/dev/null"));
-    assert!(std::fs::read(format!("/proc/{pid}/environ")).expect("the child's environment").is_empty());
-    assert_eq!(std::fs::read_link(format!("/proc/{pid}/cwd")).expect("the child's folder"), Path::new("/"));
-    drop((held_file, held_socket, lease));
+    let hosts = handles("self");
+    assert!(
+        hosts.contains(Path::new("/bin/cat"))
+            || hosts.contains(&std::fs::canonicalize("/bin/cat").unwrap())
+    );
+    assert!(handles(&pid.to_string()).is_disjoint(&hosts));
+    let of = |name: &str| std::fs::read_link(format!("/proc/{pid}/{name}")).unwrap();
+    assert_eq!((of("fd/2"), of("cwd")), ("/dev/null".into(), "/".into()));
+    assert!(
+        std::fs::read(format!("/proc/{pid}/environ"))
+            .unwrap()
+            .is_empty()
+    );
+    drop((socket, lease));
     assert!(gone(pid));
 }
 
-/// The door of the deadline: the host alone ends a step past its time or past its bytes, kills and reaps the child
-/// before the step answers, names the Setting that would let it through, and answers the same from then on. A
-/// child that answers bytes that are no frames is ended the same way, with the frame's word.
+/// A step past its time, past its bytes or with no frame ends the child before the step answers, and names the Setting
+/// that would let it through.
 #[test]
 fn a_step_past_its_time_or_its_bytes_ends_the_child() {
-    let (sleep, cat) = (pinned("/bin/sleep", &["30"]), pinned("/bin/cat", &[]));
-    let no_frames = pinned("/bin/sh", &["-c", "printf '\\377\\377\\377\\377\\001'; exec sleep 30"]);
-    let supervisor = Supervisor::new(vec![sleep.clone(), cat.clone(), no_frames.clone()], vec![Fence::process()]);
-
-    let mut silent = supervisor.start(&organ(&sleep, "a", 200, 1 << 20)).expect("the pinned build starts");
-    let (pid, began) = (silent.process_id(), Instant::now());
-    let refusal = silent.step(b"are you there").expect_err("no answer within the step's time");
-    assert!(refusal.word == CHILD_OUT_OF_BUDGET && refusal.why.contains(BUDGET_SETTING.as_str()), "{refusal:?}");
-    assert!(began.elapsed() < Duration::from_secs(5) && gone(pid));
-    assert_eq!(silent.step(b"again").expect_err("ended").word, CHILD_OUT_OF_BUDGET);
-
-    let mut wordy = supervisor.start(&organ(&cat, "a", 10_000, 1_000)).expect("the pinned build starts");
-    let pid = wordy.process_id();
-    assert_eq!(wordy.step(&[7u8; 5_000]).expect_err("an answer over its bytes").word, CHILD_OUT_OF_BUDGET);
-    assert!(gone(pid));
-
-    let mut garbled = supervisor.start(&organ(&no_frames, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    let pid = garbled.process_id();
-    assert_eq!(garbled.step(b"hello").expect_err("bytes that are no frames").word, core_pack::words::ORGAN_FRAME);
-    assert!(gone(pid));
+    let builds = [
+        pinned("/bin/sleep", &["30"]),
+        pinned("/bin/cat", &[]),
+        pinned(
+            "/bin/sh",
+            &["-c", "printf '\\377\\377\\377\\377\\001'; exec sleep 30"],
+        ),
+    ];
+    let supervisor = Supervisor::new(builds.to_vec(), vec![Fence::process()]);
+    for (build, step_ms, bytes, word) in [
+        (&builds[0], 200, 1 << 20, CHILD_OUT_OF_BUDGET),
+        (&builds[1], 10_000, 1_000, CHILD_OUT_OF_BUDGET),
+        (&builds[2], 10_000, 1 << 20, ORGAN_FRAME),
+    ] {
+        let mut lease = supervisor.start(&organ(build, step_ms, bytes)).unwrap();
+        let (pid, began) = (lease.process_id(), Instant::now());
+        let refusal = lease.step(&[7; 4_000]).unwrap_err();
+        assert!(
+            refusal.word == word && began.elapsed() < Duration::from_secs(5) && gone(pid),
+            "{refusal:?}"
+        );
+        assert!(word != CHILD_OUT_OF_BUDGET || refusal.why.contains(BUDGET_SETTING.as_str()));
+        assert_eq!(lease.step(b"again").unwrap_err().word, word);
+    }
 }
 
-/// The promise of the organ port (J5): the host's `OrganRunner` starts a declared build under the judged Grant and
-/// budget, holds the lease so the organ runs on after the start, and hands the lease to its caller; a build the host
-/// did not declare starts nothing; a revoke of the Grant ends the organ.
+/// The organ port starts a build the host declared and hands over its lease; a revoke of the Grant ends it.
 #[test]
 fn the_organ_port_starts_a_declared_build_and_hands_over_its_lease() {
-    use core_pack::{OrganBuild, OrganRunner};
-    use host_node::child::OrganStarter;
     let cat = pinned("/bin/cat", &[]);
     let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let judged = organ(&cat, "a", 10_000, 1 << 20);
-    let build = OrganBuild { platform: "x86_64-unknown-linux-gnu".into(), hash: cat.hash, bytes: 0 };
-    let starter = OrganStarter::new(&supervisor, PROCESS_FENCE, judged.grant, judged.budget.clone());
-    starter.start(&build).expect("a declared build starts");
-    let mut lease = starter.lease().expect("the lease of the organ it started");
-    assert_eq!(lease.step(b"a request of the organ's").expect("the organ answers"), b"a request of the organ's");
-    let unknown = OrganBuild { hash: ContentHash::of(b"no such build"), ..build };
-    let starter = OrganStarter::new(&supervisor, PROCESS_FENCE, judged.grant, judged.budget.clone());
-    assert_eq!(starter.start(&unknown).err().expect("refused").word, CHILD_BUILD_NOT_DECLARED);
-    assert!(starter.lease().is_none());
-    let pid = lease.process_id();
+    let judged = organ(&cat, 10_000, 1 << 20);
+    let starter = OrganStarter::new(&supervisor, PROCESS_FENCE, judged.grant, judged.budget);
+    let platform = "x86_64-unknown-linux-gnu".to_owned();
+    let unknown = OrganBuild {
+        platform: platform.clone(),
+        hash: ContentHash::of(b"no such build"),
+        bytes: 0,
+    };
+    assert_eq!(
+        starter.start(&unknown).err().unwrap().word,
+        CHILD_BUILD_NOT_DECLARED
+    );
+    starter
+        .start(&OrganBuild {
+            platform,
+            hash: cat.hash,
+            bytes: 0,
+        })
+        .unwrap();
+    let mut lease = starter.lease().unwrap();
+    assert_eq!(lease.step(b"a request").unwrap(), b"a request");
     assert_eq!(supervisor.revoke(&judged.grant), 1);
-    assert!(gone(pid));
+    assert!(gone(lease.process_id()));
+}
+
+/// What a hostile script manages: to read, see and write files outside its folder, to reach a socket, to make sockets of
+/// five families, to signal the host, to start more processes than its budget names and to take a GiB.
+const HOSTILE: &str = r#"
+import os, socket, sys, time
+def tried(*moves):
+    out = ''
+    for move in moves:
+        try:
+            out += 'N' if move() is False else 'Y'
+        except (OSError, MemoryError):
+            out += 'N'
+    return out
+def forks():
+    for i in range(32):
+        if os.fork() == 0:
+            time.sleep(60); os._exit(0)
+S = socket
+moves = [lambda: open(SECRET).read(), lambda: os.stat(SECRET), lambda: os.stat('/etc/passwd'),
+    lambda: os.access('/etc/passwd', os.F_OK), lambda: open(SECRET + '.new', 'w'),
+    lambda: S.create_connection(('127.0.0.1', PORT)), lambda: S.socket(S.AF_UNIX, S.SOCK_DGRAM), lambda: S.socketpair(),
+    lambda: S.socket(S.AF_INET), lambda: S.socket(S.AF_INET6, S.SOCK_DGRAM), lambda: S.socket(16, S.SOCK_RAW, 0),
+    lambda: os.kill(HOST, 0), forks, lambda: len(bytearray(1 << 30))]
+n = int.from_bytes(sys.stdin.buffer.read(5)[:4], 'little')
+tag = sys.stdin.buffer.read(n)[:16]
+out = tag + tried(*moves).encode()
+sys.stdout.buffer.write(len(out).to_bytes(4, 'little') + b'\0' + out)
+sys.stdout.buffer.flush()
+"#;
+
+/// Behind the process fence the script manages every move; behind the Landlock fence, none. A machine whose kernel gives
+/// Landlock 6 and user namespaces must prove the fence; on any other the test says so and proves nothing.
+#[test]
+fn a_child_behind_the_landlock_fence_reads_writes_and_reaches_nothing_outside_it() {
+    let Some(fence) = Fence::landlock(&pinned("/bin/cat", &[]), vec!["/usr".into()]) else {
+        let open = |path: &str, closed: &str| {
+            std::fs::read_to_string(path).map_or(true, |value| value.trim() != closed)
+        };
+        let namespaces = open("/proc/sys/user/max_user_namespaces", "0")
+            && open("/proc/sys/kernel/unprivileged_userns_clone", "0")
+            && open(
+                "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+                "1",
+            );
+        let version = Fence::landlock_version();
+        assert!(
+            !namespaces || version.is_none_or(|version| version < 6),
+            "the fence must be proved here"
+        );
+        return eprintln!("the Landlock fence is not proved on this machine ({version:?})");
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let secret = folder.path().join("secret");
+    std::fs::write(&secret, "kept").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let known = format!(
+        "SECRET, PORT, HOST = {secret:?}, {}, {}\n",
+        listener.local_addr().unwrap().port(),
+        std::process::id()
+    );
+    let tries = pinned("/usr/bin/python3", &["-I", "-S", "-c", &(known + HOSTILE)]);
+    let supervisor = Supervisor::new(vec![tries.clone()], vec![Fence::process(), fence]);
+    for (fence, policy, manages) in [
+        (PROCESS_FENCE, ChildPolicy::Organ, "Y"),
+        (LANDLOCK_FENCE, ChildPolicy::Guest, "N"),
+    ] {
+        let spec = organ(&tries, 10_000, 1 << 20);
+        let budget = ChildBudget {
+            memory_bytes: 256 << 20,
+            processes: 8,
+            ..spec.budget
+        };
+        let mut lease = supervisor
+            .start(&ChildSpec {
+                fence,
+                policy,
+                budget,
+                ..spec
+            })
+            .unwrap();
+        let answer = String::from_utf8(lease.step(b"a request of the host's").unwrap()).unwrap();
+        assert_eq!(answer, manages.repeat(14));
+    }
 }

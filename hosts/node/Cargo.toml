@@ -14,10 +14,6 @@ layer = "host"
 name = "host-node"
 test = false
 
-[[test]]
-name = "door"
-path = "tests/door/mod.rs"
-
 [dependencies]
 anyhow = "1"
 base64 = "=0.22.1"

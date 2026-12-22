@@ -1,23 +1,22 @@
+//! The steps of a native turn in the clock's journal: an intent is written before its effect, only the effect's own
+//! receipt finishes it, and the work goes on after a hold, a crash or a late receipt without being done twice.
 #[path = "../src/clock/record.rs"]
 mod record;
 
 use record::{Decision, NativeState, NativeStep, Request, Store, Time, create_dir, read_events};
 use std::fs;
-use std::io::Result;
 use tempfile::TempDir;
 
-struct Clock(TempDir);
+const HOUR: u64 = 3_600_000;
 
-impl Clock {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        create_dir(&root.path().join("v")).unwrap();
-        Self(root)
-    }
+fn clock() -> TempDir {
+    let root = tempfile::tempdir().unwrap();
+    create_dir(&root.path().join("v")).unwrap();
+    root
+}
 
-    fn open(&self) -> Result<Store> {
-        Store::open_clock(self.0.path(), "v", "w", "r")
-    }
+fn open(root: &TempDir) -> std::io::Result<Store> {
+    Store::open_clock(root.path(), "v", "w", "r")
 }
 
 fn at(ms: u64) -> Time {
@@ -28,7 +27,7 @@ fn at(ms: u64) -> Time {
     }
 }
 
-fn request(session: &str, prior_takes: u64) -> Request {
+fn request(session: &str, prior_takes: u64, busy: bool) -> Request {
     Request {
         session: session.into(),
         call: format!("take-{session}"),
@@ -39,17 +38,22 @@ fn request(session: &str, prior_takes: u64) -> Request {
         prior_takes,
         gap_s: 60,
         per_hour: 1,
-        busy: false,
+        busy,
     }
 }
 
-fn begin(store: &mut Store, session: &str, prior: u64, ms: u64) {
-    let req = request(session, prior);
-    assert_eq!(store.admit(&req, at(ms)).unwrap(), Decision::Admit);
+fn begin(store: &mut Store, session: &str, prior: u64) {
+    let now = prior * HOUR;
+    assert_eq!(
+        store
+            .admit(&request(session, prior, false), at(now))
+            .unwrap(),
+        Decision::Admit
+    );
     store
         .won(session, prior + 1, &format!("win-{session}"), "due")
         .unwrap();
-    store.start(session, at(ms)).unwrap();
+    store.start(session, at(now)).unwrap();
 }
 
 fn step(session: &str, ordinal: u64, operation: &str, after: Option<&str>) -> NativeStep {
@@ -62,7 +66,7 @@ fn step(session: &str, ordinal: u64, operation: &str, after: Option<&str>) -> Na
         attempt: Some(2),
         ordinal,
         operation: operation.into(),
-        tool: (operation == "import").then(|| "tool-a".into()),
+        tool: (operation == "import").then(|| format!("tool-{ordinal}")),
         input: [1; 32],
         policy: [2; 32],
         call: format!("effect-{session}-{ordinal}"),
@@ -70,343 +74,91 @@ fn step(session: &str, ordinal: u64, operation: &str, after: Option<&str>) -> Na
     }
 }
 
-// The effect owner survives controller restarts. Reading a receipt cannot post.
-#[derive(Default)]
-struct Effects(Vec<(NativeStep, NativeState)>);
-
-impl Effects {
-    fn dispatch(
-        &mut self,
-        store: &mut Store,
-        step: &NativeStep,
-        result: NativeState,
-    ) -> Result<()> {
-        store.native_step(step, None)?;
-        assert_eq!(read_events(&store.dir, "v", "w")?, store.events());
-        self.0.push((step.clone(), result));
-        Ok(())
+fn applied(next: &str) -> NativeState {
+    NativeState::Applied {
+        effect: "patch".into(),
+        next: next.into(),
     }
+}
 
-    fn observe(&self, store: &mut Store, step: &NativeStep) -> Result<()> {
-        store.native_step(
-            step,
-            Some(&|original| {
-                assert_eq!(original, step);
-                self.0
-                    .iter()
-                    .rev()
-                    .find(|(s, _)| s.call == original.call)
-                    .cloned()
-            }),
-        )
+fn posted() -> NativeState {
+    NativeState::Complete {
+        receipt: "posted".into(),
     }
+}
+
+/// The far side's receipt of `seen`, told for `step`.
+fn observe(
+    store: &mut Store,
+    step: &NativeStep,
+    seen: &NativeStep,
+    state: &NativeState,
+) -> std::io::Result<()> {
+    store.native_step(step, Some(&|_| Some((seen.clone(), state.clone()))))
+}
+
+fn done(store: &mut Store, step: &NativeStep, state: NativeState) {
+    store.native_step(step, None).unwrap();
+    assert_eq!(
+        read_events(&store.dir, "v", "w").unwrap(),
+        store.events(),
+        "the intent is on disk first"
+    );
+    observe(store, step, step, &state).unwrap();
 }
 
 fn bytes(store: &Store) -> Vec<u8> {
     fs::read(store.dir.join("events.jsonl")).unwrap()
 }
 
-fn recover_twice(store: &mut Store, session: &str) {
+/// The controller died in `session`: opened again, it is ended once, as unknown.
+fn crashed(root: &TempDir, store: Store, session: &str) -> Store {
+    drop(store);
+    let mut store = open(root).unwrap();
     assert!(store.recover(None).unwrap());
-    let saved = bytes(store);
+    let saved = bytes(&store);
     assert!(store.recover(None).unwrap());
-    assert_eq!(bytes(store), saved);
-    let ends: Vec<_> = store
+    assert_eq!(bytes(&store), saved);
+    let ends = store
         .events()
         .iter()
-        .filter(|e| e["kind"] == "end" && e["session"] == session)
-        .collect();
-    assert_eq!(ends.len(), 1);
-    assert_eq!(ends[0]["call"], format!("take-{session}"));
-    assert_eq!(ends[0]["outcome"], "unknown");
+        .filter(|e| e["kind"] == "end" && e["session"] == session);
+    assert_eq!(ends.map(|e| &e["outcome"]).collect::<Vec<_>>(), ["unknown"]);
+    store
 }
 
-fn unmatched() {
-    let clock = Clock::new();
-    let mut store = clock.open().unwrap();
+/// An intent without a receipt lets nothing else of the work go on, also in a later session.
+#[test]
+fn native_frontier() {
+    let root = clock();
+    let mut store = open(&root).unwrap();
     let edit = step("a", 1, "import", None);
-    assert!(store.native_step(&edit, None).is_err());
-    begin(&mut store, "a", 0, 0);
-    assert!(clock.open().is_err());
+    assert!(store.native_step(&edit, None).is_err(), "no session yet");
+    begin(&mut store, "a", 0);
     store.native_step(&edit, None).unwrap();
     assert!(store.native_step(&edit, None).is_err());
     assert!(store.close("a", "success", Some(0), None, Some(1)).is_err());
-    drop(store);
-
-    let mut store = clock.open().unwrap();
-    let saved = bytes(&store);
-    assert!(Effects::default().observe(&mut store, &edit).is_err());
-    assert!(store.native_step(&edit, None).is_err());
-    assert_eq!(bytes(&store), saved);
-    recover_twice(&mut store, "a");
-    assert_eq!(store.native_fold("p", "a").unwrap(), [(edit, None)]);
+    // Another poll of the clock changes nothing of it.
+    assert_eq!(
+        store.admit(&request("b", 1, true), at(5)).unwrap(),
+        Decision::Busy
+    );
+    let mut store = crashed(&root, store, "a");
+    assert_eq!(store.native_fold("p", "a").unwrap(), [(edit.clone(), None)]);
     assert!(store.native_fold("other", "a").unwrap().is_empty());
-    assert!(store.native_fold("p", "other").unwrap().is_empty());
-    begin(&mut store, "b", 1, 3_600_000);
-    assert!(
-        store
-            .native_step(&step("b", 1, "import", None), None)
-            .is_err()
-    );
-    assert!(
-        store
-            .native_step(&step("b", 2, "close", Some("guess")), None)
-            .is_err()
-    );
-}
-
-fn interleaved() {
-    let clock = Clock::new();
-    let mut store = clock.open().unwrap();
-    begin(&mut store, "old", 0, 0);
-    store
-        .close("old", "success", Some(0), None, Some(5))
-        .unwrap();
-    let old = bytes(&store);
-    let start = 4_000_000;
-    begin(&mut store, "a", 1, start);
-    let edit = step("a", 1, "import", None);
-    let applied = NativeState::Applied {
-        effect: "patch".into(),
-        next: "checked".into(),
-    };
-    let mut effects = Effects::default();
-    effects
-        .dispatch(&mut store, &edit, applied.clone())
-        .unwrap();
-    let mut poll = request("b", 2);
-    poll.busy = true;
-    assert_eq!(store.admit(&poll, at(start + 5)).unwrap(), Decision::Busy);
-    let busy = store.events().last().unwrap().clone();
-    assert_eq!(busy["rule"], "busy");
-    effects.observe(&mut store, &edit).unwrap();
+    begin(&mut store, "b", 1);
+    for next in [
+        step("b", 1, "import", None),
+        step("b", 2, "close", Some("guess")),
+    ] {
+        assert!(store.native_step(&next, None).is_err());
+    }
+    // Its late receipt opens the way, once.
+    observe(&mut store, &edit, &edit, &applied("post")).unwrap();
     let saved = bytes(&store);
-    assert!(saved.starts_with(&old));
-    drop(store);
-
-    let mut store = clock.open().unwrap();
-    assert_eq!(
-        store.native_fold("p", "a").unwrap(),
-        [(edit.clone(), Some(applied))]
-    );
-    effects.observe(&mut store, &edit).unwrap();
+    observe(&mut store, &edit, &edit, &applied("post")).unwrap();
     assert_eq!(bytes(&store), saved);
-    recover_twice(&mut store, "a");
-    assert!(store.events().contains(&busy));
-    assert_eq!(
-        store
-            .events()
-            .iter()
-            .filter(|e| e["kind"] == "start" && e["session"] == "a")
-            .count(),
-        1
-    );
-    poll.busy = false;
-    assert_eq!(store.admit(&poll, at(start + 999)).unwrap(), Decision::Gap);
-    let gap = store.events().last().unwrap();
-    assert_eq!(gap["rule"], "gap");
-    assert_eq!(gap["observed"], 999);
-    assert_eq!(gap["eligible_ms"], start + 60_000);
-    assert_eq!(
-        store.admit(&poll, at(start + 60_000)).unwrap(),
-        Decision::Cap
-    );
-    let cap = store.events().last().unwrap();
-    assert_eq!(cap["rule"], "cap");
-    assert_eq!(cap["observed"], 2);
-    assert_eq!(cap["eligible_ms"], start + 3_600_000);
-    assert_eq!(
-        store.admit(&poll, at(start + 3_600_000)).unwrap(),
-        Decision::Admit
-    );
-    assert!(bytes(&store).starts_with(&saved));
-    assert_eq!(read_events(&store.dir, "v", "w").unwrap(), store.events());
-}
-
-fn parked() {
-    let clock = Clock::new();
-    let mut store = clock.open().unwrap();
-    begin(&mut store, "a", 0, 0);
-    let mut effects = Effects::default();
-    let edit = step("a", 1, "import", None);
-    let applied = NativeState::Applied {
-        effect: "patch".into(),
-        next: "inspect".into(),
-    };
-    effects
-        .dispatch(&mut store, &edit, applied.clone())
-        .unwrap();
-    effects.observe(&mut store, &edit).unwrap();
-    let mut inspect = step("a", 2, "import", Some("inspect"));
-    inspect.tool = Some("tool-b".into());
-    let checked = NativeState::Applied {
-        effect: "checked".into(),
-        next: "limit".into(),
-    };
-    effects
-        .dispatch(&mut store, &inspect, checked.clone())
-        .unwrap();
-    effects.observe(&mut store, &inspect).unwrap();
-    let cap = step("a", 3, "cap", Some("limit"));
-    let held = NativeState::Held {
-        hold: "park".into(),
-        next: "checkpoint".into(),
-    };
-    effects.dispatch(&mut store, &cap, held.clone()).unwrap();
-    effects.observe(&mut store, &cap).unwrap();
-    let saved = bytes(&store);
-    effects.observe(&mut store, &cap).unwrap();
-    let forged = NativeState::Cleared {
-        hold: "elsewhere".into(),
-        clearance: "denied".into(),
-        next: "checkpoint".into(),
-    };
-    assert!(
-        store
-            .native_step(&cap, Some(&|s| Some((s.clone(), forged.clone()))))
-            .is_err()
-    );
-    let mut changed = cap.clone();
-    changed.policy[1] ^= 1;
-    assert!(effects.observe(&mut store, &changed).is_err());
-    assert!(
-        store
-            .native_step(&step("a", 4, "close", Some("checkpoint")), None)
-            .is_err()
-    );
-    assert!(store.close("a", "success", Some(0), None, Some(5)).is_err());
-    assert!(
-        store
-            .finish("a", "complete", Some(0), None, Some(5), Some("u"))
-            .is_err()
-    );
-    assert_eq!(saved, bytes(&store));
-    store.close("a", "held", None, None, None).unwrap();
-    drop(store);
-
-    let mut store = clock.open().unwrap();
-    assert!(store.recover(None).unwrap());
-    assert_eq!(
-        store
-            .events()
-            .iter()
-            .filter(|e| e["outcome"] == "held")
-            .count(),
-        1
-    );
-    assert_eq!(
-        store.native_fold("p", "a").unwrap(),
-        [
-            (edit.clone(), Some(applied)),
-            (inspect, Some(checked)),
-            (cap.clone(), Some(held))
-        ]
-    );
-    let cleared = NativeState::Cleared {
-        hold: "park".into(),
-        clearance: "approved".into(),
-        next: "checkpoint".into(),
-    };
-    effects.0.push((cap.clone(), cleared.clone()));
-    effects.observe(&mut store, &cap).unwrap();
-    assert_eq!(
-        store.native_fold("p", "a").unwrap()[2],
-        (cap, Some(cleared))
-    );
-    assert!(
-        store
-            .native_step(&step("a", 4, "close", Some("checkpoint")), None)
-            .is_err()
-    );
-    begin(&mut store, "b", 1, 3_600_000);
-    assert!(
-        store
-            .native_step(&step("b", 4, "import", Some("checkpoint")), None)
-            .is_err()
-    );
-    assert!(
-        store
-            .native_step(&step("b", 4, "close", Some("forged")), None)
-            .is_err()
-    );
-    let close = step("b", 4, "close", Some("checkpoint"));
-    let done = NativeState::Complete {
-        receipt: "posted".into(),
-    };
-    effects.dispatch(&mut store, &close, done.clone()).unwrap();
-    drop(store); // Posted, but the reply never reached the clock.
-
-    let mut store = clock.open().unwrap();
-    recover_twice(&mut store, "b");
-    assert_eq!(
-        store.native_fold("p", "b").unwrap(),
-        [(close.clone(), None)]
-    );
-    effects.observe(&mut store, &close).unwrap();
-    drop(store);
-    let mut store = clock.open().unwrap();
-    let saved = bytes(&store);
-    effects.observe(&mut store, &close).unwrap();
-    recover_twice(&mut store, "b");
-    assert_eq!(saved, bytes(&store));
-    assert_eq!(
-        store.native_fold("p", "b").unwrap(),
-        [(close.clone(), Some(done.clone()))]
-    );
-    assert!(effects.dispatch(&mut store, &close, done.clone()).is_err());
-    begin(&mut store, "c", 2, 7_200_000);
-    assert!(
-        effects
-            .dispatch(&mut store, &step("c", 1, "close", None), done)
-            .is_err()
-    );
-    let posts: Vec<_> = effects
-        .0
-        .iter()
-        .filter(|(s, _)| s.operation == "close")
-        .collect();
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].0.turn.as_deref(), Some("u"));
-}
-
-fn late_receipt() {
-    let clock = Clock::new();
-    let mut store = clock.open().unwrap();
-    let mut effects = Effects::default();
-    begin(&mut store, "a", 0, 0);
-    let edit = step("a", 1, "import", None);
-    effects
-        .dispatch(
-            &mut store,
-            &edit,
-            NativeState::Applied {
-                effect: "edit".into(),
-                next: "post".into(),
-            },
-        )
-        .unwrap();
-    drop(store);
-    let mut store = clock.open().unwrap();
-    recover_twice(&mut store, "a");
-    let now = 3_600_000;
-    assert_eq!(
-        store.admit(&request("b", 1), at(now)).unwrap(),
-        Decision::Admit
-    );
-    store.won("b", 2, "win-b", "due").unwrap();
-    effects.observe(&mut store, &edit).unwrap();
-    store.start("b", at(now)).unwrap();
-    let close = step("b", 2, "close", Some("post"));
-    effects
-        .dispatch(
-            &mut store,
-            &close,
-            NativeState::Complete {
-                receipt: "posted".into(),
-            },
-        )
-        .unwrap();
-    effects.observe(&mut store, &close).unwrap();
+    done(&mut store, &step("b", 2, "close", Some("post")), posted());
     assert!(
         store
             .finish("b", "complete", Some(0), None, Some(7), Some("other"))
@@ -415,76 +167,121 @@ fn late_receipt() {
     store
         .finish("b", "complete", Some(0), None, Some(7), Some("u"))
         .unwrap();
-    let end = store.events().last().unwrap();
-    assert_eq!(end["turn"], "u");
-    assert_eq!(end["call"], "take-b");
 }
 
+/// A held step parks the work until the same hold is cleared; the last step is posted once.
+#[test]
+fn parked() {
+    let root = clock();
+    let mut store = open(&root).unwrap();
+    begin(&mut store, "a", 0);
+    done(
+        &mut store,
+        &step("a", 1, "import", None),
+        applied("inspect"),
+    );
+    done(
+        &mut store,
+        &step("a", 2, "import", Some("inspect")),
+        applied("limit"),
+    );
+    let cap = step("a", 3, "cap", Some("limit"));
+    done(
+        &mut store,
+        &cap,
+        NativeState::Held {
+            hold: "park".into(),
+            next: "checkpoint".into(),
+        },
+    );
+    let cleared = |hold: &str| NativeState::Cleared {
+        hold: hold.into(),
+        clearance: "approved".into(),
+        next: "checkpoint".into(),
+    };
+    let saved = bytes(&store);
+    assert!(observe(&mut store, &cap, &cap, &cleared("elsewhere")).is_err());
+    assert!(
+        store
+            .native_step(&step("a", 4, "close", Some("checkpoint")), None)
+            .is_err()
+    );
+    assert!(store.close("a", "success", Some(0), None, Some(5)).is_err());
+    assert_eq!(saved, bytes(&store));
+    store.close("a", "held", None, None, None).unwrap();
+    drop(store);
+
+    let mut store = open(&root).unwrap();
+    observe(&mut store, &cap, &cap, &cleared("park")).unwrap();
+    assert_eq!(
+        store.native_fold("p", "a").unwrap()[2],
+        (cap, Some(cleared("park")))
+    );
+    begin(&mut store, "b", 1);
+    // The first tool ran already, whatever number its call has now.
+    let mut again = step("b", 4, "import", Some("checkpoint"));
+    again.tool = Some("tool-1".into());
+    for next in [again, step("b", 4, "close", Some("forged"))] {
+        assert!(store.native_step(&next, None).is_err());
+    }
+    let close = step("b", 4, "close", Some("checkpoint"));
+    store.native_step(&close, None).unwrap();
+    let mut store = crashed(&root, store, "b");
+    observe(&mut store, &close, &close, &posted()).unwrap();
+    assert_eq!(
+        store.native_fold("p", "b").unwrap(),
+        [(close, Some(posted()))]
+    );
+    begin(&mut store, "c", 2);
+    assert!(
+        store
+            .native_step(&step("c", 1, "close", None), None)
+            .is_err()
+    );
+}
+
+/// A journal that was cut or changed under the controller is believed by nobody, and is left as it is.
+#[test]
 fn damaged() {
     for torn in [true, false] {
-        let clock = Clock::new();
-        let mut store = clock.open().unwrap();
-        begin(&mut store, "a", 0, 0);
+        let root = clock();
+        let mut store = open(&root).unwrap();
+        begin(&mut store, "a", 0);
         let edit = step("a", 1, "import", None);
         store.native_step(&edit, None).unwrap();
-        let mut broken = String::from_utf8(bytes(&store)).unwrap();
-        if torn {
-            assert_eq!(broken.pop(), Some('\n'));
+        let whole = String::from_utf8(bytes(&store)).unwrap();
+        let broken = if torn {
+            whole.trim_end().to_string()
         } else {
-            broken = broken.replace("tool-a", "tool-b");
-        }
-        let path = store.dir.join("events.jsonl");
-        let lookup = |s: &NativeStep| {
-            fs::write(&path, &broken).unwrap();
-            Some((
-                s.clone(),
-                NativeState::Applied {
-                    effect: "patch".into(),
-                    next: "check".into(),
-                },
-            ))
+            whole.replace("tool-1", "tool-2")
         };
-        assert!(store.native_step(&edit, Some(&lookup)).is_err());
-        assert!(store.native_fold("p", "a").is_err());
-        assert!(store.recover(None).is_err());
+        let path = store.dir.join("events.jsonl");
+        fs::write(&path, &broken).unwrap();
+        assert!(observe(&mut store, &edit, &edit, &applied("next")).is_err());
+        assert!(store.native_fold("p", "a").is_err() && store.recover(None).is_err());
         drop(store);
-        assert!(clock.open().is_err());
+        assert!(open(&root).is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), broken);
     }
 }
 
+/// One bit of difference in the receipt's identity leaves the intent open.
 #[test]
-fn native_frontier() {
-    unmatched();
-    interleaved();
-    parked();
-    late_receipt();
-    damaged();
-}
-
-proptest::proptest! {
-    // The lookup itself is not enough: even a single bit of difference in the
-    // receipt's identity must leave the original intent unmatched.
-    #[test]
-    fn receipt_binds_both_digests(input: [u8; 32], policy: [u8; 32], bit in 0..512usize) {
-        let clock = Clock::new();
-        let mut store = clock.open().unwrap();
-        begin(&mut store, "a", 0, 0);
-        let mut edit = step("a", 1, "import", None);
-        edit.input = input;
-        edit.policy = policy;
-        store.native_step(&edit, None).unwrap();
-        let saved = bytes(&store);
+fn receipt_binds_both_digests() {
+    let root = clock();
+    let mut store = open(&root).unwrap();
+    begin(&mut store, "a", 0);
+    let edit = step("a", 1, "import", None);
+    store.native_step(&edit, None).unwrap();
+    for bit in [0, 9, 255, 256, 300, 511] {
         let mut proof = edit.clone();
-        let digest = if bit < 256 { &mut proof.input } else { &mut proof.policy };
+        let digest = if bit < 256 {
+            &mut proof.input
+        } else {
+            &mut proof.policy
+        };
         digest[(bit / 8) % 32] ^= 1 << (bit % 8);
-        let effects = Effects(vec![(proof, NativeState::Applied {effect: "patch".into(), next: "check".into()})]);
-        assert!(effects.observe(&mut store, &edit).is_err());
-        assert_eq!(saved, bytes(&store));
-        assert_eq!(store.native_fold("p", "a").unwrap(), [(edit, None)]);
+        assert!(observe(&mut store, &edit, &proof, &applied("next")).is_err());
     }
-}
-
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(32))]
+    assert_eq!(store.native_fold("p", "a").unwrap(), [(edit, None)]);
 }

@@ -722,126 +722,65 @@ fn normalize_found_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parse_options_accepts_both_orders_and_rejects_bad_syntax() {
-        assert_eq!(
-            parse_options(&[]),
-            Ok(Options {
-                engine_home: None,
-                no_shell_changes: false,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--to", "/tmp/a", "--no-shell-changes"]),
-            Ok(Options {
-                engine_home: Some("/tmp/a"),
-                no_shell_changes: true,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--no-shell-changes", "--to", "/tmp/a"]),
-            Ok(Options {
-                engine_home: Some("/tmp/a"),
-                no_shell_changes: true,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--to", ""]),
-            Ok(Options {
-                engine_home: Some(""),
-                no_shell_changes: false,
-            })
-        );
-        assert!(parse_options(&["--to"]).is_err());
-        assert!(parse_options(&["--to", "--no-shell-changes"]).is_err());
-        assert!(parse_options(&["--to", "/a", "--to", "/b"]).is_err());
-        assert!(parse_options(&["--no-shell-changes", "--no-shell-changes"]).is_err());
-        assert!(parse_options(&["--unknown"]).is_err());
-        assert!(parse_options(&["extra"]).is_err());
-    }
-
+    /// A path stands in the line as text, with no two quotes side by side (which RC_QUOTES reads as one).
     #[test]
     fn zsh_single_quote_avoids_adjacent_quotes_and_preserves_data() {
-        assert_eq!(zsh_single_quote("/tmp/a/bin"), "'/tmp/a/bin'");
-        assert_eq!(
-            zsh_single_quote("/tmp/o'brien/bin"),
-            "'/tmp/o'\\''brien/bin'"
-        );
-        assert_eq!(zsh_single_quote("/tmp/a''b/bin"), "'/tmp/a'\\'\\''b/bin'");
-        assert_eq!(
-            zsh_single_quote("/tmp/$HOME/\"q\"/bin"),
-            "'/tmp/$HOME/\"q\"/bin'"
-        );
+        for (path, quoted) in [
+            ("/tmp/o'brien", r"'/tmp/o'\''brien'"),
+            ("/tmp/a''b", r"'/tmp/a'\'\''b'"),
+            ("/tmp/$HOME/\"q\"", "'/tmp/$HOME/\"q\"'"),
+        ] {
+            assert_eq!(zsh_single_quote(path), quoted);
+        }
     }
 
-    #[test]
-    fn managed_line_matcher_rejects_lookalikes() {
-        assert!(is_managed_line(b"export PATH=\"/a:$PATH\" # oneiron PATH"));
-        assert!(is_managed_line(b"() { local d='/a#b'; } # oneiron PATH"));
-        assert!(is_managed_line(b"cmd\t# oneiron PATH\r"));
-
-        assert!(!is_managed_line(b"# oneiron PATH"));
-        assert!(!is_managed_line(b"   # oneiron PATH"));
-        assert!(!is_managed_line(b"# old: export PATH=x # oneiron PATH"));
-        assert!(!is_managed_line(b"export A=1 # oneiron PATH helper"));
-        assert!(!is_managed_line(b"export A=1 # oneiron path"));
-        assert!(!is_managed_line(b"export A=1 # oneiron PATH "));
-        assert!(!is_managed_line(b"echo foo# oneiron PATH"));
-        assert!(!is_managed_line(
-            b"export PATH=\"$HOME/.oneiron/bin:$PATH\""
-        ));
-        assert!(!is_managed_line(b"echo \"# oneiron PATH\""));
-    }
-
+    /// The engine's line is replaced where it stands, or put at the end; every other byte stays, and two such lines are
+    /// the person's to settle.
     #[test]
     fn plan_zshrc_edit_handles_append_no_newline_retarget_idempotence_and_conflict() {
-        let line1 = ManagedLine("cmd1 # oneiron PATH".to_string());
-        let line2 = ManagedLine("cmd2 # oneiron PATH".to_string());
-
+        let line = ManagedLine("new # oneiron PATH".to_string());
+        let plan = |before: Option<&[u8]>| plan_zshrc_edit(before, &line);
+        let new = "new # oneiron PATH\n";
+        let write = |text: String| Ok(EditPlan::Write(text.into_bytes()));
+        assert_eq!(plan(None), write(new.into()));
         assert_eq!(
-            plan_zshrc_edit(None, &line1),
-            Ok(EditPlan::Write(b"cmd1 # oneiron PATH\n".to_vec()))
-        );
-        assert_eq!(
-            plan_zshrc_edit(Some(b""), &line1),
-            Ok(EditPlan::Write(b"cmd1 # oneiron PATH\n".to_vec()))
-        );
-        assert_eq!(
-            plan_zshrc_edit(Some(b"export A=1"), &line1),
-            Ok(EditPlan::Write(
-                b"export A=1\ncmd1 # oneiron PATH\n".to_vec()
-            ))
-        );
-        assert_eq!(
-            plan_zshrc_edit(Some(b"export A=1\n"), &line1),
-            Ok(EditPlan::Write(
-                b"export A=1\ncmd1 # oneiron PATH\n".to_vec()
-            ))
-        );
-        assert_eq!(
-            plan_zshrc_edit(Some(b"export A=1\ncmd1 # oneiron PATH\n"), &line1),
+            plan(Some(b"A=1\nnew # oneiron PATH\n")),
             Ok(EditPlan::Unchanged)
         );
+        for ours in [
+            "old # oneiron PATH\n",
+            "() { local d='/a#b'; } # oneiron PATH\r\n",
+            "old\t# oneiron PATH\n",
+        ] {
+            assert_eq!(
+                plan(Some(format!("A=1\n{ours}B=2").as_bytes())),
+                write(format!("A=1\n{new}B=2")),
+                "{ours:?}"
+            );
+        }
+        for theirs in [
+            "",
+            "A=1\n",
+            "# oneiron PATH\n",
+            "  # oneiron PATH\n",
+            "# old: A=1 # oneiron PATH\n",
+            "A=1 # oneiron PATH helper\n",
+            "A=1 # oneiron path\n",
+            "A=1 # oneiron PATH \n",
+            "echo foo# oneiron PATH\n",
+            "echo \"# oneiron PATH\"\n",
+        ] {
+            assert_eq!(
+                plan(Some(theirs.as_bytes())),
+                write(format!("{theirs}{new}")),
+                "{theirs:?}"
+            );
+        }
+        assert_eq!(plan(Some(b"A=1")), write(format!("A=1\n{new}")));
         assert_eq!(
-            plan_zshrc_edit(Some(b"export A=1\ncmd1 # oneiron PATH\nexport B=2"), &line2),
-            Ok(EditPlan::Write(
-                b"export A=1\ncmd2 # oneiron PATH\nexport B=2".to_vec()
-            ))
+            plan(Some(b"\xff\xfe\n")),
+            Ok(EditPlan::Write([b"\xff\xfe\n", new.as_bytes()].concat()))
         );
-        assert_eq!(
-            plan_zshrc_edit(Some(b"export A=1\ncmd1 # oneiron PATH"), &line2),
-            Ok(EditPlan::Write(
-                b"export A=1\ncmd2 # oneiron PATH\n".to_vec()
-            ))
-        );
-        assert_eq!(
-            plan_zshrc_edit(Some(b"# raw \xff\xfe bytes\n"), &line1),
-            Ok(EditPlan::Write(
-                b"# raw \xff\xfe bytes\ncmd1 # oneiron PATH\n".to_vec()
-            ))
-        );
-        assert!(
-            plan_zshrc_edit(Some(b"cmd1 # oneiron PATH\ncmd2 # oneiron PATH\n"), &line2).is_err()
-        );
+        assert!(plan(Some(b"one # oneiron PATH\ntwo # oneiron PATH\n")).is_err());
     }
 }

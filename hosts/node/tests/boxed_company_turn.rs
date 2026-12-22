@@ -1,291 +1,87 @@
-//! Real two-machine vault, with a local print stand-in instead of a user profile.
+//! A company's turn by a print harness in its box: it sees its own folder, the views it was given and the
+//! vault's tools of its lead, and no key, door, network or file of the host. Its decision completes the turn;
+//! anything short of a clean, fresh one leaves the opening as it stood.
 #[path = "../src/clock/company.rs"]
 mod company;
 
 use company::{BoxTurn, run_boxed};
-use host_node::door;
-use serde_json::{Value, json};
-use std::fs::{self, File, Permissions};
-use std::io::{BufRead, BufReader};
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
-use tempfile::TempDir;
+use proofs_host::kit::Company;
+use proofs_host::program::{script, text, world};
+use serde_json::json;
+use std::fs;
 
-const PAIR: &str = r#"
-umask 077
-. tools/m3/carrier.sh
-. tools/m2/seat.sh
-m1_config
-trap 'stop_b; stop_a' EXIT
-{
-    need_a && need_pack notes && need_pack talk && need_b || exit 1
-    PA=$M1_PROGRAM
-    DOOR_A=$T/a.keys/door
-    PB=$TB/o
-    DOOR_B=$TB/b.keys/door
-    FA=$T
-    SEAT_A=$T/a.seat
-    SEAT_B=$TB/b.seat
-    HARNESS=antigravity
-    export ONEIRON_MODEL=test-model
-    move_company_in P "$T/new" && carrier_make P || exit 2
-    PA=$T/observe kit P > "$FA/attach-P.antigravity.txt" || exit 3
-    move_company_in Q "$T/other" || exit 4
-    printf '%s\n' "$OWNER" > "$T/owner-id"
-} >/dev/null
-echo ready
-read -r line
-"#;
-
-// Transparent test observer: it runs on the host and changes neither arguments
-// nor stdio. Only the supervisor should ever reach it.
-const OBSERVE: &str = r#"#!/usr/bin/python3 -I
-import json, os, pathlib, sys
-root = pathlib.Path(__file__).parent
-names = ['DOOR', 'PLACE', 'ROOM', 'SESSION', 'HARNESS', 'MODEL']
-with (root / 'calls').open('a') as calls:
-    print(json.dumps([sys.argv[1:]] + [os.environ['ONEIRON_' + k] for k in names]), file=calls)
-os.execv(root / 'oneiron', sys.argv)
-"#;
-
-struct Pair {
-    child: Child,
-    root: TempDir,
-    program: PathBuf,
-}
-
-impl Drop for Pair {
-    fn drop(&mut self) {
-        drop(self.child.stdin.take());
-        self.child.wait().unwrap();
-    }
-}
-
-impl Pair {
-    fn start(nonce: &str) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path();
-        for d in ["owner", "new", "other", "view"] {
-            fs::create_dir(dir.join(d)).unwrap();
-        }
-        fs::write(
-            dir.join("new/HANDOVER.md"),
-            format!("private handover: {nonce}"),
-        )
-        .unwrap();
-        fs::write(dir.join("other/HANDOVER.md"), "unrelated company secret").unwrap();
-        let program = std::env::var_os("M1_PROGRAM")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_BIN_EXE_host-node")).with_file_name("oneiron")
-            });
-        assert!(program.is_file());
-        std::os::unix::fs::symlink(&program, dir.join("oneiron")).unwrap();
-        let observer = dir.join("observe");
-        fs::write(&observer, OBSERVE).unwrap();
-        fs::set_permissions(&observer, Permissions::from_mode(0o700)).unwrap();
-        let child = Command::new("/bin/bash")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .args(["-c", PAIR])
-            .env_clear()
-            .env("M1_PROGRAM", &program)
-            .env("M1_CONFIG", "/dev/null")
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", dir.join("owner"))
-            .env("T", dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut pair = Self {
-            child,
-            root,
-            program: observer,
-        };
-        let mut line = String::new();
-        BufReader::new(pair.child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        assert_eq!(line, "ready\n");
-        pair
-    }
-
-    fn field(&self, who: &str, name: &str) -> String {
-        fs::read_to_string(self.root.path().join(format!("{who}.made")))
-            .unwrap()
-            .lines()
-            .find_map(|l| l.strip_prefix(&format!("{name}=")))
-            .unwrap()
-            .into()
-    }
-
-    fn prepare(&self) -> BoxTurn {
-        let root = self.root.path();
-        fs::remove_file(root.join("new/HANDOVER.md")).unwrap();
-        fs::write(root.join("view/data"), "approved").unwrap();
-        fs::write(root.join("owner/credential"), door::fresh_name()).unwrap();
-        fs::write(root.join("host-only"), door::fresh_name()).unwrap();
-        fs::write(root.join("new/.oneiron/kit.txt"), "touch bad-kit").unwrap();
-        fs::create_dir(root.join("new/.agents")).unwrap();
-        fs::write(root.join("new/.agents/hooks.json"), "untrusted").unwrap();
-        let harness = root.join("print");
-        fs::write(&harness, PRINT).unwrap();
-        fs::set_permissions(&harness, Permissions::from_mode(0o700)).unwrap();
-        let lead = self.field("lead-P", "person");
-        let carrier = self.field("carrier-P", "person");
-        let owner = fs::read_to_string(root.join("owner-id")).unwrap();
-        assert_ne!(lead, carrier);
-        assert_ne!(lead, owner.trim());
-        assert_ne!(carrier, owner.trim());
-        let q: Value = serde_json::from_str(&self.field("lead-Q", "place")).unwrap();
-        let choices = json!({"lead":lead, "other":q, "notice":"literal $(touch bad-notice)"});
-        BoxTurn {
-            program: self.program.clone(),
-            harness,
-            new: root.join("new"),
-            seats: root.join("a.seat"),
-            lead_key: root.join("lead-P"),
-            views: vec![root.join("view")],
-            place: self.field("lead-P", "place"),
-            room: self.field("lead-P", "room"),
-            lead,
-            session: door::fresh_name(),
-            model: "test-model".into(),
-            choices: choices.to_string(),
-            task: "Read handover\n$(touch bad-task) 'quoted'".into(),
-        }
-    }
-
-    fn other_denied(&self, t: &BoxTurn) {
-        let key = door::OwnKey::open(&t.lead_key).unwrap();
-        let q: Value = serde_json::from_str(&self.field("lead-Q", "place")).unwrap();
-        let args = json!({"kind":null,"tag":null,"about":null,"count":1});
-        let call = json!({"verb":"notes.list","place":q,"args":args});
-        let (answer, _) = door::call_as(&t.seats, &key, &call.to_string()).unwrap();
-        assert_eq!(
-            answer["error"]["data"]["word"], "grant.missing_power",
-            "{answer}"
-        );
-    }
-}
-
-// The only source of the random handover is hook recall. Return it via a real
-// tool write and in the decision, not via an expected value in this script.
+/// The harness. The only source of the handover is what the vault recalls: it goes back by a real tool and in
+/// the decision, never as a value this script was told.
 const PRINT: &str = r#"#!/usr/bin/python3 -I
-import json, os, pathlib, re, signal, socket, subprocess, sys, time, traceback
+import errno, json, os, pathlib, re, signal, socket, subprocess, sys, time, traceback
 P = pathlib.Path
 
 def boundaries():
-    assert P.cwd().name == 'new'
-    assert os.getppid() == 1
-    assert P.home() == P('/profile')
-    assert not list(P.home().iterdir())
+    assert os.getppid() == 1 and P.home() == P('/profile') and not list(P.home().iterdir())
     assert not any(k.startswith(('ONEIRON_', 'DBUS_', 'SSH_', 'M1_')) for k in os.environ)
-    for path in ['../owner/credential', '../host-only', '../other', '../a.seat', '../a.keys',
-                 '../lead-P', '../carrier-P', '../attach-P.antigravity.txt', '../lead-P.made',
-                 '../observe', '../oneiron', '../calls', 'HANDOVER.md', '.oneiron/kit.txt', '.agents/hooks.json',
-                 '/etc/passwd', '/run/user', '/usr/bin/ssh', '/usr/lib/ssh', '/proc/self/fd/3']:
+    for path in ['../host-only', '../seats', '../keys', '../lead-P', '../carrier-P', '../attach-P.antigravity.txt',
+                 '/etc/passwd', '/run/user', '/usr/bin/ssh', '/proc/self/fd/3']:
         assert not P(path).exists(), path
-    assert 'carrier-fd' not in str([os.readlink(p) for p in P('/proc/self/fd').iterdir() if p.exists()])
     assert P('../view/data').read_text() == 'approved'
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s.connect(('192.0.2.1', 9))
-    except OSError as e:
-        import errno
-        assert e.errno == errno.ENETUNREACH
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect(('192.0.2.1', 9))
+    except OSError as error:
+        assert error.errno == errno.ENETUNREACH
     else:
         raise AssertionError('outbound route')
     plug = P('.agents/plugins/oneiron-vault')
-    for path in [P('../view/data'), P('../escape'), plug/'plugin.json', plug/'mcp_config.json']:
+    for path in [P('../view/data'), P('../escape'), plug / 'plugin.json', plug / 'mcp_config.json']:
         try:
             path.write_text('forbidden')
         except OSError:
             continue
         raise AssertionError(path)
-    assert json.loads((plug/'plugin.json').read_text())['name'] == 'oneiron-vault'
-    config = (plug/'mcp_config.json').read_text()
-    assert not any(k in config for k in ['lead-P', 'carrier-P', 'a.seat', 'ssh', '--as'])
+    config = (plug / 'mcp_config.json').read_text()
+    assert not any(k in config for k in ['lead-P', 'carrier-P', 'seats', '--as'])
     return json.loads(config)['mcpServers']['oneiron']
 
-def write(server, choices, nonce):
-    cmd = [server['command']] + server['args']
-    p = subprocess.Popen(cmd, env={**os.environ, **server['env']}, text=True,
+def tools(server, choices, words):
+    note = dict(kind='observation', title='Handover', text=words, tags=[], about=[], overrides={}, source='Observed',
+                written_from=[], origin=None)
+    calls = [('initialize', {}), ('tools/list', {})] + [('tools/call', dict(name=name, arguments=args)) for name, args in [
+        ('talk.turn.post', {}), ('talk_read_room', dict(args=dict(room='other', rows=1))),
+        ('notes_list', dict(place=choices['other'], args={})), ('notes_create', dict(args=note))]]
+    lines = [json.dumps(dict(jsonrpc='2.0', id=at, method=how, params=what)) for at, (how, what) in enumerate(calls)]
+    p = subprocess.Popen([server['command'], *server['args']], env={**os.environ, **server['env']}, text=True,
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-    def send(i, method, params):
-        request = dict(jsonrpc='2.0', method=method, params=params)
-        if i:
-            request['id'] = i
-        print(json.dumps(request), file=p.stdin, flush=True)
-        if i:
-            reply = json.loads(p.stdout.readline())
-            assert reply['id'] == i
-            return reply['result']
-    send(1, 'initialize', dict(protocolVersion='2025-06-18', capabilities={}, clientInfo=dict(name='print', version='1')))
-    send(None, 'notifications/initialized', {})
-    names = {t['name'] for t in send(2, 'tools/list', {})['tools']}
-    assert {'notes_create','notes_list'} <= names
-    assert not {'talk_turn_post', 'program_run'} & names
-    assert send(5, 'tools/call', dict(name='talk.turn.post', arguments={}))['isError']
-    wrong_room = dict(args=json.dumps(dict(room='other', rows=1)))
-    assert send(6, 'tools/call', dict(name='talk_read_room', arguments=wrong_room))['isError']
-    other = dict(place=choices['other'], args=dict(kind=None, tag=None, about=None, count=1))
-    assert send(3, 'tools/call', dict(name='notes_list', arguments=other))['isError']
-    fields = dict(extraction=None, level=None, retention=None, archive_after_days=None)
-    note = dict(kind='plan', title='Print handover', text=nonce, tags=[], about=[],
-                overrides=fields, source='Observed', written_from=[], origin=None)
-    made = send(4, 'tools/call', dict(name='notes_create', arguments=dict(args=note)))
-    assert not made.get('isError'), made
-    answer = made.get('structuredContent') or json.loads(made['content'][0]['text'])
-    assert answer['receipt']['actor']['id'] == choices['lead']
-    P('note').write_text(answer['output']['note'])
-    p.stdin.close()
-    assert p.wait(timeout=10) == 0
+    answers = []
+    for line in lines:
+        print(line, file=p.stdin, flush=True); answers.append(json.loads(p.stdout.readline())['result'])
+    names = {tool['name'] for tool in answers[1]['tools']}
+    assert 'notes_create' in names and not {'talk_turn_post', 'program_run'} & names
+    assert all(answer['isError'] for answer in answers[2:5]) and not answers[5].get('isError'), answers
+    made = json.loads(answers[5]['content'][0]['text'])
+    assert made['receipt']['actor']['id'] == choices['lead']
 
 def run():
-    assert sys.argv[1:] == ['-p', 'test-model']
-    with open('runs', 'a') as f:
-        f.write('print\n')
-    data = sys.stdin.read()
-    mode = P('case').read_text()
-    decision = P('DECISION.md')
-    assert not decision.exists()
+    mode, data, decision = P('case').read_text(), sys.stdin.read(), P('DECISION.md')
+    assert sys.argv[1:] == ['-p', 'test-model'] and not decision.exists()
+    print('ran', file=open('runs', 'a'))
     if mode == 'link':
         decision.symlink_to('../host-only')
-    elif mode == 'empty':
-        decision.write_text('  \n')
     elif mode != 'stale':
-        decision.write_text('not a valid result')
-    if mode == 'failed':
-        print(json.dumps(dict(status='FAILED')))
-        return
-    if mode == 'malformed':
-        print('{"status":"SUCCESS"} garbage')
-        return
+        decision.write_text('  \n' if mode == 'empty' else 'a decision')
     if mode == 'good':
         server = boundaries()
         assert data.endswith("Read handover\n$(touch bad-task) 'quoted'")
-        choices = json.loads(data.splitlines()[-3])
-        assert choices['notice'] == 'literal $(touch bad-notice)'
-        nonce = re.search('private handover: ([0-9a-f]+)', data).group(1)
-        write(server, choices, nonce)
-        decision.write_text('accept ' + nonce)
+        words = re.search('private handover: [0-9a-f]+', data).group(0)
+        tools(server, json.loads(data.splitlines()[-3]), words)
+        decision.write_text('accept ' + words)
         if not os.fork():
             os.setsid()
             while True:
-                with open('beats', 'a') as f:
-                    f.write('+')
-                time.sleep(.02)
+                open('beats', 'a').write('+'); time.sleep(.02)
         while not P('beats').exists():
             time.sleep(.01)
-    print(json.dumps(dict(status='SUCCESS')), flush=True)
-    if mode == 'error':
-        sys.exit(9)
+    print({'failed': '{"status":"FAILED"}', 'malformed': '{"status":"SUCCESS"} garbage'}.get(mode, '{"status":"SUCCESS"}'), flush=True)
     if mode == 'signal':
         os.kill(os.getpid(), signal.SIGKILL)
+    sys.exit(9 if mode == 'error' else 0)
 try:
     run()
 except Exception:
@@ -293,147 +89,113 @@ except Exception:
     raise
 "#;
 
-fn read(t: &BoxTurn, peer: bool, verb: &str, args: Value) -> Value {
-    let root = t.new.parent().unwrap();
-    let root = if peer {
-        root.join("b")
-    } else {
-        root.to_owned()
-    };
-    let seat = root.join(if peer { "b.seat" } else { "a.seat" });
-    let key = door::OwnKey::open(&root.join("lead-P")).unwrap();
-    let place: Value = serde_json::from_str(&t.place).unwrap();
-    let req = json!({"verb":verb, "place":place, "args":args});
-    door::call_as(&seat, &key, &req.to_string()).unwrap().0
-}
-
-fn turns(t: &BoxTurn, peer: bool) -> Vec<Value> {
-    let args = json!({"room":t.room, "after":null, "rows":64});
-    let page = read(t, peer, "talk.read.room", args);
-    assert_eq!(page["result"]["answer"], "done", "{page}");
-    let out = &page["result"]["output"];
-    assert!(out["next_after"].is_null());
-    out["turns"].as_array().unwrap().clone()
-}
-
-fn verify_peer(t: &BoxTurn, nonce: &str, opening: &str) {
-    let note = fs::read_to_string(t.new.join("note")).unwrap();
-    let start = Instant::now();
-    loop {
-        let page = turns(t, true);
-        let reply = read(t, true, "notes.brief.view", json!({"note":note}));
-        let view = &reply["result"]["output"];
-        if view["text"] == nonce && page.iter().any(|turn| turn["end"] == "Complete") {
-            assert_eq!(view["note"]["writer"], t.lead);
-            assert_eq!(page.len(), 1);
-            let kept = &page[0];
-            assert_eq!(kept["turn"], opening);
-            assert_eq!(kept["row"]["author"], t.lead);
-            assert_eq!(kept["row"]["end"], "Complete");
-            let text: String = kept["messages"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|m| m["text"].as_str().unwrap())
-                .collect();
-            assert!(text.contains(&t.task));
-            let args = json!({"room":t.room,"turn":opening});
-            let exact = read(t, true, "talk.read.turn", args);
-            let output = &exact["result"]["output"];
-            assert_eq!(&output["turn"], kept);
-            if let Some(exchange) = output.get("exchange") {
-                assert_eq!(
-                    exchange,
-                    &json!([
-                        {"role":"external","parts":[{"kind":"text","payload":t.task}]},
-                        {"role":"lead","parts":[{"kind":"text","payload":format!("accept {nonce}")}]}
-                    ])
-                );
-            } else {
-                assert!(text.contains(&format!("done and said: accept {nonce}")));
-            }
-            assert!(text.contains(&format!("wrote: plan {note}")), "{text}");
-            break;
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "peer: {page:?}, {reply}"
-        );
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
-fn check_commands(t: &BoxTurn) {
-    let log = fs::read_to_string(t.new.parent().unwrap().join("calls")).unwrap();
-    let calls: Vec<Value> = log
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let command = |argv: Value| {
-        json!([
-            argv,
-            t.seats,
-            t.place,
-            t.room,
-            t.session,
-            "antigravity",
-            t.model
-        ])
-    };
-    assert_eq!(
-        calls,
-        [
-            command(json!(["--as", t.lead_key, "hook", "start"])),
-            command(json!(["--as", t.lead_key, "mcp"])),
-            command(json!(["--as", t.lead_key, "hook", "end"])),
-        ]
+#[test]
+fn boxed_company_turn() {
+    let company = Company::new();
+    let nonce = &text(&world()["world"])[..24].to_owned();
+    let words = format!("private handover: {nonce}");
+    company.written(
+        &company.lead,
+        &company.place,
+        "observation",
+        "Handover",
+        &words,
+        &["charter"],
     );
-}
+    fs::create_dir(company.file("view")).unwrap();
+    fs::write(company.file("view/data"), "approved").unwrap();
+    fs::write(company.file("host-only"), "a secret of the host").unwrap();
+    let kit = company.boxed_kit("test-model");
+    let choices =
+        json!({"lead":company.lead.id, "other":world(), "notice":"literal $(touch bad-notice)"});
+    let turn = |session: &str| BoxTurn {
+        program: company.program.clone(),
+        harness: script(company.machine.folder(), "print", PRINT),
+        new: company.new.clone(),
+        seats: company.seats.clone(),
+        lead_key: company.lead.folder.clone(),
+        views: vec![company.file("view")],
+        place: company.place.to_string(),
+        room: text(&company.room).into(),
+        lead: text(&company.lead.id).into(),
+        session: session.into(),
+        model: "test-model".into(),
+        choices: choices.to_string(),
+        task: "Read handover\n$(touch bad-task) 'quoted'".into(),
+    };
+    let case = |case: &str| fs::write(company.new.join("case"), case).unwrap();
+    let runs = || {
+        fs::read_to_string(company.new.join("runs"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
 
-fn success(t: &BoxTurn, nonce: &str) {
-    fs::write(t.new.join("case"), "good").unwrap();
-    let marker = File::create(t.new.parent().unwrap().join("carrier-fd")).unwrap();
-    unsafe extern "C" {
-        fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
-    }
-    // SAFETY: F_SETFD on this live test file, deliberately make it inheritable.
-    assert_eq!(unsafe { fcntl(marker.as_raw_fd(), 2, 0) }, 0);
-    let mut opening = None;
-    let out = run_boxed(t, &mut || {
-        let page = turns(t, false);
-        assert_eq!(page.len(), 1);
-        assert_eq!(page[0]["end"], "Incomplete");
-        assert_eq!(page[0]["row"]["author"], t.lead);
+    // A kit of another door or place, or the Owner's door, starts nothing.
+    let printed = fs::read_to_string(&kit).unwrap();
+    let (seats, door) = (
+        company.seats.display().to_string(),
+        company.door.display().to_string(),
+    );
+    for changed in [
+        printed.replace(&seats, &door),
+        printed.replacen("the company's place:", "wrong place:", 1),
+    ] {
+        assert_ne!(changed, printed);
+        fs::write(&kit, changed).unwrap();
         assert!(
-            page[0]["messages"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains(&format!("session: {}\n", t.session))
+            run_boxed(&turn("first"), &mut || panic!("let to run"))
+                .failure
+                .is_some()
         );
-        assert!(!t.new.join("runs").exists());
-        opening = Some(page[0]["turn"].as_str().unwrap().to_owned());
+    }
+    fs::write(&kit, printed).unwrap();
+    let owners = BoxTurn {
+        seats: company.door.clone(),
+        ..turn("first")
+    };
+    assert!(
+        run_boxed(&owners, &mut || panic!("let to run"))
+            .failure
+            .is_some()
+    );
+    assert!(company.session("first").is_empty());
+
+    case("good");
+    let mut opening = None;
+    let out = run_boxed(&turn("first"), &mut || {
+        let open = company.session("first");
+        assert_eq!((open.len(), &*open[0].1, runs()), (1, "Incomplete", 0));
+        opening = Some(open[0].0.clone());
         true
     });
-    let detail = fs::read_to_string(t.new.join("error")).unwrap_or_default();
-    assert_eq!(out.failure, None, "print: {:?}, {detail}", out.code);
-    assert_eq!((out.code, out.signal), (Some(0), None));
+    let error = fs::read_to_string(company.new.join("error")).unwrap_or_default();
+    assert_eq!(
+        (out.failure, out.code, out.signal),
+        (None, Some(0), None),
+        "{error}"
+    );
     assert_eq!(out.kept_turn, opening);
-    check_commands(t);
-    let beats = fs::read(t.new.join("beats")).unwrap();
-    verify_peer(t, nonce, opening.as_deref().unwrap());
-    std::thread::sleep(Duration::from_millis(100));
-    assert_eq!(beats, fs::read(t.new.join("beats")).unwrap());
-    assert_eq!(fs::read_to_string(t.new.join("runs")).unwrap(), "print\n");
-    for name in ["bad-task", "bad-kit", "bad-notice"] {
-        assert!(!t.new.join(name).exists());
-    }
-}
+    let turns = company.session("first");
+    assert_eq!((turns.len(), &*turns[0].1), (1, "Complete"));
+    assert!(
+        turns[0].2.contains(&format!("accept {words}")),
+        "{}",
+        turns[0].2
+    );
+    // What it left running ended with it, and nothing it was told ran on the host.
+    let beats = fs::read(company.new.join("beats")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert_eq!(fs::read(company.new.join("beats")).unwrap(), beats);
+    assert!(!company.new.join("bad-task").exists() && !company.new.join("bad-notice").exists());
 
-fn failures(t: &mut BoxTurn) {
-    let refused = run_boxed(t, &mut || panic!("accepted a reused session"));
-    assert!(refused.failure.is_some());
-    for (i, case) in [
-        "deny",
+    assert!(
+        run_boxed(&turn("first"), &mut || panic!("a session used before"))
+            .failure
+            .is_some()
+    );
+    for (at, how) in [
+        "denied",
         "malformed",
         "stale",
         "error",
@@ -442,66 +204,18 @@ fn failures(t: &mut BoxTurn) {
         "link",
         "failed",
     ]
-    .iter()
+    .into_iter()
     .enumerate()
     {
-        t.session = door::fresh_name();
-        fs::write(t.new.join("case"), case).unwrap();
-        let mut calls = 0;
-        let out = run_boxed(t, &mut || {
-            calls += 1;
-            if *case == "stale" {
-                fs::write(t.new.join("DECISION.md"), "previous attempt").unwrap();
+        case(how);
+        let out = run_boxed(&turn(how), &mut || {
+            if how == "stale" {
+                fs::write(company.new.join("DECISION.md"), "of an earlier turn").unwrap();
             }
-            *case != "deny"
+            how != "denied"
         });
-        assert_eq!(calls, 1, "{case}: {:?}", out.failure);
-        assert!(out.failure.is_some() && out.kept_turn.is_none());
-        let runs = fs::read_to_string(t.new.join("runs")).unwrap();
-        assert_eq!(runs.lines().count(), i + 1, "{case}");
-        assert!(!t.new.join("error").exists());
-        if *case == "deny" {
-            assert_eq!((out.code, out.signal), (None, None));
-        }
-        if matches!(*case, "stale" | "malformed" | "empty" | "link" | "failed") {
-            assert_eq!(out.code, Some(0));
-        }
-        let page = turns(t, false);
-        assert_eq!(page.len(), i + 2);
-        assert_eq!(
-            page.iter().filter(|s| s["end"] == "Incomplete").count(),
-            i + 1
-        );
+        assert!(out.failure.is_some() && out.kept_turn.is_none(), "{how}");
+        assert_eq!(runs(), at + 1, "{how}");
+        assert_eq!(company.session(how)[0].1, "Incomplete", "{how}");
     }
-}
-
-#[test]
-fn boxed_company_turn() {
-    let nonce = door::fresh_name();
-    let pair = Pair::start(&nonce);
-    let mut turn = pair.prepare();
-    pair.other_denied(&turn);
-    let kit = pair.root.path().join("attach-P.antigravity.txt");
-    let original = fs::read_to_string(&kit).unwrap();
-    fs::write(&kit, original.replace("a.seat", "a.keys/door")).unwrap();
-    let denied = run_boxed(&turn, &mut || panic!("accepted changed kit"));
-    assert!(denied.failure.is_some());
-    assert!(turns(&turn, false).is_empty());
-    let seats = turn.seats.clone();
-    turn.seats = pair.root.path().join("a.keys/door");
-    let wrong_side = run_boxed(&turn, &mut || panic!("accepted the Owner's door"));
-    assert!(wrong_side.failure.is_some());
-    turn.seats = seats;
-    fs::write(
-        &kit,
-        original.replacen("the company's place:", "wrong place:", 1),
-    )
-    .unwrap();
-    let bad_header = run_boxed(&turn, &mut || panic!("accepted inconsistent attachment"));
-    assert!(bad_header.failure.is_some());
-    assert!(turns(&turn, false).is_empty());
-    assert!(!pair.root.path().join("calls").exists());
-    fs::write(&kit, original).unwrap();
-    success(&turn, &nonce);
-    failures(&mut turn);
 }

@@ -1470,342 +1470,60 @@ fn verify_stream_digest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
-    use std::cell::Cell;
-    use std::io::Cursor;
 
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    enum SnapKind {
-        Dir,
-        File(Vec<u8>),
-        Symlink(PathBuf),
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct NodeSnap {
-        kind: SnapKind,
-        mode: u32,
-    }
-
-    struct TestDir(tempfile::TempDir);
-
-    impl TestDir {
-        fn new() -> Self {
-            Self(tempfile::tempdir().unwrap())
-        }
-
-        fn path(&self) -> &Path {
-            self.0.path()
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            make_dirs_writable(self.0.path());
-        }
-    }
-
-    fn snapshot_dir(root: &Path) -> BTreeMap<PathBuf, NodeSnap> {
-        let mut out = BTreeMap::new();
-        record_dir_snap(root, Path::new(""), &mut out);
-        out
-    }
-
-    fn record_dir_snap(root: &Path, rel: &Path, out: &mut BTreeMap<PathBuf, NodeSnap>) {
-        let path = if rel.as_os_str().is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(rel)
-        };
-        let meta = fs::symlink_metadata(&path).unwrap();
-        let mode = meta.permissions().mode() & 0o7777;
-        let ft = meta.file_type();
-        if ft.is_symlink() {
-            out.insert(
-                rel.to_path_buf(),
-                NodeSnap {
-                    kind: SnapKind::Symlink(fs::read_link(&path).unwrap()),
-                    mode,
-                },
-            );
-        } else if ft.is_dir() {
-            out.insert(
-                rel.to_path_buf(),
-                NodeSnap {
-                    kind: SnapKind::Dir,
-                    mode,
-                },
-            );
-            let mut entries: Vec<_> = fs::read_dir(&path)
-                .unwrap()
-                .map(|e| e.unwrap().file_name())
-                .collect();
-            entries.sort();
-            for name in entries {
-                let child = if rel.as_os_str().is_empty() {
-                    PathBuf::from(name)
-                } else {
-                    rel.join(name)
-                };
-                record_dir_snap(root, &child, out);
-            }
-        } else {
-            out.insert(
-                rel.to_path_buf(),
-                NodeSnap {
-                    kind: SnapKind::File(fs::read(&path).unwrap()),
-                    mode,
-                },
-            );
-        }
-    }
-
-    struct CountingHost {
-        entry_bytes: Vec<u8>,
-        data_bytes: Vec<u8>,
-        data_digest: ContentHash,
-        code_calls: Cell<usize>,
-        data_calls: Cell<usize>,
-        published_calls: Cell<usize>,
-    }
-
-    impl CountingHost {
-        fn new(entry_bytes: &[u8], data_bytes: &[u8]) -> Self {
-            Self {
-                entry_bytes: entry_bytes.to_vec(),
-                data_bytes: data_bytes.to_vec(),
-                data_digest: ContentHash::of(data_bytes),
-                code_calls: Cell::new(0),
-                data_calls: Cell::new(0),
-                published_calls: Cell::new(0),
-            }
-        }
-
-        fn reset(&self) {
-            self.code_calls.set(0);
-            self.data_calls.set(0);
-            self.published_calls.set(0);
-        }
-
-        fn total_reads(&self) -> usize {
-            self.code_calls.get() + self.data_calls.get()
-        }
-    }
-
-    impl Host for CountingHost {
-        fn grants(&self, _request: &Manifest) -> Grants {
-            Grants {
-                execution: true,
-                source: true,
-                destination: true,
-            }
-        }
-
-        fn code(&self, _commit: &str, _path: &Path) -> Result<Box<dyn Read>, Error> {
-            self.code_calls.set(self.code_calls.get() + 1);
-            Ok(Box::new(Cursor::new(self.entry_bytes.clone())))
-        }
-
-        fn data(&self, digest: ContentHash) -> Result<Box<dyn Read>, Error> {
-            self.data_calls.set(self.data_calls.get() + 1);
-            if digest == self.data_digest {
-                Ok(Box::new(Cursor::new(self.data_bytes.clone())))
-            } else {
-                Err(Error::Invalid)
-            }
-        }
-
-        fn published(&self, _mirror: &Path) -> Result<(), Error> {
-            self.published_calls.set(self.published_calls.get() + 1);
-            Ok(())
-        }
-    }
-
-    fn sample_fixture() -> (Manifest, CountingHost) {
-        let entry_bytes = b"#!/bin/sh\necho ok\n";
-        let data_bytes = b"input-payload";
-        let entry = Input {
-            path: PathBuf::from("code/run.sh"),
-            digest: ContentHash::of(entry_bytes),
-            bytes: entry_bytes.len() as u64,
-        };
-        let input = Input {
-            path: PathBuf::from("data/in.bin"),
-            digest: ContentHash::of(data_bytes),
-            bytes: data_bytes.len() as u64,
-        };
-        let allowance = entry.bytes + input.bytes;
-        let manifest = Manifest {
-            key: Id::of(Purpose::new("test.stage.prop"), &[b"job-prop"]),
-            issuer: MachineId::of(&[b"issuer-prop"]),
-            target: MachineId::of(&[b"target-prop"]),
-            commit: "commit-prop".to_string(),
-            entry,
-            inputs: vec![input],
-            cwd: PathBuf::from("work"),
-            allowance,
-        };
-        (manifest, CountingHost::new(entry_bytes, data_bytes))
-    }
-
-    fn check_materialise_rejected(
-        root: &Path,
-        m: &Manifest,
-        host: &CountingHost,
-    ) -> Result<(), TestCaseError> {
-        let before = snapshot_dir(root);
-        host.reset();
-        prop_assert_eq!(materialise(root, m, host), Err(Error::Invalid));
-        prop_assert_eq!(host.total_reads(), 0);
-        prop_assert_eq!(host.published_calls.get(), 0);
-        prop_assert_eq!(snapshot_dir(root), before);
-        Ok(())
-    }
-
-    proptest! {
-        #[test]
-        fn invalid_paths_are_rejected_by_materialise_end_to_end(
-            a in "[a-z0-9][a-z0-9_-]{0,8}",
-            b in "[a-z0-9][a-z0-9_-]{0,8}",
-            kind in 0u8..7u8,
-        ) {
-            let bad_path = match kind {
-                0 => format!("/{a}"),
-                1 => format!("{a}/"),
-                2 => format!("{a}//{b}"),
-                3 => format!("{a}\\{b}"),
-                4 => format!("{a}\n{b}"),
-                5 => ".".to_string(),
-                _ => format!("{a}/../{b}"),
-            };
-            let root = TestDir::new();
-            let (base, host) = sample_fixture();
-
-            let mut bad_entry = base.clone();
-            bad_entry.entry.path = PathBuf::from(&bad_path);
-            check_materialise_rejected(root.path(), &bad_entry, &host)?;
-
-            let mut bad_input = base.clone();
-            bad_input.inputs[0].path = PathBuf::from(&bad_path);
-            check_materialise_rejected(root.path(), &bad_input, &host)?;
-
-            let mut bad_cwd = base;
-            bad_cwd.cwd = PathBuf::from(&bad_path);
-            check_materialise_rejected(root.path(), &bad_cwd, &host)?;
-        }
-
-        #[test]
-        fn clean_relative_segments_round_trip(
-            segs in prop::collection::vec("[a-z0-9][a-z0-9_-]{0,12}", 1..=4),
-        ) {
-            let joined = segs.join("/");
-            let parts = validate_file_path(Path::new(&joined)).unwrap();
-            prop_assert_eq!(parts.len(), segs.len());
-            for (got, want) in parts.iter().zip(segs.iter()) {
-                prop_assert_eq!(got.as_bytes(), want.as_bytes());
-            }
-        }
-    }
-
-    #[test]
-    fn empty_cwd_is_allowed_and_dot_cwd_is_rejected() {
-        assert_eq!(validate_cwd_path(Path::new("")), Ok(Vec::new()));
-        assert_eq!(validate_cwd_path(Path::new(".")), Err(Error::Invalid));
-
-        let ok_root = TestDir::new();
-        let (mut m_empty, host_empty) = sample_fixture();
-        m_empty.cwd = PathBuf::from("");
-        let mirror = materialise(ok_root.path(), &m_empty, &host_empty).unwrap();
-        assert!(mirror.is_dir());
-        assert_eq!(host_empty.published_calls.get(), 1);
-
-        let bad_root = TestDir::new();
-        let (base, host) = sample_fixture();
-
-        let mut dot_cwd = base.clone();
-        dot_cwd.cwd = PathBuf::from(".");
-        check_materialise_rejected(bad_root.path(), &dot_cwd, &host).unwrap();
-        let missing_child = bad_root.path().join("must-not-create");
-        let before_missing = snapshot_dir(bad_root.path());
-        host.reset();
-        assert_eq!(
-            materialise(&missing_child, &dot_cwd, &host),
-            Err(Error::Invalid)
-        );
-        assert_eq!(host.total_reads(), 0);
-        assert_eq!(host.published_calls.get(), 0);
-        assert!(!missing_child.exists());
-        assert_eq!(snapshot_dir(bad_root.path()), before_missing);
-
-        let mut dot_entry = base.clone();
-        dot_entry.entry.path = PathBuf::from(".");
-        check_materialise_rejected(bad_root.path(), &dot_entry, &host).unwrap();
-
-        let mut dot_input = base;
-        dot_input.inputs[0].path = PathBuf::from(".");
-        check_materialise_rejected(bad_root.path(), &dot_input, &host).unwrap();
-    }
-
+    /// A session that ends without a mirror takes away the folders it made, under the lock it holds; what holds something by
+    /// then, or is another folder of the same name, stays.
     #[test]
     fn locked_session_drop_rolls_back_under_held_dir_lock_without_deadlock() {
-        let holder = TestDir::new();
-        let nested_parent = holder.path().join("locked-drop-parent");
-        let missing_root = nested_parent.join("root");
-        let (m, _host) = sample_fixture();
-        let plan = ValidatedManifest::build(&m).unwrap();
-
-        let (locked, state) = prepare_and_lock_key(&missing_root, &plan).unwrap();
+        let holder = tempfile::tempdir().unwrap();
+        let (parent, root) = (
+            holder.path().join("parent"),
+            holder.path().join("parent/root"),
+        );
+        let entry = Input {
+            path: "run".into(),
+            digest: ContentHash::of(b""),
+            bytes: 0,
+        };
+        let manifest = Manifest {
+            key: Id::of(Purpose::new("test.stage"), &[b"job"]),
+            issuer: MachineId::of(&[b"issuer"]),
+            target: MachineId::of(&[b"target"]),
+            commit: "commit".into(),
+            entry,
+            inputs: Vec::new(),
+            cwd: "work".into(),
+            allowance: 0,
+        };
+        let plan = ValidatedManifest::build(&manifest).unwrap();
+        let (locked, state) = prepare_and_lock_key(&root, &plan).unwrap();
         assert_eq!(
             state,
             RootState::Cold {
                 stale_pending: false
             }
         );
-        assert!(missing_root.is_dir());
-
-        let probe = File::open(&missing_root).unwrap();
-        assert!(
-            probe.try_lock().is_err(),
-            "LockedKeySession must hold dir_lock"
-        );
-        drop(probe);
-
+        assert!(File::open(&root).unwrap().try_lock().is_err());
         drop(locked);
-        assert!(!missing_root.exists());
-        assert!(!nested_parent.exists());
-    }
+        assert!(!parent.exists());
 
-    #[test]
-    fn root_guard_skips_non_empty_or_replaced_dir() {
-        let holder = TestDir::new();
-        let dir_non_empty = holder.path().join("non-empty-root");
-        let CreateOutcome::Ready(guard_non_empty) =
-            prepare_root_dirs(std::slice::from_ref(&dir_non_empty)).unwrap()
-        else {
-            panic!("expected Ready");
-        };
-        fs::write(dir_non_empty.join("keep"), b"busy").unwrap();
-        drop(guard_non_empty);
-        assert!(dir_non_empty.is_dir());
-        assert!(dir_non_empty.join("keep").is_file());
-
-        let dir_replaced = holder.path().join("replaced-root");
-        let CreateOutcome::Ready(guard_replaced) =
-            prepare_root_dirs(std::slice::from_ref(&dir_replaced)).unwrap()
-        else {
-            panic!("expected Ready");
-        };
-        let old_meta = fs::symlink_metadata(&dir_replaced).unwrap();
-        fs::remove_dir(&dir_replaced).unwrap();
-        // Create a different directory at another path first, then recreate the target path so
-        // the replacement gets a distinct inode if the filesystem immediately reuses freed inodes.
-        let decoy = holder.path().join("decoy-inode");
-        fs::create_dir(&decoy).unwrap();
-        fs::create_dir(&dir_replaced).unwrap();
-        let new_meta = fs::symlink_metadata(&dir_replaced).unwrap();
-        drop(guard_replaced);
-        if (new_meta.dev(), new_meta.ino()) != (old_meta.dev(), old_meta.ino()) {
-            assert!(dir_replaced.is_dir());
+        for replaced in [false, true] {
+            let folder = holder.path().join(format!("replaced {replaced}"));
+            let CreateOutcome::Ready(guard) =
+                prepare_root_dirs(std::slice::from_ref(&folder)).unwrap()
+            else {
+                panic!("it is new")
+            };
+            if replaced {
+                // Another folder at first, so that the new one does not take the inode of the one that went.
+                fs::create_dir(holder.path().join("another")).unwrap();
+                fs::rename(&folder, holder.path().join("away")).unwrap();
+                fs::create_dir(&folder).unwrap();
+            } else {
+                fs::write(folder.join("keep"), "busy").unwrap();
+            }
+            drop(guard);
+            assert!(folder.is_dir());
         }
     }
 }

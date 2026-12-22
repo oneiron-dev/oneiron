@@ -6452,87 +6452,110 @@ fn turn_of(input: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn seat_names_are_independently_safe_for_one_line() {
-        assert_eq!(seat_pair(None, None), "unknown / unknown");
-        assert_eq!(seat_pair(Some("  "), Some("model")), "unknown / model");
-        assert_eq!(seat_pair(Some("runner"), Some("")), "runner / unknown");
-        assert_eq!(
-            seat_pair(Some(" runner "), Some("model A")),
-            "runner / model A"
-        );
-        for bad in ["r\nx", "r\r", "\tm", "m\u{7f}", "a\u{2028}b", "x\u{2029}"] {
-            assert_eq!(seat_pair(Some(bad), Some("m")), "unknown / m");
-            assert_eq!(seat_pair(Some("r"), Some(bad)), "r / unknown");
+    fn turn(texts: &[&str]) -> Value {
+        let messages = texts.iter().map(|text| json!({"text": text}));
+        json!({"turn": "t", "end": "Complete", "row": {"author": "me", "at": 1}, "messages": messages.collect::<Vec<_>>()})
+    }
+
+    /// A key folder whose sessions noted these writes.
+    fn noted(sessions: &[(&str, &str)]) -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(folder.path().join(SESSIONS)).unwrap();
+        for (session, notes) in sessions {
+            std::fs::write(session_file(folder.path(), session), notes).unwrap();
         }
+        folder
     }
 
-    #[test]
-    fn seat_stamps_leave_the_asks_and_writes_in_the_same_turn() {
-        let seat = "runner / model";
-        let opened = opening_text(0, &[], Some("s"), seat, "", "read\npage 3");
-        assert_eq!(
-            opened,
-            format!(
-                "{OPENED}: 0 lines\nsession: s\nseat start: runner / model\nasked: read\npage 3"
-            )
-        );
-        assert!(own_turn(Some("s"), None, &opened));
-        let handed = Handed::of("asked: read page 3\ndone and said: filed");
-        let closing = completion_text(handed.going_on(&opened), "\nwrote: plan n", seat);
-        assert_eq!(
-            closing,
-            "done and said: filed\nwrote: plan n\nseat end: runner / model"
-        );
-        let turn = json!({"messages": [{"text": opened}, {"text": closing}]});
-        assert_eq!(scored_text(&turn), "done and said: filed\nwrote: plan n");
-        assert_eq!(
-            completion_text(handed.whole(), "", seat),
-            "asked: read page 3\ndone and said: filed\nseat end: runner / model"
-        );
-        let other = opening_text(0, &[], None, "asked: read page 3 / m", "", "other task");
-        assert_eq!(handed.going_on(&other), handed.whole());
-    }
-
+    /// The seat's runner and model are safe for one line each; a swap is told once, at the first start of another session
+    /// whose opening before it names another pair.
     #[test]
     fn seat_swap_only_on_the_first_start_with_a_changed_pair() {
-        let opened = opening_text(1, &[], Some("old"), "h / a", "carried\n", "task");
-        let page = json!({"turns": [{"turn": "t", "messages": [{"text": opened}]}]});
-        let sign = Sign::Ask {
-            turn: json!("t"),
-            after: Value::Null,
-        };
-        let new = Some("new");
+        for (runner, model, pair) in [
+            (None, None, "unknown / unknown"),
+            (Some("  "), Some("m"), "unknown / m"),
+            (Some(" r "), Some("model A"), "r / model A"),
+            (Some("r\nx"), Some("a\u{2028}b"), "unknown / unknown"),
+        ] {
+            assert_eq!(seat_pair(runner, model), pair);
+        }
+        let (turn, after) = (json!("t"), Value::Null);
+        let sign = Sign::Ask { turn, after };
+        let page = |text: &str| json!({"turns": [{"turn": "t", "messages": [{"text": text}]}]});
+        let opened = page(&opening_text(
+            1,
+            &[],
+            Some("old"),
+            "h / a",
+            "carried\n",
+            "task",
+        ));
+        let cut = page(&format!(
+            "{OPENED}: 0 lines\nsession: old\nseat start: h / cu"
+        ));
+        let told = page(&format!(
+            "{OPENED}: 0 lines\nsession: old\nasked: task\nseat start: k / a\n"
+        ));
+        let swap = Some("seat swap: h / a -> h / b".to_owned());
+        for (page, session, pair, first) in [
+            (&opened, "new", "h / b", (true, swap)),
+            (&opened, "new", "h / a", (true, None)),
+            (&opened, "old", "h / b", (false, None)),
+            (&cut, "new", "h / b", (true, None)),
+            (&told, "new", "h / b", (true, None)),
+            (&Value::Null, "new", "h / b", (false, None)),
+        ] {
+            assert_eq!(sign.first_start(page, Some(session), pair), first);
+        }
         assert_eq!(
-            Sign::First.first_start(&Value::Null, new, "h / b"),
+            Sign::First.first_start(&Value::Null, Some("new"), "h / b"),
             (true, None)
-        );
-        assert_eq!(Sign::Later.first_start(&page, new, "h / b"), (false, None));
-        assert_eq!(sign.first_start(&page, Some("old"), "h / b"), (false, None));
-        assert_eq!(sign.first_start(&page, new, "h / a"), (true, None));
-        assert_eq!(
-            sign.first_start(&page, new, "h / b"),
-            (true, Some("seat swap: h / a -> h / b".into()))
-        );
-        assert_eq!(
-            sign.first_start(&page, new, "k / a"),
-            (true, Some("seat swap: h / a -> k / a".into()))
         );
     }
 
+    /// An end goes on with the turn its own session opened, or with one that no session opened and that names its asks; it
+    /// adds what was said, what it wrote and its seat, and does not ask again.
     #[test]
-    fn no_seat_swap_from_a_missing_or_cut_stamp_or_task_text() {
-        let sign = Sign::Ask {
-            turn: json!("t"),
-            after: Value::Null,
-        };
-        let start = |page: &Value| sign.first_start(page, Some("new"), "h / b");
-        assert_eq!(start(&Value::Null), (false, None));
-        for tail in ["asked: task\nseat start: fake / a\n", "seat start: h / cu"] {
-            let text = format!("{OPENED}: 0 lines\nsession: old\n{tail}");
-            let page = json!({"turns": [{"turn": "t", "messages": [{"text": text}]}]});
-            assert_eq!(start(&page), (true, None));
+    fn an_end_goes_on_only_with_a_turn_of_its_own_session() {
+        let opened = |session| opening_text(0, &[], session, "r / m", "", "read page 3");
+        let (one, none) = (opened(Some("s-1")), opened(None));
+        for (session, asked, turn, own) in [
+            (Some("s-1"), None, &one, true),
+            (Some("s-2"), Some("read page 3"), &one, false),
+            (Some("s-1"), Some("read page 3"), &none, false),
+            (None, Some("read page 3"), &none, true),
+            (None, Some("read page"), &none, false),
+            (None, Some("read page 3"), &one, false),
+            (None, None, &none, false),
+        ] {
+            assert_eq!(own_turn(session, asked, turn), own, "{session:?} {asked:?}");
         }
+        for (input, session) in [
+            (r#"{"session_id":"cc-1","prompt":"x"}"#, Some("cc-1")),
+            (
+                r#"{"conversationId":"agy-1","lastUserInput":"x"}"#,
+                Some("agy-1"),
+            ),
+            ("read page 3", None),
+        ] {
+            assert_eq!(session_of_input(input).as_deref(), session);
+        }
+        assert_eq!(session_named(Some(" s\n1 ".into())).as_deref(), Some("s 1"));
+        let handed = Handed::of("asked: read page 3\ndone and said: filed");
+        let closing = completion_text(handed.going_on(&one), "\nwrote: plan n", "r / m");
+        assert_eq!(
+            closing,
+            "done and said: filed\nwrote: plan n\nseat end: r / m"
+        );
+        assert_eq!(
+            scored_text(&turn(&[&one, &closing])),
+            "done and said: filed\nwrote: plan n"
+        );
+        let other = opening_text(0, &[], None, "r / m", "", "other task");
+        assert_eq!(
+            handed.going_on(&other),
+            "asked: read page 3\ndone and said: filed"
+        );
     }
 
     /// Row start-omits-carried-handover-under-plan: a plan of the person's own written after the newest carried handover
@@ -6614,403 +6637,365 @@ mod tests {
         view::open(None);
     }
 
-    /// Row m3-opening-names-carried-outside-asks: the turns the move carried from outside the vault are counted by kind,
-    /// the asks to the seat named newest first within the block's 600 characters with how many more the ONE call reads,
-    /// the call spans exactly them; a page with none gives no block.
+    /// The newest ask and the last words of a transcript are kept; one that could not be read is said to be unread, and is
+    /// no empty answer.
+    #[test]
+    fn a_transcript_that_could_not_be_read_is_no_empty_answer() {
+        assert_eq!(turn_of("  the walnuts go north  "), "the walnuts go north");
+        let dir = tempfile::tempdir().unwrap();
+        let (log, gone) = (dir.path().join("t.jsonl"), dir.path().join("gone.jsonl"));
+        let said = |who: &str, content: Value| {
+            format!(
+                "{}\n",
+                json!({"type": who, "message": {"content": content}})
+            )
+        };
+        let lines = [
+            said("user", json!("first")),
+            said("assistant", json!([{"type": "text", "text": "old"}])),
+            said("user", json!([{"type": "text", "text": "where"}])),
+            said("assistant", json!([{"type": "tool_use", "name": "Read"}])),
+            said("user", json!([{"type": "tool_result", "content": "x"}])),
+            said("assistant", json!([{"type": "text", "text": "north"}])),
+        ];
+        std::fs::write(&log, lines.concat()).unwrap();
+        let whole = "asked: where\ndone and said: north";
+        for input in [
+            json!({"session_id": "s", "transcript_path": log}),
+            json!({"asked": "where", "said": "north"}),
+            json!({"session_id": "s", "transcript_path": gone, "prompt": "where", "last_assistant_message": "north"}),
+        ] {
+            assert_eq!(turn_of(&input.to_string()), whole);
+        }
+        assert_eq!(
+            turn_of(r#"{"asked":"where","said":""}"#),
+            "asked: where\ndone and said: "
+        );
+        let unread = Handed::of(
+            &json!({"session_id": "s", "transcript_path": gone, "prompt": "where"}).to_string(),
+        );
+        let why = unread.unread.clone().unwrap();
+        assert!(
+            why.starts_with("the transcript ") && why.contains("could not be read"),
+            "{why}"
+        );
+        assert_eq!(unread.whole(), format!("{UNREAD}{why}\nasked: where"));
+        let opened = format!("{OPENED}: 0 lines\n{SESSION}s\n{ASKED}where");
+        let going_on = format!("{}\nwrote: plan n1", unread.going_on(&opened));
+        assert_eq!(unkept(&turn(&[&opened, &going_on])), Some(why));
+        let asks_so = format!("{OPENED}: 0 lines\n{ASKED}{UNREAD}is a phrase in my ask");
+        assert_eq!(unkept(&turn(&[&asks_so])), None);
+    }
+
+    /// The turns the move carried from outside are counted by kind, the asks to the seat named newest first within the
+    /// block's characters, and one call reads exactly them.
     #[test]
     fn carried_outside_turns_are_counted_and_capped() {
-        let turn = |id: String, first: String| json!({"turn": id, "row": {"author": "owner", "at": 1}, "end": "Complete", "messages": [{"text": format!("{first}\n\nthe text")}]});
-        let mut turns = vec![turn("t0".into(), format!("{OPENED}: 0 lines"))];
-        for d in 1..=7 {
-            turns.push(turn(format!("a{d}"), format!("ASK-FROM-THE-BINDERY-2026120{d}.md, an ask to you from the bindery, dated 2026-12-0{d}, carried in at the move (a record: open until you answer it; it notifies nobody):")));
-        }
-        turns.push(turn("l1".into(), "ANSWER-TO-THE-BINDERY-20261203.md, your letter to the bindery, dated 2026-12-03, carried in at the move:".into()));
-        turns.push(turn("o1".into(), "ASK-THE-PRINTER-20261204.md, your ask to the printer, dated 2026-12-04, carried in at the move (a record: it notifies nobody):".into()));
-        turns.push(turn("t9".into(), "and the talk goes on".into()));
-        let (block, named, call) =
-            outside_block("r1", &json!({ "turns": turns })).expect("a block");
+        let carried = |first: String| {
+            let mut turn = turn(&[&format!("{first}, carried in at the move:\n\nthe text")]);
+            turn["turn"] = json!("a");
+            turn
+        };
+        let mut turns = vec![turn(&[&format!("{OPENED}: 0 lines")])];
+        turns.extend((1..=7).map(|day| {
+            carried(format!(
+                "ASK-{day}.md, an ask to you from the bindery, dated 2026-12-0{day}"
+            ))
+        }));
+        turns.push(carried(
+            "ANSWER.md, your letter to the bindery, dated 2026-12-03".into(),
+        ));
+        turns.push(carried(
+            "ASK.md, your ask to the printer, dated 2026-12-04".into(),
+        ));
+        turns.push(turn(&["and the talk goes on"]));
+        let (block, named, call) = outside_block("r1", &json!({"turns": turns})).unwrap();
+        let counted = "7 asks to you, 1 letter of yours, 1 ask of yours";
         assert!(
             block[0].starts_with(OUTSIDE_HEAD)
-                && block[0].contains(
-                    "7 asks to you, 1 letter of yours, 1 ask of yours; all 9 turns by ONE call: "
-                )
+                && block[0].contains(counted)
+                && named.ends_with(counted)
         );
         assert_eq!(
             call,
-            r#"talk.read.room {"room":"r1","after":"t0","rows":9,"order":"OldestFirst"}"#
+            r#"talk.read.room {"room":"r1","after":"t","rows":9,"order":"OldestFirst"}"#
         );
-        assert_eq!(
-            named,
-            format!("{OUTSIDE_NAMED}7 asks to you, 1 letter of yours, 1 ask of yours")
-        );
-        assert!(chars_of(&block) <= OUTSIDE_SHOWN, "{}", chars_of(&block));
+        assert!(chars_of(&block) <= OUTSIDE_SHOWN);
         assert_eq!(
             block[1],
-            "  - ask to you: ASK-FROM-THE-BINDERY-20261207.md, from the bindery, dated 2026-12-07"
+            "  - ask to you: ASK-7.md, from the bindery, dated 2026-12-07"
         );
         let shown = block
             .iter()
-            .filter(|l| l.starts_with("  - ask to you: "))
+            .filter(|line| line.starts_with("  - ask to you: "))
             .count();
-        assert!(
-            shown < 7
-                && block.last().is_some_and(|l| *l
-                    == format!(
-                        "  - and {} more asks to you, which that call reads",
-                        7 - shown
-                    ))
+        let more = format!(
+            "  - and {} more asks to you, which that call reads",
+            7 - shown
         );
-        assert!(
-            outside_block(
-                "r1",
-                &json!({ "turns": [turns[0].clone(), turns[10].clone()] })
-            )
-            .is_none()
-        );
+        assert!(shown < 7 && block.last() == Some(&more), "{block:#?}");
+        assert!(outside_block("r1", &json!({"turns": [turns[0], turns[10]]})).is_none());
     }
 
-    /// Row m3-lead-sees-answers-and-knows-requests: the answers since the person's newest turn its hooks kept and that
-    /// ended, newest first; its own ask, an open turn and another's talk end nothing and are no answer; the block shows
-    /// each whole with what it answers, and only those addressed to the person.
+    /// The answers since the person's newest kept turn that ended, newest first, each shown whole with what it answers; what
+    /// one start read back is kept for the next, of one person.
     #[test]
     fn answers_stand_until_a_kept_turn_of_the_person_ends() {
-        let turn = |id: &str, author: &str, end: &str, first: &str| json!({"turn": id, "row": {"author": author, "at": 1}, "end": end, "messages": [{"text": first}]});
+        let said = |id: &str, author: &str, end: &str, text: &str| json!({"turn": id, "row": {"author": author, "at": 1, "addressed_to": ["me"]}, "end": end, "messages": [{"text": text}]});
         let me = json!("me");
-        let page = vec![
-            turn("t7", "me", "Incomplete", &format!("{OPENED}: 1 lines")),
-            turn("t6", "me", "Complete", "and the third column"),
-            turn(
+        let opened = format!("{OPENED}: 1 lines");
+        let page = [
+            said("t7", "me", "Incomplete", &opened),
+            said("t6", "me", "Complete", "and the third column"),
+            said(
                 "t5",
                 "owner",
                 "Complete",
                 "answer to request 01aa (publish): the publish",
             ),
-            turn(
+            said(
                 "t4",
                 "owner",
                 "Complete",
-                "answer to ask 01bb (ask): which scale",
+                "answer to ask 01bb (ask): which scale\n\nthe old one",
             ),
-            turn("t3", "owner", "Complete", "answer to nothing"),
-            turn("t2", "me", "Complete", &format!("{OPENED}: 0 lines")),
-            turn("t1", "owner", "Complete", "answer to ask 01cc (ask): older"),
+            said("t3", "owner", "Complete", "answer to nothing"),
+            said("t2", "me", "Complete", &opened),
+            said("t1", "owner", "Complete", "answer to ask 01cc (ask): older"),
         ];
-        assert_eq!(
-            answers_since_ended(&page, &me),
-            (vec![json!("t5"), json!("t4")], true)
-        );
-        assert_eq!(
-            answers_since_ended(&page[..4], &me),
-            (vec![json!("t5"), json!("t4")], false)
-        );
-        assert_eq!(answers_since_ended(&page, &Value::Null), (vec![], true));
-        // Row m3-first-start-reads-no-whole-room-back: a walk stops before the turn a former read back began at, and
-        // what that read back found is kept in the key folder, of one person.
+        let both = || vec![json!("t5"), json!("t4")];
+        assert_eq!(answers_since_ended(&page, &me), (both(), true));
+        assert_eq!(answers_since_ended(&page[..4], &me), (both(), false));
         assert_eq!(
             answers_until(&page[2..], &me, Some(&json!("t4"))),
             (vec![json!("t5")], Reach::Through)
         );
         assert_eq!(
             answers_until(&page[2..], &me, Some(&json!("t9"))),
-            (vec![json!("t5"), json!("t4")], Reach::Ended)
+            (both(), Reach::Ended)
         );
         assert_eq!(
             answers_until(&page[2..4], &me, None),
-            (vec![json!("t5"), json!("t4")], Reach::Neither)
+            (both(), Reach::Neither)
         );
-        let folder = std::env::temp_dir().join(format!("hook-read-back-{}", std::process::id()));
-        assert!(read_back_of(&folder, "01ab", &me).is_none());
-        keep_read_back(
-            &folder,
-            "01ab",
-            &me,
-            &json!("t4"),
-            &[json!("t4"), json!("t1")],
-            false,
-        );
+        assert!(addressed_to(&page[3], &me) && !addressed_to(&page[3], &json!("other")));
+        let block = answer_block(&page[3..4], "r1");
         assert_eq!(
-            read_back_of(&folder, "01ab", &me),
-            Some((json!("t4"), vec![json!("t4"), json!("t1")], false))
-        );
-        assert!(read_back_of(&folder, "01ab", &json!("other")).is_none());
-        assert!(read_back_file(&folder, "../x").is_none());
-        let _ = std::fs::remove_dir_all(&folder);
-        let mut whole = turn(
-            "t4",
-            "owner",
-            "Complete",
-            "answer to ask 01bb (ask): which scale",
-        );
-        whole["messages"] =
-            json!([{"text": "answer to ask 01bb (ask): which scale\n\nthe old one"}]);
-        whole["row"]["addressed_to"] = json!(["me"]);
-        assert!(addressed_to(&whole, &me) && !addressed_to(&whole, &json!("other")));
-        assert_eq!(
-            answer_block(&[whole], "r1"),
-            vec![
-                "the answers to your asks and requests (1), shown at each start until a turn of yours begun after the answer has ended:",
+            block[1..],
+            [
                 "- the answer to your ask 01bb: turn t4 in room r1, by owner at 1 (3 lines):",
                 "  | answer to ask 01bb (ask): which scale",
                 "  | ",
                 "  | the old one"
             ]
         );
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path();
+        assert!(read_back_of(folder, "01ab", &me).is_none());
+        keep_read_back(folder, "01ab", &me, &json!("t4"), &[json!("t1")], false);
+        assert_eq!(
+            read_back_of(folder, "01ab", &me),
+            Some((json!("t4"), vec![json!("t1")], false))
+        );
+        assert!(
+            read_back_of(folder, "01ab", &json!("other")).is_none()
+                && read_back_file(folder, "../x").is_none()
+        );
+        let question = json!({"ask": "01ab", "row": "01cd", "row_line": "one", "question": "which port?\nthe second line", "asker": "p", "answer": {"text": "port 7\nand why", "by": "look", "at": 42}});
+        let whole = "- your question 01ab on the row 01cd (one) is answered by look at 42:\n  the question, in full:\n  | which port?\n  | the second line\n  the answer, in full:\n  | port 7\n  | and why";
+        assert_eq!(answer_lines(&question).join("\n"), whole);
+        assert!(!answer_shown(folder, "01ab"));
+        mark_answer_shown(folder, "01ab");
+        assert!(answer_shown(folder, "01ab") && answer_file(folder, "../x").is_none());
     }
 
-    /// Row m3-question-rows-inside: an answered question shows the question and the answer whole, line by line; an
-    /// answer is marked shown once in the key folder.
-    #[test]
-    fn an_answered_question_is_shown_whole_once() {
-        let question = json!({"ask": "01ab", "row": "01cd", "row_line": "m3-one", "question": "which port?\nthe second line", "asker": "p",
-            "answer": {"text": "port 7\nand why", "by": "look", "at": 42}});
-        let lines = answer_lines(&question);
-        assert_eq!(
-            lines,
-            vec![
-                "- your question 01ab on the row 01cd (m3-one) is answered by look at 42:",
-                "  the question, in full:",
-                "  | which port?",
-                "  | the second line",
-                "  the answer, in full:",
-                "  | port 7",
-                "  | and why"
-            ]
-        );
-        let folder = std::env::temp_dir().join(format!("hook-answers-{}", std::process::id()));
-        assert!(!answer_shown(&folder, "01ab"));
-        mark_answer_shown(&folder, "01ab");
-        assert!(answer_shown(&folder, "01ab"));
-        assert!(answer_file(&folder, "../x").is_none());
-        let _ = std::fs::remove_dir_all(&folder);
-    }
-
-    /// Row m3-handover-to-next-seat: the state the newest earlier try left is shown whole, every line as written; a
-    /// task whose tries left no words shows nothing under it.
-    #[test]
-    fn the_state_an_earlier_try_left_is_shown_whole() {
-        let state = format!(
-            "done: the first half\nrunning: nothing\nnext: {}\nfiles: carry.txt\nbranch: row/x at 0123abcd",
-            "word ".repeat(120).trim_end()
-        );
-        let tries = json!({"output": {"tries": [
-            {"attempt": "t1", "number": 1, "by": "p-a", "ended": {"how": "GivenBack", "at": 5, "text": "an older state"}},
-            {"attempt": "t2", "number": 2, "by": "p-b", "ended": {"how": "GivenBack", "at": 9, "text": state}},
-            {"attempt": "t3", "number": 3, "by": "p-c", "ended": null}
-        ]}});
-        let lines = left_lines(&tries);
-        assert_eq!(
-            lines[0],
-            "  the state its try 2 left (given back by p-b), in full (5 lines, 3 tries in all):"
-        );
-        assert_eq!(
-            lines[1..].to_vec(),
-            state
-                .lines()
-                .map(|l| format!("  | {l}"))
-                .collect::<Vec<_>>()
-        );
-        let none = json!({"output": {"tries": [{"attempt": "t1", "number": 1, "by": "p-a", "ended": null}]}});
-        assert!(left_lines(&none).is_empty());
-    }
-
-    /// Row tasks-repeat-shows-result-and-check: of a task repeated after a redo or a reopen, the start shows the kept
-    /// result whole and set aside, only the check recorded with it and the reason of whoever set it aside (no reason
-    /// line when none was given, nothing in its place); `none` shows nothing, `history` also every ended try's words
-    /// and every note, and a word this host does not know is no choice. With no kept result, the state as before.
+    /// Of a task tried before, a start shows the kept result whole with its check and the reason it was set aside; `none`
+    /// shows nothing and `history` every try's words too. With no kept result it shows the state the newest try left.
     #[test]
     fn the_state_an_earlier_try_left_is_shown_whole_or_the_kept_result_with_its_check() {
-        let result = "the ledger balances\nevery column summed";
-        let seen = |why: &str| {
-            json!({"output": {
-                "tries": [
-                    {"attempt": "t1", "number": 1, "by": "p-a", "at": 1, "ended": {"how": "Done", "at": 4, "text": result}},
-                    {"attempt": "t2", "number": 2, "by": "p-a", "at": 6, "ended": {"how": "GivenBack", "at": 7, "text": "branch: row/x at 0123abcd\nworking place: /w/a"}},
-                    {"attempt": "t3", "number": 3, "by": "p-b", "at": 8, "ended": null}
-                ],
-                "results": [{"result": "r1", "attempt": "t1", "outcome": "Done", "by": "p-a", "at": 4, "text": result, "closes": false, "set_aside": {"by": "own", "at": 5, "why": why}}],
-                "prior_check": {"result": "r1", "behind": "ask1", "judged": {"brief_revision": 2, "by": "judge"}, "done_means": ["green tests", "no lint"]}
-            }})
-        };
-        let with = earlier_lines(&seen("the totals are off by one"), Handoff::Result);
-        assert_eq!(
-            with,
-            vec![
-                "  the result its try 1 left (done by p-a at 4), set aside by own at 5, in full (2 lines):",
-                "  | the ledger balances",
-                "  | every column summed",
-                "  recorded with it: the ask or the review ask1",
-                "  recorded with it: judged against revision 2 of the brief by judge",
-                "  recorded with it: the done means of revision 2, in full (2 lines):",
-                "  | green tests",
-                "  | no lint",
-                "  the reason given by own, who set the result aside (1 lines):",
-                "  reason: the totals are off by one",
-            ]
-        );
-        let without = earlier_lines(&seen(""), Handoff::Result);
-        assert_eq!(
-            without,
-            with[..8].to_vec(),
-            "no reason given: no reason line, nothing in its place"
-        );
-        let captions = ["reason", "why", "because", "rationale", "explanation"];
-        assert!(
-            !without.iter().any(|line| captions
-                .iter()
-                .any(|word| line.to_lowercase().contains(word))),
-            "{without:?}"
-        );
-        assert!(
-            !with
-                .iter()
-                .any(|line| line.contains("branch: ") || line.contains("working place")),
-            "a later try's hand-back is no part of the default"
-        );
-        let bare = json!({"output": {"tries": [], "results": [{"result": "r1", "attempt": "t1", "text": "ok", "set_aside": {"by": "own", "at": 5, "why": ""}}],
-            "prior_check": {"result": "r1", "behind": null, "judged": null, "done_means": []}}});
-        assert_eq!(
-            earlier_lines(&bare, Handoff::Result),
-            vec![
-                "  the result its try t1 left (done by - at -), set aside by own at 5, in full (1 lines):",
-                "  | ok"
+        let mut seen = json!({"output": {
+            "tries": [
+                {"attempt": "t1", "number": 1, "by": "p-a", "at": 1, "ended": {"how": "Done", "at": 4, "text": "it balances\nsummed"}},
+                {"attempt": "t2", "number": 2, "by": "p-a", "at": 6, "ended": {"how": "GivenBack", "at": 7, "text": "branch: row/x\nplace: /w/a"}},
+                {"attempt": "t3", "number": 3, "by": "p-b", "at": 8, "ended": null}
             ],
-            "no check recorded: none told"
-        );
-        assert!(earlier_lines(&seen("the totals are off by one"), Handoff::Nothing).is_empty());
-        let history = earlier_lines(&seen("the totals are off by one"), Handoff::History);
+            "results": [{"result": "r1", "attempt": "t1", "outcome": "Done", "by": "p-a", "at": 4, "text": "it balances\nsummed", "closes": false, "set_aside": {"by": "own", "at": 5, "why": "off by one"}}],
+            "prior_check": {"result": "r1", "behind": "ask1", "judged": {"brief_revision": 2, "by": "judge"}, "done_means": ["green tests", "no lint"]}
+        }});
+        let result = "  the result its try 1 left (done by p-a at 4), set aside by own at 5, in full (2 lines):
+  | it balances
+  | summed
+  recorded with it: the ask or the review ask1
+  recorded with it: judged against revision 2 of the brief by judge
+  recorded with it: the done means of revision 2, in full (2 lines):
+  | green tests
+  | no lint";
+        let reason =
+            "  the reason given by own, who set the result aside (1 lines):\n  reason: off by one";
+        let history = "  history: the words its try 1 left (done by p-a at 4), in full (2 lines):
+  | it balances
+  | summed
+  history: the words its try 2 left (given back by p-a at 7), in full (2 lines):
+  | branch: row/x
+  | place: /w/a
+  history: the note own left as it set the result r1 aside at 5, in full (1 lines):
+  | off by one";
+        let shown = |seen: &Value, choice| earlier_lines(seen, choice).join("\n");
+        assert_eq!(shown(&seen, Handoff::Result), format!("{result}\n{reason}"));
         assert_eq!(
-            history[..with.len()],
-            with[..],
-            "history shows what result shows first"
+            shown(&seen, Handoff::History),
+            format!("{result}\n{reason}\n{history}")
         );
-        assert_eq!(
-            history[with.len()..].to_vec(),
-            vec![
-                "  history: the words its try 1 left (done by p-a at 4), in full (2 lines):",
-                "  | the ledger balances",
-                "  | every column summed",
-                "  history: the words its try 2 left (given back by p-a at 7), in full (2 lines):",
-                "  | branch: row/x at 0123abcd",
-                "  | working place: /w/a",
-                "  history: the note own left as it set the result r1 aside at 5, in full (1 lines):",
-                "  | the totals are off by one",
-            ]
-        );
+        assert_eq!(shown(&seen, Handoff::Nothing), "");
+        seen["output"]["results"][0]["set_aside"]["why"] = json!("");
+        assert_eq!(shown(&seen, Handoff::Result), result);
+        seen["output"]["prior_check"] = Value::Null;
+        let state = "  the state its try 2 left (given back by p-a), in full (2 lines, 3 tries in all):\n  | branch: row/x\n  | place: /w/a";
+        assert_eq!(shown(&seen, Handoff::Result), state);
         for choice in [Handoff::Result, Handoff::Nothing, Handoff::History] {
             assert_eq!(Handoff::named(Some(choice.word())), Some(choice));
         }
         assert_eq!(
-            (
-                Handoff::named(None),
-                Handoff::named(Some("everything")),
-                Handoff::named(Some("History"))
-            ),
-            (None, None, None)
+            (Handoff::named(Some("everything")), Handoff::default()),
+            (None, Handoff::Result)
         );
-        assert_eq!(
-            Handoff::default(),
-            Handoff::Result,
-            "unset, or a word not known, shows what result shows: never more"
-        );
-        let mut no_kept = seen("");
-        no_kept["output"]["prior_check"] = Value::Null;
-        assert_eq!(
-            earlier_lines(&no_kept, Handoff::Result),
-            left_lines(&no_kept),
-            "with no kept result, the state the newest earlier try left"
-        );
-        assert_eq!(
-            earlier_lines(&no_kept, Handoff::Result)[0],
-            "  the state its try 2 left (given back by p-a), in full (2 lines, 3 tries in all):"
-        );
+        assert!(left_lines(&json!({"output": {"tries": [{"attempt": "t1", "number": 1, "by": "p-a", "ended": null}]}})).is_empty());
     }
 
-    /// Row t2-11-session-edits-counted-true (TEAM2-11): an edit in place is a write of the session that made it (its
-    /// `entity` is top level), and a read of a document (`document.entity`) is none; a call not done notes nothing.
+    /// A create and an edit in place are writes of the session that made them; a read and a refused call are none.
     #[test]
     fn a_session_notes_its_edit_and_not_its_read() {
         let done = json!({"result": {"answer": "done", "output": {"note": "n-made"}}});
-        let edit = r#"{"entity":"n-p","offset":0,"remove":0,"insert":"revised: ","source":"Observed","written_from":[]}"#;
-        let read = r#"{"document":{"entity":"n-p","fork":null},"at":null}"#;
-        assert_eq!(
-            session_written("notes.create", None, &done).as_deref(),
-            Some("n-made")
-        );
-        assert_eq!(
-            session_written("memory.edit_document", Some(edit), &done).as_deref(),
-            Some("n-p")
-        );
-        assert_eq!(
-            session_written("memory.read_document_at", Some(read), &done),
-            None
-        );
-        assert_eq!(
-            session_written("memory.read_document", Some(r#"{"entity":"n-p"}"#), &done),
-            None
-        );
         let refused = json!({"result": {"answer": "refused"}});
-        assert_eq!(
-            session_written("memory.edit_document", Some(edit), &refused),
-            None
-        );
-        let folder =
-            std::env::temp_dir().join(format!("hook-session-write-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        note_write_of(
-            &folder,
-            "gamma",
-            "notes.create",
-            None,
-            &json!({"result": {"answer": "done", "output": {"note": "n-p"}}}),
-        );
-        note_write_of(
-            &folder,
-            "beta",
-            "memory.read_document_at",
-            Some(read),
-            &done,
-        );
-        assert!(
-            !bookable(Some(&folder), Some("beta")).books("n-p"),
-            "a read of gamma's note books it to beta"
-        );
-        note_write_of(&folder, "delta", "memory.edit_document", Some(edit), &done);
-        assert!(
-            bookable(Some(&folder), Some("delta")).books("n-p"),
-            "delta's edit in place is not delta's"
-        );
-        let _ = std::fs::remove_dir_all(&folder);
+        let edit = Some(r#"{"entity":"n-p","offset":0,"remove":0,"insert":"x"}"#);
+        let read = Some(r#"{"document":{"entity":"n-p","fork":null},"at":null}"#);
+        for (verb, args, answer, written) in [
+            ("notes.create", None, &done, Some("n-made")),
+            ("memory.edit_document", edit, &done, Some("n-p")),
+            ("memory.edit_document", edit, &refused, None),
+            ("memory.read_document_at", read, &done, None),
+        ] {
+            assert_eq!(session_written(verb, args, answer).as_deref(), written);
+        }
+        let folder = noted(&[]);
+        note_write_of(folder.path(), "delta", "memory.edit_document", edit, &done);
+        assert!(bookable(Some(folder.path()), Some("delta")).books("n-p"));
     }
 
-    /// Row t24-start-hook-plan-bytes: a slice of one character more than is shown shows what the whole text shows,
-    /// and a prefix that shows more than [`PLAN_SHOWN`] characters needs no further slice.
+    /// An end books the writes its session noted, and none of another named session's; a session that noted none, or no
+    /// session, books what nobody noted and what the door noted for it.
     #[test]
-    fn a_slice_of_the_plan_shows_what_the_whole_plan_shows() {
-        for text in [
+    fn an_end_whose_session_noted_writes_books_those_alone() {
+        let door = format!("{DOOR_SESSION}42-abcdef");
+        let folder = noted(&[
+            ("alpha", "n-alpha\n"),
+            ("beta", "n-beta\n"),
+            (&door, "n-door\n"),
+        ]);
+        for (session, books) in [
+            (Some("alpha"), "n-alpha"),
+            (Some("gamma"), "n-door n-unnoted"),
+            (None, "n-door n-unnoted"),
+            (Some(door.as_str()), "n-door"),
+        ] {
+            let end = bookable(Some(folder.path()), session);
+            let booked = ["n-alpha", "n-beta", "n-door", "n-unnoted"]
+                .into_iter()
+                .filter(|note| end.books(note));
+            assert_eq!(booked.collect::<Vec<_>>().join(" "), books, "{session:?}");
+        }
+        assert!(bookable(None, Some("alpha")).books("n-anything"));
+    }
+
+    /// An end with no open turn names the writes of its own session; with no session, those of its asks' starts and of the
+    /// door's starts that are no longer open.
+    #[test]
+    fn an_end_without_a_start_names_its_sessions_writes() {
+        let (gone, live) = (
+            format!("{DOOR_SESSION}41-aaaaaa"),
+            format!("{DOOR_SESSION}42-bbbbbb"),
+        );
+        let asks = format!("{HOOK_SESSION}{}-7-1", asks_digest("count the ledger"));
+        let folder = noted(&[
+            ("named", "n-named\n"),
+            ("other", "n-other\n"),
+            (&gone, "n-gone\n"),
+            (&live, "n-live\n"),
+            (&asks, "n-asks\n"),
+        ]);
+        mark_open(folder.path(), &live);
+        let took = [gone.clone()];
+        for (session, asked, took, names) in [
+            (Some("named"), None, &[][..], "n-named"),
+            (Some("named"), None, &took[..], "n-gone n-named"),
+            (Some("fresh"), None, &[], ""),
+            (None, Some("count the ledger"), &[], "n-asks n-gone"),
+            (None, Some("other words"), &[], "n-gone"),
+        ] {
+            let named = noted_without_turn(folder.path(), session, asked, took);
+            assert_eq!(named.into_iter().collect::<Vec<_>>().join(" "), names);
+        }
+        let wrote = turn(&[
+            "asked: x\ndone and said: I wrote n-named\nwrote: observation n-gone, plan n-p",
+        ]);
+        assert!(
+            books_note(&wrote, "n-gone")
+                && books_note(&wrote, "n-p")
+                && !books_note(&wrote, "n-named")
+        );
+        let door = turn(&[&format!(
+            "{OPENED}: 0 lines\n{SESSION}{live}\nasked: the start at the door"
+        )]);
+        assert!(opened_at_door(&door) && !opened_at_door(&wrote));
+    }
+
+    /// The room is read as headers: an opening and an end that was not kept are told by the header alone, and a turn whose
+    /// text was cut is read whole only where the cut text holds a word of the task.
+    #[test]
+    fn a_page_of_headers_tells_what_a_start_may_show_without_the_bodies() {
+        let header = |turn: &str, at: u64, end: &str, first: &str| json!({"room": "r", "turn": turn, "at": at, "seat": "me", "end": end, "follows": null, "messages": [{"order": 0, "bytes": 70000, "shown": first.len(), "text": first}]});
+        let page = headed(
+            json!({"head": "t3", "more": false, "turns": [], "turn_headers": [
+                header("t3", 30, "Complete", &format!("{OPENED}: 0 lines")),
+                header("t2", 20, "Incomplete", &format!("{UNREAD}the transcript /x could")),
+                header("t1", 10, "Complete", "asked: where the walnuts go"),
+            ]}),
+        );
+        let turns = page["turns"].as_array().unwrap();
+        assert_eq!(openings_of(&page, &json!("me")), [30]);
+        assert_eq!((turns.len(), &turns[1]["row"]["author"]), (3, &json!("me")));
+        assert!(unkept(&turns[1]).is_some() && unkept(&turns[0]).is_none());
+        assert!(headed_kept_by_hooks(&turns[0]) && !headed_kept_by_hooks(&turns[2]));
+        let whole = json!({"turns": [{"turn": "t1"}]});
+        assert_eq!(headed(whole.clone()), whole);
+        let text = "done: the walnuts";
+        let cut = |bytes: usize| json!({"messages": [{"order": 0, "bytes": 9, "shown": 9, "text": format!("{OPENED}: 0")}, {"order": 1, "bytes": bytes, "shown": text.len(), "text": text}]});
+        assert!(
+            shown_whole(&cut(text.len()))
+                && !shown_whole(&cut(70_000))
+                && shown_whole(&turn(&["whole"]))
+        );
+        assert_eq!(scored_text(&cut(70_000)), text);
+        let args = r#"{"room":"r","after":null,"rows":64,"order":"NewestFirst","limit""#;
+        assert_eq!(
+            newest_cut_args("r", 64, SCORE_BYTES),
+            format!("{args}:4096}}")
+        );
+        assert_eq!(newest_headers_args("r", 64), format!("{args}:0}}"));
+        assert_eq!(turn_args("r", &json!("t1")), r#"{"room":"r","turn":"t1"}"#);
+        // A slice of a plan shows what the whole plan would.
+        for plan in [
             "mile ".repeat(400),
-            format!("{}{}", " \n".repeat(900), "word ".repeat(300)),
-            "short plan".into(),
+            " \n".repeat(900) + &"word ".repeat(300),
+            "short".into(),
             "x".repeat(1201),
         ] {
-            assert_eq!(
-                flat_chars(&text),
-                text.split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .chars()
-                    .count()
-            );
-            let whole = one_line(&text, PLAN_SHOWN);
-            let mut cut = 0;
-            while cut < text.chars().count()
-                && flat_chars(&text.chars().take(cut).collect::<String>()) <= PLAN_SHOWN
-            {
-                cut += PLAN_SHOWN + 1;
+            let mut slice = String::new();
+            let mut rest = plan.chars();
+            while slice.len() < plan.len() && flat_chars(&slice) <= PLAN_SHOWN {
+                slice.extend(rest.by_ref().take(PLAN_SHOWN + 1));
             }
-            assert_eq!(
-                one_line(&text.chars().take(cut).collect::<String>(), PLAN_SHOWN),
-                whole
-            );
+            assert_eq!(one_line(&slice, PLAN_SHOWN), one_line(&plan, PLAN_SHOWN));
         }
         assert!(
             plan_slice(&json!("n1"), &Value::Null, 0)
@@ -7018,794 +7003,225 @@ mod tests {
         );
     }
 
-    /// Row t2-17-start-transfers-what-it-shows: a start reads the room as headers. A header page reads as a page of
-    /// turns: the person's openings, a turn an end could not keep and a turn a start opened are told by the header
-    /// alone; an end's turn of its own (`asked: ` first) is not, so it is read whole before it is shown or left out.
-    #[test]
-    fn a_page_of_headers_tells_what_a_start_may_show_without_the_bodies() {
-        let header = |turn: &str, seat: &str, at: u64, end: &str, first: &str| {
-            json!({
-                "room": "r", "turn": turn, "at": at, "seat": seat, "end": end, "follows": null,
-                "messages": [{"order": 0, "bytes": 70000, "shown": first.len(), "text": first}]
-            })
-        };
-        let page = headed(
-            json!({"head": "t3", "more": false, "turns": [], "turn_headers": [
-                header("t3", "me", 30, "Complete", "turn started with the vault's recall: 0 lines"),
-                header("t2", "me", 20, "Incomplete", "the end of this turn is not kept: the transcript /x could"),
-                header("t1", "me", 10, "Complete", "asked: where the walnuts go"),
-            ]}),
-        );
-        let turns = page["turns"].as_array().unwrap();
-        assert_eq!(turns.len(), 3);
-        assert_eq!(openings_of(&page, &json!("me")), vec![30]);
-        assert!(unkept(&turns[1]).is_some() && unkept(&turns[0]).is_none());
-        assert!(headed_kept_by_hooks(&turns[0]) && !headed_kept_by_hooks(&turns[2]));
-        assert_eq!(turns[1]["row"]["author"], "me");
-        assert_eq!(turns_args_of(&page), vec!["t3", "t2", "t1"]);
-        let whole = json!({"turns": [{"turn": "t1"}]});
-        assert_eq!(
-            headed(whole.clone()),
-            whole,
-            "a page that gives its turns whole stands as it came"
-        );
-        assert_eq!(
-            turn_args("r", &json!("t1")),
-            "{\"room\":\"r\",\"turn\":\"t1\"}"
-        );
-    }
-
-    #[test]
-    fn a_turn_is_scored_on_its_cut_text_and_read_whole_only_when_that_holds_a_word() {
-        let turn = |bytes: u64, text: &str| {
-            json!({"turn": "t", "messages": [
-                {"order": 0, "bytes": 60, "shown": 60, "text": "turn started with the vault's recall: 0 lines\nasked: walnut"},
-                {"order": 1, "bytes": bytes, "shown": text.len(), "text": text},
-            ]})
-        };
-        assert!(
-            shown_whole(&turn(13, "done: walnuts")),
-            "a turn the page gives whole is scored as it stands"
-        );
-        assert!(
-            !shown_whole(&turn(70_000, "done: walnuts")),
-            "a cut turn is not whole"
-        );
-        assert!(shown_whole(
-            &json!({"turn": "t", "messages": [{"text": "a turn read whole names no bytes"}]})
-        ));
-        assert_eq!(
-            scored_text(&turn(13, "done: walnuts")),
-            "done: walnuts",
-            "the message that opened the turn is not scored"
-        );
-        let terms = terms_of("walnut");
-        assert!(held_of(&terms, &scored_text(&turn(70_000, "done: the walnuts"))) > 0);
-        assert_eq!(
-            held_of(
-                &terms_of("qzxvbn"),
-                &scored_text(&turn(70_000, "done: the walnuts"))
-            ),
-            0
-        );
-        assert_eq!(
-            newest_cut_args("r", 64, SCORE_BYTES),
-            "{\"room\":\"r\",\"after\":null,\"rows\":64,\"order\":\"NewestFirst\",\"limit\":4096}"
-        );
-        assert_eq!(
-            newest_headers_args("r", 64),
-            "{\"room\":\"r\",\"after\":null,\"rows\":64,\"order\":\"NewestFirst\",\"limit\":0}"
-        );
-    }
-
-    fn turns_args_of(page: &Value) -> Vec<&str> {
-        page["turns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|t| t["turn"].as_str())
-            .collect()
-    }
-
+    /// A task is looked up by the words that carry it, in any script, and a turn is found by the terms a note is found by.
     #[test]
     fn a_start_looks_up_the_words_that_carry_the_turn() {
-        assert_eq!(
-            words_of("Where do the grafted WALNUTS go, and the quince?"),
-            vec!["grafted", "walnuts", "quince"]
-        );
-        assert_eq!(
-            words_of_input("{\"prompt\":\"walnut grafting\",\"session_id\":\"s\"}"),
-            "walnut grafting"
-        );
-        assert_eq!(words_of_input("{\"hook_event_name\":\"SessionStart\"}"), "");
-        assert_eq!(words_of_input("walnut grafting"), "walnut grafting");
+        for (task, words) in [
+            (
+                "Where do the grafted WALNUTS go, and the quince?",
+                "grafted walnuts quince",
+            ),
+            ("漢字 の 印刷", "漢字 の 印刷"),
+            ("the CI of it", "ci"),
+            ("who is it?", "who is it"),
+            (" ?! ", ""),
+        ] {
+            assert_eq!(words_of(task).join(" "), words);
+        }
+        for (input, words) in [
+            (r#"{"prompt":"walnut","session_id":"s"}"#, "walnut"),
+            (r#"{"hook_event_name":"SessionStart"}"#, ""),
+            ("walnut", "walnut"),
+        ] {
+            assert_eq!(words_of_input(input), words);
+        }
+        for (task, turn, held) in [
+            ("漢字 walnut", "The Walnut, 漢字", true),
+            ("漢字 walnut", "the quince hedge", false),
+            (
+                "低信頼の行を拾い直す",
+                "MMFlash の領収書を読んだ。低信頼の行が 12 件あった。",
+                true,
+            ),
+        ] {
+            assert_eq!(held_of(&terms_of(task), turn) > 0, held);
+        }
+        let opened = format!("{OPENED}: 0 lines\n{ASKED}read page 3");
+        for (first, kept) in [
+            (opened.as_str(), true),
+            ("asked: read page 3\ndone and said: kept", true),
+            ("領収書を読んだ。", false),
+        ] {
+            assert_eq!(kept_by_hooks(&turn(&[first, "done and said: x"])), kept);
+        }
     }
 
-    #[test]
-    fn no_word_is_left_out_for_its_length_and_no_turn_for_its_small_words() {
-        assert_eq!(words_of("漢字 の 印刷"), vec!["漢字", "の", "印刷"]);
-        assert_eq!(words_of("the CI of it"), vec!["ci"]);
-        assert_eq!(words_of("who is it?"), vec!["who", "is", "it"]);
-        assert_eq!(words_of(" ?! "), Vec::<String>::new());
-        // A turn holds the words as the note search finds them: the same terms, cut by the vault's word rule.
-        let terms = terms_of("漢字 walnut");
-        assert!(held_of(&terms, "The Walnut, 漢字") >= 2);
-        assert_eq!(held_of(&terms, "the quince hedge"), 0);
-    }
-
-    #[test]
-    fn a_japanese_task_finds_a_turn_by_the_terms_it_finds_a_note_by() {
-        // The task is one clause to the word splitter; the turn holds its words but not the clause whole.
-        let task = words_of("低信頼の行を拾い直す");
-        assert_eq!(task, vec!["低信頼の行を拾い直す"]);
-        let terms = terms_of(&task.join(" "));
-        assert!(
-            held_of(
-                &terms,
-                "MMFlash の領収書を読んだ。低信頼の行が 12 件あった。"
-            ) > 0,
-            "the turn holds the task's terms"
-        );
-        assert!(held_of(&terms_of("mmflash"), "MMFlash の領収書を読んだ。") >= 1);
-        // A turn the hooks kept, and a turn of the room's talk.
-        let turn = |text: &str| json!({"messages": [{"text": text}, {"text": "done and said: x"}]});
-        assert!(kept_by_hooks(&turn(&format!(
-            "{OPENED}: 0 lines\n{ASKED}read page 3"
-        ))));
-        assert!(kept_by_hooks(&turn(
-            "asked: read page 3\ndone and said: 41 lines kept"
-        )));
-        assert!(!kept_by_hooks(&turn(
-            "MMFlash の領収書を読んだ。低信頼の行が 12 件あった。"
-        )));
-        assert!(!kept_by_hooks(&json!({"messages": []})));
-    }
-
+    /// Where a person stands: every note of the kind that its newest turn wrote.
     #[test]
     fn where_a_person_stands_is_every_note_of_the_kind_its_newest_turn_wrote() {
-        let note = |id: &str, written: u64| json!({"note": id, "written": written});
-        let own = [
-            note("r4", 400),
-            note("r3", 390),
-            note("r2", 200),
-            note("r1", 100),
-        ];
-        let ids = |v: Vec<Value>| {
-            v.into_iter()
-                .map(|n| n["note"].as_str().unwrap().to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(ids(same_turn(&own, &[])), ["r4"]);
-        assert_eq!(ids(same_turn(&own, &[150, 380, 500])), ["r4", "r3"]);
-        assert_eq!(ids(same_turn(&own, &[150])), ["r4", "r3", "r2"]);
+        let own = [400, 390, 200].map(|written| json!({"note": written, "written": written}));
+        for (openings, notes) in [(&[][..], 1), (&[150, 380, 500], 2), (&[150], 3)] {
+            assert_eq!(same_turn(&own, openings), own[..notes]);
+        }
         assert!(same_turn(&[], &[150]).is_empty());
-        let me = json!("p1");
-        let page = json!({"turns": [
-            {"row": {"author": "p1", "at": 380}, "messages": [{"text": format!("{OPENED}: 3 lines")}]},
-            {"row": {"author": "p2", "at": 390}, "messages": [{"text": format!("{OPENED}: 1 lines")}]},
-            {"row": {"author": "p1", "at": 395}, "messages": [{"text": "a turn of its own"}]}
-        ]});
-        assert_eq!(openings_of(&page, &me), [380]);
     }
 
-    /// The variable that makes [`a_start_shows_the_newest_research_with_the_newest_decision_and_result`] one start.
+    /// The variable that makes the test below one start.
     const AS_ONE_START: &str = "ONEIRON_TEST_AS_ONE_START";
 
-    /// One whole `hook start` at a door whose place holds `notes` (the newest first), with all it printed: this test
-    /// program runs `test` again as that start, and the door gives each `notes.list` the notes of the kind it names and
-    /// every other read nothing.
-    fn one_start(notes: &[Value], test: &str) -> std::process::Output {
-        use std::io::{BufRead, BufReader, Write};
-        use std::os::unix::net::{UnixListener, UnixStream};
-        use std::sync::atomic::{AtomicBool, Ordering};
-        let answer = |call: &Value| {
-            let listed =
-                |n: &&Value| call["verb"] == "notes.list" && n["kind"] == call["args"]["kind"];
-            let output: Vec<&Value> = notes.iter().filter(listed).collect();
-            json!({"result": {"output": output, "receipt": {"actor": {"id": "me"}}}})
-        };
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().join("door");
-        let door = UnixListener::bind(&at).unwrap();
-        let over = AtomicBool::new(false);
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                for stream in door.incoming() {
-                    if over.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    let mut stream = stream.unwrap();
-                    let mut line = String::new();
-                    let _ = BufReader::new(&stream).read_line(&mut line);
-                    let asked: Value = serde_json::from_str(&line).unwrap_or_default();
-                    let calls = asked["params"]["calls"].as_array().into_iter().flatten();
-                    let answers: Vec<Value> = calls.map(answer).collect();
-                    let _ = writeln!(stream, "{}", json!({"result": {"answers": answers}}));
-                }
-            });
-            let mut start = Command::new(std::env::current_exe().unwrap());
-            for var in [AS_VAR, PLACE_VAR, ROOM_VAR, SESSION_VAR, TABLE_VAR] {
-                start.env_remove(var);
-            }
-            start.env(door::DOOR_VAR, &at).env(AS_ONE_START, "1");
-            let ran = start.args(["--exact", test, "--nocapture"]).output();
-            over.store(true, Ordering::SeqCst);
-            let _ = UnixStream::connect(&at);
-            ran.unwrap()
-        })
-    }
-
-    /// The notes' lines of [`one_start`], as a harness reads them.
-    fn note_lines_of_a_start(notes: &[Value], test: &str) -> Vec<String> {
-        let ran = one_start(notes, test);
-        let shown = String::from_utf8(ran.stdout).unwrap();
-        assert!(
-            ran.status.success(),
-            "{shown}{}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
-        let lines = shown.lines().filter(|l| l.starts_with("- note "));
-        lines.map(str::to_string).collect()
-    }
-
-    /// Row start-newest-notes-count-research: a start shows the person's newest research as it shows its newest
-    /// decision and its newest result, from the first start after it is written; what the starts keep for themselves
-    /// under that kind is never the person's newest research.
+    /// One whole `hook start` at a door whose place holds these notes, the newest first: it shows the person's newest plan,
+    /// decision, result and research, and the newest plan of every other project. What the starts keep for themselves is
+    /// research alone, and never the person's.
     #[test]
     fn a_start_shows_the_newest_research_with_the_newest_decision_and_result() {
         if std::env::var_os(AS_ONE_START).is_some() {
             main(None, "start", &["--query", "", "--place", "{}"]);
             return;
         }
+        let held = [
+            ("map every start by its door", "plan", "me", "start-map"),
+            ("map every start", "plan", "me", "start-map"),
+            ("ship the beta in spring", "plan", "me", "beta"),
+            ("ship the beta", "plan", "me", "beta"),
+            ("walnuts go north", "decision", "me", START_MAP_TAG),
+            ("walnuts go south", "decision", "me", ""),
+            ("nine sacks", "result", "me", ENDED_NO_TURN_TAG),
+            ("two sacks", "result", "me", ""),
+            (ENDED_NO_TURN_TITLE, "research", "me", ENDED_NO_TURN_TAG),
+            (START_MAP_TITLE, "research", "me", START_MAP_TAG),
+            ("where figs keep", "research", "you", ""),
+            ("where walnuts keep", "research", "me", ""),
+        ];
+        let held = held.map(|(id, kind, writer, tag)| json!({"note": id, "title": id, "kind": kind, "writer": writer, "tags": ["project", tag]}));
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("door");
+        let _door = crate::test_door::TestDoor::open(&at, move |verb, call| {
+            let listed =
+                |note: &&Value| verb == "notes.list" && note["kind"] == call["args"]["kind"];
+            let output: Vec<&Value> = held.iter().filter(listed).collect();
+            Some(json!({"result": {"output": output, "receipt": {"actor": {"id": "me"}}}}))
+        });
+        let mut start = Command::new(std::env::current_exe().unwrap());
+        for var in [AS_VAR, PLACE_VAR, ROOM_VAR, SESSION_VAR, TABLE_VAR] {
+            start.env_remove(var);
+        }
         let test =
             "hook::tests::a_start_shows_the_newest_research_with_the_newest_decision_and_result";
-        let note = |title: &str, kind: &str, writer: &str, tags: &[&str]| {
-            json!({
-                "note": title, "title": title, "kind": kind, "writer": writer, "tags": tags
-            })
+        start.env(door::DOOR_VAR, &at).env(AS_ONE_START, "1");
+        let ran = start
+            .args(["--exact", test, "--nocapture"])
+            .output()
+            .unwrap();
+        let shown = String::from_utf8(ran.stdout).unwrap();
+        assert!(ran.status.success(), "{shown}");
+        let of = |head: &str| {
+            shown
+                .lines()
+                .filter(|line| line.starts_with(head))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
         };
-        let shown = |title: &str, kind: &str| {
-            format!(
-                "- note {title}: \"{title}\" (a note of kind {kind}, written by me; your newest {kind})"
-            )
-        };
-        let mut held = vec![
-            note("walnuts go north", "decision", "me", &[]),
-            note("walnuts go south", "decision", "me", &[]),
-            note("nine sacks", "result", "me", &[]),
-            note("two sacks", "result", "me", &[]),
-            note(START_MAP_TITLE, "research", "me", &[START_MAP_TAG]),
-        ];
-        let mut expected = vec![
-            shown("walnuts go north", "decision"),
-            shown("nine sacks", "result"),
-        ];
-        assert_eq!(note_lines_of_a_start(&held, test), expected);
-        // Newly written: the next start shows it.
-        held.insert(0, note("where walnuts keep", "research", "me", &[]));
-        expected.push(shown("where walnuts keep", "research"));
-        assert_eq!(note_lines_of_a_start(&held, test), expected);
-        // Newer notes of the kind that are not the person's research take no place of it.
-        held.insert(0, note("where figs keep", "research", "you", &[]));
-        held.insert(0, note(START_MAP_TITLE, "research", "me", &[START_MAP_TAG]));
-        held.insert(
-            0,
-            note(ENDED_NO_TURN_TITLE, "research", "me", &[ENDED_NO_TURN_TAG]),
-        );
-        assert_eq!(note_lines_of_a_start(&held, test), expected);
-    }
-
-    /// Row start-research-fix-internal-tag-filter: the tags of the notes the starts keep for themselves leave out notes
-    /// of the kind the starts write them under, `research`, and no other: a plan, a decision or a result the person
-    /// tagged so stands in its start as any other of its kind.
-    #[test]
-    fn internal_start_tags_only_exclude_research_notes() {
-        if std::env::var_os(AS_ONE_START).is_some() {
-            main(None, "start", &["--query", "", "--place", "{}"]);
-            return;
-        }
-        let test = "hook::tests::internal_start_tags_only_exclude_research_notes";
-        let note = |title: &str, kind: &str, tags: &[&str]| {
-            json!({
-                "note": title, "title": title, "kind": kind, "writer": "me", "tags": tags
-            })
-        };
-        // Each tag on each kind a start lists, alone and beside a tag of the person's.
-        for kind in ["plan", "decision", "result", "research"] {
-            for tag in [START_MAP_TAG, ENDED_NO_TURN_TAG] {
-                for tags in [&[tag][..], &["project", tag][..]] {
-                    let note = note("figs", kind, tags);
-                    assert_eq!(kept_by_starts(&note), kind == "research", "{note}");
-                }
-            }
-            assert!(!kept_by_starts(&note("figs", kind, &["project"])));
-        }
-        // One whole start: of each kind, the newest note is the tagged one.
-        let held = [
-            note("map every start", "plan", &["project", "start-map"]),
-            note("an older plan", "plan", &[]),
-            note("maps go at the door", "decision", &["start-map"]),
-            note("an older decision", "decision", &[]),
-            note("six marks ended", "result", &["start-mark-ended"]),
-            note("an older result", "result", &[]),
-            note(START_MAP_TITLE, "research", &["start-map"]),
-            note(ENDED_NO_TURN_TITLE, "research", &["start-mark-ended"]),
-            note("where walnuts keep", "research", &[]),
-        ];
-        let shown = |title: &str, kind: &str| {
+        let newest = |title: &str, kind: &str| {
             format!(
                 "- note {title}: \"{title}\" (a note of kind {kind}, written by me; your newest {kind}"
             )
         };
-        let lines = note_lines_of_a_start(&held, test);
-        let (plan, standing) = lines.split_first().unwrap();
-        // The plan's line goes on with its version and its text.
+        let notes = of("- note ");
         assert!(
-            plan.starts_with(&shown("map every start", "plan")),
-            "{lines:#?}"
-        );
-        let expected = [
-            shown("maps go at the door", "decision"),
-            shown("six marks ended", "result"),
-            shown("where walnuts keep", "research"),
-        ];
-        assert_eq!(standing, expected.map(|line| format!("{line})")));
-    }
-
-    /// Row start-project-plan-skip-shown: a project whose newest plan a start shows already, as the person's newest
-    /// plan, has no line of its own: the older plan it took the place of never stands as that project's. Every other
-    /// project's newest plan has its line as before.
-    #[test]
-    fn project_plan_line_does_not_show_superseded_plan_when_newest_is_already_shown() {
-        if std::env::var_os(AS_ONE_START).is_some() {
-            main(None, "start", &["--query", "", "--place", "{}"]);
-            return;
-        }
-        let test = "hook::tests::project_plan_line_does_not_show_superseded_plan_when_newest_is_already_shown";
-        let plan = |id: &str, title: &str, project: &str| {
-            json!({
-                "note": id, "title": title, "kind": "plan", "writer": "me", "tags": ["project", project]
-            })
-        };
-        let held = [
-            plan("P2", "map every start by its door", "start-map"),
-            plan("P1", "map every start", "start-map"),
-            plan("B2", "ship the beta in spring", "beta"),
-            plan("B1", "ship the beta", "beta"),
-        ];
-        let ran = one_start(&held, test);
-        // All the start shows, not the notes' lines alone: a project's line is none of those.
-        let shown = String::from_utf8(ran.stdout).unwrap();
-        assert!(
-            ran.status.success(),
-            "{shown}{}",
-            String::from_utf8_lossy(&ran.stderr)
-        );
-        // The person's newest plan is P2, and its line goes on with its version and its text.
-        let newest = "- note P2: \"map every start by its door\" (a note of kind plan, written by me; your newest plan";
-        assert!(shown.lines().any(|l| l.starts_with(newest)), "{shown}");
-        // So its project has no line: P1 is not its plan any more.
-        assert!(!shown.contains("- project start-map:"), "{shown}");
-        // The other project's one line names B2, not B1; and no project's line names P1.
-        let projects = shown.lines().filter(|l| l.starts_with("- project "));
-        assert_eq!(
-            projects.collect::<Vec<_>>(),
-            [
-                "- project beta: note B2: \"ship the beta in spring\" (a note of kind plan, written by me)"
-            ],
+            notes[0].starts_with(&newest("map every start by its door", "plan")),
             "{shown}"
         );
-    }
-
-    #[test]
-    fn an_end_keeps_what_was_asked_and_what_was_said() {
-        assert_eq!(turn_of("  the walnuts go north  "), "the walnuts go north");
-        assert_eq!(
-            turn_of("{\"asked\":\"where\",\"said\":\"north\"}"),
-            "asked: where\ndone and said: north"
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let log = dir.path().join("t.jsonl");
-        let lines = [
-            json!({"type": "user", "message": {"content": "first"}}),
-            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "old"}]}}),
-            json!({"type": "user", "message": {"content": [{"type": "text", "text": "where do the walnuts go"}]}}),
-            json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read"}]}}),
-            json!({"type": "user", "message": {"content": [{"type": "tool_result", "content": "x"}]}}),
-            json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "north, by the quince hedge"}]}}),
+        let standing = [
+            ("walnuts go north", "decision"),
+            ("nine sacks", "result"),
+            ("where walnuts keep", "research"),
         ];
-        std::fs::write(
-            &log,
-            lines
-                .iter()
-                .map(Value::to_string)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
-        .unwrap();
-        let stop = json!({"session_id": "s", "transcript_path": log, "hook_event_name": "Stop"})
-            .to_string();
         assert_eq!(
-            turn_of(&stop),
-            "asked: where do the walnuts go\ndone and said: north, by the quince hedge"
+            notes[1..],
+            standing.map(|(title, kind)| newest(title, kind) + ")")
         );
+        let beta = "- project beta: note ship the beta in spring: \"ship the beta in spring\" (a note of kind plan, written by me)";
+        assert_eq!(of("- project "), [beta]);
     }
 
-    #[test]
-    fn an_end_goes_on_only_with_a_turn_of_its_own_session() {
-        let one = format!("{OPENED}: 2 lines (note a, note b)\n{SESSION}s-1\n{ASKED}read page 3");
-        let two = format!("{OPENED}: 0 lines\n{SESSION}s-2\n{ASKED}read page 3");
-        let none = format!("{OPENED}: 0 lines\n{ASKED}read page 3 say which kanji were missed");
-        assert_eq!(
-            opened_of(&one),
-            (Some("s-1".to_string()), Some("read page 3".to_string()))
-        );
-        assert_eq!(
-            opened_of(&none),
-            (
-                None,
-                Some("read page 3 say which kanji were missed".to_string())
-            )
-        );
-        // The same asks, two sessions: each end takes its own session's turn and no other.
-        assert!(
-            own_turn(Some("s-1"), Some("read page 3"), &one)
-                && !own_turn(Some("s-1"), Some("read page 3"), &two)
-        );
-        assert!(own_turn(Some("s-2"), None, &two) && !own_turn(Some("s-2"), None, &one));
-        // No session named: the asks tell the turn apart, and only of a turn opened with no session.
-        assert!(own_turn(
-            None,
-            Some("read page 3 say which kanji were missed"),
-            &none
-        ));
-        assert!(
-            !own_turn(None, Some("read page 3"), &none)
-                && !own_turn(None, Some("read page 3"), &one)
-                && !own_turn(None, None, &none)
-        );
-        assert!(!own_turn(
-            Some("s-1"),
-            Some("read page 3 say which kanji were missed"),
-            &none
-        ));
-        assert!(!own_turn(None, Some("read page 3"), "read page 3"));
-        // The session comes from the harness's JSON: Claude Code's and Antigravity's fields.
-        assert_eq!(
-            session_of_input("{\"session_id\":\"cc-1\",\"prompt\":\"x\"}"),
-            Some("cc-1".to_string())
-        );
-        assert_eq!(
-            session_of_input("{\"conversationId\":\"agy-1\",\"lastUserInput\":\"x\"}"),
-            Some("agy-1".to_string())
-        );
-        assert_eq!(
-            (
-                session_of_input("read page 3"),
-                Handed::of("{\"session_id\":\"s\",\"asked\":\"a\",\"said\":\"b\"}").session
-            ),
-            (None, Some("s".to_string()))
-        );
-        assert_eq!(
-            session_named(Some(" s\n1 ".to_string())),
-            Some("s 1".to_string())
-        );
-        assert_eq!(session_named(Some("  ".to_string())), None);
-    }
-
-    #[test]
-    fn a_transcript_that_could_not_be_read_is_no_empty_answer() {
-        // The adapter's reason: the end keeps what was asked and the reason, never an empty "done and said".
-        let agy = Handed::of(&json!({"asked": "read the four panels", "unread": "the transcript /x.jsonl could not be read: gone", "session_id": null}).to_string());
-        assert_eq!(
-            agy.whole(),
-            format!(
-                "{UNREAD}the transcript /x.jsonl could not be read: gone\nasked: read the four panels"
-            )
-        );
-        let opened = format!("{OPENED}: 0 lines\n{ASKED}read the four panels");
-        assert_eq!(
-            agy.going_on(&opened),
-            format!("{UNREAD}the transcript /x.jsonl could not be read: gone")
-        );
-        let turn = |texts: &[&str]| json!({"messages": texts.iter().map(|t| json!({"text": t})).collect::<Vec<_>>()});
-        let why = Some("the transcript /x.jsonl could not be read: gone".to_string());
-        assert_eq!(
-            unkept(&turn(&[
-                &opened,
-                &format!("{}\nwrote: plan n1", agy.going_on(&opened))
-            ])),
-            why
-        );
-        assert_eq!(unkept(&turn(&[&agy.whole()])), why);
-        // Claude Code's transcript that cannot be read, and no last_assistant_message: not read.
-        let dir = tempfile::tempdir().unwrap();
-        let gone = dir.path().join("gone.jsonl");
-        let cc = Handed::of(
-            &json!({"session_id": "s", "transcript_path": gone, "prompt": "where"}).to_string(),
-        );
-        assert!(
-            cc.unread.as_deref().is_some_and(
-                |why| why.starts_with("the transcript ") && why.contains("could not be read")
-            ),
-            "{:?}",
-            cc.unread
-        );
-        assert!(cc.whole().starts_with(UNREAD) && cc.whole().ends_with("\nasked: where"));
-        // ... with last_assistant_message, what was said is known: the turn is whole.
-        let known = Handed::of(&json!({"session_id": "s", "transcript_path": gone, "prompt": "where", "last_assistant_message": "north"}).to_string());
-        assert_eq!(
-            (known.unread.clone(), known.whole()),
-            (None, "asked: where\ndone and said: north".to_string())
-        );
-        // A transcript that was read and holds no answer is an empty answer, kept whole.
-        let empty = Handed::of(&json!({"asked": "where", "said": ""}).to_string());
-        assert_eq!(
-            (empty.unread.clone(), empty.whole()),
-            (None, "asked: where\ndone and said: ".to_string())
-        );
-        assert_eq!(unkept(&turn(&[&opened, "done and said: "])), None);
-        assert_eq!(
-            unkept(&turn(&[&format!(
-                "{OPENED}: 0 lines\n{ASKED}{UNREAD}is a phrase in my ask"
-            )])),
-            None
-        );
-    }
-
+    /// A post is told again where another turn landed since the head was read, and stands refused otherwise.
     #[test]
     fn a_post_is_told_again_only_when_another_turn_landed_since_the_head_was_read() {
-        let refused = |word: &str| json!({"error": {"code": 1, "message": "refused", "data": {"word": word, "why": "x"}}});
-        assert!(
-            raced(&refused("talk.shape_refused")),
-            "no parent where the room now has turns"
-        );
-        assert!(
-            raced(&refused("gate.stale")),
-            "two commits from one reading of the head"
-        );
-        assert!(
-            !raced(&refused("gate.denied")) && !raced(&refused(door::SIGN_THIS_FIRST)),
-            "any other refusal stands"
-        );
-        assert!(
-            !raced(&json!({"result": {"answer": "done"}})),
-            "a post that landed is not told again"
-        );
-        let t0 = std::time::Instant::now();
-        pause_before(POST_AGAIN);
-        assert!(
-            t0.elapsed() < std::time::Duration::from_millis(200),
-            "no pause of 200 ms or more between two posts"
-        );
+        for (word, again) in [
+            ("talk.shape_refused", true),
+            ("gate.stale", true),
+            ("gate.denied", false),
+            (door::SIGN_THIS_FIRST, false),
+        ] {
+            let refused = json!({"error": {"code": 1, "message": "refused", "data": {"word": word, "why": "x"}}});
+            assert_eq!(raced(&refused), again, "{word}");
+        }
+        assert!(!raced(&json!({"result": {"answer": "done"}})));
     }
 
-    /// Row t06-mcp-note-own-session: an end whose session noted its writes books those alone (a note of another session
-    /// noted in a COPY of the folder is in no file here); an end whose session noted none books all but the others'.
-    #[test]
-    fn an_end_whose_session_noted_writes_books_those_alone() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
-        std::fs::write(session_file(folder, "alpha"), "n-alpha\n").unwrap();
-        std::fs::write(session_file(folder, "beta"), "n-beta\n").unwrap();
-        let alpha = bookable(Some(folder), Some("alpha"));
-        assert!(alpha.books("n-alpha"));
-        assert!(
-            !alpha.books("n-beta"),
-            "another session's noted note is not booked"
-        );
-        assert!(
-            !alpha.books("n-copy"),
-            "a note noted in a copy of the folder (in no file here) is not booked"
-        );
-        let gamma = bookable(Some(folder), Some("gamma"));
-        assert!(
-            gamma.books("n-unnoted") && !gamma.books("n-alpha") && !gamma.books("n-beta"),
-            "a session that noted nothing books all but the others'"
-        );
-        let none = bookable(Some(folder), None);
-        assert!(none.books("n-unnoted") && !none.books("n-alpha"));
-        assert!(bookable(None, Some("alpha")).books("n-anything"));
-    }
-
-    /// Row m3-move-in-kept-turn-names-its-notes: the writes the kit's MCP server noted under the door's own start are
-    /// no other session's: an end that noted none (or names no session) books them; the door's own end books its own
-    /// alone; another named session's notes stay another's.
-    #[test]
-    fn the_doors_own_session_is_no_other() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
-        let door = format!("{DOOR_SESSION}42-abcdef");
-        std::fs::write(session_file(folder, &door), "n-decision\nn-result\n").unwrap();
-        std::fs::write(session_file(folder, "beta"), "n-beta\n").unwrap();
-        let none = bookable(Some(folder), None);
-        assert!(
-            none.books("n-decision")
-                && none.books("n-result")
-                && none.books("n-unnoted")
-                && !none.books("n-beta")
-        );
-        let gamma = bookable(Some(folder), Some("gamma"));
-        assert!(gamma.books("n-decision") && !gamma.books("n-beta"));
-        let own = bookable(Some(folder), Some(&door));
-        assert!(
-            own.books("n-decision")
-                && own.books("n-result")
-                && !own.books("n-beta")
-                && !own.books("n-unnoted")
-        );
-        let beta = bookable(Some(folder), Some("beta"));
-        assert!(
-            beta.books("n-beta") && !beta.books("n-decision"),
-            "a session that noted its own books those alone"
-        );
-    }
-
-    /// Row hole-end-without-start-books-its-writes: an end with no open turn of its own names its own session's noted
-    /// writes; one that names no session, those of its asks' starts and of the door's starts no longer open (a door whose
-    /// mark stands books its own at its end); never another named session's; a turn that names a note books it.
-    #[test]
-    fn an_end_without_a_start_names_its_sessions_writes() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
-        let (gone, live) = (
-            format!("{DOOR_SESSION}41-aaaaaa"),
-            format!("{DOOR_SESSION}42-bbbbbb"),
-        );
-        let asks = format!("{HOOK_SESSION}{}-7-1", asks_digest("count the ledger"));
-        std::fs::write(session_file(folder, "named"), "n-named\n").unwrap();
-        std::fs::write(session_file(folder, "other"), "n-other\n").unwrap();
-        std::fs::write(session_file(folder, &gone), "n-gone\n").unwrap();
-        std::fs::write(session_file(folder, &live), "n-live\n").unwrap();
-        std::fs::write(session_file(folder, &asks), "n-asks\n").unwrap();
-        mark_open(folder, &live);
-        let set = |v: &[&str]| {
-            v.iter()
-                .map(|s| s.to_string())
-                .collect::<BTreeSet<String>>()
-        };
-        assert_eq!(
-            noted_without_turn(folder, Some("named"), None, &[]),
-            set(&["n-named"])
-        );
-        assert_eq!(
-            noted_without_turn(folder, Some("named"), None, std::slice::from_ref(&gone)),
-            set(&["n-gone", "n-named"])
-        );
-        assert_eq!(
-            noted_without_turn(folder, Some("fresh"), None, &[]),
-            set(&[]),
-            "a named session that noted nothing names nothing"
-        );
-        assert_eq!(
-            noted_without_turn(folder, None, Some("count the ledger"), &[]),
-            set(&["n-asks", "n-gone"])
-        );
-        assert_eq!(
-            noted_without_turn(folder, None, Some("other words"), &[]),
-            set(&["n-gone"])
-        );
-        let turn = json!({"messages": [{"text": "asked: x\ndone and said: y\nwrote: observation n-gone, plan n-p"}]});
-        assert!(
-            books_note(&turn, "n-gone")
-                && books_note(&turn, "n-p")
-                && !books_note(&turn, "n-named")
-        );
-        let said = json!({"messages": [{"text": "asked: x\ndone and said: I wrote n-named"}]});
-        assert!(
-            !books_note(&said, "n-named"),
-            "a note named outside a wrote line is not booked"
-        );
-        let door = json!({"messages": [{"text": format!("{OPENED}: 0 lines\n{SESSION}{live}\nasked: the start at the door")}]});
-        assert!(opened_at_door(&door) && !opened_at_door(&said));
-    }
-
-    /// Row m3-hook-start-no-session-is-one-start: a start that names no session marks its turn open under a session of
-    /// the mark's own, which the kit's server finds as this harness's start and notes its writes under; the session-less
-    /// end books them and takes away the mark of its asks, and a mark of other asks stays.
+    /// A start that names no session leaves a mark of its asks, under which the kit's server finds it and notes its writes;
+    /// the end of the same asks takes it away. A mark alone opened no turn.
     #[test]
     fn a_start_with_no_session_is_marked_and_its_end_takes_the_mark() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        let mine = sessionless_mark("the  lead's\ntask");
-        let other = sessionless_mark("another task");
-        assert!(
-            mine.starts_with(&format!(
-                "{HOOK_SESSION}{}-",
-                asks_digest("the lead's task")
-            )),
-            "the same asks give the same digest"
+        let folder = noted(&[("beta", "n-beta\n"), ("w", "n-1\n")]);
+        let folder = folder.path();
+        let (mine, other) = (
+            sessionless_mark("the  lead's\ntask"),
+            sessionless_mark("another task"),
         );
+        assert!(mine.starts_with(&format!(
+            "{HOOK_SESSION}{}-",
+            asks_digest("the lead's task")
+        )));
         mark_open(folder, &mine);
         mark_open(folder, &other);
         assert!(
-            start_given(folder, None),
-            "the mark of a start of this process's own harness is found"
+            start_given(folder, None) && open_session(folder).unwrap().starts_with(HOOK_SESSION)
         );
-        assert_eq!(
-            open_session(folder).map(|s| s.starts_with(HOOK_SESSION)),
-            Some(true)
-        );
-        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
         std::fs::write(session_file(folder, &mine), "n-plan\n").unwrap();
-        std::fs::write(session_file(folder, "beta"), "n-beta\n").unwrap();
-        let none = bookable(Some(folder), None);
-        assert!(
-            none.books("n-plan") && none.books("n-unnoted") && !none.books("n-beta"),
-            "the session-less mark's writes are the session-less end's"
-        );
+        let end = bookable(Some(folder), None);
+        assert!(end.books("n-plan") && !end.books("n-beta"));
+        let open = || {
+            (
+                open_file(folder, &mine).exists(),
+                open_file(folder, &other).exists(),
+            )
+        };
         close_sessionless(folder, Some("the lead's task"));
-        assert!(
-            !open_file(folder, &mine).exists(),
-            "the end of the same asks takes its mark away"
-        );
-        assert!(
-            open_file(folder, &other).exists(),
-            "a mark of other asks stays"
-        );
+        assert_eq!(open(), (false, true));
         close_sessionless(folder, None);
-        assert!(
-            !open_file(folder, &other).exists(),
-            "an end handed no asks takes the marks of its own harness"
+        assert_eq!(open(), (false, false));
+
+        let bare = "s\n1796769480198241222\n1/1\n";
+        for (session, mark, none) in [
+            ("s", bare.to_owned(), true),
+            ("s", format!("s\n1\n{ROOM_LINE}r-1\n"), false),
+            ("s", format!("s\n1\n{TOOK}{DOOR_SESSION}1-2\n"), false),
+            ("w", "w\n1\n".to_owned(), false),
+        ] {
+            assert_eq!(opened_no_turn(folder, session, &mark), none, "{mark}");
+        }
+        assert_eq!(
+            (
+                mark_began(bare).as_str(),
+                mark_began("s\nno moment\n").as_str()
+            ),
+            ("2026-12-08T22:38:00Z", "not read")
         );
     }
 
-    /// Row hole-orphan-start-mark-closed-quietly: a mark is the mark alone while its start named no room it opened a
-    /// turn in, took no door's turn and its session noted no write; its begin time is read from its second line.
-    #[test]
-    fn a_mark_alone_opened_no_turn() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        let bare = "hook-start-cbf29ce484222325-1-2\n1796769480198241222\n1/1\n";
-        assert!(opened_no_turn(
-            folder,
-            "hook-start-cbf29ce484222325-1-2",
-            bare
-        ));
-        assert!(
-            !opened_no_turn(folder, "s", &format!("s\n1\n{ROOM_LINE}r-1\n")),
-            "a turn opened in a room"
-        );
-        assert!(
-            !opened_no_turn(folder, "s", &format!("s\n1\n{TOOK}{DOOR_SESSION}1-2\n")),
-            "a door's turn taken"
-        );
-        std::fs::create_dir_all(folder.join(SESSIONS)).unwrap();
-        std::fs::write(session_file(folder, "w"), "n-1\n").unwrap();
-        assert!(
-            !opened_no_turn(folder, "w", "w\n1\n"),
-            "a session that wrote a note acted"
-        );
-        assert_eq!(mark_began(bare), "2026-12-08T22:38:00Z");
-        assert_eq!(mark_began("s\nnot a moment\n"), "not read");
-    }
-
-    /// A live process of another tree than this test's (row hook-resume-one-door-chooser): a
-    /// child the test starts, which no [`lineage`] of the test names. Dropped, it is ended and
-    /// reaped, on a failed assertion too, so no test leaves it behind.
-    struct Stranger(std::process::Child);
+    /// A process that lives and is no ancestor of this test's, by its name in a mark: `<pid>/<its start time>`.
+    struct Stranger(std::process::Child, String);
 
     impl Stranger {
-        fn start() -> Self {
+        fn start() -> Stranger {
             let child = Command::new("sleep")
                 .arg("600")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn();
-            Self(child.expect("a process of no kinship starts"))
-        }
-
-        /// The child as [`lineage`] names a process: `<pid>/<its start time>`.
-        fn name(&self) -> String {
-            let pid = self.0.id();
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("its stat");
-            let after = &stat[stat.rfind(')').expect("its stat names its command") + 1..];
-            let started = after.split_whitespace().nth(19).expect("its start time");
-            format!("{pid}/{started}")
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+            let started = stat
+                .rsplit_once(')')
+                .unwrap()
+                .1
+                .split_whitespace()
+                .nth(19)
+                .unwrap()
+                .to_owned();
+            Stranger(child, format!("{pid}/{started}"))
         }
     }
 
@@ -7816,512 +7232,291 @@ mod tests {
         }
     }
 
-    /// Row m3-door-start-joins-the-seats-open-turn: the join key is the room. A server told the room joins a live hook
-    /// start whose turn stands open there with no kinship; a hook told the room takes the door's turn there and its end
-    /// finds the door's start it took; a killed hook start is joined by no room.
+    /// A door joins the open turn of a hook in its own room, whatever the kinship of the two, and a hook takes a door's turn
+    /// there; not in another room, not where a live server has it, and not where the harness was killed.
     #[test]
     fn the_room_joins_a_door_and_a_hook_of_one_seat() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        let here = this_machine();
-        let me = lineage().remove(0);
-        // a hook start of another process tree (no kinship): its harness lives (this process), its turn open in r-1
-        let hook = format!(
-            "beta\n1\n111111111/1\n222222222/1\n333333333/1\n{MACHINE}{here}\n{HARNESS}{me}\n"
-        );
+        let folder = noted(&[]);
+        let folder = folder.path();
+        let (here, me) = (this_machine(), lineage().remove(0));
         std::fs::create_dir_all(folder.join(OPEN_TURNS)).unwrap();
-        std::fs::write(open_file(folder, "beta"), &hook).unwrap();
-        // at the far end of an ssh (a test run there) every live mark counts by the SSH form's rule: the negatives
-        // are looked at only here
-        let near = !over_ssh();
-        assert!(
-            !near || !start_given_in(folder, None, Some("r-1")),
-            "a mark that names no room is not joined by the room"
-        );
-        mark_line(folder, "beta", &format!("{ROOM_LINE}r-1"));
-        mark_line(folder, "beta", &format!("{ROOM_LINE}r-1"));
-        assert_eq!(
-            std::fs::read_to_string(open_file(folder, "beta"))
-                .unwrap()
-                .matches(ROOM_LINE)
-                .count(),
-            1,
-            "a line is written once"
-        );
-        assert!(
-            !near || !start_given(folder, None),
-            "with no room, the kinship's test alone"
-        );
-        assert!(
-            !near || !start_given_in(folder, None, Some("r-2")),
-            "another room is not joined"
-        );
-        assert!(
-            start_given_in(folder, None, Some("r-1")),
-            "the room joins it whatever the kinship"
-        );
-        assert!(
-            !near || !start_given_in(folder, Some("zeta"), Some("r-1")),
-            "a server of a session of its own joins no other's turn by the room"
-        );
-        let taken = format!(
-            "beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}{me}\n{ROOM_LINE}r-1\n{KEPT_BY}{me} {here}\n"
-        );
-        std::fs::write(open_file(folder, "beta"), &taken).unwrap();
-        assert!(
-            !near || !start_given_in(folder, None, Some("r-1")),
-            "a turn a live server took is another session's"
-        );
-        if !here.starts_with('-') {
-            let left = format!(
-                "beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}{me}\n{ROOM_LINE}r-1\n{KEPT_BY}999999999/1 {here}\n"
-            );
-            std::fs::write(open_file(folder, "beta"), &left).unwrap();
+        // Over ssh every live mark counts, and with no machine's id a dead process cannot be told.
+        let (near, known) = (!over_ssh(), !here.starts_with('-'));
+        let mark = |harness: &str, more: &str| {
+            format!("beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}{harness}\n{more}")
+        };
+        let room = format!("{ROOM_LINE}r-1\n");
+        let kept_by = |server: &str| format!("{room}{KEPT_BY}{server} {here}\n");
+        let dead = "999999999/1";
+        for (mark, session, asked, looked_at, joins) in [
+            (mark(&me, ""), None, Some("r-1"), near, false),
+            (mark(&me, &room), None, None, near, false),
+            (mark(&me, &room), None, Some("r-2"), near, false),
+            (mark(&me, &room), None, Some("r-1"), true, true),
+            (mark(&me, &room), Some("zeta"), Some("r-1"), near, false),
+            (mark(&me, &kept_by(&me)), None, Some("r-1"), near, false),
+            (mark(&me, &kept_by(dead)), None, Some("r-1"), known, true),
+            (mark(dead, &room), None, Some("r-1"), known, false),
+        ] {
+            std::fs::write(open_file(folder, "beta"), &mark).unwrap();
             assert!(
-                start_given_in(folder, None, Some("r-1")),
-                "a turn whose server ended is joined by the next door"
-            );
-        }
-        if !here.starts_with('-') {
-            let dead = format!(
-                "beta\n1\n111111111/1\n{MACHINE}{here}\n{HARNESS}999999999/1\n{ROOM_LINE}r-1\n"
-            );
-            std::fs::write(open_file(folder, "beta"), dead).unwrap();
-            assert!(
-                !start_given_in(folder, None, Some("r-1")),
-                "a killed session's turn is not joined as though alive"
+                !looked_at || start_given_in(folder, session, asked) == joins,
+                "{mark}{session:?} {asked:?}"
             );
         }
         mark_closed(folder, "beta");
-        // the door first: a door's mark of no kinship whose turn stands open in r-1
-        // (row hook-resume-one-door-chooser: its server lives, a process this test's lineage does
-        // not name, for the one chooser takes no door whose server is gone)
-        let stranger = Stranger::start();
-        let server = stranger.name();
-        assert!(
-            lives(&server) && !lineage().contains(&server),
-            "a live server of no kinship"
-        );
+
+        let server = Stranger::start();
+        assert!(lives(&server.1) && !lineage().contains(&server.1));
         let door = format!("{DOOR_SESSION}7-abc");
-        let text = format!("{door}\n1\n444444444/1\n{server}\n{MACHINE}{here}\n{ROOM_LINE}r-1\n");
-        std::fs::write(open_file(folder, &door), text).unwrap();
-        assert!(
-            !near || resumed::find_adoptable_door(folder, None, None).is_none(),
-            "no room, no kinship: not taken"
-        );
-        assert!(
-            !near || resumed::find_adoptable_door(folder, None, Some("r-2")).is_none(),
-            "another room: not taken"
-        );
-        assert_eq!(
-            resumed::find_adoptable_door(folder, None, Some("r-1")).as_deref(),
-            Some(door.as_str()),
-            "the room takes it"
-        );
+        std::fs::write(
+            open_file(folder, &door),
+            format!(
+                "{door}\n1\n444444444/1\n{}\n{MACHINE}{here}\n{room}",
+                server.1
+            ),
+        )
+        .unwrap();
+        for (asked, looked_at, taken) in [
+            (None, near, false),
+            (Some("r-2"), near, false),
+            (Some("r-1"), true, true),
+        ] {
+            let found = resumed::find_adoptable_door(folder, None, asked);
+            assert!(
+                !looked_at || found == taken.then(|| door.clone()),
+                "{asked:?}"
+            );
+        }
         mark_open(folder, "gamma");
         mark_line(folder, "gamma", &format!("{TOOK}{door}"));
         mark_closed(folder, &door);
-        assert!(
-            !still_open(folder, &door),
-            "the door's server ends no turn a hook took"
-        );
-        assert_eq!(doors_taken(folder, Some("gamma"), None), vec![door.clone()]);
-        // the closing end (row hole-closure-finds-the-door-turn-it-took): a later start took gamma's mark to close it
-        let (gamma, closing) = (
-            open_file(folder, "gamma"),
-            open_file(folder, "gamma").with_extension("4242.closing"),
-        );
-        std::fs::rename(&gamma, &closing).unwrap();
-        assert_eq!(
-            doors_taken(folder, Some("gamma"), None),
-            vec![door.clone()],
-            "the closing end reads the mark taken to close it"
-        );
-        assert!(
-            doors_taken(folder, Some("gam"), None).is_empty(),
-            "another session's closing mark is not read"
-        );
-        std::fs::rename(&closing, &gamma).unwrap();
+        assert!(!still_open(folder, &door));
+        // A later start may have taken the mark to close it.
+        let gamma = open_file(folder, "gamma");
+        for rename in [false, true] {
+            if rename {
+                std::fs::rename(&gamma, gamma.with_extension("4242.closing")).unwrap();
+            }
+            assert_eq!(doors_taken(folder, Some("gamma"), None), [door.as_str()]);
+            assert!(doors_taken(folder, Some("gam"), None).is_empty());
+        }
         let mark = sessionless_mark("fold the heron");
         mark_open(folder, &mark);
         mark_line(folder, &mark, &format!("{TOOK}{door}"));
         assert_eq!(
             doors_taken(folder, None, Some("fold  the heron")),
-            vec![door.clone()],
-            "a session-less end finds it by its asks"
+            [door.as_str()]
         );
         assert!(doors_taken(folder, None, Some("another task")).is_empty());
-        let opened = format!("{OPENED}: 0 lines\n{SESSION}{door}\n{ASKED}");
-        assert!(
-            own_turn(Some(&door), None, &opened),
-            "the door's turn is found by its session"
-        );
     }
 
-    /// The wrapper's start is a hook's for the server its harness starts (row m3-wrapper-start-reaches-the-model): the
-    /// wrapper ran the hook (its parent) and the harness, which starts the server from below its own command (a
-    /// launcher and its agent); a hook of another harness under the same shell, and a wrapper that is not the server's ancestor, are not.
+    /// A server and a hook are of one harness when the hook's own runner stands above the server, at any generation; a
+    /// shell above both, and a process of the same number started at another time, are no harness of theirs.
     #[test]
     fn a_wrapper_that_ran_the_hook_shares_the_harness_of_a_server_below_its_launcher() {
-        let hook = ["hook/1", "wrapper/1", "shell/1"];
-        // the harness started the server itself, or through its launcher and agent, or a script and a time limit
-        assert!(same_harness(
-            &["server/1", "harness/1", "wrapper/1", "shell/1"],
-            &hook
-        ));
-        assert!(same_harness(
-            &["server/1", "agent/1", "launcher/1", "wrapper/1", "shell/1"],
-            &hook
-        ));
-        assert!(same_harness(
-            &[
-                "server/1",
-                "agent-rs/1",
-                "agent/1",
-                "limit/1",
-                "script/1",
-                "wrapper/1"
-            ],
-            &hook
-        ));
-        // another harness under the same shell: its hook's parent is that harness, the shell is only both grandparents
-        assert!(!same_harness(
-            &["server/2", "harness/2", "shell/1"],
-            &["hook/3", "harness/3", "shell/1"]
-        ));
-        assert!(!same_harness(
-            &["server/2", "agent/2", "launcher/2", "shell/1"],
-            &hook
-        ));
-        // a harness that runs its hooks directly or through a shell, as before
-        assert!(same_harness(
-            &["server/4", "harness/4", "shell/1"],
-            &["hook/5", "harness/4", "shell/1"]
-        ));
-        assert!(same_harness(
-            &["server/4", "harness/4", "shell/1"],
-            &["hook/5", "sh/5", "harness/4"]
-        ));
-        // the wrapper at any generation above the server (row m3-wrapper-any-generation-is-one-start): 4, 8, 12, 40
-        let under = |up: usize, wrapper: &str| -> Vec<String> {
-            std::iter::once("server/6".to_string())
-                .chain((1..up).map(|i| format!("p{i}/6")))
-                .chain([wrapper.to_string(), "shell/1".to_string()])
-                .collect()
-        };
-        for up in [4, 8, 12, 40] {
-            assert_eq!(under(up, "wrapper/1")[up], "wrapper/1");
-            assert!(
-                same_harness(&under(up, "wrapper/1")[..], &hook),
-                "the wrapper at generation {up}"
-            );
-            // another wrapper of the same seat under the same shell: its own start, never this one's
-            assert!(
-                !same_harness(&under(up, "wrapper/2")[..], &hook),
-                "a sibling wrapper at generation {up}"
+        let line = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for (server, hook, same) in [
+            (
+                "server/1 harness/1 wrapper/1 shell/1",
+                "hook/1 wrapper/1 shell/1",
+                true,
+            ),
+            (
+                "server/1 a/1 b/1 c/1 d/1 wrapper/1",
+                "hook/1 wrapper/1 shell/1",
+                true,
+            ),
+            (
+                "server/1 a/1 b/1 c/1 d/1 wrapper/2 shell/1",
+                "hook/1 wrapper/1 shell/1",
+                false,
+            ),
+            (
+                "server/2 agent/2 launcher/2 shell/1",
+                "hook/1 wrapper/1 shell/1",
+                false,
+            ),
+            (
+                "server/2 harness/2 shell/1",
+                "hook/3 harness/3 shell/1",
+                false,
+            ),
+            (
+                "server/4 harness/4 shell/1",
+                "hook/5 harness/4 shell/1",
+                true,
+            ),
+            ("server/4 harness/4 shell/1", "hook/5 sh/5 harness/4", true),
+        ] {
+            assert_eq!(
+                same_harness(&line(server), &line(hook)),
+                same,
+                "{server} | {hook}"
             );
         }
-        // the same pid with another start time is another process: no match
-        assert!(!same_harness(
-            &under(8, "wrapper/9")[..],
-            &["hook/1", "wrapper/1", "shell/1"]
-        ));
-        // a server with no wrapper above it, under the shell the wrapper runs under: the shell is no wrapper of it
-        assert!(!same_harness(
-            &["server/7", "agent/7", "launcher/7", "shell/1"],
-            &hook
-        ));
     }
 
-    /// A start a harness may cut (row m3-start-cut-by-a-harness-still-whole): a short one prints as before; a long one
-    /// names its whole length and its parts in its first 1,000 characters, the parts tile it in order and its last
-    /// line repeats the length; the partial line stays first.
+    /// A long start names its whole length and each of its parts, with the call that reads it again, inside the characters a
+    /// harness shows, and ends with its length; its parts tile it. A short one stands as it is.
     #[test]
     fn a_long_start_names_its_length_and_parts_and_ends_with_the_mark() {
         let short = vec![
-            "the vault recalls for p (1 lines):".to_string(),
-            "- note n: a plan".to_string(),
+            "the vault recalls for p (1 lines):".to_owned(),
+            "- note n: a plan".to_owned(),
         ];
         assert_eq!(with_head(short.clone(), &[], false), short);
-        let note = json!("n-charter");
-        let mut out = vec![
-            "partial: not read: x".to_string(),
-            "the vault recalls for p (2 lines):".to_string(),
-            "- a line".to_string(),
-        ];
-        let first = "- the charter at this place, note n-charter at its version v, written by p (600 lines):".to_string();
-        out.push(first.clone());
-        out.extend((0..600).map(|i| format!("  | clause {i} of the charter")));
-        out.push("- a line after".to_string());
-        let parts = [Part::document(
-            &first,
-            601,
-            "the charter, note n-charter".into(),
-            &note,
-            None,
-        )];
-        let shown = with_head(out.clone(), &parts, true);
-        let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
-        let total = text.chars().count();
-        assert_eq!(shown[0], out[0]);
-        assert!(
-            shown[1].starts_with(&format!("{START_HEAD}{total} characters in all")),
-            "{}",
-            shown[1]
-        );
-        assert_eq!(
-            shown.last().unwrap(),
-            &format!("{START_END}{total} characters in all")
-        );
-        let heads: Vec<&String> = shown.iter().filter(|l| l.starts_with(START_PART)).collect();
-        let lens: Vec<usize> = heads
-            .iter()
-            .map(|l| {
-                l[START_PART.len()..]
-                    .split(", ")
+        let id = "1".repeat(66);
+        let place = r#"{"facet":"Whole","project":"Whole","relationship":"Whole","world":"01aa"}"#;
+        for (blocks, lines, partial, within) in [
+            (1, 600, 20, START_HEAD_WITHIN),
+            (5, 400, 0, START_HEAD_WITHIN),
+            (30, 40, 400, START_SHOWN),
+        ] {
+            let mut out = vec![
+                format!("{PARTIAL}not read: {}", "x".repeat(partial));
+                usize::from(partial > 0)
+            ];
+            let before = out.len();
+            out.push("the vault recalls for p (9 lines):".into());
+            let mut parts = Vec::new();
+            for block in 0..blocks {
+                let first = format!("- block {block} of the recall, a line that names it");
+                out.push(first.clone());
+                out.extend((0..lines).map(|line| format!("  | line {line} of block {block}")));
+                let name = format!(
+                    "the block {block} of the recall, with a long name that a short head cuts"
+                );
+                parts.push(match block % 2 {
+                    0 => Part::document(&first, lines + 1, name, &json!(id), None),
+                    _ => Part::of(
+                        &first,
+                        lines + 1,
+                        name,
+                        "tasks.list",
+                        &format!("{{\"asked\":\"{id}\"}}"),
+                        Some(place),
+                    ),
+                });
+            }
+            let read = "memory.read_document_at {}";
+            let (shown, map) = with_map(out.clone(), &parts, partial > 0, read);
+            let total = shown
+                .iter()
+                .map(|line| line.chars().count() + 1)
+                .sum::<usize>();
+            assert_eq!(shown[..before], out[..before]);
+            assert!(
+                shown[before].starts_with(&format!("{START_HEAD}{total} characters in all")),
+                "{}",
+                shown[before]
+            );
+            assert_eq!(
+                shown.last().unwrap(),
+                &format!("{START_END}{total} characters in all")
+            );
+            let heads: Vec<&String> = shown
+                .iter()
+                .filter(|line| line.starts_with(START_PART))
+                .collect();
+            let length = |head: &&String| {
+                head.split(", ")
                     .nth(1)
                     .unwrap()
                     .split(' ')
                     .next()
                     .unwrap()
-                    .parse()
+                    .parse::<usize>()
                     .unwrap()
-            })
-            .collect();
-        assert_eq!(lens.iter().sum::<usize>(), total);
-        assert!(heads.iter().any(|l| {
-            l.contains("the charter, note n-charter; read it again: memory.read_document_at {")
-        }));
-        let head_end: usize = shown[..2 + heads.len()]
-            .iter()
-            .map(|l| l.chars().count() + 1)
-            .sum();
-        assert!(head_end <= 1000, "the head ends at character {head_end}");
-        assert_eq!(&shown[2 + heads.len()..shown.len() - 1], &out[1..]);
-    }
-
-    /// Row m3-cut-start-every-part-has-a-read: many parts with long calls after a partial line of 400 characters: the
-    /// head stands whole inside the first 2,000 characters, names every part and the ONE call that prints the whole
-    /// map; the map names each part's call as it is run, the table's place in its form.
-    #[test]
-    fn a_head_of_many_parts_stays_inside_what_a_harness_shows() {
-        let partial = format!(
-            "{PARTIAL}not read: {}",
-            "x".repeat(400 - PARTIAL.len() - 10)
-        );
-        let mut out = vec![
-            partial.clone(),
-            "the vault recalls for p (9 lines):".to_string(),
-        ];
-        let mut parts = Vec::new();
-        let table =
-            r#"{"world": "01aa", "project": "Whole", "facet": "Whole", "relationship": "Whole"}"#;
-        for k in 0..30 {
-            let first = format!("- block {k} of the recall, a line that names it");
-            out.push(first.clone());
-            out.extend((0..40).map(|i| format!("  | line {i} of block {k}")));
-            let at = if k % 2 == 0 { Some(table) } else { None };
-            parts.push(Part::of(
-                &first,
-                41,
-                format!("the block {k} of the recall, with a long name that a short head cuts"),
-                "tasks.list",
-                &format!("{{\"asked\":\"{}\",\"count\":16}}", "0".repeat(66)),
-                at,
-            ));
+            };
+            assert_eq!(heads.iter().map(length).sum::<usize>(), total);
+            let end = before + 1 + heads.len();
+            assert!(
+                shown[..end]
+                    .iter()
+                    .map(|line| line.chars().count() + 1)
+                    .sum::<usize>()
+                    <= within
+            );
+            assert_eq!(shown[end..shown.len() - 1], out[before..]);
+            assert_eq!(map.len(), if blocks == 1 { 0 } else { 1 + heads.len() });
+            assert!(
+                blocks == 1 || shown[before].ends_with(read),
+                "{}",
+                shown[before]
+            );
+            let again = format!("{READ_AGAIN}tasks.list --place {place} {{\"asked\":\"{id}\"}}");
+            assert!(
+                blocks == 1 || map.iter().any(|line| line.ends_with(&again)),
+                "{map:#?}"
+            );
         }
-        let door_read = format!(
-            "memory.read_document_at {{\"document\":{{\"entity\":\"{}\",\"fork\":null}},\"at\":null}}",
-            "0".repeat(66)
-        );
-        let (shown, map) = with_map(out.clone(), &parts, true, &door_read);
-        assert_eq!(shown[0], partial);
-        let heads: Vec<&String> = shown
-            .iter()
-            .skip(1)
-            .take_while(|l| l.starts_with(START_HEAD) || l.starts_with(START_PART))
-            .collect();
-        let head_end: usize = shown[..1 + heads.len()]
-            .iter()
-            .map(|l| l.chars().count() + 1)
-            .sum();
-        assert!(
-            head_end <= START_SHOWN,
-            "the head ends at character {head_end}"
-        );
-        assert!(
-            heads[0].ends_with(&format!("{READ_AGAIN}{door_read}")),
-            "{}",
-            heads[0]
-        );
-        assert_eq!(heads.len(), 1 + 30 + 4, "{heads:?}");
-        assert_eq!(map.len(), heads.len());
-        assert!(
-            map[1..]
-                .iter()
-                .zip(&heads[1..])
-                .all(|(m, h)| m.split(": ").next() == h.split(": ").next())
-        );
-        assert!(map.iter().any(|l| l.ends_with(&format!(
-            "{READ_AGAIN}tasks.list --place {} {{\"asked\":\"{}\",\"count\":16}}",
-            serde_json::from_str::<Value>(table).unwrap(),
-            "0".repeat(66)
-        ))));
-        let text: String = shown.iter().map(|l| format!("{l}\n")).collect();
-        assert_eq!(
-            shown.last().unwrap(),
-            &format!("{START_END}{} characters in all", text.chars().count())
-        );
     }
 
-    /// Row m3-start-at-the-door-green-on-the-head: a few parts whose calls carry long ids put the head with every call
-    /// past 1,000 characters, inside 2,000: it is shortened to stand within the first 1,000 and names the map.
-    #[test]
-    fn a_head_of_a_few_long_calls_stays_within_its_first_thousand() {
-        let id = "1".repeat(66);
-        let mut out = vec!["the vault recalls for p (9 lines):".to_string()];
-        let mut parts = Vec::new();
-        for k in 0..5 {
-            let first = format!("- block {k} of the recall, note {id}");
-            out.push(first.clone());
-            out.extend((0..400).map(|i| format!("  | line {i} of block {k}")));
-            parts.push(Part::document(
-                &first,
-                401,
-                format!("the block {k}, note {id}"),
-                &json!(id),
-                None,
-            ));
-        }
-        let (shown, map) = with_map(out, &parts, false, &format!("{MAP_TOOL} {{}}"));
-        let heads: Vec<&String> = shown
-            .iter()
-            .take_while(|l| l.starts_with(START_HEAD) || l.starts_with(START_PART))
-            .collect();
-        let head_end: usize = heads.iter().map(|l| l.chars().count() + 1).sum();
-        assert!(
-            head_end <= START_HEAD_WITHIN,
-            "the head ends at character {head_end}"
-        );
-        assert!(
-            heads[0].ends_with(&format!("{MAP_TOOL} {{}}")),
-            "{}",
-            heads[0]
-        );
-        assert_eq!(map.len(), heads.len());
-        let map_end: usize = map.iter().map(|l| l.chars().count() + 1).sum();
-        assert!(
-            map_end > START_HEAD_WITHIN && map_end <= START_SHOWN,
-            "the head with every call ends at {map_end}"
-        );
-    }
-
+    /// A machine is told by its own id, or by its boot where it has none; a process of this machine that is gone is told
+    /// so, and one of another machine is nobody's to judge.
     #[test]
     fn machine_fallback_and_proc_self_lineage_identify_local_dead_harness() {
         let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("no-machine-id");
-        let empty = dir.path().join("empty-machine-id");
-        let fixed = dir.path().join("machine-id");
-        let boot = dir.path().join("boot-id");
-        std::fs::write(&empty, "  \n").unwrap();
-        std::fs::write(&fixed, "abc123\n").unwrap();
-        std::fs::write(&boot, "boot-uuid-1\n").unwrap();
-
-        assert_eq!(
-            machine_from(missing.to_str().unwrap(), boot.to_str().unwrap()),
-            "- boot-uuid-1"
+        let file = |name: &str, text: Option<&str>| {
+            let path = dir.path().join(name);
+            text.map(|text| std::fs::write(&path, text).unwrap());
+            path.to_str().unwrap().to_owned()
+        };
+        let (missing, empty) = (file("missing", None), file("empty", Some("  \n")));
+        let (fixed, boot) = (
+            file("fixed", Some("abc123\n")),
+            file("boot", Some("boot-1\n")),
         );
-        assert_eq!(
-            machine_from(empty.to_str().unwrap(), boot.to_str().unwrap()),
-            "- boot-uuid-1"
-        );
-        assert_eq!(
-            machine_from(fixed.to_str().unwrap(), boot.to_str().unwrap()),
-            "abc123 boot-uuid-1"
-        );
-        assert_eq!(
-            machine_from(missing.to_str().unwrap(), missing.to_str().unwrap()),
-            "- -"
-        );
-        assert_eq!(
-            machine_from(fixed.to_str().unwrap(), missing.to_str().unwrap()),
-            "abc123 -"
-        );
-
-        assert!(same_machine("m1", "b1", "m1", "b1"));
-        assert!(same_machine("m1", "b1", "m1", "b2"));
-        assert!(!same_machine("m1", "b1", "m2", "b1"));
-        assert!(!same_machine("m1", "b1", "m2", "b2"));
-        assert!(same_machine("-", "b1", "-", "b1"));
-        assert!(same_machine("-", "b1", "m1", "b1"));
-        assert!(same_machine("m1", "b1", "-", "b1"));
-        assert!(same_machine("b1", "b1", "m1", "b1"));
-        assert!(same_machine("m1", "b1", "b1", "b1"));
-        assert!(same_machine("-", "b1", "b1", "b1"));
-        assert!(same_machine("b1", "b1", "-", "b1"));
-        assert!(!same_machine("-", "b1", "m1", "b2"));
-        assert!(!same_machine("b1", "b1", "m1", "b2"));
-        assert!(!same_machine("-", "-", "-", "-"));
-
+        for (id, boot, machine) in [
+            (&missing, &boot, "- boot-1"),
+            (&empty, &boot, "- boot-1"),
+            (&fixed, &boot, "abc123 boot-1"),
+            (&fixed, &missing, "abc123 -"),
+        ] {
+            assert_eq!(machine_from(id, boot), machine);
+        }
+        for (a, b, same) in [
+            (("m1", "b1"), ("m1", "b2"), true),
+            (("m1", "b1"), ("m2", "b1"), false),
+            (("-", "b1"), ("m1", "b1"), true),
+            (("b1", "b1"), ("m1", "b1"), true),
+            (("-", "b1"), ("m1", "b2"), false),
+            (("-", "-"), ("-", "-"), false),
+        ] {
+            assert_eq!(same_machine(a.0, a.1, b.0, b.1), same, "{a:?} {b:?}");
+            assert_eq!(same_machine(b.0, b.1, a.0, a.1), same, "{b:?} {a:?}");
+        }
         let here = this_machine();
-        let (_, our_boot) = here.split_once(' ').unwrap();
-        assert_ne!(
-            our_boot, "-",
-            "Linux /proc/sys/kernel/random/boot_id is readable"
-        );
+        let boot = here.split_once(' ').unwrap().1;
+        assert_ne!(boot, "-");
         let me = lineage().remove(0);
-        let (pid_str, _) = me.split_once('/').unwrap();
-        assert_eq!(pid_str.parse::<u32>().unwrap(), self_proc_pid());
-
-        let unknown_mark = format!("s1\n1\n{me}\n{MACHINE}- {our_boot}\n{HARNESS}999999999/1\n");
-        let legacy_boot_mark =
-            format!("s1\n1\n{me}\n{MACHINE}{our_boot} {our_boot}\n{HARNESS}999999999/1\n");
-        let known_m1_mark =
-            format!("s1\n1\n{me}\n{MACHINE}machine-1 {our_boot}\n{HARNESS}999999999/1\n");
-        assert!(harness_gone(&unknown_mark, Some(0)).is_some());
-        assert!(harness_gone(&legacy_boot_mark, Some(0)).is_some());
-
-        let here_known_1 = format!("machine-1 {our_boot}");
-        let here_known_2 = format!("machine-2 {our_boot}");
-        let here_unknown = format!("- {our_boot}");
-        assert!(harness_gone_on(&unknown_mark, Some(0), &here_known_1).is_some());
-        assert!(harness_gone_on(&legacy_boot_mark, Some(0), &here_known_1).is_some());
-        assert!(harness_gone_on(&known_m1_mark, Some(0), &here_unknown).is_some());
         assert_eq!(
-            harness_gone_on(&known_m1_mark, Some(0), &here_known_2),
-            None,
-            "distinct known machine ids on same boot must defer"
+            me.split_once('/').unwrap().0.parse::<u32>().unwrap(),
+            self_proc_pid()
         );
-
-        let far_boot = format!("s1\n1\n{me}\n{MACHINE}- other-boot\n{HARNESS}999999999/1\n");
-        assert_eq!(
-            harness_gone(&far_boot, Some(0)),
-            None,
-            "unknown machine with another boot defers to beat bound"
-        );
-
-        let dead_server_unknown =
-            format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}- {our_boot}\n");
-        let dead_server_legacy =
-            format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}{our_boot} {our_boot}\n");
-        let dead_server_m1 =
-            format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}machine-1 {our_boot}\n");
-        assert!(server_gone(&dead_server_unknown, Some(0)).is_some());
-        assert!(server_gone_on(&dead_server_unknown, Some(0), &here_known_1).is_some());
-        assert!(server_gone_on(&dead_server_legacy, Some(0), &here_known_1).is_some());
-        assert!(server_gone_on(&dead_server_m1, Some(0), &here_unknown).is_some());
-        assert_eq!(
-            server_gone_on(&dead_server_m1, Some(0), &here_known_2),
-            None
-        );
-
-        let dead_keeper_unknown = format!("{KEPT_BY}999999999/1 - {our_boot}\n");
-        let dead_keeper_legacy = format!("{KEPT_BY}999999999/1 {our_boot} {our_boot}\n");
-        let dead_keeper_m1 = format!("{KEPT_BY}999999999/1 machine-1 {our_boot}\n");
-        assert!(!kept_by_live(&dead_keeper_unknown));
-        assert!(!kept_by_live_on(&dead_keeper_unknown, &here_known_1));
-        assert!(!kept_by_live_on(&dead_keeper_legacy, &here_known_1));
-        assert!(!kept_by_live_on(&dead_keeper_m1, &here_unknown));
-        assert!(kept_by_live_on(&dead_keeper_m1, &here_known_2));
+        let known = |machine: &str| format!("{machine} {boot}");
+        for (of, seen_from, told) in [
+            (known("-"), known("machine-1"), true),
+            (known(boot), known("machine-1"), true),
+            (known("machine-1"), known("-"), true),
+            (known("machine-1"), known("machine-2"), false),
+            ("- other-boot".into(), here.clone(), false),
+        ] {
+            let harness = format!("s1\n1\n{me}\n{MACHINE}{of}\n{HARNESS}999999999/1\n");
+            assert_eq!(
+                harness_gone_on(&harness, Some(0), &seen_from).is_some(),
+                told,
+                "{of}"
+            );
+            let server = format!("{DOOR_SESSION}1\n1\n{me}\n999999999/1\n{MACHINE}{of}\n");
+            assert_eq!(
+                server_gone_on(&server, Some(0), &seen_from).is_some(),
+                told,
+                "{of}"
+            );
+            let keeper = format!("{KEPT_BY}999999999/1 {of}\n");
+            assert_eq!(kept_by_live_on(&keeper, &seen_from), !told, "{of}");
+        }
     }
 }

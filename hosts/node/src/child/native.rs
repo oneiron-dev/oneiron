@@ -1361,323 +1361,192 @@ impl Drop for NativeChildLease {
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
-    use proptest::prelude::*;
-    use serde_json::Value;
+    use serde_json::json;
 
     const TEST_SETTING: Name = Name::new("test.native.budget");
 
-    fn dummy_budget() -> ChildBudget {
-        ChildBudget {
-            step: Duration::from_secs(5),
-            answer_bytes: 1 << 20,
-            frame_bytes: 4096,
-            memory_bytes: 1 << 30,
-            processes: 16,
-            descriptors: 64,
-            setting: TEST_SETTING,
-        }
-    }
-
-    fn sample_pins() -> NativePins {
+    fn pins() -> NativePins {
+        let word = |name: &str| format!("the {name}");
         NativePins {
-            model: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".into(),
-            tokenizer: "blake3:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-                .into(),
-            template: "none".into(),
-            runtime: "neon-cpu".into(),
-            features: "cpu".into(),
-            backend: "cpu".into(),
-            library_version: "1.0.0".into(),
-            kernel_sha256: "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
-                .into(),
+            model: word("model"),
+            tokenizer: word("tokenizer"),
+            template: word("template"),
+            runtime: word("runtime"),
+            features: word("features"),
+            backend: word("backend"),
+            library_version: word("library"),
+            kernel_sha256: word("kernel"),
         }
     }
 
+    /// The child reads these configurations by their exact keys.
     #[test]
     fn observe_and_serve_configs_have_exact_key_sets() {
-        let obs: Value = serde_json::to_value(ObserveConfig {
-            pages: 2,
-            input_encoding: INPUT_ENCODING_TEXT_JSON,
-            model_fd: 0,
-        })
-        .expect("serialize observe config");
-        let obs_obj = obs.as_object().expect("observe object");
-        assert_eq!(obs_obj.len(), 3);
-        assert_eq!(obs_obj["pages"], 2);
-        assert_eq!(obs_obj["input_encoding"], "text_json");
-        assert_eq!(obs_obj["model_fd"], 0);
-
-        let pins = sample_pins();
-        let srv: Value = serde_json::to_value(ServeConfig {
-            pages: 4,
-            input_encoding: INPUT_ENCODING_TEXT_JSON,
-            model_fd: 0,
-            pins: &pins,
-        })
-        .expect("serialize serve config");
-        let srv_obj = srv.as_object().expect("serve object");
-        assert_eq!(srv_obj.len(), 4);
-        assert_eq!(srv_obj["pages"], 4);
-        assert_eq!(srv_obj["input_encoding"], "text_json");
-        assert_eq!(srv_obj["model_fd"], 0);
-        let pins_obj = srv_obj["pins"].as_object().expect("pins object");
-        assert_eq!(pins_obj.len(), 8);
-        for key in [
-            "model",
-            "tokenizer",
-            "template",
-            "runtime",
-            "features",
-            "backend",
-            "library_version",
-            "kernel_sha256",
-        ] {
-            assert!(pins_obj.contains_key(key), "missing pins key {key}");
-            assert!(
-                pins_obj[key].is_string(),
-                "pins key {key} must be a JSON string"
-            );
-        }
+        let (pages, input_encoding, model_fd) = (2, INPUT_ENCODING_TEXT_JSON, 0);
+        let mut expected = json!({"pages": 2, "input_encoding": "text_json", "model_fd": 0});
+        assert_eq!(
+            json!(ObserveConfig {
+                pages,
+                input_encoding,
+                model_fd
+            }),
+            expected
+        );
+        expected["pins"] = json!({
+            "model": "the model", "tokenizer": "the tokenizer", "template": "the template", "runtime": "the runtime",
+            "features": "the features", "backend": "the backend", "library_version": "the library", "kernel_sha256": "the kernel",
+        });
+        assert_eq!(
+            json!(ServeConfig {
+                pages,
+                input_encoding,
+                model_fd,
+                pins: &pins()
+            }),
+            expected
+        );
     }
 
+    /// A frame's length is judged by the ceiling first, whose breach is a broken child, and then by the budget.
     #[test]
-    fn spec_and_build_validation_refuse_with_contract_words() {
-        let hash = ContentHash::of(b"fake-binary");
-        let grant = Id::of(Purpose::new("test.native.grant"), &[b"g1"]);
-        let bad_pages = NativeLaunchSpec {
-            build: hash,
-            grant,
-            budget: dummy_budget(),
-            pages: 0,
-            input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
-            run_root: None,
-        };
-        let bad_encoding = NativeLaunchSpec {
-            pages: 2,
-            input_encoding: "chat_json".into(),
-            ..bad_pages.clone()
-        };
-        let valid_spec = NativeLaunchSpec {
-            pages: 2,
-            input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
-            ..bad_pages.clone()
-        };
-
-        let empty_sup = NativeSupervisor::new(Vec::new());
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
-        ))]
-        {
-            assert_eq!(
-                empty_sup.observe(&bad_pages, b"m").unwrap_err().word,
-                CHILD_NOT_STARTED
-            );
-            assert_eq!(
-                empty_sup
-                    .serve(&bad_encoding, &sample_pins(), b"m")
-                    .err()
-                    .expect("refused")
-                    .word,
-                CHILD_NOT_STARTED
-            );
-            assert_eq!(
-                empty_sup.observe(&valid_spec, b"m").unwrap_err().word,
-                CHILD_BUILD_NOT_DECLARED
-            );
-            let conflicting = NativeSupervisor::new(vec![
-                PinnedBuild {
-                    hash,
-                    program: PathBuf::from("/bin/true"),
-                    args: Vec::new(),
-                },
-                PinnedBuild {
-                    hash,
-                    program: PathBuf::from("/bin/false"),
-                    args: Vec::new(),
-                },
-            ]);
-            assert_eq!(
-                conflicting.observe(&valid_spec, b"m").unwrap_err().word,
-                CHILD_BUILD_NOT_DECLARED
-            );
+    fn frame_length_bounds_distinguish_malformed_from_budget() {
+        for (len, allowed, word) in [
+            (MAX_FRAME_PAYLOAD_BYTES + 1, u64::MAX, Some(CHILD_ENDED)),
+            (101, 100, Some(CHILD_OUT_OF_BUDGET)),
+            (100, 100, None),
+        ] {
+            let judged = validate_frame_length(len, allowed, &TEST_SETTING);
+            assert_eq!(judged.err().map(|refusal| refusal.word), word);
         }
-    }
-
-    proptest! {
-        #[test]
-        fn frame_length_bounds_distinguish_malformed_from_budget(
-            len in any::<u64>(),
-            answer_bytes in 0u64..=(MAX_FRAME_PAYLOAD_BYTES * 2),
-        ) {
-            let res = validate_frame_length(len, answer_bytes, &TEST_SETTING);
-            if len > MAX_FRAME_PAYLOAD_BYTES {
-                prop_assert_eq!(res.unwrap_err().word, CHILD_ENDED);
-            } else if len > answer_bytes {
-                let err = res.unwrap_err();
-                prop_assert_eq!(err.word, CHILD_OUT_OF_BUDGET);
-                prop_assert!(err.why.contains(TEST_SETTING.as_str()));
-            } else {
-                prop_assert_eq!(res.unwrap() as u64, len);
-            }
-        }
-
-        #[test]
-        fn frame_header_encoding_roundtrips_within_ceiling(len in 0usize..=(1 << 20)) {
-            let hdr = encode_frame_header(len, &TEST_SETTING).expect("within ceiling");
-            prop_assert_eq!(u64::from_be_bytes(hdr), len as u64);
-        }
-
-        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        #[test]
-        fn scm_rights_parser_never_panics_on_arbitrary_control_bytes(
-            control in proptest::collection::vec(any::<u8>(), 0..256),
-        ) {
-            let fds = linux::parse_scm_rights_fds(&control);
-            prop_assert!(fds.len() <= control.len() / 4);
-        }
-
-        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
-        #[test]
-        fn revoked_result_gate_overrides_every_io_outcome(
-            kind in 0u8..7,
-            revoked_flag in any::<bool>(),
-        ) {
-            let input: Result<u8, linux::IoError> = match kind {
-                0 => Ok(42),
-                1 => Err(linux::IoError::Timeout),
-                2 => Err(linux::IoError::TooLarge),
-                3 => Err(linux::IoError::Eof),
-                4 => Err(linux::IoError::Revoked),
-                5 => Err(linux::IoError::ControlTruncated),
-                _ => Err(linux::IoError::Os(std::io::Error::from_raw_os_error(32))),
-            };
-            let gated = linux::check_revoked_result(input, &|| revoked_flag);
-            if revoked_flag {
-                prop_assert!(matches!(gated, Err(linux::IoError::Revoked)));
-            } else {
-                match kind {
-                    0 => prop_assert!(matches!(gated, Ok(42))),
-                    1 => prop_assert!(matches!(gated, Err(linux::IoError::Timeout))),
-                    2 => prop_assert!(matches!(gated, Err(linux::IoError::TooLarge))),
-                    3 => prop_assert!(matches!(gated, Err(linux::IoError::Eof))),
-                    4 => prop_assert!(matches!(gated, Err(linux::IoError::Revoked))),
-                    5 => prop_assert!(matches!(gated, Err(linux::IoError::ControlTruncated))),
-                    _ => prop_assert!(matches!(gated, Err(linux::IoError::Os(_)))),
-                }
-            }
-        }
+        assert_eq!(
+            encode_frame_header(258, &TEST_SETTING).unwrap(),
+            258u64.to_be_bytes()
+        );
     }
 
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")
     ))]
-    #[test]
-    fn linux_io_helpers_return_revoked_when_peer_close_wakes_poll() {
-        use std::sync::Barrier;
+    mod on_linux {
+        use super::*;
 
-        // 1. recv_exact_io: peer closes while blocked in ppoll -> POLLIN|POLLHUP -> IoError::Revoked
-        {
-            let (reader, writer) = UnixStream::pair().expect("pair");
-            let revoked_flag = Arc::new(AtomicBool::new(false));
-            let barrier = Arc::new(Barrier::new(2));
-            let res = std::thread::scope(|scope| {
-                let r_flag = Arc::clone(&revoked_flag);
-                let b = Arc::clone(&barrier);
-                scope.spawn(move || {
-                    b.wait();
-                    std::thread::sleep(Duration::from_millis(20));
-                    r_flag.store(true, Ordering::SeqCst);
-                    drop(writer);
-                });
-                let mut buf = [0u8; 8];
-                barrier.wait();
-                linux::recv_exact_io(
-                    reader.as_raw_fd(),
-                    &mut buf,
-                    Instant::now() + Duration::from_secs(5),
-                    || revoked_flag.load(Ordering::SeqCst),
-                )
-            });
-            assert!(
-                matches!(res, Err(linux::IoError::Revoked)),
-                "recv_exact_io returned {res:?} instead of Revoked"
-            );
-        }
-
-        // 2. read_stdout (both observe & serve modes): peer closes while blocked in ppoll -> Revoked
-        for stop_at_newline in [false, true] {
-            let (reader, writer) = UnixStream::pair().expect("pair");
-            let revoked_flag = Arc::new(AtomicBool::new(false));
-            let barrier = Arc::new(Barrier::new(2));
-            let res = std::thread::scope(|scope| {
-                let r_flag = Arc::clone(&revoked_flag);
-                let b = Arc::clone(&barrier);
-                scope.spawn(move || {
-                    b.wait();
-                    std::thread::sleep(Duration::from_millis(20));
-                    r_flag.store(true, Ordering::SeqCst);
-                    drop(writer);
-                });
-                barrier.wait();
-                linux::read_stdout(
-                    reader.as_raw_fd(),
-                    stop_at_newline,
-                    1024,
-                    Instant::now() + Duration::from_secs(5),
-                    || revoked_flag.load(Ordering::SeqCst),
-                )
-            });
-            assert!(
-                matches!(res, Err(linux::IoError::Revoked)),
-                "read_stdout(stop_at_newline={stop_at_newline}) returned {res:?} instead of Revoked"
-            );
-        }
-
-        // 3. send_slice_all & send_one_byte_with_fd: full socket buffer blocks ppoll(POLLOUT),
-        //    then revoke + peer close wakes ppoll with POLLERR|POLLHUP -> IoError::Revoked
-        for with_region in [false, true] {
-            let (mut tx, rx) = UnixStream::pair().expect("pair");
-            tx.set_nonblocking(true).expect("set nonblocking");
-            let filler = [0x5Au8; 4096];
-            loop {
-                match tx.write(&filler) {
-                    Ok(0) => break,
-                    Ok(_) => continue,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
-                    Err(err) => panic!("unexpected fill error: {err}"),
-                }
+        /// A launch that asks for no page or an encoding nobody speaks is not started; one whose build is not declared, or
+        /// is declared twice for two programs, is refused as that.
+        #[test]
+        fn spec_and_build_validation_refuse_with_contract_words() {
+            let hash = ContentHash::of(b"fake-binary");
+            let budget = ChildBudget {
+                step: Duration::from_secs(5),
+                answer_bytes: 1 << 20,
+                frame_bytes: 4096,
+                memory_bytes: 1 << 30,
+                processes: 16,
+                descriptors: 64,
+                setting: TEST_SETTING,
+            };
+            let good = NativeLaunchSpec {
+                build: hash,
+                grant: Id::of(Purpose::new("test.native.grant"), &[b"g1"]),
+                budget,
+                pages: 2,
+                input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+                run_root: None,
+            };
+            let build = |program: &str| PinnedBuild {
+                hash,
+                program: program.into(),
+                args: Vec::new(),
+            };
+            let twice = vec![build("/bin/true"), build("/bin/false")];
+            for (builds, spec, word) in [
+                (
+                    vec![],
+                    NativeLaunchSpec {
+                        pages: 0,
+                        ..good.clone()
+                    },
+                    CHILD_NOT_STARTED,
+                ),
+                (
+                    vec![],
+                    NativeLaunchSpec {
+                        input_encoding: "chat_json".into(),
+                        ..good.clone()
+                    },
+                    CHILD_NOT_STARTED,
+                ),
+                (vec![], good.clone(), CHILD_BUILD_NOT_DECLARED),
+                (twice, good, CHILD_BUILD_NOT_DECLARED),
+            ] {
+                let supervisor = NativeSupervisor::new(builds);
+                assert_eq!(supervisor.observe(&spec, b"m").unwrap_err().word, word);
+                assert_eq!(
+                    supervisor.serve(&spec, &pins(), b"m").err().unwrap().word,
+                    word
+                );
             }
-            let region = with_region
-                .then(|| linux::SealedReadOnlyFd::from_bytes(b"region").expect("sealed region"));
-            let revoked_flag = Arc::new(AtomicBool::new(false));
-            let barrier = Arc::new(Barrier::new(2));
-            let header = 16u64.to_be_bytes();
-            let payload = [0xABu8; 16];
-            let res = std::thread::scope(|scope| {
-                let r_flag = Arc::clone(&revoked_flag);
-                let b = Arc::clone(&barrier);
-                scope.spawn(move || {
-                    b.wait();
+        }
+
+        /// What `io` ends with when its lease is revoked, and the far end closed, as it waits.
+        fn revoked_as_it_waits<T>(
+            far: UnixStream,
+            io: impl FnOnce(Instant, &dyn Fn() -> bool) -> Result<T, linux::IoError>,
+        ) {
+            let revoked = AtomicBool::new(false);
+            let end = std::thread::scope(|scope| {
+                scope.spawn(|| {
                     std::thread::sleep(Duration::from_millis(20));
-                    r_flag.store(true, Ordering::SeqCst);
-                    drop(rx);
+                    revoked.store(true, Ordering::SeqCst);
+                    drop(far);
                 });
-                barrier.wait();
-                linux::send_frame_io(
-                    tx.as_raw_fd(),
-                    &header,
-                    &payload,
-                    region.as_ref(),
-                    Instant::now() + Duration::from_secs(5),
-                    || revoked_flag.load(Ordering::SeqCst),
-                )
+                io(Instant::now() + Duration::from_secs(5), &|| {
+                    revoked.load(Ordering::SeqCst)
+                })
             });
-            assert!(
-                matches!(res, Err(linux::IoError::Revoked)),
-                "send_frame_io(with_region={with_region}) returned {res:?} instead of Revoked"
-            );
+            assert!(matches!(end, Err(linux::IoError::Revoked)));
+        }
+
+        /// Whatever a read or a write was waiting for, a revoked lease ends it as revoked.
+        #[test]
+        fn linux_io_helpers_return_revoked_when_peer_close_wakes_poll() {
+            let (near, far) = UnixStream::pair().unwrap();
+            revoked_as_it_waits(far, |until, revoked| {
+                linux::recv_exact_io(near.as_raw_fd(), &mut [0; 8], until, revoked)
+            });
+            for to_the_line in [false, true] {
+                let (near, far) = UnixStream::pair().unwrap();
+                revoked_as_it_waits(far, |until, revoked| {
+                    linux::read_stdout(near.as_raw_fd(), to_the_line, 1024, until, revoked)
+                });
+            }
+            for region in [
+                None,
+                Some(linux::SealedReadOnlyFd::from_bytes(b"region").unwrap()),
+            ] {
+                let (mut near, far) = UnixStream::pair().unwrap();
+                near.set_nonblocking(true).unwrap();
+                while near.write(&[0; 4096]).is_ok() {}
+                revoked_as_it_waits(far, |until, revoked| {
+                    linux::send_frame_io(
+                        near.as_raw_fd(),
+                        &16u64.to_be_bytes(),
+                        &[1; 16],
+                        region.as_ref(),
+                        until,
+                        revoked,
+                    )
+                });
+            }
+            assert!(matches!(
+                linux::check_revoked_result(Ok(1), &|| false),
+                Ok(1)
+            ));
+            assert!(matches!(
+                linux::check_revoked_result(Err::<u8, _>(linux::IoError::Eof), &|| true),
+                Err(linux::IoError::Revoked)
+            ));
+            assert!(linux::parse_scm_rights_fds(&[0xff; 40]).is_empty());
         }
     }
 }

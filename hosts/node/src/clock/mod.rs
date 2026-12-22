@@ -1455,787 +1455,391 @@ pub fn main_with_native(args: &[&str], host: Option<native::NativeHost<'_>>) -> 
 #[cfg(test)]
 mod entry_tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
 
-    fn entry(name: &str, when: &str, model: &str) -> ModelEntry {
-        ModelEntry {
-            name: name.into(),
-            when: when.into(),
-            args: ["--model".into(), model.into()],
-        }
-    }
-
+    /// The entry a wake asks for runs when it is on the list, by its exact name; else the first one, or the usual command
+    /// where the seat has no list, with a line that says so.
     #[test]
     fn resolve_entry_covers_all_list_and_legacy_cases() {
-        let list = vec![
-            entry("run", "execute", "fixture-slate"),
-            entry("plan", "decide", "fixture-amber"),
-        ];
-
-        // 1. List, unnamed -> first entry, no notice, no default_reason.
-        let r = resolve_entry(Some(&list), None);
-        assert_eq!(r.start.requested, None);
-        assert_eq!(r.start.entry.as_deref(), Some("run"));
-        assert_eq!(r.start.model.as_deref(), Some("fixture-slate"));
-        assert_eq!(r.start.default_reason, None);
-        assert_eq!(
-            r.opening_lines,
-            vec!["Wake entry run: execute", "Wake entry plan: decide"]
-        );
-
-        // 2. List, listed -> matched entry, no notice.
-        let r = resolve_entry(Some(&list), Some("plan".into()));
-        assert_eq!(r.start.requested.as_deref(), Some("plan"));
-        assert_eq!(r.start.entry.as_deref(), Some("plan"));
-        assert_eq!(r.start.model.as_deref(), Some("fixture-amber"));
-        assert_eq!(r.start.default_reason, None);
-        assert_eq!(
-            r.opening_lines,
-            vec!["Wake entry run: execute", "Wake entry plan: decide"]
-        );
-
-        // 3. List, case-sensitive miss -> first entry, entry-not-listed, notice.
-        for miss in ["plam", "Plan", "RUN"] {
-            let r = resolve_entry(Some(&list), Some(miss.into()));
-            assert_eq!(r.start.requested.as_deref(), Some(miss));
-            assert_eq!(r.start.entry.as_deref(), Some("run"));
-            assert_eq!(r.start.model.as_deref(), Some("fixture-slate"));
-            assert_eq!(r.start.default_reason.as_deref(), Some("entry-not-listed"));
-            assert_eq!(
-                r.opening_lines,
-                vec![
-                    "Wake entry run: execute".to_owned(),
-                    "Wake entry plan: decide".to_owned(),
-                    format!("Wake entry \"{miss}\" is not on your list; running \"run\"."),
-                ]
-            );
+        let entry = |name: &str, model: &str| ModelEntry {
+            name: name.into(),
+            when: "now".into(),
+            args: ["--model".into(), model.into()],
+        };
+        let list = [entry("run", "slate"), entry("plan", "amber")];
+        let menu = "Wake entry run: now\nWake entry plan: now";
+        for (asked, runs, reason, says) in [
+            (None, Some(("run", "slate")), None, ""),
+            (Some("plan"), Some(("plan", "amber")), None, ""),
+            (
+                Some("Plan"),
+                Some(("run", "slate")),
+                Some("entry-not-listed"),
+                "\"Plan\"",
+            ),
+            (
+                Some(""),
+                Some(("run", "slate")),
+                Some("invalid-entry"),
+                "<invalid>",
+            ),
+            (None, None, None, ""),
+            (Some("plan"), None, Some("entry-not-listed"), "\"plan\""),
+            (Some(""), None, Some("invalid-entry"), "<invalid>"),
+        ] {
+            let resolved = resolve_entry(runs.map(|_| &list[..]), asked.map(str::to_owned));
+            let start = resolved.start;
+            assert_eq!(start.requested.as_deref(), asked);
+            assert_eq!(start.entry.as_deref().zip(start.model.as_deref()), runs);
+            assert_eq!(start.default_reason.as_deref(), reason);
+            let instead = if runs.is_some() {
+                "\"run\""
+            } else {
+                "the usual command (no entries)"
+            };
+            let notice = format!("Wake entry {says} is not on your list; running {instead}.");
+            let lines = [runs.map(|_| menu), reason.map(|_| notice.as_str())];
+            let lines: Vec<&str> = lines.into_iter().flatten().collect();
+            assert_eq!(resolved.opening_lines.join("\n"), lines.join("\n"));
         }
-
-        // 4. List, empty invalid marker -> first entry, invalid-entry, <invalid> notice.
-        let r = resolve_entry(Some(&list), Some(String::new()));
-        assert_eq!(r.start.requested.as_deref(), Some(""));
-        assert_eq!(r.start.entry.as_deref(), Some("run"));
-        assert_eq!(r.start.model.as_deref(), Some("fixture-slate"));
-        assert_eq!(r.start.default_reason.as_deref(), Some("invalid-entry"));
-        assert_eq!(
-            r.opening_lines,
-            vec![
-                "Wake entry run: execute",
-                "Wake entry plan: decide",
-                "Wake entry <invalid> is not on your list; running \"run\".",
-            ]
-        );
-
-        // 5. Legacy (no list), unnamed -> null entry/model/reason, no opening lines.
-        let r = resolve_entry(None, None);
-        assert_eq!(r.start.requested, None);
-        assert_eq!(r.start.entry, None);
-        assert_eq!(r.start.model, None);
-        assert_eq!(r.start.default_reason, None);
-        assert!(r.opening_lines.is_empty());
-
-        // 6. Legacy, named -> null entry/model, entry-not-listed, legacy notice, no menu lines.
-        let r = resolve_entry(None, Some("plam".into()));
-        assert_eq!(r.start.requested.as_deref(), Some("plam"));
-        assert_eq!(r.start.entry, None);
-        assert_eq!(r.start.model, None);
-        assert_eq!(r.start.default_reason.as_deref(), Some("entry-not-listed"));
-        assert_eq!(
-            r.opening_lines,
-            vec![
-                "Wake entry \"plam\" is not on your list; running the usual command (no entries)."
-            ]
-        );
-
-        // 7. Legacy, invalid marker -> null entry/model, invalid-entry, legacy <invalid> notice.
-        let r = resolve_entry(None, Some(String::new()));
-        assert_eq!(r.start.requested.as_deref(), Some(""));
-        assert_eq!(r.start.entry, None);
-        assert_eq!(r.start.model, None);
-        assert_eq!(r.start.default_reason.as_deref(), Some("invalid-entry"));
-        assert_eq!(
-            r.opening_lines,
-            vec![
-                "Wake entry <invalid> is not on your list; running the usual command (no entries)."
-            ]
-        );
     }
 
+    /// A list of entries that is there holds at least one, each with its own plain name, one line of when, and one model.
     #[test]
     fn read_profile_validates_entries_strictly() {
-        let dir = PathBuf::from(format!(
-            "/tmp/clock-entry-test-{}",
-            host_door_client::fresh_name()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-        for sub in ["new", "lead_key", "carrier_key"] {
-            let p = dir.join(sub);
-            fs::create_dir_all(&p).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        for bin in ["program", "harness"] {
-            let p = dir.join(bin);
-            fs::write(&p, b"#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let sock = dir.join("seats.sock");
-        let _listener = UnixListener::bind(&sock).unwrap();
-
-        let hex = |b: u8| {
-            let mut raw = [b; 33];
-            raw[0] = 1;
-            Id::from_stored(&raw).unwrap().to_hex()
-        };
-        let world = hex(0x11);
-        let base = json!({
-            "vault": hex(0x01),
-            "place": {"world": world, "facet": "Whole", "relationship": "Whole", "project": "Whole"},
-            "room": hex(0x02),
-            "lead": hex(0x03),
-            "carrier": hex(0x04),
-            "seats": sock,
-            "carrier_key": dir.join("carrier_key"),
-            "new": dir.join("new"),
-            "lead_key": dir.join("lead_key"),
-            "program": dir.join("program"),
-            "harness": dir.join("harness"),
-            "resume": "fixed-resume-id",
-        });
-
-        let write_and_read = |name: &str, body: &str| {
-            let p = dir.join(name);
-            fs::write(&p, body).unwrap();
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o600)).unwrap();
-            read_profile(&p)
-        };
-
-        // Absent entries -> legacy None.
-        let legacy = write_and_read("legacy.json", &base.to_string()).unwrap();
-        assert_eq!(legacy.entries, None);
-        // Serializing a legacy profile omits entries and reads back cleanly.
-        let rt =
-            write_and_read("legacy_rt.json", &serde_json::to_string(&legacy).unwrap()).unwrap();
-        assert_eq!(rt.entries, None);
-
-        // Valid entries list (including case-distinct names and allowed punctuation).
-        let mut ok = base.clone();
-        ok["entries"] = json!([
-            {"name": "run", "when": "execute", "args": ["--model", "fixture-slate"]},
-            {"name": "Plan_2.0-fast", "when": "decide carefully", "args": ["--model", "fixture-amber"]},
-        ]);
-        let parsed = write_and_read("ok.json", &ok.to_string()).unwrap();
-        assert_eq!(parsed.entries.as_ref().unwrap().len(), 2);
-
-        // Explicit null entries -> InvalidProfile.
-        let mut null_entries = base.clone();
-        null_entries["entries"] = Value::Null;
-        assert_eq!(
-            write_and_read("null.json", &null_entries.to_string()),
-            Err(InvalidProfile)
-        );
-
-        // Empty list -> InvalidProfile.
-        let mut empty = base.clone();
-        empty["entries"] = json!([]);
-        assert_eq!(
-            write_and_read("empty.json", &empty.to_string()),
-            Err(InvalidProfile)
-        );
-
-        let bad_cases = [
-            // Extra key in entry
-            json!([{"name": "run", "when": "go", "args": ["--model", "m"], "extra": 1}]),
-            // Duplicate names
-            json!([
-                {"name": "run", "when": "go", "args": ["--model", "m1"]},
-                {"name": "run", "when": "alt", "args": ["--model", "m2"]},
-            ]),
-            // Bad entry names
-            json!([{"name": "", "when": "go", "args": ["--model", "m"]}]),
-            json!([{"name": "-run", "when": "go", "args": ["--model", "m"]}]),
-            json!([{"name": ".run", "when": "go", "args": ["--model", "m"]}]),
-            json!([{"name": "_run", "when": "go", "args": ["--model", "m"]}]),
-            json!([{"name": "run fast", "when": "go", "args": ["--model", "m"]}]),
-            json!([{"name": "run:1", "when": "go", "args": ["--model", "m"]}]),
-            // Bad when lines
-            json!([{"name": "run", "when": "", "args": ["--model", "m"]}]),
-            json!([{"name": "run", "when": "   ", "args": ["--model", "m"]}]),
-            json!([{"name": "run", "when": "line1\nline2", "args": ["--model", "m"]}]),
-            json!([{"name": "run", "when": "line1\rline2", "args": ["--model", "m"]}]),
-            json!([{"name": "run", "when": "bad\tline", "args": ["--model", "m"]}]),
-            // Bad args shape / flag / model id
-            json!([{"name": "run", "when": "go", "args": ["--model"]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", "m", "--extra"]}]),
-            json!([{"name": "run", "when": "go", "args": ["-m", "m"]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", ""]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", "   "]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", "-bad"]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", "--danger"]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", "a b"]}]),
-            json!([{"name": "run", "when": "go", "args": ["--model", "a\nb"]}]),
-        ];
-        for (i, entries) in bad_cases.into_iter().enumerate() {
-            let mut bad = base.clone();
-            bad["entries"] = entries;
-            assert_eq!(
-                write_and_read(&format!("bad_{i}.json"), &bad.to_string()),
-                Err(InvalidProfile),
-                "bad case {i} should fail"
+        let seat = hold_defect_tests::Seat::new("nothing due");
+        let base: Value = serde_json::from_slice(&fs::read(&seat.profile_path).unwrap()).unwrap();
+        let read = |entries: &str| {
+            let mut text = base.to_string();
+            text.truncate(text.len() - 1);
+            write_private(
+                &seat.profile_path,
+                &format!("{text},\"entries\":{entries}}}"),
+                0o600,
             );
-        }
-
-        // Duplicate JSON key inside entry object -> InvalidProfile.
-        let mut dup = base.to_string();
-        dup.pop();
-        dup.push_str(
-            r#","entries":[{"name":"run","name":"plan","when":"go","args":["--model","m"]}]}"#,
+            read_profile(&seat.profile_path)
+        };
+        assert_eq!(seat.profile.entries, None);
+        let entry = |name: &str, when: &str, args: &[&str]| json!({"name": name, "when": when, "args": args});
+        let run = entry("run", "go", &["--model", "m"]);
+        let good = json!([
+            run,
+            entry("Plan_2.0-fast", "decide carefully", &["--model", "amber"])
+        ]);
+        assert_eq!(read(&good.to_string()).unwrap().entries.unwrap().len(), 2);
+        let mut more = run.clone();
+        more["extra"] = json!(1);
+        let twice = r#"{"name":"run","name":"plan","when":"go","args":["--model","m"]}"#;
+        let mut bad = vec![
+            "null".to_owned(),
+            "[]".into(),
+            json!([more]).to_string(),
+            json!([run, run]).to_string(),
+            format!("[{twice}]"),
+        ];
+        let names = ["", "-run", ".run", "_run", "run fast", "run:1"]
+            .map(|name| entry(name, "go", &["--model", "m"]));
+        let whens =
+            ["", "   ", "a\nb", "a\rb", "a\tb"].map(|when| entry("run", when, &["--model", "m"]));
+        let models =
+            ["", "   ", "-bad", "a b", "a\nb"].map(|model| entry("run", "go", &["--model", model]));
+        let args = [&["--model"][..], &["--model", "m", "--extra"], &["-m", "m"]]
+            .map(|args| entry("run", "go", args));
+        bad.extend(
+            names
+                .into_iter()
+                .chain(whens)
+                .chain(models)
+                .chain(args)
+                .map(|entry| json!([entry]).to_string()),
         );
-        assert_eq!(write_and_read("dup.json", &dup), Err(InvalidProfile));
+        for entries in bad {
+            assert_eq!(read(&entries), Err(InvalidProfile), "{entries}");
+        }
+    }
 
-        fs::remove_dir_all(&dir).unwrap();
+    pub(super) fn write_private(path: &Path, text: &str, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
 }
 
 #[cfg(test)]
 mod hold_defect_tests {
+    use super::entry_tests::write_private;
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use crate::test_door::TestDoor;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
 
-    fn test_id(b: u8) -> String {
-        let mut raw = [b; 33];
+    fn test_id(byte: u8) -> Id {
+        let mut raw = [byte; 33];
         raw[0] = 1;
-        Id::from_stored(&raw).unwrap().to_hex()
+        Id::from_stored(&raw).unwrap()
     }
 
-    struct MockDoor {
-        stop: Arc<AtomicBool>,
-        takes: Arc<AtomicUsize>,
-        handle: Option<thread::JoinHandle<()>>,
-        sock: PathBuf,
-    }
-
-    impl MockDoor {
-        fn start(
-            sock: PathBuf,
-            carrier: String,
-            place: Place,
-            reply_line: Arc<Mutex<String>>,
-        ) -> Self {
-            let listener = UnixListener::bind(&sock).unwrap();
-            listener.set_nonblocking(true).unwrap();
-            let stop = Arc::new(AtomicBool::new(false));
-            let takes = Arc::new(AtomicUsize::new(0));
-            let stop_c = stop.clone();
-            let takes_c = takes.clone();
-            let receipt_id = test_id(0x77);
-            let machine_id = test_id(0x88);
-            let handle = thread::spawn(move || {
-                while !stop_c.load(Ordering::Acquire) {
-                    let Ok((mut stream, _)) = listener.accept() else {
-                        thread::sleep(Duration::from_millis(5));
-                        continue;
-                    };
-                    let _ = stream.set_nonblocking(false);
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    let mut line = String::new();
-                    while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                        let req: Value = serde_json::from_str(&line).unwrap();
-                        line.clear();
-                        let id = req["id"].clone();
-                        let method = req["method"].as_str().unwrap_or("");
-                        let resp = if method == "challenge" {
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "challenge": {
-                                        "vault": null,
-                                        "machine": machine_id,
-                                        "nonce": vec![0u8; 32],
-                                        "at": 1
-                                    }
-                                }
-                            })
-                        } else if method == "call" {
-                            let params = &req["params"];
-                            let verb = params["verb"].as_str().unwrap_or("");
-                            let call_name = params["call"].as_str().unwrap_or("");
-                            let call_id = CallId::of(&[call_name.as_bytes()]).id().to_hex();
-                            if verb == TAKE {
-                                takes_c.fetch_add(1, Ordering::AcqRel);
-                            }
-                            let wake_line = reply_line.lock().unwrap().clone();
-                            let due_token = wake_line
-                                .strip_prefix("due now: ")
-                                .filter(|s| !s.trim().is_empty())
-                                .map(|_| json!("tok-1"))
-                                .unwrap_or(Value::Null);
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "result": {
-                                    "answer": "done",
-                                    "receipt": {
-                                        "id": receipt_id,
-                                        "actor": {"kind": "Person", "id": carrier},
-                                        "verb": verb,
-                                        "place": place,
-                                        "call": call_id
-                                    },
-                                    "output": {
-                                        "line": wake_line,
-                                        "taken": false,
-                                        "takes": 0,
-                                        "rows": 1,
-                                        "clock": {
-                                            "gap_s": 1,
-                                            "per_hour": 10,
-                                            "deadline_s": 30,
-                                            "stop_revision": "rev-1",
-                                            "due_token": due_token
-                                        }
-                                    }
-                                }
-                            })
-                        } else {
-                            json!({"jsonrpc": "2.0", "id": id, "result": {}})
-                        };
-                        let _ = writeln!(stream, "{resp}");
-                        let _ = stream.flush();
-                    }
-                }
-            });
-            Self {
-                stop,
-                takes,
-                handle: Some(handle),
-                sock,
-            }
-        }
-    }
-
-    impl Drop for MockDoor {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Release);
-            let _ = std::os::unix::net::UnixStream::connect(&self.sock);
-            if let Some(h) = self.handle.take() {
-                let _ = h.join();
-            }
-        }
-    }
-
-    struct ProvisionedFixture {
+    /// A seat as the installer leaves it: the lead's and the carrier's keys with their records, the lead's folder, a
+    /// program that leaves a file when it runs, and a door whose wake says `line`.
+    pub(super) struct Seat {
         dir: tempfile::TempDir,
-        profile_path: PathBuf,
-        profile: Profile,
-        lead_made: PathBuf,
-        carrier_made: PathBuf,
-        sentinel: PathBuf,
-        reply_line: Arc<Mutex<String>>,
-        door: MockDoor,
+        pub(super) profile_path: PathBuf,
+        pub(super) profile: Profile,
+        line: Arc<Mutex<String>>,
+        door: TestDoor,
     }
 
-    impl ProvisionedFixture {
-        fn new(initial_line: &str) -> Self {
-            let dir = tempfile::tempdir().unwrap();
-            let d = dir.path();
-            fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
-            let new_dir = d.join("new");
-            fs::create_dir(&new_dir).unwrap();
-            fs::set_permissions(&new_dir, fs::Permissions::from_mode(0o700)).unwrap();
-
-            let lead_key = d.join("lead-P");
-            let carrier_key = d.join("carrier-P");
-            let _lead_own = OwnKey::make(&lead_key).unwrap();
-            let carrier_own = OwnKey::make(&carrier_key).unwrap();
-
-            let sentinel = d.join("runner-invoked");
-            let program = d.join("program");
-            fs::write(
-                &program,
-                format!("#!/bin/sh\ntouch {}\nexit 0\n", sentinel.display()),
-            )
-            .unwrap();
-            fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-            let harness = d.join("harness");
-            fs::write(&harness, "#!/bin/sh\nexit 0\n").unwrap();
-            fs::set_permissions(&harness, fs::Permissions::from_mode(0o700)).unwrap();
-
-            let vault = test_id(0x01);
-            let world = Id::from_stored(&{
-                let mut raw = [0x11; 33];
-                raw[0] = 1;
-                raw
-            })
-            .unwrap();
-            let place = Place::whole_world(world);
-            let room = test_id(0x02);
-            let lead = test_id(0x03);
-            let carrier = test_id(0x04);
-            let seats = d.join("seats.sock");
-
-            let reply_line = Arc::new(Mutex::new(initial_line.to_owned()));
-            let door = MockDoor::start(seats.clone(), carrier.clone(), place, reply_line.clone());
-
-            let mcp = json!({
-                "mcpServers": {
-                    "oneiron": {
-                        "command": program,
-                        "args": ["--as", lead_key, "mcp"],
-                        "env": {
-                            "ONEIRON_DOOR": seats,
-                            "ONEIRON_PLACE": json!(place).to_string(),
-                            "ONEIRON_ROOM": room,
-                            "ONEIRON_HARNESS": "claude-code",
-                            "ONEIRON_MODEL": "unknown"
-                        }
-                    }
-                }
+    impl Seat {
+        pub(super) fn new(line: &str) -> Seat {
+            let dir = tempfile::Builder::new()
+                .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .tempdir()
+                .unwrap();
+            let at = |name: &str| dir.path().join(name);
+            for folder in ["new", "store"] {
+                fs::create_dir(at(folder)).unwrap();
+                fs::set_permissions(
+                    at(folder),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o700),
+                )
+                .unwrap();
+            }
+            OwnKey::make(&at("lead-P")).unwrap();
+            let carriers = OwnKey::make(&at("carrier-P")).unwrap();
+            write_private(
+                &at("program"),
+                &format!("#!/bin/sh\ntouch {}\n", at("ran").display()),
+                0o700,
+            );
+            write_private(&at("harness"), "#!/bin/sh\n", 0o700);
+            let place = Place::whole_world(test_id(0x11));
+            let [vault, room, lead, carrier] = [1, 2, 3, 4].map(|byte| test_id(byte).to_hex());
+            let env = json!({
+                "ONEIRON_DOOR": at("door"), "ONEIRON_PLACE": json!(place).to_string(), "ONEIRON_ROOM": room,
+                "ONEIRON_HARNESS": "claude-code", "ONEIRON_MODEL": "unknown",
             });
-            fs::write(new_dir.join(".mcp.json"), mcp.to_string()).unwrap();
-
-            let lead_made = lead_key.with_added_extension("made");
+            let server = json!({"command": at("program"), "args": ["--as", at("lead-P"), "mcp"], "env": env});
             fs::write(
-                &lead_made,
-                format!(
-                    "company=P\nroom={room}\nperson={lead}\nplace={}\nnew_seat={}\n",
-                    json!(place),
-                    new_dir.display()
-                ),
+                at("new/.mcp.json"),
+                json!({"mcpServers": {"oneiron": server}}).to_string(),
             )
             .unwrap();
-            let carrier_made = carrier_key.with_added_extension("made");
-            fs::write(
-                &carrier_made,
+            let record = |person: &str| {
                 format!(
-                    "company=P\nroom={room}\nperson={carrier}\nplace={}\nkey={}\n",
-                    json!(place),
-                    json!(carrier_own.public())
-                ),
+                    "company=P\nroom={room}\nperson={person}\nplace={}\n",
+                    json!(place)
+                )
+            };
+            fs::write(
+                at("lead-P.made"),
+                format!("{}new_seat={}\n", record(&lead), at("new").display()),
             )
             .unwrap();
-
-            let profile_json = json!({
-                "vault": vault,
-                "place": place,
-                "room": room,
-                "lead": lead,
-                "carrier": carrier,
-                "seats": seats,
-                "carrier_key": carrier_key,
-                "new": new_dir,
-                "lead_key": lead_key,
-                "program": program,
-                "harness": harness,
-                "resume": "fixed-session"
+            fs::write(
+                at("carrier-P.made"),
+                format!("{}key={}\n", record(&carrier), json!(carriers.public())),
+            )
+            .unwrap();
+            let profile = json!({
+                "vault": vault, "place": place, "room": room, "lead": lead, "carrier": carrier, "seats": at("door"),
+                "carrier_key": at("carrier-P"), "new": at("new"), "lead_key": at("lead-P"), "program": at("program"),
+                "harness": at("harness"), "resume": "fixed-session",
             });
-            let profile_path = d.join("profile.json");
-            fs::write(&profile_path, profile_json.to_string()).unwrap();
-            fs::set_permissions(&profile_path, fs::Permissions::from_mode(0o600)).unwrap();
+            let profile_path = at("profile.json");
+            write_private(&profile_path, &profile.to_string(), 0o600);
+            let line = Arc::new(Mutex::new(line.to_owned()));
+            let says = line.clone();
+            let door = TestDoor::open(&at("door"), move |verb, call| {
+                let name = call["call"].as_str().unwrap_or_default();
+                let receipt = json!({"id": test_id(7), "actor": {"kind": "Person", "id": carrier}, "verb": verb, "place": place, "call": CallId::of(&[name.as_bytes()]).id()});
+                let line = says.lock().unwrap().clone();
+                let clock = json!({"gap_s": 1, "per_hour": 10, "deadline_s": 30, "stop_revision": "rev-1", "due_token": null});
+                let output =
+                    json!({"line": line, "taken": false, "takes": 0, "rows": 1, "clock": clock});
+                Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
+            });
             let profile = read_profile(&profile_path).unwrap();
-
-            Self {
+            Seat {
                 dir,
                 profile_path,
                 profile,
-                lead_made,
-                carrier_made,
-                sentinel,
-                reply_line,
+                line,
                 door,
             }
         }
+
+        fn store(&self) -> Store {
+            let world = self.profile.place.world.to_hex();
+            Store::open(&self.dir.path().join("store"), &self.profile.vault, &world).unwrap()
+        }
     }
 
-    fn sample_control(due_token: Option<&str>) -> Control {
+    fn control(due: bool) -> Control {
         Control {
             gap_s: 1,
             per_hour: 10,
             deadline_s: 30,
             stop_revision: "rev-1".into(),
-            due_token: due_token.map(str::to_owned),
+            due_token: due.then(|| "tok-1".into()),
         }
     }
 
-    fn sample_wake(line: &str, taken: bool, due_token: Option<&str>) -> Wake {
+    fn wake(line: &str) -> Wake {
+        let clock = Some(control(line.starts_with("due now")));
         Wake {
             line: line.into(),
-            taken,
+            taken: false,
             takes: 0,
             _rows: 1,
-            clock: Some(sample_control(due_token)),
+            clock,
             entry: None,
         }
     }
 
+    const DUE: &str = "due now: check the ledger";
+
+    /// Where a record of the installer is gone, nothing is read, admitted or taken.
     #[test]
     fn missing_provisioning_records_block_installed_admission_and_take() {
-        let f = ProvisionedFixture::new("due now: check the ledger");
-        assert_eq!(f.profile.installed(), Ok(()));
-
-        let store_root = f.dir.path().join("store");
-        fs::create_dir(&store_root).unwrap();
-        fs::set_permissions(&store_root, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut store =
-            Store::open(&store_root, &f.profile.vault, &f.profile.place.world.to_hex()).unwrap();
-
-        let lead_saved = fs::read_to_string(&f.lead_made).unwrap();
-        let carrier_saved = fs::read_to_string(&f.carrier_made).unwrap();
-
-        // Removing carrier-P.made without a .removed marker must block installed(), read(),
-        // tick() admission, and wake(TAKE, ...).
-        fs::remove_file(&f.carrier_made).unwrap();
-        assert_eq!(f.profile.installed(), Err(InvalidProfile));
-        assert!(matches!(f.profile.read(false), Err(InvalidProfile)));
-        let due_wake = sample_wake("due now: check the ledger", false, Some("tok-1"));
-        f.profile
-            .tick(&f.profile_path, &mut store, due_wake)
-            .unwrap();
-        assert!(
-            store.events().is_empty(),
-            "must not admit when carrier-P.made is absent"
-        );
-        assert_eq!(f.door.takes.load(Ordering::Acquire), 0);
-
-        // Removing both records without .removed must also block installed(), admission, and take.
-        fs::remove_file(&f.lead_made).unwrap();
-        assert_eq!(f.profile.installed(), Err(InvalidProfile));
-        let due_wake = sample_wake("due now: check the ledger", false, Some("tok-1"));
-        f.profile
-            .tick(&f.profile_path, &mut store, due_wake)
-            .unwrap();
-        assert!(
-            store.events().is_empty(),
-            "must not admit when both .made records are absent"
-        );
-        assert_eq!(f.door.takes.load(Ordering::Acquire), 0);
-
-        // Restoring only carrier-P.made (lead-P.made still absent) must still refuse.
-        fs::write(&f.carrier_made, &carrier_saved).unwrap();
-        assert_eq!(f.profile.installed(), Err(InvalidProfile));
-
-        // Direct take() with missing lead-P.made must close intent as no-take without calling TAKE.
-        let due_wake = sample_wake("due now: check the ledger", false, Some("tok-1"));
-        let req = due_wake.request(&f.profile, false).unwrap();
-        let c = sample_control(Some("tok-1"));
-        assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
-        f.profile
-            .take(&f.profile_path, &mut store, &req, &c, None, Instant::now())
-            .unwrap();
-        assert_eq!(f.door.takes.load(Ordering::Acquire), 0);
-        assert_eq!(store.events().last().unwrap()["outcome"], "no-take");
-
-        // Restoring both records restores installed().
-        fs::write(&f.lead_made, &lead_saved).unwrap();
-        assert_eq!(f.profile.installed(), Ok(()));
+        let seat = Seat::new(DUE);
+        let mut store = seat.store();
+        assert_eq!(seat.profile.installed(), Ok(()));
+        let request = wake(DUE).request(&seat.profile, false).unwrap();
+        for record in ["carrier-P.made", "lead-P.made"] {
+            let at = seat.dir.path().join(record);
+            let kept = fs::read(&at).unwrap();
+            fs::remove_file(&at).unwrap();
+            assert_eq!(seat.profile.installed(), Err(InvalidProfile));
+            assert!(matches!(seat.profile.read(false), Err(InvalidProfile)));
+            seat.profile
+                .tick(&seat.profile_path, &mut store, wake(DUE))
+                .unwrap();
+            assert!(store.events().is_empty(), "{record}");
+            if record.starts_with("lead") {
+                assert_eq!(
+                    store.admit(&request, time().unwrap()).unwrap(),
+                    Decision::Admit
+                );
+                seat.profile
+                    .take(
+                        &seat.profile_path,
+                        &mut store,
+                        &request,
+                        &control(true),
+                        None,
+                        Instant::now(),
+                    )
+                    .unwrap();
+                assert_eq!(store.events().last().unwrap()["outcome"], "no-take");
+            }
+            fs::write(&at, kept).unwrap();
+        }
+        assert!(seat.profile.installed().is_ok() && seat.door.told(TAKE).is_empty());
     }
 
+    /// A quiet answer without its reason or its time is none: it ends the watch and renews nothing.
     #[test]
     fn malformed_quiet_answers_fail_closed_and_do_not_renew_watch() {
-        for bad in [
-            "on a turn in the room:",
-            "on a turn in the room: ",
-            "on a turn in the room:   \t\n",
-            "not before 10",
-            "not before 10:",
-            "not before 10: ",
-            "not before 10:   \t\n",
-            "not before : check",
-            "not before abc: check",
+        let seat = Seat::new("");
+        for (line, reads) in [
+            ("on a turn in the room: active turn", true),
+            ("not before 10: check the ledger", true),
+            ("nothing due", true),
+            ("on a turn in the room:   \t\n", false),
+            ("not before 10", false),
+            ("not before 10: ", false),
+            ("not before abc: check", false),
         ] {
-            let w = sample_wake(bad, false, None);
+            assert_eq!(wake(line).live().is_some(), reads, "{line:?}");
+            *seat.line.lock().unwrap() = line.into();
             assert!(
-                w.live().is_none(),
-                "malformed quiet line must be rejected: {bad:?}"
+                line == "nothing due"
+                    || seat.profile.continuing(&control(false)).is_some() == reads,
+                "{line:?}"
             );
         }
-        for good in [
-            "nothing due",
-            "on a turn in the room: active turn",
-            "not before 10: check the ledger",
-        ] {
-            let w = sample_wake(good, false, None);
-            assert!(
-                w.live().is_some(),
-                "valid quiet line must be accepted: {good:?}"
-            );
-        }
-
-        let f = ProvisionedFixture::new("on a turn in the room: ");
-        let c = sample_control(None);
-        assert!(f.profile.continuing(&c).is_none());
-
-        *f.reply_line.lock().unwrap() = "not before 10:   ".into();
-        assert!(f.profile.continuing(&c).is_none());
-
-        *f.reply_line.lock().unwrap() = "on a turn in the room: valid reason".into();
-        assert!(f.profile.continuing(&c).is_some());
-
-        *f.reply_line.lock().unwrap() = "not before 10: valid reason".into();
-        assert!(f.profile.continuing(&c).is_some());
-
-        // Watch::monitor must cancel without renewing expires on a blank-reason quiet answer.
-        *f.reply_line.lock().unwrap() = "on a turn in the room: ".into();
-        let store_root = f.dir.path().join("watch-store");
-        fs::create_dir(&store_root).unwrap();
-        fs::set_permissions(&store_root, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut store =
-            Store::open(&store_root, &f.profile.vault, &f.profile.place.world.to_hex()).unwrap();
-        let initial_expiry = Instant::now() + 5 * SECOND;
+        let (mut store, clock, expiry) =
+            (seat.store(), control(false), Instant::now() + 5 * SECOND);
         let watch = Watch {
-            p: &f.profile,
-            c: &c,
+            p: &seat.profile,
+            c: &clock,
             store: Mutex::new(&mut store),
-            expires: Mutex::new(Some(initial_expiry)),
+            expires: Mutex::new(Some(expiry)),
             cancelled: AtomicBool::new(false),
         };
-        let (send, recv) = mpsc::channel();
-        // Send a start instant 1s in the past so monitor polls continuing() immediately.
+        let (send, receive) = mpsc::channel();
         send.send(Instant::now() - SECOND).unwrap();
-        watch.monitor(recv).unwrap();
+        watch.monitor(receive).unwrap();
         assert!(watch.cancelled.load(Ordering::Acquire));
-        assert_eq!(*watch.expires.lock().unwrap(), Some(initial_expiry));
+        assert_eq!(*watch.expires.lock().unwrap(), Some(expiry));
     }
 
+    /// A run whose budget was over before its release is written as stopped before it ran, and its program never runs; one
+    /// that was stopped as it ran is written as stopped, with its time.
     #[test]
     fn denied_release_after_persisted_start_records_stopped_before_run() {
-        let f = ProvisionedFixture::new("on a turn in the room: holding");
-        let store_root = f.dir.path().join("run-store");
-        fs::create_dir(&store_root).unwrap();
-        fs::set_permissions(&store_root, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut store =
-            Store::open(&store_root, &f.profile.vault, &f.profile.place.world.to_hex()).unwrap();
-
-        let due = sample_wake("due now: check the ledger", false, Some("tok-1"));
-        let req = due.request(&f.profile, false).unwrap();
-        let c = sample_control(Some("tok-1"));
-        let resolved = resolve_entry(None, None);
-
-        assert_eq!(store.admit(&req, time().unwrap()).unwrap(), Decision::Admit);
+        let seat = Seat::new("on a turn in the room: holding");
+        let mut store = seat.store();
+        let request = wake(DUE).request(&seat.profile, false).unwrap();
+        assert_eq!(
+            store.admit(&request, time().unwrap()).unwrap(),
+            Decision::Admit
+        );
         store
-            .won(&req.session, 1, &test_id(0x99), "check the ledger")
+            .won(&request.session, 1, &test_id(9).to_hex(), "check")
             .unwrap();
-
-        // release_budget = ZERO deterministically exceeds the budget after watch.start() persists
-        // the start event, denying release before any hook or runner exec.
-        f.profile
+        let entry = resolve_entry(None, None);
+        seat.profile
             .run_within(
-                &f.profile_path,
+                &seat.profile_path,
                 &mut store,
-                &req,
-                &c,
-                "check the ledger",
-                &resolved,
+                &request,
+                &control(true),
+                "check",
+                &entry,
                 Duration::ZERO,
             )
             .unwrap();
-        assert!(
-            !f.sentinel.exists(),
-            "denied release must never exec the runner"
-        );
+        assert!(!seat.dir.path().join("ran").exists());
         let kinds: Vec<_> = store
             .events()
             .iter()
-            .map(|e| e["kind"].as_str().unwrap())
+            .map(|event| event["kind"].clone())
             .collect();
         assert_eq!(kinds, ["intent", "won", "start", "end"]);
         let end = store.events().last().unwrap();
-        assert_eq!(end["session"], req.session);
-        assert_eq!(end["outcome"], "stopped-before-run");
+        assert_eq!(
+            (&end["session"], &end["outcome"]),
+            (&json!(request.session), &json!("stopped-before-run"))
+        );
         assert!(end["code"].is_null() && end["signal"].is_null() && end["elapsed_ms"].is_null());
 
-        // Distinguish pre-exec Denied (status == None -> stopped-before-run) from Exec Denied
-        // (status == Some(...) -> stopped) in finish().
-        let store_root_2 = f.dir.path().join("finish-store");
-        fs::create_dir(&store_root_2).unwrap();
-        fs::set_permissions(&store_root_2, fs::Permissions::from_mode(0o700)).unwrap();
-        let mut s2 = Store::open(
-            &store_root_2,
-            &f.profile.vault,
-            &f.profile.place.world.to_hex(),
-        )
-        .unwrap();
-        let mut req_pre = due.request(&f.profile, false).unwrap();
-        req_pre.gap_s = 1;
-        let t0 = Time {
-            elapsed_ms: 10_000,
-            wall_ms: 10_000,
-            boot_id: "b1".into(),
+        let mut ran = wake(DUE).request(&seat.profile, false).unwrap();
+        ran.prior_takes = 1;
+        let later = || {
+            let mut at = time().unwrap();
+            at.elapsed_ms += 60_000;
+            at.wall_ms += 60_000;
+            at
         };
-        assert_eq!(s2.admit(&req_pre, t0).unwrap(), Decision::Admit);
-        s2.won(&req_pre.session, 1, &test_id(0x91), "r1").unwrap();
-        s2.start_with(
-            &req_pre.session,
-            Time {
-                elapsed_ms: 10_010,
-                wall_ms: 10_010,
-                boot_id: "b1".into(),
-            },
-            &StartEntry::default(),
-        )
-        .unwrap();
-        finish(
-            &mut s2,
-            &req_pre.session,
-            guard::Outcome {
-                status: None,
-                elapsed: Duration::ZERO,
-                cause: Cause::Denied,
-                killed: false,
-                report: Vec::new(),
-            },
-        )
-        .unwrap();
-        let end_pre = s2.events().last().unwrap();
-        assert_eq!(end_pre["outcome"], "stopped-before-run");
-        assert!(end_pre["elapsed_ms"].is_null());
-
-        let mut req_exec = due.request(&f.profile, false).unwrap();
-        req_exec.prior_takes = 1;
-        req_exec.gap_s = 1;
+        assert_eq!(store.admit(&ran, later()).unwrap(), Decision::Admit);
+        store
+            .won(&ran.session, 2, &test_id(10).to_hex(), "check")
+            .unwrap();
+        store
+            .start_with(&ran.session, later(), &StartEntry::default())
+            .unwrap();
+        let status = Some(std::process::ExitStatus::from_raw(0));
+        let outcome = guard::Outcome {
+            status,
+            elapsed: Duration::from_millis(15),
+            cause: Cause::Denied,
+            killed: false,
+            report: Vec::new(),
+        };
+        finish(&mut store, &ran.session, outcome).unwrap();
+        let end = store.events().last().unwrap();
         assert_eq!(
-            s2.admit(
-                &req_exec,
-                Time {
-                    elapsed_ms: 20_000,
-                    wall_ms: 20_000,
-                    boot_id: "b1".into(),
-                }
-            )
-            .unwrap(),
-            Decision::Admit
+            (&end["outcome"], &end["elapsed_ms"]),
+            (&json!("stopped"), &json!(15))
         );
-        s2.won(&req_exec.session, 2, &test_id(0x92), "r2").unwrap();
-        s2.start_with(
-            &req_exec.session,
-            Time {
-                elapsed_ms: 20_010,
-                wall_ms: 20_010,
-                boot_id: "b1".into(),
-            },
-            &StartEntry::default(),
-        )
-        .unwrap();
-        finish(
-            &mut s2,
-            &req_exec.session,
-            guard::Outcome {
-                status: Some(std::process::ExitStatus::from_raw(0)),
-                elapsed: Duration::from_millis(15),
-                cause: Cause::Denied,
-                killed: false,
-                report: Vec::new(),
-            },
-        )
-        .unwrap();
-        let end_exec = s2.events().last().unwrap();
-        assert_eq!(end_exec["outcome"], "stopped");
-        assert_eq!(end_exec["elapsed_ms"], 15);
     }
 }

@@ -36,7 +36,6 @@ digest-0-10-7 = { package = "digest", version = "0.10.7", features = ["alloc", "
 digest-0-11-3 = { package = "digest", version = "0.11.3", features = ["alloc", "block-api", "mac", "oid", "zeroize"] }
 dom_query = { version = "0.28.0", features = ["markdown", "mini_selector"] }
 flate2 = { version = "1.1.11", features = ["any_impl", "miniz_oxide", "runtime_detection", "rust_backend"] }
-fnv = { version = "1.0.7", features = ["std"] }
 foldhash = { version = "0.2.0", features = ["std"] }
 generic-array = { version = "0.14.7", default-features = false, features = ["more_lengths", "zeroize"] }
 getrandom = { version = "0.4.3", default-features = false, features = ["std", "sys_rng"] }

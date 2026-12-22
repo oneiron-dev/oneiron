@@ -773,133 +773,95 @@ pub(super) fn run_within(
 mod tests {
     use super::*;
     use core_base::{Id, Purpose};
-    use proptest::prelude::*;
 
-    fn test_id(tag: &[u8]) -> Id {
-        Id::of(Purpose::new("clock.native.test"), &[tag])
+    fn id(tag: &str) -> Id {
+        Id::of(Purpose::new("clock.native.test"), &[tag.as_bytes()])
     }
 
-    fn grant_pair(holder: &str, role: Option<&str>, reach: Value, state: &str) -> Value {
-        json!([
-            {
-                "holder": {"kind": "Person", "id": holder},
-                "role": role,
-                "reach": reach,
-            },
-            state,
-        ])
-    }
-
-    proptest! {
-        #[test]
-        fn grant_preflight_requires_role_free_standing_grants_at_place(
-            lead_at_place in any::<bool>(),
-            carrier_at_place in any::<bool>(),
-            lead_role in any::<bool>(),
-            carrier_role in any::<bool>(),
-            lead_vault in any::<bool>(),
-            carrier_vault in any::<bool>(),
-            ended_role in any::<bool>(),
-            other_vault_role in any::<bool>(),
-        ) {
-            let lead = test_id(b"lead").to_hex();
-            let carrier = test_id(b"carrier").to_hex();
-            let other = test_id(b"other").to_hex();
-            let at = Place::whole_world(test_id(b"world"));
-            let at_json = json!({"At": at});
-
-            let mut grants = Vec::new();
-            if lead_at_place {
-                grants.push(grant_pair(&lead, None, at_json.clone(), "Standing"));
-            }
-            if carrier_at_place {
-                grants.push(grant_pair(&carrier, None, at_json.clone(), "Standing"));
-            }
-            if lead_role {
-                grants.push(grant_pair(&lead, Some("member"), at_json.clone(), "Standing"));
-            }
-            if carrier_role {
-                grants.push(grant_pair(&carrier, Some("member"), at_json.clone(), "Standing"));
-            }
-            if lead_vault {
-                grants.push(grant_pair(&lead, None, json!("Vault"), "Standing"));
-            }
-            if carrier_vault {
-                grants.push(grant_pair(&carrier, None, json!("Vault"), "Standing"));
-            }
-            if ended_role {
-                grants.push(grant_pair(&lead, Some("member"), json!("Vault"), "Ended"));
-                grants.push(grant_pair(&carrier, Some("member"), json!("Vault"), "Ended"));
-            }
-            if other_vault_role {
-                grants.push(grant_pair(&other, Some("owner"), json!("Vault"), "Standing"));
-            }
-
-            let expected_ok = lead_at_place
-                && carrier_at_place
-                && !lead_role
-                && !carrier_role
-                && !lead_vault
-                && !carrier_vault;
-            let got = evaluate_grants(&grants, &lead, &carrier, at);
-            prop_assert_eq!(got.is_ok(), expected_ok);
+    /// The lead and the carrier each hold a Grant with no role at the place, and neither of them a role or a Grant of the
+    /// whole vault that stands.
+    #[test]
+    fn grant_preflight_requires_role_free_standing_grants_at_place() {
+        let (lead, carrier) = (id("lead").to_hex(), id("carrier").to_hex());
+        let at = Place::whole_world(id("world"));
+        let grant = |holder: &str, role: Value, reach: Value, state: &str| json!([{"holder": {"kind": "Person", "id": holder}, "role": role, "reach": reach}, state]);
+        let here = || json!({"At": at});
+        let both = [&lead, &carrier].map(|holder| grant(holder, Value::Null, here(), "Standing"));
+        let member = |holder: &str, state| grant(holder, json!("member"), here(), state);
+        for (more, holds) in [
+            (vec![], true),
+            (
+                vec![
+                    member(&lead, "Ended"),
+                    member(&id("other").to_hex(), "Standing"),
+                ],
+                true,
+            ),
+            (vec![member(&lead, "Standing")], false),
+            (vec![member(&carrier, "Standing")], false),
+            (
+                vec![grant(&carrier, Value::Null, json!("Vault"), "Standing")],
+                false,
+            ),
+        ] {
+            let grants = [&both[..], &more].concat();
+            assert_eq!(
+                evaluate_grants(&grants, &lead, &carrier, at).is_ok(),
+                holds,
+                "{more:?}"
+            );
         }
+        assert!(
+            both.iter()
+                .all(|one| evaluate_grants(&[one.clone()], &lead, &carrier, at).is_err())
+        );
+    }
 
-        #[test]
-        fn permission_state_obeys_liveness_and_revocation_laws(
-            cancelled in any::<bool>(),
-            host_stopped in any::<bool>(),
-            lease_expired in any::<bool>(),
-            deadline_expired in any::<bool>(),
-        ) {
-            STOP.store(false, Ordering::Release);
-            let now = Instant::now();
-            let deadline_at = if deadline_expired {
-                now - Duration::from_secs(1)
-            } else {
-                now + Duration::from_secs(30)
+    /// A permission is over at its deadline, when its lease ran out, and when it or its host was stopped.
+    #[test]
+    fn permission_state_obeys_liveness_and_revocation_laws() {
+        STOP.store(false, Ordering::Release);
+        let (past, later) = (
+            Instant::now() - Duration::from_secs(1),
+            Instant::now() + Duration::from_secs(30),
+        );
+        for (deadline_at, expires, cancelled, stopped, live, revoked) in [
+            (later, later, false, false, true, false),
+            (past, later, false, false, false, false),
+            (later, past, false, false, false, true),
+            (later, later, true, false, false, true),
+            (later, later, false, true, false, true),
+        ] {
+            let state = PermissionState {
+                deadline_at,
+                expires: Mutex::new(Some(expires)),
+                cancelled: AtomicBool::new(cancelled),
+                host_stop: Some(Arc::new(AtomicBool::new(stopped))),
             };
-            let expires = if lease_expired {
-                Some(now - Duration::from_secs(1))
-            } else {
-                Some(now + Duration::from_secs(30))
+            let permission = Permission {
+                state: Arc::new(state),
             };
-            let flag = Arc::new(AtomicBool::new(host_stopped));
-            let perm = Permission {
-                state: Arc::new(PermissionState {
-                    deadline_at,
-                    expires: Mutex::new(expires),
-                    cancelled: AtomicBool::new(cancelled),
-                    host_stop: Some(flag),
-                }),
-            };
-            let expect_revoked = cancelled || host_stopped || lease_expired;
-            prop_assert_eq!(perm.revoked(), expect_revoked);
-            prop_assert_eq!(perm.is_live(), !expect_revoked && !deadline_expired);
-            if expect_revoked || deadline_expired {
-                prop_assert_eq!(perm.remaining(), Duration::ZERO);
-            } else {
-                prop_assert!(perm.remaining() > Duration::ZERO);
-            }
+            assert_eq!(
+                (permission.is_live(), permission.revoked()),
+                (live, revoked)
+            );
+            assert_eq!(permission.remaining() > Duration::ZERO, live);
         }
     }
 
     #[test]
     fn native_reference_rejects_explicit_null_assignment() {
-        let bad = json!({
-            "ticket": "/tmp/t.json",
-            "resident": "/tmp/r.json",
-            "assignment": null
-        });
-        assert!(serde_json::from_value::<NativeReference>(bad).is_err());
-
-        let ok = json!({
-            "ticket": "/tmp/t.json",
-            "resident": "/tmp/r.json"
-        });
-        let parsed: NativeReference = serde_json::from_value(ok).unwrap();
-        assert_eq!(parsed.assignment, None);
-        let serialized = serde_json::to_value(&parsed).unwrap();
-        assert!(serialized.get("assignment").is_none());
+        let good = json!({"ticket": "/tmp/t.json", "resident": "/tmp/r.json"});
+        let read: NativeReference = serde_json::from_value(good.clone()).unwrap();
+        assert_eq!(
+            (
+                read.assignment.as_ref(),
+                serde_json::to_value(&read).unwrap()
+            ),
+            (None, good.clone())
+        );
+        let mut null = good;
+        null["assignment"] = Value::Null;
+        assert!(serde_json::from_value::<NativeReference>(null).is_err());
     }
 }

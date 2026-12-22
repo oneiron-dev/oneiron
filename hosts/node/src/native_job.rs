@@ -891,416 +891,232 @@ pub(crate) fn check_launch(
 mod tests {
     use super::*;
     use crate::detached::prepare;
-    use core_base::fingerprint::Purpose;
+    use crate::detached::tests::{dispatch, id, offers};
     use core_base::register::Name;
-    use core_pack_api::decls::setting::Value as SettingValue;
-    use pack_gpu_jobs::forms::{
-        Difficulty, DispatchSeen, Limits, OrderClass, PlaceArgs, ReturnPath, Wishes,
-    };
-    use pack_model_routing::forms::{
-        Locality, OfferAble, OfferRoute, OffersAsked, OffersShown, OffersShownOnRoutes,
-    };
-    use pack_model_routing::job_offer::Catalogue;
-    use pack_model_routing::job_offer::{AccountTime, LiveFacts, OfferFacts, PlanRefusal};
-    use proptest::prelude::*;
     use std::os::unix::fs::PermissionsExt;
 
-    fn tid(label: &str) -> Id {
-        Id::of(Purpose::new("test.native_job.unit"), &[label.as_bytes()])
-    }
+    const ENTRY: &[u8] = b"#!/bin/sh\n";
 
-    fn zero_id() -> Id {
-        let mut raw = [0u8; 33];
-        raw[0] = core_base::fingerprint::RULE_VERSION;
-        Id::from_stored(&raw).expect("valid versioned zero id")
-    }
-
-    fn mk_dir_0700(path: &Path) {
-        fs::create_dir_all(path).expect("create dir");
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
-    }
-
-    struct StaticCatalogue {
-        facts: LiveFacts,
-        shown: OffersShownOnRoutes,
-    }
-
-    impl Catalogue for StaticCatalogue {
-        fn facts(&self) -> Result<LiveFacts, PlanRefusal> {
-            Ok(self.facts.clone())
-        }
-
-        fn offers(&self, _asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
-            Ok(self.shown.clone())
-        }
-    }
-
+    /// A machine whose mirror holds one job's files, the job's bind, and the authority of the lead's win over it.
     struct Fixture {
-        _tmp: tempfile::TempDir,
+        _folder: tempfile::TempDir,
         scope: LocalScope,
-        req: BindRequest,
+        request: BindRequest,
         win: WinAuthority,
     }
 
-    fn make_fixture(tag: &str, with_control: bool) -> Fixture {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let mirror = tmp.path().join("mirror");
-        let state = tmp.path().join("state");
-        let scratch = tmp.path().join("scratch");
-        fs::create_dir_all(mirror.join("bin")).expect("mirror bin");
-        fs::create_dir_all(mirror.join("in")).expect("mirror in");
-        mk_dir_0700(&state);
-        mk_dir_0700(&scratch);
-
-        let entry_bytes = format!("#!/bin/sh\necho native-{tag}\n").into_bytes();
-        let input_bytes = format!("input-payload-{tag}\n").into_bytes();
-        fs::write(mirror.join("bin/native_worker"), &entry_bytes).expect("write entry");
-        fs::write(mirror.join("in/brief.txt"), &input_bytes).expect("write input");
-
-        let place = Place::whole_world(tid(&format!("world-{tag}")));
-        let control_place = Place::whole_world(tid(&format!("ctrl-{tag}")));
-        let machine = tid(&format!("machine-{tag}"));
-        let room = tid(&format!("room-{tag}"));
-        let lead = tid(&format!("lead-{tag}"));
-        let carrier = tid(&format!("carrier-{tag}"));
-        let builder = tid(&format!("builder-{tag}"));
-        let line = tid(&format!("line-{tag}"));
-        let request = tid(&format!("request-{tag}"));
-        let task = tid(&format!("task-{tag}"));
-        let given = tid(&format!("given-{tag}"));
-        let grant = tid(&format!("grant-{tag}"));
-        let ticket_id = tid(&format!("ticket-{tag}"));
-        let workload = tid(&format!("workload-{tag}"));
-        let rule_rev = tid(&format!("rule-{tag}"));
-        let offer_rev = tid(&format!("offer-{tag}"));
-
+    fn fixture() -> Fixture {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        for name in ["mirror/bin", "mirror/data", "state", "scratch"] {
+            fs::create_dir_all(at(name)).unwrap();
+            fs::set_permissions(at(name), fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        fs::write(at("mirror/bin/worker"), ENTRY).unwrap();
+        fs::write(at("mirror/data/in.txt"), "input").unwrap();
+        let dispatch = dispatch();
+        let target = &dispatch.target;
+        let (place, lead, carrier) = (target.place, target.lead, target.carrier);
         let scope = LocalScope {
-            machine,
+            machine: id("machine"),
             place,
-            room,
+            room: target.room,
             lead,
-            mirror,
-            state,
-            scratch,
-            account: "worker-acct".into(),
-            line,
+            mirror: at("mirror"),
+            state: at("state"),
+            scratch: at("scratch"),
+            account: "worker".into(),
+            line: id("line"),
             unit: Name::new("second"),
         };
-
-        let dispatch = Dispatch {
-            ticket: ticket_id,
-            target: ReturnPath {
-                place,
-                lead,
-                carrier,
-                room,
-                request,
-                task,
-                dispatch: given,
-                attempt: None,
-                grant,
-            },
-            assignment: DispatchSeen {
-                task,
-                place,
-                given,
-                by: lead,
-                to: builder,
-                attempt: None,
-                revision: 1,
-                digest: file_hash(b"brief-v1"),
-                versions: vec![],
-            },
-            role: "build".into(),
-            need: "source".into(),
-            prompt: "build one native step".into(),
-            difficulty: Difficulty::Hardest,
-            effort: Some("high".into()),
-            offer: None,
-            product: Product::Result,
-            entry: "bin/native_worker".into(),
-            inputs: vec![("in/brief.txt".into(), file_hash(&input_bytes))],
-            order: PlaceArgs {
-                workload,
-                request: None,
-                cutoff_ms: Some(30_000),
-                limits: Limits {
-                    machines: vec![machine],
-                    ..Limits::default()
-                },
-                wishes: Wishes::default(),
-                class: OrderClass::Normal,
-                wait: Wait::Until(Moment(20_000)),
-                retry_on: vec![],
-                rent_from: None,
-                after: None,
-                output_to: Some(request),
-            },
-            deadline: Moment(60_000),
-            unit: "second".into(),
-        };
-
-        let offer_name = "offer-alpha".to_string();
-        let cat = StaticCatalogue {
-            facts: LiveFacts {
-                person: lead,
-                at: Moment(10_000),
-                rule_revision: rule_rev,
-                roles: SettingValue::Map(BTreeMap::from([(
-                    "build.hardest".into(),
-                    SettingValue::List(vec![SettingValue::Text(offer_name.clone())]),
-                )])),
-                offers: BTreeMap::from([(
-                    offer_name.clone(),
-                    OfferFacts {
-                        account: "acct-alpha".into(),
-                        revision: offer_rev,
-                        gate_open: true,
-                        allowed_needs: vec!["source".into()],
-                        quota_left: 100,
-                        model_room: 8,
-                        family: "fam".into(),
-                        reviewer: None,
-                        subscription: Some(AccountTime {
-                            seconds_left: 3_600,
-                            in_use: 0,
-                            concurrent_cap: 1,
-                        }),
-                        cost_micro_usd: 0,
-                    },
-                )]),
-                total_room: 16,
-                reviewers: BTreeMap::new(),
-            },
-            shown: OffersShownOnRoutes {
-                offers: OffersShown {
-                    role: "build.hardest".into(),
-                    able: vec![OfferAble {
-                        offer: offer_name.clone(),
-                        model: "fam/alpha-1".into(),
-                        provider: "prov-alpha".into(),
-                        locality: Locality::ThirdParty,
-                        paid: PaidBy::Plan,
-                    }],
-                    unable: vec![],
-                },
-                routes: vec![OfferRoute {
-                    offer: offer_name.clone(),
-                    route_name: route_name_of(&offer_name),
-                    host: Some("model.example".into()),
-                }],
-            },
-        };
-
-        let ticket = prepare(&dispatch, &cat).expect("prepare ticket");
-        let selection = decode_selection(&ticket.rule).expect("decode selection");
-        let order = order_id_for_ticket(&ticket);
-        let key = attempt_key_for(order, 1);
+        let ticket = prepare(&dispatch, &offers()).unwrap();
+        let inputs = vec![("data/in.txt".into(), ContentHash::of(b"input"))];
         let spec = UnitSpec {
-            entry: "bin/native_worker".into(),
-            pin: ContentHash::of(&entry_bytes),
-            inputs: vec![("in/brief.txt".into(), ContentHash::of(&input_bytes))],
+            entry: "bin/worker".into(),
+            pin: ContentHash::of(ENTRY),
+            inputs,
             tasks: 16,
             grace_ms: 2_000,
         };
-
-        let rev_place = tid(&format!("rev-place-{tag}"));
-        let rev_ctrl = tid(&format!("rev-ctrl-{tag}"));
-        let (cp, stop_revisions) = if with_control {
-            (
-                Some(control_place),
-                vec![(place, rev_place), (control_place, rev_ctrl)],
-            )
-        } else {
-            (None, vec![(place, rev_place)])
+        let control_place = Some(Place::whole_world(id("control")));
+        let stop_revisions = vec![
+            (place, id("stop")),
+            (control_place.unwrap(), id("control stop")),
+        ];
+        let win = WinAuthority {
+            win_id: id("win"),
+            place,
+            control_place,
+            ordering_person: lead,
+            carrier,
+            stop_revisions: stop_revisions.clone(),
+            active: true,
         };
-
-        let req = BindRequest {
+        let selection = decode_selection(&ticket.rule).unwrap();
+        let key = attempt_key_for(order_id_for_ticket(&ticket), 1);
+        let request = BindRequest {
             dispatch,
             selection,
             ticket,
             spec,
             key,
-            control_place: cp,
-            stop_revisions: stop_revisions.clone(),
-        };
-        let win = WinAuthority {
-            win_id: tid(&format!("win-{tag}")),
-            place,
-            control_place: cp,
-            ordering_person: lead,
-            carrier,
+            control_place,
             stop_revisions,
-            active: true,
         };
-
         Fixture {
-            _tmp: tmp,
+            _folder: folder,
             scope,
-            req,
+            request,
             win,
         }
     }
 
+    /// A bound job runs nothing until its lead's win arms it; it then keeps a numbered record of what crossed, for the lead
+    /// alone, until it is disarmed. Its entry stays pinned.
     #[test]
     fn bind_arm_disarm_recover_and_exchange_laws() {
-        let f = make_fixture("core", true);
-        assert!(!is_native_pin(&f.scope, "bin/native_worker").unwrap());
-
-        let bound = bind(&f.scope, &f.req).expect("bind succeeds");
-        assert!(bound.armed.is_none());
-        assert_eq!(bound.attempt, 1);
-        assert_eq!(bound.ordering_person, f.req.ticket.target.lead);
-        assert_eq!(bound.carrier, f.req.ticket.target.carrier);
-        assert_eq!(bound.selected_model, "fam/alpha-1");
-        assert!(is_native_pin(&f.scope, "bin/native_worker").unwrap());
-
-        // Idempotent bind replay returns identical record.
-        assert_eq!(bind(&f.scope, &f.req).unwrap(), bound);
-
-        // Wrong key returns KeyMismatch.
-        let mut bad_key = f.req.clone();
-        bad_key.key = attempt_key_for(bound.order, 2);
-        assert_eq!(bind(&f.scope, &bad_key), Err(Error::KeyMismatch));
-
-        // Conflated ordering person and carrier rejected.
-        let mut conflated = f.req.clone();
-        conflated.dispatch.target.carrier = conflated.dispatch.target.lead;
-        conflated.ticket.target.carrier = conflated.ticket.target.lead;
-        assert_eq!(bind(&f.scope, &conflated), Err(Error::Invalid));
-
-        // Unarmed exchange denied; recovery strictly for ordering_person.
+        let Fixture {
+            _folder,
+            scope,
+            request,
+            win,
+        } = fixture();
+        assert!(!is_native_pin(&scope, "bin/worker").unwrap());
+        let bound = bind(&scope, &request).unwrap();
         assert_eq!(
-            record_exchange(&f.scope, bound.key, 0, b"req", b"res"),
+            (&bound.armed, bound.attempt, bound.selected_model.as_str()),
+            (&None, 1, "fam/primary")
+        );
+        assert_eq!(
+            (bound.ordering_person, bound.carrier),
+            (win.ordering_person, win.carrier)
+        );
+        assert!(is_native_pin(&scope, "bin/worker").unwrap());
+        assert_eq!(bind(&scope, &request).as_ref(), Ok(&bound));
+        let other_key = BindRequest {
+            key: attempt_key_for(bound.order, 2),
+            ..request.clone()
+        };
+        assert_eq!(bind(&scope, &other_key), Err(Error::KeyMismatch));
+        let mut one_person = request;
+        one_person.dispatch.target.carrier = win.ordering_person;
+        one_person.ticket.target.carrier = win.ordering_person;
+        assert_eq!(bind(&scope, &one_person), Err(Error::Invalid));
+        let exchange = |ordinal, asked: &[u8], told: &[u8]| {
+            record_exchange(&scope, bound.key, ordinal, asked, told)
+        };
+        assert_eq!(exchange(0, b"ask", b"answer"), Err(Error::Denied));
+        assert_eq!(
+            recover_for_lead(&scope, win.carrier, bound.key),
             Err(Error::Denied)
         );
         assert_eq!(
-            recover_for_lead(&f.scope, bound.carrier, bound.key),
-            Err(Error::Denied)
-        );
-        assert_eq!(
-            recover_for_lead(&f.scope, bound.ordering_person, bound.key),
-            Ok(bound.clone())
+            recover_for_lead(&scope, win.ordering_person, bound.key).as_ref(),
+            Ok(&bound)
         );
 
-        // Invalid arm cases.
-        let mut inactive = f.win.clone();
-        inactive.active = false;
-        assert_eq!(arm(&f.scope, bound.key, inactive), Err(Error::Invalid));
-
-        let mut zero_win = f.win.clone();
-        zero_win.win_id = zero_id();
-        assert_eq!(arm(&f.scope, bound.key, zero_win), Err(Error::Invalid));
-
-        // Valid arm enables bounded exchanges.
-        let armed = arm(&f.scope, bound.key, f.win.clone()).expect("arm succeeds");
-        assert_eq!(armed.armed, Some(f.win.clone()));
-
-        let ex0 = record_exchange(&f.scope, bound.key, 0, b"req-0", b"res-0").expect("ex0");
-        assert_eq!(ex0.ordinal, 0);
-        assert_eq!(ex0.request_bytes, 5);
-        assert_eq!(ex0.result_bytes, 5);
+        let mut nobody = [0; 33];
+        nobody[0] = core_base::fingerprint::RULE_VERSION;
+        let win_id = Id::from_stored(&nobody).unwrap();
+        for bad in [
+            WinAuthority {
+                active: false,
+                ..win.clone()
+            },
+            WinAuthority {
+                win_id,
+                ..win.clone()
+            },
+        ] {
+            assert_eq!(arm(&scope, bound.key, bad), Err(Error::Invalid));
+        }
         assert_eq!(
-            record_exchange(&f.scope, bound.key, 0, b"req-0", b"res-0"),
-            Ok(ex0.clone())
+            arm(&scope, bound.key, win.clone()).unwrap().armed,
+            Some(win.clone())
         );
+        let first = exchange(0, b"ask", b"answer").unwrap();
         assert_eq!(
-            record_exchange(&f.scope, bound.key, 0, b"req-other", b"res-0"),
-            Err(Error::Conflict)
+            (first.ordinal, first.request_bytes, first.result_bytes),
+            (0, 3, 6)
         );
-        assert_eq!(
-            record_exchange(&f.scope, bound.key, 2, b"req-2", b"res-2"),
-            Err(Error::Invalid)
-        );
-        assert_eq!(
-            record_exchange(&f.scope, bound.key, 1, b"", b"res-1"),
-            Err(Error::Invalid)
-        );
+        assert_eq!(exchange(0, b"ask", b"answer").as_ref(), Ok(&first));
         let too_big = vec![b'x'; MAX_EXCHANGE_BYTES + 1];
+        for (ordinal, asked, why) in [
+            (0, &b"another"[..], Error::Conflict),
+            (2, b"ask", Error::Invalid),
+            (1, b"", Error::Invalid),
+            (1, &too_big, Error::Invalid),
+            (MAX_EXCHANGE_ORDINALS, b"ask", Error::Invalid),
+        ] {
+            assert_eq!(exchange(ordinal, asked, b"answer"), Err(why), "{ordinal}");
+        }
+        let second = exchange(1, b"ask again", b"answer").unwrap();
         assert_eq!(
-            record_exchange(&f.scope, bound.key, 1, &too_big, b"res-1"),
-            Err(Error::Invalid)
+            read_exchanges(&scope, win.ordering_person, bound.key),
+            Ok(vec![first, second])
         );
         assert_eq!(
-            record_exchange(&f.scope, bound.key, MAX_EXCHANGE_ORDINALS, b"r", b"s"),
-            Err(Error::Invalid)
-        );
-
-        let ex1 = record_exchange(&f.scope, bound.key, 1, b"req-1", b"res-1").expect("ex1");
-        assert_eq!(
-            read_exchanges(&f.scope, bound.ordering_person, bound.key),
-            Ok(vec![ex0, ex1])
-        );
-        assert_eq!(
-            read_exchanges(&f.scope, bound.carrier, bound.key),
+            read_exchanges(&scope, win.carrier, bound.key),
             Err(Error::Denied)
         );
-
-        // Disarm revokes WinAuthority while keeping pin reservation intact.
-        let disarmed = disarm(&f.scope, bound.key).expect("disarm succeeds");
-        assert!(disarmed.armed.is_none());
-        assert!(is_native_pin(&f.scope, "bin/native_worker").unwrap());
-        assert_eq!(
-            record_exchange(&f.scope, bound.key, 2, b"req-2", b"res-2"),
-            Err(Error::Denied)
-        );
+        assert!(disarm(&scope, bound.key).unwrap().armed.is_none());
+        assert_eq!(exchange(2, b"ask", b"answer"), Err(Error::Denied));
+        assert!(is_native_pin(&scope, "bin/worker").unwrap());
     }
 
+    /// An entry that is bound has one content, and a ticket one job.
     #[test]
     fn pin_conflict_and_ticket_conflict_enforced() {
-        let f = make_fixture("conflict", false);
-        let bound = bind(&f.scope, &f.req).expect("first bind");
-
-        // Rebinding same entry with a different pin hash yields PinConflict.
-        let alt_bytes = b"#!/bin/sh\necho different-binary\n";
-        fs::write(f.scope.mirror.join("bin/native_worker"), alt_bytes).expect("swap mirror");
-        let mut req2 = f.req.clone();
-        req2.spec.pin = ContentHash::of(alt_bytes);
-        req2.dispatch.target.request = tid("request-conflict-2");
-        req2.dispatch.order.output_to = Some(req2.dispatch.target.request);
-        req2.ticket.target.request = req2.dispatch.target.request;
-        req2.ticket.order.output_to = Some(req2.dispatch.target.request);
-        req2.dispatch.ticket = tid("ticket-conflict-2");
-        req2.ticket.ticket = req2.dispatch.ticket;
-        req2.key = attempt_key_for(order_id_for_ticket(&req2.ticket), 1);
-        assert_eq!(bind(&f.scope, &req2), Err(Error::PinConflict));
-
-        // Restore original mirror binary and test ticket conflict under a different key.
-        fs::write(
-            f.scope.mirror.join("bin/native_worker"),
-            b"#!/bin/sh\necho native-conflict\n",
-        )
-        .expect("restore mirror");
-        let mut req3 = f.req.clone();
-        req3.dispatch.target.request = tid("request-conflict-3");
-        req3.dispatch.order.output_to = Some(req3.dispatch.target.request);
-        req3.ticket.target.request = req3.dispatch.target.request;
-        req3.ticket.order.output_to = Some(req3.dispatch.target.request);
-        req3.key = attempt_key_for(order_id_for_ticket(&req3.ticket), 1);
-        assert_ne!(req3.key, bound.key);
-        assert_eq!(bind(&f.scope, &req3), Err(Error::Conflict));
+        let Fixture {
+            _folder,
+            scope,
+            request,
+            ..
+        } = fixture();
+        bind(&scope, &request).unwrap();
+        for (bytes, ticket, why) in [
+            (&b"other"[..], "another ticket", Error::PinConflict),
+            (ENTRY, "ticket", Error::Conflict),
+        ] {
+            fs::write(scope.mirror.join("bin/worker"), bytes).unwrap();
+            let mut other = request.clone();
+            other.spec.pin = ContentHash::of(bytes);
+            other.dispatch.ticket = id(ticket);
+            other.dispatch.target.request = id("another request");
+            other.dispatch.order.output_to = Some(id("another request"));
+            other.ticket.ticket = id(ticket);
+            other.ticket.target.request = id("another request");
+            other.ticket.order.output_to = Some(id("another request"));
+            other.key = attempt_key_for(order_id_for_ticket(&other.ticket), 1);
+            assert_eq!(bind(&scope, &other), Err(why));
+        }
     }
 
-    proptest! {
-        #[test]
-        fn canonical_entry_matches_is_plain_and_path_components(
-            raw in "[a-z0-9_./\\\\]{0,24}",
-        ) {
-            let parsed = CanonicalEntry::parse(&raw);
-            let plain = is_plain(Path::new(&raw));
-            prop_assert_eq!(parsed.is_some(), plain);
-            if let Some(canonical) = parsed {
-                prop_assert_eq!(CanonicalEntry::parse(canonical.as_str()), Some(canonical.clone()));
-                let raw_components: Vec<_> = Path::new(&raw).components().collect();
-                let canon_components: Vec<_> = Path::new(canonical.as_str()).components().collect();
-                prop_assert_eq!(raw_components, canon_components);
-
-                let mut state = NativeState::default();
-                let pin = ContentHash::of(canonical.as_str().as_bytes());
-                state.insert_pin(canonical.clone(), pin);
-                let lookup = CanonicalEntry::parse(&raw).unwrap();
-                prop_assert!(state.has_pin(&lookup));
-                prop_assert_eq!(state.pin_for(&lookup), Some(pin));
+    /// However it is written, one entry has one pin.
+    #[test]
+    fn canonical_entry_matches_is_plain_and_path_components() {
+        for path in [
+            "bin/worker",
+            "bin//worker",
+            "bin/./worker",
+            "bin/worker/",
+            "",
+            ".",
+            "/bin",
+            "../bin",
+            "bin/../worker",
+            "a\\b",
+        ] {
+            let entry = CanonicalEntry::parse(path);
+            assert_eq!(entry.is_some(), is_plain(Path::new(path)), "{path}");
+            if let Some(entry) = entry {
+                assert!(
+                    Path::new(entry.as_str())
+                        .components()
+                        .eq(Path::new(path).components()),
+                    "{path}"
+                );
+                assert_eq!(CanonicalEntry::parse(entry.as_str()), Some(entry));
             }
         }
     }

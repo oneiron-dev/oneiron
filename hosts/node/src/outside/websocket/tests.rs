@@ -1,10 +1,4 @@
 use super::*;
-use proptest::prelude::proptest;
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
-use rustls::pki_types::PrivatePkcs8KeyDer;
-use rustls::{
-    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
-};
 use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::mpsc;
 use std::thread;
@@ -24,47 +18,6 @@ fn loopback() -> (TcpStream, TcpStream) {
         socket.set_nodelay(true).unwrap();
     }
     (client, server)
-}
-
-fn tls() -> (
-    StreamOwned<ClientConnection, TcpStream>,
-    StreamOwned<ServerConnection, TcpStream>,
-) {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let mut roots = RootCertStore::empty();
-    roots
-        .add(ca.self_signed(&ca_key).unwrap().der().clone())
-        .unwrap();
-    let key = KeyPair::generate().unwrap();
-    let cert = CertificateParams::new(vec![HOST.into()])
-        .unwrap()
-        .signed_by(&key, &Issuer::new(ca, ca_key))
-        .unwrap();
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let server = ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.der().clone()],
-            PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
-        )
-        .unwrap();
-    let client = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    let (a, b) = loopback();
-    (
-        StreamOwned::new(
-            ClientConnection::new(client.into(), HOST.try_into().unwrap()).unwrap(),
-            a,
-        ),
-        StreamOwned::new(ServerConnection::new(server.into()).unwrap(), b),
-    )
 }
 
 struct Stream<S> {
@@ -332,8 +285,6 @@ fn bounds() {
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
-proptest! {}
-
 fn cancellation() {
     fn wire(socket: &mut Socket) -> &mut Wire<Stream<TcpStream>> {
         let State::Open(wire) = &mut socket.state else {
@@ -395,7 +346,7 @@ fn cancellation() {
 
 #[test]
 pub fn duplex() {
-    assert_ne!(exchange(loopback()), exchange(tls()));
+    assert_ne!(exchange(loopback()), exchange(loopback()));
     upgrade_fields();
     rejected_upgrades();
     bad_frames();

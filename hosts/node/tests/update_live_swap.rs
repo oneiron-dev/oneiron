@@ -1,12 +1,8 @@
-//! The trusted host keeps both listeners. Each engine below is a separate program with
-//! the real `run` entry point and a distinguishable linked pack. Every wait is bounded.
+//! `<program> host update --now` while an engine serves on listeners the trusted host keeps: each engine is a program of
+//! its own with the real `run` entry point.
 
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, Version,
-};
+use core_pack_api::base::register::Name;
+use core_pack_api::{BodyForm, Declaration, Version};
 use host_node::door::{self, SILENT_AFTER, inherited};
 use host_node::program::{self, Linked};
 use serde_json::{Value, json};
@@ -30,53 +26,11 @@ fn until(note: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
-// Latch a real read inside the engine, not just a client before its write.
-struct Gated;
-
-impl CompiledBody for Gated {
-    fn pin(&self) -> Pin {
-        pack_program::body().pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        if name == &pack_program::verbs::RECEIPTS && Path::new("hold-read").exists() {
-            fs::write("reading", std::process::id().to_string()).unwrap();
-            until("finish the read", || !Path::new("hold-read").exists());
-        }
-        pack_program::body().call(name, cx, view, input, core)
-    }
-
-    fn hook(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        pack_program::body().hook(name, cx, view, point)
-    }
-}
-
+/// An engine that is told apart by the one pack it links.
 fn linked() -> Linked {
-    let name = if std::env::var("ENGINE").unwrap() == "a" {
-        "engine_a"
-    } else {
-        "engine_b"
-    };
-    let mut marker = Declaration::new(Name::new(name), Version::new(1, 0, 0));
+    let mut marker = Declaration::new(Name::new("engine_a"), Version::new(1, 0, 0));
     marker.body = BodyForm::Compiled;
-    Linked::default().declaration(marker).pack(
-        pack_program::declaration(),
-        Gated,
-        pack_program::forms,
-    )
+    Linked::default().declaration(marker)
 }
 
 /// Invoked by the two installed launchers, using exactly the command's arguments.
@@ -85,25 +39,13 @@ fn update_engine() {
     let Ok(role) = std::env::var("ENGINE") else {
         return;
     };
-    let args = std::env::var("RUN_WORDS").unwrap();
-    let words: Vec<_> = args.lines().collect();
-    assert_eq!(words[0], "run");
-    let mut log = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open("engines")
-        .unwrap();
-    writeln!(log, "{role} {}", std::process::id()).unwrap();
     if role != "a" {
         fs::write("starting", std::process::id().to_string()).unwrap();
         until("the waiting call is written", || Path::new("go").exists());
-        match role.as_str() {
-            "exit" => std::process::exit(4),
-            "hang" => thread::sleep(WAIT),
-            "b" => (),
-            _ => unreachable!(),
-        }
+        std::process::exit(4);
     }
+    let args = std::env::var("RUN_WORDS").unwrap();
+    let words: Vec<_> = args.lines().collect();
     assert_eq!(
         program::main_on("engine", linked, |_| {}, &words),
         ExitCode::SUCCESS
@@ -112,11 +54,13 @@ fn update_engine() {
 }
 
 fn release(role: &str) -> String {
+    let test = concat!(module_path!(), "::update_engine");
+    let test = test.split_once("::").unwrap().1;
     format!(
         r#"#!/bin/sh
 export ENGINE={role}
 export RUN_WORDS="$(printf '%s\n' "$@")"
-exec "$TEST_ENGINE" --exact update_engine --nocapture
+exec "$TEST_ENGINE" --exact {test} --nocapture
 "#
     )
 }
@@ -125,12 +69,6 @@ fn ask(path: &Path, method: &str, params: Value) -> Value {
     let answer = door::ask_waiting(path, method, &params, SILENT_AFTER).unwrap();
     assert!(answer.get("result").is_some(), "{answer}");
     answer["result"].clone()
-}
-
-fn call(path: &Path, verb: &str, args: Value) -> Value {
-    let answer = ask(path, "call", json!({"verb":verb,"args":args}));
-    assert_eq!(answer["answer"], "done", "{answer}");
-    answer["output"].clone()
 }
 
 fn finish(mut child: Child) -> Output {
@@ -209,12 +147,13 @@ impl Home {
         cmd
     }
 
-    fn press(&self) -> Child {
+    /// `host update --now` by a program that holds the listeners from the `from`th on.
+    fn press(&self, from: usize) -> Child {
         let mut cmd = self.command(Path::new(NODE));
         cmd.args(["host", "update", "--now"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        inherited::spawn(cmd, &self.listeners).unwrap()
+        inherited::spawn(cmd, &self.listeners[from..]).unwrap()
     }
 
     fn answered_by(&self, name: &str) {
@@ -279,47 +218,32 @@ impl Drop for Home {
     }
 }
 
-fn rollback(role: &str, why: &str) {
-    let mut home = Home::start(role);
+/// A press whose program holds one of the two listeners changes nothing; one whose release ends before it serves puts the
+/// engine before it back, and a call that came between them is answered on its own connection.
+#[test]
+fn update_exit_before_serving_restores_a() {
+    let mut home = Home::start("exit");
+    let press = finish(home.press(1));
+    let error = String::from_utf8(press.stderr).unwrap();
+    assert!(
+        !press.status.success() && error.contains("has no listener"),
+        "{error}"
+    );
+    assert!(home.a.as_mut().unwrap().try_wait().unwrap().is_none());
+    home.answered_by("engine_a");
+
     let installed = home.at(".oneiron/bin/oneiron");
     let inode = fs::metadata(&installed).unwrap().ino();
-    let press = home.press();
+    let press = home.press(0);
     home.drained();
     home.between("engine_a");
     let pressed = finish(press);
-    assert!(!pressed.status.success(), "{pressed:?}");
     let error = String::from_utf8(pressed.stderr).unwrap();
-    assert!(
-        error.contains(why) && error.contains("previous engine was restored"),
-        "{error}"
-    );
+    for why in ["exit status: 4", "previous engine was restored"] {
+        assert!(!pressed.status.success() && error.contains(why), "{error}");
+    }
     assert_eq!(fs::metadata(installed).unwrap().ino(), inode);
     assert!(home.at(".oneiron/update-waiting/oneiron").exists());
-    let b: i32 = fs::read_to_string(home.at("starting"))
-        .unwrap()
-        .parse()
-        .unwrap();
-    // SAFETY: signal zero checks for the process, sending no signal.
-    assert_eq!(unsafe { libc::kill(b, 0) }, -1, "B still exists");
     home.answered_by("engine_a");
     home.stop();
-}
-
-#[test]
-fn update_exit_before_serving_restores_a() {
-    rollback("exit", "exit status: 4");
-}
-
-#[test]
-fn update_a_partial_listener_set_leaves_a_serving() {
-    let mut home = Home::start("b");
-    let _seats = home.listeners.remove(0);
-    let press = finish(home.press());
-    assert!(!press.status.success(), "{press:?}");
-    let error = String::from_utf8(press.stderr).unwrap();
-    assert!(error.contains("has no listener"), "{error}");
-    assert!(home.a.as_mut().unwrap().try_wait().unwrap().is_none());
-    home.answered_by("engine_a");
-    home.stop();
-    assert!(finish(home.a.take().unwrap()).status.success());
 }

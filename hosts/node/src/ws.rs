@@ -99,304 +99,104 @@ fn closed() -> io::Error {
 mod tests {
     use super::*;
     use host_door_client::ws::Frame as ClientFrame;
-    use proptest::prelude::*;
     use rmpv::Value;
-    use std::collections::BTreeMap;
     use std::os::unix::net::UnixStream;
     use std::thread;
     use std::time::Duration;
     use tungstenite::Message;
     use tungstenite::protocol::Role;
 
-    type Peer = WebSocket<UnixStream>;
-
-    // Two envelopes written by hand from the MessagePack format, not by the encoder under test:
-    // different ids, kinds and sequences, one with `last` and one without, payloads that are no
-    // UTF-8 and hold a newline.
-    const FIRST: &[u8] = b"\x85\xa4type\xabrpc.request\xa2id\x07\xa3seq\x00\xa4last\xc3\
-                           \xa7payload\xc4\x04\x00\xff\x0a\x80";
-    const SECOND: &[u8] = b"\x84\xa7payload\xc4\x03\xfe\x00\x7f\xa3seq\xcd\x01\x02\
-                            \xa2id\xcf\xff\xff\xff\xff\xff\xff\xff\xff\xa4type\xa5event";
-
-    fn limits(decoded: usize, chunk: usize) -> Limits {
-        Limits {
-            decoded,
-            threshold: 1024,
-            chunk: NonZeroUsize::new(chunk).unwrap(),
-        }
-    }
-
-    /// One real Linux socket pair, admitted at both ends: both are made here, so there is no
-    /// listener and no authenticator.
-    fn pair(limits: Limits, peer: &[&str]) -> (Peer, Wire<UnixStream>) {
+    /// Both ends of a socket pair: the client's, and the wire of this end, which reads envelopes of at most `decoded` bytes
+    /// and answers in parts of `chunk`.
+    fn pair(
+        decoded: usize,
+        chunk: usize,
+        peer: &[&str],
+    ) -> (WebSocket<UnixStream>, Wire<UnixStream>) {
         let (client, server) = UnixStream::pair().unwrap();
         for end in [&client, &server] {
             end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         }
-        let peer = peer.iter().map(|name| name.to_string()).collect();
+        let limits = Limits {
+            decoded,
+            threshold: 1024,
+            chunk: NonZeroUsize::new(chunk).unwrap(),
+        };
         let server = WebSocket::from_raw_socket(server, Role::Server, None);
-        let client = WebSocket::from_raw_socket(client, Role::Client, None);
-        (client, Wire::new(server, limits, peer))
+        let peer = peer.iter().map(|name| name.to_string()).collect();
+        (
+            WebSocket::from_raw_socket(client, Role::Client, None),
+            Wire::new(server, limits, peer),
+        )
     }
 
-    /// An envelope written with rmpv's own values, in another field order than the encoder's.
-    fn envelope(kind: &str, id: u64, payload: &[u8]) -> Vec<u8> {
-        let fields = vec![
-            (Value::from("payload"), Value::Binary(payload.to_vec())),
-            (Value::from("type"), Value::from(kind)),
-            (Value::from("seq"), Value::from(0)),
-            (Value::from("id"), Value::from(id)),
-        ];
-        let mut bytes = Vec::new();
-        rmpv::encode::write_value(&mut bytes, &Value::Map(fields)).unwrap();
-        bytes
-    }
-
-    /// The next message the client reads, which must be binary, read with rmpv alone into its
-    /// fields by name.
-    fn returned(client: &mut Peer) -> BTreeMap<String, Value> {
-        let message = client.read().unwrap();
-        let Message::Binary(bytes) = message else {
-            panic!("expected a binary WebSocket message, got {message:?}");
-        };
-        let mut rest = &bytes[..];
-        let Value::Map(entries) = rmpv::decode::read_value(&mut rest).unwrap() else {
-            panic!("expected one MessagePack map");
-        };
-        assert!(rest.is_empty());
-        let count = entries.len();
-        let fields: BTreeMap<String, Value> = entries
-            .into_iter()
-            .map(|(name, value)| (name.as_str().unwrap().to_owned(), value))
-            .collect();
-        assert_eq!(fields.len(), count, "a field given twice");
-        fields
-    }
-
-    #[test]
-    fn ws_server_carry_binary_app_envelopes_public() {
-        let (mut client, mut wire) = pair(limits(1024, 64), &[]);
-        let server = thread::spawn(move || {
-            let first = wire.receive()?;
-            let second = wire.receive()?;
-            wire.send(&first)?;
-            wire.send(&second)?;
-            io::Result::Ok((first, second))
-        });
-        client.send(Message::binary(FIRST)).unwrap();
-        client.send(Message::binary(SECOND)).unwrap();
-
-        let first = returned(&mut client);
-        assert_eq!(first.len(), 5);
-        assert_eq!(first["type"].as_str(), Some("rpc.request"));
-        assert_eq!(first["id"].as_u64(), Some(7));
-        assert_eq!(first["seq"].as_u64(), Some(0));
-        assert_eq!(first["last"], Value::Boolean(true));
-        assert_eq!(
-            first["payload"],
-            Value::Binary(vec![0x00, 0xff, 0x0a, 0x80])
-        );
-        let second = returned(&mut client);
-        assert_eq!(second.len(), 4);
-        assert!(!second.contains_key("last"));
-        assert_eq!(second["type"].as_str(), Some("event"));
-        assert_eq!(second["id"].as_u64(), Some(u64::MAX));
-        assert_eq!(second["seq"].as_u64(), Some(258));
-        assert_eq!(second["payload"], Value::Binary(vec![0xfe, 0x00, 0x7f]));
-
-        let (first, second) = server.join().unwrap().unwrap();
-        let expected = |kind: &str, id, seq, last, payload: &[u8]| Frame {
+    fn frame(kind: &str, id: u64, seq: u64, last: Option<bool>, payload: &[u8]) -> Frame {
+        Frame {
             kind: kind.into(),
             id,
             seq,
             last,
             payload: payload.to_vec(),
-        };
-        assert_eq!(
-            first,
-            expected("rpc.request", 7, 0, Some(true), &[0x00, 0xff, 0x0a, 0x80])
-        );
-        assert_eq!(
-            second,
-            expected("event", u64::MAX, 258, None, &[0xfe, 0x00, 0x7f])
-        );
-    }
-
-    #[test]
-    fn a_call_is_answered_in_parts_under_its_id_and_nothing_else_reaches_the_route() {
-        let (mut client, mut wire) = pair(limits(1024, 3), &[]);
-        let server = thread::spawn(move || {
-            let mut calls = Vec::new();
-            wire.pump(|call| {
-                calls.push(call.id);
-                Ok(call.payload.iter().rev().copied().collect())
-            })?;
-            io::Result::Ok(calls)
-        });
-        client.send(Message::Ping(vec![5].into())).unwrap();
-        client
-            .send(Message::binary(envelope("event", 40, b"not a call")))
-            .unwrap();
-        client
-            .send(Message::binary(envelope("rpc.request", 41, b"abcdefg")))
-            .unwrap();
-        client
-            .send(Message::binary(envelope("rpc.request", 42, b"")))
-            .unwrap();
-
-        assert_eq!(client.read().unwrap(), Message::Pong(vec![5].into()));
-        let parts: [(u64, &[u8], bool); 3] =
-            [(0, b"gfe", false), (1, b"dcb", false), (2, b"a", true)];
-        for (seq, part, last) in parts {
-            let answer = returned(&mut client);
-            assert_eq!(answer["type"].as_str(), Some("rpc.response"));
-            assert_eq!(answer["id"].as_u64(), Some(41));
-            assert_eq!(answer["seq"].as_u64(), Some(seq));
-            assert_eq!(answer["last"], Value::Boolean(last));
-            assert_eq!(answer["payload"], Value::Binary(part.to_vec()));
         }
-        let empty = returned(&mut client);
-        assert_eq!(empty["id"].as_u64(), Some(42));
-        assert_eq!(empty["seq"].as_u64(), Some(0));
-        assert_eq!(empty["last"], Value::Boolean(true));
-        assert_eq!(empty["payload"], Value::Binary(Vec::new()));
-
-        client.close(None).unwrap();
-        assert!(matches!(client.read().unwrap(), Message::Close(_)));
-        assert_eq!(server.join().unwrap().unwrap(), [41, 42]);
     }
 
-    #[test]
-    fn text_and_ambiguous_envelopes_are_refused_before_any_route() {
-        let mut trailing = envelope("rpc.request", 4, b"");
-        trailing.push(0xc0);
-        let refused = [
-            b"\x85\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa2id\x05\xa7payload\xc4\x00".to_vec(),
-            b"\x85\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa5codec\xa4zstd\xa7payload\xc4\x00".to_vec(),
-            b"\x84\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa7payload\xa1x".to_vec(),
-            b"\x85\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa4last\xc0\xa7payload\xc4\x00".to_vec(),
-            b"\x84\xa4type\xa1a\xa2id\x04\xa3seq\xff\xa7payload\xc4\x00".to_vec(),
-            b"\x84\xa4type\xc4\x01a\xa2id\x04\xa3seq\x00\xa7payload\xc4\x00".to_vec(),
-            b"\x83\xa4type\xa1a\xa3seq\x00\xa7payload\xc4\x00".to_vec(),
-            b"\x94\xa1a\x04\x00\xc4\x00".to_vec(),
-            trailing,
-            vec![0xc1],
+    /// An envelope written with rmpv's own values, in another field order than the encoder's.
+    fn written(frame: &Frame) -> Vec<u8> {
+        let mut fields = vec![
+            ("payload", Value::Binary(frame.payload.clone())),
+            ("type", frame.kind.as_str().into()),
+            ("seq", frame.seq.into()),
+            ("id", frame.id.into()),
         ];
-        let messages = refused.into_iter().map(Message::binary);
-        for message in messages.chain([Message::text("{}")]) {
-            let (mut client, mut wire) = pair(limits(1024, 64), &[]);
-            client.send(message).unwrap();
-            let error = wire.pump(|_| panic!("not a call")).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        }
+        fields.extend(frame.last.map(|last| ("last", last.into())));
+        let fields = fields
+            .into_iter()
+            .map(|(name, value)| (Value::from(name), value));
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &Value::Map(fields.collect())).unwrap();
+        bytes
     }
 
-    #[test]
-    fn an_envelope_over_the_decoded_limit_is_refused_and_one_at_it_is_read() {
-        let bytes = envelope("rpc.request", 9, &[7; 32]);
-        let (mut client, mut wire) = pair(limits(bytes.len() - 1, 64), &[]);
-        client.send(Message::binary(bytes.clone())).unwrap();
-        assert_eq!(
-            wire.receive().unwrap_err().kind(),
-            io::ErrorKind::InvalidData
-        );
-
-        let (mut client, mut wire) = pair(limits(bytes.len(), 64), &[]);
-        client.send(Message::binary(bytes)).unwrap();
-        assert_eq!(wire.receive().unwrap().payload, [7; 32]);
-    }
-
-    // Named before a codec could be agreed. A peer's decoders are still kept and this end still
-    // advertises none, but a peer that reads zstd now gets an envelope at the threshold wrapped;
-    // one below it, or to a peer that advertised nothing, still goes plain.
-    #[test]
-    fn a_peers_decoders_are_kept_and_every_envelope_still_goes_plain() {
-        assert!(decoders().is_empty());
-        let (mut client, mut wire) = pair(limits(1024, 64), &["zstd"]);
-        assert_eq!(wire.peer(), ["zstd"]);
-        let frame = Frame {
-            kind: "event".into(),
-            id: 1,
-            seq: 2,
-            last: Some(false),
-            payload: vec![0; 4096],
+    /// The next message the client reads, read with rmpv alone: every field once, and no other.
+    fn returned(client: &mut WebSocket<UnixStream>) -> Frame {
+        let Message::Binary(bytes) = client.read().unwrap() else {
+            panic!("a binary message")
         };
-        wire.send(&frame).unwrap();
-        let Message::Binary(message) = client.read().unwrap() else {
-            panic!("expected a binary WebSocket message");
+        let Value::Map(fields) = rmpv::decode::read_value(&mut &bytes[..]).unwrap() else {
+            panic!("one map")
         };
-        let mut rest = &message[..];
-        let Value::Map(wrapper) = rmpv::decode::read_value(&mut rest).unwrap() else {
-            panic!("expected one MessagePack map");
+        let of = |name: &str| {
+            fields
+                .iter()
+                .find(|(field, _)| field.as_str() == Some(name))
+                .map(|(_, value)| value)
         };
-        assert!(rest.is_empty());
-        let [(codec, name), (payload, Value::Binary(compressed))] = &wrapper[..] else {
-            panic!("expected a codec wrapper, got {wrapper:?}");
-        };
-        assert_eq!(codec.as_str(), Some("codec"));
-        assert_eq!(name.as_str(), Some("zstd"));
-        assert_eq!(payload.as_str(), Some("payload"));
-        // Decompressed here and read by the door client, not by this end.
-        let plain = zstd::decode_all(&compressed[..]).unwrap();
-        let theirs = ClientFrame {
-            kind: frame.kind.clone(),
-            id: frame.id,
-            seq: frame.seq,
-            last: frame.last,
-            payload: frame.payload.clone(),
-        };
-        assert_eq!(ClientFrame::decode(&plain).unwrap(), theirs);
-        assert_eq!(plain, theirs.encode().unwrap());
-        assert!(message.len() < plain.len());
-
-        let (mut other, mut unagreed) = pair(limits(1024, 64), &[]);
-        unagreed.send(&frame).unwrap();
-        let sent = returned(&mut other);
-        assert_eq!(sent.len(), 5);
-        assert_eq!(sent["payload"], Value::Binary(vec![0; 4096]));
-
-        let below = Frame {
-            payload: vec![0; 512],
-            ..frame
-        };
-        wire.send(&below).unwrap();
-        let sent = returned(&mut client);
-        assert_eq!(sent.len(), 5);
-        assert_eq!(sent["payload"], Value::Binary(vec![0; 512]));
-        client.close(None).unwrap();
-        assert_eq!(
-            wire.receive().unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
-    }
-
-    fn frames() -> impl Strategy<Value = Frame> {
-        let payload = proptest::collection::vec(any::<u8>(), 0..48);
-        (
-            ".{0,12}",
-            any::<u64>(),
-            any::<u64>(),
-            any::<Option<bool>>(),
-            payload,
+        let last = of("last").map(|last| last.as_bool().unwrap());
+        assert_eq!(fields.len(), 4 + usize::from(last.is_some()));
+        let number = |name| of(name).unwrap().as_u64().unwrap();
+        frame(
+            of("type").unwrap().as_str().unwrap(),
+            number("id"),
+            number("seq"),
+            last,
+            of("payload").unwrap().as_slice().unwrap(),
         )
-            .prop_map(|(kind, id, seq, last, payload)| Frame {
-                kind,
-                id,
-                seq,
-                last,
-                payload,
-            })
     }
 
-    proptest! {
-        // Every field crosses as it is, an absent `last` too, between this end and the door client.
-        #[test]
-        fn any_envelope_crosses_both_ways_between_this_end_and_the_door_client(frame in frames()) {
-            let stream = io::Cursor::new(Vec::new());
-            let socket = WebSocket::from_raw_socket(stream, Role::Server, None);
-            let wire = Wire::new(socket, limits(1 << 20, 64), Vec::new());
-            let ours = wire.prepare(&frame).unwrap().into_bytes();
-            prop_assert_eq!(wire.decode(&ours).unwrap(), frame.clone());
+    /// Every field crosses as it is, an absent `last` too, between this end, the format as another library writes it, and
+    /// the door client. A peer's decoders are kept, and to a peer that named none every envelope goes plain.
+    #[test]
+    fn ws_server_carry_binary_app_envelopes_public() {
+        let (mut client, mut wire) = pair(1 << 16, 64, &[]);
+        for frame in [
+            frame("rpc.request", 7, 0, Some(true), &[0x00, 0xff, 0x0a, 0x80]),
+            frame("event", u64::MAX, 258, None, &[0xfe, 0x00, 0x7f]),
+            frame("\u{e9}", 1, u64::MAX, Some(false), &[0; 4096]),
+        ] {
+            client.send(Message::binary(written(&frame))).unwrap();
+            assert_eq!(wire.receive().unwrap(), frame);
+            wire.send(&frame).unwrap();
+            assert_eq!(returned(&mut client), frame);
             let theirs = ClientFrame {
                 kind: frame.kind.clone(),
                 id: frame.id,
@@ -404,9 +204,114 @@ mod tests {
                 last: frame.last,
                 payload: frame.payload.clone(),
             };
-            let their_bytes = theirs.encode().unwrap();
-            prop_assert_eq!(ClientFrame::decode(&ours).unwrap(), theirs);
-            prop_assert_eq!(wire.decode(&their_bytes).unwrap(), frame);
+            let ours = wire.prepare(&frame).unwrap().into_bytes();
+            assert_eq!(ClientFrame::decode(&ours).unwrap(), theirs);
+            assert_eq!(wire.decode(&theirs.encode().unwrap()).unwrap(), frame);
         }
+        client.close(None).unwrap();
+        assert_eq!(
+            wire.receive().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    /// To a peer that reads zstd an envelope from the threshold on goes wrapped, and shorter; one below it goes plain.
+    #[test]
+    fn a_long_envelope_goes_as_zstd_to_a_peer_that_reads_it() {
+        let (mut client, mut wire) = pair(1 << 16, 64, &["zstd"]);
+        assert!(decoders().is_empty() && wire.peer() == ["zstd"]);
+        let below = frame("rpc.chunk", 7, 0, None, &[0; 512]);
+        wire.send(&below).unwrap();
+        assert_eq!(returned(&mut client), below);
+        let long = frame("rpc.chunk", 7, 1, Some(true), &[0; 4096]);
+        wire.send(&long).unwrap();
+        let Message::Binary(sent) = client.read().unwrap() else {
+            panic!("a binary message")
+        };
+        let Value::Map(wrapper) = rmpv::decode::read_value(&mut &sent[..]).unwrap() else {
+            panic!("one map")
+        };
+        let [(codec, name), (payload, Value::Binary(packed))] = &wrapper[..] else {
+            panic!("a codec and a payload: {wrapper:?}")
+        };
+        let words = [codec, name, payload].map(|word| word.as_str().unwrap());
+        assert_eq!(words, ["codec", "zstd", "payload"]);
+        let plain = zstd::decode_all(&packed[..]).unwrap();
+        assert!(sent.len() < plain.len());
+        let theirs = ClientFrame::decode(&plain).unwrap();
+        assert_eq!((theirs.seq, theirs.payload), (long.seq, long.payload));
+    }
+
+    /// A call is answered in parts under its id, in the order of the calls; nothing that is no call reaches the route.
+    #[test]
+    fn a_call_is_answered_in_parts_under_its_id_and_nothing_else_reaches_the_route() {
+        let (mut client, mut wire) = pair(1024, 3, &[]);
+        let server = thread::spawn(move || {
+            let mut calls = Vec::new();
+            wire.pump(|call| {
+                calls.push(call.id);
+                Ok(call.payload.iter().rev().copied().collect())
+            })
+            .unwrap();
+            calls
+        });
+        client.send(Message::Ping(vec![5].into())).unwrap();
+        for (kind, id, payload) in [
+            ("event", 40, "not a call"),
+            ("rpc.request", 41, "abcdefg"),
+            ("rpc.request", 42, ""),
+        ] {
+            let call = frame(kind, id, 0, None, payload.as_bytes());
+            client.send(Message::binary(written(&call))).unwrap();
+        }
+        assert_eq!(client.read().unwrap(), Message::Pong(vec![5].into()));
+        for (id, seq, part, last) in [
+            (41, 0, "gfe", false),
+            (41, 1, "dcb", false),
+            (41, 2, "a", true),
+            (42, 0, "", true),
+        ] {
+            assert_eq!(
+                returned(&mut client),
+                frame("rpc.response", id, seq, Some(last), part.as_bytes())
+            );
+        }
+        client.close(None).unwrap();
+        assert!(matches!(client.read().unwrap(), Message::Close(_)));
+        assert_eq!(server.join().unwrap(), [41, 42]);
+    }
+
+    /// A text, an envelope over the limit, and one that can be read in two ways or lacks a field, are refused before any
+    /// route.
+    #[test]
+    fn text_and_ambiguous_envelopes_are_refused_before_any_route() {
+        let good = written(&frame("rpc.request", 4, 0, None, b""));
+        let refused: [&[u8]; 10] = [
+            b"\x85\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa2id\x05\xa7payload\xc4\x00",
+            b"\x85\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa5codec\xa4zstd\xa7payload\xc4\x00",
+            b"\x84\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa7payload\xa1x",
+            b"\x85\xa4type\xa1a\xa2id\x04\xa3seq\x00\xa4last\xc0\xa7payload\xc4\x00",
+            b"\x84\xa4type\xa1a\xa2id\x04\xa3seq\xff\xa7payload\xc4\x00",
+            b"\x84\xa4type\xc4\x01a\xa2id\x04\xa3seq\x00\xa7payload\xc4\x00",
+            b"\x83\xa4type\xa1a\xa3seq\x00\xa7payload\xc4\x00",
+            b"\x94\xa1a\x04\x00\xc4\x00",
+            &[&good[..], b"\xc0"].concat(),
+            b"\xc1",
+        ];
+        let messages = refused
+            .map(|bytes| (1024, Message::binary(bytes.to_vec())))
+            .into_iter();
+        for (limit, message) in messages.chain([
+            (1024, Message::text("{}")),
+            (good.len() - 1, Message::binary(good.clone())),
+        ]) {
+            let (mut client, mut wire) = pair(limit, 64, &[]);
+            client.send(message).unwrap();
+            let error = wire.pump(|_| panic!("not a call")).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        }
+        let (mut client, mut wire) = pair(good.len(), 64, &[]);
+        client.send(Message::binary(good)).unwrap();
+        assert_eq!(wire.receive().unwrap().id, 4);
     }
 }

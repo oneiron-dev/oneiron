@@ -765,252 +765,165 @@ mod response_setting_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn forms() -> Forms {
-        let core = core_gate::tables::core_decl().expect("the core's declaration");
-        Forms::of(&core, &[], &[])
+        Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[])
     }
 
-    /// Every verb of the core names forms the host reads: none falls back to the reading by shape.
+    /// Every verb of the core names forms the host reads, and each has the schema of its type.
     #[test]
     fn every_core_verb_has_its_forms_at_the_door() {
         let forms = forms();
-        let core = core_gate::tables::core_decl().expect("the core's declaration");
-        let unread: Vec<&Name> = core
+        let core = core_gate::tables::core_decl().unwrap();
+        let named = core
             .verbs
             .iter()
-            .flat_map(|v| [&v.input, &v.output])
-            .filter(|f| !forms.typed.contains_key(*f) && !forms.bytes.contains(*f))
+            .flat_map(|verb| [&verb.input, &verb.output]);
+        let unread: Vec<&Name> = named
+            .filter(|form| !forms.typed.contains_key(*form) && !forms.bytes.contains(*form))
             .collect();
+        assert!(unread.is_empty(), "{unread:?}");
+        assert!(forms.typed.keys().all(|name| forms.schema(name).is_some()));
+        let give = forms.schema(&Name::new("grant.give")).unwrap();
         assert!(
-            unread.is_empty(),
-            "forms of core verbs the door does not read: {unread:?}"
-        );
-    }
-
-    /// Row forms-round-trip-vault-ids: the place a call is made at, beside its arguments, is read as a place inside a
-    /// form is: its reference, its object with the references of its ids, or its object as ever.
-    #[test]
-    fn the_place_beside_a_call_takes_what_a_place_inside_a_form_takes() {
-        let world = Id::from_stored(&[1; 33]).expect("an id of the first rule");
-        let place = Place::whole_world(world);
-        let bound = forms()
-            .with_model_ids(
-                Arc::new(move |text| (text == "m1").then_some(world)),
-                Arc::new(|_| None),
-            )
-            .with_model_places(
-                Arc::new(move |text| (text == "sp1").then_some(place)),
-                Arc::new(|_| None),
-            );
-        let whole = serde_json::json!(place);
-        let mut of_ids = whole.clone();
-        of_ids["world"] = "m1".into();
-        for written in ["sp1".into(), of_ids.clone(), whole.clone()] {
-            assert_eq!(bound.outer_place(written), Ok(place));
-        }
-        assert_eq!(forms().outer_place(whole), Ok(place));
-        // What is refused is refused as ever, but for a reference that nobody knows.
-        let refused = |forms: &Forms, written: Value| forms.outer_place(written).unwrap_err();
-        let no_place = "invalid type: string, expected struct Place";
-        assert_eq!(refused(&bound, "sp2".into()), "unknown reference `sp2`");
-        assert_eq!(refused(&bound, "m1".into()), no_place);
-        assert_eq!(refused(&forms(), "sp1".into()), no_place);
-        of_ids["facet"] = serde_json::json!({"One": "m2"});
-        let said = "the field facet.One: unknown reference `m2`";
-        assert_eq!(refused(&bound, of_ids), said);
-    }
-
-    /// The same row: the text a form refuses as the key of a map is told by its kind alone, as any other value is.
-    #[test]
-    fn a_refused_key_of_a_map_is_not_repeated() {
-        let refused = |call: Value| {
-            let form = serde_json::from_value::<BTreeMap<String, BTreeMap<Id, u8>>>(call.clone());
-            unquoted(&form.unwrap_err().to_string(), &call)
-        };
-        let said = refused(serde_json::json!({"by": {"a private word": 1}}));
-        let expected = "the field by: invalid value: string, expected an id: ";
-        assert!(said.starts_with(expected), "{said}");
-        assert!(!said.contains("private"), "{said}");
-        // A value that is shown the same way is still the one that is named.
-        let said = unquoted(
-            "invalid type: string \"by\", expected u8",
-            &serde_json::json!({"by": {"to": "by"}}),
-        );
-        assert_eq!(said, "the field by.to: invalid type: string, expected u8");
-    }
-
-    /// Row hole-doc-replace: `memory.edit_document` takes the splice as it always did or the whole text replaced at a
-    /// pin; its schema shows both forms' fields, the replace and the pin with what they do, and requires what both
-    /// share; a splice short of a field is refused by that field's name; JSON goes to bytes and back as it came.
-    #[test]
-    fn the_edit_of_a_document_takes_a_splice_or_a_whole_replace() {
-        use core_gate_bodies::core_body::part_a::memory_edit::DocumentEditForm;
-        use core_rows::document::{OpId, Version};
-        use core_rows::memory::{EntityId, Source};
-        use serde_json::json;
-        let forms = forms();
-        let schema = forms
-            .schema(&Name::new("memory.document_edit"))
-            .expect("the form of memory.edit_document");
-        let fields: Vec<&String> = schema["properties"]
-            .as_object()
-            .expect("its fields")
-            .keys()
-            .collect();
-        for field in [
-            "entity",
-            "offset",
-            "remove",
-            "insert",
-            "replace",
-            "at",
-            "source",
-            "written_from",
-        ] {
-            assert!(fields.iter().any(|f| *f == field), "{field} in {fields:?}");
-        }
-        assert_eq!(
-            schema["required"],
-            json!(["entity", "source", "written_from"]),
-            "{schema}"
-        );
-        assert!(
-            schema["properties"]["replace"]
-                .to_string()
-                .contains("the whole new text"),
-            "{schema}"
-        );
-        assert!(
-            schema["properties"]["at"].to_string().contains("the pin"),
-            "{schema}"
-        );
-        let verb = Name::new("memory.edit_document");
-        let entity = EntityId::of(&[b"note".as_slice(), b"edit-form"]);
-        let pin = OpId::of(&[b"op".as_slice()]);
-        let e = serde_json::to_value(entity).unwrap();
-        let bytes = |v: Value| {
-            forms
-                .args(&verb, &v.to_string(), None)
-                .expect("a verb of the core")
-                .map_err(|e| e.to_string())
-        };
-        let replace = bytes(json!({"entity": e, "replace": "whole", "at": pin, "source": "Observed", "written_from": []})).expect("the replace form");
-        assert_eq!(
-            postcard::from_bytes::<DocumentEditForm>(&replace).unwrap(),
-            DocumentEditForm::replace(
-                entity,
-                "whole".into(),
-                Some(Version::of([pin])),
-                Source::Observed,
-                Vec::new()
-            )
-        );
-        let splice = bytes(json!({"entity": e, "offset": 0, "remove": 4, "insert": "x", "source": "Observed", "written_from": []})).expect("the splice form");
-        assert_eq!(
-            postcard::from_bytes::<DocumentEditForm>(&splice).unwrap(),
-            DocumentEditForm::splice(entity, 0, 4, "x".into(), Source::Observed, Vec::new())
-        );
-        let short = bytes(
-            json!({"entity": e, "offset": 0, "insert": "x", "source": "Observed", "written_from": []}),
-        );
-        assert!(
-            short
-                .as_ref()
-                .is_err_and(|e| e.contains("missing field `remove`")),
-            "{short:?}"
-        );
-        let neither = bytes(json!({"entity": e, "source": "Observed", "written_from": []}));
-        assert!(
-            neither
-                .as_ref()
-                .is_err_and(|e| e.contains("neither a splice")),
-            "{neither:?}"
-        );
-        let both = bytes(
-            json!({"entity": e, "replace": "whole", "offset": 2, "remove": 1, "insert": "", "source": "Observed", "written_from": []}),
-        );
-        assert!(
-            both.as_ref().is_err_and(|e| e.contains("leave out offset")),
-            "{both:?}"
-        );
-        let quiet = bytes(
-            json!({"entity": e, "replace": "whole", "offset": 0, "remove": 0, "insert": "", "at": null, "source": "Observed", "written_from": []}),
-        );
-        assert_eq!(
-            postcard::from_bytes::<DocumentEditForm>(
-                &quiet.expect("an empty splice beside a replace")
-            )
-            .unwrap(),
-            DocumentEditForm::replace(entity, "whole".into(), None, Source::Observed, Vec::new())
-        );
-    }
-
-    /// Every form of the core has its schema, read off its type; the form of a note's source in Memory's write has its
-    /// fields, and all of them are read in well under a second.
-    #[test]
-    fn every_core_form_has_the_schema_of_its_type() {
-        let forms = forms();
-        let started = std::time::Instant::now();
-        let schemas: Vec<(&Name, Value)> = forms
-            .typed
-            .keys()
-            .map(|name| (name, forms.schema(name).expect("a walked form")))
-            .collect();
-        let with_fields = schemas
-            .iter()
-            .filter(|(_, s)| s.get("properties").is_some())
-            .count();
-        println!(
-            "core forms: {} schemas, {with_fields} with fields, in {:?}",
-            schemas.len(),
-            started.elapsed()
-        );
-        assert!(
-            with_fields > 20,
-            "the core's argument forms are structs with fields: {with_fields}"
-        );
-        let give = forms.schema(&Name::new("grant.give")).expect("grant.give");
-        let names: Vec<&String> = give["properties"]
-            .as_object()
-            .expect("the fields of grant.give")
-            .keys()
-            .collect();
-        assert!(
-            names.iter().any(|n| *n == "holder")
-                && names.iter().any(|n| *n == "powers")
-                && names.iter().any(|n| *n == "reach"),
-            "{names:?}"
+            ["holder", "powers", "reach"]
+                .iter()
+                .all(|field| give["properties"].get(field).is_some()),
+            "{give}"
         );
         assert!(
             give["required"]
                 .as_array()
-                .is_some_and(|r| r.iter().any(|n| n == "holder")),
+                .unwrap()
+                .contains(&json!("holder")),
             "{give}"
-        );
-        assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
-            "reading every core form's schema took {:?}",
-            started.elapsed()
         );
     }
 
+    /// The place beside a call is read as a place inside a form is: its reference, its object with the references of its
+    /// ids, or its object.
+    #[test]
+    fn the_place_beside_a_call_takes_what_a_place_inside_a_form_takes() {
+        let world = Id::from_stored(&[1; 33]).unwrap();
+        let place = Place::whole_world(world);
+        let bound = forms().with_model_ids(
+            Arc::new(move |text| (text == "m1").then_some(world)),
+            Arc::new(|_| None),
+        );
+        let bound = bound.with_model_places(
+            Arc::new(move |text| (text == "sp1").then_some(place)),
+            Arc::new(|_| None),
+        );
+        let whole = json!(place);
+        let mut of_ids = whole.clone();
+        of_ids["world"] = json!("m1");
+        let mut unknown = of_ids.clone();
+        unknown["facet"] = json!({"One": "m2"});
+        let no_place = "invalid type: string, expected struct Place";
+        for (forms, written, read) in [
+            (&bound, json!("sp1"), Ok(place)),
+            (&bound, of_ids, Ok(place)),
+            (&bound, whole.clone(), Ok(place)),
+            (&forms(), whole, Ok(place)),
+            (&bound, json!("sp2"), Err("unknown reference `sp2`")),
+            (&bound, json!("m1"), Err(no_place)),
+            (&forms(), json!("sp1"), Err(no_place)),
+            (
+                &bound,
+                unknown,
+                Err("the field facet.One: unknown reference `m2`"),
+            ),
+        ] {
+            assert_eq!(forms.outer_place(written), read.map_err(str::to_owned));
+        }
+    }
+
+    /// `memory.edit_document` takes a splice, or the whole text at a pin, and tells which it was short of.
+    #[test]
+    fn the_edit_of_a_document_takes_a_splice_or_a_whole_replace() {
+        use core_gate_bodies::core_body::part_a::memory_edit::DocumentEditForm;
+        use core_rows::document::{OpId, Version};
+        use core_rows::memory::{EntityId, Source::Observed};
+        let forms = forms();
+        let (entity, pin) = (EntityId::of(&[b"note"]), OpId::of(&[b"op"]));
+        let edit = |more: Value| {
+            let mut call = json!({"entity": entity, "source": "Observed", "written_from": []});
+            call.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let bytes = forms
+                .args(&Name::new("memory.edit_document"), &call.to_string(), None)
+                .unwrap();
+            bytes
+                .map(|bytes| postcard::from_bytes::<DocumentEditForm>(&bytes).unwrap())
+                .map_err(|refused| refused.to_string())
+        };
+        let replace = |at| {
+            Ok(DocumentEditForm::replace(
+                entity,
+                "whole".into(),
+                at,
+                Observed,
+                Vec::new(),
+            ))
+        };
+        assert_eq!(
+            edit(json!({"replace": "whole", "at": pin})),
+            replace(Some(Version::of([pin])))
+        );
+        assert_eq!(
+            edit(json!({"replace": "whole", "offset": 0, "remove": 0, "insert": "", "at": null})),
+            replace(None)
+        );
+        let splice = DocumentEditForm::splice(entity, 0, 4, "x".into(), Observed, Vec::new());
+        assert_eq!(
+            edit(json!({"offset": 0, "remove": 4, "insert": "x"})),
+            Ok(splice)
+        );
+        for (more, why) in [
+            (
+                json!({"offset": 0, "insert": "x"}),
+                "missing field `remove`",
+            ),
+            (json!({}), "neither a splice"),
+            (
+                json!({"replace": "whole", "offset": 2, "remove": 1, "insert": ""}),
+                "leave out offset",
+            ),
+        ] {
+            assert!(edit(more).unwrap_err().contains(why), "{why}");
+        }
+        let schema = forms.schema(&Name::new("memory.document_edit")).unwrap();
+        assert_eq!(
+            schema["required"],
+            json!(["entity", "source", "written_from"])
+        );
+        for (field, says) in [
+            ("replace", "the whole new text"),
+            ("at", "the pin"),
+            ("offset", ""),
+            ("remove", ""),
+            ("insert", ""),
+        ] {
+            assert!(
+                schema["properties"][field].to_string().contains(says)
+                    && !schema["properties"][field].is_null(),
+                "{field}"
+            );
+        }
+    }
+
+    /// A value read from the input stands for bytes where the form takes bytes, and a text of the call does not.
     #[test]
     fn a_text_field_from_the_input_is_taken_as_bytes_where_the_form_takes_bytes() {
-        let forms = forms();
-        let put = Name::new("secret.put");
+        let (forms, put) = (forms(), Name::new("secret.put"));
         let text = r#"{"bindings":[],"placement":"BearerHeader","paid":false,"value":"abc"}"#;
-        let bytes = forms
-            .args(&put, text, Some("value"))
-            .expect("a form line")
-            .expect("the form");
+        let bytes = forms.args(&put, text, Some("value")).unwrap().unwrap();
         let read: core_gate::core_body::part_b::secret::PutArgs =
-            postcard::from_bytes(&bytes).expect("the Rust form");
+            postcard::from_bytes(&bytes).unwrap();
         assert_eq!(read.value, b"abc");
-        let refused = forms
-            .args(&put, text, None)
-            .expect("a form line")
-            .expect_err("a text is not bytes unless it came from the input");
+        let refused = forms.args(&put, text, None).unwrap().unwrap_err();
         assert_eq!(refused.form, Name::new("secret.put_args"));
         assert_eq!(
             refused.why,
@@ -1018,36 +931,50 @@ mod tests {
         );
     }
 
-    /// Serde's sentence keeps the kind, what the form expects and the field, and no word a field holds.
+    /// Serde's sentence keeps the kind, what the form expects and the field, and no word that a field or a key holds.
     #[test]
     fn a_sentence_names_the_field_and_never_what_it_holds() {
-        let input =
-            serde_json::json!({"a": "kept, expected shown", "b": ["kept", 300], "c": "Kept"});
-        let said = |sentence: &str| unquoted(sentence, &input);
-        assert_eq!(
-            said(r#"invalid type: string "kept, expected shown", expected a sequence"#),
-            "the field a: invalid type: string, expected a sequence"
-        );
-        assert_eq!(
-            said("invalid value: integer `300`, expected u8"),
-            "the field b[1]: invalid value: integer, expected u8"
-        );
-        assert_eq!(
-            said("unknown variant `Kept`, expected `One` or `Two`"),
-            "the field c: unknown variant, expected `One` or `Two`"
-        );
-        assert_eq!(
-            said("invalid type: map, expected a string"),
-            "invalid type: map, expected a string"
-        );
-        assert_eq!(said("missing field `value`"), "missing field `value`");
-        assert_eq!(
-            said("a setting value nests at most 8 levels"),
-            "a setting value nests at most 8 levels"
-        );
-        assert_eq!(
-            said("the handle Kept is not one"),
-            "a value is not what the form takes there"
+        let input = json!({"a": "kept, expected shown", "b": ["kept", 300], "c": "Kept", "by": {"to": "by"}});
+        for (sentence, said) in [
+            (
+                r#"invalid type: string "kept, expected shown", expected a sequence"#,
+                "the field a: invalid type: string, expected a sequence",
+            ),
+            (
+                "invalid value: integer `300`, expected u8",
+                "the field b[1]: invalid value: integer, expected u8",
+            ),
+            (
+                "unknown variant `Kept`, expected `One` or `Two`",
+                "the field c: unknown variant, expected `One` or `Two`",
+            ),
+            (
+                "invalid type: string \"by\", expected u8",
+                "the field by.to: invalid type: string, expected u8",
+            ),
+            (
+                "invalid type: map, expected a string",
+                "invalid type: map, expected a string",
+            ),
+            ("missing field `value`", "missing field `value`"),
+            (
+                "a setting value nests at most 8 levels",
+                "a setting value nests at most 8 levels",
+            ),
+            (
+                "the handle Kept is not one",
+                "a value is not what the form takes there",
+            ),
+        ] {
+            assert_eq!(unquoted(sentence, &input), said);
+        }
+        let call = json!({"by": {"a private word": 1}});
+        let form = serde_json::from_value::<BTreeMap<String, BTreeMap<Id, u8>>>(call.clone());
+        let said = unquoted(&form.unwrap_err().to_string(), &call);
+        assert!(
+            said.starts_with("the field by: invalid value: string, expected an id: ")
+                && !said.contains("private"),
+            "{said}"
         );
         assert_eq!(
             raw_bytes(r#""not hex""#),

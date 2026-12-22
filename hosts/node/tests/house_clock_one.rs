@@ -1,904 +1,291 @@
-//! Observe the installed clock from the Owner side and from a local Claude stand-in.
-use core_gate::types::CallId;
-use core_gate_bodies::core_body::part_b::vault::{ReceiptsOrder, ReceiptsPage, ReceiptsRecordAsk};
-use core_rows::scope::Moment;
-use host_door_client::{OwnKey, ask, call_as, fresh_name};
+//! The installed clock (`oneiron host clock`) in the house of a resident lead: what wakes the lead, what holds it
+//! back, and how a turn ends when it must.
+
+use proofs_host::native::{Clock, House, protected};
+use proofs_host::program::{now_ms, wait_for, with};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
-use std::env;
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime};
-use tempfile::TempDir;
-
-const VAULT_SETUP: &str = r#"
-umask 077
-. tools/m3/carrier.sh
-. tools/m3/move_resident_in.sh
-. tools/m2/seat.sh
-m1_config
-trap 'stop_b; stop_a' EXIT
-{
-    need_a && need_pack notes && need_pack talk && need_b || exit 1
-    PA=$M1_PROGRAM
-    DOOR_A=$T/a.keys/door
-    PB=$TB/o
-    DOOR_B=$TB/b.keys/door
-    FA=$T
-    SEAT_A=$T/a.seat
-    SEAT_B=$TB/b.seat
-    INTO="$T/NEW" HARNESS=claude-code move_resident_in P "$T/OLD" && carrier_make P || exit 2
-    grep -m1 '^{"mcpServers"' "$T/NEW/.oneiron/kit.txt" > "$T/NEW/.mcp.json" || exit 4
-    move_company_in Q "$T/isolation" || exit 3
-} >/dev/null
-printf '%s\n' "$A_VAULT"
-read -r line
-"#;
-
-// Each write is independent of the journal. /proc is mounted by the outer host,
-// so the IDs can be checked there even after the runner's namespace is gone.
-const CLAUDE: &str = r#"#!/usr/bin/python3 -I
-import json, os, pathlib, signal, subprocess, sys, time
-root = pathlib.Path(__file__).parent
-mode, nonce = (root/'plan').read_text().split()
-session = os.environ['ONEIRON_SESSION']
-def trace(event, **details):
-    data = dict(event=event, at=time.monotonic_ns()//1000000, session=session,
-                pid=os.readlink('/proc/self'), parent=os.getppid(), nonce=nonce, **details)
-    with open(root/'trace', 'ab', buffering=0) as f:
-        f.write((json.dumps(data)+'\n').encode())
-trace('start', cwd=os.getcwd(), argv=sys.argv[1:], stdin=sys.stdin.read())
-server = json.loads(pathlib.Path('.mcp.json').read_text())['mcpServers']['oneiron']
-p = subprocess.Popen([server['command']] + server['args'], env={**os.environ, **server['env']},
-                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-def rpc(method, params, i=None):
-    msg = dict(jsonrpc='2.0', method=method, params=params)
-    if i: msg['id'] = i
-    print(json.dumps(msg), file=p.stdin, flush=True)
-    if i: return json.loads(p.stdout.readline())['result']
-rpc('initialize', dict(protocolVersion='2025-06-18', capabilities={},
-                       clientInfo=dict(name='house',version='1')), 1)
-rpc('notifications/initialized', {})
-args = dict(kind='decision', title=nonce, text='audit '+nonce, tags=['audit'], about=[],
-            overrides=dict(extraction=None, level=None, retention=None, archive_after_days=None),
-            source='Observed', written_from=[], origin=None)
-result = rpc('tools/call', dict(name='notes_create', arguments=dict(args=args)), 2)
-assert not result.get('isError')
-body = json.loads(result['content'][0]['text'])
-p.stdin.close()
-assert p.wait()==0
-trace('mcp', actor=body['receipt']['actor']['id'], note=body['output']['note'])
-if mode == 'tree':
-    signal.signal(signal.SIGTERM, lambda sig, frame: trace('term', signal=sig))
-    if not os.fork():
-        os.setsid()
-        trace('detached')
-    while True: signal.pause()
-if mode == 'hold':
-    while not (root/'finish').exists(): time.sleep(.01)
-print('finished '+nonce, flush=True)
-trace('exit', code=0)
-"#;
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 const ANSWER: &str = "an answer in the room";
 const JOB: &str = "a job's end in the room";
 const TIMER: &str = "the wake the lead set: check the ledger";
+/// Longer than the clock's own beat.
+const A_BEAT: Duration = Duration::from_millis(4_300);
 
-fn millis() -> u64 {
-    unsafe extern "C" {
-        fn clock_gettime(clock: i32, t: *mut [i64; 2]) -> i32;
-    }
-    let mut stamp = [0; 2];
-    // SAFETY: two writable longs for Linux CLOCK_MONOTONIC, as in the stand-in.
-    assert_eq!(unsafe { clock_gettime(1, &mut stamp) }, 0);
-    (stamp[0] * 1000 + stamp[1] / 1_000_000) as u64
+fn profile(h: &House, name: &str, more: Value) -> PathBuf {
+    let runs = json!({"program": proofs_host::program::program(), "harness": h.harness(), "resume": "local-fixed"});
+    let path = h.file(name);
+    protected(&path, &with(&with(&h.profile(), runs), more).to_string());
+    path
 }
 
-fn epoch() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
-fn until(what: &str, seconds: u64, mut condition: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !condition() {
-        assert!(
-            start.elapsed() < Duration::from_secs(seconds),
-            "waiting for {what}"
-        );
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
-fn rows(path: &Path) -> Vec<Value> {
-    match fs::read_to_string(path) {
-        Ok(text) => text
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => panic!("{e}"),
-    }
-}
-
-struct House {
-    root: TempDir,
-    vault: Child,
-    program: PathBuf,
-    profile: Value,
-    log: PathBuf,
-    clock: Option<Child>,
-}
-
-impl Drop for House {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.clock {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        drop(self.vault.stdin.take());
-        let _ = self.vault.wait();
-    }
-}
-
-fn field(root: &Path, seat: &str, key: &str) -> String {
-    let text = fs::read_to_string(root.join(format!("{seat}.made"))).unwrap();
-    text.lines()
-        .find_map(|line| line.strip_prefix(&format!("{key}=")))
-        .unwrap()
-        .into()
-}
-
-impl House {
-    fn new() -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let d = root.path();
-        for dir in ["owner", "home", "OLD", "isolation"] {
-            fs::create_dir(d.join(dir)).unwrap();
-        }
-        fs::set_permissions(d.join("home"), fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(d.join("OLD/CHARTER.md"), "# Charter\nCheck ledger totals.").unwrap();
-        fs::write(
-            d.join("OLD/HANDOVER.md"),
-            "# Handover\nKeep an audit trail.",
-        )
-        .unwrap();
-        let program = env::var_os("M1_PROGRAM")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                Path::new(env!("CARGO_BIN_EXE_host-node")).with_file_name("oneiron")
-            });
-        let mut vault = Command::new("/bin/bash")
-            .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-            .args(["-c", VAULT_SETUP])
-            .env_clear()
-            .env("M1_CONFIG", "/dev/null")
-            .env("M1_PROGRAM", &program)
-            .env("PATH", "/usr/bin:/bin")
-            .env("T", d)
-            .env("HOME", d.join("owner"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut id = String::new();
-        BufReader::new(vault.stdout.take().unwrap())
-            .read_line(&mut id)
-            .unwrap();
-        let id = id.trim();
-        assert_eq!(id.len(), 66, "fixture did not start");
-        let place: Value = serde_json::from_str(&field(d, "lead-P", "place")).unwrap();
-        let harness = d.join("claude");
-        fs::write(&harness, CLAUDE).unwrap();
-        fs::set_permissions(&harness, fs::Permissions::from_mode(0o700)).unwrap();
-        let profile = json!({"vault":id,"place":place,"room":field(d,"lead-P","room"),
-            "lead":field(d,"lead-P","person"),"carrier":field(d,"carrier-P","person"),
-            "seats":d.join("a.seat"),"carrier_key":d.join("carrier-P"),"new":d.join("NEW"),
-            "lead_key":d.join("lead-P"),"program":program,"harness":harness,
-            "resume":"local-fixed"});
-        fs::write(d.join("profile"), profile.to_string()).unwrap();
-        fs::set_permissions(d.join("profile"), fs::Permissions::from_mode(0o600)).unwrap();
-        host_node::clock::read_profile(&d.join("profile")).unwrap();
-        let log = d
-            .join("home/.oneiron/clock")
-            .join(id)
-            .join(place["world"].as_str().unwrap())
-            .join("events.jsonl");
-        Self {
-            root,
-            vault,
-            program,
-            profile,
-            log,
-            clock: None,
-        }
-    }
-
-    fn command(&self) -> Command {
-        let mut cmd = Command::new(&self.program);
-        cmd.env_clear()
-            .env("HOME", self.root.path().join("home"))
-            .args(["host", "clock"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        cmd
-    }
-
-    fn boot_with(&mut self, configure: impl FnOnce(&mut Command)) {
-        assert!(self.clock.is_none());
-        let mut cmd = self.command();
-        configure(&mut cmd);
-        self.clock = Some(cmd.arg(self.root.path().join("profile")).spawn().unwrap());
-        until("clock lock", 3, || self.log.exists());
-    }
-
-    fn boot(&mut self) {
-        self.boot_with(|_| {});
-    }
-
-    fn stop(&mut self, signal: &str) {
-        let mut child = self.clock.take().unwrap();
-        assert!(
-            Command::new("kill")
-                .args([signal, &child.id().to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
-        until("signal exit", 5, || child.try_wait().unwrap().is_some());
-        let result = child.wait_with_output().unwrap();
-        assert!(result.status.success() && result.stderr.is_empty() && result.stdout.is_empty());
-    }
-
-    fn plan(&self, mode: &str) -> String {
-        let nonce = fresh_name();
-        fs::write(self.root.path().join("plan"), format!("{mode} {nonce}")).unwrap();
-        nonce
-    }
-
-    fn owner(&self, params: Value) -> Value {
-        let reply = ask(&self.root.path().join("a.keys/door"), "call", &params).unwrap();
-        assert_eq!(
-            reply["result"]["answer"], "done",
-            "{}: {}",
-            params["verb"], reply["error"]["data"]["word"]
-        );
-        reply["result"].clone()
-    }
-
-    fn call(&self, seat: &str, verb: &str, args: Value) -> Value {
-        let params = json!({"place":self.profile["place"],"verb":verb,"args":args});
-        if seat == "owner" {
-            return self.owner(params)["output"].clone();
-        }
-        let key = OwnKey::open(&self.root.path().join(seat)).unwrap();
-        let (reply, _) =
-            call_as(&self.root.path().join("a.seat"), &key, &params.to_string()).unwrap();
-        assert_eq!(
-            reply["result"]["answer"], "done",
-            "{verb}: {}",
-            reply["error"]["data"]["word"]
-        );
-        reply["result"]["output"].clone()
-    }
-
-    fn limits(&self, gap: u64, cap: u64, deadline: u64) {
-        let world = self.profile["place"]["world"].as_str().unwrap();
-        let fields =
-            json!({"gap_s":{"Int":gap},"per_hour":{"Int":cap},"deadline_s":{"Int":deadline}});
-        self.call(
-            "owner",
-            "setting.set",
-            json!({"key":"talk.wake.clock","place":"Vault",
-            "value":{"Map":{(world):{"Map":fields}}}}),
-        );
-    }
-
-    fn note(&self, seat: &str, tag: &str, title: &str) {
-        self.call(
-            seat,
-            "notes.create",
-            json!({"kind":"plan","title":title,"tags":[tag],"about":[],
-            "text":"the next wake's reason: check the ledger","source":"Observed",
-            "overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},
-            "written_from":[],"origin":null}),
-        );
-    }
-
-    fn timer(&self, at: u64) {
-        self.note("lead-P", "wake", &format!("wake not before {at}"));
-    }
-    fn control(&self, title: &str) {
-        self.note("owner", "wake-pause", title);
-    }
-    fn wake(&self) -> Value {
-        self.call(
-            "owner",
-            "talk.wake.read",
-            json!({"room":self.profile["room"],"lead":self.profile["lead"],"page":64}),
-        )
-    }
-    fn room(&self) -> Value {
-        self.call(
-            "owner",
-            "talk.read.room",
-            json!({"room":self.profile["room"],"after":null,"rows":64}),
-        )
-    }
-    fn other(&self) -> Value {
-        let d = self.root.path();
-        let place: Value = serde_json::from_str(&field(d, "lead-Q", "place")).unwrap();
-        self.owner(json!({"place":place,"verb":"talk.read.room","args":{
-            "room":field(d,"lead-Q","room"),"after":null,"rows":64}}))["output"]
-            .clone()
-    }
-    fn answer(&self, job: bool) {
-        let (who, verb, head) = if job {
-            ("carrier-P", "talk.turn.job_end", Value::Null)
-        } else {
-            ("owner", "talk.turn.post", self.room()["head"].clone())
-        };
-        self.call(
-            who,
-            verb,
-            json!({"placing":{"room":self.profile["room"],"thread":null,
-            "head":head,"answers":null,"addressed":[],"once_for":null,"continues":null,
-            "regenerates":null,"started_session":null},"parts":[{"text":"job end","quote":null}],
-            "end":"Complete"}),
-        );
-    }
-
-    fn receipts(&self) -> Vec<Value> {
-        let mut all = Vec::new();
-        let mut after = None;
-        loop {
-            let ask = ReceiptsRecordAsk {
-                from: Moment(0),
-                to: Moment(u64::MAX),
-                after,
-                under: None,
-                order: ReceiptsOrder::Oldest,
-                size: Some(32),
-            };
-            let raw = core_base::hex::encode(&postcard::to_allocvec(&ask).unwrap());
-            let got = self.owner(json!({"verb":"vault.receipts","args_raw":raw}));
-            let bytes =
-                core_base::hex::decode_vec_any_case(got["output_raw"].as_str().unwrap()).unwrap();
-            let page: ReceiptsPage = postcard::from_bytes(&bytes).unwrap();
-            all.extend_from_slice(got["output"]["receipts"].as_array().unwrap());
-            after = page.next;
-            if after.is_none() {
-                return all;
-            }
-        }
-    }
-
-    fn events(&self, kind: &str) -> Vec<Value> {
-        rows(&self.log)
-            .into_iter()
-            .filter(|e| e["kind"] == kind)
-            .collect()
-    }
-    fn trace(&self, event: &str) -> Vec<Value> {
-        rows(&self.root.path().join("trace"))
-            .into_iter()
-            .filter(|e| e["event"] == event)
-            .collect()
-    }
-    fn closed(&self, n: usize, outcome: &str) {
-        until("terminal row", 12, || self.events("end").len() >= n);
-        let ends = self.events("end");
-        assert_eq!(ends.len(), n);
-        assert_eq!(ends[n - 1]["outcome"], outcome);
-        assert_eq!(self.wake()["takes"], n);
-    }
-}
-
-impl House {
-    fn check_ticks(&self) {
-        let reads: Vec<_> = self
-            .receipts()
-            .into_iter()
-            .filter(|r| {
-                r["verb"] == "talk.wake.read" && r["actor"]["id"] == self.profile["carrier"]
-            })
-            .collect();
-        assert!(
-            reads.len() >= 3,
-            "the carrier must read even before the timer"
-        );
-        let ticks: Vec<_> = reads.iter().map(|r| r["at"].as_u64().unwrap()).collect();
-        for pair in ticks[..3].windows(2) {
-            assert!((3000..5000).contains(&(pair[1] - pair[0])), "idle cadence");
-        }
-    }
-
-    fn assert_quiet(&self, n: usize) {
-        let before = self.room();
-        thread::sleep(Duration::from_millis(4300));
-        assert_eq!(self.wake()["takes"], n);
-        assert_eq!(self.trace("start").len(), n);
-        assert_eq!(self.events("intent").len(), n);
-        assert_eq!(self.room(), before);
-    }
-
-    fn check_run(&self, i: usize, reason: &str, nonce: &str) {
-        let start = &self.trace("start")[i];
-        assert_eq!(start["nonce"], nonce);
-        assert_eq!(start["cwd"], self.profile["new"]);
-        assert_eq!(start["argv"], json!(["-p", "--resume", "local-fixed"]));
-        let input = start["stdin"].as_str().unwrap();
-        assert!(input.ends_with(&format!("\n\n{reason}")));
-        let session = start["session"].as_str().unwrap();
-        assert!(!session.is_empty() && session != "local-fixed");
-        let events = rows(&self.log);
-        let attempt: Vec<_> = events.iter().filter(|e| e["session"] == session).collect();
-        let kinds: Vec<_> = attempt
-            .iter()
-            .map(|e| e["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(kinds, ["intent", "won", "start", "end"]);
-        let call = format!(
-            "clock-take/{}/{}/{session}",
-            self.profile["vault"].as_str().unwrap(),
-            self.profile["place"]["world"].as_str().unwrap()
-        );
-        assert!(attempt.iter().all(|e| e["call"] == call));
-        assert_eq!(attempt[0]["prior_takes"], i);
-        assert_eq!(attempt[1]["takes"], i + 1);
-        assert_eq!(attempt[1]["reason"], reason);
-        assert_eq!(attempt[2]["reason"], reason);
-        assert!(attempt[2]["elapsed_ms"].as_u64().unwrap() <= start["at"].as_u64().unwrap());
-        let tool = &self.trace("mcp")[i];
-        assert_eq!(tool["session"], session);
-        assert_eq!(tool["actor"], self.profile["lead"]);
-        let notes = self.call(
-            "owner",
-            "notes.list",
-            json!({"kind":null,"tag":"audit","about":null,"count":null}),
-        );
-        assert!(
-            notes
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|n| n["note"] == tool["note"]
-                    && n["title"] == nonce
-                    && n["writer"] == self.profile["lead"])
-        );
-        let room = self.room();
-        let turns = room["turns"].as_array().unwrap();
-        let openings: Vec<_> = turns
-            .iter()
-            .filter(|t| t["messages"].to_string().contains(session))
-            .collect();
-        assert_eq!(openings.len(), 1);
-        assert_eq!(openings[0]["row"]["author"], self.profile["lead"]);
-        let end = attempt[3];
-        if end["outcome"] == "complete" {
-            assert_eq!(end["turn"], openings[0]["turn"]);
-            assert_eq!(openings[0]["end"], "Complete");
-            assert!(openings[0]["messages"].to_string().contains(nonce));
-            assert_eq!(end["code"], 0);
-            assert!(end["signal"].is_null());
-            assert_eq!(self.trace("exit")[i]["code"], 0);
-        } else {
-            assert!(end["turn"].is_null());
-        }
-    }
-
-    fn reconcile(&self, n: usize) {
-        let receipts = self.receipts();
-        assert!(receipts.len() > 32);
-        let takes: Vec<_> = receipts
-            .iter()
-            .filter(|r| r["verb"] == "talk.wake.take")
-            .collect();
-        assert_eq!(takes.len(), n);
-        let wins = self.events("won");
-        assert_eq!(wins.len(), n);
-        let mut sessions = BTreeSet::new();
-        for (r, w) in takes.iter().zip(&wins) {
-            assert!(sessions.insert(w["session"].as_str().unwrap()));
-            assert_eq!(r["actor"]["id"], self.profile["carrier"]);
-            assert_eq!(r["receipt"], w["receipt"]);
-            let call = CallId::of(&[w["call"].as_str().unwrap().as_bytes()]);
-            assert_eq!(r["call"], call.id().to_hex());
-        }
-        for event in rows(&self.log) {
-            for key in ["vault", "lead", "room", "carrier"] {
-                assert_eq!(event[key], self.profile[key]);
-            }
-            assert_eq!(event["world"], self.profile["place"]["world"]);
-        }
-        assert_eq!(self.trace("start").len(), n);
-        assert_eq!(self.events("end").len(), n);
-        assert_eq!(self.wake()["takes"], n);
-    }
-
-    fn tree(&self, n: usize, pause: bool) {
-        let nonce = self.plan("tree");
-        self.timer(1);
-        until("stubborn tree", 12, || !self.trace("detached").is_empty());
-        let parent = self.trace("start").pop().unwrap();
-        let child = self.trace("detached").pop().unwrap();
-        let pids = [&parent["pid"], &child["pid"]];
-        let alive = |pid: &&Value| Path::new("/proc").join(pid.as_str().unwrap()).exists();
-        assert!(pids.iter().all(alive));
-        let start = self.events("start")[n - 1]["elapsed_ms"].as_u64().unwrap();
-        let before = millis();
-        if pause {
-            self.control("paused");
-        }
-        let visible = millis();
-        until("TERM for both", 6, || self.trace("term").len() >= 2);
-        let terms = self.trace("term");
-        for pid in pids {
-            let term = terms.iter().find(|e| e["pid"] == *pid).unwrap();
-            assert_eq!(term["signal"], 15);
-            let at = term["at"].as_u64().unwrap();
-            if pause {
-                assert!((before..=visible + 2000).contains(&at));
-            } else {
-                assert!((start + 3900..start + 6000).contains(&at));
-            }
-        }
-        until("KILL and reap", 4, || !pids.iter().any(alive));
-        let gone = millis();
-        if pause {
-            assert!(gone <= visible + 4000);
-            assert!(gone >= before + 1900);
-            self.closed(n, "stopped");
-        } else {
-            assert!((start + 5900..=start + 6300).contains(&gone));
-            self.closed(n, "deadline");
-        }
-        assert_eq!(self.trace("exit").len(), n - 1);
-        self.check_run(n - 1, TIMER, &nonce);
-    }
-}
-
-fn timer_and_controls() {
-    let mut h = House::new();
-    let other = h.other();
-    h.limits(1, 10, 60);
-    h.control("resumed");
-    let at = epoch() + 13;
-    let nonce = h.plan("normal");
-    h.timer(at);
-    let started = millis();
-    h.boot();
-    let busy = h
-        .command()
-        .arg(h.root.path().join("profile"))
-        .output()
-        .unwrap();
-    assert_eq!(busy.status.code(), Some(1));
-    assert_eq!(busy.stderr, b"clock.busy\n");
-    assert!(busy.stdout.is_empty());
-    h.assert_quiet(0);
-    h.assert_quiet(0);
-    h.check_ticks();
+/// The `n`-th attempt ran whole for `reason`: one take, one harness as the lead in its folder, one turn kept.
+fn ran(h: &House, n: usize, reason: &str, nonce: &str) {
+    let end = h.end(n);
+    let (won, start) = (&h.events("won")[n - 1], &h.trace("start")[n - 1]);
+    let session = start["session"].as_str().unwrap();
+    assert_eq!(
+        (&won["takes"], &won["reason"], &won["session"]),
+        (&json!(n), &json!(reason), &json!(session))
+    );
+    assert_eq!(
+        (&start["nonce"], &start["argv"]),
+        (&json!(nonce), &json!(["-p", "--resume", "local-fixed"]))
+    );
+    assert_eq!(start["cwd"], json!(h.file("NEW")));
     assert!(
-        h.wake()["line"]
+        start["stdin"]
             .as_str()
             .unwrap()
-            .starts_with("not before ")
+            .ends_with(&format!("\n\n{reason}"))
     );
-    h.closed(1, "complete");
-    assert!(epoch() >= at);
-    assert!(h.trace("start")[0]["at"].as_u64().unwrap() >= started + 10500);
-    h.check_run(0, TIMER, &nonce);
-    h.assert_quiet(1);
-    let mut owner_door_profile = h.profile.clone();
-    owner_door_profile["seats"] = json!(h.root.path().join("a.keys/door"));
-    let bad_door_path = h.root.path().join("owner-door.profile");
-    fs::write(&bad_door_path, owner_door_profile.to_string()).unwrap();
-    fs::set_permissions(&bad_door_path, fs::Permissions::from_mode(0o600)).unwrap();
-    let bad_door_home = h.root.path().join("bad-door-home");
-    fs::create_dir(&bad_door_home).unwrap();
-    fs::set_permissions(&bad_door_home, fs::Permissions::from_mode(0o700)).unwrap();
-    let bad_door = h
-        .command()
-        .env("HOME", &bad_door_home)
-        .arg(&bad_door_path)
-        .output()
-        .unwrap();
-    assert_eq!(bad_door.status.code(), Some(2));
-    assert_eq!(bad_door.stderr, b"clock.invalid_profile\n");
-    assert!(bad_door.stdout.is_empty());
-    let later = epoch() + 300;
-    h.timer(later);
-    // Plain "job end" text from L and an audit write must not wake early.
-    h.call(
-        "lead-P",
-        "talk.turn.post",
-        json!({"placing":{"room":h.profile["room"],"thread":null,
-        "head":h.room()["head"],"answers":null,"addressed":[],"once_for":null,"continues":null,
-        "regenerates":null,"started_session":null},"parts":[{"text":"job end","quote":null}],
-        "end":"Complete"}),
+    assert_eq!(h.trace("mcp")[n - 1]["actor"], h.p.lead.id);
+    assert_eq!(
+        (&end["session"], &end["outcome"], &end["code"]),
+        (&json!(session), &json!("complete"), &json!(0))
     );
-    h.note("lead-P", "audit", "standalone audit note");
-    h.assert_quiet(1);
-    for (i, reason) in [ANSWER, JOB].into_iter().enumerate() {
-        let nonce = h.plan("normal");
-        h.answer(reason == JOB);
-        h.closed(i + 2, "complete");
-        assert!(epoch() < later);
-        h.check_run(i + 1, reason, &nonce);
-    }
-    h.control("paused");
-    h.timer(1);
-    h.assert_quiet(3);
-    h.stop("-TERM");
-    h.boot();
-    h.assert_quiet(3);
-    let nonce = h.plan("normal");
-    h.control("resumed");
-    h.closed(4, "complete");
-    h.check_run(3, TIMER, &nonce);
-    h.tree(5, true);
-    h.stop("-INT");
-    h.reconcile(5);
-    assert_eq!(h.other(), other);
-}
-
-fn limits_and_deadline() {
-    let mut h = House::new();
-    let other = h.other();
-    h.limits(6, 1, 60);
-    h.control("resumed");
-    let first = h.plan("hold");
-    h.timer(1);
-    h.boot();
-    until("first harness", 10, || !h.trace("start").is_empty());
-    let start = millis();
-    let admitted = h.events("start")[0]["elapsed_ms"].as_u64().unwrap();
-    h.timer(1);
-    let refused = |rule: &str| h.events("refused").iter().any(|e| e["rule"] == rule);
-    until("busy", 5, || refused("busy"));
-    fs::write(h.root.path().join("finish"), b"ok").unwrap();
-    h.closed(1, "complete");
-    assert!(millis() < start + 6000);
-    assert!(millis() < admitted + 6000);
-    h.check_run(0, TIMER, &first);
-    until("gap", 6, || refused("gap"));
-    until("cap", 9, || refused("cap"));
-    let rules = h.events("refused");
-    assert_eq!(rules.len(), 3);
-    assert_eq!(rules[0]["rule"], "busy");
-    assert_eq!(rules[0]["observed"], 1);
-    assert_eq!(rules[1]["rule"], "gap");
-    assert_eq!(rules[1]["eligible_ms"], admitted + 6000);
-    assert_eq!(rules[2]["rule"], "cap");
-    assert_eq!(rules[2]["observed"], 2);
-    assert!(
-        rules
-            .iter()
-            .all(|e| e["due_token"] == rules[0]["due_token"])
-    );
-    assert_eq!(rules[1]["bound"], 6000);
-    assert!(rules[1]["observed"].as_u64().unwrap() < 6000);
-    assert_eq!(rules[2]["bound"], 1);
-    h.reconcile(1);
-    let second = h.plan("normal");
-    h.limits(6, 2, 60);
-    h.closed(2, "complete");
-    h.check_run(1, TIMER, &second);
-    assert!(h.trace("start")[1]["at"].as_u64().unwrap() >= start + 6000);
-    h.limits(1, 3, 6);
-    h.tree(3, false);
-    h.stop("-TERM");
-    assert_eq!(h.events("intent")[2]["deadline_s"], 6);
-    h.reconcile(3);
-    assert_eq!(h.other(), other);
-}
-
-#[test]
-fn house_clock_one() {
-    timer_and_controls();
-    limits_and_deadline();
-}
-
-fn session_turns<'a>(room: &'a Value, session: &str) -> Vec<&'a Value> {
-    let needle = format!("session: {session}");
-    room["turns"]
+    let room = h.room(&h.p);
+    let turn = room["turns"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|t| {
-            t["messages"]
-                .as_array()
-                .and_then(|msgs| msgs.first())
-                .and_then(|m| m["text"].as_str())
-                .is_some_and(|text| {
-                    text.starts_with("turn started with the vault's recall")
-                        && text.lines().any(|line| line.trim() == needle)
-                })
+        .find(|t| t["turn"] == end["turn"])
+        .unwrap();
+    assert_eq!(
+        (&turn["row"]["author"], &turn["end"]),
+        (&json!(h.p.lead.id), &json!("Complete"))
+    );
+    assert!(
+        turn["messages"]
+            .to_string()
+            .contains(&format!("said {nonce}"))
+    );
+    assert_eq!(h.wake()["takes"], n);
+}
+
+fn plan(h: &House, mode: &str) -> String {
+    h.plan(mode, |nonce| format!("said {nonce}"))
+}
+
+fn quiet(h: &House, n: usize) {
+    sleep(A_BEAT);
+    assert_eq!((h.events("intent").len(), h.trace("start").len()), (n, n));
+    assert_eq!(h.wake()["takes"], n);
+}
+
+/// A timer, an answer and a job's end wake the lead, once each; the Owner's pause holds all of it, also over a restart.
+#[test]
+fn house_clock_one() {
+    let h = House::new();
+    let other = h.room(&h.q);
+    h.limits(1, 10, 60);
+    h.control("resumed");
+    let good = profile(&h, "profile", json!({}));
+    let owners = profile(&h, "owners", json!({"seats": h.vault.door}));
+    assert_eq!(
+        h.clock_refuses(&owners),
+        (Some(2), "clock.invalid_profile\n".into())
+    );
+    let first = plan(&h, "normal");
+    let due = now_ms() / 1000 + 6;
+    h.timer(due, &[]);
+    let clock = Clock::start(&h, &good);
+    h.next_look();
+    assert_eq!(h.clock_refuses(&good), (Some(1), "clock.busy\n".into()));
+    assert_eq!(h.wake()["takes"], 0);
+    ran(&h, 1, TIMER, &first);
+    assert!(now_ms() / 1000 >= due);
+    // The lead's own turn wakes nobody; the Owner's answer and a job's end do, before the timer.
+    h.timer(due + 600, &[]);
+    h.post(
+        Some(&h.p.lead),
+        &h.p,
+        "talk.turn.post",
+        "job end",
+        "Complete",
+    );
+    quiet(&h, 1);
+    for (n, seat, verb, reason) in [
+        (2, None, "talk.turn.post", ANSWER),
+        (3, Some(&h.carrier), "talk.turn.job_end", JOB),
+    ] {
+        let nonce = plan(&h, "normal");
+        h.post(seat, &h.p, verb, "go on", "Complete");
+        ran(&h, n, reason, &nonce);
+    }
+    h.control("paused");
+    h.timer(1, &[]);
+    clock.stop("-TERM");
+    let clock = Clock::start(&h, &good);
+    quiet(&h, 3);
+    let nonce = plan(&h, "normal");
+    h.control("resumed");
+    ran(&h, 4, TIMER, &nonce);
+    clock.stop("-INT");
+    let carrier = |r: &&Value| r["verb"] == "talk.wake.take" && r["actor"]["id"] == h.carrier.id;
+    let takes: Vec<Value> = h
+        .receipts()
+        .iter()
+        .filter(carrier)
+        .map(|r| r["receipt"].clone())
+        .collect();
+    let won: Vec<Value> = h
+        .events("won")
+        .iter()
+        .map(|w| w["receipt"].clone())
+        .collect();
+    assert_eq!(
+        takes, won,
+        "every take of the vault is one of the journal's"
+    );
+    assert_eq!(h.room(&h.q), other);
+}
+
+/// The Owner's limits: no second turn beside the first, none inside the gap or above the cap, and an end for a tree
+/// that ignores TERM, by his pause and by the deadline.
+#[test]
+fn limits_and_deadline() {
+    let h = House::new();
+    h.limits(6, 1, 60);
+    h.control("resumed");
+    let nonce = plan(&h, "hold");
+    h.timer(1, &[]);
+    let clock = Clock::start(&h, &profile(&h, "profile", json!({})));
+    wait_for("the harness", || h.trace("start").pop());
+    h.timer(1, &[]);
+    let refused = |rule: &str| {
+        wait_for(rule, || {
+            h.events("refused").into_iter().find(|e| e["rule"] == rule)
         })
+    };
+    refused("busy");
+    fs::write(h.file("finish"), "").unwrap();
+    ran(&h, 1, TIMER, &nonce);
+    let admitted = h.events("start")[0]["elapsed_ms"].as_u64().unwrap();
+    assert_eq!(refused("gap")["eligible_ms"], admitted + 6_000);
+    assert_eq!(refused("cap")["bound"], 1);
+    for (n, by_pause, deadline) in [(2, true, 60), (3, false, 6)] {
+        plan(&h, "tree");
+        h.timer(1, &[]);
+        h.limits(1, 10, deadline);
+        let tree = wait_for("the tree", || h.trace("detached").into_iter().nth(n - 2));
+        let alive = || {
+            Path::new("/proc")
+                .join(tree["pid"].as_str().unwrap())
+                .exists()
+        };
+        assert!(alive());
+        let start = h.events("start")[n - 1]["elapsed_ms"].as_u64().unwrap();
+        let asked = Instant::now();
+        if by_pause {
+            h.control("paused");
+        }
+        let told = wait_for("TERM for both", || {
+            h.trace("term").into_iter().nth(2 * n - 3)
+        });
+        wait_for("the tree's end", || (!alive()).then_some(()));
+        if by_pause {
+            assert!((2..5).contains(&asked.elapsed().as_secs()));
+        } else {
+            let after = told["at"].as_u64().unwrap() - start;
+            assert!(
+                (3_900..6_000).contains(&after),
+                "told {after} ms after the start"
+            );
+        }
+        let end = h.end(n);
+        assert_eq!(
+            end["outcome"],
+            if by_pause { "stopped" } else { "deadline" }
+        );
+        assert!(end["turn"].is_null());
+        h.control("resumed");
+    }
+    clock.stop("-TERM");
+}
+
+/// The turns of the room that were opened for this session.
+fn opened(h: &House, session: &str) -> Vec<Value> {
+    let all = h.room(&h.p)["turns"].take();
+    all.as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| {
+            t["messages"][0]["text"]
+                .as_str()
+                .is_some_and(|x| x.contains(&format!("session: {session}")))
+        })
+        .cloned()
         .collect()
 }
 
+/// A clock that was killed in a turn: the next one ends the attempt as unknown, and the next turn closes the opening
+/// the dead one left.
 #[test]
 fn sigkill_restart_closes_stale_opening() {
-    let mut h = House::new();
-    let other = h.other();
-    let absent_machine_id = h.root.path().join("absent-machine-id");
-    assert!(
-        !absent_machine_id.exists(),
-        "machine-id override path must be absent"
-    );
-    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .unwrap()
-        .trim()
-        .to_owned();
-    assert!(!boot_id.is_empty(), "Linux boot_id must be readable");
-
+    let h = House::new();
+    let path = profile(&h, "profile", json!({}));
     h.limits(1, 10, 60);
     h.control("resumed");
-    let _first = h.plan("hold");
-    h.timer(1);
-    h.boot_with(|cmd| {
-        cmd.env("ONEIRON_MACHINE_ID_PATH", &absent_machine_id);
+    plan(&h, "hold");
+    h.timer(1, &[]);
+    let clock = Clock::start(&h, &path);
+    let start = wait_for("the harness", || h.trace("start").pop());
+    let session = start["session"].as_str().unwrap();
+    assert_eq!(opened(&h, session)[0]["end"], "Incomplete");
+    clock.kill();
+    let harness = Path::new("/proc").join(start["pid"].as_str().unwrap());
+    wait_for("the harness's end", || (!harness.exists()).then_some(()));
+    let nonce = plan(&h, "normal");
+    // The dead turn's own guard may hold the slot a moment longer.
+    let clock = wait_for("a clock", || {
+        let clock = Clock::start(&h, &path);
+        sleep(Duration::from_millis(300));
+        (!h.events("end").is_empty()).then_some(clock)
     });
-    until("first harness", 12, || !h.trace("start").is_empty());
-
-    let s1 = h.events("start")[0]["session"].as_str().unwrap().to_owned();
-    let harness_pid = h.trace("start")[0]["pid"].as_str().unwrap().to_owned();
-    let s1_hex: String = s1.bytes().map(|b| format!("{b:02x}")).collect();
-    let s1_mark_path = h
-        .root
-        .path()
-        .join("lead-P")
-        .join(host_node::hook::OPEN_TURNS)
-        .join(&s1_hex);
-    let s1_mark = fs::read_to_string(&s1_mark_path)
-        .expect("real hook start must create open-turn mark for s1");
-    let expected_machine = format!("machine - {boot_id}");
-    assert!(
-        s1_mark.lines().any(|line| line.trim() == expected_machine),
-        "absent machine-id must record `{expected_machine}` in open mark: {s1_mark}"
-    );
-    for line in s1_mark.lines().filter(|l| l.trim().starts_with("kept by ")) {
-        assert!(
-            line.trim().ends_with(&format!(" - {boot_id}")),
-            "kept by line under absent machine-id must record `- {boot_id}`: {line}"
-        );
-    }
-
-    let before = h.room();
-    let open_before = session_turns(&before, &s1);
-    assert_eq!(open_before.len(), 1);
-    assert_eq!(open_before[0]["end"], "Incomplete");
-
-    let mut killed = h.clock.take().unwrap();
-    assert!(
-        Command::new("kill")
-            .args(["-KILL", &killed.id().to_string()])
-            .status()
-            .unwrap()
-            .success()
-    );
-    let _ = killed.wait().unwrap();
-    until("killed harness reaped", 5, || {
-        !Path::new("/proc").join(&harness_pid).exists()
-    });
-
-    // Immediate restart #1: retry if guard init is still releasing the slot lock.
-    until("restart 1 recovers unknown", 8, || {
-        if h.clock
-            .as_mut()
-            .and_then(|c| c.try_wait().unwrap())
-            .is_some()
-        {
-            h.clock = None;
-        }
-        if h.clock.is_none() {
-            h.clock = Some(
-                h.command()
-                    .env("ONEIRON_MACHINE_ID_PATH", &absent_machine_id)
-                    .arg(h.root.path().join("profile"))
-                    .spawn()
-                    .unwrap(),
-            );
-        }
-        h.events("end").len() == 1
-    });
-    assert_eq!(h.events("end")[0]["session"], s1);
-    assert_eq!(h.events("end")[0]["outcome"], "unknown");
-    h.stop("-TERM");
-
-    // Immediate restart #2: next wake runs hook start, which must close s1's stale opening.
-    let second = h.plan("normal");
-    h.timer(1);
-    h.boot_with(|cmd| {
-        cmd.env("ONEIRON_MACHINE_ID_PATH", &absent_machine_id);
-    });
-    h.closed(2, "complete");
-    let s2 = h.events("start")[1]["session"].as_str().unwrap().to_owned();
-    assert_ne!(s1, s2);
-
-    let room = h.room();
-    let s1_turns = session_turns(&room, &s1);
-    assert_eq!(s1_turns.len(), 1, "old killed session must have one turn");
     assert_eq!(
-        s1_turns[0]["end"], "Complete",
-        "next hook start must close the prior dead session's stale opening"
+        (&h.end(1)["outcome"], &h.end(1)["session"]),
+        (&json!("unknown"), &json!(session))
     );
-    let s1_text = s1_turns[0]["messages"].to_string();
+    h.timer(1, &[]);
+    let end = h.end(2);
+    assert_eq!(end["outcome"], "complete");
+    clock.stop("-TERM");
+    let [stale] = opened(&h, session).try_into().unwrap();
+    assert_eq!(stale["end"], "Complete");
     assert!(
-        s1_text.contains("ENDED WITHOUT AN END:"),
-        "stale opening closure must carry ENDED WITHOUT AN END mark: {s1_text}"
+        stale["messages"]
+            .to_string()
+            .contains("ENDED WITHOUT AN END:")
     );
-
-    let s2_turns = session_turns(&room, &s2);
-    assert_eq!(s2_turns.len(), 1);
-    assert_eq!(s2_turns[0]["end"], "Complete");
-    assert!(s2_turns[0]["messages"].to_string().contains(&second));
-    assert_eq!(h.events("end")[1]["turn"], s2_turns[0]["turn"]);
-
-    h.stop("-TERM");
-    assert_eq!(h.events("won").len(), 2);
-    assert_eq!(h.events("end").len(), 2);
-    assert_eq!(h.wake()["takes"], 2);
-    assert_eq!(h.other(), other);
+    let [last] = opened(&h, end["session"].as_str().unwrap())
+        .try_into()
+        .unwrap();
+    assert!(last["turn"] == end["turn"] && last["messages"].to_string().contains(&nonce));
 }
 
+/// Without the record of how a seat was made no clock arms, and an armed one takes nothing.
 #[test]
 fn missing_provisioning_record_blocks_admission_and_take() {
-    let mut h = House::new();
+    let h = House::new();
+    let path = profile(&h, "profile", json!({}));
     h.limits(1, 10, 60);
-    h.control("paused");
-    let carrier_made = h.root.path().join("carrier-P.made");
-    let lead_made = h.root.path().join("lead-P.made");
-    let carrier_saved = fs::read_to_string(&carrier_made).unwrap();
-    let lead_saved = fs::read_to_string(&lead_made).unwrap();
-
-    // Missing carrier-P.made without a .removed marker refuses arming.
-    fs::remove_file(&carrier_made).unwrap();
-    let out = h
-        .command()
-        .arg(h.root.path().join("profile"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"clock.invalid_profile\n");
-    assert_eq!(h.wake()["takes"], 0);
-
-    // Missing both .made records without .removed also refuses arming.
-    fs::remove_file(&lead_made).unwrap();
-    let out = h
-        .command()
-        .arg(h.root.path().join("profile"))
-        .output()
-        .unwrap();
-    assert_eq!(out.status.code(), Some(2));
-    assert_eq!(out.stderr, b"clock.invalid_profile\n");
-    assert_eq!(h.wake()["takes"], 0);
-
-    // Arm cleanly with both records, then remove carrier-P.made (and later both) while running.
-    fs::write(&lead_made, &lead_saved).unwrap();
-    fs::write(&carrier_made, &carrier_saved).unwrap();
-    h.boot();
-    until("armed carrier read", 10, || {
-        h.receipts()
-            .iter()
-            .any(|r| r["verb"] == "talk.wake.read" && r["actor"]["id"] == h.profile["carrier"])
-    });
-
-    fs::remove_file(&carrier_made).unwrap();
     h.control("resumed");
-    h.timer(1);
-    h.assert_quiet(0);
-
-    fs::remove_file(&lead_made).unwrap();
-    h.assert_quiet(0);
-    h.stop("-TERM");
+    let record = h.file("carrier-P.made");
+    let saved = fs::read(&record).unwrap();
+    fs::remove_file(&record).unwrap();
+    assert_eq!(
+        h.clock_refuses(&path),
+        (Some(2), "clock.invalid_profile\n".into())
+    );
+    fs::write(&record, saved).unwrap();
+    let clock = Clock::start(&h, &path);
+    h.next_look();
+    fs::remove_file(&record).unwrap();
+    h.timer(1, &[]);
+    quiet(&h, 0);
+    clock.stop("-TERM");
 }

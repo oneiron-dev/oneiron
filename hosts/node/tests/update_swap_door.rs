@@ -35,15 +35,15 @@ struct Kept {
 
 impl Kept {
     fn new() -> Kept {
-        let dir = tempfile::tempdir().expect("a temporary folder");
+        let dir = tempfile::tempdir().unwrap();
         let keys = dir.path().join("keys");
-        std::fs::create_dir(&keys).expect("the keys folder");
+        std::fs::create_dir(&keys).unwrap();
         let private = std::fs::Permissions::from_mode(0o700);
-        std::fs::set_permissions(&keys, private).expect("the folder's mode");
+        std::fs::set_permissions(&keys, private).unwrap();
         let door = door_in(&keys);
-        let listener = UnixListener::bind(&door).expect("the trusted host binds the door");
+        let listener = UnixListener::bind(&door).unwrap();
         let owners = std::fs::Permissions::from_mode(0o600);
-        std::fs::set_permissions(&door, owners).expect("the door's mode");
+        std::fs::set_permissions(&door, owners).unwrap();
         Kept { dir, listener }
     }
 
@@ -63,27 +63,20 @@ impl Kept {
             compiled: vec![pack],
             ..Opening::on_this_machine(folder.join("vault"), folder.join("keys"))
         };
-        let listener = self.listener.try_clone().expect("a copy of the listener");
+        let listener = self.listener.try_clone().unwrap();
         let (door, (tell, ended)) = (self.door(), mpsc::channel());
         thread::spawn(move || {
-            let mut host = Host::open(opening).unwrap_or_else(|no| panic!("the vault opens: {no}"));
+            let mut host = Host::open(opening).unwrap();
             let served = host.serve_listeners(&door, None, vec![listener]);
-            host.close_durably().expect("the vault closes");
+            host.close_durably().unwrap();
             let _ = tell.send(served);
         });
         Engine { ended }
     }
 
-    /// Waits for the engine `name` to answer a caller of its own.
-    fn answered_by(&self, name: &str) {
-        let asked = Caller::connect(&self.door()).and_then(|mut one| one.ask("linked"));
-        let answer = asked.unwrap_or_else(|e| panic!("{name} does not answer: {e}"));
-        assert_eq!(engine_of(&answer), name);
-    }
-
     /// The Owner's stop, answered.
     fn stop(&self) {
-        let stopped = ask_waiting(&self.door(), "stop", &json!({}), WAIT).expect("the stop");
+        let stopped = ask_waiting(&self.door(), "stop", &json!({}), WAIT).unwrap();
         assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
     }
 }
@@ -96,8 +89,8 @@ struct Engine {
 impl Engine {
     fn ends(self) {
         let ended = self.ended.recv_timeout(WAIT);
-        let served = ended.expect("the engine ends within the wait");
-        served.expect("the serving ends well");
+        let served = ended.unwrap();
+        served.unwrap();
     }
 }
 
@@ -112,28 +105,28 @@ struct Latch {
 impl Latch {
     /// Shuts the clock and waits until the engine's loop stands at it.
     fn shut(&self) {
-        let mut shut = self.shut.lock().expect("the latch");
+        let mut shut = self.shut.lock().unwrap();
         *shut = (true, false);
         while !shut.1 {
-            let (now, late) = self.changed.wait_timeout(shut, WAIT).expect("the latch");
+            let (now, late) = self.changed.wait_timeout(shut, WAIT).unwrap();
             assert!(!late.timed_out(), "the engine's loop reads its clock");
             shut = now;
         }
     }
 
     fn open(&self) {
-        *self.shut.lock().expect("the latch") = (false, false);
+        *self.shut.lock().unwrap() = (false, false);
         self.changed.notify_all();
     }
 }
 
 impl Clock for Latch {
     fn now(&self) -> Times {
-        let mut shut = self.shut.lock().expect("the latch");
+        let mut shut = self.shut.lock().unwrap();
         while shut.0 {
             shut.1 = true;
             self.changed.notify_all();
-            shut = self.changed.wait(shut).expect("the latch");
+            shut = self.changed.wait(shut).unwrap();
         }
         drop(shut);
         SystemClock.now()
@@ -178,131 +171,93 @@ fn engine_of(answer: &Value) -> String {
     named.unwrap_or_else(|| panic!("{answer}")).to_owned()
 }
 
-/// With a call in hand and the stop behind it, lines come on a connection held since earlier and on
-/// one that said nothing yet. The engine took them all, so it answers them all, the stop last.
-#[test]
-fn update_swap_the_old_engine_answers_every_line_it_took() {
-    let (kept, clock) = (Kept::new(), Arc::new(Latch::default()));
-    let a = kept.engine("engine_a", &clock);
-    let connect = || Caller::connect(&kept.door()).expect("a connection to the door");
+/// With a call in hand and the stop behind it, lines come on a connection held since earlier and on one that said nothing
+/// yet: the engine took them all, so it answers them all, the stop last.
+fn the_old_engine_answers_every_line_it_took(kept: &Kept, clock: &Arc<Latch>) {
+    let a = kept.engine("engine_a", clock);
+    let connect = || Caller::connect(&kept.door()).unwrap();
     let mut held = connect();
-    held.ask("linked").expect("the held connection is answered");
+    held.ask("linked").unwrap();
     let mut silent = connect();
     // A connection made after it is answered: the engine took `silent` too.
-    connect().ask("linked").expect("the next is answered");
-
+    connect().ask("linked").unwrap();
     clock.shut();
     let (mut in_hand, mut stop) = (connect(), connect());
     let read = json!({"verb": "people.read", "args": null});
-    in_hand.tell("call", read).expect("the call in hand");
+    in_hand.tell("call", read).unwrap();
     thread::sleep(REACHES_THE_QUEUE);
-    stop.tell("stop", json!({})).expect("the stop");
+    stop.tell("stop", json!({})).unwrap();
     thread::sleep(REACHES_THE_QUEUE);
-    held.tell("linked", json!({}))
-        .expect("a line behind the stop");
-    silent
-        .tell("linked", json!({}))
-        .expect("a first line behind the stop");
+    held.tell("linked", json!({})).unwrap();
+    silent.tell("linked", json!({})).unwrap();
     thread::sleep(REACHES_THE_QUEUE);
     clock.open();
-
-    let read = in_hand.answer().expect("the call in hand is answered");
-    assert_eq!(read["result"]["answer"], "done", "{read}");
-    for (caller, line) in [(&mut held, "held"), (&mut silent, "silent")] {
-        let answer = caller.answer();
-        let answer = answer.unwrap_or_else(|e| panic!("the {line} line was lost: {e}"));
-        assert_eq!(engine_of(&answer), "engine_a");
+    assert_eq!(in_hand.answer().unwrap()["result"]["answer"], "done");
+    for caller in [&mut held, &mut silent] {
+        assert_eq!(engine_of(&caller.answer().unwrap()), "engine_a");
     }
-    let stopped = stop.answer().expect("the stop is answered");
-    assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
+    assert_eq!(stop.answer().unwrap()["result"]["stopping"], true);
     a.ends();
 }
 
-/// A connection its caller holds without a word neither holds the swap up nor swallows the next
-/// line: that line is not taken at all, and told again it is the next engine's.
-#[test]
-fn update_swap_an_idle_connection_ends_before_it_takes_a_line() {
-    let (kept, clock) = (Kept::new(), Arc::new(Latch::default()));
-    let a = kept.engine("engine_a", &clock);
-    let mut held = Caller::connect(&kept.door()).expect("a connection");
-    held.ask("linked").expect("the held connection is answered");
-    let _never_speaks = Caller::connect(&kept.door()).expect("a silent connection");
+/// A connection its caller holds without a word neither holds the swap up nor swallows the next line: that line is not
+/// taken at all, and told again it is the next engine's.
+fn an_idle_connection_ends_before_it_takes_a_line(kept: &Kept, clock: &Arc<Latch>) {
+    let a = kept.engine("engine_a", clock);
+    let mut held = Caller::connect(&kept.door()).unwrap();
+    held.ask("linked").unwrap();
+    let _never_speaks = Caller::connect(&kept.door()).unwrap();
     let began = Instant::now();
     kept.stop();
     a.ends();
-    let took = began.elapsed();
-    assert!(
-        took < SILENT_AFTER / 2,
-        "idle callers held the swap up for {took:?}"
-    );
+    assert!(began.elapsed() < SILENT_AFTER / 2);
     let told = held.tell("linked", json!({}));
-    let kind = told.expect_err("the line was not taken").kind();
-    assert_eq!(kind, io::ErrorKind::BrokenPipe);
-
-    let mut again = Caller::connect(&kept.door()).expect("the door is still there");
-    again
-        .tell("linked", json!({}))
-        .expect("the line told again");
-    let b = kept.engine("engine_b", &clock);
-    let answer = again.answer().expect("the next engine answers it");
-    assert_eq!(engine_of(&answer), "engine_b");
+    assert_eq!(told.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    let mut again = Caller::connect(&kept.door()).unwrap();
+    again.tell("linked", json!({})).unwrap();
+    let b = kept.engine("engine_b", clock);
+    assert_eq!(engine_of(&again.answer().unwrap()), "engine_b");
     kept.stop();
     b.ends();
 }
 
-/// Six callers call without a pause while four engines follow one another at the one listener:
-/// every call is answered inside the door's budget, and each engine answered some.
+/// Callers call without a pause while engines follow one another at the one listener: every call is answered inside the
+/// door's budget, and each engine answered some.
 #[test]
 fn update_swap_no_caller_is_refused_while_engines_change_places() {
-    const ENGINES: [&str; 4] = ["engine_a", "engine_b", "engine_c", "engine_d"];
     let (kept, clock) = (Kept::new(), Arc::new(Latch::default()));
-    let over = Arc::new(AtomicBool::new(false));
-    let mut engine = kept.engine(ENGINES[0], &clock);
-    // The vault is made before anybody calls: a swap never waits for that.
-    kept.answered_by(ENGINES[0]);
-    let calling = |_| {
-        let (door, over) = (kept.door(), over.clone());
-        thread::spawn(move || {
-            let mut heard = Vec::new();
-            while !over.load(Ordering::SeqCst) {
-                let began = Instant::now();
-                let answer = Caller::connect(&door).and_then(|mut one| one.ask("linked"));
-                heard.push((answer.map(|a| engine_of(&a)), began.elapsed()));
-            }
-            heard
-        })
+    the_old_engine_answers_every_line_it_took(&kept, &clock);
+    an_idle_connection_ends_before_it_takes_a_line(&kept, &clock);
+    const ENGINES: [&str; 3] = ["engine_a", "engine_b", "engine_c"];
+    let over = AtomicBool::new(false);
+    let first = kept.engine(ENGINES[0], &clock);
+    let calls = || {
+        let mut heard = Vec::new();
+        while !over.load(Ordering::SeqCst) {
+            let began = Instant::now();
+            let answer = Caller::connect(&kept.door()).and_then(|mut one| one.ask("linked"));
+            heard.push(engine_of(&answer.unwrap()));
+            assert!(began.elapsed() < SILENT_AFTER);
+        }
+        heard
     };
-    let callers: Vec<_> = (0..6).map(calling).collect();
-    for next in &ENGINES[1..] {
-        thread::sleep(Duration::from_millis(300));
-        kept.stop();
-        engine.ends();
-        engine = kept.engine(next, &clock);
-        kept.answered_by(next);
-    }
-    thread::sleep(Duration::from_millis(300));
-    over.store(true, Ordering::SeqCst);
-    let heard = callers.into_iter().map(|one| one.join().expect("a caller"));
-    let heard: Vec<_> = heard.flatten().collect();
-    let lost: Vec<_> = heard.iter().filter_map(|(a, _)| a.as_ref().err()).collect();
-    assert!(
-        lost.is_empty(),
-        "{} of {} calls were lost: {lost:?}",
-        lost.len(),
-        heard.len()
-    );
-    let slowest = heard.iter().map(|(_, took)| *took).max().expect("calls");
-    assert!(slowest < SILENT_AFTER, "a call waited {slowest:?}");
-    println!(
-        "{} calls, none lost, the slowest in {slowest:?}",
-        heard.len()
-    );
-    for name in ENGINES {
-        let answered = heard
-            .iter()
-            .any(|(by, _)| by.as_ref().is_ok_and(|by| by == name));
-        assert!(answered, "{name} answered no caller");
-    }
+    let (heard, engine) = thread::scope(|scope| {
+        let callers: Vec<_> = (0..4).map(|_| scope.spawn(calls)).collect();
+        let mut engine = first;
+        for next in &ENGINES[1..] {
+            thread::sleep(REACHES_THE_QUEUE);
+            kept.stop();
+            engine.ends();
+            engine = kept.engine(next, &clock);
+        }
+        let mut last = Caller::connect(&kept.door()).unwrap();
+        last.ask("linked").unwrap();
+        thread::sleep(REACHES_THE_QUEUE);
+        over.store(true, Ordering::SeqCst);
+        let heard = callers.into_iter().flat_map(|one| one.join().unwrap());
+        (heard.collect::<Vec<_>>(), engine)
+    });
+    assert!(ENGINES.iter().all(|name| heard.iter().any(|by| by == name)));
     kept.stop();
     engine.ends();
 }

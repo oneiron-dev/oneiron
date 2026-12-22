@@ -1478,6 +1478,9 @@ impl Host {
 }
 
 #[cfg(test)]
+mod test_door;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use core_pack_api::{PortDecl, Reach, Version};

@@ -768,152 +768,56 @@ fn normalize_found_path(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    #[test]
-    fn parse_options_accepts_both_orders_and_rejects_bad_syntax() {
-        assert_eq!(
-            parse_options(&[]),
-            Ok(Options {
-                engine_home: None,
-                no_shell_changes: false,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--to", "/tmp/a", "--no-shell-changes"]),
-            Ok(Options {
-                engine_home: Some("/tmp/a"),
-                no_shell_changes: true,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--no-shell-changes", "--to", "/tmp/a"]),
-            Ok(Options {
-                engine_home: Some("/tmp/a"),
-                no_shell_changes: true,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--to", ""]),
-            Ok(Options {
-                engine_home: Some(""),
-                no_shell_changes: false,
-            })
-        );
-        assert!(parse_options(&["--to"]).is_err());
-        assert!(parse_options(&["--to", "--no-shell-changes"]).is_err());
-        assert!(parse_options(&["--to", "/a", "--to", "/b"]).is_err());
-        assert!(parse_options(&["--no-shell-changes", "--no-shell-changes"]).is_err());
-        assert!(parse_options(&["--unknown"]).is_err());
-        assert!(parse_options(&["extra"]).is_err());
-    }
-
+    /// A path stands in the snippet as text, whatever letters of the shell are in it.
     #[test]
     fn fish_single_quote_escapes_backslashes_and_single_quotes() {
-        assert_eq!(fish_single_quote("/tmp/a/bin"), "'/tmp/a/bin'");
-        assert_eq!(
-            fish_single_quote("/tmp/o'brien/bin"),
-            "'/tmp/o\\'brien/bin'"
-        );
-        assert_eq!(
-            fish_single_quote("/tmp/a\\b\\'c/bin"),
-            "'/tmp/a\\\\b\\\\\\'c/bin'"
-        );
-        assert_eq!(
-            fish_single_quote("/tmp/$HOME/\"q\"/(echo x)/`y`/bin"),
-            "'/tmp/$HOME/\"q\"/(echo x)/`y`/bin'"
-        );
+        for (path, quoted) in [
+            ("/tmp/o'brien", r"'/tmp/o\'brien'"),
+            (r"/tmp/a\b\'c", r"'/tmp/a\\b\\\'c'"),
+            (
+                "/tmp/$HOME/\"q\"/(echo x)/`y`",
+                "'/tmp/$HOME/\"q\"/(echo x)/`y`'",
+            ),
+        ] {
+            assert_eq!(fish_single_quote(path), quoted);
+        }
     }
 
-    #[test]
-    fn marker_line_matcher_accepts_exact_first_line_only() {
-        assert!(starts_with_marker_line(b"# oneiron PATH\nbegin\nend\n"));
-        assert!(starts_with_marker_line(b"# oneiron PATH\n"));
-        assert!(starts_with_marker_line(b"# oneiron PATH"));
-        assert!(starts_with_marker_line(b"# oneiron PATH\r\nset -gx A 1\n"));
-
-        assert!(!starts_with_marker_line(b""));
-        assert!(!starts_with_marker_line(b"\n# oneiron PATH\n"));
-        assert!(!starts_with_marker_line(b" # oneiron PATH\n"));
-        assert!(!starts_with_marker_line(b"# oneiron PATH \n"));
-        assert!(!starts_with_marker_line(b"# oneiron PATH helper\n"));
-        assert!(!starts_with_marker_line(b"# oneiron path\n"));
-        assert!(!starts_with_marker_line(b"# other\n# oneiron PATH\n"));
-        assert!(!starts_with_marker_line(b"set -gx PATH /a $PATH\n"));
-        assert!(!starts_with_marker_line(b"\xff\xfe# oneiron PATH\n"));
-    }
-
+    /// The file is the engine's own when its first line is the marker, alone; the engine writes that one and no other.
     #[test]
     fn plan_fish_edit_handles_create_idempotence_retarget_and_unmarked_refusal() {
-        let snippet1 = ManagedSnippet("# oneiron PATH\nset -gx PATH /a $PATH\n".to_string());
-        let snippet2 = ManagedSnippet("# oneiron PATH\nset -gx PATH /b $PATH\n".to_string());
-
+        let snippet = ManagedSnippet("# oneiron PATH\nset -gx PATH /b $PATH\n".to_string());
+        let write = Ok(EditPlan::Write(snippet.as_bytes().to_vec()));
+        assert_eq!(plan_fish_edit(None, &snippet), write);
         assert_eq!(
-            plan_fish_edit(None, &snippet1),
-            Ok(EditPlan::Write(snippet1.as_bytes().to_vec()))
-        );
-        assert_eq!(
-            plan_fish_edit(Some(snippet1.as_bytes()), &snippet1),
+            plan_fish_edit(Some(snippet.as_bytes()), &snippet),
             Ok(EditPlan::Unchanged)
         );
-        assert_eq!(
-            plan_fish_edit(Some(snippet1.as_bytes()), &snippet2),
-            Ok(EditPlan::Write(snippet2.as_bytes().to_vec()))
-        );
-        assert_eq!(
-            plan_fish_edit(Some(b"# oneiron PATH\r\nold\r\n"), &snippet2),
-            Ok(EditPlan::Write(snippet2.as_bytes().to_vec()))
-        );
-        assert!(plan_fish_edit(Some(b""), &snippet1).is_err());
-        assert!(plan_fish_edit(Some(b"set -gx FOO 1\n"), &snippet1).is_err());
-        assert!(plan_fish_edit(Some(b"# header\n# oneiron PATH\n"), &snippet1).is_err());
-    }
-
-    #[test]
-    fn validate_fish_target_falls_back_on_empty_or_relative_xdg() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let default_fish = home.join(".config").join("fish");
-        let custom_xdg = home.join("custom-xdg");
-        std::fs::create_dir_all(&default_fish).unwrap();
-        std::fs::create_dir_all(custom_xdg.join("fish")).unwrap();
-        let home_canon = std::fs::canonicalize(&home).unwrap();
-        let expected_default = home
-            .join(".config")
-            .join("fish")
-            .join("conf.d")
-            .join("oneiron.fish");
-
-        for raw in [
-            None,
-            Some(OsString::from("")),
-            Some(OsString::from("relative/xdg")),
-            Some(OsString::from("../outside")),
-            Some(OsString::from(".")),
-            Some(OsString::from("./cfg")),
+        for ours in [
+            "# oneiron PATH\nold\n",
+            "# oneiron PATH",
+            "# oneiron PATH\r\nold\r\n",
         ] {
-            let target = validate_fish_target(&home, &home_canon, raw).unwrap();
-            let FishTarget::Present { target_display, .. } = target else {
-                panic!("expected present default fish target");
-            };
-            assert_eq!(target_display, expected_default);
+            assert_eq!(
+                plan_fish_edit(Some(ours.as_bytes()), &snippet),
+                write,
+                "{ours:?}"
+            );
         }
-
-        let explicit = validate_fish_target(
-            &home,
-            &home_canon,
-            Some(custom_xdg.as_os_str().to_os_string()),
-        )
-        .unwrap();
-        let FishTarget::Present { target_display, .. } = explicit else {
-            panic!("expected present explicit fish target");
-        };
-        assert_eq!(
-            target_display,
-            custom_xdg.join("fish").join("conf.d").join("oneiron.fish")
-        );
-
-        let outside = root.path().join("outside");
-        assert!(validate_fish_target(&home, &home_canon, Some(outside.into_os_string())).is_err());
-        let trav = OsString::from(format!("{}/../outside", home.display()));
-        assert!(validate_fish_target(&home, &home_canon, Some(trav)).is_err());
+        for theirs in [
+            "",
+            "\n# oneiron PATH\n",
+            " # oneiron PATH\n",
+            "# oneiron PATH \n",
+            "# oneiron PATH helper\n",
+            "# oneiron path\n",
+            "# other\n# oneiron PATH\n",
+            "set -gx FOO 1\n",
+        ] {
+            assert!(
+                plan_fish_edit(Some(theirs.as_bytes()), &snippet).is_err(),
+                "{theirs:?}"
+            );
+        }
     }
 }

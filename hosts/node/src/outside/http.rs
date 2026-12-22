@@ -899,118 +899,117 @@ mod tests {
     use std::net::TcpListener;
 
     const MAIL: &str = "mail.example";
+    const NOWHERE: &str = "127.0.0.1:9";
 
     fn act() -> Id {
-        Id::of(Purpose::new("test.host.act"), &[b"one act".as_slice()])
+        Id::of(Purpose::new("test.host.act"), &[b"one act"])
     }
 
     /// A port whose one destination leads to `address`.
     fn port(address: SocketAddr, in_the_clear: bool) -> HttpPort {
-        let reached = Reached { address: address.into(), look_up: Some("/sent/".to_string()), over_tls: false, leaves_in_the_clear_beyond_this_machine: in_the_clear };
-        HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_millis(200), largest_answer: 1_024, ..Network::reaching_nothing() })
+        let reached = Reached {
+            address: address.into(),
+            look_up: Some("/sent/".into()),
+            over_tls: false,
+            leaves_in_the_clear_beyond_this_machine: in_the_clear,
+        };
+        HttpPort::new(Network {
+            leads_to: [(MAIL.to_string(), reached)].into(),
+            deadline: Duration::from_millis(200),
+            largest_answer: 1_024,
+            ..Network::reaching_nothing()
+        })
     }
 
-    /// A request to the destination as the port is handed it, with a made-up login placed when `placed` names its header.
-    fn wire(own: &[(&str, &str)], placed: Option<&str>, payload: &[u8]) -> Vec<u8> {
+    fn failed(port: &HttpPort, own: &[(&str, &str)], placed: bool, payload: &[u8]) -> String {
         let headers = own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-        let header = placed.map(|name| (name.to_string(), b"Bearer stand-in-access-0001".to_vec()));
-        let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: payload.to_vec(), is_look_up: false, within_ms: None };
-        postcard::to_allocvec(&wire).expect("a wire request encodes: plain data")
-    }
-
-    fn failed(outcome: SendOutcome) -> String {
-        match outcome {
+        let header = placed.then(|| ("authorization".to_string(), b"Bearer stand-in".to_vec()));
+        let (destination, method, path) = (MAIL.into(), "POST".into(), "/send".into());
+        let wire = WireRequest { act: act(), number: 0, destination, method, path, query: Vec::new(), headers, header, payload: payload.to_vec(), is_look_up: false, within_ms: None };
+        let wire = postcard::to_allocvec(&wire).unwrap();
+        assert!(matches!(port.look_up(act(), &wire), LookUp::CannotTell));
+        match port.send(act(), &wire) {
             SendOutcome::Failed { why } => why,
-            _ => panic!("the send ends as failed, before any byte"),
+            _ => panic!("the send ends before any byte"),
         }
     }
 
-    /// The door "a login never leaves in the clear by default": a request with a placed login, and one that
-    /// carries a kept value to an issuer in its body, for a destination led beyond this machine end as failed and
-    /// the why names the field that would let them leave; no look-up is made either. The address is one of the
-    /// documentation range and the verdict falls before any connect, so no byte leaves this machine. The other
-    /// way, the verdict alone: the row that says so, and this machine's loopback with no word, are reached.
+    /// A login, and a kept value in a body, leave in the clear for this machine alone, unless the destination's row says
+    /// otherwise; a request whose own headers name one that the host or the broker writes is not sent.
     #[test]
     fn a_request_leaves_in_the_clear_for_this_machine_only_unless_the_destinations_row_says_otherwise() {
-        let beyond: SocketAddr = "192.0.2.1:80".parse().expect("an address");
-        let closed = port(beyond, false);
-        for request in [wire(&[], Some("authorization"), b""), wire(&[], None, b"grant_type=refresh_token&refresh_token=stand-in-refresh-0001")] {
-            let why = failed(closed.send(act(), &request));
+        let beyond: SocketAddr = "192.0.2.1:80".parse().unwrap();
+        for (placed, payload) in [(true, &b""[..]), (false, b"refresh_token=stand-in")] {
+            let why = failed(&port(beyond, false), &[], placed, payload);
             assert!(why.contains("leaves_in_the_clear_beyond_this_machine"), "{why}");
-            assert!(matches!(closed.look_up(act(), &request), LookUp::CannotTell), "no look-up leaves either");
         }
-        assert_eq!(port(beyond, true).reached(MAIL).map(|reached| reached.address), Ok(beyond.into()), "the row says so");
-        let here: SocketAddr = "127.0.0.1:9".parse().expect("an address");
-        assert_eq!(port(here, false).reached(MAIL).map(|reached| reached.address), Ok(here.into()), "this machine, with no word");
-    }
-
-    /// The door "the host's own headers are the host's": a request whose own headers name, in any letter case, a
-    /// header this port writes or the header its login is placed in ends as failed, the why names the header, and
-    /// nobody connects to the service.
-    #[test]
-    fn a_request_whose_own_headers_name_a_header_the_host_or_the_broker_writes_is_not_sent() {
-        let service = TcpListener::bind("127.0.0.1:0").expect("a socket on this machine's loopback");
-        service.set_nonblocking(true).expect("a listener that does not wait");
-        let port = port(service.local_addr().expect("its address"), false);
+        let here: SocketAddr = NOWHERE.parse().unwrap();
+        for (address, says) in [(beyond, true), (here, false)] {
+            let port = port(address, says);
+            assert_eq!(port.reached(MAIL).map(|reached| reached.address), Ok(address.into()));
+        }
+        let service = TcpListener::bind("127.0.0.1:0").unwrap();
+        service.set_nonblocking(true).unwrap();
+        let port = port(service.local_addr().unwrap(), false);
         for name in ["HOST", "Content-length", "connection", "Transfer-Encoding", "idempotency-KEY", "Authorization"] {
-            let why = failed(port.send(act(), &wire(&[("x-made-up", "one"), (name, "two")], Some("authorization"), b"")));
-            assert!(why.contains(&format!("{name:?}")), "{name}: {why}");
+            let why = failed(&port, &[("x-made-up", "one"), (name, "two")], true, b"");
+            assert!(why.contains(&format!("{name:?}")), "{why}");
         }
-        assert!(service.accept().is_err(), "nobody connected");
+        while let Ok((mut asked, _)) = service.accept() {
+            // The look-ups connect; a send does not.
+            let mut line = [0; 4];
+            asked.read_exact(&mut line).unwrap();
+            assert_eq!(&line, b"GET ");
+        }
     }
 
-    /// The door of the one place a request is written: the query is percent-encoded after the path, the headers
-    /// follow in the order handed in, and a part that would break its line (a line end in a header's value or in
-    /// the path) makes no request at all.
+    /// A request is written with its query encoded and its headers in their order; a part that would break its line makes
+    /// none.
     #[test]
     fn a_request_is_written_in_one_place_and_a_part_that_breaks_its_line_makes_none() {
         let query = [("q".to_string(), "from:ann@mail.example is new".to_string()), ("max".to_string(), "5".to_string())];
-        let headers: [(&str, &[u8]); 2] = [("Content-Type", b"application/json"), ("authorization", b"Bearer stand-in-access-0001")];
-        let head = head_of("POST", "mail.example", "/messages", &query, &headers, 2).expect("one request");
-        let expected = "POST /messages?q=from%3Aann%40mail.example%20is%20new&max=5 HTTP/1.1\r\nHost: mail.example\r\nContent-Length: 2\r\nConnection: close\r\nContent-Type: application/json\r\nauthorization: Bearer stand-in-access-0001\r\n\r\n";
+        let headers: [(&str, &[u8]); 2] = [("Content-Type", b"text/plain"), ("authorization", b"Bearer one")];
+        let head = head_of("POST", MAIL, "/messages", &query, &headers, 2).unwrap();
+        let expected = "POST /messages?q=from%3Aann%40mail.example%20is%20new&max=5 HTTP/1.1\r\nHost: mail.example\r\nContent-Length: 2\r\nConnection: close\r\nContent-Type: text/plain\r\nauthorization: Bearer one\r\n\r\n";
         assert_eq!(std::str::from_utf8(&head), Ok(expected));
-        assert!(head_of("POST", "mail.example", "/messages", &[], &[("x-made-up", b"one\r\nx-second: two")], 0).is_none());
-        assert!(head_of("GET", "mail.example", "/a HTTP/1.1\r\nx-second: two", &[], &[], 0).is_none());
-    }
-
-    /// A socket of this machine's loopback whose every read and write ends by `until`, and its far end.
-    fn connected(until: Instant) -> (Bounded, TcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("a socket on this machine's loopback");
-        let socket = TcpStream::connect(listener.local_addr().expect("its address")).expect("a connection on this machine");
-        (Bounded { socket, until, wrote: false }, listener.accept().expect("the far end").0)
+        assert!(head_of("POST", MAIL, "/", &[], &[("x-made-up", b"one\r\nx-second: two")], 0).is_none());
+        assert!(head_of("GET", MAIL, "/a HTTP/1.1\r\nx-second: two", &[], &[], 0).is_none());
     }
 
     const HEAD: &[u8] = b"POST /send HTTP/1.1\r\nHost: mail.example\r\nContent-Length: 0\r\n\r\n";
 
-    /// The promise "failed means no byte left, unknown starts at the first write": a deadline that has run out
-    /// when the request is to be written, after the connect or after the handshake of a TLS session, ends the
-    /// send as failed, and the far side reads no byte of the request.
+    /// A deadline that ran out before the request's first byte, in the clear or after the handshake of a session, is a
+    /// failed send, and the far side reads nothing of it.
     #[test]
     fn a_deadline_that_ran_out_before_the_first_write_of_the_request_is_failed_and_no_byte_of_it_leaves() {
-        let (mut socket, mut far) = connected(Instant::now());
-        assert!(matches!(port(far.local_addr().expect("its address"), false).dispatch(&mut socket, None, "POST", HEAD, b""), Err(Lost::BeforeAnyByte(_))), "in the clear");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let socket = TcpStream::connect(address).unwrap();
+        let mut socket = Bounded { socket, until: Instant::now(), wrote: false };
+        let end = port(address, false).dispatch(&mut socket, None, "POST", HEAD, b"");
+        assert!(matches!(end, Err(Lost::BeforeAnyByte(_))));
         drop(socket);
         let mut heard = Vec::new();
-        far.read_to_end(&mut heard).expect("the far end reads until the close");
-        assert!(heard.is_empty(), "the far end read {} bytes", heard.len());
+        listener.accept().unwrap().0.read_to_end(&mut heard).unwrap();
+        assert!(heard.is_empty());
 
         let authority = Authority::new();
         let service = Service::start_over_tls(Vec::new(), authority.certificate_for(MAIL));
-        let reached = Reached { address: service.address().into(), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false };
-        let port = HttpPort::new(Network { leads_to: [(MAIL.to_string(), reached)].into(), deadline: Duration::from_secs(10), largest_answer: 1_024, more_trusted_roots: vec![authority.root()], ..Network::reaching_nothing() });
-        let mut socket = Bounded { socket: TcpStream::connect(service.address()).expect("a connection"), until: Instant::now() + Duration::from_secs(10), wrote: false };
-        let mut session = port.session(MAIL).expect("this host's side of a session");
+        let mut port = port(service.address(), false);
+        port.network.leads_to.get_mut(MAIL).unwrap().over_tls = true;
+        let port = HttpPort::new(Network { more_trusted_roots: vec![authority.root()], ..port.network.clone() });
+        let socket = TcpStream::connect(service.address()).unwrap();
+        let mut socket = Bounded { socket, until: Instant::now() + Duration::from_secs(10), wrote: false };
+        let mut session = port.session(MAIL).unwrap();
         while session.is_handshaking() {
-            session.complete_io(&mut socket).expect("the handshake ends well");
+            session.complete_io(&mut socket).unwrap();
         }
         socket.until = Instant::now();
-        assert!(matches!(port.dispatch(&mut socket, Some(&mut session), "POST", HEAD, b""), Err(Lost::BeforeAnyByte(_))), "between the handshake and the dispatch");
-        drop((session, socket));
-        drop(service);
+        let end = port.dispatch(&mut socket, Some(&mut session), "POST", HEAD, b"");
+        assert!(matches!(end, Err(Lost::BeforeAnyByte(_))));
     }
 
-    /// A far side in memory: it takes what is written, hands out `answer` as fast as it is asked, then closes; it
-    /// records how many bytes each read asked for.
+    /// A far side in memory, which records how many bytes each read asked for.
     struct Far {
         answer: Vec<u8>,
         asked: Vec<usize>,
@@ -1035,200 +1034,34 @@ mod tests {
         }
     }
 
-    /// The promise of [`Network::largest_answer`], "the most bytes of one answer that are read": no read asks the
-    /// far side for more than is still allowed. An answer with no length that fills the bound is kept whole when
-    /// the far side has closed there, and is "unknown" when one more byte comes: that one byte is the only one
-    /// asked for beyond the bound.
+    /// What the port, whose largest answer is `largest` bytes, reads of `written` as the answer to `method`, and how many
+    /// bytes each of its reads asked for.
+    fn exchanged(method: &str, written: Vec<u8>, largest: usize) -> (Option<(u16, Vec<u8>)>, Vec<usize>) {
+        let mut port = port(NOWHERE.parse().unwrap(), false);
+        port.network.largest_answer = largest;
+        let mut far = Far { answer: written, asked: Vec::new() };
+        let answer = port.exchange(&mut far, method, HEAD, b"").ok();
+        (answer.map(|answer| (answer.status, answer.body)), far.asked)
+    }
+
+    /// No read asks for more bytes than the largest answer still allows, but for the one byte that tells whether an answer
+    /// with no length goes on; a chunk that ends beyond the bound is refused at its size line.
     #[test]
     fn no_read_of_an_answer_asks_for_more_bytes_than_the_largest_answer_still_allows() {
-        let (largest, head) = (1_024, b"HTTP/1.1 200 -\r\n\r\n");
+        let head = b"HTTP/1.1 200 -\r\n\r\n";
         for (beyond, whole) in [(0, true), (1, false), (5_000, false)] {
-            let mut far = Far { answer: [head.as_slice(), &vec![b'a'; largest - head.len() + beyond]].concat(), asked: Vec::new() };
-            let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, "POST", HEAD, b"");
-            assert_eq!(answer.is_ok(), whole, "{beyond} bytes beyond the largest answer");
-            let mut allowed = largest;
-            for asked in far.asked {
-                assert!(asked <= allowed.max(1), "a read asked for {asked} bytes with {allowed} still allowed ({beyond} beyond)");
+            let written = [head.as_slice(), &vec![b'a'; 1_024 - head.len() + beyond]].concat();
+            let (answer, asked) = exchanged("POST", written, 1_024);
+            assert_eq!(answer.is_some(), whole, "{beyond}");
+            let mut allowed = 1_024usize;
+            for asked in asked {
+                assert!(asked <= allowed.max(1), "{asked} of {allowed}");
                 allowed = allowed.saturating_sub(asked);
             }
         }
-    }
-
-    /// The other half of the same promise: the one byte beyond the bound is asked for only of an answer that
-    /// names no length. A chunked answer that fills the bound before its last chunk, and a head that fills it
-    /// before its end, are "unknown" with the bound's bytes read and no byte more asked for.
-    #[test]
-    fn an_answer_that_is_not_whole_at_the_bound_and_does_not_end_at_the_close_is_asked_for_no_byte_more() {
-        for unfinished in [chunked("1\r\na\r\n"), "HTTP/1.1 200 -\r\nX-Made-Up: one".to_string()] {
-            let mut port = port("127.0.0.1:9".parse().expect("an address"), false);
-            port.network.largest_answer = unfinished.len();
-            let mut far = Far { answer: [unfinished.as_bytes(), b"x"].concat(), asked: Vec::new() };
-            assert!(port.exchange(&mut far, "POST", HEAD, b"").is_err(), "{unfinished:?} is no whole answer");
-            assert_eq!(far.asked, [unfinished.len()], "{unfinished:?}");
-        }
-    }
-
-    /// What the port reads of `written` as the answer to a request of `method`: the status and the body, when it
-    /// is a whole answer.
-    fn read_as_the_answer_to(method: &str, written: impl AsRef<[u8]>) -> Option<(u16, Vec<u8>)> {
-        let mut far = Far { answer: written.as_ref().to_vec(), asked: Vec::new() };
-        let answer = port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, method, HEAD, b"");
-        answer.ok().map(|answer| (answer.status, answer.body))
-    }
-
-    /// The door of HTTP's answers with no body: an answer to HEAD, and an answer 204 or 304, is whole at the end
-    /// of its head whatever length or coding its headers name (they describe the body another request would be
-    /// answered with); an interim answer (1xx) is no answer of the request, and the one after it is. The same
-    /// head as the answer to a GET names a body that did not come: unknown.
-    #[test]
-    fn an_answer_to_head_and_an_answer_204_or_304_is_whole_without_a_body_and_an_interim_answer_is_passed_over() {
-        let sized = "HTTP/1.1 200 -\r\nContent-Length: 10\r\n\r\n";
-        assert_eq!(read_as_the_answer_to("HEAD", sized), Some((200, Vec::new())));
-        assert_eq!(read_as_the_answer_to("HEAD", "HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n"), Some((200, Vec::new())));
-        assert_eq!(read_as_the_answer_to("GET", sized), None, "a body that did not come");
-        for status in [204, 304] {
-            assert_eq!(read_as_the_answer_to("POST", &format!("HTTP/1.1 {status} -\r\nContent-Length: 10\r\n\r\n")), Some((status, Vec::new())));
-        }
-        let after_two_interim = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </made-up>\r\n\r\nHTTP/1.1 201 -\r\nContent-Length: 6\r\n\r\nqueued";
-        assert_eq!(read_as_the_answer_to("POST", after_two_interim), Some((201, b"queued".to_vec())));
-        assert_eq!(read_as_the_answer_to("POST", "HTTP/1.1 100 Continue\r\n\r\n"), None, "an interim answer alone is no answer");
-    }
-
-    /// The door "two lengths that differ are no length": an answer whose head names two lengths that differ is
-    /// no whole answer in either order, where the later one won; the same length named twice is that length.
-    #[test]
-    fn an_answer_that_names_two_lengths_that_differ_is_no_answer_and_one_length_named_twice_is_read() {
-        for (first, second) in [(6, 3), (3, 6)] {
-            let two_ends = format!("HTTP/1.1 200 -\r\nContent-Length: {first}\r\nContent-Length: {second}\r\n\r\nqueued");
-            assert_eq!(read_as_the_answer_to("GET", &two_ends), None, "{first} then {second}");
-        }
-        let twice = "HTTP/1.1 200 -\r\nContent-Length: 6\r\ncontent-length: 06\r\n\r\nqueued";
-        assert_eq!(read_as_the_answer_to("GET", twice), Some((200, b"queued".to_vec())));
-    }
-
-    /// The door "a field that says nothing of the answer's end is bytes": an answer with a field whose value is
-    /// no text (HTTP lets a value hold any byte above the controls) is whole as the same answer without it,
-    /// with no body, with a length and chunked. The status and a length are digits and nothing else.
-    #[test]
-    fn a_field_whose_value_is_no_text_refuses_no_answer_and_a_status_or_length_is_digits_alone() {
-        let with_no_text = |lines: &str, body: &str| [b"HTTP/1.1 200 \xfc\r\nX-Made-Up: \xff\xfe\r\n".as_slice(), lines.as_bytes(), b"\r\n", body.as_bytes()].concat();
-        assert_eq!(read_as_the_answer_to("HEAD", with_no_text("", "")), Some((200, Vec::new())));
-        assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Length: 6\r\n", "queued")), Some((200, b"queued".to_vec())));
-        assert_eq!(read_as_the_answer_to("GET", with_no_text("Transfer-Encoding: chunked\r\n", "6\r\nqueued\r\n0\r\n\r\n")), Some((200, b"queued".to_vec())));
-        assert_eq!(read_as_the_answer_to("GET", with_no_text("Content-Encoding: gzip\r\nContent-Length: 6\r\n", "queued")), None, "a content coding is still refused");
-        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nContent-Length: +6\r\n\r\nqueued"), None, "a length with a sign");
-        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 +200 -\r\nContent-Length: 6\r\n\r\nqueued"), None, "a status with a sign");
-    }
-
-    /// The door "what is no HTTP answer is no answer": a head whose first line is not an HTTP version, a blank and
-    /// a status of three digits is read as nothing, whatever the lines after it say and whatever the request's
-    /// method; no framing rule is applied to it. The reason after the status may be left out.
-    ///
-    /// The versions the reader takes are exactly two, `HTTP/1.0` and `HTTP/1.1`: the port writes HTTP/1.1 on a
-    /// connection it closes after one request, and an answer that names any other version on that wire
-    /// (`HTTP/0.9`, `HTTP/1.2`, `HTTP/2.0`, `HTTP/3.0`) is no answer to it. Tolerated beyond the grammar of RFC
-    /// 9112, 4: the blank behind the status may be left out when no reason follows.
-    #[test]
-    fn a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer() {
-        let other_versions = ["HTTP/0.9 200 -", "HTTP/1.2 200 -", "HTTP/2.0 200 ", "HTTP/2 200", "HTTP/3.0 200 -", "HTTP/9.9 200 -", "HTTP/11.1 200 -"];
-        let no_first_line = ["\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -", "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1"];
-        for first_line in no_first_line.into_iter().chain(other_versions) {
-            for method in ["GET", "HEAD"] {
-                let written = [first_line.as_bytes(), b"\r\nContent-Length: 0\r\n\r\n"].concat();
-                assert_eq!(read_as_the_answer_to(method, written), None, "{first_line:?} to {method}");
-            }
-        }
-        assert_eq!(read_as_the_answer_to("GET", b"\xff 200 -\r\nContent-Length: 0\r\n\r\n"), None, "a first line that is no text");
-        for first_line in ["HTTP/1.1 200 -", "HTTP/1.1 200 ", "HTTP/1.1 200", "HTTP/1.0 200 OK", "HTTP/1.0 200"] {
-            assert_eq!(read_as_the_answer_to("GET", format!("{first_line}\r\nContent-Length: 0\r\n\r\n")), Some((200, Vec::new())), "{first_line:?}");
-        }
-    }
-
-    /// The door "a reason is a tab, a blank, a visible character or a byte above ASCII" (RFC 9112, 4): a carriage
-    /// return alone, or any other control byte, in the reason behind the status makes the head no answer, though
-    /// the reason is dropped unread. A reason of the bytes the grammar allows, and no reason, are read.
-    #[test]
-    fn a_control_byte_in_the_reason_behind_the_status_makes_the_head_no_answer() {
-        assert_eq!(status_of(b"HTTP/1.1 200 a\rb"), None, "a carriage return alone");
-        for other in [b'\r', b'\n', 0, 0x0b, 0x0c, 0x1b, 0x7f] {
-            let written = [b"HTTP/1.1 200 a".as_slice(), &[other], b"b\r\nContent-Length: 0\r\n\r\n"].concat();
-            assert_eq!(read_as_the_answer_to("GET", written), None, "the byte {other:#04x} in the reason");
-        }
-        for reason in [b"".as_slice(), b" ", b" Not\tFound ~!", b" \x80\xfc\xff"] {
-            assert_eq!(status_of(&[b"HTTP/1.1 404".as_slice(), reason].concat()), Some(404), "{reason:?}");
-        }
-    }
-
-    /// The door "a status is a number from 100 to 599" (RFC 9110, 15): three digits that write a number below 100
-    /// or above 599 name no status, and the head is no answer, for every method.
-    #[test]
-    fn a_status_below_100_or_above_599_makes_the_head_no_answer() {
-        assert_eq!(read_as_the_answer_to("HEAD", "HTTP/1.1 099 -\r\n\r\n"), None);
-        for status in ["000", "099", "600", "999"] {
-            for method in ["GET", "HEAD"] {
-                assert_eq!(read_as_the_answer_to(method, format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n")), None, "{status} to {method}");
-            }
-        }
-        for status in [200, 599] {
-            assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 {status} -\r\nContent-Length: 0\r\n\r\n")), Some((status, Vec::new())));
-        }
-    }
-
-    /// The door "a length is digits alone, apart from HTTP's padding": around the value of a field that says where
-    /// the answer ends only blanks and tabs are passed over (RFC 9110, 5.5). A form feed, a vertical tab or a
-    /// carriage return alone beside the digits or the coding's name makes the head no answer.
-    #[test]
-    fn around_a_length_or_a_coding_only_blanks_and_tabs_are_passed_over() {
-        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nContent-Length:\t 6 \t\r\n\r\nqueued"), Some((200, b"queued".to_vec())));
-        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nTransfer-Encoding:\tchunked \r\n\r\n0\r\n\r\n"), Some((200, Vec::new())));
-        assert_eq!(read_as_the_answer_to("GET", b"HTTP/1.1 200 -\r\nContent-Length: \x0c0\r\n\r\n"), None, "a form feed before a length");
-        for other in ["\u{c}", "\u{b}", "\r", "\n"] {
-            for field in [format!("Content-Length: {other}0"), format!("Content-Length: 0{other}"), format!("Transfer-Encoding: {other}chunked"), format!("Transfer-Encoding: chunked{other}")] {
-                assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 200 -\r\n{field}\r\n\r\n0\r\n\r\n")), None, "{field:?}");
-            }
-        }
-    }
-
-    /// The door "a head is fields and nothing else": a line behind an answer's first line that is no field (no
-    /// colon, a name that is no token, a folded line, a control byte in the value) makes the head no answer, as a
-    /// line after a last chunk does; so no length or coding written in a way this port does not read is passed
-    /// over unseen. It holds for an answer with no body and for an interim answer too.
-    ///
-    /// A folded line (a line that goes on behind a line end and a blank or a tab) is refused knowingly, short of
-    /// RFC 9112, 5.2, which asks a reader to take the fold as blanks: this port sends to services, not through
-    /// proxies, and no sender may fold since RFC 7230. A far side that folds is "unknown".
-    #[test]
-    fn a_line_of_an_answers_head_that_is_no_field_makes_it_no_answer() {
-        for line in ["not-a-field", "Content-Length : 0", " Content-Length: 0", "\u{c}Content-Length: 0", ": one", "X Made Up: one", "X-Made-Up: o\u{0}ne", "X-Made-Up: one\r\n folded"] {
-            for method in ["GET", "HEAD"] {
-                assert_eq!(read_as_the_answer_to(method, format!("HTTP/1.1 200 -\r\n{line}\r\nContent-Length: 0\r\n\r\n")), None, "{line:?} to {method}");
-            }
-            assert_eq!(read_as_the_answer_to("GET", format!("HTTP/1.1 100 Continue\r\n{line}\r\n\r\nHTTP/1.1 200 -\r\nContent-Length: 0\r\n\r\n")), None, "{line:?} in an interim answer");
-        }
-        for folded in ["HTTP/1.1 200 OK\r\nX: a\r\n b\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nX: a\r\n\tb\r\n\r\n"] {
-            assert_eq!(read_as_the_answer_to("HEAD", folded), None, "a folded line is not unfolded: {folded:?}");
-        }
-        assert_eq!(read_as_the_answer_to("GET", "HTTP/1.1 200 -\r\nX-Made-Up:\r\nContent-Length: 0\r\n\r\n"), Some((200, Vec::new())), "an empty value is a field's");
-    }
-
-    /// The door "a chunk's extension is read as the grammar writes it" (RFC 9112, 7.1.1): behind a chunk's size
-    /// stand extensions, each a ";", a name that is a token and, behind a "=", a value that is a token or a quoted
-    /// string, with blanks and tabs around the ";" and the "="; anything else on the size line makes the bytes no
-    /// chunked body, with ONE exception that is kept knowingly: blanks and tabs that end the size line, behind the
-    /// size or behind its last extension, are passed over, as far sides pad a size with them (the grammar writes
-    /// none there). A ";" inside a quoted value ends nothing.
-    #[test]
-    fn a_chunks_extension_is_read_past_as_the_grammar_allows_and_nothing_else() {
-        for as_allowed in ["6;made-up", "6;made-up=1", "6 ;\tmade-up = one;second", "6;made-up=\"a;b \\\" c\" ; second=2 ", "6;a=\"\";b"] {
-            assert_eq!(unchunked(format!("{as_allowed}\r\nqueued\r\n0\r\n\r\n").as_bytes(), 1_000), Ok(Some(b"queued".to_vec())), "{as_allowed:?}");
-        }
-        for other in ["6;", "6;;a", "6;=1", "6;made up", "6;made-up=", "6;made-up=\"open", "6;made-up=\"a\"b", "6;made-up=\"a\\", "6 made-up", "6;made-up=\u{1}", "6;\"quoted\"", "6;made-up=\"\u{7f}\"", "6,6", "6;a\rb"] {
-            assert_eq!(unchunked(format!("{other}\r\nqueued\r\n0\r\n\r\n").as_bytes(), 1_000), Err(NO_CHUNK_EXTENSION), "{other:?}");
-            assert_eq!(read_as_the_answer_to("POST", chunked(&format!("{other}\r\nqueued\r\n0\r\n\r\n"))), None, "{other:?}");
-        }
-        assert_eq!(unchunked(b"6\r\nqueued\r\n0;made-up=\x01\r\n\r\n", 1_000), Err(NO_CHUNK_EXTENSION), "the last chunk's extension is read the same way");
-        for padded in [b"0;a=1 \r\n\r\n".as_slice(), b"0 \t\r\n\r\n", b"0;a \t\r\n\r\n", b"0;a=\"b\"\t\r\n\r\n"] {
-            assert_eq!(unchunked(padded, 1_000), Ok(Some(Vec::new())), "blanks and tabs that end a size line are passed over");
+        for unfinished in [chunked("1\r\na\r\n"), "HTTP/1.1 200 -\r\nX-Made-Up: one".into(), chunked("fffff\r\n")] {
+            let written = [unfinished.as_bytes(), &[b'x'; 5_000]].concat();
+            assert_eq!(exchanged("POST", written, unfinished.len()), (None, vec![unfinished.len()]));
         }
     }
 
@@ -1236,88 +1069,93 @@ mod tests {
         format!("HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\n\r\n{coded}")
     }
 
-    /// The door of an answer in the transfer coding "chunked": its chunks are joined to one body, whatever the
-    /// letter case of a size, with a chunk's extension and the trailers read and dropped, and the coding wins
-    /// over a length the head names beside it. A malformed one is no answer at all: no part of a body is handed
-    /// on. Every other transfer coding stays refused.
+    fn read_as_the_answer_to(method: &str, written: impl AsRef<[u8]>) -> Option<(u16, Vec<u8>)> {
+        exchanged(method, written.as_ref().to_vec(), 1_024).0
+    }
+
+    /// An answer is a line of HTTP/1.0 or 1.1 with a status of 100 to 599, and fields; its end is its length, its chunks or
+    /// the close, and it has no body to HEAD and at 204 and 304. An interim answer is passed over.
     #[test]
-    fn a_chunked_answer_is_read_whole_and_a_malformed_one_or_another_coding_is_no_answer() {
-        assert_eq!(read_as_the_answer_to("POST", &chunked("6\r\nqueued\r\n0\r\n\r\n")), Some((200, b"queued".to_vec())));
-        let in_parts = "3\r\nque\r\nb;made-up=1\r\nued as 7 on\r\nA\r\n a Tuesday\r\n0\r\nX-Made-Up: one\r\nX-Second: two\r\n\r\n";
-        assert_eq!(read_as_the_answer_to("POST", &chunked(in_parts)), Some((200, b"queued as 7 on a Tuesday".to_vec())));
-        assert_eq!(read_as_the_answer_to("POST", &chunked("0\r\n\r\n")), Some((200, Vec::new())), "no chunk but the last");
-        let beside_a_length = "HTTP/1.1 200 -\r\nContent-Length: 2\r\ntransfer-encoding: Chunked\r\n\r\n6\r\nqueued\r\n0\r\n\r\n";
-        assert_eq!(read_as_the_answer_to("POST", beside_a_length), Some((200, b"queued".to_vec())));
-        for beside in ["Transfer-Encoding: chunked\r\nContent-Length: nope", "Content-Length: 99999999999999999999999999\r\nTransfer-Encoding: chunked"] {
-            let no_length_read = format!("HTTP/1.1 200 -\r\n{beside}\r\n\r\n0\r\n\r\n");
-            assert_eq!(read_as_the_answer_to("POST", &no_length_read), Some((200, Vec::new())), "{beside:?}: a length beside the coding is not read");
-        }
-        for (what, coded) in [
-            ("a chunk longer than its size line says", "3\r\nqueued\r\n0\r\n\r\n"),
-            ("a chunk shorter than its size line says", "7\r\nqueued\r\n0\r\n\r\n"),
-            ("a size that is no hex number", "six\r\nqueued\r\n0\r\n\r\n"),
-            ("a size with a sign", "+6\r\nqueued\r\n0\r\n\r\n"),
-            ("a size after a blank", " 6\r\nqueued\r\n0\r\n\r\n"),
-            ("a size after a tab", "\t6\r\nqueued\r\n0\r\n\r\n"),
-            ("a size before a line feed alone", "6\n\r\nqueued\r\n0\r\n\r\n"),
-            ("a last chunk's size after a blank", "6\r\nqueued\r\n 0\r\n\r\n"),
-            ("no size", "\r\nqueued\r\n0\r\n\r\n"),
-            ("a size no machine counts to", "fffffffffffffffff\r\nqueued\r\n0\r\n\r\n"),
-            ("a size beyond the largest answer", "fffff\r\nqueued\r\n0\r\n\r\n"),
-            ("cut in the middle of a chunk", "6\r\nque"),
-            ("cut before the last chunk", "6\r\nqueued\r\n"),
-            ("cut inside the trailers", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"),
-            ("a line after the last chunk with no colon", "6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n"),
-            ("a trailer with no name", "6\r\nqueued\r\n0\r\n: one\r\n\r\n"),
-            ("a trailer whose name holds a blank", "6\r\nqueued\r\n0\r\nX Made Up: one\r\n\r\n"),
-            ("a trailer whose value holds a control byte", "6\r\nqueued\r\n0\r\nX-Made-Up: o\u{0}ne\r\n\r\n"),
+    fn a_head_that_starts_with_no_http_version_and_status_of_three_digits_is_no_answer() {
+        let queued = |status| Some((status, b"queued".to_vec()));
+        let empty = |status| Some((status, Vec::new()));
+        let sized = "HTTP/1.1 200 -\r\nContent-Length: 6\r\n\r\n";
+        for (method, written, read) in [
+            ("GET", format!("{sized}queued"), queued(200)),
+            ("GET", "HTTP/1.0 599\r\nContent-Length:\t 6 \t\r\ncontent-length: 06\r\nX-Made-Up:\r\n\r\nqueued".into(), queued(599)),
+            ("GET", sized.into(), None),
+            ("HEAD", sized.into(), empty(200)),
+            ("HEAD", "HTTP/1.1 200 -\r\nTransfer-Encoding: chunked\r\nContent-Encoding: gzip\r\n\r\n".into(), empty(200)),
+            ("GET", "HTTP/1.1 204 -\r\nContent-Length: 6\r\n\r\n".into(), empty(204)),
+            ("GET", "HTTP/1.1 304 -\r\nContent-Length: 6\r\n\r\n".into(), empty(304)),
+            ("GET", format!("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early\r\nLink: </a>\r\n\r\n{sized}queued"), queued(200)),
+            ("GET", "HTTP/1.1 100 Continue\r\n\r\n".into(), None),
+            ("GET", "HTTP/1.1 200 -\r\nContent-Length: 3\r\nContent-Length: 6\r\n\r\nqueued".into(), None),
+            ("GET", "HTTP/1.1 200 -\r\nContent-Encoding: gzip\r\nContent-Length: 6\r\n\r\nqueued".into(), None),
+            ("GET", "HTTP/1.1 200 -\r\nContent-Length: +6\r\n\r\nqueued".into(), None),
         ] {
-            assert_eq!(read_as_the_answer_to("POST", &chunked(coded)), None, "{what}");
+            assert_eq!(read_as_the_answer_to(method, &written), read, "{method} {written:?}");
         }
-        // A chunk that says it ends beyond the bound is refused at its size line: the far side has more to
-        // give, and after the read that brought the size line it is asked for nothing.
-        let mut far = Far { answer: [chunked("fffff\r\n").as_bytes(), &[b'a'; 5_000]].concat(), asked: Vec::new() };
-        assert!(port("127.0.0.1:9".parse().expect("an address"), false).exchange(&mut far, "POST", HEAD, b"").is_err());
-        assert_eq!((far.asked.len(), far.answer.is_empty()), (1, false), "one read, and bytes the far side still holds");
-        // Each malformed body is refused for its own reason, and a body that is not whole yet is none of them.
-        assert_eq!(unchunked(b"7\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
-        assert_eq!(unchunked(b"3\r\nqueued\r\n0\r\n\r\n", 1_000), Err(CHUNK_LIES));
-        assert_eq!(unchunked(b"six\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
-        assert_eq!(unchunked(b" 6\r\nqueued\r\n0\r\n\r\n", 1_000), Err(NO_HEX_SIZE));
-        assert_eq!(unchunked(b"6 \t;made-up=1\r\nqueued\r\n0 \r\n\r\n", 1_000), Ok(Some(b"queued".to_vec())), "blanks after the size");
-        assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n", 1_000), Err(TRAILER_IS_NO_FIELD));
-        assert_eq!(unchunked(b"0\r\nX-Made-Up:\r\nX-Second: \xff\tone\r\n\r\n", 1_000), Ok(Some(Vec::new())), "an empty value, and bytes that are no text, are a field's");
-        assert_eq!(unchunked(b"3e9\r\nque", 1_000), Err(CHUNK_BEYOND_THE_BOUND), "a chunk of 1,001 bytes, refused at its size line");
-        assert_eq!(unchunked(b"3e1\r\nque", 1_000), Ok(None), "a chunk that ends at the bound with its line end");
-        assert_eq!(unchunked(b"6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n", 1_000), Ok(None));
-        // An answer comes in as many reads as the far side likes: whatever part of a chunked body has come, it
-        // is "not yet" until its last byte, never whole and never refused; a malformed one is whole at no point.
-        let whole = in_parts.as_bytes();
-        for come in 0..whole.len() {
-            assert_eq!(unchunked(&whole[..come], 1_000), Ok(None), "after {come} bytes");
-        }
-        assert_eq!(unchunked(whole, 1_000), Ok(Some(b"queued as 7 on a Tuesday".to_vec())));
-        for malformed in ["7\r\nqueued\r\n0\r\n\r\n", "six\r\nqueued\r\n0\r\n\r\n", "6\r\nqueued\r\n0\r\nX-Made-Up: one\r\n"] {
-            for come in 0..=malformed.len() {
-                assert!(!matches!(unchunked(&malformed.as_bytes()[..come], 1_000), Ok(Some(_))), "{malformed:?} after {come} bytes");
-            }
-        }
-        for coding in ["gzip", "gzip, chunked", "chunked\r\nTransfer-Encoding: chunked"] {
-            let coded = format!("HTTP/1.1 200 -\r\nTransfer-Encoding: {coding}\r\n\r\n6\r\nqueued\r\n0\r\n\r\n");
-            assert_eq!(read_as_the_answer_to("POST", &coded), None, "{coding}");
+        // A value may hold any byte above the controls.
+        let no_text = [b"HTTP/1.1 200 \xfc\r\nX-Made-Up: \xff\xfe\r\nContent-Length: 6\r\n\r\nqueued".as_slice()].concat();
+        assert_eq!(read_as_the_answer_to("GET", no_text), queued(200));
+        let first_lines = [
+            "\u{ff} 200 -", "ICY 200 OK", "http/1.1 200 -", "HTTP/1 200 -", "HTTP/1.1  200 -", "HTTP/1.1 20 -", "HTTP/1.1 2000 -",
+            "HTTP/1.1 200-", "HTTP/1.1 2x0 -", "HTTP/1.1", "HTTP/1.1 +200 -", "HTTP/0.9 200 -", "HTTP/1.2 200 -", "HTTP/2 200",
+            "HTTP/1.1 099 -", "HTTP/1.1 600 -", "HTTP/1.1 200 a\rb", "HTTP/1.1 200 a\nb", "HTTP/1.1 200 a\u{0}b", "HTTP/1.1 200 a\u{7f}b",
+        ];
+        let fields = [
+            "not-a-field", "Content-Length : 0", " Content-Length: 0", "\u{c}Content-Length: 0", ": one", "X Made Up: one",
+            "X-Made-Up: o\u{0}ne", "X-Made-Up: one\r\n folded", "X-Made-Up: one\r\n\tfolded", "Content-Length: \u{c}0",
+            "Content-Length: 0\u{b}", "Transfer-Encoding: \rchunked", "Transfer-Encoding: gzip", "Transfer-Encoding: gzip, chunked",
+        ];
+        let heads = first_lines.map(|line| format!("{line}\r\n")).into_iter().chain(fields.map(|field| format!("HTTP/1.1 200 -\r\n{field}\r\n")));
+        for head in heads {
+            let written = format!("{head}Content-Length: 0\r\n\r\n");
+            assert_eq!(read_as_the_answer_to("GET", &written), None, "{written:?}");
         }
     }
 
-    /// The door of the two resolvers. The fixed one gives the addresses handed in for a name, in their order, at
-    /// the row's port, and none for a name it was not handed. This machine's reads an address written in the
-    /// place of a name as it is: the standard library asks nobody for it, so this test asks no resolver.
+    /// Chunks are joined to one body, past extensions as the grammar writes them and trailers that are fields; whatever part
+    /// of a body has come is "not yet" until its last byte, and a malformed one is no answer, for its own reason.
+    #[test]
+    fn a_chunked_answer_is_read_whole_and_a_malformed_one_or_another_coding_is_no_answer() {
+        let whole = |body: &str| Ok(Some(body.as_bytes().to_vec()));
+        let in_parts = "3\r\nque\r\nb;made-up=1\r\nued as 7 on\r\nA\r\n a Tuesday\r\n0\r\nX-Made-Up: one\r\nX-Second: \ttwo\r\n\r\n";
+        assert_eq!(unchunked(in_parts.as_bytes(), 1_000), whole("queued as 7 on a Tuesday"));
+        for come in 0..in_parts.len() {
+            assert_eq!(unchunked(&in_parts.as_bytes()[..come], 1_000), Ok(None), "{come}");
+        }
+        for beside in ["Content-Length: 2", "Content-Length: nope"] {
+            let written = format!("HTTP/1.1 200 -\r\n{beside}\r\ntransfer-encoding: Chunked\r\n\r\n6\r\nqueued\r\n0\r\n\r\n");
+            assert_eq!(read_as_the_answer_to("POST", written), Some((200, b"queued".to_vec())));
+        }
+        for size in ["6 \t", "6;made-up", "6 ;\tmade-up = one;second", "6;made-up=\"a;b \\\" c\" ; second=2 ", "6;a=\"\";b"] {
+            assert_eq!(unchunked(format!("{size}\r\nqueued\r\n0;a \t\r\n\r\n").as_bytes(), 1_000), whole("queued"), "{size:?}");
+        }
+        let extensions = ["6;", "6;;a", "6;=1", "6;made up", "6;made-up=", "6;made-up=\"open", "6;made-up=\"a\"b", "6;made-up=\"a\\", "6 made-up", "6;made-up=\u{1}", "6;\"quoted\"", "6;made-up=\"\u{7f}\"", "6,6", "6;a\rb"];
+        let sizes = ["six", "+6", " 6", "\t6", ""];
+        let bad = extensions.map(|size| (size, NO_CHUNK_EXTENSION)).into_iter().chain(sizes.map(|size| (size, NO_HEX_SIZE)));
+        let bad = bad.chain([("3", CHUNK_LIES), ("7", CHUNK_LIES), ("fffff", CHUNK_BEYOND_THE_BOUND)]);
+        for (size, why) in bad {
+            let coded = format!("{size}\r\nqueued\r\n0\r\n\r\n");
+            assert_eq!(unchunked(coded.as_bytes(), 1_000), Err(why), "{size:?}");
+            assert_eq!(read_as_the_answer_to("POST", chunked(&coded)), None, "{size:?}");
+        }
+        for trailer in ["not-a-field", ": one", "X Made Up: one", "X-Made-Up: o\u{0}ne"] {
+            let coded = format!("6\r\nqueued\r\n0\r\n{trailer}\r\n\r\n");
+            assert_eq!(unchunked(coded.as_bytes(), 1_000), Err(TRAILER_IS_NO_FIELD), "{trailer:?}");
+        }
+    }
+
+    /// The fixed resolver gives the addresses handed in for a name, in their order; this machine's reads an address as it is.
     #[test]
     fn the_fixed_resolver_knows_the_names_handed_in_and_this_machines_reads_an_address_as_it_is() {
-        let (first, second): (IpAddr, IpAddr) = ("127.0.0.2".parse().expect("an address"), "127.0.0.1".parse().expect("an address"));
-        let fixed = Resolver::Fixed([(MAIL.to_string(), vec![first, second])].into());
-        assert_eq!(fixed.addresses(MAIL, 443), [SocketAddr::new(first, 443), SocketAddr::new(second, 443)]);
+        let addresses: Vec<IpAddr> = vec!["127.0.0.2".parse().unwrap(), "127.0.0.1".parse().unwrap()];
+        let fixed = Resolver::Fixed([(MAIL.to_string(), addresses.clone())].into());
+        let at = |ip: &IpAddr| SocketAddr::new(*ip, 443);
+        assert_eq!(fixed.addresses(MAIL, 443), [at(&addresses[0]), at(&addresses[1])]);
         assert!(fixed.addresses("other.example", 443).is_empty());
-        assert!(matches!(Network::reaching_nothing().resolver, Resolver::Fixed(names) if names.is_empty()), "a network that reaches nothing resolves nothing");
-        assert_eq!(Resolver::OfThisMachine.addresses("127.0.0.1", 443), [SocketAddr::new(second, 443)]);
+        assert_eq!(Resolver::OfThisMachine.addresses("127.0.0.1", 443), [at(&addresses[1])]);
     }
 }

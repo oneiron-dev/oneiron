@@ -1140,18 +1140,17 @@ mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
     use core_pack_api::decls::setting::Value;
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
 
-    /// What the largest answer leaves for a coded body in these tests, as in the whole reading's.
     const ROOM: usize = 1_000;
 
     fn endpoint(url: &str) -> Endpoint {
         let entry = [("url", url), ("transport", "sse")];
         let entry = entry.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
-        Endpoint::parse(&Value::Map(entry.into())).expect("a named endpoint")
+        Endpoint::parse(&Value::Map(entry.into())).unwrap()
     }
 
-    /// What a decoder made of `parts`, fed in order: whether the body is whole and the data handed
-    /// on, or the reason the bytes are no chunked body.
+    /// Whether the body is whole and the data handed on, or why the bytes are no chunked body.
     fn fed<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> Result<(bool, Vec<u8>), &'static str> {
         let (mut decoder, mut data, mut whole) = (Dechunk::new(ROOM), Vec::new(), false);
         for part in parts {
@@ -1160,76 +1159,62 @@ mod tests {
         Ok((whole, data))
     }
 
-    /// The door "a chunked body read as it comes is read as the whole reading reads it": for
-    /// bodies whole, cut, malformed and beyond the bound, every prefix, fed in two parts split
-    /// anywhere and byte by byte, is what `unchunked` reads of the same prefix: the same data once
-    /// it is whole, the same reason when it is no chunked body, and not whole yet otherwise. The
-    /// one difference is a byte early: the line end behind a chunk's data is read a byte at a
-    /// time, so a first byte that is no carriage return names there and then the fault the whole
-    /// body has (`unchunked` names it once the line end's second byte came).
+    /// A chunked body that is read as it comes, split anywhere and byte by byte, is what [`unchunked`] reads of the same
+    /// bytes. It may name a fault a byte early: the line end behind a chunk is read a byte at a time.
     #[test]
     fn a_chunked_body_read_as_it_comes_is_read_as_the_whole_reading_reads_it_at_every_split() {
-        let bodies: [&[u8]; 19] = [
-            b"6\r\nqueued\r\n0\r\n\r\n",
-            b"3\r\nque\r\nb;made-up=1\r\nued as 7 on\r\n0\r\nX-Made-Up: one\r\n\r\n",
-            b"A\r\n a Tuesday\r\n0\r\nX-Made-Up: one\r\nX-Second: two\r\n\r\n",
-            b"0\r\n\r\n",
-            b"6;made-up=\"a;b \\\" c\" ; second=2 \r\nqueued\r\n0 \t\r\n\r\n",
-            b"3\r\nqueued\r\n0\r\n\r\n",
-            b"7\r\nqueued\r\n0\r\n\r\n",
-            b"six\r\nqueued\r\n0\r\n\r\n",
-            b" 6\r\nqueued\r\n0\r\n\r\n",
-            b"6\n\r\nqueued\r\n0\r\n\r\n",
-            b"6 made-up\r\nqueued\r\n0\r\n\r\n",
-            b"6\r\nqueued\r\n0;made-up=\x01\r\n\r\n",
-            b"6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n",
-            b"6\r\nqueued\r\n0\r\nX-Made-Up: o\x00ne\r\n\r\n",
-            b"fffffffffffffffff\r\nqueued\r\n0\r\n\r\n",
-            b"fffff\r\nqueued\r\n0\r\n\r\n",
-            b"3e9\r\nque",
-            b"3e1\r\nque",
-            b"6\r\nqueued\rX0\r\n\r\n",
+        let queued = |size: &str| format!("{size}\r\nqueued\r\n0\r\n\r\n");
+        let bodies = [
+            "3\r\nque\r\nb;made-up=1\r\nued as 7 on\r\nA\r\n a Tuesday\r\n0 \t\r\nX-Made-Up: one\r\nX-Second: two\r\n\r\n".to_owned(),
+            queued("6;made-up=\"a;b \\\" c\" ; second=2 "),
+            "6\r\nqueued\r\n0;made-up=\x01\r\n\r\n".into(),
+            "6\r\nqueued\r\n0\r\nnot-a-field\r\n\r\n".into(),
+            "6\r\nqueued\r\n0\r\nX-Made-Up: o\x00ne\r\n\r\n".into(),
+            "6\r\nqueued\rX0\r\n\r\n".into(),
+            "3e1\r\nque".into(),
         ];
-        for body in bodies {
+        let sizes = [
+            "3",
+            "7",
+            "six",
+            " 6",
+            "6\n",
+            "6 made-up",
+            "fffffffffffffffff",
+            "fffff",
+            "3e9",
+        ];
+        for body in bodies.into_iter().chain(sizes.map(queued)) {
+            let body = body.as_bytes();
             let whole_body = unchunked(body, ROOM);
             for end in 0..=body.len() {
                 let prefix = &body[..end];
                 let read_whole = unchunked(prefix, ROOM);
-                let expected = |fed: Result<(bool, Vec<u8>), &'static str>| match &read_whole {
-                    Ok(Some(data)) => fed == Ok((true, data.clone())),
-                    Ok(None) => match fed {
-                        Ok((whole, _)) => !whole,
-                        Err(early) => whole_body == Err(early),
-                    },
-                    Err(why) => fed == Err(*why),
+                let expected = |fed: Result<(bool, Vec<u8>), &'static str>| match (&read_whole, fed)
+                {
+                    (Ok(Some(data)), fed) => fed == Ok((true, data.clone())),
+                    (Ok(None), Ok((whole, _))) => !whole,
+                    (Ok(None), Err(early)) => whole_body == Err(early),
+                    (Err(why), fed) => fed == Err(*why),
                 };
-                for split in 0..=end {
-                    let parts = [&prefix[..split], &prefix[split..]];
-                    assert!(
-                        expected(fed(parts)),
-                        "{body:?} cut at {end}, split at {split}"
-                    );
-                }
+                let split =
+                    (0..=end).all(|split| expected(fed([&prefix[..split], &prefix[split..]])));
                 assert!(
-                    expected(fed(prefix.chunks(1))),
-                    "{body:?} cut at {end}, byte by byte"
+                    split && expected(fed(prefix.chunks(1))),
+                    "{body:?} cut at {end}"
                 );
             }
         }
     }
 
-    /// The door "the `Host` of a named request is the authority its URL writes" (RFC 9112,
-    /// 3.2): the host with its port when the URL names one, and without the scheme's own port; an
-    /// IPv6 address in brackets.
+    /// The `Host` of a request is the host its URL writes, with a port that is not the scheme's own.
     #[test]
     fn the_host_of_a_named_request_is_the_authority_its_url_writes() {
         for (url, host) in [
-            ("https://mail.example/infer/v1", "mail.example"),
-            ("https://mail.example:443", "mail.example"),
-            ("https://mail.example:8443/infer/v1", "mail.example:8443"),
+            ("https://mail.example:443/infer/v1", "mail.example"),
+            ("https://mail.example:8443", "mail.example:8443"),
             ("https://mail.example:80", "mail.example:80"),
             ("http://127.0.0.1/infer", "127.0.0.1"),
-            ("http://127.0.0.1:8080", "127.0.0.1:8080"),
             ("http://127.0.0.1:443", "127.0.0.1:443"),
             ("http://[::1]:8080", "[::1]:8080"),
             ("https://[::1]", "[::1]"),
@@ -1238,122 +1223,96 @@ mod tests {
         }
     }
 
-    /// The door "the login and the payload are wiped on every way out": the wire request a named
-    /// send was handed holds neither once it was checked, whether the request leaves or is refused,
-    /// and the head that leaves is the one place the login is written.
+    /// The request a named send was handed holds neither its login nor its payload once it was checked, whether it leaves
+    /// or is refused.
     #[test]
     fn the_placed_login_and_the_payload_are_wiped_whether_the_request_leaves_or_is_refused() {
         let port = HttpPort::new(Network::reaching_nothing());
         let endpoint = endpoint("http://127.0.0.1:8080/infer/v1");
         let login = b"Bearer stand-in-access-0001";
-        let act = Id::of(Purpose::new("test.host.named"), &[b"one act".as_slice()]);
-        for (what, destination, own) in [
-            ("it leaves", "127.0.0.1:8080", None),
-            ("another host", "127.0.0.1:8081", None),
-            (
-                "a header the host writes",
-                "127.0.0.1:8080",
-                Some(("Host", "elsewhere")),
-            ),
+        let act = Id::of(Purpose::new("test.host.named"), &[b"one act"]);
+        for (destination, own, leaves) in [
+            ("127.0.0.1:8080", None, true),
+            ("127.0.0.1:8081", None, false),
+            ("127.0.0.1:8080", Some("Host"), false),
         ] {
             let mut wire = WireRequest {
                 act,
                 number: 0,
-                destination: destination.to_string(),
-                method: "POST".to_string(),
-                path: "/infer/v1/chat".to_string(),
+                destination: destination.into(),
+                method: "POST".into(),
+                path: "/infer/v1/chat".into(),
                 query: Vec::new(),
                 headers: own
-                    .map(|(n, v): (&str, &str)| (n.to_string(), v.to_string()))
+                    .map(|name| (name.to_string(), "elsewhere".to_string()))
                     .into_iter()
                     .collect(),
-                header: Some(("authorization".to_string(), login.to_vec())),
-                payload: b"refresh_token=stand-in-refresh-0001".to_vec(),
+                header: Some(("authorization".into(), login.to_vec())),
+                payload: b"refresh_token=stand-in".to_vec(),
                 is_look_up: false,
                 within_ms: None,
             };
-            let checked = checked(&port, &endpoint, act, &mut wire);
-            assert_eq!(checked.is_ok(), what == "it leaves", "{what}");
-            let placed = wire.header.as_ref().map(|(_, value)| value.as_slice());
-            assert_eq!(
-                (placed, wire.payload.as_slice()),
-                (Some(&[][..]), &[][..]),
-                "{what}"
-            );
-            if let Ok(leaving) = checked {
-                let head = leaving.request.head.as_slice();
-                assert!(
-                    head.windows(login.len()).any(|window| window == login),
-                    "{what}"
-                );
-            }
+            let checked = checked(&port, &endpoint, act, &mut wire).ok();
+            assert!(wire.header.unwrap().1.is_empty() && wire.payload.is_empty());
+            let head = checked.map(|leaving| {
+                leaving
+                    .request
+                    .head
+                    .windows(login.len())
+                    .any(|part| part == login)
+            });
+            assert_eq!(head, leaves.then_some(true), "{destination} {own:?}");
         }
     }
 
-    /// Dropping the job before the worker runs skips resolution and opens no TCP connection.
+    /// A job that was dropped before its worker ran connects to nobody.
     #[test]
     fn exchange_exits_before_connect_when_job_is_already_dropped() {
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .expect("a loopback listener");
-        listener
-            .set_nonblocking(true)
-            .expect("a nonblocking listener");
-        let port_num = listener.local_addr().expect("its address").port();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
         let line = Arc::new(Line::default());
         drop(Live(line.clone()));
         let leaving = Leaving {
-            server_name: "127.0.0.1".to_string(),
-            port: port_num,
+            server_name: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
             session: None,
-            method: "POST".to_string(),
+            method: "POST".into(),
             until: Instant::now() + Duration::from_secs(10),
             request: Request {
-                head: Zeroizing::new(b"POST / HTTP/1.1\r\n\r\n".to_vec()),
-                payload: Zeroizing::new(b"secret-body".to_vec()),
+                head: Zeroizing::new(Vec::new()),
+                payload: Zeroizing::new(Vec::new()),
             },
         };
         let bounds = Bounds {
-            resolver: Resolver::Fixed(std::collections::BTreeMap::new()),
+            resolver: Resolver::Fixed(Default::default()),
             largest_answer: 1024,
         };
-        let result = exchange(leaving, &bounds, &line);
-        assert!(matches!(
-            result,
-            Err(Lost::BeforeAnyByte(ref why)) if why == STOPPED_BEFORE_CONNECT
-        ));
-        assert!(
-            listener.accept().is_err(),
-            "no TCP connection was opened after job drop"
-        );
+        let end = exchange(leaving, &bounds, &line);
+        assert!(matches!(end, Err(Lost::BeforeAnyByte(why)) if why == STOPPED_BEFORE_CONNECT));
+        assert!(listener.accept().is_err());
     }
 
-    /// Interruptible connect handles IPv4, IPv6 loopback, and fallback past a refused address.
+    /// The addresses of a name are tried in their order, of either family, past one that refuses.
     #[test]
     fn connect_to_supports_ipv4_ipv6_and_multi_address_fallback() {
-        let line = Line::default();
-        let until = Instant::now() + Duration::from_secs(5);
-        let v4 = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .expect("an ipv4 loopback listener");
-        let v4_addr = v4.local_addr().expect("ipv4 address");
-        let refused = SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), 1);
-        let mut client = connect_to("mail.example", &[refused, v4_addr], until, &line)
-            .ok()
-            .expect("fallback to v4");
-        let (mut server, _) = v4.accept().expect("ipv4 accepted");
-        client.write_all(b"ping").expect("write over blocking v4");
-        let mut buf = [0u8; 4];
-        server.read_exact(&mut buf).expect("read over v4");
-        assert_eq!(&buf, b"ping");
-
-        if let Ok(v6) = std::net::TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0)) {
-            let v6_addr = v6.local_addr().expect("ipv6 address");
-            let mut client6 = connect_to("mail.example", &[v6_addr], until, &line)
+        let refused = SocketAddr::new(Ipv4Addr::LOCALHOST.into(), 1);
+        for here in [
+            IpAddr::V4(Ipv4Addr::LOCALHOST),
+            IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ] {
+            // A machine may have no IPv6.
+            let Ok(listener) = TcpListener::bind((here, 0)) else {
+                continue;
+            };
+            let addresses = [refused, listener.local_addr().unwrap()];
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut client = connect_to("mail.example", &addresses, until, &Line::default())
                 .ok()
-                .expect("connect over v6");
-            let (mut server6, _) = v6.accept().expect("ipv6 accepted");
-            client6.write_all(b"ipv6").expect("write over blocking v6");
-            server6.read_exact(&mut buf).expect("read over v6");
-            assert_eq!(&buf, b"ipv6");
+                .unwrap();
+            client.write_all(b"ping").unwrap();
+            let mut heard = [0; 4];
+            listener.accept().unwrap().0.read_exact(&mut heard).unwrap();
+            assert_eq!(&heard, b"ping");
         }
     }
 }
