@@ -3,7 +3,9 @@
 //! What a caller writes is JSON here where the door's reading of it is the point: the form reads it and the call
 //! carries the form's bytes, as `host_node::forms` does.
 
-use crate::set_up::{a_note, an_id, create, done_as, elsewhere, home, note_key, vault};
+use crate::set_up::{
+    a_note, an_id, create, create_locked, done_as, elsewhere, home, locked, note_key, vault,
+};
 use core_gate::core_body::part_a::memory::{DocumentAt, DocumentSeen, READ_DOCUMENT_AT};
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
@@ -419,7 +421,7 @@ fn notes_edit_of_a_sealed_an_archived_or_an_unseen_note_or_over_the_cap_is_refus
     let _: NoteState = vault.owner(verbs::SEAL, &NoteNamed { note: sealed }, home());
     let archived = create(&mut vault, "handoff", "Away", text, home());
     let _: NoteState = vault.owner(verbs::ARCHIVE, &NoteNamed { note: archived }, home());
-    let diary = create(&mut vault, "diary", "Mine", text, home());
+    let diary = create_locked(&mut vault, "diary", "Mine", text, home());
     done(
         vault.set(None, keys::NOTE_MAX_BYTES, SettingValue::Int(64)),
         &Name::new("setting.set"),
@@ -458,7 +460,7 @@ fn notes_edit_of_a_sealed_an_archived_or_an_unseen_note_or_over_the_cap_is_refus
 }
 
 #[test]
-fn a_member_edits_another_members_shared_note_and_an_edited_diary_stays_its_writers_alone() {
+fn a_member_edits_another_members_shared_note_and_an_edited_locked_diary_stays_its_writers_alone() {
     let mut vault = vault();
     let bea = vault.let_in("Bea", Some(home()));
     let cal = vault.let_in("Cal", Some(home()));
@@ -485,7 +487,7 @@ fn a_member_edits_another_members_shared_note_and_an_edited_diary_stays_its_writ
         &mut vault,
         &bea,
         verbs::CREATE,
-        &a_note("diary", "Mine", "a long day"),
+        &locked(a_note("diary", "Mine", "a long day")),
         home(),
     );
     let _: Edited = done_as(
@@ -593,7 +595,7 @@ fn every_hit_of_notes_find_shows_a_short_excerpt_around_the_words_asked_for() {
         "{filler}so the frost forecast for april stands. {filler}水は低い所に流れる。漢字を変換する。three rivers meet here. {filler}"
     );
     let shared = create(&mut vault, "observation", "Weather", &text, home());
-    let held = create(&mut vault, "diary", "Mine", &text, home());
+    let held = create_locked(&mut vault, "diary", "Mine", &text, home());
     let tagged = CreateArgs {
         tags: vec!["orchard rows".into()],
         ..a_note("research", "The almanac of 1911", &filler)
@@ -668,16 +670,18 @@ fn a_hit_shows_the_word_that_was_asked_for_and_never_one_that_only_looks_like_it
     let gold = format!("golf coat{far}gold");
     let people = format!("人。{far}人人");
     let marked = format!("人。{far}人々");
-    // The index finds the shared note, the pack's own match of whole words the diary: one rule shows both.
-    for kind in ["observation", "diary"] {
+    // The index finds the shared note, the pack's own match of whole words the locked one: one rule shows both.
+    for held in [false, true] {
         for (title, text, asked, excerpt) in [
             ("Bank", "The band played.", "bank", "Bank"),
             ("Mine", &gold, "gold coal", "gold"),
             ("Street", &people, "人人", "人人"),
             ("Square", &marked, "人々", "人々"),
         ] {
-            let note = create(&mut vault, kind, title, text, home());
-            assert_eq!(shown(&mut vault, note, asked), excerpt, "{kind}: {asked}");
+            let write = if held { create_locked } else { create };
+            let note = write(&mut vault, "observation", title, text, home());
+            let given = shown(&mut vault, note, asked);
+            assert_eq!(given, excerpt, "{asked}, held: {held}");
         }
     }
 }

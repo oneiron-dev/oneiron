@@ -3,6 +3,7 @@
 
 mod ergonomics;
 mod gate;
+mod locks;
 mod owed;
 mod sealed_head;
 mod set_up;

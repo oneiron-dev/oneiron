@@ -10,7 +10,7 @@
 # plan, decision and result are). THE MOVE SETS NO LEVEL OF ITS OWN (row move-carries-in-at-the-kinds-own-level; checked by
 # tools/m3/move_resident_open_level_check.sh): each note takes the level its kind has in the vault (the Setting
 # notes.kind.level). So a kind that stands there already is left as it stands, and a journal, of the shipped kind diary,
-# stays the resident's and the Owner's alone. Then, with the RESIDENT'S OWN KEY at the seats' side of A's door, it carries
+# is open to whoever reads the place. Then, with the RESIDENT'S OWN KEY at the seats' side of A's door, it carries
 # the folder's memory in as the resident's own notes (source Imported), titled "carried <path in the folder>" and its text
 # the file's whole:
 #   HANDOVER.md (or handover.md)       one note of kind plan: the first line of every hook start's recall;

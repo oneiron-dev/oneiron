@@ -4,9 +4,15 @@ A note is the working text of a person or an agent: free markdown about one or m
 summaries and deliverables. Writing a note asks no model and waits for none.
 
 Kinds that ship: `scratchpad` (one pad for each run; its lines are marked keep, scratch or pin), `observation`,
-`handoff` (archived after 60 days), `research`, `reflection`, `diary` (the writer's own; another person reads it
-only with a Grant and a stated reason, and the read leaves a record the author reads). A `brief` and every other
-kind is registered with `notes.kind.register`.
+`handoff` (archived after 60 days), `research`, `reflection`, `diary` (kept from the Dreamer). A `brief` and every
+other kind is registered with `notes.kind.register`.
+
+Every kind ships open: whoever reads the place of a note reads the note. A note is private where its writer locks it,
+at its birth, with the override `level: writer_only`: no list, no search and no view then gives it to another. The
+vault's Owner opens a locked note with `notes.diary.read` and owes no reason. That open is not recorded as the pack
+ships. With the Setting `notes.locked_access_log` on, each open of a LOCKED note by another than its writer leaves
+one record (who, which note, when, the reason where one was given), and the writer reads it with
+`notes.diary.reads`. A read of a note nobody locked, and a writer's of their own, leave none.
 
 Write with `notes.create`: `kind`, `title` and `text` make a note, every other field may be left out. Write a note's
 whole text anew with `notes.edit`, which takes the note's id and the new text; its kind, title and tags stay, and a

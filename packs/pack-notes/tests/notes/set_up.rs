@@ -1,13 +1,15 @@
 //! The set-up of the notes pack's tests: a rooted vault with the pack installed by the core's own verb.
 
+use core_gate::core_body::part_a::setting::SET;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::{CreateArgs, Created, KindArgs, KindNamed, Overrides};
 use pack_notes::note_kinds::{Extraction, Level, Retention};
-use pack_notes::{body, declaration, verbs};
+use pack_notes::{body, declaration, keys, verbs};
 use proofs_host::{Build, Vault};
 
 const TEST: Purpose = Purpose::new("notes.real_vault_test");
@@ -51,9 +53,27 @@ pub fn a_note(kind: &str, title: &str, text: &str) -> CreateArgs {
     CreateArgs { kind: kind.into(), title: title.into(), text: text.into(), tags: Vec::new(), about: Vec::new(), overrides: Overrides::default(), source: Source::UserStated, written_from: Vec::new(), origin: None }
 }
 
+/// The same note, locked by whoever writes it: its level overridden, so that it is put for its writer alone.
+pub fn locked(note: CreateArgs) -> CreateArgs {
+    CreateArgs { overrides: Overrides { level: Some(Level::WriterOnly), ..note.overrides }, ..note }
+}
+
+/// The Owner sets `notes.locked_access_log` for the whole vault: whether an open of another's locked note is recorded.
+pub fn log_the_vault(vault: &mut Vault, on: bool) {
+    let set = vault.set(None, keys::LOCKED_ACCESS_LOG, Value::Bool(on));
+    proofs_host::done(set, &SET);
+}
+
 /// The Owner writes a note at `place`: its id.
 pub fn create(vault: &mut Vault, kind: &str, title: &str, text: &str, place: Place) -> Id {
     let created: Created = vault.owner(verbs::CREATE, &a_note(kind, title, text), place);
+    created.note
+}
+
+/// The Owner writes the same note and locks it: its id.
+pub fn create_locked(vault: &mut Vault, kind: &str, title: &str, text: &str, place: Place) -> Id {
+    let args = locked(a_note(kind, title, text));
+    let created: Created = vault.owner(verbs::CREATE, &args, place);
     created.note
 }
 

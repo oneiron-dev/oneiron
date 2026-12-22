@@ -20,7 +20,11 @@ fn create(v: &mut Vault, by: LetIn, at: Place, kind: &str, text: &str) -> Id {
         tags: vec![],
         about: vec![],
         overrides: Overrides {
-            level: (kind == "research").then_some(Level::ExplicitOnly),
+            level: match kind {
+                "research" => Some(Level::ExplicitOnly),
+                "diary" => Some(Level::WriterOnly),
+                _ => None,
+            },
             ..Overrides::default()
         },
         source: Source::UserStated,

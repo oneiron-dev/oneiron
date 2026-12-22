@@ -60,14 +60,15 @@ const fn defaults(extraction: Extraction, level: Level, retention: Retention, ar
     KindDefaults { extraction, level, retention, archive_after_days }
 }
 
-/// The kinds that ship, by name. A brief is the first kind added (`notes.kind.register`).
+/// The kinds that ship, by name. A brief is the first kind added (`notes.kind.register`). None ships private: a note
+/// is its writer's alone only where its writer locks it, with [`NoteOverrides::level`] at [`Level::WriterOnly`].
 pub const SHIPPED_KINDS: [(&str, KindDefaults); 6] = [
-    ("scratchpad", defaults(Extraction::AfterSeal, Level::WriterOnly, Retention::SessionSealed, None)),
+    ("scratchpad", defaults(Extraction::AfterSeal, Level::Relationship, Retention::SessionSealed, None)),
     ("observation", defaults(Extraction::Allowed, Level::Relationship, Retention::Durable, None)),
     ("handoff", defaults(Extraction::AfterSeal, Level::Relationship, Retention::ArchiveAfterDays, Some(60))),
     ("research", defaults(Extraction::AfterSeal, Level::Vault, Retention::Durable, None)),
-    ("reflection", defaults(Extraction::AfterSeal, Level::WriterOnly, Retention::Durable, None)),
-    ("diary", defaults(Extraction::PrivateOnly, Level::WriterOnly, Retention::Durable, None)),
+    ("reflection", defaults(Extraction::AfterSeal, Level::Relationship, Retention::Durable, None)),
+    ("diary", defaults(Extraction::PrivateOnly, Level::Relationship, Retention::Durable, None)),
 ];
 
 /// A shipped kind's defaults.
@@ -207,6 +208,20 @@ mod tests {
         assert_eq!(shipped_kind_defaults("brief"), None);
         for (name, defaults) in SHIPPED_KINDS {
             assert_eq!(check_kind_registration("notes", name, &defaults), Ok(()), "a shipped kind as shipped registers");
+        }
+    }
+
+    #[test]
+    fn no_kind_ships_private_and_a_lock_is_the_writers_override_of_the_level_alone() {
+        for (name, shipped) in SHIPPED_KINDS {
+            assert_ne!(shipped.level, Level::WriterOnly, "{name} ships open");
+        }
+        let lock = NoteOverrides { level: Some(Level::WriterOnly), ..NoteOverrides::default() };
+        for name in ["scratchpad", "reflection", "diary"] {
+            let shipped = shipped_kind_defaults(name).unwrap();
+            assert_eq!(shipped.level, Level::Relationship, "{name}: read where its place is");
+            let locked = KindDefaults { level: Level::WriterOnly, ..shipped };
+            assert_eq!(note_defaults(shipped, &lock), locked, "{name}: a lock moves nothing else");
         }
     }
 

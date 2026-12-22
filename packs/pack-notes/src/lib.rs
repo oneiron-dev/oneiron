@@ -60,9 +60,9 @@ pub mod kinds {
     pub const RELAY_EVIDENCE: Name = Name::new("notes.relay.evidence");
     /// A note: an Entity of Memory's with a text document (in `memory.entity`), found by its words.
     pub const NOTE: Name = Name::new("notes.note");
-    /// A note put for its writer alone (its level in force at its birth is `writer_only`: a diary, a pad, a
-    /// reflection): the same Entity, of a kind whose rows only their holders read (`ReaderRule::Holders`). Memory names
-    /// the writer its holder at the birth, so the core's view keeps it from every other reader, in every pack.
+    /// A LOCKED note, put for its writer alone (its level in force at its birth is `writer_only`; no kind ships so):
+    /// the same Entity, of a kind whose rows only their holders read (`ReaderRule::Holders`). Memory names the writer
+    /// its holder at the birth, so the core's view keeps it from every other reader but the Owner, in every pack.
     pub const PRIVATE_NOTE: Name = Name::new("notes.private_note");
     /// A kind of note somebody registered: a row of the pack's own table, keyed by the kind's name and, for one that
     /// a project registered, that project (`body/project_kind.rs`). Its three defaults are Settings at this row.
@@ -72,8 +72,9 @@ pub mod kinds {
     /// A citation: `<the note's id>/cite/<the citation's id>`: an anchor in the note's document and the claims
     /// cited there. Read by the readers of its note; it goes with its note.
     pub const CITATION: Name = Name::new("notes.citation");
-    /// One recorded read: the Gate's own row of `notes.diary.read` (a private note, with its reason) and of
-    /// `notes.archived.view` (an archived note's words). Keyed by the act; it holds the note's id, no word of it.
+    /// One recorded read: the Gate's own row of `notes.locked_access.record` (a locked note opened by another than
+    /// its writer, where `notes.locked_access_log` is on) and of `notes.archived.view` (an archived note's words, so
+    /// that the review of the archive proposes no note still read). Keyed by the act; it holds the note's id, no word.
     pub const READ_RECORD: Name = Name::new("notes.read_record");
     /// The Dreamer's verdict on one note at one text: `<the note's id>/review`. It goes with its note.
     pub const REVIEW: Name = Name::new("notes.review");
@@ -98,6 +99,9 @@ pub mod verbs {
     /// the archive is not proposed for deletion.
     pub const ARCHIVED_VIEW: Name = Name::new("notes.archived.view");
     pub const DIARY_READ: Name = Name::new("notes.diary.read");
+    /// The record of one open of a locked note by another than its writer (`kinds::READ_RECORD`). This pack's own
+    /// body calls it where `notes.locked_access_log` is on; it answers no other caller.
+    pub const LOCKED_ACCESS_RECORD: Name = Name::new("notes.locked_access.record");
     pub const DIARY_READS: Name = Name::new("notes.diary.reads");
     pub const REVIEW_NEXT: Name = Name::new("notes.review.next");
     pub const REVIEW_RECORD: Name = Name::new("notes.review.record");
@@ -148,6 +152,10 @@ pub mod keys {
     pub const TOMBSTONE_REVIEW_EVERY: Name = Name::new("notes.tombstone.review.every");
     /// How many times its kind's archive time a note stays archived before it is proposed.
     pub const TOMBSTONE_PROPOSE_AFTER: Name = Name::new("notes.tombstone.propose_after");
+    /// Whether an open of a LOCKED note by another than its writer leaves a record, which the writer reads with
+    /// `notes.diary.reads`. Off as it ships. On for the vault, or at one note's row for that note alone. An open of a
+    /// note that is not locked, and a writer's of their own, leave none either way.
+    pub const LOCKED_ACCESS_LOG: Name = Name::new("notes.locked_access_log");
     /// The most bytes a note's text may have; unset: no cap.
     pub const NOTE_MAX_BYTES: Name = Name::new("notes.note.max_bytes");
     /// Show the charter once per context (`first`), every start (`each`) or by reference (`title`).
@@ -199,8 +207,6 @@ pub mod words {
     pub const TOO_SHORT: Name = Name::new("notes.too_short");
     /// The note is sealed: its head does not move.
     pub const SEALED: Name = Name::new("notes.sealed");
-    /// A read of a private note states no reason in one line.
-    pub const REASON_MISSING: Name = Name::new("notes.reason_missing");
     /// The text is longer than `notes.note.max_bytes` in force.
     pub const TOO_LONG: Name = Name::new("notes.too_long");
     /// No note with that id is shown at this place.
@@ -220,11 +226,10 @@ pub mod words {
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
-    pub const ALL: [Name; 14] = [
+    pub const ALL: [Name; 13] = [
         KIND_UNKNOWN,
         TOO_SHORT,
         SEALED,
-        REASON_MISSING,
         TOO_LONG,
         NO_SUCH_NOTE,
         REFUSED_BY_RULE,

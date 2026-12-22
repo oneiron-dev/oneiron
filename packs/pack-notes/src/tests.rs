@@ -3,18 +3,24 @@
 use crate::body::hooks::sealed_head;
 use crate::body::note::{EXTRACTIONS, LEVELS, Note, RETENTIONS, fields_of, hangs_on, hex_of_id, id_of_hex, of_word, word_of};
 use crate::body::pad::with_line_marked;
+use crate::body::reads::record_for_the_writer;
 use crate::brief_citation::edit_crosses_cited_span;
+use crate::forms::{DiaryReadArgs, NoteNamed, ReadRecord, ReviewNextArgs};
 use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention, check_kind_registration, check_person_registration};
 use crate::pad_lines::{PadMark, pad_lines};
 use crate::{declaration, kinds, leans_on};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::{PlaceKind, Value};
 use core_pack_api::document::{DocumentId, OpId};
 use core_pack_api::rows::memory::{EntityBody, EntityId};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey, Stamp, View};
-use core_pack_api::{ActInput, HookOutcome, HookPoint, Phase};
+use core_pack_api::{ActInput, HookOutcome, HookPoint, Phase, ReadLogged};
 use proptest::prelude::*;
+use serde::Deserialize as _;
+use serde::de::value::MapDeserializer;
 
 const TEST: Purpose = Purpose::new("notes.unit_test");
 
@@ -45,12 +51,75 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     // `notes.create` calls no model and no other pack: it declares no port its body may call, and the Gate lets a
     // body call no port its verb does not declare. The pack declares none at all, and offers none.
     assert!(d.verbs.iter().all(|verb| verb.ports.is_empty()), "no verb of the pack calls a port");
-    // The three reads the Gate records are the diary's, the archive's and the review's, into the pack's own table.
+    // The Gate records EVERY call of a verb it logs, so the reads that open notes are none of them: it logs the view of
+    // an archived note, and the one verb this pack's own body calls where the log of opens is on. Into the pack's own table.
     let logged: Vec<&Name> = d.verbs.iter().filter(|verb| verb.logged_in.is_some()).map(|verb| &verb.name).collect();
-    assert_eq!(logged, vec![&crate::verbs::ARCHIVED_VIEW, &crate::verbs::DIARY_READ, &crate::verbs::REVIEW_NEXT]);
+    assert_eq!(logged, vec![&crate::verbs::ARCHIVED_VIEW, &crate::verbs::LOCKED_ACCESS_RECORD]);
     assert!(d.verbs.iter().all(|verb| verb.logged_in.as_ref().is_none_or(|kind| kind == &kinds::READ_RECORD)));
     // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
+}
+
+/// The log of opens is off as it ships, off where its value cannot be read, and on by nothing but a set value.
+#[test]
+fn the_log_of_opens_of_locked_notes_ships_off_and_reads_as_off_where_its_value_cannot_be_read() {
+    let d = declaration();
+    let mut keys = d.keys.iter();
+    let key = keys.find(|key| key.name == crate::keys::LOCKED_ACCESS_LOG).expect("declared");
+    assert_eq!((&key.default, &key.strictest), (&Value::Bool(false), &Value::Bool(false)));
+    assert!(key.admits(PlaceKind::Vault) && key.admits(PlaceKind::Row));
+    assert_eq!(key.row_kinds, crate::body::note::ROW_KINDS);
+}
+
+/// A caller of `notes.diary.read` that names its fields leaves `reason` out: it reads as none stated.
+#[test]
+fn a_diary_read_with_its_reason_left_out_reads_as_one_that_states_none() {
+    let fields = [("note", id(10).to_hex())];
+    let named = MapDeserializer::<_, serde::de::value::Error>::new(fields.into_iter());
+    let read = DiaryReadArgs::deserialize(named).expect("the note alone is enough");
+    assert_eq!(read, DiaryReadArgs { note: id(10), reason: String::new() });
+}
+
+/// A row of `notes.read_record` as the Gate leaves it: `reader` called `verb` with `asked` at `at`.
+fn a_recorded_read<T: serde::Serialize>(verb: Name, reader: Id, at: u64, asked: &T) -> Row {
+    let asked = postcard::to_allocvec(asked).expect("plain data");
+    let (actor, at) = (Holder::person(reader), Moment(at));
+    let logged = ReadLogged { verb, actor, for_whom: actor, at, asked };
+    let body = core_pack_api::rows::form::encode(&logged).expect("a stored form");
+    a_row(kinds::READ_RECORD, body)
+}
+
+/// The rows a vault holds from before the record was a Setting's, when every `notes.diary.read` and every
+/// `notes.review.next` was recorded, still tell a writer who read her note; one with no reason is told like any other.
+#[test]
+fn a_writer_is_told_of_each_record_of_her_note_with_or_without_a_reason_and_of_the_rows_an_older_version_left() {
+    let (note, writer, reader) = (id(10), id(1), id(20));
+    let told = |row: &Row| record_for_the_writer(note, writer, Some(Moment(50)), row);
+    let record = |at, reason: &str| {
+        let (at, reason) = (Moment(at), reason.to_owned());
+        Some(ReadRecord { note, reader, at, reason })
+    };
+    let open = |note, reason: &str| DiaryReadArgs { note, reason: reason.into() };
+    for verb in [crate::verbs::LOCKED_ACCESS_RECORD, crate::verbs::DIARY_READ] {
+        for (stated, kept) in [("", ""), (" to see ", "to see")] {
+            let row = a_recorded_read(verb.clone(), reader, 60, &open(note, stated));
+            assert_eq!(told(&row), record(60, kept), "{verb}: {stated:?}");
+        }
+        let another = a_recorded_read(verb.clone(), reader, 60, &open(id(11), "to see"));
+        assert_eq!(told(&another), None, "{verb}: a record of another note");
+    }
+    // A review's row names no note: it is a read of this one by another, from the note's seal on.
+    let asked = ReviewNextArgs::default();
+    let review = |by, at| a_recorded_read(crate::verbs::REVIEW_NEXT, by, at, &asked);
+    assert_eq!(told(&review(reader, 50)), record(50, crate::verbs::REVIEW_NEXT.as_str()));
+    assert_eq!(told(&review(reader, 49)), None, "before the seal it was handed to nobody");
+    assert_eq!(told(&review(writer, 60)), None, "her own review");
+    let never_handed = record_for_the_writer(note, writer, None, &review(reader, 60));
+    assert_eq!(never_handed, None, "a note no review hands out");
+    // The archive's own row is the review of the archive's, and a row that does not read tells nothing.
+    let archived = a_recorded_read(crate::verbs::ARCHIVED_VIEW, reader, 60, &NoteNamed { note });
+    assert_eq!(told(&archived), None);
+    assert_eq!(told(&a_row(kinds::READ_RECORD, vec![0xff; 5])), None);
 }
 
 /// A view of one row, for the hook: the seal's row of one note, or nothing.
@@ -116,6 +185,22 @@ fn a_read_record_that_does_not_decode_counts_as_a_read_of_every_note_from_its_mo
     assert!(reads.read_since(id(10), Moment(3)) && reads.read_since(id(11), Moment(3)), "every note counts as read since an earlier archive");
     assert!(reads.read_since(id(10), Moment(7)), "the same millisecond counts");
     assert!(!reads.read_since(id(10), Moment(8)), "a record from before the archive is no read since it");
+}
+
+/// FIX 2419 with a review recorded, as every one was before the record was a Setting's: its row names no note, and a
+/// review reads live notes alone, so it is a read of no archived note. A recorded open is a read of the note it names.
+#[test]
+fn an_older_versions_row_of_a_review_is_no_read_of_an_archived_note_and_a_recorded_open_is_one_of_the_note_it_names() {
+    let mut reads = crate::body::reads::RecordedReads::default();
+    let review = ReviewNextArgs::default();
+    reads.count(&a_recorded_read(crate::verbs::REVIEW_NEXT, id(20), 60, &review));
+    assert!(!reads.read_since(id(10), Moment(0)), "a review");
+    for (verb, note) in [(crate::verbs::DIARY_READ, 10), (crate::verbs::LOCKED_ACCESS_RECORD, 11)] {
+        let open = DiaryReadArgs { note: id(note), reason: String::new() };
+        reads.count(&a_recorded_read(verb, id(20), 60, &open));
+        assert!(reads.read_since(id(note), Moment(60)) && !reads.read_since(id(note), Moment(61)));
+    }
+    assert!(!reads.read_since(id(12), Moment(0)), "a note no record names");
 }
 
 fn overrides() -> impl Strategy<Value = NoteOverrides> {

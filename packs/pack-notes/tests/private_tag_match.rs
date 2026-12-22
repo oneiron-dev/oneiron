@@ -7,6 +7,7 @@ use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::{CreateArgs, Created, FindArgs, NoteFound, Overrides};
+use pack_notes::note_kinds::Level;
 use pack_notes::{body, declaration, verbs};
 use proofs_host::{Build, LetIn, Vault};
 
@@ -21,7 +22,10 @@ fn write(vault: &mut Vault, who: &LetIn, kind: &str, title: &str, text: &str, ta
         text: text.into(),
         tags: tags.iter().map(|tag| (*tag).to_owned()).collect(),
         about: Vec::new(),
-        overrides: Overrides::default(),
+        overrides: Overrides {
+            level: (kind == "diary").then_some(Level::WriterOnly),
+            ..Overrides::default()
+        },
         source: Source::UserStated,
         written_from: Vec::new(),
         origin: None,

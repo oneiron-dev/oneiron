@@ -149,8 +149,8 @@ pub fn id_of_hex(hex: &str) -> Option<Id> {
 /// The two kinds of row a note is stored as.
 pub const ROW_KINDS: [Name; 2] = [kinds::NOTE, kinds::PRIVATE_NOTE];
 
-/// The kind of row a note is BORN as: one put for its writer alone is a row only its holders read, so the core
-/// keeps it from every other reader of its place, in this pack's reads and in every other.
+/// The kind of row a note is BORN as: a locked one, put for its writer alone, is a row only its holders read, so the
+/// core keeps it from every other reader of its place, in this pack's reads and in every other.
 pub fn row_kind(writer_only: bool) -> Name {
     if writer_only { kinds::PRIVATE_NOTE } else { kinds::NOTE }
 }
@@ -173,7 +173,7 @@ impl Act<'_> {
     }
 
     /// One note by its id, as this act's view gives it inside the call's place; a note out of reach is one that
-    /// is not there. A writer-only note is given to its writer alone.
+    /// is not there. A locked note is given to its writer alone.
     pub fn note(&self, id: Id) -> Result<Note, Refusal> {
         self.note_read_by(id, self.cx.actor.id)
     }
@@ -185,7 +185,7 @@ impl Act<'_> {
         self.cx.for_whom.id
     }
 
-    /// One note by its id, cut for `reader`: a writer-only note is given when `reader` wrote it, and to nobody else.
+    /// One note by its id, cut for `reader`: a locked note is given when `reader` wrote it, and to nobody else.
     pub fn note_read_by(&self, id: Id, reader: Id) -> Result<Note, Refusal> {
         let note = self.note_whoever_wrote_it(id)?;
         if self.writer_only(&note) && note.row.stamp.who != reader {
@@ -194,7 +194,7 @@ impl Act<'_> {
         Ok(note)
     }
 
-    /// The same, without the cut to the writer: for the read that states a reason, and the pack's own jobs.
+    /// The same, without the cut to the writer: for `notes.diary.read`, a review's verdict and a landing's own note.
     pub fn note_whoever_wrote_it(&self, id: Id) -> Result<Note, Refusal> {
         let key = note_key(id);
         self.memory().read_row(self.view, &key).and_then(|row| self.note_from(&key, row)).ok_or_else(no_such_note)
@@ -213,9 +213,23 @@ impl Act<'_> {
             .unwrap_or_else(crate::note_kinds::unregistered_kind_defaults)
     }
 
-    /// Whether a note is put for its writer alone: its level in force is `writer_only`.
+    /// The level in force of one note. A row born for its writer alone stays so: Memory holds it for that writer, and
+    /// no later change of a kind's level (a Setting's, or the one a kind ships with) opens what was written as private.
+    pub fn level_of(&self, note: &Note) -> Level {
+        if note.row.kind == kinds::PRIVATE_NOTE {
+            return Level::WriterOnly;
+        }
+        self.defaults_of(note).level
+    }
+
+    /// Whether a note is locked: put for its writer alone, its level in force `writer_only`.
     pub fn writer_only(&self, note: &Note) -> bool {
-        self.defaults_of(note).level == Level::WriterOnly
+        self.level_of(note) == Level::WriterOnly
+    }
+
+    /// Whether this act's caller opens a locked note of ANOTHER writer.
+    pub fn opens_anothers_lock(&self, note: &Note) -> bool {
+        note.row.stamp.who != self.cx.actor.id && self.writer_only(note)
     }
 
     pub fn sealed(&self, note: Id) -> bool {

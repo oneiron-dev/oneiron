@@ -10,6 +10,7 @@ use pack_notes::forms::{
     BriefView, CreateArgs, Created, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview,
     NoteFound, NoteNamed, NoteSeen, Overrides, ReviewNextArgs,
 };
+use pack_notes::note_kinds::Level;
 use pack_notes::{body, declaration, verbs, words};
 use proofs_host::{Build, LetIn, Vault};
 
@@ -209,7 +210,7 @@ fn a_read_returns_the_row_key_and_erasing_that_key_removes_that_note_and_leaves_
     assert_eq!(beta_still[0].note.key, row_key(beta));
 }
 
-/// A private diary and a note in another place stay out of list and find.
+/// A diary its writer locked and a note in another place stay out of list and find.
 /// The caller is given no key of either note.
 #[test]
 fn a_caller_with_no_sight_of_a_note_gets_no_key_of_it_from_list_or_find() {
@@ -222,12 +223,9 @@ fn a_caller_with_no_sight_of_a_note_gets_no_key_of_it_from_list_or_find() {
         home(),
     );
     let bea = vault.let_in("Bea", Some(home()));
-    let hidden: Created = vault.done_by(
-        Some(bea.key),
-        verbs::CREATE,
-        &note_args("diary", "Private", "a private diary line about frostsecret"),
-        home(),
-    );
+    let mut private = note_args("diary", "Private", "a private diary line about frostsecret");
+    private.overrides.level = Some(Level::WriterOnly);
+    let hidden: Created = vault.done_by(Some(bea.key), verbs::CREATE, &private, home());
     let away = create(
         &mut vault,
         "observation",

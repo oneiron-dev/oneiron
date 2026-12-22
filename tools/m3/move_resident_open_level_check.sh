@@ -16,8 +16,8 @@
 #   3 open     the Owner makes reader a member at newcomer's place: its notes.list there gives the memory note and the work
 #              text as newcomer's, and notes.brief.view gives it each one's text whole, byte for byte; so too the handover,
 #              the state and the charter;
-#   4 journal  the journal took its kind's level as well, a diary's writer_only: newcomer is given it by both reads, and
-#              reader, a member there, by neither;
+#   4 journal  the journal took its kind's level as well, a diary's relationship: no shipped kind locks a note, so reader,
+#              a member there, is given it by both reads as newcomer is;
 #   5 stands   both kinds stand at elder's place at writer_only, as a move before this row registered them: the move goes
 #              on, says so and leaves them, and what it carries is elder's alone; once the Owner sets notes.kind.level to
 #              vault at the two kinds' rows, what the next move carries is given to reader, a member there, whole.
@@ -126,12 +126,12 @@ given "3 open" reader newcomer "$PLACE_N" "$T/list.reader" "$C" "charter: CHARTE
 echo "3 open: green (a member at newcomer's place, reader lists there and reads whole, with its own key, the carried memory/research.md and work/spec.md, the handover, the state and the charter)"
 
 # ---- 4 journal
-J=$(note_of newcomer JOURNAL.md); level=$(level_of "$PLACE_N" diary)
-[ "$level" = writer_only ] || red "4 journal: the shipped kind diary is at level ${level:-unknown}, not writer_only"
+level=$(level_of "$PLACE_N" diary)
+[ "$level" = relationship ] || red "4 journal: the shipped kind diary is at level ${level:-unknown}, not relationship"
 list_as newcomer "$PLACE_N" "$T/list.newcomer"
 file_given "4 journal" newcomer newcomer "$PLACE_N" "$T/list.newcomer" JOURNAL.md
-not_given reader "$PLACE_N" "$T/list.reader" "$J" || red "4 journal: reader is given newcomer's journal, whose kind is its writer's alone: $(first "$T/view.err" "$T/view")"
-echo "4 journal: green (carried at its kind's own level, writer_only: newcomer lists it and reads it whole, reader is given it by neither read)"
+file_given "4 journal" reader newcomer "$PLACE_N" "$T/list.reader" JOURNAL.md
+echo "4 journal: green (carried at its kind's own level, relationship: newcomer and reader, a member there, each list it and read it whole)"
 
 # ---- 5 stands
 # opens <kind>: the Owner sets notes.kind.level to vault at the row of the kind registered at elder's place. The kind stood

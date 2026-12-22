@@ -1,4 +1,5 @@
-//! The scratchpad: one pad for each run, a note of the kind `scratchpad` that only its writer writes and reads.
+//! The scratchpad: one pad for each run, a note of the kind `scratchpad` that only its writer writes. Whoever reads
+//! its place reads it, as every note that is not locked.
 //! The mark stands in the line's head; the board shows the newest and the pinned lines whole and older ones as
 //! titles (NOTE-I2).
 // PORTED FROM crates/oneiron/src/context_board/scratchpad.rs (one pad for each run, FIX 9748; the lines' rules are `pad_lines`).
@@ -64,8 +65,8 @@ impl Act<'_> {
 
 /// `notes.pad.open`: the caller's own pad of one run, at the call's place. Opening it again answers the same pad.
 // CHOICE[NOTE-5] the run is the caller's word, from the input: the act's context carries no run or wake, so nothing
-// ties a pad to the caller's OWN wake (need NOTE-N11). Until then a pad is cut by its writer alone: the run only
-// names which of the writer's own pads, and gives no reach to another's.
+// ties a pad to the caller's OWN wake (need NOTE-N11). Until then a pad is written by its writer alone: the run only
+// names which of the writer's own pads, and lets nobody write in another's.
 pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
     let origin = pad_origin(act.cx.actor.id, &act.cx.place, args.run);
     // The origin names the pad under either kind of row (the pad's level in force may have moved since it was opened).
@@ -124,7 +125,7 @@ pub fn mark(act: &Act, args: PadMarkArgs) -> Result<Answer, Refusal> {
     act.put_pad(&note, run, marked)
 }
 
-/// `notes.pad.recall`: the lines of the caller's own pad that hold every word of the query, the newest first.
+/// `notes.pad.recall`: the lines of a pad the caller is given that hold every word of the query, the newest first.
 pub fn recall(act: &Act, args: PadRecallArgs) -> Result<Answer, Refusal> {
     let note = act.note(args.pad)?;
     if !note.is_pad() {

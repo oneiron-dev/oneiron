@@ -142,7 +142,7 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     let by_agent = act.writer().class == WriterClass::Agent;
     check_note_birth(by_agent, Some(&in_force), min_chars, &args.text).map_err(|_| Refusal::new(words::TOO_SHORT, format!("an agent's own note holds at least {min_chars} characters at its birth ({})", keys::AUTO_MIN_CHARS)))?;
     // A note of this pack named as a source is one this reader is given by this pack's own reads: another writer's
-    // private note is no source without the read that states a reason (FIX 9953). Every other source is Memory's to judge.
+    // locked note is no source (FIX 9953). Every other source is Memory's to judge.
     for source in args.written_from.iter().filter(|source| source.table == TABLE_ENTITY) {
         let is_a_note = act.memory().read_row(act.view, source).is_some_and(|row| ROW_KINDS.contains(&row.kind));
         if is_a_note && Id::from_stored(&source.key).is_none_or(|note| act.note(note).is_err()) {

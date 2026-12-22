@@ -1,7 +1,7 @@
 //! The compiled body of the notes pack. Every entry is called by the Gate with one context, a view of one moment
 //! and the input's frame, and answers with output bytes and a batch. The power was judged before the body runs:
 //! the body checks none. What a reader may see is the view's to decide; the body cuts to the call's place, and
-//! keeps a writer-only note (a diary, a pad, a reflection) from every reader but its writer.
+//! keeps a locked note (one put for its writer alone) from every reader but its writer.
 
 mod carry_fields;
 pub(crate) mod fills;
@@ -120,6 +120,7 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::BRIEF_VIEW => with_args!(reads::brief_view),
             n if n == &verbs::ARCHIVED_VIEW => with_args!(reads::archived_view),
             n if n == &verbs::DIARY_READ => with_args!(reads::diary_read),
+            n if n == &verbs::LOCKED_ACCESS_RECORD => with_args!(reads::locked_access_record),
             n if n == &verbs::DIARY_READS => with_args!(reads::diary_reads),
             n if n == &verbs::REVIEW_NEXT => with_args!(reads::review_next),
             n if n == &verbs::LIST => with_args!(reads::list),
