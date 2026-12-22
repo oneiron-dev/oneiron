@@ -51,7 +51,8 @@
 //! ([`host_node::hook::DOOR_SESSION`]: the turn opened in the seat's room, what was carried shown as at a session's
 //! first start), and gives the start's first [`START_SHOWN`] characters, after one line ([`DOOR_START`]) that says how
 //! many of how many: a long start's first characters are its head, the whole's length and its parts in order with the
-//! ONE call that reads each (row m3-start-cut-by-a-harness-still-whole). It gives them in `initialize`'s instructions and
+//! ONE call that reads each (row m3-start-cut-by-a-harness-still-whole); a Code Mode guide past them follows them whole
+//! (row code-mode-guide-fix-hold). It gives them in `initialize`'s instructions and
 //! once more in the first tool reply of the session, as a second text after the reply's own (whose first text is as
 //! before; the budget counts both), and in that reply's structured copy under [`START_FIELD`] beside the answer's own
 //! fields (row m3-sol-door-start-keeps-its-turn: prime-agent's REPL hands its agent the structured copy alone); no
@@ -84,7 +85,7 @@ mod projection;
 use host_door_client::{self as door, OwnKey};
 use host_node::forms::{Forms, WalkForms};
 use host_node::hook::{
-    AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, REPLY_VIEW_VAR, SESSION_VAR, START_MAP,
+    AS_VAR, DOOR_SESSION, MAP_TOOL, MCP_FULL_VAR, PLACE_VAR, REPLY_VIEW_VAR, SESSION_VAR, START_MAP,
 };
 use model_reply::{VIEW_FIELD, View};
 use serde::Deserialize;
@@ -1129,6 +1130,7 @@ impl Server {
             .arg(replies.door_session())
             .env(door::DOOR_VAR, &self.door)
             .env(REPLY_VIEW_VAR, replies.view.word())
+            .env(MCP_FULL_VAR, replies.full.to_string())
             .env_remove(SESSION_VAR);
         match self.local_folder() {
             Some(folder) => run.env(AS_VAR, folder),
@@ -1665,22 +1667,32 @@ fn ends_on_signal() {}
 
 /// The start as the door gives it (`start`, what `hook start` printed): one line that says how many of its characters
 /// follow, of how many, then they: in the instructions (`twice`) the first [`START_SHOWN`], or all of a start no
-/// longer; in a tool reply alone, all of it.
+/// longer, and the Code Mode guide whole ([`cut_start`]); in a tool reply alone, all of it.
 pub fn door_start_text(start: &str, twice: bool) -> String {
     let whole = start.chars().count();
     // THE NOTICE WHOLE (row hole-own-live-start-mark-is-not-closed): a start given in a tool reply alone is given whole
     // (a reply over the budget carries on what does not stand in its first part by reply_more, [`start_carried`]); the
     // instructions, which nothing reads on, hold its first START_SHOWN characters, and the first reply after them the same
-    let shown: String = if twice {
-        start.chars().take(START_SHOWN).collect()
+    let (first, guide) = if twice {
+        cut_start(start)
     } else {
-        start.to_string()
+        (start, None)
     };
+    let mut shown = first.to_string();
+    let mut then = "";
+    if let Some(guide) = guide {
+        if !shown.ends_with('\n') {
+            shown.push('\n');
+        }
+        shown += &guide;
+        then = ", then the Code Mode guide whole";
+    }
     let said = if whole <= START_SHOWN || !twice {
         format!("its {whole} characters, whole")
     } else {
         format!(
-            "its first {START_SHOWN} of {whole} characters, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call"
+            "its first {} of {whole} characters{then}, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call",
+            first.chars().count()
         )
     };
     let given = if twice {
@@ -1691,6 +1703,19 @@ pub fn door_start_text(start: &str, twice: bool) -> String {
     format!(
         "{DOOR_START} (no hook gave this session its start; the door gives it {given}): {said}:\n{shown}"
     )
+}
+
+/// THE GUIDE IS NEVER CUT (row code-mode-guide-fix-hold): the first [`START_SHOWN`] characters of a longer `start`, and
+/// the Code Mode guide to follow them when they do not hold it whole: behind a long charter, or behind the head of a
+/// start of many parts. A cut that falls inside the guide falls before it instead, so it stands there once.
+fn cut_start(start: &str) -> (&str, Option<String>) {
+    let cut = start.char_indices().nth(START_SHOWN);
+    let cut = cut.map_or(start.len(), |(at, _)| at);
+    let guide = host_node::code_mode_guide::lines().join("\n") + "\n";
+    match start.find(&guide) {
+        Some(at) if at + guide.len() > cut => (&start[..cut.min(at)], Some(guide)),
+        _ => (&start[..cut], None),
+    }
 }
 
 fn ordinary_tools() -> String {

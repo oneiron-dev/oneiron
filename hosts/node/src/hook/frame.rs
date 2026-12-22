@@ -156,8 +156,9 @@ impl Unit {
     }
     /// The Code Mode guide. It has no revision: a cursor keeps what the vault holds, and this is the host's own text.
     fn guide(lines: &[String]) -> Self {
-        let mut unit = Self::new("guide", "codemode", lines, code_mode_guide::READ.into());
+        let mut unit = Self::new("guide", "codemode", lines, String::new());
         unit.part.name = code_mode_guide::NAME.into();
+        unit.part.call = guide_call();
         unit
     }
     pub fn carried(mut self, named: String) -> Self {

@@ -442,6 +442,69 @@ fn example(text: &str) -> &str {
     code
 }
 
+/// The instructions hold the first 2,000 characters of a longer start, and the first reply the same once more. Behind a
+/// charter shown whole that cut falls inside the guide, or before it: no line of the guide is lost in either.
+#[test]
+fn a_long_charter_costs_the_start_at_the_door_no_line_of_the_guide() {
+    let _one = one_at_a_time();
+    let mut f = Fixture::new(true);
+    f.code_mode();
+    f.serve(|door| {
+        let whole =
+            json!({"key": "notes.start.charter", "place": "Vault", "value": {"Text": "first"}});
+        door.owner(HOME, "setting.set", whole);
+        for chars in [1_200, 2_100] {
+            let line = "Prune the quince before the medlar, and both before the frost.\n";
+            let charter = line.repeat(chars / line.len() + 1);
+            let tags = [hook::CHARTER_TAG];
+            door.note(HOME, "observation", "Charter", &charter, &tags);
+            let mut client = door.seat(HOME).mcp(&["--start-at-door"]);
+            let setup = client.setup();
+            let (_, start) = setup.split_once(host_mcp::DOOR_START).unwrap();
+            let shown_whole = format!(" ({} lines):\n", charter.lines().count());
+            assert!(start.contains(&shown_whole), "{start}");
+            // Inside the guide the first characters end where it begins, short of 2,000.
+            let before = start.contains("its first 2000 of ");
+            assert_eq!(before, chars > 2_000, "{start}");
+            assert_eq!(start.matches(&guide()).count(), 1, "{start}");
+
+            let reply = client.call("notes.list", json!({}));
+            let again = reply["content"][1]["text"].as_str().unwrap();
+            assert_eq!(again.matches(&guide()).count(), 1, "{again}");
+            assert!(setup.contains(again), "word for word: {again}");
+            assert_eq!(reply["structuredContent"][host_mcp::START_FIELD], again);
+        }
+    });
+}
+
+/// A Board budget of 900 bytes leaves a start no room for the guide. The start of a short server names its read; a full
+/// one has no `help` to read it by, so its instructions hold the guide and its start names no such read.
+#[test]
+fn a_full_door_gives_the_guide_in_its_setup_and_no_help_read_in_its_start() {
+    let _one = one_at_a_time();
+    let mut f = Fixture::new(true);
+    f.code_mode();
+    f.serve(|door| {
+        let bytes = json!({"key": "board.start.bytes", "place": "Vault", "value": {"Int": 900}});
+        door.owner(HOME, "setting.set", bytes);
+        let given = |flags: &[&str]| {
+            let setup = door.seat(HOME).mcp(flags).setup();
+            let (own, start) = setup.split_once(host_mcp::DOOR_START).unwrap();
+            assert!(start.contains("Orchard plan"), "{start}");
+            assert!(!start.contains(&guide()), "no room for it: {start}");
+            (own.to_owned(), start.to_owned())
+        };
+        let (_, start) = given(&["--start-at-door"]);
+        assert!(start.lines().any(|l| l == code_mode_guide::READ), "{start}");
+        let (own, start) = given(&["--full", "--start-at-door"]);
+        assert!(own.contains(&guide()), "{own}");
+        assert!(!start.contains(code_mode_guide::READ), "{start}");
+
+        let desk = door.seat(DESK).mcp(&["--full"]).setup();
+        assert!(!desk.contains(&guide()), "no program may run there: {desk}");
+    });
+}
+
 #[test]
 fn what_the_guide_says_is_so() {
     let _one = one_at_a_time();

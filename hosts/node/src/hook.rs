@@ -213,6 +213,9 @@ pub const HANDOFF_VAR: &str = "ONEIRON_TASK_HANDOFF";
 /// its name where a start first shows it (row start-names-vault-ids-once). With any other word, or none, a start is
 /// shown with full ids, as before.
 pub const REPLY_VIEW_VAR: &str = "ONEIRON_REPLY_VIEW";
+/// The variable by which an MCP server tells the start it runs itself whether it lists every verb (`--full`): `true`,
+/// and it has no tool `help` to read the Code Mode guide by.
+pub const MCP_FULL_VAR: &str = "ONEIRON_MCP_FULL";
 
 /// What a start shows of the earlier work on a task given to the person ([`HANDOFF_VAR`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -363,6 +366,16 @@ const START_MAP_KIND: &str = "research";
 const START_MAP_LEVEL: &str = "explicit_only";
 /// The map note's title.
 pub const START_MAP_TITLE: &str = "the whole map of your newest long start";
+
+/// How a start names the read of the Code Mode guide: not at all under a server with no `help` ([`MCP_FULL_VAR`]), whose
+/// instructions hold the guide.
+fn guide_call() -> String {
+    if std::env::var(MCP_FULL_VAR).as_deref() == Ok("true") {
+        String::new()
+    } else {
+        format!("{READ_AGAIN}{}", code_mode_guide::READ)
+    }
+}
 
 /// A part of a start that one call at the door reads again: the first line of its block as the start prints it, how many
 /// lines the block has, what it is and its call, as it is run.
@@ -5687,7 +5700,7 @@ impl Hook {
                     first: guide[0].clone(),
                     lines: guide.len(),
                     name: code_mode_guide::NAME.into(),
-                    call: format!("{READ_AGAIN}{}", code_mode_guide::READ),
+                    call: guide_call(),
                 });
                 lines.splice(0..0, guide);
             }

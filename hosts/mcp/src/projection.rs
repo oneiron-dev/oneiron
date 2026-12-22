@@ -43,9 +43,14 @@ impl<'a> Granted<'a> {
     }
 }
 
-/// Whether the short list holds [`HELP_TOOL`]: what it shows is what a program of `execute` may call.
+/// Whether the seat may run programs. Its instructions then hold the guide, in either list.
+fn may_run(seat: &Granted) -> bool {
+    seat.0.contains_key("codemode.execute")
+}
+
+/// Whether the list holds [`HELP_TOOL`]: the short one of a seat that may run programs.
 fn offers_help(seat: &Granted, full: bool) -> bool {
-    !full && seat.0.contains_key("codemode.execute")
+    !full && may_run(seat)
 }
 
 pub(super) fn target(tool: &str) -> Option<&'static str> {
@@ -502,13 +507,20 @@ impl Server {
     }
 
     /// The end of the instructions above and what `help` says when asked nothing, one text so that
-    /// the two cannot drift: the guide where the list holds `help`, then the seat's verbs.
+    /// the two cannot drift: the guide for a seat that may run programs, then the seat's verbs. The
+    /// guide names the tools of the short list, so the full list says after it what its own are.
     fn guided_view(&self, seat: &Granted, full: bool) -> String {
         let view = self.granted_view(seat);
-        if !offers_help(seat, full) {
+        if !may_run(seat) {
             return view;
         }
-        code_mode_guide::lines().join("\n") + "\n\n" + &view
+        let mut guide = code_mode_guide::lines().join("\n");
+        if full {
+            guide += "\nHere each verb is a tool of its own, and there is no `help`: run a program \
+                      with `codemode_execute`, its fields in `args` and each verb it calls in \
+                      `imports`. The tool list gives the fields of each verb.";
+        }
+        guide + "\n\n" + &view
     }
 
     /// The seat's verbs as it is shown them by default.
