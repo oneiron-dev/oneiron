@@ -132,6 +132,7 @@ const EXPECTED_LINKED: &[&str] = &[
     "wire_image_openrouter",
     "wire_image_comfyui",
     "keepsake",
+    "release",
 ];
 
 fn make() -> Machine {
