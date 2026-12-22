@@ -250,7 +250,9 @@ def _carry(call, new, kinds, view, sources, archived):
     """The note's copy, brought to what the note is now: its id, and the words it is to read.
 
     It is archived where its note is (`archived`), and taken back where its note is. A copy that somebody archived at
-    the new place, or took back there, since a run last did is left as they have it: its id is returned, and no words.
+    the new place, or took back there, since a run last had the two alike is left as they have it: its id is returned,
+    and no words. The last of the runs' turns says how they were alike, archived or not. So a run that finds them alike
+    the other way, for it was done by hand at both places, tells one turn more.
     """
     note, who = view["note"]["note"], view["note"]["writer"]
     known = archived and _told(call, new, who, note, view["text"])
@@ -262,19 +264,23 @@ def _carry(call, new, kinds, view, sources, archived):
         raise NotCarried(f"note {note}: its copy was born at the new place, and stands there no more")
     held = _read_live(call, new, who, copy)
     laid_by = held is None
-    if laid_by and archived:  # it is taken back only for words or a seal that it lacks
+    turns = list(_taken(call, "archive", copy, new, who))
+    left_archived = bool(turns) and _was(call, who, "notes.archive", new, {"note": copy}, turns[-1])
+    # It is taken back only for words or a seal that it lacks, or for the turn: an archived copy takes no act but a
+    # restore, so a run that found it archived by hand tells that by archiving it once more.
+    if laid_by and archived and left_archived:
         there = call(who, "notes.archived.view", new, {"note": copy})
         reads = there["text"] == view["text"] or (known and not _told(call, new, who, note, there["text"]))
         if reads and (there["carry"]["sealed"] or not view["carry"]["sealed"]):
             return copy, there["text"]
-    turns = list(_taken(call, "archive", copy, new, who)) if laid_by or archived else []
-    left_archived = bool(turns) and _was(call, who, "notes.archive", new, {"note": copy}, turns[-1])
     if laid_by != archived and laid_by != left_archived:
         return copy, None
     if laid_by:
         _turn(call, "notes.restore", new, who, copy, turns)
         _tell(call, new, who, note, view["text"])  # it takes them now
         held = call(who, "notes.brief.view", new, {"note": copy})
+    elif left_archived:  # and both were taken back by hand since
+        _turn(call, "notes.create", new, who, copy, turns, _telling(note, ""))
     words = _settle(call, new, view, held, archived, known)
     if archived:
         _turn(call, "notes.archive", new, who, copy, turns)
@@ -319,10 +325,10 @@ def _settle(call, new, view, held, archived, known):
     """Bring a copy that is not archived (`held`: as it reads) to the note's seal, and to the words returned.
 
     They are the note's, unless the copy has gone on at the new place: somebody wrote in it there after the note last
-    changed. When it was last edited does not tell that alone, for a run may write in it, late, what the note read
-    before, and be cut off: words that a run ever told as the note's (`_told`) are no work of the new place. No read
-    tells when an archived note was last edited: it has changed if its words were never told before (`known`), and what
-    another person wrote in its copy is left there all the same.
+    changed (to archive a note and to take it back is no edit of it). When it was last edited does not tell that alone,
+    for a run may write in it, late, what the note read before, and be cut off: words that a run ever told as the note's
+    (`_told`) are no work of the new place. No read tells when an archived note was last edited: it has changed if its
+    words were never told before (`known`), and what another person wrote in its copy is left there all the same.
     """
     note, there, wanted = view["note"], held["note"], view["text"]
     copy, own = there["note"], there["editor"] == note["writer"]
@@ -396,10 +402,11 @@ def _told(call, new, who, note, text):
     return any(_was(call, who, "notes.create", new, _telling(note, text), once) for once in names)
 
 
-def _turn(call, verb, new, who, copy, turns):
-    """Archive the copy or take it back, as the next of the runs' turns of it."""
+def _turn(call, verb, new, who, copy, turns, args=None):
+    """Archive the copy or take it back, as the next of the runs' turns of it. That it was found live is told by words
+    told as the note's (`args`): a live copy takes no restore, and that telling is done and writes nothing in it."""
     turns.append(_numbered("archive", copy, new, who, len(turns)))
-    call(who, verb, new, {"note": copy}, once=turns[-1])
+    call(who, verb, new, args or {"note": copy}, once=turns[-1])
 
 
 def _taken(call, step, of, new, who):

@@ -22,6 +22,11 @@
 # WORDS WRITTEN TOO LATE (the same row): a run is cut off when it has just written in a copy what the note, edited
 # meanwhile, no longer says: the next run writes the note's own words. What was written at the new place itself is left,
 # also by a run that goes round twice.
+# BY HAND AT BOTH PLACES (row rehome-notes-fix-hold-2): a note and its copy are both taken back, or both archived, and a
+# run finds them alike and leaves every copy as it is. What is done after that at one place alone counts from there: a
+# note edited and archived has its copy edited and archived (case A), a copy archived at the new place stays archived
+# (case B), and the same the other way round for two that were archived. A note archived and taken back, and not edited,
+# takes nothing from the work in its copy.
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/check_resident_notes.sh
 # With no M1_PROGRAM the program of this tree is built. One line "passed: ..." a part; the last line is "resident note
 # transfer green" (exit 0) or "resident note transfer red: <the first thing not expected>" (exit 1); 2 usage.
@@ -472,6 +477,72 @@ rewrite(RESIDENT, again[fresh], NEW, first)
 carry()
 need(stands(again[fresh]) == (CHANGED, False), f"a copy keeps an earlier text of its note: {stands(again[fresh])}")
 print("passed: a run that goes round twice leaves that work too, and a copy with its note's first words gets the last")
+
+# A note and its copy are both taken back by hand, or both archived. A run finds the two alike, and from then on what is
+# done at one of the two places alone counts.
+SEEDS, SOWN = "Forty seeds lie in the drawer.\n", "Thirty seeds lie in the drawer, ten are sown.\n"
+MAPS, DRAWN = "Three maps are in the chest.\n", "Three maps are in the chest, a fourth is drawn here.\n"
+TOOLS, ROPES, LAMPS = "Six tools hang on the wall.\n", "Two ropes lie on the beam.\n", "A lamp burns by the door.\n"
+seeds, tools, ropes, lamps, maps = (write(RESIDENT, title, text, place=SHED) for title, text in (
+    ("The seeds", SEEDS), ("The tools", TOOLS), ("The ropes", ROPES), ("The lamps", LAMPS), ("The maps", MAPS)))
+for note in (seeds, tools, maps):
+    turn("archive", note, SHED)
+again = carry(seeds, tools, maps)
+copies = {**again, **again.archived}
+now = [stands(copies[note]) for note in (seeds, tools, maps, ropes, lamps)]
+need(now == [(SEEDS, True), (TOOLS, True), (MAPS, True), (ROPES, False), (LAMPS, False)], f"carried copies read {now}")
+
+
+def at_both(verb, *notes):
+    for note in notes:
+        turn(verb, copies[note], NEW)
+        turn(verb, note, SHED)
+
+
+def watched(who, verb, place, args, *, once=None):
+    """The adapter that looks, at each archive a run tells of a copy that stood live, whether it stands so still."""
+    answer = call(who, verb, place, args, once=once)
+    if verb == "notes.archive" and args["note"] in stood:
+        need(not stands(args["note"])[1], "a run archived a live copy whose note is live, to tell how it stands")
+    return answer
+
+
+at_both("restore", seeds, tools)
+at_both("archive", ropes, lamps)
+turn("restore", copies[maps], NEW)
+rewrite(RESIDENT, copies[maps], NEW, DRAWN)
+turn("restore", maps, SHED)
+edited = view(RESIDENT, crates, SHED)["note"]["edited"]
+for verb in ("archive", "restore"):
+    turn(verb, crates, SHED)  # not edited, and its copy has gone on at the new place
+need(view(RESIDENT, crates, SHED)["note"]["edited"] == edited, "a note archived and taken back counts as edited")
+stood = standing(NEW)
+again = carry(ropes, lamps, told=watched)
+need({**again, **again.archived} == copies and set(again.archived) == {ropes, lamps}, "alike by hand: other copies")
+need(standing(NEW) == stood, "a run that found every note and its copy alike left a copy otherwise")
+need(stands(copies[maps]) == (DRAWN, False), f"a note taken back, not edited, has a copy {stands(copies[maps])}")
+
+rewrite(RESIDENT, seeds, SHED, SOWN)
+turn("archive", seeds, SHED)
+turn("archive", copies[tools], NEW)
+turn("restore", ropes, SHED)
+turn("restore", copies[lamps], NEW)
+for _ in range(2):
+    again = carry(seeds, lamps)
+    need({**again, **again.archived} == copies and set(again.archived) == {seeds, lamps}, "a later run: other copies")
+    for note, ends, what in (
+            (seeds, (SOWN, True), "case A: both taken back, then the note edited and archived"),
+            (tools, (TOOLS, True), "case B: both taken back, then the copy archived at the new place"),
+            (ropes, (ROPES, False), "both archived, then the note taken back"),
+            (lamps, (LAMPS, False), "both archived, then the copy taken back at the new place"),
+            (maps, (DRAWN, False), "both taken back, and the work of the new place"),
+            (crates, (HERE, False), "a note archived and taken back between two runs, and the work of the new place")):
+        need(stands(copies[note]) == ends, f"{what}: the copy is {stands(copies[note])}, not {ends}")
+at_both("archive", maps)
+cut(cut_after("notes.restore", 1), maps, seeds, lamps)  # it had taken the copy back, to archive it once more
+carry(maps, seeds, lamps)
+need(stands(copies[maps]) == (DRAWN, True), f"a run cut off at a copy archived by hand: it is {stands(copies[maps])}")
+print("passed: a note and its copy changed alike by hand count as alike, and what is done to one of them later stands")
 
 # The old place inside the new one: a relationship in a World, carried out to the World itself.
 INSIDE = {**WIDE, "relationship": {"One": RESIDENT}}
