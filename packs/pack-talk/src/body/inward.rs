@@ -74,12 +74,14 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
         return Ok(done(&RelayTurn { turn }, Batch::new()));
     }
     let args: RelayPressArgs = postcard::from_bytes(args).map_err(|_| denied())?;
-    let binding = relay::load_verified_binding(call, args.room, args.binding)?;
+    let bound = relay::load_verified_binding(call, args.room, args.binding)?;
+    let binding = &bound.binding;
     if binding.giver != owner || binding.grant != grant || binding.route != args.source.route {
         return Err(denied());
     }
-    let (stored, last_msg) = relay::eligible_choice_for_press(call, &binding, args.ask)?;
-    let chosen = stored
+    let open = relay::eligible_choice_for_press(call, &bound, args.ask)?;
+    let chosen = open
+        .stored
         .options
         .iter()
         .find(|opt| opt.id == args.option)
@@ -95,7 +97,7 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
             room: args.room,
             thread: None,
             head: carrier::room_head(call, args.room)?,
-            answers: Some(last_msg),
+            answers: Some(open.last_msg),
             addressed: vec![Addressed::Person(binding.lead)],
             once_for: None,
             continues: None,
@@ -138,7 +140,8 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
     let key = evidence_key(args.room, turn);
     let draft = Draft::in_form(key.clone(), kinds::RELAY_EVIDENCE, call.cx.place, &evidence)
         .map_err(|_| denied())?;
-    answer.batch = answer.batch.expect(key, Expected::Absent).put(draft);
+    let batch = answer.batch.and(open.as_read);
+    answer.batch = batch.expect(key, Expected::Absent).put(draft);
     answer.output = postcard::to_allocvec(&RelayTurn { turn }).map_err(|_| denied())?;
     Ok(answer)
 }

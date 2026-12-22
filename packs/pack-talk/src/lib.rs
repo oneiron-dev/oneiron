@@ -171,7 +171,8 @@ pub mod verbs {
     pub const WATCH_SAMPLE: Name = Name::new("talk.watch.sample");
     pub const RELAY_SAY: Name = Name::new("talk.relay.say");
     /// Direct proved Owner binds one expiring role-less Delegate Grant to a room, lead and route at the
-    /// room's exact place (`forms::RelayBindArgs` to `forms::RelayBound`).
+    /// room's exact place, and sets the highest band the phone may show through it
+    /// (`forms::RelayBindInput` to `forms::RelayBindOutput`).
     pub const RELAY_BIND: Name = Name::new("talk.relay.bind");
     /// Bound relay seat reads addressed mail from its bound lead to the Grant's Owner giver without
     /// consumption (`forms::RelayReadArgs` to `forms::RelayRead`), under a power of its own.

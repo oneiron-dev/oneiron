@@ -5528,7 +5528,7 @@ mod relay {
     use core_grant::judge::{is_owner, is_owner_grant};
     use core_grant::{Allowed, Giver, GrantState, HolderPerson, RoleTable, Verdict, judge_under};
     use core_people::{PersonId, PersonKind, ProofKind};
-    use core_rows::scope::{Moment, Place};
+    use core_rows::scope::{Moment, Place, level};
     use core_rows::store::{Batch, Expected, RowKey, View, Want};
     use core_scope::room::{RoomRoster, RoomState};
     use serde::{Deserialize, Serialize};
@@ -5548,6 +5548,7 @@ mod relay {
     const RELAY_DENIED_WHY: &str = "relay access denied";
     const PURPOSE_CONVERSATION: Purpose = Purpose::new("talk.conversation");
 
+    /// The arguments of a bind up to its ceiling, which [`ceiling_of`] reads.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct BindArgs {
         grant: Id,
@@ -5574,6 +5575,7 @@ mod relay {
         at_ids: Vec<Id>,
     }
 
+    /// A stored binding up to its ceiling, which [`ceiling_of`] reads.
     #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
     struct StoredBinding {
         binding: Id,
@@ -5588,6 +5590,7 @@ mod relay {
 
     struct BindChecked {
         args: BindArgs,
+        ceiling: u8,
         giver: PersonId,
         owner_grant: GrantId,
         room_key: RowKey,
@@ -5608,6 +5611,17 @@ mod relay {
 
     pub(super) fn denied() -> Refusal {
         Refusal::new(RELAY_DENIED, RELAY_DENIED_WHY)
+    }
+
+    /// The band a bind and a stored binding end with. One that ends before it is from before there was
+    /// one: Sensitive. Any other ending than one byte that is a core band is refused, never read
+    /// as that default.
+    fn ceiling_of(tail: &[u8]) -> Result<u8, Refusal> {
+        match tail {
+            [] => Ok(level::SENSITIVE),
+            [band] if *band <= level::RESTRICTED => Ok(*band),
+            _ => Err(denied()),
+        }
     }
 
     fn is_relay_verb(judged: &Judged) -> bool {
@@ -5770,9 +5784,10 @@ mod relay {
         {
             return Err(denied());
         }
-        let Ok((args, [])) = postcard::take_from_bytes::<BindArgs>(&judged.input.args) else {
+        let Ok((args, tail)) = postcard::take_from_bytes::<BindArgs>(&judged.input.args) else {
             return Err(denied());
         };
+        let ceiling = ceiling_of(tail)?;
         if args.route.trim().is_empty() {
             return Err(denied());
         }
@@ -5797,6 +5812,7 @@ mod relay {
         check_unique_live_binding(read, args.grant, &args.route)?;
         Ok(BindChecked {
             args,
+            ceiling,
             giver: proved.person,
             owner_grant,
             room_key,
@@ -5815,10 +5831,12 @@ mod relay {
         if draft.kind != TABLE_BINDING || draft.place != place {
             return Err(denied());
         }
-        let Ok((stored, [])) = postcard::take_from_bytes::<StoredBinding>(&draft.body) else {
+        // A row written now always holds its ceiling, the default too.
+        let Ok((stored, [band])) = postcard::take_from_bytes::<StoredBinding>(&draft.body) else {
             return Err(denied());
         };
-        let matches = stored.grant == checked.args.grant
+        let matches = *band == checked.ceiling
+            && stored.grant == checked.args.grant
             && stored.room == checked.args.room
             && stored.lead == checked.args.lead
             && stored.giver == checked.giver.0
@@ -5884,9 +5902,10 @@ mod relay {
         if row.kind != TABLE_BINDING || row.place != judged.input.place {
             return Err(denied());
         }
-        let Ok((binding, [])) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
+        let Ok((binding, tail)) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
             return Err(denied());
         };
+        ceiling_of(tail)?;
         if binding.binding != named
             || binding.room != room
             || event.as_ref().is_some_and(|e| e.route() != binding.route)
@@ -6146,7 +6165,8 @@ mod relay {
             if row.kind != TABLE_BINDING {
                 continue;
             }
-            let Ok((existing, [])) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
+            // Whatever a row ends with, it holds its Grant and its route.
+            let Ok((existing, _)) = postcard::take_from_bytes::<StoredBinding>(&row.body) else {
                 continue;
             };
             if !is_grant_still_live(read, existing.grant) {

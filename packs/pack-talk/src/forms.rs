@@ -821,7 +821,7 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
 /// its slice reader gives no size hint for a tuple with fewer bytes left than
 /// fields. For one field that is exactly zero bytes. Even one byte present must
 /// decode as a complete field, never a partial attribution.
-fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+pub(crate) fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de> + Default,
@@ -1438,7 +1438,8 @@ impl<'de> Deserialize<'de> for RelayTurnRead {
 }
 
 /// `talk.relay.bind`: binds one expiring role-less Delegate Grant to a room, lead and unique
-/// route at the room's exact place.
+/// route at the room's exact place. These bytes, as every caller from before the ceiling sends
+/// them, are a whole [`RelayBindInput`] that sets none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayBindArgs {
@@ -1448,10 +1449,88 @@ pub struct RelayBindArgs {
     pub route: String,
 }
 
-/// `talk.relay.bind`'s answer: the distinct binding id written for that Grant and route.
+/// `talk.relay.bind`'s answer: the distinct binding id written for that Grant and route. It is the
+/// start of every [`RelayBindOutput`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayBound {
     pub binding: Id,
+}
+
+/// `talk.relay.bind`'s arguments as the door and the body read them: [`RelayBindArgs`], then the
+/// ceiling the Owner sets on this binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayBindInput {
+    pub grant: Id,
+    pub room: Id,
+    pub lead: Id,
+    pub route: String,
+    /// The highest stored band the phone may show: Public 0, Private 1, Sensitive 2, Restricted 3.
+    /// Left out, the binding reads Sensitive. The form takes any byte and the verb refuses one that
+    /// is not a band, so a wrong band is never moved to a near one.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "band_tail")]
+    pub ceiling: Option<u8>,
+}
+
+/// `talk.relay.bind`'s answer as the door and the body write it: [`RelayBound`], then for a ceiling
+/// below Sensitive one line to the Owner who set it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RelayBindOutput {
+    pub binding: Id,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "read_tail"
+    )]
+    pub notice: Option<String>,
+}
+
+/// A band at the end of a frame, as its own byte with no mark before it. Only a frame that ends
+/// sooner leaves it out: no byte stands for "none", and in text neither does null.
+mod band_tail {
+    use serde::de::{Deserialize, Deserializer, Error, Unexpected, Visitor};
+    use serde::ser::Serializer;
+
+    #[derive(Default)]
+    struct Tail(Option<u8>);
+
+    impl<'de> Deserialize<'de> for Tail {
+        fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+            u8::deserialize(from).map(|band| Tail(Some(band)))
+        }
+    }
+
+    struct Given;
+
+    impl<'de> Visitor<'de> for Given {
+        type Value = Tail;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a band from 0 to 3, or no field")
+        }
+        fn visit_none<E: Error>(self) -> Result<Tail, E> {
+            Err(E::invalid_type(Unexpected::Other("null"), &self))
+        }
+        fn visit_some<D: Deserializer<'de>>(self, from: D) -> Result<Tail, D::Error> {
+            Tail::deserialize(from)
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u8>, D::Error> {
+        // Text asks for an option, so the door's schema lists the field as one a call may leave out.
+        let Tail(band) = if from.is_human_readable() {
+            from.deserialize_option(Given)?
+        } else {
+            super::read_tail(from)?
+        };
+        Ok(band)
+    }
+
+    pub(super) fn serialize<S: Serializer>(band: &Option<u8>, to: S) -> Result<S::Ok, S::Error> {
+        match band {
+            Some(band) => to.serialize_u8(*band),
+            None => to.serialize_unit(),
+        }
+    }
 }
 
 /// `talk.relay.read`: reads addressed mail for one bound relay seat without consumption.
@@ -1773,8 +1852,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<LastActivities>(names::LAST_ACTIVITIES);
     w.form::<Sample>(names::SAMPLE);
     w.form::<Sampled>(names::SAMPLED);
-    w.form::<RelayBindArgs>(names::RELAY_BIND_ARGS);
-    w.form::<RelayBound>(names::RELAY_BOUND);
+    w.form::<RelayBindInput>(names::RELAY_BIND_ARGS);
+    w.form::<RelayBindOutput>(names::RELAY_BOUND);
     w.form::<RelayReadArgs>(names::RELAY_READ_ARGS);
     w.form::<RelayRead>(names::RELAY_MAIL_PAGE);
     w.form::<ChoiceArgs>(names::CHOICE_ARGS);

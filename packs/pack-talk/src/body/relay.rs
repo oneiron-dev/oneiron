@@ -5,7 +5,9 @@
 //! consume or mutate rows and emit opaque, binding-scoped continuations and end-only marks.
 
 use super::{Call, choice, done, refuse};
-use crate::forms::{End, RelayBindArgs, RelayBound, RelayItem, RelayRead, RelayReadArgs, Turn};
+use crate::forms::{
+    End, RelayBindInput, RelayBindOutput, RelayItem, RelayRead, RelayReadArgs, Turn, read_tail,
+};
 use crate::kept_forms::{
     conversation_prefix, conversation_row_key, message_of, own_id, turn_of, turn_row_key,
 };
@@ -20,9 +22,51 @@ use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The one named band ceiling for relay mail export: Sensitive (2).
-/// Restricted (3), sealed, and holder-only rows are never exported.
-pub(crate) const RELAY_BAND_CEILING: u8 = level::SENSITIVE;
+/// The highest stored band one binding shows the phone. It is one of the core's four, so a sealed
+/// row is above every ceiling. The direct Owner sets it at the bind, and nothing after that can.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub(crate) struct Ceiling(u8);
+
+/// What the Owner is told of a ceiling below the band every addressed turn is stored at today.
+const LOW_CEILING_NOTICE: &str = "Below Sensitive the phone shows nothing today: \
+                                  addressed turns are stored at Sensitive or higher.";
+
+impl Ceiling {
+    /// The one check of a stored band against a binding, for a page and a press alike.
+    fn admits(self, stored: u8) -> bool {
+        stored <= self.0
+    }
+
+    fn notice(self) -> Option<String> {
+        (self.0 < level::SENSITIVE).then(|| LOW_CEILING_NOTICE.into())
+    }
+}
+
+/// The ceiling of a bind that names none, and of a row stored before there was one.
+impl Default for Ceiling {
+    fn default() -> Self {
+        Ceiling(level::SENSITIVE)
+    }
+}
+
+impl TryFrom<u8> for Ceiling {
+    type Error = &'static str;
+
+    fn try_from(band: u8) -> Result<Self, Self::Error> {
+        if band <= level::RESTRICTED {
+            Ok(Ceiling(band))
+        } else {
+            Err("not one of the core's four bands")
+        }
+    }
+}
+
+impl From<Ceiling> for u8 {
+    fn from(ceiling: Ceiling) -> u8 {
+        ceiling.0
+    }
+}
 
 /// Uniform refusal word for scope misses and unknown targets alike.
 pub(crate) const RELAY_DENIED: Name = crate::words::RELAY_DENIED;
@@ -64,8 +108,8 @@ impl Watermark {
     }
 }
 
-/// Stored binding row in `talk.relay.binding`.
-/// Layout is mirrored by the Gate's relay commit guard (`core-gate`).
+/// What a binding row holds before its ceiling: the whole row, when it was stored before there was
+/// one. Layout is mirrored by the Gate's relay commit guard (`core-gate`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RelayBinding {
     pub binding: Id,
@@ -78,21 +122,33 @@ pub(crate) struct RelayBinding {
     pub bound_watermark: Watermark,
 }
 
+/// Stored binding row in `talk.relay.binding`: the binding, then its ceiling as the last byte. A row
+/// that ends before that byte reads Sensitive; a row with any other ending is no binding, here and
+/// in the Gate's guard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct BindingRow {
+    pub(super) binding: RelayBinding,
+    #[serde(deserialize_with = "read_tail")]
+    ceiling: Ceiling,
+}
+
 #[derive(Clone, Copy)]
 struct RelayScope {
     place: Place,
     room: Id,
     lead: Id,
     giver: Id,
+    ceiling: Ceiling,
 }
 
-impl RelayBinding {
+impl BindingRow {
     fn scope(&self) -> RelayScope {
         RelayScope {
-            place: self.place,
-            room: self.room,
-            lead: self.lead,
-            giver: self.giver,
+            place: self.binding.place,
+            room: self.binding.room,
+            lead: self.binding.lead,
+            giver: self.binding.giver,
+            ceiling: self.ceiling,
         }
     }
 }
@@ -165,8 +221,12 @@ pub(crate) fn dispatch(call: &Call<'_>, name: &Name, input: &[u8]) -> Result<Ans
 
 /// `talk.relay.bind`: records one binding row under the room's conversation at its exact place.
 pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> {
-    let Ok((args, [])) = postcard::take_from_bytes::<RelayBindArgs>(raw_args) else {
+    let Ok((args, [])) = postcard::take_from_bytes::<RelayBindInput>(raw_args) else {
         return Err(denied());
+    };
+    let ceiling = match args.ceiling {
+        Some(band) => Ceiling::try_from(band).map_err(|_| denied())?,
+        None => Ceiling::default(),
     };
     let giver = verify_bind_caller(call, &args)?;
     let scope = RelayScope {
@@ -174,6 +234,7 @@ pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
         room: args.room,
         lead: args.lead,
         giver,
+        ceiling,
     };
     let bound_watermark = bind_watermark(call, &scope);
     let binding_id = Id::of(
@@ -186,15 +247,18 @@ pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
             args.route.as_bytes(),
         ],
     );
-    let stored = RelayBinding {
-        binding: binding_id,
-        grant: args.grant,
-        place: call.cx.place,
-        room: args.room,
-        lead: args.lead,
-        giver,
-        route: args.route,
-        bound_watermark,
+    let stored = BindingRow {
+        binding: RelayBinding {
+            binding: binding_id,
+            grant: args.grant,
+            place: call.cx.place,
+            room: args.room,
+            lead: args.lead,
+            giver,
+            route: args.route,
+            bound_watermark,
+        },
+        ceiling,
     };
     let key = binding_key(args.room, binding_id);
     let body = postcard::to_allocvec(&stored).map_err(|_| denied())?;
@@ -202,14 +266,15 @@ pub(crate) fn bind(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
         .expect(key.clone(), Expected::Absent)
         .put(Draft::new(key, kinds::RELAY_BINDING, call.cx.place, body));
     Ok(done(
-        &RelayBound {
+        &RelayBindOutput {
             binding: binding_id,
+            notice: ceiling.notice(),
         },
         batch,
     ))
 }
 
-fn verify_bind_caller(call: &Call<'_>, args: &RelayBindArgs) -> Result<Id, Refusal> {
+fn verify_bind_caller(call: &Call<'_>, args: &RelayBindInput) -> Result<Id, Refusal> {
     if call.core.called_by_a_body()
         || call.core.carry_session().is_some()
         || call.cx.for_whom != call.cx.actor
@@ -267,12 +332,13 @@ pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
     let Ok((args, [])) = postcard::take_from_bytes::<RelayReadArgs>(raw_args) else {
         return Err(denied());
     };
-    let binding = load_verified_binding(call, args.room, args.binding)?;
+    let bound = load_verified_binding(call, args.room, args.binding)?;
+    let binding = &bound.binding;
     let rows_limit = call
         .body
         .page_rows(call.cx, args.rows, &keys::READ_ROOM_PAGE_MAX)
         .map_err(|_| denied())?;
-    let (mark_tok, page_tok) = decode_tokens(&args, &binding)?;
+    let (mark_tok, page_tok) = decode_tokens(&args, binding)?;
     if super::carrier::wake_is_paused(call) {
         return Ok(done(
             &RelayRead {
@@ -286,9 +352,9 @@ pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
     }
     let snapshot = scan_room_mail(call, binding.room);
     let (text_floor, high_water, cursor, eligible) =
-        resolve_page_items(call, &binding, &snapshot, mark_tok, page_tok);
+        resolve_page_items(call, &bound, &snapshot, mark_tok, page_tok);
     let page = build_page(
-        &binding,
+        binding,
         eligible,
         &text_floor,
         &high_water,
@@ -302,7 +368,7 @@ pub(super) fn load_verified_binding(
     call: &Call<'_>,
     room: Id,
     binding_id: Id,
-) -> Result<RelayBinding, Refusal> {
+) -> Result<BindingRow, Refusal> {
     if call.core.called_by_a_body()
         || call.core.carry_session().is_some()
         || call.cx.for_whom != call.cx.actor
@@ -326,9 +392,10 @@ pub(super) fn load_verified_binding(
     if row.kind != kinds::RELAY_BINDING || row.place != call.cx.place {
         return Err(denied());
     }
-    let Ok((binding, [])) = postcard::take_from_bytes::<RelayBinding>(&row.body) else {
+    let Ok((bound, [])) = postcard::take_from_bytes::<BindingRow>(&row.body) else {
         return Err(denied());
     };
+    let binding = &bound.binding;
     if binding.binding != binding_id
         || binding.room != room
         || binding.place != call.cx.place
@@ -345,7 +412,7 @@ pub(super) fn load_verified_binding(
     {
         return Err(denied());
     }
-    Ok(binding)
+    Ok(bound)
 }
 
 fn decode_tokens(
@@ -444,7 +511,7 @@ fn scan_room_mail(call: &Call<'_>, room: Id) -> RoomSnapshot {
 
 fn resolve_page_items(
     call: &Call<'_>,
-    binding: &RelayBinding,
+    bound: &BindingRow,
     snapshot: &RoomSnapshot,
     mark_tok: Option<MarkPayload>,
     page_tok: Option<PagePayload>,
@@ -456,7 +523,7 @@ fn resolve_page_items(
 ) {
     if let Some(p) = page_tok {
         let eligible =
-            select_eligible_items(call, binding, snapshot, &p.text_floor, Some(&p.high_water));
+            select_eligible_items(call, bound, snapshot, &p.text_floor, Some(&p.high_water));
         return (
             p.text_floor,
             p.high_water,
@@ -466,9 +533,10 @@ fn resolve_page_items(
     }
     let text_floor = mark_tok
         .map(|m| m.watermark)
-        .unwrap_or_else(|| binding.bound_watermark.clone());
-    let eligible = select_eligible_items(call, binding, snapshot, &text_floor, None);
-    let high_water = watermark_from_eligible(&eligible, &text_floor, &binding.bound_watermark);
+        .unwrap_or_else(|| bound.binding.bound_watermark.clone());
+    let eligible = select_eligible_items(call, bound, snapshot, &text_floor, None);
+    let high_water =
+        watermark_from_eligible(&eligible, &text_floor, &bound.binding.bound_watermark);
     (text_floor, high_water, None, eligible)
 }
 
@@ -522,7 +590,7 @@ fn messages_fully_visible(call: &Call<'_>, scope: &RelayScope, entry: &TurnEntry
     let mut seen_orders = BTreeSet::new();
     let mut max_order = 0u32;
     for m in &entry.msgs {
-        if m.place != scope.place || m.has_readers || m.level > RELAY_BAND_CEILING {
+        if m.place != scope.place || m.has_readers || !scope.ceiling.admits(m.level) {
             return false;
         }
         seen_orders.insert(m.order);
@@ -551,7 +619,7 @@ fn eligible_turn_text(
         || t.asks_again.is_some()
         || t.mark.is_some()
         || entry.has_readers
-        || entry.level > RELAY_BAND_CEILING
+        || !scope.ceiling.admits(entry.level)
         || effective_end(entry) != End::Complete
         || !messages_fully_visible(call, scope, entry)
     {
@@ -562,17 +630,27 @@ fn eligible_turn_text(
     Some((text, is_linked_reply))
 }
 
+/// An open choice as a press read it. `as_read` pins the rows it was judged by: a press lands only
+/// where each of them still stands at its commit.
+pub(super) struct OpenChoice {
+    pub(super) stored: choice::StoredChoice,
+    pub(super) last_msg: Id,
+    pub(super) as_read: Batch,
+}
+
 /// Verifies that `ask_turn` is a visible, in-band choice card from `binding.lead` to
 /// `binding.giver` in `binding.room` (matching `talk.relay.read` visibility and band rules),
-/// and has not yet been settled. Ineligible, restricted, sealed, foreign, or non-card targets
+/// and has not yet been settled. Ineligible, above-ceiling, sealed, foreign, or non-card targets
 /// return `relay.denied` without disclosing details; an already-settled eligible choice returns
 /// `relay.closed`.
 pub(super) fn eligible_choice_for_press(
     call: &Call<'_>,
-    binding: &RelayBinding,
+    bound: &BindingRow,
     ask_turn: Id,
-) -> Result<(choice::StoredChoice, Id), Refusal> {
-    let Some(trow) = call.view.get(&turn_row_key(binding.room, ask_turn)) else {
+) -> Result<OpenChoice, Refusal> {
+    let binding = &bound.binding;
+    let turn_key = turn_row_key(binding.room, ask_turn);
+    let Some(trow) = call.view.get(&turn_key) else {
         return Err(denied());
     };
     let Some((turn, _, turn_level)) = turn_of(&trow) else {
@@ -580,6 +658,7 @@ pub(super) fn eligible_choice_for_press(
     };
     let mut prefix = conversation_prefix(binding.room);
     prefix.extend_from_slice(&ask_turn.to_stored());
+    let mut as_read = Batch::new().expect(turn_key, Expected::Version(trow.version()));
     let mut msgs = Vec::new();
     for (mkey, mrow) in call.view.scan(&TABLE_MESSAGE, &prefix) {
         let (Some(mid), Some((msg, text, msg_level))) = (own_id(&mkey), message_of(&mrow)) else {
@@ -588,6 +667,8 @@ pub(super) fn eligible_choice_for_press(
         if msg.turn != ask_turn {
             continue;
         }
+        let version = Expected::Version(mrow.version());
+        as_read = as_read.expect(RowKey::new(TABLE_MESSAGE, mkey), version);
         msgs.push(MsgEntry {
             order: msg.order,
             id: mid,
@@ -608,13 +689,14 @@ pub(super) fn eligible_choice_for_press(
         has_readers: trow.readers.is_some(),
         msgs,
     };
-    let Some((_, is_linked_reply)) = eligible_turn_text(call, &binding.scope(), &entry) else {
+    let Some((_, is_linked_reply)) = eligible_turn_text(call, &bound.scope(), &entry) else {
         return Err(denied());
     };
     if is_linked_reply {
         return Err(denied());
     }
-    let Some(choice_row) = call.view.get(&choice::choice_key(binding.room, ask_turn)) else {
+    let card_key = choice::choice_key(binding.room, ask_turn);
+    let Some(choice_row) = call.view.get(&card_key) else {
         return Err(denied());
     };
     if choice_row.place != binding.place || choice_row.readers.is_some() {
@@ -637,17 +719,22 @@ pub(super) fn eligible_choice_for_press(
         ));
     }
     let last_msg = entry.msgs.last().ok_or_else(denied)?.id;
-    Ok((stored, last_msg))
+    Ok(OpenChoice {
+        stored,
+        last_msg,
+        as_read: as_read.expect(card_key, Expected::Version(choice_row.version())),
+    })
 }
 
 fn classify_turn(
     call: &Call<'_>,
-    binding: &RelayBinding,
+    bound: &BindingRow,
     entry: &TurnEntry,
     answered: &BTreeSet<Id>,
     text_floor: &Watermark,
 ) -> Option<RelayItem> {
-    let (text, is_linked_reply) = eligible_turn_text(call, &binding.scope(), entry)?;
+    let binding = &bound.binding;
+    let (text, is_linked_reply) = eligible_turn_text(call, &bound.scope(), entry)?;
     if is_linked_reply {
         if !binding
             .bound_watermark
@@ -698,7 +785,7 @@ fn classify_turn(
 
 fn select_eligible_items(
     call: &Call<'_>,
-    binding: &RelayBinding,
+    bound: &BindingRow,
     snapshot: &RoomSnapshot,
     text_floor: &Watermark,
     high_water: Option<&Watermark>,
@@ -710,7 +797,7 @@ fn select_eligible_items(
         {
             continue;
         }
-        if let Some(item) = classify_turn(call, binding, entry, &snapshot.answered, text_floor) {
+        if let Some(item) = classify_turn(call, bound, entry, &snapshot.answered, text_floor) {
             items.push((entry.turn.at, entry.id, item));
         }
     }
