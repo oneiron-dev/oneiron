@@ -10,7 +10,7 @@ use laboratory::{Notes, Who, id, key, locked, note};
 use pack_notes::forms::*;
 use pack_notes::{declaration, verbs};
 
-const PIN: &str = "0.8.0 1b63415f72f6525151f70ce24f5f8980e05564c2644ddf4210a489ae8cb1dcc2";
+const PIN: &str = "0.9.0 0cbf7474e04cd14ba68da8ec888ce4ff209932f13a0e3c0f46ee9e7ee4cc532e";
 
 /// The notes the caller is shown by the list and by a search, each under its own key.
 fn seen(notes: &mut Notes, who: Who, words: &str) -> Vec<Id> {
