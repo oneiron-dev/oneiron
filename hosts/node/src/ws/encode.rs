@@ -203,8 +203,8 @@ mod tests {
             let at_level = zstd::bulk::compress(&original, level).unwrap();
             assert_eq!(at_level == compressed, level == 3, "level {level}");
         }
-        // The peer decodes it, and this end still advertises no decoder of its own.
-        assert!(decoders().is_empty());
+        // The peer decodes it, and this end advertises the same codec for what it reads itself.
+        assert_eq!(decoders(), ["zstd"]);
     }
 
     #[test]

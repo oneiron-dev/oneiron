@@ -1,8 +1,10 @@
 //! What the peer sends: envelopes, and among them the calls. A ping is answered here, beside them.
 
 use super::write::socket_error;
-use super::{Frame, Wire, invalid};
+use super::{Frame, Wire, closed, invalid};
 use std::io::{self, Read, Write};
+use tungstenite::protocol::CloseFrame;
+use tungstenite::protocol::frame::coding::CloseCode;
 use tungstenite::{Error, Message};
 
 /// The kind of a call, as `host_door_client::ws` sends it.
@@ -26,8 +28,18 @@ impl<S: Read + Write> Wire<S> {
         Ok(None)
     }
 
-    /// The next envelope, or `None` once the peer closed the connection.
+    /// The next envelope, or `None` once the peer closed the connection. Whatever else the peer
+    /// sends is `InvalidData` and closes the connection: nothing behind it is read.
     pub(super) fn next_frame(&mut self) -> io::Result<Option<Frame>> {
+        let socket = &self.tx.socket;
+        // Closed by this end: tungstenite would still read what the peer sent before it knew.
+        if socket.can_read() && !socket.can_write() {
+            return Err(closed());
+        }
+        self.read_frame().map_err(|error| self.refuse(error))
+    }
+
+    fn read_frame(&mut self) -> io::Result<Option<Frame>> {
         let mut closed_by_peer = false;
         loop {
             match self.tx.socket.read() {
@@ -48,6 +60,20 @@ impl<S: Read + Write> Wire<S> {
                 Err(error) => return Err(socket_error(error)),
             }
         }
+    }
+
+    /// Closes the connection with a protocol error (1002) when `error` is the peer's fault, that
+    /// is `InvalidData`, and gives `error` back.
+    fn refuse(&mut self, error: io::Error) -> io::Error {
+        if error.kind() == io::ErrorKind::InvalidData {
+            let close = CloseFrame {
+                code: CloseCode::Protocol,
+                reason: "".into(),
+            };
+            // Sent and flushed. A peer already gone cannot be told, and `error` stands as it is.
+            let _ = self.tx.socket.send(Message::Close(Some(close)));
+        }
+        error
     }
 }
 

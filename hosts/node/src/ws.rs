@@ -4,9 +4,8 @@
 //! are upstream. An envelope ([`Frame`]) is one MessagePack map of `type`, `id`, `seq`, an optional
 //! `last` and a binary `payload`, the fields `host_door_client::ws` writes and reads. The kind is
 //! carried as the text it is and the payload as opaque bytes: the wire names no verb and maps no
-//! Unix method name, what a kind means is the table's. Every envelope goes plain: linking a codec
-//! is not advertising one ([`decoders`]), and the decoders a peer advertised ([`Wire::peer`]) are
-//! no leave to use one.
+//! Unix method name, what a kind means is the table's. An envelope crosses plain, or in a codec
+//! that both ends advertised ([`decoders`], [`Wire::peer`]).
 
 mod encode;
 mod input;
@@ -39,8 +38,8 @@ pub struct Frame {
 pub struct Limits {
     /// The most bytes one received envelope may hold decoded; a larger one is refused unparsed.
     pub decoded: usize,
-    /// The payload size from which an agreed codec would wrap an envelope. No codec can be agreed
-    /// yet, so every envelope goes plain whatever its size.
+    /// The size of a whole plain envelope from which an agreed codec wraps it to be sent, when the
+    /// wrapper is smaller.
     pub threshold: usize,
     /// The most payload bytes one part of an answer carries ([`Wire::pump`]).
     pub chunk: NonZeroUsize,
@@ -70,7 +69,8 @@ impl<S: Read + Write> Wire<S> {
     }
 
     /// The next envelope of any kind. Pings and pongs are answered and passed over; a text message
-    /// or a malformed envelope is `InvalidData`, a closed connection `UnexpectedEof`.
+    /// or a malformed envelope is `InvalidData` and closes the connection with a protocol error
+    /// (1002), a closed connection is `UnexpectedEof`.
     pub fn receive(&mut self) -> io::Result<Frame> {
         self.next_frame()?.ok_or_else(closed)
     }
@@ -82,7 +82,7 @@ impl<S: Read + Write> Wire<S> {
     }
 }
 
-/// The payload codecs this end reads, for an upstream hello to advertise: none.
+/// The payload codecs this end reads, for an upstream hello to advertise: zstd.
 pub fn decoders() -> &'static [&'static str] {
     receive::decoders()
 }
@@ -219,7 +219,8 @@ mod tests {
     #[test]
     fn a_long_envelope_goes_as_zstd_to_a_peer_that_reads_it() {
         let (mut client, mut wire) = pair(1 << 16, 64, &["zstd"]);
-        assert!(decoders().is_empty() && wire.peer() == ["zstd"]);
+        assert_eq!(decoders(), ["zstd"]);
+        assert_eq!(wire.peer(), ["zstd"]);
         let below = frame("rpc.chunk", 7, 0, None, &[0; 512]);
         wire.send(&below).unwrap();
         assert_eq!(returned(&mut client), below);
