@@ -46,6 +46,11 @@ use core_pack_api::base::register::Name;
 
 pub use declaration::{VERSION, declaration};
 
+/// Walks every wire form owned by `pack-local-inference`.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
+
 /// The pack's name.
 pub const PACK: Name = Name::new("local");
 

@@ -70,11 +70,19 @@ fn every_name_is_the_packs_own_and_every_key_is_normal() {
     assert_eq!(d.words.error_words.len(), crate::words::ALL.len());
 }
 
-/// The Grant the pack asks for itself holds its fetch job and nothing else: serve and describe are a caller's.
+/// The Grant the pack asks for itself holds its fetch job and its two `model.slot` fill entries
+/// (the Gate's `judge_fill_power` judges every fill entry against the filler pack's own Grant).
 #[test]
-fn the_packs_own_grant_holds_the_fetch_job_only() {
+fn the_packs_own_grant_holds_the_fetch_job_and_slot_entries() {
     let powers: Vec<_> = declaration().grant_asked.powers.into_iter().collect();
-    assert_eq!(powers, vec![crate::jobs::FETCH]);
+    assert_eq!(
+        powers,
+        vec![
+            crate::verbs::SLOT_DESCRIBE,
+            crate::verbs::SLOT_SERVE,
+            crate::jobs::FETCH,
+        ]
+    );
 }
 
 /// A member reads status only: want and drop are the Owner's until an act names the machine it runs on (GITB-N2).

@@ -104,6 +104,20 @@ pub fn machine_settings(settings: &SettingsInForce) -> MachineSettings {
     }
 }
 
+/// Optional idle unload timeout read from Settings.
+/// Default (`local.idle_stop` unset or false): `None`, so loaded models stay alive.
+pub fn idle_unload_timeout(settings: &SettingsInForce) -> Option<std::time::Duration> {
+    if !bool_or(settings, &keys::IDLE_STOP, false) {
+        return None;
+    }
+    let secs = int_or(
+        settings,
+        &keys::SESSION_PARK_IDLE_AFTER_SECS,
+        ParkSettings::default().idle_after_secs,
+    );
+    (secs > 0).then(|| std::time::Duration::from_secs(secs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +160,25 @@ mod tests {
             // `local.update` is stored and read by no code of the pack: no change hook of the season is declared.
             assert!(moved || key.name == keys::UPDATE, "{} is read by no reader", key.name);
         }
+    }
+
+    #[test]
+    fn idle_unload_timeout_is_none_by_default_and_honors_settings_when_enabled() {
+        assert_eq!(idle_unload_timeout(&SettingsInForce::new()), None);
+        assert_eq!(idle_unload_timeout(&declared_defaults()), None);
+        let mut enabled = declared_defaults();
+        enabled.insert(keys::IDLE_STOP, Value::Bool(true));
+        assert_eq!(
+            idle_unload_timeout(&enabled),
+            Some(std::time::Duration::from_secs(300))
+        );
+        enabled.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(12));
+        assert_eq!(
+            idle_unload_timeout(&enabled),
+            Some(std::time::Duration::from_secs(12))
+        );
+        enabled.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(0));
+        assert_eq!(idle_unload_timeout(&enabled), None);
     }
 
     proptest! {

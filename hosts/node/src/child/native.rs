@@ -1223,6 +1223,30 @@ impl NativeChildLease {
         Err(Refusal::new(FENCE_NOT_PROVED, "unsupported platform"))
     }
 
+    /// Reports whether the supervised child process and channel are still alive and unrevoked.
+    pub fn is_alive(&self) -> bool {
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
+        {
+            self.ended.is_none()
+                && self
+                    .stream
+                    .as_ref()
+                    .is_some_and(|stream| !linux::stream_closed(stream.as_raw_fd()))
+                && !self.running.is_revoked()
+                && self.running.still_alive()
+        }
+        #[cfg(not(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        )))]
+        {
+            false
+        }
+    }
+
     /// Host process ID of the supervised child (process-group leader / watcher).
     pub fn process_id(&self) -> u32 {
         #[cfg(all(

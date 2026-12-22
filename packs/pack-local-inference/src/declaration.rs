@@ -54,8 +54,13 @@ pub fn declaration() -> Declaration {
     // A member reads status. Want and drop are the Owner's: the brief gives a member a machine they hold, and no act
     // names its machine yet (NEEDS[GITB-N2]).
     d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: vec![verbs::STATUS] }];
-    // The pack's own Grant holds its job only: serve and describe are answered for a caller, never for the pack.
-    d.grant_asked = GrantAsked { powers: [jobs::FETCH].into_iter().collect() };
+    // The pack's own Grant holds its fetch job and its two `model.slot` fill entries
+    // (judged on the filler pack's Grant by the Gate's `judge_fill_power`, CHOICE[G1-grant]).
+    d.grant_asked = GrantAsked {
+        powers: [jobs::FETCH, verbs::SLOT_DESCRIBE, verbs::SLOT_SERVE]
+            .into_iter()
+            .collect(),
+    };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests.shapes = vec![RequestShape { host: WEIGHTS_SOURCE_HOST.into(), method: "GET".into(), path: WEIGHTS_FILE_PATH.into(), class: RequestClass::Read }];
     d

@@ -478,6 +478,7 @@ impl Program {
         let mut peers = Vec::new();
         let mut seats = None;
         let mut local_scope_file: Option<&str> = None;
+        let mut local_models = crate::local_models::config_from_env();
         let mut hidden = Vec::new();
         let (mut reach, mut deadline, mut largest_answer) = (Vec::new(), DEADLINE, LARGEST_ANSWER);
         let mut code_fence = true;
@@ -494,6 +495,7 @@ impl Program {
                     }
                     local_scope_file = Some(file);
                 }
+
                 ("--code-fence", "none") => code_fence = false,
                 ("--hide", folder) => hidden.push(folder.to_string()),
                 ("--reach", named) => {
@@ -533,10 +535,18 @@ impl Program {
                     path.peer(machine, at);
                     peers.push(machine);
                 }
-                _ => return self.usage(),
+                (flag, val) => {
+                    match crate::local_models::apply_cli_flag(&mut local_models, flag, val) {
+                        Some(Ok(())) => {}
+                        Some(Err(why)) => return bad(&why),
+                        None => return self.usage(),
+                    }
+                }
             }
         }
         let mut opening = self.opening(data, keys);
+        let _local_models_ready =
+            crate::local_models::install_on_opening(&mut opening, &local_models);
         if let Some(file) = local_scope_file {
             let text = match std::fs::read_to_string(file) {
                 Ok(text) => text,

@@ -326,3 +326,15 @@ pub mod slot {
         pub serve_keeps_no_answer: bool,
     }
 }
+
+/// Walk every form owned by `pack-local-inference` (leaving `model.form.*` to `pack-model-routing`).
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<()>(names::NOTHING);
+    w.form::<ModelPin>(names::PIN);
+    w.form::<WantAsked>(names::WANT_ASKED);
+    w.form::<WeightsNamed>(names::WEIGHTS_NAMED);
+    w.form::<WeightsStatus>(names::WEIGHTS_STATUS);
+    w.form::<Vec<u8>>(names::CORE_FRAME);
+    w.form::<core_pack_api::RequestFrame>(names::REQUEST_FRAME);
+    w.form::<core_pack_api::FarAnswer>(names::FAR_ANSWER);
+}

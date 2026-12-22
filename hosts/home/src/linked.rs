@@ -348,7 +348,11 @@ fn rest_of_the_tree() -> Linked {
             pack_linkedin::body(),
             no_forms,
         )
-        .declaration(pack_local_inference::declaration())
+        .pack(
+            pack_local_inference::declaration(),
+            host_node::local_models::LocalInferenceBody::unavailable(),
+            pack_local_inference::forms,
+        )
         .pack(pack_mail::declaration(), pack_mail::body(), no_forms)
         .pack(
             pack_maker_feedback::declaration(),

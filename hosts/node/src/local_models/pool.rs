@@ -1,0 +1,821 @@
+//! Portable persistent supervised worker pool for local inference runtimes.
+//!
+//! Keeps one supervised worker per active model (`BlobHash`), reuses loaded workers across calls
+//! with zero extra process starts, transparently restarts crashed workers, honors an optional
+//! idle-unload timeout Setting (`None` = stay loaded), and preserves `host.child_revoked` safety.
+//!
+//! Contains zero platform-specific code: OS confinement stays strictly inside `child/native`.
+
+use super::release::{ModelLookupError, VerifiedRuntime};
+use crate::child::native::{
+    INPUT_ENCODING_TEXT_JSON, NativeChildLease, NativeLaunchSpec, NativePins, NativeSupervisor,
+};
+use crate::child::{CHILD_REVOKED, ChildBudget};
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_rows::store::BlobHash;
+use pack_local_inference::exl3_frame::{
+    IncomingFrame, OutgoingFrame, SCHEMA_VERSION, TEXT_JSON, decode_payload, refusal_code,
+    text_input_region,
+};
+use pack_local_inference::launch_identity::neon;
+use pack_local_inference::organ_entry::{TextFinish, TextGenerateAsk, TextGenerateOutcome};
+use pack_local_inference::runtime_probe::{Readiness, judge_text, qualification_frame};
+use serde_json::{Map, Value as JsonValue, json};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+const LOCAL_MODEL_BUDGET_SETTING: Name = Name::new("local.on");
+const SHUTDOWN_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_PROBE_EVENTS: usize = 64;
+
+/// Portable framed channel to one supervised native worker process.
+pub trait WorkerChannel: Send {
+    fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal>;
+    fn send_frame_with_region(
+        &mut self,
+        payload: &[u8],
+        region_bytes: &[u8],
+    ) -> Result<(), Refusal>;
+    fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal>;
+    fn is_alive(&self) -> bool;
+    fn process_id(&self) -> u32;
+    fn guest_id(&self) -> Option<u32>;
+    fn reap(self: Box<Self>) -> Result<(), Refusal>;
+}
+
+/// Portable launcher producing confined [`WorkerChannel`] leases and enforcing grant revocation.
+pub trait WorkerLauncher: Send + Sync {
+    fn serve(
+        &self,
+        spec: &NativeLaunchSpec,
+        pins: &NativePins,
+        model_bytes: &[u8],
+    ) -> Result<Box<dyn WorkerChannel>, Refusal>;
+    fn revoke(&self, grant: &Id) -> usize;
+}
+
+impl WorkerChannel for NativeChildLease {
+    fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
+        NativeChildLease::send_frame(self, payload)
+    }
+
+    fn send_frame_with_region(
+        &mut self,
+        payload: &[u8],
+        region_bytes: &[u8],
+    ) -> Result<(), Refusal> {
+        NativeChildLease::send_frame_with_region(self, payload, region_bytes)
+    }
+
+    fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
+        NativeChildLease::recv_frame(self, timeout)
+    }
+
+    fn is_alive(&self) -> bool {
+        NativeChildLease::is_alive(self)
+    }
+
+    fn process_id(&self) -> u32 {
+        NativeChildLease::process_id(self)
+    }
+
+    fn guest_id(&self) -> Option<u32> {
+        NativeChildLease::guest_id(self)
+    }
+
+    fn reap(self: Box<Self>) -> Result<(), Refusal> {
+        let status = (*self).reap()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(Refusal::new(
+                crate::child::CHILD_ENDED,
+                format!("worker exited with status {status}"),
+            ))
+        }
+    }
+}
+
+impl WorkerLauncher for NativeSupervisor {
+    fn serve(
+        &self,
+        spec: &NativeLaunchSpec,
+        pins: &NativePins,
+        model_bytes: &[u8],
+    ) -> Result<Box<dyn WorkerChannel>, Refusal> {
+        let lease = NativeSupervisor::serve(self, spec, pins, model_bytes)?;
+        Ok(Box::new(lease))
+    }
+
+    fn revoke(&self, grant: &Id) -> usize {
+        NativeSupervisor::revoke(self, grant)
+    }
+}
+
+/// Runtime parameters for the persistent worker pool.
+#[derive(Clone, Debug)]
+pub struct PoolSettings {
+    pub pages: u32,
+    pub step_timeout: Duration,
+    pub memory_bytes: u64,
+    pub run_root: Option<PathBuf>,
+    /// Idle unload timeout from Setting; `None` = never evict idle workers.
+    pub idle_unload_timeout: Option<Duration>,
+}
+
+impl Default for PoolSettings {
+    fn default() -> Self {
+        Self {
+            pages: 2,
+            step_timeout: Duration::from_secs(60),
+            memory_bytes: 4 << 30,
+            run_root: None,
+            idle_unload_timeout: None,
+        }
+    }
+}
+
+/// Observable worker pool counters for host diagnostics and tests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PoolStats {
+    pub spawns: u64,
+    pub active_workers: usize,
+    pub worker_pids: BTreeMap<BlobHash, (u32, Option<u32>)>,
+}
+
+/// Failure modes returned by [`LocalModelPool::generate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GenerateError {
+    /// Grant was revoked (`host.child_revoked`); never retried.
+    Revoked(Refusal),
+    /// Worker cleanly refused the request itself (worker stays alive).
+    RequestRefused(String),
+    /// Model file could not be loaded or failed digest verification.
+    ModelLoad(ModelLookupError),
+    /// Worker could not be started, qualified, or recovered.
+    NotReady(String),
+}
+
+type ModelBytesLoader = Box<dyn FnMut() -> Result<Vec<u8>, ModelLookupError> + Send>;
+
+enum PoolCommand {
+    Generate {
+        model_hash: BlobHash,
+        loader: ModelBytesLoader,
+        ask: TextGenerateAsk,
+        reply: mpsc::Sender<Result<TextGenerateOutcome, GenerateError>>,
+    },
+    SetIdleTimeout {
+        timeout: Option<Duration>,
+        reply: mpsc::Sender<()>,
+    },
+    Evict {
+        model_hash: BlobHash,
+        reply: mpsc::Sender<bool>,
+    },
+    Stats {
+        reply: mpsc::Sender<PoolStats>,
+    },
+    Shutdown,
+}
+
+struct ActiveWorker {
+    channel: Box<dyn WorkerChannel>,
+    epoch: String,
+    model_pin: String,
+    worker_json: JsonValue,
+    next_request_id: u64,
+    next_buffer_id: u64,
+    last_used: Instant,
+}
+
+enum WorkerCallError {
+    Revoked(Refusal),
+    RequestRefused(String),
+    Died(String),
+}
+
+/// Persistent supervised pool of local inference workers.
+///
+/// All worker spawns run on one dedicated long-lived supervisor thread so parent-death signals
+/// stay bound to the pool lifetime rather than transient door/caller threads.
+pub struct LocalModelPool {
+    launcher: Arc<dyn WorkerLauncher>,
+    grant: Id,
+    tx: Option<mpsc::Sender<PoolCommand>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl LocalModelPool {
+    /// Creates a persistent pool backed by [`NativeSupervisor`] for a verified runtime release.
+    pub fn native(release: VerifiedRuntime, settings: PoolSettings) -> Self {
+        let supervisor = Arc::new(NativeSupervisor::new(vec![release.build.clone()]));
+        let grant = fresh_grant();
+        Self::with_launcher(supervisor, release, grant, settings)
+    }
+
+    /// Creates a persistent pool backed by any portable [`WorkerLauncher`].
+    pub fn with_launcher(
+        launcher: Arc<dyn WorkerLauncher>,
+        release: VerifiedRuntime,
+        grant: Id,
+        settings: PoolSettings,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let worker_launcher = Arc::clone(&launcher);
+        let thread = thread::Builder::new()
+            .name("host-node-local-models".into())
+            .spawn(move || supervisor_loop(rx, worker_launcher, release, grant, settings))
+            .expect("spawn local-models supervisor thread");
+        Self {
+            launcher,
+            grant,
+            tx: Some(tx),
+            thread: Some(thread),
+        }
+    }
+
+    /// Runs one text-generation draw on the persistent worker for `model_hash`, spawning and
+    /// qualifying it lazily on first use and transparently restarting once if a reused worker died.
+    pub fn generate(
+        &self,
+        model_hash: BlobHash,
+        loader: ModelBytesLoader,
+        ask: TextGenerateAsk,
+    ) -> Result<TextGenerateOutcome, GenerateError> {
+        let Some(tx) = &self.tx else {
+            return Err(GenerateError::NotReady("worker pool is shut down".into()));
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(PoolCommand::Generate {
+            model_hash,
+            loader,
+            ask,
+            reply: reply_tx,
+        })
+        .map_err(|_| GenerateError::NotReady("worker pool thread stopped".into()))?;
+        reply_rx
+            .recv()
+            .map_err(|_| GenerateError::NotReady("worker pool dropped reply".into()))?
+    }
+
+    /// Updates the Setting-driven idle unload timeout (`None` = models stay loaded).
+    pub fn set_idle_unload_timeout(&self, timeout: Option<Duration>) {
+        if let Some(tx) = &self.tx {
+            let (reply_tx, reply_rx) = mpsc::channel();
+            if tx
+                .send(PoolCommand::SetIdleTimeout {
+                    timeout,
+                    reply: reply_tx,
+                })
+                .is_ok()
+            {
+                let _ = reply_rx.recv();
+            }
+        }
+    }
+
+    /// Evicts and cleanly shuts down the worker for `model_hash` if loaded.
+    pub fn evict_model(&self, model_hash: BlobHash) -> bool {
+        let Some(tx) = &self.tx else {
+            return false;
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(PoolCommand::Evict {
+                model_hash,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        reply_rx.recv().unwrap_or(false)
+    }
+
+    /// Returns current spawn count and live worker PIDs.
+    pub fn stats(&self) -> PoolStats {
+        let Some(tx) = &self.tx else {
+            return PoolStats::default();
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx.send(PoolCommand::Stats { reply: reply_tx }).is_err() {
+            return PoolStats::default();
+        }
+        reply_rx.recv().unwrap_or_default()
+    }
+
+    /// Immediately revokes this pool's grant across all live and future workers without blocking
+    /// behind the supervisor thread's command queue.
+    pub fn revoke(&self) -> usize {
+        self.launcher.revoke(&self.grant)
+    }
+}
+
+impl Drop for LocalModelPool {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(PoolCommand::Shutdown);
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn fresh_grant() -> Id {
+    let mut salt = [0u8; 16];
+    let _ = getrandom::getrandom(&mut salt);
+    Id::of(Purpose::new("host.local_models.grant"), &[&salt])
+}
+
+struct PoolState {
+    launcher: Arc<dyn WorkerLauncher>,
+    release: VerifiedRuntime,
+    grant: Id,
+    settings: PoolSettings,
+    workers: BTreeMap<BlobHash, ActiveWorker>,
+    spawns: u64,
+}
+
+impl PoolState {
+    fn launch_spec(&self) -> NativeLaunchSpec {
+        NativeLaunchSpec {
+            build: self.release.build.hash,
+            grant: self.grant,
+            budget: ChildBudget {
+                step: self.settings.step_timeout,
+                answer_bytes: 16 << 20,
+                frame_bytes: 16 << 20,
+                memory_bytes: self.settings.memory_bytes,
+                processes: 32,
+                descriptors: 128,
+                setting: LOCAL_MODEL_BUDGET_SETTING,
+            },
+            pages: self.settings.pages,
+            input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
+            run_root: self.settings.run_root.clone(),
+        }
+    }
+
+    fn sweep_idle(&mut self) {
+        let Some(timeout) = self.settings.idle_unload_timeout else {
+            return;
+        };
+        let expired: Vec<BlobHash> = self
+            .workers
+            .iter()
+            .filter(|(_, worker)| worker.last_used.elapsed() >= timeout)
+            .map(|(hash, _)| *hash)
+            .collect();
+        for hash in expired {
+            if let Some(worker) = self.workers.remove(&hash) {
+                shutdown_worker(worker);
+            }
+        }
+    }
+
+    fn spawn_worker(
+        &mut self,
+        model_hash: BlobHash,
+        loader: &mut ModelBytesLoader,
+    ) -> Result<ActiveWorker, GenerateError> {
+        let model_bytes = loader().map_err(GenerateError::ModelLoad)?;
+        let pins = self.release.pins_for_model(model_hash);
+        let spec = self.launch_spec();
+        let worker = spawn_and_qualify(
+            self.launcher.as_ref(),
+            &spec,
+            &pins,
+            &model_bytes,
+            self.settings.step_timeout,
+        )?;
+        self.spawns = self.spawns.saturating_add(1);
+        Ok(worker)
+    }
+
+    fn handle_generate(
+        &mut self,
+        model_hash: BlobHash,
+        mut loader: ModelBytesLoader,
+        ask: TextGenerateAsk,
+    ) -> Result<TextGenerateOutcome, GenerateError> {
+        self.sweep_idle();
+        if let Some(existing) = self.workers.get(&model_hash)
+            && !existing.channel.is_alive()
+        {
+            self.workers.remove(&model_hash);
+        }
+
+        let reused = self.workers.contains_key(&model_hash);
+        if !reused {
+            let worker = self.spawn_worker(model_hash, &mut loader)?;
+            self.workers.insert(model_hash, worker);
+        }
+
+        let attempt = {
+            let worker = self
+                .workers
+                .get_mut(&model_hash)
+                .expect("worker just verified or spawned");
+            run_generate(worker, &ask, self.settings.step_timeout)
+        };
+
+        match attempt {
+            Ok(outcome) => Ok(outcome),
+            Err(WorkerCallError::Revoked(refusal)) => {
+                self.workers.remove(&model_hash);
+                Err(GenerateError::Revoked(refusal))
+            }
+            Err(WorkerCallError::RequestRefused(code)) => Err(GenerateError::RequestRefused(code)),
+            Err(WorkerCallError::Died(why)) => {
+                self.workers.remove(&model_hash);
+                if !reused {
+                    return Err(GenerateError::NotReady(why));
+                }
+                let mut fresh = self.spawn_worker(model_hash, &mut loader)?;
+                match run_generate(&mut fresh, &ask, self.settings.step_timeout) {
+                    Ok(outcome) => {
+                        self.workers.insert(model_hash, fresh);
+                        Ok(outcome)
+                    }
+                    Err(WorkerCallError::Revoked(refusal)) => Err(GenerateError::Revoked(refusal)),
+                    Err(WorkerCallError::RequestRefused(code)) => {
+                        self.workers.insert(model_hash, fresh);
+                        Err(GenerateError::RequestRefused(code))
+                    }
+                    Err(WorkerCallError::Died(why2)) => Err(GenerateError::NotReady(why2)),
+                }
+            }
+        }
+    }
+
+    fn stats(&self) -> PoolStats {
+        let worker_pids = self
+            .workers
+            .iter()
+            .filter(|(_, w)| w.channel.is_alive())
+            .map(|(hash, w)| (*hash, (w.channel.process_id(), w.channel.guest_id())))
+            .collect::<BTreeMap<_, _>>();
+        PoolStats {
+            spawns: self.spawns,
+            active_workers: worker_pids.len(),
+            worker_pids,
+        }
+    }
+
+    fn shutdown_all(&mut self) {
+        let workers = std::mem::take(&mut self.workers);
+        for (_, worker) in workers {
+            shutdown_worker(worker);
+        }
+    }
+}
+
+fn supervisor_loop(
+    rx: mpsc::Receiver<PoolCommand>,
+    launcher: Arc<dyn WorkerLauncher>,
+    release: VerifiedRuntime,
+    grant: Id,
+    settings: PoolSettings,
+) {
+    let mut state = PoolState {
+        launcher,
+        release,
+        grant,
+        settings,
+        workers: BTreeMap::new(),
+        spawns: 0,
+    };
+
+    loop {
+        let next = match state.settings.idle_unload_timeout {
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            Some(timeout) => {
+                let slice = timeout
+                    .min(Duration::from_millis(250))
+                    .max(Duration::from_millis(10));
+                rx.recv_timeout(slice)
+            }
+        };
+        match next {
+            Ok(PoolCommand::Generate {
+                model_hash,
+                loader,
+                ask,
+                reply,
+            }) => {
+                let result = state.handle_generate(model_hash, loader, ask);
+                let _ = reply.send(result);
+            }
+            Ok(PoolCommand::SetIdleTimeout { timeout, reply }) => {
+                state.settings.idle_unload_timeout = timeout;
+                state.sweep_idle();
+                let _ = reply.send(());
+            }
+            Ok(PoolCommand::Evict { model_hash, reply }) => {
+                let evicted = match state.workers.remove(&model_hash) {
+                    Some(worker) => {
+                        shutdown_worker(worker);
+                        true
+                    }
+                    None => false,
+                };
+                let _ = reply.send(evicted);
+            }
+            Ok(PoolCommand::Stats { reply }) => {
+                state.sweep_idle();
+                let _ = reply.send(state.stats());
+            }
+            Ok(PoolCommand::Shutdown) | Err(RecvTimeoutError::Disconnected) => {
+                state.shutdown_all();
+                return;
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                state.sweep_idle();
+            }
+        }
+    }
+}
+
+fn map_start_refusal(refusal: Refusal) -> GenerateError {
+    if refusal.word == CHILD_REVOKED {
+        GenerateError::Revoked(refusal)
+    } else {
+        GenerateError::NotReady(refusal.why)
+    }
+}
+
+fn map_io_refusal(refusal: Refusal) -> WorkerCallError {
+    if refusal.word == CHILD_REVOKED {
+        WorkerCallError::Revoked(refusal)
+    } else {
+        WorkerCallError::Died(refusal.why)
+    }
+}
+
+fn spawn_and_qualify(
+    launcher: &dyn WorkerLauncher,
+    spec: &NativeLaunchSpec,
+    pins: &NativePins,
+    model_bytes: &[u8],
+    timeout: Duration,
+) -> Result<ActiveWorker, GenerateError> {
+    let pins_json = serde_json::to_value(pins)
+        .map_err(|err| GenerateError::NotReady(format!("encode pins: {err}")))?;
+    let mut channel = launcher
+        .serve(spec, pins, model_bytes)
+        .map_err(map_start_refusal)?;
+
+    let hello_req = OutgoingFrame {
+        v: SCHEMA_VERSION,
+        op: "hello",
+        request_id: 1,
+        epoch: None,
+        body: json!({}),
+    };
+    let hello_payload = serde_json::to_vec(&hello_req)
+        .map_err(|err| GenerateError::NotReady(format!("encode hello: {err}")))?;
+    channel
+        .send_frame(&hello_payload)
+        .map_err(map_start_refusal)?;
+    let hello_raw = channel.recv_frame(timeout).map_err(map_start_refusal)?;
+    let hello = decode_payload(&hello_raw)
+        .ok_or_else(|| GenerateError::NotReady("worker hello is not codec v1".into()))?;
+    let epoch = hello
+        .epoch
+        .clone()
+        .filter(|e| !e.is_empty())
+        .ok_or_else(|| GenerateError::NotReady("worker hello missing epoch".into()))?;
+    if hello.op != "hello" || hello.request_id != 1 {
+        return Err(GenerateError::NotReady(
+            "unexpected worker frame during hello handshake".into(),
+        ));
+    }
+    if !neon::hello_agrees(&hello.body, Some(&epoch), &pins_json, true) {
+        return Err(GenerateError::NotReady(
+            "worker hello identity disagreed with verified launch pins".into(),
+        ));
+    }
+
+    let (probe_frame, probe_region) = qualification_frame(&hello.body, Some(TEXT_JSON), 2, 1)
+        .ok_or_else(|| {
+            GenerateError::NotReady("cannot build text_json qualification probe".into())
+        })?;
+    let probe_payload = serde_json::to_vec(&probe_frame)
+        .map_err(|err| GenerateError::NotReady(format!("encode qualification probe: {err}")))?;
+    channel
+        .send_frame_with_region(&probe_payload, &probe_region)
+        .map_err(map_start_refusal)?;
+
+    let final_frame = recv_final_frame(channel.as_mut(), 2, &epoch, MAX_PROBE_EVENTS, timeout)
+        .map_err(|err| match err {
+            WorkerCallError::Revoked(refusal) => GenerateError::Revoked(refusal),
+            WorkerCallError::RequestRefused(code) => {
+                GenerateError::NotReady(format!("qualification probe refused: {code}"))
+            }
+            WorkerCallError::Died(why) => GenerateError::NotReady(why),
+        })?;
+
+    if judge_text(&hello.body, &pins_json, true, 2, &final_frame) != Readiness::Ready {
+        return Err(GenerateError::NotReady(
+            "worker qualification probe did not reach Ready".into(),
+        ));
+    }
+
+    Ok(ActiveWorker {
+        channel,
+        epoch,
+        model_pin: pins.model.clone(),
+        worker_json: hello.body["worker"].clone(),
+        next_request_id: 3,
+        next_buffer_id: 2,
+        last_used: Instant::now(),
+    })
+}
+
+fn recv_final_frame(
+    channel: &mut dyn WorkerChannel,
+    request_id: u64,
+    epoch: &str,
+    max_events: usize,
+    timeout: Duration,
+) -> Result<IncomingFrame, WorkerCallError> {
+    for _ in 0..max_events {
+        let raw = channel.recv_frame(timeout).map_err(map_io_refusal)?;
+        let frame = decode_payload(&raw)
+            .ok_or_else(|| WorkerCallError::Died("worker sent non-codec-v1 frame".into()))?;
+        if frame.request_id != request_id || frame.epoch.as_deref() != Some(epoch) {
+            return Err(WorkerCallError::Died(
+                "worker frame request_id or epoch mismatch".into(),
+            ));
+        }
+        match frame.op.as_str() {
+            "accepted" | "admitted" | "first_token" | "token" => continue,
+            "final" => return Ok(frame),
+            "refused" => {
+                return Err(WorkerCallError::RequestRefused(
+                    refusal_code(&frame.body).to_string(),
+                ));
+            }
+            other => {
+                return Err(WorkerCallError::Died(format!(
+                    "worker ended request unexpectedly with op {other}"
+                )));
+            }
+        }
+    }
+    Err(WorkerCallError::Died(
+        "worker exceeded event frame bound without final".into(),
+    ))
+}
+
+fn run_generate(
+    worker: &mut ActiveWorker,
+    ask: &TextGenerateAsk,
+    timeout: Duration,
+) -> Result<TextGenerateOutcome, WorkerCallError> {
+    let request_id = worker.next_request_id;
+    worker.next_request_id = worker.next_request_id.saturating_add(1);
+    let buffer_id = worker.next_buffer_id;
+    worker.next_buffer_id = worker.next_buffer_id.saturating_add(1);
+
+    let region = serde_json::to_vec(&json!({ "text": ask.text }))
+        .map_err(|err| WorkerCallError::Died(format!("encode text_json region: {err}")))?;
+    let mut params = Map::new();
+    params.insert("temperature".into(), json!(ask.temperature));
+    if let Some(top_k) = ask.top_k {
+        params.insert("top_k".into(), json!(top_k));
+    }
+    if let Some(top_p) = ask.top_p {
+        params.insert("top_p".into(), json!(top_p));
+    }
+    params.insert("max_tokens".into(), json!(ask.max_tokens));
+    if let Some(seed) = ask.seed {
+        params.insert("seed".into(), json!(seed));
+    }
+
+    let frame = OutgoingFrame {
+        v: SCHEMA_VERSION,
+        op: "generate",
+        request_id,
+        epoch: Some(&worker.epoch),
+        body: json!({
+            "input": text_input_region(buffer_id, region.len() as u64),
+            "params": JsonValue::Object(params),
+            "stream": false,
+        }),
+    };
+    let payload = serde_json::to_vec(&frame)
+        .map_err(|err| WorkerCallError::Died(format!("encode generate frame: {err}")))?;
+    worker
+        .channel
+        .send_frame_with_region(&payload, &region)
+        .map_err(map_io_refusal)?;
+
+    let max_events = usize::try_from(ask.max_tokens.saturating_add(64))
+        .unwrap_or(1024)
+        .max(128);
+    let final_frame = recv_final_frame(
+        worker.channel.as_mut(),
+        request_id,
+        &worker.epoch,
+        max_events,
+        timeout,
+    )?;
+
+    let body = &final_frame.body;
+    if !body["error"].is_null() {
+        return Err(WorkerCallError::Died("worker returned final error".into()));
+    }
+    if body["model"].as_str() != Some(worker.model_pin.as_str()) {
+        return Err(WorkerCallError::Died(
+            "worker final model disagreed with launch pin".into(),
+        ));
+    }
+    if body["message"]["role"] != "assistant" {
+        return Err(WorkerCallError::Died(
+            "worker final message role was not assistant".into(),
+        ));
+    }
+    let text = body["message"]["content"]
+        .as_str()
+        .ok_or_else(|| WorkerCallError::Died("worker final missing string content".into()))?
+        .to_string();
+    let finish_str = body["finish_reason"]
+        .as_str()
+        .ok_or_else(|| WorkerCallError::Died("worker final missing finish_reason".into()))?;
+    let finish = match finish_str {
+        "stop" => TextFinish::Stop,
+        "length" => TextFinish::Length,
+        other => {
+            return Err(WorkerCallError::Died(format!(
+                "worker final unexpected finish_reason {other}"
+            )));
+        }
+    };
+    let Some([call]) = body["usage"]["inference_calls"]
+        .as_array()
+        .map(Vec::as_slice)
+    else {
+        return Err(WorkerCallError::Died(
+            "worker final missing single inference_calls receipt".into(),
+        ));
+    };
+    if call["worker"] != worker.worker_json || call["end_reason"] != body["finish_reason"] {
+        return Err(WorkerCallError::Died(
+            "worker final receipt disagreed with qualified worker identity".into(),
+        ));
+    }
+
+    let prompt_tokens = body["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+    let completion_tokens = body["usage"]["completion_tokens"]
+        .as_u64()
+        .or_else(|| call["output_tokens"].as_u64())
+        .unwrap_or(0);
+    worker.last_used = Instant::now();
+    Ok(TextGenerateOutcome {
+        text,
+        finish,
+        prompt_tokens,
+        completion_tokens,
+    })
+}
+
+fn shutdown_worker(mut worker: ActiveWorker) {
+    if !worker.channel.is_alive() {
+        return;
+    }
+    let drain_id = worker.next_request_id;
+    let shutdown_id = drain_id.saturating_add(1);
+    let drain = OutgoingFrame {
+        v: SCHEMA_VERSION,
+        op: "drain",
+        request_id: drain_id,
+        epoch: Some(&worker.epoch),
+        body: json!({}),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&drain)
+        && worker.channel.send_frame(&bytes).is_ok()
+    {
+        let _ = worker.channel.recv_frame(SHUTDOWN_FRAME_TIMEOUT);
+    }
+    let shutdown = OutgoingFrame {
+        v: SCHEMA_VERSION,
+        op: "shutdown",
+        request_id: shutdown_id,
+        epoch: Some(&worker.epoch),
+        body: json!({}),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&shutdown)
+        && worker.channel.send_frame(&bytes).is_ok()
+    {
+        let _ = worker.channel.recv_frame(SHUTDOWN_FRAME_TIMEOUT);
+        let _ = worker.channel.reap();
+    }
+}

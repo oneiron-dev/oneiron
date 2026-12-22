@@ -413,6 +413,13 @@ pub(super) fn child_ended_unreaped(pid: u32) -> bool {
     ended_unreaped(pid)
 }
 
+pub(super) fn stream_closed(fd: RawFd) -> bool {
+    matches!(
+        poll_once(fd, POLLIN, Duration::ZERO),
+        Ok(revents) if (revents & (POLLHUP | POLLERR)) != 0
+    )
+}
+
 fn peer_cred(stream: &UnixStream) -> io::Result<Ucred> {
     let mut cred = Ucred {
         pid: -1,

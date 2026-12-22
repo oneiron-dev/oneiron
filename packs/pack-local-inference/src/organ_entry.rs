@@ -6,7 +6,12 @@
 //! NEEDS[G67] and NEEDS[G3]: the files the organ holds by hash. The pin's digest is the core's fingerprint of
 //! [`pin_stored_bytes`], handed in: hashing is one place.
 
-use crate::forms::slot::{Failure, FailureClass, ModelHere, SlotAnswer, SlotRequest};
+use crate::forms::slot::{
+    CallKind, Failure, FailureClass, Finish, InputUsage, ModelHere, OutputUsage, Part, SlotAnswer,
+    SlotRequest, Usage,
+};
+use crate::served_at_home::served;
+use crate::slot_failure::Unserved;
 use crate::declaration::WEIGHTS_SOURCE_HOST;
 use crate::forms::{LicenceYes, ModelPin, WantAsked, WeightsNamed, WeightsRow, WeightsState, WeightsStatus};
 use crate::slot_failure::{may_serve, unserved_answer};
@@ -155,6 +160,165 @@ pub fn serve_admits(request: &[u8], here: &[ModelHere]) -> Result<SlotRequest, S
         return Err(SlotAnswer::Failed(failure));
     };
     may_serve(&asked, here).map(|()| asked).map_err(unserved_answer)
+}
+
+/// Default max output tokens when neither `params` nor `limits` specifies a bound.
+pub const DEFAULT_TEXT_MAX_TOKENS: u64 = 64;
+
+/// A validated text-generation ask extracted from a `model.slot.serve` request.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextGenerateAsk {
+    pub text: String,
+    pub temperature: f64,
+    pub top_k: Option<u32>,
+    pub top_p: Option<f64>,
+    pub max_tokens: u64,
+    pub seed: Option<u64>,
+}
+
+/// Terminal finish reason of one text-generation draw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextFinish {
+    Stop,
+    Length,
+}
+
+/// Answer produced by one local text-generation draw.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextGenerateOutcome {
+    pub text: String,
+    pub finish: TextFinish,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+}
+
+fn invalid_param(detail: &str) -> SlotAnswer {
+    SlotAnswer::Failed(Failure {
+        class: FailureClass::InvalidRequest,
+        retry_after_secs: None,
+        resets_at: Vec::new(),
+        spent: None,
+        detail: detail.into(),
+    })
+}
+
+/// Translate an admitted `SlotRequest` into a text-only generation ask for the local runtime.
+pub fn slot_request_to_text_generate(request: &SlotRequest) -> Result<TextGenerateAsk, SlotAnswer> {
+    if request.kind != CallKind::Generate {
+        return Err(unserved_answer(Unserved::KindNotTaken));
+    }
+    let mut lines = Vec::with_capacity(request.messages.len());
+    for message in &request.messages {
+        let mut combined = String::new();
+        for part in &message.parts {
+            match part {
+                Part::Text { text, .. } => combined.push_str(text),
+                _ => return Err(unserved_answer(Unserved::KindNotTaken)),
+            }
+        }
+        lines.push(combined);
+    }
+    let text = lines.join("\n");
+    let temperature = match request.params.get("temperature") {
+        Some(raw) => match raw.parse::<f64>() {
+            Ok(v) if v.is_finite() && v >= 0.0 => v,
+            _ => return Err(invalid_param("local.invalid_temperature")),
+        },
+        None => 0.0,
+    };
+    let top_k = match request.params.get("top_k") {
+        Some(raw) => match raw.parse::<u32>() {
+            Ok(v) => Some(v),
+            Err(_) => return Err(invalid_param("local.invalid_top_k")),
+        },
+        None => None,
+    };
+    let top_p = match request.params.get("top_p") {
+        Some(raw) => match raw.parse::<f64>() {
+            Ok(v) if v.is_finite() && v > 0.0 && v <= 1.0 => Some(v),
+            _ => return Err(invalid_param("local.invalid_top_p")),
+        },
+        None => None,
+    };
+    let explicit_max = request
+        .params
+        .get("max_tokens")
+        .or_else(|| request.params.get("max_output_tokens"));
+    let max_tokens = match explicit_max {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(v) if v >= 1 => v,
+            _ => return Err(invalid_param("local.invalid_max_tokens")),
+        },
+        None => {
+            let lim = request.limits.max_output_tokens;
+            let prov = request.limits.provider_max_output_tokens;
+            match (lim > 0, prov > 0) {
+                (true, true) => lim.min(prov),
+                (true, false) => lim,
+                (false, true) => prov,
+                (false, false) => DEFAULT_TEXT_MAX_TOKENS,
+            }
+        }
+    };
+    let seed = match request.params.get("seed") {
+        Some(raw) => match raw.parse::<u64>() {
+            Ok(v) => Some(v),
+            Err(_) => return Err(invalid_param("local.invalid_seed")),
+        },
+        None => None,
+    };
+    Ok(TextGenerateAsk {
+        text,
+        temperature,
+        top_k,
+        top_p,
+        max_tokens,
+        seed,
+    })
+}
+
+/// Convert a local text-generation outcome into the no-payment `SlotAnswer::Served`.
+pub fn text_generate_to_slot_answer(outcome: TextGenerateOutcome) -> SlotAnswer {
+    let finish = match outcome.finish {
+        TextFinish::Stop => Finish::Stop,
+        TextFinish::Length => Finish::Length,
+    };
+    let usage = Usage {
+        input: InputUsage {
+            total: outcome.prompt_tokens,
+            cache_read: 0,
+            cache_write: 0,
+        },
+        output: OutputUsage {
+            total: outcome.completion_tokens,
+            text: outcome.completion_tokens,
+            reasoning: 0,
+        },
+    };
+    served(
+        vec![Part::Text {
+            text: outcome.text,
+            signature: None,
+        }],
+        finish,
+        Some(usage),
+        None,
+    )
+}
+
+/// Structured slot failure when a requested model file is absent on this machine.
+pub fn missing_model_answer() -> SlotAnswer {
+    unserved_answer(Unserved::NotHere)
+}
+
+/// Structured slot failure when a local model file fails digest verification.
+pub fn hash_mismatch_answer() -> SlotAnswer {
+    unserved_answer(Unserved::HashMismatch)
+}
+
+/// Structured slot failure when the local runtime is unavailable or not ready.
+pub fn not_ready_answer() -> SlotAnswer {
+    unserved_answer(Unserved::NotReady)
 }
 
 #[cfg(test)]
@@ -361,6 +525,77 @@ mod tests {
         other_commit.source.revision = "b".repeat(40);
         assert_eq!(want(&undo, Some(&card_of(&other_commit, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
         assert_eq!(want(&undo, None, &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::CardNotFetched));
+    }
+
+    #[test]
+    fn slot_request_translates_to_text_generate_and_back_to_served_at_home() {
+        use crate::forms::slot::{Message, Role};
+        let mut req = request(CallKind::Generate, "local-a", None);
+        req.messages = vec![Message {
+            role: Role::User,
+            parts: vec![Part::Text {
+                text: "moon".into(),
+                signature: None,
+            }],
+        }];
+        req.params.insert("temperature".into(), "0.5".into());
+        req.params.insert("top_k".into(), "8".into());
+        req.params.insert("top_p".into(), "0.9".into());
+        req.params.insert("max_tokens".into(), "12".into());
+        req.params.insert("seed".into(), "42".into());
+
+        let ask = slot_request_to_text_generate(&req).expect("valid generate request");
+        assert_eq!(ask.text, "moon");
+        assert_eq!(ask.temperature, 0.5);
+        assert_eq!(ask.top_k, Some(8));
+        assert_eq!(ask.top_p, Some(0.9));
+        assert_eq!(ask.max_tokens, 12);
+        assert_eq!(ask.seed, Some(42));
+
+        let ans = text_generate_to_slot_answer(TextGenerateOutcome {
+            text: "light".into(),
+            finish: TextFinish::Length,
+            prompt_tokens: 2,
+            completion_tokens: 12,
+        });
+        match ans {
+            SlotAnswer::Served { parts, terminal } => {
+                assert_eq!(
+                    parts,
+                    vec![Part::Text {
+                        text: "light".into(),
+                        signature: None,
+                    }]
+                );
+                assert_eq!(terminal.finish, Finish::Length);
+                assert_eq!(terminal.model_answered, None);
+                assert_eq!(terminal.partial, None);
+                let usage = terminal.usage.expect("usage recorded");
+                assert_eq!(usage.input.total, 2);
+                assert_eq!(usage.output.total, 12);
+            }
+            other => panic!("expected served answer, got {other:?}"),
+        }
+
+        let mut bad = req.clone();
+        bad.params.insert("max_tokens".into(), "0".into());
+        assert!(matches!(
+            slot_request_to_text_generate(&bad),
+            Err(SlotAnswer::Failed(Failure {
+                class: FailureClass::InvalidRequest,
+                ..
+            }))
+        ));
+
+        let missing = missing_model_answer();
+        assert!(matches!(
+            missing,
+            SlotAnswer::Failed(Failure {
+                class: FailureClass::NotSent,
+                detail,
+                ..
+            }) if detail == "local.not_ready"
+        ));
     }
 
     proptest! {

@@ -40,6 +40,7 @@ host-job-unit = { path = "../job-unit" }
 libc = "0.2"
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
+pack-local-inference = { path = "../../packs/pack-local-inference" }
 pack-model-library = { path = "../../packs/pack-model-library" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
 postcard = { workspace = true }

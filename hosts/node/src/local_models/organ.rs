@@ -1,0 +1,540 @@
+//! Unified host `model.slot` runtime and `pack-local-inference` Gate/organ host entry.
+//!
+//! Both `model.slot.continue` (via `LocalPort`) and `local.slot.serve` / `local.slot.describe`
+//! (via `CompiledBody`) execute on the exact same [`LocalModelRuntime`] and [`LocalModelPool`].
+
+use super::pool::{GenerateError, LocalModelPool, PoolSettings, PoolStats, WorkerLauncher};
+use super::release::{
+    LocalModelCatalog, LocalModelEntry, ModelLookupError, VerifiedRuntime,
+    read_and_verify_model_file,
+};
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_gate::host::LocalPort;
+use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, ContentHash, CoreCalls, Declaration, FarAnswer, HookOutcome,
+    HookPoint, Pin, PortAnswer, PortCall, RequestFrame, read_input,
+};
+use pack_local_inference::declaration::WEIGHTS_SOURCE_HOST;
+use pack_local_inference::forms::slot::{Failure, FailureClass, SlotAnswer, SlotDescribed};
+use pack_local_inference::forms::{WantAsked, WeightsNamed, WeightsRow};
+use pack_local_inference::organ_entry::{
+    CardFetched, FetchStep, TextFinish, TextGenerateAsk, TextGenerateOutcome, WantOutcome,
+    drop_row, fetch_starts, hash_mismatch_answer, missing_model_answer, not_ready_answer,
+    pin_stored_bytes, serve_admits, slot_request_to_text_generate, status,
+    text_generate_to_slot_answer, want,
+};
+use pack_local_inference::settings_read::{idle_unload_timeout, machine_settings};
+use pack_local_inference::this_machine::{OrganProcess, described};
+use pack_local_inference::vault_bytes::{
+    self, Branch, BranchFinish, ContinuationReply, Refusal as VaultRefusal,
+};
+use pack_local_inference::weights_pin::{PinRefusal, card_path};
+use pack_local_inference::{declaration, jobs, kinds, ports, verbs, words};
+use serde::Serialize;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const DETAIL_MAX_BYTES: usize = 200;
+
+/// Errors returned when serving a named local model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServeError {
+    MissingModel,
+    HashMismatch,
+    NotReady(String),
+    InvalidRequest(String),
+    Revoked(Refusal),
+}
+
+/// Shared host runtime behind `model.slot` (`continue`, `serve`, and `describe`).
+pub struct LocalModelRuntime {
+    pool: LocalModelPool,
+    catalog: LocalModelCatalog,
+    configured_idle_timeout: Option<Duration>,
+    applied_idle_timeout: Mutex<Option<Duration>>,
+}
+
+impl LocalModelRuntime {
+    /// Builds a runtime backed by [`crate::child::native::NativeSupervisor`] for a verified build.
+    pub fn native(
+        release: VerifiedRuntime,
+        models: Vec<LocalModelEntry>,
+        settings: PoolSettings,
+    ) -> Self {
+        let configured_idle_timeout = settings.idle_unload_timeout;
+        Self {
+            pool: LocalModelPool::native(release, settings),
+            catalog: LocalModelCatalog::new(models),
+            configured_idle_timeout,
+            applied_idle_timeout: Mutex::new(configured_idle_timeout),
+        }
+    }
+
+    /// Builds a runtime backed by a custom portable [`WorkerLauncher`].
+    pub fn with_launcher(
+        launcher: Arc<dyn WorkerLauncher>,
+        release: VerifiedRuntime,
+        grant: Id,
+        models: Vec<LocalModelEntry>,
+        settings: PoolSettings,
+    ) -> Self {
+        let configured_idle_timeout = settings.idle_unload_timeout;
+        Self {
+            pool: LocalModelPool::with_launcher(launcher, release, grant, settings),
+            catalog: LocalModelCatalog::new(models),
+            configured_idle_timeout,
+            applied_idle_timeout: Mutex::new(configured_idle_timeout),
+        }
+    }
+
+    /// Describes local models currently registered and present on this machine.
+    pub fn describe_models(&self) -> SlotDescribed {
+        self.catalog.describe(OrganProcess::Ready { epoch: 1 })
+    }
+
+    /// Applies an idle unload timeout Setting to the pool when it changes.
+    pub fn apply_idle_timeout(&self, setting: Option<Duration>) {
+        let effective = setting.or(self.configured_idle_timeout);
+        let mut applied = self
+            .applied_idle_timeout
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *applied != effective {
+            self.pool.set_idle_unload_timeout(effective);
+            *applied = effective;
+        }
+    }
+
+    /// Serves one text-generation request for a named local model on this machine.
+    pub fn serve_named_model(
+        &self,
+        model: &str,
+        ask: TextGenerateAsk,
+        idle_setting: Option<Duration>,
+    ) -> Result<TextGenerateOutcome, ServeError> {
+        self.apply_idle_timeout(idle_setting);
+        let resolved = match self.catalog.resolve(model) {
+            Ok(resolved) => resolved,
+            Err(ModelLookupError::Missing { evicted }) => {
+                if let Some(hash) = evicted {
+                    self.pool.evict_model(hash);
+                }
+                return Err(ServeError::MissingModel);
+            }
+            Err(ModelLookupError::HashMismatch { evicted }) => {
+                if let Some(hash) = evicted {
+                    self.pool.evict_model(hash);
+                }
+                return Err(ServeError::HashMismatch);
+            }
+        };
+
+        let mut preloaded = resolved.preloaded_bytes;
+        let path = resolved.path;
+        let expected_sha256 = resolved.expected_sha256;
+        let expected_bytes = resolved.expected_bytes;
+        let loader = Box::new(move || {
+            if let Some(bytes) = preloaded.take() {
+                return Ok(bytes);
+            }
+            read_and_verify_model_file(&path, expected_sha256, expected_bytes)
+        });
+
+        self.pool
+            .generate(resolved.hash, loader, ask)
+            .map_err(map_generate_error)
+    }
+
+    /// Immediately revokes this runtime's worker grant.
+    pub fn revoke(&self) -> usize {
+        self.pool.revoke()
+    }
+
+    /// Returns current worker pool spawn and live-PID statistics.
+    pub fn stats(&self) -> PoolStats {
+        self.pool.stats()
+    }
+}
+
+impl LocalPort for LocalModelRuntime {
+    fn call(&self, operation: &Name, request: &[u8]) -> Result<Vec<u8>, Refusal> {
+        let req = vault_bytes::decode_request(operation, request).map_err(|err| match err {
+            VaultRefusal::Operation => Refusal::new(
+                core_gate::words::NOT_AVAILABLE_HERE,
+                format!("model.slot local port does not serve operation {operation}"),
+            ),
+            VaultRefusal::Frame
+            | VaultRefusal::Parameters
+            | VaultRefusal::File
+            | VaultRefusal::Answer => Refusal::new(
+                core_gate::words::INPUT_UNREADABLE,
+                "model.slot.continue request failed validation",
+            ),
+        })?;
+
+        let shared_bytes = Arc::new(req.bytes.clone());
+        let mut branches = Vec::with_capacity(req.n as usize);
+        let mut seed = req.seed;
+        for _ in 0..req.n {
+            let ask = TextGenerateAsk {
+                text: req.text.clone(),
+                temperature: f64::from(req.temperature),
+                top_k: Some(req.top_k),
+                top_p: Some(f64::from(req.top_p)),
+                max_tokens: u64::from(req.max_output_tokens),
+                seed: Some(u64::from(seed)),
+            };
+            let bytes_ref = Arc::clone(&shared_bytes);
+            let outcome = self
+                .pool
+                .generate(req.hash, Box::new(move || Ok((*bytes_ref).clone())), ask)
+                .map_err(|err| match err {
+                    GenerateError::Revoked(refusal) => refusal,
+                    GenerateError::RequestRefused(code) => Refusal::new(
+                        words::NOT_READY,
+                        format!("local worker refused continuation request: {code}"),
+                    ),
+                    GenerateError::ModelLoad(_) => {
+                        Refusal::new(words::HASH_MISMATCH, "model bytes failed verification")
+                    }
+                    GenerateError::NotReady(why) => Refusal::new(words::NOT_READY, why),
+                })?;
+            let finish = match outcome.finish {
+                TextFinish::Stop => BranchFinish::Stop,
+                TextFinish::Length => BranchFinish::Length,
+            };
+            branches.push(Branch {
+                seed,
+                text: outcome.text,
+                finish,
+            });
+            seed = if seed == u32::MAX - 1 { 0 } else { seed + 1 };
+        }
+
+        let reply = ContinuationReply {
+            hash: req.hash,
+            branches,
+        };
+        vault_bytes::encode_answer(&req, &reply).map_err(|_| {
+            Refusal::new(
+                words::NOT_READY,
+                "local worker reply did not match continuation contract",
+            )
+        })
+    }
+}
+
+fn map_generate_error(err: GenerateError) -> ServeError {
+    match err {
+        GenerateError::Revoked(refusal) => ServeError::Revoked(refusal),
+        GenerateError::RequestRefused(code) => ServeError::InvalidRequest(code),
+        GenerateError::ModelLoad(ModelLookupError::Missing { .. }) => ServeError::MissingModel,
+        GenerateError::ModelLoad(ModelLookupError::HashMismatch { .. }) => ServeError::HashMismatch,
+        GenerateError::NotReady(why) => ServeError::NotReady(why),
+    }
+}
+
+/// Gate/organ host entry for `pack-local-inference`.
+pub struct LocalInferenceBody {
+    declaration: Declaration,
+    runtime: Option<Arc<LocalModelRuntime>>,
+}
+
+impl LocalInferenceBody {
+    /// Entry wired with no verified local runtime (every serve returns structured `local.not_ready`).
+    pub fn unavailable() -> Self {
+        Self::new(None)
+    }
+
+    /// Entry wired to an optional verified [`LocalModelRuntime`].
+    pub fn new(runtime: Option<Arc<LocalModelRuntime>>) -> Self {
+        Self {
+            declaration: declaration(),
+            runtime,
+        }
+    }
+
+    fn handle_status(&self, view: &dyn View) -> Result<Answer, Refusal> {
+        let rows = read_weights_rows(view);
+        Ok(Answer {
+            output: encode(&status(&rows)),
+            ..Answer::default()
+        })
+    }
+
+    fn handle_describe(&self, cx: &ActContext) -> Result<Answer, Refusal> {
+        let machine = machine_settings(&cx.settings);
+        let out = match (machine.on, &self.runtime) {
+            (true, Some(rt)) => rt.describe_models(),
+            _ => described(Vec::new()),
+        };
+        Ok(Answer {
+            output: encode(&out),
+            ..Answer::default()
+        })
+    }
+
+    fn handle_serve(&self, cx: &ActContext, args: &[u8]) -> Result<Answer, Refusal> {
+        let machine = machine_settings(&cx.settings);
+        let idle_setting = idle_unload_timeout(&cx.settings);
+        let here = match (machine.on, &self.runtime) {
+            (true, Some(rt)) => rt.describe_models().models,
+            _ => Vec::new(),
+        };
+        let asked = match serve_admits(args, &here) {
+            Ok(asked) => asked,
+            Err(answer) => return Ok(slot_answer(answer)),
+        };
+        if asked.deadline.is_some_and(|deadline| cx.at >= deadline) {
+            return Ok(slot_answer(SlotAnswer::Failed(Failure {
+                class: FailureClass::Timeout,
+                retry_after_secs: None,
+                resets_at: Vec::new(),
+                spent: None,
+                detail: "local.deadline".into(),
+            })));
+        }
+        let ask = match slot_request_to_text_generate(&asked) {
+            Ok(ask) => ask,
+            Err(answer) => return Ok(slot_answer(answer)),
+        };
+        let Some(rt) = &self.runtime else {
+            return Ok(slot_answer(not_ready_answer()));
+        };
+        match rt.serve_named_model(&asked.model, ask, idle_setting) {
+            Ok(outcome) => Ok(slot_answer(text_generate_to_slot_answer(outcome))),
+            Err(ServeError::MissingModel) => Ok(slot_answer(missing_model_answer())),
+            Err(ServeError::HashMismatch) => Ok(slot_answer(hash_mismatch_answer())),
+            Err(ServeError::NotReady(_)) => Ok(slot_answer(not_ready_answer())),
+            Err(ServeError::InvalidRequest(code)) => Ok(slot_answer(SlotAnswer::Failed(Failure {
+                class: FailureClass::InvalidRequest,
+                retry_after_secs: None,
+                resets_at: Vec::new(),
+                spent: None,
+                detail: truncate_detail(&code),
+            }))),
+            Err(ServeError::Revoked(refusal)) => Err(refusal),
+        }
+    }
+
+    fn handle_want(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        args: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let asked: WantAsked = decode_exact(args)?;
+        let rows = read_weights_rows(view);
+        let pin_digest = core_base::hex::encode(&ContentHash::of(&pin_stored_bytes(&asked.pin)).0);
+        let card = match card_path(&asked.pin) {
+            Some(path) => {
+                let request = RequestFrame {
+                    host: WEIGHTS_SOURCE_HOST.into(),
+                    method: "GET".into(),
+                    path,
+                    ..RequestFrame::default()
+                };
+                match core.call_port(
+                    &PortCall::new(ports::SOURCE, ports::SOURCE_FILE),
+                    &request.encode(),
+                    None,
+                ) {
+                    PortAnswer::Answered(bytes) => {
+                        FarAnswer::read(&bytes).map(|answer| CardFetched { request, answer })
+                    }
+                    PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
+        let machine = machine_settings(&cx.settings);
+        match want(
+            &asked,
+            card.as_ref(),
+            &rows,
+            pin_digest,
+            machine.licences_noncommercial,
+        ) {
+            WantOutcome::Taken { row } => {
+                let named = WeightsNamed {
+                    pin_digest: row.pin_digest.clone(),
+                    state: row.state.clone(),
+                };
+                let key = weights_key(&row.pin_digest);
+                let draft = Draft::in_form(key, kinds::WEIGHTS, cx.place, &row).map_err(|_| {
+                    Refusal::new(words::PIN_REFUSED, "could not encode weights row")
+                })?;
+                Ok(Answer {
+                    output: encode(&named),
+                    batch: Batch::new().put(draft),
+                    ..Answer::default()
+                })
+            }
+            WantOutcome::Unchanged(named) => Ok(Answer {
+                output: encode(&named),
+                ..Answer::default()
+            }),
+            WantOutcome::LicenceShown { line } => Err(Refusal::new(words::LICENCE_SHOWN, line)),
+            WantOutcome::PinRefused(refusal) => {
+                Err(Refusal::new(words::PIN_REFUSED, pin_refusal_text(&refusal)))
+            }
+        }
+    }
+
+    fn handle_drop(&self, view: &dyn View, args: &[u8]) -> Result<Answer, Refusal> {
+        let target: WeightsNamed = decode_exact(args)?;
+        let key = weights_key(&target.pin_digest);
+        let standing = view
+            .get(&key)
+            .and_then(|row| row.read_in_form::<WeightsRow>().ok());
+        let Some(undo) = drop_row(standing.as_ref()) else {
+            return Err(Refusal::new(
+                words::PIN_REFUSED,
+                "no local weights row stands for this pin digest",
+            ));
+        };
+        Ok(Answer {
+            output: encode(&undo),
+            batch: Batch::new().delete(key),
+            ..Answer::default()
+        })
+    }
+
+    fn handle_fetch(&self, view: &dyn View, args: &[u8]) -> Result<Answer, Refusal> {
+        let digest = std::str::from_utf8(args)
+            .map_err(|_| Refusal::new(words::PIN_REFUSED, "fetch subject is not UTF-8"))?;
+        let key = weights_key(digest);
+        let Some(row) = view
+            .get(&key)
+            .and_then(|row| row.read_in_form::<WeightsRow>().ok())
+        else {
+            return Err(Refusal::new(
+                words::PIN_REFUSED,
+                "no local weights row stands for fetch",
+            ));
+        };
+        let (run, step) = fetch_starts(&row);
+        if matches!(step, FetchStep::Get { .. }) {
+            return Err(Refusal::new(
+                words::NOT_READY,
+                "remote weight fetching is not enabled on this host",
+            ));
+        }
+        let named = WeightsNamed {
+            pin_digest: run.pin_digest.clone(),
+            state: run.state.clone(),
+        };
+        Ok(Answer {
+            output: encode(&named),
+            ..Answer::default()
+        })
+    }
+}
+
+impl CompiledBody for LocalInferenceBody {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let verb = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|v| &v.name == name)
+            .ok_or_else(|| {
+                Refusal::new(
+                    core_gate::words::NO_SUCH_VERB,
+                    format!("local pack has no verb {name}"),
+                )
+            })?;
+        let read = read_input(verb, &cx.place, input)?;
+        match name {
+            n if n == &verbs::STATUS => self.handle_status(view),
+            n if n == &verbs::SLOT_DESCRIBE => self.handle_describe(cx),
+            n if n == &verbs::SLOT_SERVE => self.handle_serve(cx, &read.args),
+            n if n == &verbs::WANT => self.handle_want(cx, view, &read.args, core),
+            n if n == &verbs::DROP => self.handle_drop(view, &read.args),
+            n if n == &jobs::FETCH => self.handle_fetch(view, &read.args),
+            other => Err(Refusal::new(
+                core_gate::words::NO_SUCH_VERB,
+                format!("local pack has no verb {other}"),
+            )),
+        }
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn slot_answer(answer: SlotAnswer) -> Answer {
+    Answer {
+        output: encode(&answer),
+        ..Answer::default()
+    }
+}
+
+fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).expect("local inference value encodes")
+}
+
+fn decode_exact<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+    let (value, tail) = postcard::take_from_bytes(bytes).map_err(|_| {
+        Refusal::new(
+            core_gate::words::INPUT_UNREADABLE,
+            "local inference input does not read as its form",
+        )
+    })?;
+    if !tail.is_empty() {
+        return Err(Refusal::new(
+            core_gate::words::INPUT_UNREADABLE,
+            "local inference input carries trailing bytes",
+        ));
+    }
+    Ok(value)
+}
+
+fn read_weights_rows(view: &dyn View) -> Vec<WeightsRow> {
+    view.scan(&kinds::WEIGHTS, &[])
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form::<WeightsRow>().ok())
+        .collect()
+}
+
+fn weights_key(pin_digest: &str) -> RowKey {
+    RowKey::new(kinds::WEIGHTS, pin_digest.as_bytes().to_vec())
+}
+
+fn truncate_detail(detail: &str) -> String {
+    let mut out = detail.to_string();
+    if out.len() > DETAIL_MAX_BYTES {
+        let mut end = DETAIL_MAX_BYTES;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+    }
+    out
+}
+
+fn pin_refusal_text(refusal: &PinRefusal) -> String {
+    format!("local.pin_refused: {refusal:?}")
+}
