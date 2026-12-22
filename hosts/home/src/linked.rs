@@ -14,6 +14,7 @@ use pack_model_wire::Wire;
 /// that calls the vault's verbs, run behind the sandbox runner's fence where the host admits it.
 /// Of M3 (the build moves in): `workspace`, a folder is a row (`workspace.folder.fill`, `.save`, `.read`), and `code`,
 /// whose verbs `workspace` names.
+/// Then every other pack of `packs/` ([`rest_of_the_tree`]), so that any of them can be installed by its name.
 pub fn linked() -> Linked {
     let mut home = Linked::default()
         .pack(
@@ -160,12 +161,18 @@ pub fn linked() -> Linked {
             pack_context_folding::declaration(),
             pack_context_folding::body(),
             pack_context_folding::forms,
-        )
-        .pack(
-            pack_keepsake::declaration(),
-            pack_keepsake::body(),
-            pack_keepsake::forms,
         );
+    let rest = rest_of_the_tree();
+    home.compiled.extend(rest.compiled);
+    home.bodies.extend(rest.bodies);
+    // Of two walks of one form the last is read. The rest walk theirs first, so a pack linked above keeps every form as
+    // it was: `rented.runpod` and `rented.nebius` spell three forms of `gpu`'s port again, in types of their own.
+    home.forms.splice(0..0, rest.forms);
+    let mut home = home.pack(
+        pack_keepsake::declaration(),
+        pack_keepsake::body(),
+        pack_keepsake::forms,
+    );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's
     // whole try, not the hook's TellArgs payload carried inside WorkTry::bytes.
@@ -182,3 +189,322 @@ fn code_forms(_: &mut host_node::forms::Forms) {}
 
 /// The hook enqueues `budget.tell` internally. Its payload has no standalone caller form.
 fn budget_forms(_: &mut host_node::forms::Forms) {}
+
+/// The rest of the packs of the tree, by their crates' names, then the wires not linked above. Three crates of
+/// `packs/` are not here:
+/// - `pack-room-participation` (`room`) and `pack-tagging` (`tag`) cannot stand in one program with `talk`: they hear
+///   `talk.turn` (`tag` also `talk.message`), kinds `talk` does not declare, and the core refuses such a build at
+///   every open (`pack.unknown_reference`);
+/// - `pack-release` holds forms and reads, and no declaration to link.
+fn rest_of_the_tree() -> Linked {
+    let rest = Linked::default()
+        .declaration(pack_ads::declaration())
+        .pack(pack_affect::declaration(), pack_affect::body(), no_forms)
+        .declaration(pack_agent_buyers::declaration())
+        .pack(
+            pack_agent_health::declaration(),
+            pack_agent_health::body(),
+            no_forms,
+        )
+        .pack(
+            pack_agent_voices::declaration(),
+            pack_agent_voices::body(),
+            no_forms,
+        )
+        .pack(
+            pack_app_runtime::declaration(),
+            pack_app_runtime::body(),
+            no_forms,
+        )
+        .pack(pack_booking::declaration(), pack_booking::body(), no_forms)
+        .pack(
+            pack_browser_automation::declaration(),
+            pack_browser_automation::body(),
+            no_forms,
+        )
+        .pack(
+            pack_build_cache::declaration(),
+            pack_build_cache::body(),
+            no_forms,
+        )
+        .pack(
+            pack_calendar::declaration(),
+            pack_calendar::body(),
+            no_forms,
+        )
+        .pack(
+            pack_call_volume::declaration(),
+            pack_call_volume::body(),
+            no_forms,
+        )
+        .pack(
+            pack_channel_identity::declaration(),
+            pack_channel_identity::body(),
+            no_forms,
+        )
+        .pack(
+            pack_channels::declaration(),
+            pack_channels::body(),
+            no_forms,
+        )
+        .pack(
+            pack_clipboard::declaration(),
+            pack_clipboard::body(),
+            no_forms,
+        )
+        .declaration(pack_coach::declaration())
+        .pack(
+            pack_code_verification::declaration(),
+            pack_code_verification::body(),
+            no_forms,
+        )
+        .pack(
+            pack_commitments::declaration(),
+            pack_commitments::body(),
+            no_forms,
+        )
+        .declaration(pack_companion_care::declaration())
+        .pack(
+            pack_compliance::declaration(),
+            pack_compliance::body(),
+            no_forms,
+        )
+        .pack(
+            pack_correction_record::declaration(),
+            pack_correction_record::body(),
+            no_forms,
+        )
+        .pack(
+            pack_critic_review::declaration(),
+            pack_critic_review::body(),
+            no_forms,
+        )
+        .pack(pack_crm::declaration(), pack_crm::body(), no_forms)
+        .pack(
+            pack_delivery_policy::declaration(),
+            pack_delivery_policy::body(),
+            no_forms,
+        )
+        .declaration(pack_discovery::declaration())
+        .pack(
+            pack_document_editing::declaration(),
+            pack_document_editing::body(),
+            pack_document_editing::forms,
+        )
+        .pack(
+            pack_document_seal::declaration(),
+            pack_document_seal::body(),
+            no_forms,
+        )
+        .pack(pack_e_sign::declaration(), pack_e_sign::body(), no_forms)
+        .pack(
+            pack_egress_policy::declaration(),
+            pack_egress_policy::body(),
+            no_forms,
+        )
+        .pack(
+            pack_entity_resolution::declaration(),
+            pack_entity_resolution::body(),
+            no_forms,
+        )
+        .pack(
+            pack_experiment_loop::declaration(),
+            pack_experiment_loop::body(),
+            no_forms,
+        )
+        .pack(
+            pack_google_workspace::declaration(),
+            pack_google_workspace::body(),
+            no_forms,
+        )
+        .pack(
+            pack_grant_slate::declaration(),
+            pack_grant_slate::body(),
+            no_forms,
+        )
+        .pack(pack_hubs::declaration(), pack_hubs::body(), no_forms)
+        .pack(
+            pack_lane_economy::declaration(),
+            pack_lane_economy::body(),
+            no_forms,
+        )
+        .pack(
+            pack_lens_adoption::declaration(),
+            pack_lens_adoption::body(),
+            no_forms,
+        )
+        .pack(pack_linear::declaration(), pack_linear::body(), no_forms)
+        .pack(
+            pack_linkedin::declaration(),
+            pack_linkedin::body(),
+            no_forms,
+        )
+        .declaration(pack_local_inference::declaration())
+        .pack(pack_mail::declaration(), pack_mail::body(), no_forms)
+        .pack(
+            pack_maker_feedback::declaration(),
+            pack_maker_feedback::body(),
+            no_forms,
+        )
+        .pack(
+            pack_meetings::declaration(),
+            pack_meetings::body(),
+            no_forms,
+        )
+        .pack(
+            pack_merge_queue::declaration(),
+            pack_merge_queue::body(),
+            no_forms,
+        )
+        .pack(
+            pack_model_training::declaration(),
+            pack_model_training::body(),
+            no_forms,
+        )
+        .pack(
+            pack_native_mail::declaration(),
+            pack_native_mail::body(),
+            no_forms,
+        )
+        .declaration(pack_offer::declaration())
+        .pack(
+            pack_outcome_attribution::declaration(),
+            pack_outcome_attribution::body(),
+            no_forms,
+        )
+        .declaration(pack_owner_ops::declaration())
+        .pack(pack_persona::declaration(), pack_persona::body(), no_forms)
+        .pack(
+            pack_personal_asr::declaration(),
+            pack_personal_asr::body(),
+            no_forms,
+        )
+        .pack(
+            pack_phone_line::declaration(),
+            pack_phone_line::body(),
+            no_forms,
+        )
+        .pack(
+            pack_rented_machine_providers::declaration(),
+            pack_rented_machine_providers::body(),
+            no_forms,
+        )
+        .pack(
+            pack_rented_machine_providers::runpod::declaration(),
+            pack_rented_machine_providers::runpod::body(),
+            pack_rented_machine_providers::runpod::forms,
+        )
+        .pack(
+            pack_rented_machine_providers::rent_port::nebius::declaration(),
+            pack_rented_machine_providers::rent_port::nebius::body(),
+            pack_rented_machine_providers::rent_port::nebius::forms,
+        )
+        .pack(
+            pack_sandbox_runner::declaration(),
+            pack_sandbox_runner::body(),
+            no_forms,
+        )
+        .pack(
+            pack_saved_query::declaration(),
+            pack_saved_query::body(),
+            no_forms,
+        )
+        .declaration(pack_search_visibility::declaration())
+        .pack(
+            pack_seat_attach::declaration(),
+            pack_seat_attach::body(),
+            no_forms,
+        )
+        .pack(
+            pack_seat_endpoint::declaration(),
+            pack_seat_endpoint::body(),
+            no_forms,
+        )
+        .pack(
+            pack_self_heal::declaration(),
+            pack_self_heal::body(),
+            no_forms,
+        )
+        .pack(pack_skills::declaration(), pack_skills::body(), no_forms)
+        .pack(
+            pack_source_import::declaration(),
+            pack_source_import::body(),
+            no_forms,
+        )
+        .pack(
+            pack_span_summary::declaration(),
+            pack_span_summary::body(),
+            no_forms,
+        )
+        .pack(
+            pack_speaker_recognition::declaration(),
+            pack_speaker_recognition::body(),
+            no_forms,
+        )
+        .pack(
+            pack_standing_questions::declaration(),
+            pack_standing_questions::body(),
+            no_forms,
+        )
+        .pack(
+            pack_task_types::declaration(),
+            pack_task_types::body(),
+            no_forms,
+        )
+        .pack(
+            pack_tool_connectors::declaration(),
+            pack_tool_connectors::body(),
+            no_forms,
+        )
+        .pack(
+            pack_training_share::declaration(),
+            pack_training_share::body(),
+            no_forms,
+        )
+        .pack(
+            pack_trusted_contact::declaration(),
+            pack_trusted_contact::body(),
+            no_forms,
+        )
+        .pack(
+            pack_typed_judgments::declaration(),
+            pack_typed_judgments::body(),
+            no_forms,
+        )
+        .pack(
+            pack_vault_federation::declaration(),
+            pack_vault_federation::body(),
+            no_forms,
+        )
+        .pack(pack_voice::declaration(), pack_voice::body(), no_forms)
+        .pack(
+            pack_web_access::declaration(),
+            pack_web_access::body(),
+            no_forms,
+        );
+    [
+        Wire::Gemini,
+        Wire::SystemOne,
+        Wire::Embed,
+        Wire::Rerank,
+        Wire::SpeechHosted,
+        Wire::SpeechSoniox,
+        Wire::SpeechVoxcpm2,
+        Wire::SpeechIrodori,
+        Wire::ImageOpenai,
+        Wire::ImageGemini,
+        Wire::ImageOpenrouter,
+        Wire::ImageComfyui,
+    ]
+    .into_iter()
+    .fold(rest, |rest, wire| {
+        rest.pack(
+            pack_model_wire::declaration(wire),
+            pack_model_wire::body(wire),
+            pack_model_wire::forms,
+        )
+    })
+}
+
+/// For a pack whose crate walks no form yet: at the door its verbs are read by shape or take `args_raw`.
+fn no_forms(_: &mut host_node::forms::Forms) {}
