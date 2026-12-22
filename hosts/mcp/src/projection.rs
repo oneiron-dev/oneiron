@@ -1,13 +1,49 @@
 //! The Gate lists every verb in force, including those this caller cannot use. Decide
 //! whether Code Mode is installed before looking at grants. Never infer it from a call.
-use super::{CALL_SAYS, Failed, Forms, Server, granted, input_schema, not_here_says, tools_of};
-use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use super::{
+    CALL_SAYS, CallParams, Failed, Forms, Server, arguments_text, fields_named, granted,
+    input_schema, kind_of, not_here_says, refused_result, takes_nothing, tools_of,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 
 const PAIR: [(&str, &str); 2] = [
     ("execute", "codemode.execute"),
     ("resume", "codemode.resume"),
 ];
+
+/// The server's own tool beside a short `execute`: the seat's granted verbs, and the fields of one.
+pub(super) const HELP_TOOL: &str = "help";
+
+/// The verbs this seat's Grant gives, by name. Every view `initialize` and `help` show is made of
+/// one, and only [`Granted::of`] makes one from a listing, so no view can hold another verb.
+struct Granted<'a>(BTreeMap<&'a str, &'a Value>);
+
+impl<'a> Granted<'a> {
+    fn of(list: &'a [Value]) -> Self {
+        let named = |v: &'a Value| Some((v["name"].as_str()?, v));
+        let given = list.iter().filter(|v| v["granted"] == true);
+        Self(given.filter_map(named).collect())
+    }
+
+    fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
+        let kept = self.0.iter().filter(|(name, _)| keep(name));
+        Self(kept.map(|(name, verb)| (*name, *verb)).collect())
+    }
+
+    /// The first word of each name, told to a seat that asks for what it does not hold.
+    fn top_branches(&self) -> String {
+        let tops = self.0.keys().filter_map(|name| name.split('.').next());
+        let tops: Vec<_> = tops.collect::<BTreeSet<_>>().into_iter().collect();
+        format!("your top branches are: {}", tops.join(", "))
+    }
+}
+
+/// Whether the short list holds [`HELP_TOOL`]: what it shows is what a program of `execute` may call.
+fn offers_help(seat: &Granted, full: bool) -> bool {
+    !full && seat.0.contains_key("codemode.execute")
+}
 
 pub(super) fn target(tool: &str) -> Option<&'static str> {
     PAIR.into_iter()
@@ -31,12 +67,36 @@ pub(super) fn tools(list: &[Value], forms: &Forms, full: bool) -> BTreeMap<Strin
     if full {
         return tools_of(&visible.cloned().collect::<Vec<_>>(), forms);
     }
-    PAIR.into_iter()
+    let mut tools: BTreeMap<_, _> = PAIR
+        .into_iter()
         .filter_map(|(tool, name)| {
             let verb = visible.clone().find(|v| v["name"] == name)?;
             Some((tool.to_owned(), pair_tool(tool, verb, forms)))
         })
-        .collect()
+        .collect();
+    if offers_help(&Granted::of(list), full) {
+        tools.insert(HELP_TOOL.to_owned(), help_tool());
+    }
+    tools
+}
+
+fn help_tool() -> Value {
+    json!({
+        "name": HELP_TOOL,
+        "description": "Read this first: the verbs your Grant gives, for the code of execute. With \
+            no field, all of them, as at the start. With path, one verb (notes.find): its fields \
+            and how to call it; or a branch (notes): the verbs under it. With search, the verbs \
+            whose names hold those words. The server's own tool: it reads and changes nothing.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "path": {"type": "string", "description": "a dotted verb or branch of yours"},
+                "search": {"type": "string", "description": "words in verb names, in any case"},
+            },
+        },
+        "annotations": {"readOnlyHint": true},
+        "_meta": {"server": true},
+    })
 }
 
 fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
@@ -46,9 +106,14 @@ fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
     fields["call"] = json!({"type":"string", "description": CALL_SAYS});
     let purpose = if tool == "resume" {
         rename_run(&mut schema);
-        "Resume a run by run_ref (the run id from the earlier answer)."
+        "Resume a run by run_ref (the run id from the earlier answer). Its output is text, or a \
+         list of bytes when it is not UTF-8."
     } else {
-        "Run code with your own grants. List the dotted verbs it calls in imports."
+        schema["required"] = json!(["code"]);
+        "Run code with your own grants. Only code is needed. Left out, input and framed are empty, \
+         source is Vault, and imports are the verbs in force whose dotted names stand in the code: \
+         list them yourself when the code builds a name. input may be text too; output is text, or \
+         a list of bytes when it is not UTF-8."
     };
     json!({
         "name": tool,
@@ -65,7 +130,8 @@ fn rename_run(schema: &mut Value) {
     {
         fields.insert("run_ref".into(), run);
     }
-    if let Some(required) = schema["required"].as_array_mut()
+    // Indexing would write a null here, no JSON Schema, when the form was not walked.
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut)
         && let Some(run) = required.iter_mut().find(|field| **field == "run")
     {
         *run = json!("run_ref");
@@ -74,15 +140,19 @@ fn rename_run(schema: &mut Value) {
 
 /// The short tools take their walked fields directly. Accept the ordinary MCP verb
 /// envelope too. Only these tools translate fields; direct calls retain their raw JSON.
-pub(super) fn arguments(tool: &str, raw: String) -> Result<String, Failed> {
+pub(super) fn arguments(server: &Server, tool: &str, raw: String) -> Result<String, Failed> {
     if target(tool).is_none() {
         return Ok(raw);
     }
-    let mut fields: serde_json::Map<String, Value> =
+    let mut fields: Map<String, Value> =
         serde_json::from_str(&raw).map_err(|e| (-32602, e.to_string()))?;
     let place = fields.remove("place");
     let call = fields.remove("call");
-    let mut args = fields.remove("args").unwrap_or(Value::Object(fields));
+    let mut args = own_fields(fields);
+    // An input given as text is its bytes.
+    if let Some(Value::String(text)) = args.get("input") {
+        args["input"] = json!(text.as_bytes());
+    }
     if tool == "resume"
         && let Some(fields) = args.as_object_mut()
         && let Some(run) = fields.remove("run_ref")
@@ -90,7 +160,110 @@ pub(super) fn arguments(tool: &str, raw: String) -> Result<String, Failed> {
     {
         return Err((-32602, "give only one of run_ref and run".into()));
     }
+    if tool == "execute"
+        && let Some(fields) = args.as_object_mut()
+    {
+        fill(server, fields)?;
+    }
     Ok(json!({"args":args, "place":place, "call":call}).to_string())
+}
+
+/// A tool's fields as given directly, or in `args` as an ordinary verb's are: an object, or a text
+/// that holds one, as some harnesses send it.
+fn own_fields(mut fields: Map<String, Value>) -> Value {
+    match fields.remove("args") {
+        Some(Value::String(text)) => serde_json::from_str::<Map<String, Value>>(&text)
+            .map_or(Value::String(text), Value::Object),
+        Some(args) => args,
+        None => Value::Object(fields),
+    }
+}
+
+/// Code alone is a whole call of `execute`: fill what is left out, and take what is given as given.
+/// The form itself fills `language`.
+fn fill(server: &Server, args: &mut Map<String, Value>) -> Result<(), Failed> {
+    if !args.contains_key("imports") {
+        let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
+        let imports = imports_of(server, code)?;
+        args.insert("imports".into(), json!(imports));
+    }
+    for (field, left_out) in [
+        ("input", json!([])),
+        ("framed", json!([])),
+        ("source", json!("Vault")),
+    ] {
+        args.entry(field).or_insert(left_out);
+    }
+    Ok(())
+}
+
+/// The verbs in force whose dotted names stand in `code`, granted or not: the Gate judges each call.
+/// A run stops at a call of a verb it does not import, so a listing that cannot be read is told here,
+/// before anything runs.
+fn imports_of(server: &Server, code: &str) -> Result<BTreeSet<String>, Failed> {
+    if !code.contains('.') {
+        return Ok(BTreeSet::new());
+    }
+    let list = server.verbs().map_err(|(number, why)| {
+        let told = format!("imports were left out and cannot be filled, so list them: {why}");
+        (number, told)
+    })?;
+    let in_force: BTreeSet<&str> = list.iter().filter_map(|v| v["name"].as_str()).collect();
+    // A chain broken before its dot is one name still.
+    let lines: Vec<&str> = code.split('.').map(str::trim_end).collect();
+    let code = lines.join(".");
+    let in_a_name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '$' | '-');
+    let names = code.split(|c| !in_a_name(c)).map(|n| n.trim_matches('.'));
+    // Past a verb's own name (`notes.find.call`) the dots are the program's.
+    let verb = |name| {
+        std::iter::successors(Some(name), |name: &&str| Some(name.rsplit_once('.')?.0))
+            .find(|name| in_force.contains(name))
+    };
+    Ok(names.filter_map(verb).map(str::to_owned).collect())
+}
+
+/// The short tools say a run's output as text where its bytes are UTF-8, else as the bytes they are.
+pub(super) fn text_output(tool: &str, answer: &mut Value) {
+    if target(tool).is_some()
+        && let Some(output) = answer.pointer_mut("/result/output/output")
+        && let Ok(bytes) = Vec::<u8>::deserialize(&*output)
+        && let Ok(text) = String::from_utf8(bytes)
+    {
+        *output = Value::String(text);
+    }
+}
+
+/// What `help` is asked: one verb or branch, or words to look for, or neither; never both.
+enum Asked {
+    Default,
+    Path(String),
+    Search(String),
+}
+
+impl Asked {
+    /// A field that is null or blank is not given.
+    fn read(call: &CallParams) -> Result<Asked, String> {
+        let raw = call
+            .arguments
+            .as_deref()
+            .map(|raw| arguments_text(raw.get()));
+        let fields = raw.and_then(|raw| serde_json::from_str(&raw).ok());
+        let given = own_fields(fields.unwrap_or_default());
+        let text = |field: &str| match given.get(field) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.trim()).filter(|text| !text.is_empty())),
+            Some(other) => Err(format!(
+                "help.refused: {field} is a text; it was given {}",
+                kind_of(other)
+            )),
+        };
+        match (text("path")?, text("search")?) {
+            (None, None) => Ok(Asked::Default),
+            (Some(path), None) => Ok(Asked::Path(path.to_owned())),
+            (None, Some(words)) => Ok(Asked::Search(words.to_lowercase())),
+            (Some(_), Some(_)) => Err("help.refused: give only one of path and search".into()),
+        }
+    }
 }
 
 impl Server {
@@ -103,15 +276,7 @@ impl Server {
         if !installed(&list) {
             return super::ordinary_tools() + &super::lead_instructions();
         }
-        let setting = self
-            .read_at("setting.read", json!("codemode.setup_detail"))
-            .ok();
-        let levels = setting.as_ref().and_then(|v| v.pointer("/value/Map"));
-        let visible: BTreeMap<_, _> = list
-            .iter()
-            .filter(|v| v["granted"] == true)
-            .filter_map(|v| Some((v["name"].as_str()?, v)))
-            .collect();
+        let seat = Granted::of(&list);
         let mut setup = if full {
             super::ordinary_tools()
         } else {
@@ -119,17 +284,101 @@ impl Server {
              place and call. Calls use your key and remain subject to the Gate."
                 .into()
         };
-        if visible.contains_key("talk.turn.post") && visible.contains_key("notes.create") {
+        if seat.0.contains_key("talk.turn.post") && seat.0.contains_key("notes.create") {
             setup += &super::lead_instructions();
         }
-        setup += "\n\nCode Mode: use dotted verb names in imports. In JavaScript or TypeScript, \
-                  await the verb with its input and return text with finish(text). Granted verbs:";
-        for (name, verb) in visible {
-            setup.push('\n');
-            setup += name;
-            setup += &details(name, verb, levels, &self.forms);
+        setup + "\n\n" + &self.granted_view(&seat)
+    }
+
+    /// The seat's verbs as it is shown them by default: the end of the instructions above and what
+    /// `help` says when asked nothing, one text so that the two cannot drift.
+    fn granted_view(&self, seat: &Granted) -> String {
+        "Code Mode: use dotted verb names in imports. In JavaScript or TypeScript, await the \
+         verb with its input and return text with finish(text). Granted verbs:"
+            .to_owned()
+            + &self.lines(seat)
+    }
+
+    /// A line a verb, with as much of each as `codemode.setup_detail` says.
+    fn lines(&self, seat: &Granted) -> String {
+        let setting = self
+            .read_at("setting.read", json!("codemode.setup_detail"))
+            .ok();
+        let levels = setting.as_ref().and_then(|v| v.pointer("/value/Map"));
+        let mut lines = String::new();
+        for (name, verb) in &seat.0 {
+            let detail = levels.and_then(|levels| level(name, levels));
+            lines.push('\n');
+            lines += name;
+            lines += &details(verb, detail, &self.forms);
         }
-        setup
+        lines
+    }
+
+    /// The server's own tool [`HELP_TOOL`]: a view of the seat's verbs as the Gate gives them now.
+    /// Where the list holds no such tool, the name is as any other.
+    pub(super) fn help(&self, full: bool, call: &CallParams) -> Result<Value, Failed> {
+        let list = self.verbs()?;
+        let seat = Granted::of(&list);
+        if !offers_help(&seat, full) {
+            return self.call_tool(call);
+        }
+        let said = Asked::read(call).and_then(|asked| match asked {
+            Asked::Default => Ok(self.granted_view(&seat)),
+            Asked::Path(path) => self.at_path(&seat, &path),
+            Asked::Search(words) => Ok(self.found(&seat, &words)),
+        });
+        Ok(match said {
+            Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
+            Err(why) => refused_result(&why, json!({"word": "help.refused", "message": why})),
+        })
+    }
+
+    /// One verb whole, or the verbs under a branch. A verb in force that the Grant does not give is
+    /// refused in the words of one that does not exist.
+    fn at_path(&self, seat: &Granted, path: &str) -> Result<String, String> {
+        if let Some(verb) = seat.0.get(path) {
+            return Ok(self.whole(path, verb));
+        }
+        let under = seat.only(|name| {
+            name.strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('.'))
+        });
+        if under.0.is_empty() {
+            let tops = seat.top_branches();
+            return Err(format!(
+                "help.refused: no granted verb or branch {path:?}; {tops}"
+            ));
+        }
+        Ok(format!("Granted verbs under {path}:{}", self.lines(&under)))
+    }
+
+    /// The verbs whose names hold every one of `words`.
+    fn found(&self, seat: &Granted, words: &str) -> String {
+        let found = seat.only(|name| words.split_whitespace().all(|word| name.contains(word)));
+        if found.0.is_empty() {
+            return format!("No granted verb matches {words:?}; {}", seat.top_branches());
+        }
+        format!("Granted verbs that match {words:?}:{}", self.lines(&found))
+    }
+
+    /// Whether a verb runs here, its forms and fields, and how a program calls it. The guest binds no
+    /// name that holds a hyphen or a word of JavaScript's own (`mail.import`).
+    fn whole(&self, name: &str, verb: &Value) -> String {
+        let not_here = not_here_says(verb);
+        let forms = details(verb, Some("full"), &self.forms);
+        let schema = input_schema(verb, &self.forms).unwrap_or_default();
+        let input = if takes_nothing(&schema) {
+            "null"
+        } else {
+            "input"
+        };
+        let fields = fields_named(&schema);
+        format!(
+            "{not_here}{name}{forms}\nIn the code of execute: await {name}({input}). When a part of \
+             the name is a JavaScript keyword or has a hyphen: await \
+             globalThis.__callVerb(\"{name}\", {input}).{fields}"
+        )
     }
 }
 
@@ -143,8 +392,7 @@ fn level<'a>(mut name: &str, levels: &'a Value) -> Option<&'a str> {
     }
 }
 
-fn details(name: &str, verb: &Value, levels: Option<&Value>, forms: &Forms) -> String {
-    let detail = levels.and_then(|levels| level(name, levels));
+fn details(verb: &Value, detail: Option<&str>, forms: &Forms) -> String {
     if !matches!(detail, Some("lines" | "full")) {
         return String::new();
     }
@@ -161,3 +409,6 @@ fn details(name: &str, verb: &Value, levels: Option<&Value>, forms: &Forms) -> S
     }
     line
 }
+
+#[cfg(test)]
+mod tests;

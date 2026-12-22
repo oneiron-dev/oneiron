@@ -1,6 +1,6 @@
 //! The calls of revision 2026-07-28: `tools/call` through the legacy server's one call path ([`Server::call_tool`]:
 //! the raw args, the aliases of Code Mode, the dotted and the projected names, the caller's name for a write), the
-//! server's own tools (`reply_more`, `start_map`), and the delivery as the legacy server delivers a reply: the start at
+//! server's own tools (`reply_more`, `start_map`, `help`), and the delivery as the legacy server delivers a reply: the start at
 //! the door in the session's first ordinary reply, the board, then the reply budget. The budget counts each line as
 //! this revision sends it, its discriminator included, BEFORE it decides whether a reply goes whole, whole without its
 //! structured copy, or in pages. The pages are held apart from the legacy ones, and each handle ends in the scope of
@@ -11,6 +11,7 @@ use super::{
     Group, Refusal, Replies, Request, Server, arguments, form, framed, framed_error, scope, tasks,
     tools,
 };
+use crate::projection::HELP_TOOL;
 use crate::{
     CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, START_FIELD, board, cursor_of, part,
     part_line_width,
@@ -38,12 +39,18 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
     };
     let asked = request.id;
     match call.name.as_str() {
-        MORE_TOOL | MAP_TOOL if form::has_round_trip(request) => Err(Refusal::Params(format!(
-            "tool {} does not accept form requestState or inputResponses",
-            call.name
-        ))),
+        MORE_TOOL | MAP_TOOL | HELP_TOOL if form::has_round_trip(request) => {
+            Err(Refusal::Params(format!(
+                "tool {} does not accept form requestState or inputResponses",
+                call.name
+            )))
+        }
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
         MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
+        HELP_TOOL => server
+            .help(replies.full, &call)
+            .map(|said| pages.budgeted(asked, said, None, false))
+            .map_err(Refusal::of),
         _ => invoke_tool(server, &pages, request, &call),
     }
 }

@@ -5,7 +5,9 @@
 //! person, and as nobody else.
 //!
 //! `tools/list` projects `pack.list_verbs`, asked as that person. With Code Mode installed,
-//! `execute` and `resume` take their fields directly (`run_ref` for `run`). Without it, or
+//! `execute` and `resume` take their fields directly (`run_ref` for `run`; `execute` needs its `code`
+//! alone) and speak text where a run's bytes are UTF-8, and beside `execute` the server's own tool
+//! `help` shows the verbs that person's Grant gives and the fields of one. Without it, or
 //! with `--full`, the list holds all the verbs that person's Grant can call:
 //! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
 //! lists them all. A verb in force whose body is not here (its pack stands under another declaration than the program
@@ -75,8 +77,8 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
-use std::ffi::{OsStr, OsString};
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -123,12 +125,18 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     };
     let from_env = std::env::var(AS_VAR).ok().filter(|f| !f.trim().is_empty());
     let folder = folder.map(str::to_string).or(from_env);
-    let mut place = std::env::var(PLACE_VAR).ok().filter(|p| !p.trim().is_empty());
+    let mut place = std::env::var(PLACE_VAR)
+        .ok()
+        .filter(|p| !p.trim().is_empty());
     let mut at = door::found_door();
-    let mut budget = std::env::var(BUDGET_VAR).ok().filter(|b| !b.trim().is_empty());
+    let mut budget = std::env::var(BUDGET_VAR)
+        .ok()
+        .filter(|b| !b.trim().is_empty());
     let at_initialize = rest.contains(&START_WORD);
     let full = rest.contains(&FULL_WORD);
-    let rest: Vec<&str> = rest.iter().copied()
+    let rest: Vec<&str> = rest
+        .iter()
+        .copied()
         .filter(|w| !matches!(*w, START_WORD | FULL_WORD))
         .collect();
     for pair in rest.chunks(2) {
@@ -162,17 +170,30 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         return Some(ExitCode::from(2));
     }
     let Some(at) = at else {
-        eprintln!("host.no_door: set {} to the socket of the door (or name it with --door)", door::DOOR_VAR);
+        eprintln!(
+            "host.no_door: set {} to the socket of the door (or name it with --door)",
+            door::DOOR_VAR
+        );
         return Some(ExitCode::from(2));
     };
-    let key = match folder.as_ref().map(|f| OwnKey::open(Path::new(f))).transpose() {
+    let key = match folder
+        .as_ref()
+        .map(|f| OwnKey::open(Path::new(f)))
+        .transpose()
+    {
         Ok(key) => key,
         Err(e) => {
             eprintln!("{e}");
             return Some(ExitCode::from(1));
         }
     };
-    let server = Server { door: at, key, folder: folder.map(PathBuf::from), place, forms: Forms::walked(&walks()) };
+    let server = Server {
+        door: at,
+        key,
+        folder: folder.map(PathBuf::from),
+        place,
+        forms: Forms::walked(&walks()),
+    };
     ends_on_signal();
     beats(server.folder.clone());
     let stdin = io::stdin();
@@ -301,8 +322,14 @@ pub const START_FIELD: &str = "start_at_the_door";
 impl Replies {
     pub fn new(budget: usize) -> Replies {
         // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
-        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64 ^ d.as_secs()).unwrap_or(0);
-        let stamp = format!("{:06x}", (nanos ^ u64::from(std::process::id()).rotate_left(20)) & 0xff_ffff);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
+            .unwrap_or(0);
+        let stamp = format!(
+            "{:06x}",
+            (nanos ^ u64::from(std::process::id()).rotate_left(20)) & 0xff_ffff
+        );
         Replies {
             budget,
             stamp,
@@ -362,23 +389,48 @@ impl Replies {
         self.budgeted_shaped(asked, result, Some(start), true)
     }
 
-    fn budgeted_shaped(&self, asked: &Value, result: Value, extra: Option<&str>, beside: bool) -> Value {
+    fn budgeted_shaped(
+        &self,
+        asked: &Value,
+        result: Value,
+        extra: Option<&str>,
+        beside: bool,
+    ) -> Value {
         let with_extra = |mut result: Value| {
-            if let (Some(extra), Some(content)) = (extra, result.get_mut("content").and_then(Value::as_array_mut)) {
+            if let (Some(extra), Some(content)) = (
+                extra,
+                result.get_mut("content").and_then(Value::as_array_mut),
+            ) {
                 content.push(json!({"type": "text", "text": extra}));
             }
             // THE START IN THE STRUCTURED COPY (row m3-sol-door-start-keeps-its-turn): a harness that hands its agent
             // the structured copy alone (prime-agent's REPL prefers it to the texts) gets the start there too
-            if let (Some(extra), Some(copy)) = (extra, result.get_mut("structuredContent").and_then(Value::as_object_mut)) {
+            if let (Some(extra), Some(copy)) = (
+                extra,
+                result
+                    .get_mut("structuredContent")
+                    .and_then(Value::as_object_mut),
+            ) {
                 copy.insert(START_FIELD.into(), json!(extra));
             }
             result
         };
-        let long = match result.get("content").and_then(Value::as_array).map(Vec::as_slice) {
-            Some([only]) if self.budget > 0 && line_of(asked, &with_extra(result.clone())).len() > self.budget => only.get("text").and_then(Value::as_str).map(str::to_string),
+        let long = match result
+            .get("content")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        {
+            Some([only])
+                if self.budget > 0
+                    && line_of(asked, &with_extra(result.clone())).len() > self.budget =>
+            {
+                only.get("text").and_then(Value::as_str).map(str::to_string)
+            }
             _ => None,
         };
-        let Some(text) = long else { return with_extra(result) };
+        let Some(text) = long else {
+            return with_extra(result);
+        };
         // THE TEXT WHOLE WITHOUT ITS COPY (row hole-room-newest-door-red-on-head): a reply whose line is over the budget
         // only by its structured copy comes whole as its text (with the door's start when it carries one), the copy left
         // out and no reply_more line; only a reply whose own line is over the budget comes in parts
@@ -400,9 +452,20 @@ impl Replies {
             (room >= part_line_width(&id, &text) + MIN_SLICE).then_some((start, room))
         });
         let content = match beside {
-            Some((start, room)) => json!([{"type": "text", "text": part(&id, &text, 0, room)}, {"type": "text", "text": start}]),
+            Some((start, room)) => {
+                json!([{"type": "text", "text": part(&id, &text, 0, room)}, {"type": "text", "text": start}])
+            }
             None => {
-                let said = extra.map(|start| start_carried(&mut held, &self.stamp, start, room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE)));
+                let said = extra.map(|start| {
+                    start_carried(
+                        &mut held,
+                        &self.stamp,
+                        start,
+                        room.saturating_sub(
+                            part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE,
+                        ),
+                    )
+                });
                 json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
             }
         };
@@ -416,23 +479,41 @@ impl Replies {
 
     /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked`.
     fn room(&self, asked: &Value, failed: &Value) -> usize {
-        self.budget.saturating_sub(line_of(asked, &json!({"content": [{"type": "text", "text": ""}], "isError": failed})).len())
+        self.budget.saturating_sub(
+            line_of(
+                asked,
+                &json!({"content": [{"type": "text", "text": ""}], "isError": failed}),
+            )
+            .len(),
+        )
     }
 
     /// What `reply_more` answers for a cursor in the request `asked`: the next part, or a refusal that says why and
     /// what to do.
     pub fn more(&self, asked: &Value, cursor: &str) -> Value {
-        let refused = |why: String| refused_result(&why, json!({"word": "reply_more.refused", "message": why}));
-        let Some((id, at)) = cursor.rsplit_once('@').and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?))) else {
-            return refused(format!("reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a part names (as r1-{}@12000)", self.stamp));
+        let refused = |why: String| {
+            refused_result(&why, json!({"word": "reply_more.refused", "message": why}))
+        };
+        let Some((id, at)) = cursor
+            .rsplit_once('@')
+            .and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?)))
+        else {
+            return refused(format!(
+                "reply_more.refused: {cursor:?} is no cursor: a cursor is what the first line of a part names (as r1-{}@12000)",
+                self.stamp
+            ));
         };
         let held = self.held.borrow();
         match held.1.iter().find(|h| h.id == id).map(|h| (&h.id, &h.text)) {
             None => refused(format!(
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
             )),
-            Some((_, text)) if at > text.len() || !text.is_char_boundary(at) => refused(format!("reply_more.refused: the cursor {cursor} names no part of its reply")),
-            Some((id, text)) => json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false)))}], "isError": false}),
+            Some((_, text)) if at > text.len() || !text.is_char_boundary(at) => refused(format!(
+                "reply_more.refused: the cursor {cursor} names no part of its reply"
+            )),
+            Some((id, text)) => {
+                json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false)))}], "isError": false})
+            }
         }
     }
 }
@@ -466,7 +547,12 @@ pub fn part(id: &str, text: &str, at: usize, room: usize) -> String {
 /// The bytes the first line of a part of `text` (held as `id`) may take at most, escaped as it is sent, with its line
 /// break: the widest its count and cursor can be.
 fn part_line_width(id: &str, text: &str) -> usize {
-    sent_len(&more_line(text.len(), Some(format!("{id}@{}", text.len()).as_str()))).max(sent_len(&more_line(0, None))) + sent_width('\n')
+    sent_len(&more_line(
+        text.len(),
+        Some(format!("{id}@{}", text.len()).as_str()),
+    ))
+    .max(sent_len(&more_line(0, None)))
+        + sent_width('\n')
 }
 
 /// The bytes of the reply that a first part carrying the start keeps for its own slice at least (two characters as
@@ -476,7 +562,12 @@ const MIN_SLICE: usize = 12;
 /// [`part`], with `said` (one line, no line break: the start at the door) on the part's first line after its words.
 fn part_said(id: &str, text: &str, at: usize, room: usize, said: Option<&str>) -> String {
     let said = said.map(|said| format!(" {said}")).unwrap_or_default();
-    let widest = sent_len(&more_line(text.len() - at, Some(format!("{id}@{}", text.len()).as_str()))).max(sent_len(&more_line(0, None))) + sent_len(&said);
+    let widest = sent_len(&more_line(
+        text.len() - at,
+        Some(format!("{id}@{}", text.len()).as_str()),
+    ))
+    .max(sent_len(&more_line(0, None)))
+        + sent_len(&said);
     let mut left = room.saturating_sub(widest + sent_width('\n'));
     let mut end = at;
     for c in text[at..].chars() {
@@ -488,11 +579,17 @@ fn part_said(id: &str, text: &str, at: usize, room: usize, said: Option<&str>) -
         end += c.len_utf8();
     }
     if end == at && at < text.len() {
-        end = (at + 1..=text.len()).find(|e| text.is_char_boundary(*e)).unwrap_or(text.len());
+        end = (at + 1..=text.len())
+            .find(|e| text.is_char_boundary(*e))
+            .unwrap_or(text.len());
     }
     let left = text.len() - end;
     let next = (left > 0).then(|| format!("{id}@{end}"));
-    format!("{}{said}\n{}", more_line(left, next.as_deref()), &text[at..end])
+    format!(
+        "{}{said}\n{}",
+        more_line(left, next.as_deref()),
+        &text[at..end]
+    )
 }
 
 /// THE START ON ONE LINE (row hole-reply-budget-with-the-door-start): the start at the door as the first part of a long
@@ -507,20 +604,31 @@ pub fn start_on_one_line(start: &str, room: usize) -> String {
         return head;
     }
     let head = head.trim_end().trim_end_matches(':');
-    let whole = format!("{head}, on this line as one JSON string (each line break written \\n): {}", json!(rest));
+    let whole = format!(
+        "{head}, on this line as one JSON string (each line break written \\n): {}",
+        json!(rest)
+    );
     if sent_len(&whole) <= room {
         return whole;
     }
     let chars: Vec<char> = rest.chars().collect();
     let cut = |n: usize| {
         let shown: String = chars[..n].iter().collect();
-        format!("{head}, on this line as one JSON string (each line break written \\n), its first {n} of {} characters, cut here to stand within the reply budget: {}", chars.len(), json!(shown))
+        format!(
+            "{head}, on this line as one JSON string (each line break written \\n), its first {n} of {} characters, cut here to stand within the reply budget: {}",
+            chars.len(),
+            json!(shown)
+        )
     };
     // the most characters that stand in the room (none, when not even the words do)
     let (mut lo, mut hi) = (0, chars.len());
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if sent_len(&cut(mid)) <= room { lo = mid } else { hi = mid - 1 }
+        if sent_len(&cut(mid)) <= room {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
     }
     cut(lo)
 }
@@ -556,11 +664,18 @@ fn start_carried(
         )
     };
     // the edges of whole lines: after each line break, the rest's end left out (that is the whole, which does not stand)
-    let edges: Vec<usize> = std::iter::once(0).chain(rest.match_indices('\n').map(|(i, _)| i + 1)).filter(|e| *e < rest.len()).collect();
+    let edges: Vec<usize> = std::iter::once(0)
+        .chain(rest.match_indices('\n').map(|(i, _)| i + 1))
+        .filter(|e| *e < rest.len())
+        .collect();
     let (mut lo, mut hi) = (0, edges.len() - 1);
     while lo < hi {
         let mid = (lo + hi).div_ceil(2);
-        if sent_len(&said(edges[mid])) <= room { lo = mid } else { hi = mid - 1 }
+        if sent_len(&said(edges[mid])) <= room {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
     }
     let line = said(edges[lo]);
     held.1.push_back(Held {
@@ -574,7 +689,9 @@ fn start_carried(
 /// The first line of a part.
 fn more_line(left: usize, cursor: Option<&str>) -> String {
     match cursor {
-        Some(cursor) => format!("[reply_more: {left} bytes left, cursor {cursor}: the tool {MORE_TOOL} with {{\"cursor\":\"{cursor}\"}} gives the next part; the parts joined, each without this line, are the reply]"),
+        Some(cursor) => format!(
+            "[reply_more: {left} bytes left, cursor {cursor}: the tool {MORE_TOOL} with {{\"cursor\":\"{cursor}\"}} gives the next part; the parts joined, each without this line, are the reply]"
+        ),
         None => "[reply_more: 0 bytes left, cursor none: this part ends the reply]".to_string(),
     }
 }
@@ -658,7 +775,12 @@ impl Server {
 
     /// Answers every line of `input` on `output` until the input ends; `replies` holds the budget and the long
     /// replies of this session.
-    pub fn serve_within(&self, replies: &Replies, input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    pub fn serve_within(
+        &self,
+        replies: &Replies,
+        input: impl BufRead,
+        mut output: impl Write,
+    ) -> io::Result<()> {
         for line in input.lines() {
             let line = line?;
             if line.trim().is_empty() {
@@ -689,7 +811,12 @@ impl Server {
     pub fn answer_within(&self, replies: &Replies, line: &str) -> Option<String> {
         let value: Value = match serde_json::from_str(line) {
             Ok(value) => value,
-            Err(e) => return Some(error(Value::Null, (-32700, format!("the line is no JSON: {e}")))),
+            Err(e) => {
+                return Some(error(
+                    Value::Null,
+                    (-32700, format!("the line is no JSON: {e}")),
+                ));
+            }
         };
         // THE REVISION ON EACH REQUEST (row mcp-version-on-each-request): one decision a message,
         // before its method is looked up; a legacy message goes on below as before.
@@ -762,12 +889,20 @@ impl Server {
             }
             Some("ping") => Ok(json!({})),
             Some("tools/list") => self.catalogue(replies).map(|tools| json!({"tools": tools})),
-            Some("tools/call") => match call_shape(params).and_then(|()| serde_json::from_str::<CallParams>(params).map_err(|e| format!("the params of tools/call do not read: {e}"))) {
+            Some("tools/call") => match call_shape(params).and_then(|()| {
+                serde_json::from_str::<CallParams>(params)
+                    .map_err(|e| format!("the params of tools/call do not read: {e}"))
+            }) {
                 Ok(call) if call.name == MORE_TOOL => {
                     let cursor = cursor_of(call.arguments.as_deref());
                     Ok(self.more(replies, &id, &cursor))
                 }
-                Ok(call) if call.name == MAP_TOOL => Ok(replies.budgeted_with(&id, self.start_map(), None)),
+                Ok(call) if call.name == MAP_TOOL => {
+                    Ok(replies.budgeted_with(&id, self.start_map(), None))
+                }
+                Ok(call) if call.name == projection::HELP_TOOL => self
+                    .help(replies.full, &call)
+                    .map(|result| replies.budgeted(&id, result)),
                 Ok(call) => self
                     .call_tool(&call)
                     .map(|result| self.tool_reply(replies, &id, result)),
@@ -775,7 +910,12 @@ impl Server {
             },
             Some("resources/list") => Ok(json!({"resources": []})),
             Some("prompts/list") => Ok(json!({"prompts": []})),
-            Some(other) => Err((-32601, format!("no method {other} here: this server answers initialize, ping, tools/list and tools/call"))),
+            Some(other) => Err((
+                -32601,
+                format!(
+                    "no method {other} here: this server answers initialize, ping, tools/list and tools/call"
+                ),
+            )),
             None => Err((-32600, "the message names no method".into())),
         };
         Some(match answered {
@@ -868,7 +1008,8 @@ impl Server {
     fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
         let owed = match effective_door_start(replies) {
             DoorStart::Off | DoorStart::Done => return None,
-            DoorStart::Unasked => (!self.hook_gave_start()).then(|| (self.start_shown(&replies.door_session(), false), false)),
+            DoorStart::Unasked => (!self.hook_gave_start())
+                .then(|| (self.start_shown(&replies.door_session(), false), false)),
             DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some((shown, true)),
         };
         *replies.start.borrow_mut() = DoorStart::Done;
@@ -885,7 +1026,9 @@ impl Server {
         let session = std::env::var(SESSION_VAR).ok();
         // THE JOIN KEY IS THE ROOM (row m3-door-start-joins-the-seats-open-turn): a server told the seat's room joins
         // the hook start whose turn stands open there, whatever the processes' kinship
-        let room = std::env::var(host_node::hook::ROOM_VAR).ok().filter(|r| by_room && !r.trim().is_empty());
+        let room = std::env::var(host_node::hook::ROOM_VAR)
+            .ok()
+            .filter(|r| by_room && !r.trim().is_empty());
         self.local_folder().is_some_and(|folder| {
             host_node::hook::start_given_in(folder, session.as_deref(), room.as_deref())
         })
@@ -897,9 +1040,15 @@ impl Server {
     fn start_shown(&self, session: &str, twice: bool) -> String {
         let mut run = match std::env::current_exe() {
             Ok(program) => Command::new(program),
-            Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: this program is not found ({e})"),
+            Err(e) => {
+                return format!(
+                    "{DOOR_START}: no hook gave this session its start, and the door could not give it: this program is not found ({e})"
+                );
+            }
         };
-        run.args(["hook", "start", "--query", "", "--session", session]).env(door::DOOR_VAR, &self.door).env_remove(SESSION_VAR);
+        run.args(["hook", "start", "--query", "", "--session", session])
+            .env(door::DOOR_VAR, &self.door)
+            .env_remove(SESSION_VAR);
         match self.local_folder() {
             Some(folder) => run.env(AS_VAR, folder),
             None => run.env_remove(AS_VAR),
@@ -909,24 +1058,49 @@ impl Server {
             None => run.env_remove(PLACE_VAR),
         };
         let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
-        let said = match run.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output() {
+        let said = match run
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+        {
             Ok(said) => said,
-            Err(e) => return format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: hook start did not run ({e})"),
+            Err(e) => {
+                return format!(
+                    "{DOOR_START}: no hook gave this session its start, and the door could not give it: hook start did not run ({e})"
+                );
+            }
         };
         // a start printed is a turn opened in the seat's room (a hook start says its failures on the standard error); so
         // is a start that printed nothing and said nothing: the vault recalled nothing, and the turn was opened all the
         // same (row m3-killed-start-is-closed-at-the-next: its end was lost before)
-        if said.status.success() && (!said.stdout.trim_ascii().is_empty() || said.stderr.trim_ascii().is_empty()) {
-            let envs = run.get_envs().map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string))).collect();
-            *open = Some(DoorEnd { program: PathBuf::from(run.get_program()), envs, session: session.to_string() });
+        if said.status.success()
+            && (!said.stdout.trim_ascii().is_empty() || said.stderr.trim_ascii().is_empty())
+        {
+            let envs = run
+                .get_envs()
+                .map(|(k, v)| (k.to_os_string(), v.map(OsStr::to_os_string)))
+                .collect();
+            *open = Some(DoorEnd {
+                program: PathBuf::from(run.get_program()),
+                envs,
+                session: session.to_string(),
+            });
         }
         drop(open);
         let start = String::from_utf8_lossy(&said.stdout).into_owned();
         if start.trim().is_empty() {
-            let why = String::from_utf8_lossy(&said.stderr).lines().find(|l| !l.trim().is_empty()).map(str::to_string);
+            let why = String::from_utf8_lossy(&said.stderr)
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .map(str::to_string);
             return match why {
-                Some(why) => format!("{DOOR_START}: no hook gave this session its start, and the door could not give it: {why}"),
-                None => format!("{DOOR_START} (no hook gave this session its start): the vault recalls nothing for this seat here."),
+                Some(why) => format!(
+                    "{DOOR_START}: no hook gave this session its start, and the door could not give it: {why}"
+                ),
+                None => format!(
+                    "{DOOR_START} (no hook gave this session its start): the vault recalls nothing for this seat here."
+                ),
             };
         }
         door_start_text(&start, twice)
@@ -935,7 +1109,9 @@ impl Server {
     /// The whole map the key's newest long start left in the key folder, as [`map_tool`] prints it; a refusal that says
     /// why when there is none.
     fn start_map(&self) -> Value {
-        let refused = |why: String| refused_result(&why, json!({"word": "start_map.refused", "message": why}));
+        let refused = |why: String| {
+            refused_result(&why, json!({"word": "start_map.refused", "message": why}))
+        };
         let Some(folder) = self.local_folder() else {
             return refused(
                 "start_map.refused: this server holds no key folder, where a start leaves its map"
@@ -944,7 +1120,9 @@ impl Server {
         };
         match std::fs::read_to_string(folder.join(START_MAP)) {
             Ok(map) => json!({"content": [{"type": "text", "text": map}], "isError": false}),
-            Err(e) => refused(format!("start_map.refused: no start of this key left a whole map in its key folder ({e}): a start whose head shows every call leaves none")),
+            Err(e) => refused(format!(
+                "start_map.refused: no start of this key left a whole map in its key folder ({e}): a start whose head shows every call leaves none"
+            )),
         }
     }
 
@@ -961,15 +1139,25 @@ impl Server {
     }
 
     fn read_at(&self, verb: &str, args: Value) -> Result<Value, Failed> {
-        let place = self.place.as_ref().map(|p| format!(",\"place\":{p}")).unwrap_or_default();
+        let place = self
+            .place
+            .as_ref()
+            .map(|p| format!(",\"place\":{p}"))
+            .unwrap_or_default();
         let request = format!("{{\"verb\":{}{place},\"args\":{args}}}", json!(verb));
-        let mut answer = self.ask(&request).map_err(|e| (-32603, format!("host.door: {e}")))?;
+        let mut answer = self
+            .ask(&request)
+            .map_err(|e| (-32603, format!("host.door: {e}")))?;
         if let Some(error) = answer.get("error") {
-            let message = error.get("message").and_then(Value::as_str)
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
                 .unwrap_or("the door gave no answer");
             return Err((-32603, format!("{verb} was refused: {message}")));
         }
-        answer.pointer_mut("/result/output").map(Value::take)
+        answer
+            .pointer_mut("/result/output")
+            .map(Value::take)
             .ok_or_else(|| (-32603, format!("{verb} gave no output")))
     }
 
@@ -977,7 +1165,9 @@ impl Server {
     fn verbs(&self) -> Result<Vec<Value>, Failed> {
         let output = self.read_at(LIST_VERBS, Value::Null)?;
         let invalid = || (-32603, format!("{LIST_VERBS}: unreadable verb list"));
-        let Value::Array(verbs) = output else { return Err(invalid()) };
+        let Value::Array(verbs) = output else {
+            return Err(invalid());
+        };
         for verb in &verbs {
             let name = verb["name"].as_str().and_then(host_node::forms::form_name);
             if name.is_none() || verb.get("granted").is_some_and(|g| !g.is_boolean()) {
@@ -994,7 +1184,10 @@ impl Server {
         let mut tools = projection::tools(&verbs, &self.forms, replies.full);
         tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
         // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
-        if self.local_folder().is_some_and(|folder| folder.join(START_MAP).is_file()) {
+        if self
+            .local_folder()
+            .is_some_and(|folder| folder.join(START_MAP).is_file())
+        {
             tools.insert(MAP_TOOL.to_string(), map_tool());
         }
         Ok(tools.into_values().collect())
@@ -1011,15 +1204,21 @@ impl Server {
             let names = names_of(&verbs);
             listed = Some(verbs);
             names.get(&call.name).cloned().ok_or_else(|| {
-                (-32602, format!("no tool {} among the verbs in force at the door", call.name))
+                (
+                    -32602,
+                    format!("no tool {} among the verbs in force at the door", call.name),
+                )
             })?
         };
         let mut arguments: CallArguments = match call.arguments.as_deref() {
             Some(raw) if raw.get().trim() != "null" => {
                 let raw_args = strip_untrusted_as(&call.name, arguments_text(raw.get()));
-                let text = projection::arguments(&call.name, raw_args)?;
+                let text = projection::arguments(self, &call.name, raw_args)?;
                 serde_json::from_str(&text).map_err(|e| {
-                    (-32602, format!("the arguments of {} do not read: {e}", call.name))
+                    (
+                        -32602,
+                        format!("the arguments of {} do not read: {e}", call.name),
+                    )
                 })?
             }
             _ => CallArguments::default(),
@@ -1028,18 +1227,35 @@ impl Server {
         // alike; the door is told none, which every form without fields reads (its bytes are none). Args left out are told
         // as none whatever the listing says, so only a null or {} given asks the door for the listing (row
         // m3-verb-list-flat-in-old-vault: a dotted tool called with no args cost a second pack.list_verbs).
-        if arguments.args.as_deref().is_some_and(|args| no_args(args.get())) {
+        if arguments
+            .args
+            .as_deref()
+            .is_some_and(|args| no_args(args.get()))
+        {
             // A listing the door does not give leaves the args as they came: the door answers the call as before.
             let verbs = listed.unwrap_or_else(|| self.verbs().unwrap_or_default());
-            if verbs.iter().any(|v| v.get("name").and_then(Value::as_str) == Some(verb.as_str()) && input_schema(v, &self.forms).is_some_and(|s| takes_nothing(&s))) {
+            if verbs.iter().any(|v| {
+                v.get("name").and_then(Value::as_str) == Some(verb.as_str())
+                    && input_schema(v, &self.forms).is_some_and(|s| takes_nothing(&s))
+            }) {
                 arguments.args = None;
             }
         }
-        let mut request = match arguments.call.as_ref().map(|given| self.call_name(given)).transpose()? {
+        let mut request = match arguments
+            .call
+            .as_ref()
+            .map(|given| self.call_name(given))
+            .transpose()?
+        {
             Some(Some(name)) => format!("{{\"call\":{},\"verb\":{}", json!(name), json!(verb)),
             _ => format!("{{\"verb\":{}", json!(verb)),
         };
-        if let Some(place) = arguments.place.as_deref().map(RawValue::get).or(self.place.as_deref()) {
+        if let Some(place) = arguments
+            .place
+            .as_deref()
+            .map(RawValue::get)
+            .or(self.place.as_deref())
+        {
             request.push_str(&format!(",\"place\":{place}"));
         }
         if let Some(args) = arguments.args.as_deref() {
@@ -1047,18 +1263,25 @@ impl Server {
         }
         request.push('}');
         Ok(match self.ask(&request) {
-            Ok(answer) => {
+            Ok(mut answer) => {
                 // In a harness session, the note the call wrote is noted as that session's, the path `call` takes; a
                 // server started from the kit's config (no session) notes it under its harness's open turn.
                 if let Some(folder) = self.local_folder() {
                     let written = arguments.args.as_deref().map(|args| args_text(args.get()));
                     host_node::hook::note_server_write(folder, &verb, written.as_deref(), &answer);
                 }
+                projection::text_output(&call.name, &mut answer);
                 tool_result(answer)
             }
             // A path that went silent under the call is told by its word (row hole-call-is-told-the-path-is-down).
-            Err(e) if e.to_string().starts_with(door::PATH_SILENT) => refused_result(&format!("host.door: {e}"), json!({"word": door::PATH_SILENT, "message": format!("host.door: {e}")})),
-            Err(e) => refused_result(&format!("host.door: {e}"), json!({"message": format!("host.door: {e}")})),
+            Err(e) if e.to_string().starts_with(door::PATH_SILENT) => refused_result(
+                &format!("host.door: {e}"),
+                json!({"word": door::PATH_SILENT, "message": format!("host.door: {e}")}),
+            ),
+            Err(e) => refused_result(
+                &format!("host.door: {e}"),
+                json!({"message": format!("host.door: {e}")}),
+            ),
         })
     }
 
@@ -1070,7 +1293,15 @@ impl Server {
             Value::String(text) if text.trim().is_empty() => return Ok(None),
             Value::String(text) => text.clone(),
             Value::Number(n) => n.to_string(),
-            other => return Err((-32602, format!("`{CALL_FIELD}` is the caller's own name for the call, a text; it was given {}", kind_of(other)))),
+            other => {
+                return Err((
+                    -32602,
+                    format!(
+                        "`{CALL_FIELD}` is the caller's own name for the call, a text; it was given {}",
+                        kind_of(other)
+                    ),
+                ));
+            }
         };
         Ok(Some(match &self.key {
             Some(key) => format!("mcp:{}:{name}", key.public().id().to_hex()),
@@ -1107,19 +1338,36 @@ fn kind(value: &Value) -> &'static str {
 /// or number, a method that is no text, params that are neither an object nor a list.
 fn request_shape(value: &Value) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
-        return Err(format!("the message is a JSON {} {}, not a JSON-RPC request: a request is an object {{\"jsonrpc\": \"2.0\", \"id\": <a text or a number>, \"method\": <a text>, \"params\": <an object>}}", kind(value), head(&value.to_string())));
+        return Err(format!(
+            "the message is a JSON {} {}, not a JSON-RPC request: a request is an object {{\"jsonrpc\": \"2.0\", \"id\": <a text or a number>, \"method\": <a text>, \"params\": <an object>}}",
+            kind(value),
+            head(&value.to_string())
+        ));
     };
     match fields.get("id") {
         None | Some(Value::Null | Value::String(_) | Value::Number(_)) => {}
-        Some(other) => return Err(format!("the field id is a {}: an id is a text or a number", kind(other))),
+        Some(other) => {
+            return Err(format!(
+                "the field id is a {}: an id is a text or a number",
+                kind(other)
+            ));
+        }
     }
     match fields.get("method") {
         None | Some(Value::String(_)) => {}
-        Some(other) => return Err(format!("the field method is a {}: a method is a text (as \"tools/call\")", kind(other))),
+        Some(other) => {
+            return Err(format!(
+                "the field method is a {}: a method is a text (as \"tools/call\")",
+                kind(other)
+            ));
+        }
     }
     match fields.get("params") {
         None | Some(Value::Null | Value::Object(_) | Value::Array(_)) => Ok(()),
-        Some(other) => Err(format!("the field params is a {}: params are an object (or a list)", kind(other))),
+        Some(other) => Err(format!(
+            "the field params is a {}: params are an object (or a list)",
+            kind(other)
+        )),
     }
 }
 
@@ -1143,9 +1391,13 @@ fn head(text: &str) -> String {
 /// What makes params no params of `tools/call`, naming the field: `name` a text, `arguments` an object (or a text
 /// that holds one, as some harnesses send it), or null.
 fn call_shape(params: &str) -> Result<(), String> {
-    let value: Value = serde_json::from_str(params).map_err(|e| format!("the params of tools/call do not read: {e}"))?;
+    let value: Value = serde_json::from_str(params)
+        .map_err(|e| format!("the params of tools/call do not read: {e}"))?;
     let Some(fields) = value.as_object() else {
-        return Err(format!("the params of tools/call are a {}: they are an object {{\"name\": <a tool's name>, \"arguments\": {{\"args\": ..., \"place\": ...}}}}", kind(&value)));
+        return Err(format!(
+            "the params of tools/call are a {}: they are an object {{\"name\": <a tool's name>, \"arguments\": {{\"args\": ..., \"place\": ...}}}}",
+            kind(&value)
+        ));
     };
     match fields.get("name") {
         Some(Value::String(_)) => {}
@@ -1154,8 +1406,15 @@ fn call_shape(params: &str) -> Result<(), String> {
     }
     match fields.get("arguments") {
         None | Some(Value::Null | Value::Object(_)) => Ok(()),
-        Some(Value::String(text)) if serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object()) => Ok(()),
-        Some(other) => Err(format!("the field params.arguments is a {}: the arguments are an object {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}}", kind(other))),
+        Some(Value::String(text))
+            if serde_json::from_str::<Value>(text).is_ok_and(|v| v.is_object()) =>
+        {
+            Ok(())
+        }
+        Some(other) => Err(format!(
+            "the field params.arguments is a {}: the arguments are an object {{\"args\": <the verb's input form as JSON>, \"place\": <a place as JSON>}}",
+            kind(other)
+        )),
     }
 }
 
@@ -1163,7 +1422,11 @@ fn call_shape(params: &str) -> Result<(), String> {
 /// that object; anything else as it came.
 fn arguments_text(raw: &str) -> String {
     match serde_json::from_str::<Value>(raw) {
-        Ok(Value::String(inner)) if serde_json::from_str::<Value>(&inner).is_ok_and(|v| v.is_object()) => inner,
+        Ok(Value::String(inner))
+            if serde_json::from_str::<Value>(&inner).is_ok_and(|v| v.is_object()) =>
+        {
+            inner
+        }
         _ => raw.to_string(),
     }
 }
@@ -1185,7 +1448,9 @@ fn strip_untrusted_as(tool: &str, raw: String) -> String {
 
 /// The cursor `reply_more` was given: `{"cursor": ...}`, or the same in `args` as a verb's tool takes it.
 fn cursor_of(arguments: Option<&RawValue>) -> String {
-    let given: Value = arguments.and_then(|raw| serde_json::from_str(raw.get()).ok()).unwrap_or(Value::Null);
+    let given: Value = arguments
+        .and_then(|raw| serde_json::from_str(raw.get()).ok())
+        .unwrap_or(Value::Null);
     let given = match given.get("args") {
         Some(Value::String(text)) => serde_json::from_str(text).unwrap_or(Value::Null),
         Some(args) if given.get("cursor").is_none() => args.clone(),
@@ -1218,10 +1483,21 @@ static DOOR_OPEN: std::sync::Mutex<Option<DoorEnd>> = std::sync::Mutex::new(None
 /// session, as a hook end does, saying the server ended; once (the input's end and a signal may both come).
 pub fn end_door_start() {
     let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(DoorEnd { program, envs, session }) = open.take() else { return };
+    let Some(DoorEnd {
+        program,
+        envs,
+        session,
+    }) = open.take()
+    else {
+        return;
+    };
     // a hook start took this start's turn as its session's (row m3-door-start-joins-the-seats-open-turn): it took the
     // mark away, and its end keeps that turn; the server ends none
-    let folder = envs.iter().find(|(k, _)| k.as_os_str() == AS_VAR).and_then(|(_, v)| v.clone()).map(PathBuf::from);
+    let folder = envs
+        .iter()
+        .find(|(k, _)| k.as_os_str() == AS_VAR)
+        .and_then(|(_, v)| v.clone())
+        .map(PathBuf::from);
     if folder.is_some_and(|folder| !host_node::hook::still_open(&folder, &session)) {
         return;
     }
@@ -1234,7 +1510,12 @@ pub fn end_door_start() {
         };
     }
     let said = "asked: the start at the door\ndone and said: the door's MCP server ended (its input closed, or it was signalled to end), and with it the session its own start opened\n";
-    match end.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn() {
+    match end
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
         Ok(mut child) => {
             if let Some(mut input) = child.stdin.take() {
                 let _ = input.write_all(said.as_bytes());
@@ -1242,8 +1523,13 @@ pub fn end_door_start() {
             match child.wait_with_output() {
                 // a hook end says what it could not do on the standard error, and exits 0 all the same
                 Ok(out) if out.status.success() && out.stderr.trim_ascii().is_empty() => {}
-                Ok(out) => eprintln!("host.mcp: the end of the door's own start {session}: {}", String::from_utf8_lossy(&out.stderr).trim()),
-                Err(e) => eprintln!("host.mcp: the end of the door's own start {session} did not run: {e}"),
+                Ok(out) => eprintln!(
+                    "host.mcp: the end of the door's own start {session}: {}",
+                    String::from_utf8_lossy(&out.stderr).trim()
+                ),
+                Err(e) => eprintln!(
+                    "host.mcp: the end of the door's own start {session} did not run: {e}"
+                ),
             }
         }
         Err(e) => eprintln!("host.mcp: the end of the door's own start {session} did not run: {e}"),
@@ -1256,18 +1542,22 @@ pub fn end_door_start() {
 /// [`host_node::hook::BEAT_BOUND_SECONDS`]. On this machine a start looks at the process itself.
 fn beats(folder: Option<PathBuf>) {
     let Some(folder) = folder else { return };
-    let _ = std::thread::Builder::new().name("door-beat".into()).spawn(move || {
-        loop {
-            std::thread::sleep(std::time::Duration::from_secs(host_node::hook::BEAT_SECONDS));
-            let open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(DoorEnd { session, .. }) = open.as_ref() {
-                host_node::hook::beat(&folder, session);
+    let _ = std::thread::Builder::new()
+        .name("door-beat".into())
+        .spawn(move || {
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(
+                    host_node::hook::BEAT_SECONDS,
+                ));
+                let open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(DoorEnd { session, .. }) = open.as_ref() {
+                    host_node::hook::beat(&folder, session);
+                }
+                drop(open);
+                // and the marks of the hook starts it took as its harness's (row m3-killed-hook-start-is-closed-at-next)
+                host_node::hook::beat_kept(&folder);
             }
-            drop(open);
-            // and the marks of the hook starts it took as its harness's (row m3-killed-hook-start-is-closed-at-next)
-            host_node::hook::beat_kept(&folder);
-        }
-    });
+        });
 }
 
 /// SIGTERM, SIGINT and SIGHUP end the server as its input's end does: one thread waits for them (blocked in every
@@ -1288,7 +1578,11 @@ fn ends_on_signal() {
     fn blocked() -> Option<SigSet> {
         let mut set: SigSet = [0; 16];
         // SAFETY: `set` lives across each call and none keeps it; SIGHUP, SIGINT and SIGTERM are 1, 2 and 15 on Linux.
-        let done = unsafe { sigemptyset(&mut set) == 0 && [1, 2, 15].iter().all(|s| sigaddset(&mut set, *s) == 0) && pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut()) == 0 };
+        let done = unsafe {
+            sigemptyset(&mut set) == 0
+                && [1, 2, 15].iter().all(|s| sigaddset(&mut set, *s) == 0)
+                && pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut()) == 0
+        };
         done.then_some(set)
     }
     /// The next of the signals in `set`.
@@ -1300,11 +1594,13 @@ fn ends_on_signal() {
         signal
     }
     let Some(set) = blocked() else { return };
-    let _ = std::thread::Builder::new().name("door-end".into()).spawn(move || {
-        let signal = waited(&set);
-        end_door_start();
-        std::process::exit(128 + signal);
-    });
+    let _ = std::thread::Builder::new()
+        .name("door-end".into())
+        .spawn(move || {
+            let signal = waited(&set);
+            end_door_start();
+            std::process::exit(128 + signal);
+        });
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -1318,14 +1614,26 @@ pub fn door_start_text(start: &str, twice: bool) -> String {
     // THE NOTICE WHOLE (row hole-own-live-start-mark-is-not-closed): a start given in a tool reply alone is given whole
     // (a reply over the budget carries on what does not stand in its first part by reply_more, [`start_carried`]); the
     // instructions, which nothing reads on, hold its first START_SHOWN characters, and the first reply after them the same
-    let shown: String = if twice { start.chars().take(START_SHOWN).collect() } else { start.to_string() };
+    let shown: String = if twice {
+        start.chars().take(START_SHOWN).collect()
+    } else {
+        start.to_string()
+    };
     let said = if whole <= START_SHOWN || !twice {
         format!("its {whole} characters, whole")
     } else {
-        format!("its first {START_SHOWN} of {whole} characters, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call")
+        format!(
+            "its first {START_SHOWN} of {whole} characters, cut here by the door; the head in them names every part with its length and the ONE call that reads it: read each part past them by its call"
+        )
     };
-    let given = if twice { "once in the instructions and once in the first tool reply" } else { "once, in this first tool reply" };
-    format!("{DOOR_START} (no hook gave this session its start; the door gives it {given}): {said}:\n{shown}")
+    let given = if twice {
+        "once in the instructions and once in the first tool reply"
+    } else {
+        "once, in this first tool reply"
+    };
+    format!(
+        "{DOOR_START} (no hook gave this session its start; the door gives it {given}): {said}:\n{shown}"
+    )
 }
 
 fn ordinary_tools() -> String {
@@ -1360,7 +1668,9 @@ fn initialized(
     mut instructions: String,
     start: Option<&str>,
 ) -> Value {
-    let version = PROTOCOL_VERSIONS.iter().copied()
+    let version = PROTOCOL_VERSIONS
+        .iter()
+        .copied()
         .find(|v| Some(*v) == asked)
         .unwrap_or(PROTOCOL_VERSIONS[0]);
     if budget > 0 {
@@ -1390,7 +1700,10 @@ pub fn tool_name(verb: &str) -> String {
 /// The schema of the input form of `verb` (one verb of a listing `pack.list_verbs` answered), read off the form's type in
 /// `forms`; `None` when this program walked no such form.
 fn input_schema(verb: &Value, forms: &Forms) -> Option<Value> {
-    verb.get("input").and_then(Value::as_str).and_then(host_node::forms::form_name).and_then(|form| forms.schema(&form))
+    verb.get("input")
+        .and_then(Value::as_str)
+        .and_then(host_node::forms::form_name)
+        .and_then(|form| forms.schema(&form))
 }
 
 /// Whether a form's schema is that of a form that takes nothing: a unit (null) or an object without fields (row
@@ -1398,7 +1711,13 @@ fn input_schema(verb: &Value, forms: &Forms) -> Option<Value> {
 pub fn takes_nothing(schema: &Value) -> bool {
     match schema.get("type").and_then(Value::as_str) {
         Some("null") => true,
-        Some("object") => schema.get("additionalProperties").is_none() && schema.get("properties").and_then(Value::as_object).is_none_or(|fields| fields.is_empty()),
+        Some("object") => {
+            schema.get("additionalProperties").is_none()
+                && schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_none_or(|fields| fields.is_empty())
+        }
         _ => false,
     }
 }
@@ -1415,25 +1734,62 @@ fn no_args(raw: &str) -> bool {
 /// The verbs of a listing that the caller's Grant can call: each the Gate marked `granted`. A listing that says
 /// nothing of it (a host older than the mark) is kept whole.
 pub fn granted(verbs: &[Value]) -> Vec<Value> {
-    verbs.iter().filter(|v| v.get("granted").and_then(Value::as_bool).unwrap_or(true)).cloned().collect()
+    verbs
+        .iter()
+        .filter(|v| v.get("granted").and_then(Value::as_bool).unwrap_or(true))
+        .cloned()
+        .collect()
 }
 
 /// The verb of each tool name, over the verbs `pack.list_verbs` answered. Two verbs whose names would meet keep
 /// their own dotted names.
 pub fn names_of(verbs: &[Value]) -> BTreeMap<String, String> {
-    let names: Vec<&str> = verbs.iter().filter_map(|v| v.get("name").and_then(Value::as_str)).collect();
-    names.iter().map(|name| (if names.iter().filter(|n| tool_name(n) == tool_name(name)).count() > 1 { (*name).to_string() } else { tool_name(name) }, (*name).to_string())).collect()
+    let names: Vec<&str> = verbs
+        .iter()
+        .filter_map(|v| v.get("name").and_then(Value::as_str))
+        .collect();
+    names
+        .iter()
+        .map(|name| {
+            (
+                if names
+                    .iter()
+                    .filter(|n| tool_name(n) == tool_name(name))
+                    .count()
+                    > 1
+                {
+                    (*name).to_string()
+                } else {
+                    tool_name(name)
+                },
+                (*name).to_string(),
+            )
+        })
+        .collect()
 }
 
 /// The tools of `verbs` (verbs `pack.list_verbs` answered), by name: each with the schema of its input form, read
 /// off the form's type in `forms`. A form this program walked no type for keeps the form's name alone.
 pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
-    let tool_names: BTreeMap<String, String> = names_of(verbs).into_iter().map(|(tool, verb)| (verb, tool)).collect();
+    let tool_names: BTreeMap<String, String> = names_of(verbs)
+        .into_iter()
+        .map(|(tool, verb)| (verb, tool))
+        .collect();
     let mut tools = BTreeMap::new();
     for verb in verbs {
-        let Some(name) = verb.get("name").and_then(Value::as_str) else { continue };
-        let tool = tool_names.get(name).cloned().unwrap_or_else(|| name.to_string());
-        let text = |field: &str| verb.get(field).and_then(Value::as_str).unwrap_or("-").to_string();
+        let Some(name) = verb.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        let tool = tool_names
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+        let text = |field: &str| {
+            verb.get(field)
+                .and_then(Value::as_str)
+                .unwrap_or("-")
+                .to_string()
+        };
         let writes = verb.get("writes").and_then(Value::as_bool).unwrap_or(false);
         let description = format!(
             "{}The verb {name} of {} ({}; power {}): args is the JSON of its input form {}; a done call gives its output form {} and the receipt.",
@@ -1448,11 +1804,29 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         // A verb that takes nothing needs no args: its schema requires none, so a harness sends {} (row
         // hole-mcp-no-args-empty-object).
         let nothing = takes_nothing(&args);
-        let description = description + &fields_named(&args) + &fields_said(&args) + reply_says(name) + if nothing { NOTHING_SAYS } else { "" };
+        let description = description
+            + &fields_named(&args)
+            + &fields_said(&args)
+            + reply_says(name)
+            + if nothing { NOTHING_SAYS } else { "" };
         if let Some(fields) = args.as_object_mut() {
-            let own = fields.get("description").and_then(Value::as_str).map(|says| format!(": {says}")).unwrap_or_default();
-            let none = if nothing { "; it takes nothing: leave args out, or give null or {}" } else { "" };
-            fields.insert("description".into(), json!(format!("the input of {name}: the JSON of the form {}{own}{none}", text("input"))));
+            let own = fields
+                .get("description")
+                .and_then(Value::as_str)
+                .map(|says| format!(": {says}"))
+                .unwrap_or_default();
+            let none = if nothing {
+                "; it takes nothing: leave args out, or give null or {}"
+            } else {
+                ""
+            };
+            fields.insert(
+                "description".into(),
+                json!(format!(
+                    "the input of {name}: the JSON of the form {}{own}{none}",
+                    text("input")
+                )),
+            );
         }
         let mut input = json!({
             "type": "object",
@@ -1465,13 +1839,16 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         if !nothing {
             input["required"] = json!(["args"]);
         }
-        tools.insert(tool.clone(), json!({
-            "name": tool,
-            "description": description,
-            "inputSchema": input,
-            "annotations": {"readOnlyHint": !writes},
-            "_meta": {"verb": name, "power": text("power"), "input": text("input")},
-        }));
+        tools.insert(
+            tool.clone(),
+            json!({
+                "name": tool,
+                "description": description,
+                "inputSchema": input,
+                "annotations": {"readOnlyHint": !writes},
+                "_meta": {"verb": name, "power": text("power"), "input": text("input")},
+            }),
+        );
     }
     tools
 }
@@ -1480,12 +1857,19 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
 /// hole-verbs-listed-when-passed-on: ja-ocr's lead saw every talk_ tool vanish while talk stood under another
 /// declaration, and could not tell a pack that waits from one that is missing). Empty for a verb that runs here.
 fn not_here_says(verb: &Value) -> String {
-    let Some(not_here) = verb.get("not_here").filter(|v| v.is_object()) else { return String::new() };
+    let Some(not_here) = verb.get("not_here").filter(|v| v.is_object()) else {
+        return String::new();
+    };
     let owner = verb.get("owner").and_then(Value::as_str).unwrap_or("-");
     let version = |field: &str| {
         let v = not_here.get(field)?;
         let part = |p: &str| v.get(p).and_then(Value::as_u64);
-        Some(format!(" ({}.{}.{})", part("major")?, part("minor")?, part("patch")?))
+        Some(format!(
+            " ({}.{}.{})",
+            part("major")?,
+            part("minor")?,
+            part("patch")?
+        ))
     };
     match not_here.get("waits_on").and_then(Value::as_str) {
         Some(act) => format!(
@@ -1493,7 +1877,9 @@ fn not_here_says(verb: &Value) -> String {
             version("in_force").unwrap_or_default(),
             version("linked").unwrap_or_default(),
         ),
-        None => format!("NOT AVAILABLE HERE: no body of the pack {owner} that matches its declaration in force is on this machine; a call is refused gate.not_available_here. "),
+        None => format!(
+            "NOT AVAILABLE HERE: no body of the pack {owner} that matches its declaration in force is on this machine; a call is refused gate.not_available_here. "
+        ),
     }
 }
 
@@ -1504,7 +1890,9 @@ const NOTHING_SAYS: &str = " It takes nothing: call it with {} (args left out), 
 /// lead read its whole plan back after every edit to see that it took).
 fn reply_says(verb: &str) -> &'static str {
     match verb {
-        "memory.edit_document" => " Its reply says that the edit took: pin (the version written), chars and bytes (the length of the whole new text), around (the new head's text around the edit: from and to, the edited span in characters, and up to 200 characters before and after it; for a whole replace its first and last 200), base (the pin the edit was made on) and stale (true when that base was not the head: the edit was carried to the head by its characters and what was written since stands). A seat need not read the whole document back after an edit.",
+        "memory.edit_document" => {
+            " Its reply says that the edit took: pin (the version written), chars and bytes (the length of the whole new text), around (the new head's text around the edit: from and to, the edited span in characters, and up to 200 characters before and after it; for a whole replace its first and last 200), base (the pin the edit was made on) and stale (true when that base was not the head: the edit was carried to the head by its characters and what was written since stands). A seat need not read the whole document back after an edit."
+        }
         _ => "",
     }
 }
@@ -1512,27 +1900,51 @@ fn reply_says(verb: &str) -> &'static str {
 /// The input form's fields by name, and which of them a call needs, for the tool's description: a harness (or an agent
 /// that reads the description alone) knows every field to send, e.g. that a turn is read by its room AND its id.
 fn fields_named(args: &Value) -> String {
-    let Some(fields) = args.get("properties").and_then(Value::as_object).filter(|f| !f.is_empty()) else { return String::new() };
+    let Some(fields) = args
+        .get("properties")
+        .and_then(Value::as_object)
+        .filter(|f| !f.is_empty())
+    else {
+        return String::new();
+    };
     let names: Vec<&str> = fields.keys().map(String::as_str).collect();
-    let required: Vec<&str> = args.get("required").and_then(Value::as_array).map(|r| r.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+    let required: Vec<&str> = args
+        .get("required")
+        .and_then(Value::as_array)
+        .map(|r| r.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
     let needed = match (required.len(), names.len()) {
         (0, _) => "none of them required".to_string(),
         (r, n) if r == n => format!("every one required ({})", required.join(", ")),
         _ => format!("required: {}", required.join(", ")),
     };
-    format!(" Its args are an object of the fields {}; {needed}.", names.join(", "))
+    format!(
+        " Its args are an object of the fields {}; {needed}.",
+        names.join(", ")
+    )
 }
 
 /// What the input form's own fields say of themselves (a field that takes more than one kind of value says which, and
 /// what it does), each named, for the tool's description: a harness that shows the description alone shows them too.
 fn fields_said(args: &Value) -> String {
-    let Some(fields) = args.get("properties").and_then(Value::as_object) else { return String::new() };
+    let Some(fields) = args.get("properties").and_then(Value::as_object) else {
+        return String::new();
+    };
     let says = |field: &Value| -> Option<String> {
         let own = field.get("description").and_then(Value::as_str);
-        let inner = || field.get("anyOf")?.as_array()?.iter().find_map(|sub| sub.get("description").and_then(Value::as_str));
+        let inner = || {
+            field
+                .get("anyOf")?
+                .as_array()?
+                .iter()
+                .find_map(|sub| sub.get("description").and_then(Value::as_str))
+        };
         own.or_else(inner).map(str::to_string)
     };
-    fields.iter().filter_map(|(name, field)| says(field).map(|said| format!(" The field {name}: {said}."))).collect()
+    fields
+        .iter()
+        .filter_map(|(name, field)| says(field).map(|said| format!(" The field {name}: {said}.")))
+        .collect()
 }
 
 /// The arguments' text as the door reads them: a text that holds an object or a list (a harness that sends its
@@ -1540,7 +1952,10 @@ fn fields_said(args: &Value) -> String {
 fn args_text(raw: &str) -> String {
     if let Ok(Value::String(inner)) = serde_json::from_str::<Value>(raw)
         && let Ok(held) = serde_json::from_str::<&RawValue>(&inner)
-        && matches!(held.get().trim_start().as_bytes().first(), Some(b'{' | b'['))
+        && matches!(
+            held.get().trim_start().as_bytes().first(),
+            Some(b'{' | b'[')
+        )
     {
         return held.get().to_string();
     }
@@ -1559,7 +1974,11 @@ fn tool_result(answer: Value) -> Value {
         return json!({"content": [{"type": "text", "text": result.to_string()}], "structuredContent": result, "isError": false});
     }
     let error = answer.get("error").cloned().unwrap_or(Value::Null);
-    let message = error.get("message").and_then(Value::as_str).unwrap_or("the door gave no answer").to_string();
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("the door gave no answer")
+        .to_string();
     refused_result(&message, error)
 }
 
@@ -1567,8 +1986,16 @@ fn tool_result(answer: Value) -> Value {
 /// and `bytes` (UTF-8), where its own form does not already (row hole-doc-replace: a seat checks what it wrote without
 /// reading it back; a reply cut into parts still says the length of the whole).
 fn with_lengths(result: &mut Value) {
-    let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) else { return };
-    let Some((chars, bytes)) = output.get("text").and_then(Value::as_str).map(|text| (text.chars().count(), text.len())) else { return };
+    let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let Some((chars, bytes)) = output
+        .get("text")
+        .and_then(Value::as_str)
+        .map(|text| (text.chars().count(), text.len()))
+    else {
+        return;
+    };
     output.entry("chars").or_insert(json!(chars));
     output.entry("bytes").or_insert(json!(bytes));
 }
@@ -1586,7 +2013,13 @@ mod tests {
     use super::*;
 
     fn server() -> Server {
-        Server { door: PathBuf::from("/nonexistent/door"), key: None, folder: None, place: None, forms: Forms::walked(&[]) }
+        Server {
+            door: PathBuf::from("/nonexistent/door"),
+            key: None,
+            folder: None,
+            place: None,
+            forms: Forms::walked(&[]),
+        }
     }
 
     #[test]
@@ -1597,7 +2030,11 @@ mod tests {
         assert!(a["result"]["capabilities"]["tools"].is_object());
         let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#).unwrap()).unwrap();
         assert_eq!(a["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
-        assert!(s.answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#).is_none(), "a notification is answered by nothing");
+        assert!(
+            s.answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+                .is_none(),
+            "a notification is answered by nothing"
+        );
     }
 
     #[test]
@@ -1610,16 +2047,30 @@ mod tests {
         let tools = tools_of(&verbs, &Forms::walked(&[]));
         assert_eq!(tools["notes_create"]["_meta"]["verb"], "notes.create");
         assert_eq!(tools["notes_create"]["annotations"]["readOnlyHint"], false);
-        assert!(tools.contains_key("a.b_c") && tools.contains_key("a_b.c"), "verbs whose names would meet keep their own: {:?}", tools.keys());
+        assert!(
+            tools.contains_key("a.b_c") && tools.contains_key("a_b.c"),
+            "verbs whose names would meet keep their own: {:?}",
+            tools.keys()
+        );
         assert_eq!(names_of(&verbs)["notes_create"], "notes.create");
     }
 
     /// Row hole-edit-reply-around: the edit's tool says what its reply tells, and that the document need not be read back.
     #[test]
     fn the_edit_tool_says_its_reply_spares_a_read_back() {
-        let verbs = vec![json!({"name": "memory.edit_document", "owner": "core", "input": "memory.document_edit", "output": "memory.document_edited", "writes": true, "power": "memory.write"})];
-        let said = tools_of(&verbs, &Forms::walked(&[]))["memory_edit_document"]["description"].as_str().unwrap().to_string();
-        for word in ["around", "base", "stale", "need not read the whole document back"] {
+        let verbs = vec![
+            json!({"name": "memory.edit_document", "owner": "core", "input": "memory.document_edit", "output": "memory.document_edited", "writes": true, "power": "memory.write"}),
+        ];
+        let said = tools_of(&verbs, &Forms::walked(&[]))["memory_edit_document"]["description"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        for word in [
+            "around",
+            "base",
+            "stale",
+            "need not read the whole document back",
+        ] {
             assert!(said.contains(word), "{word}: {said}");
         }
     }
@@ -1640,10 +2091,26 @@ mod tests {
         let first = said("talk_read_room");
         let sentence = first.split(". ").next().unwrap();
         assert!(sentence.starts_with("NOT AVAILABLE HERE YET: the pack talk is in force under another declaration (0.3.0)"), "{first}");
-        assert!(sentence.contains("(0.4.0)") && sentence.contains("waits on the Owner's pack.accept_upgrade"), "{first}");
-        assert!(first.contains("gate.not_available_here") && first.contains("The verb talk.read.room of talk"), "{first}");
-        assert!(said("mail_send").starts_with("NOT AVAILABLE HERE: no body of the pack mail"), "{}", said("mail_send"));
-        assert!(said("notes_create").starts_with("The verb notes.create of notes"), "{}", said("notes_create"));
+        assert!(
+            sentence.contains("(0.4.0)")
+                && sentence.contains("waits on the Owner's pack.accept_upgrade"),
+            "{first}"
+        );
+        assert!(
+            first.contains("gate.not_available_here")
+                && first.contains("The verb talk.read.room of talk"),
+            "{first}"
+        );
+        assert!(
+            said("mail_send").starts_with("NOT AVAILABLE HERE: no body of the pack mail"),
+            "{}",
+            said("mail_send")
+        );
+        assert!(
+            said("notes_create").starts_with("The verb notes.create of notes"),
+            "{}",
+            said("notes_create")
+        );
     }
 
     /// The list is the verbs the Gate marked granted, each with the fields of its form and the required ones; a verb
@@ -1655,25 +2122,47 @@ mod tests {
             json!({"name": "grant.show", "owner": "grant", "input": "grant.holder", "output": "grant.shown", "writes": false, "power": "memory.read", "granted": true}),
         ];
         let tools = tools_of(&granted(&verbs), &Forms::walked(&[]));
-        assert_eq!(tools.keys().collect::<Vec<_>>(), ["grant_show"], "the verb the Grant does not give is not listed");
-        assert_eq!(names_of(&verbs)["grant_give_role"], "grant.give_role", "and is still found by its name");
+        assert_eq!(
+            tools.keys().collect::<Vec<_>>(),
+            ["grant_show"],
+            "the verb the Grant does not give is not listed"
+        );
+        assert_eq!(
+            names_of(&verbs)["grant_give_role"],
+            "grant.give_role",
+            "and is still found by its name"
+        );
         let whole = tools_of(&verbs, &Forms::walked(&[]));
         let args = &whole["grant_give_role"]["inputSchema"]["properties"]["args"];
-        let fields: Vec<&String> = args["properties"].as_object().expect("the fields of grant.role_args").keys().collect();
+        let fields: Vec<&String> = args["properties"]
+            .as_object()
+            .expect("the fields of grant.role_args")
+            .keys()
+            .collect();
         assert_eq!(fields, ["holder", "reach", "role"]);
         assert_eq!(args["required"], json!(["holder", "role", "reach"]));
-        assert_eq!(whole["grant_give_role"]["inputSchema"]["required"], json!(["args"]));
+        assert_eq!(
+            whole["grant_give_role"]["inputSchema"]["required"],
+            json!(["args"])
+        );
     }
 
     /// Row hole-doc-replace: an output with a document's text says the length of the whole text; one that says it
     /// already keeps its own.
     #[test]
     fn an_output_with_a_text_says_its_length() {
-        let done = tool_result(json!({"result": {"answer": "done", "output": {"text": "\u{8a2d}\u{8a08} plan", "pin": "ab"}}}));
+        let done = tool_result(
+            json!({"result": {"answer": "done", "output": {"text": "\u{8a2d}\u{8a08} plan", "pin": "ab"}}}),
+        );
         assert_eq!(done["structuredContent"]["output"]["chars"], 7);
         assert_eq!(done["structuredContent"]["output"]["bytes"], 11);
-        let own = tool_result(json!({"result": {"answer": "done", "output": {"text": "abc", "chars": 3, "bytes": 3}}}));
-        assert_eq!(own["structuredContent"]["output"], json!({"text": "abc", "chars": 3, "bytes": 3}));
+        let own = tool_result(
+            json!({"result": {"answer": "done", "output": {"text": "abc", "chars": 3, "bytes": 3}}}),
+        );
+        assert_eq!(
+            own["structuredContent"]["output"],
+            json!({"text": "abc", "chars": 3, "bytes": 3})
+        );
         let none = tool_result(json!({"result": {"answer": "done", "output": "a text alone"}}));
         assert_eq!(none["structuredContent"]["output"], "a text alone");
     }
@@ -1681,17 +2170,43 @@ mod tests {
     /// The parts of a long reply joined, each without its first line, are the text byte for byte; each part is within
     /// the budget and ends on a character's edge; the first line of each says the bytes left and names the cursor.
     fn read_all(replies: &Replies, first: &Value) -> (String, Vec<String>) {
-        let (mut joined, mut parts, mut text) = (String::new(), Vec::new(), first["content"][0]["text"].as_str().unwrap().to_string());
+        let (mut joined, mut parts, mut text) = (
+            String::new(),
+            Vec::new(),
+            first["content"][0]["text"].as_str().unwrap().to_string(),
+        );
         let mut asked = 1;
         let first_line = line_of(&json!(asked), first).len();
-        assert!(first_line <= replies.budget, "a first part's line of {first_line} bytes over the budget {}", replies.budget);
+        assert!(
+            first_line <= replies.budget,
+            "a first part's line of {first_line} bytes over the budget {}",
+            replies.budget
+        );
         loop {
-            assert!(text.len() <= replies.budget, "a part of {} bytes over the budget {}", text.len(), replies.budget);
+            assert!(
+                text.len() <= replies.budget,
+                "a part of {} bytes over the budget {}",
+                text.len(),
+                replies.budget
+            );
             let (line, body) = text.split_once('\n').unwrap();
             joined.push_str(body);
             parts.push(line.to_string());
-            let cursor = line.split(", cursor ").nth(1).unwrap().split(':').next().unwrap().to_string();
-            let left: usize = line.trim_start_matches("[reply_more: ").split(' ').next().unwrap().parse().unwrap();
+            let cursor = line
+                .split(", cursor ")
+                .nth(1)
+                .unwrap()
+                .split(':')
+                .next()
+                .unwrap()
+                .to_string();
+            let left: usize = line
+                .trim_start_matches("[reply_more: ")
+                .split(' ')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap();
             if cursor == "none" {
                 assert_eq!(left, 0);
                 return (joined, parts);
@@ -1700,7 +2215,11 @@ mod tests {
             let next = replies.more(&json!(asked), &cursor);
             assert_eq!(next["isError"], false, "{next}");
             let sent = line_of(&json!(asked), &next).len();
-            assert!(sent <= replies.budget, "a part's line of {sent} bytes over the budget {}", replies.budget);
+            assert!(
+                sent <= replies.budget,
+                "a part's line of {sent} bytes over the budget {}",
+                replies.budget
+            );
             text = next["content"][0]["text"].as_str().unwrap().to_string();
         }
     }
@@ -1711,20 +2230,45 @@ mod tests {
 
     #[test]
     fn a_long_reply_comes_in_parts_that_join_to_it_byte_for_byte() {
-        let text: String = (0..4000).map(|i| format!("{i}: ページの行 {}\n", "x".repeat(i % 7))).collect();
+        let text: String = (0..4000)
+            .map(|i| format!("{i}: ページの行 {}\n", "x".repeat(i % 7)))
+            .collect();
         for budget in [300, 1000, 12_000] {
             let replies = Replies::new(budget);
             let first = replies.budgeted(&json!(1), reply(&text));
-            assert!(first.get("structuredContent").is_none(), "the whole reply is not carried beside its part");
+            assert!(
+                first.get("structuredContent").is_none(),
+                "the whole reply is not carried beside its part"
+            );
             let (joined, parts) = read_all(&replies, &first);
             assert_eq!(joined, text, "budget {budget}");
-            assert!(parts[0].starts_with("[reply_more: ") && parts[0].contains(" bytes left, cursor r1-"), "{}", parts[0]);
-            assert!(parts.len() > 1 && parts.last().unwrap().contains("cursor none"), "{parts:?}");
+            assert!(
+                parts[0].starts_with("[reply_more: ")
+                    && parts[0].contains(" bytes left, cursor r1-"),
+                "{}",
+                parts[0]
+            );
+            assert!(
+                parts.len() > 1 && parts.last().unwrap().contains("cursor none"),
+                "{parts:?}"
+            );
         }
         let small = reply("short and sweet");
-        assert_eq!(Replies::new(12_000).budgeted(&json!(1), small.clone()), small, "a reply within the budget is unchanged");
-        assert_eq!(Replies::new(0).budgeted(&json!(1), reply(&text)), reply(&text), "budget 0 turns it off");
-        assert!(part("r1-x", "あい", 0, 1).ends_with("\nあ"), "a part holds one character at least: {}", part("r1-x", "あい", 0, 1));
+        assert_eq!(
+            Replies::new(12_000).budgeted(&json!(1), small.clone()),
+            small,
+            "a reply within the budget is unchanged"
+        );
+        assert_eq!(
+            Replies::new(0).budgeted(&json!(1), reply(&text)),
+            reply(&text),
+            "budget 0 turns it off"
+        );
+        assert!(
+            part("r1-x", "あい", 0, 1).ends_with("\nあ"),
+            "a part holds one character at least: {}",
+            part("r1-x", "あい", 0, 1)
+        );
         assert!(part("r1-x", "あい", 3, 1).ends_with("cursor none: this part ends the reply]\nい"));
     }
 
@@ -1734,22 +2278,47 @@ mod tests {
     /// comes in parts, each part's whole line within it.
     #[test]
     fn the_budget_counts_the_whole_line_with_its_structured_copy() {
-        let text: String = (0..250).map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n")).collect();
-        let result = tool_result(json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}));
+        let text: String = (0..250)
+            .map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n"))
+            .collect();
+        let result = tool_result(
+            json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}),
+        );
         let content = result["content"][0]["text"].as_str().unwrap().len();
         let sent = line_of(&json!(7), &result).len();
-        assert!(content < DEFAULT_BUDGET && sent > DEFAULT_BUDGET, "the text alone {content} bytes, its line {sent}");
+        assert!(
+            content < DEFAULT_BUDGET && sent > DEFAULT_BUDGET,
+            "the text alone {content} bytes, its line {sent}"
+        );
         let replies = Replies::new(DEFAULT_BUDGET);
         let first = replies.budgeted(&json!(7), result.clone());
         assert!(first.get("structuredContent").is_none());
-        assert_eq!(first["content"].as_array().unwrap().len(), 1, "one text: {first}");
-        assert_eq!(content_text(&first), content_text(&result), "the reply is its text whole");
-        assert!(!content_text(&first).starts_with("[reply_more: "), "no reply_more line");
+        assert_eq!(
+            first["content"].as_array().unwrap().len(),
+            1,
+            "one text: {first}"
+        );
+        assert_eq!(
+            content_text(&first),
+            content_text(&result),
+            "the reply is its text whole"
+        );
+        assert!(
+            !content_text(&first).starts_with("[reply_more: "),
+            "no reply_more line"
+        );
         let whole = line_of(&json!(7), &first).len();
-        assert!(whole <= DEFAULT_BUDGET, "its line of {whole} bytes within the budget {DEFAULT_BUDGET}");
+        assert!(
+            whole <= DEFAULT_BUDGET,
+            "its line of {whole} bytes within the budget {DEFAULT_BUDGET}"
+        );
         // a text whose own line is over the budget comes in parts
-        let text: String = (0..500).map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n")).collect();
-        let result = tool_result(json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}));
+        let text: String = (0..500)
+            .map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n"))
+            .collect();
+        let result = tool_result(
+            json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}),
+        );
         let mut alone = result.clone();
         alone.as_object_mut().unwrap().remove("structuredContent");
         let own = line_of(&json!(7), &alone).len();
@@ -1757,23 +2326,43 @@ mod tests {
         let first = replies.budgeted(&json!(7), result.clone());
         assert!(first.get("structuredContent").is_none());
         let (joined, parts) = read_all(&replies, &first);
-        assert_eq!(joined, content_text(&result), "the parts joined are the text");
-        assert!(!parts.is_empty() && parts.last().unwrap().contains("cursor none"), "{parts:?}");
-        let short = tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
-        assert_eq!(replies.budgeted(&json!(8), short.clone()), short, "a short reply keeps its structured copy");
+        assert_eq!(
+            joined,
+            content_text(&result),
+            "the parts joined are the text"
+        );
+        assert!(
+            !parts.is_empty() && parts.last().unwrap().contains("cursor none"),
+            "{parts:?}"
+        );
+        let short =
+            tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
+        assert_eq!(
+            replies.budgeted(&json!(8), short.clone()),
+            short,
+            "a short reply keeps its structured copy"
+        );
     }
 
     /// Row m3-sol-door-start-keeps-its-turn: the start the door gives in a first reply stands after the reply's own text
     /// and in its structured copy, beside the answer's own fields, which stay as they were.
     #[test]
     fn the_start_at_the_door_stands_in_the_text_and_the_structured_copy() {
-        let short = tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
+        let short =
+            tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
         let start = format!("{DOOR_START} (no hook gave this session its start): the recall");
-        let first = Replies::new(DEFAULT_BUDGET).budgeted_with(&json!(9), short.clone(), Some(&start));
-        assert_eq!(first["content"][0], short["content"][0], "the reply's own text is as before");
+        let first =
+            Replies::new(DEFAULT_BUDGET).budgeted_with(&json!(9), short.clone(), Some(&start));
+        assert_eq!(
+            first["content"][0], short["content"][0],
+            "the reply's own text is as before"
+        );
         assert_eq!(first["content"][1]["text"], start.as_str());
         assert_eq!(first["structuredContent"][START_FIELD], start.as_str());
-        assert_eq!(first["structuredContent"]["output"], short["structuredContent"]["output"]);
+        assert_eq!(
+            first["structuredContent"]["output"],
+            short["structuredContent"]["output"]
+        );
         assert_eq!(first["structuredContent"]["answer"], "done");
     }
 
@@ -1782,38 +2371,89 @@ mod tests {
     /// it stands there, else its first characters and the line says so); the parts joined are the reply byte for byte.
     #[test]
     fn a_long_first_reply_holds_the_start_inside_its_one_first_text() {
-        let text: String = (0..4000).map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7))).collect();
-        let start = door_start_text("turn started with the vault's recall\n- a note: \"quoted\" 設計\n- the table: one row", false);
+        let text: String = (0..4000)
+            .map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7)))
+            .collect();
+        let start = door_start_text(
+            "turn started with the vault's recall\n- a note: \"quoted\" 設計\n- the table: one row",
+            false,
+        );
         for budget in [1200, 8000] {
             let replies = Replies::new(budget);
             let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
-            assert_eq!(first["content"].as_array().unwrap().len(), 1, "part 1 is one text alone: {first}");
+            assert_eq!(
+                first["content"].as_array().unwrap().len(),
+                1,
+                "part 1 is one text alone: {first}"
+            );
             assert!(first.get("structuredContent").is_none());
-            let (line, _) = first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap();
+            let (line, _) = first["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .split_once('\n')
+                .unwrap();
             let (words, said) = line.split_once("] ").unwrap();
-            assert!(words.starts_with("[reply_more: ") && said.starts_with(DOOR_START), "{line}");
-            let shown: String = serde_json::from_str(said.split_once("written \\n): ").unwrap().1).unwrap();
-            assert_eq!(shown, start.split_once('\n').unwrap().1, "the start whole, budget {budget}");
+            assert!(
+                words.starts_with("[reply_more: ") && said.starts_with(DOOR_START),
+                "{line}"
+            );
+            let shown: String =
+                serde_json::from_str(said.split_once("written \\n): ").unwrap().1).unwrap();
+            assert_eq!(
+                shown,
+                start.split_once('\n').unwrap().1,
+                "the start whole, budget {budget}"
+            );
             let (joined, parts) = read_all(&replies, &first);
             assert_eq!(joined, text, "budget {budget}");
-            assert!(parts.len() > 1 && parts[1..].iter().all(|p| !p.contains(DOOR_START)), "no later part carries the start");
+            assert!(
+                parts.len() > 1 && parts[1..].iter().all(|p| !p.contains(DOOR_START)),
+                "no later part carries the start"
+            );
         }
         // row hole-own-live-start-mark-is-not-closed: a start that does not stand whole on the line is cut there only
         // at a line's edge, and its rest comes by reply_more from the cursor the line names: joined, the start whole
         let long: String = (0..60).map(|i| format!("- note {i}: 設計の行\n")).collect();
         let start = door_start_text(&long, false);
-        assert!(start.ends_with("- note 59: 設計の行\n"), "a start in a reply alone is given whole");
+        assert!(
+            start.ends_with("- note 59: 設計の行\n"),
+            "a start in a reply alone is given whole"
+        );
         let replies = Replies::new(1200);
         let first = replies.budgeted_with(&json!(3), reply(&text), Some(&start));
-        let line = first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().0.to_string();
+        let line = first["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .split_once('\n')
+            .unwrap()
+            .0
+            .to_string();
         assert!(line.contains("whole lines; the rest, "), "{line}");
         let (said, shown) = line.split_once("until 0 bytes are left: ").unwrap();
         let shown: String = serde_json::from_str(shown).unwrap();
-        assert!(shown.is_empty() || shown.ends_with('\n'), "only whole lines on the line: {shown:?}");
-        let cursor = said.rsplit_once("{\"cursor\":\"").unwrap().1.split('"').next().unwrap().to_string();
+        assert!(
+            shown.is_empty() || shown.ends_with('\n'),
+            "only whole lines on the line: {shown:?}"
+        );
+        let cursor = said
+            .rsplit_once("{\"cursor\":\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_string();
         let rest = read_all(&replies, &replies.more(&json!(1), &cursor)).0;
-        assert_eq!(format!("{shown}{rest}"), start.split_once('\n').unwrap().1, "the start whole once its rest is joined");
-        assert_eq!(read_all(&replies, &first).0, text, "a small budget: the start carried on, the reply whole");
+        assert_eq!(
+            format!("{shown}{rest}"),
+            start.split_once('\n').unwrap().1,
+            "the start whole once its rest is joined"
+        );
+        assert_eq!(
+            read_all(&replies, &first).0,
+            text,
+            "a small budget: the start carried on, the reply whole"
+        );
     }
 
     /// Row m3-door-start-no-hook-starts-once: a session whose instructions gave the start gets it in a long first
@@ -1821,29 +2461,64 @@ mod tests {
     /// are the reply byte for byte; a budget too small for it beside a part takes the start inside the one text.
     #[test]
     fn a_long_first_reply_after_the_instructions_holds_the_start_beside_its_own() {
-        let text: String = (0..4000).map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7))).collect();
-        let long: String = (0..400).map(|i| format!("- note {i}: 設計の行 \"quoted\"\n")).collect();
+        let text: String = (0..4000)
+            .map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7)))
+            .collect();
+        let long: String = (0..400)
+            .map(|i| format!("- note {i}: 設計の行 \"quoted\"\n"))
+            .collect();
         let start = door_start_text(&long, true);
         for budget in [4000, 8000] {
             let replies = Replies::new(budget);
             let first = replies.budgeted_beside(&json!(3), reply(&text), &start);
             let texts = first["content"].as_array().unwrap();
-            assert_eq!(texts.len(), 2, "the part's own text, then the start: {first}");
-            assert_eq!(texts[1]["text"], start.as_str(), "the start word for word, budget {budget}");
+            assert_eq!(
+                texts.len(),
+                2,
+                "the part's own text, then the start: {first}"
+            );
+            assert_eq!(
+                texts[1]["text"],
+                start.as_str(),
+                "the start word for word, budget {budget}"
+            );
             assert!(!texts[0]["text"].as_str().unwrap().contains(DOOR_START));
             assert!(first.get("structuredContent").is_none());
             let (joined, parts) = read_all(&replies, &first);
             assert_eq!(joined, text, "budget {budget}");
-            assert!(parts.len() > 1 && parts.iter().all(|p| !p.contains(DOOR_START)), "no part's line carries the start");
+            assert!(
+                parts.len() > 1 && parts.iter().all(|p| !p.contains(DOOR_START)),
+                "no part's line carries the start"
+            );
         }
         let short = reply("a short answer");
         let first = Replies::new(DEFAULT_BUDGET).budgeted_beside(&json!(3), short, &start);
-        assert_eq!(first["content"][1]["text"], start.as_str(), "a reply within the budget: the start after its own, as before");
+        assert_eq!(
+            first["content"][1]["text"],
+            start.as_str(),
+            "a reply within the budget: the start after its own, as before"
+        );
         let replies = Replies::new(1200);
         let first = replies.budgeted_beside(&json!(3), reply(&text), &start);
-        assert_eq!(first["content"].as_array().unwrap().len(), 1, "a budget too small for the start beside a part: one text");
-        assert!(first["content"][0]["text"].as_str().unwrap().split_once('\n').unwrap().0.contains(DOOR_START));
-        assert_eq!(read_all(&replies, &first).0, text, "a small budget: the reply whole");
+        assert_eq!(
+            first["content"].as_array().unwrap().len(),
+            1,
+            "a budget too small for the start beside a part: one text"
+        );
+        assert!(
+            first["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .split_once('\n')
+                .unwrap()
+                .0
+                .contains(DOOR_START)
+        );
+        assert_eq!(
+            read_all(&replies, &first).0,
+            text,
+            "a small budget: the reply whole"
+        );
     }
 
     fn content_text(result: &Value) -> String {
@@ -1854,32 +2529,88 @@ mod tests {
     fn the_eight_newest_long_replies_are_held_and_an_older_cursor_is_refused() {
         let replies = Replies::new(600);
         let long = "y".repeat(3000);
-        let firsts: Vec<Value> = (0..9).map(|_| replies.budgeted(&json!(1), reply(&long))).collect();
-        let cursor_of_part = |v: &Value| v["content"][0]["text"].as_str().unwrap().split(", cursor ").nth(1).unwrap().split(':').next().unwrap().to_string();
+        let firsts: Vec<Value> = (0..9)
+            .map(|_| replies.budgeted(&json!(1), reply(&long)))
+            .collect();
+        let cursor_of_part = |v: &Value| {
+            v["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .split(", cursor ")
+                .nth(1)
+                .unwrap()
+                .split(':')
+                .next()
+                .unwrap()
+                .to_string()
+        };
         let gone = replies.more(&json!(2), &cursor_of_part(&firsts[0]));
         assert_eq!(gone["isError"], true);
-        assert!(gone["content"][0]["text"].as_str().unwrap().contains("Call the tool again"), "{gone}");
-        assert_eq!(read_all(&replies, &firsts[1]).0, long, "the eighth newest is held");
+        assert!(
+            gone["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Call the tool again"),
+            "{gone}"
+        );
+        assert_eq!(
+            read_all(&replies, &firsts[1]).0,
+            long,
+            "the eighth newest is held"
+        );
         let again = replies.more(&json!(2), &cursor_of_part(&firsts[1]));
-        assert_eq!(again, replies.more(&json!(2), &cursor_of_part(&firsts[1])), "a cursor read twice gives the same part");
+        assert_eq!(
+            again,
+            replies.more(&json!(2), &cursor_of_part(&firsts[1])),
+            "a cursor read twice gives the same part"
+        );
         assert_eq!(replies.more(&json!(2), "nonsense")["isError"], true);
-        assert_eq!(replies.more(&json!(2), &format!("{}@{}", cursor_of_part(&firsts[1]).split('@').next().unwrap(), 5000))["isError"], true);
+        assert_eq!(
+            replies.more(
+                &json!(2),
+                &format!(
+                    "{}@{}",
+                    cursor_of_part(&firsts[1]).split('@').next().unwrap(),
+                    5000
+                )
+            )["isError"],
+            true
+        );
     }
 
     #[test]
     fn reply_more_reads_its_cursor_as_given_or_in_args() {
         let raw = |text: &str| serde_json::from_str::<Box<RawValue>>(text).unwrap();
-        assert_eq!(cursor_of(Some(&raw(r#"{"cursor":"r1-ab@12"}"#))), "r1-ab@12");
-        assert_eq!(cursor_of(Some(&raw(r#"{"args":{"cursor":"r1-ab@12"}}"#))), "r1-ab@12");
-        assert_eq!(cursor_of(Some(&raw(r#"{"args":"{\"cursor\":\"r1-ab@12\"}"}"#))), "r1-ab@12");
+        assert_eq!(
+            cursor_of(Some(&raw(r#"{"cursor":"r1-ab@12"}"#))),
+            "r1-ab@12"
+        );
+        assert_eq!(
+            cursor_of(Some(&raw(r#"{"args":{"cursor":"r1-ab@12"}}"#))),
+            "r1-ab@12"
+        );
+        assert_eq!(
+            cursor_of(Some(&raw(r#"{"args":"{\"cursor\":\"r1-ab@12\"}"}"#))),
+            "r1-ab@12"
+        );
         assert_eq!(cursor_of(None), "");
     }
 
     #[test]
     fn arguments_sent_as_text_are_read_as_the_object_they_hold() {
-        assert_eq!(args_text(r#""{\"words\":\"lane\"}""#), r#"{"words":"lane"}"#);
-        assert_eq!(args_text(r#""vault.crypto_policy""#), r#""vault.crypto_policy""#);
-        assert_eq!(args_text(r#"{"z":1,"a":2}"#), r#"{"z":1,"a":2}"#, "the order of the fields is kept");
+        assert_eq!(
+            args_text(r#""{\"words\":\"lane\"}""#),
+            r#"{"words":"lane"}"#
+        );
+        assert_eq!(
+            args_text(r#""vault.crypto_policy""#),
+            r#""vault.crypto_policy""#
+        );
+        assert_eq!(
+            args_text(r#"{"z":1,"a":2}"#),
+            r#"{"z":1,"a":2}"#,
+            "the order of the fields is kept"
+        );
     }
 
     /// A door that answers each line with `done` and hands the test each line it was told.
@@ -1902,7 +2633,11 @@ mod tests {
                     let _ = tell.send(request);
                 }
                 let mut out = &stream;
-                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": {"note": "n1"}}}));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": {"note": "n1"}}})
+                );
             }
         });
         (at, told)
@@ -1913,9 +2648,14 @@ mod tests {
     #[test]
     fn the_callers_name_for_a_call_reaches_the_door() {
         let (at, told) = recording_door("call-name");
-        let s = Server { door: at.clone(), ..server() };
+        let s = Server {
+            door: at.clone(),
+            ..server()
+        };
         let call = |arguments: &str| -> Value {
-            let line = format!(r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"notes.create","arguments":{arguments}}}}}"#);
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{{"name":"notes.create","arguments":{arguments}}}}}"#
+            );
             serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
         };
         let a = call(r#"{"args":{"text":"x"},"call":"test-one-result"}"#);
@@ -1926,14 +2666,34 @@ mod tests {
         assert_eq!(request["params"]["verb"], "notes.create");
         assert_eq!(request["params"]["args"], json!({"text": "x"}));
         call(r#"{"args":{"text":"x"},"call":12}"#);
-        assert_eq!(told.recv().unwrap()["params"]["call"], "12", "a number names the call by its digits");
-        for none in [r#"{"args":{"text":"x"}}"#, r#"{"args":{"text":"x"},"call":null}"#, r#"{"args":{"text":"x"},"call":" "}"#] {
+        assert_eq!(
+            told.recv().unwrap()["params"]["call"],
+            "12",
+            "a number names the call by its digits"
+        );
+        for none in [
+            r#"{"args":{"text":"x"}}"#,
+            r#"{"args":{"text":"x"},"call":null}"#,
+            r#"{"args":{"text":"x"},"call":" "}"#,
+        ] {
             call(none);
-            assert!(told.recv().unwrap()["params"].get("call").is_none(), "{none}: no name, a call of its own");
+            assert!(
+                told.recv().unwrap()["params"].get("call").is_none(),
+                "{none}: no name, a call of its own"
+            );
         }
         let refused = call(r#"{"args":{"text":"x"},"call":{"a":1}}"#);
-        assert!(refused["error"]["message"].as_str().unwrap().contains("a text; it was given an object"), "{refused}");
-        assert!(told.try_recv().is_err(), "a call whose name does not read reaches no door");
+        assert!(
+            refused["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("a text; it was given an object"),
+            "{refused}"
+        );
+        assert!(
+            told.try_recv().is_err(),
+            "a call whose name does not read reaches no door"
+        );
         let _ = std::fs::remove_file(&at);
     }
 
@@ -1944,9 +2704,18 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let key = OwnKey::make(&folder).unwrap();
         let id = key.public().id().to_hex();
-        let s = Server { key: Some(key), ..server() };
-        assert_eq!(s.call_name(&json!("write-plan")).unwrap(), Some(format!("mcp:{id}:write-plan")));
-        assert_eq!(server().call_name(&json!("write-plan")).unwrap(), Some("write-plan".to_string()));
+        let s = Server {
+            key: Some(key),
+            ..server()
+        };
+        assert_eq!(
+            s.call_name(&json!("write-plan")).unwrap(),
+            Some(format!("mcp:{id}:write-plan"))
+        );
+        assert_eq!(
+            server().call_name(&json!("write-plan")).unwrap(),
+            Some("write-plan".to_string())
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -1961,10 +2730,25 @@ mod tests {
             {"name": "grant.give_role", "owner": "grant", "input": "grant.role_args", "output": "grant.nothing", "writes": true, "power": "grant.give"},
         ]);
         let tools = tools_of(listing.as_array().unwrap(), &Forms::walked(&[]));
-        assert!(tools["pack_list_catalogue"]["inputSchema"].get("required").is_none(), "{}", tools["pack_list_catalogue"]["inputSchema"]);
-        assert_eq!(tools["grant_give_role"]["inputSchema"]["required"], json!(["args"]));
-        assert!(takes_nothing(&json!({"type": "object", "properties": {}, "required": []})) && takes_nothing(&json!({"type": "null"})));
-        assert!(!takes_nothing(&json!({"type": "object", "additionalProperties": {"type": "string"}})) && !takes_nothing(&json!({})));
+        assert!(
+            tools["pack_list_catalogue"]["inputSchema"]
+                .get("required")
+                .is_none(),
+            "{}",
+            tools["pack_list_catalogue"]["inputSchema"]
+        );
+        assert_eq!(
+            tools["grant_give_role"]["inputSchema"]["required"],
+            json!(["args"])
+        );
+        assert!(
+            takes_nothing(&json!({"type": "object", "properties": {}, "required": []}))
+                && takes_nothing(&json!({"type": "null"}))
+        );
+        assert!(
+            !takes_nothing(&json!({"type": "object", "additionalProperties": {"type": "string"}}))
+                && !takes_nothing(&json!({}))
+        );
 
         let at = std::env::temp_dir().join(format!("host-mcp-nothing-{}", std::process::id()));
         let _ = std::fs::remove_file(&at);
@@ -1979,18 +2763,30 @@ mod tests {
                     return;
                 }
                 let request: Value = serde_json::from_str(&line).unwrap();
-                let output = if request["params"]["verb"] == LIST_VERBS { answer.clone() } else { json!({"seen": true}) };
+                let output = if request["params"]["verb"] == LIST_VERBS {
+                    answer.clone()
+                } else {
+                    json!({"seen": true})
+                };
                 // The client's beat before each request (row hole-call-is-told-the-path-is-down) is answered, not told.
                 if request["params"]["verb"] != LIST_VERBS && request["method"] != "beat" {
                     let _ = tell.send(request);
                 }
                 let mut out = &stream;
-                let _ = writeln!(out, "{}", json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": output}}));
+                let _ = writeln!(
+                    out,
+                    "{}",
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"answer": "done", "output": output}})
+                );
             }
         });
-        let s = Server { door: at.clone(), ..server() };
+        let s = Server {
+            door: at.clone(),
+            ..server()
+        };
         let call = |params: &str| -> Value {
-            let line = format!(r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{params}}}"#);
+            let line =
+                format!(r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{params}}}"#);
             serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
         };
         for params in [
@@ -2005,10 +2801,17 @@ mod tests {
             assert_eq!(a["result"]["isError"], false, "{params}: {a}");
             let request = told.recv().unwrap();
             assert_eq!(request["params"]["verb"], "pack.list_catalogue");
-            assert!(request["params"].get("args").is_none(), "{params}: the door is told no args: {request}");
+            assert!(
+                request["params"].get("args").is_none(),
+                "{params}: the door is told no args: {request}"
+            );
         }
         call(r#"{"name":"grant_give_role","arguments":{"args":{}}}"#);
-        assert_eq!(told.recv().unwrap()["params"]["args"], json!({}), "a verb with fields is told its args as given");
+        assert_eq!(
+            told.recv().unwrap()["params"]["args"],
+            json!({}),
+            "a verb with fields is told its args as given"
+        );
         call(r#"{"name":"grant_give_role","arguments":{"args":null}}"#);
         assert_eq!(told.recv().unwrap()["params"]["args"], Value::Null);
         let _ = std::fs::remove_file(&at);
@@ -2016,12 +2819,23 @@ mod tests {
 
     #[test]
     fn every_tool_names_the_call_field() {
-        let verbs = vec![json!({"name": "notes.create", "owner": "notes", "input": "notes.form.create_args", "writes": true})];
+        let verbs = vec![
+            json!({"name": "notes.create", "owner": "notes", "input": "notes.form.create_args", "writes": true}),
+        ];
         let tools = tools_of(&verbs, &Forms::walked(&[]));
         let field = &tools["notes_create"]["inputSchema"]["properties"][CALL_FIELD];
         assert_eq!(field["type"], "string");
-        assert!(field["description"].as_str().unwrap().contains("same name and the same args"));
-        assert_eq!(tools["notes_create"]["inputSchema"]["required"], json!(["args"]), "the name is optional");
+        assert!(
+            field["description"]
+                .as_str()
+                .unwrap()
+                .contains("same name and the same args")
+        );
+        assert_eq!(
+            tools["notes_create"]["inputSchema"]["required"],
+            json!(["args"]),
+            "the name is optional"
+        );
     }
 
     /// Row hole-mcp-shapes (M2-37): no JSON is -32700; JSON that is no request is -32600 naming what is wrong; params of
@@ -2031,7 +2845,10 @@ mod tests {
         let s = server();
         let code = |line: &str| -> (i64, String) {
             let a: Value = serde_json::from_str(&s.answer(line).expect("an answer")).unwrap();
-            (a["error"]["code"].as_i64().unwrap_or(0), a["error"]["message"].as_str().unwrap_or("").to_string())
+            (
+                a["error"]["code"].as_i64().unwrap_or(0),
+                a["error"]["message"].as_str().unwrap_or("").to_string(),
+            )
         };
         assert_eq!(code("{not json").0, -32700);
         assert_eq!(code("true").0, -32600);
@@ -2040,12 +2857,18 @@ mod tests {
         assert!(c == -32600 && m.contains("method"), "{c} {m}");
         let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":5}}"#);
         assert!(c == -32602 && m.contains("params.name"), "{c} {m}");
-        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}"#);
+        let (c, m) =
+            code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"arguments":{}}}"#);
         assert!(c == -32602 && m.contains("params.name"), "{c} {m}");
-        let (c, m) = code(r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notes.create","arguments":true}}"#);
+        let (c, m) = code(
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"notes.create","arguments":true}}"#,
+        );
         assert!(c == -32602 && m.contains("params.arguments"), "{c} {m}");
         let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"notes.create","arguments":"{\"args\":{}}"}}"#).unwrap()).unwrap();
-        assert_eq!(a["result"]["isError"], true, "arguments sent as a text that holds an object reach the door: {a}");
+        assert_eq!(
+            a["result"]["isError"], true,
+            "arguments sent as a text that holds an object reach the door: {a}"
+        );
     }
 
     #[test]
@@ -2053,7 +2876,16 @@ mod tests {
         let s = server();
         let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"notes.create","arguments":{"args":{}}}}"#).unwrap()).unwrap();
         assert_eq!(a["result"]["isError"], true);
-        let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#).unwrap()).unwrap();
-        assert!(a["error"]["message"].as_str().unwrap().contains("host.door"));
+        let a: Value = serde_json::from_str(
+            &s.answer(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            a["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("host.door")
+        );
     }
 }

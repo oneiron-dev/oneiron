@@ -1342,11 +1342,13 @@ fn bearer_resolves_only_its_current_scope() {
                 decoded["output"]["state"], "Finished",
                 "{tool_name}: {decoded}"
             );
-            assert_eq!(
-                decoded["output"]["output"],
-                json!(b"grant.missing_power"),
-                "{tool_name}: {decoded}"
-            );
+            // The short name answers text as text; the dotted name keeps its bytes.
+            let word = if tool_name == "execute" {
+                json!("grant.missing_power")
+            } else {
+                json!(b"grant.missing_power")
+            };
+            assert_eq!(decoded["output"]["output"], word, "{tool_name}: {decoded}");
         }
         // Nested read inside Code Mode succeeds under Alice's read grant.
         let nested_read_code = r#"const found = await globalThis.__callVerb(
@@ -1373,11 +1375,7 @@ fn bearer_resolves_only_its_current_scope() {
             read_decoded["output"]["state"], "Finished",
             "{read_decoded}"
         );
-        assert_eq!(
-            read_decoded["output"]["output"],
-            json!(b"1"),
-            "{read_decoded}"
-        );
+        assert_eq!(read_decoded["output"]["output"], "1", "{read_decoded}");
         // Confirm vault still has only the 1 seeded note in home.
         let count_after = owner_call(
             &env.owner_sock,

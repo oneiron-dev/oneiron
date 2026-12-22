@@ -165,11 +165,12 @@ fn check_projection(door: &Door) {
     assert!(!setup.contains("notes.archive"));
     assert!(!setup.contains("codemode.cancel"));
     let tools = client.list();
-    assert_eq!(names(&tools), ["execute", "reply_more", "resume"]);
+    assert_eq!(names(&tools), ["execute", "help", "reply_more", "resume"]);
     assert_eq!(tools, client.list());
     assert_eq!(tools[1]["_meta"], json!({"server":true}));
+    assert_eq!(tools[2]["_meta"], json!({"server":true}));
     let execute = &tools[0]["inputSchema"];
-    let resume = &tools[2]["inputSchema"];
+    let resume = &tools[3]["inputSchema"];
     assert_eq!(resume["required"], json!(["run_ref"]));
     let full = door.mcp(home, &["--full"]).list();
     let all = names(&full);
@@ -234,7 +235,7 @@ fn check_calls(client: &mut Client) {
     let args = program(code, made["note"].as_str().unwrap(), &["notes.archive"]);
     let run = client.output("execute", args);
     assert_eq!(run["state"], "Finished", "{run}");
-    assert_eq!(run["output"], json!(b"grant.missing_power"));
+    assert_eq!(run["output"], "grant.missing_power");
     assert_eq!(client.output("notes_find", find), before);
     // A finished run cannot resume. This distinguishes a resolved run from an unknown id.
     let ended = client.call("resume", json!({"run_ref":run["run"]}));
