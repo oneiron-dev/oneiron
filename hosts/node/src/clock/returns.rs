@@ -75,7 +75,11 @@ impl Scope {
                         && e["rule"] == "cap"
                         && matches!(
                             e["reason"].as_str(),
-                            Some("an answer in the room" | "a job's end in the room")
+                            Some(
+                                "an answer in the room"
+                                    | "a job's end in the room"
+                                    | "the Owner's words in the room"
+                            )
                         ) =>
                 {
                     let token = e["due_token"].as_str().ok_or(Unavailable)?;
@@ -158,5 +162,30 @@ mod tests {
             events.push(json!({"kind":"end","room":scope.room,"lead":scope.lead,"outcome":"complete","turn":id(8)}));
             prop_assert!(scope.outstanding(&events).unwrap().is_empty());
         }
+    }
+
+    // The Owner's words lead a batch that also carries other turns: those are held at the
+    // cap as before. A timer alone still carries nothing.
+    #[test]
+    fn a_batch_led_by_the_owner_is_held_at_the_cap() {
+        let id = |n| Id::of(Purpose::new("clock.returns.test"), &[&[n]]);
+        let scope = Scope {
+            vault: id(1),
+            place: Place::whole_world(id(2)),
+            room: id(3),
+            lead: id(4),
+            carrier: id(5),
+        };
+        let refused = |reason: &str| {
+            let events = [
+                json!({"kind":"start","wall_ms":7}),
+                json!({"kind":"refused","rule":"cap","room":scope.room,"lead":scope.lead,
+                    "reason":reason,"due_token":"due"}),
+            ];
+            let holds = scope.outstanding(&events).unwrap();
+            holds.into_iter().map(|h| h.suspension).collect::<Vec<_>>()
+        };
+        assert_eq!(refused("the Owner's words in the room"), ["due/7"]);
+        assert!(refused("the wake the lead set: the Owner's words in the room").is_empty());
     }
 }

@@ -17,7 +17,8 @@
 #                                          <reason>", "on a turn in the room: <reason>" or "nothing due". Due now: a wake whose
 #                                          time has come, or a turn in the room by anyone but the lead that no take has taken:
 #                                          "a job's end in the room" for a turn marked JobEnd (by that mark only: a turn whose
-#                                          words say "job end" is an answer), else "an answer in the room". It reads from the
+#                                          words say "job end" is an answer), else "an answer in the room"; "the Owner's words in
+#                                          the room" when his words to the lead are due beside other turns. It reads from the
 #                                          point the room's mark holds (the newest take): what came after, not the whole room
 #                                          (ONEIRON_WAKE_ROWS=1: "rows read: N" on the standard error)
 #   take <place> <room> <lead> [--entry NAME]

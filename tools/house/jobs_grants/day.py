@@ -83,7 +83,11 @@ FIELDS = {
     'serve-once': ('op', 'body'),
 }
 REFUSAL_WORDS = ('grant.missing_power', 'setting.risky_needs_owner', 'gate.outside_the_place')
-PREEMPTING = ('due now: an answer in the room', "due now: a job's end in the room")
+PREEMPTING = (
+    'due now: an answer in the room',
+    "due now: a job's end in the room",
+    "due now: the Owner's words in the room",
+)
 NAME = re.compile(r'[a-z][a-z0-9_.-]{0,63}')
 REF = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}')
 DAILY_AT = re.compile(r'([01][0-9]|2[0-3]):([0-5][0-9])')

@@ -397,6 +397,7 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
         seen,
         mut due,
         took,
+        newest,
     } = wake_batch::since(call, args.room, args.lead, mark.read_on, page, taken)?;
     rows += seen as u64;
 
@@ -421,7 +422,7 @@ pub(super) fn evaluate_wake(call: &Call<'_>, args: &WakeArgs) -> Result<WakeEval
     let due = due.or_else(|| watched.reason());
     let clock = match &mut control {
         Control::Resumed { clock, .. } => {
-            clock.due_token = due_token(wake_due, took.last().copied());
+            clock.due_token = due_token(wake_due, newest);
             Some(clock.clone())
         }
         Control::Paused(clock) => clock.clone(),

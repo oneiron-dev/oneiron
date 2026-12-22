@@ -303,13 +303,13 @@ fn beyond_summary(build: &Build) {
     let read = room.call_wake(verbs::WAKE_READ, lead, Some(0));
     assert_eq!(
         decode::<WakeLine>(&done(read, &verbs::WAKE_READ).0),
-        line("due now: a job's end in the room", false, 66, 0)
+        line("due now: the Owner's words in the room", false, 66, 0)
     );
     assert!(room.restart().is_empty());
     let take = room.call_wake(verbs::WAKE_TAKE, lead, None);
     assert_eq!(
         decode::<WakeLine>(&done(take, &verbs::WAKE_TAKE).0),
-        line("taken: a job's end in the room", true, 66, 1)
+        line("taken: the Owner's words in the room", true, 66, 1)
     );
     let marks = room.restart();
     let mark = room.mark(&marks, lead);

@@ -1024,7 +1024,7 @@ fn relay_answer_is_not_mirrored() {
     assert_eq!(l.turn(turn)["row"]["answers"], message);
     assert!(!l.open(ask) && l.open(still_open));
     let mut clock = l.start();
-    let prompt = l.opening(&mut clock, 1, ANSWER, true);
+    let prompt = l.opening(&mut clock, 1, "the Owner's words in the room", true);
     assert!(prompt.contains(&format!(
         "- the answer to your ask {}: turn {}",
         ask.to_hex(),
