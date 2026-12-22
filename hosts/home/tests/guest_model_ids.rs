@@ -15,12 +15,14 @@ use core_pack_api::runner::{
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration,
-    FormWalker, HookOutcome, HookPoint, ImportAnswer, Pin, VerbDecl, Version, read_input,
+    FormWalker, HookOutcome, HookPoint, ImportAnswer, Pin, RunnerInstance, RunnerStart, RunnerStep,
+    VerbDecl, Version, read_input,
 };
 use host_node::Host;
 use host_node::fenced_code::GUEST_TRAPPED;
 use host_node::fenced_js::QuickJs;
 use host_node::forms::Forms;
+use host_node::program::fenced_runner_with_forms;
 use host_node::runner::{BoundedRunner, Runner, RunnerBudget};
 use pack_code_mode::forms::{
     self, CodeSource, Execute, RunAnswer, RunNamed, RunState, TypeDiagnostic, TypeDiagnostics,
@@ -154,14 +156,18 @@ fn door(verb: &Name, args: &Value) -> Vec<u8> {
     read.unwrap_or_else(|not| panic!("{not}"))
 }
 
-/// The fence with a projection that types the book alone, and how many answers it was handed.
+/// The fence with a projection that types the book and the page, and how many answers it was handed.
 fn fence() -> (Arc<dyn InProgramFence>, Arc<AtomicUsize>) {
     let handed = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&handed);
     let project: Arc<dyn Fn(&Name, &[u8]) -> Option<Value> + Send + Sync> =
         Arc::new(move |verb, bytes| {
             count.fetch_add(1, Ordering::SeqCst);
-            (verb == &FIND).then(|| json!({"id": TOKEN, "title": decode::<Book>(bytes).title}))
+            if verb == &FIND {
+                Some(json!({"id": TOKEN, "title": decode::<Book>(bytes).title}))
+            } else {
+                (verb == &OPEN).then(|| json!(decode::<String>(bytes)))
+            }
         });
     (QuickJs::fence(Arc::new(host_forms()), project), handed)
 }
@@ -267,6 +273,7 @@ fn shown(call: &str, answer: &ImportAnswer) -> ([Value; 2], usize) {
 
 #[test]
 fn an_answer_the_projection_does_not_type_is_shown_as_an_ordinary_call_shows_it() {
+    // The projection types the page itself, so both views agree on it.
     let typed = r#""shelf.open", {id: "b1"}"#;
     // This host has no form for that verb.
     let plain = r#""elsewhere.read", null"#;
@@ -281,6 +288,41 @@ fn an_answer_the_projection_does_not_type_is_shown_as_an_ordinary_call_shows_it(
         assert_eq!(shown, [value.clone(), value]);
         assert_eq!(handed, 1, "the model view's answer alone");
     }
+}
+
+#[test]
+fn an_answer_the_projector_declines_is_shown_raw_and_never_in_its_whole_form() {
+    let fence = QuickJs::fence(Arc::new(host_forms()), Arc::new(|_, _| None));
+    // The page's bytes are its length, 8, and its text. That is no JSON, so the raw text keeps the 8.
+    let page = encode(&"page one");
+    assert_eq!(page, b"\x08page one");
+    let opened = |view: &str| {
+        let code =
+            format!(r#"finish([await globalThis.__callVerb("shelf.open", {{id: "b1"}}{view})]);"#);
+        let mut guest = Guest::load(&*fence, &code);
+        assert_eq!(guest.step(None), asks(OPEN, encode(&Named { id: id() })));
+        finished(guest.answered(page.clone()))
+    };
+    assert_eq!(opened(r#", "model""#), json!(["\u{8}page one"]));
+    assert_eq!(opened(""), json!(["page one"]));
+}
+
+/// The fence a host registers has no projection of ids yet: its model view is the whole one.
+#[test]
+fn the_registered_fence_shows_a_model_call_the_whole_value() {
+    let code = br#"finish(await globalThis.__callVerb("shelf.find", "a book", "model"));"#;
+    let mut runner = fenced_runner_with_forms(Arc::new(host_forms())).unwrap();
+    let guest = ContentHash::of(code);
+    let start = RunnerStart::new(guest, vec![], FENCE_JS_IN_PROGRAM, vec![FIND]);
+    let asked = runner.start([1; 32], RunnerInstance::new([2; 32]), &start, code);
+    let answer = ImportAnswer::Answered { output: book() };
+    let ended = runner.resume([1; 32], &asked.resume_with(answer).unwrap());
+    let RunnerStep::Done { output } = ended else {
+        panic!("the guest did not finish: {ended:?}");
+    };
+    let shown: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(shown, host_forms().output(&FIND, &book()).unwrap());
+    assert_eq!(shown["id"], json!(id()));
 }
 
 #[test]

@@ -8,7 +8,8 @@ use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 
 /// Writes a typed answer of a verb as the model reads it. `None`: the answer is
-/// not one it types, and the guest gets the value an ordinary call gets.
+/// not one it types, and the guest gets its raw JSON or text; the form that an
+/// ordinary call reads it by is not tried.
 pub type Project = dyn Fn(&Name, &[u8]) -> Option<Value> + Send + Sync;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]

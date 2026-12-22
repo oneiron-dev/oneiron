@@ -184,7 +184,9 @@ impl InProgramFence for FencedJavaScript {
         input: &[u8],
         fuel: &mut u64,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
-        QuickJs::fence(self.0.clone(), Arc::new(|_, _| None)).load(code, input, fuel)
+        let forms = self.0.clone();
+        let whole = Arc::new(move |verb: &Name, output: &[u8]| forms.output(verb, output));
+        QuickJs::fence(self.0.clone(), whole).load(code, input, fuel)
     }
 }
 
@@ -273,11 +275,10 @@ fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>, View), String>
 fn reply(step: &Step, verb: &Name, view: View, answer: ImportAnswer) -> String {
     match answer {
         ImportAnswer::Answered { output } => {
-            let shown = match view {
+            let typed = match view {
                 View::Model => (step.project)(verb, &output),
-                View::Whole => None,
+                View::Whole => step.forms.output(verb, &output),
             };
-            let typed = shown.or_else(|| step.forms.output(verb, &output));
             let value = typed.unwrap_or_else(|| {
                 serde_json::from_slice(&output).unwrap_or_else(|_| {
                     Value::String(String::from_utf8_lossy(&output).into_owned())
