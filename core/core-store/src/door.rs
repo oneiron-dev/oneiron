@@ -755,6 +755,13 @@ impl Store {
         s.feed.after(|i| i.entry.seq <= after).map(|i| i.entry.clone()).collect()
     }
 
+    /// True when the feed keeps more than `most` entries with a commit number above `after`.
+    /// It passes over `most` of them and one more, however many there are.
+    pub fn feed_names_more(&self, after: u64, most: usize) -> bool {
+        let s = self.now();
+        s.feed.after(|i| i.entry.seq <= after).nth(most).is_some()
+    }
+
     /// The next page of one reader's feed, from its cursor (ST-8). Refused with
     /// [`words::FEED_GAP`] when the feed no longer keeps what follows the cursor: the reader
     /// then takes a fresh state and resyncs ([`crate::Op::Resync`]). A page holds keys, kinds

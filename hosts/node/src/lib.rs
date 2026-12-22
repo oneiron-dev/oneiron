@@ -73,6 +73,7 @@ use core_replica::path::Port;
 use core_rows::scope::{Moment, Place};
 use core_run::{TryRow, TryState};
 use core_secret::Keystore;
+use handover::Carry;
 use outside::{HttpPort, Network, NoPath, OsRandom, SharedPath, SteadyStd, SystemClock};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -453,6 +454,9 @@ pub struct Host {
     waiting: BTreeMap<MachineId, Run>,
     /// A partial lot is not an arrival. Only its matching end gives a run to the Gate.
     incoming: handover::Incoming,
+    /// What arrived while a turn yielded to the door and waits, in its order, for a whole one: bulk
+    /// ([`handover::few_of`]).
+    kept_back: Vec<(MachineId, Vec<u8>)>,
     /// Where the next turn's hand-overs start among the machines met.
     next: usize,
     /// What other machines hand to this machine's door, when the host hears them there ([`Host::hear_at_door`]).
@@ -511,6 +515,10 @@ struct Handed {
     /// The pause after the path's last refusal (0: it did not refuse the last try), and the moment of the next try.
     pause_ms: u64,
     retry_at: u64,
+    /// How many hand-overs of a few changes in a row held the loop longer than the door's quiet lasts. From
+    /// [`handover::SLOW`] on (the other machine's door is far away, or the few widened to a large lot) the next few
+    /// wait as a large lot does, so that a line at the door does not wait behind each of them.
+    slow: u8,
 }
 
 /// The hand-overs to one machine kept while its word for them is not in ([`Handed::flying`]): a word for an older one
@@ -707,6 +715,7 @@ impl Host {
             pieces,
             waiting,
             incoming: Default::default(),
+            kept_back: Vec::new(),
             next: 0,
             given: None,
             keys_pending: mode == OpenMode::MakeOnEmpty,
@@ -976,7 +985,7 @@ impl Host {
     /// order they arrived. This entry has no way to the sending machine: a row that names large bytes this machine
     /// lacks waits (`ReceiveReport::waiting`), nothing of it written, until [`Host::receive_asking`] takes it.
     pub fn receive(&mut self) -> Vec<(MachineId, ReceiveReport)> {
-        let arrived = self.arrived().0;
+        let arrived = self.arrived(Carry::All).0;
         let received = arrived
             .into_iter()
             .map(|run| {
@@ -998,7 +1007,7 @@ impl Host {
         &mut self,
         ask: &mut dyn FnMut(MachineId, &[u8]) -> Result<Vec<u8>, Refusal>,
     ) -> Vec<(MachineId, ReceiveReport)> {
-        let arrived = self.arrived().0;
+        let arrived = self.arrived(Carry::All).0;
         let received = arrived
             .into_iter()
             .map(|run| {
@@ -1026,12 +1035,18 @@ impl Host {
     /// another machine is answered here by the Gate ([`Host::piece_for`]) and its piece is owed to that machine (a
     /// refused ask is answered with nothing); a piece is kept for the ask it answers only from a machine whose run
     /// waits for one here. Another machine's word that it applied a hand-over moves this machine's progress with it,
-    /// when it names a hand-over that waits for that word and is newer than the one applied.
-    fn arrived(&mut self) -> (Vec<Run>, BTreeSet<MachineId>) {
+    /// when it names a hand-over that waits for that word and is newer than the one applied. In a turn that yields to
+    /// the door bulk is kept back for a whole turn ([`handover::few_of`]).
+    fn arrived(&mut self, carry: Carry) -> (Vec<Run>, BTreeSet<MachineId>) {
         let now = self.clock.now();
         let mut runs: Vec<Run> = Vec::new();
         let mut answered = BTreeSet::new();
-        for (from, message) in self.path.take(self.machine()) {
+        let mut messages = std::mem::take(&mut self.kept_back);
+        messages.extend(self.path.take(self.machine()));
+        if carry == Carry::Few {
+            (messages, self.kept_back) = handover::few_of(messages);
+        }
+        for (from, message) in messages {
             match message.split_first() {
                 Some((&frame::PART, rest)) => {
                     self.incoming.push(from, rest);
@@ -1116,8 +1131,11 @@ impl Host {
     /// Once the Gate applied a run (it took or knew a unit of it, and no row of it waits for a piece), this machine's
     /// word for the commit the run was handed at is owed to its sender: what only waits here in memory is not said
     /// to be applied, so a sender hands it again to a machine that stopped before its Gate had it.
-    fn carry_in(&mut self) -> Vec<(MachineId, ReceiveReport)> {
-        let (runs, answered) = self.arrived();
+    fn carry_in(&mut self, carry: Carry) -> Vec<(MachineId, ReceiveReport)> {
+        let (runs, answered) = self.arrived(carry);
+        if carry == Carry::Few && runs.is_empty() {
+            return Vec::new();
+        }
         // A completed hand-over supersedes the previous run waiting on this peer;
         // its individual parts never do.
         let mut handed = runs;
@@ -1227,9 +1245,11 @@ impl Host {
     /// (`Gate::units_for`) with the frames owed to it. The Gate is asked again after a commit, and at one commit
     /// until that machine said it applied the units handed at it: the path's taking them moves nothing, and while
     /// its word is not in the same units are handed again after a wait that doubles as the pause does. A refusal of
-    /// the path keeps everything owed and starts or doubles that machine's pause.
+    /// the path keeps everything owed and starts or doubles that machine's pause. The changes of a few commits leave in
+    /// the turn after each commit, whether the turn yields to the door or not ([`Handed::owes_few`]).
     fn carry_out(
         &mut self,
+        carry: Carry,
         passes: &mut Vec<(MachineId, Pass)>,
     ) -> Vec<(MachineId, Result<usize, Refusal>)> {
         let (me, now, commit, carriage) = (
@@ -1242,9 +1262,13 @@ impl Host {
             ms.saturating_mul(2)
                 .clamp(carriage.first_pause_ms, carriage.longest_pause_ms)
         };
-        let (machines, mut sent) = self.machines_to_carry_to(me);
+        let (machines, mut sent) = self.machines_to_carry_to(me, now, carry);
         let serving = self.serving.load(std::sync::atomic::Ordering::SeqCst);
-        let start = self.next % machines.len().max(1);
+        // A turn that yields to the door looks only at the machines it has something for: it moves no other's turn.
+        let start = match carry {
+            Carry::All => self.next % machines.len().max(1),
+            Carry::Few => 0,
+        };
         let mut looked = 0;
         for peer in machines
             .iter()
@@ -1264,8 +1288,14 @@ impl Host {
             let unanswered = handed
                 .sent
                 .is_some_and(|sent| handed.applied.is_none_or(|applied| applied < sent));
+            let waits = unanswered && now.authority.0 < handed.again_at;
+            // THE CHANGES OF A FEW COMMITS are no backlog (row a-post-reaches-the-other-host-at-once): once after each
+            // commit they leave, before that word too and in a turn that yields to the door. Held behind the two, a post
+            // that had taken 28 ms to a host on the same machine took 122 ms, later 150 ms one time in three.
+            let few = waits || carry == Carry::Few;
             let due = handed.applied != Some(commit)
-                && (!unanswered || now.authority.0 >= handed.again_at);
+                && (!few
+                    || (handed.sent != Some(commit) && handed.owes_few(&self.gate, *peer, now)));
             // Only what changed since the commit that machine applied; the whole vault for a machine new to this open,
             // when its wants changed or the feed no longer keeps what follows (the Gate says which).
             // What a hand-over left out, what that machine refused, and a kind that started to travel are owed again:
@@ -1277,12 +1307,12 @@ impl Host {
                 sent.push((*peer, Err(refusal)));
                 continue;
             }
-            let part = if due || handed.sending.is_some() {
-                handed.part(&self.gate, *peer, now, serving, passes)
+            let part = if due || (carry == Carry::All && handed.sending.is_some()) {
+                handed.part(&self.gate, *peer, now, serving, few, passes)
             } else {
                 None
             };
-            let owed = self.owed.remove(peer).unwrap_or_default();
+            let owed = handover::owed_now(&mut self.owed, *peer, carry);
             if let Some(part) = part.as_ref().filter(|part| part.empty_pass()) {
                 // Only an entirely empty pass is current, never a filtered slice.
                 handed.note_empty(*peer, part);
@@ -1294,6 +1324,9 @@ impl Host {
                 continue;
             }
             let result = handed.send(&mut self.path, me, *peer, part.as_ref(), &owed);
+            if serving {
+                handed.held_the_loop(count, began.elapsed());
+            }
             match result {
                 Ok(()) => {
                     (handed.pause_ms, handed.retry_at) = (0, 0);
@@ -1314,10 +1347,11 @@ impl Host {
                             .saturating_mul(AGAIN_PER_COST);
                         let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
                         let first = cost.clamp(carriage.first_pause_ms, longest);
-                        handed.again_ms = if unanswered {
-                            doubled(handed.again_ms).max(first)
-                        } else {
-                            first
+                        // A hand-over that ended the wait doubles it; the few changes that left inside it do not.
+                        handed.again_ms = match (unanswered, waits) {
+                            (false, _) => first,
+                            (true, true) => handed.again_ms.max(first),
+                            (true, false) => doubled(handed.again_ms).max(first),
                         };
                         handed.sent = Some(end.at);
                         handed.again_at = now.authority.0.saturating_add(handed.again_ms);
@@ -1331,28 +1365,33 @@ impl Host {
                 }
                 Err(refusal) => {
                     handed.back_off(now, doubled(pause_ms));
-                    self.owed.insert(*peer, owed);
+                    self.owed.entry(*peer).or_default().extend(owed);
                     sent.push((*peer, Err(refusal)));
                 }
             }
         }
-        self.next = start + looked;
+        if carry == Carry::All {
+            self.next = start + looked;
+        }
         sent
     }
 
     /// The machines met, other than this one, that a turn of `carry_out` may hand something to, and what it tells the
-    /// others. Nothing leaves this machine before the commits of the plain reads that wait are on its disk
-    /// ([`Gate::drain_waiting`]): when that write fails, no machine is handed anything, each is told the refusal, and
-    /// no machine's progress moves.
+    /// others; of a turn that yields to the door, those it has a little for ([`Host::has_few_for`]). Nothing leaves
+    /// this machine before the commits of the plain reads that wait are on its disk ([`Gate::drain_waiting`]): when
+    /// that write fails, no machine is handed anything, each is told the refusal, and no machine's progress moves.
     fn machines_to_carry_to(
         &mut self,
         me: MachineId,
+        now: Times,
+        carry: Carry,
     ) -> (Vec<MachineId>, Vec<(MachineId, Result<usize, Refusal>)>) {
         let machines: Vec<MachineId> = self
             .met
             .iter()
             .copied()
             .filter(|machine| *machine != me)
+            .filter(|machine| carry == Carry::All || self.has_few_for(*machine, now))
             .collect();
         if machines.is_empty() {
             return (machines, Vec::new());
@@ -1366,6 +1405,25 @@ impl Host {
                 (Vec::new(), told.collect())
             }
         }
+    }
+
+    /// Whether a turn that yields to the door has something for `peer`: words for it, or the changes of a few commits
+    /// it was not handed. Never on a path that refused the last try or is slow. A commit that is not on the disk
+    /// yet (a plain read's alone) is not asked for here: those reach the disk as one group, not one a turn.
+    fn has_few_for(&self, peer: MachineId, now: Times) -> bool {
+        let Some(handed) = self.handed.get(&peer) else {
+            return false;
+        };
+        if handed.pause_ms > 0 || handed.is_slow() {
+            return false;
+        }
+        let words = self
+            .owed
+            .get(&peer)
+            .is_some_and(|owed| owed.iter().any(|message| !handover::is_piece(message)));
+        words
+            || (handed.sent.max(handed.applied) < Some(self.gate.durable_seq())
+                && handed.owes_few(&self.gate, peer, now))
     }
 
     /// How long the loop may sleep before the oldest commit of a plain read that waits reaches its bound
@@ -1397,26 +1455,20 @@ impl Host {
         self.turn_yielding(budget, || false)
     }
 
-    // Only defer whole carriage phases. No message is taken or peer progress advanced
-    // when a phase yields; the next full turn handles the same pending work.
+    // Each phase of the carriage asks for itself whether a line waits. Then it carries the changes of a
+    // few commits and the words alone (`Carry::Few`): what a commit owes another machine leaves in the turn
+    // after it, however busy the door is. Bulk is left as it stands for the next whole turn.
     fn turn_yielding(&mut self, budget: TickBudget, waiting: impl Fn() -> bool) -> Turn {
         let began = Instant::now();
+        let carry = || if waiting() { Carry::Few } else { Carry::All };
         // A write that fails stops the Store: every later commit of this host is refused with its word.
         let _ = self.gate.drain_waiting_if_due();
-        let received = if waiting() {
-            Vec::new()
-        } else {
-            self.carry_in()
-        };
+        let received = self.carry_in(carry());
         let carried_in = Instant::now();
         let tick = self.tick(budget);
         let ticked = Instant::now();
         let mut passes = Vec::new();
-        let sent = if waiting() {
-            Vec::new()
-        } else {
-            self.carry_out(&mut passes)
-        };
+        let sent = self.carry_out(carry(), &mut passes);
         let took = [carried_in - began, ticked - carried_in, ticked.elapsed()];
         Turn {
             received,

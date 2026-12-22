@@ -160,9 +160,11 @@ const LONGEST_SLEEP: Duration = Duration::from_millis(50);
 /// The longest the door's loop lets its ticks yield to lines that wait before one tick runs whole again.
 const WHOLE_TICK_AT_LEAST: Duration = Duration::from_millis(500);
 
-/// How long the door must have been quiet before the loop's ticks go on with their background work: while lines keep
-/// coming, a tick does its markers only and the next line is never answered behind a heard job or a firing.
-const DOOR_QUIET: Duration = Duration::from_millis(50);
+/// How long the door must have been quiet before the loop goes on with its background work and its bulk: while lines
+/// keep coming, a tick does its markers only, no large lot crosses to or from another machine, and the next line is never
+/// answered behind a heard job, a firing or a whole vault. The changes of a few commits do not wait for it
+/// (`Host::turn_yielding`).
+pub(crate) const DOOR_QUIET: Duration = Duration::from_millis(50);
 
 /// How long an acceptor pauses before it looks again at a listener that had no connection for it.
 /// A supplied listener is looked at without blocking, so that the stop is seen with no knock at the
@@ -487,7 +489,7 @@ impl Host {
         // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within
         // WHOLE_TICK_AT_LEAST, so that a door that is never quiet still leaves the background work its turns.
         let mut whole_at = Instant::now();
-        // When the last line was answered: within DOOR_QUIET of it a tick runs as if a line waited.
+        // When the last line was answered: within DOOR_QUIET of it a turn yields as if a line waited.
         let mut line_at: Option<Instant> = None;
         // Set once a tick leaves nothing more and the Gate owes no work: until then every tick runs whole, a line that
         // comes is answered between two ticks, and the work the start owed is done before a line sees the commit.

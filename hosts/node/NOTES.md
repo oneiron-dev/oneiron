@@ -56,13 +56,24 @@ by the Gate's `receive_asking`. The loop keeps carrier state only:
   asked again after a wait of 1 s, or ten times what making and sending the last hand-over held the loop when that is
   more (row m3-first-hook-after-a-fill-in-time: a whole vault of 190000 units held it 6 to 7 s), doubled with each
   hand-over in a row up to 60 s (the frames owed still go meanwhile); after it, only after a new commit: a pair at rest
-  hands nothing. And the pause after the path refused a machine: 1 s, doubled with each refusal in a row up to
+  hands nothing. THE CHANGES OF A FEW COMMITS do not wait for that word (row a-post-reaches-the-other-host-at-once):
+  while the feed names at most 256 rows since the commit the other machine applied (`handover::FEW`, `Gate::owes_at_most`)
+  they leave once after each new commit. A longer backlog and a whole pass wait for the word as said, and so do the few on
+  a slow path (the last two hand-overs of a few each held the loop for more than 50 ms: a line at the door would wait
+  behind each of them).
+  And the pause after the path refused a machine: 1 s, doubled with each refusal in a row up to
   60 s. Everything owed is kept while it lasts; `run` sleeps until the earliest of the tick's next wake and the next try
   (never longer than `longest_sleep`);
 - the work of one turn: at most `Carriage::machines_a_turn` (16) machines are looked at, in turn from where the last turn
   stopped, each with at most one `units_for` and one send. The units a machine is handed are the Gate's whole answer (no
   cursor yet); a piece is bounded by the Gate's Setting for the bytes of one staging; a turn takes everything that arrived.
-  The three numbers are `Opening::carriage` (`Carriage::default`).
+  The three numbers are `Opening::carriage` (`Carriage::default`);
+- a turn that yields to the door (a line waits, or the last one was answered less than 50 ms ago, `DOOR_QUIET`) carries the
+  words and the changes of a few commits alone, each way (`handover::Carry::Few`): a post leaves in the turn right after it,
+  and reaches the Gate of a host whose own door is busy. Bulk waits for the next turn that yields to no line, at most 500 ms
+  later: a whole pass, more than 256 rows, the slices of a lot, the asks for large bytes and their pieces, and all that is
+  owed to a machine whose path is slow or refused the last try. The commit of a plain read that waits for the disk makes no
+  such turn hand over by itself: those go to the disk as one group.
 - TRIAL[cw-c-hostloop-1]: the Gate has no call that names the machines to exchange with (NEED-NOW `Gate::peers` to the
   lead). Until it has, the loop offers units to the machines it met at its doors: the machine a redeem on this machine
   paired (read from the Gate's answer to `machine.redeem`), the machine whose offer this machine answered, and every machine

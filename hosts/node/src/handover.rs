@@ -5,12 +5,30 @@ use crate::{Gate, Handed, MachineId, Pass, ReceiveReport, Run, Times, frame};
 use core_base::fingerprint::Id;
 use core_gate::receive::{AskSender, Outgoing};
 use std::collections::BTreeMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 // Give a newly met peer a short first turn even on a modest copy. A large
 // backlog then amortizes the door's connection and proof over bigger slices.
 const FIRST: usize = 128;
 const PER_TURN: usize = 1024;
+
+/// The changes of a few commits: at most this many rows cross, each way, also in a turn that yields to a
+/// line at the door, and also before the word for the hand-over before them. A quarter of a turn's slice:
+/// a line that comes meanwhile waits less behind them than behind a large lot.
+pub(super) const FEW: usize = 256;
+
+/// So many hand-overs of a few changes in a row that each held the loop longer than the door's quiet lasts say
+/// that the path is slow. One alone may be the machine's load.
+const SLOW: u8 = 2;
+
+/// What one turn carries between this machine and the others: no turn carries nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Carry {
+    /// All that is owed, each way.
+    All,
+    /// The turn yields to the door: the words, and the changes of a few commits. Bulk waits.
+    Few,
+}
 
 pub(super) struct Sending {
     plan: Outgoing,
@@ -126,6 +144,29 @@ impl Handed {
         path.send(from, peer, frames)
     }
 
+    /// Notes how long a hand-over of `count` units held the loop. A large lot may take long on any path.
+    pub(super) fn held_the_loop(&mut self, count: usize, took: Duration) {
+        if took <= crate::door::DOOR_QUIET {
+            self.slow = 0;
+        } else if count <= FEW {
+            self.slow = self.slow.saturating_add(1);
+        }
+    }
+
+    pub(super) fn is_slow(&self) -> bool {
+        self.slow >= SLOW
+    }
+
+    /// True when the changes of a few commits are all that `peer` is owed ([`FEW`]): the next pass is over
+    /// changes alone, no lot is under way, and no line would wait long behind them on this path.
+    pub(super) fn owes_few(&self, gate: &Gate, peer: MachineId, now: Times) -> bool {
+        let base = self.applied.zip(self.applied_wants);
+        !self.is_slow()
+            && self.sending.is_none()
+            && self.applied_owes.is_none()
+            && gate.owes_at_most(peer, now, base, FEW)
+    }
+
     pub(super) fn starting(&self) -> bool {
         self.sending
             .as_ref()
@@ -184,6 +225,7 @@ impl Handed {
         peer: MachineId,
         now: Times,
         serving: bool,
+        few: bool,
         passes: &mut Vec<(MachineId, Pass)>,
     ) -> Option<Part> {
         if !serving {
@@ -194,6 +236,12 @@ impl Handed {
             None => {
                 let began = Instant::now();
                 let plan = self.plan(gate, peer, now)?;
+                // Few changes can widen (a list of holders brings the parts of its
+                // row): then this is a large lot after all, and waits as one.
+                if few && plan.pass().looked() > FEW {
+                    self.slow = SLOW;
+                    return None;
+                }
                 self.note_pass(peer, plan.pass().clone(), passes);
                 Sending {
                     plan,
@@ -289,6 +337,48 @@ fn position(rest: &[u8]) -> Option<(u64, usize, &[u8])> {
         usize::try_from(u64::from_le_bytes(*index)).ok()?,
         bytes,
     ))
+}
+
+/// A message of the path, with the machine it came from.
+type Message = (MachineId, Vec<u8>);
+
+/// What arrived, in two for a turn that yields to the door: what it takes in, and what waits for a whole turn.
+/// A word on this machine's own hand-overs never waits. What else one sender handed stays together, in its
+/// order: it is taken in when it is at most [`FEW`] units, and waits when it is more or holds bulk (a slice of
+/// a lot, an ask for a piece of large bytes, a piece).
+pub(super) fn few_of(arrived: Vec<Message>) -> (Vec<Message>, Vec<Message>) {
+    let mut units = BTreeMap::<MachineId, usize>::new();
+    for (from, message) in &arrived {
+        *units.entry(*from).or_default() += match message.first() {
+            Some(&(frame::AT | frame::APPLIED | frame::REFUSED)) => 0,
+            Some(&(frame::PART | frame::END | frame::ASK | frame::PIECE)) => FEW + 1,
+            _ => 1,
+        };
+    }
+    arrived.into_iter().partition(|(from, message)| {
+        units[from] <= FEW || matches!(message.first(), Some(&(frame::APPLIED | frame::REFUSED)))
+    })
+}
+
+/// The frames owed to `peer` that leave now. While the turn yields to the door the pieces of large bytes among
+/// them stay owed.
+pub(super) fn owed_now(
+    owed: &mut BTreeMap<MachineId, Vec<Vec<u8>>>,
+    peer: MachineId,
+    carry: Carry,
+) -> Vec<Vec<u8>> {
+    let frames = owed.remove(&peer).unwrap_or_default();
+    let (stay, leave): (Vec<_>, Vec<_>) = frames
+        .into_iter()
+        .partition(|message| carry == Carry::Few && is_piece(message));
+    if !stay.is_empty() {
+        owed.insert(peer, stay);
+    }
+    leave
+}
+
+pub(super) fn is_piece(message: &[u8]) -> bool {
+    message.first() == Some(&frame::PIECE)
 }
 
 #[derive(Default)]

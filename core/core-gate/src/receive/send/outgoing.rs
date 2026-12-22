@@ -68,6 +68,23 @@ impl Gate {
                 .any(|(key, _)| self.owes_key(snapshot, peer, key))
     }
 
+    /// True when the next pass for `machine` is over the changes since `base` alone and the
+    /// feed names at most `most` of them. It reads none of them, so a host may ask at each
+    /// turn whether a pass is short enough to make before a line at its door.
+    pub fn owes_at_most(
+        &self,
+        machine: MachineId,
+        times: Times,
+        base: Option<(u64, Id)>,
+        most: usize,
+    ) -> bool {
+        let snapshot = self.store.snapshot();
+        let peer = peer_wants(self, &snapshot, machine, times);
+        let (mark, _) = admission(self, &snapshot, &peer);
+        changes_after(self, &snapshot, machine, mark, base, None)
+            .is_ok_and(|after| !self.store.feed_names_more(after, most))
+    }
+
     /// Plan the same pass as `units_owed`, without making all its units at once.
     pub fn outgoing(
         &self,
