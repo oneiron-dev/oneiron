@@ -4,13 +4,16 @@
 use super::*;
 
 /// A pack of the test's own, `fixture`, whose claims of its own kind may be replaced twice: a fact is stated, two
-/// replacements labelled a tool's output wait as proposed (Memory's `supersede_own_claim`), and a person accepts each
+/// replacements from an outside writer wait as proposed (Memory's `supersede_own_claim`), and a person accepts each
 /// (Memory's `accept_claim`). So one claim has two live replacements, written by Memory's own moves.
 mod fixture {
     use core_pack_api::base::fingerprint::Id;
     use core_pack_api::base::register::{Name, Refusal};
     use core_pack_api::decls::checkin::classes;
-    use core_pack_api::rows::memory::{ClaimId, EntityId, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, claim_key};
+    use core_pack_api::rows::memory::{
+        ClaimId, EntityId, NewClaim, Source, Stake, TABLE_CLAIM, WriteContext, WriterClass,
+        claim_key,
+    };
     use core_pack_api::rows::scope::{Window, level};
     use core_pack_api::rows::store::{Batch, KindDecl, Shape, View};
     use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
@@ -22,7 +25,7 @@ mod fixture {
     pub const STATE: Name = Name::new("fixture.fact.state");
     pub const REPLACE: Name = Name::new("fixture.fact.replace");
     pub const ACCEPT: Name = Name::new("fixture.fact.accept");
-    /// States `count` claims about one subject in one act, each labelled a tool's output, so each waits as proposed.
+    /// States `count` claims about one subject in one act, each from an outside writer, so each waits as proposed.
     pub const STATE_MANY: Name = Name::new("fixture.fact.state_many");
 
     pub fn declaration() -> Declaration {
@@ -52,11 +55,22 @@ mod fixture {
             let decl = self.0.verbs.iter().find(|v| &v.name == name).ok_or_else(|| Refusal::new(Name::new("fixture.no_such_verb"), "no such verb"))?;
             let args = read_input(decl, &cx.place, input)?.args;
             let kind = &self.0.kinds[0];
-            let writer = WriteContext { writer: core.memory().writer().expect("a proved writer"), at: cx.at };
+            let mut writer = WriteContext {
+                writer: core.memory().writer().expect("a proved writer"),
+                at: cx.at,
+            };
+            if name == &REPLACE || name == &STATE_MANY {
+                writer.writer.class = WriterClass::Outside;
+            }
             let unreadable = |_| Refusal::new(Name::new("fixture.unreadable"), "the input");
             if name == &STATE {
                 let about: Id = postcard::from_bytes(&args).map_err(unreadable)?;
-                let (ClaimId(id), batch) = core.memory().state_claim(view, kind, &writer, fact(cx, about, "tea", Source::UserStated, "first"))?;
+                let (ClaimId(id), batch) = core.memory().state_claim(
+                    view,
+                    kind,
+                    &writer,
+                    fact(cx, about, "tea", Source::Observed, "first"),
+                )?;
                 done(&id, batch)
             } else if name == &REPLACE {
                 let (about, old, value): (Id, Id, String) = postcard::from_bytes(&args).map_err(unreadable)?;

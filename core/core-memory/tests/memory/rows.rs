@@ -127,6 +127,26 @@ fn the_tables_have_no_faults_and_name_every_invariant() {
     assert_eq!(ids, expected.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
+#[test]
+fn an_agents_tool_and_import_claims_keep_their_labels_and_only_critical_ones_wait() {
+    let mut v = Vault::new();
+    let subject = entity(&mut v, &human(1), whole(), "Alder");
+    let cx = agent(10);
+    for (source, stake, origin, expected) in [
+        (Source::ToolOutput, Stake::Ordinary, "c1", ApprovalState::Approved),
+        (Source::Imported, Stake::Ordinary, "c2", ApprovalState::Approved),
+        (Source::ToolOutput, Stake::Critical, "c3", ApprovalState::Proposed),
+        (Source::Imported, Stake::Critical, "c4", ApprovalState::Proposed),
+    ] {
+        let new = new_claim(subject, "test.role", "lead", source, stake, origin);
+        let (_, key) = claim(&mut v, &cx, new);
+        let stored = body_of(&v, &key);
+        assert_eq!(stored.writer, cx.writer);
+        assert_eq!(stored.source, source);
+        assert_eq!(stored.approval, expected);
+    }
+}
+
 /// ME15: a late arrival and a write made again never bring back a deleted or an erased row.
 #[test]
 fn me_4_a_deleted_row_is_never_made_again_by_a_late_arrival() {

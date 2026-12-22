@@ -30,7 +30,10 @@ pub fn source_fits_writer(writer: WriterClass, source: Source) -> Result<(), Ref
     if fits {
         Ok(())
     } else {
-        Err(Refusal::new(words::SOURCE_NOT_THE_WRITERS, format!("a writer of class {writer:?} cannot write content labelled {source:?}")))
+        Err(Refusal::new(
+            words::SOURCE_NOT_THE_WRITERS,
+            format!("a writer of class {writer:?} cannot write content labelled {source:?}"),
+        ))
     }
 }
 
@@ -39,7 +42,10 @@ pub fn source_fits_writer(writer: WriterClass, source: Source) -> Result<(), Ref
 /// own (third pass, gate-g7-tick-5).
 pub fn writes_content(writer: WriterClass) -> Result<(), Refusal> {
     if writer == WriterClass::Core {
-        return Err(Refusal::new(words::WRITES_NO_CONTENT, "the core's own upkeep writes no content"));
+        return Err(Refusal::new(
+            words::WRITES_NO_CONTENT,
+            "the core's own upkeep writes no content",
+        ));
     }
     Ok(())
 }
@@ -50,28 +56,33 @@ pub fn writes_content(writer: WriterClass) -> Result<(), Refusal> {
 pub fn states_beliefs(writer: WriterClass) -> Result<(), Refusal> {
     writes_content(writer)?;
     if writer == WriterClass::Machine {
-        return Err(Refusal::new(words::STATES_NO_BELIEF, "a machine never states a belief"));
+        return Err(Refusal::new(
+            words::STATES_NO_BELIEF,
+            "a machine never states a belief",
+        ));
     }
     Ok(())
 }
 
 /// Whether a claim is approved at birth or held for approval (table 1.5, "(a claim is written)").
 ///
-/// - A writer outside the vault, a tool's output and an import are held ("Foreign MCP tool output
-///   stays Proposed by default"; "explicit import review is the human gate", ARCH-0040).
+/// The source label stays on the claim, but does not decide its default approval.
+///
+/// - A writer outside the vault is held unless an import is admitted ([`approval_at_birth_admitted`]).
 /// - A human's own word is approved: the person is the one who would answer the ask.
 /// - An agent's claim is approved when nothing critical hangs on it, and held when something does
 ///   ("a reversible, non-critical claim lands at once ...; a claim in a criticality class lands
 ///   Proposed", his words of 2026-09-22 on ARCH-0040).
 /// - A machine and the core state no claim ([`states_beliefs`]); were one handed in, it is held.
-pub fn approval_at_birth(writer: WriterClass, source: Source, stake: Stake) -> ApprovalMove {
-    match (writer, source, stake) {
-        (WriterClass::Outside | WriterClass::Machine | WriterClass::Core, _, _) | (_, Source::ToolOutput | Source::Imported, _) => {
+pub fn approval_at_birth(writer: WriterClass, _source: Source, stake: Stake) -> ApprovalMove {
+    match (writer, stake) {
+        (WriterClass::Human, _) | (WriterClass::Agent, Stake::Ordinary) => {
+            ApprovalMove::ApproveAtBirth
+        }
+        (WriterClass::Agent, Stake::Critical)
+        | (WriterClass::Outside | WriterClass::Machine | WriterClass::Core, _) => {
             ApprovalMove::HoldForApproval
         }
-        (WriterClass::Human, _, _) => ApprovalMove::ApproveAtBirth,
-        (WriterClass::Agent, _, Stake::Ordinary) => ApprovalMove::ApproveAtBirth,
-        (WriterClass::Agent, _, Stake::Critical) => ApprovalMove::HoldForApproval,
     }
 }
 
@@ -80,17 +91,39 @@ pub fn approval_at_birth(writer: WriterClass, source: Source, stake: Stake) -> A
 /// force. Then an ORDINARY claim labelled [`Source::Imported`] is approved at birth, whoever of a person, an agent or a
 /// writer outside the vault brings it. It can NOT approve a critical claim, a tool's output, or a claim of a machine
 /// or of the core; a claim that disagrees with a person's word still waits beside it (`crate::state_claim`).
-pub fn approval_at_birth_admitted(writer: WriterClass, source: Source, stake: Stake, admitted: bool) -> ApprovalMove {
-    let settles = admitted && source == Source::Imported && stake == Stake::Ordinary && !matches!(writer, WriterClass::Machine | WriterClass::Core);
-    if settles { ApprovalMove::ApproveAtBirth } else { approval_at_birth(writer, source, stake) }
+pub fn approval_at_birth_admitted(
+    writer: WriterClass,
+    source: Source,
+    stake: Stake,
+    admitted: bool,
+) -> ApprovalMove {
+    let settles = admitted
+        && source == Source::Imported
+        && stake == Stake::Ordinary
+        && !matches!(writer, WriterClass::Machine | WriterClass::Core);
+    if settles {
+        ApprovalMove::ApproveAtBirth
+    } else {
+        approval_at_birth(writer, source, stake)
+    }
 }
 
 /// Whether a claim by `new_writer` may replace a claim that `old_writer` wrote from `old_source`
 /// (ME-2). What a person stated is replaced only by a person. A model that disagrees writes its
 /// claim beside it, held for approval, and the person's word decides (ARCH-0040).
-pub fn may_replace(old_writer: WriterClass, old_source: Source, new_writer: WriterClass) -> Result<(), Refusal> {
-    if old_writer == WriterClass::Human && old_source == Source::UserStated && new_writer != WriterClass::Human {
-        return Err(Refusal::new(words::MODEL_OVER_PERSON, "what a person stated is replaced only by a person"));
+pub fn may_replace(
+    old_writer: WriterClass,
+    old_source: Source,
+    new_writer: WriterClass,
+) -> Result<(), Refusal> {
+    if old_writer == WriterClass::Human
+        && old_source == Source::UserStated
+        && new_writer != WriterClass::Human
+    {
+        return Err(Refusal::new(
+            words::MODEL_OVER_PERSON,
+            "what a person stated is replaced only by a person",
+        ));
     }
     Ok(())
 }
@@ -98,6 +131,35 @@ pub fn may_replace(old_writer: WriterClass, old_source: Source, new_writer: Writ
 /// True when a new claim must wait beside a person's word it disagrees with: a believed claim a
 /// person stated, on the same subject and predicate, with another value, and a writer that is not
 /// a person.
-pub fn waits_beside_a_persons_word(person_said: Option<&str>, new_value: &str, new_writer: WriterClass) -> bool {
+pub fn waits_beside_a_persons_word(
+    person_said: Option<&str>,
+    new_value: &str,
+    new_writer: WriterClass,
+) -> bool {
     new_writer != WriterClass::Human && person_said.is_some_and(|v| v != new_value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ApprovalMove::{ApproveAtBirth, HoldForApproval};
+    use Source::*;
+    use Stake::{Critical, Ordinary};
+    use WriterClass::*;
+
+    #[test]
+    fn default_approval_depends_on_writer_and_stake_for_every_source() {
+        for source in [
+            UserStated, Observed, Inferred, Generated, PeerStated, Imported, ToolOutput,
+        ] {
+            assert_eq!(approval_at_birth(Agent, source, Ordinary), ApproveAtBirth);
+            assert_eq!(approval_at_birth(Agent, source, Critical), HoldForApproval);
+            for stake in [Ordinary, Critical] {
+                assert_eq!(approval_at_birth(Human, source, stake), ApproveAtBirth);
+                for writer in [Outside, Machine, Core] {
+                    assert_eq!(approval_at_birth(writer, source, stake), HoldForApproval);
+                }
+            }
+        }
+    }
 }
