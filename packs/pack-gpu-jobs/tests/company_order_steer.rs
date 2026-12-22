@@ -183,6 +183,7 @@ impl Local {
             launch_not_asked: false,
             lookup_erred_since: None,
             output_owed_since: None,
+            scope_not_known: false,
         };
         let key = [&order.to_stored()[..], b"/", &1u16.to_be_bytes()].concat();
         self.put(RowKey::new(kinds::ATTEMPT, key), company("a"), &row);

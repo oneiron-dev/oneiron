@@ -69,7 +69,20 @@ fn a_placing_pass_built_from_an_attempt_row_the_serving_pass_ended_meanwhile_is_
     }
     let decision = Decision { options: Vec::new(), pick: String::new(), by: Name::new("gpu.decide.default"), why: String::new() };
     let attempt_key = numbered(kinds::ATTEMPT, order, 1);
-    let running = AttemptRow { phase: AttemptPhase::Running, key: id("key"), machine, try_number: 1, cutoff_at: None, started_at: Moment(2), end: None, unconfirmed_since: None, launch_not_asked: false, lookup_erred_since: None, output_owed_since: None };
+    let running = AttemptRow {
+        phase: AttemptPhase::Running,
+        key: id("key"),
+        machine,
+        try_number: 1,
+        cutoff_at: None,
+        started_at: Moment(2),
+        end: None,
+        unconfirmed_since: None,
+        launch_not_asked: false,
+        lookup_erred_since: None,
+        output_owed_since: None,
+        scope_not_known: false,
+    };
     let placed = Batch::new()
         .put(row(RowKey::by_id(kinds::ORDER, order), place, &OrderRow { workload: id("workload"), request: Request::default(), cutoff_ms: None, limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: None, after: None, output_to: None, network: NETWORK_NONE, placed_at: Moment(1) }))
         .put(row(part(kinds::OPEN, order, &[]), place, &OpenRow { since: Moment(1) }))

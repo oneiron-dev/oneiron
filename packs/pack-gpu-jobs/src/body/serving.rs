@@ -262,6 +262,7 @@ fn placement_status(
     .unwrap_or(ScopeState::CannotTell)
 }
 
+// Only on this machine's scope answering "not known": that word alone frees the attempt's disk at once.
 fn declined_end(attempt: AttemptRow, cause: Name) -> AttemptRow {
     AttemptRow {
         phase: AttemptPhase::Ended,
@@ -269,6 +270,7 @@ fn declined_end(attempt: AttemptRow, cause: Name) -> AttemptRow {
         unconfirmed_since: None,
         lookup_erred_since: None,
         launch_not_asked: true,
+        scope_not_known: true,
         ..attempt
     }
 }
@@ -393,6 +395,7 @@ fn launched(
         launch_not_asked: false,
         lookup_erred_since: None,
         output_owed_since: None,
+        scope_not_known: false,
     };
     // A key already taken by the scope owes status, never another start.
     if already_taken(offer, placement.key) {
@@ -1221,6 +1224,7 @@ mod tests {
             launch_not_asked: false,
             lookup_erred_since: None,
             output_owed_since: None,
+            scope_not_known: false,
         }
     }
 

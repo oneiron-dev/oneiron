@@ -273,6 +273,31 @@ fn a_launch_carries_the_leased_place_and_its_volume() {
     assert_eq!(named(&bounds), [Spot::Place(id("scratch"))]);
 }
 
+#[test]
+fn a_launch_carries_the_place_of_its_order() {
+    let machine = map(vec![disk("scratch", SCRATCH, "v", 400)]);
+    let lease = plan(Some(&machine), &[], &ask(1, &[]), None).lease(id("key"), &machine);
+    let bounds = lease.unwrap().bounds();
+    assert_eq!(lane_of(&bounds), None, "a launch that does not say it");
+    // Each axis by itself, whole or named.
+    for named_axes in 0..8 {
+        let axis = |bit: u32, name: &str| match (named_axes >> bit) & 1 {
+            0 => Axis::Whole,
+            _ => Axis::One(id(name)),
+        };
+        let place = Place {
+            facet: axis(0, "facet"),
+            relationship: axis(1, "relationship"),
+            project: axis(2, "project"),
+            ..lane("a")
+        };
+        let require = [&bounds[..], &lane_bounds(&place)].concat();
+        assert_eq!(lane_of(&require), Some(place));
+        assert_eq!(selected(&require), selected(&bounds));
+        assert_eq!(named(&require), named(&bounds), "no disk is asked for");
+    }
+}
+
 /// The disk of the simulation, in MiB: what is free on it at first, and how much of that its reserve is.
 const FREE: u64 = 100;
 const RESERVE: u64 = 60;

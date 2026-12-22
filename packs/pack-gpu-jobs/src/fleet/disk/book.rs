@@ -5,7 +5,8 @@ use super::super::super::body::{Call, answer, numbered, part, parted, refuse};
 use super::super::snapshot::Snapshot;
 use super::super::{HEAD, live, read_head_unchecked, stored};
 use super::{
-    Ask, CHECK, Disk, Hold, LEASE, Lease, MIB, On, Verdict, Why, known, named, plan, serves,
+    Ask, CHECK, Disk, Hold, LEASE, Lease, MIB, On, Verdict, Why, known, lane_bounds, named, plan,
+    serves,
 };
 use crate::forms::{
     AttemptRef, AttemptRow, OfferRow, OrderRow, PlacementRow, Request, WorkloadPin,
@@ -80,7 +81,8 @@ struct Proof {
 /// Whether anything can still be written under a placement's key.
 enum Over {
     No,
-    /// Its machine never asked for the launch and wrote the end itself: nothing was written, and nothing will be.
+    /// Its machine never asked for the launch, and wrote the end on the word of its own scope, which did not know the
+    /// key: nothing was written, and nothing will be.
     Unused,
     /// Nothing starts after this moment; what was written may still be there.
     Since(Moment),
@@ -103,7 +105,11 @@ fn over(call: &Call, placed: &Placed) -> Over {
     match row.read_in_form::<AttemptRow>() {
         Ok(attempt) if attempt.end.is_none() => Over::No,
         Ok(attempt) if !attempt.launch_not_asked => Over::Since(row.stamp.when),
-        Ok(_) if row.stamp.machine == placed.lease.machine => Over::Unused,
+        // Where home serves too, its machine writes the end of a cancel and of a write-off as well: neither rests on
+        // that word.
+        Ok(attempt) if attempt.scope_not_known && row.stamp.machine == placed.lease.machine => {
+            Over::Unused
+        }
         Ok(_) => Over::Since(untaken.max(row.stamp.when)),
         Err(_) => Over::No,
     }
@@ -194,9 +200,12 @@ impl<'a> Book<'a> {
         }
     }
 
+    fn placed(&self) -> impl Iterator<Item = &Placed> {
+        self.pages.values().flat_map(|page| &page.leases)
+    }
+
     fn leases(&self) -> impl Iterator<Item = &Lease> {
-        let placed = self.pages.values().flat_map(|page| &page.leases);
-        placed.map(|placed| &placed.lease)
+        self.placed().map(|placed| &placed.lease)
     }
 
     fn lease(&self, key: Id) -> Option<&Lease> {
@@ -317,10 +326,15 @@ impl<'a> Book<'a> {
     }
 
     /// What the launch of the attempt under `key` requires of its scope: the bounds of the pin and, for a named disk,
-    /// the one place and the volume its lease stands on.
+    /// the one place and the volume its lease stands on, and the place of its order, which is who asked for the disk.
     pub(crate) fn launch_bounds(&self, pin: &WorkloadPin, key: Id) -> Vec<Name> {
         let mut required = scope_bounds::required_of(pin);
-        required.extend(self.lease(key).into_iter().flat_map(Lease::bounds));
+        if let Some(placed) = self.placed().find(|placed| placed.lease.key == key) {
+            let order = RowKey::by_id(kinds::ORDER, placed.attempt.order);
+            let place = self.call.view.get(&order).map(|row| row.place);
+            required.extend(placed.lease.bounds());
+            required.extend(place.iter().flat_map(lane_bounds));
+        }
         required
     }
 

@@ -542,6 +542,12 @@ pub struct AttemptRow {
     /// The moment since which the scope tells the end and an output is not home; `None` while none is owed.
     #[serde(default)]
     pub output_owed_since: Option<Moment>,
+    /// The end rests on the scope of the attempt's own machine, which was asked for the key and did not know it:
+    /// nothing was written under the key, and nothing will be. The end of a cancel or of a write-off has no such
+    /// word. Left out of the stored row when false, so a row from before this field reads, and is written, as it
+    /// was. No answer tells it (`forms/told.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scope_not_known: bool,
 }
 
 /// A `gpu.output` row; its bytes are large bytes bound to the row.
@@ -831,6 +837,7 @@ pub struct OrderSeen {
     pub state: OrderStateRow,
     pub cancelled: Option<CancelSeen>,
     pub placements: Vec<(u16, PlacementRow)>,
+    #[serde(with = "told::list")]
     pub attempts: Vec<(u16, AttemptRow)>,
     /// The outputs of the order that have a row: the attempt's number, the output's name, and the row (hash, bytes,
     /// declared, refused). A stretch of one output's bytes is read with `gpu.output.read`.
@@ -1331,6 +1338,10 @@ pub struct ScopeOutputAsk {
     pub len: u64,
 }
 
+// ---- An attempt as the answers tell it: `forms/told.rs` ----
+
+mod told;
+
 // ---- The forms of the port `gpu.rent`: `forms/rent.rs` ----
 
 mod rent;
@@ -1520,6 +1531,7 @@ pub struct OrderStatusSeen {
     pub phase: StatusPhase,
     pub machine: Option<Id>,
     pub observed: Moment,
+    #[serde(default, with = "told::latest")]
     pub latest: Option<AttemptRow>,
     pub blocker: Option<Blocker>,
     pub reason: Option<Name>,

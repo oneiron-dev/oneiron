@@ -52,6 +52,7 @@ fn expired_placement(
         launch_not_asked: true,
         lookup_erred_since: None,
         output_owed_since: None,
+        scope_not_known: false,
     })
 }
 

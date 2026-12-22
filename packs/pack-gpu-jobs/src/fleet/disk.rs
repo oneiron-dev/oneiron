@@ -15,7 +15,7 @@ use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Axis, Moment, Place};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -36,6 +36,9 @@ pub const COLD: Name = Name::new("cold");
 pub const BOUND: Name = Name::new("gpu.require.disk");
 /// In a launch, before the leased volume's id in hex, beside `gpu.require.disk.<the leased place>`.
 const VOLUME_BOUND: &str = "gpu.require.volume.";
+/// In a launch, before `world.`, `facet.`, `relationship.` or `project.` and the id in hex which the place of the
+/// order has there. An axis with no such bound is whole.
+const LANE_BOUND: &str = "gpu.require.lane.";
 
 const MIB: u64 = 1024 * 1024;
 
@@ -533,6 +536,43 @@ pub fn named(require: &[Name]) -> Vec<Spot> {
         }
     };
     require.iter().filter_map(spot).collect()
+}
+
+/// The place of an order as its launch carries it, beside the leased place and its volume: the machine that starts the
+/// payload judges the disks for who asked, as the placement did, and not for the wider lane the leased disk may be of.
+fn lane_bounds(place: &Place) -> Vec<Name> {
+    let axes = [
+        ("world", Axis::One(place.world)),
+        ("facet", place.facet),
+        ("relationship", place.relationship),
+        ("project", place.project),
+    ];
+    let bound = |(name, axis): (&str, Axis)| match axis {
+        Axis::Whole => None,
+        Axis::One(id) => {
+            let text = format!("{LANE_BOUND}{name}.{}", id.to_hex());
+            Some(Name::parse(&text).expect("a bound and an id are a name"))
+        }
+    };
+    axes.into_iter().filter_map(bound).collect()
+}
+
+/// The place of the order as the requirements of a launch carry it. `None`: a launch that does not say whose it is.
+pub fn lane_of(require: &[Name]) -> Option<Place> {
+    let one = |axis: &str| {
+        let on_axis = |bound: &Name| {
+            let rest = bound.as_str().strip_prefix(LANE_BOUND)?;
+            id_of(rest.strip_prefix(axis)?.strip_prefix('.')?)
+        };
+        require.iter().find_map(on_axis)
+    };
+    let axis = |name: &str| one(name).map_or(Axis::Whole, Axis::One);
+    Some(Place {
+        world: one("world")?,
+        facet: axis("facet"),
+        relationship: axis("relationship"),
+        project: axis("project"),
+    })
 }
 
 /// The place and the volume the requirements of a launch bind its payload to: what a host hands to its journal.

@@ -9,28 +9,47 @@
 use super::{Environment, Error, Facts, Job, Journal, Locked, Record, Request, State, UnitManager};
 use core_base::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::scope::Place;
 use core_secret::Signature;
 use pack_gpu_jobs::fleet::Snapshot as Map;
 use pack_gpu_jobs::fleet::admission::Generation;
-use pack_gpu_jobs::fleet::disk::{Hold, Lease, On, Verdict, Why, selected};
-use serde::{Deserialize, Serialize};
+use pack_gpu_jobs::fleet::disk::{Hold, Lease, On, Verdict, Why, lane_of, selected};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Signs a request with the selection behind it: neither is a start without the other.
 pub const START_ON_VOLUME: Purpose = Purpose::new("host.job.start_on_volume");
 
-/// The place that a placement leased for its job, and the volume that place was.
+/// The place that a placement leased for its job, the volume that place was, and for whom the disks were judged.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub place: Id,
     pub volume: Id,
+    /// The place of the job's order. `None`: a launch that does not say it, which is judged for the lane of the leased
+    /// disk. That is no byte of the form, so what was signed before the place was carried is signed still.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lane_at_the_end"
+    )]
+    pub lane: Option<Place>,
+}
+
+/// The form is positional and has no word for "no more fields": a last field that does not read is absent.
+fn lane_at_the_end<'de, D: Deserializer<'de>>(from: D) -> Result<Option<Place>, D::Error> {
+    Ok(Option::deserialize(from).unwrap_or(None))
 }
 
 impl Selection {
     /// What the requirements of a launch select. `None`: a launch that has the scalar alone.
     pub fn of(require: &[Name]) -> Option<Self> {
         let (place, volume) = selected(require)?;
-        Some(Self { place, volume })
+        let lane = lane_of(require);
+        Some(Self {
+            place,
+            volume,
+            lane,
+        })
     }
 
     fn is_held_by(&self, lease: &Lease) -> bool {
@@ -162,8 +181,9 @@ impl Locked<'_> {
         leased.chain(on_scratch).collect()
     }
 
-    /// The lease of a job that is about to start, judged as its placement was: on the leased volume alone, for the
-    /// lane of the leased place, whose scratch keeps its own reserve too.
+    /// The lease of a job that is about to start, judged as its placement was: on the leased volume alone, and for the
+    /// place of its order, whose scratch keeps its own reserve too. The leased disk may be of a wider lane, which has
+    /// the scratches of others as well.
     fn lease(
         &self,
         req: &Request,
@@ -172,7 +192,8 @@ impl Locked<'_> {
     ) -> Result<VolumeLease, Error> {
         let map = self.probe(volumes)?;
         let mut mounts = map.places.iter().map(|disk| &disk.mount);
-        let lane = mounts.find(|mount| mount.id == selection.place);
+        let leased = mounts.find(|mount| mount.id == selection.place);
+        let lane = selection.lane.or(leased.map(|mount| mount.lane));
         let asked = Lease {
             key: req.key,
             machine: self.snapshot.machine.id(),
@@ -182,7 +203,7 @@ impl Locked<'_> {
             bytes: req.disk_bytes,
             scratch: false,
         };
-        let lease = asked.renewed(Some(&map), &self.holds(), lane.map(|mount| &mount.lane));
+        let lease = asked.renewed(Some(&map), &self.holds(), lane.as_ref());
         VolumeLease::rooted(lease.map_err(refusal)?, volumes)
     }
 
