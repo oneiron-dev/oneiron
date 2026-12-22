@@ -598,6 +598,45 @@ impl SocketEntry {
             }
         }
     }
+
+    fn should_send_outbound(&self, token: u64, committed: bool) -> bool {
+        if committed {
+            return true;
+        }
+        let mut shared = self.inner();
+        let Some(slot) = shared.calls.get_mut(&token).filter(|s| !s.done) else {
+            return false;
+        };
+        if self.correlated && Instant::now() >= slot.deadline {
+            slot.done = true;
+            slot.inbox.push_back(DuplexEvent::End(DuplexEnd::Cancelled));
+            return false;
+        }
+        slot.sent_any = true;
+        true
+    }
+
+    fn deliver_inbound(&self, msg: Message) -> Result<(), &'static str> {
+        let mut shared = self.inner();
+        if shared.calls.values().all(|s| s.done) {
+            // Unexpected unsolicited message on an idle warm socket: close immediately so
+            // stale frames can never bleed into a subsequent call.
+            return Err("unsolicited message on idle duplex socket");
+        }
+        let now = Instant::now();
+        for slot in shared.calls.values_mut().filter(|s| !s.done) {
+            if self.correlated && now >= slot.deadline {
+                slot.done = true;
+                slot.inbox.push_back(DuplexEvent::End(DuplexEnd::Cancelled));
+                continue;
+            }
+            if slot.inbox.len() >= MAX_QUEUED_EVENTS {
+                return Err("duplex inbound queue exceeded ceiling");
+            }
+            slot.inbox.push_back(DuplexEvent::Message(msg.clone()));
+        }
+        Ok(())
+    }
 }
 
 struct Handle {
@@ -631,11 +670,14 @@ impl DuplexConnection for Handle {
             ));
         }
         let mut shared = self.entry.inner();
+        let slot_sent_any = shared.calls.get(&self.token).is_some_and(|s| s.sent_any);
         if matches!(shared.phase, Phase::Dead) {
-            return Err(Refusal::new(
-                duplex::words::CUT_AFTER_SEND,
-                "the duplex connection is dead",
-            ));
+            let word = if slot_sent_any {
+                duplex::words::CUT_AFTER_SEND
+            } else {
+                duplex::words::UNAVAILABLE
+            };
+            return Err(Refusal::new(word, "the duplex connection is dead"));
         }
         let Some(slot) = shared.calls.get_mut(&self.token) else {
             return Err(Refusal::new(
@@ -645,7 +687,7 @@ impl DuplexConnection for Handle {
         };
         if slot.done {
             return Err(Refusal::new(
-                duplex::words::CUT_AFTER_SEND,
+                duplex::words::CANCELLED,
                 "the duplex call already ended",
             ));
         }
@@ -1021,9 +1063,14 @@ fn run_worker(
             return;
         }
 
-        ws.set_deadline(next_deadline);
+        let io_deadline = if entry.correlated {
+            entry.lifetime_until
+        } else {
+            next_deadline
+        };
+        ws.set_deadline(io_deadline);
         if let Some(stream) = ws.stream_mut() {
-            stream.set_deadline(next_deadline);
+            stream.set_deadline(io_deadline);
         }
 
         for OutboundMsg {
@@ -1032,17 +1079,7 @@ fn run_worker(
             committed,
         } in to_send
         {
-            let should_send = committed || {
-                let mut shared = entry.inner();
-                match shared.calls.get_mut(&token) {
-                    Some(slot) if !slot.done => {
-                        slot.sent_any = true;
-                        true
-                    }
-                    _ => false,
-                }
-            };
-            if !should_send {
+            if !entry.should_send_outbound(token, committed) {
                 continue;
             }
             let write_res = match &msg {
@@ -1064,8 +1101,10 @@ fn run_worker(
                 entry.finish_all_cut("duplex stream closed");
                 return;
             };
-            let wait = left(next_deadline).unwrap_or(Duration::from_millis(1));
-            let wait = wait.min(Duration::from_millis(250));
+            let Some(remaining) = left(next_deadline) else {
+                continue;
+            };
+            let wait = remaining.min(Duration::from_millis(250));
             match poll_socket_or_wake(tcp, &mut wake_rx, &entry.wake_pending, wait) {
                 Ok(PollReady::WakeOnly) => continue,
                 Ok(PollReady::Timeout) => continue,
@@ -1096,26 +1135,8 @@ fn run_worker(
                     WsMessage::Text(s) => Message::Text(s),
                     WsMessage::Binary(b) => Message::Binary(b),
                 };
-                let mut shared = entry.inner();
-                let active_count = shared.calls.values().filter(|s| !s.done).count();
-                if active_count == 0 {
-                    // Unexpected unsolicited message on an idle warm socket: close immediately so
-                    // stale frames can never bleed into a subsequent call.
-                    drop(shared);
-                    entry.finish_all_cut("unsolicited message on idle duplex socket");
-                    return;
-                }
-                let mut overflow = false;
-                for slot in shared.calls.values_mut().filter(|s| !s.done) {
-                    if slot.inbox.len() >= MAX_QUEUED_EVENTS {
-                        overflow = true;
-                        break;
-                    }
-                    slot.inbox.push_back(DuplexEvent::Message(msg.clone()));
-                }
-                if overflow {
-                    drop(shared);
-                    entry.finish_all_cut("duplex inbound queue exceeded ceiling");
+                if let Err(why) = entry.deliver_inbound(msg) {
+                    entry.finish_all_cut(why);
                     return;
                 }
             }

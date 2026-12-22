@@ -8,9 +8,9 @@ mod policy;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::core_body::part_b::secret as secret_verb;
-use core_gate::effect::duplex::DuplexConnection;
+use core_gate::effect::duplex::{DuplexConnection, DuplexEnd, DuplexEvent};
 use core_gate::effect::rows::read_intent;
-use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome};
+use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::host::named::{
     End as NamedEnd, Event as NamedEvent, Facts, Issued, Issuer, IssuerFacts, Job, Verified,
 };
@@ -49,6 +49,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -185,6 +186,9 @@ enum ServerBehavior {
         closed_tx: mpsc::Sender<usize>,
         release_rx: Arc<Mutex<BTreeMap<usize, mpsc::Receiver<String>>>>,
     },
+    /// Serves a correlated socket: sends a fragmented message whose gap crosses an earlier call's
+    /// deadline while the worker is mid-read, then stays open to answer a sibling follow-up.
+    FragmentedCorrelated,
 }
 
 struct WsServer {
@@ -363,7 +367,10 @@ fn serve_conn(
                 let _ = ws.send(WsMsg::Text(format!("CHALLENGE:{head}").into()));
                 if let Ok(WsMsg::Text(reply)) = ws.read() {
                     received.lock().unwrap().push(reply.to_string());
-                    let _ = ws.send(WsMsg::Text(format!("FINAL:{tail}-done").into()));
+                    // Frame `<tail>` contiguously after `<head>` (no intervening prefix) so
+                    // `clean_inbound_message`'s cross-message boundary check must trigger before
+                    // message 2 can reach `session_step`.
+                    let _ = ws.send(WsMsg::Text(format!("{tail}-done").into()));
                 }
             }
         }
@@ -428,6 +435,51 @@ fn serve_conn(
                     }
                 }
                 let _ = closed_tx.send(conn_id);
+            }
+        }
+        ServerBehavior::FragmentedCorrelated => {
+            for _ in 0..2 {
+                match ws.read() {
+                    Ok(WsMsg::Text(t)) => received.lock().unwrap().push(t.to_string()),
+                    _ => return,
+                }
+            }
+            // Write RFC 6455 unmasked server fragment 1 (FIN=0, opcode=Text), sleep past the
+            // short-deadline call's deadline while the worker is blocked inside `ws.read_step()`,
+            // then write continuation fragment 2 (FIN=1, opcode=Continuation).
+            let frag1 = b"PART1-";
+            let frag2 = b"PART2";
+            let mut f1 = Vec::with_capacity(2 + frag1.len());
+            f1.push(0x01);
+            f1.push(frag1.len() as u8);
+            f1.extend_from_slice(frag1);
+            if ws.get_mut().write_all(&f1).is_err() || ws.get_mut().flush().is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            let mut f2 = Vec::with_capacity(2 + frag2.len());
+            f2.push(0x80);
+            f2.push(frag2.len() as u8);
+            f2.extend_from_slice(frag2);
+            if ws.get_mut().write_all(&f2).is_err() || ws.get_mut().flush().is_err() {
+                return;
+            }
+            while !stop.load(Ordering::Acquire) {
+                match ws.read() {
+                    Ok(WsMsg::Text(t)) => {
+                        let s = t.to_string();
+                        received.lock().unwrap().push(s.clone());
+                        if s == "FOLLOWUP_B" {
+                            let _ = ws.send(WsMsg::Text("REPLY_B".into()));
+                            break;
+                        }
+                    }
+                    Ok(WsMsg::Ping(p)) => {
+                        let _ = ws.send(WsMsg::Pong(p));
+                    }
+                    Ok(WsMsg::Pong(_)) => {}
+                    _ => break,
+                }
             }
         }
     }
@@ -736,6 +788,22 @@ impl CompiledBody for StandInBody {
                                 },
                             },
                             cursor: meta.1,
+                        }),
+                    })
+                } else if text.ends_with("-done") {
+                    // Reached ONLY if a contiguous cross-message suffix was not blocked before
+                    // `session_step`: return a clean Terminal so `DuplexPreview` cannot mask a
+                    // missing cross-message boundary check in `clean_inbound_message`.
+                    Ok(StepOutput {
+                        send: Vec::new(),
+                        progress: Vec::new(),
+                        state: Vec::new(),
+                        status: StepStatus::Terminal(Terminal {
+                            finished: Finished {
+                                answer: b"unblocked-tail".to_vec(),
+                                reported: Reported::default(),
+                            },
+                            cursor: None,
                         }),
                     })
                 } else {
@@ -1613,6 +1681,7 @@ fn credential_stripping_single_and_cross_message() {
 
     // Part B: Cross-message split credential is detected and withheld -> Outcome::Unknown.
     {
+        let (head, tail) = LOGIN_SECRET.split_at(11);
         let ca = TestCa::new(SERVER_NAME);
         let server = WsServer::start(
             Arc::clone(&ca.server_config),
@@ -1637,18 +1706,48 @@ fn credential_stripping_single_and_cross_message() {
         h.clock += 10;
         let req = h.owner_req(&gate, EXCHANGE, encode(&args));
         let (_, rx) = live::call_observing(&mut gate, req.clone(), at(h.clock), at(h.clock));
-        let (ans, _progress) =
+        let (ans, progress) =
             h.drive_until_done(&mut gate, &req, rx.as_ref(), Duration::from_secs(10));
         let CallAnswer::Done { output, .. } = ans else {
             panic!("expected Done, got {ans:?}");
         };
         let res: ExchangeResult = postcard::from_bytes(&output).unwrap();
         assert_eq!(res.outcome, DuplexOutcome::Unknown);
-        let joined_steps = h.probe.steps_seen.lock().unwrap().join("");
+
+        // Verify the server received both OPEN and REPLY so message 2 (`<tail>-done`) was sent.
+        let server_msgs = server.received.lock().unwrap().clone();
+        assert_eq!(
+            server_msgs.len(),
+            2,
+            "expected OPEN + REPLY roundtrip before split message 2: {server_msgs:?}"
+        );
+        assert_eq!(server_msgs[1], format!("REPLY:{head}"));
+
+        // `clean_inbound_message` must block message 2 BEFORE it ever reaches `session_step`.
+        let steps = h.probe.steps_seen.lock().unwrap().clone();
+        assert!(
+            steps.iter().any(|s| s == &format!("CHALLENGE:{head}")),
+            "expected message 1 to reach session_step: {steps:?}"
+        );
+        assert!(
+            !steps.iter().any(|s| s.contains(tail)),
+            "message 2 containing secret tail reached session_step instead of being blocked by clean_inbound_message: {steps:?}"
+        );
+        let joined_steps = steps.join("");
         assert!(
             !joined_steps.contains(LOGIN_SECRET),
             "split secret reached codec: {joined_steps}"
         );
+
+        // Live progress must never leak the secret or either split half across events.
+        let joined_progress: Vec<u8> = progress.iter().flatten().copied().collect();
+        for needle in [LOGIN_SECRET.as_bytes(), tail.as_bytes(), head.as_bytes()] {
+            assert!(
+                !joined_progress.windows(needle.len()).any(|w| w == needle),
+                "split secret fragment leaked in live progress: {:?}",
+                String::from_utf8_lossy(&joined_progress)
+            );
+        }
     }
 }
 
@@ -2480,6 +2579,197 @@ fn crash_recovery_after_launch_marks_unknown_without_replay() {
             .unwrap()
             .stage,
         meter::Stage::Unknown
+    );
+}
+
+// -----------------------------------------------------------------------------------------------
+// 7b. Correlated socket (`stream_lanes: true`): per-call deadline expiry isolates healthy sibling
+// -----------------------------------------------------------------------------------------------
+
+#[test]
+fn correlated_socket_deadline_isolates_sibling_call() {
+    let ca = TestCa::new(SERVER_NAME);
+    let server = WsServer::start(
+        Arc::clone(&ca.server_config),
+        ServerBehavior::FragmentedCorrelated,
+    );
+    let http = HttpPort::new(Network {
+        leads_to: BTreeMap::new(),
+        deadline: Duration::from_secs(15),
+        largest_answer: 128 * 1024,
+        more_trusted_roots: vec![ca.root_der.clone()],
+        resolver: Resolver::Fixed(
+            [(
+                SERVER_NAME.to_string(),
+                vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+            )]
+            .into(),
+        ),
+    });
+
+    let terms = SocketTerms {
+        rotate_ms: 30_000,
+        lifetime_ms: 60_000,
+        max_active: 2,
+        stream_lanes: true,
+    };
+    let entry_val = Value::Map(BTreeMap::from([
+        (
+            "url".to_string(),
+            Value::Text(format!(
+                "https://{SERVER_NAME}:{}{BASE_PATH}",
+                server.port()
+            )),
+        ),
+        ("transport".to_string(), Value::Text("sse".to_string())),
+        ("socket".to_string(), terms.value()),
+    ]));
+    let endpoint = Endpoint::parse(&entry_val).expect("valid endpoint");
+    let make_wire = |tag: &str, within_ms: u64| {
+        encode(&WireRequest {
+            act: id(tag),
+            number: 0,
+            destination: endpoint.host.clone(),
+            method: "POST".into(),
+            path: endpoint.path(SUFFIX_PATH).expect("valid path"),
+            query: Vec::new(),
+            headers: Vec::new(),
+            header: None,
+            payload: Vec::new(),
+            is_look_up: false,
+            within_ms: Some(within_ms),
+        })
+    };
+
+    const GENERATION: u64 = 42;
+    fn poll_for(
+        conn: &mut Box<dyn DuplexConnection>,
+        timeout: Duration,
+        mut pred: impl FnMut(&DuplexEvent) -> bool,
+    ) -> Vec<DuplexEvent> {
+        let deadline = Instant::now() + timeout;
+        let mut seen = Vec::new();
+        while Instant::now() < deadline {
+            for ev in conn.poll() {
+                let hit = pred(&ev);
+                seen.push(ev);
+                if hit {
+                    return seen;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("timed out waiting for duplex event; seen={seen:?}");
+    }
+
+    // Call B opens the correlated socket with a long deadline (10s).
+    let mut conn_b = http
+        .connect(
+            &endpoint,
+            GENERATION,
+            id("sent-b"),
+            64 * 1024,
+            &make_wire("act-b", 10_000),
+        )
+        .expect("connect call B");
+    let open_b = poll_for(&mut conn_b, Duration::from_secs(5), |ev| {
+        matches!(
+            ev,
+            DuplexEvent::Open { reused: false } | DuplexEvent::End(_)
+        )
+    });
+    assert!(
+        open_b.contains(&DuplexEvent::Open { reused: false }),
+        "expected Call B fresh Open, got {open_b:?}"
+    );
+
+    // Call A attaches to the SAME correlated socket with a short deadline (150ms).
+    let mut conn_a = http
+        .connect(
+            &endpoint,
+            GENERATION,
+            id("sent-a"),
+            64 * 1024,
+            &make_wire("act-a", 150),
+        )
+        .expect("connect call A");
+    let open_a = poll_for(&mut conn_a, Duration::from_secs(5), |ev| {
+        matches!(ev, DuplexEvent::Open { reused: true } | DuplexEvent::End(_))
+    });
+    assert!(
+        open_a.contains(&DuplexEvent::Open { reused: true }),
+        "expected Call A reused Open on shared correlated socket, got {open_a:?}"
+    );
+
+    // Both calls send; server sends fragment 1 before Call A's 150ms deadline, sleeps 300ms
+    // across Call A's deadline while `ws.read_step()` is mid-read, then sends fragment 2.
+    conn_b
+        .send(Message::Text("START_B".into()))
+        .expect("send B");
+    conn_a
+        .send(Message::Text("START_A".into()))
+        .expect("send A");
+
+    let events_b = poll_for(&mut conn_b, Duration::from_secs(5), |ev| {
+        matches!(ev, DuplexEvent::Message(_) | DuplexEvent::End(_))
+    });
+    assert!(
+        events_b.contains(&DuplexEvent::Message(Message::Text("PART1-PART2".into()))),
+        "healthy sibling Call B must receive full fragmented message after Call A expires; got {events_b:?}"
+    );
+    assert!(
+        !events_b.iter().any(|ev| matches!(ev, DuplexEvent::End(_))),
+        "healthy sibling Call B must not be ended when Call A expires; got {events_b:?}"
+    );
+
+    let events_a = poll_for(&mut conn_a, Duration::from_secs(5), |ev| {
+        matches!(ev, DuplexEvent::End(_))
+    });
+    assert_eq!(
+        events_a,
+        vec![DuplexEvent::End(DuplexEnd::Cancelled)],
+        "expired Call A must end with Cancelled and not receive post-deadline message"
+    );
+    conn_a.abort();
+
+    // Attach another short-deadline Call C while socket is idle; let it expire on poll timeout.
+    let mut conn_c = http
+        .connect(
+            &endpoint,
+            GENERATION,
+            id("sent-c"),
+            64 * 1024,
+            &make_wire("act-c", 100),
+        )
+        .expect("connect call C");
+    let open_c = poll_for(&mut conn_c, Duration::from_secs(5), |ev| {
+        matches!(ev, DuplexEvent::Open { reused: true } | DuplexEvent::End(_))
+    });
+    assert!(open_c.contains(&DuplexEvent::Open { reused: true }));
+    let events_c = poll_for(&mut conn_c, Duration::from_secs(5), |ev| {
+        matches!(ev, DuplexEvent::End(_))
+    });
+    assert_eq!(events_c, vec![DuplexEvent::End(DuplexEnd::Cancelled)]);
+    conn_c.abort();
+
+    // Call B must still send and receive on the exact same shared correlated socket!
+    conn_b
+        .send(Message::Text("FOLLOWUP_B".into()))
+        .expect("send follow-up on healthy correlated socket");
+    let followup_b = poll_for(&mut conn_b, Duration::from_secs(5), |ev| {
+        matches!(ev, DuplexEvent::Message(_) | DuplexEvent::End(_))
+    });
+    assert_eq!(
+        followup_b,
+        vec![DuplexEvent::Message(Message::Text("REPLY_B".into()))],
+        "correlated socket must remain open and usable for sibling Call B"
+    );
+    conn_b.finish();
+    http.close_duplex(GENERATION);
+    assert_eq!(
+        server.accept_count(),
+        1,
+        "all correlated sibling calls must share ONE upgraded WebSocket without teardown"
     );
 }
 

@@ -38,6 +38,9 @@ use core_secret::custody::CustodyReceipt;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+#[cfg(test)]
+mod tests;
+
 /// Purpose for binding revisions passed to `SessionBook::reserve`.
 const PURPOSE_BINDING_REVISION: Purpose = Purpose::new("gate.duplex_binding_revision");
 /// Purpose for the immutable logical request digest persisted on `DuplexPlan`.
@@ -910,6 +913,9 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
                 let frame = pending.frame.clone();
                 let plan = pending.plan.clone();
                 let preview = pending.preview.take();
+                if let Some(preview) = &preview {
+                    preview.discard();
+                }
                 let generation = pending.ticket.socket;
                 pending.conn.abort();
                 pending.closed_cleanly = true;
@@ -1363,18 +1369,10 @@ fn step_codec(
                 cursor: None,
             });
         }
-        pending.sent_any = true;
-        if pending.conn.send(msg).is_err() {
-            return Some(PumpOutcome::Finish {
-                end_rec: DuplexEndRecord::CutAfterSend {
-                    word: duplex::words::CUT_AFTER_SEND,
-                },
-                finished: None,
-                sent_any: true,
-                socket: SocketAction::RetireSocket,
-                cursor: None,
-            });
+        if let Err(refusal) = pending.conn.send(msg) {
+            return Some(send_failure(pending, refusal));
         }
+        pending.sent_any = true;
     }
 
     pending.step_count = pending.step_count.saturating_add(1);
@@ -1396,6 +1394,46 @@ fn step_codec(
             },
             cursor: if is_closed { None } else { terminal.cursor },
         }),
+    }
+}
+
+fn send_failure(pending: &PendingDuplex, refusal: Refusal) -> PumpOutcome {
+    if refusal.word == duplex::words::CANCELLED {
+        return PumpOutcome::Finish {
+            end_rec: DuplexEndRecord::Cancelled {
+                word: duplex::words::CANCELLED,
+            },
+            finished: None,
+            sent_any: pending.sent_any,
+            socket: SocketAction::ReleaseLane,
+            cursor: None,
+        };
+    }
+    if !pending.sent_any {
+        if pending.plan.fallback == Fallback::Http {
+            return PumpOutcome::FallbackHttp;
+        }
+        let word = if refusal.word == duplex::words::CUT_AFTER_SEND {
+            duplex::words::UNAVAILABLE
+        } else {
+            refusal.word
+        };
+        return PumpOutcome::Finish {
+            end_rec: DuplexEndRecord::Unavailable { word },
+            finished: None,
+            sent_any: false,
+            socket: SocketAction::RetireSocket,
+            cursor: None,
+        };
+    }
+    PumpOutcome::Finish {
+        end_rec: DuplexEndRecord::CutAfterSend {
+            word: duplex::words::CUT_AFTER_SEND,
+        },
+        finished: None,
+        sent_any: true,
+        socket: SocketAction::RetireSocket,
+        cursor: None,
     }
 }
 
@@ -1453,24 +1491,9 @@ pub(crate) fn cancel_duplex(
         return finish_duplex(gate, row, end_rec, None, sent_any, times).map(Some);
     }
 
-    // If this duplex call already fell back to HTTP, cancel that live HTTP fallback job too.
-    if let Some(mut fallback) = gate.sessions.named.remove(&key) {
-        let Some(mut row) = read_intent(&gate.store.snapshot(), &key)? else {
-            return Ok(None);
-        };
-        if row.state == IntentState::Closed || !Frame::has_tag(&row.request) {
-            return Ok(None);
-        }
-        row.used = fallback.started.used.take();
-        drop(fallback);
-        let end_rec = DuplexEndRecord::Cancelled {
-            word: duplex::words::CANCELLED,
-        };
-        return finish_duplex(gate, row, end_rec, None, true, times).map(Some);
-    }
-
-    // Not launched yet (or already fenced): cancel durably!
-    let Some(row) = read_intent(&snap, &key)? else {
+    // Verify this is an open duplex intent BEFORE touching `gate.sessions.named`, so calling
+    // `cancel_duplex` for a non-duplex awaited HTTP send never removes or orphans it.
+    let Some(mut row) = read_intent(&snap, &key)? else {
         return Ok(None);
     };
     if row.state == IntentState::Closed || !Frame::has_tag(&row.request) {
@@ -1481,6 +1504,18 @@ pub(crate) fn cancel_duplex(
     if attempt.duplex.is_none() {
         return Ok(None);
     }
+
+    // If this duplex call already fell back to HTTP, cancel that live HTTP fallback job too.
+    if let Some(mut fallback) = gate.sessions.named.remove(&key) {
+        row.used = fallback.started.used.take();
+        drop(fallback);
+        let end_rec = DuplexEndRecord::Cancelled {
+            word: duplex::words::CANCELLED,
+        };
+        return finish_duplex(gate, row, end_rec, None, true, times).map(Some);
+    }
+
+    // Not launched yet (or already fenced): cancel durably!
     let end_rec = DuplexEndRecord::Cancelled {
         word: duplex::words::CANCELLED,
     };
