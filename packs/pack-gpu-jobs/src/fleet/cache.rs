@@ -861,6 +861,17 @@ impl Warm {
         order: &OrderRow,
         offer: &'a OfferRow,
     ) -> Cow<'a, OfferRow> {
+        let row = || c.view.get(&RowKey::by_id(kinds::ORDER, id));
+        self.meets_at(|| Some(row()?.place), order, offer)
+    }
+
+    /// The same for an order that lies at `lies`, whether or not it has a row.
+    pub(crate) fn meets_at<'a>(
+        &self,
+        lies: impl FnOnce() -> Option<Place>,
+        order: &OrderRow,
+        offer: &'a OfferRow,
+    ) -> Cow<'a, OfferRow> {
         let wished = order.wishes.warm.iter().map(|input| &input.name);
         let missing: Vec<&String> = wished
             .filter(|name| !offer.facts.warm.contains(name))
@@ -869,13 +880,13 @@ impl Warm {
         let (false, Some(trees)) = (missing.is_empty(), trees) else {
             return Cow::Borrowed(offer);
         };
-        let Some(row) = c.view.get(&RowKey::by_id(kinds::ORDER, id)) else {
+        let Some(place) = lies() else {
             return Cow::Borrowed(offer);
         };
         let mut offer = Cow::Borrowed(offer);
         for name in missing {
             let tree = key(name);
-            let reaches = |(lane, held): &(Place, Id)| *held == tree && row.place.is_inside(lane);
+            let reaches = |(lane, held): &(Place, Id)| *held == tree && place.is_inside(lane);
             if trees.iter().any(reaches) {
                 offer.to_mut().facts.warm.push(name.clone());
             }

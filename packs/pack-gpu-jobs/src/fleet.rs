@@ -7,6 +7,7 @@ pub mod cache;
 pub mod disk;
 pub mod history;
 pub mod measured;
+pub mod pick;
 pub mod pool;
 pub mod snapshot;
 pub mod wake;
@@ -50,7 +51,7 @@ macro_rules! roster {
 }
 
 // The one list of the fleet's parts. A part is a module that declares itself, walks its forms and answers its verbs.
-roster![machine, history, pool, boxes, cache];
+roster![machine, history, pool, boxes, cache, pick];
 
 pub const REPORT: Name = Name::new("gpu.machine.report");
 pub const OBSERVE: Name = Name::new("gpu.machine.observe");
@@ -375,19 +376,33 @@ fn live(c: &Call, machine: Id) -> Result<Option<Snapshot>, Refusal> {
     Ok(head)
 }
 
-pub(crate) fn inventory(c: &Call) -> Result<Answer, Refusal> {
-    let (machine, offset, limit): (Id, u32, u32) = c.args()?;
-    let Some(mut head) = live(c, machine)? else {
-        return Ok(answer(&None::<Snapshot>));
-    };
-    if c.core.called_by_a_body() || !c.cx.actor_is_owner(&c.core.owners()?) {
+/// The Owner reads every report whole, in a call of their own: one that another body relays is not the Owner's.
+fn reads_whole(c: &Call) -> Result<bool, Refusal> {
+    Ok(!c.core.called_by_a_body() && c.cx.actor_is_owner(&c.core.owners()?))
+}
+
+/// The one cut of a report. Whoever does not read it `whole` is shown the disks inside the place of the call and
+/// nobody's running work, and nothing at all of a machine with no disk there.
+fn cut(c: &Call, whole: bool, mut head: Snapshot) -> Option<Snapshot> {
+    if !whole {
         head.places
             .retain(|disk| disk.mount.lane.is_inside(&c.cx.place));
         if head.places.is_empty() {
-            return Ok(answer(&None::<Snapshot>));
+            return None;
         }
         head.load.running.clear();
     }
+    Some(head)
+}
+
+pub(crate) fn inventory(c: &Call) -> Result<Answer, Refusal> {
+    let (machine, offset, limit): (Id, u32, u32) = c.args()?;
+    let Some(head) = live(c, machine)? else {
+        return Ok(answer(&None::<Snapshot>));
+    };
+    let Some(mut head) = cut(c, reads_whole(c)?, head) else {
+        return Ok(answer(&None::<Snapshot>));
+    };
     head.places = head
         .places
         .into_iter()

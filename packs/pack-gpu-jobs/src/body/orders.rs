@@ -240,6 +240,14 @@ pub(super) fn place(call: &Call, open_network: bool) -> Result<Answer, Refusal> 
     )
 }
 
+/// The order `args` describes, as a placing act made at this call would write it, and its workload:
+/// every check of that act, and no row. The network is no question here, since nothing is placed.
+pub(crate) fn unplaced(call: &Call, args: PlaceArgs) -> Result<(WorkloadRow, OrderRow), Refusal> {
+    let pinned = workload(call, args.workload)?;
+    let order = prepare_order(call, args, pinned.clone(), true)?;
+    Ok((pinned, order))
+}
+
 fn prepare_order(
     call: &Call,
     args: PlaceArgs,

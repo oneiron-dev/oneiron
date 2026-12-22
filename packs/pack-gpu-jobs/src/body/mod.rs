@@ -15,7 +15,10 @@ mod steer;
 mod tests;
 mod waits;
 
-pub(crate) use orders::{bound_ticket, can_access_bound, order_id_by_key_of, visible_state};
+pub(crate) use orders::{
+    bound_ticket, can_access_bound, order_id_by_key_of, unplaced, visible_state,
+};
+pub(crate) use place_exit::{blockers_at, rented_from};
 pub(crate) use placing::attempt_key;
 pub(crate) use renting::{history as box_history, refusal_seen};
 pub(crate) use results::home_identity;

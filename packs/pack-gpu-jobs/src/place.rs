@@ -76,6 +76,17 @@ fn reason(first: &Score, second: Option<&Score>, order: &OrderRow) -> String {
 /// top `options_max` (`gpu.place.options_max`) as options. `None` with no candidate.
 /// Old: `place`, `score`, `reason`.
 pub fn place(order: &OrderRow, candidates: &[(Id, &OfferRow)], options_max: usize) -> Option<(Id, Decision)> {
+    let (whole, decision) = ranked(order, candidates, options_max)?;
+    whole.first().map(|first| (*first, decision))
+}
+
+/// [`place`] with every candidate in the rule's order beside the decision, whose options are only
+/// the top `options_max`: whoever explains a choice drops none of the others.
+pub fn ranked(
+    order: &OrderRow,
+    candidates: &[(Id, &OfferRow)],
+    options_max: usize,
+) -> Option<(Vec<Id>, Decision)> {
     let mut scored: Vec<(Score, Id)> = candidates.iter().map(|(machine, offer)| (score(order, *machine, offer), *machine)).collect();
     scored.sort();
     let (first_score, first) = scored.first()?;
@@ -86,7 +97,7 @@ pub fn place(order: &OrderRow, candidates: &[(Id, &OfferRow)], options_max: usiz
         by: DECIDED_BY_DEFAULT,
         why: format!("{PLACE_RULE}: {why}"),
     };
-    Some((*first, decision))
+    Some((scored.into_iter().map(|(_, machine)| machine).collect(), decision))
 }
 
 #[cfg(test)]

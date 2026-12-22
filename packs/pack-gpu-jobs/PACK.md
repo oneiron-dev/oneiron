@@ -7,6 +7,10 @@ This pack decides which machine runs a work order, and when.
 - Place an order (`gpu.order.place`): a pinned workload, a request (threads, memory, disk, devices, a named tool),
   an optional cutoff, limits and wishes. A workload that opens a network is placed with `gpu.order.place_open`,
   which asks first.
+- Ask first where it would run (`gpu.machine.pick`): that places nothing, books nothing and spends nothing. The answer
+  is the machine the rule takes, every machine that fits in the rule's order, and each that does not with every
+  reason, each with the moment it was last heard. Ask for capabilities, leave machines out, or want one at home or a
+  rented one. Name one machine, and it alone is answered, whether it fits or not.
 - Say when a lead's job may start (`gpu.order.authorize`, with `options` beside the ticket): its kind, an estimate,
   now or in the hours, an end, the storage it needs, the machines it never runs on, a shorter wait or run than the
   ticket's, and a note. The kinds that `gpu.window.kinds` lists (none by default) wait for the daily hours of

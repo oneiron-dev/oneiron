@@ -165,8 +165,25 @@ pub(super) fn blockers(
     placed: Option<Id>,
 ) -> Result<Vec<Blocker>, Refusal> {
     let asker = asker(call, book, id, placed);
+    let lies = || Some(call.view.get(&RowKey::by_id(kinds::ORDER, id))?.place);
+    blockers_at(call, &asker, lies, order, terms, pinned, machine, offer)
+}
+
+/// The same check for an order that lies at `lies`: a placed one where its row stands, one that is only asked about
+/// where the call that would place it is made.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn blockers_at(
+    call: &Call,
+    asker: &Asker,
+    lies: impl FnOnce() -> Option<Place>,
+    order: &OrderRow,
+    terms: Option<&Terms>,
+    pinned: &WorkloadRow,
+    machine: Id,
+    offer: &OfferRow,
+) -> Result<Vec<Blocker>, Refusal> {
     let mut blocked =
-        crate::fleet::at_offer(call, &asker, terms, &pinned.pin, order, machine, offer)?;
+        crate::fleet::at_offer(call, asker, terms, &pinned.pin, order, machine, offer)?;
     if !blocked.is_empty() {
         return Ok(blocked);
     }
@@ -175,22 +192,21 @@ pub(super) fn blockers(
     if execution(call) == fit::EXECUTION_DRAINING {
         blocked.push(reason(words::MACHINE_DRAINING));
     } else if !role.is_empty() {
-        let stored = call.view.get(&RowKey::by_id(kinds::ORDER, id));
-        let has_scope = scope_matches(call, machine, placed.is_some());
+        let has_scope = scope_matches(call, machine, asker.placed.is_some());
         let allowed = execution(call) == fit::EXECUTION_ON
             && epoch(call).is_some()
             && has_scope
             && usable(call, machine, offer)
             && entries(call, machine, role).contains(&order.workload)
             && fits_now(call, order, pinned, offer)
-            && match stored {
-                Some(row) => {
+            && match lies() {
+                Some(place) => {
                     let args = AdmissionArgs {
                         machine,
                         role: role.clone(),
-                        place: row.place,
+                        place,
                     };
-                    fits(call, &asker, &args, offer, order.workload, pinned)?
+                    fits(call, asker, &args, offer, order.workload, pinned)?
                 }
                 None => false,
             };
@@ -470,7 +486,7 @@ fn recorded_term(call: &Call, id: Id) -> Result<Option<RecordedTerm>, Refusal> {
 
 /// The provider and the account of the rented box that `machine` is, by the provider's own word for the box's
 /// machine; of several, the box rented last. A placement on the machine proves no box.
-pub(super) fn rented_from(call: &Call, machine: Id) -> Result<Option<(Name, Id)>, Refusal> {
+pub(crate) fn rented_from(call: &Call, machine: Id) -> Result<Option<(Name, Id)>, Refusal> {
     let mut last: Option<BoxRow> = None;
     for (key, stored) in call.view.scan(&kinds::BOX, &[]) {
         let row = stored.read_in_form::<BoxRow>().map_err(|_| unknown())?;

@@ -9,7 +9,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{KeyDecl, Value};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{
     Batch, BlobHash, ByteRange, Change, Draft, KindDecl, Op, Row, RowKey, Shape, Stamp as RowStamp,
@@ -17,22 +17,32 @@ use core_pack_api::rows::store::{
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, Undo, VerbDecl,
-    Version,
+    EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, SettingOrigin,
+    SigningAct, Undo, VerbDecl, Version,
 };
 use core_store::{Store, WriteHandle};
+use pack_gpu_jobs::fleet::admission::{
+    AdmissionRecord, EffectiveMarks, Generation, MarkOrigins, PolicyObservation,
+};
+use pack_gpu_jobs::fleet::boxes::{COOLDOWN, Cooldown, Refused};
+use pack_gpu_jobs::fleet::cache::{self, Root, Stage, Tree};
+use pack_gpu_jobs::fleet::disk::{BOUND, SCRATCH};
 use pack_gpu_jobs::fleet::history::{
     HISTORY, HistoryAsk, HistoryOf, HistoryPage, HistoryWhat, NOTE, RunSeen,
 };
 use pack_gpu_jobs::fleet::measured::{Reported, Sampled};
-use pack_gpu_jobs::fleet::snapshot::{Capacity, Load, Sample, Snapshot, Stamp};
-use pack_gpu_jobs::fleet::{self, REPORT};
+use pack_gpu_jobs::fleet::snapshot::{
+    Capacity, Disk, Load, Mount, Reading, Sample, Snapshot, Stamp, State,
+};
+use pack_gpu_jobs::fleet::{self, ADMISSION, HEAD, REPORT};
 use pack_gpu_jobs::forms::{names as form, *};
-use pack_gpu_jobs::{PACK, body, declaration, jobs, keys, ports, scope_bounds, verbs, words};
+use pack_gpu_jobs::{
+    PACK, body, declaration, jobs, keys, kinds, ports, scope_bounds, verbs, words,
+};
 use proofs_host::{Build, LetIn, Vault, calling_pack, decode, done};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 pub const STAND_IN: Name = Name::new("stand-in");
 /// The stand-in's one row for each box: its own act may hand something on only at a place where it read a row.
@@ -994,8 +1004,11 @@ pub struct Rows {
     pub settings: BTreeMap<Name, Value>,
     /// Who the rows it writes are stamped by.
     pub who: Id,
-    /// The machine and the Owner the core names, where the test has them.
+    /// The machine and the Owner the core names, where the test has them. That Owner set whatever Setting is not at
+    /// its default.
     pub known: Option<(Id, Id)>,
+    /// The calls come from the body of another pack.
+    pub relayed: bool,
     serial: u64,
 }
 
@@ -1014,7 +1027,23 @@ impl Rows {
             settings: settings.map(|key| (key.name, key.default)).collect(),
             who: id("writer"),
             known: None,
+            relayed: false,
             serial: 0,
+        }
+    }
+
+    /// The same once more: what is written to one of the two is not in the other.
+    pub fn copy(&self) -> Rows {
+        let now = self.store.snapshot();
+        let rows = now.raw_rows().map(|(key, row)| (key.clone(), row.clone()));
+        Rows {
+            at: self.at,
+            settings: self.settings.clone(),
+            who: self.who,
+            known: self.known,
+            relayed: self.relayed,
+            serial: self.serial,
+            ..Rows::new(rows)
         }
     }
 
@@ -1046,13 +1075,7 @@ impl Rows {
             scope: ScopeValue::nothing(actor.id, Moment(self.at)),
         };
         let input = frame(bytes(args)).encode();
-        body().call(
-            &verb,
-            &cx,
-            &self.store.snapshot(),
-            &input,
-            &Alone(self.known),
-        )
+        body().call(&verb, &cx, &self.store.snapshot(), &input, &Alone(self))
     }
 
     /// The whole batch, or none of it when a row it read has changed.
@@ -1080,21 +1103,251 @@ impl Rows {
         self.apply(answer.batch).unwrap();
         decode(&answer.output)
     }
+
+    /// Writes what stands of a machine, as its own passes leave it.
+    pub fn tell(&mut self, machine: &Machine) {
+        /// The scope the last serving pass went by.
+        #[derive(Serialize)]
+        struct Observed {
+            scope: Name,
+            ack: Option<Id>,
+        }
+        let Machine { offer, report, .. } = machine;
+        let own = offer.facts.machine;
+        self.who = own;
+        if machine.reports {
+            self.put(HEAD, own, report);
+        }
+        let offered = row(RowKey::by_id(kinds::OFFER, own), offer);
+        let marks = AdmissionRecord::Policy(PolicyObservation {
+            machine: own,
+            offer_seen_at: offer.seen_at,
+            offer_hash: BlobHash::of(&offered.body),
+            generation: machine.reports.then(|| Generation::of(&report.stamp)),
+            measured: machine.reports,
+            marks: EffectiveMarks::defaults(),
+            origins: MarkOrigins::default(),
+        });
+        let mut pass = Batch::new();
+        if machine.offers {
+            pass = pass.put(offered);
+        }
+        if machine.offers && machine.marks {
+            pass = pass.put(row(RowKey::by_id(ADMISSION, own), &marks));
+        }
+        self.apply(pass).unwrap();
+        if machine.acks {
+            let (scope, ack) = (STAND_IN, None);
+            self.put(kinds::DRAIN_ACK, own, &Observed { scope, ack });
+        }
+        if machine.boxed {
+            self.put(kinds::BOX, own, &gone_box(own));
+        }
+        if let Some(hold_until) = machine.refused {
+            let held = Cooldown {
+                machine: own,
+                refused: Refused::Start,
+                account: None,
+                seen_at: offer.seen_at,
+                hold_until,
+            };
+            let key = [&own.to_stored()[..], b"/"].concat();
+            let held = row(RowKey::new(COOLDOWN, key), &held);
+            self.apply(Batch::new().put(held)).unwrap();
+        }
+        let trees = cache::Sample {
+            stamp: report.stamp.clone(),
+            roots: machine.trees.iter().map(warm_root).collect(),
+            served: None,
+        };
+        let told = self.call(Holder::machine(own), world(), cache::REPORT, &trees);
+        self.apply(told.unwrap().batch).unwrap();
+    }
+
+    fn put(&mut self, table: Name, machine: Id, form: &impl Serialize) {
+        let row = row(RowKey::by_id(table, machine), form);
+        self.apply(Batch::new().put(row)).unwrap();
+    }
 }
 
-/// The core of a body on rows alone: it names the machine and the Owner, and every other call fails the test.
-struct Alone(Option<(Id, Id)>);
+/// A row in its stored form, at the place that holds every other.
+fn row(key: RowKey, form: &impl Serialize) -> Draft {
+    let kind = key.table.clone();
+    Draft::in_form(key, kind, world(), form).unwrap()
+}
 
-impl CoreCalls for Alone {
+/// What stands of one machine on rows alone ([`Rows::tell`]).
+#[derive(Clone, Debug)]
+pub struct Machine {
+    pub offer: OfferRow,
+    pub report: Snapshot,
+    /// Whether its offer stands, and its published report.
+    pub offers: bool,
+    pub reports: bool,
+    /// The pass that made the offer left the marks it went by, and which scope it saw.
+    pub marks: bool,
+    pub acks: bool,
+    /// The warm trees on its disks: the lane of each, and the name an order wishes for it by.
+    pub trees: Vec<(&'static str, &'static str)>,
+    /// It is a box of the provider's.
+    pub boxed: bool,
+    /// A carrier saw it refuse a start, and holds work off it until then.
+    pub refused: Option<Moment>,
+}
+
+impl Machine {
+    /// An idle one with two cards that takes any work, measured a second ago. It maps a scratch in each of the lanes
+    /// `a` and `b`.
+    pub fn idle(machine: Id, now: Moment) -> Machine {
+        let mut told = facts(machine);
+        told.devices = vec![card("gpu0", None), card("gpu1", None)];
+        told.bounds.push(BOUND);
+        let mut report = snapshot(Some(10), capacity(64_000, 64_000));
+        let at = Moment(now.0 - 1_000);
+        (report.stamp.machine, report.stamp.at) = (machine, at);
+        let mapped = ["a", "b"].map(|lane| Disk {
+            mount: scratch(lane),
+            reserve: 0,
+            at,
+            age_ms: 0,
+            state: State::Known(reading(200, 150), false),
+        });
+        report.places = mapped.into();
+        Machine {
+            offer: OfferRow {
+                facts: told,
+                execution: Name::new("on"),
+                network: Vec::new(),
+                roles: Vec::new(),
+                accepts: Name::new("any"),
+                keep_free: KeepFree::default(),
+                drain_cleared_at: None,
+                rented: None,
+                seen_at: now,
+            },
+            report,
+            offers: true,
+            reports: true,
+            marks: true,
+            acks: true,
+            trees: Vec::new(),
+            boxed: false,
+            refused: None,
+        }
+    }
+
+    pub fn id(&self) -> Id {
+        self.offer.facts.machine
+    }
+}
+
+/// The scratch that the lane `facet(lane)` maps on a volume of its own.
+pub fn scratch(lane: &str) -> Mount {
+    Mount {
+        id: id(&format!("the scratch of {lane}")),
+        role: SCRATCH,
+        volume: id(&format!("the volume of {lane}")),
+        lane: facet(lane),
+        floor: 0,
+        booked: 0,
+        quota: None,
+    }
+}
+
+/// So many MiB of a disk, and so many of them free.
+pub fn reading(total: u64, free: u64) -> Reading {
+    Reading {
+        total,
+        free,
+        used: total - free,
+        folders: Vec::new(),
+    }
+}
+
+/// A root in one lane with one tree that is ready and that nothing uses.
+fn warm_root((lane, name): &(&str, &str)) -> Root {
+    let tree = Tree {
+        key: cache::key(name),
+        generation: 1,
+        stage: Stage::Ready,
+        charge: Some(1),
+        made_at: Moment(1),
+        last_use: Moment(1),
+        uses: 1,
+        live: 0,
+        bookings: 0,
+        kept: false,
+    };
+    Root {
+        id: id(&format!("the root of {name} in {lane}")),
+        volume: id(&format!("the volume of {lane}")),
+        lane: facet(lane),
+        trees: Some(vec![tree]),
+    }
+}
+
+/// The box that `machine` was. It is gone, so no loop asks its provider about it; its row still names the machine.
+fn gone_box(machine: Id) -> BoxRow {
+    BoxRow {
+        provider: STAND_IN,
+        account: id("account"),
+        line: id("line"),
+        order: id("rented for"),
+        n: 1,
+        state: BoxState::Gone,
+        resource: None,
+        machine: Some(machine),
+        ends_at: Moment(1),
+        keep_until: None,
+        rate: RATE,
+        quote: RATE,
+        hold: None,
+        up_told: Some(true),
+        let_go_owed: false,
+        rented_at: None,
+        downs: 0,
+        down_at: None,
+    }
+}
+
+static KEYS: LazyLock<BTreeMap<Name, KeyDecl>> = LazyLock::new(|| {
+    let keys = declaration().keys.into_iter();
+    keys.map(|key| (key.name.clone(), key)).collect()
+});
+
+/// The core of a body on rows alone: it names the machine and the Owner, and what the Owner set. Every other call
+/// fails the test.
+struct Alone<'a>(&'a Rows);
+
+impl CoreCalls for Alone<'_> {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-        match self.0 {
+        match self.0.known {
             Some((machine, _)) => InnerCall::Done(bytes(&(Some(id("vault")), machine))),
             None => InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no {verb}"))),
         }
     }
     fn owners(&self) -> Result<Vec<Id>, Refusal> {
         let untold = || Refusal::new(words::NO_SUCH_ENTRY, "this core tells of no Owners");
-        self.0.map(|(_, owner)| vec![owner]).ok_or_else(untold)
+        let known = self.0.known;
+        known.map(|(_, owner)| vec![owner]).ok_or_else(untold)
+    }
+    fn called_by_a_body(&self) -> bool {
+        self.0.relayed
+    }
+    fn setting_origin(&self, key: &Name) -> Result<SettingOrigin, Refusal> {
+        let who = Holder::person(self.owners()?[0]);
+        let (declared, value) = (&KEYS[key], self.0.settings[key].clone());
+        let set = SigningAct {
+            act: id("the Owner sets it"),
+            at: Moment(1),
+            who,
+        };
+        let changed = value != declared.default;
+        Ok(SettingOrigin {
+            value,
+            mark: declared.set_by,
+            acts: changed.then_some(set).into_iter().collect(),
+        })
     }
     fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
         None
