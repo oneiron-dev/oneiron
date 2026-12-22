@@ -241,7 +241,8 @@ session ID on the same host as the start. `oneiron hook compact` takes the sessi
 Keep **one** real start for a turn:
 
 - Claude Code: in the example above `SessionStart` with matcher `compact` runs `oneiron hook compact`;
-  `UserPromptSubmit` still runs the only start. Add the matcher to an existing kit when attaching.
+  `UserPromptSubmit` still runs the only start. `kits/claude/install.py` installs this `SessionStart`
+  `compact` entry, and running it again upgrades an earlier kit for the same seat.
 - Antigravity: keep `conversationId`. On an explicit reset have the adapter pass `--cause compact`
   to the one real start, or call `hook compact` before it. If `SessionStart` itself is the sole start,
   forwarding `hook_event_name: "SessionStart"` and `source: "compact"` in its JSON is sufficient.

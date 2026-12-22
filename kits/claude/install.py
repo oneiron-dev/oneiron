@@ -1,6 +1,7 @@
 """Install native Claude Code capture from attach.sh's saved company kit."""
 
 import argparse
+from itertools import takewhile
 import json
 import os
 from pathlib import Path
@@ -11,12 +12,16 @@ import sys
 
 # These small adapters travel with the registration. No dependency on a checkout
 # at hook time, and no shell code from the kit (including its bash -c) is run.
-SSH = """import os, shlex, sys
+# With LIMITS ssh gives up on a host that it cannot reach or that falls silent.
+LIMITS = '"-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", '
+SSH = f"""import os, shlex, sys
 host, *words = sys.argv[1:]
 session = os.environ.get("ONEIRON_SESSION")
 if session:
     words.insert(0, "ONEIRON_SESSION=" + session)
-os.execvp("ssh", ["ssh", "-o", "BatchMode=yes", host, shlex.join(["env", *words])])"""
+os.execvp("ssh", ["ssh", "-o", "BatchMode=yes", {LIMITS}host, shlex.join(["env", *words])])"""
+# Earlier kits wrote the adapter without them. It is known only to be replaced.
+ADAPTERS = (SSH, SSH.replace(LIMITS, ""))
 
 FAILURE = """import json, subprocess, sys
 session = json.load(sys.stdin)["session_id"]
@@ -24,6 +29,9 @@ if not isinstance(session, str) or not session.strip():
     sys.exit("StopFailure needs a session_id")
 end = {"session_id": session, "unread": "Claude Code reported StopFailure"}
 sys.exit(subprocess.run(sys.argv[1:], input=json.dumps(end).encode()).returncode)"""
+
+# Entries that agree on these are one seat's, whatever program, model or budget they name.
+SEAT = ("ONEIRON_AS", "ONEIRON_DOOR", "ONEIRON_PLACE", "ONEIRON_ROOM")
 
 
 def unique(pairs):
@@ -88,20 +96,73 @@ def command(host, env, *args):
     return [*run, *(f"{k}={v}" for k, v in env.items()), *args]
 
 
-def add_hook(hooks, event, words):
-    group = {"hooks": [{"type": "command", "command": "exec " + shlex.join(words)}]}
-    groups = hooks.setdefault(event, [])
-    if groups.count(group) > 1:
-        raise ValueError(f"duplicate Oneiron {event} hook")
-    for existing in groups:
-        if existing == group:
-            continue
-        for hook in existing["hooks"]:
-            cmd = hook.get("command", "")
-            if ("ONEIRON_DOOR=" in cmd or "oneiron" in cmd) and re.search(r"\bhook\s+(start|end)\b", cmd):
-                raise ValueError(f"conflicting Oneiron {event} hook")
-    if group not in groups:
-        groups.append(group)
+def hook_group(words):
+    return {"hooks": [{"type": "command", "command": "exec " + shlex.join(words)}]}
+
+
+def seat_of(line, env):
+    """The ssh host, if any, and the SEAT values that an Oneiron command line acts with.
+
+    The line is shell text or words: what this kit writes or wrote, or a form of
+    docs/ops/attach.md. Any other is a ValueError, for it proves no seat.
+    """
+    words = shlex.split(line) if isinstance(line, str) else line
+    for prefix in (["exec"], ["python3", "-I", "-c", FAILURE], ["env"]):
+        if words[:len(prefix)] == prefix:
+            words = words[len(prefix):]
+    host = None
+    if words[:4] in [["python3", "-I", "-c", adapter] for adapter in ADAPTERS]:
+        host, *words = words[4:]
+        env = {}  # ssh leaves Claude Code's env behind
+    named = [*takewhile(lambda word: "=" in word, words)]
+    _program, *verb = words[len(named):]
+    env = {**env, **assignments(named)}
+    if verb[:1] == ["--as"]:
+        _, env["ONEIRON_AS"], *verb = verb
+    if verb not in (["mcp"], ["hook", "start"], ["hook", "end"], ["hook", "compact"]):
+        raise ValueError("not a known Oneiron command line")
+    return host, [env.get(key) for key in SEAT]
+
+
+def claim(name, line, env, mine):
+    """Refuse an Oneiron entry unless it is provably this seat's, here or at the kit's host."""
+    try:
+        host, seat = seat_of(line, env)
+    except ValueError:
+        host = seat = None
+    if seat != mine[1] or host not in (None, mine[0]):
+        raise ValueError(f"conflicting Oneiron {name}")
+
+
+def is_oneiron(hook):
+    # A hook with args runs without a shell. It is found here, but no seat is read from it.
+    text = " ".join([hook.get("command", ""), *hook.get("args", [])])
+    return "oneiron" in text.lower() and re.search(r"\bhook['\"\s]+(start|end|compact)\b", text)
+
+
+def set_hooks(hooks, kit, env, mine):
+    """Replace this seat's Oneiron hooks, in every event, by the kit's one group an event.
+
+    A group goes where the first it replaces stood, else last. Other hooks stay as they are.
+    """
+    for event in {**hooks, **kit}:
+        ours = [kit[event]] if event in kit else []
+        groups = []
+        for group in hooks.get(event, []):
+            others = []
+            for hook in group.get("hooks", []):
+                if is_oneiron(hook):
+                    claim(f"{event} hook", hook.get("command", ""), env, mine)
+                else:
+                    others.append(hook)
+            if others == group.get("hooks", []):
+                groups.append(group)
+                continue
+            groups += ours
+            ours = []
+            if others:
+                groups.append({**group, "hooks": others})
+        hooks[event] = groups + ours
 
 
 def config(path):
@@ -132,13 +193,16 @@ def install(kit, seat, mode):
     mcp_path = destination(seat, ".mcp.json")
     settings_path = destination(seat, ".claude", "settings.json")
     settings = config(settings_path)
-    for env in (os.environ, settings.get("env", {}),
-                config(settings_path.with_name("settings.local.json")).get("env", {}),
-                config(home / ".claude/settings.json").get("env", {})):
+    # In Claude Code's order, where the last to name a variable wins.
+    envs = [config(home / ".claude/settings.json").get("env", {}), settings.get("env", {}),
+            config(settings_path.with_name("settings.local.json")).get("env", {})]
+    for env in (os.environ, *envs):
         if env.get("ONEIRON_CAPTURE_MODE") in ("bridge", "loop"):
             raise ValueError("bridge or loop capture already manages this seat")
+    inherited = {key: value for env in envs for key, value in env.items()}
 
     program, binding, server, host = read_kit(kit)
+    mine = host, [binding[key] for key in SEAT]
     if mode == "local":
         host = None
     else:
@@ -146,13 +210,18 @@ def install(kit, seat, mode):
         server = {"command": run[0], "args": run[1:]}
     mcp = config(mcp_path)
     servers = mcp.setdefault("mcpServers", {})
-    if servers.setdefault("oneiron", server) != server:
-        raise ValueError("conflicting Oneiron MCP registration")
-    hooks = settings.setdefault("hooks", {})
+    if "oneiron" in servers:
+        old = servers["oneiron"]
+        claim("MCP registration", [old.get("command", ""), *old.get("args", [])],
+              {**inherited, **old.get("env", {})}, mine)
+    servers["oneiron"] = server
     run = command(host, binding, program, "hook")
-    add_hook(hooks, "UserPromptSubmit", [*run, "start"])
-    add_hook(hooks, "Stop", [*run, "end"])
-    add_hook(hooks, "StopFailure", ["python3", "-I", "-c", FAILURE, *run, "end"])
+    set_hooks(settings.setdefault("hooks", {}), {
+        "UserPromptSubmit": hook_group([*run, "start"]),
+        "Stop": hook_group([*run, "end"]),
+        "StopFailure": hook_group(["python3", "-I", "-c", FAILURE, *run, "end"]),
+        "SessionStart": {"matcher": "compact", **hook_group([*run, "compact"])},
+    }, inherited, mine)
 
     # Check all bindings and existing registrations before changing any file.
     write(skill, Path(__file__).with_name("SKILL.md").read_bytes())
