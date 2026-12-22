@@ -1,17 +1,23 @@
 # tools/m2/definition_kit.sh: A COMPANY'S LEAD FROM A SAVED DEFINITION (row attach-takes-a-saved-definition). Sourced by
 # tools/m2/attach.sh, never run. A definition is the Owner's saved recipe of an agent (the pack agentdef). A REF names one
 # saved version of it at the place it was saved at, as one JSON argument: {"place":<place>,"definition":"<id>","version":<n>}.
-# `attach <company> <REF>` takes the lead and the place from that version's ONE admission (`oneiron resident admit <REF>`)
-# where a company with no REF invites its lead, gives it the member role and starts a project for its home
-# (company_project.sh). The kinds, the machines and the keys are attach.sh's own for both.
-#   THE HOME IS THE PLACE THE DEFINITION WAS SAVED AT, for the bound's powers are given there and no further: no project is
+# `attach <company> <REF>` takes the lead from that version's ONE admission (`oneiron resident admit <REF>`) where a company
+# with no REF invites its lead and gives it the member role. The kinds, the machines and the keys are attach.sh's own for
+# both. The place the definition was saved at decides the home:
+#   SAVED AT THE ROOT PROJECT'S PLACE, IT IS A NEW COMPANY'S (row attach-definition-lands-in-its-project). That place is
+#   nobody's home, for powers given there reach every project under it. The lead gets the home of every company's lead, a
+#   project of its own under the root, in the vault's own world (company_project.sh), and sits on its lead seat. The Grant that
+#   its admission gave it At the root's place is taken back and the same powers are given At the project's, before it has a
+#   key. The definition stays where it was saved, the one place where `oneiron resident show` finds it.
+#   SAVED AT ANY OTHER PLACE, THAT PLACE IS THE HOME, for the bound's powers are given there and no further: no project is
 #   started and no place is drawn. The room is the one of that place, made now or standing there already.
-#   THE RECORD SAYS WHERE TO LOOK AND DECIDES NOTHING. lead-<company>.made has no project= line and two others:
-#   definition=<id> <version> [<digest>] (the digest of its admission: none for a lead that was invited and is bound to the
-#   definition since) and models=<the version's list>; and a third, key_on_b=none, for a lead with one key. A company
-#   attached again, with a REF or without, has its definition read from the vault by the person and the place of its record
-#   (`oneiron resident show <person> <place>`): nothing is admitted, no key, Grant or room is made. A record without those
-#   lines, and no REF, is a plain company's: the vault is asked nothing of definitions.
+#   THE RECORD SAYS WHERE TO LOOK AND DECIDES NOTHING. lead-<company>.made has no project= line, but for a home that is a
+#   project, and two others: definition=<id> <version> [<digest>] (the digest of its admission: none for a lead that was
+#   invited and is bound to the definition since) and models=<the version's list>; a third, key_on_b=none, for a lead with
+#   one key; and definition_place=<place>, for a definition saved at the root's. A company attached again, with a REF or
+#   without, has its definition read from the vault by the person of its record and that place, or the record's own where
+#   there is no such line (`oneiron resident show <person> <place>`): nothing is admitted, no key, Grant or room is made. A
+#   record without those lines, and no REF, is a plain company's: the vault is asked nothing of definitions.
 #   THE ADMISSION IS ASKED ONCE. An attachment that is begun keeps its stages in .stages/<company>.stages, as every company's
 #   does (company_project.sh); a definition's has its REF there before the admission is asked, then whom it made, the room
 #   and the lead's key on each machine (its public half). A run that ended red in between is gone on with, as that person
@@ -28,7 +34,8 @@
 #   attach that ends red leaves nothing of it in the shell that sourced this, and the next company takes nothing over from it.
 #   THE SEAT loop is the vault's own. Its lead is handed its identity and no harness's files; for one that was admitted the
 #   Owner's side keeps lead-<company>.resident.json, the reference the native host reads (hosts/node/src/clock/native.rs,
-#   ResidentReference). Nothing is started here.
+#   ResidentReference). That host has a lead read its definition at the place it works at (hosts/home/src/native/resident.rs),
+#   where one saved at the root's is not: its lead gets no reference, and is told so. Nothing is started here.
 
 # definition_read ref <REF>, or admit|show <file> <REF or ""> [<person> <place>]: the REF, or the profile in the file held to
 # what was asked for, as fields that each end in a NUL; else one line says why not, and exit 1
@@ -130,7 +137,7 @@ definition_leave() {
   DEFINITION_READ=()
   DEFINITION_NAME="" DEFINITION_ASK="" DEFINITION_REF="" DEFINITION_PIN="" DEFINITION_PERSON="" DEFINITION_PLACE="" DEFINITION_ID=""
   DEFINITION_VERSION="" DEFINITION_SEAT="" DEFINITION_MODEL="" DEFINITION_MODELS="" DEFINITION_DIGEST="" DEFINITION_POWERS=""
-  DEFINITION_ONE_KEY="" DEFINITION_UNREAD=""
+  DEFINITION_ONE_KEY="" DEFINITION_UNREAD="" DEFINITION_AT=""
 }
 definition_leave
 # definition_runner: HARNESS is the definition's seat and ONEIRON_MODEL, exported, its model
@@ -154,11 +161,31 @@ definition_begun() {
   HOME_STAGES=""
   [ ! -f "$FA/.stages/$1.stages" ] && [ ! -f "$FA/lead-$1.stages" ] || home_open "$1"
 }
+# definition_there <file> <field>...: the file's JSON names there the very place the definition was saved at
+definition_there() { python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[2]))
+for k in sys.argv[3:]: d = d[k]
+sys.exit(d != json.loads(sys.argv[1]))' "$DEFINITION_PLACE" "$@" 2> /dev/null; }
+# definition_rooted: DEFINITION_AT is the place the definition was saved at when it is the root project's, as `project-frame {}`
+# names it, and "" for any other. That is asked only of a place that may be it: the one where the vault took the Owner's
+# people.read, told with none (its receipt, in $T/definition.was), or one that names a project. A place drawn with
+# `oneiron id` has the same form as the root's and another world, so the form of a place decides nothing
+definition_rooted() {
+  DEFINITION_AT=""
+  definition_there "$T/definition.was" receipt place || [[ "$DEFINITION_PLACE" = *'"project":{'* ]] || return 0
+  ask "\`project-frame {}\` on A (the vault's root project)" "$T/definition.root" oa project-frame '{}' || return 1
+  unwrap < "$T/definition.root" > "$T/definition.root.json"
+  home_text "$T/definition.root.json" place world > /dev/null \
+    || { WHY="\`project-frame {}\` on A named no place of the root project, so the definition was not admitted: $(first "$T/definition.root")"; return 1; }
+  ! definition_there "$T/definition.root.json" place || DEFINITION_AT=$DEFINITION_PLACE
+}
 # definition_begin <company>: this run alone makes its file of stages, with the REF in it before anything is asked; one that
 # finds the file made since asks nothing. home_open then has it at hand
 definition_begin() {
   local made=$FA/.stages/$1.stages
-  ( umask 077; mkdir -p "$FA/.stages" && set -C && printf 'ref=%s\nasked_at=%s\n' "$DEFINITION_REF" "$(date '+%F %T')" > "$made" ) 2> "$T/definition.begun.err" \
+  ( umask 077; mkdir -p "$FA/.stages" && set -C && printf 'ref=%s\nasked_at=%s\n%s' "$DEFINITION_REF" "$(date '+%F %T')" "${DEFINITION_AT:+definition_place=$DEFINITION_AT
+}" > "$made" ) 2> "$T/definition.begun.err" \
     || { WHY="$made could not be made, so nothing was asked: $(first "$T/definition.begun.err")"; return 1; }
   home_open "$1" && home_did ref "$DEFINITION_REF" && return 0
   rm -f "$made"; WHY="$made does not keep the stages of $1, so nothing was asked: $WHY"; return 1
@@ -188,7 +215,8 @@ import json, sys
 was, now = ({p[0] for p in json.load(open(f))["people"]} for f in sys.argv[1:])
 print(*sorted(now - was))' "$T/definition.was.json" "$T/definition.now.json" 2> /dev/null
 }
-# definition_admit <company>: LEAD and COMPANY by the version's one admission, or by the one an earlier run was answered
+# definition_admit <company>: LEAD and COMPANY by the version's one admission, or by the one an earlier run was answered.
+# COMPANY is the place the definition was saved at, until definition_home says otherwise
 definition_admit() {
   local what="the admission of the definition's version on A" person rc came nobody=""
   if [ -n "$HOME_STAGES" ]; then
@@ -196,9 +224,9 @@ definition_admit() {
     person=$(home_had person)
     [ -n "$person" ] || { WHY="$what was asked by an earlier run, which got no profile from it ($HOME_STAGES): it is not asked again. \`oneiron call people.read null\` shows whether it made an agent, by the definition's name; move the file away, and if it did, attach a new version of the definition"; return 1; }
     definition_show "$person" "$DEFINITION_PLACE" || return 1
-    DEFINITION_DIGEST=$(home_had digest)
+    DEFINITION_DIGEST=$(home_had digest) DEFINITION_AT=$(home_had definition_place)
   else
-    pack_in agentdef && home_call "people.read" "$T/definition.was" people.read null && definition_begin "$1" || return 1
+    pack_in agentdef && home_call "people.read" "$T/definition.was" people.read null && definition_rooted && definition_begin "$1" || return 1
     oa resident admit "$DEFINITION_ASK" > "$T/definition.admit" 2> "$T/definition.admit.err"; rc=$?
     if [ "$rc" != 0 ]; then
       came=$(definition_came) && [ -z "$came" ] && nobody=yes
@@ -214,9 +242,12 @@ definition_admit() {
   fi
   LEAD=$DEFINITION_PERSON COMPANY=$DEFINITION_PLACE
 }
-# definition_home: ROOM, the one room of the place the definition was saved at, with the lead in it: made now, or standing
-# there already, and then it is the one that the refusal to make a second names
+# definition_home <company>: where the lead lives. For a definition saved at the root's place, PROJECT, COMPANY and ROOM of the
+# company's own project, with the lead on its lead seat (company_home), and the lead's powers there. For any other, ROOM, the
+# one room of the place the definition was saved at, with the lead in it: made now, or standing there already, and then it is
+# the one that the refusal to make a second names
 definition_home() {
+  [ -z "$DEFINITION_AT" ] || { company_home "$1" "$LEAD" && definition_powers; return; }
   PROJECT=""; ROOM=$(home_had room)
   if [ -z "$ROOM" ]; then
     if ask "scope.make_room at the definition's place on A" "$T/rm" oa call scope.make_room --place "$COMPANY" "$M1_MAKE_ROOM"; then
@@ -225,6 +256,39 @@ definition_home() {
     home_keep room "$ROOM" || return 1
   fi
   home_did seated "$LEAD" || home_seat "$COMPANY" "$ROOM" "$LEAD"
+}
+M2_BOUND='{"holder":{"kind":"Person","id":"@PERSON@"},"role":null,"powers":@POWERS@,"reach":{"At":@PLACE@},"kind":"Ordinary","line_maxima":{},"widens":null}'
+# definition_stands: STANDS, the one Grant that stands for the lead, as the vault shows it now: "home", the bound of its
+# version At the company's place; "root <id>", the same At the root's; or "none". Whatever else stands was given by somebody
+# else: it is named, and neither taken back nor added to
+definition_stands() {
+  home_call "grant.show" "$T/definition.grants" grant.show null || return 1
+  STANDS=$(python3 -I -c '
+import json, sys
+shown, lead, home, root, powers = json.load(open(sys.argv[1])), sys.argv[2], *map(json.loads, sys.argv[3:5]), sys.argv[5].split()
+stand = [g for g, state in shown["grants"] if g["holder"] == {"kind": "Person", "id": lead} and state == "Standing"]
+held = [(g["reach"], g["role"], g["kind"], sorted(g["powers"])) for g in stand]
+if not held: print("none")
+elif held == [({"At": home}, None, "Ordinary", sorted(powers))]: print("home")
+elif held == [({"At": root}, None, "Ordinary", sorted(powers))]: print("root", stand[0]["id"])
+else: sys.exit("what stands for it is not the bound of its version alone: " + json.dumps(stand))' \
+    "$T/definition.grants.json" "$LEAD" "$COMPANY" "$DEFINITION_AT" "$DEFINITION_POWERS" 2> "$T/definition.stands.err") \
+    || { WHY="grant.show of the lead ${LEAD:0:12} on A: $(tail -n 1 "$T/definition.stands.err" | head -c 900)"; return 1; }
+}
+# definition_powers: the bound of the lead's version stands At its project's place, and nothing else stands for it. The lead has
+# no key yet, so nobody speaks with what it holds in between. What stands is read before the two acts and after them: a run
+# that goes on after a lost answer does only what is still to be done
+definition_powers() {
+  local STANDS powers
+  ! home_did bound "$COMPANY" || return 0
+  definition_stands || return 1
+  [[ "$STANDS" != root* ]] || home_call "grant.take_back of the lead's powers At the root's place" "$T/definition.back" grant.take_back "{\"grant\":\"${STANDS#root }\"}" || return 1
+  powers=$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1].split()))' "$DEFINITION_POWERS")
+  [ "$STANDS" = home ] || home_call "grant.give of the bound At the project's place" "$T/definition.give" \
+    grant.give --call "$HOME_CALLS-bound" "$(fill "$M2_BOUND" PERSON "$LEAD" POWERS "$powers" PLACE "$COMPANY")" || return 1
+  definition_stands || return 1
+  [ "$STANDS" = home ] || { WHY="grant.give on A answered done, and grant.show does not show the bound of the lead ${LEAD:0:12} At its project's place: $STANDS"; return 1; }
+  home_keep bound "$COMPANY"
 }
 # definition_key <company> <a|b>: the key an earlier run made there for the lead that was admitted. What `key new` answered,
 # no private key in it, is kept among the stages before the key is enrolled (definition_keep), and is in $T/key or $T/key.b
@@ -268,15 +332,17 @@ definition_one_key() {
 definition_bound() {
   { [ -n "$DEFINITION_ID" ] || definition_of "${KA##*/lead-}"; } && [ -n "$DEFINITION_ID" ] && definition_refused "$2" memory.read && DEFINITION_UNREAD=$1
 }
-# definition_pin: DEFINITION_PIN, the record's two lines
+# definition_pin: DEFINITION_PIN, the two lines of the record that follow what the vault answers
 definition_pin() { printf -v DEFINITION_PIN 'definition=%s %s%s\nmodels=%s\n' "$DEFINITION_ID" "$DEFINITION_VERSION" "${DEFINITION_DIGEST:+ $DEFINITION_DIGEST}" "$DEFINITION_MODELS"; }
 # definition_made <company>: the record of a lead just admitted, whose place and room may stand in the two lists already; for
 # the seat loop, before it, the native host's reference on the Owner's side alone, six fields in a file of mode 600 that is
-# put in place whole. The stages go when the record is there
+# put in place whole: not for a definition saved at the root's place, by which that host runs nobody. The stages go when the
+# record is there
 definition_made() {
   definition_pin
   [ -z "$DEFINITION_ONE_KEY" ] || DEFINITION_PIN+=$'key_on_b=none\n'
-  if [ "$DEFINITION_SEAT" = loop ]; then
+  [ -z "$DEFINITION_AT" ] || DEFINITION_PIN+="definition_place=$DEFINITION_AT"$'\n'
+  if [ "$DEFINITION_SEAT" = loop ] && [ -z "$DEFINITION_AT" ]; then
     python3 -I - "$FA/lead-$1.resident.json" "$A_VAULT" "$COMPANY" "$LEAD" "$DEFINITION_ID" "$DEFINITION_VERSION" "$DEFINITION_DIGEST" 2> "$T/definition.record.err" <<'PY' \
       || { WHY="the native host's reference of $1 could not be written: $(tail -n 1 "$T/definition.record.err")"; return 1; }
 import json, os, sys, tempfile
@@ -290,11 +356,15 @@ PY
   fi
   grep -qsxF -- "$COMPANY" "$FA/places" || printf '%s\n' "$COMPANY" >> "$FA/places"
   grep -qsxF -- "$ROOM $COMPANY" "$FA/rooms" || printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
-  printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$1" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" "$DEFINITION_PIN" > "$FA/lead-$1.made" \
+  printf 'company=%s\nperson=%s\n%splace=%s\nroom=%s\nmade_at=%s\n%s' "$1" "$LEAD" "${PROJECT:+project=$PROJECT
+}" "$COMPANY" "$ROOM" "$(date '+%F %T')" "$DEFINITION_PIN" > "$FA/lead-$1.made" \
     && rm -f "$HOME_STAGES" && definition_done "$1"
 }
-# definition_recorded <company>: what its record alone says: the digest of the lead's admission, and that it has one key
+# definition_recorded <company>: its definition as the vault answers now, read at the place its record names for it, and what the
+# record alone says: the digest of the lead's admission, and that it has one key
 definition_recorded() {
+  DEFINITION_AT=$(sed -n 's/^definition_place=//p' "$FA/lead-$1.made" | tail -n 1)
+  definition_show "$LEAD" "${DEFINITION_AT:-$COMPANY}" || return 1
   read -r _ _ DEFINITION_DIGEST <<< "$(sed -n 's/^definition=//p' "$FA/lead-$1.made" | tail -n 1)"
   ! grep -qx 'key_on_b=none' "$FA/lead-$1.made" || DEFINITION_ONE_KEY=$DEFINITION_ALONE
 }
@@ -303,8 +373,7 @@ definition_recorded() {
 definition_reprint() {
   local f=$FA/lead-$1.made
   [ -n "$DEFINITION_REF" ] || grep -q '^definition=' "$f" || return 0
-  definition_show "$LEAD" "$COMPANY" || return 1
-  definition_recorded "$1"
+  definition_recorded "$1" || return 1
   definition_pin
   [ "$(grep -E '^(definition|models)=' "$f" | tail -n 2)"$'\n' = "$DEFINITION_PIN" ] || printf '%s' "$DEFINITION_PIN" >> "$f"
 }
@@ -320,8 +389,7 @@ definition_done() {
 definition_of() {
   definition_leave "$1"
   [ "$DEFINITION_NAME" != "$1" ] && [ -f "$FA/lead-$1.made" ] && grep -q '^definition=' "$FA/lead-$1.made" || return 0
-  definition_show "$LEAD" "$COMPANY" || { definition_leave; return 1; }
-  definition_recorded "$1"
+  definition_recorded "$1" || { definition_leave; return 1; }
   DEFINITION_NAME=$1
 }
 # definition_told: M2_DEFINITION_TOLD, the kit's line of the lead's definition, M2_DEFINITION_PLAIN, for a seat that has no kit
@@ -342,6 +410,7 @@ definition_native() { [ -f "$FA/lead-$1.resident.json" ] && [ "$(jget "$FA/lead-
 definition_loop() {
   local native="the reference of its admission, which the vault's native host asks for, is on the Owner's side"
   definition_native "$1" || native="no reference of an admission to it is on the Owner's side, and by this identity alone the vault's native host does not run it"
+  [ -z "$DEFINITION_AT" ] || native+=": that host has a lead read its definition at the place it works at, and this one was saved at the root project's"
   printf '%s\n' "attached: the company $1 to the vault ${A_VAULT:0:12}: its lead is the person $LEAD; the company's room is $ROOM, the Owner $OWNER in it" \
     "the company's place: $COMPANY" "$M2_DEFINITION_TOLD" "loop is the vault's own seat: it takes no harness's files, and nothing was started; $native. The lead's identity:"
   python3 -I -c '

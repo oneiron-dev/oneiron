@@ -379,8 +379,16 @@ build host by ssh with what it has, runs one kit's three calls from there).
 THE LEAD OF A SAVED DEFINITION. `bash tools/m2/attach.sh --definition '{"place":<place JSON>,"definition":"<id>",
 "version":<n>}' <company>` makes the lead from a version of a definition the Owner saved
 (`docs/ops/definition-resident.md`), not from an invitation. The version's one admission (`oneiron resident admit`)
-gives the lead, and the company's place is the place the definition was saved at, where the version's bound gives its
-powers: no project is started for it, and its room is the one that stands there, or one made there now. The lead has
+gives the lead. FOR A NEW COMPANY save the definition at the place of the vault's root project, the `place` that
+`oneiron project-frame '{}'` prints: the lead gets the company's own project under the root, as an invited one does (above),
+on its lead seat and in its home room, and no World is drawn. What the admission gave the lead At the root's place is taken
+back, and the bound's powers stand At the project's place alone. The definition stays at the root's place, which the record
+keeps in the line `definition_place=`: `oneiron resident show <person> <that place>` reads it there and nowhere else
+(`bash tools/m2/check_attach_definition_project.sh` checks this offline). For a definition saved at any other place, that
+place is the company's, where the version's bound gives its powers: no project is started for it, and its room is the one
+that stands there, or one made there now. Save one for the seat `loop` so, also for a new company: the vault's native host
+has a lead read its definition at the place it works at, so a `loop` lead in a project gets no reference for that host, and
+its identity says so. In both cases the lead has
 what the version's bound allows and no member role. A lead enrols its key on B itself, so that key takes
 `people.enrol_key` among the bound's verbs: with it the lead has a key made on each machine, as every company's; without
 it its one key is A's, which every line of the kit uses, none is left on B, and the kit and the last line say so. Such a
@@ -388,16 +396,16 @@ lead is not read on B (step 7) and not moved there (`tools/m3/move_resident_to_m
 and the first of its models name the harness and the model of the kit, whatever `--harness` says: a seat with no kit
 here is named in the vault's plain lines, and the seat `loop`, the vault's own, is handed its identity and no harness's
 files, while the Owner's side keeps the reference the native host reads, `lead-<company>.resident.json`. Attached again,
-with the REF or without, the definition is read (`oneiron resident show`) by the person and the place of the record, and
-nothing is admitted; so is that of a lead invited before and bound since to a definition saved at its place
+with the REF or without, the definition is read (`oneiron resident show`) by the person of the record, at the place it was
+saved at, and nothing is admitted; so is that of a lead invited before and bound since to a definition saved at its place
 (`agentdef.bind`), which takes its REF once and keeps its role and its keys. An attach that ended red after its
 admission is gone on with as the same lead with the same keys, whose folders stay where they are
 (`.stages/<company>.stages` keeps it, as for every company). An admission that gave no profile is not asked again where
 it may have made an agent, refused or not: whoever is new among the vault's people is named, has no key and is no lead.
-One that was refused or held with nobody new leaves nothing. Save the definition at a place of its own, as
-`docs/ops/definition-resident.md` does: at the place of a company's project, with that company's lead in its room, the
-vault refuses the admission after the agent is made (`scope.audience_wider`), and the agent's Grant, at the whole vault,
-stands until the Owner takes it back (`grant.take_back`).
+One that was refused or held with nobody new leaves nothing. Save the definition at the root's place, or at a place of its
+own, as `docs/ops/definition-resident.md` does, and at no company's: at the place of a company's project, with that
+company's lead in its room, the vault refuses the admission after the agent is made (`scope.audience_wider`), and the
+agent's Grant, at the whole vault, stands until the Owner takes it back (`grant.take_back`).
 `bash tools/m2/definition_attach_check.sh` checks it with a stand-in for the program.
 
 Step 7 of M2 (`tools/m2/step7.sh`) reads the trial vault through the company's seat door alone, with the lead's key, and

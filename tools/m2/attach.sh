@@ -46,13 +46,16 @@
 # parameter's alone (no host is named in the tree). tools/m3/kits_ssh_form.sh checks them.
 # --definition <REF> (row attach-takes-a-saved-definition; tools/m2/definition_kit.sh) makes the lead from a saved definition
 # in place of an invitation: REF, one JSON argument {"place":<place>,"definition":"<id>","version":<n>}, names the saved
-# version. The version's one admission gives the lead and the place, with no project started and no member role: its key on B
-# is made and enrolled as above when the version's bound holds people.enrol_key; else its one key is A's, which every line of
-# the kit uses, and the kit and the last line say so. The seat and the models of the definition name the harness and the
-# model of the kit, whatever --harness or the environment says. A seat with no kit here is named in the vault's plain lines
-# (attach-<company>.unrendered.txt); the seat loop, the vault's own, is handed its identity (attach-<company>.loop.txt). A
-# company attached so needs no REF to be printed again; one attached before, whose lead has been bound to a definition since,
-# takes its REF once. tools/m2/definition_attach_check.sh checks them.
+# version. The version's one admission gives the lead, with no member role. A NEW company's definition is saved at the place of
+# the vault's root project, which `oneiron project-frame '{}'` names: its lead gets the company's own project, as above, on its
+# lead seat, with the bound's powers At the project's place and no further (row attach-definition-lands-in-its-project;
+# tools/m2/check_attach_definition_project.sh checks it). For one saved at any other place, that place is the company's, with
+# no project started. The lead's key on B is made and enrolled as above when the version's bound holds people.enrol_key; else
+# its one key is A's, which every line of the kit uses, and the kit and the last line say so. The seat and the models of the
+# definition name the harness and the model of the kit, whatever --harness or the environment says. A seat with no kit here
+# is named in the vault's plain lines (attach-<company>.unrendered.txt); the seat loop, the vault's own, is handed its
+# identity (attach-<company>.loop.txt). A company attached so needs no REF to be printed again; one attached before, whose
+# lead has been bound to a definition since, takes its REF once. tools/m2/definition_attach_check.sh checks them.
 # The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
 set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -244,9 +247,10 @@ lead_owners_confirm() {
 }
 
 # attach <company> [<REF>]: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and company_project.sh its home).
-# With the REF of a saved definition (definition_kit.sh) the lead is the agent its version's admission makes, at the place it
-# was saved at: no invited one with the member role, and no project of its own. A red end, whichever act it came from, leaves
-# nothing of a definition at hand (definition_leave); WHY and the exit are that act's
+# With the REF of a saved definition (definition_kit.sh) the lead is the agent its version's admission makes, no invited one
+# with the member role, and its home is the place the definition was saved at, or a project of its own for one saved at the
+# root's. A red end, whichever act it came from, leaves nothing of a definition at hand (definition_leave); WHY and the exit
+# are that act's
 attach() { attach_acts "$@" || { local rc=$?; definition_leave; return "$rc"; }; }
 attach_acts() {
   local name=$1 k m enrol call enrol_b call_b rc asked ref
@@ -260,7 +264,7 @@ attach_acts() {
   { [ ! -e "$KA" ] || definition_key "$name" a; } && { on_b "[ ! -e $(printf %q "$KB") ]" || definition_key "$name" b; } \
     || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; definition_half "$name"; return 1; }
   pack_in notes && pack_in talk || return 1
-  if [ -n "$DEFINITION_REF" ]; then definition_admit "$name" && definition_home || return 1
+  if [ -n "$DEFINITION_REF" ]; then definition_admit "$name" && definition_home "$name" || return 1
   else company_lead "$name" && company_home "$name" "$LEAD" || return 1; fi
   for k in plan decision result; do
     ask "notes.kind.register of the kind $k at the company's place on A" "$T/kind.$k" oa call notes.kind.register --place "$COMPANY" "$(fill "$M2_KIND" KIND "$k" NAME "${k^}")" || return 1
