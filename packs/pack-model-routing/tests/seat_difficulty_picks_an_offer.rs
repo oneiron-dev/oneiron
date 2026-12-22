@@ -11,7 +11,7 @@ use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Source, Value, V
 use core_pack_api::rows::scope::Place;
 use pack_model_routing::forms::{
     CallKind, Locality, Model, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked,
-    OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Unable,
+    OffersShownOnRoutes, OffersWithContexts, PaidBy, PassedOver, Provider, RowsChanged, Unable,
 };
 use pack_model_routing::job_offer::*;
 use pack_model_routing::{body, declaration, keys, kinds, verbs};
@@ -232,7 +232,8 @@ impl Catalogue for House {
     }
 
     fn offers(&self, asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
-        self.read(verbs::OFFERS, asked).map(|(shown, _)| shown)
+        let (told, _): (OffersWithContexts, _) = self.read(verbs::OFFERS, asked)?;
+        Ok(told.offers)
     }
 }
 

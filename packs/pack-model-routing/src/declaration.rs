@@ -96,6 +96,8 @@ fn slot_port() -> PortDecl {
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let write = |name: Name, input: Name, output: Name, undo: Undo, effects: &[Name]| VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, effects);
+    // The form named for the answer of `model.offers` is its first part, which the Door reads as text: the routes and the
+    // contexts stand after its bytes (`forms::OffersWithContexts`), so what a reader of the form reads stays as it was.
     let mut all = vec![VerbDecl::read(verbs::OFFERS, form::OFFERS_ASKED, form::OFFERS_SHOWN), write(verbs::CHOOSE, form::CHOOSE_ASKED, form::CHOSEN, Undo::OneWay, &[effects::WALK_BOUND])];
     // The binding of a walk is an act of its own, so that its answer is kept with the walk's act. Its one row is the
     // place's fill turn, put where none stands yet.

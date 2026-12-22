@@ -1175,13 +1175,12 @@ impl Host {
                 &asked_bytes,
             ) {
                 Ok(CallAnswer::Done { output, .. }) => {
-                    if postcard::take_from_bytes::<OffersShownOnRoutes>(&output)
-                        .ok()
-                        .is_none_or(|(_, rest)| !rest.is_empty())
-                    {
+                    let Some(shown) = OffersShownOnRoutes::read_whole(&output) else {
                         return json!({"status": "no_answer"});
-                    }
-                    output
+                    };
+                    // `shown_raw` stays the offers on their routes alone: a program from before the
+                    // contexts takes no byte after them.
+                    postcard::to_allocvec(&shown).unwrap_or_default()
                 }
                 Ok(CallAnswer::Held { .. }) => return json!({"status": "held"}),
                 Ok(CallAnswer::Refused { refusal, .. }) => {

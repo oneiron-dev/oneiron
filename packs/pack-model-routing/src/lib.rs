@@ -78,7 +78,8 @@ pub mod kinds {
 /// Its verbs. The power a caller needs is the verb's own name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Read: the offers that can serve a role here for this caller, and for each that cannot, why.
+    /// Read: the offers that can serve a role here for this caller, and for each that cannot, why; then each able
+    /// offer's route and its model's context room ([`crate::forms::OffersWithContexts`]).
     pub const OFFERS: Name = Name::new("model.offers");
     /// The binding of one walk, made ONCE for its act: the same question and answer as [`OFFERS`], as a write whose
     /// answer the Gate keeps. A walk calls it first, so a walk that runs again tries the offers of its first run.

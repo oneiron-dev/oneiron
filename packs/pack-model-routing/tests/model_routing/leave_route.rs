@@ -4,15 +4,21 @@
 
 use super::fillers::*;
 use pack_model_routing::forms::Bind;
-use pack_model_routing::forms::{CallKind, OfferRoute, OffersAsked, OffersShownOnRoutes, Provider};
+use pack_model_routing::forms::{CallKind, OfferRoute, OffersAsked, OffersWithContexts, Provider};
 use pack_model_routing::{kinds, verbs};
 use proofs_host::Vault;
 
 /// The routes `model.offers` shows, one per able offer and in its order, read whole and exactly.
 fn shown(vault: &mut Vault) -> Vec<OfferRoute> {
     let (bytes, _) = proofs_host::done(vault.owner_answer(verbs::OFFERS, &OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate }, home()), &verbs::OFFERS);
-    let shown: OffersShownOnRoutes = postcard::from_bytes(&bytes).expect("the answer reads as its form");
-    assert_eq!(postcard::to_allocvec(&shown).expect("plain data"), bytes, "nothing after the routes");
+    let told: OffersWithContexts =
+        postcard::from_bytes(&bytes).expect("the answer reads as its form");
+    assert_eq!(
+        postcard::to_allocvec(&told).expect("plain data"),
+        bytes,
+        "nothing after the contexts"
+    );
+    let shown = told.offers;
     assert_eq!(shown.offers.able.iter().map(|able| &able.offer).collect::<Vec<_>>(), shown.routes.iter().map(|route| &route.offer).collect::<Vec<_>>(), "a route for each able offer, in order");
     shown.routes
 }

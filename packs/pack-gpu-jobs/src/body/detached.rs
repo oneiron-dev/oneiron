@@ -565,6 +565,17 @@ fn nearest_by_name<T: Serialize + serde::de::DeserializeOwned>(
     map.into_iter().map(|(k, (_, v))| (k, v)).collect()
 }
 
+/// An answer of `model.offers`, read whole: the offers on their routes and nothing after them, or
+/// exactly one context room for each able offer after them. Any other end is no answer.
+fn read_shown(bytes: &[u8]) -> Result<WireOffersShownOnRoutes, Refusal> {
+    let (shown, after) =
+        postcard::take_from_bytes::<WireOffersShownOnRoutes>(bytes).map_err(|_| invalid())?;
+    if !after.is_empty() && exact::<Vec<u64>>(after)?.len() != shown.offers.able.len() {
+        return Err(invalid());
+    }
+    Ok(shown)
+}
+
 fn fetch_detached_facts(call: &Call, ticket: &JobTicket) -> Result<DetachedFactsReply, Refusal> {
     let args = encode(&(ticket.target.lead, ticket.target.grant, ticket.target.place));
     match call_verb(call, &DETACHED_FACTS, args) {
@@ -603,8 +614,8 @@ pub(super) fn verify_authorize_plan_v1(
         bind: WireBind::Role(role_key.clone()),
         kind: WireCallKind::Generate,
     };
-    let shown: WireOffersShownOnRoutes = match call_verb(call, &MODEL_OFFERS_VERB, encode(&asked)) {
-        InnerCall::Done(bytes) => exact(&bytes)?,
+    let shown = match call_verb(call, &MODEL_OFFERS_VERB, encode(&asked)) {
+        InnerCall::Done(bytes) => read_shown(&bytes)?,
         InnerCall::Held(held) => return Ok(Some(Answer::waiting_on(held))),
         InnerCall::Refused(r) => return Err(r),
         _ => return Err(invalid()),

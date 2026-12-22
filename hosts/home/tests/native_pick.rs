@@ -14,7 +14,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use host_home as _;
 use pack_model_routing::forms::{
     CacheWindows, CallKind, Here, Locality, Model, OfferAble, OfferRoute, OfferRow, OffersAsked,
-    OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Unable,
+    OffersShownOnRoutes, OffersWithContexts, PaidBy, PassedOver, Provider, RowsChanged, Unable,
 };
 use pack_model_routing::job_offer::{
     AccountTime, Care, Catalogue, Difficulty, LiveFacts, OfferFacts, PlanRefusal, Skip,
@@ -410,7 +410,8 @@ impl Catalogue for House {
     }
 
     fn offers(&self, asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
-        self.read(verbs::OFFERS, asked).map(|(shown, _)| shown)
+        let (told, _): (OffersWithContexts, _) = self.read(verbs::OFFERS, asked)?;
+        Ok(told.offers)
     }
 }
 

@@ -4,6 +4,7 @@ mod fork;
 
 use super::{Act, bounded_name, encode, read, read_with_last_flag, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
+use crate::forms::OffersWithContexts;
 use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
@@ -292,7 +293,21 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
         // Each able offer's route and the host its requests go to, after the bytes of what was shown before 0.3.0.
         let route = |able: &OfferAble| OfferRoute { offer: able.offer.clone(), route_name: route_name_of(&able.offer), host: catalogue.providers.get(&able.provider).and_then(|provider| provider.host.clone()) };
         let routes = offers.able.iter().map(route).collect();
-        return Ok(Answer { output: encode(&OffersShownOnRoutes { offers, routes }), ..Answer::default() });
+        // Then the context room of each able offer's model, as its row in force says it: the number an attempt at the
+        // offer hands its filler (`attempt.rs`, the request's limits). A row that states none shows 0, never a guess.
+        let context = |able: &OfferAble| {
+            let model = catalogue.models.get(&able.model);
+            model.map_or(0, |model| model.context_tokens)
+        };
+        let contexts = offers.able.iter().map(context).collect();
+        let answer = OffersWithContexts {
+            offers: OffersShownOnRoutes { offers, routes },
+            contexts,
+        };
+        return Ok(Answer {
+            output: encode(&answer),
+            ..Answer::default()
+        });
     }
     // The bind's answer is kept with the act that bound: it carries the moment of that first run, and whose the role's
     // first bound offer is, whatever this machine says of that offer now. A bind also puts the place's fill turn

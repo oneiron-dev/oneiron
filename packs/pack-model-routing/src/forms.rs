@@ -786,12 +786,44 @@ pub fn route_name_of(offer: &str) -> String {
     Name::parse(&format!("{ROUTE_NAME_PREFIX}{offer}")).map(|name| name.as_str().to_string()).unwrap_or_default()
 }
 
-/// The answer of `model.offers`: what it showed before 0.3.0, then the route of each able offer in the same order.
-/// Its bytes are the [`OffersShown`]'s with the routes after them: a reader of `OffersShown` alone reads the same.
+/// The answer of `model.offers` as far as its routes: what it showed before 0.3.0, then the route of each able offer in
+/// the same order. Its bytes are the [`OffersShown`]'s with the routes after them: a reader of `OffersShown` alone reads
+/// the same. The whole answer is [`OffersWithContexts`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OffersShownOnRoutes {
     pub offers: OffersShown,
     pub routes: Vec<OfferRoute>,
+}
+
+impl OffersShownOnRoutes {
+    /// Reads an answer of `model.offers` WHOLE, as far as this form goes: these bytes and nothing after them (an answer
+    /// from before the contexts), or these bytes and then exactly one context for each able offer. `None` for any other
+    /// end: a reader that takes no byte it does not know stays as strict as it was.
+    pub fn read_whole(answer: &[u8]) -> Option<OffersShownOnRoutes> {
+        let (shown, after) = postcard::take_from_bytes::<OffersShownOnRoutes>(answer).ok()?;
+        if !after.is_empty() {
+            let (contexts, []) = postcard::take_from_bytes::<Vec<u64>>(after).ok()? else {
+                return None;
+            };
+            if contexts.len() != shown.offers.able.len() {
+                return None;
+            }
+        }
+        Some(shown)
+    }
+}
+
+/// The answer of `model.offers`: the offers on their routes, then the context room of each able offer's model, in tokens
+/// and in the same order. One figure for each able offer, also where two offers name one model, and none for an offer
+/// passed over. A figure is [`Model::context_tokens`] of the model's row in force for this act, the number an attempt at
+/// that offer hands its filler ([`ModelLimits::context_tokens`]): 0 where the row states none, and no other number is put
+/// in its place. It tells a caller what its request has to fit and chooses nothing: which offer a call goes to stays the
+/// walk's. Its bytes are the [`OffersShownOnRoutes`]'s with the figures after them, so a reader of that form alone, or of
+/// [`OffersShown`] alone, reads the same; `model.bind` answers [`Bound`], which carries none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OffersWithContexts {
+    pub offers: OffersShownOnRoutes,
+    pub contexts: Vec<u64>,
 }
 
 /// The output of `model.offers`: for this caller and this place only.
@@ -881,5 +913,84 @@ mod walked {
         crate::forms(&mut walked);
         let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
         println!("forms walked: {count}");
+    }
+}
+
+#[cfg(test)]
+mod offers_answer {
+    use super::*;
+    use proptest::prelude::*;
+    use serde::de::DeserializeOwned;
+
+    /// As a caller reads a form off the front of an answer: what follows it is left where it is.
+    fn front<T: DeserializeOwned>(answer: &[u8]) -> Option<T> {
+        postcard::from_bytes(answer).ok()
+    }
+
+    fn shown(able: usize, unable: usize) -> OffersShownOnRoutes {
+        let name = |at: usize| format!("offer-{at}");
+        let able = (0..able).map(name);
+        let offer = |offer: String| OfferAble {
+            offer,
+            model: "family/one".into(),
+            provider: "p".into(),
+            locality: Locality::ThirdParty,
+            paid: PaidBy::Free,
+        };
+        let route = |offer: String| OfferRoute {
+            route_name: route_name_of(&offer),
+            offer,
+            host: Some("p.example.com".into()),
+        };
+        let passed = |at: usize| PassedOver {
+            offer: format!("gone-{at}"),
+            why: Unable::NotReadyHere,
+        };
+        OffersShownOnRoutes {
+            offers: OffersShown {
+                role: "chat".into(),
+                able: able.clone().map(offer).collect(),
+                unable: (0..unable).map(passed).collect(),
+            },
+            routes: able.map(route).collect(),
+        }
+    }
+
+    proptest! {
+        /// For any answer: the contexts stand after bytes no reader from before them sees change, an answer from
+        /// before them still reads as what it was and never as one with contexts, and a reader that takes only a
+        /// whole answer takes these two and no other end.
+        #[test]
+        fn the_contexts_follow_the_bytes_of_the_answer_before_them(
+            contexts in proptest::collection::vec(any::<u64>(), 0..6),
+            unable in 0usize..3,
+            byte in any::<u8>(),
+        ) {
+            let before = shown(contexts.len(), unable);
+            let old = postcard::to_allocvec(&before).expect("plain data");
+            let answer = OffersWithContexts { offers: before.clone(), contexts: contexts.clone() };
+            let new = postcard::to_allocvec(&answer).expect("plain data");
+            prop_assert_eq!(&new[..old.len()], &old[..]);
+            prop_assert_eq!(front(&new), Some(answer));
+            prop_assert_eq!(front(&new), Some(before.clone()));
+            prop_assert_eq!(front(&new), Some(before.offers.clone()));
+            prop_assert_eq!(front::<OffersWithContexts>(&old), None);
+
+            for whole in [&old, &new] {
+                prop_assert_eq!(OffersShownOnRoutes::read_whole(whole), Some(before.clone()));
+            }
+            let with = |contexts: Vec<u64>| {
+                let after = postcard::to_allocvec(&contexts).expect("plain data");
+                [old.clone(), after].concat()
+            };
+            let one_more = with([contexts.clone(), vec![1]].concat());
+            let a_byte_after = [new.clone(), vec![byte]].concat();
+            let (cut, old_cut) = (&new[..new.len() - 1], &old[..old.len() - 1]);
+            for no_answer in [&one_more[..], &a_byte_after, cut, old_cut] {
+                // With no able offer the contexts are one byte: cut, the answer is the one before them.
+                let is_old = no_answer == old;
+                prop_assert_eq!(OffersShownOnRoutes::read_whole(no_answer).is_some(), is_old);
+            }
+        }
     }
 }
