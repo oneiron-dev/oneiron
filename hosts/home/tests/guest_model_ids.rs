@@ -18,6 +18,7 @@ use core_pack_api::{
     FormWalker, HookOutcome, HookPoint, ImportAnswer, Pin, RunnerInstance, RunnerStart, RunnerStep,
     VerbDecl, Version, read_input,
 };
+use host_home as _;
 use host_node::Host;
 use host_node::fenced_code::GUEST_TRAPPED;
 use host_node::fenced_js::QuickJs;

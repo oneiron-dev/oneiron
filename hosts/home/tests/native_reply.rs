@@ -1,6 +1,7 @@
 #[path = "../src/native/reply.rs"]
 mod reply;
 
+use host_home as _;
 use pack_model_routing::forms::{
     Failure, FailureClass, Finish, ImageContent, Part, ReasoningKind, SlotAnswer, Terminal,
 };

@@ -17,6 +17,7 @@ use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome,
     HookPoint, Pin, RunnerInstance, RunnerStart, RunnerStep, Undo, VerbDecl, Version,
 };
+use host_home as _;
 use host_node::forms::Forms;
 use host_node::program::fenced_runner_with_forms;
 use pack_code_mode::call_journal::{CallAnswer, JournalEntry};

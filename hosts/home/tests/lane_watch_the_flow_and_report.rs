@@ -30,6 +30,7 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use core_pack_api::{
     Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
 };
+use host_home as _;
 use host_node::Opening;
 use pack_talk::forms::{Sample, Sampled, WakeArgs, WakeLine};
 use pack_talk::{body, declaration, keys, powers, verbs};

@@ -15,6 +15,7 @@ use core_pack_api::decls::setting::{SettingPlace, Value as SettingValue};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::{ContentHash, FormWalker, WorkTry};
+use host_home as _;
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
 use host_node::detached::{Completion, Dispatch, Product};
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};

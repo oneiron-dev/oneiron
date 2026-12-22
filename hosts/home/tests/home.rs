@@ -3,6 +3,7 @@
 //! runs the real program as a second process. The arguments travel in the form's plain bytes (`--args-raw`), the
 //! notes pack's own Rust forms in postcard, until the door reads them as text.
 
+use host_home as _;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::rows::memory::Source;

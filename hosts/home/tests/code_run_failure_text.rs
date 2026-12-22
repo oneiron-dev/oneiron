@@ -12,6 +12,7 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::runner::{FENCE_IN_PROGRAM, TRAP_TEXT_BYTES, TrapText, with_trap_text};
 use core_pack_api::{ActInput, ContentHash, RunnerInstance, RunnerStart, RunnerStep};
+use host_home as _;
 use host_node::child::FENCE_NOT_PROVED;
 use host_node::fenced_code::{GUEST_BUDGET, GUEST_TRAPPED};
 use host_node::forms::DOOR_FRAME;

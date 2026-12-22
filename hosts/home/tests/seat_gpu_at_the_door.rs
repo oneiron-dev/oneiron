@@ -5,6 +5,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::forms::Walked;
+use host_home as _;
 use host_node::{door, forms::Forms};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys, kinds, verbs, words};

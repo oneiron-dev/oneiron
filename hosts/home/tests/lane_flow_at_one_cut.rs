@@ -6,6 +6,7 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::{Moment, Place};
+use host_home as _;
 use pack_tasks::forms::{
     CreateArgs, Created, ListArgs, Moved, SteerArgs, Steered, TaskRef, TaskState, TasksSeen,
     TriesSeen, TryDisposition, TryEnd,

@@ -5,6 +5,7 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{Declaration, Version};
+use host_home as _;
 use pack_tasks::forms::{CreateArgs, Created};
 use proofs_host::{Build, Vault};
 use serde_json::{Value, json};

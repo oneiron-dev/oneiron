@@ -5,6 +5,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::store::RowKey;
+use host_home as _;
 use host_node::door;
 use pack_notes::forms::{CreateArgs, Created, Overrides};
 use pack_vault_views::forms::{ActivityAddArgs, ActivityAdded, ItemSort, ViewPage};

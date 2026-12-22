@@ -4,6 +4,7 @@ use core_gate::core_body::part_b::people;
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::scope::Place;
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use pack_tasks::forms::CreateArgs;
 use proofs_host::{Build, Vault};

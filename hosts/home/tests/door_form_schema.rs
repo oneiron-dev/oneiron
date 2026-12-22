@@ -1,5 +1,6 @@
 //! The linked host serves the forms it walked on either socket, without consulting the vault.
 
+use host_home as _;
 use host_node::door::{ask_raw, door_in};
 use host_node::forms::Forms;
 use pack_tasks::forms::names::{ANSWER_ARGS, ARMED};

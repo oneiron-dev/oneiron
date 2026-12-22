@@ -18,6 +18,7 @@ use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value as SettingVal
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::{ContentHash, FormWalker, WorkTry};
+use host_home as _;
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
 use host_node::outside::local_scope::{self, LocalScope, UNIT, UnitSpec};
 use host_node::program::Linked;

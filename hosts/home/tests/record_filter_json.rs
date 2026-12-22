@@ -11,6 +11,7 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
+use host_home as _;
 use host_node::forms::Forms;
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};

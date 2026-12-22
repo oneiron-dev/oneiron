@@ -1,6 +1,7 @@
 //! A counted seat at the same callback used in the program; no model service.
 #[path = "../src/start_judgment.rs"]
 mod start_judgment;
+use host_home as _;
 use host_node::hook::{
     outcome,
     stream::{self, Hit, RankedLine, Request, Settings},

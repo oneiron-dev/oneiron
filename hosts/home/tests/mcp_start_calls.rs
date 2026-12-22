@@ -7,6 +7,7 @@ use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{Declaration, FormWalker, WorkTry};
+use host_home as _;
 use host_mcp::{Replies, Server};
 use host_node::door::{self, OwnKey};
 use host_node::forms::{Forms, WalkForms};

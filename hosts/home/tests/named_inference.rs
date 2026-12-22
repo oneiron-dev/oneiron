@@ -2,8 +2,7 @@
 //! and the issuer's view of the send on the next boot.
 #[path = "../src/inference.rs"]
 mod inference;
-#[path = "../src/linked.rs"]
-mod linked;
+use host_home::linked;
 #[path = "named_inference/service.rs"]
 mod service;
 #[path = "named_inference/vault.rs"]

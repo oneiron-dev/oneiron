@@ -8,6 +8,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::scope::Place;
+use host_home as _;
 use host_mcp::http::{Access, Request, Resource, Response, Seat, Token, handle};
 use host_node::door::{self, OwnKey};
 use host_node::forms::Forms;

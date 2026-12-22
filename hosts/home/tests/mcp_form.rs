@@ -7,6 +7,7 @@ use core_pack_api::decls::grant::{Holder, Reach, powers, roles};
 use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use host_node::hook;
 use pack_tasks::forms::CreateArgs;

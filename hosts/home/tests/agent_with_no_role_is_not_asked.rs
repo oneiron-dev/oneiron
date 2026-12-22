@@ -15,6 +15,7 @@ use core_pack_api::decls::grant::{Holder, Reach, powers::READ};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
+use host_home as _;
 use pack_notes::forms::NoteSeen;
 use pack_talk::forms::{End, PartArgs, PostArgs, Posted, ReadTurnArgs, TurnPlacing, TurnRead};
 use pack_tasks::forms::TaskSeen;

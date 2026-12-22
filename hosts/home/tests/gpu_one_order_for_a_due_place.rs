@@ -24,6 +24,7 @@ use core_pack_api::{
 };
 use fleet::snapshot::{Capacity, Load, Sample, Stamp};
 use gpu::forms::*;
+use host_home as _;
 use pack_gpu_jobs::{self as gpu, fleet, jobs, keys, ports, scope_bounds, verbs};
 use pack_talk::{
     self as talk,

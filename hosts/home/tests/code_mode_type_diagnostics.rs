@@ -11,6 +11,7 @@ use core_pack_api::{
     HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, VerbDecl, Version,
     runner,
 };
+use host_home as _;
 use host_node::Host;
 use host_node::typecheck::{CodeModeChecker, DEFAULT_TSRS_REL_PATH, default_tsrs_path};
 use pack_code_mode::forms::{

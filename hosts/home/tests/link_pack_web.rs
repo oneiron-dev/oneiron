@@ -7,6 +7,7 @@ use core_pack_api::Declaration;
 use core_pack_api::base::hex;
 use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::forms::named_by;
+use host_home as _;
 use host_node::door;
 use pack_web_access::{keys, provider_account_id};
 use proofs_host::{Machine, output_of};

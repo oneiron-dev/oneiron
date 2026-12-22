@@ -5,12 +5,12 @@
 //! ([`session_out`]).
 
 mod inference;
-mod linked;
 mod resident_command;
 mod session_out;
 pub mod start_judgment;
 mod start_rank;
 
+use host_home::linked;
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::ExitCode;

@@ -8,6 +8,11 @@ publish.workspace = true
 [package.metadata.order]
 layer = "host"
 
+# The linked packs, one copy for the program, its examples and its tests. It holds no test.
+[lib]
+test = false
+doctest = false
+
 # The program holds no test of its own (they are in `tests/`): it is not linked a second time as a test program.
 [[bin]]
 name = "oneiron"

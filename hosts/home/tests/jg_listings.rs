@@ -3,6 +3,7 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
+use host_home as _;
 use pack_code_workspace::forms::{
     FolderFile, FolderFileRead, FolderFileRef, FolderFill, FolderFilled,
 };

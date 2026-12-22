@@ -5,6 +5,7 @@
 //! its own key, at the seats' side. In front of each side is a socket of the test that hands every byte on, both
 //! ways, and keeps each line a client wrote, so that what reached the door is compared byte for byte.
 
+use host_home as _;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

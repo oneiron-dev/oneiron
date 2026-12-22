@@ -10,6 +10,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::rows::scope::Place;
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use host_node::hook::stream::StartReceipt;
 use host_node::{code_mode_guide, forms::Forms, hook, program::fenced_runner_with_forms};

@@ -1,4 +1,5 @@
 //! Both the form encoder and the listed schema come from the real linked types. No host or store.
+use host_home as _;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use host_node::forms::Forms;

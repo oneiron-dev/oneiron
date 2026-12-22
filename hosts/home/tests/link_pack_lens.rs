@@ -1,5 +1,6 @@
 //! The stock program links lens, but only an Owner install in this vault enables it.
 
+use host_home as _;
 use host_node::door;
 use pack_lens::forms::Listed;
 use proofs_host::{Machine, output_of};

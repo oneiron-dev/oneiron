@@ -6,6 +6,7 @@ use core_gate::core_body::part_b::people;
 use core_pack_api::decls::grant::{Holder, Reach, powers, roles};
 use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::scope::Place;
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use host_node::forms::Forms;
 use host_node::hook;

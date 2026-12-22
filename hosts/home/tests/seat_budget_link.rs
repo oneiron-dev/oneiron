@@ -1,7 +1,6 @@
 //! The stock host links budget, but only an installed vault has its work entry.
 
-#[path = "../src/linked.rs"]
-mod linked;
+use host_home::linked;
 
 use core_gate::core_body::part_a::pack::{BodyHereAnswer, CatalogueEntry, CatalogueListing};
 use core_pack_api::WorkTry;

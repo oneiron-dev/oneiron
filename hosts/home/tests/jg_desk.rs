@@ -1,6 +1,7 @@
 //! Private jobs/grants desk integration against the linked Home program (`oneiron`).
 
 use core_pack_api::base::fingerprint::Id;
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use pack_artifacts::forms::{FileVersion, Upload, Uploaded};
 use proofs_host::{Machine, output_of};

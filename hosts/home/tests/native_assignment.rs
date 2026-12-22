@@ -7,6 +7,7 @@ use core_pack_api::base::hex;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
+use host_home as _;
 use host_node::door;
 use pack_tasks::forms::{
     AssignArgs, Brief, BriefSeen, CreateArgs, Created, DispatchArgs, DispatchQuery, DispatchSeen,

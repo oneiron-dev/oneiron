@@ -22,6 +22,7 @@ use core_pack_api::{
     ActContext, Answer, CompiledBody, ContentHash, CoreCalls, FarAnswer, FormWalker, HookOutcome,
     HookPoint, Pin, TestRun, WorkTry,
 };
+use host_home as _;
 use host_job_unit::{Backend, Cause, End as UnitEnd, Error as UnitError, Observation, Plan};
 use host_node::detached::{
     Completion, Dispatch, Error as DetachedError, Exclusion, Product, Selection,

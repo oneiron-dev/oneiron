@@ -12,6 +12,7 @@ use core_pack_api::decls::grant::{Holder, Reach, pack_holder, powers};
 use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use host_node::hook;
 use pack_gpu_jobs::{self as gpu, forms as gpu_forms, verbs as gpu_verbs, words as gpu_words};

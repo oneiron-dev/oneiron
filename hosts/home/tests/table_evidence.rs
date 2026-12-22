@@ -5,6 +5,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{ActInput, CompiledBody, FormNames};
+use host_home as _;
 use host_node::forms::Forms;
 use pack_tasks::forms::*;
 use pack_tasks::{body, declaration, kinds, verbs, words};

@@ -1,6 +1,7 @@
 //! Linking plan makes it available for installation, not active in every vault.
 
 use core_pack_api::base::fingerprint::Id;
+use host_home as _;
 use host_node::door;
 use pack_tasks::forms::{CreateArgs, Created, Role};
 use pack_work_planning::forms::{Applied, Choices, Cut, CutArgs, PlanRef, TaskSpec, tasks};

@@ -6,8 +6,7 @@
 
 #![allow(dead_code)]
 
-#[path = "../../src/linked.rs"]
-pub mod linked;
+pub use host_home::linked;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;

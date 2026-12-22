@@ -2,8 +2,7 @@
 //! vault's Owner takes it. The upgrade that passes in tools/m2/hole_upgrade_whole_or_not.sh; the door over MCP as the
 //! program serves it, for tools/m2/hole_verbs_listed_when_passed_on.sh.
 
-#[path = "../src/linked.rs"]
-mod linked;
+use host_home::linked;
 mod talk_changed;
 
 fn main() -> std::process::ExitCode {

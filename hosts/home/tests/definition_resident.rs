@@ -8,6 +8,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{GrantId, GrantKind, Holder, Reach};
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::rows::scope::{Axis, Moment, Place};
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use pack_agent_definitions::forms::{
     Admitted, Bound, Definition, MadeAs, MadeSeen, SaveArgs, Saved, SeatOf, SwitchArgs, VersionRef,

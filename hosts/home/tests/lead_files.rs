@@ -13,6 +13,7 @@ use core_pack_api::decls::secret::RequestClass;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{Access, ActInput, Callers, Declaration, FormNames, PortCall};
+use host_home as _;
 use lead_files::Binding;
 use proofs_host::{Build, LetIn, Machine, Vault, done, refused};
 use serde_json::{Value as Json, json};

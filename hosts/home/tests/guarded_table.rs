@@ -7,6 +7,7 @@ use core_pack_api::{
     Access, ActContext, ActInput, Answer, CompiledBody, CoreCalls, FormNames, HookOutcome,
     HookPoint, Pin,
 };
+use host_home as _;
 use host_node::forms::Forms;
 use pack_program::forms::{
     HandInArgs, HandInCut, HandInCutArgs, HandInCutSeen, HandInProof, HandInSeen, LandState,

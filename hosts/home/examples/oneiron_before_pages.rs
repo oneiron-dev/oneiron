@@ -4,8 +4,7 @@
 //! the Dreamer there under its old declaration; the head's `oneiron` then opens that vault, as an upgrade in place does.
 //! Built as an example, never shipped.
 
-#[path = "../src/linked.rs"]
-mod linked;
+use host_home::linked;
 
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, LookUpVerdict, Pin, TestRun};
 use core_pack_api::base::register::{Name, Refusal};

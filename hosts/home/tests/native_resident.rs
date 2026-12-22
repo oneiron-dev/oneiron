@@ -12,6 +12,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Give, GrantId, GrantKind, Holder, Reach, powers, roles};
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::rows::scope::{Axis, Moment, Place};
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use pack_agent_definitions::forms::{
     AdmitArgs, Admitted, Bound, Definition, DefinitionSeen, MadeAs, MadeSeen, SaveArgs, Saved,

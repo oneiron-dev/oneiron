@@ -13,6 +13,7 @@ use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome,
     HookPoint, Pin, Undo, VerbDecl, Version,
 };
+use host_home as _;
 use host_node::fenced_code::FencedPython;
 use pack_code_mode::call_journal::{CallAnswer, JournalEntry};
 use pack_code_mode::forms::{CodeSource, Execute, RunAnswer, RunNamed, RunState, RunStatus};

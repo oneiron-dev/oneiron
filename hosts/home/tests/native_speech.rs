@@ -9,6 +9,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::scope::{Axis, Place};
+use host_home as _;
 use pack_talk::forms::{
     End, PartArgs, PostArgs, Posted, ReadRoomArgs, ReadTurnArgs, ReadTurnModelsArgs, RoomPage,
     TurnModels, TurnPlacing, TurnRead, TurnSeen,

@@ -4,8 +4,7 @@
 //! program of tools/m2/list_edited_index.sh: it makes the check's own vault and writes and edits its notes there; the
 //! head's `oneiron` then opens that vault, as an upgrade in place does. Built as an example, never shipped.
 
-#[path = "../src/linked.rs"]
-mod linked;
+use host_home::linked;
 
 fn main() -> std::process::ExitCode {
     core_memory::index::keep_no_order();

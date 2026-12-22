@@ -15,6 +15,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::BlobHash;
+use host_home as _;
 use pack_artifacts::forms::{BytesRead, FileSeen, ListAsked, ReadAsked, Upload, Uploaded};
 use proofs_host::{Machine, holds};
 use serde::Serialize;

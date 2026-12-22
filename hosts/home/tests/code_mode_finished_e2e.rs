@@ -28,6 +28,7 @@ use core_pack_api::{
     HookPoint, Pin, PlaceFrom, PortAnswer, PortCall, PortDecl, PortOperation, RunnerInstance,
     RunnerStart, RunnerStep, Undo, VerbDecl, Version,
 };
+use host_home as _;
 use host_node::Host;
 use host_node::fenced_code::GUEST_TRAPPED;
 use host_node::forms::Forms;

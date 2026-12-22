@@ -11,6 +11,7 @@ use core_pack_api::base::{Id, Purpose, register::Name};
 use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Source, Value, ValueInForce};
 use core_pack_api::rows::scope::{Moment, Place};
+use host_home as _;
 use pack_model_routing::forms::{
     CacheWindows, CallKind, Here, Locality, Model, OfferAble, OfferRoute, OfferRow, OffersAsked,
     OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Unable,

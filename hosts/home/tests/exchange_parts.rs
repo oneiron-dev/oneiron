@@ -1,5 +1,6 @@
 //! A signed writer and the next seat, at the linked door, after both transcripts are gone.
 use core_pack_api::{FormNames, forms::Walked};
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use pack_talk::forms::{RelayTurnRead, TurnRead, TurnSeen, names};
 use proofs_host::{Machine, output_of};

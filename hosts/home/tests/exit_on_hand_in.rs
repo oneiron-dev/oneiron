@@ -9,6 +9,7 @@ use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_pack_api::{ActInput, CompiledBody, FormNames};
+use host_home as _;
 use host_node::forms::Forms;
 use pack_program::forms::{HandInArgs, HandInCutArgs, HandInCutSeen, HandInSeen};
 use pack_program::verbs as p;

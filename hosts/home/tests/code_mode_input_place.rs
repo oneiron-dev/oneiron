@@ -13,6 +13,7 @@ use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
 use core_pack_api::{ActInput, ContentHash, RunnerInstance, RunnerStart, RunnerStep};
+use host_home as _;
 use host_node::forms::Forms;
 use host_node::program::fenced_runner_with_forms;
 use pack_code_mode::forms::{CodeSource, Execute, RunAnswer, RunState};

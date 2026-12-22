@@ -3,6 +3,7 @@
 
 use core_pack_api::base::register::Name;
 use core_pack_api::{Declaration, Version};
+use host_home as _;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;

@@ -1,5 +1,6 @@
 //! The actual home binary: linking does not install, and history is local to a place.
 
+use host_home as _;
 use host_node::door;
 use pack_model_library::forms::{Build, Entry, Hub, List, PlanRevision, Put, PutResult, Read};
 use proofs_host::{Machine, output_of};

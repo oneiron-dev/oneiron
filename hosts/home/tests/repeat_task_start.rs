@@ -15,6 +15,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::rows::scope::{Moment, Place};
+use host_home as _;
 use host_node::door::{self, OwnKey};
 use host_node::hook::{HANDOFF_VAR, Handoff};
 use opening::{Input, open};

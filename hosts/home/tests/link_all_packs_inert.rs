@@ -4,6 +4,7 @@
 
 use core_pack_api::Declaration;
 use core_pack_api::base::hex;
+use host_home as _;
 use host_node::door;
 use host_node::forms::Forms;
 use pack_gpu_jobs::forms::names;

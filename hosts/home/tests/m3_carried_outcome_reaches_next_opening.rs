@@ -4,6 +4,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
 use core_pack_api::base::{hex, register::Name};
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::scope::Moment;
+use host_home as _;
 use host_node::clock::handoff::{Acceptance, Outcome, Receiver, Reply, Request, Status};
 use host_node::door::{self, OwnKey};
 use pack_gpu_jobs::forms as gpu;

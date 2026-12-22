@@ -1,5 +1,5 @@
 //! Snapshot of build-time policy metadata. Reads only declarations, not a vault or an environment setting.
-#[path = "../src/linked.rs"] mod linked;
+use host_home::linked;
 use serde_json::json;
 #[test]
 fn linked_policy_defaults() {

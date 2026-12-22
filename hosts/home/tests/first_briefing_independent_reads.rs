@@ -12,6 +12,7 @@ use core_pack_api::rows::{
     scope::Place,
     store::View,
 };
+use host_home as _;
 use pack_notes::{
     forms::{CreateArgs, Created, ListArgs, NoteSeen},
     verbs,

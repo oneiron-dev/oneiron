@@ -2,8 +2,7 @@
 //! leaves every vault inert before the Owner installs it, introduces no Home hook interference,
 //! and supports a real propose/read/yes round-trip once installed (without installing `model`).
 
-#[path = "../src/linked.rs"]
-mod linked;
+use host_home::linked;
 
 use core_pack_api::HookAt;
 use core_pack_api::base::fingerprint::Id;
