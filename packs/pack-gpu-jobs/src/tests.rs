@@ -135,7 +135,7 @@ fn the_label_of_a_key_is_its_32_bytes_in_base32_and_reads_back_as_the_key() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.19.0 98bd283ac0b87474e45258c875ec2d53b4bd43080b0d180cbc312849a59d890c",
+        "0.20.0 fe2bf1878469cfcc7e7238a328693591cdd31a03b02be2bb722b8dc8c619875b",
     );
 }
 
