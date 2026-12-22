@@ -301,6 +301,113 @@ fn code_only_execute_infers_imports_with_whitespace_after_dot() {
     }
 }
 
+/// The imports a run is given when its call leaves them out, by either path.
+fn inferred(door: &Door, arguments: &Value) -> Value {
+    let [first, second] = BOTH.map(|speak| {
+        let answer = call(&door.server(), speak, "execute", arguments.clone());
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        door.run()["args"]["imports"].clone()
+    });
+    assert_eq!(first, second, "{arguments}");
+    first
+}
+
+#[test]
+fn a_spaced_member_chain_keeps_its_receiver() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for chain in [
+        "a.notes.create",
+        "a. notes. create",
+        "a . notes . create",
+        "a.\n notes.\n create",
+        "a\n  .notes\n  .create",
+        // A receiver that is no name is one too.
+        "[a][0]. notes. create",
+        "(a). notes. create",
+        "a?. notes. create",
+    ] {
+        let own = "const a = {notes: {create: () => 1}};";
+        let code = format!("{own} finish(String({chain}({{}})));");
+        assert_eq!(inferred(&door, &json!({"code": code})), json!([]), "{code}");
+    }
+    for code in [
+        "// Look.\nnotes.find({})",
+        "/* Look. */ notes.find({})",
+        "notes. find({})",
+        "notes.\n  find({})",
+        "notes . find({})",
+        // Dots that make no member: three spread what follows them, and one ends a number.
+        "finish(String([... notes. find({})]))",
+        "const whole = 1.\nnotes.find({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
+/// Space and comments say nothing beside a dot: a chain broken there imports what it does unbroken.
+#[test]
+fn what_stands_beside_its_dots_changes_no_import() {
+    const BESIDE: [&str; 6] = [
+        "",
+        " ",
+        "\r\n\t",
+        " /* my notes. */ ",
+        "/* a.\n */",
+        " // My notes.\n  ",
+    ];
+    let door = Door::new(verbs(), ran(b"ok"));
+    for before in BESIDE {
+        for after in BESIDE {
+            for (chain, imports) in [
+                ("notes.find", json!(["notes.find"])),
+                ("notes.find.call", json!(["notes.find"])),
+                ("a.notes.create", json!([])),
+            ] {
+                let chain = chain.replace('.', &format!("{before}.{after}"));
+                let code = format!("// Look.\nawait {chain}({{}});");
+                assert_eq!(inferred(&door, &json!({"code": code})), imports, "{code}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_comment_names_no_import_and_what_only_looks_like_one_hides_none() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "// notes.create({})\nnotes.find({})",
+        "/* notes.create({});\n   notes.archive({}) */ notes.find({})",
+        // Text, however it is quoted.
+        "const at = 'https://a.b'; notes.find({}) // notes.create({})",
+        "const at = \"\\\"//\"; notes.find({}) // notes.create({})",
+        "const at = `//${host}//`; notes.find({}) // notes.create({})",
+        "finish(`${/* } */ {n: await notes. find({})}.n}//${1}`) // notes.create({})",
+        // A regular expression, and the divisions that are none.
+        "input.replace(/^https?:\\/\\//, ''); notes.find({}) // notes.create({})",
+        "const quoted = /[/*'\"`]/.test(input); notes.find({}) // notes.create({})",
+        "() => { return /\\//.test(input) }; notes.find({}) // notes.create({})",
+        "const half = (a + b) / 2; // Half.\nnotes.find({}) // notes.create({})",
+        "const rate = made.new / 2; // Half.\nnotes.find({}) // notes.create({})",
+        "const half = sum! / 2; // Half.\nnotes.find({}) // notes.create({})",
+        "const half = n++ / 2; // Half.\nnotes.find({}) // notes.create({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+    // Python's comment starts at a `#`, and its `//` divides.
+    for code in [
+        "# Look.\nnotes.find('a')",
+        "# notes.create('a')\nnotes.find('#') # notes.create('a')",
+        "half = 1 // len(notes. find('a'))",
+        "a. notes. create('a')\nnotes.find('a')",
+    ] {
+        let arguments = json!({"code": code, "language": "python"});
+        let imports = inferred(&door, &arguments);
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
 #[test]
 fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let words = "caf\u{e9} \u{96ea} \"\n";
@@ -640,6 +747,23 @@ fn help_exact_path_refuses_when_input_schema_was_not_walked() {
             ] {
                 assert!(whole.contains(&part), "{part} is told: {whole}");
             }
+        }
+
+        // The schema holds the names of the fields too, and so do the words of which are required. The
+        // listing between the two names each field itself.
+        let (_, whole) = text(&help("memory.search"));
+        let (_, listing) = whole
+            .split_once(" Its args are an object of the fields ")
+            .unwrap();
+        let (listing, _) = listing.split_once("; required: ").unwrap();
+        let listed: BTreeSet<&str> = listing.split(", ").collect();
+        let form = host_node::forms::form_name("memory.search_query").unwrap();
+        let schema = server.forms.schema(&form).unwrap();
+        let walked = schema["properties"].as_object().unwrap();
+        let walked: BTreeSet<&str> = walked.keys().map(String::as_str).collect();
+        assert_eq!(listed, walked, "every walked field is listed: {whole}");
+        for field in ["tables", "limit", "words", "vector"] {
+            assert!(listed.contains(field), "{field} is listed: {listing}");
         }
     }
 }

@@ -190,7 +190,8 @@ fn own_fields(mut fields: Map<String, Value>) -> Value {
 fn fill(server: &Server, args: &mut Map<String, Value>) -> Result<(), Failed> {
     if !args.contains_key("imports") {
         let code = args.get("code").and_then(Value::as_str).unwrap_or_default();
-        let imports = imports_of(server, code)?;
+        let python = args.get("language").is_some_and(|l| l == "python");
+        let imports = imports_of(server, &uncommented(code, python))?;
         args.insert("imports".into(), json!(imports));
     }
     for (field, left_out) in [
@@ -203,17 +204,79 @@ fn fill(server: &Server, args: &mut Map<String, Value>) -> Result<(), Failed> {
     Ok(())
 }
 
-/// `code` read from each of its words on, as far as its dots lead, for `most` words at most. A chain
-/// broken on either side of a dot (`notes.\n  find()`) is one name still. But a dot with space after it
-/// may end a comment's sentence (`// Look.\nnotes.find()`), so the word after it starts a chain too.
-fn chains(code: &str, most: usize) -> Vec<String> {
-    let parts: Vec<&str> = code.split('.').map(str::trim_end).collect();
-    let code = parts.join(".");
-    let words: Vec<&str> = code.split_whitespace().collect();
-    words
-        .split_inclusive(|word| !word.ends_with('.'))
-        .flat_map(|run| (0..run.len()).map(move |at| run[at..run.len().min(at + most)].concat()))
-        .collect()
+/// The characters of a dotted name. A verb's words may hold a hyphen.
+fn in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '.' | '_' | '$' | '-')
+}
+
+/// `code` with a space for each of its comments, which is what its language reads there. What only looks
+/// like one, in a text or a regular expression (`"https://a.b"`), is kept.
+fn uncommented(code: &str, python: bool) -> String {
+    let mut kept = String::with_capacity(code.len());
+    // Of each brace still open, whether it is a template's `${`: after its `}` the text goes on.
+    let mut templates = Vec::new();
+    let mut rest = code;
+    while let Some(c) = rest.chars().next() {
+        let comment = comment(rest, python);
+        let len = comment.unwrap_or_else(|| match c {
+            '"' | '\'' | '`' => literal(rest, c),
+            '}' if templates.pop() == Some(true) => literal(rest, '`'),
+            '/' if !python && !ends_in_a_value(&kept) => literal(rest, '/'),
+            _ => c.len_utf8(),
+        });
+        let piece = comment.map_or(&rest[..len], |_| " ");
+        if piece.ends_with('{') {
+            templates.push(piece.ends_with("${"));
+        }
+        kept += piece;
+        rest = &rest[len..];
+    }
+    kept
+}
+
+/// The length of the comment `rest` opens with, if it opens with one.
+fn comment(rest: &str, python: bool) -> Option<usize> {
+    if rest.starts_with(if python { "#" } else { "//" }) {
+        let line = rest.find(['\n', '\r', '\u{2028}', '\u{2029}']);
+        return Some(line.unwrap_or(rest.len()));
+    }
+    let inside = rest.strip_prefix("/*").filter(|_| !python)?;
+    Some(inside.find("*/").map_or(rest.len(), |at| at + "/**/".len()))
+}
+
+/// The length of the literal `rest` opens with: to the first `end` that no backslash escapes, or to the
+/// `${` that breaks a template. Only a template goes on past its line.
+fn literal(rest: &str, end: char) -> usize {
+    let (mut before, mut in_brackets) = (' ', false);
+    for (at, c) in rest.char_indices().skip(1) {
+        match (before, c) {
+            ('\\', _) => {}
+            ('$', '{') if end == '`' => return at + 1,
+            (_, '\n') if end != '`' => return at,
+            // A `/` in the brackets of a regular expression does not end it.
+            (_, '[' | ']') if end == '/' => in_brackets = c == '[',
+            _ if c == end && !in_brackets => return at + 1,
+            _ => {}
+        }
+        // What a backslash escapes is no backslash of its own.
+        before = if before == '\\' { ' ' } else { c };
+    }
+    rest.len()
+}
+
+/// Whether `kept` ends in a value, which a `/` after it divides. After anything else a `/` opens a
+/// regular expression.
+fn ends_in_a_value(kept: &str) -> bool {
+    // A value may end in `++`, or in the `!` of TypeScript.
+    let kept = kept.trim_end().trim_end_matches(['+', '!']);
+    let word = kept.rsplit(|c| !in_a_name(c)).next().unwrap_or_default();
+    match word {
+        "" => kept.ends_with([')', ']', '"', '\'', '`']),
+        // The words of JavaScript that a value follows.
+        "await" | "case" | "delete" | "do" | "else" | "in" | "instanceof" | "new" | "of"
+        | "return" | "throw" | "typeof" | "void" | "yield" => false,
+        _ => true,
+    }
 }
 
 /// The verbs in force whose dotted names stand in `code`, granted or not: the Gate judges each call.
@@ -228,13 +291,18 @@ fn imports_of(server: &Server, code: &str) -> Result<BTreeSet<String>, Failed> {
         (number, told)
     })?;
     let in_force: BTreeSet<&str> = list.iter().filter_map(|v| v["name"].as_str()).collect();
-    let longest = in_force.iter().map(|name| name.split('.').count()).max();
-    let chains = chains(code, longest.unwrap_or_default());
-    let in_a_name = |c: char| c.is_alphanumeric() || matches!(c, '.' | '_' | '$' | '-');
-    let names = chains
-        .iter()
-        .flat_map(|chain| chain.split(|c| !in_a_name(c)))
-        .map(|n| n.trim_matches('.'));
+    // A chain broken on either side of a dot (`a.\n  notes. create`) is one name still, receiver first.
+    let parts: Vec<&str> = code.split('.').map(str::trim).collect();
+    let code = parts.join(".");
+    // A name with a dot before it is a member of some value (`f().notes.create`). The three dots of a
+    // spread and the one that ends a number (`1.`) make no member.
+    let names = code.split(|c| !in_a_name(c)).map(|name| {
+        let name = name.strip_prefix("...").unwrap_or(name);
+        match name.split_once('.') {
+            Some((number, after)) if number.parse::<i64>().is_ok() => after,
+            _ => name,
+        }
+    });
     // Past a verb's own name (`notes.find.call`) the dots are the program's.
     let verb = |name| {
         std::iter::successors(Some(name), |name: &&str| Some(name.rsplit_once('.')?.0))
