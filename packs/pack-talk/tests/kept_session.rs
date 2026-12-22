@@ -4,6 +4,8 @@
 mod laboratory;
 
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
+use core_gate::core_body::part_a::scope::{Nothing, READ_ROOMS, ScopeRoom};
+use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::rows::conversation::*;
 use core_pack_api::rows::memory::{RecordBody, Source};
 use laboratory::*;
@@ -325,4 +327,285 @@ fn continuation_keeps_its_revision_and_only_a_match_is_masked() {
         });
         assert_eq!(next["messages"][0]["parts"][0]["text"], text);
     }
+}
+
+fn conversation_within(lab: &mut Lab, conversation: Id) -> Option<Within> {
+    let rows = lab.rows(&TABLE_CONVERSATION);
+    let row = rows
+        .get(&conversation_key(ConversationId(conversation)))
+        .expect("conversation row stands");
+    let body: ConversationBody = row.read_in_form().unwrap();
+    body.within
+}
+
+/// A cross-place work link never adopts another place's room as the conversation's roster.
+#[test]
+fn cross_place_room_link_never_sets_conversations_roster() {
+    let mut k = Kept::open();
+    let room_a = k.lab.room;
+    let turn_a = k
+        .lab
+        .post(Some(k.seat.key), k.lab.to(&[]), "work at place A")
+        .turn;
+    let link_a = RoomLink {
+        room: room_a.id,
+        turn: turn_a,
+    };
+
+    let place_b = world("other");
+    let room_b = k.lab.make_room(place_b);
+    k.lab.enter(room_b);
+    k.lab.vault.give(
+        Holder::person(k.seat.person),
+        Some(roles::MEMBER),
+        &[],
+        Reach::At(place_b),
+    );
+    k.lab.allow(k.seat, &[powers::SESSION_INGEST]);
+    k.lab.join(k.seat);
+    let reader_b = k.lab.person("reader-b");
+    k.lab.vault.give(
+        Holder::person(k.reader.person),
+        Some(roles::MEMBER),
+        &[],
+        Reach::At(place_b),
+    );
+
+    let mut source = session("cross-place output");
+    source.links.push(link_a);
+    let ingested = k.ingest(&source);
+    assert_eq!(
+        conversation_within(&mut k.lab, ingested.conversation),
+        Some(Within::Room(room_b.id))
+    );
+
+    let start = ReadSessionArgs::start(ingested.session);
+    let read_b: SessionRead = k.lab.done(Some(reader_b.key), verbs::READ_SESSION, &start);
+    assert_eq!(read_b.0["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(k.found(reader_b, "luminescentorchard").len(), 1);
+    k.lab
+        .refused(Some(k.reader.key), verbs::READ_SESSION, &start);
+    assert!(k.found(k.reader, "luminescentorchard").is_empty());
+
+    // At a place with no room of its own, place A's room is still never adopted.
+    let place_c = world("roomless");
+    k.lab.vault.give(
+        Holder::person(k.seat.person),
+        Some(roles::MEMBER),
+        &[],
+        Reach::At(place_c),
+    );
+    k.lab.vault.give(
+        Holder::person(k.seat.person),
+        None,
+        &[powers::SESSION_INGEST],
+        Reach::At(place_c),
+    );
+    let reader_c = k.lab.vault.let_in("reader-c", Some(place_c));
+    let ingested_c: Ingested = decode(
+        &done(
+            k.lab
+                .call_at(place_c, Some(k.seat.key), verbs::SESSION_INGEST, &source),
+            &verbs::SESSION_INGEST,
+        )
+        .0,
+    );
+    assert_eq!(
+        conversation_within(&mut k.lab, ingested_c.conversation),
+        None
+    );
+    let read_c: SessionRead = decode(
+        &done(
+            k.lab.call_at(
+                place_c,
+                Some(reader_c.key),
+                verbs::READ_SESSION,
+                &ReadSessionArgs::start(ingested_c.session),
+            ),
+            &verbs::READ_SESSION,
+        )
+        .0,
+    );
+    assert_eq!(read_c.0["messages"].as_array().unwrap().len(), 3);
+    let hits_c: Vec<SearchHit> = decode(
+        &done(
+            k.lab.call_at(
+                place_c,
+                Some(reader_c.key),
+                SEARCH,
+                &SearchQuery {
+                    words: Some("luminescentorchard".into()),
+                    vector: None,
+                    tables: Vec::new(),
+                    limit: 0,
+                },
+            ),
+            &SEARCH,
+        )
+        .0,
+    );
+    assert_eq!(hits_c.len(), 1);
+}
+
+/// A room returned by `scope.read_rooms` with `in_now: false` (ingester left) is skipped.
+#[test]
+fn left_room_with_in_now_false_is_skipped_in_roster_selection() {
+    let mut k = Kept::open();
+    k.lab
+        .set(Name::new("scope.owner_open.read_rooms"), json!(true));
+
+    // Ingester leaves the room at its place; scope.read_rooms still lists it with `in_now: false`.
+    let left_room = k.lab.room;
+    k.lab.leave(k.seat);
+    let seen: Vec<ScopeRoom> = k.lab.done(Some(k.seat.key), READ_ROOMS, &Nothing);
+    assert!(seen.iter().any(|r| r.room == left_room.id && !r.in_now));
+
+    // Skipping the left room leaves `within: None`, so the Gate refuses writing a roomless
+    // conversation at the room's place instead of silently adopting the left room's roster.
+    let word = k.lab.refused(
+        Some(k.seat.key),
+        verbs::SESSION_INGEST,
+        &session("after leaving"),
+    );
+    assert_eq!(word, Name::new("gate.kept_row_outside_its_reading"));
+    assert!(k.lab.rows(&TABLE_CONVERSATION).is_empty());
+    assert!(k.found(k.reader, "luminescentorchard").is_empty());
+
+    // At a place where the ingester is currently in a room (`in_now: true`), that room is chosen.
+    let active_place = world("active");
+    let active_room = k.lab.make_room(active_place);
+    k.lab.enter(active_room);
+    k.lab.vault.give(
+        Holder::person(k.seat.person),
+        Some(roles::MEMBER),
+        &[],
+        Reach::At(active_place),
+    );
+    k.lab.allow(k.seat, &[powers::SESSION_INGEST]);
+    k.lab.join(k.seat);
+    let seen_active: Vec<ScopeRoom> = k.lab.done(Some(k.seat.key), READ_ROOMS, &Nothing);
+    assert!(
+        seen_active
+            .iter()
+            .any(|r| r.room == active_room.id && r.in_now)
+    );
+    let active = k.ingest(&session("while enrolled"));
+    assert_eq!(
+        conversation_within(&mut k.lab, active.conversation),
+        Some(Within::Room(active_room.id))
+    );
+}
+
+/// Large split fields record whether the original value was a string or JSON value.
+#[test]
+fn large_split_string_and_json_object_preserve_distinct_value_kinds() {
+    let mut k = Kept::open();
+    k.lab.set(keys::MESSAGE_SPLIT_AT, json!(128));
+
+    let object = json!({"a": 1, "pad": "x".repeat(512)});
+    let text = object.to_string();
+    let array = json!([1, "y".repeat(512)]);
+    assert_eq!(text.as_bytes(), object.to_string().as_bytes());
+
+    let source = IngestSession {
+        source: "local:tenant".into(),
+        native_session: "kind-split".into(),
+        raw: b"raw bytes".to_vec(),
+        messages: vec![message(
+            "m1",
+            "tool",
+            json!([
+                {"kind": "tool_result", "id": "as-string", "output": text, "is_error": false},
+                {"kind": "tool_result", "id": "as-object", "output": object, "is_error": false},
+                {"kind": "tool_result", "id": "as-array", "output": array, "is_error": false},
+            ]),
+        )],
+        ..Default::default()
+    };
+    let ingested = k.ingest(&source);
+    k.lab.vault.reopen();
+
+    let read = k.whole(ingested.session);
+    let parts = read["messages"][0]["parts"].as_array().unwrap();
+    let (str_desc, obj_desc, arr_desc) = (
+        &parts[0]["output"],
+        &parts[1]["output"],
+        &parts[2]["output"],
+    );
+    assert_eq!(str_desc["kind"], "string");
+    assert_eq!(obj_desc["kind"], "json");
+    assert_eq!(arr_desc["kind"], "json");
+    assert_eq!(str_desc["length"], obj_desc["length"]);
+    assert_ne!(str_desc["binding"], obj_desc["binding"]);
+
+    let str_chunk = k.read(&ReadSessionArgs {
+        binding: Some(of_json(str_desc["binding"].clone())),
+        offset: Some(0),
+        ..ReadSessionArgs::start(ingested.session)
+    });
+    let obj_chunk = k.read(&ReadSessionArgs {
+        binding: Some(of_json(obj_desc["binding"].clone())),
+        offset: Some(0),
+        ..ReadSessionArgs::start(ingested.session)
+    });
+    assert_eq!(str_chunk["kind"], "string");
+    assert_eq!(obj_chunk["kind"], "json");
+
+    let str_kind: PayloadKind = of_json(str_desc["kind"].clone());
+    let obj_kind: PayloadKind = of_json(obj_desc["kind"].clone());
+    let arr_kind: PayloadKind = of_json(arr_desc["kind"].clone());
+    let restored_str = str_kind
+        .into_value(k.bytes(ingested.session, str_desc))
+        .unwrap();
+    let restored_obj = obj_kind
+        .into_value(k.bytes(ingested.session, obj_desc))
+        .unwrap();
+    let restored_arr = arr_kind
+        .into_value(k.bytes(ingested.session, arr_desc))
+        .unwrap();
+
+    assert_eq!(restored_str, Value::String(text));
+    assert_eq!(restored_obj, object);
+    assert_eq!(restored_arr, array);
+    assert_ne!(restored_str, restored_obj);
+}
+
+/// An empty raw snapshot reads back as 0 bytes and never falls back to an older version.
+#[test]
+fn empty_raw_version_reads_as_empty_and_never_falls_back_to_older_bytes() {
+    let mut k = Kept::open();
+    let mut source = session("raw shrink");
+    source.raw = b"abc".to_vec();
+    let v0 = k.ingest(&source);
+
+    source.raw.clear();
+    let v1 = k.ingest(&source);
+    assert_eq!(v1.session, v0.session);
+    k.lab.vault.reopen();
+
+    let read = k.whole(v1.session);
+    let versions = read["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(read["raw"]["length"], 0);
+    assert_eq!(k.bytes(v1.session, &read["raw"]), b"");
+    assert_eq!(k.bytes(v1.session, &versions[1]), b"");
+    assert_eq!(k.bytes(v1.session, &versions[0]), b"abc");
+
+    let past_end = ReadSessionArgs {
+        binding: Some(of_json(read["raw"]["binding"].clone())),
+        offset: Some(1),
+        ..ReadSessionArgs::start(v1.session)
+    };
+    k.lab
+        .refused(Some(k.reader.key), verbs::READ_SESSION, &past_end);
+
+    source.raw = b"xyz".to_vec();
+    k.ingest(&source);
+    let after = k.whole(v1.session);
+    let versions = after["versions"].as_array().unwrap();
+    assert_eq!(versions.len(), 3);
+    assert_eq!(k.bytes(v1.session, &versions[0]), b"abc");
+    assert_eq!(k.bytes(v1.session, &versions[1]), b"");
+    assert_eq!(k.bytes(v1.session, &versions[2]), b"xyz");
+    assert_eq!(k.bytes(v1.session, &after["raw"]), b"xyz");
 }

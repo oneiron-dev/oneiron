@@ -137,11 +137,32 @@ pub(crate) struct KeepSession {
     pub blobs: Vec<(RowKey, Vec<u8>)>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PayloadKind {
+    #[default]
+    Bytes,
+    String,
+    Json,
+}
+
+impl PayloadKind {
+    /// Restores a split JSON field value from its stored payload bytes.
+    pub fn into_value(self, bytes: Vec<u8>) -> Option<Value> {
+        match self {
+            Self::String => String::from_utf8(bytes).ok().map(Value::String),
+            Self::Json => serde_json::from_slice(&bytes).ok(),
+            Self::Bytes => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Payload {
     pub binding: Id,
     pub length: u64,
     pub hash: BlobHash,
+    pub kind: PayloadKind,
 }
 
 /// Kept in the actual message so hearers and readers use identical pins.

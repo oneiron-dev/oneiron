@@ -143,18 +143,11 @@ fn anchor(
 struct ScopeRoom {
     room: Id,
     place: Place,
-    _in_now: bool,
+    in_now: bool,
 }
 fn roster(call: &Call<'_>, args: &IngestSession) -> Result<Option<Within>, Refusal> {
     if let Some(thread) = args.thread {
         return Ok(Some(Within::Thread(thread)));
-    }
-    if let Some(link) = args
-        .links
-        .iter()
-        .find(|link| call.core.room_has_member(link.room, call.cx.actor.id))
-    {
-        return Ok(Some(Within::Room(link.room)));
     }
     let bytes = match call.core.call_verb(
         &Name::new("scope.read_rooms"),
@@ -165,11 +158,17 @@ fn roster(call: &Call<'_>, args: &IngestSession) -> Result<Option<Within>, Refus
         _ => return Err(absent()),
     };
     let rooms: Vec<ScopeRoom> = postcard::from_bytes(&bytes).map_err(|_| invalid())?;
-    Ok(rooms
+    let here: Vec<Id> = rooms
         .into_iter()
-        .filter(|r| call.cx.place.is_inside(&r.place))
-        .max_by_key(|r| r.place == call.cx.place)
-        .map(|r| Within::Room(r.room)))
+        .filter(|r| r.in_now && r.place == call.cx.place)
+        .map(|r| r.room)
+        .collect();
+    if let Some(link) = args.links.iter().find(|link| {
+        here.contains(&link.room) && call.core.room_has_member(link.room, call.cx.actor.id)
+    }) {
+        return Ok(Some(Within::Room(link.room)));
+    }
+    Ok(here.into_iter().next().map(Within::Room))
 }
 
 impl KeepSession {
@@ -177,12 +176,13 @@ impl KeepSession {
         self.rows.push((key, stored(body)?));
         Ok(())
     }
-    fn payload(&mut self, key: &RowKey, bytes: Vec<u8>) -> Payload {
+    fn payload(&mut self, key: &RowKey, kind: PayloadKind, bytes: Vec<u8>) -> Payload {
         let hash = BlobHash::of(&bytes);
         let payload = Payload {
-            binding: identify("field", (key, hash)),
+            binding: identify("field", (key, kind, hash)),
             length: bytes.len() as u64,
             hash,
+            kind,
         };
         self.blobs.push((key.clone(), bytes));
         payload
@@ -205,7 +205,7 @@ pub(super) fn keep(call: &Call<'_>, plan: KeepSession) -> Result<Answer, Refusal
 }
 
 fn descriptor(payload: &Payload) -> Value {
-    json!({"binding":payload.binding,"length":payload.length})
+    json!({"binding":payload.binding,"length":payload.length,"kind":payload.kind})
 }
 
 fn bind_fields(
@@ -216,13 +216,13 @@ fn bind_fields(
 ) -> Vec<Payload> {
     let mut payloads = Vec::new();
     let mut bind = |v: &mut Value| {
-        let bytes = match v.as_str() {
+        let (kind, bytes) = match v.as_str() {
             Some(s) if s.len() <= split => return,
-            Some(s) => s.as_bytes().to_vec(),
-            None => v.to_string().into_bytes(),
+            Some(s) => (PayloadKind::String, s.as_bytes().to_vec()),
+            None => (PayloadKind::Json, v.to_string().into_bytes()),
         };
         if bytes.len() > split {
-            let payload = plan.payload(key, bytes);
+            let payload = plan.payload(key, kind, bytes);
             *v = descriptor(&payload);
             payloads.push(payload);
         }
@@ -532,7 +532,7 @@ fn snapshot(
         })
         .unwrap_or(0);
     let suffix = BlobHash::of(&args.raw[shared..]);
-    if previous.is_none() {
+    if previous.is_none() && !args.raw.is_empty() {
         plan.blobs.push((key.clone(), args.raw));
     } else if shared < args.raw.len() {
         plan.blobs
@@ -597,6 +597,7 @@ pub(super) fn ingest(call: &Call<'_>, mut args: IngestSession) -> Result<Answer,
         binding: identify("raw", (&key, hash)),
         length: args.raw.len() as u64,
         hash,
+        kind: PayloadKind::Bytes,
     };
     let history = if call.view.get(&key).is_some() {
         history(call, &key)?
@@ -656,6 +657,66 @@ pub(super) fn ingest(call: &Call<'_>, mut args: IngestSession) -> Result<Answer,
     Ok(done(&out, publish(call, &out, evidence)?))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn read_chunk(
+    call: &Call<'_>,
+    key: &RowKey,
+    hash: &BlobHash,
+    offset: u64,
+    from: u64,
+    length: u64,
+    limit: u64,
+    kind: PayloadKind,
+) -> Result<Value, Refusal> {
+    if offset > length {
+        return Err(absent());
+    }
+    let len = limit.min(length - offset);
+    let bytes = call
+        .core
+        .read_blob(call.view, key, hash, ByteRange { from, len })?;
+    Ok(json!({"bytes":bytes,"next":(offset+len<length).then_some(offset+len),"kind":kind}))
+}
+
+fn raw_range(
+    call: &Call<'_>,
+    session: &RowKey,
+    versions: &[(RowKey, Snapshot)],
+    version: &Snapshot,
+    offset: u64,
+    limit: u64,
+) -> Result<Value, Refusal> {
+    if offset > version.raw.length {
+        return Err(absent());
+    }
+    if version.raw.length == 0 {
+        return Ok(json!({"bytes":[],"next":null,"kind":version.raw.kind}));
+    }
+    // A range stops at a chunk boundary. Offsets always refer to the
+    // requested version, including when that chunk belongs to an ancestor.
+    for (n, (key, v)) in versions.iter().enumerate().rev() {
+        if offset >= v.shared && (v.raw.length > v.shared || n == 0) {
+            let mut result = read_chunk(
+                call,
+                if n == 0 { session } else { key },
+                &v.suffix,
+                offset,
+                offset - v.shared,
+                v.raw.length,
+                limit,
+                version.raw.kind,
+            )?;
+            let end = offset + result["bytes"].as_array().unwrap().len() as u64;
+            result["next"] = json!((end < version.raw.length).then_some(end));
+            return Ok(result);
+        }
+        if v.shared == 0 {
+            break;
+        }
+    }
+    Err(absent())
+}
+
 fn range(
     call: &Call<'_>,
     session: &RowKey,
@@ -665,44 +726,20 @@ fn range(
     offset: u64,
 ) -> Result<Value, Refusal> {
     let limit = size(call)? as u64;
-    let get = |key: &RowKey, hash: &BlobHash, from: u64, length: u64| {
-        if offset > length {
-            return Err(absent());
-        }
-        let len = limit.min(length - offset);
-        let bytes = call
-            .core
-            .read_blob(call.view, key, hash, ByteRange { from, len })?;
-        Ok(json!({"bytes":bytes,"next":(offset+len<length).then_some(offset+len)}))
-    };
     if let Some((i, (_, version))) = h
         .versions
         .iter()
         .enumerate()
         .find(|(_, (_, v))| v.raw.binding == binding)
     {
-        // A range stops at a chunk boundary. Offsets always refer to the
-        // requested version, including when that chunk belongs to an ancestor.
-        for (n, (key, v)) in h.versions[..=i].iter().enumerate().rev() {
-            if offset >= v.shared && (v.raw.length > v.shared || n == 0) {
-                let mut result = get(
-                    if n == 0 { session } else { key },
-                    &v.suffix,
-                    offset - v.shared,
-                    v.raw.length,
-                )?;
-                let end = offset + result["bytes"].as_array().unwrap().len() as u64;
-                result["next"] = json!((end < version.raw.length).then_some(end));
-                return Ok(result);
-            }
-        }
+        return raw_range(call, session, &h.versions[..=i], version, offset, limit);
     }
     for assoc in h.versions.iter().flat_map(|(_, v)| &v.tail) {
         let (_, key) = assoc.keys(c);
         if let Some(m) = message(call, &key)
             && let Some(p) = m.payloads.iter().find(|p| p.binding == binding)
         {
-            return get(&key, &p.hash, offset, p.length);
+            return read_chunk(call, &key, &p.hash, offset, offset, p.length, limit, p.kind);
         }
     }
     Err(absent())
@@ -780,9 +817,19 @@ pub(super) fn read(call: &Call<'_>, args: ReadSessionArgs) -> Result<Answer, Ref
         .filter(|l| linked.insert((l.room, l.turn)))
         .filter(|l| call.view.get(&turn_row_key(l.room, l.turn)).is_some())
         .collect();
-    let versions: Vec<_> = h.versions.iter().enumerate().map(|(i,(_, v))| {
-        json!({"binding":v.raw.binding,"length":v.raw.length,"after":format!("{i}:0")})
-    }).collect();
+    let versions: Vec<_> = h
+        .versions
+        .iter()
+        .enumerate()
+        .map(|(i, (_, v))| {
+            json!({
+                "binding": v.raw.binding,
+                "length": v.raw.length,
+                "kind": v.raw.kind,
+                "after": format!("{i}:0"),
+            })
+        })
+        .collect();
     let metadata: Value = serde_json::from_slice(&latest.metadata).map_err(|_| absent())?;
     let mut result = json!({"session":args.session,"conversation":c.0,"source":source.source,"nativeSession":source.native,
         "parent":source.parent,"anchor":anchor.map(|t|t.0),"messages":messages,"next":next,"metadata":metadata,
