@@ -445,6 +445,64 @@ fn a_comment_names_no_import_and_what_only_looks_like_one_hides_none() {
 }
 
 #[test]
+fn a_number_before_a_member_dot_is_the_receiver() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "Number.prototype.notes = {create: () => 1}; finish(String(1 .notes.create({})));",
+        "1/* gap */.notes.create({})",
+        "1..notes.create({})",
+        "1.0. notes.create({})",
+        "1_000 .notes.create({})",
+    ] {
+        assert_eq!(inferred(&door, &json!({"code": code})), json!([]), "{code}");
+    }
+}
+
+#[test]
+fn a_decimal_point_ends_the_number_not_a_member_access() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "const n = 1_000.\n// Look.\nnotes.find({})",
+        "const n = 1_000./* Look. */\nnotes.find({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
+#[test]
+fn a_regular_expression_can_follow_a_control_condition() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "if (input) /[/*]/.test(input); await notes. find({});",
+        "while /* loop */ (ready(input)) /* test */ /[/*]/.test(input); notes.find({})",
+        "for (const x of items()) /[/*]/.test(x); notes.find({})",
+        "with (input) /[/*]/.test(input); notes.find({})",
+        // A method call still ends a value, even when the method has a keyword's name.
+        "const half = obj.if(input) / 2; // notes.create({})\nnotes.find({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
+#[test]
+fn a_hash_in_a_python_triple_quoted_string_starts_no_comment() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "s = \"\"\"first\n# last\"\"\"; notes.find('a')",
+        "s = '''first\n# last'''; notes.find('a')",
+        "s = r'''first\\'''\n# last'''; notes.find('a') # notes.create('b')",
+        "s = f\"\"\"{input}\\\"\"\"\n# last\"\"\"; notes.find('a')",
+        "s = b'''first\n# last'''; notes.find('a')",
+        "s = u\"\"\"first\n# last\"\"\"; notes.find('a')",
+    ] {
+        let arguments = json!({"code": code, "language": "python"});
+        assert_eq!(inferred(&door, &arguments), json!(["notes.find"]), "{code}");
+    }
+}
+
+#[test]
 fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let words = "caf\u{e9} \u{96ea} \"\n";
     let bytes = json!(words.as_bytes());
