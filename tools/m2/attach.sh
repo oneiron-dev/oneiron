@@ -10,8 +10,9 @@
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
 #   draws the company's own place and registers there the kinds plan, decision and result (docs/ops/attach.md);
 #   makes the lead: a person of the kind agent, named as the company, the role member at the company's place and no
-#   further (its own notes, its room, its asks: not a second Owner), both machines named for it, a key of its own in the
-#   folder lead-<company> beside the vault (mode 700), enrolled, and copied to the same place on B;
+#   further (its own notes, its room, its asks: not a second Owner), both machines named for it, a key of its own on each
+#   machine, made there in the folder lead-<company> beside the vault (mode 700; A's key enrolled on A, B's key made on B
+#   and enrolled on A by A's key);
 #   makes the company's room at that place (the Owner, who made it, is in it) and adds the lead;
 #   checks that the lead's key speaks at the seats' side of A's door and of B's;
 #   writes the record lead-<company>.made beside the vault, and the place and the room into `places` and `rooms` there
@@ -182,12 +183,47 @@ pack_in() {
   WHY="the verbs of the pack $p are not in force on A and on B 60 s after its install: $(first "$T/verbs.err" "$T/verbs.b.err")"; return 1
 }
 
+# lead_owners_confirm <call name> <args_raw>: lead_a's people.enrol_key on A answered held, in $T/b.enrol;
+# the Owner confirms the T10 ask at A's door (oa call checkin.answer) and the same lead_a call is told again until done.
+lead_owners_confirm() {
+  local call=$1 enrol=$2 id effect i rc
+  id=$(held_ask "$T/b.enrol" people.enrol_key) \
+    || { WHY="people.enrol_key of the lead's key on B answered held with no receipt of its hold and of the one ask it opened: $(first "$T/b.enrol")"; return 1; }
+  ask "setting.read of $M1_GUARD on A" "$T/b.guard" oa call setting.read "\"$M1_GUARD\"" || return 1
+  [ "$(jget "$T/b.guard" value)" = '{"Bool": true}' ] \
+    || { WHY="people.enrol_key of the lead's key on B was held, and not by the T10 guard: $M1_GUARD does not read on ($(unwrap < "$T/b.guard" | head -c 200)), so another guard holds the lead's enrolment"; return 1; }
+  passed "people.enrol_key of the lead's key on B was held by the T10 guard ($M1_GUARD reads on; its receipt ends Held and opened the ask ${id:0:12})"
+  ask "checkin.open_asks on A" "$T/b.asks" oa call checkin.open_asks null || return 1
+  effect=$(ask_effect "$T/b.asks" "$id") \
+    || { WHY="checkin.open_asks on A does not show the one ask ${id:0:12} of the held enrolment of B's key: $(unwrap < "$T/b.asks" | head -c 300)"; return 1; }
+  passed "checkin.open_asks on A shows the one ask of that enrolment (${id:0:12})"
+  ask "checkin.answer on A" "$T/b.confirm" oa call checkin.answer "$(fill "$M1_CONFIRM" ASK "$id" EFFECT "$effect")" || return 1
+  [ "$(jget "$T/b.confirm" answer)" = done ] || { WHY="checkin.answer on A did not take the Owner's yes to the ask ${id:0:12}: $(first "$T/b.confirm")"; return 1; }
+  for i in $(seq 1 60); do
+    rc=0
+    lead_a call people.enrol_key --place "$COMPANY" --call "$call" --args-raw "$enrol" > "$T/b.enrol" 2> "$T/b.enrol.err" || rc=$?
+    if [ "$rc" != 0 ]; then
+      if [ "$rc" = 124 ] && [ ! -s "$T/b.enrol.err" ] && [ ! -s "$T/b.enrol" ]; then sleep 1; continue; fi
+      WHY="people.enrol_key of the lead's key on B, the same call told again by the lead's key on A, was refused: $(first "$T/b.enrol.err" "$T/b.enrol")"; return 1
+    fi
+    case "$(jget "$T/b.enrol" answer)" in
+      done) break ;;
+      held) sleep 1 ;;
+      *) WHY="people.enrol_key of the lead's key on B, the same call told again, answered neither done nor held: $(first "$T/b.enrol")"; return 1 ;;
+    esac
+  done
+  [ "$(jget "$T/b.enrol" answer)" = done ] \
+    || { WHY="people.enrol_key of the lead's key on B is still held 60 s after checkin.answer took the Owner's yes: $(first "$T/b.enrol")"; return 1; }
+  passed "checkin.answer on A took the Owner's yes (ApproveOnce, ConfirmByHand) and the lead's enrolment of B's key, told again, answers done"
+}
+
 # attach <company>: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and step3.sh its room)
 attach() {
-  local name=$1 k m inv enrol call
+  local name=$1 k m inv enrol call enrol_b call_b rc
   KA=$FA/lead-$name; KB=$TB/lead-$name
   if [ -f "$FA/lead-$name.made" ]; then attached "$name" && speaks a 30 && speaks b 60; return; fi
-  [ ! -e "$KA" ] || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; return 1; }
+  [ ! -e "$KA" ] && on_b "[ ! -e $(printf %q "$KB") ]" \
+    || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; return 1; }
   pack_in notes && pack_in talk || return 1
   ask "\`id\` on A (the company's own place)" "$T/company" oa id || return 1
   COMPANY=$(head -1 "$T/company"); [ -n "$COMPANY" ] || { WHY="\`id\` on A drew no place for the company"; return 1; }
@@ -211,7 +247,7 @@ attach() {
     [ "$(jget "$T/named.$m" answer)" = done ] || { WHY="machine.name_agent of the lead for machine ${m:0:12} on A did not answer done: $(first "$T/named.$m")"; return 1; }
   done
   ask "\`key new <folder> --person <lead>\` on A" "$T/key" oa key new "$KA" --person "$LEAD" || return 1
-  chmod 700 "$KA"
+  chmod 700 "$KA" && chmod g-s "$KA"
   enrol=$(jget "$T/key" args_raw) || { WHY="\`key new --person\` on A printed no args_raw: $(first "$T/key")"; return 1; }
   call="m2-attach-$name-${LEAD:0:12}"
   oa call people.enrol_key --call "$call" --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err" \
@@ -225,10 +261,25 @@ attach() {
   ROOM=$(room_made "$T/rm") || { WHY="scope.make_room on A did not answer done with a room: $(first "$T/rm")"; return 1; }
   ask "scope.add_to_room of the lead on A" "$T/add" oa call scope.add_to_room --place "$COMPANY" "$(fill "$M2_ROOM_ADD" ROOM "$ROOM" PERSON "$LEAD")" || return 1
   [ "$(jget "$T/add" answer)" = done ] || { WHY="scope.add_to_room of the lead on A did not answer done: $(first "$T/add")"; return 1; }
-  if [ -n "$M1_HOST_B" ]; then
-    scp -q -r -p -o BatchMode=yes "$KA" "$M1_HOST_B:$KB" 2> "$T/kb.err" || { WHY="the lead's key folder does not copy to B: $(first "$T/kb.err")"; return 1; }
-  else cp -a "$KA" "$KB"; fi
-  speaks a 30 && speaks b 60 || return 1
+  speaks a 60 || return 1
+  ask "\`key new <folder> --person <lead>\` on B" "$T/key.b" ob key new "$KB" --person "$LEAD" || return 1
+  on_b "chmod 700 $(printf %q "$KB") && chmod g-s $(printf %q "$KB")" || { WHY="chmod 700 of the lead's key folder on B failed"; return 1; }
+  enrol_b=$(jget "$T/key.b" args_raw) || { WHY="\`key new --person\` on B printed no args_raw: $(first "$T/key.b")"; return 1; }
+  call_b="m2-attach-$name-b-${LEAD:0:12}"
+  rc=0
+  lead_a call people.enrol_key --place "$COMPANY" --call "$call_b" --args-raw "$enrol_b" > "$T/b.enrol" 2> "$T/b.enrol.err" || rc=$?
+  if [ "$rc" = 124 ] && [ ! -s "$T/b.enrol.err" ] && [ ! -s "$T/b.enrol" ]; then
+    rc=0
+    lead_a call people.enrol_key --place "$COMPANY" --call "$call_b" --args-raw "$enrol_b" > "$T/b.enrol" 2> "$T/b.enrol.err" || rc=$?
+  fi
+  [ "$rc" = 0 ] || { WHY="people.enrol_key of the lead's key on B (vouched by the lead's key on A) was refused: $(first "$T/b.enrol.err" "$T/b.enrol")"; return 1; }
+  case "$(jget "$T/b.enrol" answer)" in
+    done) ;;
+    held) lead_owners_confirm "$call_b" "$enrol_b" >&2 || return 1 ;;
+    *) WHY="people.enrol_key of the lead's key on B answered neither done nor held: $(first "$T/b.enrol")"; return 1 ;;
+  esac
+  [ "$(actor "$T/b.enrol")" = "$LEAD" ] || { WHY="people.enrol_key of the lead's key on B was answered as $(actor "$T/b.enrol"), not the lead $LEAD"; return 1; }
+  speaks a 60 && speaks b 90 || return 1
   printf '%s\n' "$COMPANY" >> "$FA/places"; printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
   printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$name" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" "${M2_ALSO_AT:+table=$M2_ALSO_AT
 }" > "$FA/lead-$name.made"
@@ -340,7 +391,7 @@ ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answe
                             "continues": None, "regenerates": None, "started_session": None},
                 "parts": [{"text": "QUESTION", "quote": None}], "end": "Complete"}}
 company = [
-    f"attached: the company {name} to the vault {vault}: its lead is the person {lead} (an agent, the role member at the company's place), its key folder {key} on A ({host}) and {key_b} on B ({host_b}); the company's room is {room}, the Owner {owner} in it",
+    f"attached: the company {name} to the vault {vault}: its lead is the person {lead} (an agent, the role member at the company's place), a key of its own on each machine, made there ({key} on A ({host}) and {key_b} on B ({host_b}), B's key enrolled on A by A's key); the company's room is {room}, the Owner {owner} in it",
     f"the company's place: {place}",
     f"the company's door on A: {seat} (the seats' side of the vault's door: it carries a call proved by the key in the lead's key folder, and no other; the company is handed no other socket)",
     "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A (ONEIRON_REPLY_BUDGET: a tool reply longer than that many bytes comes in parts, the tool reply_more reads on; 0 turns it off):",

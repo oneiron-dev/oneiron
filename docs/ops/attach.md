@@ -294,8 +294,9 @@ and the same for `decision` and `result`. The lead, through MCP:
 
 `bash tools/m2/attach.sh <company>` does the Owner's part in the trial vault of tools/m2/trial.sh: the packs notes and
 talk in force, the company's own place with the three kinds, the lead (an agent named as the company, the role member at
-that place, both machines named for it, a key of its own in `lead-<company>` beside the vault on A and on B), and the
-company's room with the Owner and the lead in it. The trial vault's units run with `--seats`: the seat door is the socket
+that place, both machines named for it, a key of its own on each machine, made there in `lead-<company>` beside the vault
+on A and on B — A's key enrolled on A and B's key made on B and enrolled on A by A's key, so no private key leaves the
+machine where it was made), and the company's room with the Owner and the lead in it. The trial vault's units run with `--seats`: the seat door is the socket
 `ja-ocr-trial.seats` beside the vault's folder on each machine. The kit prints, and keeps in `attach-<company>.txt` beside
 the vault, what the company is handed: the blocks above filled in with that seat door (the MCP config and the two hook
 lines, each also in the form that reaches A through ssh from another machine) and the `talk_turn_post` call the lead asks

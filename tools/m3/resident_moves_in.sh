@@ -18,8 +18,13 @@
 #              notes.list and memory.read_document_at by id, at its place and at newcomer's) and newcomer none of keeper's;
 #   4 standing keeper's record, its notes (as it reads them) and its room's turns read the same as before newcomer came;
 #   5 same     a new session with the kit in newcomer's folder speaks as the SAME person and recalls the same notes;
-#   6 again    the command run again for newcomer and keeper adds nothing: the same records, kits, places, rooms and
-#              notes, no note twice.
+#   6 again    the command run again for newcomer and keeper adds nothing: the same records, kits, places, rooms, keys
+#              and notes, no note twice;
+#   7 keys     (a) the resident's key on A and its key on B have distinct public halves (key.public alone, never a
+#              private key) in mode 700 folders, and (b) both keys speak as the resident;
+#   8 refusal  (c) when A's lead key cannot sign for B's people.enrol_key, attach ends red with a named error line,
+#              writes no lead-<name>.made and leaves B's key unbound (people.key_not_bound); a leftover key folder on B
+#              alone triggers the half-made refusal without writing KA or lead-<name>.made.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/resident_moves_in.sh [--keep]
 # One line an act, then the last line: "resident move-in: green: ..." or "resident move-in: red, <first unexpected
@@ -194,6 +199,7 @@ echo "5 same: green (a new session with the kit in the folder speaks as ${P:0:12
 # ---- 6 again: the command run again adds nothing
 for r in keeper newcomer; do
   cp "$FA/lead-$r.made" "$T/made.$r"; cp "$T/folder-$r/.oneiron/kit.txt" "$T/kit.$r"; own_notes "$r" "$T/notes0.$r"
+  cp "$FA/lead-$r/key.public" "$T/pub.a.$r"; cp "$TB/lead-$r/key.public" "$T/pub.b.$r"
 done
 cp "$FA/places" "$T/places.0"; cp "$FA/rooms" "$T/rooms.0"
 move newcomer; cp "$T/move.newcomer" "$T/move.newcomer.again"; move keeper
@@ -201,8 +207,66 @@ grep -q '^carried now: ' "$T/move.newcomer.again" "$T/move.keeper" && red "6 aga
 grep -q '^carried before: 7$' "$T/move.newcomer.again" && grep -q '^carried before: 3$' "$T/move.keeper" || red "6 again: the second run did not find the 7 and 3 notes carried before"
 for r in keeper newcomer; do
   own_notes "$r" "$T/notes1.$r"
-  cmp -s "$FA/lead-$r.made" "$T/made.$r" && cmp -s "$T/folder-$r/.oneiron/kit.txt" "$T/kit.$r" && cmp -s "$T/notes0.$r" "$T/notes1.$r" || red "6 again: the second run changed $r's record, kit or notes"
+  cmp -s "$FA/lead-$r.made" "$T/made.$r" && cmp -s "$T/folder-$r/.oneiron/kit.txt" "$T/kit.$r" && cmp -s "$T/notes0.$r" "$T/notes1.$r" \
+    && cmp -s "$FA/lead-$r/key.public" "$T/pub.a.$r" && cmp -s "$TB/lead-$r/key.public" "$T/pub.b.$r" \
+    || red "6 again: the second run changed $r's record, kit, keys or notes"
 done
 cmp -s "$FA/places" "$T/places.0" && cmp -s "$FA/rooms" "$T/rooms.0" || red "6 again: the second run added a place or a room"
-echo "6 again: green (run again for newcomer and keeper: carried now none, carried before 7 and 3; the same records, kits, places, rooms and notes)"
-echo "resident move-in: green: newcomer moved in by one command as the person $P (place $(echo "$PLACE_N" | cut -c1-40), room ${ROOM_N:0:12}), 7 notes carried and held; its first hook start recalled them; neither resident read the other's held notes; keeper unchanged; a new session the same person; the second run adding nothing"
+echo "6 again: green (run again for newcomer and keeper: carried now none, carried before 7 and 3; the same records, kits, keys, places, rooms and notes)"
+
+# ---- 7 keys: (a) distinct keys on A and B (public halves only, mode 700), (b) both speak as the resident
+for r in keeper newcomer; do
+  [ -s "$FA/lead-$r/key.public" ] && [ -s "$TB/lead-$r/key.public" ] || red "7 keys: $r is missing key.public on A or B"
+  [ "$(stat -c %a "$FA/lead-$r")" = 700 ] && [ "$(stat -c %a "$TB/lead-$r")" = 700 ] || red "7 keys: $r key folder is not mode 700 on A and B"
+  ! cmp -s "$FA/lead-$r/key.public" "$TB/lead-$r/key.public" || red "7 keys: (a) $r has the same public key on A and on B (expected distinct per-host keys)"
+  python3 -I -c 'import json, sys; a, b = json.load(open(sys.argv[1])), json.load(open(sys.argv[2])); sys.exit(0 if isinstance(a, str) and isinstance(b, str) and a and b and a != b else 1)' "$FA/lead-$r/key.public" "$TB/lead-$r/key.public" \
+    || red "7 keys: (a) $r key.public on A and B did not parse as two distinct public keys"
+  attached "$r" && speaks a 60 && speaks b 90 || red "7 keys: (b) $r keys do not both speak on A and B: $WHY"
+done
+echo "7 keys: green ((a) distinct keys on A and B for keeper and newcomer by key.public alone, mode 700 on both hosts; (b) both A's key and B's key speak as each resident)"
+
+# ---- 8 refusal: (c) A's lead key cannot sign for B's enrolment -> red with named error, no .made, B's key unbound; leftover folder on B alone -> half-made refusal
+cp "$FA/places" "$T/places.ref"; cp "$FA/rooms" "$T/rooms.ref"
+orig_ob=$(declare -f ob)
+eval "_res_orig_$orig_ob"
+ob() {
+  local rc=0
+  _res_orig_ob "$@" || rc=$?
+  if [ "${1:-}" = key ] && [ "${2:-}" = new ]; then
+    rm -f "$KA/key.public"
+  fi
+  return "$rc"
+}
+WHY=""
+if attach refuser > "$T/refuser.out" 2> "$T/refuser.err"; then
+  eval "$orig_ob"; unset -f _res_orig_ob
+  red "8 refusal: (c) attach refuser succeeded even though A's lead key could not sign for B's enrolment"
+fi
+eval "$orig_ob"; unset -f _res_orig_ob
+[ -n "$WHY" ] && [[ "$WHY" == *people.enrol_key* ]] || red "8 refusal: (c) attach refuser did not fail with a named people.enrol_key error: $WHY"
+[ ! -e "$FA/lead-refuser.made" ] || red "8 refusal: (c) attach refuser wrote lead-refuser.made after enrolment refusal"
+cmp -s "$FA/places" "$T/places.ref" && cmp -s "$FA/rooms" "$T/rooms.ref" || red "8 refusal: (c) attach refuser updated places or rooms after refusal"
+[ -s "$TB/lead-refuser/key.public" ] || red "8 refusal: (c) B's key folder was not created before refusal"
+ref_b_rc=0
+for _try in 1 2 3; do
+  ref_b_rc=0
+  lead_b call people.read --place "$COMPANY" null > "$T/refuser.b" 2>&1 || ref_b_rc=$?
+  if [ "$ref_b_rc" = 0 ] || [ -s "$T/refuser.b" ]; then break; fi
+  sleep 1
+done
+if [ "$ref_b_rc" = 0 ]; then
+  red "8 refusal: (c) refuser's key on B spoke even though enrolment was refused: $(first "$T/refuser.b")"
+fi
+grep -q 'people.key_not_bound' "$T/refuser.b" || red "8 refusal: (c) refuser's unbound key on B was not refused people.key_not_bound: $(first "$T/refuser.b")"
+rm -rf "$FA/lead-refuser"
+[ ! -e "$FA/lead-refuser" ] && [ -d "$TB/lead-refuser" ] && [ ! -e "$FA/lead-refuser.made" ] || red "8 refusal: setup for B-only half-made folder failed"
+WHY=""
+if attach refuser > "$T/bhalf.out" 2> "$T/bhalf.err"; then
+  red "8 refusal: attach refuser succeeded with a leftover key folder on B alone"
+fi
+[[ "$WHY" == *'move the folder away on both machines, then attach'* ]] || red "8 refusal: leftover folder on B alone did not print the half-made refusal guidance: $WHY"
+[ ! -e "$FA/lead-refuser" ] && [ ! -e "$FA/lead-refuser.made" ] && [ -s "$TB/lead-refuser/key.public" ] || red "8 refusal: half-made refusal on B alone created KA or .made or altered KB"
+snapshot keeper "$T/keeper.end"
+cmp -s "$T/keeper.before" "$T/keeper.end" || red "8 refusal: standing keeper changed after refusal checks"
+echo "8 refusal: green ((c) when A's lead key cannot sign for B's people.enrol_key, attach ended red with a named error, wrote no lead-refuser.made and left B's key unbound (people.key_not_bound); a leftover key folder on B alone triggered the half-made refusal without creating KA or .made; keeper unchanged)"
+echo "resident move-in: green: newcomer moved in by one command as the person $P (place $(echo "$PLACE_N" | cut -c1-40), room ${ROOM_N:0:12}), 7 notes carried and held; its first hook start recalled them; neither resident read the other's held notes; keeper unchanged; a new session the same person; the second run adding nothing; (a) distinct keys on A and B both speaking as the resident; (c) enrolment refusal without lead-<name>.made and half-made refusal on B alone"
