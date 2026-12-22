@@ -361,7 +361,9 @@ fn adapter_round_trip() {
     write_tree(&filled, &[("a", 9_000), ("b", 9_000), ("c/d", 9_000)]);
     fs::set_permissions(&filled, Permissions::from_mode(0o500)).unwrap();
     assert!(!one.join("big").exists(), "no job finds it half full");
-    cache.ready(id("filler"), rig.now()).unwrap();
+    cache
+        .ready(id("one"), "big", id("filler"), rig.now())
+        .unwrap();
     rig.home.machine.later(DAY);
     rig.tick(&mut carrier, GO);
     let picks = rig.ask();
@@ -404,6 +406,47 @@ fn adapter_round_trip() {
         );
         rig.home.reopen();
     }
+}
+
+#[test]
+fn of_the_trees_a_job_fills_only_the_one_it_names_is_ready() {
+    let mut rig = Rig::open();
+    let cache = Cache::init(rig.config.clone()).unwrap();
+    let mut carrier = cache.carrier(rig.now()).unwrap();
+    let (root, filler, other, now) = (id("one"), id("filler"), id("other"), rig.now());
+    for name in ["a", "b", "c"] {
+        let filled = cache.take(root, name, filler, Hold::Fills, now).unwrap();
+        write_tree(&filled, &[("file", 9_000)]);
+    }
+    let mut stages = |rig: &mut Rig| {
+        rig.home.machine.later(HOUR);
+        rig.tick(&mut carrier, GO);
+        let list = rig.list();
+        ["a", "b", "c"].map(|name| listed(&list, name).tree.stage)
+    };
+    let (filling, ready, left) = (Stage::Filling, Stage::Ready, Stage::Left);
+
+    // The second tree is whole first: it alone moves into its place, and another job uses it there.
+    let moved = cache.ready(root, "b", filler, now).unwrap();
+    assert_eq!(moved, rig.at("one/b"));
+    let used = cache.take(root, "b", other, Hold::Uses, now).unwrap();
+    assert!(used.join("file").exists());
+    // The first is still half full: no job uses it, and only the job that fills it can say that it is whole.
+    for refused in [
+        cache.take(root, "a", other, Hold::Uses, now),
+        cache.ready(root, "a", other, now),
+        cache.ready(id("two"), "a", filler, now),
+    ] {
+        assert!(matches!(refused, Err(Error::Absent)), "{refused:?}");
+    }
+    assert!(!rig.at("one/a").exists());
+    assert_eq!(stages(&mut rig), [filling, ready, filling]);
+
+    // Then the first is whole too, and the job is over before the third is.
+    let moved = cache.ready(root, "a", filler, now).unwrap();
+    assert_eq!(moved, rig.at("one/a"));
+    cache.let_go(filler, now).unwrap();
+    assert_eq!(stages(&mut rig), [ready, ready, left]);
 }
 
 /// One tree of the first root and one like it of the second, free to go and asked for.

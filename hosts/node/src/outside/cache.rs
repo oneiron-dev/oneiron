@@ -349,12 +349,17 @@ impl Cache {
         Ok(at)
     }
 
-    /// The tree that `holder` filled is whole: it moves into its place, and jobs may use it.
-    pub fn ready(&self, holder: Id, now: Moment) -> Result<PathBuf, Error> {
+    /// The tree `name` that `holder` filled is whole: it moves into its place, and jobs may use it. What else `holder`
+    /// still fills stays where it is.
+    pub fn ready(&self, root: Id, name: &str, holder: Id, now: Moment) -> Result<PathBuf, Error> {
         let mut fenced = self.fence()?;
         fenced.look(now)?;
         let trees = &fenced.book.trees;
-        let fills = |tree: &Entry| tree.holds.get(&holder) == Some(&Hold::Fills);
+        let fills = |tree: &Entry| {
+            (tree.root, tree.name.as_str()) == (root, name)
+                && tree.stage == Stage::Filling
+                && tree.holds.get(&holder) == Some(&Hold::Fills)
+        };
         let filled = trees.iter().find(|(_, tree)| fills(tree));
         let (&generation, tree) = filled.ok_or(Error::Absent)?;
         let mapped = fenced.root(tree.root).ok_or(Error::Absent)?;
