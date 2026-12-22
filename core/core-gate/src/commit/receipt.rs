@@ -10,7 +10,7 @@
 
 use crate::kinds::{
     KIND_RECEIPT, KIND_RECEIPT_LINE, KIND_RECEIPT_LINE_HERE, KIND_RECEIPT_OF_ARRIVAL, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE,
-    TABLE_RECEIPT_OF_ARRIVAL,
+    TABLE_RECEIPT_OF_ARRIVAL, is_receipt_kind,
 };
 use crate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
 use crate::view::Reader;
@@ -448,12 +448,18 @@ pub(super) fn rows(receipt: &Receipt, changed: &[Changed], stamp: &Stamp, kinds:
 /// The rows a change puts or deletes, in key order, once each: a put as the row put says of itself, a delete
 /// as the row that was there did. A delete of a row that is not there changes nothing and is not named.
 /// Entries of Memory's indexes are left out: they are made again on each machine from the row they index, and
-/// a posting's key is the hash of a word of the text. A receipt's own lines are part of it and are not named.
+/// a posting's key is the hash of a word of the text. No row of the Gate's own receipts is named, whichever commit
+/// puts or deletes it (`kinds::is_receipt_kind`, the one list of them): a receipt's own rows are part of it, and a line
+/// for each row of each receipt that comes in from another machine would say nothing that row does not. The lines that
+/// named one, from the builds that wrote them, leave the store (`tick::peer_receipt_lines`), and none comes in behind.
 /// An access record of the Owner's reads that leaves is not named either: such records leave the store together
 /// with every line that names one (`tick::standing_access`), so no commit writes a new line about one that leaves.
 // TRIAL[gate-t8-move]: a row put again at another place is named by one line at its new place; card T8 asks a removal under the old place too. One row does move: a hold's row, when a given-back hold is taken again on a line of another place (core-line `hold`; its test `a_given_back_hold_taken_again_on_a_line_of_another_place_moves_its_one_row_to_that_place`).
 pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
-    let unnamed = |key: &RowKey| key.table.is_under(&core_memory::index::INDEX_PREFIX) || [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE].contains(&key.table);
+    let unnamed = |key: &RowKey, row: &Row| {
+        let index_entry = key.table.is_under(&core_memory::index::INDEX_PREFIX);
+        index_entry || is_receipt_kind(&key.table) || is_receipt_kind(&row.kind)
+    };
     let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
     let mut changed = BTreeMap::new();
     for op in ops {
@@ -467,7 +473,7 @@ pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
             changed.remove(key);
             continue;
         }
-        if let Some(row) = new.or(old).filter(|_| !unnamed(key)) {
+        if let Some(row) = new.or(old).filter(|row| !unnamed(key, row)) {
             let read_class = core_memory::level_of(before, key, &row);
             changed.insert(key.clone(), Changed { key: key.clone(), place: row.place, kind: row.kind, read_class });
         }

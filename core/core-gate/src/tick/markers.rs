@@ -142,6 +142,12 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
         what: "Gate: the access records of the Owner's reads that stood when this Gate opened, and the receipt lines that name one, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
         drain: super::standing_access::take_a_page_out,
     },
+    // Right behind the access records: a tick takes a page out for one of the two (`peer_receipt_lines`).
+    MarkerDrain {
+        work: crate::kinds::WORK_PEER_RECEIPT_LINES,
+        what: "Gate: the receipt lines that stayed here, name a row of the Gate's own receipts and stood when this Gate opened, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
+        drain: super::peer_receipt_lines::take_a_page_out,
+    },
     MarkerDrain {
         work: crate::kinds::WORK_MODEL_IDS,
         what: "Gate: a stored row names something with no short number; model_ids::give gives it in the tick's upkeep, one commit each, after what is due; on a machine that handed the numbers on, cleared here",

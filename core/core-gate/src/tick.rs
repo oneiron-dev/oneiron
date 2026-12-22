@@ -36,6 +36,7 @@ mod markers;
 pub(crate) mod model_ids;
 mod owed;
 pub(crate) mod pack_work;
+pub(crate) mod peer_receipt_lines;
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub mod people_jobs;

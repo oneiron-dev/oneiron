@@ -136,6 +136,8 @@ impl Gate {
         committed?;
         // The archive of an older build may carry the access records of the Owner's reads: they leave as after an open.
         self.standing_access = Default::default();
+        // So may it carry the lines that name a row of the Gate's own receipts.
+        self.peer_receipt_lines = Default::default();
         rebuild_with(self, &core_decl()?)?;
         read_back(self, times)?;
         Ok(brought.report)

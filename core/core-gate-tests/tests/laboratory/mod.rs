@@ -40,8 +40,11 @@ use core_gate::core_body::part_b::checkin::{
     ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW,
 };
 use core_gate::core_body::part_b::grant::{GIVE, MAKE_OWNER, TAKE_BACK};
-use core_gate::core_body::part_b::machine::{NAME_AGENT, REDEEM, SHOW_LINK, ShowLinkArgs};
+use core_gate::core_body::part_b::machine::{
+    NAME_AGENT, REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs,
+};
 use core_gate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+use core_gate::core_body::part_b::replica::EXPORT;
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, HeldId, Ports, Receipt, Times};
@@ -49,7 +52,7 @@ use core_grant::fold::{Give, TakeBack};
 use core_grant::judge::{is_owner_grant, setting_key_power};
 use core_machine::acts::AgentNamed;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
-use core_machine::{DeviceClass, MachineClass, MachineId};
+use core_machine::{DeviceClass, MachineClass, MachineId, ResidenceLevel};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
     HookPoint, InnerCall, Pin, PlaceFrom, VerbDecl, Version,
@@ -360,6 +363,18 @@ impl Lab {
         self.gate.tick(t, TickBudget::default())
     }
 
+    /// Ticks until one writes nothing and leaves nothing to do.
+    #[track_caller]
+    pub fn rest(&mut self) {
+        for _ in 0..100 {
+            let seq = self.gate.seq();
+            if !self.tick().more && self.gate.seq() == seq {
+                return;
+            }
+        }
+        panic!("the vault does not come to rest");
+    }
+
     pub fn rows(&self) -> Snapshot {
         self.gate.store.snapshot()
     }
@@ -404,15 +419,7 @@ impl Lab {
 
     /// A call's frame around the verb's arguments, with the place in it where the verb reads it from there.
     pub fn frame(&self, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8> {
-        let declared = self.gate.tables.verbs.get(verb);
-        let from_input = declared.is_some_and(|v| v.decl.place == PlaceFrom::Input);
-        let place = from_input.then_some(place);
-        ActInput {
-            args,
-            place,
-            ..ActInput::default()
-        }
-        .encode()
+        frame_on(&self.gate, verb, args, place)
     }
 
     /// A call with an id of its own that is not told yet ([`Lab::tell`] proves it and tells it, again and again).
@@ -694,11 +701,7 @@ impl Lab {
 
     /// A second machine of the Owner's, paired, with nothing exchanged yet (`exchange_until_quiet`).
     pub fn pair(&mut self) -> Gate {
-        let t = self.next();
-        let mut peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t)
-            .start(Start::Joining)
-            .open()
-            .unwrap();
+        let mut peer = joining(self.next());
         let link = ShowLinkArgs {
             reach: Reach::Vault,
             answer: Some(LinkAnswer {
@@ -713,6 +716,50 @@ impl Lab {
         self.owner(REDEEM, &reply);
         peer
     }
+
+    /// The same, let to hold a full copy: it is sent rows of content too.
+    pub fn pair_in_full(&mut self) -> Gate {
+        let peer = self.pair();
+        let (machine, level) = (MachineId(peer.machine()), ResidenceLevel::FullCopy);
+        self.owner(SET_RESIDENCE, &ResidenceArgs { machine, level });
+        peer
+    }
+
+    /// The Owner's archive of this vault, brought into the empty copy of a new machine.
+    pub fn restored(&mut self) -> Gate {
+        let files = self.read(OWNER, EXPORT, &());
+        let (call, t) = (CallId::of(&[b"bring the archive in"]), self.next());
+        let mut copy = joining(t);
+        let (keys, key) = (&self.gate.keystore, self.gate.signing_key.unwrap());
+        let message = copy.challenge_for(call, t).message();
+        let proof = Presented::Key {
+            key: keys.public(&key).unwrap(),
+            signature: keys.sign(&key, PURPOSE_CALLER_PROOF, &message).unwrap(),
+        };
+        copy.bring_in_archive(files, call, &proof, t).unwrap();
+        copy
+    }
+}
+
+/// The empty copy of another machine, which joins a vault later.
+fn joining(t: Times) -> Gate {
+    OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t)
+        .start(Start::Joining)
+        .open()
+        .unwrap()
+}
+
+/// [`Lab::frame`] on any machine's Gate.
+pub fn frame_on(gate: &Gate, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8> {
+    let declared = gate.tables.verbs.get(verb);
+    let from_input = declared.is_some_and(|v| v.decl.place == PlaceFrom::Input);
+    let place = from_input.then_some(place);
+    ActInput {
+        args,
+        place,
+        ..ActInput::default()
+    }
+    .encode()
 }
 
 /// The form of a Grant of these powers over the whole vault.

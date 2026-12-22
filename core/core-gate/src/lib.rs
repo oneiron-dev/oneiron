@@ -206,6 +206,9 @@ pub struct Gate {
     /// How far the standing access records of the Owner's reads have left the store (`tick::standing_access`): looked
     /// for from the start after an open and after an archive was brought in. Memory of this open Gate only.
     pub(crate) standing_access: tick::standing_access::StandingAccess,
+    /// How far the lines that name a row of the Gate's own receipts have left the store (`tick::peer_receipt_lines`):
+    /// looked for from the start after an open and after an archive was brought in. Memory of this open Gate only.
+    pub(crate) peer_receipt_lines: tick::peer_receipt_lines::PeerReceiptLines,
     /// Row m3-notes-reads-flat-in-old-vault: the newest commit whose feed entries the waits' reader of the tick
     /// (`tick::waits`) has looked through whole, while its cursor stays behind them (a page of the Gate's own receipts
     /// is not acknowledged): a later tick looks at the entries after it only, since an entry wakes only a wait
@@ -306,6 +309,7 @@ impl Gate {
             told_held: Default::default(),
             parked_seals_owed: true,
             standing_access: Default::default(),
+            peer_receipt_lines: Default::default(),
             waits_looked_through: 0,
             fresh: Arc::new(open::SecretFresh),
             feed_held: Default::default(),

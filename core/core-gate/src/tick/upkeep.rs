@@ -38,6 +38,8 @@ pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
     super::markers::latch_stale_vector_markers(gate);
     // Before the prune: no reader then holds the feed of the last standing access records that left.
     super::standing_access::pass_the_last_page(gate, pass);
+    // Nor of the last lines that named a row of the Gate's own receipts.
+    super::peer_receipt_lines::pass_the_last_page(gate, pass);
     match feed_retention_ms(gate) {
         Ok(ms) => {
             if let Err(r) = crate::commit::prune_feed(gate, pass.times.recording, ms) {
@@ -48,6 +50,7 @@ pub(super) fn store_upkeep(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
     // After the prune: the image written behind the last of them then holds no feed of them.
     super::standing_access::compact_behind_the_last(gate, pass);
+    super::peer_receipt_lines::compact_behind_the_last(gate, pass);
     match super::number_in_force(gate, &crate::tables::keys::COMPACTION_THRESHOLD_BYTES, crate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES) {
         Ok(bytes) => {
             if let Err(r) = crate::commit::compact_past_image(gate, bytes) {

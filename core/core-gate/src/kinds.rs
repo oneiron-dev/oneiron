@@ -20,7 +20,8 @@ pub const TABLE_RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
 pub const KIND_RECEIPT_OF_ARRIVAL: Name = Name::new("gate.receipt_of_arrival");
 /// The lines of a receipt (card T21, "a head and lines"): one row for each row the act's commit put or deleted,
 /// at that row's own place, so a reader and a machine are given the lines of the rows they may hold and no
-/// other. A line travels with a row that travels.
+/// other. A line travels with a row that travels. No line names a row of the Gate's own receipts
+/// ([`is_receipt_kind`]).
 pub const TABLE_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
 pub const KIND_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
 /// The lines that stay on this machine: every line of a receipt of an arrival, and the line of a row whose
@@ -119,6 +120,10 @@ pub const WORK_MODEL_IDS: Name = Name::new("gate.model_ids");
 /// still carries them is not compacted yet (`tick::standing_access`): owed in the first commit that takes a page of
 /// them out, cleared once the log was compacted behind the last.
 pub const WORK_STANDING_ACCESS: Name = Name::new("gate.standing_access");
+/// Lines that stayed on this machine and named a row of the Gate's own receipts left the store, and the log that
+/// still carries them is not compacted yet (`tick::peer_receipt_lines`): owed in the first commit that takes a page
+/// of them out, cleared once the log was compacted behind the last.
+pub const WORK_PEER_RECEIPT_LINES: Name = Name::new("gate.peer_receipt_lines");
 
 opened! {
     #[cfg_attr(

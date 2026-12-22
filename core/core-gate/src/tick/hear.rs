@@ -281,7 +281,8 @@ fn arm_from_one_page(gate: &mut Gate, pass: &mut Pass<'_>, pack: &Name, job: &Jo
             c.arrived.push(Op::Acknowledge { reader, through: found.through, at: pass.times.recording });
             pass.landed(land(gate, c, pass.times)?);
         } else {
-            gate.standing_access.looked_through(reader, found.through);
+            gate.standing_access.looked_through(reader.clone(), found.through);
+            gate.peer_receipt_lines.looked_through(reader, found.through);
         }
         return Ok(passed && found.more);
     }

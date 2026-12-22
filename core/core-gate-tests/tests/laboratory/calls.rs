@@ -1,6 +1,6 @@
 //! Calls beside the usual ones: for another person, at a narrower place, on a second machine; and the accept of a link.
 
-use super::{Device, Lab, at, decode, done, encode, granted};
+use super::{Device, Lab, at, decode, done, encode, frame_on, granted};
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
 use core_decls::grant::{GrantId, GrantKind, Holder, Reach};
@@ -16,7 +16,6 @@ use core_gate::open::{plan_of, vault_place};
 use core_gate::receive::exchange_until_quiet;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, ReceiptEnd};
 use core_grant::fold::Give;
-use core_pack_api::ActInput;
 use core_rows::memory::Source;
 use core_rows::scope::{Place, level};
 use core_rows::store::{Batch, RowKey};
@@ -71,15 +70,7 @@ impl Lab {
         text: &str,
         place: Place,
     ) -> RowKey {
-        let record = PutRecordInput {
-            kind,
-            text: text.into(),
-            fields: Default::default(),
-            source: Source::UserStated,
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-            origin: self.clock.to_le_bytes().to_vec(),
-        };
+        let record = record(kind, text, self.clock);
         decode(&done(self.call_at(who, PUT_RECORD, &record, place)).0)
     }
 
@@ -109,6 +100,15 @@ impl Lab {
         self.dir.path().join("vault")
     }
 
+    /// The one image file of the store, once there is one: each image has another name.
+    pub fn image(&self) -> Option<String> {
+        let files = std::fs::read_dir(self.store_folder()).unwrap();
+        let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+        let images: Vec<_> = names.filter(|n| n.starts_with("oneiron.image.")).collect();
+        assert!(images.len() <= 1, "one image at most: {images:?}");
+        images.into_iter().next()
+    }
+
     /// This vault and a paired machine hold the same after it.
     pub fn exchange(&mut self, peer: &mut Gate) {
         let t = self.next();
@@ -125,18 +125,33 @@ pub fn call_on<T: Serialize>(
     ms: u64,
 ) -> CallAnswer {
     let call = CallId::of(&[b"on another machine", &ms.to_le_bytes()]);
-    let args = encode(args);
-    let input = ActInput {
-        args,
-        ..ActInput::default()
-    };
+    let input = frame_on(gate, &verb, encode(args), vault_place());
     let req = CallReq {
         call,
         verb,
-        input: input.encode(),
+        input,
         presented: device.present(gate, call, at(ms)),
         for_whom: None,
         place: vault_place(),
     };
     gate.call(req, at(ms))
+}
+
+/// [`Lab::keep`] by `device` on another machine's Gate at `ms`, at the vault's own place.
+pub fn keep_on(gate: &mut Gate, device: &Device, kind: Name, text: &str, ms: u64) -> RowKey {
+    let record = record(kind, text, ms);
+    decode(&done(call_on(gate, device, PUT_RECORD, &record, ms)).0)
+}
+
+/// A record its writer states, which no other of that moment is.
+fn record(kind: Name, text: &str, ms: u64) -> PutRecordInput {
+    PutRecordInput {
+        kind,
+        text: text.into(),
+        fields: Default::default(),
+        source: Source::UserStated,
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+        origin: ms.to_le_bytes().to_vec(),
+    }
 }
