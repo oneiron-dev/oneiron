@@ -15,6 +15,7 @@ Which version of a lens is live for each slot: one view of one pack at one place
 - `lensadopt.select` makes an offered version live; `lensadopt.clear` empties the slot, and the shipped view is
   drawn. Name the version you expect to replace.
 
-By default the one who proposed a version does not select it: someone else does. The Settings
-`lensadopt.select_own_proposal` and `lensadopt.adopt_layout_only` change that. The one who cleared a slot may put
-back the version the clear took away.
+The Setting `lensadopt.select_own_proposal` is ON by default: the one who proposed a version may select it too, when
+they hold the power `lensadopt.select`. Switched OFF, someone else than the proposer must select it; the proposer then
+selects a version of their own only when it differs from the live one in layout alone and `lensadopt.adopt_layout_only`
+is on. The one who cleared a slot may put back the version the clear took away.

@@ -137,6 +137,9 @@ without copying a type of the core (LADOPT-N3). A caller-chosen view token is he
 - CHOICE[agent-select]: the old switch `lens.slot.agent_select` is not carried; an agent selects when its Grant names
   `lensadopt.select`.
 - CHOICE[adopt-key]: see the rules above. No nested select; no selection under the pack's own Grant.
+- `lensadopt.select_own_proposal` is ON by default since the design ruling of 23 Dec 2026: a proposer who holds
+  `lensadopt.select` selects their own version. Where these notes say that the proposer is refused "by default" or
+  "with the default keys", read: with that key switched off. Proved by the three tests on it in `tests/gate/rules.rs`.
 - CHOICE[stale-only]: not built (LADOPT-N1). No hook, no work and no stale field is declared until the core can tell
   an install. The hearing of the core's catalogue kind is declared only in the test that tries it, not in the pack.
 - BOUND: `lensadopt.regen` finds the slot's intent by one scan of every intent link in the vault (the link's key starts

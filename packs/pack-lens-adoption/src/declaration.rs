@@ -97,12 +97,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let off = || Value::Bool(false);
-    // CHOICE[adopt-key]: off by default, a regenerated version is selected by another person than its proposer; on,
-    // the proposer's own layout-only version passes at their next `lensadopt.select`, and
-    // `lensadopt.regenerate_and_adopt` selects it in its own act (never under the pack's own Grant: the Gate
-    // judged that verb for its caller).
+    // CHOICE[adopt-key]: off by default, a regenerated version is offered and a call of its own selects it; on,
+    // `lensadopt.regenerate_and_adopt` selects a layout-only one in its own act (never under the pack's own Grant:
+    // the Gate judged that verb for its caller), and the proposer's own layout-only version passes at their next
+    // `lensadopt.select` even where `lensadopt.select_own_proposal` is off.
     let adopt = KeyDecl::new(keys::ADOPT_LAYOUT_ONLY, off(), off(), CompareRule::NotComparable);
-    let own = KeyDecl::new(keys::SELECT_OWN_PROPOSAL, off(), off(), CompareRule::NotComparable);
+    // On by default (the design ruling of 23 Dec 2026): who proposed a version selects it too, when they hold
+    // `lensadopt.select`. Off, someone else than the proposer selects it; a row that cannot be read reads as off.
+    let own = KeyDecl::new(
+        keys::SELECT_OWN_PROPOSAL,
+        Value::Bool(true),
+        off(),
+        CompareRule::NotComparable,
+    );
     let intent_max = KeyDecl::new(keys::INTENT_TEXT_MAX, Value::Int(INTENT_TEXT_MAX), Value::Int(INTENT_TEXT_MAX), CompareRule::SmallerIsStricter);
     vec![adopt, own, intent_max]
 }
