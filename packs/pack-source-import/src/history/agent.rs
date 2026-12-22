@@ -524,7 +524,9 @@ fn named(id: Option<Value>) -> Value {
 }
 
 /// The parts of a message's `content`, which stands at `path` in the line `raw`: a text, or blocks
-/// of the Messages and Responses wires. `unflagged` is what a return that carries no error flag is.
+/// of the Messages and Responses wires. `unflagged` is what a client's `tool_result` without an
+/// error flag is. A server tool's result has none: it failed where its content says so, and where
+/// that does not, the log does not say.
 pub(super) fn parts(content: Value, raw: &str, path: &str, unflagged: Option<bool>) -> Vec<Value> {
     match content {
         Value::Null => Vec::new(),
@@ -568,15 +570,27 @@ fn part(block: Value, raw: &str, path: &str, unflagged: Option<bool>) -> Value {
         kind if kind.ends_with("tool_result") => {
             let mut block = plain(block, "tool_result");
             let (id, output) = (block.remove("tool_use_id"), block.remove("content"));
-            let is_error = block.remove("is_error").and_then(|flag| flag.as_bool());
-            returned(
-                id,
-                output.unwrap_or_default(),
-                is_error.or(unflagged),
-                block,
-            )
+            let output = output.unwrap_or_default();
+            let flag = block.remove("is_error").and_then(|flag| flag.as_bool());
+            let unflagged = match kind {
+                "tool_result" => unflagged,
+                _ => holds_error(&output).then_some(true),
+            };
+            returned(id, output, flag.or(unflagged), block)
         }
         _ => other(block),
+    }
+}
+
+/// Whether what a server tool gave back is an error by its type, or a list that holds one.
+fn holds_error(output: &Value) -> bool {
+    let is_error = |block: &Value| {
+        let kind = block.get("type").and_then(Value::as_str);
+        kind.is_some_and(|kind| kind.ends_with("_tool_result_error"))
+    };
+    match output {
+        Value::Array(blocks) => blocks.iter().any(is_error),
+        output => is_error(output),
     }
 }
 

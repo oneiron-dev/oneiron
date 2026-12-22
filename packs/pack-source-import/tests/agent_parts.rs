@@ -90,6 +90,87 @@ fn copilot(kind: &str, id: &str, second: usize, data: Value) -> Value {
     json!({"type": kind, "id": id, "timestamp": at(second), "data": data})
 }
 
+/// A server tool's result carries no flag: its content says when it failed, and nothing says that
+/// it went well. In Claude Code's log a client's result leaves the flag out when it is no error;
+/// in Cursor's that says nothing.
+#[test]
+fn an_unflagged_result_went_well_only_in_claude_code_and_only_when_a_client_ran_the_tool() {
+    let unavailable = json!({"type": "web_search_tool_result_error", "error_code": "unavailable"});
+    let overloaded = json!({"type": "advisor_tool_result_error", "error_code": "overloaded"});
+    let found = json!([{"type": "web_search_result", "title": "Pears",
+        "url": "https://fruit.example/pears", "encrypted_content": "b3BhcXVl", "page_age": null}]);
+    let advice = json!({"type": "advisor_result", "text": "Look in b."});
+    let client = json!([{"type": "tool_result", "tool_use_id": "t-5", "content": "pears"}]);
+    let messages = read(
+        "claude-code",
+        &file("s-1"),
+        &[
+            claude_reply(
+                "a-1",
+                1,
+                json!([
+                    {"type": "web_search_tool_result", "tool_use_id": "t", "content": unavailable},
+                    {"type": "web_search_tool_result", "tool_use_id": "t-2", "content": found},
+                    {"type": "advisor_tool_result", "tool_use_id": "t-3", "content": [overloaded]},
+                    {"type": "advisor_tool_result", "tool_use_id": "t-4", "content": advice}
+                ]),
+            ),
+            claude_user("u-1", 2, client.clone()),
+        ],
+    );
+    assert_eq!(
+        column(&messages, "parts"),
+        [
+            json!([
+                {"kind": "tool_result", "type": "web_search_tool_result", "id": "t",
+                    "output": unavailable, "is_error": true},
+                {"kind": "tool_result", "type": "web_search_tool_result", "id": "t-2",
+                    "output": found, "is_error": null},
+                {"kind": "tool_result", "type": "advisor_tool_result", "id": "t-3",
+                    "output": [overloaded], "is_error": true},
+                {"kind": "tool_result", "type": "advisor_tool_result", "id": "t-4",
+                    "output": advice, "is_error": null}
+            ]),
+            json!([{"kind": "tool_result", "id": "t-5", "output": "pears", "is_error": false}]),
+        ]
+    );
+    let row = json!({"role": "user", "message": {"content": client}});
+    assert_eq!(
+        column(&read("cursor", &file("c-1"), &[row]), "parts"),
+        [json!([{"kind": "tool_result", "id": "t-5", "output": "pears", "is_error": null}])]
+    );
+}
+
+proptest! {
+    /// The same of every server tool, whatever its name: a flag it states stands, and without one
+    /// its result is an error or unknown.
+    #[test]
+    fn any_server_result_is_a_success_only_where_its_flag_says_so(
+        tool in "[a-z]{1,9}(_[a-z]{1,9}){0,2}",
+        failed in any::<bool>(),
+        listed in any::<bool>(),
+        flag in any::<Option<bool>>(),
+    ) {
+        let kind = format!("{tool}_tool_result");
+        let end = if failed { format!("{kind}_error") } else { format!("{tool}_result") };
+        let mut content = json!({"type": end, "error_code": "unavailable"});
+        if listed {
+            content = json!([{"type": "text", "text": "pears"}, content]);
+        }
+        let mut block = json!({"type": kind, "tool_use_id": "t-1", "content": content});
+        if let Some(flag) = flag {
+            block["is_error"] = json!(flag);
+        }
+        let messages = read("claude-code", &file("s-1"), &[claude_reply("a-1", 1, json!([block]))]);
+        let is_error = flag.or(failed.then_some(true));
+        prop_assert_eq!(
+            &messages[0]["parts"],
+            &json!([{"kind": "tool_result", "type": kind, "id": "t-1", "output": content,
+                "is_error": is_error}])
+        );
+    }
+}
+
 /// A prompt typed while the agent was busy is said once, whichever of its rows the log has yet.
 #[test]
 fn a_queued_prompt_is_one_message_with_the_ids_of_all_its_rows() {

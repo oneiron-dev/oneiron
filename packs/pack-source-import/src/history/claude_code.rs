@@ -648,7 +648,7 @@ fn unsaid(
             let role = agent::taken(&mut said, "role").unwrap_or(kind);
             let content = said.remove("content").unwrap_or_default();
             agent::put_back(&mut fields, "message", said);
-            // The Messages wire leaves the flag out of a result that is no error.
+            // The Messages wire leaves the flag out of a client tool's result that is no error.
             (role, agent::parts(content, row.raw, "/message/content", Some(false)))
         }
         "attachment" => attached(&mut fields, row.raw),
