@@ -1,6 +1,6 @@
 //! A plain read of any host under a floor (need G26 of the web pack): a `GET` with no kept login,
-//! no header of its own and no body, to a host no row of its pack's table names. It leaves under
-//! the one row that names none, [`RequestShape::a_plain_read_of_any_host_under`], which names a
+//! no header of its own and no body. A declared plain-read operation stays one even at the URL
+//! of a provider's paid GET. It leaves under [`RequestShape::a_plain_read_of_any_host_under`], which names a
 //! Setting of the pack's own that holds the floor: the destinations no such read reaches.
 //!
 //! The floor is judged twice for each request, and nobody is connected to before the second time:
@@ -20,8 +20,9 @@ use super::words::{DESTINATION_REFUSED, READ_NOT_A_READ};
 use crate::Gate;
 use crate::tables::{requests_for_broker, value_at_vault};
 use core_base::register::{Name, Refusal};
-use core_decls::secret::RequestShape;
+use core_decls::secret::{RequestClass, RequestShape};
 use core_decls::setting::Value;
+use core_pack_api::PortCall;
 use core_secret::broker::{Classified, OutsideRequest, classify_for, plain_path};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -219,13 +220,13 @@ impl PlainRead {
     }
 }
 
-/// At the read door: `request` as a plain read of any host, when the pack that owns `verb` declares
-/// that row and no row of its table that names a host covers the request. `None`: the rows that
-/// name a host say what the request is ([`broker::sorted_at_the_read_door`]).
+/// At the read door: a plain read under the sending pack's any-host row. Named rows take
+/// precedence unless the operation is declared plain-only and matches a paid GET. `None`:
+/// the broker must sort this request ([`broker::sorted_at_the_read_door`]).
 pub(super) fn at_the_door(
     gate: &Gate,
     verb: &Name,
-    in_the_clear: bool,
+    call: &PortCall,
     request: &[u8],
 ) -> Result<Option<PlainRead>, Refusal> {
     let Some(pack) = gate.tables.verbs.owner_of(verb) else {
@@ -236,21 +237,38 @@ pub(super) fn at_the_door(
         .flat_map(|table| &table.shapes);
     let mut floors = rows.filter_map(RequestShape::floor_of_any_host);
     let key = floors.find_map(|key| broker::own_key(pack, key));
+    let plain_only = gate.compiled.iter().any(|d| {
+        d.name == *pack
+            && d.plain_reads
+                .iter()
+                .any(|(port, op)| *port == call.port && *op == call.operation)
+    });
+    let not_a_read = |why: &str| Err(Refusal::new(READ_NOT_A_READ, format!("{verb}: {why}")));
     let (Some(key), Some(frame)) = (key, RequestFrame::read(request)) else {
+        if plain_only {
+            return not_a_read("a plain read needs a floor and a request frame");
+        }
         return Ok(None);
     };
     let view = gate.store.snapshot();
     let named = broker::table_of_pack(&gate.tables, &view, Some(pack));
     let asked = broker::asked_of(&frame);
     let login = frame.login.as_ref().map(|login| &login.destination);
-    if classify_for(&named, &asked, login) != Classified::Unlisted {
+    let covered = |class| match class {
+        Classified::Unlisted => false,
+        Classified::Listed(RequestClass::Pay) if plain_only => false,
+        Classified::Listed(_) => true,
+    };
+    if covered(classify_for(&named, &asked, login)) {
+        if plain_only {
+            return not_a_read("a named row covers this request, not a plain read");
+        }
         return Ok(None);
     }
-    let not_a_read = |why: &str| Err(Refusal::new(READ_NOT_A_READ, format!("{verb}: {why}")));
     let bare = frame.headers.is_empty() && frame.body.is_empty() && frame.look_up.is_none();
     if frame.method != "GET" || frame.login.is_some() || !bare {
         return not_a_read(
-            "no row of the pack's table covers the request, and its row of any host covers a GET \
+            "the row of any host covers a GET \
              alone, with no kept login, no header of its own, no body and no look-up",
         );
     }
@@ -258,8 +276,7 @@ pub(super) fn at_the_door(
         let why = "the destination is no host's name and no address: no floor can judge it";
         return Err(Refusal::new(DESTINATION_REFUSED, why));
     };
-    // A row that names a host is never read past by another spelling: at its host the path is one
-    // the rows can sort, and none of them covers it.
+    // Apply the same rule to the canonical host so another spelling cannot evade a named row.
     let asked = OutsideRequest {
         host: host.clone(),
         ..asked
@@ -268,8 +285,8 @@ pub(super) fn at_the_door(
         .shapes
         .iter()
         .any(|row| row.host.eq_ignore_ascii_case(&host));
-    let covered = classify_for(&named, &asked, None) != Classified::Unlisted;
-    if at_a_named_host && (covered || !plain_path(&asked.path)) {
+    if at_a_named_host && (covered(classify_for(&named, &asked, None)) || !plain_path(&asked.path))
+    {
         return not_a_read(
             "a row of the pack's table names the host, and sorts no such read there",
         );
@@ -278,7 +295,7 @@ pub(super) fn at_the_door(
     let read = PlainRead {
         host,
         port,
-        in_the_clear,
+        in_the_clear: call.in_the_clear,
         floor: Floor::read(&key, &value)?,
     };
     match read.floor.holds(&read.host) {

@@ -37,6 +37,7 @@ pub fn declaration() -> Declaration {
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.requests = RequestTable { shapes: requests() };
+    d.plain_reads = vec![(ports::EXIT, ports::EXIT_PAGE)];
     d
 }
 

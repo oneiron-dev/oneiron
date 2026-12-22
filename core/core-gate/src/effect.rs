@@ -179,8 +179,8 @@ pub trait OutsidePort {
         let why = "this port starts no named send";
         Err(Refusal::new(crate::words::NOT_AVAILABLE_HERE, why))
     }
-    /// Need G26: sends ONE plain read of any host ([`PlainRead`]), whose host no row of its pack's
-    /// table names: `request` is its [`WireRequest`], with no login placed. The port sends it to
+    /// Need G26: sends ONE plain read of any host ([`PlainRead`]), even at a provider's URL
+    /// for a declared plain read. `request` is its [`WireRequest`], with no login placed. The port sends it to
     /// [`PlainRead::host`] and nowhere else, follows no redirect, and asks
     /// [`PlainRead::outside_the_floor`] of the addresses that host leads to before it connects to
     /// one. `Err`: the refusal, and nothing left. The default is CLOSED: a port that does not fill

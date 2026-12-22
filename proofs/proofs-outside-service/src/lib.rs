@@ -183,7 +183,13 @@ pub struct Service {
 impl Service {
     /// Starts the service on a loopback port the system picks. It answers in the clear.
     pub fn start(routes: Vec<Route>) -> Service {
-        Service::listen(routes, None)
+        Service::start_on(Ipv4Addr::LOCALHOST, routes)
+    }
+
+    /// Listens on a particular loopback address so two services can be distinguished by IP alone.
+    pub fn start_on(loopback: Ipv4Addr, routes: Vec<Route>) -> Service {
+        assert!(loopback.is_loopback());
+        Service::listen(loopback, routes, None)
     }
 
     /// Starts the service on a loopback port the system picks. It answers over TLS alone and shows `shows`.
@@ -192,11 +198,11 @@ impl Service {
         let builder = ServerConfig::builder_with_provider(provider).with_safe_default_protocol_versions().expect("the provider's protocol versions");
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(shows.key));
         let settings = builder.with_no_client_auth().with_single_cert(vec![CertificateDer::from(shows.certificate)], key).expect("the certificate and its key");
-        Service::listen(routes, Some(Arc::new(settings)))
+        Service::listen(Ipv4Addr::LOCALHOST, routes, Some(Arc::new(settings)))
     }
 
-    fn listen(routes: Vec<Route>, tls: Option<Arc<ServerConfig>>) -> Service {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a loopback port");
+    fn listen(loopback: Ipv4Addr, routes: Vec<Route>, tls: Option<Arc<ServerConfig>>) -> Service {
+        let listener = TcpListener::bind((loopback, 0)).expect("a loopback port");
         let address = listener.local_addr().expect("the port the system picked");
         let shared = Arc::new(Shared { seen: Mutex::new(Vec::new()), mode: Mutex::new((Mode::Answer, None)), closed: AtomicBool::new(false), without_a_session: Mutex::new(Vec::new()), taken: Mutex::new(None) });
         let (theirs, over_tls) = (shared.clone(), tls.is_some());

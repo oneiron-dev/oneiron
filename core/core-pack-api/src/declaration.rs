@@ -893,6 +893,10 @@ pub struct Declaration {
     /// Omit an empty list so older declarations keep their exact bytes and pin.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub runs_caller_program: Vec<Name>,
+    /// Read-outside operations (port, operation) that send only bare GETs under this pack's
+    /// any-host floor, even when a provider's paid GET has the same destination and path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub plain_reads: Vec<(Name, Name)>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -963,6 +967,7 @@ impl Declaration {
             carries: Vec::new(),
             direct_only: Vec::new(),
             runs_caller_program: Vec::new(),
+            plain_reads: Vec::new(),
         }
     }
 
@@ -999,6 +1004,7 @@ impl Declaration {
         d.carries.sort_by(|a, b| a.entry.cmp(&b.entry));
         d.direct_only.sort();
         d.runs_caller_program.sort();
+        d.plain_reads.sort();
         d.keys.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.keys {
             k.places.sort();

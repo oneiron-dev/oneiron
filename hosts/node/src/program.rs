@@ -537,7 +537,7 @@ impl Program {
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
         for (name, reached) in &network.leads_to {
             match reached.address {
-                Address::Fixed(address) | Address::StandIn(address) => {
+                Address::Fixed(address) => {
                     println!("reaches {name} at {address}, in the clear")
                 }
                 Address::ResolvedAtPort(port) => {

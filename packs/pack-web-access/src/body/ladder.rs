@@ -183,8 +183,37 @@ pub fn hop_request(target: &Url) -> RequestFrame {
         (Some(host), None) => host.to_string(),
         (None, _) => String::new(),
     };
-    let query = target.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
-    RequestFrame { host, method: "GET".into(), path: target.path().into(), query, ..RequestFrame::default() }
+    // Use pairs only when the host's key=value encoding reproduces the exact query. Otherwise
+    // keep it on the request path, where the Gate still checks it for a kept login. In particular
+    // a flag and an empty value are different, and neither escapes nor '+' should be rewritten.
+    let unreserved = |s: &str| {
+        s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    };
+    let pair = |field: &str| {
+        let (key, value) = field.split_once('=')?;
+        (unreserved(key) && unreserved(value)).then(|| (key.to_owned(), value.to_owned()))
+    };
+    let mut path = target.path().to_owned();
+    let query = match target.query() {
+        None => Vec::new(),
+        Some(raw) => raw
+            .split('&')
+            .map(pair)
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_else(|| {
+                path.push('?');
+                path.push_str(raw);
+                Vec::new()
+            }),
+    };
+    RequestFrame {
+        host,
+        method: "GET".into(),
+        path,
+        query,
+        ..RequestFrame::default()
+    }
 }
 
 /// The call of one hop: over TLS, and in the clear for an address that says `http` alone.

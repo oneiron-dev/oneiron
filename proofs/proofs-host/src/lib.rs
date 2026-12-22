@@ -37,7 +37,7 @@ mod vault;
 pub use core_grant::setting_key_power;
 pub use core_line::{LineId, Unit, UnitClass};
 pub use core_setting::SettingPlace;
-pub use host_node::outside::{Network, Reached, Resolver};
+pub use host_node::outside::{Address, HttpPort, Network, Reached, Resolver};
 pub use host_node::{Host, Opening};
 pub use people::{LetIn, host_account};
 pub use proofs_harness::recording::holds;

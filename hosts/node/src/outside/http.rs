@@ -102,11 +102,6 @@ pub enum Address {
     /// [`Reached::leaves_in_the_clear_beyond_this_machine`], and in no other way. The far side's certificate is
     /// checked against the NAME, as for a fixed address, never against an address the name resolved to.
     ResolvedAtPort(u16),
-    /// One socket address the opener puts in the place of a far side's own: a test's stand-in service, which listens
-    /// on this machine's loopback. As [`Address::Fixed`] in everything but one: a plain read of any host is judged by
-    /// the name alone, since the address says nothing of where that name leads. No command line makes such a row
-    /// ([`crate::program::network_of`]).
-    StandIn(SocketAddr),
 }
 
 impl From<SocketAddr> for Address {
@@ -361,7 +356,7 @@ impl HttpPort {
     fn reached(&self, destination: &str) -> Result<&Reached, String> {
         let reached = self.network.leads_to.get(destination).ok_or_else(|| format!("this host is handed no address for the destination {destination:?}"))?;
         let on_this_machine = match reached.address {
-            Address::Fixed(address) | Address::StandIn(address) => address.ip().is_loopback(),
+            Address::Fixed(address) => address.ip().is_loopback(),
             Address::ResolvedAtPort(_) => false,
         };
         if reached.over_tls || on_this_machine || reached.leaves_in_the_clear_beyond_this_machine {
@@ -434,12 +429,11 @@ impl HttpPort {
         // A session that cannot be made connects nowhere.
         let session = if reached.over_tls { Some(self.session(destination).map_err(before)?) } else { None };
         let addresses = match reached.address {
-            Address::Fixed(address) | Address::StandIn(address) => vec![address],
+            Address::Fixed(address) => vec![address],
             Address::ResolvedAtPort(port) => self.network.resolver.addresses(destination, port),
         };
         // The one place that knows where a plain read would connect to, before it connects.
-        let judged = read.filter(|_| !matches!(reached.address, Address::StandIn(_)));
-        let addresses = match judged {
+        let addresses = match read {
             Some(read) => read.outside_the_floor(addresses).map_err(Lost::InTheFloor)?,
             None => addresses,
         };

@@ -47,6 +47,9 @@ pub struct Build {
     /// Where each destination's name leads; one request may take 10 s and one answer 1 MiB unless a test says
     /// otherwise.
     pub network: Network,
+    /// Outside ports supplied at open, in place of the host's default for those names.
+    pub outside:
+        std::collections::BTreeMap<Name, Arc<dyn core_gate::effect::OutsidePort + Send + Sync>>,
     /// The interpreters of the base host's in-program runner (need G23), each under the name of its fence. Empty:
     /// the host hands the vault no runner, and every call of the runner port is refused.
     pub fences: Vec<(Name, Arc<dyn InProgramFence>)>,
@@ -57,8 +60,19 @@ pub struct Build {
 
 impl Default for Build {
     fn default() -> Build {
-        let network = Network { deadline: Duration::from_secs(10), largest_answer: 1 << 20, ..Network::reaching_nothing() };
-        Build { compiled: Vec::new(), bodies: Vec::new(), fences: Vec::new(), network, line_raise_allowed: false }
+        let network = Network {
+            deadline: Duration::from_secs(10),
+            largest_answer: 1 << 20,
+            ..Network::reaching_nothing()
+        };
+        Build {
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            fences: Vec::new(),
+            network,
+            outside: Default::default(),
+            line_raise_allowed: false,
+        }
     }
 }
 
@@ -94,11 +108,10 @@ impl Build {
     }
 
     /// The same build on a network that leads the destination `name` to the stand-in service on this machine's
-    /// loopback. The host's table names no look-up path: a pack shapes its own look-up. The service stands in the
-    /// place of the far side `name` has ([`Address::StandIn`]), so a floor that holds this machine's loopback does
-    /// not hold it for a plain read of any host.
+    /// loopback. The host's table names no look-up path: a pack shapes its own look-up. A plain read
+    /// reaches this socket only when the Owner's floor permits its address.
     pub fn reaching(mut self, name: &str, service: &Service) -> Build {
-        let address = Address::StandIn(service.address());
+        let address = Address::Fixed(service.address());
         let row = Reached {
             address,
             look_up: None,
@@ -113,7 +126,7 @@ impl Build {
     /// trusts `authority` beside the roots built into it. The service's certificate is still checked against
     /// that root and against `name`.
     pub fn reaching_over_tls(mut self, name: &str, service: &Service, authority: &Authority) -> Build {
-        let address = Address::StandIn(service.address());
+        let address = Address::Fixed(service.address());
         let row = Reached {
             address,
             look_up: None,
@@ -178,13 +191,21 @@ impl Vault {
     /// Closes the vault if it is open and opens its folders again with the build as it stands.
     pub fn reopen(&mut self) {
         self.close();
-        let Build { compiled, bodies, network, fences, line_raise_allowed } = self.build.clone();
+        let Build {
+            compiled,
+            bodies,
+            network,
+            outside,
+            fences,
+            line_raise_allowed,
+        } = self.build.clone();
         let start = match (self.joining, self.hosted) {
             (true, _) => core_gate::open::Start::Joining,
             (false, true) => core_gate::open::Start::HostedFor { account: Id::of(Purpose::new("proofs.host_sign_up"), &[b"the Owner's account"]) },
             (false, false) => core_gate::open::Start::OwnersKey,
         };
         let mut opening = Opening { compiled, bodies, network, start, line_raise_allowed, path: self.path.clone(), ..self.machine.opening() };
+        opening.ports.outside.extend(outside);
         if !fences.is_empty() {
             let runner = Runner::new(fences).unwrap_or_else(|refusal| panic!("the runner takes the interpreters: {refusal}"));
             let budget = RunnerBudget { fuel: 100_000, step: Duration::from_secs(10), setting: Name::new("proofs.runner_step_budget") };

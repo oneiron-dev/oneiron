@@ -5,8 +5,8 @@
 //! A PAID read (need WEB-N2: its pack's table sorts the request as `Pay`) goes the same way and leaves ONCE for its
 //! act: that same commit writes the act's one row of it, and the act run again is handed its first answer (`paid`).
 //!
-//! A read to a host no row of its pack's table names leaves under the pack's row of any host, when it declares one,
-//! and under that row's floor (G26, [`plain_read`]).
+//! A plain read leaves under the pack's row of any host and its floor (G26, [`plain_read`]). An
+//! operation declared in `plain_reads` stays under that floor even at the URL of a paid GET.
 
 use super::broker::{self, Leaving};
 use super::paid::{self, PaidRead};
@@ -71,8 +71,8 @@ pub(crate) fn read_outside_of_act(
     // The Grants the act runs under still stand, asked again at this door, also for a read that is repeated: a
     // Grant taken back since the judgement (by a call this body made itself) ends the running act before it reads.
     commit::power_still_stands(&gate.folded, &header.under)?;
-    let plain = plain_read::at_the_door(gate, &header.verb, call.in_the_clear, request)?;
-    // A plain read of any host is no paid one: the rows that name a host sort a request first.
+    let plain = plain_read::at_the_door(gate, &header.verb, call, request)?;
+    // A plain read never becomes a paid one, even at the same URL.
     let is_paid = plain.is_none() && broker::sorted_at_the_read_door(gate, &header.verb, request)?;
     let digest = super::rows::request_digest(&call.port, request);
     let mut left = ReadLeft {
