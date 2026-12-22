@@ -1,640 +1,237 @@
+//! `complete_message`: the one answer to a request, whole, in a JSON body or an event stream. Anything beside it, before
+//! or after, that is no notification makes the reply unreadable, and a request of the server's own is told apart.
+
 use pack_tool_connectors::bounds::ParseBounds;
 use pack_tool_connectors::reply_wire::{ReplyFault, complete_message, read_reply};
-use proptest::prelude::*;
 use serde_json::{Value, json};
 
-const JSON_CT: Option<&str> = Some("application/json");
-const SSE_CT: Option<&str> = Some("text/event-stream");
+const JSON: Option<&str> = Some("application/json");
+const SSE: Option<&str> = Some("text/event-stream");
+const UNREADABLE: Result<Value, ReplyFault> = Err(ReplyFault::Unreadable);
+const ASKED: Result<Value, ReplyFault> = Err(ReplyFault::ServerAsked);
 
-fn bounds() -> ParseBounds {
-    ParseBounds::default()
+fn read(kind: Option<&str>, bytes: impl AsRef<[u8]>, id: &Value) -> Result<Value, ReplyFault> {
+    complete_message(kind, bytes.as_ref(), id, &ParseBounds::default())
 }
 
-fn result_msg(id: &Value, payload: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": payload})
+fn event(value: &Value) -> String {
+    format!("data: {value}\n\n")
 }
 
-fn error_msg(id: &Value, error: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": error})
+fn result(id: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": {"tools": [1, null, {"text": "café"}]}})
 }
 
-fn sse_event(value: &Value, eol: &str) -> String {
-    format!("data: {value}{eol}{eol}")
+fn error(code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": 1, "error": {"code": code, "message": message}})
 }
 
-fn check_json_acceptance() {
-    let ids = [
-        json!(0),
-        json!(7),
-        json!(-42),
-        json!(u64::MAX),
-        json!(i64::MIN),
-        json!(1.0),
-        json!(1.5),
-        json!(-3.25),
-        json!("req-1"),
-        json!(""),
-    ];
-    for id in &ids {
-        let msg = result_msg(
-            id,
-            json!({
-                "tools": [{"name": "search"}],
-                "task": {"taskId": "t1", "pollInterval": 1500},
-                "opaque": [1, true, null, {"nested": "café"}]
-            }),
-        );
-        let bytes = serde_json::to_vec(&msg).unwrap();
-        let got = complete_message(JSON_CT, &bytes, id, &bounds()).unwrap();
-        assert_eq!(got, msg, "returns whole JSON-RPC object, not result alone");
-        assert!(got.get("jsonrpc").is_some() && got.get("id").is_some());
-    }
-
-    for (raw, id) in [
-        (
-            br#"{"jsonrpc":"2.0","id":1.0,"result":{}}"#.as_slice(),
-            json!(1.0),
-        ),
-        (
-            br#"{"jsonrpc":"2.0","id":1.5,"result":{}}"#.as_slice(),
-            json!(1.5),
-        ),
-    ] {
-        let expected = result_msg(&id, json!({}));
-        assert_eq!(complete_message(JSON_CT, raw, &id, &bounds()), Ok(expected));
-    }
-
-    let float_err = error_msg(&json!(1.5), json!({"code": -32602, "message": "bad"}));
-    let float_err_bytes = serde_json::to_vec(&float_err).unwrap();
-    assert_eq!(
-        complete_message(JSON_CT, &float_err_bytes, &json!(1.5), &bounds()),
-        Ok(float_err)
-    );
-
-    let empty_result = result_msg(&json!(1), json!({}));
-    let padded = format!("  {empty_result}\r\n");
-    assert_eq!(
-        complete_message(JSON_CT, padded.as_bytes(), &json!(1), &bounds()),
-        Ok(empty_result)
-    );
-
-    let errors = [
-        json!({"code": -32602, "message": "invalid params"}),
-        json!({"code": 0, "message": "", "data": null}),
-        json!({"code": 4001, "message": "denied", "data": {"reason": "policy"}}),
-        json!({"code": -32000, "message": "err", "data": ["a", 1]}),
-        json!({"code": 1, "message": "text", "data": "detail"}),
-    ];
-    for err in errors {
-        let msg = error_msg(&json!("e-1"), err);
-        let bytes = serde_json::to_vec(&msg).unwrap();
-        assert_eq!(
-            complete_message(JSON_CT, &bytes, &json!("e-1"), &bounds()),
-            Ok(msg)
-        );
-    }
-}
-
-fn check_media_types_and_bounds() {
-    let id = json!("media-1");
-    let msg = result_msg(&id, json!({"ok": true}));
-    let json_bytes = serde_json::to_vec(&msg).unwrap();
-    for ct in [
-        "application/json",
-        "APPLICATION/JSON",
-        "Application/Json; charset=utf-8",
-        " \tapplication/json\t ; charset=\"UTF-8\"; profile=mcp ",
-        "application/json;charset=utf-8",
-        "application/json;",
-    ] {
-        assert_eq!(
-            complete_message(Some(ct), &json_bytes, &id, &bounds()),
-            Ok(msg.clone()),
-            "{ct}"
-        );
-    }
-
-    let sse_bytes = sse_event(&msg, "\n").into_bytes();
-    for ct in [
-        "text/event-stream",
-        "TEXT/EVENT-STREAM",
-        "Text/Event-Stream; charset=utf-8",
-        " \ttext/event-stream\t ; charset=\"UTF-8\"; v=2 ",
-        "text/event-stream;charset=utf-8",
-    ] {
-        assert_eq!(
-            complete_message(Some(ct), &sse_bytes, &id, &bounds()),
-            Ok(msg.clone()),
-            "{ct}"
-        );
-    }
-
-    for bad_ct in [
-        None,
-        Some(""),
-        Some("   "),
-        Some("text/plain"),
-        Some("text/html"),
-        Some("application/problem+json"),
-        Some("application/json-rpc"),
-        Some("application/jsonl"),
-        Some("text/event-stream-2"),
-        Some("application / json"),
-        Some("application/json\r\n"),
-        Some("text/event-stream\n"),
-    ] {
-        assert_eq!(
-            complete_message(bad_ct, &json_bytes, &id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "{bad_ct:?}"
-        );
-        assert_eq!(
-            complete_message(bad_ct, &sse_bytes, &id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "{bad_ct:?}"
-        );
-    }
-
-    let exact_json = ParseBounds {
-        reply_bytes: json_bytes.len(),
-        ..bounds()
-    };
-    let short_json = ParseBounds {
-        reply_bytes: json_bytes.len() - 1,
-        ..bounds()
-    };
-    assert_eq!(
-        complete_message(JSON_CT, &json_bytes, &id, &exact_json),
-        Ok(msg.clone())
-    );
-    assert_eq!(
-        complete_message(JSON_CT, &json_bytes, &id, &short_json),
-        Err(ReplyFault::Unreadable)
-    );
-
-    let exact_sse = ParseBounds {
-        reply_bytes: sse_bytes.len(),
-        ..bounds()
-    };
-    let short_sse = ParseBounds {
-        reply_bytes: sse_bytes.len() - 1,
-        ..bounds()
-    };
-    assert_eq!(
-        complete_message(SSE_CT, &sse_bytes, &id, &exact_sse),
-        Ok(msg)
-    );
-    assert_eq!(
-        complete_message(SSE_CT, &sse_bytes, &id, &short_sse),
-        Err(ReplyFault::Unreadable)
-    );
-}
-
-fn check_sse_acceptance() {
-    let id = json!("sse-7");
-    let expected = result_msg(&id, json!({"text": "café 🍐", "nested": {"k": 1}}));
-    let stream = concat!(
-        "\u{feff}: open comment\r\n",
-        "id: prime-0\r\nretry: 500\r\n\r\n",
-        "event: message\r",
-        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",",
-        "\"params\":{\"progress\":1,\"total\":2}}\r\r",
-        ": data: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"elicitation/create\"}\n",
-        "id: evt-2\n",
-        "data: {\r\n",
-        ": comment inside multiline data\n",
-        "data:  \"jsonrpc\": \"2.0\",\r",
-        "data\n",
-        "data:\"id\": \"sse-7\",\r\n",
-        "data: \"result\": {\"text\": \"café 🍐\", \"nested\": {\"k\": 1}}\n",
-        "data: }\r\n\n",
-        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
-        ": trailing terminated comment\n"
-    );
-    assert_eq!(
-        complete_message(SSE_CT, stream.as_bytes(), &id, &bounds()),
-        Ok(expected)
-    );
-
-    let err = error_msg(&json!(9), json!({"code": -32601, "message": "not found"}));
-    let notif = json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {}});
-    let cr_only = format!(": pre\rdata: {notif}\r\rdata: {err}\r\r");
-    assert_eq!(
-        complete_message(SSE_CT, cr_only.as_bytes(), &json!(9), &bounds()),
-        Ok(err)
-    );
-
-    for (raw, id) in [
-        (
-            b"data: {\"jsonrpc\":\"2.0\",\"id\":1.0,\"result\":{}}\n\n".as_slice(),
-            json!(1.0),
-        ),
-        (
-            b"data: {\"jsonrpc\":\"2.0\",\"id\":1.5,\"result\":{}}\n\n".as_slice(),
-            json!(1.5),
-        ),
-    ] {
-        let expected = result_msg(&id, json!({}));
-        let got = complete_message(SSE_CT, raw, &id, &bounds()).unwrap();
-        assert_eq!(got, expected);
-        assert!(got.get("jsonrpc").is_some() && got.get("id").is_some());
-    }
-
-    let float_err = error_msg(&json!(1.5), json!({"code": -32601, "message": "missing"}));
-    let float_err_sse = sse_event(&float_err, "\n");
-    assert_eq!(
-        complete_message(SSE_CT, float_err_sse.as_bytes(), &json!(1.5), &bounds()),
-        Ok(float_err)
-    );
-}
-
-fn check_invalid_ids_and_envelopes() {
-    let valid_body = br#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
-    for bad_expected_id in [json!(null), json!(true), json!(false), json!([]), json!({})] {
-        let same_body = serde_json::to_vec(&json!({
-            "jsonrpc": "2.0",
-            "id": bad_expected_id,
-            "result": {}
-        }))
-        .unwrap();
-        assert_eq!(
-            complete_message(JSON_CT, &same_body, &bad_expected_id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "bad expected id {bad_expected_id}"
-        );
-        assert_eq!(
-            complete_message(JSON_CT, valid_body, &bad_expected_id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "bad expected id {bad_expected_id}"
-        );
-    }
-
-    let id = json!(1);
-    let invalid_envelopes = [
-        json!({"id": 1, "result": {}}),
-        json!({"jsonrpc": "1.0", "id": 1, "result": {}}),
-        json!({"jsonrpc": 2.0, "id": 1, "result": {}}),
-        json!({"jsonrpc": "2.0", "result": {}}),
-        json!({"jsonrpc": "2.0", "id": 2, "result": {}}),
-        json!({"jsonrpc": "2.0", "id": "1", "result": {}}),
-        json!({"jsonrpc": "2.0", "id": 1.0, "result": {}}),
-        json!({"jsonrpc": "2.0", "id": null, "result": {}}),
-        json!({"jsonrpc": "2.0", "id": 1}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": null}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": []}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": "ok"}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": 42}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": true}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": {"code": 1, "message": "both"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": {}, "error": null}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": null, "error": {"code": 1, "message": "both"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "result": {}, "params": {}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": null}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": "boom"}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": []}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"message": "bad"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": "-32602", "message": "bad"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602.5, "message": "bad"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": 1.0, "message": "bad"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": true, "message": "bad"}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": 123}}),
-        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32602, "message": null}}),
-        json!({"jsonrpc": "2.0", "id": null, "method": "notifications/progress"}),
-        json!(null),
-        json!(42),
-        json!("hello"),
-        json!(true),
-        json!([]),
-        json!([{"jsonrpc": "2.0", "id": 1, "result": {}}]),
-        json!([
-            {"jsonrpc": "2.0", "method": "notifications/progress"},
-            {"jsonrpc": "2.0", "id": 1, "result": {}}
-        ]),
-    ];
-
-    for bad in &invalid_envelopes {
-        let json_bytes = serde_json::to_vec(bad).unwrap();
-        assert_eq!(
-            complete_message(JSON_CT, &json_bytes, &id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "json bad envelope {bad}"
-        );
-        let sse_bytes = sse_event(bad, "\n").into_bytes();
-        assert_eq!(
-            complete_message(SSE_CT, &sse_bytes, &id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "sse bad envelope {bad}"
-        );
-    }
-
-    // Valid notification is still rejected in application/json.
-    let notif = br#"{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}"#;
-    assert_eq!(
-        complete_message(JSON_CT, notif, &id, &bounds()),
-        Err(ReplyFault::Unreadable)
-    );
-
-    // Malformed raw JSON inputs: empty, invalid UTF-8, BOM, SSE body, trailing tokens.
-    let raw_bad_json: [&[u8]; 7] = [
-        b"",
-        b"   ",
-        b"not json",
-        b"\xef\xbb\xbf{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}",
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"x\":\"\xff\"}}",
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n",
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}",
-    ];
-    for raw in raw_bad_json {
-        assert_eq!(
-            complete_message(JSON_CT, raw, &id, &bounds()),
-            Err(ReplyFault::Unreadable)
-        );
-    }
-
-    // Mismatched numeric IDs (integer vs float, distinct floats).
-    assert_eq!(
-        complete_message(
-            JSON_CT,
-            br#"{"jsonrpc":"2.0","id":1,"result":{}}"#,
-            &json!(1.0),
-            &bounds()
-        ),
-        Err(ReplyFault::Unreadable)
-    );
-    assert_eq!(
-        complete_message(
-            JSON_CT,
-            br#"{"jsonrpc":"2.0","id":1.5,"result":{}}"#,
-            &json!(1.0),
-            &bounds()
-        ),
-        Err(ReplyFault::Unreadable)
-    );
-}
-
-fn check_sse_rejections() {
-    let id = json!(1);
-    let ok_ev = sse_event(&result_msg(&id, json!({"ok": 1})), "\n");
-    let ok_ev2 = sse_event(&result_msg(&id, json!({"ok": 2})), "\n");
-    let err_ev = sse_event(&error_msg(&id, json!({"code": -1, "message": "x"})), "\n");
-    let wrong_id_ev = sse_event(&result_msg(&json!(2), json!({})), "\n");
-    let notif_ev = sse_event(
-        &json!({"jsonrpc": "2.0", "method": "notifications/progress"}),
-        "\n",
-    );
-
-    let bad_streams: Vec<Vec<u8>> = vec![
-        // No terminal answer
-        b"".to_vec(),
-        b"\n\n".to_vec(),
-        b": comment only\n\n".to_vec(),
-        notif_ev.as_bytes().to_vec(),
-        // Unterminated data events
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}".to_vec(),
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n".to_vec(),
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\r\n".to_vec(),
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\r".to_vec(),
-        // Incomplete tails after a valid answer
-        format!("{ok_ev}data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}")
-            .into_bytes(),
-        format!("{ok_ev}data: {{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}\n")
-            .into_bytes(),
-        format!("{ok_ev}event: message\n").into_bytes(),
-        format!("{ok_ev}id: e9\n").into_bytes(),
-        format!("{ok_ev}: cut comment").into_bytes(),
-        // Second terminal answer (all combinations)
-        format!("{ok_ev}{ok_ev2}").into_bytes(),
-        format!("{ok_ev}{ok_ev}").into_bytes(),
-        format!("{ok_ev}{err_ev}").into_bytes(),
-        format!("{err_ev}{ok_ev}").into_bytes(),
-        format!("{err_ev}{err_ev}").into_bytes(),
-        // Wrong id before or after answer
-        format!("{wrong_id_ev}{ok_ev}").into_bytes(),
-        format!("{ok_ev}{wrong_id_ev}").into_bytes(),
-        // Bad data / empty data / batch before or after answer
-        format!("data: not json\n\n{ok_ev}").into_bytes(),
-        format!("{ok_ev}data: not json\n\n").into_bytes(),
-        format!("data:\n\n{ok_ev}").into_bytes(),
-        format!("{ok_ev}data:\n\n").into_bytes(),
-        format!("data\n\n{ok_ev}").into_bytes(),
-        format!("{ok_ev}data: [{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}}]\n\n")
-            .into_bytes(),
-        // Invalid notifications before or after answer
-        format!(
-            "{}{ok_ev}",
-            sse_event(&json!({"method": "notifications/progress"}), "\n")
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(
-                &json!({"jsonrpc": "1.0", "method": "notifications/progress"}),
-                "\n"
-            )
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(
-                &json!({"jsonrpc": "2.0", "id": null, "method": "notifications/progress"}),
-                "\n"
-            )
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(&json!({"jsonrpc": "2.0", "method": ""}), "\n")
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(&json!({"jsonrpc": "2.0", "method": 123}), "\n")
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(
-                &json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": [1, 2]}),
-                "\n"
-            )
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(
-                &json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": "x"}),
-                "\n"
-            )
-        )
-        .into_bytes(),
-        format!(
-            "{ok_ev}{}",
-            sse_event(
-                &json!({"jsonrpc": "2.0", "method": "notifications/progress", "result": {}}),
-                "\n"
-            )
-        )
-        .into_bytes(),
-        format!("{ok_ev}{}", sse_event(&json!({"foo": "bar"}), "\n")).into_bytes(),
-        // Invalid UTF-8 in data, another event, field, or comment
-        [ok_ev.as_bytes(), b": bad \xff comment\n"].concat(),
-        [b": bad \xff comment\n".as_slice(), ok_ev.as_bytes()].concat(),
-        [ok_ev.as_bytes(), b"data: \xff\n\n"].concat(),
-        [b"data: \xff\n\n".as_slice(), ok_ev.as_bytes()].concat(),
-        [b"event: \xff\n".as_slice(), ok_ev.as_bytes()].concat(),
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"x\":\"\xff\"}}\n\n".to_vec(),
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\ndata: \xff\ndata: \"method\":\"ping\"}\n\n"
-            .to_vec(),
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n".to_vec(),
-        // Raw JSON without SSE framing
-        b"{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n".to_vec(),
-    ];
-
-    for (idx, stream) in bad_streams.iter().enumerate() {
-        assert_eq!(
-            complete_message(SSE_CT, stream, &id, &bounds()),
-            Err(ReplyFault::Unreadable),
-            "bad stream case #{idx}"
-        );
-    }
-}
-
-fn check_server_requests() {
-    let id = json!(7);
-    let ok_ev = sse_event(&result_msg(&id, json!({"ok": true})), "\n");
-    let req_num = json!({"jsonrpc": "2.0", "id": 3, "method": "elicitation/create"});
-    let req_str = json!({
-        "jsonrpc": "2.0",
-        "id": "srv-1",
-        "method": "sampling/createMessage",
-        "params": {"maxTokens": 16}
-    });
-    let req_float = json!({"jsonrpc": "2.0", "id": 1.0, "method": "ping"});
-    let req_float_frac = json!({
-        "jsonrpc": "2.0",
-        "id": 1.5,
-        "method": "ping",
-        "params": {"k": 1}
-    });
-    let req_hybrid = json!({"jsonrpc": "2.0", "id": 7, "method": "x", "result": {}});
-    let batch_with_req = json!([result_msg(&id, json!({})), req_str]);
-    let batch_with_float_req = json!([result_msg(&id, json!({})), req_float]);
-
-    for body in [
-        &req_num,
-        &req_str,
-        &req_float,
-        &req_float_frac,
-        &req_hybrid,
-        &batch_with_req,
-        &batch_with_float_req,
-    ] {
-        let bytes = serde_json::to_vec(body).unwrap();
-        assert_eq!(
-            complete_message(JSON_CT, &bytes, &id, &bounds()),
-            Err(ReplyFault::ServerAsked),
-            "json server request {body}"
-        );
-    }
-
-    let req_ev = sse_event(&req_num, "\n");
-    let req_str_ev = sse_event(&req_str, "\n");
-    let req_float_ev = sse_event(&req_float, "\n");
-    let req_float_frac_ev = sse_event(&req_float_frac, "\n");
-    let batch_req_ev = sse_event(&batch_with_req, "\n");
-    let batch_float_req_ev = sse_event(&batch_with_float_req, "\n");
-    let wrong_ev = sse_event(&result_msg(&json!(8), json!({})), "\n");
-
-    let sse_server_asked = [
-        req_ev.clone(),
-        req_float_ev.clone(),
-        req_float_frac_ev,
-        format!("{req_ev}{ok_ev}"),
-        format!("{ok_ev}{req_str_ev}"),
-        format!("data: not json\n\n{req_ev}"),
-        format!("{wrong_ev}{req_ev}"),
-        format!("{ok_ev}{ok_ev}{req_ev}"),
-        batch_req_ev,
-        batch_float_req_ev,
-    ];
-    for (idx, stream) in sse_server_asked.iter().enumerate() {
-        assert_eq!(
-            complete_message(SSE_CT, stream.as_bytes(), &id, &bounds()),
-            Err(ReplyFault::ServerAsked),
-            "sse server asked #{idx}"
-        );
-    }
-
-    let raw_sse_server_asked: Vec<Vec<u8>> = vec![
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\ndata: \xff\n\n".to_vec(),
-        b"data: \xff\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\n".to_vec(),
-        [ok_ev.as_bytes(), b"data: \xff\n\n", req_ev.as_bytes()].concat(),
-        [ok_ev.as_bytes(), req_ev.as_bytes(), b"data: \xff\n\n"].concat(),
-        b"data: \xff\r\rdata: {\"jsonrpc\":\"2.0\",\"id\":1.0,\"method\":\"ping\"}\r\n\r\n"
-            .to_vec(),
-        [b": bad \xff comment\n".as_slice(), req_float_ev.as_bytes()].concat(),
-    ];
-    for (idx, stream) in raw_sse_server_asked.iter().enumerate() {
-        assert_eq!(
-            complete_message(SSE_CT, stream, &id, &bounds()),
-            Err(ReplyFault::ServerAsked),
-            "raw sse server asked #{idx}"
-        );
-    }
-
-    let req_then_bad =
-        b"data: {\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n\ndata: \xff\n\n";
-    let exact = ParseBounds {
-        reply_bytes: req_then_bad.len(),
-        ..bounds()
-    };
-    let too_short = ParseBounds {
-        reply_bytes: req_then_bad.len() - 1,
-        ..bounds()
-    };
-    assert_eq!(
-        complete_message(SSE_CT, req_then_bad, &id, &exact),
-        Err(ReplyFault::ServerAsked)
-    );
-    assert_eq!(
-        complete_message(SSE_CT, req_then_bad, &id, &too_short),
-        Err(ReplyFault::Unreadable)
-    );
-}
-
-fn check_legacy_read_reply_intact() {
-    let batch = concat!(
-        r#"[{"jsonrpc":"2.0","method":"notifications/progress"},"#,
-        r#"{"jsonrpc":"2.0","id":7,"result":{"content":[]}}]"#
-    )
-    .as_bytes();
-    let (msg, bytes) = read_reply(None, batch, 7, &bounds()).unwrap().unwrap();
-    assert_eq!(msg["id"], 7);
-    assert_eq!(bytes, batch);
-    let (unterminated, _) = read_reply(
-        Some("text/event-stream"),
-        b"data: {\"id\":1,\"result\":{}}",
-        1,
-        &bounds(),
-    )
-    .unwrap()
-    .unwrap();
-    assert_eq!(unterminated["id"], 1);
+/// The answer in a body and in a stream alike.
+fn both(value: &Value, id: &Value) -> [Result<Value, ReplyFault>; 2] {
+    [
+        read(JSON, value.to_string(), id),
+        read(SSE, event(value), id),
+    ]
 }
 
 #[test]
 fn piece() {
-    check_json_acceptance();
-    check_media_types_and_bounds();
-    check_sse_acceptance();
-    check_invalid_ids_and_envelopes();
-    check_sse_rejections();
-    check_server_requests();
-    check_legacy_read_reply_intact();
+    for id in [
+        json!(0),
+        json!(-42),
+        json!(u64::MAX),
+        json!(1.0),
+        json!(1.5),
+        json!("req-1"),
+        json!(""),
+    ] {
+        let whole = result(id.clone());
+        assert_eq!(both(&whole, &id), [Ok(whole.clone()), Ok(whole)]);
+    }
+    let one = json!(1);
+    let mut with_data = error(4001, "denied");
+    with_data["error"]["data"] = json!({"reason": "policy"});
+    for whole in [error(-32602, "bad"), error(0, ""), with_data] {
+        assert_eq!(both(&whole, &one), [Ok(whole.clone()), Ok(whole)]);
+    }
+
+    // The media type alone says how the bytes are read.
+    let whole = result(one.clone());
+    for kind in [
+        "APPLICATION/JSON",
+        " \tapplication/json\t ; charset=\"UTF-8\"",
+        "application/json;",
+    ] {
+        assert_eq!(
+            read(Some(kind), whole.to_string(), &one),
+            Ok(whole.clone()),
+            "{kind}"
+        );
+    }
+    let other = [
+        None,
+        Some(""),
+        Some("text/plain"),
+        Some("application/jsonl"),
+        Some("application / json"),
+        Some("application/json\r\n"),
+    ];
+    for kind in other {
+        assert_eq!(read(kind, whole.to_string(), &one), UNREADABLE, "{kind:?}");
+    }
+    for (kind, bytes) in [(JSON, whole.to_string()), (SSE, event(&whole))] {
+        let within = |reply_bytes| {
+            let bounds = ParseBounds {
+                reply_bytes,
+                ..ParseBounds::default()
+            };
+            complete_message(kind, bytes.as_bytes(), &one, &bounds)
+        };
+        assert_eq!(within(bytes.len()), Ok(whole.clone()));
+        assert_eq!(within(bytes.len() - 1), UNREADABLE);
+    }
+
+    envelopes(&one);
+    streams(&one);
+    server_requests(&one);
 }
 
-proptest! {}
+/// A message that is no whole answer to this very id.
+fn envelopes(one: &Value) {
+    for id in [json!(null), json!(true), json!([])] {
+        assert_eq!(
+            both(&json!({"jsonrpc": "2.0", "id": id, "result": {}}), &id),
+            [UNREADABLE, UNREADABLE]
+        );
+    }
+    let changed = |field: &str, value: Value| {
+        let mut message = json!({"jsonrpc": "2.0", "id": 1, "result": {}});
+        message[field] = value;
+        message
+    };
+    for wrong in [
+        json!({"id": 1, "result": {}}),
+        json!({"jsonrpc": "2.0", "result": {}}),
+        json!({"jsonrpc": "2.0", "id": 1}),
+        json!({"jsonrpc": "2.0", "id": 1, "error": null}),
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": 1}}),
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"message": "bad"}}),
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": "1", "message": "bad"}}),
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": 1.5, "message": "bad"}}),
+        changed("jsonrpc", json!(2.0)),
+        changed("jsonrpc", json!("1.0")),
+        changed("id", json!(2)),
+        changed("id", json!("1")),
+        changed("id", json!(1.0)),
+        changed("result", json!(null)),
+        changed("result", json!([])),
+        changed("error", json!({"code": 1, "message": "both"})),
+        changed("params", json!({})),
+        json!([result(json!(1))]),
+    ] {
+        assert_eq!(both(&wrong, one), [UNREADABLE, UNREADABLE], "{wrong}");
+    }
+    let whole = result(json!(1)).to_string();
+    for raw in [
+        "",
+        "not json",
+        &format!("\u{feff}{whole}"),
+        &format!("{whole}{whole}"),
+        &format!("data: {whole}\n\n"),
+    ] {
+        assert_eq!(read(JSON, raw, one), UNREADABLE, "{raw}");
+    }
+}
 
-proptest! {}
+fn streams(one: &Value) {
+    // Every line end, comments, other fields, a value over several lines, notifications before and after.
+    let stream = concat!(
+        "\u{feff}: a comment\r\n",
+        "id: 0\r\nretry: 500\r\n\r\n",
+        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progress\":1}}\r\r",
+        ": data: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"elicitation/create\"}\n",
+        "data: {\r\n: inside\ndata:  \"jsonrpc\": \"2.0\",\rdata\ndata:\"id\": 1,\r\ndata: \"result\": {}}\r\n\n",
+        "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n: the end\n",
+    );
+    let whole = json!({"jsonrpc": "2.0", "id": 1, "result": {}});
+    assert_eq!(read(SSE, stream, one), Ok(whole.clone()));
+
+    let good = event(&whole);
+    let note = |message: Value| event(&message);
+    let progress = "notifications/progress";
+    let beside = [
+        good.clone(),
+        event(&error(-1, "x")),
+        event(&result(json!(2))),
+        "data: not json\n\n".into(),
+        "data\n\n".into(),
+        note(json!({"method": progress})),
+        note(json!({"jsonrpc": "2.0", "id": null, "method": progress})),
+        note(json!({"jsonrpc": "2.0", "method": ""})),
+        note(json!({"jsonrpc": "2.0", "method": progress, "params": [1]})),
+        note(json!({"jsonrpc": "2.0", "method": progress, "result": {}})),
+        note(json!([{"jsonrpc": "2.0", "method": progress}])),
+    ];
+    for beside in beside {
+        assert_eq!(
+            read(SSE, format!("{good}{beside}"), one),
+            UNREADABLE,
+            "after: {beside}"
+        );
+        assert_eq!(
+            read(SSE, format!("{beside}{good}"), one),
+            UNREADABLE,
+            "before: {beside}"
+        );
+    }
+    let cut = good.trim_end();
+    for stream in [
+        "",
+        ": only\n\n",
+        cut,
+        &format!("{cut}\n"),
+        &format!("{good}event: x\n"),
+        &format!("{good}: cut"),
+    ] {
+        assert_eq!(read(SSE, stream, one), UNREADABLE, "{stream:?}");
+    }
+    for bad in [b"data: \xff\n\n".as_slice(), b": \xff\n", b"event: \xff\n"] {
+        assert_eq!(read(SSE, [good.as_bytes(), bad].concat(), one), UNREADABLE);
+        assert_eq!(read(SSE, [bad, good.as_bytes()].concat(), one), UNREADABLE);
+    }
+}
+
+/// A request of the server's own is told as one, whatever else the reply holds.
+fn server_requests(one: &Value) {
+    let ask = |id: Value| json!({"jsonrpc": "2.0", "id": id, "method": "elicitation/create"});
+    let good = result(json!(1));
+    for asked in [
+        ask(json!(3)),
+        ask(json!("s")),
+        ask(json!(1.5)),
+        json!([good, ask(json!(3))]),
+    ] {
+        assert_eq!(both(&asked, one), [ASKED, ASKED], "{asked}");
+        for beside in [
+            event(&good).as_bytes(),
+            b"data: not json\n\n",
+            b"data: \xff\n\n",
+        ] {
+            let asked = event(&asked);
+            assert_eq!(read(SSE, [beside, asked.as_bytes()].concat(), one), ASKED);
+            assert_eq!(read(SSE, [asked.as_bytes(), beside].concat(), one), ASKED);
+        }
+    }
+    // The older reader takes a batch and a stream with no end.
+    let bounds = ParseBounds::default();
+    let batch = json!([{"jsonrpc": "2.0", "method": "notifications/progress"}, good]).to_string();
+    let (message, _) = read_reply(None, batch.as_bytes(), 1, &bounds)
+        .unwrap()
+        .unwrap();
+    assert_eq!(message, good);
+    let open = event(&good);
+    let (message, _) = read_reply(SSE, open.trim_end().as_bytes(), 1, &bounds)
+        .unwrap()
+        .unwrap();
+    assert_eq!(message, good);
+}

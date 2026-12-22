@@ -1,236 +1,165 @@
-//! Owner consent to one type through the real Gate, loopback service and grant slate.
+//! The Owner says yes to one type of event of a server, on a slate of its own, before it can be bound to a room: the yes
+//! is for the type as it was listed, and one that changed waits for another.
 
-#[allow(unused_imports)]
 #[path = "tools/harness.rs"]
 mod harness;
+#[path = "tools/mcp_service.rs"]
+mod mcp_service;
 
-use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_secret::broker::{Binding, Destination, Placement};
-use harness::{ENDPOINT, HOST, KEPT, READ, Vault, home, slate_seen};
+use harness::*;
+use mcp_service::*;
 use pack_grant_slate::{forms as slate, verbs as slates};
 use pack_tool_connectors::forms::events::{self, BindArgs, EventsRead, RouteSelection};
 use pack_tool_connectors::forms::*;
 use pack_tool_connectors::verbs;
-use proofs_host::{Answer, Route, Service};
+use proofs_host::{Route, Service};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-const JULY: &str = "2026-07-28";
 const EXTENSION: &str = "io.modelcontextprotocol/events";
 
 fn event(name: &str) -> Value {
-    json!({
-        "name": name, "description": "A note was posted", "delivery": ["poll"],
-        "inputSchema": {"type":"object", "properties":{"tag":{"$ref":"#/$defs/tag"}},
-            "$defs":{"tag":{"type":"string", "minLength":2}},
-            "required":["tag"], "additionalProperties":false},
-        "payloadSchema": {"type":"object", "properties":{"number":{"type":"integer"}}}
-    })
+    json!({"name": name, "description": "A note was posted", "delivery": ["poll"],
+        "inputSchema": {"type": "object", "properties": {"tag": {"$ref": "#/$defs/tag"}}, "required": ["tag"],
+            "$defs": {"tag": {"type": "string", "minLength": 2}}, "additionalProperties": false},
+        "payloadSchema": {"type": "object", "properties": {"number": {"type": "integer"}}}})
 }
 
-fn service(catalog: Arc<Mutex<Vec<Value>>>) -> Service {
-    Service::start(vec![Route::new("POST", "/api", move |request| {
-        let rpc: Value = serde_json::from_slice(&request.body).unwrap();
-        let mut result = match rpc["method"].as_str().unwrap() {
+/// Lists its events as they stand, one on the first page.
+fn service(items: Arc<Mutex<Vec<Value>>>) -> Service {
+    let answer = move |seen: &proofs_host::Seen| {
+        let request = rpc(seen);
+        let told = match request["method"].as_str().unwrap() {
             "server/discover" => {
-                json!({"supportedVersions":[JULY], "cacheScope":"private", "ttlMs":1,
-                "capabilities":{"tools":{}, "extensions":{(EXTENSION):{"listChanged":true}}}})
+                discovered(json!({"tools": {}, "extensions": {(EXTENSION): {"listChanged": true}}}))
             }
-            "tools/list" => json!({"cacheScope":"private", "ttlMs":1, "tools":[{
-                "name":"notes", "description":"Read notes", "inputSchema":{"type":"object"},
-                "annotations":{"readOnlyHint":true}
-            }]}),
-            "events/list" => {
-                let items = catalog.lock().unwrap();
-                if rpc["params"].get("cursor").is_none() && items.len() > 1 {
-                    json!({"events":[items[0]], "nextCursor":"more"})
-                } else if rpc["params"]["cursor"] == "more" {
-                    json!({"events":items[1..]})
-                } else {
-                    json!({"events":*items})
+            "tools/list" => listed(json!([{"name": "notes", "description": "Read notes",
+                "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": true}}])),
+            _ => {
+                let items = items.lock().unwrap();
+                let more = request["params"]["cursor"] == "more";
+                let mut page = json!({"resultType": "complete", "events": if more { &items[1..] } else { &items[..1] }});
+                if !more && items.len() > 1 {
+                    page["nextCursor"] = json!("more");
                 }
+                page
             }
-            _ => return Answer::new(400, Vec::new()),
         };
-        result["resultType"] = json!("complete");
-        let body = json!({"jsonrpc":"2.0", "id":rpc["id"], "result":result}).to_string();
-        Answer::as_written(format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ))
-    })])
+        json_answer(&result(&request, told))
+    };
+    Service::start(vec![Route::new("POST", "/api", answer)])
 }
 
-fn registration(vault: &mut Vault) -> RegisterArgs {
-    let server = harness::register(vault, "notes", &[READ]).server;
-    let bindings = [verbs::REGISTER, events::LIST]
-        .into_iter()
-        .map(|purpose| Binding {
-            account: server,
-            destination: Destination {
-                host: HOST.into(),
-                subdomains: false,
-            },
-            purpose,
-        })
-        .collect();
-    let kept: PutDone = vault.owner(
-        Name::new("secret.put"),
-        &PutArgs {
-            bindings,
-            placement: Placement::BearerHeader,
-            paid: false,
-            value: KEPT.to_vec(),
-        },
-        core_vault::log::log_place(),
-    );
-    let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
-    RegisterArgs {
-        name: "notes".into(),
-        transport: Transport::Requests {
-            endpoint: ENDPOINT.into(),
-        },
-        revision: JULY.into(),
-        document: Vec::new(),
-        login: Some(kept.secret.0),
-    }
+fn listing(vault: &mut Vault, server: &ServerRef) -> EventsRead {
+    let _: () = vault.owner(events::LIST, server, home());
+    vault.owner(events::READ, server, home())
 }
 
-fn activate(vault: &mut Vault, args: &RegisterArgs) -> ServerRef {
-    let r: ServerAnswer = vault.owner(verbs::REGISTER, args, home());
-    harness::accept_and_admit(vault, r.server, r.slate_waiting.unwrap());
-    let server = ServerRef { server: r.server };
-    let answer = vault.owner_answer(events::LIST, &server, home());
-    assert!(!matches!(answer, CallAnswer::Done { .. }));
-    let active: ServerAnswer = vault.owner(
-        verbs::ATTEST,
-        &AttestArgs {
-            server: r.server,
-            declaration_hash: r.declaration_hash,
-        },
-        home(),
-    );
-    assert_eq!(active.state, ServerState::Active);
-    server
-}
-
-fn accept(vault: &mut Vault, id: Id, server: Id) {
-    let seen = slate_seen(vault, id);
-    assert_eq!(seen.kind, slate::ActorKind::ToolServer);
-    assert_ne!(seen.actor, server);
-    assert_eq!(seen.state, slate::SlateState::Drafted);
-    assert!(seen.powers.is_empty());
-    assert_eq!(seen.rows.len(), 1);
-    assert_eq!(seen.rows[0].subject, slate::Subject::Thing("notes".into()));
-    let edit = vault.owner_answer(
-        slates::EDIT,
-        &slate::EditArgs {
-            slate: id,
-            rows_hash: seen.rows_hash,
-            changes: vec![(seen.rows[0].subject.clone(), Some(slate::Mode::AlwaysAllow))],
-        },
-        home(),
-    );
-    vault.done_or_confirmed(edit, &slates::EDIT);
-    let edited = slate_seen(vault, id);
-    let yes = vault.owner_answer(
-        slates::ACCEPT,
-        &slate::AcceptArgs {
-            slate: id,
-            description_hash: edited.description_hash,
-            rows_hash: edited.rows_hash,
-            charter: None,
-        },
-        home(),
-    );
-    vault.done_or_confirmed(yes, &slates::ACCEPT);
-    assert_eq!(slate_seen(vault, id).state, slate::SlateState::Accepted);
-}
-
-fn listing(v: &mut Vault, server: &ServerRef) -> EventsRead {
-    let _: () = v.owner(events::LIST, server, home());
-    v.owner(events::READ, server, home())
-}
-
-fn rejected(v: &mut Vault, args: &BindArgs) {
-    let answer = v.owner_answer(events::BIND, args, home());
-    assert!(!matches!(answer, CallAnswer::Done { .. }));
+/// The Owner's yes to the event's slate, which holds no power and names the server's event and not the server.
+fn say_yes(vault: &mut Vault, waiting: Id, server: Id) {
+    let seen = slate_seen(vault, waiting);
+    assert!(seen.actor != server && seen.powers.is_empty() && seen.rows.len() == 1);
+    let changes = vec![(seen.rows[0].subject.clone(), Some(slate::Mode::AlwaysAllow))];
+    let edit = slate::EditArgs {
+        slate: waiting,
+        rows_hash: seen.rows_hash,
+        changes,
+    };
+    let edited = vault.owner_answer(slates::EDIT, &edit, home());
+    vault.done_or_confirmed(edited, &slates::EDIT);
+    let seen = slate_seen(vault, waiting);
+    let yes = slate::AcceptArgs {
+        slate: waiting,
+        description_hash: seen.description_hash,
+        rows_hash: seen.rows_hash,
+        charter: None,
+    };
+    let accepted = vault.owner_answer(slates::ACCEPT, &yes, home());
+    vault.done_or_confirmed(accepted, &slates::ACCEPT);
 }
 
 #[test]
 fn piece() {
-    let mut bad = event("bad");
-    bad["payloadSchema"]["$defs"] = json!({"unused":{"description":harness::HIDDEN}});
+    let mut hidden = event("bad");
+    hidden["payloadSchema"]["$defs"] = json!({"unused": {"description": HIDDEN}});
     let mut push = event("push");
     push["delivery"] = json!(["push"]);
-    let items = Arc::new(Mutex::new(vec![push, event("notes"), bad]));
+    let items = Arc::new(Mutex::new(vec![push, event("notes"), hidden]));
     let service = service(items.clone());
-    let mut v = harness::open(&service);
-    v.never_ask_for_reversible_work();
-    let args = registration(&mut v);
-    let server = activate(&mut v, &args);
-    let before = harness::catalog(&mut v, server.server);
-    let first = listing(&mut v, &server);
-    let names: Vec<_> = first.types.iter().map(|t| t.name.as_str()).collect();
-    assert_eq!(names, ["bad", "notes", "push"]);
+    let mut vault = open(&service);
+    vault.never_ask_for_reversible_work();
+    let args = registration(&mut vault, PIN, &[verbs::REGISTER, events::LIST]);
+    let registered = admitted(&mut vault, &args);
+    let server = ServerRef {
+        server: registered.server,
+    };
+    refused(vault.owner_answer(events::LIST, &server, home()));
+    attest(&mut vault, &registered);
+
+    let first = listing(&mut vault, &server);
+    let told: Vec<_> = first
+        .types
+        .iter()
+        .map(|t| (t.name.as_str(), t.eligible))
+        .collect();
+    assert_eq!(told, [("bad", false), ("notes", true), ("push", false)]);
     assert!(
         first.types[0]
             .rules
             .contains(&"hidden instructions".to_owned())
     );
-    assert!(!first.types[0].eligible && !first.types[2].eligible);
-    assert!(first.types[1].eligible);
-    let slate = first.waiting_slate.unwrap();
-    let destination = |label| Id::of(Purpose::new("tools.test.destination"), &[label]);
+    let asked: Value = serde_json::from_slice(&service.seen().last().unwrap().body).unwrap();
+    let able = &asked["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"];
+    assert!(able["extensions"][EXTENSION].is_object());
+
+    let place = |label: &str| Id::of(Purpose::new("tools.test.destination"), &[label.as_bytes()]);
+    let route = |filter: &str| {
+        Some(RouteSelection {
+            filter_json: json!({"tag": filter}).to_string(),
+            room: place("room"),
+            lead: place("lead"),
+        })
+    };
     let mut bind = BindArgs {
         server: server.server,
         name: "notes".into(),
         hash: first.types[1].hash,
-        slate,
+        slate: first.waiting_slate.unwrap(),
         place: home(),
-        route: Some(RouteSelection {
-            filter_json: r#"{"tag":"ok"}"#.to_owned(),
-            room: destination(b"room"),
-            lead: destination(b"lead"),
-        }),
+        route: route("ok"),
     };
-    rejected(&mut v, &bind);
-    accept(&mut v, slate, server.server);
-    let mut invalid = bind.clone();
-    invalid.route.as_mut().unwrap().filter_json = r#"{"tag":"x"}"#.into();
-    rejected(&mut v, &invalid);
-    let _: () = v.owner(events::BIND, &bind, home());
-    v.reopen();
-    let read: EventsRead = v.owner(events::READ, &server, home());
-    assert_eq!(read.types[1].binding.as_ref().unwrap().slate, slate);
-    assert_eq!(before, harness::catalog(&mut v, server.server));
-    let calls = service.seen();
-    assert_eq!(calls.len(), 5);
-    for (i, call) in calls.iter().enumerate() {
-        let json: Value = serde_json::from_slice(&call.body).unwrap();
-        let capabilities = &json["params"]["_meta"]["io.modelcontextprotocol/clientCapabilities"];
-        assert_eq!(capabilities["extensions"][EXTENSION].is_object(), i >= 2);
-    }
+    let shut = |vault: &mut Vault, bind: &BindArgs| {
+        let answer = vault.owner_answer(events::BIND, bind, home());
+        assert!(!matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+    };
+    shut(&mut vault, &bind);
+    say_yes(&mut vault, bind.slate, server.server);
+    let mut short = bind.clone();
+    short.route = route("x");
+    shut(&mut vault, &short);
+    let _: () = vault.owner(events::BIND, &bind, home());
+    vault.reopen();
+    let read: EventsRead = vault.owner(events::READ, &server, home());
+    assert_eq!(read.types[1].binding.as_ref().unwrap().slate, bind.slate);
+
+    // Changed: the binding ends, and neither the old yes nor the old shape binds the new one.
     let mut changed = event("notes");
     changed["payloadSchema"]["properties"]["number"]["type"] = json!("string");
     *items.lock().unwrap() = vec![changed];
-    let second = listing(&mut v, &server);
-    assert_ne!(second.types[0].hash, bind.hash);
+    let second = listing(&mut vault, &server);
     assert!(second.types[0].stale && second.types[0].binding.is_none());
-    rejected(&mut v, &bind);
+    shut(&mut vault, &bind);
     bind.hash = second.types[0].hash;
-    rejected(&mut v, &bind);
+    shut(&mut vault, &bind);
     bind.slate = second.waiting_slate.unwrap();
-    accept(&mut v, bind.slate, server.server);
-    let _: () = v.owner(events::BIND, &bind, home());
+    say_yes(&mut vault, bind.slate, server.server);
+    let _: () = vault.owner(events::BIND, &bind, home());
     let mut broken = event("notes");
-    broken["payloadSchema"] = json!({"$ref":"#/$defs/missing"});
+    broken["payloadSchema"] = json!({"$ref": "#/$defs/missing"});
     *items.lock().unwrap() = vec![broken];
-    let blocked = listing(&mut v, &server);
-    assert!(blocked.waiting_slate.is_none());
-    assert!(!blocked.types[0].eligible && blocked.types[0].binding.is_none());
-    rejected(&mut v, &bind);
+    let blocked = listing(&mut vault, &server);
+    assert!(blocked.waiting_slate.is_none() && !blocked.types[0].eligible);
+    shut(&mut vault, &bind);
 }

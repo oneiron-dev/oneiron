@@ -100,6 +100,12 @@ pub fn accept_and_admit(vault: &mut Vault, server: Id, waiting: Id) -> ServerAns
 
 /// The same yes, with every tool's row under `mode`; `None` leaves the rows as the slate drafted them.
 pub fn accept_under(vault: &mut Vault, server: Id, waiting: Id, mode: Option<slate::Mode>) -> ServerAnswer {
+    accept_slate(vault, waiting, mode);
+    vault.owner(verbs::ADMIT, &AdmitArgs { server, slate: waiting }, home())
+}
+
+/// The yes alone, to a slate of tools or of events.
+pub fn accept_slate(vault: &mut Vault, waiting: Id, mode: Option<slate::Mode>) {
     let mut seen = slate_seen(vault, waiting);
     if let Some(mode) = mode {
         let changes = seen.rows.iter().filter(|row| matches!(row.subject, slate::Subject::Thing(_))).map(|row| (row.subject.clone(), Some(mode))).collect();
@@ -110,7 +116,6 @@ pub fn accept_under(vault: &mut Vault, server: Id, waiting: Id, mode: Option<sla
     let yes = slate::AcceptArgs { slate: waiting, description_hash: seen.description_hash, rows_hash: seen.rows_hash, charter: None };
     let accepted = vault.owner_answer(pack_grant_slate::verbs::ACCEPT, &yes, home());
     vault.done_or_confirmed(accepted, &pack_grant_slate::verbs::ACCEPT);
-    vault.owner(verbs::ADMIT, &AdmitArgs { server, slate: waiting }, home())
 }
 
 pub fn catalog(vault: &mut Vault, server: Id) -> Catalog {
@@ -143,19 +148,45 @@ pub fn in_force_with_a_bound_login(vault: &mut Vault, name: &str, ops: &[Op], mo
 
 /// The same, from this description file.
 pub fn in_force_with_a_bound_login_from(vault: &mut Vault, name: &str, document: Vec<u8>, mode: Option<slate::Mode>) -> Id {
-    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
-    use core_secret::broker::{Binding, Destination, Placement};
+    let registered = admitted_with_a_bound_login_from(vault, name, document, mode);
+    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server: registered.server, declaration_hash: registered.declaration_hash }, home());
+    assert_eq!(attested.state, ServerState::Active);
+    registered.server
+}
+
+/// The same, but for the attestation: nobody vouched for the server yet.
+pub fn admitted_with_a_bound_login_from(vault: &mut Vault, name: &str, document: Vec<u8>, mode: Option<slate::Mode>) -> ServerAnswer {
     let args = RegisterArgs { document, ..register_args(name, &[]) };
     let server = vault.owner::<_, ServerAnswer>(verbs::REGISTER, &args, home()).server;
-    let bindings = [verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE].map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
+    let login = keep_login(vault, server, &[verbs::CALL_READ, verbs::CALL_WRITE, verbs::CALL_SEND, verbs::CALL_DESTRUCTIVE]);
+    let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
+    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { login: Some(login), ..args }, home());
+    assert_eq!(registered.server, server, "a registration over a switched-off server keeps its id");
+    accept_under(vault, server, registered.slate_waiting.expect("a slate waits"), mode)
+}
+
+/// The Owner keeps the made-up login with the core's own verb, bound to this server at its host for these verbs.
+pub fn keep_login(vault: &mut Vault, server: Id, purposes: &[core_pack_api::base::register::Name]) -> Id {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination, Placement};
+    let bindings = purposes.iter().map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose: purpose.clone() }).collect();
+    let kept: PutDone = vault.owner(core_pack_api::base::register::Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: KEPT.to_vec() }, core_vault::log::log_place());
+    kept.secret.0
+}
+
+/// The revision of the protocol a server of [`requests_registration`] speaks.
+pub const JULY: &str = "2026-07-28";
+
+/// The registration of the server "notes" that is asked for its lists over MCP at [`ENDPOINT`], with a login the
+/// Owner kept for these purposes. The server's id is known by now: it was registered once, and is switched off.
+pub fn requests_registration(vault: &mut Vault, purposes: &[core_pack_api::base::register::Name]) -> RegisterArgs {
+    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+    use core_secret::broker::{Binding, Destination, Placement};
+    let server = register(vault, "notes", &[READ]).server;
+    let bindings = purposes.iter().map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose: purpose.clone() }).collect();
     let kept: PutDone = vault.owner(core_pack_api::base::register::Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: KEPT.to_vec() }, core_vault::log::log_place());
     let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
-    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &RegisterArgs { login: Some(kept.secret.0), ..args }, home());
-    assert_eq!(registered.server, server, "a registration over a switched-off server keeps its id");
-    accept_under(vault, server, registered.slate_waiting.expect("a slate waits"), mode);
-    let attested: ServerAnswer = vault.owner(verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
-    assert_eq!(attested.state, ServerState::Active);
-    server
+    RegisterArgs { name: "notes".into(), transport: Transport::Requests { endpoint: ENDPOINT.into() }, revision: JULY.into(), document: Vec::new(), login: Some(kept.secret.0) }
 }
 
 /// The Owner sets a key of this pack at the vault.

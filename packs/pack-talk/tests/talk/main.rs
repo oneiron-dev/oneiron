@@ -5,6 +5,9 @@
 //! (a stream's own rows and its deadline, who reaches a stream, the scan of a saved part, the erase of a stream
 //! with its writer, and that a verb whose turn cannot be written yet writes nothing).
 
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod board;
 mod gate;
 mod keeper;
