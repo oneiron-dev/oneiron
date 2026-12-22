@@ -187,22 +187,16 @@ fn correlated(first: &Receipt, made: &Receipt) -> bool {
 }
 
 fn served(pin: &Pin, made: &Receipt, answer: &AttemptAnswered) -> bool {
-    let SlotAnswer::Served { terminal, .. } = &answer.answer else {
-        return false;
-    };
-    // A provider echo is not an identity. Only carry the pinned wire name or an
-    // absent report; in particular don't turn a conflicting echo into agreement.
-    answer.attempt == made.call.0
+    // A provider echo is not an identity: an alias may answer as its snapshot or tag.
+    // The answer carries the echo as reported, beside the pinned wire name.
+    matches!(answer.answer, SlotAnswer::Served { .. })
+        && answer.attempt == made.call.0
         && answer.model == pin.model
         && answer.cost.is_none()
         && made
             .made_with
             .as_ref()
             .is_some_and(|by| by.model == pin.model)
-        && terminal
-            .model_answered
-            .as_ref()
-            .is_none_or(|name| name == &pin.wire)
 }
 
 fn pending(prior: &State, call: CallId, bytes: &[u8], binding: Id) -> bool {

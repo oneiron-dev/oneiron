@@ -653,8 +653,20 @@ fn no_echo_or_usage_and_conflicting_echo() {
             json!({"model": "wire-first", "choices":[{"message":{"content":"wrong"},"finish_reason":"stop"}]}),
         ),
     );
-    assert!(f.observe(Evidence::End(Some(made), Some(answer))).is_none());
+    let end = || Evidence::End(Some(made.clone()), Some(answer.clone()));
+    let delivered = f.observe(end()).expect("a differing echo is delivered");
+    assert_eq!(delivered.wire, pin().wire);
+    assert_eq!(delivered.answer.model, pin().model);
+    assert_eq!(
+        delivered.made.made_with.as_ref().unwrap().model,
+        pin().model
+    );
+    let SlotAnswer::Served { terminal, .. } = delivered.answer.answer else {
+        panic!()
+    };
+    assert_eq!(terminal.model_answered, Some("wire-first".to_string()));
     f.closed();
+    assert!(f.observe(end()).is_none());
 }
 
 #[test]
@@ -666,6 +678,36 @@ fn native_attempt() {
     denial_and_check_in();
     uncertain_send();
     no_echo_or_usage_and_conflicting_echo();
+}
+
+/// The request names the pinned alias; the provider answers with what it resolved to.
+#[test]
+fn delivers_resolved_provider_model_echo() {
+    let resolved = "wire-second-2026-08-06";
+    let mut f = fixture(Access::Admitted);
+    let call = f.start();
+    let fill = f.check_request();
+    f.observe_held(call, fill, 2);
+    let (made, answer) = f.release(
+        call,
+        fill,
+        reply(
+            200,
+            json!({"model": resolved, "choices":[{"message":{"content":"one plan"},"finish_reason":"stop"}]}),
+        ),
+    );
+    let end = || Evidence::End(Some(made.clone()), Some(answer.clone()));
+    let delivered = f.observe(end()).expect("the one answer");
+    assert_eq!(delivered.wire, pin().wire);
+    assert_eq!(delivered.made, made);
+    assert_eq!(delivered.answer, answer);
+    assert_eq!(delivered.answer.model, pin().model);
+    let SlotAnswer::Served { terminal, .. } = delivered.answer.answer else {
+        panic!()
+    };
+    assert_eq!(terminal.model_answered, Some(resolved.to_string()));
+    f.closed();
+    assert!(f.observe(end()).is_none());
 }
 
 fn sample_held() -> (Step, CallId, core_gate::HeldId, Receipt) {
