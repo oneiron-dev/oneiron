@@ -4566,10 +4566,14 @@ impl Hook {
             else {
                 continue;
             };
-            if named.iter().any(|n| n == name) || plan_id.as_ref() == Some(&note["note"]) {
+            if named.iter().any(|n| n == name) {
                 continue;
             }
+            // The person's newest plan, shown already, is its project's newest too: no older one takes its place.
             named.push(name.to_string());
+            if plan_id.as_ref() == Some(&note["note"]) {
+                continue;
+            }
             shown.push(note["note"].clone());
             recalled.push(format!("note {}", text_of(&note["note"])));
             lines.push(format!(
@@ -6863,10 +6867,10 @@ mod tests {
     /// The variable that makes [`a_start_shows_the_newest_research_with_the_newest_decision_and_result`] one start.
     const AS_ONE_START: &str = "ONEIRON_TEST_AS_ONE_START";
 
-    /// The notes' lines of one whole `hook start` at a door whose place holds `notes` (the newest first), as a harness
-    /// reads them: this test program runs `test` again as that start, and the door gives each `notes.list` the notes of
-    /// the kind it names and every other read nothing.
-    fn note_lines_of_a_start(notes: &[Value], test: &str) -> Vec<String> {
+    /// One whole `hook start` at a door whose place holds `notes` (the newest first), with all it printed: this test
+    /// program runs `test` again as that start, and the door gives each `notes.list` the notes of the kind it names and
+    /// every other read nothing.
+    fn one_start(notes: &[Value], test: &str) -> std::process::Output {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::{UnixListener, UnixStream};
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -6880,7 +6884,7 @@ mod tests {
         let at = dir.path().join("door");
         let door = UnixListener::bind(&at).unwrap();
         let over = AtomicBool::new(false);
-        let ran = std::thread::scope(|s| {
+        std::thread::scope(|s| {
             s.spawn(|| {
                 for stream in door.incoming() {
                     if over.load(Ordering::SeqCst) {
@@ -6904,7 +6908,12 @@ mod tests {
             over.store(true, Ordering::SeqCst);
             let _ = UnixStream::connect(&at);
             ran.unwrap()
-        });
+        })
+    }
+
+    /// The notes' lines of [`one_start`], as a harness reads them.
+    fn note_lines_of_a_start(notes: &[Value], test: &str) -> Vec<String> {
+        let ran = one_start(notes, test);
         let shown = String::from_utf8(ran.stdout).unwrap();
         assert!(
             ran.status.success(),
@@ -7017,6 +7026,51 @@ mod tests {
             shown("where walnuts keep", "research"),
         ];
         assert_eq!(standing, expected.map(|line| format!("{line})")));
+    }
+
+    /// Row start-project-plan-skip-shown: a project whose newest plan a start shows already, as the person's newest
+    /// plan, has no line of its own: the older plan it took the place of never stands as that project's. Every other
+    /// project's newest plan has its line as before.
+    #[test]
+    fn project_plan_line_does_not_show_superseded_plan_when_newest_is_already_shown() {
+        if std::env::var_os(AS_ONE_START).is_some() {
+            main(None, "start", &["--query", "", "--place", "{}"]);
+            return;
+        }
+        let test = "hook::tests::project_plan_line_does_not_show_superseded_plan_when_newest_is_already_shown";
+        let plan = |id: &str, title: &str, project: &str| {
+            json!({
+                "note": id, "title": title, "kind": "plan", "writer": "me", "tags": ["project", project]
+            })
+        };
+        let held = [
+            plan("P2", "map every start by its door", "start-map"),
+            plan("P1", "map every start", "start-map"),
+            plan("B2", "ship the beta in spring", "beta"),
+            plan("B1", "ship the beta", "beta"),
+        ];
+        let ran = one_start(&held, test);
+        // All the start shows, not the notes' lines alone: a project's line is none of those.
+        let shown = String::from_utf8(ran.stdout).unwrap();
+        assert!(
+            ran.status.success(),
+            "{shown}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        // The person's newest plan is P2, and its line goes on with its version and its text.
+        let newest = "- note P2: \"map every start by its door\" (a note of kind plan, written by me; your newest plan";
+        assert!(shown.lines().any(|l| l.starts_with(newest)), "{shown}");
+        // So its project has no line: P1 is not its plan any more.
+        assert!(!shown.contains("- project start-map:"), "{shown}");
+        // The other project's one line names B2, not B1; and no project's line names P1.
+        let projects = shown.lines().filter(|l| l.starts_with("- project "));
+        assert_eq!(
+            projects.collect::<Vec<_>>(),
+            [
+                "- project beta: note B2: \"ship the beta in spring\" (a note of kind plan, written by me)"
+            ],
+            "{shown}"
+        );
     }
 
     #[test]
