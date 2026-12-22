@@ -157,26 +157,34 @@ fn gpu_rows(vault: &mut Vault, kind: Name) -> Vec<core_pack_api::rows::store::Ro
 
 /// READY's MED of the third mend: a give-up of a run still dispatching here while its order stands at gpu-jobs (the
 /// place committed, the start's own write did not) cancels that order ONCE, by the run's key, and only then is the
-/// run given up: no order keeps running, and no money is spent, behind a run its starter gave up.
+/// run given up: no order keeps running, and no money is spent, behind a run its starter gave up. The Owner, who gives up
+/// another's run, cancels the same order by its id.
 #[test]
 fn a_give_up_while_the_runs_order_stands_at_gpu_jobs_cancels_that_order_once_by_the_runs_key() {
-    let Stopped { mut vault, person, holder, start, workload, .. } = stopped_between_the_pin_and_the_place();
-    vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
-    // The order the start would have placed, under the run's key and for its starter: it stands, the run dispatches.
-    let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &our_place(workload, start.run));
-    assert!(refused.is_empty(), "the order is placed: {refused:?}");
-    let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
-    let [order] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
-    let order = Id::from_stored(&order.key).expect("an order's key is its id");
-    may_give_up(&mut vault, holder);
-    let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
-    assert!(refused.is_empty(), "the give-up is taken: {refused:?}");
-    let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
-    assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up");
-    let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
-    assert_eq!(read.state.state, pack_gpu_jobs::forms::OrderState::Cancelled, "the order is cancelled");
-    assert_eq!(read.cancelled.map(|c| c.why), Some(words::GIVEN_UP), "by the give-up");
-    assert_eq!((orders(&mut vault), gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len()), (1, 1), "one order, cancelled once");
+    for by_the_owner in [false, true] {
+        let Stopped { mut vault, person, holder, start, workload, .. } = stopped_between_the_pin_and_the_place();
+        vault.give(holder.clone(), None, &[gpu_names::ORDER_PLACE], core_grant::Reach::At(home()));
+        // The order the start would have placed, under the run's key and for its starter: it stands, the run dispatches.
+        let (_, refused) = as_person(&mut vault, &person.key, gpu_names::ORDER_PLACE, &our_place(workload, start.run));
+        assert!(refused.is_empty(), "the order is placed: {refused:?}");
+        let stood = gpu_rows(&mut vault, pack_gpu_jobs::kinds::ORDER);
+        let [order] = stood.as_slice() else { panic!("one order stands: {stood:?}") };
+        let order = Id::from_stored(&order.key).expect("an order's key is its id");
+        if by_the_owner {
+            let answer = vault.owner_answer(verbs::GIVE_UP, &RunRef { run: start.run }, home());
+            vault.done_or_confirmed(answer, &verbs::GIVE_UP);
+        } else {
+            may_give_up(&mut vault, holder);
+            let (_, refused) = as_person(&mut vault, &person.key, verbs::GIVE_UP, &RunRef { run: start.run });
+            assert!(refused.is_empty(), "the give-up is taken: {refused:?}");
+        }
+        let seen: RunSeen = vault.owner(verbs::READ, &RunRef { run: start.run }, home());
+        assert_eq!(seen.row.state, RunState::GivenUp { why: words::GIVEN_UP }, "the run is given up");
+        let read: pack_gpu_jobs::forms::OrderSeen = vault.owner(gpu_names::ORDER_READ, &pack_gpu_jobs::forms::OrderRef { order }, home());
+        assert_eq!(read.state.state, pack_gpu_jobs::forms::OrderState::Cancelled, "the order is cancelled");
+        assert_eq!(read.cancelled.map(|c| c.why), Some(words::GIVEN_UP), "by the give-up");
+        assert_eq!((orders(&mut vault), gpu_rows(&mut vault, pack_gpu_jobs::kinds::CANCEL).len()), (1, 1), "one order, cancelled once");
+    }
 }
 
 /// The twin of the cancel's fault: gpu-jobs keeps a key's order for the one the act is for, so the Owner's start of a

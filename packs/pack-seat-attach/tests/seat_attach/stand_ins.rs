@@ -92,10 +92,15 @@ impl CompiledBody for Dispatch {
     }
 }
 
+/// The stand-in dispatcher's body.
+pub fn dispatcher(park: OutsidePark) -> Dispatch {
+    Dispatch(dispatch(), park)
+}
+
 /// A rooted vault with this pack and the stand-in dispatcher installed (the core's verb and one tick each), and the
 /// Owner's row "reversible work never asks".
 pub fn installed(park: OutsidePark) -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), pack_seat_attach::body()).with_pack(dispatch(), Dispatch(dispatch(), park)));
+    let mut vault = Vault::open(Build::default().with_pack(declaration(), pack_seat_attach::body()).with_pack(dispatch(), dispatcher(park)));
     vault.install(&declaration());
     vault.install(&dispatch());
     vault.never_ask_for_reversible_work();

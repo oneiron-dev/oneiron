@@ -88,6 +88,11 @@ fn routes(far: &Arc<Mutex<Far>>) -> Vec<Route> {
     })]
 }
 
+/// The code host, started on this machine's loopback.
+pub fn code_host(far: &Arc<Mutex<Far>>) -> Service {
+    Service::start(routes(far))
+}
+
 /// A maker's own inbox: a host the pack's request table does not name.
 pub const INBOX_HOST: &str = "maker-inbox.example";
 pub const INBOX_PATH: &str = "/v1/feedback";
@@ -126,6 +131,35 @@ pub struct Kept {
     pub previewed: Previewed,
 }
 
+/// The real hubs pack fetches a package from a hub the Owner put: an origin row stands for its hash. The hub
+/// and the hash.
+pub fn package_from_a_hub(v: &mut proofs_host::Vault, held: &shelf::Held, hub_name: &str, text: &str) -> (Id, String) {
+    let files = vec![PackageFile { path: "SKILL.md".into(), content: text.as_bytes().to_vec() }];
+    let hash = pack_hubs::package_tree::tree_hash(files.iter().map(|file| (file.path.as_str(), file.content.as_slice()))).expect("a tree");
+    held.lock().expect("the shelf").insert(REF.into(), files);
+    let put = HubPut { name: hub_name.into(), kind: HubKind::HttpIndex, endpoint: format!("https://{}.example/", hub_name.to_lowercase().replace(' ', "-")), trust: HubTrust::Community, filler: Some(shelf::PACK) };
+    let hub = v.owner::<_, HubDone>(pack_hubs::verbs::PUT, &put, home()).hub;
+    let set = RefSet { hub, ref_string: REF.into(), pin: HubPin::ContentHash(hash.clone()), policy: HubSyncPolicy::ContentHashFrozen, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
+    v.owner::<_, HubDone>(pack_hubs::verbs::REF_SET, &set, home());
+    let _: PackageDone = v.owner(pack_hubs::verbs::FETCH, &RefArgs { hub, ref_string: REF.into() }, home());
+    (hub, hash)
+}
+
+/// `who` files an issue about `subject` with the real self-heal pack, at the home world.
+pub fn report(v: &mut proofs_host::Vault, who: Option<KeyHandle>, subject: &str, note: &str) -> Id {
+    let args = ReportArgs { category: IssueCategory::Tool, subject: subject.into(), note: note.into(), fix: Some(ProposedFix { problem: PROBLEM.into(), fix: FIX.into() }), refs: Vec::new(), follows: None };
+    v.done_by::<_, Reported>(who, pack_self_heal::verbs::REPORT, &args, home()).issue
+}
+
+/// The Owner keeps the maker's token with the core's own verb, bound to the maker at the code host for the
+/// three verbs that send, and binds the maker's address at the home world.
+pub fn bind_maker(v: &mut proofs_host::Vault, maker: Id) {
+    let bindings = [verbs::SEND, verbs::RETRY, verbs::INTERVIEW_SETTLE].map(|purpose| Binding { account: maker, destination: Destination { host: CODE_HOST.into(), subdomains: false }, purpose }).to_vec();
+    let kept: PutDone = v.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: TOKEN.to_vec() }, core_vault::log::log_place());
+    let bound: MakerMoved = v.owner(verbs::MAKER_BIND, &MakerBind { maker, host: CODE_HOST.into(), path: ISSUES_PATH.into(), login: Some(kept.secret.0), encrypted: true }, home());
+    assert!(bound.bound);
+}
+
 impl Vault {
     /// A rooted vault with tasks, self-heal, hubs, the shelf and the pack installed by the core's verb and one
     /// tick each: no step by hand. The Owner's own row lets reversible work go with no ask.
@@ -144,7 +178,7 @@ impl Vault {
 
     fn installed_beside(others: Build, their_declarations: &[core_pack_api::Declaration]) -> Vault {
         let far = Arc::new(Mutex::new(Far::default()));
-        let service = Service::start(routes(&far));
+        let service = code_host(&far);
         let inbox = Service::start(inbox_routes());
         let held = shelf::Held::default();
         let (shelf_decl, shelf_body) = shelf::shelf(&held);
@@ -173,30 +207,18 @@ impl Vault {
     /// The real hubs pack fetches a package from a hub the Owner put: an origin row stands for its hash. The hub
     /// and the hash.
     pub fn package_from_a_hub(&mut self, hub_name: &str, text: &str) -> (Id, String) {
-        let files = vec![PackageFile { path: "SKILL.md".into(), content: text.as_bytes().to_vec() }];
-        let hash = pack_hubs::package_tree::tree_hash(files.iter().map(|file| (file.path.as_str(), file.content.as_slice()))).expect("a tree");
-        self.held.lock().expect("the shelf").insert(REF.into(), files);
-        let put = HubPut { name: hub_name.into(), kind: HubKind::HttpIndex, endpoint: format!("https://{}.example/", hub_name.to_lowercase().replace(' ', "-")), trust: HubTrust::Community, filler: Some(shelf::PACK) };
-        let hub = self.owner::<_, HubDone>(pack_hubs::verbs::PUT, &put, home()).hub;
-        let set = RefSet { hub, ref_string: REF.into(), pin: HubPin::ContentHash(hash.clone()), policy: HubSyncPolicy::ContentHashFrozen, take_updates: false, kind: Name::new("skills.skill"), taker: Name::new("skills") };
-        self.owner::<_, HubDone>(pack_hubs::verbs::REF_SET, &set, home());
-        let _: PackageDone = self.owner(pack_hubs::verbs::FETCH, &RefArgs { hub, ref_string: REF.into() }, home());
-        (hub, hash)
+        package_from_a_hub(&mut self.vault, &self.held, hub_name, text)
     }
 
     /// `who` files an issue about `subject` with the real self-heal pack, at the home world.
     pub fn report(&mut self, who: Option<KeyHandle>, subject: &str, note: &str) -> Id {
-        let args = ReportArgs { category: IssueCategory::Tool, subject: subject.into(), note: note.into(), fix: Some(ProposedFix { problem: PROBLEM.into(), fix: FIX.into() }), refs: Vec::new(), follows: None };
-        self.done_by::<_, Reported>(who, pack_self_heal::verbs::REPORT, &args, home()).issue
+        report(&mut self.vault, who, subject, note)
     }
 
     /// The Owner keeps the maker's token with the core's own verb, bound to the maker at the code host for the
     /// three verbs that send, and binds the maker's address at the home world.
     pub fn bind_maker(&mut self, maker: Id) {
-        let bindings = [verbs::SEND, verbs::RETRY, verbs::INTERVIEW_SETTLE].map(|purpose| Binding { account: maker, destination: Destination { host: CODE_HOST.into(), subdomains: false }, purpose }).to_vec();
-        let kept: PutDone = self.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: TOKEN.to_vec() }, core_vault::log::log_place());
-        let bound: MakerMoved = self.owner(verbs::MAKER_BIND, &MakerBind { maker, host: CODE_HOST.into(), path: ISSUES_PATH.into(), login: Some(kept.secret.0), encrypted: true }, home());
-        assert!(bound.bound);
+        bind_maker(&mut self.vault, maker)
     }
 
     /// The Owner binds the maker at its own inbox instead: a host no row of the request table names, with the

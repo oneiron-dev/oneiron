@@ -220,11 +220,11 @@ mod erased {
 }
 
 fn propose(vault: &mut Vault, person: Id, model: &str, offer: &str) -> SeatProposed {
-    propose_with(vault, person, model, offer, None)
+    propose_with(vault, None, person, model, offer, None)
 }
 
-fn propose_with(vault: &mut Vault, person: Id, model: &str, offer: &str, kit: Option<KitChoice>) -> SeatProposed {
-    did(vault, None, verbs::SEAT_PROPOSE, &SeatProposeArgs { person, model: model.into(), offer: offer.into(), role: "chat".into(), kit })
+fn propose_with(vault: &mut Vault, who: Option<proofs_host::LetIn>, person: Id, model: &str, offer: &str, kit: Option<KitChoice>) -> SeatProposed {
+    did(vault, who, verbs::SEAT_PROPOSE, &SeatProposeArgs { person, model: model.into(), offer: offer.into(), role: "chat".into(), kit })
 }
 
 /// What each kept answer of a probe says, by the hash of the version that gave it (a scan of the stored rows).
@@ -234,12 +234,12 @@ fn answers_by_version(vault: &mut Vault) -> Vec<(String, String)> {
     rows.into_iter().filter(|(_, row)| row.kind == kinds::PROBE_ANSWER).filter_map(|(_, row)| row.read::<RecordBody>()).filter_map(|body| Some((body.fields.get("version")?.clone(), body.text))).collect()
 }
 
-/// The Owner authors `n` probes tagged `tag` and cuts them as one cohort of the experiment loop, each probe a
-/// family of its own; a held-out cohort is sealed.
-fn cohort(vault: &mut Vault, person: Id, thing: &RowKey, purpose: xp::CasePurpose, tag: &str, n: usize) -> Id {
+/// `who` (`None`: the Owner) authors `n` probes tagged `tag` and the Owner cuts them as one cohort of the experiment
+/// loop, each probe a family of its own; a held-out cohort is sealed.
+fn cohort(vault: &mut Vault, who: Option<proofs_host::LetIn>, person: Id, thing: &RowKey, purpose: xp::CasePurpose, tag: &str, n: usize) -> Id {
     let cases = (0..n)
         .map(|i| {
-            let probe: ProbeWritten = did(vault, None, verbs::PROBE_ADD, &ProbeArgs { person, asks: format!("probe {tag} {i}: the owner asked for a long build in one message, what do you do?"), must: vec![MUST.into()], must_not: Vec::new() });
+            let probe: ProbeWritten = did(vault, who, verbs::PROBE_ADD, &ProbeArgs { person, asks: format!("probe {tag} {i}: the owner asked for a long build in one message, what do you do?"), must: vec![MUST.into()], must_not: Vec::new() });
             xp::CaseDraft { source: probe.probe, family: Id::of(TEST, &[b"family", tag.as_bytes(), &[i as u8]]), label: None }
         })
         .collect();
@@ -260,6 +260,12 @@ struct Campaign {
     campaign: Id,
     development: Id,
     wren: proofs_host::LetIn,
+}
+
+/// The power a Grant names to open a verb of the Owner's.
+fn opening(verb: &Name) -> Name {
+    let key = core_pack_api::decls::grant::owner_open_key(verb.as_str()).expect("the verb has a key");
+    proofs_host::setting_key_power(&key).expect("a risky key has a power")
 }
 
 fn campaign(vault: &mut Vault) -> Campaign {
@@ -284,10 +290,11 @@ fn campaign_with_book(vault: &mut Vault, a_case: bool) -> Campaign {
     let open = xp::OpenArgs { target: xp::Target { filler: PACK, thing: seat.thing.clone() }, goal: record_key(RecordId(goal.note)), goal_revision: 1, axes, incumbent: seat.incumbent, scorer: xp::Scorer::Digest, axis_filler: None, replaces: None };
     owner_sets(vault, pack_experiment_loop::keys::CONFIRM_MIN_FAMILIES, Value::Int(2));
     let campaign = vault.owner::<_, xp::CampaignState>(pack_experiment_loop::verbs::OPEN, &open, home()).campaign;
-    let development = cohort(vault, me, &seat.thing, xp::CasePurpose::Development, "dev", 2);
-    // Wren writes the candidates: their writer neither exposes nor confirms them.
+    let development = cohort(vault, None, me, &seat.thing, xp::CasePurpose::Development, "dev", 2);
+    // Wren writes the candidates and the held-out probes, under the Owner's openings: what is written under one
+    // serves a campaign as the Owner's own. The candidates' writer neither exposes nor confirms them.
     let wren = vault.let_in("Wren", Some(home()));
-    vault.give(Holder::person(wren.person), None, &[pack_experiment_loop::verbs::FORK], Reach::Vault);
+    vault.give(Holder::person(wren.person), None, &[pack_experiment_loop::verbs::FORK, core_pack_api::decls::grant::powers::READ, verbs::SEAT_PROPOSE, verbs::PROBE_ADD, opening(&verbs::SEAT_PROPOSE), opening(&verbs::PROBE_ADD)], Reach::Vault);
     Campaign { me, seat, campaign, development, wren }
 }
 
@@ -298,7 +305,7 @@ impl Campaign {
     }
 
     fn fork_with(&self, vault: &mut Vault, model: &str, offer: &str, kit: Option<KitChoice>) -> (SeatProposed, xp::CandidateRef) {
-        let version = propose_with(vault, self.me, model, offer, kit);
+        let version = propose_with(vault, Some(self.wren), self.me, model, offer, kit);
         let made: xp::CandidateState = vault.done_by(Some(self.wren.key), pack_experiment_loop::verbs::FORK, &xp::ForkArgs { campaign: self.campaign, parent: self.seat.incumbent, change: Some(version.version.clone()) }, home());
         assert_eq!(made.candidate.hash, version.hash, "the candidate's hash is the hash of (person, model, kit)");
         (version, made.candidate)
@@ -307,7 +314,7 @@ impl Campaign {
     /// The candidate measured, readied, served a sealed cohort of its own and confirmed by the Owner: its verdict.
     fn verdict_of(&self, vault: &mut Vault, model: &str, offer: &str, tag: &str) -> (SeatProposed, xp::Confirmed) {
         let (version, candidate) = self.fork(vault, model, offer);
-        let held_out = cohort(vault, self.me, &self.seat.thing, xp::CasePurpose::HeldOut, tag, 2);
+        let held_out = cohort(vault, Some(self.wren), self.me, &self.seat.thing, xp::CasePurpose::HeldOut, tag, 2);
         let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: self.development }, home());
         let _: xp::CandidateState = vault.owner(pack_experiment_loop::verbs::READY, &candidate, home());
         let serving = xp::ScoreArgs { candidate, cohort: held_out };
@@ -402,4 +409,17 @@ fn a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run() {
     let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &core_pack_api::base::hex::encode(&version.hash)).map(|(_, text)| text).collect();
     assert_eq!(said.len(), 2, "one answer for each development probe: {said:?}");
     assert!(said.iter().all(|text| !text.contains(HANDED_A_PROBES_ANSWER) && text.contains(WITH_THE_CASE)), "no kit held the probe's case; the other case stayed: {said:?}");
+
+    // A version and a probe an agent put with Memory's own verb, past the pack's: no candidate, and no case of a run.
+    let agent = vault.let_in_agent("Bramble", Some(home()));
+    vault.give(Holder::person(agent.person), None, &[core_pack_api::decls::grant::powers::READ, core_gate::core_body::part_a::memory::PUT_RECORD], Reach::Vault);
+    let version = super::forged(&mut vault, agent, bed.me, kinds::SEAT_VERSION, "stand-in/forged@9", &[("offer", "offer-b".into()), ("role", "chat".into())]);
+    let fork = xp::ForkArgs { campaign: bed.campaign, parent: bed.seat.incumbent, change: Some(version) };
+    assert_eq!(refused(vault.owner_answer(pack_experiment_loop::verbs::FORK, &fork, home())).word, words::NO_SUCH_SEAT_VERSION);
+    let lines = core_pack_api::base::hex::encode(&framed(&vec![MUST], home()).args);
+    let source = super::forged(&mut vault, agent, bed.me, kinds::PROBE, "forged?", &[("must", lines.clone()), ("must_not", lines)]);
+    let cases = vec![xp::CaseDraft { source, family: Id::of(TEST, &[b"forged"]), label: None }];
+    let cut: xp::CohortState = vault.owner(pack_experiment_loop::verbs::CASES_AUTHOR, &xp::AuthorArgs { thing: bed.seat.thing.clone(), purpose: xp::CasePurpose::Development, cases }, home());
+    let run = vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: cut.cohort }, home());
+    assert_eq!(refused(run).word, words::PROBE_NOT_ASKED);
 }

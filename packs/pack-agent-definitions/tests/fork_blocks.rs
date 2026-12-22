@@ -1,15 +1,11 @@
 //! The instructions of a definition as a tree of blocks (`rules::tree`): edited by stable id, judged
-//! as one save, rendered in tree order, and kept by a version as staged texts.
+//! as one save and rendered in tree order.
 
 use core_pack_api::ContentHash;
-use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::form;
-use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{BlobHash, View};
-use pack_agent_definitions::forms::{Definition, VersionRef};
-use pack_agent_definitions::rules::tree::{BlockIndex, Edit, Entry, Tree};
-use pack_agent_definitions::verbs;
-use proofs_host::{Vault, decode};
+use pack_agent_definitions::forms::Definition;
+use pack_agent_definitions::rules::tree::{Edit, Entry, Tree};
+use proofs_host::decode;
 use proptest::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,10 +52,6 @@ fn tree(entries: Vec<Entry>, edits: Vec<Edit>) -> Tree {
 fn pool(texts: &[&str]) -> BTreeMap<ContentHash, String> {
     let addressed = |text: &&str| (ContentHash::of(text.as_bytes()), text.to_string());
     texts.iter().map(addressed).collect()
-}
-
-fn ids(tree: &Tree) -> Vec<&str> {
-    tree.entries.iter().map(|entry| entry.id.as_str()).collect()
 }
 
 /// The rule in its plainest form: a recursion over the list, for a tree that is known to be sound.
@@ -170,23 +162,4 @@ fn the_wire_has_the_fields_and_variants_in_the_cards_order_and_by_their_names() 
     );
     assert_eq!(named(&drop_), named(&BTreeMap::from([("Drop", "i")])));
     assert_eq!(named(&add), named(&BTreeMap::from([("Add", by_name)])));
-}
-
-// The block pool, in a rooted vault, on the pack's own version rows.
-
-/// What the save answers. The version's row will keep the index; here the test does.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Kept {
-    made: VersionRef,
-    index: BlockIndex,
-    staged: Vec<BlobHash>,
-}
-
-fn place() -> Place {
-    Place::whole_world(Id::of(Purpose::new("agentdef.blocks_test"), &[b"workshop"]))
-}
-
-/// The tree of a version, read back from its row's large bytes and rendered by the same builder.
-fn read(v: &mut Vault, kept: &Kept) -> Tree {
-    tree(v.owner(verbs::GET, kept, place()), vec![])
 }

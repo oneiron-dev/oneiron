@@ -196,3 +196,34 @@ fn a_filler_that_encodes_the_ports_first_turn_form_lands_its_turns_and_one_that_
         ("turns-harbour".to_owned(), vec![turn("user", "Write the harbour note", None), turn("assistant", "Here is the harbour note.", None)]),
     ]);
 }
+
+/// `import.run` opened to a person lets them run another's source, not start the pack's own rescan over it: called by
+/// hand the job is refused that source, and on its schedule it runs it.
+#[test]
+fn an_opening_of_run_does_not_carry_the_rescan_and_the_job_itself_needs_none() {
+    use core_pack_api::decls::grant::{Holder, Reach, owner_open_key, powers};
+    use pack_source_import::forms::{Planned, Rescanned};
+    use pack_source_import::{JOB_RESCAN, RESCAN_EVERY_MS, words};
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    vault.never_ask_for_reversible_work();
+    put(&mut vault, "tide-log", Some("Tide log for the morning watch."));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let person = vault.let_in("Ada", None);
+    let powers = [verbs::RUN, verbs::PLAN, verbs::READ, JOB_RESCAN, DESCRIBE, LIST, READ, powers::READ];
+    vault.give(Holder::person(person.person), None, &powers, Reach::Vault);
+    let run = Run { source, upload: None, file_stem: None, lose_unlanded: false };
+    // what a filler shows needs no opening to be planned
+    let planned: Planned = vault.done_by(Some(person.key), verbs::PLAN, &run, home());
+    assert_eq!((planned.counts.landed, planned.complete), (1, true));
+    assert_eq!(proofs_host::refused(vault.call_as(&person.key, verbs::RUN, &run, home())).word, words::NOT_THE_IMPORTERS);
+    vault.set_open(&owner_open_key(verbs::RUN.as_str()).unwrap(), true);
+    let by_hand: Rescanned = vault.done_by(Some(person.key), JOB_RESCAN, &(), home());
+    assert_eq!(by_hand, Rescanned { sources: 1, ran: 0, waiting: 0, refused: 1 });
+    let ReadAnswer::Batches(ran) = read(&mut vault, Read::Batches { source: Some(source) }) else { panic!("batches") };
+    assert_eq!(ran, []);
+    vault.machine.later(RESCAN_EVERY_MS + 1);
+    vault.ticks(8);
+    let ReadAnswer::Batches(ran) = read(&mut vault, Read::Batches { source: Some(source) }) else { panic!("batches") };
+    assert_eq!(ran.len(), 1);
+}

@@ -1,12 +1,11 @@
 //! A small pack named `gpu` that offers the port `gpu.rent` with the names and forms gpu-jobs publishes
-//! (NAMES[gpu-jobs]) and calls each of its four operations with `rented.gce` named as the filler. It stands in for
+//! (NAMES[gpu-jobs]) and calls each of its four operations with the pack of its test named as the filler. It stands in for
 //! gpu-jobs in these tests: the request bytes it is handed are the port's request, as they are.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::rows::store::View;
 use core_pack_api::{GrantAsked, ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, Undo, VerbDecl, Version, read_input};
-use pack_rented_machine_providers::gce::PACK as FILLER;
 use pack_rented_machine_providers::rent_port::*;
 
 pub const PACK: Name = Name::new("gpu");
@@ -52,10 +51,11 @@ pub fn declaration() -> Declaration {
     d
 }
 
-pub struct CallingBody(Declaration);
+pub struct CallingBody(Declaration, Name);
 
-pub fn body() -> CallingBody {
-    CallingBody(declaration())
+/// The body that names `filler` in each call.
+pub fn body_for(filler: Name) -> CallingBody {
+    CallingBody(declaration(), filler)
 }
 
 impl CompiledBody for CallingBody {
@@ -72,7 +72,7 @@ impl CompiledBody for CallingBody {
             return Ok(Answer::default());
         }
         let operation = verb.ports[0].operation.clone();
-        match core.call_port(&PortCall::new(PORT, operation).filled_by(FILLER), &args, None) {
+        match core.call_port(&PortCall::new(PORT, operation).filled_by(self.1.clone()), &args, None) {
             PortAnswer::Answered(output) => Ok(Answer { output, ..Answer::default() }),
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             other => Err(other.answered().err().unwrap_or_else(|| Refusal::new(WORD, "the port answered otherwise"))),

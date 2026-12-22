@@ -85,3 +85,23 @@ fn every_read_of_a_request_is_under_its_read_power_and_a_caller_who_may_not_see_
         }
     }
 }
+
+/// An agent named as the recipient fills the field and reviews, and its yes is no signature: a person signs.
+#[test]
+fn an_agent_fills_its_field_and_its_yes_is_refused_as_no_signature() {
+    let mut vault = vault();
+    let agent = vault.let_in_agent("signer-a", Some(home()));
+    let mut document = document(&vault, false, &[("signer-a", &agent)], 86_400);
+    document.recipients[0].automated = true;
+    let request = send_document(&mut vault, document);
+    let saved = SignAction::SaveField { field: reference("signer-a/place"), value: FieldValue::Text("Orchard Lane".to_string()) };
+    let mut act = |action| {
+        let args = step_args(&mut vault, &agent, request, "signer-a", action);
+        let answer = vault.call_as(&agent.key, verbs::SIGN, &args, home());
+        vault.settled(answer).map_err(|(refusal, _)| refusal.word)
+    };
+    for action in [saved, SignAction::Review] {
+        assert!(act(action).is_ok());
+    }
+    assert_eq!(act(YES).unwrap_err(), words::NEEDS_A_HUMAN);
+}

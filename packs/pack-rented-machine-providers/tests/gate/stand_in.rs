@@ -270,7 +270,7 @@ impl DerefMut for Vault {
 impl Vault {
     /// Both packs installed by the Owner's `pack.install` and a tick each; nothing by hand.
     pub fn installed() -> Vault {
-        Vault::installed_beside(crate::calling_pack::declaration(), crate::calling_pack::body())
+        Vault::installed_beside(crate::calling_pack::declaration(), crate::calling_pack::body_for(pack_rented_machine_providers::gce::PACK))
     }
 
     /// This pack and the REAL offerer of `gpu.rent` (pack-gpu-jobs, landed), each installed by `pack.install`.
