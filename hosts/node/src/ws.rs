@@ -304,6 +304,9 @@ mod tests {
         assert_eq!(wire.receive().unwrap().payload, [7; 32]);
     }
 
+    // Named before a codec could be agreed. A peer's decoders are still kept and this end still
+    // advertises none, but a peer that reads zstd now gets an envelope at the threshold wrapped;
+    // one below it, or to a peer that advertised nothing, still goes plain.
     #[test]
     fn a_peers_decoders_are_kept_and_every_envelope_still_goes_plain() {
         assert!(decoders().is_empty());
@@ -317,9 +320,47 @@ mod tests {
             payload: vec![0; 4096],
         };
         wire.send(&frame).unwrap();
-        let sent = returned(&mut client);
+        let Message::Binary(message) = client.read().unwrap() else {
+            panic!("expected a binary WebSocket message");
+        };
+        let mut rest = &message[..];
+        let Value::Map(wrapper) = rmpv::decode::read_value(&mut rest).unwrap() else {
+            panic!("expected one MessagePack map");
+        };
+        assert!(rest.is_empty());
+        let [(codec, name), (payload, Value::Binary(compressed))] = &wrapper[..] else {
+            panic!("expected a codec wrapper, got {wrapper:?}");
+        };
+        assert_eq!(codec.as_str(), Some("codec"));
+        assert_eq!(name.as_str(), Some("zstd"));
+        assert_eq!(payload.as_str(), Some("payload"));
+        // Decompressed here and read by the door client, not by this end.
+        let plain = zstd::decode_all(&compressed[..]).unwrap();
+        let theirs = ClientFrame {
+            kind: frame.kind.clone(),
+            id: frame.id,
+            seq: frame.seq,
+            last: frame.last,
+            payload: frame.payload.clone(),
+        };
+        assert_eq!(ClientFrame::decode(&plain).unwrap(), theirs);
+        assert_eq!(plain, theirs.encode().unwrap());
+        assert!(message.len() < plain.len());
+
+        let (mut other, mut unagreed) = pair(limits(1024, 64), &[]);
+        unagreed.send(&frame).unwrap();
+        let sent = returned(&mut other);
         assert_eq!(sent.len(), 5);
         assert_eq!(sent["payload"], Value::Binary(vec![0; 4096]));
+
+        let below = Frame {
+            payload: vec![0; 512],
+            ..frame
+        };
+        wire.send(&below).unwrap();
+        let sent = returned(&mut client);
+        assert_eq!(sent.len(), 5);
+        assert_eq!(sent["payload"], Value::Binary(vec![0; 512]));
         client.close(None).unwrap();
         assert_eq!(
             wire.receive().unwrap_err().kind(),
