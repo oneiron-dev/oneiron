@@ -4,6 +4,7 @@
 
 mod inference;
 mod linked;
+pub mod start_judgment;
 mod start_rank;
 
 use std::os::unix::fs::FileTypeExt;
@@ -17,6 +18,7 @@ static HEAP: host_node::heap::Counting = host_node::heap::Counting;
 fn main() -> ExitCode {
     host_node::heap::hold_large_apart();
     host_node::hook::stream::install(start_rank::blend);
+    host_node::hook::stream::install_judge(start_judgment::judge);
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let [prefix @ .., vault, flag, wanted] = args.as_slice()
         && prefix == ["host", "init", "--attach"]

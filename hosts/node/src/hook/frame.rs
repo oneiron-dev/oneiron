@@ -9,11 +9,11 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::time::Instant;
 
-fn digest(bytes: &[u8]) -> String {
+pub(super) fn digest(bytes: &[u8]) -> String {
     hex::encode(&file_hash(bytes))
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().unwrap();
     if !dir.is_dir() {
         fs::DirBuilder::new()
@@ -109,6 +109,7 @@ pub(super) struct Unit {
     refs: Vec<String>,
     carried: Option<String>,
     rank: Option<RankedLine>,
+    display: Option<(usize, stream::Display)>,
     shown: bool,
 }
 
@@ -133,6 +134,7 @@ impl Unit {
             refs: vec![],
             carried: None,
             rank: None,
+            display: None,
             shown: false,
         }
     }
@@ -155,6 +157,19 @@ impl Unit {
     pub fn with_refs(mut self, refs: Vec<String>) -> Self {
         self.refs = refs;
         self
+    }
+    fn reduce(&mut self) -> bool {
+        if let Some((_, display)) = &mut self.display && display.reduce() {
+            self.lines[0].clone_from(&display.line);
+            self.part.first.clone_from(&display.line);
+            return true;
+        }
+        false
+    }
+    fn recoverable(&self) -> bool {
+        self.rank.is_none() || self.display.as_ref().is_some_and(|(_, display)| {
+            display.judgment.as_ref().is_some_and(|j| j.target.is_some())
+        })
     }
     fn key(&self) -> String {
         format!("{}:{}", self.group, self.id)
@@ -182,6 +197,8 @@ pub(super) struct Frame {
     pub pending: Pending,
     pub reserved: BTreeSet<String>,
     pub batch: Option<stream::Batch>,
+    judgments: Vec<Value>,
+    model_calls: u32,
 }
 
 impl Frame {
@@ -215,6 +232,8 @@ impl Frame {
             pending: Pending::default(),
             reserved: BTreeSet::new(),
             batch: None,
+            judgments: Vec::new(),
+            model_calls: 0,
         }
     }
     pub fn add(&mut self, unit: Unit) {
@@ -294,22 +313,34 @@ impl Frame {
         }
     }
 
-    fn recall(&mut self, hits: Vec<Hit>) -> usize {
+    fn recall(&mut self, hits: Vec<Hit>, hook: &Hook, scope: &Value, task: &str) -> usize {
         let (mut notes, mut turns) = (self.policy.count.saturating_mul(2), self.policy.count);
         let mut cut = 0;
         for hit in hits {
-            let r = hit.reference;
-            let left = if r.kind == "note" {
-                &mut notes
-            } else {
-                &mut turns
-            };
+            let left = if hit.reference.kind == "note" { &mut notes } else { &mut turns };
+            let request = self.policy.judging.as_ref().map(|settings| stream::Request {
+                settings,
+                scope,
+                task,
+                deadline: self.policy.deadline,
+                bytes: self.policy.bytes,
+            });
+            let mut display = stream::present(request.as_ref(), &hit, *left > 0, || {
+                outcome::body(hook, &hit.reference.kind, &hit.reference.id, &hit.version, self.policy.bytes)
+            });
+            let index = display.judgment.as_mut().map(|decision| {
+                self.model_calls += decision.calls;
+                self.judgments.push(decision.trace.take());
+                self.judgments.len() - 1
+            });
             if *left == 0 {
                 cut += 1;
                 continue;
             }
             *left -= 1;
-            let mut unit = Unit::new("recall", &r.id, &[hit.text], hit.read);
+            let r = hit.reference;
+            let mut unit = Unit::new("recall", &r.id, std::slice::from_ref(&display.line), hit.read);
+            unit.display = index.map(|i| (i, display));
             unit.refs.push(format!("{} {}", r.kind, r.id));
             unit.part.name = format!("recalled {}", r.kind);
             unit.rank = Some(r);
@@ -350,7 +381,7 @@ impl Frame {
             if u.shown {
                 lines.extend_from_slice(&u.lines);
                 parts.push(u.part.clone());
-            } else if u.rank.is_none() && !u.part.call.is_empty() {
+            } else if u.recoverable() && !u.part.call.is_empty() {
                 recovery.push(u.key());
                 calls.push(u.part.call.trim_start_matches(READ_AGAIN).to_string());
             }
@@ -400,6 +431,7 @@ impl Frame {
         let prefix = self.prefix(unread);
         let mut left = cap.saturating_sub(bytes(&prefix));
         for u in &mut self.units {
+            while bytes(&u.lines) > left && u.reduce() {}
             let size = bytes(&u.lines);
             if size <= left {
                 u.shown = true;
@@ -418,7 +450,9 @@ impl Frame {
                     recovery: output.recovery,
                 };
             };
-            last.shown = false;
+            if !last.reduce() {
+                last.shown = false;
+            }
         }
     }
 
@@ -482,7 +516,7 @@ impl Frame {
                         "ranked"
                     }
                     .to_string(),
-                    self.recall(hits),
+                    self.recall(hits, hook, &scope, asked),
                 ),
                 Err(reason) => {
                     unread.insert(
@@ -601,6 +635,18 @@ impl Frame {
             let path = folder.join("start-receipts").join(format!("{turn}.json"));
             let stdout: String = output.lines.iter().map(|s| format!("{s}\n")).collect();
             let cut = self.units.iter().filter(|u| !u.shown).count();
+            for unit in self.units.iter().filter(|u| u.shown) {
+                if let Some((index, display)) = &unit.display {
+                    let trace = &mut self.judgments[*index];
+                    trace["shown"] = json!(true);
+                    trace["cut"] = Value::Null;
+                    trace["actual"] = json!(stream::TIERS[display.tier]);
+                    trace["bytes"] = json!(bytes(&unit.lines));
+                }
+            }
+            let judge = self.policy.judging.as_ref()
+                .filter(|_| !self.judgments.is_empty())
+                .map_or("off", |settings| settings.mode);
             let outcome = if Instant::now() >= self.policy.deadline {
                 "deadline"
             } else if !unread.is_empty() {
@@ -632,7 +678,10 @@ impl Frame {
                     outcome: outcome.into(),
                     rank,
                     cuts: json!({"count":count_cut,"bytes":cut}),
-                    model_calls: 0,
+                    model_calls: self.model_calls,
+                    judge: judge.into(),
+                    rerank: "skipped".into(),
+                    judgments: self.judgments,
                     state,
                     recovery: output.recovery,
                 },

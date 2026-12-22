@@ -79,6 +79,9 @@ pub mod keys {
     pub const START_DEADLINE_MS: Name = Name::new("board.start.deadline_ms");
     pub const START_RANK_MS: Name = Name::new("board.start.rank_ms");
     pub const START_RANKING: Name = Name::new("board.start.ranking");
+    pub const START_JUDGE: Name = Name::new("board.start.judge");
+    pub const START_FIT: Name = Name::new("board.start.fit");
+    pub const START_LABELS_MIN: Name = Name::new("board.start.labels_min");
     /// The total cap of a frame, in tokens.
     pub const BUDGET_TOTAL: Name = Name::new("board.budget.total");
     /// The share of the cap each section may take, by section key, in percent.

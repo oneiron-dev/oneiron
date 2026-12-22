@@ -24,6 +24,7 @@ pub mod generated;
 pub mod model_forms;
 pub mod note;
 pub mod rung_read;
+pub mod start;
 pub mod state;
 pub mod tournament;
 pub mod values;

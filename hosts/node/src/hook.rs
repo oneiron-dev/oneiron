@@ -1,7 +1,7 @@
 //! `hook start` and `hook end`: a turn of an agent that stays in its own harness starts with what the vault recalls
 //! for it and ends kept in the vault. For Claude Code they are two hooks (`UserPromptSubmit` or `SessionStart`, and
 //! `Stop`); a company's loop runs the same two commands around each turn. Both speak at the door as the person whose
-//! key `--as <folder>` names (else as the door's own holder), and neither asks a model.
+//! key `--as <folder>` names (else as the door's own holder), and only a separately admitted start score may ask a model.
 //!
 //! - `[--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--count <n>]`: first, at a place,
 //!   the person's own newest note of kind `plan` (the notes pack's kind; `notes.list` gives the newest first by the
@@ -156,6 +156,7 @@ mod end_notice;
 mod exchange;
 mod frame;
 mod linked_answers;
+pub mod outcome;
 mod resumed;
 mod standing;
 pub mod stream;
@@ -4648,6 +4649,12 @@ impl Hook {
                 )),
                 true,
             );
+        }
+        if let Some(open) = open
+            && open["turn"] == turn
+            && open["row"]["author"] == person
+        {
+            outcome::complete(self, open, session, &handed.work.spoken(), &wrote);
         }
         println!("kept turn {turn} in room {room}");
         (ExitCode::SUCCESS, true)

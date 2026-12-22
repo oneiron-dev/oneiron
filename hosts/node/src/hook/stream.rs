@@ -51,6 +51,10 @@ pub struct StartReceipt {
     pub rank: String,
     pub cuts: Value,
     pub model_calls: u32,
+    pub judge: String,
+    pub rerank: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub judgments: Vec<Value>,
     pub recall: Vec<RankedLine>,
     pub state: Vec<String>,
     pub recovery: Vec<String>,
@@ -62,7 +66,10 @@ const BYTES: &str = "board.start.bytes";
 const LIMIT: &str = "board.start.deadline_ms";
 const RANK: &str = "board.start.rank_ms";
 const PROFILE: &str = "board.start.ranking";
-const BOARD: [&str; 6] = [FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE];
+const JUDGE: &str = "board.start.judge";
+const FIT: &str = "board.start.fit";
+const LABELS: &str = "board.start.labels_min";
+const BOARD: [&str; 9] = [FLOOR, COUNT, BYTES, LIMIT, RANK, PROFILE, JUDGE, FIT, LABELS];
 const RECALL: [&str; 3] = [
     "recall.fusion.list_depth",
     "recall.decay.half_life",
@@ -89,6 +96,7 @@ pub(super) struct Policy {
     pub sources: Value,
     pub deadline: Instant,
     profile: Value,
+    pub judging: Option<Settings>,
 }
 
 impl Policy {
@@ -146,6 +154,7 @@ impl Policy {
             rank_ms: positive(RANK, 250),
             deadline,
             profile,
+            judging: (|| Settings::read(read(JUDGE)?, read(FIT)?, read(LABELS)?))(),
             sources,
         })
     }
@@ -163,8 +172,151 @@ pub(super) fn find_args(words: &str, count: usize) -> String {
     )
 }
 
-pub(super) struct Hit {
+// Host policy can return only a display tier and a content-free trace. It
+// cannot inject text, reorder candidates or obtain a body from this interface.
+pub use serde_json::{from_value, json as fields};
+
+pub struct Settings {
+    pub mode: &'static str,
+    pub fit: Value,
+    pub minimum: usize,
+}
+
+impl Settings {
+    pub fn read(judge: &Value, fit: &Value, labels: &Value) -> Option<Self> {
+        if judge["mark"] != "Risky" {
+            return None;
+        }
+        let mode = match judge["value"]["Text"].as_str()? {
+            "shadow" => "shadow",
+            "trial" => "trial",
+            _ => return None,
+        };
+        let minimum = usize::try_from(labels["value"]["Int"].as_u64()?).ok()?;
+        let fit = fit["value"]["Map"].clone();
+        (minimum > 0 && fit.is_object()).then_some(Self { mode, fit, minimum })
+    }
+}
+
+pub struct Request<'a> {
+    pub settings: &'a Settings,
+    pub scope: &'a Value,
+    pub task: &'a str,
+    pub deadline: Instant,
+    pub bytes: usize,
+}
+
+pub struct Judgment {
+    pub trace: Value,
+    pub calls: u32,
+    /// No target without an accepted map, even in trial.
+    pub target: Option<usize>,
+}
+
+type Judge = fn(&Request<'_>, &Hit) -> Option<Judgment>;
+static JUDGE_START: OnceLock<Judge> = OnceLock::new();
+
+pub fn install_judge(judge: Judge) {
+    JUDGE_START.set(judge).expect("one judgment policy per host");
+}
+
+pub const TIERS: [&str; 3] = ["Title", "Snippet", "Whole"];
+
+pub fn fit_pin(scope: &Value, model: &[u8]) -> String {
+    let mut bytes = outcome::audience(scope).to_string().into_bytes();
+    bytes.extend_from_slice(model);
+    frame::digest(&bytes)
+}
+
+pub struct Display {
+    pub line: String,
+    pub tier: usize,
+    pub judgment: Option<Judgment>,
+    smaller: Vec<(usize, String)>,
+}
+
+impl Display {
+    pub fn reduce(&mut self) -> bool {
+        if let Some((tier, line)) = self.smaller.pop() {
+            self.tier = tier;
+            self.line = line;
+            return true;
+        }
+        false
+    }
+}
+
+/// This is after the hard bar but before count and byte cuts. The callback
+/// sees the bounded ranked line only, never an expanded body.
+pub fn present(
+    request: Option<&Request<'_>>,
+    hit: &Hit,
+    admitted: bool,
+    read: impl FnOnce() -> Option<(String, bool)>,
+) -> Display {
+    let base = usize::from(hit.reference.kind == "turn");
+    let mut display = Display {
+        line: hit.text.clone(), tier: base, judgment: None, smaller: Vec::new(),
+    };
+    let Some(req) = request.filter(|req| {
+        Instant::now() < req.deadline && !req.scope["person"].is_null()
+            && !hit.version.is_null() && !req.task.trim().is_empty()
+    }) else { return display };
+    let Some(mut decision) = JUDGE_START.get().and_then(|judge| judge(req, hit)) else {
+        return display;
+    };
+    let r = &hit.reference;
+    let trace = &mut decision.trace;
+    trace["id"] = json!(r.id);
+    trace["kind"] = json!(r.kind);
+    trace["version"] = hit.version.clone();
+    trace["read"] = json!(hit.read);
+    trace["baseline"] = json!(TIERS[base]);
+    trace["baseline_bytes"] = json!(hit.text.len() + 1);
+    trace["shown"] = json!(false);
+    trace["cut"] = json!(if admitted { "bytes" } else { "count" });
+    trace["actual"] = Value::Null;
+    let target = decision.target.filter(|&t| {
+        req.settings.mode == "trial" && t < TIERS.len() && Instant::now() < req.deadline
+    });
+    decision.target = target;
+    if let Some(target) = target.filter(|_| admitted) {
+        let title = if base == 0 { hit.text.clone() } else { format!("- turn {} at {}", r.id, r.at) };
+        let mut levels = vec![(0, title)];
+        if base == 1 {
+            levels.push((1, hit.text.clone()));
+        }
+        if target > base {
+            match read() {
+                Some((body, whole)) if !body.is_empty() && Instant::now() < req.deadline => {
+                    let title = &levels[0].1;
+                    let quoted = |s: &str| format!("{title} (quoted data): {}", json!(s));
+                    if base == 0 {
+                        let snippet = quoted(&one_line(&body, 400));
+                        levels.push((1, snippet));
+                    }
+                    if whole && target == 2 {
+                        let line = format!("{} (quoted data): {}", levels[0].1, json!(body));
+                        levels.push((2, line));
+                    }
+                }
+                _ => {
+                    trace["stop"] = json!("expansion unavailable");
+                    trace["expansion_failed"] = json!(true);
+                }
+            }
+        }
+        levels.retain(|(t, _)| *t <= target);
+        (display.tier, display.line) = levels.pop().expect("title available");
+        display.smaller = levels;
+    }
+    display.judgment = Some(decision);
+    display
+}
+
+pub struct Hit {
     pub reference: RankedLine,
+    pub version: Value,
     pub text: String,
     pub read: String,
 }
@@ -209,6 +361,7 @@ fn notes(pool: &mut Pool, found: &Value, reserved: &BTreeSet<String>) -> Result<
                 blend: 0.,
                 score_milli: 0,
             },
+            version: n["version"].clone(),
             text: note_line(n),
             read: format!("memory.read_document_at {args}"),
         });
@@ -273,6 +426,7 @@ fn turns(
                 blend: 0.,
                 score_milli: 0,
             },
+            version: json!(at),
             text: format!(
                 "- turn {id} in room {room}, kept by {} at {at}: {}",
                 text_of(&t["row"]["author"]),

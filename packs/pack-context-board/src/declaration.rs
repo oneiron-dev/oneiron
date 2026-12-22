@@ -169,6 +169,21 @@ fn declared_keys() -> Vec<KeyDecl> {
         smaller(keys::START_DEADLINE_MS, 10000, 1),
         smaller(keys::START_RANK_MS, 250, 1),
         KeyDecl::new(
+            keys::START_JUDGE,
+            Value::Text("off".into()),
+            Value::Text("off".into()),
+            CompareRule::NotComparable,
+        )
+        .risky(),
+        KeyDecl::new(keys::START_FIT, none(), none(), CompareRule::NotComparable).at(&people_places),
+        KeyDecl::new(
+            keys::START_LABELS_MIN,
+            Value::Int(100),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&people_places),
+        KeyDecl::new(
             keys::START_RANKING,
             ranking.clone(),
             ranking,

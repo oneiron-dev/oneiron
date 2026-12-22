@@ -46,7 +46,7 @@ fn a_frame_and_a_pin_are_shown_to_readers_of_their_sources_and_the_one_risky_key
     let rule = |kind| decl.kinds.iter().find(|declared| declared.name == kind).map(|declared| declared.readers);
     assert_eq!((rule(kinds::FRAME), rule(kinds::PIN), rule(kinds::LAYOUT)), (Some(ReaderRule::ReadersOfSources), Some(ReaderRule::ReadersOfSources), Some(ReaderRule::Undeclared)));
     let risky: Vec<_> = decl.keys.iter().filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
-    assert_eq!(risky, vec![keys::OUTSIDE_TEXT_FENCED_AS_DATA]);
+    assert_eq!(risky, vec![keys::START_JUDGE, keys::OUTSIDE_TEXT_FENCED_AS_DATA]);
 }
 
 fn snapshot(epoch: u64, rows: &BTreeMap<String, String>) -> Snapshot {

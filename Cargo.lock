@@ -2347,6 +2347,7 @@ dependencies = [
  "pack-recall-ranking",
  "pack-talk",
  "pack-tasks",
+ "pack-typed-judgments",
  "pack-vault-views",
  "pack-work-planning",
  "postcard",
