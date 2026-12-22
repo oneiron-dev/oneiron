@@ -193,7 +193,12 @@ writer (FIX 9748); a pinned line is the section's floor (FIX 8146); a seal is se
 - The receipt words of the brief (`created`, `sealed`, ...) are not declared: no code ends in one.
 - `notes.kind.level` says where a note is PUT only for `writer_only` (F02: a held row, `notes.private_note`, cut by the core for every reader but its writer and the Owner); `explicit_only` is given
   only when the kind is named; `relationship` and `vault` differ in nothing here (the place of a note is the call's).
-- A kind is a row at the place it was registered at: a reader outside that place does not know it.
+- A kind is a row at the place it was registered at: a reader outside that place does not know it. Each project (a
+  company's home) registers a name for itself, under a key that names the project (`body/project_kind.rs`), whatever a
+  sibling or the root registered; one that registered none has what its world registered outside every project. A note
+  has the defaults of ITS OWN place, wherever it is listed from. So a company's registration is in force in that company
+  alone: not at the root, not in a sibling, and not in a project under it (a pack is not told a project's parents). A
+  row from before a project was in the key keeps its key, its Settings and its reach.
 - Two machines: the archive mark, a value at a kind's row and a job on the home machine stay on one machine.
 - The byte-for-byte check of the port's forms is the real call in a real vault (the board's frame, the artifacts
   pack's `versions` and `units`); `carry`, `file` and `pin` of `artifacts.kind` are built and not called by a test.

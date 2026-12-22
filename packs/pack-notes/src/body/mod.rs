@@ -10,6 +10,7 @@ mod jobs;
 mod kinds;
 pub(crate) mod note;
 pub(crate) mod pad;
+mod project_kind;
 pub(crate) mod reads;
 mod relay;
 mod writes;

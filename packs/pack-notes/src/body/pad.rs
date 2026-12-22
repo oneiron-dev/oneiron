@@ -79,7 +79,8 @@ pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
     }
     let source = if act.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
     let title = format!("Scratchpad {}", &hex_of_id(&args.run)[2..10]);
-    let writer_only = act.kind_in_force(PAD_KIND).is_none_or(|pad| pad.level == Level::WriterOnly);
+    let pad_kind = act.kind_in_force(PAD_KIND, &act.cx.place);
+    let writer_only = pad_kind.is_none_or(|pad| pad.level == Level::WriterOnly);
     let (pad, batch) = act.put_note(&row_kind(writer_only), origin, PAD_KIND, title, String::new(), &[], &[], &NoteOverrides::default(), Some(args.run), source, Vec::new())?;
     wrote(&PadState { pad, lines: 0 }, batch)
 }

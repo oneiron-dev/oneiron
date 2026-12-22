@@ -206,9 +206,10 @@ impl Act<'_> {
         note_defaults(self.kind_defaults_of(note), &note.overrides())
     }
 
-    /// What the note's kind gives it before its own overrides.
+    /// What the note's kind gives it before its own overrides: the kind as it stands for the NOTE'S place, wherever
+    /// the note is read from (the Owner's list at the root reads the notes of every company).
     pub fn kind_defaults_of(&self, note: &Note) -> KindDefaults {
-        self.kind_in_force(note.kind())
+        self.kind_in_force(note.kind(), &note.row.place)
             .unwrap_or_else(crate::note_kinds::unregistered_kind_defaults)
     }
 

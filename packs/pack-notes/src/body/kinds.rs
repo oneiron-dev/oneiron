@@ -3,6 +3,7 @@
 // PORTED FROM crates/oneiron/src/note/kinds.rs, kind_contract.rs and overrides.rs (the rules; the side tables are rows).
 
 use super::note::{EXTRACTIONS, LEVELS, of_word};
+use super::project_kind::{name_of_key, new_key, registration_for, registration_here};
 use super::{Act, by_rule, read, wrote};
 use crate::declaration::AS_THE_KIND_SAYS;
 use crate::forms::{KindArgs, KindNamed, KindSeen};
@@ -11,7 +12,8 @@ use crate::{keys, kinds, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::WriterClass;
-use core_pack_api::rows::store::{Batch, Draft, RowKey};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
 
@@ -25,22 +27,6 @@ pub struct KindRow {
     pub archived: bool,
 }
 
-pub fn kind_key(kind: &str) -> RowKey {
-    RowKey::new(kinds::KIND, kind.as_bytes().to_vec())
-}
-
-/// The key of a kind registered in a world apart from the one its first registration stands in (another company's
-/// place, a builder's own place): the name, a zero byte (never in a kind's name), the world. The first registration
-/// keeps the name alone, so a kind registered once is keyed as it always was.
-pub fn kind_key_in(kind: &str, world: &core_pack_api::rows::scope::Place) -> RowKey {
-    RowKey::new(kinds::KIND, [kind.as_bytes(), &[0], &world.world.to_stored()].concat())
-}
-
-/// The kind's name in a key of the kinds table (either form).
-fn name_of_key(key: &[u8]) -> Option<String> {
-    String::from_utf8(key.split(|b| *b == 0).next()?.to_vec()).ok()
-}
-
 fn refusal(why: KindRefusal) -> Refusal {
     by_rule(match why {
         KindRefusal::NameInvalid => "a kind's name is 1 to 128 bytes of lower-case letters, digits and ._/-",
@@ -51,24 +37,16 @@ fn refusal(why: KindRefusal) -> Refusal {
 
 impl Act<'_> {
     fn kind_row(&self, kind: &str) -> Option<KindRow> {
-        self.kind_stands(kind).and_then(|(_, row)| row.read_in_form::<KindRow>().ok())
+        let (_, row) = registration_for(self.view, kind, &self.cx.place)?;
+        row.read_in_form::<KindRow>().ok()
     }
 
-    /// The row of a registered kind as this act reads it, with its key: the one registered in the act's own world,
-    /// else the first registration, else one registered in another world the caller is shown.
-    fn kind_stands(&self, kind: &str) -> Option<(RowKey, core_pack_api::rows::store::Row)> {
-        let of_kind = |row: &core_pack_api::rows::store::Row| row.kind == kinds::KIND;
-        let at = |key: RowKey| self.view.get(&key).filter(of_kind).map(|row| (key, row));
-        at(kind_key_in(kind, &self.cx.place)).or_else(|| at(kind_key(kind))).or_else(|| {
-            let prefix = [kind.as_bytes(), &[0]].concat();
-            self.view.scan(&kinds::KIND, &prefix).into_iter().find(|(_, row)| of_kind(row)).map(|(key, row)| (RowKey::new(kinds::KIND, key), row))
-        })
-    }
-
-    /// The defaults in force for a kind: the shipped kind's own or its row's; then each Setting that somebody set,
-    /// at the kind's row where one stands, else at the vault. `None`: the kind is not in force (`notes.kind_unknown`).
-    pub fn kind_in_force(&self, kind: &str) -> Option<KindDefaults> {
-        let stands = self.kind_stands(kind).and_then(|(key, row)| Some((key, row.read_in_form::<KindRow>().ok()?)));
+    /// The defaults in force for a kind at `place` (a note's own, or the one a note is about to be written at): the
+    /// shipped kind's own or those of the row that stands for that place; then each Setting that somebody set, at that
+    /// row where one stands, else at the vault. `None`: the kind is not in force there (`notes.kind_unknown`).
+    pub fn kind_in_force(&self, kind: &str, place: &Place) -> Option<KindDefaults> {
+        let stands = registration_for(self.view, kind, place)
+            .and_then(|(key, row)| Some((key, row.read_in_form::<KindRow>().ok()?)));
         let registered = stands.as_ref().filter(|(_, row)| !row.archived).map(|(_, row)| row.defaults);
         let mut defaults = kind_defaults(kind, registered)?;
         let set = |key: Name| match &stands {
@@ -92,8 +70,9 @@ impl Act<'_> {
 }
 
 /// `notes.kind.register`. A pack's own act registers under the pack's name; a person registers any name, and only
-/// a human: an agent cannot bless a kind or change its defaults. The first registration stands: the same again
-/// writes nothing, an archived kind is taken back in, another set of defaults for a kind in force is refused.
+/// a human: an agent cannot bless a kind or change its defaults. The first registration of a home (a project, or a
+/// world outside every project) stands there: the same again writes nothing, an archived kind is taken back in,
+/// another set of defaults for a kind in force is refused.
 pub fn register(act: &Act, args: KindArgs) -> Result<Answer, Refusal> {
     let defaults = KindDefaults { extraction: args.extraction, level: args.level, retention: args.retention, archive_after_days: args.archive_after_days };
     match act.core.calling_pack() {
@@ -107,17 +86,13 @@ pub fn register(act: &Act, args: KindArgs) -> Result<Answer, Refusal> {
     }
     let named = KindNamed { kind: args.kind.clone() };
     let row = KindRow { name: args.name, defaults, archived: false };
-    // The kind as it stands for this act: in this world, else its first registration. In ANOTHER world (a second
-    // company's place, a builder's own place) it is registered again there, a row of its own: the readers of that
-    // world are shown the kind where they write.
-    let (own, first) = (kind_key_in(&args.kind, &act.cx.place), kind_key(&args.kind));
-    let first_row = act.view.get(&first).filter(|row| row.kind == kinds::KIND);
-    let elsewhere = first_row.as_ref().is_some_and(|row| row.place.world != act.cx.place.world);
-    let stands = act.view.get(&own).filter(|row| row.kind == kinds::KIND).map(|row| (own.clone(), row))
-        .or_else(|| first_row.filter(|_| !elsewhere).map(|row| (first.clone(), row)));
+    // The kind as it is registered at this act's own home. What a sibling company, the root or another world
+    // registered is not in the way, and is not enough: this home gets a row of its own, so that whoever is let in
+    // here alone is shown the kind where they write.
+    let stands = registration_here(act.view, &args.kind, &act.cx.place);
     let read = stands.as_ref().and_then(|(_, row)| row.read_in_form::<KindRow>().ok());
     match &read {
-        // The first registration stands: the same again writes nothing, wherever in its world it is asked.
+        // The first registration stands: the same again writes nothing, wherever in its home it is asked.
         Some(stands) if stands.defaults == defaults && !stands.archived => return wrote(&named, Batch::new()),
         _ => {}
     }
@@ -130,17 +105,17 @@ pub fn register(act: &Act, args: KindArgs) -> Result<Answer, Refusal> {
     }
     let (key, place) = match stands {
         Some((key, row)) => (key, row.place),
-        None if elsewhere => (own, act.cx.place),
-        None => (first, act.cx.place),
+        None => (new_key(act.view, &args.kind, &act.cx.place), act.cx.place),
     };
     let draft = Draft::in_form(key, kinds::KIND, place, &row).map_err(|_| by_rule("the kind's row does not encode"))?;
     wrote(&named, Batch::new().put(draft))
 }
 
 /// `notes.kind.archive`: no new note is written of the kind; its notes stay. A shipped kind has no row to archive.
+/// It archives the one registration that stands for the call's place: a sibling company's stays in force there.
 pub fn archive(act: &Act, args: KindNamed) -> Result<Answer, Refusal> {
     let unknown = || Refusal::new(words::KIND_UNKNOWN, "no registered kind of that name is shown at this place");
-    let (key, row) = act.kind_stands(&args.kind).ok_or_else(unknown)?;
+    let (key, row) = registration_for(act.view, &args.kind, &act.cx.place).ok_or_else(unknown)?;
     let stands = row.read_in_form::<KindRow>().map_err(|_| unknown())?;
     if stands.archived {
         return wrote(&args, Batch::new());
@@ -152,17 +127,17 @@ pub fn archive(act: &Act, args: KindNamed) -> Result<Answer, Refusal> {
     wrote(&args, Batch::new().put(draft))
 }
 
-/// `notes.kind.list`: every kind in force the caller is shown, by name.
+/// `notes.kind.list`: every kind in force at the call's place that the caller is shown, by name.
 pub fn list(act: &Act) -> Result<Answer, Refusal> {
     let mut seen: Vec<KindSeen> = SHIPPED_KINDS.iter().map(|(kind, _)| (kind.to_string(), kind.to_string(), true)).collect::<Vec<_>>().into_iter().chain(
         act.view.scan(&kinds::KIND, b"").into_iter().filter(|(_, row)| row.kind == kinds::KIND).filter_map(|(key, _)| name_of_key(&key))
             .collect::<std::collections::BTreeSet<_>>().into_iter().filter_map(|kind| {
-                // a kind registered in several worlds is listed once, as it stands for this act
+                // a kind registered at several homes is listed once, as it stands for the act's place, or not at all
                 let stored = act.kind_row(&kind)?;
                 (!stored.archived && shipped_kind_defaults(&kind).is_none()).then_some((kind, stored.name, false))
             }),
     ).filter_map(|(kind, name, shipped)| {
-        let d = act.kind_in_force(&kind)?;
+        let d = act.kind_in_force(&kind, &act.cx.place)?;
         Some(KindSeen { kind, name, shipped, extraction: d.extraction, level: d.level, retention: d.retention, archive_after_days: d.archive_after_days })
     }).collect();
     seen.sort_by(|a, b| a.kind.cmp(&b.kind));

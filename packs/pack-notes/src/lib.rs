@@ -64,8 +64,8 @@ pub mod kinds {
     /// reflection): the same Entity, of a kind whose rows only their holders read (`ReaderRule::Holders`). Memory names
     /// the writer its holder at the birth, so the core's view keeps it from every other reader, in every pack.
     pub const PRIVATE_NOTE: Name = Name::new("notes.private_note");
-    /// A kind of note somebody registered: a row of the pack's own table, keyed by the kind's name. Its three
-    /// defaults are Settings at this row.
+    /// A kind of note somebody registered: a row of the pack's own table, keyed by the kind's name and, for one that
+    /// a project registered, that project (`body/project_kind.rs`). Its three defaults are Settings at this row.
     pub const KIND: Name = Name::new("notes.kind");
     /// The seal of a note: `<the note's id>/seal`. It goes with its note.
     pub const SEAL: Name = Name::new("notes.seal");

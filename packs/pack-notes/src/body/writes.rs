@@ -131,7 +131,9 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
         return Err(by_rule(&format!("a title, a tag and an origin hold at most {TITLE_BYTES_AT_MOST} bytes each")));
     }
     let unknown = || Refusal::new(words::KIND_UNKNOWN, format!("no kind of note {:?} is in force: register it with notes.kind.register", args.kind));
-    let kind = act.kind_in_force(&args.kind).ok_or_else(unknown)?;
+    let kind = act
+        .kind_in_force(&args.kind, &act.cx.place)
+        .ok_or_else(unknown)?;
     let overrides: NoteOverrides = args.overrides.into();
     check_overrides(&overrides).map_err(|_| by_rule("days are named exactly with an archive_after_days override, and are positive"))?;
     let in_force = note_defaults(kind, &overrides);
