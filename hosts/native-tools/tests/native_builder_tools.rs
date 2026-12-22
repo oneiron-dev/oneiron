@@ -51,6 +51,44 @@ fn git(dir: &Path, args: &[&str]) -> String {
     .to_owned()
 }
 
+/// What names a socket, a key or the vault's own seat, wherever it stands in a text.
+const NEVER_CARRIED: [&str; 16] = [
+    ".sock",
+    "/.ssh",
+    ".ssh",
+    "oneiron_keys",
+    "oneiron_door",
+    "oneiron_as",
+    "oneiron_session",
+    "oneiron_",
+    "ssh_auth_sock",
+    "/keys/",
+    "oneiron_key",
+    "private_key",
+    "key_path",
+    "sockets:",
+    "id_rsa",
+    "id_ed25519",
+];
+
+/// Neither the command nor any pair of a builder's run names a socket or a key, and no pair sets what is the host's.
+fn carries_no_secret(asked: &ProcessRequest) {
+    let clean = |text: &str| !NEVER_CARRIED.iter().any(|word| text.contains(word));
+    assert!(clean(&asked.command.to_lowercase()), "{}", asked.command);
+    for (name, value) in &asked.env {
+        let pair = format!("{name}={value}").to_lowercase();
+        let starts = ["path=", "home=", "tmpdir=", "key"];
+        assert!(
+            clean(&pair) && !starts.iter().any(|start| pair.starts_with(start)),
+            "{pair}"
+        );
+        assert!(
+            !name.ends_with("KEY_DIR") && !name.contains("SOCKET"),
+            "{name}"
+        );
+    }
+}
+
 /// The host's process port: the pack's exact request in the sandbox, with the state of the tree before it.
 struct LocalProcess;
 
@@ -59,18 +97,7 @@ impl OutsidePort for LocalProcess {
         let wire = WireRequest::read(request).unwrap();
         let asked: ProcessRequest = serde_json::from_slice(&wire.payload).unwrap();
         assert!(asked.tree && asked.fenced && !asked.owners && asked.admit.is_empty());
-        for (name, value) in &asked.env {
-            let text = format!("{name}={value}").to_lowercase();
-            let hidden = [
-                "path=", "home=", "tmpdir=", "oneiron_", ".sock", ".ssh", "key",
-            ];
-            assert!(
-                !hidden
-                    .iter()
-                    .any(|word| text.starts_with(word) || (word.len() > 7 && text.contains(word))),
-                "{text}"
-            );
-        }
+        carries_no_secret(&asked);
         let repo = Path::new(&asked.worktree);
         let tree = json!({"commit": git(repo, &["rev-parse", "HEAD"]), "changed": !git(repo, &["status", "--porcelain"]).is_empty()});
         let scratch = tempfile::tempdir().unwrap();
@@ -567,4 +594,37 @@ fn refuses_non_unique_edits_and_invalid_bases() {
     refused(&mut b, edit("change me", "other"));
     git(&repo, &["commit", "-qam", "moved base"]);
     refused(&mut b, edit("change me", "other"));
+}
+
+/// The process port takes no run that names a socket or a key, be it in the env or in the command.
+#[test]
+fn leak_guard_rejects_sockets_keys_and_command_leaks() {
+    let taken = |command: &str, name: &str, value: &str| {
+        let asked = ProcessRequest {
+            worktree: "/repo".into(),
+            command: command.into(),
+            env: vec![(name.into(), value.into())],
+            keep: 1,
+            tree: true,
+            owners: false,
+            fenced: true,
+            admit: String::new(),
+            actor: String::new(),
+        };
+        std::panic::catch_unwind(|| carries_no_secret(&asked)).is_ok()
+    };
+    assert!(taken(GREEN, "FILE", FILE));
+    for (name, value) in [
+        ("SSH_AUTH_SOCK", "/run/agent.sock"),
+        ("AGENT", "/run/agent.sock"),
+        ("PRIVATE_KEY", "secret"),
+        ("IDENTITY", "/somewhere/.ssh/id_ed25519"),
+        ("FOO_KEY_DIR", "/tmp/k"),
+        ("MY_SOCKET", "/tmp/s"),
+        ("KEY", "secret"),
+        ("HOME", "/root"),
+    ] {
+        assert!(!taken(GREEN, name, value), "{name}={value}");
+    }
+    assert!(!taken("cat /somewhere/.ssh/id_ed25519", "FILE", FILE));
 }
