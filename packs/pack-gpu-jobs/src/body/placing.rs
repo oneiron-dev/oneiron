@@ -6,6 +6,7 @@ mod choice;
 use super::{Call, answer, numbered, part, parted, refuse};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
+use crate::fleet::cache::Warm;
 use crate::fleet::disk::{self, Book};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
@@ -432,6 +433,7 @@ struct PassState<'a> {
     batch: Batch,
     report: PassReport,
     offers: Vec<(Id, OfferRow)>,
+    warm: Warm,
     caps: BTreeMap<String, Value>,
     running: BTreeMap<Id, u32>,
     capped: BTreeMap<String, u32>,
@@ -462,8 +464,12 @@ impl PassState<'_> {
                 None,
             )]));
         }
-        let per_machine: Vec<Vec<Blocker>> = self
+        let offers: Vec<_> = self
             .offers
+            .iter()
+            .map(|(m, offer)| (*m, self.warm.meets(self.call, job.id, &job.order, offer)))
+            .collect();
+        let per_machine: Vec<Vec<Blocker>> = offers
             .iter()
             .map(|(machine, offer)| {
                 super::place_exit::blockers(
@@ -471,12 +477,11 @@ impl PassState<'_> {
                 )
             })
             .collect::<Result<_, _>>()?;
-        let candidates: Vec<(Id, &OfferRow)> = self
-            .offers
+        let candidates: Vec<(Id, &OfferRow)> = offers
             .iter()
             .zip(&per_machine)
             .filter(|(_, reasons)| reasons.is_empty())
-            .map(|((machine, offer), _)| (*machine, offer))
+            .map(|((machine, offer), _)| (*machine, &**offer))
             .collect();
         // Looking ahead must never ask a decider. Only the actual turn may do so.
         let default_only = probe || resident || job.order.limits.machines.len() == 1;
@@ -817,6 +822,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         batch: Batch::new(),
         report: PassReport::default(),
         offers,
+        warm: Warm::of(call),
         caps: call
             .setting(&keys::CAPS)
             .and_then(Value::as_map)

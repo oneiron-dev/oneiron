@@ -17,6 +17,7 @@ mod waits;
 
 pub(crate) use orders::{can_access_bound, order_id_by_key_of, visible_state};
 pub(crate) use placing::attempt_key;
+pub(crate) use renting::{history as box_history, refusal_seen};
 pub(crate) use results::home_identity;
 pub(crate) use waits::{proved_starts, waits_of};
 
@@ -264,9 +265,6 @@ fn read(name: &Name, call: &Call) -> Result<Answer, Refusal> {
         n if n == &verbs::WORKLOAD_READ => orders::workload_read(call),
         n if n == &verbs::MACHINE_ADMISSION => place_exit::admission(call),
         n if n == &verbs::MACHINE_LIST => orders::machine_list(call),
-        n if n == &fleet::INVENTORY => fleet::inventory(call),
-        n if n == &fleet::boxes::HISTORY => renting::history(call),
-        n if [fleet::disk::FIT, fleet::disk::CHECK].contains(n) => fleet::disk::storage(call, n),
         n if n == &verbs::OUTPUT_READ => orders::output_read(call),
         n if n == &verbs::BOX_QUOTE => renting::quote_read(call),
         n if n == &verbs::UNKNOWN_BOX_LIST => renting::unknown_list(call),
@@ -282,18 +280,16 @@ impl CompiledBody for GpuBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the GPU jobs pack has no entry {name}")))?;
         let call = Call { cx, view, core, input: read_input(verb, &cx.place, input)?, own: cx.is_own_act_of(&crate::PACK) };
+        // First: some of the fleet's verbs are named under the order's.
+        if let Some(answered) = fleet::call(name, &call) {
+            return answered;
+        }
         match name {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
-            n if n == &fleet::history::NOTE => fleet::history::note(&call),
-            n if n == &fleet::history::HISTORY => fleet::history::read(&call),
             n if n.is_under(&kinds::ORDER) => order_verb(&call, name),
             n if n.is_under(&kinds::RESULT) => results::verb(&call, name),
             n if n.is_under(&kinds::REPORT) => reports::verb(&call, name),
-            n if n == &fleet::REPORT => fleet::report(&call),
-            n if n == &fleet::OBSERVE => fleet::observe(&call),
-            n if n == &fleet::boxes::REFUSAL => renting::refusal_seen(&call),
-            n if n.is_under(&fleet::pool::POOL) => fleet::pool::verb(&call, name),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
             n if n == &jobs::LOOP_PLACE => waits::placed(&call, placing::pass(&call)?),
             n if n == &jobs::LOOP_SERVE => waits::served(&call, serving::pass(&call)?),

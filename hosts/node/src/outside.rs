@@ -4,6 +4,7 @@
 //! this machine.
 
 mod beside;
+pub mod cache;
 pub mod confine;
 mod door_path;
 mod http;

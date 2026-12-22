@@ -2507,6 +2507,7 @@ dependencies = [
  "rcgen",
  "ring",
  "rmpv",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

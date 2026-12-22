@@ -3,6 +3,7 @@
 
 pub mod admission;
 pub mod boxes;
+pub mod cache;
 pub mod disk;
 pub mod history;
 pub mod measured;
@@ -25,10 +26,30 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, SetBy, Value};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Row, RowKey, Shape};
-use core_pack_api::{Answer, Declaration, Undo, VerbDecl};
+use core_pack_api::{Answer, Declaration, FormWalker, Undo, VerbDecl};
 use serde::{Serialize, de::DeserializeOwned};
 use snapshot::{AssessOrigin, Sample};
 use std::cell::Cell;
+
+macro_rules! roster {
+    ($($part:ident),+ $(,)?) => {
+        pub(crate) fn declare(d: &mut Declaration) {
+            $($part::declare(d);)+
+        }
+
+        pub(crate) fn walk(w: &mut impl FormWalker) {
+            $($part::walk(w);)+
+        }
+
+        /// `None`: the name is no verb of the fleet's.
+        pub(crate) fn call(name: &Name, c: &Call) -> Option<Result<Answer, Refusal>> {
+            None$(.or_else(|| $part::call(name, c)))+
+        }
+    };
+}
+
+// The one list of the fleet's parts. A part is a module that declares itself, walks its forms and answers its verbs.
+roster![machine, history, pool, boxes, cache];
 
 pub const REPORT: Name = Name::new("gpu.machine.report");
 pub const OBSERVE: Name = Name::new("gpu.machine.observe");
@@ -73,96 +94,106 @@ pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
     f()
 }
 
-pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
-    pool::walk(w);
-    wake::walk(w);
-    boxes::walk(w);
-    history::walk(w);
-    w.form::<measured::Reported>(SAMPLE_FORM);
-    w.form::<(Id, u32, u32)>(INVENTORY_FORM);
-    w.form::<Option<Snapshot>>(SNAPSHOT_FORM);
-    w.form::<disk::Ask>(DISK_ASK_FORM);
-    w.form::<disk::Plan>(DISK_PLAN_FORM);
-    w.form::<disk::Leases>(disk::LEASE);
-}
+/// The machine's own samples and disks, and what is decided from them.
+mod machine {
+    use super::*;
 
-pub(crate) fn declare(d: &mut Declaration) {
-    let write = |name, input| {
-        VerbDecl::write(
-            name,
-            input,
-            names::NOTHING,
-            REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[effects::ROWS],
-        )
-    };
-    d.kinds
-        .push(KindDecl::new(wake::INTAKE, wake::INTAKE, Shape::Table));
-    d.kinds
-        .iter_mut()
-        .find(|kind| kind.name == kinds::ORDER)
-        .expect("order kind")
-        .erased_with
-        .push(wake::INTAKE);
-    boxes::declare(d);
-    history::declare(d);
-    d.verbs.extend([
-        VerbDecl::read(INVENTORY, INVENTORY_FORM, SNAPSHOT_FORM),
-        // In no preset, as the inventory: a Grant names them. Both show a caller the disks of its own lanes alone.
-        VerbDecl::read(disk::FIT, DISK_ASK_FORM, DISK_PLAN_FORM),
-        VerbDecl::read(disk::CHECK, DISK_ASK_FORM, DISK_PLAN_FORM),
-        write(REPORT, SAMPLE_FORM),
-        write(OBSERVE, names::NOTHING),
-    ]);
-    d.kinds.extend(
-        // A lease holds ids and numbers, no content of its order: it outlives an erase until its bytes are gone.
-        [PENDING, HEAD, ADMISSION, disk::LEASE]
-            .map(|name| KindDecl::new(name.clone(), name, Shape::Table)),
-    );
-    d.words.error_words.extend([WRONG_MACHINE, OLD_SAMPLE]);
-    d.jobs.push(
-        JobDecl::new(OBSERVE, When::Setting(EVERY))
-            .may_be_taken_again()
-            .under_power(OBSERVE),
-    );
-    d.grant_asked.powers.insert(OBSERVE);
-
-    let key =
-        |name, value: Value| KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable);
-    let machine = [PlaceKind::Vault, PlaceKind::Machine];
-    let cadence = Trigger::Every {
-        period_ms: 30_000,
-        first: None,
+    pub(super) fn walk(w: &mut impl FormWalker) {
+        wake::walk(w);
+        w.form::<measured::Reported>(SAMPLE_FORM);
+        w.form::<(Id, u32, u32)>(INVENTORY_FORM);
+        w.form::<Option<Snapshot>>(SNAPSHOT_FORM);
+        w.form::<disk::Ask>(DISK_ASK_FORM);
+        w.form::<disk::Plan>(DISK_PLAN_FORM);
+        w.form::<disk::Leases>(disk::LEASE);
     }
-    .to_value();
-    d.keys.extend([
-        key(PROBE_TIMEOUT_MS, Value::Int(TIMEOUT)).at(&machine),
-        key(STALE_AFTER_MS, Value::Int(STALE)).at(&machine),
-        key(DEFAULT_RESERVE_MIB, Value::Int(RESERVE)).at(&machine),
-        key(RESERVE_MIB, Value::Map(Default::default())).at(&machine),
-        key(EVERY, cadence).on_change(ChangeHook {
-            jobs_armed_again: vec![OBSERVE],
-            waits_cleared: vec![],
-        }),
-        KeyDecl::new(
-            keys::MACHINE_PRESSURE_HIGH_PERMILLE,
-            Value::Int(admission::DEFAULT_PRESSURE_HIGH_PERMILLE),
-            Value::Int(0),
-            CompareRule::SmallerIsStricter,
-        )
-        .at(&machine)
-        .risky(),
-        KeyDecl::new(
-            keys::MACHINE_FREE_FLOOR_PERMILLE,
-            Value::Int(admission::DEFAULT_FREE_FLOOR_PERMILLE),
-            Value::Int(i64::from(admission::PERMILLE_MAX)),
-            CompareRule::LargerIsStricter,
-        )
-        .at(&machine)
-        .risky(),
-    ]);
-    pool::declare(d);
+
+    pub(super) fn declare(d: &mut Declaration) {
+        let write = |name, input| {
+            VerbDecl::write(
+                name,
+                input,
+                names::NOTHING,
+                REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[effects::ROWS],
+            )
+        };
+        d.kinds
+            .push(KindDecl::new(wake::INTAKE, wake::INTAKE, Shape::Table));
+        d.kinds
+            .iter_mut()
+            .find(|kind| kind.name == kinds::ORDER)
+            .expect("order kind")
+            .erased_with
+            .push(wake::INTAKE);
+        d.verbs.extend([
+            VerbDecl::read(INVENTORY, INVENTORY_FORM, SNAPSHOT_FORM),
+            // In no preset, as the inventory: a Grant names them. Both show a caller the disks of its own lanes alone.
+            VerbDecl::read(disk::FIT, DISK_ASK_FORM, DISK_PLAN_FORM),
+            VerbDecl::read(disk::CHECK, DISK_ASK_FORM, DISK_PLAN_FORM),
+            write(REPORT, SAMPLE_FORM),
+            write(OBSERVE, names::NOTHING),
+        ]);
+        d.kinds.extend(
+            // A lease holds ids and numbers, no content of its order: it outlives an erase until its bytes are gone.
+            [PENDING, HEAD, ADMISSION, disk::LEASE]
+                .map(|name| KindDecl::new(name.clone(), name, Shape::Table)),
+        );
+        d.words.error_words.extend([WRONG_MACHINE, OLD_SAMPLE]);
+        d.jobs.push(
+            JobDecl::new(OBSERVE, When::Setting(EVERY))
+                .may_be_taken_again()
+                .under_power(OBSERVE),
+        );
+        d.grant_asked.powers.insert(OBSERVE);
+
+        let key = |name, value: Value| {
+            KeyDecl::new(name, value.clone(), value, CompareRule::NotComparable)
+        };
+        let machine = [PlaceKind::Vault, PlaceKind::Machine];
+        let cadence = Trigger::Every {
+            period_ms: 30_000,
+            first: None,
+        }
+        .to_value();
+        d.keys.extend([
+            key(PROBE_TIMEOUT_MS, Value::Int(TIMEOUT)).at(&machine),
+            key(STALE_AFTER_MS, Value::Int(STALE)).at(&machine),
+            key(DEFAULT_RESERVE_MIB, Value::Int(RESERVE)).at(&machine),
+            key(RESERVE_MIB, Value::Map(Default::default())).at(&machine),
+            key(EVERY, cadence).on_change(ChangeHook {
+                jobs_armed_again: vec![OBSERVE],
+                waits_cleared: vec![],
+            }),
+            KeyDecl::new(
+                keys::MACHINE_PRESSURE_HIGH_PERMILLE,
+                Value::Int(admission::DEFAULT_PRESSURE_HIGH_PERMILLE),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&machine)
+            .risky(),
+            KeyDecl::new(
+                keys::MACHINE_FREE_FLOOR_PERMILLE,
+                Value::Int(admission::DEFAULT_FREE_FLOOR_PERMILLE),
+                Value::Int(i64::from(admission::PERMILLE_MAX)),
+                CompareRule::LargerIsStricter,
+            )
+            .at(&machine)
+            .risky(),
+        ]);
+    }
+
+    pub(super) fn call(name: &Name, c: &Call) -> Option<Result<Answer, Refusal>> {
+        match name {
+            n if n == &REPORT => Some(report(c)),
+            n if n == &OBSERVE => Some(observe(c)),
+            n if n == &INVENTORY => Some(inventory(c)),
+            n if [disk::FIT, disk::CHECK].contains(n) => Some(disk::storage(c, n)),
+            _ => None,
+        }
+    }
 }
 
 pub(crate) fn enrolled_key(machine: Id) -> RowKey {

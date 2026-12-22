@@ -88,6 +88,14 @@ pub(super) fn declare(d: &mut Declaration) {
     );
 }
 
+pub(super) fn call(name: &Name, c: &Call) -> Option<Result<Answer, Refusal>> {
+    match name {
+        n if n == &NOTE => Some(note(c)),
+        n if n == &HISTORY => Some(read(c)),
+        _ => None,
+    }
+}
+
 // ---- Notes ----
 
 /// What a note tells of its run. Neither is an end: how a run ended is its machine's word (`End`).

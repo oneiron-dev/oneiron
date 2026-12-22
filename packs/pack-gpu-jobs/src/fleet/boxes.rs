@@ -4,7 +4,7 @@
 //! said of them, each with the moment it was said. A cooldown is what the carrier of an order saw refused at the
 //! machine that order was placed on. It ends at its moment and by nothing else: no verb takes it back.
 
-use super::super::body::{Call, answer, encode, part, refuse};
+use super::super::body::{Call, answer, box_history, encode, part, refusal_seen, refuse};
 use crate::forms::{
     Blocker, BoxRow, BoxState, OfferRow, RentState, ReportedBox, UnknownBoxRow, UnknownBoxSeen,
     UnknownBoxState,
@@ -402,6 +402,14 @@ pub(crate) fn declare(d: &mut Declaration) {
     ]);
     d.direct_only.push(REFUSAL);
     d.words.error_words.extend([DISK_REFUSAL, START_OUTAGE]);
+}
+
+pub(crate) fn call(name: &Name, c: &Call) -> Option<Result<Answer, Refusal>> {
+    match name {
+        n if n == &HISTORY => Some(box_history(c)),
+        n if n == &REFUSAL => Some(refusal_seen(c)),
+        _ => None,
+    }
 }
 
 /// Keeps what a look-up of the placing loop said, beside its box. The box's own row is not written for it: a held

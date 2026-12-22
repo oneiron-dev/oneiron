@@ -47,6 +47,8 @@ pack-model-routing = { path = "../../packs/pack-model-routing" }
 postcard = { workspace = true }
 ring = "0.17"
 rmpv = { workspace = true }
+# openat, statat, unlinkat: a warm tree is removed from open folder handles, as core-store empties a holder's folder.
+rustix = { version = "1", features = ["fs"] }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

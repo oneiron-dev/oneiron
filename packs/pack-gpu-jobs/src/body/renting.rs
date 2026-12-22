@@ -451,7 +451,7 @@ pub(super) fn report(call: &Call) -> Result<Answer, Refusal> {
 }
 
 /// `gpu.box.history`: what was last said of the boxes in reach, and why no work goes to one.
-pub(super) fn history(call: &Call) -> Result<Answer, Refusal> {
+pub(crate) fn history(call: &Call) -> Result<Answer, Refusal> {
     let kept = |row: &BoxRow| {
         let stands = !matches!(row.state, BoxState::Gone | BoxState::Lost);
         row.keep_until.or_else(|| kept_until(call, row)).filter(|_| stands)
@@ -463,7 +463,7 @@ pub(super) fn history(call: &Call) -> Result<Answer, Refusal> {
 /// carrier the lead's ticket assigned is heard, at the ticket's place and in a call of his own: not the lead, not the
 /// Owner, not a pack. The machine is the one the attempt's placement names, and its account the one the provider's
 /// own word binds it to; the input names neither.
-pub(super) fn refusal_seen(call: &Call) -> Result<Answer, Refusal> {
+pub(crate) fn refusal_seen(call: &Call) -> Result<Answer, Refusal> {
     let seen: boxes::RefusalSeen = call.args()?;
     let why = "only the carrier an attempt was assigned to says what its machine refused";
     let none = || refuse(words::INVALID_BINDING, why);

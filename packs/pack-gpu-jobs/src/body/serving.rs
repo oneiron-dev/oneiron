@@ -218,6 +218,8 @@ fn start_blocker(
     offer: &OfferRow,
     meter_suspended: bool,
 ) -> Result<Option<Name>, Refusal> {
+    let warm = crate::fleet::cache::Warm::of(call);
+    let offer = &*warm.meets(call, id, order, offer);
     let cancel = super::part(kinds::CANCEL, id, &[]);
     if call.row::<CancelRow>(&cancel).is_some() {
         Ok(Some(words::STOPPED))

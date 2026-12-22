@@ -22,6 +22,14 @@ This pack decides which machine runs a work order, and when.
   told apart. Ask for the next page with the `next` of the page before.
 - Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash; with a
   name, a stretch of that one output's bytes.
+- See the warm trees on a machine's disks (`gpu.cache.inventory`), a page at a time: the volume of each, the room it
+  takes, its last use, what holds it, and whether it would go and why. No answer: no report of the machine reaches you.
+- Make room on a machine (`gpu.cache.prune`). A dry run says what would go and writes nothing. The Owner alone makes
+  the request stand or takes it back; the Schedule makes it too, every `gpu.cache.every` (one hour). Trees idle for
+  `gpu.cache.idle_ms` (three days) go first, then the least recently used while a volume is over `gpu.cache.cap_mib`
+  (150 GiB). A tree in use, booked, being filled, wished for by an open order or inside `gpu.cache.protect_ms` (six
+  hours) stays, and the answer says how far over the cap its volume then is. The machine checks each tree again
+  before it removes it, and the list shows what came of it.
 
 A launch is not an act of its own yet: the act the Gate judges is the serving loop's, and the entry of the pack
 that fills `gpu.scope` is judged as an inner act with its own class. The same holds for a stop and for the

@@ -603,7 +603,11 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-pub(crate) fn verb(c: &Call, name: &Name) -> Result<Answer, Refusal> {
+pub(super) fn call(name: &Name, c: &Call) -> Option<Result<Answer, Refusal>> {
+    name.is_under(&POOL).then(|| verb(c, name))
+}
+
+fn verb(c: &Call, name: &Name) -> Result<Answer, Refusal> {
     match name {
         n if n == &READ => seen::read(c),
         n if n == &ASK => ask(c),
