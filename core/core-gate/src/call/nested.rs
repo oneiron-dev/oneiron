@@ -1598,6 +1598,8 @@ impl CoreCalls for GateCalls<'_> {
 
     calls_agent::slot_person_is_live_agent!();
 
+    calls_agent::slot_actor_in_lineage_of!();
+
     calls_grants::slot_owner_access!();
 
     calls_grants::slot_deny_opening!();

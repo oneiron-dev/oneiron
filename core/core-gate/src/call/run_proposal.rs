@@ -472,7 +472,7 @@ pub(crate) fn resolve_frozen_cut(
         }
         None
     };
-    Ok((ActiveCut { record: rec }, session))
+    Ok((super::run_cut::active_cut(read, rec), session))
 }
 
 /// Resolves and strictly validates a frozen [`RunBoundMeta`] for a resumed held/waiting flight or

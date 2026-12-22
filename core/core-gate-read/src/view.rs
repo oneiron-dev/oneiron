@@ -43,6 +43,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+pub mod case_sources;
 pub mod inputs;
 pub mod run_sight;
 mod word_sources;
@@ -195,10 +196,20 @@ pub struct NarrowedView {
     /// For each entity whose document this act asked of Memory's door, whether the view gives it whole
     /// (`memory_door::ActMemory::document_given`): a find reads a note's version and its newest edit, each asking it.
     documents_given: RefCell<BTreeMap<EntityId, bool>>,
-    /// Optional restrictive negative filter carried into this view under an active run cut.
-    run_sight: Option<run_sight::RunSight>,
+    /// Optional restrictive negative filter (and its per-view sealed-case exclusion state)
+    /// carried into this view under an active run cut. Boxed so plain runs keep `NarrowedView`
+    /// small across deep nested calls.
+    run_sight: Option<Box<RunSightState>>,
     /// What the input-only runs on this act's way were given ([`NarrowedView::with_inputs_only`]).
     inputs: inputs::InputsOnly,
+}
+
+struct RunSightState {
+    sight: run_sight::RunSight,
+    /// Monotonically accumulated sticky sealed-case exclusion across `see_own_inner_commit`.
+    case_sources_sticky: RefCell<case_sources::CaseSourcesFilter>,
+    /// Cached evaluated sealed-case exclusion for the current `self.base` snapshot (`(seq, excl)`).
+    case_sources_cache: RefCell<Option<(u64, Arc<case_sources::EffectiveCaseExclusion>)>>,
 }
 
 /// What the judgement of an index entry asks of the row it names as that row stands now, the same for every reader:
@@ -506,7 +517,12 @@ impl NarrowedView {
     /// Attaches a restrictive run-cut negative filter at view creation before any row is served.
     /// Can only narrow what this view serves; never widens any reader or rule.
     pub fn with_run_sight(mut self, sight: run_sight::RunSight) -> NarrowedView {
-        self.run_sight = Some(sight);
+        let sticky = sight.case_sources.clone().unwrap_or_default();
+        self.run_sight = Some(Box::new(RunSightState {
+            sight,
+            case_sources_sticky: RefCell::new(sticky),
+            case_sources_cache: RefCell::new(None),
+        }));
         self
     }
 
@@ -517,34 +533,88 @@ impl NarrowedView {
         self
     }
 
+    /// Evaluates (and caches per snapshot seq) the active writer-run sealed-case exclusion over
+    /// `base`, unioning sticky initial exclusions with every protected case source present on
+    /// `base` and accumulating them monotonically across same-act inner commits.
+    fn effective_case_exclusion(
+        &self,
+        base: &Snapshot,
+    ) -> Option<Arc<case_sources::EffectiveCaseExclusion>> {
+        let state = self.run_sight.as_deref()?;
+        state.sight.case_sources.as_ref()?;
+        let seq = base.seq();
+        if let Some((cached_seq, excl)) = state.case_sources_cache.borrow().as_ref()
+            && *cached_seq == seq
+        {
+            return Some(excl.clone());
+        }
+        let evaluated = {
+            let mut sticky = state.case_sources_sticky.borrow_mut();
+            let eff = case_sources::evaluate(&sticky, base);
+            match &eff {
+                case_sources::EffectiveCaseExclusion::FailClosed { explicit } => {
+                    sticky.fail_closed = true;
+                    sticky.sticky_excluded.extend(explicit.iter().cloned());
+                }
+                case_sources::EffectiveCaseExclusion::Excluded(set) => {
+                    sticky.sticky_excluded.extend(set.iter().cloned());
+                }
+            }
+            Arc::new(eff)
+        };
+        *state.case_sources_cache.borrow_mut() = Some((seq, evaluated.clone()));
+        Some(evaluated)
+    }
+
     /// True when no run-sight filter is active or the active filter admits `place`.
     pub fn run_sight_admits_place(&self, place: &Place) -> bool {
         self.run_sight
-            .as_ref()
-            .is_none_or(|sight| sight.admits_place(place))
+            .as_deref()
+            .is_none_or(|state| state.sight.admits_place(place))
     }
 
     /// True when no run-sight filter is active or the active filter admits `(key, row)`.
-    pub(crate) fn run_sight_admits_row(&self, key: &RowKey, row: &Row) -> bool {
+    pub fn run_sight_admits_row(&self, key: &RowKey, row: &Row) -> bool {
         self.inputs.admits(key, row)
-            && self.run_sight.as_ref().is_none_or(|sight| {
-                sight.admits_row(&self.base.borrow(), &self.tables, &self.body, key, row)
+            && self.run_sight.as_deref().is_none_or(|state| {
+                let base = self.base.borrow();
+                let excl = self.effective_case_exclusion(&base);
+                state
+                    .sight
+                    .admits_row(&base, &self.tables, &self.body, key, row, excl.as_deref())
             })
     }
 
     /// True when no run-sight filter is active or the active filter admits the archived row.
     pub(crate) fn run_sight_admits_archived(&self, key: &RowKey, row: &Row) -> bool {
         self.inputs.admits(key, row)
-            && self.run_sight.as_ref().is_none_or(|sight| {
-                sight.admits_archived(&self.base.borrow(), &self.tables, key, row)
+            && self.run_sight.as_deref().is_none_or(|state| {
+                let base = self.base.borrow();
+                let excl = self.effective_case_exclusion(&base);
+                state.sight.admits_archived(
+                    &base,
+                    &self.tables,
+                    &self.body,
+                    key,
+                    row,
+                    excl.as_deref(),
+                )
             })
     }
 
     /// True when no run-sight filter is active or the active filter admits the archived document.
     pub(crate) fn run_sight_admits_archived_document(&self, entity: EntityId) -> bool {
         self.inputs.names(&core_memory::entity_key(entity))
-            && self.run_sight.as_ref().is_none_or(|sight| {
-                sight.admits_archived_document(&self.base.borrow(), &self.tables, entity)
+            && self.run_sight.as_deref().is_none_or(|state| {
+                let base = self.base.borrow();
+                let excl = self.effective_case_exclusion(&base);
+                state.sight.admits_archived_document(
+                    &base,
+                    &self.tables,
+                    &self.body,
+                    entity,
+                    excl.as_deref(),
+                )
             })
     }
 
@@ -607,11 +677,18 @@ impl NarrowedView {
     /// The store it read before is kept: a row served from it is judged as it was served, so a row the inner act
     /// changed or deleted since still counts, band and lineage, for what the act already read of it.
     pub fn see_own_inner_commit(&self, now: Snapshot) {
+        {
+            let current = self.base.borrow();
+            let _ = self.effective_case_exclusion(&current);
+        }
         let before = std::mem::replace(&mut *self.base.borrow_mut(), now.shown());
         self.earlier.borrow_mut().push(before);
         self.index_rows_now.borrow_mut().clear();
         self.shown_kept.borrow_mut().take();
         self.documents_given.borrow_mut().clear();
+        if let Some(state) = self.run_sight.as_deref() {
+            state.case_sources_cache.borrow_mut().take();
+        }
     }
 
     /// Whose body this view was made for.
@@ -957,8 +1034,8 @@ impl NarrowedView {
         self.inputs.is_empty()
             && self
                 .run_sight
-                .as_ref()
-                .is_none_or(|s| s.admits_erase_word(pack, kind, place))
+                .as_deref()
+                .is_none_or(|s| s.sight.admits_erase_word(pack, kind, place))
             && erase_word_seen(&self.readers, pack, kind, place)
     }
 
@@ -967,8 +1044,8 @@ impl NarrowedView {
     pub(crate) fn sees_reading(&self, place: &Place, at: Moment, band: u8) -> bool {
         if self
             .run_sight
-            .as_ref()
-            .is_some_and(|s| !s.admits_reading(place, at, band))
+            .as_deref()
+            .is_some_and(|s| !s.sight.admits_reading(place, at, band))
         {
             return false;
         }
@@ -1190,11 +1267,12 @@ impl NarrowedView {
         base: &Snapshot,
         facet: &core_rows::words::Facet,
     ) -> bool {
+        let excl = self.effective_case_exclusion(base);
         if !self.inputs.is_empty()
             || self
                 .run_sight
-                .as_ref()
-                .is_some_and(|s| !s.admits_word_facet(facet))
+                .as_deref()
+                .is_some_and(|s| !s.sight.admits_word_facet(facet, excl.as_deref()))
         {
             return false;
         }
@@ -1414,12 +1492,12 @@ impl View for NarrowedView {
         } else {
             core_scope::reader::met_into_one(&caller, &others)
         };
-        let Some(sight) = &self.run_sight else {
+        let Some(state) = self.run_sight.as_deref() else {
             return Some(combined);
         };
         let mut worlds = BTreeSet::from([row.place.world]);
         add_source_worlds(&self.base.borrow(), key, &mut worlds);
-        Some(sight.narrow_scope(combined, &worlds))
+        Some(state.sight.narrow_scope(combined, &worlds))
     }
 
     fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {

@@ -57,26 +57,34 @@ pub enum LayoutSeed {
 
 macro_rules! methods {
     () => {
-    /// The proved agent run this act belongs to, supplied from Gate-only context (`None` for
-    /// direct calls, lookalikes, and unrelated work). Observation only: it grants no privilege and
-    /// selects no caller.
-    fn agent_run(&self) -> Option<AgentRun> {
-        None
-    }
-    /// The dispatch child this act is made in, with the layout bound to that child when it was
-    /// opened. Told to the context board alone; `None` for every other pack and for an act made in
-    /// no dispatch child. It gives no row and no other run's layout. A refusal: the child's run or
-    /// its cut is no longer live.
-    fn child_layout(&self) -> Result<Option<ChildLayout>, Refusal> {
-        Ok(None)
-    }
-    /// Checks whether `agent` is a live (in-standing) agent in the vault's folded People roster,
-    /// narrowed to `agentdef.bind` (`false` for any other pack or verb, any human, any person who
-    /// is out or unknown, or any stopped act). Does not expose the roster, labels, keys, or Grants.
-    fn person_is_live_agent(&self, agent: Id) -> bool {
-        let _ = agent;
-        false
-    }
+        /// The proved agent run this act belongs to, supplied from Gate-only context (`None` for
+        /// direct calls, lookalikes, and unrelated work). Observation only: it grants no privilege and
+        /// selects no caller.
+        fn agent_run(&self) -> Option<AgentRun> {
+            None
+        }
+        /// The dispatch child this act is made in, with the layout bound to that child when it was
+        /// opened. Told to the context board alone; `None` for every other pack and for an act made in
+        /// no dispatch child. It gives no row and no other run's layout. A refusal: the child's run or
+        /// its cut is no longer live.
+        fn child_layout(&self) -> Result<Option<ChildLayout>, Refusal> {
+            Ok(None)
+        }
+        /// Checks whether `agent` is a live (in-standing) agent in the vault's folded People roster,
+        /// narrowed to `agentdef.bind` (`false` for any other pack or verb, any human, any person who
+        /// is out or unknown, or any stopped act). Does not expose the roster, labels, keys, or Grants.
+        fn person_is_live_agent(&self, agent: Id) -> bool {
+            let _ = agent;
+            false
+        }
+        /// True when the current act's Gate-proved actor chain or bound run ancestry includes
+        /// `person` (the person themselves, or a bound run / nested act descending from them).
+        /// Pure observation for conflict-of-interest guards: exposes no ancestry list, run keys,
+        /// or credentials, and grants no privilege.
+        fn actor_in_lineage_of(&self, person: Id) -> bool {
+            let _ = person;
+            false
+        }
     };
 }
 pub(super) use methods;

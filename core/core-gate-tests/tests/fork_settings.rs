@@ -177,6 +177,7 @@ fn the_prompt_must_be_a_task_visible_in_the_narrowed_view() {
             places: Some(Default::default()),
             frozen_readers: vec![],
             incarnation: id("run"),
+            case_sources: None,
         };
         let mut narrowed = judged.clone();
         let out_of_sight = narrowed.project_fork_choice(&read, |view| view.with_run_sight(sight));

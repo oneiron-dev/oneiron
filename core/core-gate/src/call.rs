@@ -1691,7 +1691,14 @@ fn kept_answer_now(
     let above: Vec<&RowKey> = match &f.origin {
         Origin::Nested { read: rows, .. } => rows
             .iter()
-            .filter(|(key, revision)| held::read_stands(&read.snapshot, key, revision))
+            .filter(|(key, revision)| {
+                held::read_stands(&read.snapshot, key, revision)
+                    && (active_cut.is_none()
+                        || read
+                            .snapshot
+                            .get(key)
+                            .is_some_and(|row| view.run_sight_admits_row(key, &row)))
+            })
             .map(|(key, _)| key)
             .collect(),
         _ => Vec::new(),

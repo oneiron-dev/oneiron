@@ -601,6 +601,7 @@ pub(crate) fn audit(call: &Call, of: CohortRef) -> Result<CutAuditShown, Refusal
     let (_, cohort) = load(call, of.cohort)?;
     let actor = call.cx.actor.id;
     let excluded = cohort.cut_by == actor
+        || call.core.actor_in_lineage_of(cohort.cut_by)
         || super::campaign::wrote_a_candidate_for(call, &cohort.thing, actor)?;
     if excluded && !call.core.owner_access().is_open() {
         return Err(Refusal::new(

@@ -8,13 +8,14 @@ pub(crate) mod ceiling;
 pub(crate) mod layout;
 pub(crate) mod spawn;
 
-use self::ceiling::{LaunchCeiling, PowerCell};
+use self::ceiling::{HolderCeiling, LaunchCeiling, PowerCell};
 use super::Flight;
 use crate::judge::{self, Judged, ProvedActor};
 use crate::kinds::{KIND_RUN_CUT, KIND_RUN_CUT_PENDING, TABLE_RUN_CUT, TABLE_RUN_CUT_PENDING};
 use crate::types::{CallId, CallReq, Origin, ReadState};
 use crate::verbs::VerbRow;
 use crate::view::NarrowedView;
+use crate::view::case_sources::{self, CaseSourcesFilter};
 use crate::view::inputs::InputsOnly;
 use crate::view::run_sight::RunSight;
 use core_base::fingerprint::{Id, Purpose};
@@ -32,6 +33,7 @@ use core_run::{PackWorkRow, TryState, WorkId};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Purpose of the deterministic binding id connecting a `PackWorkRow` and its `RunCutRecord`.
 pub(crate) const PURPOSE_RUN_CUT: Purpose = Purpose::new("gate.run_cut");
@@ -214,6 +216,31 @@ pub(crate) struct RunCutRecord {
     pub(crate) opening_request: Id,
     pub(crate) opening_seq: u64,
     pub(crate) opened_at: Moment,
+    /// Sticky writer-run sealed-source filter bound at opening for writer-capable bound runs and
+    /// their descendants; absent for non-writer bound runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) case_sources: Option<CaseSourcesFilter>,
+    /// Gate-proved person actor lineage (starter, agent, and all ancestor runs' starters/agents).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) ancestor_actors: BTreeSet<Id>,
+}
+
+impl RunCutRecord {
+    /// True when `person` is this run's agent, its person starter, or any Gate-proved ancestor
+    /// actor recorded on this run or its frozen launch ceilings.
+    pub(crate) fn in_actor_lineage(&self, person: Id) -> bool {
+        if self.agent == person
+            || (self.starter.kind == HolderKind::Person && self.starter.id == person)
+            || self.ancestor_actors.contains(&person)
+        {
+            return true;
+        }
+        self.ceilings.iter().any(|c| {
+            c.holders
+                .iter()
+                .any(|hc| hc.holder.kind == HolderKind::Person && hc.holder.id == person)
+        })
+    }
 }
 
 /// Pending launch cut stored atomically alongside `HeldAct` so a cut survives launch approval.
@@ -231,7 +258,9 @@ pub(crate) struct PendingLaunchCut {
 /// Resolved, verified active cut for the current snapshot.
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveCut {
-    pub(crate) record: RunCutRecord,
+    pub(crate) record: Arc<RunCutRecord>,
+    /// Authoritative replica completeness evaluated fresh on the `ReadState` that resolved this cut.
+    pub(crate) replica_complete: bool,
 }
 
 impl ActiveCut {
@@ -327,15 +356,27 @@ impl ActiveCut {
     }
 
     /// Builds the negative [`RunSight`] filter for `NarrowedView`.
+    #[inline(never)]
     pub(crate) fn run_sight(&self) -> RunSight {
         let mut frozen_readers = Vec::new();
         for c in &self.record.ceilings {
             frozen_readers.extend(c.frozen_readers());
         }
+        let case_sources = self.record.case_sources.as_ref().map(|cs| {
+            if self.replica_complete {
+                cs.clone()
+            } else {
+                CaseSourcesFilter {
+                    sticky_excluded: cs.sticky_excluded.clone(),
+                    fail_closed: true,
+                }
+            }
+        });
         RunSight {
             places: self.record.cut.places.clone(),
             frozen_readers,
             incarnation: self.record.binding,
+            case_sources,
         }
     }
 }
@@ -344,6 +385,7 @@ impl ActiveCut {
 /// for the proved person acting for themselves (after actor proof and full-byte request binding).
 /// Malformed, duplicate, trailing, or misapplied wrappers return `Err(pack.input_frame)` and are
 /// never retried as legacy.
+#[inline(never)]
 pub(crate) fn consume_launch_cut(
     read: &ReadState,
     req: &mut CallReq,
@@ -428,6 +470,7 @@ pub(crate) fn validate_launch_before_enqueue(
 
 /// Builds the atomic `PendingLaunchCut` draft when a launch call carrying a `RunCut` is held for
 /// approval.
+#[inline(never)]
 pub(crate) fn pending_launch_draft(
     read: &ReadState,
     f: &Flight,
@@ -552,6 +595,7 @@ fn meet_opt_sets(a: Option<&BTreeSet<Name>>, b: Option<BTreeSet<Name>>) -> Optio
 
 /// Constructs and drafts an immutable Gate-only [`RunCutRecord`] at fresh enqueue, bound by
 /// `Expected::Absent` so a live record is never overwritten.
+#[inline(never)]
 pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch, Refusal> {
     let pin = read
         .tables
@@ -608,6 +652,28 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         Some(args.pack),
     ))?);
 
+    let mut ancestor_actors = BTreeSet::new();
+    if let Some(parent) = args.parent {
+        collect_record_actors(&parent.record, &mut ancestor_actors);
+    }
+    if let Some(prev) = args.prior {
+        collect_record_actors(prev, &mut ancestor_actors);
+    }
+    if starter.kind == HolderKind::Person {
+        ancestor_actors.insert(starter.id);
+    }
+    ancestor_actors.insert(agent);
+
+    let case_sources = opening_case_sources(
+        read,
+        &effective_cut,
+        effective_powers.as_ref(),
+        &ceilings,
+        &ancestor_actors,
+        args.parent.and_then(|p| p.record.case_sources.as_ref()),
+        args.prior.and_then(|p| p.case_sources.as_ref()),
+    );
+
     let binding = binding_id(args.work, args.opening_act);
     let run_id = args.run_id_override.unwrap_or_else(|| match args.session {
         Some(sid) => sid.0,
@@ -638,6 +704,8 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         opening_request: args.opening_request,
         opening_seq: read.snapshot.seq(),
         opened_at: read.times.authority,
+        case_sources,
+        ancestor_actors,
     };
     let key = record_key(args.work, args.opening_act);
     let draft = Draft::in_form(key.clone(), KIND_RUN_CUT, args.launch_place, &rec)
@@ -650,6 +718,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
 /// Returns `Ok(None)` for genuinely plain acts (no cut binding and no cut record).
 /// Fails closed with `Err(gate.run_narrowed)` on any missing, corrupt, mismatched, superseded,
 /// ended, unpinned, or unfenced cut context.
+#[inline(never)]
 pub(crate) fn cut_for(read: &ReadState, f: &Flight) -> Result<Option<ActiveCut>, Refusal> {
     if spawn::is_production_dispatch_spawn(read, &f.row) {
         spawn::verify_no_spawn_rewrite(f)?;
@@ -791,7 +860,36 @@ fn resolve_ref(read: &ReadState, cut_ref: &RunCutRef) -> Result<ActiveCut, Refus
     if rec.ceilings.is_empty() {
         return Err(run_narrowed());
     }
-    Ok(ActiveCut { record: rec })
+    Ok(active_cut(read, rec))
+}
+
+/// Builds an [`ActiveCut`] with fresh replica completeness evaluated on `read`.
+pub(crate) fn active_cut(read: &ReadState, rec: RunCutRecord) -> ActiveCut {
+    let replica_complete = if rec.case_sources.is_some() {
+        case_sources::replica_is_complete(read)
+    } else {
+        true
+    };
+    ActiveCut {
+        record: Arc::new(rec),
+        replica_complete,
+    }
+}
+
+/// Reads and verifies the immutable [`RunCutRecord`] identified by `cut_ref` from `view`.
+pub(crate) fn read_verified_record(view: &dyn View, cut_ref: &RunCutRef) -> Option<RunCutRecord> {
+    let work = WorkId(cut_ref.work);
+    let expected = binding_id(work, cut_ref.opening_act);
+    if cut_ref.binding != expected {
+        return None;
+    }
+    let row = view.get(&record_key(work, cut_ref.opening_act))?;
+    let rec: RunCutRecord = row.read_in_form().ok()?;
+    if rec.binding != expected || rec.work != cut_ref.work || rec.opening_act != cut_ref.opening_act
+    {
+        return None;
+    }
+    Some(rec)
 }
 
 fn verify_cut_pins_and_session(
@@ -829,6 +927,7 @@ fn verify_cut_pins_and_session(
 /// verbs, definition powers, and union of places via `Place::is_inside`, rejecting vault-level
 /// acts under an `At`-only cut) BEFORE ordinary Grant power judgement and BEFORE any hook, ask,
 /// reserve, or effect.
+#[inline(never)]
 pub(crate) fn admit_cut(
     active: &ActiveCut,
     f: &Flight,
@@ -890,6 +989,7 @@ fn admit_cut_reach(cut: &RunCut, reach: &core_grant::Reach) -> Result<(), Refusa
 /// Step 2 of meeting the cut (`judge_flight`, AFTER ordinary live power/money verdict succeeded):
 /// verifies coverage under EVERY frozen launch-time ceiling layer (including starter and all
 /// ancestor layers when targeting a different agent).
+#[inline(never)]
 pub(crate) fn admit_cut_after_power(
     read: &ReadState,
     active: &ActiveCut,
@@ -901,6 +1001,11 @@ pub(crate) fn admit_cut_after_power(
     }
     if active.is_dispatch_seat_fill(f) {
         return check_seat_fill_pins(read, active);
+    }
+    if (judged.verb.name == case_sources::VERB_FORK || judged.verb.name == case_sources::VERB_WEAVE)
+        && active.record.case_sources.is_none()
+    {
+        return Err(run_narrowed());
     }
     for c in &active.record.ceilings {
         admit_ceiling_layer(read, c, f, judged, &judged.power.allowed)?;
@@ -974,6 +1079,7 @@ pub(crate) fn check_write_places(
 }
 
 /// Resolves the active cut for `f` on `read` and checks all body writes against its place cut.
+#[inline(never)]
 pub(crate) fn check_body_writes(
     read: &ReadState,
     f: &Flight,
@@ -1001,6 +1107,7 @@ pub(crate) fn check_body_writes(
 }
 
 /// Resolves the active cut on fresh pre-commit `read` and enforces full pre-commit cut admission.
+#[inline(never)]
 pub(crate) fn check_pre_commit_cut(
     read: &ReadState,
     f: &Flight,
@@ -1064,6 +1171,11 @@ pub(crate) fn admit_cut_pre_commit(
             ));
         }
         return check_seat_fill_pins(read, active);
+    }
+    if (judged.verb.name == case_sources::VERB_FORK || judged.verb.name == case_sources::VERB_WEAVE)
+        && active.record.case_sources.is_none()
+    {
+        return Err(run_narrowed());
     }
     for c in &active.record.ceilings {
         admit_ceiling_layer(read, c, f, judged, allowed)?;
@@ -1453,6 +1565,7 @@ fn reach_covers_at(
 
 /// Applies the negative [`RunSight`] filter to a [`NarrowedView`] when an active cut is present;
 /// returns `view` unchanged on plain paths.
+#[inline(never)]
 pub(crate) fn apply_sight(view: NarrowedView, active: Option<&ActiveCut>) -> NarrowedView {
     match active {
         Some(active) => view
@@ -1469,6 +1582,7 @@ pub(crate) fn apply_sight(view: NarrowedView, active: Option<&ActiveCut>) -> Nar
 ///   `Some(AgentRun { id: session.id.0, agent: session.caller.id, parent: None })` after verifying
 ///   the live carry session.
 /// - For direct calls, lookalike work enqueued by a non-entry verb, and unrelated work: `None`.
+#[inline(never)]
 pub(crate) fn agent_run_of(
     read: &ReadState,
     f: &Flight,
@@ -1495,6 +1609,7 @@ pub(crate) fn agent_run_of(
 
 /// The plain carry work id to hand down to nested acts when no cut is active (so `agent_run` is
 /// still observed accurately inside nested/fill acts of a plain Run carry session).
+#[inline(never)]
 pub(crate) fn plain_carry_work_of(read: &ReadState, f: &Flight) -> Option<WorkId> {
     let work = match &f.origin {
         Origin::Work { work, .. } => Some(WorkId(*work)),
@@ -1505,4 +1620,248 @@ pub(crate) fn plain_carry_work_of(read: &ReadState, f: &Flight) -> Option<WorkId
         _ => None,
     }?;
     carry::live_session(read, work).ok().map(|_| work)
+}
+
+fn collect_record_actors(rec: &RunCutRecord, into: &mut BTreeSet<Id>) {
+    into.extend(rec.ancestor_actors.iter().copied());
+    into.insert(rec.agent);
+    if rec.starter.kind == HolderKind::Person {
+        into.insert(rec.starter.id);
+    }
+    for c in &rec.ceilings {
+        for hc in &c.holders {
+            if hc.holder.kind == HolderKind::Person {
+                into.insert(hc.holder.id);
+            }
+        }
+    }
+}
+
+/// Determines at bound run opening whether the experiment writer sealed-source restriction applies
+/// (from parent/prior inheritance, actual capability under definition/cut/ceilings to invoke
+/// `experiment.fork` or `experiment.weave` including a permitted descendant, actual recorded
+/// candidate writers, or partial-replica incompleteness when experiment state/pack is present).
+fn opening_case_sources(
+    read: &ReadState,
+    effective_cut: &RunCut,
+    effective_powers: Option<&BTreeSet<Name>>,
+    ceilings: &[LaunchCeiling],
+    ancestor_actors: &BTreeSet<Id>,
+    parent_cs: Option<&CaseSourcesFilter>,
+    prior_cs: Option<&CaseSourcesFilter>,
+) -> Option<CaseSourcesFilter> {
+    let inherited = parent_cs.is_some() || prior_cs.is_some();
+    let experiment_pinned = !ceilings.is_empty()
+        && ceilings
+            .iter()
+            .all(|c| c.pins.contains_key(&case_sources::PACK_EXPERIMENT));
+    let can_fork_or_weave =
+        experiment_pinned && can_run_fork_or_weave(read, effective_cut, effective_powers, ceilings);
+    let cand_scan = case_sources::scan_candidate_writers(&read.snapshot);
+    let recorded_writer = cand_scan.incomplete
+        || ancestor_actors
+            .iter()
+            .any(|a| cand_scan.writers.contains(a));
+    let has_experiment_state = experiment_pinned
+        || inherited
+        || recorded_writer
+        || !cand_scan.writers.is_empty()
+        || !read
+            .snapshot
+            .scan(&case_sources::TABLE_CASES, b"")
+            .is_empty()
+        || !read
+            .snapshot
+            .scan(&case_sources::TABLE_CASE, b"")
+            .is_empty();
+    let replica_complete = if has_experiment_state {
+        case_sources::replica_is_complete(read)
+    } else {
+        true
+    };
+    let partial_experiment_replica = has_experiment_state && !replica_complete;
+
+    if !inherited && !can_fork_or_weave && !recorded_writer && !partial_experiment_replica {
+        return None;
+    }
+
+    let initial_scan = case_sources::scan_snapshot(&read.snapshot);
+    let mut sticky_excluded = BTreeSet::new();
+    if let Some(p) = parent_cs {
+        sticky_excluded.extend(p.sticky_excluded.iter().cloned());
+    }
+    if let Some(p) = prior_cs {
+        sticky_excluded.extend(p.sticky_excluded.iter().cloned());
+    }
+    sticky_excluded.extend(initial_scan.excluded);
+    let fail_closed = parent_cs.is_some_and(|p| p.fail_closed)
+        || prior_cs.is_some_and(|p| p.fail_closed)
+        || cand_scan.incomplete
+        || initial_scan.incomplete
+        || !replica_complete;
+
+    Some(CaseSourcesFilter {
+        sticky_excluded,
+        fail_closed,
+    })
+}
+
+fn can_run_fork_or_weave(
+    read: &ReadState,
+    cut: &RunCut,
+    powers: Option<&BTreeSet<Name>>,
+    ceilings: &[LaunchCeiling],
+) -> bool {
+    if cut.places.as_ref().is_some_and(BTreeSet::is_empty) {
+        return false;
+    }
+    for verb in [case_sources::VERB_FORK, case_sources::VERB_WEAVE] {
+        if !cut.allows_verb(&verb) {
+            continue;
+        }
+        let power = read
+            .tables
+            .verbs
+            .get(&verb)
+            .map_or_else(|| verb.clone(), |entry| entry.decl.power.clone());
+        if powers.is_some_and(|allowed| !allowed.contains(&power)) {
+            continue;
+        }
+        let every_layer_admits = ceilings.iter().all(|c| {
+            !c.holders.is_empty()
+                && c.holders
+                    .iter()
+                    .all(|hc| holder_can_reach_power(c, hc, &power, cut.places.as_ref()))
+        });
+        if every_layer_admits {
+            return true;
+        }
+    }
+    false
+}
+
+fn holder_can_reach_power(
+    c: &LaunchCeiling,
+    hc: &HolderCeiling,
+    power: &Name,
+    cut_places: Option<&BTreeSet<Place>>,
+) -> bool {
+    hc.cells
+        .iter()
+        .any(|cell| power_cell_may_reach(cell, power, cut_places, &c.project_ancestors))
+}
+
+fn power_cell_may_reach(
+    cell: &PowerCell,
+    power: &Name,
+    cut_places: Option<&BTreeSet<Place>>,
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
+) -> bool {
+    let direct_power = cell.is_owner || cell.powers.contains(power);
+    let role_places: Vec<Place> = cell
+        .role_added_at
+        .iter()
+        .filter(|(_, added)| added.contains(power))
+        .map(|(at, _)| *at)
+        .collect();
+    if !direct_power && role_places.is_empty() {
+        return false;
+    }
+    if cell
+        .narrowings
+        .iter()
+        .any(|(at, removed)| matches!(at, Reach::Vault) && removed.contains(power))
+    {
+        return false;
+    }
+    if cell.narrowings.iter().any(|(at, removed)| {
+        removed.contains(power)
+            && cell
+                .reaches
+                .iter()
+                .any(|r| reach_covers_at(at, r, project_ancestors))
+    }) {
+        return false;
+    }
+    if cell.role_removed_at.iter().any(|(at, removed)| {
+        removed.contains(power)
+            && cell
+                .reaches
+                .iter()
+                .any(|r| reach_covers_at(&Reach::At(*at), r, project_ancestors))
+    }) {
+        return false;
+    }
+    match cut_places {
+        None => true,
+        Some(allowed) => allowed.iter().any(|outer| {
+            let outer_narrowed = cell.narrowings.iter().any(|(at, removed)| {
+                removed.contains(power)
+                    && reach_covers_at(at, &Reach::At(*outer), project_ancestors)
+            }) || cell.role_removed_at.iter().any(|(at, removed)| {
+                removed.contains(power)
+                    && reach_covers_at(&Reach::At(*at), &Reach::At(*outer), project_ancestors)
+            });
+            if outer_narrowed {
+                return false;
+            }
+            let reaches_overlap = cell
+                .reaches
+                .iter()
+                .all(|r| reach_overlaps_place(r, outer, project_ancestors));
+            if !reaches_overlap {
+                return false;
+            }
+            direct_power
+                || role_places
+                    .iter()
+                    .any(|rp| reach_overlaps_place(&Reach::At(*rp), outer, project_ancestors))
+        }),
+    }
+}
+
+fn reach_overlaps_place(
+    reach: &Reach,
+    target: &Place,
+    project_ancestors: &BTreeMap<Id, Vec<Place>>,
+) -> bool {
+    match reach {
+        Reach::Vault => true,
+        Reach::At(r) => {
+            if r.stricter(target).is_some() {
+                return true;
+            }
+            if let Axis::One(proj) = target.project
+                && let Some(ancestors) = project_ancestors.get(&proj)
+                && ancestors.iter().any(|a| a.stricter(r).is_some())
+            {
+                return true;
+            }
+            if let Axis::One(proj) = r.project
+                && let Some(ancestors) = project_ancestors.get(&proj)
+                && ancestors.iter().any(|a| a.stricter(target).is_some())
+            {
+                return true;
+            }
+            project_ancestors.iter().any(|(&proj, ancestors)| {
+                let target_covers = target.project == Axis::Whole
+                    || target.project == Axis::One(proj)
+                    || ancestors.iter().any(|a| a.is_inside(target));
+                let r_covers = r.project == Axis::Whole
+                    || r.project == Axis::One(proj)
+                    || ancestors.iter().any(|a| a.is_inside(r));
+                target_covers
+                    && r_covers
+                    && Place {
+                        project: Axis::Whole,
+                        ..*r
+                    }
+                    .stricter(&Place {
+                        project: Axis::Whole,
+                        ..*target
+                    })
+                    .is_some()
+            })
+        }
+    }
 }

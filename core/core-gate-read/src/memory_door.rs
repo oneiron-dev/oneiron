@@ -1216,9 +1216,11 @@ impl MemoryCalls for ActMemory<'_> {
                 query.limit
             };
             let mut give = |hit: core_rows::memory::Hit| {
+                let Some(row) = narrowed::read_row(self.0, &hit.row) else {
+                    return true;
+                };
                 remaining -= 1;
-                let found = narrowed::read_row(self.0, &hit.row).map(|row| Found { hit, row });
-                found.is_none_or(&mut *each) && remaining > 0
+                each(Found { hit, row }) && remaining > 0
             };
             if core_memory::index::walk_words(&base, self.0, query, &possible, &whole, &mut give)
                 .is_some()

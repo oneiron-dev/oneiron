@@ -6,6 +6,7 @@
 //! [`RunSight`] admit it. Plain runs without a cut attach no `RunSight` and keep the old path
 //! unchanged.
 
+use super::case_sources::{CaseSourcesFilter, EffectiveCaseExclusion};
 use super::{BodyOf, MEMORY, Reader, add_source_worlds, erase_word_seen};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
@@ -153,6 +154,8 @@ pub struct RunSight {
     pub frozen_readers: Vec<FrozenReader>,
     /// Incarnation id for cache partitioning / isolation.
     pub incarnation: Id,
+    /// Optional writer-run sealed-source negative filter evaluated against every snapshot.
+    pub case_sources: Option<CaseSourcesFilter>,
 }
 
 impl RunSight {
@@ -173,22 +176,33 @@ impl RunSight {
         body: &BodyOf,
         key: &RowKey,
         row: &Row,
+        excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
+        if excl.is_some_and(|e| e.blocks_row(body, key, Some(row))) {
+            return false;
+        }
         if key.table == core_memory::shapes::TABLE_DOCUMENT {
             return self.admits_place(&row.place)
                 && core_memory::keys::entity_of_document_key(key)
-                    .is_some_and(|entity| self.admits_document(base, tables, entity));
+                    .is_some_and(|entity| self.admits_document(base, tables, body, entity, excl));
         }
         if is_side_table(&key.table) {
-            return self.admits_side_row(base, tables, body, key, row);
+            return self.admits_side_row(base, tables, body, key, row, excl);
         }
         if key.table.is_under(&INDEX_PREFIX) && INDEX_TABLES.contains(&key.table) {
-            return self.admits_index_row(base, tables, body, key, row);
+            return self.admits_index_row(base, tables, body, key, row, excl);
         }
         if !self.admits_place(&row.place) {
             return false;
         }
-        if !self.admits_lineage(base, tables, key) {
+        if !self.admits_lineage(base, tables, key, excl) {
+            return false;
+        }
+        if key.table == TABLE_ENTITY
+            && excl.is_some_and(EffectiveCaseExclusion::has_any_exclusion)
+            && let Some(entity_id) = Id::from_stored(&key.key).map(EntityId)
+            && !self.admits_document_edits(base, tables, body, entity_id, excl)
+        {
             return false;
         }
         self.admits_row_for_frozen_readers(base, tables, body, key, row)
@@ -199,10 +213,15 @@ impl RunSight {
         &self,
         base: &Snapshot,
         tables: &Tables,
+        body: &BodyOf,
         key: &RowKey,
         row: &Row,
+        excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
-        if !self.admits_place(&row.place) || !self.admits_lineage(base, tables, key) {
+        if excl.is_some_and(|e| e.blocks_row(body, key, Some(row))) {
+            return false;
+        }
+        if !self.admits_place(&row.place) || !self.admits_lineage(base, tables, key, excl) {
             return false;
         }
         self.frozen_readers.iter().all(|fr| {
@@ -217,16 +236,18 @@ impl RunSight {
         &self,
         base: &Snapshot,
         tables: &Tables,
+        body: &BodyOf,
         entity: EntityId,
+        excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
         let ekey = core_memory::entity_key(entity);
         let Some(erow) = base.get(&ekey) else {
             return false;
         };
-        if !self.admits_archived(base, tables, &ekey, &erow) {
+        if !self.admits_archived(base, tables, body, &ekey, &erow, excl) {
             return false;
         }
-        if !self.admits_document_edits(base, tables, entity) {
+        if !self.admits_document_edits(base, tables, body, entity, excl) {
             return false;
         }
         self.frozen_readers.iter().all(|fr| {
@@ -240,16 +261,21 @@ impl RunSight {
         &self,
         base: &Snapshot,
         tables: &Tables,
+        body: &BodyOf,
         entity: EntityId,
+        excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
         let ekey = RowKey::by_id(TABLE_ENTITY, entity.0);
         let Some(erow) = base.get(&ekey) else {
             return false;
         };
-        if !self.admits_place(&erow.place) || !self.admits_lineage(base, tables, &ekey) {
+        if excl.is_some_and(|e| e.blocks_row(body, &ekey, Some(&erow))) {
             return false;
         }
-        if !self.admits_document_edits(base, tables, entity) {
+        if !self.admits_place(&erow.place) || !self.admits_lineage(base, tables, &ekey, excl) {
+            return false;
+        }
+        if !self.admits_document_edits(base, tables, body, entity, excl) {
             return false;
         }
         self.frozen_readers.iter().all(|fr| {
@@ -260,7 +286,14 @@ impl RunSight {
     }
 
     /// Negative filter for word-index facets (`NarrowedView::whole_word_facet`).
-    pub(crate) fn admits_word_facet(&self, facet: &core_rows::words::Facet) -> bool {
+    pub(crate) fn admits_word_facet(
+        &self,
+        facet: &core_rows::words::Facet,
+        excl: Option<&EffectiveCaseExclusion>,
+    ) -> bool {
+        if excl.is_some_and(EffectiveCaseExclusion::has_any_exclusion) {
+            return false;
+        }
         let (_, place, _) = &facet.ground;
         if !self.admits_place(place) || !facet.sources.iter().all(|(p, _)| self.admits_place(p)) {
             return false;
@@ -335,13 +368,23 @@ impl RunSight {
         }
     }
 
-    fn admits_document_edits(&self, base: &Snapshot, tables: &Tables, entity: EntityId) -> bool {
+    fn admits_document_edits(
+        &self,
+        base: &Snapshot,
+        tables: &Tables,
+        body: &BodyOf,
+        entity: EntityId,
+        excl: Option<&EffectiveCaseExclusion>,
+    ) -> bool {
         for (k, edit) in base.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity.0.to_stored()) {
             if !self.admits_place(&edit.place) {
                 return false;
             }
             let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
-            if !self.admits_lineage(base, tables, &edit_key) {
+            if excl.is_some_and(|e| e.blocks_row(body, &edit_key, Some(&edit))) {
+                return false;
+            }
+            if !self.admits_lineage(base, tables, &edit_key, excl) {
                 return false;
             }
         }
@@ -355,19 +398,23 @@ impl RunSight {
         body: &BodyOf,
         key: &RowKey,
         row: &Row,
+        excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
         let Some(about) = core_memory::keys::row_of_side_key(key) else {
             return false;
         };
+        if excl.is_some_and(|e| e.blocks_source_key(&about)) {
+            return false;
+        }
         if let Some(about_row) = base.get(&about) {
             return self.admits_place(&row.place)
-                && self.admits_row(base, tables, body, &about, &about_row);
+                && self.admits_row(base, tables, body, &about, &about_row, excl);
         }
         key.table == core_memory::shapes::TABLE_MARK
             && about.table == core_memory::shapes::TABLE_DOCUMENT
             && self.admits_place(&row.place)
             && core_memory::keys::entity_of_document_key(&about)
-                .is_some_and(|entity| self.admits_document(base, tables, entity))
+                .is_some_and(|entity| self.admits_document(base, tables, body, entity, excl))
     }
 
     fn admits_index_row(
@@ -377,19 +424,42 @@ impl RunSight {
         body: &BodyOf,
         key: &RowKey,
         row: &Row,
+        excl: Option<&EffectiveCaseExclusion>,
     ) -> bool {
         let Some(of) = core_memory::index::entry_of(key, row) else {
             return false;
         };
         if key.table == TABLE_ORDER || key.table == TABLE_ORDER_ROW {
-            return base
-                .get(&of.row)
-                .is_some_and(|about_row| self.admits_row(base, tables, body, &of.row, &about_row));
+            return base.get(&of.row).is_some_and(|about_row| {
+                self.admits_row(base, tables, body, &of.row, &about_row, excl)
+            });
         }
-        self.admits_index_entry(base, &of)
+        self.admits_index_entry(base, tables, body, &of, excl)
     }
 
-    fn admits_index_entry(&self, base: &Snapshot, of: &IndexedRow) -> bool {
+    fn admits_index_entry(
+        &self,
+        base: &Snapshot,
+        tables: &Tables,
+        body: &BodyOf,
+        of: &IndexedRow,
+        excl: Option<&EffectiveCaseExclusion>,
+    ) -> bool {
+        if let Some(e) = excl {
+            let about = base.get(&of.row);
+            if e.blocks_row(body, &of.row, about.as_ref()) {
+                return false;
+            }
+            if !admits_lineage_exclusions(base, &of.row, e) {
+                return false;
+            }
+            if of.row.table == TABLE_ENTITY
+                && let Some(entity_id) = Id::from_stored(&of.row.key).map(EntityId)
+                && !self.admits_document_edits(base, tables, body, entity_id, Some(e))
+            {
+                return false;
+            }
+        }
         if !self.admits_place(&of.place) {
             return false;
         }
@@ -423,7 +493,18 @@ impl RunSight {
         })
     }
 
-    fn admits_lineage(&self, base: &Snapshot, tables: &Tables, key: &RowKey) -> bool {
+    fn admits_lineage(
+        &self,
+        base: &Snapshot,
+        tables: &Tables,
+        key: &RowKey,
+        excl: Option<&EffectiveCaseExclusion>,
+    ) -> bool {
+        if let Some(e) = excl
+            && !admits_lineage_exclusions(base, key, e)
+        {
+            return false;
+        }
         match core_memory::lineage_held(base, key) {
             core_memory::Held::Unreadable => false,
             core_memory::Held::Ground => true,
@@ -520,6 +601,35 @@ impl RunSight {
         }
         true
     }
+}
+
+fn admits_lineage_exclusions(
+    base: &Snapshot,
+    root: &RowKey,
+    excl: &EffectiveCaseExclusion,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root.clone()];
+    while let Some(key) = stack.pop() {
+        if !visited.insert(key.clone()) {
+            continue;
+        }
+        match core_memory::lineage_held(base, &key) {
+            core_memory::Held::Unreadable => return false,
+            core_memory::Held::Ground => {}
+            core_memory::Held::Lineage(lineage) => {
+                for src in lineage.sources.keys() {
+                    if excl.blocks_source_row(base, src) {
+                        return false;
+                    }
+                    if !visited.contains(src) {
+                        stack.push(src.clone());
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn is_side_table(table: &Name) -> bool {
