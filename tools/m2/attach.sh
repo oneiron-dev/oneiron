@@ -9,12 +9,13 @@
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
-#   draws the company's own place and registers there the kinds plan, decision and result (docs/ops/attach.md);
+#   starts the company's own project, a child of the root project in the vault's own world (tools/m2/company_project.sh):
+#   its place is the company's place, where the kinds plan, decision and result are registered (docs/ops/attach.md), and
+#   the room its start makes is the company's room, with the lead in it;
 #   makes the lead: a person of the kind agent, named as the company, the role member at the company's place and no
 #   further (its own notes, its room, its asks: not a second Owner), both machines named for it, a key of its own on each
 #   machine, made there in the folder lead-<company> beside the vault (mode 700; A's key enrolled on A, B's key made on B
 #   and enrolled on A by A's key);
-#   makes the company's room at that place (the Owner, who made it, is in it) and adds the lead;
 #   checks that the lead's key speaks at the seats' side of A's door and of B's;
 #   writes the record lead-<company>.made beside the vault, and the place and the room into `places` and `rooms` there
 #   (tools/m2/trial.sh upgrade reads them).
@@ -47,6 +48,8 @@ set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m1/lib.sh
 declare -F m1_config > /dev/null || . "$M2_HERE/../m1/lib.sh"
+# shellcheck source=company_project.sh
+. "$M2_HERE/company_project.sh"
 
 M2_INVITE='{"kind":"Agent","label":"@NAME@","lasts":86400000,"by_link":false,"asks_account":false}'
 M2_ACCEPT='{"invitation":"@INVITATION@"}'
@@ -153,11 +156,13 @@ import json, sys
 a = json.load(open(sys.argv[1]))["receipt"]["actor"]
 if a.get("kind") != "Person": sys.exit(1)
 print(a["id"])' "$1" 2>/dev/null; }
-# attached <company>: the record of an attachment is read: LEAD, COMPANY (its place), ROOM, KA and KB
+# attached <company>: the record of an attachment is read: LEAD, COMPANY (its place), ROOM, KA and KB, and PROJECT ("" for
+# one attached before a company's home was a project)
 attached() {
   local f=$FA/lead-$1.made
   [ -f "$f" ] || { WHY="the company $1 is not attached to this vault (no record lead-$1.made beside it): \`tools/m2/attach.sh $1\` attaches it"; return 1; }
   LEAD=$(sed -n 's/^person=//p' "$f"); COMPANY=$(sed -n 's/^place=//p' "$f"); ROOM=$(sed -n 's/^room=//p' "$f"); KA=$FA/lead-$1; KB=$TB/lead-$1
+  PROJECT=$(sed -n 's/^project=//p' "$f")
   [ -n "$LEAD" ] && [ -n "$COMPANY" ] && [ -n "$ROOM" ] || { WHY="the record lead-$1.made names no person, place or room"; return 1; }
 }
 # speaks <a|b> <secs>: people.read at the company's place (where the lead's Grant reaches) with the lead's key on that machine
@@ -224,30 +229,29 @@ lead_owners_confirm() {
   passed "checkin.answer on A took the Owner's yes (ApproveOnce, ConfirmByHand) and the lead's enrolment of B's key, told again, answers done"
 }
 
-# attach <company>: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and step3.sh its room)
+# attach <company>: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and company_project.sh its home)
 attach() {
-  local name=$1 k m inv enrol call enrol_b call_b rc
+  local name=$1 k m enrol call enrol_b call_b rc
   KA=$FA/lead-$name; KB=$TB/lead-$name
   if [ -f "$FA/lead-$name.made" ]; then attached "$name" && speaks a 30 && speaks b 60; return; fi
   [ ! -e "$KA" ] && on_b "[ ! -e $(printf %q "$KB") ]" \
     || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; return 1; }
   pack_in notes && pack_in talk || return 1
-  ask "\`id\` on A (the company's own place)" "$T/company" oa id || return 1
-  COMPANY=$(head -1 "$T/company"); [ -n "$COMPANY" ] || { WHY="\`id\` on A drew no place for the company"; return 1; }
+  company_lead "$name" && company_home "$name" "$LEAD" || return 1
   for k in plan decision result; do
     ask "notes.kind.register of the kind $k at the company's place on A" "$T/kind.$k" oa call notes.kind.register --place "$COMPANY" "$(fill "$M2_KIND" KIND "$k" NAME "${k^}")" || return 1
     [ "$(jget "$T/kind.$k" answer)" = done ] || { WHY="notes.kind.register of the kind $k at the company's place on A did not answer done: $(first "$T/kind.$k")"; return 1; }
   done
-  ask "people.invite of an agent on A" "$T/inv" oa call people.invite "$(fill "$M2_INVITE" NAME "$name")" || return 1
-  inv=$(unwrap < "$T/inv" > "$T/inv.json" && jget "$T/inv.json" invitation) || { WHY="people.invite on A answered no invitation: $(first "$T/inv")"; return 1; }
-  LEAD=$(jget "$T/inv.json" person) || { WHY="people.invite on A answered no person: $(first "$T/inv")"; return 1; }
-  ask "people.accept of the agent's invitation on A" "$T/acc" oa call people.accept "$(fill "$M2_ACCEPT" INVITATION "$inv")" || return 1
-  ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
-  [ "$(jget "$T/role" answer)" = done ] || { WHY="grant.give_role of member at the company's place to the lead on A did not answer done: $(first "$T/role")"; return 1; }
+  if ! home_did member "$COMPANY"; then
+    ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
+    [ "$(jget "$T/role" answer)" = done ] || { WHY="grant.give_role of member at the company's place to the lead on A did not answer done: $(first "$T/role")"; return 1; }
+    home_keep member "$COMPANY" || return 1
+  fi
   # M2_ALSO_AT (tools/m2/lane.sh): a second place where the lead is a member too, the lane's table's place
-  if [ -n "${M2_ALSO_AT:-}" ] && [ "$M2_ALSO_AT" != "$COMPANY" ]; then
+  if [ -n "${M2_ALSO_AT:-}" ] && [ "$M2_ALSO_AT" != "$COMPANY" ] && ! home_did table "$M2_ALSO_AT"; then
     ask "grant.give_role of member at the table's place to the lead on A" "$T/role.t" oa call grant.give_role "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$M2_ALSO_AT")" || return 1
     [ "$(jget "$T/role.t" answer)" = done ] || { WHY="grant.give_role of member at the table's place to the lead on A did not answer done: $(first "$T/role.t")"; return 1; }
+    home_keep table "$M2_ALSO_AT" || return 1
   fi
   for m in "$A_MACHINE" "$B_MACHINE"; do
     ask "machine.name_agent of the lead for machine ${m:0:12} on A" "$T/named.$m" oa call machine.name_agent "$(fill "$M2_NAME_AGENT" PERSON "$LEAD" MACHINE "$m")" || return 1
@@ -256,7 +260,7 @@ attach() {
   ask "\`key new <folder> --person <lead>\` on A" "$T/key" oa key new "$KA" --person "$LEAD" || return 1
   chmod 700 "$KA" && chmod g-s "$KA"
   enrol=$(jget "$T/key" args_raw) || { WHY="\`key new --person\` on A printed no args_raw: $(first "$T/key")"; return 1; }
-  call="m2-attach-$name-${LEAD:0:12}"
+  call="m2-attach-$name-${LEAD:0:12}$AGAIN"
   oa call people.enrol_key --call "$call" --args-raw "$enrol" > "$T/a.enrol" 2> "$T/a.enrol.err" \
     || { WHY="people.enrol_key of the lead's key on A was refused: $(first "$T/a.enrol.err" "$T/a.enrol")"; return 1; }
   case "$(jget "$T/a.enrol" answer)" in
@@ -264,15 +268,11 @@ attach() {
     held) owners_confirm "$call" "$enrol" >&2 || return 1 ;;
     *) WHY="people.enrol_key of the lead's key on A answered neither done nor held: $(first "$T/a.enrol")"; return 1 ;;
   esac
-  ask "scope.make_room at the company's place on A" "$T/rm" oa call scope.make_room --place "$COMPANY" "$M1_MAKE_ROOM" || return 1
-  ROOM=$(room_made "$T/rm") || { WHY="scope.make_room on A did not answer done with a room: $(first "$T/rm")"; return 1; }
-  ask "scope.add_to_room of the lead on A" "$T/add" oa call scope.add_to_room --place "$COMPANY" "$(fill "$M2_ROOM_ADD" ROOM "$ROOM" PERSON "$LEAD")" || return 1
-  [ "$(jget "$T/add" answer)" = done ] || { WHY="scope.add_to_room of the lead on A did not answer done: $(first "$T/add")"; return 1; }
   speaks a 60 || return 1
   ask "\`key new <folder> --person <lead>\` on B" "$T/key.b" ob key new "$KB" --person "$LEAD" || return 1
   on_b "chmod 700 $(printf %q "$KB") && chmod g-s $(printf %q "$KB")" || { WHY="chmod 700 of the lead's key folder on B failed"; return 1; }
   enrol_b=$(jget "$T/key.b" args_raw) || { WHY="\`key new --person\` on B printed no args_raw: $(first "$T/key.b")"; return 1; }
-  call_b="m2-attach-$name-b-${LEAD:0:12}"
+  call_b="m2-attach-$name-b-${LEAD:0:12}$AGAIN"
   rc=0
   lead_a call people.enrol_key --place "$COMPANY" --call "$call_b" --args-raw "$enrol_b" > "$T/b.enrol" 2> "$T/b.enrol.err" || rc=$?
   if [ "$rc" = 124 ] && [ ! -s "$T/b.enrol.err" ] && [ ! -s "$T/b.enrol" ]; then
@@ -288,8 +288,8 @@ attach() {
   [ "$(actor "$T/b.enrol")" = "$LEAD" ] || { WHY="people.enrol_key of the lead's key on B was answered as $(actor "$T/b.enrol"), not the lead $LEAD"; return 1; }
   speaks a 60 && speaks b 90 || return 1
   printf '%s\n' "$COMPANY" >> "$FA/places"; printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
-  printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$name" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" "${M2_ALSO_AT:+table=$M2_ALSO_AT
-}" > "$FA/lead-$name.made"
+  printf 'company=%s\nperson=%s\nproject=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$name" "$LEAD" "$PROJECT" "$COMPANY" "$ROOM" "$(date '+%F %T')" "${M2_ALSO_AT:+table=$M2_ALSO_AT
+}" > "$FA/lead-$name.made" && rm -f "$HOME_STAGES"
 }
 
 # lead_a_as / lead_b_as <key folder> <args...>: like lead_a / lead_b, with an explicit key folder (used by rekey_resident)

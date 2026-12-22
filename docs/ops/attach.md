@@ -294,10 +294,10 @@ and the same for `decision` and `result`. The lead, through MCP:
 ## The kit: a company attached to a vault that stands (tools/m2/attach.sh, tools/m2/step7.sh)
 
 `bash tools/m2/attach.sh <company>` does the Owner's part in the trial vault of tools/m2/trial.sh: the packs notes and
-talk in force, the company's own place with the three kinds, the lead (an agent named as the company, the role member at
+talk in force, the company's own project (below) with the three kinds at its place, the lead (an agent named as the company, the role member at
 that place, both machines named for it, a key of its own on each machine, made there in `lead-<company>` beside the vault
 on A and on B — A's key enrolled on A and B's key made on B and enrolled on A by A's key, so no private key leaves the
-machine where it was made), and the company's room with the Owner and the lead in it. The trial vault's units run with `--seats`: the seat door is the socket
+machine where it was made), and the project's own room with the lead in it. The trial vault's units run with `--seats`: the seat door is the socket
 `ja-ocr-trial.seats` beside the vault's folder on each machine. The kit prints, and keeps in `attach-<company>.txt` beside
 the vault, what the company is handed: the blocks above filled in with that seat door (the MCP config and the two hook
 lines, each also in the form that reaches A through ssh from another machine) and the `talk_turn_post` call the lead asks
@@ -305,6 +305,15 @@ the Owner with. No line of it names `<keys>/door`. After them it prints, and kee
 the Owner's two commands at his own side of the door: `oneiron call talk.read.asks` lists the room's open asks, and a
 `talk.turn.post` in the ask's thread that names its message answers one.
 `bash tools/m2/rehearse.sh` runs the whole kit once, with the printed lines alone, in a throwaway vault.
+
+A company's home is a child of the vault's root project, in the vault's own world (`tools/m2/company_project.sh`): the lead
+leads it, the Owner is its board, its place is the company's place and the room its signed start makes is the company's
+room; no World is made and no place is drawn. The record `lead-<company>.made` names it in the line `project=`. A record
+of before has no such line and is read as it is. An attachment that ended red goes on when it is told again: what the door
+answered done is kept in `lead-<company>.stages` beside the vault until the record is written, so the next try has the
+same person, project and room. When the first try had made the key folders, move them away on both machines first, as the
+red line says; their key may be enrolled already, so delete them once the new ones speak. To begin with a new person and a
+new home instead, move the stages file away too. `bash tools/m3/check_company_attach.sh` checks this offline.
 
 Re-keying a resident that was attached before per-host keys (holding the same copied `lead-<resident>` key folder on both
 A and B): `bash tools/m3/rekey_resident.sh <resident>` (or equivalently `bash tools/m2/attach.sh rekey <resident>`) is the
