@@ -514,6 +514,48 @@ fn what_the_words_find_names_a_writer_and_a_room_once() {
     assert_eq!(shown.name_requests(), 1);
 }
 
+#[test]
+fn door_adopted_start_renders_reconciled_notices_with_vault_ids() {
+    use host_node::hook::{DOOR_SESSION, GIVEN_AT_DOOR, OPEN_TURNS, OPENED};
+
+    let (room, prior) = (id("ro1"), id("tu1"));
+    let door_session = format!("{DOOR_SESSION}9001-abcd");
+    let opened = format!("{OPENED}: 0 lines\nsession: s1\nasked: gate");
+    let mut earlier = turn("tu1", "pr1", 10, &opened);
+    earlier["end"] = json!("Incomplete");
+    let views = [
+        (MODEL, "tu1", "the yard (ro1)"),
+        (None, prior.as_str(), room.as_str()),
+    ];
+    for (view, shown_turn, shown_room) in views {
+        let door = StandIn::open(World {
+            turns: vec![earlier.clone()],
+            ..World::default()
+        });
+        let folder = door.seat();
+        // This process stays alive as the parent of the door's promptless start.
+        let promptless = ["--session", &door_session, "--room", &room];
+        door.start_as(Some(&folder), view, &promptless);
+
+        // The earlier opening of s1, with the FNV-1a digest of "gate".
+        fs::write(
+            folder.join(OPEN_TURNS).join(hex::encode(b"s1")),
+            format!("s1\n1\nroom {room}\nturn {prior}\nasks 8af97972044b8af2\n"),
+        )
+        .unwrap();
+        let next = ["--session", "s1", "--room", &room, "--query", "wall"];
+        let start = door.start_as(Some(&folder), view, &next);
+        let adopted = format!("{GIVEN_AT_DOOR}{door_session})");
+        assert!(start.text.contains(&adopted), "{}", start.text);
+        let notice =
+            format!("- your turn {shown_turn} in room {shown_room} (at 10) is NOT Complete:");
+        assert!(start.text.starts_with(&notice), "{}", start.text);
+        assert_eq!(start.text.contains(&prior), view.is_none());
+        assert_eq!(start.text.contains(&room), view.is_none());
+        assert_eq!(start.name_requests(), usize::from(view == MODEL));
+    }
+}
+
 /// Who is named is settled by what is shown: an ask the byte cap cuts names nobody, and its asker is
 /// named by the next line that shows it.
 #[test]

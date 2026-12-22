@@ -470,8 +470,11 @@ pub(super) fn run_start(
             hook.room.as_deref(),
             words,
         );
-        for notice in &reconciled {
-            println!("{}", notice.line());
+        let lines: Vec<_> = reconciled.iter().map(ReconciledNotice::line).collect();
+        hook.read_names(lines.iter().map(String::as_str));
+        let mut names = view::Opening::default();
+        for line in lines {
+            println!("{}", names.line(&line));
         }
         hook.say_last_end();
         println!(
