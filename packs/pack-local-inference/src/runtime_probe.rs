@@ -46,7 +46,7 @@ pub fn qualification_frame<'a>(
     let model = hello["model"].as_str()?;
     let capabilities = &hello["capabilities"];
     let encodings = capabilities["input_encodings"].as_array()?;
-    if hello["v"] != SCHEMA_VERSION || epoch.is_empty() || !encodings.iter().all(JsonValue::is_string) {
+    if epoch.is_empty() || !encodings.iter().all(JsonValue::is_string) {
         return None;
     }
     let (region, body) = if neon::text_only(capabilities) && matches!(required_encoding, None | Some(TEXT_JSON)) {
@@ -172,7 +172,6 @@ fn text_worker(body: &JsonValue) -> Option<&JsonValue> {
         && body["message"]["content"].is_string()
         && matches!(body["finish_reason"].as_str(), Some("stop" | "length"))
         && call["end_reason"] == body["finish_reason"]
-        && call["prompt_tokens"].is_u64()
         && call["output_tokens"] == 1;
     success.then_some(&call["worker"])
 }

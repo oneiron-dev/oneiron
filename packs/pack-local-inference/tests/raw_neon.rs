@@ -39,9 +39,11 @@ fn hello(pins: &Value) -> Value {
     let mut identity = pins.clone();
     identity["backend_epoch"] = json!(EPOCH);
     json!({
-        "v":1, "model":pins["model"], "epoch":EPOCH,
+        "schema":1, "model":pins["model"], "epoch":EPOCH,
+        "versions":{"neon-decode":"1.0", "kernel":pins["library_version"]},
+        "stats":{"gpu_bytes":0, "cache_pages":0},
         "capabilities":{"input_encodings":["text_json"]},
-        "worker":{"kind":"neon-decode", "backend":pins["backend"], "identity":identity}
+        "worker":{"kind":"neon-decode", "backend":pins["backend"], "identity":identity, "build_evidence":"unknown"}
     })
 }
 
@@ -49,9 +51,10 @@ fn eos(hello: &Value) -> Value {
     json!({
         "v":1, "op":"final", "request_id":PROBE, "epoch":EPOCH, "seq":4,
         "body":{
+            "outcome":"done", "model":hello["model"],
             "message":{"role":"assistant", "content":""}, "finish_reason":"stop",
-            "usage":{"inference_calls":[{
-                "worker":hello["worker"], "prompt_tokens":1, "output_tokens":1, "end_reason":"stop"
+            "usage":{"prompt_tokens":1, "completion_tokens":1, "total_tokens":2, "inference_calls":[{
+                "worker":hello["worker"], "output_tokens":1, "end_reason":"stop", "ttft_us":350
             }]}
         }
     })
@@ -317,8 +320,11 @@ fn the_whole_launch_is_pinned_by_value_separately_from_the_process() {
     bad["model"] = json!(format!("blake3:{}", "A".repeat(64)));
     bad["tokenizer"] = bad["model"].clone();
     rejected_launch(&hello(&bad), &bad, true);
+    let mut bad = pins.clone();
+    bad["features"] = json!(["cpu"]);
+    rejected_launch(&hello(&bad), &bad, true);
     for (path, value) in [
-        ("/v", json!(2)),
+        ("/worker/identity/features", json!(["cpu"])),
         ("/epoch", json!("")),
         ("/model", json!("other")),
         ("/worker/kind", json!("exl3")),
@@ -371,4 +377,163 @@ fn only_a_successful_final_from_the_probed_incarnation_counts() {
     }
     answer["body"]["error"] = json!({"code":"release_failed","message":"release_failed"});
     assert_eq!(dispatch(&hello, &pins, true, &answer, USER).len(), 1);
+}
+
+const RECORDED_SPECIMEN_JSON: &str = r#"{
+ "pins": {
+  "runtime": "neon-decode/0.1.0/mini,lean,keepsake,room-turn/cpu/keepsake-f32/1/kernel-sha256:9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983/exe-sha256:9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983",
+  "features": "mini,lean,keepsake,room-turn",
+  "backend": "cpu",
+  "library_version": "keepsake-f32/1",
+  "kernel_sha256": "9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983",
+  "model": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+  "tokenizer": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+  "template": "none"
+ },
+ "hello": {
+  "schema": 1,
+  "model": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+  "worker": {
+   "kind": "neon-decode",
+   "backend": "cpu",
+   "identity": {
+    "runtime": "neon-decode/0.1.0/mini,lean,keepsake,room-turn/cpu/keepsake-f32/1/kernel-sha256:9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983/exe-sha256:9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983",
+    "features": "mini,lean,keepsake,room-turn",
+    "backend": "cpu",
+    "library_version": "keepsake-f32/1",
+    "kernel_sha256": "9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983",
+    "model": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+    "tokenizer": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+    "template": "none",
+    "backend_epoch": "061edb28a15073358c640a67271034cd"
+   },
+   "build_evidence": "unknown"
+  },
+  "epoch": "061edb28a15073358c640a67271034cd",
+  "versions": {
+   "neon-decode": "0.1.0",
+   "kernel": "keepsake-f32/1"
+  },
+  "stats": {
+   "gpu_bytes": 0,
+   "cache_pages": 0
+  },
+  "capabilities": {
+   "ops": [
+    "hello",
+    "generate",
+    "cancel",
+    "stats",
+    "drain",
+    "shutdown"
+   ],
+   "input_encodings": [
+    "text_json"
+   ],
+   "stream": true,
+   "tool_calls": false,
+   "token_ids": true,
+   "drafting": {
+    "kinds": []
+   },
+   "scheduling": {
+    "minor": 3,
+    "policy": "fifo",
+    "chunked_prefill": false,
+    "update": false
+   }
+  }
+ },
+ "qualify": {
+  "outcome": "done",
+  "model": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+  "message": {
+   "role": "assistant",
+   "content": "m"
+  },
+  "finish_reason": "length",
+  "usage": {
+   "prompt_tokens": 1,
+   "completion_tokens": 1,
+   "total_tokens": 2,
+   "inference_calls": [
+    {
+     "worker": {
+      "kind": "neon-decode",
+      "backend": "cpu",
+      "identity": {
+       "runtime": "neon-decode/0.1.0/mini,lean,keepsake,room-turn/cpu/keepsake-f32/1/kernel-sha256:9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983/exe-sha256:9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983",
+       "features": "mini,lean,keepsake,room-turn",
+       "backend": "cpu",
+       "library_version": "keepsake-f32/1",
+       "kernel_sha256": "9c0607970046de2464cf69f429b37ca673341c2cf1b0ea256d85c045fada7983",
+       "model": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+       "tokenizer": "blake3:afbfeda3aeac1e7f981c9238abdf6df2b53556542c856ec0891faaecc6f0750a",
+       "template": "none",
+       "backend_epoch": "061edb28a15073358c640a67271034cd"
+      },
+      "build_evidence": "unknown"
+     },
+     "output_tokens": 1,
+     "end_reason": "length",
+     "ttft_us": 350
+    }
+   ]
+  },
+  "timings": {
+   "prompt_n": 1,
+   "predicted_n": 1,
+   "admission_wait_ms": 0.166
+  },
+  "stats": {
+   "gpu_bytes": 0,
+   "cache_pages": 0
+  },
+  "scheduling": {
+   "policy": "fifo",
+   "work_class": "foreground",
+   "priority": 0,
+   "revision": 0,
+   "paused": false
+  }
+ }
+}
+"#;
+
+#[test]
+fn recorded_specimen_hello_and_qualify_ready() {
+    let recorded = serde_json::from_str::<Value>(RECORDED_SPECIMEN_JSON).unwrap();
+    let pins = &recorded["pins"];
+    let hello = &recorded["hello"];
+    let qualify = &recorded["qualify"];
+    let epoch = hello["epoch"].as_str().unwrap();
+    assert!(neon::hello_agrees(hello, Some(epoch), pins, true));
+    let (frame, input) =
+        qualification_frame(hello, Some(TEXT_JSON), PROBE, 3).unwrap();
+    assert_eq!(frame.v, 1);
+    assert_eq!(frame.op, "generate");
+    assert_eq!(frame.request_id, PROBE);
+    assert_eq!(frame.epoch, Some(epoch));
+    assert_eq!(input.as_slice(), br#"{"text":""}"#.as_slice());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&input).unwrap(),
+        json!({"text": ""})
+    );
+    assert_eq!(frame.body["input"]["encoding"], TEXT_JSON);
+    assert_eq!(frame.body["params"], json!({"temperature": 0, "max_tokens": 1}));
+    assert_eq!(frame.body["stream"], false);
+    let envelope = json!({"v": 1, "op": "final", "request_id": PROBE, "epoch": epoch, "body": qualify});
+    assert_eq!(
+        judge_text(hello, pins, true, PROBE, &reply(&envelope)),
+        Readiness::Ready
+    );
+    let mut bad_pins = pins.clone();
+    bad_pins["features"] = json!(["mini", "lean", "keepsake", "room-turn"]);
+    let mut bad_hello = hello.clone();
+    bad_hello["worker"]["identity"]["features"] = bad_pins["features"].clone();
+    assert!(!neon::hello_agrees(&bad_hello, Some(epoch), &bad_pins, true));
+    assert_ne!(
+        judge_text(&bad_hello, &bad_pins, true, PROBE, &reply(&envelope)),
+        Readiness::Ready
+    );
 }

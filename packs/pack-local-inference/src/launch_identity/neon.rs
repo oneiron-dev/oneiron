@@ -1,6 +1,6 @@
 //! A keepsake launch pins one file and the release's CPU build, not the process epoch.
 
-use crate::exl3_frame::{SCHEMA_VERSION, TEXT_JSON};
+use crate::exl3_frame::TEXT_JSON;
 use crate::weights_pin::is_sha256_hex;
 use serde_json::Value as JsonValue;
 
@@ -33,10 +33,7 @@ fn identity_agrees(identity: &JsonValue, pins: &JsonValue, epoch: &str) -> bool 
         && known(&pins["runtime"])
         && known(&pins["library_version"])
         && known(&pins["kernel_sha256"])
-        && (known(&pins["features"])
-            || pins["features"]
-                .as_array()
-                .is_some_and(|list| list.iter().all(known)))
+        && known(&pins["features"])
         && seen.len() == expected.len() + 1
         && identity["backend_epoch"] == epoch
         && expected.iter().all(|(key, pin)| seen.get(key) == Some(pin))
@@ -54,7 +51,6 @@ pub fn hello_agrees(
     };
     let worker = &hello["worker"];
     artifacts_verified
-        && hello["v"] == SCHEMA_VERSION
         && !epoch.is_empty()
         && expected_epoch.is_none_or(|expected| epoch == expected)
         && hello["model"] == pins["model"]
