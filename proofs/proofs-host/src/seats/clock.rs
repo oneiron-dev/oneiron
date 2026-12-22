@@ -241,7 +241,11 @@ impl Peer {
         let seat = home.seat(kind);
         home.enters(room, &seat);
         home.give(seat.holder(), &["talk.turn.post"]);
-        let socket = home.file(&format!("{kind}.sock"));
+        Peer::at(seat.id, home.file(&format!("{kind}.sock")))
+    }
+
+    /// This person, listening at this socket.
+    fn at(seat: Value, socket: PathBuf) -> Peer {
         let listener = UnixListener::bind(&socket).expect("the receiver's socket");
         private(&socket);
         let (kept, heard) = (Kept::default(), Heard::default());
@@ -260,6 +264,8 @@ impl Peer {
                 let request: Request =
                     serde_json::from_str(&line).expect("a request of the clock's");
                 let mut kept = keeps.lock().expect("what was kept");
+                // Heard before it is judged: an item handed over twice is in the list twice.
+                hears.lock().expect("what was heard").push(request.clone());
                 let reply = match &request {
                     Request::Lookup(key) => kept.get(&key.item).cloned().unwrap_or(Reply::Missing),
                     Request::Accept { binding, .. } => {
@@ -272,11 +278,10 @@ impl Peer {
                     }
                 };
                 writeln!(stream, "{}", json!(reply)).expect("the clock reads");
-                hears.lock().expect("what was heard").push(request);
             }
         });
         Peer {
-            seat: seat.id,
+            seat,
             socket,
             kept,
             heard,
@@ -327,10 +332,58 @@ impl Peer {
 }
 
 impl Drop for Peer {
+    /// What failed in the receiver's thread fails its test here, unless the test is failing already.
     fn drop(&mut self) {
         let _ = UnixStream::connect(&self.socket);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(worker) = self.worker.take()
+            && let Err(why) = worker.join()
+            && !std::thread::panicking()
+        {
+            std::panic::resume_unwind(why);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::rows::scope::Place;
+    use host_node::clock::handoff::{Binding, ItemKey};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    #[test]
+    fn an_item_handed_over_twice_is_heard_twice_and_fails_the_test_where_the_receiver_ends() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let peer = Peer::at(Value::Null, folder.path().join("ask.sock"));
+        let key = ItemKey {
+            vault: id("vault"),
+            place: Place::whole_world(id("world")),
+            room: id("room"),
+            kind: "ask".into(),
+            item: id("item"),
+        };
+        let binding = Binding {
+            key,
+            asker: id("asker"),
+            source: [0; 32],
+            messages: Vec::new(),
+            lead: id("lead"),
+            carrier: id("carrier"),
+            handler: id("handler"),
+            rule: id("rule"),
+        };
+        let text = "Which plan?".to_string();
+        let request = Request::Accept { binding, text };
+        for _ in 0..2 {
+            let mut clock = UnixStream::connect(&peer.socket).expect("the receiver listens");
+            writeln!(clock, "{}", json!(request)).expect("the receiver reads");
+            // Until the receiver is through with it: it answers, or fails, and closes the path.
+            std::io::read_to_string(&clock).expect("the path closes");
+        }
+        assert_eq!(peer.heard(), [request.clone(), request]);
+        let ended = catch_unwind(AssertUnwindSafe(|| drop(peer)));
+        let why = ended.expect_err("the receiver's end fails the test");
+        let why = why.downcast_ref::<&str>();
+        assert_eq!(why, Some(&"an item is handed over once"));
     }
 }

@@ -35,7 +35,8 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome,
+    HookPoint, LookUpVerdict, Pin, TestRun,
 };
 use core_vault::log::log_place;
 use serde::Serialize;
@@ -168,6 +169,17 @@ where
             .unwrap_or_else(|| self.body.call(name, cx, view, input, core))
     }
 
+    fn before_wait(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<(), Refusal> {
+        self.body.before_wait(name, cx, view, input, core)
+    }
+
     fn hook(
         &self,
         hook: &Name,
@@ -176,6 +188,24 @@ where
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
         self.body.hook(hook, cx, view, point)
+    }
+
+    fn budget_progress(
+        &self,
+        hook: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        self.body.budget_progress(hook, cx, view, point)
+    }
+
+    fn test_run(&self) -> TestRun {
+        self.body.test_run()
+    }
+
+    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        self.body.read_look_up(operation, answer)
     }
 
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
@@ -524,12 +554,8 @@ impl Openings {
         *n += 1;
         let frame = (one.make)(v, *n, who);
         let place = frame.place.unwrap_or(self.place);
-        let answer = v.call_frame_signed(
-            who.map(|p| p.key),
-            one.verb.clone(),
-            frame.clone(),
-            place,
-        );
+        let answer =
+            v.call_frame_signed(who.map(|p| p.key), one.verb.clone(), frame.clone(), place);
         (frame, v.settled(answer))
     }
 
@@ -750,5 +776,112 @@ impl Vault {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{BodyAlone, Rows, call_of_a_person};
+    use core_pack_api::{Phase, SettingsInForce, Version};
+
+    /// A body that answers what it was asked at the four entries below, where the trait's default says nothing.
+    struct Telling;
+
+    impl CompiledBody for Telling {
+        fn pin(&self) -> Pin {
+            unreachable!("the wrapper has the pin of its declaration")
+        }
+
+        fn call(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            unreachable!("no verb is called")
+        }
+
+        fn before_wait(
+            &self,
+            name: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            input: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<(), Refusal> {
+            Err(Refusal::new(name.clone(), String::from_utf8_lossy(input)))
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            unreachable!("no hook is run")
+        }
+
+        fn budget_progress(
+            &self,
+            hook: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            let told = format!("{hook} at {}", point.verb);
+            Ok(vec![HookOutcome::Annotate(told)])
+        }
+
+        fn test_run(&self) -> TestRun {
+            let failed = vec!["a test of its own".to_string()];
+            TestRun { failed }
+        }
+
+        fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
+            LookUpVerdict::Taken(FarAnswer {
+                body: operation.as_str().into(),
+                ..answer.clone()
+            })
+        }
+    }
+
+    #[test]
+    fn an_overlaid_body_answers_its_waits_its_budget_its_test_run_and_its_look_ups_itself() {
+        let declaration = Declaration::new(Name::new("telling"), Version::new(1, 0, 0));
+        let body = overlaid(&declaration, Telling, |_, _, _, _, _, _| None);
+        let cx = call_of_a_person(log_place(), 1, SettingsInForce::new());
+        let alone = BodyAlone::new(&body, cx, Rows::default(), []);
+        let (cx, rows) = (&alone.cx, &alone.rows);
+
+        let verb = Name::new("telling.verb");
+        let waits = body.before_wait(&verb, cx, rows, b"its input", &alone);
+        assert_eq!(waits, Err(Refusal::new(verb.clone(), "its input")));
+
+        let point = HookPoint {
+            verb,
+            phase: Phase::After,
+            args: Vec::new(),
+            result: None,
+        };
+        let progress = body.budget_progress(&Name::new("telling.hook"), cx, rows, &point);
+        let told = HookOutcome::Annotate("telling.hook at telling.verb".into());
+        assert_eq!(progress, Ok(vec![told]));
+
+        assert_eq!(body.test_run().failed, ["a test of its own"]);
+
+        let answer = FarAnswer {
+            status: 404,
+            ..FarAnswer::default()
+        };
+        let read = body.read_look_up(&Name::new("telling.send"), &answer);
+        let taken = FarAnswer {
+            body: b"telling.send".to_vec(),
+            ..answer
+        };
+        assert_eq!(read, LookUpVerdict::Taken(taken));
     }
 }

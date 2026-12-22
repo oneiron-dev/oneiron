@@ -78,6 +78,12 @@ fn lineage_draft(of: &RowKey, body: Vec<u8>) -> Draft {
     Draft::new(lineage_key(of), KIND_LINEAGE, here(), body)
 }
 
+/// The four fields of a stored lineage. The Gate's seal is what stands behind them: `MWB1`, the level, and what binds
+/// both to one row at one version.
+fn before_the_seal(of: &Lineage) -> Vec<u8> {
+    bytes(&(&of.written_from, &of.sources, &of.sealed, &of.kept_levels))
+}
+
 /// A plain row with this text and this lineage.
 fn card_batch(key: &RowKey, text: &str, lineage: &Lineage) -> Batch {
     let row = Draft::of(key.clone(), CARD, here(), &text.to_string());
@@ -141,6 +147,14 @@ impl Bench {
         sealed.map_err(|refusal| refusal.word)?;
         self.apply_at(batch, self.at);
         Ok(())
+    }
+
+    /// The level proved for a row of [`Bench::seal`], written again as it was at `at` with these bytes as its lineage.
+    fn proved_with(&mut self, key: &RowKey, stored: Vec<u8>, at: u64) -> Option<u8> {
+        let row = Draft::of(key.clone(), CARD, here(), &"words".to_string());
+        let batch = Batch::new().put(row).put(lineage_draft(key, stored));
+        self.apply_at(batch, at);
+        self.proved(key)
     }
 
     fn view(&self) -> NarrowedView {
@@ -376,28 +390,47 @@ fn a_seal_is_of_one_row_at_one_version_and_never_below_its_sources() {
     bench.apply(Batch::new().put(other));
     assert_eq!(bench.proved(&row), Some(level::UNSTAMPED));
 
-    // One byte changed anywhere in it, or its end cut off, and the row proves nothing.
-    let mut broken: Vec<Vec<u8>> = (0..sealed.len())
-        .step_by(5)
-        .map(|n| {
-            let mut bytes = sealed.clone();
-            bytes[n] ^= 1;
-            bytes
-        })
-        .collect();
-    broken.push(sealed[..sealed.len() - 3].to_vec());
-    for bytes in broken {
-        let batch = Batch::new()
-            .put(plain(&row))
-            .put(lineage_draft(&row, bytes));
-        bench.apply_at(batch, at);
-        assert!(bench.proved(&row).is_none_or(|band| band >= level::PRIVATE));
+    // Put back whole it is good again. One byte changed anywhere in it, or its end cut off, and the row proves nothing.
+    let whole = bench.proved_with(&row, sealed.clone(), at);
+    assert_eq!(whole, Some(level::PRIVATE));
+    for n in 0..sealed.len() {
+        let mut broken = sealed.clone();
+        broken[n] ^= 1;
+        assert_eq!(bench.proved_with(&row, broken, at), None, "byte {n}");
+    }
+    for end in before_the_seal(&from).len() + 1..sealed.len() {
+        let cut = sealed[..end].to_vec();
+        assert_eq!(bench.proved_with(&row, cut, at), None, "cut at {end}");
     }
     // A lineage as it was written before there were seals still reads.
     let old = bytes(&(&from.written_from, &from.sources, &from.sealed));
     let batch = Batch::new().put(plain(&row)).put(lineage_draft(&row, old));
     bench.apply(batch);
     assert_eq!(bench.proved(&row), Some(level::UNSTAMPED));
+}
+
+/// A seal above the row's sources is not lowered by hand: not below them, and not to their own level, where nothing but
+/// the seal itself could tell.
+#[test]
+fn a_seal_above_its_sources_proves_nothing_once_its_level_is_lowered() {
+    let mut bench = Bench::new();
+    let source = bench.page("source", level::PRIVATE);
+    let from = lineage(&[(&source, seen(level::PRIVATE))]);
+    let row = card("row");
+    bench.seal(&row, &from, level::RESTRICTED).unwrap();
+    assert_eq!(bench.proved(&row), Some(level::RESTRICTED));
+    let (sealed, at) = (bench.rows().get(&lineage_key(&row)).unwrap().body, bench.at);
+    let tag = before_the_seal(&from).len();
+    let band = tag + b"MWB1".len();
+    assert_eq!(
+        (&sealed[tag..band], sealed[band]),
+        (&b"MWB1"[..], level::RESTRICTED)
+    );
+    for lowered in [level::PUBLIC, level::PRIVATE] {
+        let mut broken = sealed.clone();
+        broken[band] = lowered;
+        assert_eq!(bench.proved_with(&row, broken, at), None, "to {lowered}");
+    }
 }
 
 /// Rows written from each other in one batch are sealed in their order, and an unsealed one on the way holds up what

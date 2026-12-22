@@ -18,6 +18,8 @@ use pack_critic_review::forms::*;
 use pack_critic_review::{body, declaration, others, verbs, words};
 use proofs_host::openings::{Openings, at, plain};
 use proofs_host::{Vault, decode, done, refused};
+use std::cell::Cell;
+use std::rc::Rc;
 
 const TEST: Purpose = Purpose::new("critic.tests");
 
@@ -70,16 +72,23 @@ fn verdict(v: &mut Vault, n: u32) -> OwnerVerdictArgs {
 
 #[test]
 fn owner_key_verdict() {
+    let calls = Rc::new(Cell::new(None));
+    let called = calls.clone();
     Openings::of(declaration(), body())
         .beside(fixtures::dispatch(), fixtures::DispatchBody::new())
         .ordinary(&[verbs::OUTCOME_RECORD, powers::READ], home())
-        .verb(
+        .verb_for(
             verbs::OUTCOME_OWNER_VERDICT,
             words::NOT_THE_OWNER,
-            |v, n| plain(&verdict(v, n)),
+            move |v, n, who| {
+                let caller = who.map_or_else(|| v.owner_person(), |who| who.person);
+                calls.set(Some(caller.0));
+                plain(&verdict(v, n))
+            },
         )
         .people_only(words::NOT_A_PERSON)
-        .open(|v, frame, output| {
+        .open(move |v, frame, output| {
+            let caller: Id = called.get().expect("a call was made");
             let args: OwnerVerdictArgs = decode(&frame.args);
             let review = args.review;
             let recorded: OutcomeRecorded = decode(output);
@@ -89,7 +98,9 @@ fn owner_key_verdict() {
             };
             assert_eq!((*outcome, true), (recorded.outcome, recorded.anchored));
             assert_eq!((body.held, body.scoring), (args.held, Scoring::Scores));
-            assert_eq!(body.anchor, Some(Anchor::OwnerVerdict { by: body.by }));
+            // it is stored under the judge's own name, not under the Owner's who opened the verb
+            assert_eq!(body.by, caller);
+            assert_eq!(body.anchor, Some(Anchor::OwnerVerdict { by: caller }));
             // the anchor is the verb's: no input of the ordinary verb names it
             let forged = OutcomeArgs {
                 review,

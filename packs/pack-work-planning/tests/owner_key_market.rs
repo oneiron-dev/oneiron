@@ -11,7 +11,7 @@ use pack_work_planning::forms::*;
 use pack_work_planning::{body, declaration, verbs, words};
 use proofs_host::openings::{Openings, plain};
 use proofs_host::{Build, LetIn, Vault, decode, refused};
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 const DIGEST: &str = "digest of the suite";
@@ -116,6 +116,8 @@ impl Company {
 fn owner_key_market() {
     let company = Rc::new(OnceCell::<Company>::new());
     let (made, seen) = (company.clone(), company.clone());
+    let calls = Rc::new(Cell::new(None));
+    let called = calls.clone();
     let own = [verbs::TEAM_GET, powers::READ];
     Openings::of(declaration(), body())
         .beside(pack_tasks::declaration(), pack_tasks::body())
@@ -126,10 +128,13 @@ fn owner_key_market() {
         .ordinary(&own, core_vault::log::log_place())
         .role(roles::MEMBER)
         .placed(move |v| company.get_or_init(|| Company::new(v)).place)
-        .verb(verbs::TEAM_RECORD, OPENING_REQUIRED, move |v, _| {
+        .verb_for(verbs::TEAM_RECORD, OPENING_REQUIRED, move |v, _, who| {
+            let caller = who.map_or_else(|| v.owner_person(), |who| who.person);
+            calls.set(Some(caller.0));
             plain(&made.get().unwrap().market(v))
         })
         .open(move |v, frame, output| {
+            let caller: Id = called.get().expect("a call was made");
             let args: RecordArgs = decode(&frame.args);
             let recorded: Recorded = decode(output);
             assert_eq!((recorded.pick, recorded.closed), (None, false));
@@ -144,6 +149,7 @@ fn owner_key_market() {
             };
             assert_eq!((team.pick, team.closed), (None, false));
             assert_eq!(logged.sort, BallotSort::Override);
+            assert_eq!(logged.by, caller, "the override is its caller's own");
             assert_eq!(Some(logged.member), args.pick);
         })
         .hold();
