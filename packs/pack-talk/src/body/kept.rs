@@ -26,6 +26,9 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "owner_words.rs"]
 pub(crate) mod owner_words;
 
+#[path = "house_access.rs"]
+mod house_access;
+
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
 mod room_index;
@@ -265,6 +268,10 @@ fn limits(call: &Call<'_>) -> Result<Limits, Refusal> {
 
 /// The rows of a conversation, read and written.
 pub(crate) fn keep(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
+    house_access::guard(call, ask, keep_inner)
+}
+
+fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<Answer, Refusal> {
     match ask {
         Ask::Post { ask, stream, stated } => {
             let handles = ask.placing.addressed.iter().any(|one| matches!(one, crate::forms::Addressed::Handle(_)));

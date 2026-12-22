@@ -285,3 +285,184 @@ fn g50_a_threads_turn_that_lands_before_its_roster_is_the_owners_alone_until_the
     assert!(given(&view, &admin, &own) && !given_to_the_owner_alone(&view, &own), "a person's own conversation at no roster's place: place and band");
     assert!(!given(&view, &admin, &orphan) && given(&view, &owner, &orphan) && given_to_the_owner_alone(&view, &orphan), "a turn whose conversation is not here: the Owner's alone");
 }
+
+#[test]
+fn root_house_room_isolates_child_room_private_thread_and_sibling_home_conversation() {
+    use core_rows::memory::{RecordBody, RecordId, Source, Writer, WriterClass, record_key};
+
+    let (store, mut handle) = Store::open_in_memory();
+    let root = Place::whole_world(world());
+    let child_place = place("child-company");
+    let thread_place = Place::whole_world(id("house-private-thread-world"));
+    let ana = human("ana");
+
+    let mut house = RoomRoster::make_at(root, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("house room")
+        .roster;
+    house = house
+        .add(&ana, id("house-agent"), History::Full, None, Moment(2))
+        .expect("house agent")
+        .roster;
+    house = house
+        .add(&ana, id("thread-agent"), History::Full, None, Moment(2))
+        .expect("thread agent")
+        .roster;
+
+    let mut child = RoomRoster::make_at(child_place, RoomRoles::shipped(), &ana, Moment(1))
+        .expect("child room")
+        .roster;
+    child = child
+        .add(&ana, id("child-agent"), History::Full, None, Moment(2))
+        .expect("child agent")
+        .roster;
+
+    let mut priv_thread =
+        PrivateThread::start_in(&house, thread_place, &ana, VaultStanding::Other, Moment(3))
+            .expect("private thread")
+            .roster;
+    priv_thread = priv_thread
+        .add(&ana, id("thread-agent"), History::Full, Moment(4))
+        .expect("thread member")
+        .roster;
+
+    let house_id = house.room();
+    let child_id = child.room();
+    let thread_id = id("house-private-thread-roster");
+    let put_roster =
+        |b: Batch, table, kind: &core_base::register::Name, p: Place, body: Vec<u8>, key: Id| {
+            b.put(Draft::new(RowKey::by_id(table, key), kind.clone(), p, body))
+        };
+    let batch = put_roster(
+        Batch::new(),
+        TABLE_ROOM,
+        &KIND_ROOM_ROSTER,
+        root,
+        house.to_bytes(),
+        house_id,
+    );
+    let batch = put_roster(
+        batch,
+        TABLE_ROOM,
+        &KIND_ROOM_ROSTER,
+        child_place,
+        child.to_bytes(),
+        child_id,
+    );
+    let batch = put_roster(
+        batch,
+        TABLE_THREAD,
+        &KIND_THREAD_AUDIENCE,
+        thread_place,
+        priv_thread.to_bytes(),
+        thread_id,
+    );
+    apply(&mut handle, 5, batch);
+
+    let house_turn = say_in(&mut handle, 10, Some(Within::Room(house_id)), root, "house words");
+    let child_turn = say_in(
+        &mut handle,
+        11,
+        Some(Within::Room(child_id)),
+        child_place,
+        "child company secret",
+    );
+    let thread_turn = say_in(
+        &mut handle,
+        12,
+        Some(Within::Thread(thread_id)),
+        thread_place,
+        "private thread words",
+    );
+    let sibling_home = say_in(&mut handle, 13, None, root, "unrelated home conversation at root");
+
+    let child_summary = record_key(RecordId::of(&[b"child-summary"]));
+    let child_lineage =
+        crate::lineage::lineage_for(&store.snapshot(), std::slice::from_ref(&child_turn))
+            .expect("child lineage");
+    let summary_body = RecordBody {
+        text: "summary of child company".into(),
+        fields: Default::default(),
+        writer: Writer { id: id("ana"), class: WriterClass::Human },
+        source: Source::UserStated,
+        level: level::PRIVATE,
+    };
+    let summary_draft = Draft::of(
+        child_summary.clone(),
+        crate::shapes::KIND_RECORD,
+        child_place,
+        &summary_body,
+    );
+    apply(
+        &mut handle,
+        14,
+        Batch::new()
+            .put(summary_draft)
+            .put(crate::lineage::lineage_draft(&child_summary, child_place, &child_lineage)),
+    );
+
+    let owner = reader_scope(
+        id("owner"),
+        Moment(100),
+        Proved::Owner {
+            worlds: &[world(), id("house-private-thread-world")],
+        },
+    );
+    let house_agent = reader_scope(
+        id("house-agent"),
+        Moment(100),
+        Proved::Sights(&house.sights_of(&id("house-agent"))),
+    );
+    let child_agent = reader_scope(
+        id("child-agent"),
+        Moment(100),
+        Proved::Sights(&child.sights_of(&id("child-agent"))),
+    );
+    let thread_agent_sights = [
+        house.sights_of(&id("thread-agent")),
+        priv_thread.sights_of(&id("thread-agent")),
+    ]
+    .concat();
+    let thread_agent = reader_scope(
+        id("thread-agent"),
+        Moment(100),
+        Proved::Sights(&thread_agent_sights),
+    );
+
+    let view = store.snapshot();
+    let sees = |view: &dyn core_rows::store::View, scope: &ScopeValue, key: &RowKey| {
+        read_row_by_one_reader(view, scope, key).is_some()
+    };
+
+    // House member reads house room alone, never child room, private thread,
+    // or unrelated home conversation.
+    assert!(sees(&view, &house_agent, &house_turn));
+    assert!(!sees(&view, &house_agent, &child_turn));
+    assert!(!sees(&view, &house_agent, &child_summary));
+    assert!(!sees(&view, &house_agent, &thread_turn));
+    assert!(!sees(&view, &house_agent, &sibling_home));
+
+    // Child room member (NOT in house room) still reads child room and its summary,
+    // never house room.
+    assert!(sees(&view, &child_agent, &child_turn));
+    assert!(sees(&view, &child_agent, &child_summary));
+    assert!(!sees(&view, &child_agent, &house_turn));
+    assert!(!sees(&view, &child_agent, &thread_turn));
+
+    // Private thread member reads both house room and private thread, never child room.
+    assert!(sees(&view, &thread_agent, &house_turn));
+    assert!(sees(&view, &thread_agent, &thread_turn));
+    assert!(!sees(&view, &thread_agent, &child_turn));
+
+    // Owner reads all.
+    for key in [&house_turn, &child_turn, &child_summary, &thread_turn, &sibling_home] {
+        assert!(sees(&view, &owner, key));
+    }
+
+    // Even after child_turn is deleted, child_agent reads child_summary via its mark
+    // while house_agent does not.
+    apply(&mut handle, 20, Batch::new().delete(child_turn));
+    let gone = store.snapshot();
+    assert!(sees(&gone, &child_agent, &child_summary));
+    assert!(!sees(&gone, &house_agent, &child_summary));
+    assert!(sees(&gone, &owner, &child_summary));
+}

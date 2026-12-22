@@ -37,13 +37,22 @@ use core_scope::thread::PrivateThread;
 use core_scope::{ScopeValue, TABLE_ROOM, TABLE_THREAD};
 use std::cell::OnceCell;
 
+/// One folded room or private-thread roster for a single reader.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct FoldedRoster {
+    thread: bool,
+    id: Option<Id>,
+    place: Place,
+    sights: Vec<Sight>,
+}
+
 /// The rosters of every room and private thread a view holds, folded for ONE reader once for a whole read (a page,
 /// a search, a count) and only when a kept row or a row written from one is met: each roster's place, and the
 /// windows it gives that reader (none for a roster row that does not read: it admits no one).
 pub struct Rosters<'v> {
     view: &'v dyn View,
     reader: Id,
-    folded: OnceCell<Vec<(Place, Vec<Sight>)>>,
+    folded: OnceCell<Vec<FoldedRoster>>,
 }
 
 /// The bytes of roster bodies [`kept_sights`] keeps on one thread before it lets them go.
@@ -101,20 +110,52 @@ impl<'v> Rosters<'v> {
     /// kept on this thread by the reader and the body's exact bytes; every roster row is still read from the view
     /// each time, so a roster that changed, came or went is folded as it stands. Let go whole past
     /// [`SIGHTS_KEPT_BYTES`].
-    fn folded(&self) -> &[(Place, Vec<Sight>)] {
+    fn folded(&self) -> &[FoldedRoster] {
         self.folded.get_or_init(|| {
             // Row m3-hook-reads-flat-with-the-companies: every room and thread of the vault was read again for each
             // kept row a read gave (c01's page of 64 turns read about 143 rows more for each seat attached anywhere).
             // The fold is a function of those two tables and the reader alone, so it is kept beside the store by the
             // reader (`View::kept_from`) until either table changes; a view that keeps nothing folds as before.
-            let what = [b"memory.kept_readers.folded/".as_slice(), &self.reader.to_stored()].concat();
+            let what = [
+                b"memory.kept_readers.folded.v2/".as_slice(),
+                &self.reader.to_stored(),
+            ]
+            .concat();
             let tables = [TABLE_ROOM, TABLE_THREAD];
-            if let Some(kept) = self.view.kept_from(&what, &tables).and_then(|bytes| postcard::from_bytes::<Vec<(Place, Vec<Sight>)>>(&bytes).ok()) {
+            if let Some(kept) = self
+                .view
+                .kept_from(&what, &tables)
+                .and_then(|bytes| postcard::from_bytes::<Vec<FoldedRoster>>(&bytes).ok())
+            {
                 return kept;
             }
-            let rooms = self.view.scan(&TABLE_ROOM, b"").into_iter().map(|(_, r)| (r.place, kept_sights(0, &self.reader, &r.body, || RoomRoster::from_bytes(&r.body).map(|room| room.sights_of(&self.reader)).unwrap_or_default())));
-            let threads = self.view.scan(&TABLE_THREAD, b"").into_iter().map(|(_, r)| (r.place, kept_sights(1, &self.reader, &r.body, || PrivateThread::from_bytes(&r.body).map(|thread| thread.sights_of(&self.reader)).unwrap_or_default())));
-            let folded: Vec<(Place, Vec<Sight>)> = rooms.chain(threads).collect();
+            let rooms = self.view.scan(&TABLE_ROOM, b"").into_iter().map(|(k, r)| {
+                let sights = kept_sights(0, &self.reader, &r.body, || {
+                    RoomRoster::from_bytes(&r.body)
+                        .map(|room| room.sights_of(&self.reader))
+                        .unwrap_or_default()
+                });
+                FoldedRoster {
+                    thread: false,
+                    id: Id::from_stored(&k),
+                    place: r.place,
+                    sights,
+                }
+            });
+            let threads = self.view.scan(&TABLE_THREAD, b"").into_iter().map(|(k, r)| {
+                let sights = kept_sights(1, &self.reader, &r.body, || {
+                    PrivateThread::from_bytes(&r.body)
+                        .map(|thread| thread.sights_of(&self.reader))
+                        .unwrap_or_default()
+                });
+                FoldedRoster {
+                    thread: true,
+                    id: Id::from_stored(&k),
+                    place: r.place,
+                    sights,
+                }
+            });
+            let folded: Vec<FoldedRoster> = rooms.chain(threads).collect();
             if let Ok(bytes) = postcard::to_allocvec(&folded) {
                 self.view.keep_from(&what, &tables, &bytes);
             }
@@ -122,22 +163,83 @@ impl<'v> Rosters<'v> {
         })
     }
 
-    fn judge(&self, place: &Place, when: Moment) -> Judged {
-        let mut holding = self.folded().iter().filter(|(at, _)| place.is_inside(at)).peekable();
-        if holding.peek().is_none() {
-            return Judged::NoRoster;
-        }
-        if holding.all(|(_, sights)| sights.iter().any(|s| s.window.contains(when))) { Judged::Admits } else { Judged::Refuses }
+    fn admits_moment(roster: &FoldedRoster, when: Moment) -> bool {
+        roster.sights.iter().any(|s| s.window.contains(when))
     }
 
-    /// [`Self::judge`] for the kept row at `key`, written at `place` and `when`, by where its conversation says it
-    /// belongs: `NoRoster` only for a person's own conversation at a place no roster holds (place and band judge it);
-    /// a conversation that names a roster admits only where a roster here holds the place and admits the reader; one
-    /// not here, not read, or naming a roster not folded here refuses (absence never opens).
+    fn judge(&self, place: &Place, when: Moment) -> Judged {
+        let mut exact_or_thread = self
+            .folded()
+            .iter()
+            .filter(|r| (r.thread && place.is_inside(&r.place)) || (!r.thread && r.place == *place))
+            .peekable();
+        if exact_or_thread.peek().is_some() {
+            return if exact_or_thread.all(|r| Self::admits_moment(r, when)) {
+                Judged::Admits
+            } else {
+                Judged::Refuses
+            };
+        }
+        let mut enclosing_rooms = self
+            .folded()
+            .iter()
+            .filter(|r| !r.thread && place.is_inside(&r.place))
+            .peekable();
+        if enclosing_rooms.peek().is_none() {
+            return Judged::NoRoster;
+        }
+        if enclosing_rooms.all(|r| Self::admits_moment(r, when)) {
+            Judged::Admits
+        } else {
+            Judged::Refuses
+        }
+    }
+
+    fn judge_within(&self, within: Within, place: &Place, when: Moment) -> Judged {
+        let is_thread = matches!(within, Within::Thread(_));
+        let target_id = match within {
+            Within::Room(id) | Within::Thread(id) => id,
+        };
+        let Some(named) = self
+            .folded()
+            .iter()
+            .find(|r| r.thread == is_thread && r.id == Some(target_id))
+        else {
+            return Judged::Refuses;
+        };
+        let place_covered = place.is_inside(&named.place)
+            || self.folded().iter().any(|r| r.thread && place.is_inside(&r.place));
+        if !place_covered {
+            return Judged::NoRoster;
+        }
+        if !Self::admits_moment(named, when) {
+            return Judged::Refuses;
+        }
+        let extra_ok = self
+            .folded()
+            .iter()
+            .filter(|r| (r.thread && place.is_inside(&r.place)) || (!r.thread && r.place == *place))
+            .all(|r| Self::admits_moment(r, when));
+        if extra_ok {
+            Judged::Admits
+        } else {
+            Judged::Refuses
+        }
+    }
+
+    /// [`Self::judge`] for the kept row at `key`, written at `place` and `when`, by where its
+    /// conversation says it belongs: `NoRoster` only for a person's own conversation at a place
+    /// no roster holds (place and band judge it); a conversation that names a roster admits only
+    /// where that roster (and any thread or exact-place room roster holding the place) admits the
+    /// reader; one not here, not read, or naming a roster not folded here refuses (absence never
+    /// opens).
     fn judge_kept(&self, key: &RowKey, place: &Place, when: Moment) -> Judged {
         match belongs(self.view, key) {
-            Belongs::Home => self.judge(place, when),
-            Belongs::Roster => match self.judge(place, when) {
+            Belongs::Home => match self.judge(place, when) {
+                Judged::NoRoster => Judged::NoRoster,
+                Judged::Admits | Judged::Refuses => Judged::Refuses,
+            },
+            Belongs::Roster(within) => match self.judge_within(within, place, when) {
                 Judged::Admits => Judged::Admits,
                 Judged::NoRoster | Judged::Refuses => Judged::Refuses,
             },
@@ -152,7 +254,7 @@ enum Belongs {
     /// Its conversation stands here and names no room and no thread.
     Home,
     /// Its conversation names a room or thread whose roster row stands here.
-    Roster,
+    Roster(Within),
     /// Its conversation is not here or does not read, or names a roster not folded here.
     Unknown,
 }
@@ -162,7 +264,7 @@ fn belongs(view: &dyn View, key: &RowKey) -> Belongs {
     match within {
         None => Belongs::Unknown,
         Some(None) => Belongs::Home,
-        Some(Some(roster)) if view.get(&roster_key(roster)).is_some() => Belongs::Roster,
+        Some(Some(roster)) if view.get(&roster_key(roster)).is_some() => Belongs::Roster(roster),
         Some(Some(_)) => Belongs::Unknown,
     }
 }
@@ -185,7 +287,9 @@ pub fn given_to_the_owner_alone(view: &dyn View, key: &RowKey) -> bool {
     let places = Rosters::of(view, Id::of(PURPOSE_NO_READER, &[]));
     let unrostered = |key: &RowKey, place: &Place| match belongs(view, key) {
         Belongs::Home => false,
-        Belongs::Roster => places.judge(place, Moment(0)) == Judged::NoRoster,
+        Belongs::Roster(within) => {
+            places.judge_within(within, place, Moment(0)) == Judged::NoRoster
+        }
         Belongs::Unknown => true,
     };
     if KEPT_TABLES.contains(&key.table) && unrostered(key, &row.place) {
