@@ -1162,6 +1162,7 @@ fn goes_back_to(vault: &mut Vault, turn: &RowKey, at: u32, earlier: &MentionAt, 
 fn need(vault: &mut Vault, mention: &MentionAt) -> Need {
     let args = NeedArgs {
         mention: mention.clone(),
+        leaves_vault: true,
     };
     let answer: NeedOutput = vault.owner(verbs::NEED, &args, home());
     answer.need
