@@ -15,6 +15,7 @@ use std::io::Read as _;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Where the kernel keeps the unified cgroup tree.
@@ -85,10 +86,15 @@ impl Cards {
 
     /// Asks the tool. `None`: it is not here, it failed or it did not answer in time.
     fn asked() -> Option<Cards> {
+        Cards::asked_of(|| Command::new(CARD_TOOL), CARD_TOOL_LIMIT)
+    }
+
+    /// Asks the tool that `tool` starts, each question within `limit`.
+    fn asked_of(tool: impl Fn() -> Command, limit: Duration) -> Option<Cards> {
         let ask = |query: &str| {
-            let mut tool = Command::new(CARD_TOOL);
+            let mut tool = tool();
             tool.args([query, "--format=csv,noheader,nounits"]);
-            answer_within(tool, CARD_TOOL_LIMIT)
+            answer_within(tool, limit)
         };
         let cards = ask("--query-gpu=uuid,power.draw,temperature.gpu")?;
         let processes = ask("--query-compute-apps=gpu_uuid,pid,used_gpu_memory")?;
@@ -232,29 +238,38 @@ fn processes_under(cgroup: &Path) -> BTreeSet<u32> {
     pids
 }
 
-/// What `program` prints, when it ends well within `limit`; it is stopped when it does not.
+/// What `program` prints, when it ends well and closes its output within `limit`. Nothing past `limit` is waited for
+/// here: a thread of its own reads the output, and stays behind alone when another process still holds it open.
 fn answer_within(mut program: Command, limit: Duration) -> Option<String> {
+    let until = Instant::now() + limit;
     let program = program.stdin(Stdio::null()).stderr(Stdio::null());
     let mut child = program.stdout(Stdio::piped()).spawn().ok()?;
     let mut printed = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (tell, told) = mpsc::channel();
+    // A thread that does not start drops `tell`: that is no answer either, and no panic.
+    let _ = std::thread::Builder::new().spawn(move || {
         let mut text = String::new();
-        printed.read_to_string(&mut text).ok().map(|_| text)
+        let read = printed.read_to_string(&mut text).ok().map(|_| text);
+        tell.send(read)
     });
-    let ended_well = ends_well_within(&mut child, limit);
-    let text = reader.join().ok().flatten();
-    text.filter(|_| ended_well)
+    if !ends_well_by(child, until) {
+        return None;
+    }
+    let left = until.saturating_duration_since(Instant::now());
+    told.recv_timeout(left).ok().flatten()
 }
 
-fn ends_well_within(child: &mut Child, limit: Duration) -> bool {
-    let started = Instant::now();
+/// Whether `child` ends well by `until`. One that does not is killed and handed to a thread of its own that waits for
+/// its end: a process that sleeps inside a hung driver ends only when the driver lets it go, killed or not.
+fn ends_well_by(mut child: Child, until: Instant) -> bool {
     loop {
+        let left = until.saturating_duration_since(Instant::now());
         match child.try_wait() {
             Ok(Some(status)) => return status.success(),
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+            Ok(None) if !left.is_zero() => std::thread::sleep(left.min(Duration::from_millis(20))),
             _ => {
                 let _ = child.kill();
-                let _ = child.wait();
+                let _ = std::thread::Builder::new().spawn(move || child.wait());
                 return false;
             }
         }
@@ -319,5 +334,46 @@ mod tests {
         );
         let hung = answer_within(shell("exec sleep 600"), Duration::from_millis(50));
         assert_eq!(hung, None);
+    }
+
+    /// A tool that runs `script`, which finds the question in `$0`.
+    #[cfg(unix)]
+    fn tool(script: String) -> impl Fn() -> Command {
+        move || {
+            let mut shell = Command::new("sh");
+            shell.args(["-c", &script]);
+            shell
+        }
+    }
+
+    /// The tool is asked for both of its tables, and what it says within the limit is read.
+    #[cfg(unix)]
+    #[test]
+    fn a_tool_that_answers_in_time_is_read() {
+        let (cards, processes) = ("card-a, 250.5, 61", "card-a, 7, 4000");
+        let answers = tool(format!(
+            "case $0 in --query-gpu=*) echo '{cards}';; *) echo '{processes}';; esac"
+        ));
+        let told = Cards::asked_of(answers, Duration::from_secs(20));
+        assert_eq!(told, Some(Cards::of(cards, processes)));
+    }
+
+    /// A child of the tool that holds its output open keeps nobody waiting: not when the tool hangs with it, and not
+    /// when the tool ended well and left it behind.
+    #[cfg(unix)]
+    #[test]
+    fn a_child_of_the_tool_that_holds_its_output_is_not_waited_for() {
+        for then in ["wait", "echo told"] {
+            let holder = tempfile::NamedTempFile::new().unwrap();
+            let pid = holder.path().display();
+            let holds = tool(format!("sleep 600 & echo $! >'{pid}'; {then}"));
+            let (tell, told) = mpsc::channel();
+            std::thread::spawn(move || {
+                tell.send(Cards::asked_of(holds, Duration::from_millis(50)))
+            });
+            let answer = told.recv_timeout(Duration::from_secs(1));
+            let _ = tool(format!("kill $(cat '{pid}')"))().status();
+            assert_eq!(answer, Ok(None), "the tool goes on to `{then}`");
+        }
     }
 }
