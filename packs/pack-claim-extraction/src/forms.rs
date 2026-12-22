@@ -101,7 +101,8 @@ pub struct Candidate {
     /// 0 to 1000 (per mille).
     pub confidence: u16,
     pub speaker: Speaker,
-    /// The words are a counterparty's: the candidate is imported, never the reader's own belief.
+    /// The words are a counterparty's or came in with an imported conversation: the candidate is imported, never the
+    /// reader's own belief.
     pub imported: bool,
     pub made_from: MadeFrom,
     /// Questions a claim of it would answer (CHOICE[EXTR-1]: carried, not stored).
@@ -239,7 +240,7 @@ pub enum OwedState {
     Owed,
     /// Read at the version in its row.
     Read,
-    /// Under the floor in force; listed still.
+    /// Under the floor in force; listed still. An imported turn never is.
     Skipped,
 }
 
@@ -250,7 +251,8 @@ pub struct OwedSeen {
     pub source: SourceAt,
     pub state: OwedState,
     pub score: u16,
-    /// The screen's five axes per mille, then the sieve's flags as counts (`rule.dates`, `rule.names`).
+    /// The screen's five axes per mille, then the sieve's flags as counts (`rule.dates`, `rule.names`), then `import`
+    /// on an imported turn.
     pub features: Vec<(String, u16)>,
     /// The floor in force at this read.
     pub floor: u16,
@@ -264,7 +266,9 @@ pub struct OwedPage {
     pub next: Option<RowKey>,
 }
 
-/// `extract.owed.done` and `extract.owed.reopen`: the spans by their source at a version.
+/// `extract.owed.done` and `extract.owed.reopen`: the spans by their source at a version. `key` may also be the key of
+/// the span's owed row ([`OwedSeen::row`]), with the source's version: the mark then holds for the texts that row was
+/// scored from and no others.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpansNamed {
     pub spans: Vec<SourceAt>,
@@ -337,7 +341,8 @@ pub struct RecheckAt {
     pub after: Vec<u8>,
 }
 
-/// The body of an `extract.turn_of` row: the turn a message (named by the row's key, a fingerprint) belongs to.
+/// The body of an `extract.turn_of` row: the turn a message (named by the row's key, a fingerprint; an imported
+/// message by its own key, `body::imported::tie_key`) belongs to.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnOf {
     pub turn: RowKey,

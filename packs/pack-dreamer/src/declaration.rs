@@ -97,6 +97,7 @@ fn note() -> KindDecl {
 /// One thing found: a claim of Memory's, a node of the graph walk by its subject. ERASE: as a note's, and the erase
 /// of its subject takes it (a claim is keyed by its subject). THE WRITER OWES: every row the finding was found in, in
 /// `written_from`, all of one world, and the write at their place; then a reader not shown a source reads no finding.
+/// The pass over an imported conversation writes it (`crate::session`).
 fn finding() -> KindDecl {
     let mut finding = KindDecl::new(kinds::FINDING, TABLE_CLAIM, Shape::Claim);
     finding.indexed.graph = true;

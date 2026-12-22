@@ -135,6 +135,9 @@ pub mod theirs {
     pub const TURN: Name = core_pack_api::rows::conversation::TABLE_TURN;
     /// The core's later message of a turn, keyed under its turn.
     pub const MESSAGE: Name = core_pack_api::rows::conversation::TABLE_MESSAGE;
+    /// The core's record of one part of an imported message, whose text is that part's whole words: the keeper writes
+    /// it, and `body/imported.rs` finds it by its key.
+    pub const CONVERSATION_PART: Name = Name::new("memory.conversation.part");
     /// `notes`'s note: a Record of Memory's whose text is the person's own words (landed).
     pub const NOTES_NOTE: Name = Name::new("notes.note");
     /// NAMES[memory-consolidation]: the verb its brief names; not built, no names.

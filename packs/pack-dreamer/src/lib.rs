@@ -3,7 +3,8 @@
 //! it reports. The pack is not the Dreamer: the Dreamer is an agent that calls declared verbs of other packs under
 //! its own Grant. The pack holds three kinds of row, the keys a wake reads, the Dreamer's definition and its recipes
 //! as files, the one switch of the Dreamer's model ([`model`]), and ONE coded verb, `dreamer.pass` ([`body`]): read
-//! the rows named, ask the model once, write one `dreamer.note`.
+//! the rows named, ask the model once, write one `dreamer.note`. Over imported turns the same verb also writes what it
+//! finds, each a `dreamer.finding` from the exact parts it rests on (`session`).
 //!
 //! A host adds it with [`declaration`] and [`body()`]. The ten jobs wait for a job that
 //! names the verb it calls (need G22) and are kept ready in [`jobs_when_a_job_names_its_verb`]. The Dreamer as a
@@ -13,6 +14,7 @@
 pub mod body;
 mod declaration;
 pub mod model;
+mod session;
 
 #[cfg(test)]
 mod tests;
@@ -272,8 +274,8 @@ pub mod files {
     // consolidation pack.
     pub const CLEANUP: &str = "programs/cleanup.md";
     pub const ARCHIVE: &str = "programs/archive.md";
-    /// The instruction of the one coded pass (`dreamer.pass`): the one program that asks the model. Pinned beside
-    /// [`ALL`] by the declaration.
+    /// The instructions of the one coded pass (`dreamer.pass`), the ordinary one and the one over an import: the one
+    /// program that asks the model. Pinned beside [`ALL`] by the declaration.
     pub const PASS: &str = "programs/pass.md";
     /// The ONE extraction prompt: every position of the Dreamer's model names it ([`crate::model::ModelRow`]). The
     /// measuring job's file `extraction_prompt.v3.json`, shipped byte for byte: a test holds its SHA-256 to

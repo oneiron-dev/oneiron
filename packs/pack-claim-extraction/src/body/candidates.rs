@@ -2,8 +2,10 @@
 //! `relation_extraction.rs`: saved relation tags map to candidates by a plain table; with no model nothing is made
 //! up). A row is read only when it is shown at the call's place and at the version named; the speaker must be
 //! admitted by `extract.speakers`; the quote is found exactly once in its passage (CHOICE[EXTR-8]). A row with no
-//! saved tags is read by a model (`model_reading`).
+//! saved tags is read by a model (`model_reading`). An IMPORTED turn proves no speaker: every part of it with words is
+//! read, by the model also where saved tags stand (`imported`).
 
+use super::imported::EVERY_SPEAKER;
 use super::model_reading::{Reading, read_by_model};
 use super::{ExtractBody, done};
 use crate::forms::{ByteSpan, Candidate, Cited, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
@@ -48,7 +50,8 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::SourceMoved });
                 continue;
             }
-            let texts = match texts_of(view, core.memory(), &source.key, &row, core.memory().writer()) {
+            let (memory, none) = (core.memory(), BTreeSet::new());
+            let texts = match texts_of(view, memory, &source.key, &row, memory.writer(), &none) {
                 Ok(texts) => texts,
                 Err(no_text) => {
                     let why = if no_text == NoText::NotOfTheTurn { UnreadWhy::NotOfTheTurn } else { UnreadWhy::NotEligible };
@@ -56,15 +59,27 @@ impl ExtractBody {
                     continue;
                 }
             };
-            let texts: Vec<TextSeen> = texts.into_iter().filter(|t| admitted.contains(&t.speaker)).collect();
+            let imported = texts.iter().any(|t| t.imported.is_some());
+            let admitted: &[Speaker] = if imported { &EVERY_SPEAKER } else { &admitted };
+            let readable = |t: &TextSeen| admitted.contains(&t.speaker) && !t.text.is_empty();
+            let texts: Vec<TextSeen> = texts.into_iter().filter(readable).collect();
             if texts.is_empty() {
-                found.unread.push(Unread { source, why: UnreadWhy::SpeakerNotAdmitted });
+                // An imported turn without a word (images alone) has nothing to quote.
+                let why = if imported {
+                    UnreadWhy::NotEligible
+                } else {
+                    UnreadWhy::SpeakerNotAdmitted
+                };
+                found.unread.push(Unread { source, why });
                 continue;
             }
             let tags = (row.kind == theirs::TURN).then(|| saved_tags(core, &source, row.place)).flatten();
             if let Some(tags) = tags {
                 map_tags(&source, &texts, &tags, &links_of(core, &source), &mut found);
-                continue;
+                // The tags of an imported turn stand for none of its parts: the model reads them all the same.
+                if !imported {
+                    continue;
+                }
             }
             if held {
                 found.unread.push(Unread { source, why: UnreadWhy::NotRead });
@@ -78,7 +93,7 @@ impl ExtractBody {
                 continue;
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
-            match read_by_model(core, cx.place, &source, &texts, hints, &admitted) {
+            match read_by_model(core, cx.place, &source, &texts, hints, admitted) {
                 Reading::Read(candidates, left) => {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);
@@ -194,7 +209,7 @@ fn map_tags(source: &SourceAt, texts: &[TextSeen], tags: &ReadOutput, links: &[L
                 value: value.to_string(),
                 confidence: per_mille(relation.confidence),
                 speaker: text.speaker,
-                imported: text.speaker == Speaker::Counterparty,
+                imported: text.imported.is_some() || text.speaker == Speaker::Counterparty,
                 made_from: MadeFrom::SavedTags,
                 hints: Vec::new(),
                 evidence: vec![Cited { text: SourceAt { key: text.text_row.clone(), version: text.version }, quote: span, whitespace_folded: folded }],

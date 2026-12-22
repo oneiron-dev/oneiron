@@ -83,6 +83,7 @@ And ten tests of the pure parts in `src/tests.rs`, four of them properties (the 
   observation's record, nothing else. A reader of the turn can be given this key; the record keeps its own readers
   (every source). It was written from every source of the observation until the mend run: an erase of earlier talk
   then took it, Memory lets no row be made again at an erased key, and such a turn could never be tagged again.
+  For a turn of the keeper's it also holds how many observations the turn has had ("The keeper's turns", below).
 - `tag.armed`: a plain row of the pack's own, the row an arming of `tag.pay` is about: the reading, the moment, the
   keys of the later turns of a second reading, and a STATE (owed; tagged by hand; forgotten; nothing to read;
   reading refused). Written from its turn. While its firing is on its way or waits for a person ONLY the firing
@@ -97,6 +98,33 @@ And ten tests of the pure parts in `src/tests.rs`, four of them properties (the 
 - The brief's `CHOICE[TAG-5]` ("no table of what is owed") is NOT HELD as written: `tag.armed` is the row an arming
   is about (Schedule's arming needs one), and `tag.current` exists because a derived record cannot be replaced
   (request TAG-N6; it goes when that lands). All three tables hold keys, states and moments only.
+
+## The keeper's turns (`memory.turn` and `memory.message`, `src/talk/keeper.rs`)
+
+- HEARD BESIDE the older two kinds (`talk.turn`, `talk.message`), whose turns are read, sent and tagged as before.
+  A build whose pack `talk` is the keeper declares neither older name, and the core takes no build in which a pack
+  hears a kind of another pack of the build that nobody declares (`pack.unknown_reference`). Such a host adds
+  `declaration_beside_keeper()` with `body_beside_keeper()`: the same pack without the two older names. When nothing
+  writes the older kinds any more, `declaration()` drops them and this pair goes.
+- A message's turn is what its stored body names (`talk::turn_of_message`), also where it says nothing. A message
+  that is gone still names its turn by its key.
+- WHAT AN IMPORTED TURN SAYS is the ordered parts of its messages, each with its kind (`text`, `reasoning`,
+  `tool_call`, `tool_result`) and the keeper's pin (session, turn, message, place, source). The request carries both
+  beside each text, so a thought is never sent as speech; what the source states of a role or a speaker is sent as
+  the source's word, and whoever ran the import is named nowhere. A part with no words (an image) is not sent. A
+  large value that the message holds behind a binding is read whole from the keeper's record of that part.
+  `Observation.messages` of such a turn are the keys of those records: a mark points at one part.
+- NUMBERED: the observations of one of these turns are numbered from 0 (`forms::observation_key`), so a pack that is
+  given Memory's records and not this pack's tables finds the current one by its key: the only one that is shown.
+- FROM OUTSIDE A CONVERSATION'S PLACE the core gives a pack's scan none of its turns and messages, only a row asked by
+  its key; and the entry that hears and the daily run of `tag.remark` stand at the vault's own place, outside every
+  one. So that run finds these turns by the pack's own rows; a turn heard while `tag.on` is off gets its row, in the
+  state "reading refused" (still owed, no firing on its way); an act that cannot read what a turn says takes its
+  observation for current while no reading of it is owed (the keeper writes a row once, and each new one is heard);
+  and `tag.turn` is taken inside the conversation's place only, since a turn that reads empty elsewhere is not known
+  to be. Tests of all this: `packs/pack-dreamer/tests/session_claims.rs`, in one vault with the real keeper.
+- NOT DONE: a turn that stood before the pack was installed is in none of its rows (a pack hears nothing of what was
+  committed before it), so the daily run does not find it. A call of `tag.remark` at the conversation's place does.
 
 ## The old lines each piece stands for
 
@@ -296,8 +324,8 @@ for the packs that serve the tag slot. A test pins the request's JSON.
 
 ## Marks in the code
 
-`// NAMES[talk]` (`src/talk.rs`, `src/lib.rs`), `// NAMES[model-routing]` (`src/slot.rs`, `src/lib.rs`). Files
-opened outside the pack's folder during the build: about 55.
+`// NAMES[talk]` (`src/talk.rs`, `src/talk/keeper.rs`, `src/lib.rs`), `// NAMES[model-routing]` (`src/slot.rs`,
+`src/lib.rs`). Files opened outside the pack's folder during the build: about 55.
 
 ## The third mend run of 2 Dec: what changed, and what is open
 

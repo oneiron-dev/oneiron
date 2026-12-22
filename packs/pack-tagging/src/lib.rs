@@ -17,7 +17,7 @@ pub mod talk;
 mod tests;
 
 pub use body::TagBody;
-pub use declaration::declaration;
+pub use declaration::{declaration, declaration_beside_keeper};
 
 use core_pack_api::base::register::Name;
 
@@ -33,7 +33,8 @@ pub mod kinds {
     /// in the same commit.
     pub const OBSERVATION: Name = Name::new("tag.observation");
     /// Which observation is the current one of a turn: a plain row of the pack's own, keyed by the turn's key
-    /// bytes. A key and nothing else.
+    /// bytes. A key and, for a turn of the keeper's, how many observations it has had: that number names the
+    /// next one ([`crate::forms::observation_key`]).
     pub const CURRENT: Name = Name::new("tag.current");
     /// The row an arming of `tag.pay` is about: one per turn that waits for a reading. Ids and moments only.
     pub const ARMED: Name = Name::new("tag.armed");
@@ -136,9 +137,17 @@ pub mod theirs {
     // NAMES[talk]: the kinds of a turn and of one of its messages, which this pack hears and reads.
     pub const TURN: Name = Name::new("talk.turn");
     pub const MESSAGE: Name = Name::new("talk.message");
+    /// The same two as the keeper of conversations writes them since: kinds of the core's, in tables of Memory's.
+    pub const KEPT_TURN: Name = core_pack_api::rows::conversation::TABLE_TURN;
+    pub const KEPT_MESSAGE: Name = core_pack_api::rows::conversation::TABLE_MESSAGE;
 }
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> TagBody {
     TagBody::new()
+}
+
+/// The same body, for a host that adds [`declaration_beside_keeper`].
+pub fn body_beside_keeper() -> TagBody {
+    TagBody::beside_keeper()
 }

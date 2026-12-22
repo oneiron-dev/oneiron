@@ -6,8 +6,11 @@
 //! call; that the core refuses such a call instead of holding it is need G41. The call names in `binds` every row
 //! whose words go into its request (the source and each text row), so that a yes is judged on them, and the hub's
 //! fill turn at the call's place (its page, section 0a, "A CALLER HELD FIRST"), so that one yes carries the walk.
+//! The parts of an imported turn go out each with its kind and its place in the turn (`imported`); a quote is bound to
+//! the one part it names, never to the turn.
 //! NEED-NOW CE3-N1: an edit appended to a message's document is no row version the core checks at the yes.
 
+use super::imported;
 use super::reads::per_mille;
 use crate::call_labels::{CallLabelMap, LabelKind};
 use crate::declared_people::{ServedTurn, bind_people, person_is_evidenced};
@@ -53,9 +56,23 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
     let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
     let listed: Vec<serde_json::Value> = texts
         .iter()
-        .map(|t| serde_json::json!({ "ref": labels.assign(LabelKind::Source, t.text_row.clone()).to_string(), "speaker": t.speaker.word(), "text": t.text }))
+        .zip(imported::labels(texts))
+        .map(|(t, label)| {
+            let source = labels.assign(LabelKind::Source, t.text_row.clone()).to_string();
+            let speaker = t.speaker.word();
+            let mut shown =
+                serde_json::json!({ "ref": source, "speaker": speaker, "text": t.text });
+            for (field, value) in label.iter().flat_map(|label| label.as_object()).flatten() {
+                shown[field] = value.clone();
+            }
+            shown
+        })
         .collect();
-    let request = serde_json::json!({ "sources": listed, "questions_at_most": hints.max(0) }).to_string();
+    let mut request = serde_json::json!({ "sources": listed, "questions_at_most": hints.max(0) });
+    if texts.iter().any(|t| t.imported.is_some()) {
+        request["about"] = imported::ABOUT.into();
+    }
+    let request = request.to_string();
     let call = CallAsked {
         bind: Bind::Purpose("extraction".into()),
         messages: vec![
@@ -155,7 +172,7 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
             value,
             confidence: per_mille(item.get("confidence").and_then(|c| c.as_f64()).unwrap_or(0.0) as f32),
             speaker: first.speaker,
-            imported: first.speaker == Speaker::Counterparty,
+            imported: first.imported.is_some() || first.speaker == Speaker::Counterparty,
             made_from: MadeFrom::Model,
             hints: prospective_queries(item).unwrap_or_default(),
             evidence: cited.into_iter().map(|(_, c)| c).collect(),

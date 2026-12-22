@@ -14,6 +14,8 @@ layer = "pack"
 core-pack-api = { workspace = true }
 postcard = { workspace = true }
 serde = { workspace = true }
+# An imported message is kept as JSON, and the pass over an import asks and is answered in JSON (`src/session.rs`).
+serde_json = { workspace = true }
 
 # The tests: the declaration's own checks, and the pack in a real, rooted vault through the base host (`proofs-host`).
 [dev-dependencies]
@@ -25,8 +27,12 @@ core-schedule = { workspace = true }
 core-setting = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
+# The pass over an import (`tests/session_claims.rs`): the real keeper, tagger and extraction in one vault with the pass.
+pack-claim-extraction = { path = "../pack-claim-extraction" }
 # T10 and T11: the real model-routing beside a stand-in filler of its slot.
 pack-model-routing = { path = "../pack-model-routing" }
+pack-tagging = { path = "../pack-tagging" }
+pack-talk = { path = "../pack-talk" }
 postcard = { workspace = true }
 proptest = { workspace = true }
 serde = { workspace = true }

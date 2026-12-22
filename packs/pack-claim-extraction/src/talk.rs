@@ -5,10 +5,13 @@
 // Who spoke is read from PROOF: a turn's words (and its later messages') are the person's own only when the row's
 // proved writer (its stamp) is this act's proved writer, the turn's author, and a human; an agent's only when that
 // writer is an agent. Every other turn is Unknown: the form gives no proof of another writer's class.
+// An IMPORTED turn is no exception to that: whoever ran the import wrote its rows and said none of its words, so its
+// parts are read by `body/imported.rs`, each under its own record, and no speaker is taken from the writer.
 // A message is read through a turn only when it names that turn and lies inside the turn's place, checked for every
 // message shown BEFORE any text is read.
 // NAMES-GAP[talk]: a turn whose words carry their proved writer's class (as a note's record does).
 
+use crate::body::imported::{self, ImportedPart};
 use crate::forms::Speaker;
 use crate::theirs;
 use core_pack_api::base::fingerprint::Id;
@@ -16,6 +19,7 @@ use core_pack_api::rows::conversation::{MessageBody, TurnBody, turn_key};
 use core_pack_api::rows::memory::{MemoryCalls, RecordBody, Source, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One piece of text of a row of source content: the row whose text it is, its own place, who said it, and the
 /// words.
@@ -30,6 +34,8 @@ pub struct TextSeen {
     pub version: Id,
     pub speaker: Speaker,
     pub text: String,
+    /// Which part of an imported message this is; `None` for live material.
+    pub imported: Option<ImportedPart>,
 }
 
 /// Why a row of source content gives no text.
@@ -41,8 +47,8 @@ pub enum NoText {
     NotOfTheTurn,
 }
 
-/// Most messages of one turn the pack reads: a turn that names more is read as none (a ceiling in code; the turn's
-/// list is the writer's).
+/// Most messages of one LIVE turn the pack reads: a turn that names more is read as none (a ceiling in code; the turn's
+/// list is the writer's). An imported turn is read whole.
 pub const TURN_MESSAGES_AT_MOST: usize = 4096;
 
 /// The fingerprint of a text as read: what an owed row keeps of each text row it was scored from.
@@ -50,11 +56,12 @@ pub fn said_of(text: &str) -> Id {
     Id::of(core_pack_api::base::fingerprint::Purpose::new("extract.text_read"), &[text.as_bytes()])
 }
 
-/// A text row as it stands now through the view: its version and the fingerprint of its text (a note's record, a
-/// turn's or a message's own text). `None`: not shown, or not a text row of a kind the pack reads.
+/// A text row as it stands now through the view: its version and the fingerprint of its text (a note's record, the
+/// record of an imported part, a turn's or a message's own text). `None`: not shown, or not a text row of a kind the
+/// pack reads.
 pub fn said_now(view: &dyn View, _memory: &dyn MemoryCalls, key: &RowKey) -> Option<(Id, Id)> {
     let row = view.get(key)?;
-    let text = if row.kind == theirs::NOTES_NOTE {
+    let text = if [theirs::NOTES_NOTE, theirs::CONVERSATION_PART].contains(&row.kind) {
         row.read::<RecordBody>()?.text
     } else if row.kind == theirs::TURN {
         row.read_in_form::<TurnBody>().ok()?.text
@@ -98,29 +105,64 @@ fn note_speaker(row: &Row, body: &RecordBody) -> Speaker {
 }
 
 /// The text pieces of a row of source content as the act's view gives them. A message the act is not shown, and one
-/// with no text, is left out. `proved`: this act's proved writer.
-pub fn texts_of(view: &dyn View, _memory: &dyn MemoryCalls, key: &RowKey, row: &Row, proved: Option<Writer>) -> Result<Vec<TextSeen>, NoText> {
+/// with no text, is left out. `proved`: this act's proved writer. `heard`: the messages the sweep's stretch heard, by
+/// their keys (another act names none).
+pub fn texts_of(
+    view: &dyn View,
+    _memory: &dyn MemoryCalls,
+    key: &RowKey,
+    row: &Row,
+    proved: Option<Writer>,
+    heard: &BTreeSet<RowKey>,
+) -> Result<Vec<TextSeen>, NoText> {
     if row.kind == theirs::NOTES_NOTE {
         let body = row.read::<RecordBody>().ok_or(NoText::NotRead)?;
-        return Ok(vec![TextSeen { text_row: key.clone(), place: row.place, level: body.level, version: row.version(), speaker: note_speaker(row, &body), text: body.text }]);
+        return Ok(vec![TextSeen {
+            text_row: key.clone(),
+            place: row.place,
+            level: body.level,
+            version: row.version(),
+            speaker: note_speaker(row, &body),
+            text: body.text,
+            imported: None,
+        }]);
     }
     if row.kind != theirs::TURN {
         return Err(NoText::NotRead);
     }
     let body = row.read_in_form::<TurnBody>().map_err(|_| NoText::NotRead)?;
+    let stated = imported::stated(&body);
     // The turn's later messages are keyed under its key: a scan by it reads them and no other turn's.
     let mut shown: Vec<(RowKey, Row, MessageBody)> = Vec::new();
-    for (k, message) in view.scan(&theirs::MESSAGE, &key.key).into_iter().filter(|(_, r)| r.kind == theirs::MESSAGE) {
-        if shown.len() == TURN_MESSAGES_AT_MOST {
+    let scanned = view.scan(&theirs::MESSAGE, &key.key).into_iter();
+    let mut messages: BTreeMap<RowKey, Row> = scanned
+        .map(|(k, message)| (RowKey::new(theirs::MESSAGE, k), message))
+        .collect();
+    if stated.is_some() {
+        messages.extend(imported::known_by_key(view, key, heard));
+    }
+    for (k, message) in messages.into_iter().filter(|(_, r)| r.kind == theirs::MESSAGE) {
+        if stated.is_none() && shown.len() == TURN_MESSAGES_AT_MOST {
             return Ok(Vec::new());
         }
         // Every message shown is checked first: it names this turn, and lies inside the turn's place.
         let named = message.read_in_form::<MessageBody>().ok().filter(|m| &turn_key(m.conversation, m.turn) == key && message.place.is_inside(&row.place));
         let Some(named) = named else { return Err(NoText::NotOfTheTurn) };
-        shown.push((RowKey::new(theirs::MESSAGE, k), message, named));
+        shown.push((k, message, named));
+    }
+    if let Some(stated) = stated {
+        return Ok(imported::texts_of(view, &body, &stated, shown));
     }
     shown.sort_by_key(|(_, _, m)| m.order);
-    let own = (!body.text.is_empty()).then(|| TextSeen { text_row: key.clone(), place: row.place, level: body.level, version: row.version(), speaker: proved_speaker(body.author, row, proved), text: body.text.clone() });
+    let own = (!body.text.is_empty()).then(|| TextSeen {
+        text_row: key.clone(),
+        place: row.place,
+        level: body.level,
+        version: row.version(),
+        speaker: proved_speaker(body.author, row, proved),
+        text: body.text.clone(),
+        imported: None,
+    });
     let later = shown.into_iter().filter(|(_, _, m)| !m.text.is_empty()).map(|(k, message, m)| TextSeen {
         text_row: k,
         place: message.place,
@@ -128,6 +170,7 @@ pub fn texts_of(view: &dyn View, _memory: &dyn MemoryCalls, key: &RowKey, row: &
         version: message.version(),
         speaker: proved_speaker(body.author, &message, proved),
         text: m.text,
+        imported: None,
     });
     Ok(own.into_iter().chain(later).collect())
 }

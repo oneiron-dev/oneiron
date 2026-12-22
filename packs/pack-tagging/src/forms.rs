@@ -6,11 +6,23 @@
 //! Offsets are UTF-8 byte offsets, half open, into the text of ONE message of the turn; `message` counts the
 //! turn's messages from 0, `mention` counts the observation's mentions from 0.
 
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// The key of the observation numbered `made` (from 0) of a turn of the KEEPER'S (`memory.turn`): made from the turn
+/// and the number alone, so a pack that may read the observation and cannot call `tag.read` finds it by its key.
+/// No number is used twice: a key whose row was archived or erased takes no row again.
+pub fn observation_key(turn: &RowKey, made: u64) -> RowKey {
+    use core_pack_api::rows::memory::{RecordId, record_key};
+    record_key(RecordId::of(&[crate::kinds::OBSERVATION.as_str().as_bytes(), &observation_origin(turn, made)]))
+}
+
+pub(crate) fn observation_origin(turn: &RowKey, made: u64) -> [u8; 33] {
+    Id::of(Purpose::new("tag.observation"), &[&turn.key, &made.to_be_bytes()]).to_stored()
+}
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {

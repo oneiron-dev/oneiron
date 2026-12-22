@@ -22,6 +22,40 @@ declares no verb, no job, no hook, no port, no Grant asked and no agent: the ten
 read are kept ready in `jobs_when_a_job_names_its_verb()` behind need G22, the Dreamer as a brought agent in
 `agent_when_a_bodyless_pack_brings_one()` behind TWO needs, G30 and CORE-WRITES-PACK-ROWS (below). No stand-in body
 was built (the lead's ruling on the brief's section 9).
+SINCE 0.4.0 it has a body with one verb, `dreamer.pass`, and a Grant asked for it; the rest of this page is of before.
+
+## The pass over an imported conversation (`src/session.rs`)
+
+- `dreamer.pass` that names an imported turn (`memory.turn`, or a message of one) is this case; every other pass is as
+  it was, with the same instruction, one ask and one note. Its own instruction is the second part of
+  `programs/pass.md`.
+- WHAT IT READS: the turns named, whole, and the nearest shown turns of the conversation, up to one more page. Every
+  part of every message stands in the request in its order, with its kind, its pin, the words of the keeper's record
+  of that one part (whole, also of a value behind a binding, and masked where the keeper masked it) and the tagger's
+  marks. A link or an outcome the source left out is `unknown`. A part whose record the caller also names (what
+  extraction cites as its evidence) is `cited`.
+- THE MARKS are found by the number the tagger gave its observation of the turn (this pack is given Memory's records and
+  not the tagger's tables): one number for each message and 256 more are looked at, or as many more as
+  `dreamer.pass.rows_max` says where that is greater. A turn whose marks lie further reads as `tags: none`.
+- WHAT IT WRITES: its note and, for each finding that stands, a claim `dreamer.finding` through Memory's own
+  `state_claim`. The caller names the entities a finding can be about; the model names one of them, a word of the
+  pack's five and the parts it quotes. A quote counts in the part it names and nowhere else. The claim's source is
+  those parts' own (`ToolOutput` where one is a tool's, else `Imported`), it is written from the turn, the message and
+  the record of each, and it stands at the turn's place. What the answer says of a source, a kind, a speaker or an
+  approval is not read, and nothing here decides or asserts an approval: Memory does, by the rule in force.
+- THE QUOTE: the part's record holds the pin and the whole words; the note's line for the claim holds the exact quote
+  with the keys of both.
+- A RETRY of the same finding from the same evidence is the claim that stands: its origin is made of the two.
+- LEFT OUT, and counted in the note: a finding that quotes what is not there, about nobody offered, in no word offered,
+  or that Memory refuses. An answer that is no object refuses the pass (`dreamer.answer_unusable`): nothing is written
+  and the work stays owed.
+- PAGES: a page holds turns of one conversation, each page is an inner pass, and all their findings come back in
+  `PassDone.findings`. A subject of another world (a person of the vault is one) is offered by its label alone and is
+  named as a source of nothing, since a row of two worlds is read by no one.
+- FROM A WIDER PLACE than the conversation's the core gives a pack's scan none of its rows: the turns named are read by
+  their keys and their messages by the tagger's marks, with no turn around them and no count of the conversation's.
+- THE ORDER is the caller's: marks current (`tag.read`), then the pass over what `extract.owed.page` lists, then
+  `extract.owed.done`. The pass wakes nothing by itself and holds no power over either pack.
 
 ## The gate, sentence by sentence (the brief's section 6)
 | Sentence | State | Test, or the need it waits for |
@@ -32,7 +66,7 @@ was built (the lead's ruling on the brief's section 9).
 | 6.4 one occurrence, one act and one run; a late job fires once | NOT PASSED: G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM (no job is declared) | none |
 | 6.5 the Steward role taken back | NOT PASSED: G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM | none |
 | 6.6 a second reader; a resident's stamp; no diary under the Dreamer's Grant | NOT PASSED for the finding (CORE-WRITES-PACK-ROWS) and for the resident (G30, G34). Its first half PASSED for a note and a suggestion written by the Owner | `a_second_reader_who_is_not_shown_a_source_reads_neither_the_note_nor_the_suggestion_written_from_it`; marker `todays_core_refuses_a_finding_of_the_packs_kind_to_the_owner_too_need_core_writes_pack_rows` |
-| 6.7 an erase of a source seals the finding and the note; the suggestion leaves the board | NOT PASSED for the finding (CORE-WRITES-PACK-ROWS) and the board (`board.section` needs a body or G175). Its seal half PASSED for a note and a suggestion written by the Owner | `an_erase_of_a_source_takes_the_note_and_the_suggestion_written_from_it_and_leaves_no_word_of_them` |
+| 6.7 an erase of a source seals the finding and the note; the suggestion leaves the board | NOT PASSED for the board (`board.section` needs a body or G175). Its seal half PASSED for a note and a suggestion written by the Owner, and for the finding and the note of a pass over an import | `an_erase_of_a_source_takes_the_note_and_the_suggestion_written_from_it_and_leaves_no_word_of_them`; `an_erase_of_a_message_takes_its_finding_and_the_rest_of_the_turn_is_read_again` |
 | 6.8 an empty line parks a paid wake | NOT PASSED: the payer (G83), and no job is declared (G30 and the two above). `dispatch.wake` gives nothing and spends nothing, so its job is not `.paid()`; the hold of a paid call is below the wake, in the run | none |
 | 6.9 archive only; no recipe calls delete or erase; stewardship only drafts | NOT PASSED for "each archived item comes back" (it needs a wake: G22, G30). Its text halves PASSED | `no_recipe_calls_delete_or_erase_and_the_stewardship_recipe_only_drafts` |
 
@@ -267,7 +301,9 @@ So the writer owes one note, one finding, one suggestion for each world, each fr
 ## What is NOT done, each with its reason
 - The ten jobs, their keys and the Grant `dispatch.wake`: G30, DREAM-WAKE-CAUSE, DREAM-JOB-WAKE-FORM,
   `agent-dispatch`'s landing ("The jobs" above). The Dreamer on the roster: G30 AND CORE-WRITES-PACK-ROWS, both.
-- A finding cannot be written by anyone today: CORE-WRITES-PACK-ROWS (a marker test pins the refusal).
+- A finding is written by the pass over an imported conversation and by nobody else today: the core's own verb still
+  refuses a claim of a pack's kind to an agent and to the Owner (CORE-WRITES-PACK-ROWS; a marker test pins it), so no
+  recipe writes one.
 - No profile is written: the recipe ends at its first step until the core's read for the subject and the Owner
   alone (G82), by the carried line of the care pack.
 - A note does not go with the erase of its run, and a suggestion does not go with the erase of the reader it is

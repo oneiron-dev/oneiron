@@ -5,9 +5,13 @@
 // of the turn before it, in hex; absent for the first), `side` (`A` the person's, `B` the companion's; may be
 // absent) and `messages` (the keys of its messages in order, in hex, separated by one space); a message is an
 // entity of the kind `talk.message` whose document is its text and whose field `turn` is its turn's key in hex.
+// Since then `talk` keeps its turns in the core's own rows: `keeper` reads those, and the older form above still reads.
+
+pub mod keeper;
 
 use crate::theirs;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, MemoryCalls, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{RowKey, View};
@@ -38,13 +42,21 @@ pub fn to_hex(bytes: &[u8]) -> String {
 }
 
 pub fn key_of_hex(hex: &str) -> Option<RowKey> {
+    Some(RowKey::new(TABLE_ENTITY, bytes_of_hex(hex)?))
+}
+
+/// The turn whose key has these bytes: a turn of the keeper's is two ids long, an older one is an entity's one id.
+pub fn turn_at(key: Vec<u8>) -> RowKey {
+    RowKey::new(if key.len() == keeper::TURN_KEY_BYTES { TABLE_TURN } else { TABLE_ENTITY }, key)
+}
+
+pub fn bytes_of_hex(hex: &str) -> Option<Vec<u8>> {
     let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
     let hex = hex.as_bytes();
     if hex.len() % 2 != 0 {
         return None;
     }
-    let bytes: Option<Vec<u8>> = hex.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect();
-    Some(RowKey::new(TABLE_ENTITY, bytes?))
+    hex.chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()
 }
 
 fn entity(view: &dyn View, key: &RowKey, kind: &core_pack_api::base::register::Name) -> Option<(Place, EntityBody)> {
@@ -75,7 +87,11 @@ pub fn read_turn(view: &dyn View, memory: &dyn MemoryCalls, key: &RowKey, at_mos
     })
 }
 
-/// The turn a changed message belongs to.
+/// The turn a changed message belongs to: the keeper's message names it in its stored body, whatever it says and
+/// whether or not the keeper kept anything beside it; an older one in its field.
 pub fn turn_of_message(view: &dyn View, message: &RowKey) -> Option<RowKey> {
+    if message.table == TABLE_MESSAGE {
+        return keeper::turn_of_message(view, message);
+    }
     entity(view, message, &theirs::MESSAGE)?.1.fields.get("turn").and_then(|hex| key_of_hex(hex))
 }

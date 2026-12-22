@@ -70,6 +70,26 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 | the screen and the phrase reading as verbs | `body/reads.rs` | 89 | the ported scorer and temporal reader (`PORTED.md`) |
 | the dispatch, settings, writer | `body/mod.rs` | 170 | none |
 
+## An imported conversation (`body/imported.rs`)
+
+- An imported turn is read PART BY PART: each part the keeper indexed is one text, under the key of its own record
+  (`memory.conversation.part`), and the model is shown its kind, its message and its place beside the words. So a
+  candidate's `text_row` and `evidence` name the one part it was read from, and a quote is looked for there alone.
+- No part is dropped for who said it (`extract.speakers` is for live talk), for the code in it or for a saved tag: the
+  tags' relations are mapped AND the model reads every part. Nobody is taken for the speaker: the row's writer is
+  whoever ran the import. Such a candidate is `imported`, its speaker `Unknown`, or `Tool` for what a tool gave back.
+- An imported turn is owed whatever `extract.screen.floor` says (the feature `import` of its owed row).
+- THE SWEEP STANDS AT THE VAULT'S OWN PLACE, where the core gives a pack's scan no message of a conversation, and an
+  imported turn's words are in its messages alone. It reads those its stretch heard, by their keys, and those of an
+  earlier stretch by their ties: the `extract.turn_of` row of an imported message stands at the message's own key,
+  under its turn's. A live message's tie is a fingerprint, as before.
+- WHO READS THEM: `dreamer.pass`, asked by the owner or whoever holds the power. The order is the caller's: the turns
+  `extract.owed.page` lists whose marks `tag.read` calls current; the pass; then `extract.owed.done`. A pass that
+  fails leaves them owed, and an append makes its own turn owed again.
+- `extract.owed.done` also takes an owed row by its own key (`OwedSeen::row`). That key holds for the very texts it was
+  scored from, so a mark by it never falls on the row made after a later message came in, which moves no turn's version.
+- Tests through the real keeper, tagger and Dreamer: `packs/pack-dreamer/tests/session_claims.rs`.
+
 ## Rules of the old files left out, one line each
 - `dreamer_prefilter/mod.rs` 27 to 29: a skip was final; now a skipped span stays listed and its state is read against the floor in force (CHOICE[EXTR-3]).
 - `dreamer_prefilter/score.rs`: the novelty axis read a window of the turns before it in one batch; the sweep scores each row with an empty window, because a stretch's boundaries are the order of arrival (the same rows must give the same state), and `talk` gives no thread order to read the turns before from (NAMES-GAP[talk]). So the novelty weight's default is 0 (CHOICE[CE2-NOVELTY]; the old 250), also when `extract.screen.w` does not read: an axis every span scores the same on ranks nothing.
@@ -85,7 +105,8 @@ asks"; no kept answer and no row of the pack holds the passage's words after it.
 - `extract.turn_of` rows (CHANGED, a4f77739): a fingerprint of a message's key (the row's key) and its turn's key,
   written naming the turn only: the turn's erase takes it; a message's erase leaves it until the sweep hears the erase
   and deletes it in the same commit as the turn's new owed row. That delete is a plain one: on a vault of two
-  machines the row comes back from the other machine at the next exchange (the guide's limit); it holds no word.
+  machines the row comes back from the other machine at the next exchange (the guide's limit); it holds no word. An
+  imported message's row stands at the message's own key instead (three ids), and goes the same way.
 - `extract.recheck_at` (CHANGED, fourth mend run): one row holding the last owed key a stretch looked at (that key
   holds the stored key of the owed row's source, no word), written naming that source: its erase takes the row, and
   the row's key (a fingerprint of the owed key) is closed alone; the next stretch starts at the table's start.
