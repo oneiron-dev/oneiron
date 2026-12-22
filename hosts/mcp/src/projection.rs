@@ -278,12 +278,22 @@ fn literal(rest: &str, end: &str) -> usize {
     rest.len()
 }
 
-/// A keyword before `(` opens a condition, but a method named `if` does not.
+/// A keyword before `(` opens a condition, and `for await` does as its `for` does. A method named `if`
+/// or `#if` does not.
 fn opens_condition(kept: &str) -> bool {
+    let (before, word) = last_word(kept);
+    match word {
+        "if" | "while" | "for" | "with" => !before.ends_with(['.', '#']),
+        "await" => last_word(before).1 == "for" && opens_condition(before),
+        _ => false,
+    }
+}
+
+/// The word `kept` ends in, after what stands before it. The space beside the word is in neither.
+fn last_word(kept: &str) -> (&str, &str) {
     let kept = kept.trim_end();
-    let prefix = kept.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
-    matches!(&kept[prefix.len()..], "if" | "while" | "for" | "with")
-        && !prefix.trim_end().ends_with('.')
+    let before = kept.trim_end_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'));
+    (before.trim_end(), &kept[before.len()..])
 }
 
 /// Outside a control condition's closing `)`, a `/` after a value divides it rather than opening

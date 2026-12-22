@@ -334,6 +334,49 @@ fn a_regular_expression_can_follow_a_control_condition() {
 }
 
 #[test]
+fn a_regular_expression_can_follow_a_for_await() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "for await (const x of items()) /[/*]/.test(x); notes.find({})",
+        "for\n  await(const x of items()) /[/*]/.test(x); notes.find({})",
+        "for/* each */await /* of */ (const x of items()) /[/*]/.test(x); notes.find({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
+#[test]
+fn a_call_of_a_private_method_with_a_keywords_name_ends_a_value() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "const half = this.#if(input) / 2; // notes.create({})\nnotes.find({})",
+        "const half = this.#while(input) / 2; // notes.create({})\nnotes.find({})",
+        "const half = obj?.#for(input) / 2; // notes.create({})\nnotes.find({})",
+        "const half = obj.#with(input) / 2; // notes.create({})\nnotes.find({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
+/// The `await` of any other `(` has a value in it, which a `/` after the `)` divides.
+#[test]
+fn an_await_opens_a_condition_only_after_the_keyword_for() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        "const half = await (sum(input)) / 2; // notes.create({})\nnotes.find({})",
+        // A line can end in a member named `for`, or in a name that ends so.
+        "const each = obj.for\nawait (sum(input)) / 2; // notes.create({})\nnotes.find({})",
+        "const each = this.#for\nawait (sum(input)) / 2; // notes.create({})\nnotes.find({})",
+        "const each = wait_for\nawait (sum(input)) / 2; // notes.create({})\nnotes.find({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code}");
+    }
+}
+
+#[test]
 fn a_hash_in_a_python_triple_quoted_string_starts_no_comment() {
     let door = Door::new(verbs(), ran(b"ok"));
     for code in [
