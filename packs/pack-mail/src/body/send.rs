@@ -33,6 +33,14 @@ fn record_of(view: &dyn View, core: &dyn CoreCalls, record: Id) -> Option<Record
     core.memory().read_row(view, &record_key(RecordId(record)))?.read()
 }
 
+/// The message a reply answers: its record, or the one an archive's import put in that record's place since.
+fn answered_message(view: &dyn View, core: &dyn CoreCalls, record: Id) -> Option<RecordBody> {
+    record_of(view, core, record).or_else(|| {
+        let led = super::fetch::in_place_of(view, record)?;
+        record_of(view, core, led)
+    })
+}
+
 fn draft_not_shown() -> Refusal {
     Refusal::new(words::NO_SUCH_OUTGOING, "the outgoing message's draft is not shown here")
 }
@@ -67,7 +75,10 @@ pub(super) fn draft_put(body: &MailBody, cx: &ActContext, view: &dyn View, core:
         let address = parse::normal_address(&recipient.address).ok_or_else(|| Refusal::new(words::BAD_ADDRESS, "a recipient's address does not read as a mail address"))?;
         recipients.push(Recipient { role: recipient.role, address });
     }
-    if let (true, Some(answered)) = (recipients.is_empty(), args.answers.and_then(|record| record_of(view, core, record))) {
+    let answered = args
+        .answers
+        .and_then(|record| answered_message(view, core, record));
+    if let (true, Some(answered)) = (recipients.is_empty(), answered) {
         let list = |name: &str| answered.fields.get(name).map(|v| v.lines().map(str::to_string).collect()).unwrap_or_default();
         let headers = AddressHeaders { from: list("from"), reply_to: list("reply_to"), to: list("to"), cc: list("cc") };
         let most = body.number(cx, &keys::REPLY_MAX_RECIPIENTS) as usize;
@@ -282,7 +293,10 @@ pub(super) fn send(body: &MailBody, cx: &ActContext, view: &dyn View, core: &dyn
     // A reply leaves with the message it answers: its headers and its thread are read from that message now, so a
     // reply whose message is gone is refused, never sent as a new thread.
     let gone = || Refusal::new(words::ANSWERED_MESSAGE_GONE, "the message this reply answers is not there any more");
-    let answered = row.answers.map(|record| record_of(view, core, record).ok_or_else(gone)).transpose()?;
+    let answered = row
+        .answers
+        .map(|record| answered_message(view, core, record).ok_or_else(gone))
+        .transpose()?;
     let field = |name: &str| answered.as_ref().and_then(|a| a.fields.get(name)).cloned();
     let bounds = body.send_bounds(cx);
     let in_reply_to = field("message_id");

@@ -10,8 +10,10 @@ use core_gate::core_body::part_a::setting::{
     READ_AT_ROW, RowSlot, RowSlotValue, SET_AT_ROW, ValueInForce,
 };
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
+use core_gate::types::CallAnswer;
 use core_memory::{Held, lineage_held};
 use core_pack_api::FarAnswer;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::memory::{RecordId, record_key};
@@ -206,4 +208,142 @@ fn fetched_mail_names_its_account_and_archive_mail_names_none_through_a_disconne
         (vault.find("herons").len(), vault.find("keel").len()),
         (0, 1)
     );
+}
+
+const FERRY: &str = "From: dora@example.org\n\
+    To: ann@example.com\n\
+    Subject: Letter from the ferry\n\
+    Message-ID: <m3@example.org>\n\
+    Date: Mon, 30 Nov 2026 08:00:00 +0000\n\n\
+    The crossing was calm and we saw porpoises.\n";
+
+/// The Owner hands in, for `account`, a mail archive that holds this one message.
+fn hands_in(vault: &mut Vault, account: Id, archive: &str, raw: &str) -> CallAnswer {
+    let bytes = format!("From MAILER-DAEMON Tue Dec  1 12:00:00 2026\n{raw}\n");
+    let args = pack_mail::forms::ImportArgs {
+        account,
+        archive: archive.into(),
+        from: 0,
+        bytes: bytes.replace('\n', "\r\n").into_bytes(),
+    };
+    vault.owner_answer(verbs::ARCHIVE_IMPORT, &args, home())
+}
+
+/// How many messages an import landed, and how many the vault held already.
+fn landed(answer: CallAnswer) -> (u32, u32) {
+    let (output, _) = done(answer, &verbs::ARCHIVE_IMPORT);
+    let out: pack_mail::forms::ImportOutput = decode(&output);
+    (out.landed, out.already_here)
+}
+
+/// A message that an archive gave too is written from no account and outlives the erase of the account whose service
+/// gave it, whichever of the two gave it first; it is found once before the erase and after it. A message that the
+/// service alone gave goes with the account's row.
+#[test]
+fn a_message_an_archive_also_gave_outlives_the_erase_of_the_account_whose_service_gave_it() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]);
+    // Each message is found once; true where its record is written from the account's row.
+    let from_the_account = |vault: &mut Vault| {
+        ["herons", "porpoises", "keel"].map(|words| {
+            let found = vault.find(words);
+            assert_eq!(
+                (found.len(), vault.core_search(words).len()),
+                (1, 1),
+                "{words}"
+            );
+            let record = record_key(RecordId(found[0].message.message));
+            let held = lineage_held(&vault.host().gate().store_snapshot(), &record);
+            matches!(held, Held::Lineage(_))
+        })
+    };
+    let ferry = hands_in(&mut vault, Vault::account(), "ferry.mbox", FERRY);
+    assert_eq!(landed(ferry), (1, 0));
+    vault
+        .far
+        .lock()
+        .expect("the mailbox")
+        .arrives("m3", "INBOX", FERRY);
+    vault.fetch();
+    assert_eq!(from_the_account(&mut vault), [true, false, true]);
+
+    for time in ["first", "second"] {
+        let herons = hands_in(&mut vault, Vault::account(), "herons.mbox", HERONS);
+        assert_eq!(landed(herons), (0, 1), "the {time} time");
+        assert_eq!(
+            from_the_account(&mut vault),
+            [false, false, true],
+            "the {time} time"
+        );
+    }
+    let kept = vault.find("herons").remove(0).message;
+    assert_eq!(kept.thread, "service:tm1");
+    let state = state_of(&mut vault, "m1").expect("the service's id is still known");
+    assert_eq!(
+        (state.record, state.state),
+        (kept.message, CopyState::Present)
+    );
+
+    vault.erase(&RowKey::by_id(kinds::TABLE_ACCOUNT, Vault::account()));
+    let after = ["herons", "porpoises", "keel"]
+        .map(|words| (vault.find(words).len(), vault.core_search(words).len()));
+    assert_eq!(after, [(1, 1), (1, 1), (0, 0)]);
+    assert_eq!(vault.find("herons").remove(0).message, kept);
+}
+
+/// What an erase took, an archive does not bring back: a message that was erased by itself stays erased, and the erase
+/// of an account closes its key, so that it is not connected again and an archive for it is refused, never answered
+/// with a record that is gone. Handed in for another account, the archive lands the message.
+#[test]
+fn an_archive_brings_back_nothing_an_erase_took_and_lands_under_another_account() {
+    let mut vault = copied(&[("m1", "INBOX", HERONS), ("m2", "INBOX", INVOICE)]);
+    let keel = record_key(RecordId(vault.find("keel")[0].message.message));
+    vault.erase(&keel);
+    let invoice = hands_in(&mut vault, Vault::account(), "invoice.mbox", INVOICE);
+    assert_eq!((landed(invoice), vault.find("keel").len()), ((0, 1), 0));
+
+    vault.erase(&RowKey::by_id(kinds::TABLE_ACCOUNT, Vault::account()));
+    assert!(vault.find("herons").is_empty());
+    let again = ConnectArgs {
+        address: ADDRESS.into(),
+        service: SERVICE_GMAIL,
+        login: Vault::account(),
+    };
+    let again = vault.owner_answer(verbs::ACCOUNT_CONNECT, &again, home());
+    assert_eq!(refused(again).word, core_memory::words::ROW_ERASED);
+    let gone = hands_in(&mut vault, Vault::account(), "herons.mbox", HERONS);
+    assert_eq!(refused(gone).word, words::NO_SUCH_ACCOUNT);
+
+    vault.connect_as("ben@example.com", Placement::BearerHeader, KEPT);
+    let other = account_id(&SERVICE_GMAIL, "ben@example.com");
+    let herons = hands_in(&mut vault, other, "herons.mbox", HERONS);
+    assert_eq!((landed(herons), vault.find("herons").len()), ((1, 0), 1));
+}
+
+/// A reply names the record of the message it answers. One that was drafted before an archive gave that message too
+/// leaves as it was approved, to the same thread.
+#[test]
+fn a_reply_drafted_before_an_archive_gave_its_message_too_still_goes_in_its_thread() {
+    use pack_mail::forms::{DraftArgs, DraftOutput};
+    let mut vault = copied(&[("m1", "INBOX", HERONS)]);
+    let answered = vault.find("herons")[0].message.message;
+    let reply = DraftArgs {
+        outgoing: None,
+        account: Vault::account(),
+        recipients: Vec::new(),
+        subject: "Re: Heron count at the lake".into(),
+        text: "Fourteen, agreed.".into(),
+        answers: Some(answered),
+    };
+    let put: DraftOutput = vault.owner(verbs::DRAFT_PUT, &reply, home());
+    let approved = vault.read_draft(put.outgoing);
+    let herons = hands_in(&mut vault, Vault::account(), "herons.mbox", HERONS);
+    assert_eq!(landed(herons), (0, 1));
+    assert_ne!(vault.find("herons")[0].message.message, answered);
+
+    done(vault.send(None, &approved), &verbs::MESSAGE_SEND);
+    vault.ticks(6);
+    assert_eq!(vault.sent(0).in_reply_to, ["m1@example.org"]);
+    let seen = vault.service.seen();
+    let sent = seen.iter().find(|seen| seen.method == "POST");
+    assert!(holds(&sent.expect("the send").body, br#""threadId":"tm1""#));
 }

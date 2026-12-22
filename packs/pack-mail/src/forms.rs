@@ -108,7 +108,8 @@ pub enum CopyState {
     ForgetAsked,
 }
 
-/// `mail.message_state`: by account and the service's id of the message. No content: ids and a label.
+/// `mail.message_state`: by account and the service's id of the message, by account and a fingerprint of what the
+/// message says, and by the id of a record that another took the place of. No content: ids and a label.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageStateRow {
     /// The record the message landed as.

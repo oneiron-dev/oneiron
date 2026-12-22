@@ -185,6 +185,23 @@ The fourth run's lines (the second reading of the third run):
 - The count of the added messages of a page of the change feed has its test: one message a window, and a message
   that arrives between two firings lands last, none read twice.
 
+A message the service and an archive both gave (`Landing::keep_handed_in`):
+- The person handed it in, so the erase of the account's row leaves it, whichever of the two gave it first. Memory
+  takes no source off a record (need MAIL-SOURCE-OFF), so where the service gave it first the import puts a record
+  with the same words and fields, written from nothing, in the old one's place and deletes the old one in the same
+  batch: the message is found once all the while, and the import counts it as `already_here`
+  (`a_message_an_archive_also_gave_outlives_the_erase_of_the_account_whose_service_gave_it`).
+- The message has another id from then on. The state rows of the service's copies name the new record, and one more, by
+  the old record's id, leads a reply that was drafted before to it (`in_place_of`), under the approval the reply has
+  (`a_reply_drafted_before_an_archive_gave_its_message_too_still_goes_in_its_thread`).
+- THE PRICE: what was written FROM the old record before the import goes on naming it: a stage of `pack-crm`, a draft
+  that carries a file of the message. The erase of the account's row still takes such a row; the erase of the message
+  alone, which is the new record, no longer does. Such a draft takes no new words either (`memory.source_not_shown`)
+  until its parts are put again. Nothing in the pack can mend this: it is what MAIL-SOURCE-OFF asks for.
+- Left with the account, as before this rule: a message the one who imports is not shown, and one that was put away.
+  A message of an archive that was imported before this rule is kept from the next import of it on.
+- An import that replaces many records is slow: see mb-26.
+
 ## The lines of old code the crate stands for (old paths, lines at fc850abbb26)
 
 | piece | new | old |
@@ -238,9 +255,10 @@ A pack that leans on mail names these and nothing else of it.
   claims starts from, and mail walks no claim), `mail.outgoing` (a send and its settlement), `mail.account`.
 - WHERE A MESSAGE CAME FROM: one that the account's own service gave is written FROM the account's row
   (`RowKey::by_id("mail.account", account)`), its one direct source, and is read by whoever may read its place and that
-  row. One of an archive a person handed in names no account, whatever its headers say, and neither does one that landed
-  before this rule. How far ONE account is trusted as a source is the Setting `mail.source.level` at that row: a name,
-  `standard` until it is set, normal, no permission; nothing of mail reads it.
+  row. One of an archive a person handed in names no account, whatever its headers say, and neither does one that both
+  gave (see "The copy's rules") nor one that landed before this rule. How far ONE account is trusted as a source is
+  the Setting `mail.source.level` at that row: a name, `standard` until it is set, normal, no permission; nothing of
+  mail reads it.
 - The search of the service: `mail.message.search` (`forms::SearchArgs`: the account and a query in the service's
   own language); it lands what it finds and answers counts; the messages are read with `mail.message.find`.
 - The draft: `mail.draft.put` (`forms::DraftArgs`), one record of kind `mail.draft` per revision: its text is the words,
@@ -328,10 +346,14 @@ descriptions of attachments, a draft's recipients), so Memory's erase takes it w
 rows of `mail.message_state` stay after the erase of a message, on purpose: the one keyed by the id the service names
 the message by, and the one keyed by a fingerprint of its RFC Message-ID and words. They hold the erased record's id, a
 label and a moment: no word of the message. They are the fence that keeps an erased message erased when the account is
-copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The outgoing row stays
+copied again or an archive is imported again (proved in `the_whole_path_in_one_vault_in_order`). The erase of an
+account's row closes its key: the address is not connected again (`memory.row_erased`) and an archive for it is refused
+(`mail.no_such_account`), so nobody is answered with a record that went with it; handed in for another account, the
+archive lands (`an_archive_brings_back_nothing_an_erase_took_and_lands_under_another_account`). The outgoing row stays
 after the erase of its draft's record and holds no content (it is written from its account's row, not from the
 record, so that it stays and keeps the end of its send; the erase of the account's row takes its outgoing rows and
-their parts, and the messages its service gave; a disconnect takes nothing, and a message of an archive stays); with
+their parts, and the messages its service alone gave; a disconnect takes nothing, and a message an archive gave, alone
+or beside the service, stays, see "The copy's rules"); with
 "keep what was sent" on, the send's intent keeps the
 message's bytes until the Owner erases the draft's record, which the envelope is bound to (proved in the erase test). A draft's
 parts are the one exception to "content sits in its record": they stand in the current revision's row of
@@ -435,6 +457,8 @@ mb-14 | CONTRACT-GAP | light | A pack cannot ask for an earlier firing of its jo
 mb-16 | CROSS-NOTION | medium | The Gate keeps a write verb's answer with its bytes (`gate.call`), and the erase of a record does not reach a kept answer that quotes it (measured with the search across every mailbox before it was declared "answer not kept"). Built: no write of mail answers with words.
 mb-18 | SILENT | light | The fetch job, the search of the service and a send check that the login opens the mailbox the account names: the job and the search at their first step, a send by one read of the profile when no step has checked the account yet. The old send also proved the From address as a send-as alias of the mailbox; that is not carried.
 mb-17 | SILENT | light | A held act keeps its input until it is decided (measured: while a member's send waits for the Owner, the Gate's row of the held act holds the frame's recipients; after the confirm no row does).
+mb-25 | CONTRACT-GAP | heavy | No move of Memory's takes a source off a record: a message that an archive gives after the service did gets a new record in the old one's place, and the erase of that message alone does not reach what was written from the old one before the import (need MAIL-SOURCE-OFF; "The copy's rules" says what follows the new record and what does not).
+mb-26 | CONTRACT-GAP | heavy | The Gate checks each step of a delete against every step of its batch, for each step again (need MAIL-DELETE-STEPS). An import that replaces n records of s index entries each compares about n²·s³/2 steps while it holds the Gate: 14 million for one mail of 300 entries, 1.4 thousand million for ten, 135 thousand million for a hundred (read from the code, not measured). Until that check changes a host hands in an archive of mail the service gave a few messages a stretch. No host in the tree calls `mail.archive.import` yet.
 mb-15 | SILENT | light | SETTLED in the second run: the tests through the Gate and the base host are one binary (`tests/mail/main.rs` names the harness and the three test files as modules).
 
 ## Where a meter would hang (not built)

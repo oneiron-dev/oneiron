@@ -17,7 +17,9 @@ use crate::wire::gmail;
 use crate::{keys, kinds, ports, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{NewRecord, RecordId, Source, WriterClass, record_key};
+use core_pack_api::rows::memory::{
+    NewRecord, RecordBody, RecordId, Source, WriterClass, record_key,
+};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::decls::grant::powers;
@@ -60,6 +62,18 @@ fn by_content(account: Id, message: &ParsedMessage, raw: &[u8], bounds: &ParseBo
     let parts: [&[u8]; 11] = [message.message_id.as_deref().unwrap_or_default().as_bytes(), from.as_bytes(), to.as_bytes(), cc.as_bytes(), message.subject.as_bytes(), &date, message.text.as_bytes(), &attached, reply_to.as_bytes(), answers.as_bytes(), chain.as_bytes()];
     let content = Id::of(purposes::CONTENT, &[&account.to_stored()[..], &Id::of(purposes::CONTENT, &parts).to_stored()]);
     RowKey::new(kinds::TABLE_MESSAGE_STATE, [&account.to_stored()[..], b"/c", &content.to_stored()].concat())
+}
+
+/// The state row that leads from a record an archive's import deleted to the one it put in its place, found by the
+/// old record's id ([`Landing::keep_handed_in`]).
+fn by_old_record(record: Id) -> RowKey {
+    RowKey::by_id(kinds::TABLE_MESSAGE_STATE, record)
+}
+
+/// The record that took the place of `record`, where one did: a reply drafted before then names the old one.
+pub(super) fn in_place_of(view: &dyn View, record: Id) -> Option<Id> {
+    let led: MessageStateRow = view.get(&by_old_record(record))?.read()?;
+    Some(led.record)
 }
 
 /// `mail.fetch`: one bounded step for each connected account. The pack's own job copies every account its act
@@ -299,12 +313,27 @@ pub(super) struct Landing<'a> {
     gone: BTreeSet<RowKey>,
     /// Set while a listing follows a lost anchor: the moment the anchor was lost.
     relist_since: Option<Moment>,
+    /// The records the vault held already of the messages an archive gave ([`Landing::keep_handed_in`]).
+    handed_in: BTreeSet<Id>,
     pub out: FetchOutput,
 }
 
 impl<'a> Landing<'a> {
     pub(super) fn new(body: &'a MailBody, cx: &'a ActContext, view: &'a dyn View, core: &'a dyn CoreCalls, account: Id, place: Place) -> Landing<'a> {
-        Landing { body, cx, view, core, account, place, batch: Batch::new(), written: BTreeMap::new(), gone: BTreeSet::new(), relist_since: None, out: FetchOutput::default() }
+        Landing {
+            body,
+            cx,
+            view,
+            core,
+            account,
+            place,
+            batch: Batch::new(),
+            written: BTreeMap::new(),
+            gone: BTreeSet::new(),
+            relist_since: None,
+            handed_in: BTreeSet::new(),
+            out: FetchOutput::default(),
+        }
     }
 
     fn known(&self, key: &RowKey) -> Option<MessageStateRow> {
@@ -535,7 +564,13 @@ impl<'a> Landing<'a> {
         let same = by_content(self.account, &message, raw, &bounds);
         let state = |record: Id| MessageStateRow { record, state: CopyState::Present, learned: self.cx.at };
         let record = match self.known(&same).map(|known| known.record).or_else(|| self.written.get(&same).copied()) {
-            Some(record) => record,
+            Some(record) => {
+                // An archive gives it too ([`Landing::keep_handed_in`]).
+                if source != Source::ToolOutput {
+                    self.handed_in.insert(record);
+                }
+                record
+            }
             None => {
                 let origin = Id::of(purposes::MESSAGE, &[&[&self.account.to_stored()[..]], named_by].concat()).to_stored().to_vec();
                 // What the account's own service gave is written FROM the account's row, which stands: no batch puts
@@ -566,6 +601,75 @@ impl<'a> Landing<'a> {
         if let Some(fence) = fence {
             self.batch = std::mem::take(&mut self.batch).expect(fence.clone(), Expected::Absent).put(Draft::of(fence.clone(), kinds::MESSAGE_STATE, self.place, &state(record)));
             self.written.insert(fence, record);
+        }
+        Ok(())
+    }
+
+    /// The end of an archive's stretch: a message of it that the account's own service had given is kept for the
+    /// person who handed it in. Its record is written from the account's row and goes with the erase of that row,
+    /// and a record keeps its sources for good. So a record with the same words and fields, written from nothing,
+    /// takes its place, and it is deleted in the same batch: the message is found once, before that erase and after
+    /// it. The state rows that named the old record name the new one, and one more, by the old record's id, leads
+    /// to it ([`in_place_of`]).
+    ///
+    /// Left as it stands: a record that names no source, and one the caller is not shown (erased, deleted, put
+    /// away). So a message that was erased by itself stays erased.
+    pub(super) fn keep_handed_in(&mut self) -> Result<(), Refusal> {
+        let (cx, view, memory) = (self.cx, self.view, self.core.memory());
+        let writer = write_context(cx, WriterClass::Outside);
+        let account = account_key(self.account);
+        let mut kept = BTreeMap::new();
+        for old in std::mem::take(&mut self.handed_in) {
+            let key = record_key(RecordId(old));
+            let sources = memory.sources_of(view, &key);
+            let given = sources.is_some_and(|sources| sources.shown.contains(&account));
+            let stands = memory.read_row(view, &key).filter(|_| given);
+            let Some(body) = stands.and_then(|row| row.read::<RecordBody>()) else {
+                continue;
+            };
+            let named_by: [&[u8]; 3] = [&self.account.to_stored(), b"handed in", &old.to_stored()];
+            let new = NewRecord {
+                place: self.place,
+                text: body.text,
+                fields: body.fields,
+                source: Source::Imported,
+                level: body.level,
+                written_from: Vec::new(),
+                origin: Id::of(purposes::MESSAGE, &named_by).to_stored().to_vec(),
+            };
+            let kind = self.body.kind(&kinds::MESSAGE);
+            let (RecordId(record), put) = memory.put_record(view, kind, &writer, new)?;
+            let state = MessageStateRow {
+                record,
+                state: CopyState::Present,
+                learned: cx.at,
+            };
+            let led = by_old_record(old);
+            // The delete stands first: the Gate looks up each of its steps from the start of the batch.
+            self.batch = memory
+                .delete_own_kind(view, &writer, &key)?
+                .and(std::mem::take(&mut self.batch))
+                .and(put)
+                .expect(led.clone(), Expected::Absent)
+                .put(Draft::of(led, kinds::MESSAGE_STATE, self.place, &state));
+            kept.insert(old, record);
+        }
+        if kept.is_empty() {
+            return Ok(());
+        }
+        for (key, row) in view.scan(&kinds::TABLE_MESSAGE_STATE, &self.account.to_stored()) {
+            let Some(state) = row.read::<MessageStateRow>() else {
+                continue;
+            };
+            match kept.get(&state.record) {
+                // A copy whose delete waits for the Owner's word stays with the old record: that one is gone, and
+                // [`Landing::settle_asked`] says so.
+                Some(&record) if state.state != CopyState::ForgetAsked => {
+                    let key = RowKey::new(kinds::TABLE_MESSAGE_STATE, key);
+                    self.put_state(key, &row, &MessageStateRow { record, ..state });
+                }
+                _ => {}
+            }
         }
         Ok(())
     }
