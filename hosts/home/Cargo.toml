@@ -50,6 +50,7 @@ pack-typed-judgments = { path = "../../packs/pack-typed-judgments" }
 pack-vault-views = { path = "../../packs/pack-vault-views" }
 pack-work-planning = { path = "../../packs/pack-work-planning" }
 postcard = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 core-memory = { workspace = true }
@@ -57,5 +58,4 @@ host-job-unit = { path = "../job-unit" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
 tempfile = { workspace = true }

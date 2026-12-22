@@ -4,6 +4,7 @@
 
 mod inference;
 mod linked;
+mod resident_command;
 pub mod start_judgment;
 mod start_rank;
 
@@ -25,6 +26,9 @@ fn main() -> ExitCode {
         && flag == "--vault-id"
     {
         return attach(vault, wanted);
+    }
+    if let Some(code) = resident_command::command(&args) {
+        return code;
     }
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {
         return code;
