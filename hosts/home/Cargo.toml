@@ -99,6 +99,7 @@ pack-personal-asr = { path = "../../packs/pack-personal-asr" }
 pack-phone-line = { path = "../../packs/pack-phone-line" }
 pack-program = { path = "../../packs/pack-program" }
 pack-recall-ranking = { path = "../../packs/pack-recall-ranking" }
+pack-release = { path = "../../packs/pack-release" }
 pack-rented-machine-providers = { path = "../../packs/pack-rented-machine-providers" }
 pack-sandbox-runner = { path = "../../packs/pack-sandbox-runner" }
 pack-saved-query = { path = "../../packs/pack-saved-query" }

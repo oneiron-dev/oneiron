@@ -2399,6 +2399,7 @@ dependencies = [
  "pack-phone-line",
  "pack-program",
  "pack-recall-ranking",
+ "pack-release",
  "pack-rented-machine-providers",
  "pack-sandbox-runner",
  "pack-saved-query",

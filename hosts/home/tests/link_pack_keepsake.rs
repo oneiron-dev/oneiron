@@ -1,4 +1,4 @@
-//! Linking `keepsake` in Home makes it available for installation at the tail of `linked()`,
+//! Linking `keepsake` in Home makes it available for installation right after every pack linked before it,
 //! leaves every vault inert before the Owner installs it, introduces no Home hook interference,
 //! and supports a real propose/read/yes round-trip once installed (without installing `model`).
 
@@ -17,6 +17,7 @@ const PROGRAM: &str = env!("CARGO_BIN_EXE_oneiron");
 const HOST_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(20);
 
+/// Every pack linked before `keepsake`, in order. Not a claim about what is linked after it.
 const PRIOR_LINKED_PREFIX: &[&str] = &[
     "talk",
     "notes",
@@ -47,6 +48,90 @@ const PRIOR_LINKED_PREFIX: &[&str] = &[
     "linux-scope",
     "dispatch",
     "fold",
+    "ads",
+    "affect",
+    "agent-buyers",
+    "health",
+    "agentvoice",
+    "app",
+    "booking",
+    "browser",
+    "buildcache",
+    "calendar",
+    "volume",
+    "identity",
+    "channels",
+    "clipboard",
+    "coach",
+    "verification",
+    "commitments",
+    "care",
+    "compliance",
+    "correction",
+    "critic",
+    "crm",
+    "delivery",
+    "discovery",
+    "documents",
+    "seal",
+    "esign",
+    "egress",
+    "resolve",
+    "experiment",
+    "google",
+    "slate",
+    "hubs",
+    "lane",
+    "lensadopt",
+    "linear",
+    "linkedin",
+    "local",
+    "mail",
+    "feedback",
+    "meetings",
+    "queue",
+    "train",
+    "nativemail",
+    "offer",
+    "attribution",
+    "owner-ops",
+    "persona",
+    "asr",
+    "phone",
+    "rented.gce",
+    "rented.runpod",
+    "rented.nebius",
+    "sandbox",
+    "savedquery",
+    "search-visibility",
+    "seatattach",
+    "seatendpoint",
+    "heal",
+    "skills",
+    "import",
+    "summary",
+    "speaker",
+    "standq",
+    "tasktype",
+    "tools",
+    "share",
+    "trust",
+    "judge",
+    "fed",
+    "voice",
+    "web",
+    "wire_gemini",
+    "wire_system_one",
+    "wire_embed",
+    "wire_rerank",
+    "wire_speech_hosted",
+    "wire_speech_soniox",
+    "wire_speech_voxcpm2",
+    "wire_speech_irodori",
+    "wire_image_openai",
+    "wire_image_gemini",
+    "wire_image_openrouter",
+    "wire_image_comfyui",
 ];
 
 fn make_vault() -> Machine {
@@ -173,7 +258,7 @@ fn keepsake_is_inert_until_installed_and_round_trips_in_vault_a_alone() {
     let sample_hash = BlobHash::of(&sample_bytes);
     let corpus_hash = BlobHash::of(b"home-link-corpus");
 
-    // 1. Before install: linked at tail, every keepsake.* verb refused `gate.no_such_verb`,
+    // 1. Before install: linked in its place, every keepsake.* verb refused `gate.no_such_verb`,
     //    zero keepsake.* rows written.
     let host_a = Host::run(&vault_a);
     let linked = door::ask(&host_a.door, "linked", &json!({})).expect("linked packs");
@@ -184,7 +269,10 @@ fn keepsake_is_inert_until_installed_and_round_trips_in_vault_a_alone() {
         .map(|p| p["name"].as_str().expect("pack name"))
         .collect();
     assert!(names.starts_with(PRIOR_LINKED_PREFIX));
-    assert_eq!(names.last().copied(), Some("keepsake"));
+    assert_eq!(
+        names.get(PRIOR_LINKED_PREFIX.len()).copied(),
+        Some("keepsake")
+    );
     assert_eq!(names.iter().filter(|n| **n == "keepsake").count(), 1);
 
     let propose_json = json!({

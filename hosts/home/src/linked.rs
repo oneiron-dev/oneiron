@@ -172,11 +172,17 @@ pub fn linked() -> Linked {
     // Of two walks of one form the last is read. The rest walk theirs first, so a pack linked above keeps every form as
     // it was: `rented.runpod` and `rented.nebius` spell three forms of `gpu`'s port again, in types of their own.
     home.forms.splice(0..0, rest.forms);
-    let mut home = home.pack(
-        pack_keepsake::declaration(),
-        pack_keepsake::body(),
-        pack_keepsake::forms,
-    );
+    let mut home = home
+        .pack(
+            pack_keepsake::declaration(),
+            pack_keepsake::body(),
+            pack_keepsake::forms,
+        )
+        .pack(
+            pack_release::declaration(),
+            pack_release::body(),
+            pack_release::forms,
+        );
 
     // Keep the signed limits forms. At the door the input of the work entry is the core's
     // whole try, not the hook's TellArgs payload carried inside WorkTry::bytes.
@@ -194,12 +200,11 @@ fn code_forms(_: &mut host_node::forms::Forms) {}
 /// The hook enqueues `budget.tell` internally. Its payload has no standalone caller form.
 fn budget_forms(_: &mut host_node::forms::Forms) {}
 
-/// The rest of the packs of the tree, by their crates' names, then the wires not linked above. Three crates of
+/// The rest of the packs of the tree, by their crates' names, then the wires not linked above. Two crates of
 /// `packs/` are not here:
 /// - `pack-room-participation` (`room`) and `pack-tagging` (`tag`) cannot stand in one program with `talk`: they hear
 ///   `talk.turn` (`tag` also `talk.message`), kinds `talk` does not declare, and the core refuses such a build at
-///   every open (`pack.unknown_reference`);
-/// - `pack-release` holds forms and reads, and no declaration to link.
+///   every open (`pack.unknown_reference`).
 fn rest_of_the_tree() -> Linked {
     let rest = Linked::default()
         .declaration(pack_ads::declaration())
