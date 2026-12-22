@@ -31,9 +31,11 @@ pin = out.get("pin")
 if out.get("stale") is not False or not isinstance(pin, str) or not pin or pin == sys.argv[1]: sys.exit(1)' "$pin"
 }
 
-# One writer per move; record state for the caller only after the door answered.
+# One writer per move; record state for the caller only after the door answered. A file of any size is one note, whole. Where
+# the vault's holder set a ceiling on a note (its Setting notes.note.max_bytes) and the file is over it, nothing is written:
+# ACTION=refused, and WHY holds the vault's words, for the caller to name the file with them.
 carry_one() {
-  local file=$1 title=$2 args=$3
+  local file=$1 title=$2 args=$3 rc
   NOTE= ACTION=before
   if grep -qxF -- "$title" "$T/res.titles"; then
     local pin current wanted
@@ -47,8 +49,16 @@ carry_one() {
     ACTION=revised
     return 0
   fi
-  if ! lead_a call notes.create --place "$COMPANY" "$(cat "$args")" --stdin text < "$file" > "$T/carry.out" 2> "$T/carry.err"; then
-    grep -q 'notes.too_short' "$T/carry.out" "$T/carry.err" || { WHY="not carried: $title (notes.create)"; return 1; }
+  lead_a call notes.create --place "$COMPANY" "$(cat "$args")" --stdin text < "$file" > "$T/carry.out" 2> "$T/carry.err"; rc=$?
+  if [ "$rc" != 0 ]; then
+    if grep -q '(notes\.too_long)' "$T/carry.err"; then
+      WHY="over the vault's own ceiling on a note ($(sed -n 's/.*(notes\.too_long): *//p' "$T/carry.err" | head -n 1))"
+      ACTION=refused
+      return 0
+    fi
+    grep -q 'notes.too_short' "$T/carry.out" "$T/carry.err" || {
+      [ "$rc" != 124 ] || rc="124: no answer within ${M1_CALL_SECS:-60} s"
+      WHY="not carried: $title (notes.create, exit $rc $(first "$T/carry.err" "$T/carry.out"))"; return 1; }
     local private
     private=$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1]));d["overrides"]["extraction"]="disabled";print(json.dumps(d))' "$args") || return 1
     lead_a call notes.create --place "$COMPANY" "$private" --stdin text < "$file" > "$T/carry.out" 2> "$T/carry.err" || { WHY="not carried: $title (private birth)"; return 1; }

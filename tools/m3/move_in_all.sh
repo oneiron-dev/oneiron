@@ -9,14 +9,14 @@
 #             handover-kind files (HANDOVER.md, STATE.md, PLAN.md) of its subfolders two deep (copied at their paths), the
 #             answers kept in turns/<turn>/*-ANSWER.md|json, the request files of turns/<turn>/ (FETCH, JOBS, QUEUE-ORDER,
 #             PUBLISH, PICTURES .json), and the names of its top subfolders; no data, models or runs (data/, models/, runs/,
-#             results*/, turns/, checkpoints/ and hidden folders are not entered otherwise) and no file over 1 MiB: those are
-#             skipped and counted;
+#             results*/, turns/, checkpoints/ and hidden folders are not entered otherwise). Each of these files goes in whole
+#             whatever its size; each that does not is named with its cause (NO FILE LEFT OUT IN SILENCE, below);
 #   harness   which loop starts its lead today and with which harness, read only: a loop or turn script in its folder, else
 #             the house loop's turn script for it (tools/companies/ beside the companies folder: run_company_loop.py's table,
 #             else run_<name>_turn.sh); the commands those scripts run are read, never run;
 #   rehearse  the rehearsal on the copy (M1_PROGRAM built once from this tree when not given).
 # One line a company: "company <n>: green, 0 CARRIER", "company <n>: CARRIER only, <c> CARRIER" or "company <n>: <k> LACKS,
-# <c> CARRIER" (and the holes file's LACKS line when it has one, with the files over 1 MiB skipped); a CARRIER line (row
+# <c> CARRIER" (and the holes file's LACKS line when it has one, with the count of its files not carried); a CARRIER line (row
 # m3-rehearsal-uses-the-landed-pieces) is no lack: the vault holds it and a command reads it out, the carrier outside not
 # pointed at it yet, tallied apart from the LACKS lines. The holes file's LACKS line (HOLES-ONEIRON.md) is ruled to stay
 # until stage 2 (q74 (6)) and is counted apart: a company whose only LACKS line it is, is green or CARRIER only. Its LACKS
@@ -28,8 +28,13 @@
 # <c> CARRIER only, <l> with LACKS; none has a LACKS line other than the holes file's ..." (or how many have one) (exit 0),
 # or "move-in all: red, ..." when a rehearsal did not reach its company's copy, nothing was rehearsed, or a fixture's
 # company prints a LACKS line other than the holes file's or does not show its shape covered (exit 1); 2 usage. No line
-# names a company, its path or a word of its files but the LACKS lines, which name kinds of files; the scratch copies go
-# at the end (--keep keeps them).
+# names a company, its path or a word of its files but the LACKS lines, which name kinds of files, and the names below; the
+# scratch copies go at the end (--keep keeps them).
+# NO FILE LEFT OUT IN SILENCE (row move-drops-no-file-in-silence): before a company's line, and when its copy is made by
+# --copy-to, a line for each file its copy leaves out: company <n>: not carried: "<its path in the company's folder>" <cause>.
+# The causes: binary (NUL) or non-UTF-8 (of the top's files the move does not read; it reads its own whatever their bytes),
+# symlink, not a regular file, private boundary (a hidden name), or over the ceiling, where M3_MAX_FILE_BYTES=<bytes> sets one
+# (unset or 0: none, no file stays out for its size).
 # With no folder it makes TWELVE fixture companies in scratch (row m3-every-company-rehearsed-with-no-lack), one for each
 # LACKS line of the real run of 08:48 (q77 (1) to (10)) in the shape of the fixture of the row that mended it: the loop's
 # wake (LOOP-STATE.json), the owner's phone (ASK-THE-OWNER.md, with a holes file), the pause file, a turn's request files
@@ -39,11 +44,12 @@
 # LACKS of the owner's phone), and LOOP-STATE.json with no pause file (no pause CARRIER line); beside a folder that is no
 # company and the house loop's table and turn scripts. Each fixture company's line names what it stands for; it is red when
 # it prints a LACKS line other than the holes file's, when the line that shows its shape covered (a CARRIER line, a case
-# green, the harness read) is missing, or when it prints the line its folder did not earn.
+# green, the harness read) is missing, when it prints the line its folder did not earn, or when a file is left out and not
+# named (weights.bin in the ninth, the one file of the twelve that no move can carry).
 # --copy-to <dir> only copies (and reads the harness) into <dir>, for a machine that cannot see the companies folder;
 # --copied <dir> rehearses the copies such a run made. No company's folder is written, no lead started, no live company
 # switched.
-#   [M1_PROGRAM=<oneiron>] bash tools/m3/move_in_all.sh [--keep] [--skip <name>]... [--copy-to <dir>] [<companies folder>]
+#   [M1_PROGRAM=<oneiron>] [M3_MAX_FILE_BYTES=<bytes>] bash tools/m3/move_in_all.sh [--keep] [--skip <name>]... [--copy-to <dir>] [<companies folder>]
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/move_in_all.sh [--keep] --copied <dir>
 # M3 piece: 5
 set -uo pipefail
@@ -123,7 +129,7 @@ fixture() {
   shape hazel "the harness not named by any loop or turn script" out '^harness: green '
   printf '# Handover\nNEXT: index the wren letters, box 3.\n' > "$c/hazel/HANDOVER.md"
   printf '#!/usr/bin/env bash\n# the loop of hazel: one turn every hour\nwhile :; do ./take_turn TURN.md > turns.log 2>&1; sleep 3600; done\n' > "$c/hazel/loop.sh"
-  # (9) ivy: no handover (a charter, a loop log, a package), and one file over 1 MiB (row m3-move-in-takes-every-folder-shape)
+  # (9) ivy: no handover (a charter, a loop log, a package), and one binary file (row m3-move-in-takes-every-folder-shape)
   shape ivy "no handover (no HANDOVER.md, no STATE.md)" out '^move: green .*no handover found'
   mkdir -p "$c/ivy/code/probe"
   printf '# Charter of ivy\nWe probe runtimes and publish what we measure.\n' > "$c/ivy/CHARTER.md"
@@ -225,47 +231,34 @@ for k in found: print("harness", k)
 PY
 }
 
-# copy_company <folder> <out>: what the move reads; prints the count of files over 1 MiB skipped. <out>.nested: how many
-# handover-kind files its subfolders hold, copied at their paths (the move carries each in as a project's note), and the
-# answers its turns' folders keep (turns/<turn>/*-ANSWER.md|json), copied too (row m3-move-in-takes-every-folder-shape)
+# copy_company <folder> <out>: what the move reads, each file whole whatever its size. <out>.left: each file that did not go in,
+# a line each with its cause. <out>.nested: how many handover-kind files of its subfolders went in, at their paths (the move
+# carries each in as a project's note), and the answers its turns' folders keep (turns/<turn>/*-ANSWER.md|json) go in too
+# (row m3-move-in-takes-every-folder-shape)
 copy_company() {
-  local src=$1 out=$2 big=0 kind name
-  mkdir -p "$out" || return 1
-  while read -r kind name; do
-    case "$kind" in
-      d) mkdir -p "$out/$name" ;;
-      f) cp -p "$src/$name" "$out/$name" || return 1 ;;
-      b) big=$((big + 1)) ;;
-    esac
-  done < <(cd "$src" && find . -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %P\n' -o -type f -size -1025k -printf 'f %P\n' -o -type f -printf 'b %P\n' \))
-  # what its bus folder holds at its top (q94 (2)): the names of its folders (bus/answers: no answer's file) and its files up
-  # to 1 MiB, so the move sees whether an ask is open there
-  while read -r kind name; do
-    case "$kind" in
-      d) mkdir -p "$out/$name" ;;
-      f) cp -p "$src/$name" "$out/$name" || return 1 ;;
-      b) big=$((big + 1)) ;;
-    esac
-  done < <(cd "$src" && [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %p\n' -o -type f -size -1025k -printf 'f %p\n' -o -type f -printf 'b %p\n' \))
-  # the request files of its turns' folders (turns/<stamp>/<KIND>.json; their answers are copied above): the move holds the
-  # ones still open
-  while read -r name; do
-    mkdir -p "$out/${name%/*}" && cp -p "$src/$name" "$out/$name" || return 1
-  done < <(cd "$src" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f -size -1025k \( -name FETCH.json -o -name JOBS.json \
-     -o -name QUEUE-ORDER.json -o -name PUBLISH.json -o -name PICTURES.json \) -print)
+  local src=$1 out=$2 name
+  take() { python3 -I "$ROOT/kits/resident/inventory.py" --copy "$src" "$out" "$out.left" --company; }
+  mkdir -p "$out" && : > "$out.left" || return 1
+  # its folders by their names alone: the top's, and those of its bus folder (q94 (2); bus/answers: no answer's file)
+  (cd "$src" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -type d -printf '%P\0' && { [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -name '.*' -type d -print0; }) \
+    | while IFS= read -r -d '' name; do mkdir -p "$out/$name" || exit 1; done || return 1
+  # the files at its top; those of its bus folder, so the move sees whether an ask is open there; and the request files of its
+  # turns' folders (turns/<stamp>/<KIND>.json: the move holds the ones still open) with their answers
+  (cd "$src" && find . -mindepth 1 -maxdepth 1 ! -type d -printf '%P\0' && { [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -type d -print0; } \
+     && { [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' ! -type d \( -name FETCH.json -o -name JOBS.json \
+       -o -name QUEUE-ORDER.json -o -name PUBLISH.json -o -name PICTURES.json -o -name '*-ANSWER.md' -o -name '*-ANSWER.json' \) -print0; }) \
+    | take > /dev/null || return 1
   (cd "$src" && find . -mindepth 2 -maxdepth 3 \( -type d \( -name '.*' -o -iname data -o -iname models -o -iname runs -o -iname 'results*' -o -iname turns \
-     -o -iname checkpoints -o -iname node_modules \) -prune \) -o -type f \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -printf '%s %P\n') > "$out.sizes" || return 1
-  awk '$1 <= 1048576' "$out.sizes" | grep -c . > "$out.nested"
-  (cd "$src" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f \( -name '*-ANSWER.md' -o -name '*-ANSWER.json' \) -printf '%s %p\n') >> "$out.sizes" || return 1
-  while read -r size name; do
-    [ "$size" -le 1048576 ] || continue
-    mkdir -p "$out/$(dirname "$name")" && cp -p "$src/$name" "$out/$name" || return 1
-  done < "$out.sizes"
-  big=$((big + $(awk '$1 > 1048576' "$out.sizes" | grep -c .))); rm -f "$out.sizes"
-  echo "$big"
+     -o -iname checkpoints -o -iname node_modules \) -prune \) -o ! -type d \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -printf '%P\0') \
+    | take | wc -l > "$out.nested"
+}
+# left_out <company>: the names of what its copy leaves out, a line each; LEFT: how many
+left_out() {
+  [ -f "$W/$1.left" ] || red "the copy of company $1 does not say what it leaves out: make the copies again with --copy-to"
+  LEFT=$(wc -l < "$W/$1.left"); sed "s/^/company $1: /" "$W/$1.left"
 }
 
-# copy_all <companies folder> <out>: one folder a company under its ordinal, with <n>.big and <n>.harness beside it
+# copy_all <companies folder> <out>: one folder a company under its ordinal, with <n>.left and <n>.harness beside it
 copy_all() {
   local c=$1 out=$2 d name i=0 skip s tools own f
   [ -d "$c" ] || red "no folder at the path given"
@@ -281,7 +274,7 @@ copy_all() {
     for f in CHARTER.md HANDOVER.md STATE.md PLAN.md TURN.md LOOP-STATE.json loop.log turns code; do [ -e "$d/$f" ] && own=1; done
     [ -n "$own" ] || grep -qF "\"$name\"" "$tools/run_company_loop.py" 2> /dev/null || continue
     i=$((i + 1))
-    copy_company "$d" "$out/$i" > "$out/$i.big" 2> "$out/$i.err" || red "company $i did not copy: $(head -c 160 "$out/$i.err" | tr '\n' ' ' | sed 's|/[^ ]*|<path>|g')"
+    copy_company "$d" "$out/$i" 2> "$out/$i.err" || red "company $i did not copy: $(head -c 160 "$out/$i.err" | tr '\n' ' ' | sed 's|/[^ ]*|<path>|g')"
     harness_of "$d" "$name" > "$out/$i.harness" 2> "$out/$i.err" || red "company $i: its loop could not be read: $(tail -n 1 "$out/$i.err" | cut -c1-160 | sed 's|/[^ ]*|<path>|g')"
     # the fixture's company: its name, to read what it stands for (a real company's name is written nowhere)
     [ "${WHAT:-}" != fixture ] || echo "$name" > "$out/$i.name"
@@ -297,6 +290,7 @@ else
   W=${COPY_TO:-$S/copies}
   copy_all "$SRC" "$W"
   if [ -n "$COPY_TO" ]; then
+    for i in $(seq 1 "$(cat "$W/count")"); do left_out "$i"; done
     echo "move-in all: copied $(cat "$W/count") companies ($(cat "$W/skipped") skipped by name) to the folder given; rehearse them with --copied"
     exit 0
   fi
@@ -318,10 +312,11 @@ export M1_PROGRAM
 
 mask() { sed -E -e 's/[0-9a-f]{12,}/<id>/g' -e 's|/[^ ]*|<path>|g'; }
 HOLES="LACKS: HOLES-ONEIRON.md: "   # the holes file's LACKS line: ruled to stay until stage 2 (q74 (6)), counted apart
-ran=0 green=0 carrier_only=0 lacking=0 holes=0 big_all=0 failed="" fixture_red=""
+ran=0 green=0 carrier_only=0 lacking=0 holes=0 left_all=0 failed="" fixture_red=""
 : > "$S/all.lacks"; : > "$S/all.carrier"
 for i in $(seq 1 "$N"); do
   out=$S/rehearsal.$i
+  left_out "$i"; left_all=$((left_all + LEFT))
   # no loop or turn script names the lead's harness: the rehearsal moves the copy first with none named (its case harness)
   nh=""; grep -q '^harness ' "$W/$i.harness" || nh=--no-harness
   bash "$here/move_in_rehearsal.sh" $nh "$W/$i" > "$out" 2>&1 < /dev/null; rc=$?
@@ -360,11 +355,10 @@ for i in $(seq 1 "$N"); do
   sort -u -o "$S/lacks.$i" "$S/lacks.$i"; cat "$S/lacks.$i" >> "$S/all.lacks"
   sort -u -o "$S/carrier.$i" "$S/carrier.$i"; cat "$S/carrier.$i" >> "$S/all.carrier"
   k=$(grep -vc "^$HOLES" "$S/lacks.$i"); h=$(grep -c "^$HOLES" "$S/lacks.$i"); cr=$(grep -c . "$S/carrier.$i")
-  b=$(cat "$W/$i.big" 2> /dev/null || echo 0); big_all=$((big_all + b))
   hl=""; [ "$h" = 0 ] || { hl=", and the holes file's LACKS line (q74 (6): it stays until stage 2)"; holes=$((holes + 1)); }
-  if [ "$k" -gt 0 ]; then echo "company $i$label: $k LACKS, $cr CARRIER$hl ($b files over 1 MiB not copied)"; lacking=$((lacking + 1))
-  elif [ "$cr" -gt 0 ]; then echo "company $i$label: CARRIER only, $cr CARRIER$hl ($b files over 1 MiB not copied)"; carrier_only=$((carrier_only + 1))
-  else echo "company $i$label: green, 0 CARRIER$hl ($b files over 1 MiB not copied)"; green=$((green + 1)); fi
+  if [ "$k" -gt 0 ]; then echo "company $i$label: $k LACKS, $cr CARRIER$hl ($LEFT files not carried)"; lacking=$((lacking + 1))
+  elif [ "$cr" -gt 0 ]; then echo "company $i$label: CARRIER only, $cr CARRIER$hl ($LEFT files not carried)"; carrier_only=$((carrier_only + 1))
+  else echo "company $i$label: green, 0 CARRIER$hl ($LEFT files not carried)"; green=$((green + 1)); fi
   # a fixture's company: no LACKS line but the holes file's, and the line that shows its shape covered
   if [ -n "$label" ]; then
     [ "$k" = 0 ] || fixture_red="${fixture_red:+$fixture_red; }company $i$label still prints $(grep -v "^$HOLES" "$S/lacks.$i" | head -n 1 | cut -c1-160)"
@@ -372,6 +366,8 @@ for i in $(seq 1 "$N"); do
       || fixture_red="${fixture_red:+$fixture_red; }company $i$label does not show its shape covered (no line $pat)"
     [ -z "$nopat" ] || ! grep -q -- "$nopat" "$out" \
       || fixture_red="${fixture_red:+$fixture_red; }company $i$label prints a line its folder did not earn ($nopat)"
+    [ "$(sed 's/^not carried: \(".*"\) .*/\1/' "$W/$i.left")" = "$([ "$fname" != ivy ] || echo '"weights.bin"')" ] \
+      || fixture_red="${fixture_red:+$fixture_red; }company $i$label does not name the files its copy leaves out as its folder earned"
   fi
 done
 
@@ -384,4 +380,4 @@ sort "$S/all.carrier" | uniq -c | sort -k1,1nr -k2 | while read -r count line; d
 [ -z "$fixture_red" ] || red "every rehearsal ran, but on the fixture: $fixture_red"
 if [ "$lacking" = 0 ]; then none="none has a LACKS line other than the holes file's ($holes with the holes file's, q74 (6): it stays until stage 2)"
 else none="$lacking with a LACKS line other than the holes file's ($holes with the holes file's)"; fi
-echo "move-in all: every rehearsal ran: $N companies$([ -n "${WHAT:-}" ] && echo " of the fixture"), $green green, $carrier_only CARRIER only, $lacking with LACKS; $none; $big_all files over 1 MiB not copied; $SKIPPED skipped by name"
+echo "move-in all: every rehearsal ran: $N companies$([ -n "${WHAT:-}" ] && echo " of the fixture"), $green green, $carrier_only CARRIER only, $lacking with LACKS; $none; $left_all files not carried, each named above; $SKIPPED skipped by name"

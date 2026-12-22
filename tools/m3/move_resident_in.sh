@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # move_resident_in.sh: A RESIDENT MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-resident-moves-in-by-one-command; the
 # owner's line 4: the continuity of the house's people is the Engine itself).
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... [--working <folder>]... [--into <folder>] <resident> <folder>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] [M3_MAX_FILE_BYTES=<bytes>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... [--working <folder>]... [--into <folder>] <resident> <folder>
 #   by a saved definition: the same with --definition <REF> (BY A SAVED DEFINITION, below)
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it makes, as tools/m2/attach.sh does: the resident's person (an agent, a member at its own place
@@ -48,7 +48,7 @@
 # One that only the page names is not carried: the move says so, and the one command it prints last gives it. The page
 # stays the gate of a --working folder (below): one it does not name is refused by name before anything is made, nothing
 # of it is copied, and the refusal names the line that would allow it and the page's file. A folder the page names is
-# taken by --memory as before: READ ONLY, at most 1 MiB a file. For a Claude Code seat whose page names no memory folder
+# taken by --memory as before: READ ONLY, its files of any size. For a Claude Code seat whose page names no memory folder
 # the move PROPOSES one and prints it: <config>/projects/<the seat's folder, each character not a letter or digit (so
 # each /) as ->/memory, <config> being CLAUDE_CONFIG_DIR, else ~/.claude; it says whether that folder is there and how
 # many files it holds at its top, opens no file in it, copies nothing and goes on with the move.
@@ -61,6 +61,12 @@
 # prints the resident's start line: the hooks' variables and hook line 1. It starts no resident, switches none, reads no
 # other folder. The start passes the harness and ONEIRON_MODEL (unknown if absent); the move picks no model.
 # Every remaining work text in the admitted roots becomes a note of kind document. Non-inputs are reported by name and cause.
+# NO FILE LEFT OUT IN SILENCE (row move-drops-no-file-in-silence): a file goes in whole, whatever its size. Each one
+# that does not is named with its cause on a line of its own, `not carried: "<its path>" <cause>`: binary (NUL), non-UTF-8,
+# symlink, not a regular file, not Markdown (in a memory folder), a private name, the memory index, or over a ceiling. There
+# is a ceiling only where someone set one: M3_MAX_FILE_BYTES=<bytes> for this move (unset or 0: none), or the vault's own
+# Setting notes.note.max_bytes. "left out for their size: <n>" counts those of the two ceilings, each named above it. A file
+# the vault does not take within M1_CALL_SECS (60 s when unset) ends the move red, named; a run again goes on from there.
 # Run again: the same person, place and room. The note writer decides which carried sources changed.
 # THE OLD SEAT STAYS WHOLE, THE ONE COMMAND AND THE WAY BACK (row m3-resident-move-command-and-way-back; the Orchestrator's
 # ruling of 8 Dec 16:54: the real move happens only while the old seat stays whole as the way back, its folder and its
@@ -102,7 +108,7 @@ M3_MEMORY_KIND='{"kind":"memory","name":"Memory","extraction":"allowed","level":
 # the plan and STATE.md a note of kind observation the seat finds); PROGRESS.md a note of kind observation; and memory
 # from every folder named by --memory <folder> (repeatable; MEMORY_DIRS when sourced: a harness keeps a seat's memory
 # outside its folder) besides memory/ in the folder, its *.md but the index MEMORY.md, titled "carried memory of
-# <folder's name>/<file>". A file over 1 MiB stays out and is counted ("left out over 1 MiB: <n>").
+# <folder's name>/<file>".
 declare -p MEMORY_DIRS > /dev/null 2>&1 || MEMORY_DIRS=()
 declare -p WORKING_DIRS > /dev/null 2>&1 || WORKING_DIRS=()
 RES_KIT=$M3_RES_HERE/../../kits/resident
@@ -214,6 +220,7 @@ PY
   [ -s "$T/charter.args" ] || { CHARTER_SAID="no standing words in the folder"; return 0; }
   title=$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["title"])' "$T/charter.args")
   carry_one "$T/charter.text" "$title" "$T/charter.args" || return 1
+  [ "$ACTION" != refused ] || { WHY="not carried: $title ($WHY)"; return 1; }   # no seat without its standing words
   if [ "$ACTION" = before ]; then CHARTER_SAID="carried before ($title)"
   else CHARTER_SAID="carried now as the resident's note $NOTE, tagged charter ($title)"; fi
 }
@@ -365,7 +372,7 @@ move_resident_in() {
   if [ -n "$ref" ]; then HARNESS=- memory_from_page "$folder" || return 1
   else memory_from_page "$folder" || return 1; fi
   into_seat "$folder" || return 1
-  python3 -I "$RES_KIT/inventory.py" "$folder" "$T" "${MEMORY_DIRS[@]}" --working "${WORKING_DIRS[@]}" 2> "$T/inventory.err" || { WHY="cannot inventory the authorized roots: $(first "$T/inventory.err")"; return 1; }
+  M3_MAX_FILE_BYTES=${M3_MAX_FILE_BYTES:-} python3 -I "$RES_KIT/inventory.py" "$folder" "$T" "${MEMORY_DIRS[@]}" --working "${WORKING_DIRS[@]}" 2> "$T/inventory.err" || { WHY="cannot inventory the authorized roots: $(first "$T/inventory.err")"; return 1; }
   if [ -n "$ref" ]; then
     local HARNESS="" ONEIRON_MODEL=""   # the definition's, for this move alone: the caller's own stand again when it returns
     local VAULT_HOST=""   # the resident's kit and start line are the vault's own machine's: its move has no ssh form
@@ -398,6 +405,10 @@ print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
   "source":"Imported","written_from":[],"origin":None}))' "$kind" "$title" > "$T/carry.args" || return 1
     carry_one "$src" "$title" "$T/carry.args" || return 1
     if [ "$ACTION" = before ]; then BEFORE=$((BEFORE + 1)); continue; fi
+    if [ "$ACTION" = refused ]; then
+      python3 -I -c 'import json, sys; print("not carried:", json.dumps(sys.argv[1]), sys.argv[2])' "$rel" "$WHY" || return 1
+      OVER=$((OVER + 1)); continue
+    fi
     CARRIED="$CARRIED$kind $NOTE $rel"$'\n'
   done < "$T/res.queue"
   carry_words "$name" "$folder" || return 1
@@ -423,7 +434,7 @@ print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
   echo "the charter: $CHARTER_SAID"
   echo "the room: $WORDS_SAID"
   printf '%s' "$MEMORY_SAID$KINDS_SAID"
-  echo "left out over 1 MiB: $OVER"
+  echo "left out for their size: $OVER$([ "$OVER" = 0 ] || echo ", each named above with the ceiling it is over")"
   [ -z "$NEW_SEAT_SAID" ] || echo "$NEW_SEAT_SAID"
   if [ -n "$ref" ] && [ "$HARNESS" = loop ]; then definition_handoff "the resident's" "$NEW_SEAT"
   else

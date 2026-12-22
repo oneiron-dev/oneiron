@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # move_company_in.sh: A COMPANY MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-company-moves-in-by-one-command).
-#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_company_in.sh [--harness <kind>] [--vault-host <ssh name>] <company> <folder>
+#   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] [M3_MAX_FILE_BYTES=<bytes>] bash tools/m3/move_company_in.sh [--harness <kind>] [--vault-host <ssh name>] <company> <folder>
 #   by a saved definition: the same with --definition <REF> (BY A SAVED DEFINITION, below)
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it does what tools/m2/attach.sh does for a company, in one go: the company's own place, its ONE
@@ -44,6 +44,10 @@
 # hook start names, a line a project (row m3-move-in-takes-every-folder-shape). Each is kept in the record (carried=<note or turn>
 # <file>[:<its sha256, 16 digits>][#<piece> of <pieces>] or <log>@<its end byte>); a run again carries only what is new:
 # an order, a letter or an ask file not carried yet or changed, and the bytes a log grew by.
+# NO FILE LEFT OUT IN SILENCE (row move-drops-no-file-in-silence): each file named above goes in whole, whatever its size. One
+# stays out for its size only where M3_MAX_FILE_BYTES=<bytes> sets a ceiling (unset or 0: none), and it is then named on a line of
+# its own: not carried: "<its path in the folder>" over the ceiling M3_MAX_FILE_BYTES=<bytes> (<n> bytes). A file the vault refuses
+# for its own ceiling on a note (its Setting notes.note.max_bytes) ends the move red, named with the vault's words.
 # WHAT THE LOOP HOLDS OUTSIDE THE ROOM (row m3-rehearsal-uses-the-landed-pieces), as the records of tools/m3/company_wake.sh
 # and tools/m3/company_asks.sh: LOOP-STATE.json's wake (its until, in this machine's local time, and its waiting_for) the
 # lead's note tagged wake, as `company_wake.sh set` writes it (no until: a wake on the next turn in the room); the pause
@@ -113,9 +117,11 @@ CARRIED_SAID="" PHONE_SAID=""
 carry_in() {
   local name=$1 folder=$2 made=$FA/lead-$1.made list=$T/carry.$1 i who verb rk key args head="" got notes=0 posts=0
   CARRIED_SAID="" PHONE_SAID=""
-  python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" > "$list.items" 2> "$list.err" <<'PY' || { WHY="what the folder of $name holds could not be read for the move: $(first "$list.err")"; return 1; }
+  M3_MAX_FILE_BYTES=${M3_MAX_FILE_BYTES:-} python3 -I - "$folder" "$made" "$ROOM" "$OWNER" "$list" "$M3_MOVE_HERE/../../kits/resident" > "$list.items" 2> "$list.err" <<'PY' || { WHY="what the folder of $name holds could not be read for the move: $(first "$list.err")"; return 1; }
 import fnmatch, hashlib, json, os, re, sys, time
-folder, made, room, owner, out = sys.argv[1:]
+folder, made, room, owner, out, kit = sys.argv[1:]
+sys.dont_write_bytecode = True; sys.path.insert(0, kit)
+from inventory import COMPANY_READS, ceiling, over, skip
 PIECE = 48 * 1024   # the bytes of a log's piece: a post's arguments travel as one argument of the program
 have, ends, held, last = set(), {}, set(), {}
 for line in open(made, encoding="utf-8"):
@@ -127,7 +133,17 @@ for line in open(made, encoding="utf-8"):
     elif line.startswith("held="):
         key = line.rstrip("\n").split(" ", 1)[1]
         held.add(key); last[key.split(" ", 1)[0]] = key
+    elif line.startswith("handover="):
+        have.add(line.rstrip("\n").split(" ", 1)[1])
 top = sorted(f for f in os.listdir(folder) if not f.startswith(".") and os.path.isfile(os.path.join(folder, f))) if os.path.isdir(folder) else []
+most, left = ceiling(), open(f"{out}.left", "w", encoding="utf-8")
+def fits(f):
+    """no file stays out for its size but over the ceiling the caller set, and then it is named"""
+    cause = over(os.path.getsize(os.path.join(folder, f)), most)
+    if cause: skip(f, cause, left)
+    return not cause
+top = [f for f in top if f in have or not COMPANY_READS.fullmatch(f) or fits(f)]
+print(next((f for f in ("HANDOVER.md", "STATE.md") if f in top), ""), file=open(f"{out}.handover", "w"))   # carry_handover's file
 raw = lambda f: open(os.path.join(folder, f), "rb").read()
 text = lambda b: b.decode("utf-8", errors="replace")
 sha = lambda b: hashlib.sha256(b).hexdigest()[:16]
@@ -174,7 +190,7 @@ def projects(at, depth):
         p = f"{at}/{d}" if at else d
         if SKIP.fullmatch(d) or not os.path.isdir(os.path.join(folder, p)): continue
         for f in ("HANDOVER.md", "STATE.md", "PLAN.md"):
-            if os.path.isfile(os.path.join(folder, p, f)) and os.path.getsize(os.path.join(folder, p, f)) <= 1 << 20 and f"{p}/{f}" not in have:
+            if os.path.isfile(os.path.join(folder, p, f)) and f"{p}/{f}" not in have and fits(f"{p}/{f}"):
                 args = {"kind": "plan", "title": f"project {d}: {p}/{f}, carried in at the move", "tags": ["project", d], "about": [],
                         "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}
                 items.append(("lead_a", "notes.create", "carried", f"{p}/{f}", json.dumps(args, ensure_ascii=False), text(raw(f"{p}/{f}"))))
@@ -199,7 +215,7 @@ if not {"REQUEST-ANSWERS.md", "TURN-CONTEXT.md"} & set(top) and os.path.isdir(tu
     for t in sorted(d for d in os.listdir(turns) if not d.startswith(".") and os.path.isdir(os.path.join(turns, d))):
         for a in sorted(os.listdir(os.path.join(turns, t))):
             f = f"turns/{t}/{a}"
-            if re.fullmatch(r"[A-Z][A-Z0-9-]*-ANSWER\.(md|json)", a) and os.path.isfile(os.path.join(folder, f)) and os.path.getsize(os.path.join(folder, f)) <= 1 << 20:
+            if re.fullmatch(r"[A-Z][A-Z0-9-]*-ANSWER\.(md|json)", a) and os.path.isfile(os.path.join(folder, f)) and fits(f):
                 whole("oa", f, f"{f}, the answer of the loop's scripts to the turn's request, carried in at the move", False)
 if "ASK-THE-OWNER.md" in top:
     whole("lead_a", "ASK-THE-OWNER.md", "ASK-THE-OWNER.md, the company's asks to the Owner, carried in at the move", True)
@@ -238,7 +254,7 @@ td = os.path.join(folder, "turns")
 for stamp in sorted(d for d in os.listdir(td) if not d.startswith(".") and os.path.isdir(os.path.join(td, d))) if os.path.isdir(td) else []:
     for K, k in (("FETCH", "fetch"), ("JOBS", "job"), ("QUEUE-ORDER", "queue-order"), ("PUBLISH", "publish"), ("PICTURES", "picture")):
         p = os.path.join(td, stamp, K + ".json")
-        if not os.path.isfile(p) or os.path.exists(os.path.join(td, stamp, K + "-ANSWER.md")): continue
+        if not os.path.isfile(p) or os.path.exists(os.path.join(td, stamp, K + "-ANSWER.md")) or not fits(f"turns/{stamp}/{K}.json"): continue
         b = open(p, "rb").read()
         key = f"request turns/{stamp}/{K}.json:{sha(b)}"
         if key not in held:
@@ -251,6 +267,7 @@ for i, (who, verb, rec, key, args, body) in enumerate(items):
 print("LOOP" if "LOOP-STATE.json" in top else "", file=open(f"{out}.loop", "w"))
 PY
   local took="" held=0
+  cat "$list.left"
   PHONE_SAID=$(cat "$list.phone" 2> /dev/null)
   while IFS=$'\t' read -r -u 3 i who verb rk key; do
     args=$(cat "$list.$i.args")
@@ -284,13 +301,13 @@ PY
   CARRIED_SAID="$notes notes of the lead (the charter, the plan, the projects' handovers and plans), $posts turns in the room (orders, letters, the loop's logs, the asks to the Owner) and $held records of the wake, the pause and the open requests$( [ $((notes + posts + held)) -gt 0 ] || echo ": nothing new")"
 }
 
-# carry_handover <company> <folder>: the folder's handover (HANDOVER.md, else STATE.md) as the lead's first note, once.
-# HANDOVER: its note ("" when the folder holds none), HANDOVER_FILE its file's name, HANDOVER_SAID what was done
+# carry_handover <company> <folder>: the folder's handover (HANDOVER.md, else STATE.md, as carry_in found it) as the lead's
+# first note, once. HANDOVER: its note ("" when the folder holds none), HANDOVER_FILE its file's name, HANDOVER_SAID what was done
 HANDOVER=""; HANDOVER_FILE=""; HANDOVER_SAID=""
 carry_handover() {
-  local name=$1 folder=$2 f made=$FA/lead-$1.made args
-  HANDOVER=""; HANDOVER_FILE=""; HANDOVER_SAID=""
-  for f in HANDOVER.md STATE.md; do [ -f "$folder/$f" ] && { HANDOVER_FILE=$f; break; }; done
+  local name=$1 folder=$2 made=$FA/lead-$1.made args none="found (no HANDOVER.md, no STATE.md)"
+  HANDOVER=""; HANDOVER_SAID=""
+  HANDOVER_FILE=$(cat "$T/carry.$name.handover")
   if [ -z "$HANDOVER_FILE" ]; then
     # NO HANDOVER AT ITS TOP (q77 (9)): the company moves in all the same, and the lead's first note says that no handover
     # was found and names the files the move read (the record's carried= files); nothing is invented. Kept in the record
@@ -304,26 +321,30 @@ for l in open(sys.argv[1], encoding="utf-8"):
     if l.startswith("carried="):
         f = re.sub(r"(:[0-9a-f]{16}(#\d+ of \d+)?|@\d+)$", "", l.rstrip("\n").split(" ", 1)[1])
         if f not in read: read.append(f)
-text = "No handover was found at the top of the folder: no HANDOVER.md and no STATE.md.\nThe move read: %s.\n" % (", ".join(read) if read else "no file it carries in")
+over = [l for l in open(sys.argv[2], encoding="utf-8") if re.match(r"not carried: \"(HANDOVER|STATE)\.md\" ", l)]
+text = "No handover was carried in from the top of the folder.\n" + "".join(over) if over else "No handover was found at the top of the folder: no HANDOVER.md and no STATE.md.\n"
+text += "The move read: %s.\n" % (", ".join(read) if read else "no file it carries in")
 print(json.dumps({"kind": "plan", "title": "no handover: none found at the move", "text": text, "tags": ["handover"], "about": [],
   "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}))' \
-      "$made") || { WHY="the record of $name could not be read"; return 1; }
+      "$made" "$T/carry.$name.left") || { WHY="the record of $name could not be read"; return 1; }
     lead_a call notes.create --place "$COMPANY" "$args" > "$T/handover.$name" 2> "$T/handover.$name.err" && [ "$(jget "$T/handover.$name" answer)" = done ] \
       || { WHY="the lead's note that no handover was found for $name was not written: $(first "$T/handover.$name.err" "$T/handover.$name")"; return 1; }
     HANDOVER=$(unwrap < "$T/handover.$name" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null)
     [ -n "$HANDOVER" ] || { WHY="notes.create of the no-handover note of $name named no note: $(first "$T/handover.$name")"; return 1; }
     printf 'nohandover=%s\n' "$HANDOVER" >> "$made"
-    HANDOVER_SAID="none found (no HANDOVER.md, no STATE.md): the lead's first note $HANDOVER says so and names the files the move read"
+    ! grep -qE '^not carried: "(HANDOVER|STATE)\.md" ' "$T/carry.$name.left" || none="carried in (over the ceiling, named above)"
+    HANDOVER_SAID="none $none: the lead's first note $HANDOVER says so and names the files the move read"
     return 0
   fi
   HANDOVER=$(sed -n 's/^handover=\([^ ]*\) .*/\1/p' "$made" | tail -n 1)
   if [ -n "$HANDOVER" ]; then HANDOVER_SAID="already carried in as the lead's note $HANDOVER"; return 0; fi
+  # its text goes in by standard input: one argument of a program holds 128 KiB at most
   args=$(python3 -I -c 'import json, sys
-text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
-print(json.dumps({"kind": "plan", "title": "handover: %s, carried in at the move" % sys.argv[2], "text": text, "tags": ["handover"], "about": [],
+open(sys.argv[3], "w", encoding="utf-8").write(open(sys.argv[1], encoding="utf-8", errors="replace").read())
+print(json.dumps({"kind": "plan", "title": "handover: %s, carried in at the move" % sys.argv[2], "tags": ["handover"], "about": [],
   "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None}, "source": "Observed", "written_from": [], "origin": None}))' \
-    "$folder/$HANDOVER_FILE" "$HANDOVER_FILE") || { WHY="the handover $HANDOVER_FILE of $name could not be read"; return 1; }
-  lead_a call notes.create --place "$COMPANY" "$args" > "$T/handover.$name" 2> "$T/handover.$name.err" && [ "$(jget "$T/handover.$name" answer)" = done ] \
+    "$folder/$HANDOVER_FILE" "$HANDOVER_FILE" "$T/handover.$name.text") || { WHY="the handover $HANDOVER_FILE of $name could not be read"; return 1; }
+  lead_a call notes.create --place "$COMPANY" "$args" --stdin text < "$T/handover.$name.text" > "$T/handover.$name" 2> "$T/handover.$name.err" && [ "$(jget "$T/handover.$name" answer)" = done ] \
     || { WHY="the handover $HANDOVER_FILE of $name was not written as the lead's note: $(first "$T/handover.$name.err" "$T/handover.$name")"; return 1; }
   HANDOVER=$(unwrap < "$T/handover.$name" | python3 -I -c 'import json, sys; print(json.load(sys.stdin)["note"])' 2> /dev/null)
   [ -n "$HANDOVER" ] || { WHY="notes.create of the handover of $name named no note: $(first "$T/handover.$name")"; return 1; }

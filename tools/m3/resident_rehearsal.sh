@@ -9,7 +9,8 @@
 # harnesses' kits (tools/m2/attach.sh: claude-code, then codex), the key folder issued as tools/m3/resident_carries_over.sh
 # issues it to a second harness. Four acts, then one line a case:
 #   copy    the folder given by --copied (itself a copy: the run copies its top files, memory/ and journal/ again into its
-#           scratch, each up to 1 MiB, and writes nothing into it), else a FIXTURE in the shape of a resident's folder:
+#           scratch, each whole whatever its size, and writes nothing into it; a file no move can carry stays out and is
+#           named, below), else a FIXTURE in the shape of a resident's folder:
 #           standing words (CLAUDE.md, BRIEF.md), a handover (HANDOVER.md), its memory (memory/*.md, the index MEMORY.md),
 #           a journal and its progress (JOURNAL.md, PROGRESS.md), its open asks and a request to it (ASK-THE-OWNER.md,
 #           ASK-FROM-*.md), its rooms' turns (FROM-*.md, ANSWER-TO-*.md) and a working file (a spec);
@@ -24,12 +25,15 @@
 #   cases   the new seat's first hook start (a plain task, no word of the old turns) and its reads, held against what the
 #           first seat knew, and its verbs against what the first seat could do: "<case>: green (...)" or "<case>:
 #           LACKS: <what is missing>". A LACKS line does not fail the check. The lines name kinds of files and counts,
-#           never a word the folder holds.
+#           never a word the folder holds, but for the names of the files not carried.
+# NO FILE LEFT OUT IN SILENCE (row move-drops-no-file-in-silence): each file the copy or the move leaves out is named with its
+# cause, a line each, as the move itself prints it: not carried: "<its path>" <cause>. Its size is a cause only where
+# M3_MAX_FILE_BYTES=<bytes> sets a ceiling (unset or 0: none).
 # The last line: "TALLY: the rehearsal ran through the swap (claude-code to codex, another model named): <n> cases, <g>
 # green, <l> LACKS" (exit 0); a rehearsal that could not run: "resident rehearsal: red, <why>" (exit 1). No design of
 # continuity is built here: no new verb, pack or pin. The scratch copy and the vault go at the end (--keep keeps them).
 # With no M1_PROGRAM it builds this tree's program first (cargo).
-#   [M1_PROGRAM=<oneiron>] bash tools/m3/resident_rehearsal.sh [--keep] [--copied <folder> [--memory <folder>]]
+#   [M1_PROGRAM=<oneiron>] [M3_MAX_FILE_BYTES=<bytes>] bash tools/m3/resident_rehearsal.sh [--keep] [--copied <folder> [--memory <folder>]]
 # THE STATE, THE PROGRESS AND THE MEMORY OUTSIDE (row m3-resident-move-takes-state-and-memory): the fixture's resident has
 # STATE.md and no HANDOVER.md, a PROGRESS.md, and its memory in a folder outside its own, named to the move by --memory;
 # the cases state, progress and memory carried read them. With --copied, --memory names the real resident's memory
@@ -111,12 +115,13 @@ else
   WHAT="a copy of the folder given"
 fi
 # copy_in <folder> <scratch>: what the run takes of a folder, its top files and those of memory/, journal/ and .claude/,
-# each up to 1 MiB, with their times, into the scratch; nothing is written into the folder
+# each whole whatever its size, with their times, into the scratch; nothing is written into the folder. Each file no move can
+# carry stays out and is named with its cause
 copy_in() {
-  mkdir -p "$2" || return 1
-  ( cd "$1" && { find . -mindepth 1 -maxdepth 1 -type f -size -1025k -print0
-      for d in memory journal .claude; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 -type f -size -1025k -print0; done; } \
-    | xargs -0 -r cp -p --parents -t "$2" ) 2> "$T/copy.err" && chmod -R u+w "$2"
+  mkdir -p "$2" && : > "$T/left" || return 1
+  ( cd "$1" && find . -mindepth 1 -maxdepth 1 ! -type d -printf '%P\0' \
+      && for d in memory journal .claude; do [ ! -d "$d" ] || find "$d" -mindepth 1 -maxdepth 1 ! -type d -print0 || exit 1; done ) 2> "$T/copy.err" \
+    | python3 -I "$RES_KIT/inventory.py" --copy "$1" "$2" "$T/left" > /dev/null 2>> "$T/copy.err" && chmod -R u+w "$2" && cat "$T/left"
 }
 copy_in "$SRC" "$C" || red "the folder did not copy: $(first "$T/copy.err")"
 # the kinds of what the copy holds, one line a file: "<kind> <path>" (the names stay in the scratch, never in a line)
@@ -147,7 +152,7 @@ if len(sys.argv) > 2 and sys.argv[2]:
         if f.endswith(".md") and f != "MEMORY.md" and os.path.isfile(os.path.join(sys.argv[2], f)): print("memory", os.path.join(sys.argv[2], f))
 PY
 count() { grep -c "^$1 " "$T/kinds"; }
-echo "copy: green ($WHAT to scratch, $(find "$C" -type f | wc -l) files up to 1 MiB: standing words $(count standing), handover $(count handover), state $(count state), memory $(count memory), journal $(count journal), progress $(count progress), asks $(count asks), turns $(count turns), other words $(count words))"
+echo "copy: green ($WHAT to scratch, $(find "$C" -type f | wc -l) files, $(grep -c . "$T/left") not carried: standing words $(count standing), handover $(count handover), state $(count state), memory $(count memory), journal $(count journal), progress $(count progress), asks $(count asks), turns $(count turns), other words $(count words))"
 
 # ---- THE OLD SEAT STAYS WHOLE (row m3-resident-move-command-and-way-back): the scratch copy $C stands for the old seat's
 # folder and $MEM for its memory folder; the move is given --into $N, the new seat's folder, and every act of the new
@@ -196,6 +201,7 @@ fi
 # ---- seat 1: the move with the Claude Code kit, three turns through the door
 MEMORY_DIRS=(); [ -z "$MEM" ] || MEMORY_DIRS=("$MEM")
 ONEIRON_MODEL=$MODEL_A INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move" 2>&1 || red "the resident did not move in: $WHY $(first "$T/move")"
+grep '^not carried: ' "$T/move"
 seat_sums "$T/old.after"
 P=$(rec "$NAME" person); PLACE_R=$(rec "$NAME" place); ROOM_R=$(rec "$NAME" room); K1=$FA/lead-$NAME
 START=$(sed -n '/^the resident.s start line/{n;p;q}' "$T/move")
@@ -276,7 +282,7 @@ while i < len(a):
         for l in open(carried):
             if l.strip():
                 kind, note, rel = l.rstrip("\n").split(" ", 2)
-                steps.append({"tool": "memory_read_document_at", "as": "whole " + note, "args": {"document": {"entity": note, "fork": None}, "at": None, "offset": 0, "count": 200000}})
+                steps.append({"tool": "memory_read_document_at", "as": "whole " + note, "args": {"document": {"entity": note, "fork": None}, "at": None}})
         i += 1
     else:
         sys.exit("plan: " + a[i])
@@ -301,8 +307,8 @@ json.dump(plan, open(out, "w"))
 PY
 }
 # THE CARRIED OUTSIDE TURNS, THE --copied FORM (row m3-resident-rehearsal-on-the-real-copy): the case held against the
-# files of a copy, not against a fixture's known names. The copy's top asks and text letters the move reads (not hidden, at most
-# 1 MiB) are sorted by their names: an ask to the seat (ASK(S)-FROM-*, REQUEST(S)-FROM-*, <who>-ASKS.md,
+# files of a copy, not against a fixture's known names. The copy's top asks and text letters the move reads (not hidden)
+# are sorted by their names: an ask to the seat (ASK(S)-FROM-*, REQUEST(S)-FROM-*, <who>-ASKS.md,
 # <who>-REQUESTS.md), a letter of the seat's (TO-*, ANSWER-*) and an ask of the seat's (ASK-<who>*, REQUEST(S)-<who>*); the
 # Owner's asks (ASK-THE-OWNER.md and the like) are none of them. Green when the seat's first hook start shows, whole
 # within its first 2,000 characters and in at most 600, the three counts the copy's files give, the ONE call, and the
@@ -331,7 +337,7 @@ def date(f):
 files = {0: [], 1: [], 2: []}
 for f in sorted(os.listdir(folder)):
     p = os.path.join(folder, f)
-    if f.startswith(".") or not os.path.isfile(p) or os.path.getsize(p) > 1 << 20: continue
+    if f.startswith(".") or not os.path.isfile(p): continue
     k = kind(f)
     if k is not None: files[k].append(f)
 want = tuple(len(files[k]) for k in (0, 1, 2))

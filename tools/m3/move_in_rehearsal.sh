@@ -6,8 +6,12 @@
 #   copy      the company folder named as the argument (else a fixture shaped like one: CHARTER.md, HANDOVER.md, PLAN.md,
 #             HOLES-ONEIRON.md, a loop.log of more than one post's piece, an ORDER-*.md, a FROM-*.md, ASK-THE-OWNER.md,
 #             LOOP-STATE.json, a lifted pause file, TURN-CONTEXT.md, REQUEST-ANSWERS.md, a turn's request files open and
-#             answered) is copied to scratch, read only: its files at the top (each up to 1 MiB), the names of its
-#             subfolders, and the request files of turns/<stamp>/ with their answers; nothing is written into the folder named;
+#             answered) is copied to scratch, read only: its files at the top, the names of its subfolders, and the request
+#             files of turns/<stamp>/ with their answers, each file whole whatever its size; nothing is written into the
+#             folder named. A file that does not go in is named with its cause on a line of its own (row
+#             move-drops-no-file-in-silence): not carried: "<its path in the folder>" <cause>: binary (NUL) or non-UTF-8 (of
+#             the top's files the move does not read), symlink, not a regular file, private boundary (a hidden name), or over
+#             the ceiling, where M3_MAX_FILE_BYTES=<bytes> sets one (unset or 0: none);
 #   move      the copy moves in by the one command, and the move carries its handover (HANDOVER.md, else STATE.md) in as
 #             the lead's first note: the lead wrote it, kind plan, its text the file's;
 #   carried   what the move carried in besides (row m3-move-in-lacks-closed): the charter and PLAN.md the lead's notes of
@@ -43,9 +47,10 @@
 #             move and the kit do not yet cover, or "LACKS: nothing"; one line "CARRIER: <what>" for each the vault holds and
 #             a command reads out (its case above green) while the loop or the bus outside is not pointed at it yet (the
 #             Orchestrator's switch). The lines name kinds of files, never their words.
-# No line names the folder or prints a word of what it holds but the LACKS lines; the scratch copy goes with the vault.
+# No line names the folder or prints a word of what it holds but the LACKS lines and the names of the files not carried; the
+# scratch copy goes with the vault.
 # With no M1_PROGRAM it builds this tree's program first (cargo).
-#   [M1_PROGRAM=<oneiron>] bash tools/m3/move_in_rehearsal.sh [--keep] [--no-harness] [<company folder>]
+#   [M1_PROGRAM=<oneiron>] [M3_MAX_FILE_BYTES=<bytes>] bash tools/m3/move_in_rehearsal.sh [--keep] [--no-harness] [<company folder>]
 # THE FOLDER SHAPES (row m3-move-in-takes-every-folder-shape): a copy with no HANDOVER.md and no STATE.md moves in all the
 # same (the lead's first note says so and names the files read; the turns go on with it as the newest plan); the copy
 # takes the projects' own HANDOVER.md, STATE.md and PLAN.md (subfolders one or two deep, not data, models, runs, results,
@@ -133,35 +138,32 @@ if [ -z "$SRC" ]; then
 else
   WHAT="a copy of the folder given"
 fi
-mkdir -p "$C" || red "no scratch folder for the copy"
-( cd "$SRC" && find . -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'd %P\n' -o -type f -size -1025k -printf 'f %P\n' \) ) > "$T/copied" 2> "$T/copied.err" \
+mkdir -p "$C" && : > "$T/left" || red "no scratch folder for the copy"
+( cd "$SRC" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -type d -printf '%P\0' ) > "$T/copied.folders" 2> "$T/copied.err" \
+  && ( cd "$SRC" && [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -name '.*' -type d -print0 ) > "$T/copied.bus" 2>> "$T/copied.err" \
   || red "the folder given could not be listed: $(first "$T/copied.err")"
-# and the request files of the turns' folders (turns/<stamp>/<KIND>.json, each up to 1 MiB; their answers are copied below)
-( cd "$SRC" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f -size -1025k \
-    \( -name FETCH.json -o -name JOBS.json -o -name QUEUE-ORDER.json -o -name PUBLISH.json -o -name PICTURES.json \) -printf 'r %p\n' ) >> "$T/copied" 2>> "$T/copied.err" \
-  || red "the turns' request files of the folder given could not be listed: $(first "$T/copied.err")"
-# and what the bus folder holds at its top (q94 (2)): the names of its folders (bus/answers: no file of an answer) and its
-# files up to 1 MiB, so the move sees whether an ask is open there
-( cd "$SRC" && [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -name '.*' \( -type d -printf 'bd %p\n' -o -type f -size -1025k -printf 'bf %p\n' \) ) >> "$T/copied" 2>> "$T/copied.err" \
-  || red "the bus folder of the folder given could not be listed: $(first "$T/copied.err")"
-while read -r kind name; do
-  case "$kind" in
-    d|bd) mkdir -p "$C/$name" ;;
-    r) mkdir -p "$C/${name%/*}" && cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a request file of the folder did not copy: $(first "$T/copied.err")" ;;
-    *) cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a file of the folder did not copy: $(first "$T/copied.err")" ;;
-  esac
-done < "$T/copied"
-# the projects' handovers and plans, and the answers kept in turns/ (each up to 1 MiB), at the same paths
+while IFS= read -r -d '' name; do mkdir -p "$C/$name" 2>> "$T/copied.err" || red "a folder's name did not copy: $(first "$T/copied.err")"; done < <(cat "$T/copied.folders" "$T/copied.bus")
+# take: of the files listed to it (each path in the folder ended by a NUL) those a move can carry, copied at their paths whatever
+# their size and listed, a line each; each other one is named with its cause in $T/left
+take() { python3 -I "$here/../../kits/resident/inventory.py" --copy "$SRC" "$C" "$T/left" --company 2>> "$T/copied.err"; }
+( cd "$SRC" && find . -mindepth 1 -maxdepth 1 ! -type d -printf '%P\0' ) 2>> "$T/copied.err" | take > "$T/copied.top" \
+  || red "the files at the top of the folder did not copy: $(first "$T/copied.err")"
+# and the request files of the turns' folders (turns/<stamp>/<KIND>.json; their answers are copied below)
+( cd "$SRC" && [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' ! -type d \
+    \( -name FETCH.json -o -name JOBS.json -o -name QUEUE-ORDER.json -o -name PUBLISH.json -o -name PICTURES.json \) -print0 ) 2>> "$T/copied.err" | take > "$T/copied.requests" \
+  || red "the turns' request files of the folder did not copy: $(first "$T/copied.err")"
+# and what the bus folder holds at its top (q94 (2)): the names of its folders (above; bus/answers: no file of an answer) and
+# its files, so the move sees whether an ask is open there
+( cd "$SRC" && [ ! -d bus ] || find bus -mindepth 1 -maxdepth 1 ! -type d -print0 ) 2>> "$T/copied.err" | take > /dev/null \
+  || red "the files of the bus folder did not copy: $(first "$T/copied.err")"
+# the projects' handovers and plans, and the answers kept in turns/, at the same paths
 ( cd "$SRC" && find . -mindepth 2 -maxdepth 3 \( -type d \( -name '.*' -o -iname data -o -iname models -o -iname runs -o -iname 'results*' -o -iname turns \
-   -o -iname checkpoints -o -iname node_modules \) -prune \) -o -type f \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -size -1025k -printf '%P\n'
-  [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' -type f \( -name '*-ANSWER.md' -o -name '*-ANSWER.json' \) -size -1025k -print ) > "$T/copied.deep" 2>> "$T/copied.err" \
-  || red "the folder's projects and turns could not be listed: $(first "$T/copied.err")"
-while read -r name; do
-  [ -n "$name" ] || continue
-  mkdir -p "$C/$(dirname "$name")" && cp -p "$SRC/$name" "$C/$name" 2>> "$T/copied.err" || red "a file of the folder did not copy: $(first "$T/copied.err")"
-done < "$T/copied.deep"
+   -o -iname checkpoints -o -iname node_modules \) -prune \) -o ! -type d \( -name HANDOVER.md -o -name STATE.md -o -name PLAN.md \) -printf '%P\0' \
+  && { [ ! -d turns ] || find turns -mindepth 2 -maxdepth 2 -path 'turns/[!.]*' ! -type d \( -name '*-ANSWER.md' -o -name '*-ANSWER.json' \) -print0; } ) 2>> "$T/copied.err" | take > "$T/copied.deep" \
+  || red "the folder's projects and answers did not copy: $(first "$T/copied.err")"
+cat "$T/left"
 chmod -R u+w "$C" || red "the scratch copy could not be made writable"   # a read-only folder given: its copy is the rehearsal's own
-echo "copy: green ($WHAT: $(grep -c '^f ' "$T/copied") files at its top and $(grep -c '^d ' "$T/copied") names of subfolders, $(grep -vc '^turns/' "$T/copied.deep") projects' handovers or plans, $(grep -c '^turns/' "$T/copied.deep") answers kept in turns/ and $(grep -c '^r ' "$T/copied") request files of its turns, to scratch)"
+echo "copy: green ($WHAT: $(grep -c . "$T/copied.top") files at its top and $(tr -dc '\0' < "$T/copied.folders" | wc -c) names of subfolders, $(grep -vc '^turns/' "$T/copied.deep") projects' handovers or plans, $(grep -c '^turns/' "$T/copied.deep") answers kept in turns/ and $(grep -c . "$T/copied.requests") request files of its turns, to scratch$([ ! -s "$T/left" ] || echo "; $(grep -c . "$T/left") files not carried, each named above"))"
 
 # move: by the one command, the handover carried in as the lead's first note
 if [ -n "$NO_HARNESS" ]; then

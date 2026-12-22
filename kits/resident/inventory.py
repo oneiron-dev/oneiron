@@ -1,16 +1,60 @@
-"""One inventory for the resident's notes, room records and first seat copy."""
+"""One inventory for the resident's notes, room records and first seat copy, and the one rule of what no move can carry."""
 
+import codecs
 from itertools import chain
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import stat
 import sys
 
 
 PAGES = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
-LIMIT = 1 << 20
-OVER = "over 1 MiB"
+# What tools/m3/move_company_in.sh reads at a company's top.
+COMPANY_READS = re.compile(
+    r"(CHARTER|TURN-LEAD|CLAUDE|AGENTS|PLAN|HANDOVER|STATE|REQUEST-ANSWERS|TURN-CONTEXT|ASK-THE-OWNER)\.md"
+    r"|(TURN-PROMPT|ORDER-|FROM-).*\.md|(loop|turns)\.log|LOOP-STATE\.json")
+CHUNK = 1 << 20  # what is held of a file at a time while it is read; it bounds no file
+OVER = "over the ceiling M3_MAX_FILE_BYTES="
+BINARY = "binary (NUL)"
+
+
+def ceiling():
+    """The most bytes a file may have, set by the caller. Unset or 0: none, and no file stays out for its size."""
+    value = os.environ.get("M3_MAX_FILE_BYTES", "")
+    if not re.fullmatch("[0-9]*", value):
+        sys.exit(f"M3_MAX_FILE_BYTES is a whole number of bytes (unset or 0: no ceiling), not {value!r}")
+    return int(value or 0)
+
+
+def over(size, most):
+    return f"{OVER}{most} ({size} bytes)" if most and size > most else None
+
+
+def no_file(info):
+    if stat.S_ISLNK(info.st_mode):
+        return "symlink"
+    return None if stat.S_ISREG(info.st_mode) else "not a regular file"
+
+
+def no_text(path):
+    """Why the file's bytes are no text (None: they are) and how many were read. A NUL anywhere says binary."""
+    cause, size, utf8 = None, 0, codecs.getincrementaldecoder("utf-8")()
+    with path.open("rb") as src:
+        while True:
+            chunk = src.read(CHUNK)
+            size += len(chunk)
+            if b"\0" in chunk:
+                return BINARY, size
+            if not cause:
+                try:
+                    utf8.decode(chunk, final=not chunk)
+                except UnicodeDecodeError:
+                    cause = "non-UTF-8"
+            if not chunk:
+                return cause, size
 
 
 def real_child(old, folder):
@@ -54,8 +98,8 @@ def working_folders(old, records, args):
     return named, working
 
 
-def skip(path, cause):
-    print(f"not carried: {json.dumps(str(path))} {cause}")
+def skip(path, cause, out=None):
+    print(f"not carried: {json.dumps(str(path))} {cause}", file=out)
 
 
 def count_branch(branch, working):
@@ -75,10 +119,13 @@ def count_branch(branch, working):
     return count
 
 
+def ungranted(folder, named):
+    return "working folder " + ("not given by --working" if folder in named else "not named on page")
+
+
 def omitted(old, folder, named, count):
-    reason = "not given by --working" if folder in named else "not named on page"
     unit = "file" if count == 1 else "files"
-    skip(folder.relative_to(old), f"working folder {reason}; {count} {unit}")
+    skip(folder.relative_to(old), f"{ungranted(folder, named)}; {count} {unit}")
 
 
 def local_files(old, named, working):
@@ -88,7 +135,6 @@ def local_files(old, named, working):
     while roots:
         folder = roots.pop()
         markdown_only = folder != old and folder not in working
-        other = 0
         for path in sorted(folder.iterdir()):
             rel = path.relative_to(old)
             info = path.lstat()
@@ -102,11 +148,9 @@ def local_files(old, named, working):
                 else:
                     omitted(old, path, named, count_branch(path, working))
             elif markdown_only and not path.name.endswith(".md"):
-                other += stat.S_ISREG(info.st_mode)
+                skip(rel, no_file(info) or f"not Markdown; {ungranted(folder, named)}")
             else:
                 yield path, rel, info
-        if other:
-            omitted(old, folder, named, other)
 
 
 def memory_files(old, roots):
@@ -121,36 +165,64 @@ def memory_files(old, roots):
         if folder.resolve(strict=True).is_relative_to(old.resolve(strict=True)):
             sys.exit(f"--memory must be outside the old seat: {folder}")
         for path in sorted(folder.iterdir()):
-            if path.name.endswith(".md"):
-                yield path, path, path.lstat()
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode):
+                skip(path, "subfolder of a memory folder")
+            elif path.name.endswith(".md"):
+                yield path, path, info
+            else:
+                skip(path, no_file(info) or "not Markdown")
 
 
-def exclusion(path, report, info):
-    if stat.S_ISLNK(info.st_mode):
-        return "symlink"
-    if not stat.S_ISREG(info.st_mode):
-        return "not a regular file"
+def exclusion(path, report, info, most):
+    cause = no_file(info)
+    if cause:
+        return cause
     if path.name.startswith("."):
         return "private boundary"
     if path.name == "MEMORY.md" and (report.is_absolute() or report.parent == Path("memory")):
         return "memory index"
-    if info.st_size > LIMIT:
-        return OVER
+    cause = over(info.st_size, most)
+    if cause:
+        return cause
     try:
         str(report).encode("utf-8")
     except UnicodeEncodeError:
         return "non-UTF-8 name"
-    with path.open("rb") as src:
-        data = src.read(LIMIT + 1)
-    if len(data) != info.st_size:
+    cause, size = no_text(path)
+    if cause != BINARY and size != info.st_size:
         sys.exit(f"file changed during inventory: {report}")
-    if b"\0" in data:
-        return "binary (NUL)"
-    try:
-        data.decode("utf-8")
-    except UnicodeDecodeError:
-        return "non-UTF-8"
-    return None
+    return cause
+
+
+def no_copy(path, rel, company, most):
+    """Why a file stays out of a rehearsal's copy (None: it goes in). A company's move replaces the bytes that are no UTF-8, so
+    what it reads goes in as it is: COMPANY_READS at the top, and all that the caller lists below it."""
+    info = path.lstat()
+    cause = no_file(info)
+    if not cause and company and rel.name.startswith("."):
+        cause = "private boundary"
+    cause = cause or over(info.st_size, most)
+    if cause or company and (len(rel.parts) > 1 or COMPANY_READS.fullmatch(rel.name)):
+        return cause
+    return no_text(path)[0]
+
+
+def copy(old, new, left, company):
+    """A rehearsal's copy: of the paths on standard input (below old, each ended by a NUL) those a move can carry go to new at
+    the same paths, whatever their size, and are listed on standard output, a line each. Each other one is named with its
+    cause, a line in the file left."""
+    most = ceiling()
+    with left.open("a", encoding="utf-8") as out:
+        for name in filter(None, sys.stdin.buffer.read().split(b"\0")):
+            rel = Path(os.fsdecode(name))
+            cause = no_copy(old / rel, rel, company, most)
+            if cause:
+                skip(rel, cause, out)
+                continue
+            (new / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old / rel, new / rel)
+            sys.stdout.buffer.write(name + b"\n")
 
 
 def note_rows(old, local, pages, outside):
@@ -186,15 +258,16 @@ def note_rows(old, local, pages, outside):
 def main(old, temp, args):
     split = args.index("--working")
     named, working = working_folders(old, temp / "page.working", args[split + 1:])
+    most = ceiling()
     local = set()
     outside = []
-    over = 0
+    too_big = 0
     inputs = chain(local_files(old, named, working), memory_files(old, args[:split]))
     for path, report, info in inputs:
-        cause = exclusion(path, report, info)
+        cause = exclusion(path, report, info, most)
         if cause:
             skip(report, cause)
-            over += cause == OVER
+            too_big += cause.startswith(OVER)
         elif report.is_absolute():
             outside.append(path)
         else:
@@ -205,7 +278,7 @@ def main(old, temp, args):
     copy = local.union(str(folder.relative_to(old)) for folder in working)
     for rel in list(copy):
         copy.update(str(p) for p in Path(rel).parents if p != Path("."))
-    outputs = {"copy": sorted(copy), "pages": pages, "top": top, "over": over,
+    outputs = {"copy": sorted(copy), "pages": pages, "top": top, "over": too_big,
                "files": note_rows(old, local, pages, outside)}
     for name, value in outputs.items():
         (temp / f"res.{name}").write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
@@ -213,6 +286,9 @@ def main(old, temp, args):
 
 if __name__ == "__main__":
     try:
-        main(Path(sys.argv[1]).absolute(), Path(sys.argv[2]), sys.argv[3:])
+        if sys.argv[1] == "--copy":
+            copy(*map(Path, sys.argv[2:5]), sys.argv[5:] == ["--company"])
+        else:
+            main(Path(sys.argv[1]).absolute(), Path(sys.argv[2]), sys.argv[3:])
     except OSError as error:
-        sys.exit(f"inventory failed: {error.strerror}")
+        sys.exit(f"inventory failed: {error}")
