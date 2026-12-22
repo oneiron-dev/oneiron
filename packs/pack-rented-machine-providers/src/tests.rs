@@ -751,7 +751,7 @@ fn listed_box(key: &Id) -> crate::rent_port::ReportedBox {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.1.0 45ba01016be717fd253880645178312cac3854267f8ffc0a3002f3dce56d50c6",
+        "0.2.0 eb00b7ed83364e41760f7519b0f3429f50ebd406b1c034586b46ebecdd4be8f6",
     );
 }
 
