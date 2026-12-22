@@ -270,9 +270,20 @@ private_names() {
 
 # With no rule there is no installed client. Read the policy directly through the host's door;
 # any change requires a new dispatch, with the new rule's own client and bindings.
+# A landing sent again at its host's start may be here before the door is (THE CUT AND THE START, at the top): while
+# nothing answers it asks again, for LAND_POLICY_WAIT_SECS in all (15 s by default, as the client's Door waits:
+# tools/lane/day_check.py). A call still open at that end is cut; it stays in this landing's process group, which its
+# host's stop ends whole. What the door does say is printed, its refusal too: that is an answer, not asked for again.
 policy() {
-  current=$(cd / && "$ONEIRON_PROGRAM" call setting.read --place "$LAND_PLACE" '"program.land.required"' 2> /dev/null) \
-    || say "held policy: unanswered: could not read program.land.required"
+  door_until=$(( $(date +%s) + ${LAND_POLICY_WAIT_SECS:-15} ))
+  while :; do
+    left=$(( door_until - $(date +%s) )); [ "$left" -gt 0 ] || left=1  # it is asked once at least; 0 is no bound to timeout
+    current=$(cd / && timeout --foreground "$left" "$ONEIRON_PROGRAM" call setting.read --place "$LAND_PLACE" \
+      '"program.land.required"' 2> /dev/null) && break
+    [ -z "$current" ] && [ "$(date +%s)" -lt "$door_until" ] \
+      || say "held policy: unanswered: could not read program.land.required"
+    sleep 0.2
+  done
   printf '%s' "$current" | python3 -I -B -c '
 import json, sys
 reply = json.load(sys.stdin)

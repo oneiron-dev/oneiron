@@ -5,6 +5,7 @@
 use pack_program::forms::{LandState, LandingSeen};
 use pack_program::{REQUIRED_UNMET, SCAN_HIT};
 use proofs_host::Machine;
+use proofs_host::between::Between;
 use proofs_host::program::{Home, Seat, read, said, script, wait_for};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
@@ -99,6 +100,11 @@ impl Lane {
     /// A machine with the walls' stand-ins and no other gitleaks or compiler, a builder's repository with its shared
     /// remote, and four seats. No list is declared yet.
     fn open() -> Lane {
+        Lane::with(&[])
+    }
+
+    /// The same, its host and the programs that host starts given these variables too.
+    fn with(more: &[(&str, &str)]) -> Lane {
         // The machine's tools stand in a folder of their own, before the home they are given to.
         let machine = Machine::new();
         let tools = machine.folder();
@@ -114,13 +120,15 @@ impl Lane {
         }
         let path = format!("{root}/bin:{root}/sys");
         let cargo = format!("{root}/bin/cargo");
+        let door = format!("{root}/door");
         let env = [
             ("PATH", path.as_str()),
             ("CARGO", &cargo),
+            ("ONEIRON_DOOR", &door),
             ("LAND_RESUME_SECS", "1"),
             ("GIT_ALLOW_PROTOCOL", "file"),
         ];
-        let home = Home::with_env(&["tasks", "program"], &env);
+        let home = Home::with_env(&["tasks", "program"], &[&env[..], more].concat());
         home.never_ask();
         let seat = |label: &str, powers: &[&str]| {
             let seat = home.seat(label);
@@ -142,8 +150,16 @@ impl Lane {
             count: Cell::new(0),
             home,
         };
+        lane.door(&lane.home.door);
         lane.stand_ins();
         lane
+    }
+
+    /// The programs the host starts find this door from now on: the Owner's, unless a test puts another in its place.
+    fn door(&self, at: &Path) {
+        let door = self.folder.folder().join("door");
+        let _ = fs::remove_file(&door);
+        symlink(at, door).unwrap();
     }
 
     fn stand_ins(&self) {
@@ -487,7 +503,14 @@ impl Lane {
     /// The steps the landing names as not met, whatever else moved the shared branch.
     #[track_caller]
     fn faults(&self, work: &Work) -> String {
-        let seen = self.land(work);
+        self.start(work);
+        self.unmet(work)
+    }
+
+    /// The same of the landing that is in flight.
+    #[track_caller]
+    fn unmet(&self, work: &Work) -> String {
+        let seen = self.ended(work);
         assert_eq!(
             (&seen.state, &seen.commit),
             (&LandState::HandedIn, &None),
@@ -928,6 +951,80 @@ fn rule_introduced_before_the_turn() {
     let seen = lane.ended(&work);
     assert!(seen.state == LandState::HandedIn && seen.why.unwrap().contains("policy: drifted"));
     lane.held(&work, "verifier: missing");
+}
+
+/// A landing in its scan where no list is declared, its host given these variables too.
+fn in_its_scan(env: &[(&str, &str)]) -> (Lane, Work) {
+    let lane = Lane::with(env);
+    lane.wall(SCAN, "scan");
+    let work = lane.work("early", "plain\n");
+    lane.during(&format!("touch '{}'; exec sleep 300\n", lane.path("held")));
+    lane.start(&work);
+    wait_for("the landing in its scan", || {
+        lane.at("held").exists().then_some(())
+    });
+    (lane, work)
+}
+
+/// The host stops and starts again, and the landing is sent again before its door is there: it has asked three times,
+/// heard no answer, and is still in flight.
+fn restart_before_the_door(lane: &mut Lane) {
+    lane.home.stop();
+    let early = Between::new(&lane.at("nowhere"), |_| None);
+    lane.door(&early.door);
+    lane.home.open();
+    wait_for("the landing at its door", || {
+        (early.asked().len() > 2).then_some(())
+    });
+}
+
+/// Sent again before the door is there, a landing waits for it, and lands once.
+#[test]
+fn restarted_with_no_rule_waits_for_the_door_and_lands() {
+    let (mut lane, work) = in_its_scan(&[]);
+    let stood = lane.shared();
+    restart_before_the_door(&mut lane);
+    lane.door(&lane.home.door);
+    let commit = json!(lane.ended(&work).commit);
+    let record = lane.landed(&work, &commit, &stood).scan.unwrap();
+    assert!(
+        record.contains("sent again after its host's stop"),
+        "{record}"
+    );
+}
+
+/// The wait forgives no change: a list declared before the door is there holds the landing by its own cause.
+#[test]
+fn restarted_with_no_rule_is_held_by_a_rule_declared_since() {
+    let (mut lane, work) = in_its_scan(&[]);
+    let stood = lane.shared();
+    restart_before_the_door(&mut lane);
+    lane.declare(&[("verifier", &[], &[])]);
+    lane.door(&lane.home.door);
+    named(&lane.unmet(&work), "policy: drifted");
+    assert_eq!(lane.shared(), stood);
+}
+
+/// The wait ends: no answer in all of it holds the landing, where no door is there and where one hears its call and
+/// never answers.
+#[test]
+fn restarted_with_no_rule_is_held_when_no_door_answers() {
+    let (mut lane, work) = in_its_scan(&[("LAND_POLICY_WAIT_SECS", "3")]);
+    let stood = lane.shared();
+    lane.home.stop();
+    lane.door(&lane.at("nowhere"));
+    lane.home.open();
+    named(&lane.unmet(&work), "policy: unanswered");
+    let mute = Between::new(&lane.home.door, |_| {
+        loop {
+            std::thread::park();
+        }
+    });
+    lane.door(&mute.door);
+    lane.start(&work);
+    named(&lane.unmet(&work), "policy: unanswered");
+    assert!(mute.asked().iter().any(|asked| asked["method"] == "call"));
+    assert_eq!(lane.shared(), stood);
 }
 
 /// A second request on the same subject that is rejected in the turn holds the landing the first one cleared.
