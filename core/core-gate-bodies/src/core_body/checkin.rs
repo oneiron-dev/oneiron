@@ -595,7 +595,7 @@ fn own_ask_seen(
     stamped_at: core_rows::scope::Moment,
 ) -> Result<OwnAskSeen, Refusal> {
     let at = ask.settlement.as_ref().map(|s| s.at).unwrap_or(stamped_at);
-    let ended = || OwnAskSeen::Ended {
+    let ended = |at| OwnAskSeen::Ended {
         word: ask.closed.clone().unwrap_or(Name::new("gate.ask_denied")),
         at,
     };
@@ -608,7 +608,7 @@ fn own_ask_seen(
             if ask.settlement.as_ref().is_some_and(|s| s.reply.is_go()) {
                 Ok(OwnAskSeen::Went { at })
             } else {
-                Ok(ended())
+                Ok(ended(at))
             }
         }
         core_checkin::AskState::GoneAhead
@@ -617,7 +617,7 @@ fn own_ask_seen(
         | core_checkin::AskState::Spent => Ok(OwnAskSeen::Went { at }),
         core_checkin::AskState::LetGo
         | core_checkin::AskState::Withdrawn
-        | core_checkin::AskState::Replaced => Ok(ended()),
+        | core_checkin::AskState::Replaced => Ok(ended(stamped_at)),
     }
 }
 

@@ -4,8 +4,10 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_checkin::{AskId, AskState, ProofKind, Reply, TABLE_ASK};
-use core_decls::grant::{Holder, powers, roles};
+use core_checkin::{
+    AskId, AskState, Here, ProofKind, Reply, SettledBy, Settlement, TABLE_ASK, WithdrawReason,
+};
+use core_decls::grant::{Holder, pack_holder, powers, roles};
 use core_gate::call::invitee::accept_on_own_proof;
 use core_gate::call::{HandedValue, read_held};
 use core_gate::commit::commit_at;
@@ -13,7 +15,7 @@ use core_gate::core_body::all as core_verbs;
 use core_gate::core_body::part_a::memory;
 use core_gate::core_body::part_b::checkin::{
     ANSWER, AnswerArgs, AskArgs, LET_GO, OPEN_ASKS, OWN_ASK_STATE, OWN_HELD_ACTS, OpenAskSeen,
-    OwnAskSeen, OwnHeldActSeen,
+    OwnAskSeen, OwnHeldActSeen, WITHDRAW, WithdrawArgs,
 };
 use core_gate::core_body::part_b::people::{InviteArgs, Invited};
 use core_gate::core_body::part_b::words;
@@ -25,7 +27,10 @@ use core_gate::{
 };
 use core_grant::fold::Give;
 use core_grant::{GrantKind, Reach};
-use core_pack_api::{ActContext, ActInput, PlaceFrom};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+    HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, Undo, VerbDecl, Version,
+};
 use core_people::{PersonId, PersonKind, Presented};
 use core_rows::memory::Source;
 use core_rows::scope::{Moment, Place, ScopeValue, level};
@@ -33,6 +38,7 @@ use core_rows::store::{Batch, Draft, Expected, Row, RowIndex, RowKey, View};
 use core_secret::{KeyHandle, Keystore};
 use serde::Serialize;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 const P: Purpose = Purpose::new("test.checkin_own_ask");
 const GATE_ASK_DENIED: Name = Name::new("gate.ask_denied");
@@ -787,4 +793,614 @@ fn checkin_own_ask() {
     );
     let ref_non_person = res_non_person.expect_err("non-person actor is refused");
     assert_eq!(ref_non_person.word, words::ACTOR_NOT_A_PERSON);
+}
+
+const COURIER_PACK: Name = Name::new("courier");
+const COURIER_RELAY: Name = Name::new("courier.relay");
+const COURIER_FINISH: Name = Name::new("courier.finish");
+const COURIER_KEY: Name = Name::new("courier.key");
+const COURIER_MARK: Name = Name::new("courier.mark");
+
+fn courier_decl() -> Declaration {
+    let mut d = Declaration::new(COURIER_PACK, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl {
+        name: COURIER_MARK,
+        guarded: false,
+    }];
+    d.verbs = vec![
+        VerbDecl::write(
+            COURIER_RELAY,
+            COURIER_KEY,
+            COURIER_KEY,
+            core_checkin::classes::REVERSIBLE_WORK,
+            Undo::OneWay,
+            &[COURIER_MARK],
+        ),
+        VerbDecl::write(
+            COURIER_FINISH,
+            COURIER_KEY,
+            COURIER_KEY,
+            core_checkin::classes::ERASE,
+            Undo::OneWay,
+            &[COURIER_MARK],
+        ),
+    ];
+    d
+}
+
+struct CourierBody;
+
+impl CompiledBody for CourierBody {
+    fn pin(&self) -> Pin {
+        courier_decl().pin()
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+
+    fn call(
+        &self,
+        verb: &Name,
+        _cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        calls: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let act_input: ActInput = postcard::from_bytes(input)
+            .map_err(|_| Refusal::new(Name::new("courier.bad_input"), "bad input"))?;
+        if *verb == COURIER_RELAY {
+            let key: RowKey = postcard::from_bytes(&act_input.args)
+                .map_err(|_| Refusal::new(Name::new("courier.bad_input"), "bad key"))?;
+            let _ = view
+                .get(&key)
+                .ok_or_else(|| Refusal::new(Name::new("courier.missing"), "record not visible"))?;
+            return match calls.call_verb(&COURIER_FINISH, input) {
+                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+                InnerCall::Done(output) => Ok(Answer {
+                    output,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+            };
+        }
+        Ok(Answer {
+            output: act_input.args,
+            ..Answer::default()
+        })
+    }
+}
+
+fn owner_call_raw(
+    gate: &mut Gate,
+    ms: u64,
+    name: &str,
+    verb: Name,
+    args: Vec<u8>,
+    place: Place,
+) -> CallAnswer {
+    let mut req = CallReq {
+        call: CallId::of(&[name.as_bytes(), &ms.to_le_bytes()]),
+        verb: verb.clone(),
+        input: frame(gate, &verb, args, place),
+        presented: Presented::OneMachine,
+        for_whom: None,
+        place,
+    };
+    req.presented = gate.present_signing_key(req.call, at(ms)).unwrap();
+    gate.call(req, at(ms))
+}
+
+fn open_courier_vault() -> (Gate, PersonId, Person) {
+    let decl = courier_decl();
+    let mut gate = Gate::open(OpenArgs {
+        store: StoreAt::InMemory,
+        keystore: Keystore::in_memory(),
+        compiled: vec![decl.clone()],
+        bodies: vec![Arc::new(CourierBody)],
+        ports: Ports::default(),
+        start: Start::OwnersKey,
+        first_person: "Owner".into(),
+        times: at(1_000),
+    })
+    .unwrap();
+    done(owner_call_raw(
+        &mut gate,
+        1_100,
+        "install courier",
+        core_pack::verbs::INSTALL,
+        decl.encode(),
+        vault_place(),
+    ));
+    let report = gate.tick(at(1_150), TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(gate.verbs.runs_here(&COURIER_PACK));
+
+    let owner = gate.folded.owners()[0];
+    let requester = member(&mut gate, 2_000, "Requester");
+    for (label, holder, role, verb_powers, ms) in [
+        (
+            "grant pack",
+            pack_holder(&COURIER_PACK),
+            None,
+            vec![powers::READ, COURIER_FINISH],
+            2_400,
+        ),
+        (
+            "grant requester pack",
+            Holder::person(requester.id),
+            Some(roles::MEMBER),
+            vec![COURIER_RELAY, COURIER_FINISH],
+            2_500,
+        ),
+    ] {
+        let give = Give {
+            holder,
+            role,
+            powers: verb_powers.into_iter().collect(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        done(owner_call(
+            &mut gate,
+            ms,
+            label,
+            Name::new("grant.give"),
+            &give,
+            vault_place(),
+        ));
+    }
+    (gate, owner, requester)
+}
+
+fn own_ask_state(person: &Person, gate: &mut Gate, ms: u64, ask: AskId) -> OwnAskSeen {
+    let out = done(person_call(
+        person,
+        gate,
+        ms,
+        &format!("own ask state {ms}"),
+        OWN_ASK_STATE,
+        &ask,
+        home(),
+    ));
+    postcard::from_bytes(&out).unwrap()
+}
+
+fn open_held_courier(
+    person: &Person,
+    gate: &mut Gate,
+    ms: u64,
+    text: &str,
+) -> (RowKey, HeldId, AskId) {
+    let put_out = done(person_call(
+        person,
+        gate,
+        ms,
+        &format!("put {text}"),
+        memory::PUT_RECORD,
+        &record(text, ms),
+        home(),
+    ));
+    let key: RowKey = postcard::from_bytes(&put_out).unwrap();
+    let held_id = held(person_call(
+        person,
+        gate,
+        ms + 100,
+        &format!("relay {text}"),
+        COURIER_RELAY,
+        &key,
+        home(),
+    ));
+    let listed_out = done(person_call(
+        person,
+        gate,
+        ms + 150,
+        &format!("own held {text}"),
+        OWN_HELD_ACTS,
+        &(),
+        vault_place(),
+    ));
+    let listed: Vec<OwnHeldActSeen> = postcard::from_bytes(&listed_out).unwrap();
+    let ask = listed
+        .into_iter()
+        .rev()
+        .find(|h| h.verb == COURIER_FINISH)
+        .expect("newly opened held courier ask")
+        .ask;
+    let (ask_row, _) = core_checkin::read_ask(&gate.store.snapshot(), ask).unwrap();
+    let inner_held = HeldId(ask_row.act.held_act);
+    assert!(
+        read_held(&gate.store.snapshot(), &inner_held).is_some(),
+        "inner held act exists (outer returned {held_id:?})"
+    );
+    (key, inner_held, ask)
+}
+
+#[test]
+fn ended_ask_time_and_dropped_word() {
+    let (mut gate, owner, requester) = open_courier_vault();
+
+    // 1. Go granted at T1 (not yet bound), withdrawn at T2: checkin.own_ask_state reports
+    //    OwnAskSeen::Ended { word, at: T2 } (not T1), while denied and Went asks keep settlement.at.
+    let (_key_wd, held_wd, ask_wd) = open_held_erase(&requester, &mut gate, 4_000, "go-then-wd");
+    let t1 = 5_000;
+    let t2 = 6_000;
+    assert_ne!(t1, t2);
+    owner_answers(&mut gate, t1, ask_wd, Reply::ApproveOnce);
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 5_100, ask_wd),
+        OwnAskSeen::Went { at: Moment(t1) }
+    );
+    done(owner_call(
+        &mut gate,
+        t2,
+        "withdraw unbound go",
+        WITHDRAW,
+        &WithdrawArgs {
+            ask: ask_wd,
+            why: WithdrawReason::RunCancelled,
+        },
+        home(),
+    ));
+    let (wd_row, wd_stored) = core_checkin::read_ask(&gate.store.snapshot(), ask_wd).unwrap();
+    assert_eq!(wd_row.state, AskState::Withdrawn);
+    assert_eq!(
+        wd_row.closed,
+        Some(core_checkin::words::WITHDRAWN_RUN_CANCELLED)
+    );
+    assert_eq!(
+        wd_row.settlement.as_ref().map(|s| s.at),
+        Some(Moment(t1)),
+        "prior settlement moment remains T1"
+    );
+    assert_eq!(wd_stored.stamp.when, Moment(t2));
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 6_100, ask_wd),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::WITHDRAWN_RUN_CANCELLED,
+            at: Moment(t2),
+        }
+    );
+    drain_ticks(&mut gate, 6_200, &held_wd);
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 6_300, ask_wd),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::WITHDRAWN_RUN_CANCELLED,
+            at: Moment(t2),
+        }
+    );
+
+    // Denied ask keeps the denial's moment; Went ask keeps the go's moment after spending.
+    let (_key_deny, held_deny, ask_deny) = open_held_erase(&requester, &mut gate, 7_000, "deny-at");
+    let t_deny = 8_000;
+    owner_answers(&mut gate, t_deny, ask_deny, Reply::Deny);
+    drain_ticks(&mut gate, 8_200, &held_deny);
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 8_300, ask_deny),
+        OwnAskSeen::Ended {
+            word: GATE_ASK_DENIED,
+            at: Moment(t_deny),
+        }
+    );
+
+    let (_key_went, held_went, ask_went) = open_held_erase(&requester, &mut gate, 9_000, "went-at");
+    let t_went = 10_000;
+    owner_answers(&mut gate, t_went, ask_went, Reply::ApproveOnce);
+    drain_ticks(&mut gate, 10_500, &held_went);
+    let (went_row, went_stored) = core_checkin::read_ask(&gate.store.snapshot(), ask_went).unwrap();
+    assert_eq!(went_row.state, AskState::Spent);
+    assert_ne!(went_stored.stamp.when, Moment(t_went));
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 10_600, ask_went),
+        OwnAskSeen::Went { at: Moment(t_went) }
+    );
+
+    // LetGo and Replaced also report stamped_at rather than any earlier settlement moment.
+    let (_key_rep, _held_rep, ask_rep) = open_held_erase(&requester, &mut gate, 11_000, "rep-at");
+    let t_prior = 11_400;
+    let t_rep = 11_800;
+    rewrite_ask_row(
+        &mut gate,
+        owner,
+        t_rep,
+        "mark replaced with earlier settlement",
+        ask_rep,
+        |row| {
+            row.settlement = Some(Settlement {
+                reply: Reply::ApproveOnce,
+                by: vec![owner],
+                proof: Some(ProofKind::HolderKey),
+                how: SettledBy::Answer,
+                effect: row.act.effect,
+                at: Moment(t_prior),
+            });
+            row.state = AskState::Replaced;
+            row.closed = Some(core_checkin::words::REPLACED);
+        },
+    );
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 11_900, ask_rep),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::REPLACED,
+            at: Moment(t_rep),
+        }
+    );
+
+    let (_key_lg, _held_lg, ask_lg) = open_held_erase(&requester, &mut gate, 12_000, "letgo-at");
+    let t_lg = 12_800;
+    rewrite_ask_row(
+        &mut gate,
+        owner,
+        t_lg,
+        "mark let_go with earlier settlement",
+        ask_lg,
+        |row| {
+            row.settlement = Some(Settlement {
+                reply: Reply::ApproveOnce,
+                by: vec![owner],
+                proof: Some(ProofKind::HolderKey),
+                how: SettledBy::Answer,
+                effect: row.act.effect,
+                at: Moment(12_400),
+            });
+            row.state = AskState::LetGo;
+            row.closed = Some(core_checkin::words::LET_GO);
+        },
+    );
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 12_900, ask_lg),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::LET_GO,
+            at: Moment(t_lg),
+        }
+    );
+
+    // 2. Held act dropped while its ask waits and its pack runs here: closes with
+    //    checkin.withdrawn.held_act_dropped and reports that word at the drop's moment.
+    assert!(gate.verbs.runs_here(&COURIER_PACK));
+    let (key_on, held_on, ask_on) = open_held_courier(&requester, &mut gate, 20_000, "pack-on");
+    assert_eq!(
+        core_checkin::read_ask(&gate.store.snapshot(), ask_on)
+            .unwrap()
+            .0
+            .state,
+        AskState::Open
+    );
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 20_200, ask_on),
+        OwnAskSeen::Waits
+    );
+    done(owner_call(
+        &mut gate,
+        20_500,
+        "redact pack-on",
+        memory::REDACT,
+        &memory::Redaction {
+            key: key_on,
+            text: "redacted".into(),
+        },
+        home(),
+    ));
+    let t_drop_on = 21_000;
+    let report_on = gate.tick(at(t_drop_on), TickBudget::default());
+    assert!(report_on.refused.is_empty(), "{:?}", report_on.refused);
+    assert!(read_held(&gate.store.snapshot(), &held_on).is_none());
+    let (on_row, on_stored) = core_checkin::read_ask(&gate.store.snapshot(), ask_on).unwrap();
+    assert_eq!(on_row.state, AskState::Withdrawn);
+    assert_eq!(
+        on_row.closed,
+        Some(core_checkin::words::WITHDRAWN_HELD_ACT_DROPPED)
+    );
+    assert_eq!(on_stored.stamp.when, Moment(t_drop_on));
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 21_100, ask_on),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::WITHDRAWN_HELD_ACT_DROPPED,
+            at: Moment(t_drop_on),
+        }
+    );
+
+    // Same drop while holding an unbound go granted at T1 != T_drop: ends with held_act_dropped at T_drop.
+    let (key_go_drop, held_go_drop, ask_go_drop) =
+        open_held_courier(&requester, &mut gate, 22_000, "pack-on-unbound-go");
+    let t_go_unbound = 22_500;
+    owner_answers(&mut gate, t_go_unbound, ask_go_drop, Reply::ApproveOnce);
+    done(owner_call(
+        &mut gate,
+        22_700,
+        "redact unbound go",
+        memory::REDACT,
+        &memory::Redaction {
+            key: key_go_drop,
+            text: "redacted".into(),
+        },
+        home(),
+    ));
+    let t_drop_go = 23_000;
+    let report_go = gate.tick(at(t_drop_go), TickBudget::default());
+    assert!(
+        report_go
+            .refused
+            .iter()
+            .all(|r| r.word == Name::new("gate.envelope_changed")),
+        "only outer waiting acts ending after inner drop may refuse: {:?}",
+        report_go.refused
+    );
+    assert!(read_held(&gate.store.snapshot(), &held_go_drop).is_none());
+    let (go_drop_row, _) = core_checkin::read_ask(&gate.store.snapshot(), ask_go_drop).unwrap();
+    assert_eq!(go_drop_row.state, AskState::Withdrawn);
+    assert_eq!(
+        go_drop_row.closed,
+        Some(core_checkin::words::WITHDRAWN_HELD_ACT_DROPPED)
+    );
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 23_100, ask_go_drop),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::WITHDRAWN_HELD_ACT_DROPPED,
+            at: Moment(t_drop_go),
+        }
+    );
+
+    // 3. Same held act dropped when its pack is switched off: closes with
+    //    checkin.withdrawn.pack_off and reports checkin.withdrawn.pack_off.
+    let (key_off, held_off, ask_off) = open_held_courier(&requester, &mut gate, 30_000, "pack-off");
+    done(owner_call(
+        &mut gate,
+        30_200,
+        "switch off courier",
+        core_pack::verbs::SWITCH_OFF,
+        &COURIER_PACK,
+        vault_place(),
+    ));
+    let report_sw = gate.tick(at(30_300), TickBudget::default());
+    assert!(report_sw.refused.is_empty(), "{:?}", report_sw.refused);
+    assert!(!gate.verbs.runs_here(&COURIER_PACK));
+    assert_eq!(
+        core_checkin::read_ask(&gate.store.snapshot(), ask_off)
+            .unwrap()
+            .0
+            .state,
+        AskState::Open
+    );
+    done(owner_call(
+        &mut gate,
+        30_500,
+        "redact pack-off",
+        memory::REDACT,
+        &memory::Redaction {
+            key: key_off,
+            text: "redacted".into(),
+        },
+        home(),
+    ));
+    let t_drop_off = 31_000;
+    let report_off = gate.tick(at(t_drop_off), TickBudget::default());
+    assert!(report_off.refused.is_empty(), "{:?}", report_off.refused);
+    assert!(read_held(&gate.store.snapshot(), &held_off).is_none());
+    let (off_row, off_stored) = core_checkin::read_ask(&gate.store.snapshot(), ask_off).unwrap();
+    assert_eq!(off_row.state, AskState::Withdrawn);
+    assert_eq!(
+        off_row.closed,
+        Some(core_checkin::words::WITHDRAWN_PACK_OFF)
+    );
+    assert_eq!(off_stored.stamp.when, Moment(t_drop_off));
+    assert_eq!(
+        own_ask_state(&requester, &mut gate, 31_100, ask_off),
+        OwnAskSeen::Ended {
+            word: core_checkin::words::WITHDRAWN_PACK_OFF,
+            at: Moment(t_drop_off),
+        }
+    );
+
+    // 4. A go already bound is still not withdrawn: refused with GO_BOUND and stays Went at go's moment.
+    let (mut gate4, owner4, requester4) = open_courier_vault();
+    let (key_bound, held_bound, ask_bound) =
+        open_held_courier(&requester4, &mut gate4, 40_000, "bound-go");
+    let t_go_bound = 41_000;
+    owner_answers(&mut gate4, t_go_bound, ask_bound, Reply::ApproveOnce);
+    let (bound_pre, _) = core_checkin::read_ask(&gate4.store.snapshot(), ask_bound).unwrap();
+    let t_bind = 41_200;
+    let bind_batch = core_checkin::bind(
+        &gate4.store.snapshot(),
+        ask_bound,
+        held_bound.0,
+        bound_pre.act.effect,
+        &Here {
+            machine: gate4.machine,
+            copy: gate4.copy.storage,
+            now: Moment(t_bind),
+        },
+    )
+    .expect("bind approved ask");
+    commit_at(
+        &mut gate4,
+        CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"bind go for test"]),
+                verb: Name::new("test.bind_go"),
+                actor: Holder::person(owner4),
+                for_whom: Holder::person(owner4),
+                origin: Origin::Host,
+                place: bound_pre.act.place,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch: bind_batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        },
+        at(t_bind),
+    )
+    .expect("commit bind");
+    assert_eq!(
+        core_checkin::read_ask(&gate4.store.snapshot(), ask_bound)
+            .unwrap()
+            .0
+            .state,
+        AskState::Bound
+    );
+    assert_eq!(
+        own_ask_state(&requester4, &mut gate4, 41_300, ask_bound),
+        OwnAskSeen::Went {
+            at: Moment(t_go_bound)
+        }
+    );
+
+    let wd_bound_refusal = refused(owner_call(
+        &mut gate4,
+        41_400,
+        "withdraw bound go",
+        WITHDRAW,
+        &WithdrawArgs {
+            ask: ask_bound,
+            why: WithdrawReason::RunCancelled,
+        },
+        home(),
+    ));
+    assert_eq!(wd_bound_refusal.word, core_checkin::words::GO_BOUND);
+
+    done(owner_call(
+        &mut gate4,
+        41_500,
+        "redact bound go",
+        memory::REDACT,
+        &memory::Redaction {
+            key: key_bound,
+            text: "redacted".into(),
+        },
+        home(),
+    ));
+    let report_bound = gate4.tick(at(42_000), TickBudget::default());
+    assert!(
+        report_bound
+            .refused
+            .iter()
+            .any(|r| r.word == core_checkin::words::GO_BOUND),
+        "dropping a bound go must refuse with GO_BOUND: {:?}",
+        report_bound.refused
+    );
+    assert!(read_held(&gate4.store.snapshot(), &held_bound).is_some());
+    let (after_bound, _) = core_checkin::read_ask(&gate4.store.snapshot(), ask_bound).unwrap();
+    assert_eq!(after_bound.state, AskState::Bound);
+    assert_eq!(after_bound.closed, None);
+    assert_eq!(
+        own_ask_state(&requester4, &mut gate4, 42_100, ask_bound),
+        OwnAskSeen::Went {
+            at: Moment(t_go_bound)
+        }
+    );
 }

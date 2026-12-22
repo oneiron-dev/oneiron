@@ -1392,7 +1392,6 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
 /// The rows that close the ask of a dropped act. An ask that already ended without a go (denied,
 /// let go, withdrawn, replaced) needs nothing; one that still waits, or holds a go not yet bound,
 /// is withdrawn (CK-12); a go already bound or spent is not (Check-in's word).
-// TRIAL[gate-g6-12]: Check-in has no reason "the held act was dropped"; built: "its pack is switched off" when the act's pack no longer runs here, else "the asker's run was cancelled".
 pub(super) fn close_ask(read: &ReadState, row: &HeldAct, here: &Here) -> Result<Batch, Refusal> {
     let Ok((ask, _)) = core_checkin::read_ask(&read.snapshot, row.ask) else {
         return Ok(Batch::new());
@@ -1403,9 +1402,13 @@ pub(super) fn close_ask(read: &ReadState, row: &HeldAct, here: &Here) -> Result<
         return Ok(Batch::new());
     }
     let owner = read.verbs.get(&row.verb).map(|v| v.owner.clone());
-    let why = match owner {
-        Some(pack) if read.verbs.runs_here(&pack) => WithdrawReason::RunCancelled,
-        _ => WithdrawReason::PackOff,
-    };
-    core_checkin::withdraw(&read.snapshot, row.ask, why, here)
+    match owner {
+        Some(pack) if read.verbs.runs_here(&pack) => core_checkin::withdraw_by_gate(
+            &read.snapshot,
+            row.ask,
+            core_checkin::GateWithdrawReason::HeldActDropped,
+            here,
+        ),
+        _ => core_checkin::withdraw(&read.snapshot, row.ask, WithdrawReason::PackOff, here),
+    }
 }
