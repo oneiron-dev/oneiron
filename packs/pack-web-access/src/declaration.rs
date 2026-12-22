@@ -8,7 +8,10 @@ use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, MoneyOut, PayerLine, PortDecl, PortOperation,
+    Quote, Reach, RolePreset, Undo, VerbDecl, Version, Words,
+};
 
 pub const VERSION: Version = Version::new(0, 4, 0);
 
@@ -46,14 +49,22 @@ pub fn declaration() -> Declaration {
 /// `Pay` ([`requests`]), so the Gate sends it once for its act, answers it in the call and hands the act run again
 /// the first answer (need WEB-N2): the provider charges each request.
 fn exit_port() -> PortDecl {
-    let page = PortOperation::new(ports::EXIT_PAGE, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    let mut page = PortOperation::new(
+        ports::EXIT_PAGE,
+        Reach::ReadOutside,
+        form::REQUEST_FRAME,
+        form::FAR_ANSWER,
+    );
+    page.safe_to_repeat = true;
     let search = PortOperation::new(
         ports::EXIT_SEARCH,
         Reach::ReadOutside,
         form::REQUEST_FRAME,
         form::FAR_ANSWER,
     );
-    PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER).with(page).with(search)
+    PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER)
+        .with(page)
+        .with(search)
 }
 
 /// The port a renderer of another pack fills; it answers inside the vault.
@@ -79,11 +90,24 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // one exception is the Gate's own: an act that made a paid read keeps its answer, since a repeat must not pay.
     let look = |name: Name, input: Name, output: Name, effect: Name| VerbDecl { losses: leaves.clone(), answer_not_kept: true, ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[effect]) };
     let fetch = look(verbs::FETCH, form::FETCH_ARGS, form::PAGE, EFFECT_PAGE_REQUEST).calling(ports::EXIT, ports::EXIT_PAGE).calling(ports::RENDER, ports::RENDER_RENDER);
-    // A search quotes no money, though one at Tavily or Exa costs some. A quote asks for a hold on the line of the
-    // act's place and refuses the act where no line stands, and it would ask one for a filler's search too, which
-    // costs nothing here (the lead's ruling). A paid search no line covers is sent and recorded: its receipt states
-    // the cost, and the provider's own plan stops it at its credits. A hold only where a line stands is WEB-N7.
-    let search = look(verbs::SEARCH, form::SEARCH_ARGS, form::HITS, EFFECT_SEARCH_REQUEST).calling(ports::EXIT, ports::EXIT_SEARCH).calling(ports::SOURCE, ports::SOURCE_QUERY);
+    // A paid search holds `web.price` on the place's line when a matching signed spend limit stands (`OfPlaceIfPresent`,
+    // WEB-N7), drawing/settling and refusing when exhausted, while places with no matching line still proceed uncovered.
+    let mut search = look(
+        verbs::SEARCH,
+        form::SEARCH_ARGS,
+        form::HITS,
+        EFFECT_SEARCH_REQUEST,
+    )
+    .calling(ports::EXIT, ports::EXIT_SEARCH)
+    .calling(ports::SOURCE, ports::SOURCE_QUERY);
+    search.losses.push(Loss::MoneyLeaving);
+    search.money = Some(MoneyOut {
+        quote: Quote::Setting {
+            key: keys::PRICE,
+            unit: crate::UNIT_MICRO_USD,
+        },
+        payer: PayerLine::OfPlaceIfPresent,
+    });
     // A keep and a walk land pages. A landed page is taken back by Memory's archive or erase, which a pack cannot
     // name as an undo (as mail's landed message): the undo is not stated.
     let land = |name: Name, input: Name, output: Name| {

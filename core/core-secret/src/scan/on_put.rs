@@ -111,6 +111,166 @@ pub fn refused_for_pattern(pattern: &Name, put: &str) -> Refusal {
     refused_by_setting(CONTENT_HOLDS_A_SECRET, KEY_SCAN_ALLOWS_PATTERN, &why)
 }
 
+/// Maps `slice` into a `String` of the exact same byte length, replacing every invalid UTF-8 byte
+/// with NUL (`\0`) so every valid UTF-8 byte stays at its original byte offset.
+fn same_len_utf8(slice: &[u8]) -> String {
+    let mut out = String::with_capacity(slice.len());
+    for chunk in slice.utf8_chunks() {
+        out.push_str(chunk.valid());
+        for _ in chunk.invalid() {
+            out.push('\0');
+        }
+    }
+    debug_assert_eq!(out.len(), slice.len());
+    out
+}
+
+/// Every span in `content` matching a pattern other than `allowed`, as `(start, end, is_phrase)` in
+/// exact byte offsets of `content`.
+fn matched_spans_in_bytes(content: &[u8], allowed: Option<&Name>) -> Vec<(usize, usize, bool)> {
+    let mut out = Vec::new();
+    if allowed != Some(&RECOVERY_PHRASE) {
+        out.extend(
+            phrase_spans(content.iter().copied())
+                .into_iter()
+                .map(|(s, e)| (s, e, true)),
+        );
+    }
+    let mut start = 0;
+    loop {
+        let end = content.len().min(start + SCAN_WINDOW_BYTES);
+        let mapped = same_len_utf8(&content[start..end]);
+        for found in spans(&mapped, end < content.len()) {
+            if Some(&found.pattern) != allowed {
+                out.push((start + found.start, start + found.end, false));
+            }
+        }
+        if end == content.len() {
+            break;
+        }
+        start += SCAN_WINDOW_BYTES - SCAN_WINDOW_OVERLAP_BYTES;
+    }
+    out
+}
+
+/// Scrubs every span of `bytes` matching a pattern of [`PATTERNS`] other than `allowed` into
+/// `[redacted]` (or `*` per ASCII letter for recovery phrases), preserving JSON quotes, escapes,
+/// and structural punctuation so JSON/text responses remain valid and decodable while holding no
+/// raw matched bytes. Pure.
+pub fn scrub_text_preserving_json(bytes: &[u8], allowed: Option<&Name>) -> Vec<u8> {
+    if first_pattern_in(bytes, allowed).is_none() {
+        return bytes.to_vec();
+    }
+    let mut cur = bytes.to_vec();
+    for _ in 0..8 {
+        if first_pattern_in(&cur, allowed).is_none() {
+            break;
+        }
+        let found = matched_spans_in_bytes(&cur, allowed);
+        if found.is_empty() {
+            break;
+        }
+        let mut mask = vec![0u8; cur.len()];
+        for (s, e, is_phrase) in found {
+            let e = e.min(cur.len());
+            if is_phrase {
+                for i in s..e {
+                    if cur[i].is_ascii_alphabetic() {
+                        mask[i] = 2;
+                    }
+                }
+            } else {
+                let mut i = s;
+                while i < e {
+                    if cur[i] == b'\\' && i + 1 < e && cur[i + 1].is_ascii() {
+                        i += 2;
+                        continue;
+                    }
+                    if matches!(
+                        cur[i],
+                        b'"' | b'{' | b'}' | b'[' | b']' | b',' | b':' | b'\n' | b'\r'
+                    ) {
+                        i += 1;
+                        continue;
+                    }
+                    mask[i] = 1;
+                    i += 1;
+                }
+            }
+        }
+        let mut next = Vec::with_capacity(cur.len());
+        let mut i = 0;
+        while i < cur.len() {
+            match mask[i] {
+                0 => {
+                    next.push(cur[i]);
+                    i += 1;
+                }
+                2 => {
+                    next.push(b'*');
+                    i += 1;
+                }
+                _ => {
+                    while i < cur.len() && mask[i] == 1 {
+                        i += 1;
+                    }
+                    next.extend_from_slice(crate::broker::STRIPPED);
+                }
+            }
+        }
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+/// Scrubs matched secret patterns inside `bytes` in place, preserving exact byte length and
+/// leaving non-printable framing bytes (`< 0x20`) and invalid UTF-8 bytes untouched so binary
+/// encodings such as `postcard` stay valid. Returns `true` when `first_pattern_in_stored` is now
+/// `None`.
+pub fn scrub_stored_in_place(bytes: &mut [u8], allowed: Option<&Name>) -> bool {
+    if first_pattern_in_stored(bytes, allowed).is_none() {
+        return true;
+    }
+    for _ in 0..8 {
+        if first_pattern_in_stored(bytes, allowed).is_none() {
+            return true;
+        }
+        let found = matched_spans_in_bytes(bytes, allowed);
+        if found.is_empty() {
+            break;
+        }
+        let mut valid_utf8 = vec![false; bytes.len()];
+        let mut at = 0;
+        for chunk in bytes.utf8_chunks() {
+            let vlen = chunk.valid().len();
+            valid_utf8[at..at + vlen].fill(true);
+            at += vlen + chunk.invalid().len();
+        }
+        let mut changed = false;
+        for (s, e, is_phrase) in found {
+            let e = e.min(bytes.len());
+            for i in s..e {
+                let scrub = if is_phrase {
+                    bytes[i].is_ascii_alphabetic()
+                } else {
+                    valid_utf8[i] && (0x21..=0x7e).contains(&bytes[i])
+                };
+                if scrub && bytes[i] != b'*' {
+                    bytes[i] = b'*';
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    first_pattern_in_stored(bytes, allowed).is_none()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +386,48 @@ mod tests {
         assert_eq!(first_pattern_in_stored(&positional, None), Some(RECOVERY_PHRASE));
         let clean = postcard::to_allocvec(&("abandon abandon is prose", 0u8, "a plain line")).expect("a row encodes");
         assert_eq!(first_pattern_in_stored(&clean, None), None);
+    }
+
+    #[test]
+    fn scrub_text_preserving_json_redacts_patterns_without_breaking_json_or_leaking_raw_bytes() {
+        let aws = aws_shaped();
+        let gh = github_shaped();
+        let phrase = phrase_of(&[0; 16]);
+        let json = format!(
+            r#"{{"results":[{{"title":"Docs","content":"aws={aws} gh={gh} seed={phrase}","api_key":"OtherVal8888"}}],"usage":{{"credits":2}}}}"#
+        );
+        let scrubbed = scrub_text_preserving_json(json.as_bytes(), None);
+        let text = String::from_utf8(scrubbed.clone()).expect("valid utf8");
+        assert_eq!(first_pattern_in(&scrubbed, None), None, "no pattern remains: {text}");
+        assert!(!text.contains(&aws) && !text.contains(&gh) && !text.contains("OtherVal8888"));
+        assert!(text.contains("[redacted]") && text.contains(r#""usage":{"credits":2}"#));
+        assert!(text.contains(r#""api_key":"[redacted]""#), "json structure preserved: {text}");
+        let multiline = "header\napi_key=\"SecretVal9999\"\nfooter";
+        let scrubbed_multi = scrub_text_preserving_json(multiline.as_bytes(), None);
+        let multi_text = String::from_utf8(scrubbed_multi.clone()).expect("utf8");
+        assert_eq!(first_pattern_in(&scrubbed_multi, None), None, "{multi_text}");
+        assert!(!multi_text.contains("SecretVal9999"), "{multi_text}");
+    }
+
+    #[test]
+    fn scrub_stored_in_place_preserves_postcard_framing_and_clears_patterns() {
+        let aws = aws_shaped();
+        let pem = framed("RSA", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ==", true);
+        let phrase = phrase_of(&[0; 16]);
+        let original = (
+            format!("hit with {aws} and {pem}"),
+            format!("phrase {phrase}"),
+            42u64,
+        );
+        let mut encoded = postcard::to_allocvec(&original).expect("encodes");
+        let len_before = encoded.len();
+        assert!(scrub_stored_in_place(&mut encoded, None));
+        assert_eq!(encoded.len(), len_before, "exact byte length preserved");
+        assert_eq!(first_pattern_in_stored(&encoded, None), None);
+        let decoded: (String, String, u64) =
+            postcard::from_bytes(&encoded).expect("postcard stays decodable");
+        assert_eq!(decoded.2, 42);
+        assert!(!decoded.0.contains(&aws) && !decoded.0.contains("BEGIN RSA"));
+        assert!(!decoded.1.contains(&phrase));
     }
 }

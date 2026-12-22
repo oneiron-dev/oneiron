@@ -956,6 +956,7 @@ pub enum Amount {
 pub enum LineRead {
     Line(Id),
     OfPlace,
+    OfPlaceIfPresent,
 }
 
 /// Reads the frame of an input as the verb's declaration says. A frame that does not carry what
@@ -1029,6 +1030,12 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
                 (PayerLine::OfPlace, Some(_)) => {
                     return bad(
                         "it names a payer's line, and the verb pays from the line of its place",
+                    );
+                }
+                (PayerLine::OfPlaceIfPresent, None) => LineRead::OfPlaceIfPresent,
+                (PayerLine::OfPlaceIfPresent, Some(_)) => {
+                    return bad(
+                        "it names a payer's line, and the verb pays from the line of its place when one stands",
                     );
                 }
             };

@@ -437,6 +437,7 @@ fn intent(verb: &Name, request: &[u8], hold: Option<HoldId>) -> IntentRow {
         called_by: None,
         read: Vec::new(),
         until: None,
+        paid_charge: None,
     }
 }
 

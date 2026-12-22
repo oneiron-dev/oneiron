@@ -128,6 +128,9 @@ pub(crate) struct PortFacts<'g> {
     pub cover: Option<super::held::Cover>,
     /// The act's own hold on a line, committed before its body runs: a paid read of the body goes on it (need WEB-N2).
     pub hold: Option<core_line::HoldId>,
+    /// Pricing Setting snapshot in force when the body runs, persisted on a paid read so crash/retry
+    /// recovery prices the original purchase identically even if Settings change before retry.
+    pub pricing: Option<(Name, core_decls::setting::Value)>,
 }
 
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
@@ -2836,6 +2839,8 @@ impl GateCalls<'_> {
             carried: carried.as_ref(),
             hold: self.header.hold,
             read: &read,
+            act_request: Some(self.outer_request),
+            pricing: self.header.pricing.as_ref(),
         };
         let read = crate::effect::read_outside_of_act(
             &mut gate,
@@ -2848,6 +2853,12 @@ impl GateCalls<'_> {
             self.times,
         )?;
         self.paid_read.set(self.paid_read.get() || read.paid);
-        Ok(PortAnswer::Answered(read.answer))
+        let answer = if read.paid {
+            let allowed = crate::call::pattern_scan_allows(&gate.read_state(self.times));
+            crate::effect::scrub_paid_read_answer(read.answer, allowed.as_ref())
+        } else {
+            read.answer
+        };
+        Ok(PortAnswer::Answered(answer))
     }
 }

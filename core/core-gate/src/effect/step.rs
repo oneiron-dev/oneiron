@@ -913,7 +913,11 @@ pub(super) fn record(
             .filter_map(|o| o.outcome.clone().map(|out| (o.key.number, out)))
             .collect();
         if let Some(hold) = &row.hold {
-            match hold_move(gate, &view, &row.key.call, hold, &outcomes) {
+            let paid_charge = act
+                .iter()
+                .map(|o| if o.key == row.key { &row } else { o })
+                .find_map(|o| o.paid_charge);
+            match hold_move(gate, &view, &row.key.call, hold, &outcomes, paid_charge) {
                 // Line settled the hold or gave it back: the hold is over, so every try that
                 // carries it leaves Run's index of tries done with a hold in this same commit
                 // (Run's `settled_in`: the entry this batch's close would write is not written).
@@ -954,18 +958,28 @@ pub(super) fn record(
 /// (LN-5); all failed give it back (LN-3: once). A paid read the act made went on the same hold (need WEB-N2): it is
 /// a request sent, unless the far side said that it did not happen.
 // CHOICE[C43]: only the line's issuer writes the hold; on another machine the move is refused here and the issuer makes it when the intent arrives.
-pub(super) fn hold_move(gate: &Gate, view: &dyn View, call: &CallId, hold: &HoldId, outcomes: &[(u16, IntentOutcome)]) -> Result<Batch, Refusal> {
+pub(super) fn hold_move(
+    gate: &Gate,
+    view: &dyn View,
+    call: &CallId,
+    hold: &HoldId,
+    outcomes: &[(u16, IntentOutcome)],
+    paid_charge: Option<u64>,
+) -> Result<Batch, Refusal> {
     if crate::meter::metered_hold(view, hold) {
         return Ok(Batch::new());
     }
     let here = this_machine(gate);
-    if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::Sent { .. })) || super::may_have_paid(view, call) {
+    if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::Sent { .. })) {
         return core_line::settle(view, &here, hold, None);
     }
     if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::NotConfirmed)) {
         // TRIAL[gate-g7-18]: the owner's "leave it" closes the send, not the money: Line's write-off needs the pack's bound, which no declaration carries, so the hold stays held.
         core_line::on_unknown_outcome(view, hold)?;
         return Ok(Batch::new());
+    }
+    if super::may_have_paid(view, call) {
+        return core_line::settle(view, &here, hold, paid_charge);
     }
     let before = outcomes.iter().all(|(_, o)| matches!(o, IntentOutcome::Failed { before_send: true, .. }));
     let why = if before { NotHappened::RefusedBeforeSent } else { NotHappened::SurelyNotSent };

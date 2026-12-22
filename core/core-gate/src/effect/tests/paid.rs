@@ -2,6 +2,7 @@
 //! with no hold on a line, and what the act's row keeps. The act around it is `tests/paid_read.rs` of this crate.
 
 use super::*;
+use crate::effect::paid::{FirstAnswer, PaidRead, paid_read_admit, paid_read_landed, paid_read_of};
 use crate::effect::{OfItsAct, read_outside_of_act};
 use core_decls::secret::{RequestClass, RequestShape};
 use core_pack_api::{FarAnswer, PortCall};
@@ -55,6 +56,10 @@ fn ask(
         .map(|read| (read.answer, read.paid))
 }
 
+fn paid_row(g: &Gate, call: &str) -> PaidRead {
+    paid_read_of(&g.store.snapshot(), &CallId(id(call))).expect("the act's paid read")
+}
+
 /// The first answer is its own act's: the id told by another person, or for another request, is given nothing of it
 /// and sends nothing.
 #[test]
@@ -75,6 +80,187 @@ fn a_first_answer_is_handed_to_its_own_act_and_its_own_request_alone() {
     let second = ask(&mut g, &act("act"), OfItsAct::default(), &other).expect_err("a second read");
     assert_eq!(second.word, words::TOO_MANY_REQUESTS, "one act pays once");
     assert_eq!(script.sends(), 1);
+}
+
+/// LN-5 & Defect 6: a paid read goes on the act's one hold. When a subsequent journalled effect fails
+/// before sending, settlement charges the paid read's stated cost (7, releasing 43 of a 50 hold),
+/// charges the full hold when no actual cost was stated (LN-3), and gives back the hold on a 402.
+#[test]
+fn the_hold_of_an_act_that_paid_for_a_read_is_not_given_back_when_its_request_fails() {
+    for (status, paid_charge, ends, expected_charged, expected_reported) in [
+        (200, Some(7), HoldState::Spent, 7, Some(7)),
+        (200, None, HoldState::Spent, 50, None),
+        (402, Some(7), HoldState::GivenBack, 0, None),
+    ] {
+        let answer = FarAnswer {
+            status,
+            ..Default::default()
+        };
+        let read = SendOutcome::Sent {
+            answer: answer.encode(),
+        };
+        let failed = SendOutcome::Failed {
+            why: "no route".into(),
+        };
+        let script = Script::new().on_send(vec![read, failed]);
+        let mut g = gate_that_searches(&script);
+        let unit = Unit::new(UnitClass::Cash, Name::new("usd"));
+        let spec = LineSpec {
+            payer: id("payer"),
+            unit: unit.clone(),
+            place: place(),
+            issuer: None,
+        };
+        let here = ThisMachine {
+            machine: MachineId(g.machine),
+            machines: &g.folded.machine,
+        };
+        let (line, batch) = core_line::open_line(
+            &g.store.snapshot(),
+            &here,
+            &spec,
+            id(&format!("line-{status}-{paid_charge:?}")),
+        )
+        .expect("a line opens");
+        commit_rows(&mut g, batch, 10);
+        let here = ThisMachine {
+            machine: MachineId(g.machine),
+            machines: &g.folded.machine,
+        };
+        let ask_hold = HoldRequest {
+            line,
+            amount: 50,
+            unit: unit.clone(),
+            held_for: HeldFor::Act(id("act")),
+        };
+        let HoldAnswer::Held { batch, hold } =
+            core_line::hold(&g.store.snapshot(), &here, &ask_hold, Cap::AtMost(50), None)
+                .expect("a hold of 50")
+        else {
+            panic!("this machine is the issuer");
+        };
+        commit_rows(&mut g, batch, 11);
+        let hold = hold.hold;
+        let of_the_act = OfItsAct {
+            hold: Some(hold),
+            ..OfItsAct::default()
+        };
+        ask(
+            &mut g,
+            &act("act"),
+            of_the_act,
+            &search(b"grey herons", None),
+        )
+        .expect("answered");
+        assert_eq!(
+            paid_row(&g, "act").hold,
+            Some(hold),
+            "it went on the act's hold"
+        );
+        let facts = JournalFacts {
+            paid_charge,
+            ..JournalFacts::default()
+        };
+        journal_act(
+            &mut g,
+            &act("act"),
+            &[request(b"hello")],
+            Some(hold),
+            &facts,
+            110,
+        );
+        tick(&mut g, 1_000);
+        let outcome = intent(&g, key("act", 0)).outcome;
+        assert!(
+            matches!(outcome, Some(IntentOutcome::Failed { .. })),
+            "{outcome:?}"
+        );
+        assert_eq!(
+            hold_state(&g, &hold),
+            ends,
+            "the read was answered {status}"
+        );
+        let row = core_line::read_hold_row(&g.store.snapshot(), &hold).expect("hold row");
+        assert_eq!(
+            (row.charged, row.reported),
+            (expected_charged, expected_reported),
+            "status={status} paid_charge={paid_charge:?}"
+        );
+        if ends == HoldState::Spent && paid_charge == Some(7) {
+            let here = ThisMachine {
+                machine: MachineId(g.machine),
+                machines: &g.folded.machine,
+            };
+            let rest = HoldRequest {
+                line,
+                amount: 43,
+                unit,
+                held_for: HeldFor::Act(id("remainder")),
+            };
+            assert!(
+                matches!(
+                    core_line::hold(&g.store.snapshot(), &here, &rest, Cap::AtMost(50), None),
+                    Ok(HoldAnswer::Held { .. })
+                ),
+                "43 of 50 must be released after settling at 7"
+            );
+        }
+    }
+}
+
+/// Defect 3: an unrelated act (different verb, actor, or request digest) cannot admit or clear a
+/// pending paid-read row reserved for its owning act.
+#[test]
+fn pending_paid_read_rejects_unrelated_act_and_preserves_first_answer() {
+    let script = Script::new();
+    let mut g = gate_that_searches(&script);
+    let own = act("reserved");
+    let req_digest = id("own-request");
+    let of_the_act = OfItsAct {
+        act_request: Some(req_digest),
+        ..OfItsAct::default()
+    };
+    ask(&mut g, &own, of_the_act, &search(b"herons", None)).expect("sent");
+    let view = g.store.snapshot();
+    paid_read_admit(
+        &view,
+        &own.call,
+        &own.verb,
+        own.actor,
+        own.for_whom,
+        own.place,
+        req_digest,
+    )
+    .expect("same act admitted");
+    for (verb, actor, req) in [
+        (Name::new("mail.other"), own.actor, Some(req_digest)),
+        (own.verb.clone(), person("eve"), Some(req_digest)),
+        (own.verb.clone(), own.actor, Some(id("other-request"))),
+        (own.verb.clone(), own.actor, None),
+    ] {
+        if let Some(req_id) = req {
+            let err = paid_read_admit(
+                &view,
+                &own.call,
+                &verb,
+                actor,
+                own.for_whom,
+                own.place,
+                req_id,
+            )
+            .expect_err("unrelated act rejected");
+            assert_eq!(err.word, crate::words::CALL_ID_REUSED);
+        }
+        let noop = paid_read_landed(&view, &own.call, &verb, actor, own.for_whom, own.place, req);
+        assert!(
+            noop.is_empty(),
+            "unrelated act must not clear pending paid answer"
+        );
+    }
+    assert!(matches!(
+        paid_row(&g, "reserved").answer,
+        Some(FirstAnswer::AtHand { .. })
+    ));
 }
 
 /// H3, used once: the paid read of ONE act. Its takers are the persons and the requests the act's id is told with;

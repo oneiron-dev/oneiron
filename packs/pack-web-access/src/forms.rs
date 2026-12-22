@@ -6,7 +6,8 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, FormWalker, RequestFrame};
-use serde::{Deserialize, Serialize};
+use serde::ser::SerializeStruct;
+use serde::{Deserialize, Serialize, Serializer};
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -80,14 +81,33 @@ pub struct Hit {
 }
 
 /// The output of `web.search` and the answer of `web.source.query`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Hits {
     /// The provider, by its shipped name or by the pack that filled `web.source`.
     pub provider: Name,
     pub hits: Vec<Hit>,
     /// What the call cost, in millionths of a dollar: read from the provider's reply where it states it, else its
-    /// price in `web.price`; `None` when the source is unpriced.
+    /// list price in `web.price` (with `cost_estimated == true`); `None` when the source is unpriced.
     pub cost_millionths: Option<u64>,
+    /// `true` when `cost_millionths` is an estimated list price (`web.price`) recorded because a valid paid
+    /// response omitted provider billing evidence; `false` when provider-billed actual cost or unpriced.
+    #[serde(default)]
+    pub cost_estimated: bool,
+}
+
+impl Serialize for Hits {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        // Postcard needs the bool byte even when JSON omits `cost_estimated` for actual/unpriced hits.
+        let estimated = !s.is_human_readable() || self.cost_estimated;
+        let mut fields = s.serialize_struct("Hits", 3 + usize::from(estimated))?;
+        fields.serialize_field("provider", &self.provider)?;
+        fields.serialize_field("hits", &self.hits)?;
+        fields.serialize_field("cost_millionths", &self.cost_millionths)?;
+        if estimated {
+            fields.serialize_field("cost_estimated", &self.cost_estimated)?;
+        }
+        fields.end()
+    }
 }
 
 /// The input of `web.keep`: the page to fetch and land at the call's place.

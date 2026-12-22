@@ -463,7 +463,14 @@ fn t12_a_port_operation_says_its_reach_and_only_an_effect_outside_can_be_unsafe_
         op
     };
     assert!(op(Reach::Inside, false).repeats_safely() && !op(Reach::Inside, false).leaves_vault());
-    assert!(op(Reach::ReadOutside, false).repeats_safely() && op(Reach::ReadOutside, false).leaves_vault());
+    assert!(
+        !op(Reach::ReadOutside, false).repeats_safely()
+            && op(Reach::ReadOutside, false).leaves_vault()
+    );
+    assert!(
+        op(Reach::ReadOutside, true).repeats_safely()
+            && op(Reach::ReadOutside, true).leaves_vault()
+    );
     assert!(!op(Reach::EffectOutside, false).repeats_safely());
     assert!(op(Reach::EffectOutside, true).repeats_safely());
     assert_eq!(wire_port().operation(&WIRE_SEND).map(|o| o.reach), Some(Reach::EffectOutside));
@@ -507,4 +514,39 @@ fn a_declaration_that_names_no_sealed_format_keeps_its_bytes_and_one_that_names_
     let mut reordered = sealing.clone();
     reordered.sealed_formats.reverse();
     assert_eq!(reordered.encode(), sealing.encode());
+}
+
+#[test]
+fn payer_line_of_place_if_present_reads_without_input_payer_and_rejects_explicit_payer() {
+    let mut verb = VerbDecl::write(
+        n("web.search"),
+        n("web.args"),
+        n("web.hits"),
+        core_decls::checkin::classes::REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[n("web.search_request")],
+    );
+    verb.losses = vec![core_decls::setting::Loss::MoneyLeaving];
+    verb.money = Some(MoneyOut {
+        quote: Quote::Setting {
+            key: n("web.price"),
+            unit: n("web.unit.micro_usd"),
+        },
+        payer: PayerLine::OfPlaceIfPresent,
+    });
+    let place = Place::whole_world(id("home"));
+    let ok = read_input(&verb, &place, &ActInput::default().encode()).expect("no input payer");
+    assert_eq!(
+        ok.money,
+        Some(MoneyRead {
+            amount: Amount::Setting(n("web.price")),
+            unit: n("web.unit.micro_usd"),
+            line: LineRead::OfPlaceIfPresent,
+        })
+    );
+    let bad = ActInput {
+        payer: Some(id("explicit-line")),
+        ..ActInput::default()
+    };
+    assert!(read_input(&verb, &place, &bad.encode()).is_err());
 }

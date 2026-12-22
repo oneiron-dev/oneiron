@@ -263,6 +263,10 @@ pub struct IntentRow {
     /// send is waited for to it when the wait of `gate.awaited_send_wait_ms` ends sooner. `None`: none was stated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub until: Option<Moment>,
+    /// Same-unit cost stated by the act's paid read (need G21): when every journalled effect of
+    /// the act fails without sending, the hold settles at this cost instead of the full hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paid_charge: Option<u64>,
 }
 
 impl IntentRow {

@@ -74,7 +74,11 @@ pub fn search(body: &WebBody, cx: &ActContext, view: &dyn View, core: &dyn CoreC
     }
     let price = body.int(cx, &keys::PRICE);
     let hits = paid_search(core, shipped, &account, &asked.query, count, price)?;
-    let cost = hits.cost_millionths.map(|amount| Cost { unit: crate::UNIT_MICRO_USD, amount });
+    let cost = hits.cost_millionths.map(|amount| Cost {
+        unit: crate::UNIT_MICRO_USD,
+        amount,
+        estimated: hits.cost_estimated,
+    });
     Ok((hits, cost))
 }
 

@@ -154,6 +154,111 @@ mod provider_shapes {
         assert_eq!(tinyfish.hits.len(), 2);
         assert!(Provider::Octen.read_search(b"not json", 1, 0).is_none());
     }
+
+    /// Defect 1: live paid providers (Tavily, Exa) require a valid `results` array, record actual
+    /// provider-billed cost when present (`cost_estimated: false`), and record the list price
+    /// (`web.price`) marked estimated (`cost_estimated: true`) when billing is omitted — never
+    /// `None`/zero and never pretending it is provider-billed actual cost.
+    #[test]
+    fn live_paid_providers_reject_malformed_shape_and_mark_missing_billing_estimated() {
+        for provider in [Provider::Tavily, Provider::Exa] {
+            for malformed in [
+                &b"{}"[..],
+                br#"{"results":"not-an-array"}"#,
+                br#"{"results":[123]}"#,
+                br#"{"usage":{"credits":1}}"#,
+                br#"{"costDollars":{"total":0.007}}"#,
+            ] {
+                assert!(
+                    provider.read_search(malformed, 5, 8_000).is_none(),
+                    "{}: {malformed:?} must be refused",
+                    provider.name()
+                );
+            }
+        }
+        let tavily_billed = Provider::Tavily
+            .read_search(
+                br#"{"results":[{"title":"H","url":"https://e.org","content":"c"}],"usage":{"credits":2}}"#,
+                5,
+                8_000,
+            )
+            .expect("billed tavily");
+        assert_eq!(
+            (tavily_billed.cost_millionths, tavily_billed.cost_estimated),
+            (Some(16_000), false)
+        );
+        let tavily_json = serde_json::to_value(&tavily_billed).expect("json");
+        assert!(
+            tavily_json.get("cost_estimated").is_none(),
+            "actual omits estimated flag: {tavily_json}"
+        );
+
+        let tavily_no_usage = Provider::Tavily
+            .read_search(
+                br#"{"results":[{"title":"H","url":"https://e.org","content":"c"}]}"#,
+                5,
+                8_000,
+            )
+            .expect("valid results array");
+        assert_eq!(
+            (tavily_no_usage.cost_millionths, tavily_no_usage.cost_estimated),
+            (Some(8_000), true),
+            "missing usage records list price marked estimated"
+        );
+        let est_json = serde_json::to_value(&tavily_no_usage).expect("json");
+        assert_eq!(est_json["cost_estimated"], serde_json::json!(true));
+        let encoded = postcard::to_allocvec(&tavily_no_usage).unwrap();
+        let rt: crate::forms::Hits = postcard::from_bytes(&encoded).unwrap();
+        assert_eq!(rt, tavily_no_usage);
+
+        let tavily_bad_usage = Provider::Tavily
+            .read_search(
+                br#"{"results":[{"title":"H","url":"https://e.org","content":"c"}],"usage":{"credits":-1}}"#,
+                5,
+                8_000,
+            )
+            .expect("valid results array");
+        assert_eq!(
+            (
+                tavily_bad_usage.cost_millionths,
+                tavily_bad_usage.cost_estimated
+            ),
+            (Some(8_000), true)
+        );
+
+        let exa_no_cost = Provider::Exa
+            .read_search(
+                br#"{"results":[{"title":"H","url":"https://e.org","highlights":["c"]}]}"#,
+                5,
+                8_000,
+            )
+            .expect("valid results array");
+        assert_eq!(
+            (exa_no_cost.cost_millionths, exa_no_cost.cost_estimated),
+            (Some(8_000), true),
+            "missing costDollars.total records list price marked estimated"
+        );
+    }
+
+    /// Defect 7: `EXIT_SEARCH` is a billable paid read outside (`safe_to_repeat: false`), so
+    /// `repeats_safely()` returns `false`, while free `EXIT_PAGE` (`safe_to_repeat: true`) returns `true`.
+    #[test]
+    fn exit_search_does_not_repeat_safely_while_exit_page_does() {
+        let decl = crate::declaration();
+        let exit = decl
+            .ports_offered
+            .iter()
+            .find(|p| p.name == crate::ports::EXIT)
+            .expect("web.exit port");
+        let search = exit
+            .operation(&crate::ports::EXIT_SEARCH)
+            .expect("web.exit.search");
+        let page = exit
+            .operation(&crate::ports::EXIT_PAGE)
+            .expect("web.exit.page");
+        assert!(!search.repeats_safely() && search.leaves_vault());
+        assert!(page.repeats_safely() && page.leaves_vault());
+    }
 }
 
 mod declared_keys {
@@ -388,6 +493,28 @@ mod plain_read_on_a_bench {
             let (answer, sent) = search_at_tavily(status, body);
             assert_eq!((answer.unwrap_err().word, sent.len()), (word, 1), "{status}");
         }
+    }
+
+    /// Defect 1 at the body layer: `{}` is refused as unreadable, and valid results without
+    /// provider usage record `web.price` marked estimated — never `None` and never actual.
+    #[test]
+    fn empty_json_is_unreadable_and_missing_usage_posts_estimated_list_price() {
+        let (empty, sent) = search_at_tavily(200, b"{}");
+        assert_eq!(
+            (empty.unwrap_err().word, sent.len()),
+            (words::ANSWER_UNREADABLE, 1)
+        );
+
+        let reply =
+            br#"{"results":[{"title":"Herons","url":"https://example.com/h","content":"by"}]}"#;
+        let (answer, sent) = search_at_tavily(200, reply);
+        let answer = answer.expect("valid hits without usage");
+        let hits: crate::forms::Hits = postcard::from_bytes(&answer.output).expect("hits");
+        let expected_cost = core_pack_api::Cost::estimated(UNIT_MICRO_USD, 8_000);
+        assert_eq!(
+            (hits.hits.len(), hits.cost_millionths, hits.cost_estimated, answer.cost, sent.len()),
+            (1, Some(8_000), true, Some(expected_cost), 1)
+        );
     }
 
     fn ok(html: &str) -> FarAnswer {

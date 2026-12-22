@@ -58,15 +58,40 @@ pub struct MadeWith {
     pub kit: Option<Id>,
 }
 
-/// What an act paid a far side (needs WEB-N2 and G21), as the far side stated it or as its price says. A body states
-/// it with its answer (`core_pack_api::Answer::cost`), and the Gate alone writes it on the act's receipt
-/// (`Receipt::cost`) and settles the act's hold at it. It is a name and a number: never a word of a request, of an
-/// answer or of a key.
+/// What an act paid a far side (needs WEB-N2 and G21), as the far side stated it or as its list price estimates.
+/// A body states it with its answer (`core_pack_api::Answer::cost`), and the Gate alone writes it on the act's
+/// receipt (`Receipt::cost`) and settles the act's hold at it. It is a name, a number and whether it is estimated:
+/// never a word of a request, of an answer or of a key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cost {
     /// The unit the amount is in, by its declared name, as the unit of a line is.
     pub unit: Name,
     pub amount: u64,
+    /// `true` when `amount` is an estimated list/fallback price recorded because a valid paid response omitted
+    /// provider billing evidence; `false` when the provider stated its actual billed cost. Left out of stored
+    /// bytes when `false` so actual-cost receipts keep their exact canonical bytes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub estimated: bool,
+}
+
+impl Cost {
+    /// A provider-billed actual cost.
+    pub fn actual(unit: Name, amount: u64) -> Cost {
+        Cost {
+            unit,
+            amount,
+            estimated: false,
+        }
+    }
+
+    /// An estimated list-price cost recorded when a valid paid response omits provider billing.
+    pub fn estimated(unit: Name, amount: u64) -> Cost {
+        Cost {
+            unit,
+            amount,
+            estimated: true,
+        }
+    }
 }
 
 /// The one form of a notion's fold rule: the notion's folded part and the next act of one of its kinds go in with
@@ -176,5 +201,27 @@ mod tests {
         // The value is plain data in the stored form: it reads back whole.
         let stored = crate::form::encode(&second).unwrap();
         assert_eq!(crate::form::decode::<ActParts>(&stored), Ok(second));
+    }
+
+    #[test]
+    fn cost_marks_estimated_distinctly_while_actual_keeps_prior_canonical_bytes() {
+        #[derive(Serialize)]
+        struct PriorCost {
+            unit: Name,
+            amount: u64,
+        }
+        let unit = Name::new("web.unit.micro_usd");
+        let prior = crate::form::encode(&PriorCost {
+            unit: unit.clone(),
+            amount: 8_000,
+        })
+        .unwrap();
+        let actual = Cost::actual(unit.clone(), 8_000);
+        let estimated = Cost::estimated(unit, 8_000);
+        assert_eq!(crate::form::decode::<Cost>(&prior), Ok(actual.clone()));
+        assert_eq!(crate::form::encode(&actual).unwrap(), prior);
+        let est_bytes = crate::form::encode(&estimated).unwrap();
+        assert_ne!(est_bytes, prior);
+        assert_eq!(crate::form::decode::<Cost>(&est_bytes), Ok(estimated));
     }
 }

@@ -76,36 +76,74 @@ impl Provider {
         }
     }
 
-    /// The hits of a search's answer, and its cost where the reply states it (else `fallback`, the price in force;
-    /// Tavily states credits, priced at `fallback` each).
+    /// The hits of a search's answer, and its cost. Requires the provider's results array
+    /// (`results`, `web.results`, or `data.results`) to be a JSON array of objects so `{}` or
+    /// malformed payloads are refused as unreadable. When a live paid provider
+    /// ([`Self::states_its_cost`]: Tavily, Exa) includes valid billing evidence (`usage.credits`
+    /// priced at `fallback`, or `costDollars.total`), records that actual billed cost
+    /// (`cost_estimated: false`). When a valid paid response omits usable billing evidence,
+    /// records the list price (`fallback`, i.e. `web.price`) marked estimated
+    /// (`cost_estimated: true`) — never `None`/zero and never pretending it is provider-billed.
     pub fn read_search(self, reply: &[u8], count: u32, fallback: u64) -> Option<Hits> {
         let reply: Value = serde_json::from_slice(reply).ok()?;
-        let rows = |pointer: &str| reply.pointer(pointer).and_then(Value::as_array).cloned().unwrap_or_default();
-        let (rows, snippet): (Vec<Value>, fn(&Value) -> String) = match self {
-            Provider::Tavily => (rows("/results"), |r| text(r, "content").into()),
-            Provider::Exa => (rows("/results"), |r| {
-                let joined = r.get("highlights").and_then(Value::as_array).map(|h| h.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        let (pointer, snippet): (&str, fn(&Value) -> String) = match self {
+            Provider::Tavily => ("/results", |r| text(r, "content").into()),
+            Provider::Exa => ("/results", |r| {
+                let joined = r
+                    .get("highlights")
+                    .and_then(Value::as_array)
+                    .map(|h| h.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+                    .unwrap_or_default();
                 if joined.trim().is_empty() { text(r, "text").into() } else { joined }
             }),
-            Provider::Brave => (rows("/web/results"), |r| strip_tags(text(r, "description"))),
-            Provider::ContextDev => (rows("/results"), |r| text(r, "description").into()),
-            Provider::Tinyfish => (rows("/results"), |r| text(r, "snippet").into()),
-            Provider::Octen => (rows("/data/results"), |r| match r.get("highlight") {
+            Provider::Brave => ("/web/results", |r| strip_tags(text(r, "description"))),
+            Provider::ContextDev => ("/results", |r| text(r, "description").into()),
+            Provider::Tinyfish => ("/results", |r| text(r, "snippet").into()),
+            Provider::Octen => ("/data/results", |r| match r.get("highlight") {
                 Some(Value::String(s)) => s.clone(),
                 Some(Value::Array(parts)) => parts.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "),
                 _ => String::new(),
             }),
         };
+        let rows = reply.pointer(pointer).and_then(Value::as_array)?;
+        if !rows.iter().all(Value::is_object) {
+            return None;
+        }
         // Tinyfish takes no count in its request: its answer is cut to the count asked (old `tinyfish.rs`).
         let take = if self == Provider::Tinyfish { count as usize } else { usize::MAX };
-        let hits = rows.iter().take(take).map(|r| Hit { title: text(r, "title").trim().into(), address: text(r, "url").trim().into(), snippet: snippet(r).trim().into() }).collect();
-        let stated = match self {
-            Provider::Tavily => reply.pointer("/usage/credits").and_then(Value::as_f64).map(|credits| credits * fallback as f64 / 1_000_000.0),
-            Provider::Exa => reply.pointer("/costDollars/total").and_then(Value::as_f64),
-            _ => None,
+        let hits = rows
+            .iter()
+            .take(take)
+            .map(|r| Hit {
+                title: text(r, "title").trim().into(),
+                address: text(r, "url").trim().into(),
+                snippet: snippet(r).trim().into(),
+            })
+            .collect();
+        let actual = if self.states_its_cost() {
+            match self {
+                Provider::Tavily => reply
+                    .pointer("/usage/credits")
+                    .and_then(Value::as_f64)
+                    .and_then(|credits| credits_millionths(credits, fallback)),
+                Provider::Exa => {
+                    usd_millionths(reply.pointer("/costDollars/total").and_then(Value::as_f64))
+                }
+                _ => None,
+            }
+        } else {
+            None
         };
-        let cost = usd_millionths(stated).or(Some(fallback));
-        Some(Hits { provider: Name::parse(self.name()).expect("a provider's name is a name"), hits, cost_millionths: cost })
+        let (cost_millionths, cost_estimated) = match actual {
+            Some(billed) => (Some(billed), false),
+            None => (Some(fallback), true),
+        };
+        Some(Hits {
+            provider: Name::parse(self.name()).expect("a provider's name is a name"),
+            hits,
+            cost_millionths,
+            cost_estimated,
+        })
     }
 }
 
@@ -114,9 +152,21 @@ fn text<'a>(value: &'a Value, field: &str) -> &'a str {
     value.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
-/// Dollars as millionths, when finite and not below zero.
+/// Credits priced at `unit_millionths` each, when finite, non-negative, and representable.
+fn credits_millionths(credits: f64, unit_millionths: u64) -> Option<u64> {
+    if !credits.is_finite() || credits < 0.0 {
+        return None;
+    }
+    let scaled = (credits * unit_millionths as f64).round();
+    (scaled.is_finite() && scaled >= 0.0 && scaled < (u64::MAX as f64)).then_some(scaled as u64)
+}
+
+/// Dollars as millionths, when finite, not below zero, and representable.
 pub fn usd_millionths(usd: Option<f64>) -> Option<u64> {
-    usd.filter(|usd| usd.is_finite() && *usd >= 0.0).map(|usd| (usd * 1_000_000.0).round() as u64)
+    usd.filter(|usd| usd.is_finite() && *usd >= 0.0)
+        .map(|usd| (usd * 1_000_000.0).round())
+        .filter(|scaled| scaled.is_finite() && *scaled >= 0.0 && *scaled < (u64::MAX as f64))
+        .map(|scaled| scaled as u64)
 }
 
 /// Brave's description with its tags taken out (old `brave.rs`): a `>` outside a tag is kept.

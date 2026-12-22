@@ -24,7 +24,12 @@ impl CompiledBody for Source {
 
     fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], _core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let hit = Hit { title: "Kingfisher Ledger".into(), address: "https://birds.example.net/kingfisher".into(), snippet: "the blue flash over the millpond".into() };
-        let hits = Hits { provider: SOURCE, hits: vec![hit], cost_millionths: None };
+        let hits = Hits {
+            provider: SOURCE,
+            hits: vec![hit],
+            cost_millionths: None,
+            cost_estimated: false,
+        };
         Ok(Answer { output: postcard::to_allocvec(&hits).expect("plain data"), ..Answer::default() })
     }
 

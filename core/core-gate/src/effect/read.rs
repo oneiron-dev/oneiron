@@ -30,6 +30,10 @@ pub(crate) struct OfItsAct<'a> {
     pub hold: Option<core_line::HoldId>,
     /// The rows the request may have been made from, each at the version it was served.
     pub read: &'a [(RowKey, Id)],
+    /// The digest of the act's request (`Flight::request`), binding the pending paid-read row to its act.
+    pub act_request: Option<Id>,
+    /// Pricing Setting snapshot in force at the original send, retained across crash/retry recovery.
+    pub pricing: Option<&'a (core_base::register::Name, core_decls::setting::Value)>,
 }
 
 /// What a read outside answered its body, and whether the read was a paid one.
@@ -89,7 +93,18 @@ pub(crate) fn read_outside_of_act(
     let view = gate.store.snapshot();
     // A paid read is known by its act alone, not by its number in the run: an act run again pays nothing twice.
     let now = times.recording;
-    let paid = is_paid.then(|| PaidRead::of(header, call, digest, act.hold, act.read, now));
+    let paid = is_paid.then(|| {
+        PaidRead::of(
+            header,
+            call,
+            digest,
+            act.hold,
+            act.read,
+            act.act_request,
+            act.pricing.cloned(),
+            now,
+        )
+    });
     if let Some(asked) = &paid
         && let Some(answer) = paid::first_answer(&view, asked)?
     {
@@ -151,7 +166,16 @@ pub(crate) fn read_outside_of_act(
     }
     drop(view);
     let view = gate.store.snapshot();
-    let sent = broker::send(gate, &view, &leaving, port.as_ref());
+    let mut sent = broker::send(gate, &view, &leaving, port.as_ref());
+    if is_paid
+        && let Ok(ref mut ok) = sent
+        && ok.withheld.is_none()
+        && let SendOutcome::Sent { ref mut answer } = ok.outcome
+    {
+        let allowed = crate::call::pattern_scan_allows(&gate.read_state(times));
+        let raw = std::mem::take(answer);
+        *answer = paid::scrub_paid_read_answer(raw, allowed.as_ref());
+    }
     // An answer that was paid for goes to the body also when this commit does not land: the row that stands since
     // before the send then says "its answer is not at hand", and no run of the act sends the read again.
     if is_paid {

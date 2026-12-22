@@ -74,7 +74,9 @@ pub(crate) use broker::{clean_request, declared, declared_by};
 pub use read::read_outside;
 #[cfg(all(test, not(feature = "opened_for_its_tests")))]
 pub(crate) use read::read_outside;
-pub(crate) use paid::{may_have_paid, paid_read_landed};
+pub(crate) use paid::{
+    may_have_paid, paid_read_admit, paid_read_landed, paid_read_pricing, scrub_paid_read_answer,
+};
 pub(crate) use read::{OfItsAct, read_outside_of_act};
 pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine};
 
@@ -387,6 +389,9 @@ pub struct JournalFacts {
     /// The rows the act's requests may have been made from, at the version each was served
     /// ([`rows::IntentRow::read`]). Empty: a step of the Gate's own, which read no row for a person.
     pub read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>,
+    /// Same-unit cost stated by the act's paid read (need G21), for settling the hold when every
+    /// journalled effect of the act fails without sending.
+    pub paid_charge: Option<u64>,
 }
 }
 
@@ -484,6 +489,7 @@ pub(crate) fn journal_with(
             never_sent_again: request.never_sent_again,
             read: facts.read.clone(),
             until: request.until,
+            paid_charge: facts.paid_charge,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
@@ -596,8 +602,9 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
     let act = rows::intents_of_act(view, call)?;
     let Some(hold) = act.first().and_then(|r| r.hold) else { return Ok(None) };
     let outcomes: Option<Vec<(u16, IntentOutcome)>> = act.iter().map(|r| r.outcome.clone().map(|o| (r.key.number, o))).collect();
+    let paid_charge = act.iter().find_map(|r| r.paid_charge);
     match outcomes {
-        Some(outcomes) => step::hold_move(gate, view, call, &hold, &outcomes).map(Some),
+        Some(outcomes) => step::hold_move(gate, view, call, &hold, &outcomes, paid_charge).map(Some),
         None => Ok(None),
     }
 }

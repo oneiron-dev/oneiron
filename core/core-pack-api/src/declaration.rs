@@ -152,6 +152,8 @@ pub enum PayerLine {
     Input,
     /// The line of the act's place, in the quote's unit; Line finds it.
     OfPlace,
+    /// The line of the act's place, in the quote's unit, when one exists; no hold when none exists (WEB-N7).
+    OfPlaceIfPresent,
 }
 
 /// What a verb that can make money leave says (step 2, seam 1: "how the amount is quoted and how
@@ -645,9 +647,10 @@ impl PortOperation {
     pub fn is_awaited_send(&self) -> bool {
         self.reach == Reach::EffectOutside && self.awaited
     }
-    /// A read outside or inside is safe to repeat by what it is; an effect outside only when it says so.
+    /// An operation inside the vault is safe to repeat by what it is; one that leaves the vault (`ReadOutside` or
+    /// `EffectOutside`) only when it says so (`safe_to_repeat`).
     pub fn repeats_safely(&self) -> bool {
-        self.reach != Reach::EffectOutside || self.safe_to_repeat
+        self.reach == Reach::Inside || self.safe_to_repeat
     }
     pub fn leaves_vault(&self) -> bool {
         self.reach != Reach::Inside

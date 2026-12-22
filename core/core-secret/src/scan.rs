@@ -19,7 +19,11 @@ mod phrase_layouts;
 #[cfg(test)]
 pub(crate) use recovery_phrase::phrase_of;
 
-pub use on_put::{KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES, allowed_pattern_in_force, first_pattern_in, first_pattern_in_stored, refused_for_pattern, scan_allows_pattern_key};
+pub use on_put::{
+    KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES,
+    allowed_pattern_in_force, first_pattern_in, first_pattern_in_stored, refused_for_pattern,
+    scan_allows_pattern_key, scrub_stored_in_place, scrub_text_preserving_json,
+};
 
 use crate::broker::Placement;
 use crate::custody::{Handle, Kept, PutAsk, PutBy, SecretValue, put};

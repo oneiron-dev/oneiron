@@ -78,16 +78,27 @@ pub struct PaidRead {
     /// The broker's receipt of the use of the login (never a value).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<CustodyReceipt>,
+    /// The request digest of the act that owns this paid read (`Flight::request`), binding the
+    /// pending row to its exact act before the act's call key exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act_request: Option<Id>,
+    /// The pricing Setting snapshot (`(key, value)`) in force at the original send, so crash/retry
+    /// recovery prices the original purchase identically even if the Setting changes before retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<(Name, core_decls::setting::Value)>,
 }
 
 impl PaidRead {
     /// The row of the paid read `line` that the act `header` names asks for, of the request with this digest.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn of(
         header: &ActHeader,
         line: &PortCall,
         request: Id,
         hold: Option<HoldId>,
         read: &[(RowKey, Id)],
+        act_request: Option<Id>,
+        pricing: Option<(Name, core_decls::setting::Value)>,
         written: Moment,
     ) -> PaidRead {
         PaidRead {
@@ -104,6 +115,8 @@ impl PaidRead {
             read: read.to_vec(),
             answer: None,
             used: None,
+            act_request,
+            pricing,
         }
     }
 
@@ -123,9 +136,47 @@ impl PaidRead {
             .put(self.draft())
     }
 
+    fn matches_act(
+        &self,
+        verb: &Name,
+        actor: Holder,
+        for_whom: Holder,
+        place: Place,
+        act_request: Option<Id>,
+    ) -> bool {
+        (self.actor, self.for_whom, self.place) == (actor, for_whom, place)
+            && self.verb == *verb
+            && match (self.act_request, act_request) {
+                (Some(a), Some(b)) => a == b,
+                (Some(_), None) => false,
+                (None, _) => true,
+            }
+    }
+
+    fn matches_flight(
+        &self,
+        verb: &Name,
+        actor: Holder,
+        for_whom: Holder,
+        place: Place,
+        act_request: Id,
+    ) -> bool {
+        (self.actor, self.for_whom) == (actor, for_whom)
+            && self.verb == *verb
+            && match self.act_request {
+                Some(stored) => stored == act_request,
+                None => self.place == place,
+            }
+    }
+
     fn is_of_the_same_act(&self, other: &PaidRead) -> bool {
-        (self.actor, self.for_whom, self.place) == (other.actor, other.for_whom, other.place)
-            && self.verb == other.verb
+        self.matches_act(
+            &other.verb,
+            other.actor,
+            other.for_whom,
+            other.place,
+            other.act_request,
+        )
     }
 
     fn is_the_same_read(&self, other: &PaidRead) -> bool {
@@ -249,11 +300,63 @@ pub(super) fn came_back(
     commit::commit_at(gate, plan, times).map(|_| ())
 }
 
+/// Reserves a pending paid-read call id for its own act before the act's call key exists: an
+/// unrelated call (different verb, actor, beneficiary, place or request digest) attempting to
+/// reuse that call id is refused with `gate.call_id_reused` without touching the pending row.
+pub(crate) fn paid_read_admit(
+    view: &dyn View,
+    call: &CallId,
+    verb: &Name,
+    actor: Holder,
+    for_whom: Holder,
+    place: Place,
+    act_request: Id,
+) -> Result<(), Refusal> {
+    let Some((paid, _)) = stored(view, call)? else {
+        return Ok(());
+    };
+    if !paid.matches_flight(verb, actor, for_whom, place, act_request) {
+        return Err(Refusal::new(
+            crate::words::CALL_ID_REUSED,
+            "the call id made a paid read for another act: another actor, person, place, verb or request",
+        ));
+    }
+    Ok(())
+}
+
+/// The pricing Setting snapshot persisted on a pending paid-read row for this exact act, so a
+/// crash/retry recovery prices the original purchase on the original basis even if Settings changed.
+pub(crate) fn paid_read_pricing(
+    view: &dyn View,
+    call: &CallId,
+    verb: &Name,
+    actor: Holder,
+    for_whom: Holder,
+    place: Place,
+    act_request: Id,
+) -> Option<(Name, core_decls::setting::Value)> {
+    let (paid, _) = stored(view, call).ok().flatten()?;
+    paid.matches_flight(verb, actor, for_whom, place, act_request)
+        .then_some(paid.pricing)
+        .flatten()
+}
+
 /// For the commit that lands the act `call`: what a repeat is given is the act's own kept answer from now on, so the
-/// far side's bytes leave the row of its paid read. Nothing for an act that made none.
-pub(crate) fn paid_read_landed(view: &dyn View, call: &CallId) -> Batch {
+/// far side's bytes leave the row of its paid read. Clears only when the landing act matches the paid read's own
+/// identity (verb, actor, beneficiary, place and request digest); nothing for an act that made none.
+pub(crate) fn paid_read_landed(
+    view: &dyn View,
+    call: &CallId,
+    verb: &Name,
+    actor: Holder,
+    for_whom: Holder,
+    place: Place,
+    act_request: Option<Id>,
+) -> Batch {
     match stored(view, call) {
-        Ok(Some((paid, seen))) => paid.without_its_answer(seen),
+        Ok(Some((paid, seen))) if paid.matches_act(verb, actor, for_whom, place, act_request) => {
+            paid.without_its_answer(seen)
+        }
         _ => Batch::new(),
     }
 }
@@ -282,6 +385,34 @@ pub(super) fn drop_answers_made_from(view: &dyn View, erased: &RowKey) -> Batch 
         .fold(Batch::new(), |batch, (paid, seen)| {
             batch.and(paid.without_its_answer(seen))
         })
+}
+
+/// Redacts secret-pattern spans (other than `allowed`) from a paid read's `FarAnswer`, preserving
+/// JSON structure so the stored pending answer, the first response, and unchanged authorized
+/// repeats all carry the exact same safe hits and store zero raw matched secret bytes.
+pub(crate) fn scrub_paid_read_answer(answer: Vec<u8>, allowed: Option<&Name>) -> Vec<u8> {
+    if core_secret::scan::first_pattern_in_stored(&answer, allowed).is_none() {
+        return answer;
+    }
+    if let Some(far) = FarAnswer::read(&answer) {
+        let body = core_secret::scan::scrub_text_preserving_json(&far.body, allowed);
+        let headers = far
+            .headers
+            .into_iter()
+            .filter(|(k, _)| core_secret::scan::first_pattern_in(k.as_bytes(), allowed).is_none())
+            .map(|(k, v)| {
+                let cleaned = core_secret::scan::scrub_text_preserving_json(v.as_bytes(), allowed);
+                (k, String::from_utf8_lossy(&cleaned).into_owned())
+            })
+            .collect();
+        return FarAnswer {
+            status: far.status,
+            body,
+            headers,
+        }
+        .encode();
+    }
+    core_secret::scan::scrub_text_preserving_json(&answer, allowed)
 }
 
 /// The paid read of an act, as its row keeps it: for a test and for a host that shows what an act did.

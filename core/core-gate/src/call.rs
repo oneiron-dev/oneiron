@@ -1166,6 +1166,16 @@ fn admit_with_outer(
         }
         return Err(unstored(Refusal::new(ended.word, ended.why)).into());
     }
+    crate::effect::paid_read_admit(
+        &read.snapshot,
+        &flight.call,
+        &flight.row.entry.decl.name,
+        flight.actor.holder(),
+        flight.for_whom.unwrap_or_else(|| flight.actor.holder()),
+        flight.place,
+        flight.request,
+    )
+    .map_err(unstored)?;
     Ok(flight)
 }
 
@@ -1769,7 +1779,26 @@ pub(crate) fn judge_flight(
     let person = Some(for_whom)
         .filter(|h| h.kind == HolderKind::Person)
         .map(|h| h.id);
-    let settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
+    let mut settings = judge::settings_in_force(read, &f.row.owner, &power.chain, person)?;
+    let persisted_pricing = crate::effect::paid_read_pricing(
+        &read.snapshot,
+        &f.call,
+        &verb.name,
+        f.actor.holder(),
+        for_whom,
+        f.place,
+        f.request,
+    );
+    let mut input_for_money = input.clone();
+    if let Some((key, value)) = persisted_pricing {
+        settings.insert(key.clone(), value.clone());
+        if let Some(m) = input_for_money.money.as_mut()
+            && matches!(&m.amount, core_pack_api::Amount::Setting(k) if *k == key)
+            && let Some(amount) = value.as_int().and_then(|n| u64::try_from(n).ok())
+        {
+            m.amount = core_pack_api::Amount::Given(amount);
+        }
+    }
     // An inner act's view (a fill's, and a verb's that a body called) is narrowed by the outer audience too: its people are kept in the act's origin, and their readers are made again here, on today's state.
     let outer_audience = match &f.origin {
         Origin::Nested { audience, .. } => {
@@ -1792,7 +1821,7 @@ pub(crate) fn judge_flight(
         None,
         &gate.public_places,
     )?;
-    let money = judge::money(read, &verb, &input, &f.actor, &power)?;
+    let money = judge::money(read, &verb, &input_for_money, &f.actor, &power)?;
     if let Origin::Nested {
         carried: Some(carried),
         ..
@@ -3369,6 +3398,13 @@ fn run_body_with_input(
                             .filter(|_| f.from_outer.covered.get())
                     }),
                 hold: f.hold,
+                pricing: match &judged.verb.money {
+                    Some(core_pack_api::MoneyOut {
+                        quote: core_pack_api::Quote::Setting { key, .. },
+                        ..
+                    }) => cx.settings.get(key).map(|v| (key.clone(), v.clone())),
+                    _ => None,
+                },
             };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
@@ -3535,6 +3571,7 @@ fn run_body_with_input(
                             .chain(inside)
                             .chain(above.iter().cloned())
                             .collect(),
+                        paid_charge: None,
                     }
                 });
                 if named && let Some(send) = &mut awaited {
@@ -4157,7 +4194,7 @@ fn write(
         }
     );
     let mut hooks_after_floor = None;
-    let (output, hook_work) = hooks::after(
+    let (mut output, hook_work) = hooks::after(
         gate,
         judged,
         &f.input,
@@ -4365,7 +4402,10 @@ fn write(
     // the row the bytes went with frees their file and no kept answer.
     // Need G34, until the second run serves kept answers through the forward door after the session check
     // (DESIGN-READING line 9): a forward, and every act under one, keeps no answer.
-    // Need WEB-N2: an act that made a paid read keeps its answer whatever its verb says of its answers (`Paid::keeps`).
+    // Need WEB-N2: an act that made a paid read scrubs any secret-pattern span identically on its
+    // first response and stored kept answer, then keeps its answer whatever its verb says (`Paid::keeps`).
+    out.paid
+        .scrub_for_storage(&mut output, allowed_pattern.as_ref());
     let keeps = !read_only && out.paid.keeps(&judged.verb, &output, allowed_pattern.as_ref()) && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. })
         // The served floor, until run 3 stamps a kept answer (decision D6): an act served a held row lands and keeps no
         // answer, as an act that read large bytes keeps none; a repeat of its call is told the answer is not kept.
@@ -4477,7 +4517,15 @@ fn write(
     batch = batch.and(seed_spent(&read.snapshot, &f.call));
     // Need WEB-N2: the act lands, so its own kept answer is what a repeat is given, and the first answer of its paid
     // read leaves the Gate's row of it.
-    batch = batch.and(crate::effect::paid_read_landed(&read.snapshot, &f.call));
+    batch = batch.and(crate::effect::paid_read_landed(
+        &read.snapshot,
+        &f.call,
+        &judged.verb.name,
+        f.actor.holder(),
+        judged.for_whom,
+        place,
+        Some(f.request),
+    ));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -4521,7 +4569,19 @@ fn write(
             machine: MachineId(gate.machine),
             machines: &read.folded.machine,
         };
-        match core_line::settle(&read.snapshot, &here, hold, out.paid.charge(&judged.money)) {
+        let unpaid_optional = judged
+            .verb
+            .money
+            .as_ref()
+            .is_some_and(|m| m.payer == core_pack_api::PayerLine::OfPlaceIfPresent)
+            && !out.paid.read
+            && out.paid.cost.is_none();
+        let move_hold = if unpaid_optional {
+            core_line::give_back(&read.snapshot, &here, hold, NotHappened::SurelyNotSent)
+        } else {
+            core_line::settle(&read.snapshot, &here, hold, out.paid.charge(&judged.money))
+        };
+        match move_hold {
             Ok(b) => batch = batch.and(b),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
         }
@@ -4613,6 +4673,11 @@ fn write(
                 .by_pack
                 .clone()
                 .filter(|pack| judged.owner == core_pack::CORE && *pack != core_pack::CORE),
+            paid_charge: out
+                .paid
+                .read
+                .then(|| out.paid.charge(&judged.money))
+                .flatten(),
         };
         match crate::effect::journal_with(
             &read.snapshot,

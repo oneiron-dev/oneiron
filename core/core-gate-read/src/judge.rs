@@ -2101,6 +2101,10 @@ fn money_judged(read: &ReadState, verb: &VerbDecl, input: &InputRead, actor: &Pr
             Some(line) => line,
             None => return refuse(words::NO_LINE_OF_PLACE, format!("the verb pays from the line of its place, and no line in {} is at that place or above it", m.unit)),
         },
+        LineRead::OfPlaceIfPresent => match line_of_place(&read.snapshot, &input.place, &power.chain.ancestors, &m.unit)? {
+            Some(line) => line,
+            None => return none(Money::None),
+        },
     };
     let amount = match &m.amount {
         Amount::Given(a) => *a,

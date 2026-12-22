@@ -316,8 +316,9 @@ pub struct Receipt {
     /// forward. Left out of the bytes when `None`, so a receipt stored before it reads, and is written again, unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub carried: Option<CarriedBy>,
-    /// WHAT THE ACT PAID a far side (needs WEB-N2 and G21): the settled cost, as the body of its verb stated it from
-    /// the far side's own answer (`core_pack_api::Answer::cost`). The Gate writes it only for an act that made a paid
+    /// WHAT THE ACT PAID a far side (needs WEB-N2 and G21): the provider-billed actual cost (`estimated: false`), or
+    /// the estimated list price (`estimated: true`) when a valid paid response omitted provider billing
+    /// (`core_pack_api::Answer::cost`). The Gate writes it only for an act that made a paid
     /// read or held money on a line. `None`: the act paid nothing, nobody said how much, or the receipt was stored
     /// before the field. Left out of the bytes when `None`, so a receipt stored before it reads, and is written
     /// again, unchanged.

@@ -30,22 +30,33 @@ impl Paid {
         ))
     }
 
-    /// What the act's hold is settled at: the stated cost when it is in the unit the hold was quoted in, else `None`,
-    /// which pays the whole hold, never zero (LN-3).
+    /// What the act's hold is settled at: the provider-billed actual cost when it is in the unit the hold was quoted
+    /// in, else `None`, which pays the whole hold, never zero (LN-3), and never records an estimate as a provider-
+    /// reported actual charge on `HoldRow::reported`.
     pub(super) fn charge(&self, money: &Money) -> Option<u64> {
         let Money::Hold { unit, .. } = money else {
             return None;
         };
         self.cost
             .as_ref()
-            .filter(|cost| cost.unit == *unit)
+            .filter(|cost| cost.unit == *unit && !cost.estimated)
             .map(|cost| cost.amount)
+    }
+
+    /// For an act that made a paid read, redacts any span matching a secret pattern other than
+    /// `allowed` in place (preserving exact byte length so binary encodings such as `postcard`
+    /// stay decodable), ensuring the first call and unchanged authorized repeats return the exact
+    /// same safe bytes while never storing raw matched secret bytes.
+    pub(super) fn scrub_for_storage(&self, output: &mut [u8], allowed: Option<&Name>) {
+        if self.read {
+            let _ = core_secret::scan::scrub_stored_in_place(output, allowed);
+        }
     }
 
     /// Whether the act keeps its answer for a repeat of its call, as far as its verb and what it paid for say. The
     /// answer of an act that made a paid read is kept also when the verb's answers are not (`answer_not_kept`): a
-    /// repeat is handed it and pays nothing again. An answer that holds a value of a pattern of Secret's scan other
-    /// than `allowed` is no row's to keep: it is handed once, since the money is gone and a refusal would lose it.
+    /// repeat is handed it and pays nothing again. An answer that still holds a value of a pattern of Secret's scan
+    /// other than `allowed` is never stored.
     pub(super) fn keeps(
         &self,
         verb: &core_pack_api::VerbDecl,
