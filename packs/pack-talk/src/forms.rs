@@ -22,6 +22,11 @@ pub mod names {
     pub const STREAM_ENDED: Name = Name::new("talk.form.stream_ended");
     pub const HEAD_MOVE_ARGS: Name = Name::new("talk.form.head_move_args");
     pub const HEAD_MOVED: Name = Name::new("talk.form.head_moved");
+    pub const INGEST_SESSION: Name = Name::new("talk.form.ingest_session");
+    pub const INGESTED: Name = Name::new("talk.form.ingested");
+    pub const KEEP_SESSION: Name = Name::new("talk.form.keep_session");
+    pub const READ_SESSION_ARGS: Name = Name::new("talk.form.read_session_args");
+    pub const SESSION_READ: Name = Name::new("talk.form.session_read");
     pub const SESSION_CLOSE_ARGS: Name = Name::new("talk.form.session_close_args");
     pub const SESSION_CLOSED: Name = Name::new("talk.form.session_closed");
     pub const LINK_ORIGIN_ARGS: Name = Name::new("talk.form.link_origin_args");
@@ -152,7 +157,6 @@ pub struct PostArgs {
     /// strictest band of what the act was served (`kept_forms::stamped_level`).
     pub level: Option<u8>,
 }
-
 
 /// Extended input for a bound `talk.turn.job_end`: plain `PostArgs` followed by the four bound ids.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -568,7 +572,9 @@ impl<'de> Deserialize<'de> for BodyLimit {
                 Ok(BodyLimit(n))
             }
             fn visit_i64<E: serde::de::Error>(self, n: i64) -> Result<BodyLimit, E> {
-                u64::try_from(n).map(BodyLimit).map_err(|_| E::invalid_value(Unexpected::Signed(n), &self))
+                u64::try_from(n)
+                    .map(BodyLimit)
+                    .map_err(|_| E::invalid_value(Unexpected::Signed(n), &self))
             }
         }
         if from.is_human_readable() {
@@ -627,8 +633,19 @@ impl TurnHeader {
     /// The header of `turn` as a read with `limit` serves it.
     pub fn of(turn: &TurnSeen, limit: BodyLimit) -> TurnHeader {
         let message = |m: &MessageSeen| {
-            let text = m.text.as_deref().map(|body| if limit.0 == 0 { first_chars(first_line(body), HEADER_CHARS) } else { cut_to(body, limit.0) });
-            MessageHeader { order: m.row.order, bytes: m.text.as_ref().map(|t| t.len() as u64), shown: text.map(|t| t.len() as u64), text: text.map(str::to_string) }
+            let text = m.text.as_deref().map(|body| {
+                if limit.0 == 0 {
+                    first_chars(first_line(body), HEADER_CHARS)
+                } else {
+                    cut_to(body, limit.0)
+                }
+            });
+            MessageHeader {
+                order: m.row.order,
+                bytes: m.text.as_ref().map(|t| t.len() as u64),
+                shown: text.map(|t| t.len() as u64),
+                text: text.map(str::to_string),
+            }
         };
         TurnHeader {
             room: turn.row.room,
@@ -645,12 +662,17 @@ impl TurnHeader {
 
 /// The text up to its first line's end (no `\n`, no `\r` before it).
 fn first_line(text: &str) -> &str {
-    text.split('\n').next().unwrap_or_default().trim_end_matches('\r')
+    text.split('\n')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('\r')
 }
 
 /// The text's first `chars` characters at most.
 fn first_chars(text: &str, chars: usize) -> &str {
-    text.char_indices().nth(chars).map_or(text, |(end, _)| &text[..end])
+    text.char_indices()
+        .nth(chars)
+        .map_or(text, |(end, _)| &text[..end])
 }
 
 /// The text's first `limit` bytes at most, cut between characters.
@@ -1156,7 +1178,11 @@ pub enum WaitReason {
 /// The routing projection decision for one visible open item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Decision {
-    Route { room: Id, lead: Id, handler: Handler },
+    Route {
+        room: Id,
+        lead: Id,
+        handler: Handler,
+    },
     Wait(WaitReason),
 }
 
@@ -1181,9 +1207,7 @@ pub struct RoutedAsks {
     pub decisions: Vec<ItemDecision>,
 }
 
-fn read_decisions<'de, D: serde::Deserializer<'de>>(
-    d: D,
-) -> Result<Vec<ItemDecision>, D::Error> {
+fn read_decisions<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ItemDecision>, D::Error> {
     if d.is_human_readable() {
         return Vec::<ItemDecision>::deserialize(d);
     }
@@ -1715,6 +1739,11 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<StreamEnded>(names::STREAM_ENDED);
     w.form::<HeadMoveArgs>(names::HEAD_MOVE_ARGS);
     w.form::<HeadMoved>(names::HEAD_MOVED);
+    w.form::<crate::session::IngestSession>(names::INGEST_SESSION);
+    w.form::<crate::session::Ingested>(names::INGESTED);
+    w.form::<crate::session::KeepSession>(names::KEEP_SESSION);
+    w.form::<crate::session::ReadSessionArgs>(names::READ_SESSION_ARGS);
+    w.form::<crate::session::SessionRead>(names::SESSION_READ);
     w.form::<SessionCloseArgs>(names::SESSION_CLOSE_ARGS);
     w.form::<SessionClosed>(names::SESSION_CLOSED);
     w.form::<LinkOriginArgs>(names::LINK_ORIGIN_ARGS);
@@ -1824,7 +1853,9 @@ mod walked {
     fn every_form_the_declaration_names_is_walked_once() {
         let mut walked = core_pack_api::FormNames::default();
         crate::forms(&mut walked);
-        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
+        let count = walked
+            .against(&crate::declaration())
+            .unwrap_or_else(|why| panic!("{why}"));
         println!("forms walked: {count}");
     }
 
@@ -1858,7 +1889,10 @@ mod walked {
         assert_eq!(legacy.line, None);
 
         let plain_json = serde_json::to_value(&plain_read).expect("json plain");
-        assert!(plain_json.get("line").is_none(), "absent line omitted in JSON: {plain_json}");
+        assert!(
+            plain_json.get("line").is_none(),
+            "absent line omitted in JSON: {plain_json}"
+        );
         assert_eq!(plain_json["items"][0]["kind"], "Ask");
         assert_eq!(plain_json["items"][1]["kind"], "Text");
         assert_eq!(
@@ -1890,7 +1924,10 @@ mod walked {
 
         let choice_json = serde_json::to_value(&choice_no_rec).expect("json choice");
         assert_eq!(choice_json["kind"], "Choice");
-        assert!(choice_json.get("text").is_none(), "no text on Choice: {choice_json}");
+        assert!(
+            choice_json.get("text").is_none(),
+            "no text on Choice: {choice_json}"
+        );
         assert!(
             choice_json.as_object().unwrap().contains_key("rec") && choice_json["rec"].is_null(),
             "rec must be explicit null when absent: {choice_json}"
@@ -1933,8 +1970,34 @@ mod headers {
     use crate::tests::id;
 
     fn turn(texts: &[&str]) -> TurnSeen {
-        let row = Turn { room: id(100), session: id(101), author: id(1), at: Moment(7), follows: None, thread: None, answers: None, addressed_to: Vec::new(), once_for: None, regenerates: None, asks_again: None, started_session: None, end: End::Complete, mark: None };
-        let message = |(order, text): (usize, &&str)| MessageSeen { message: id(200 + order as u64), row: Message { turn: id(50), order: order as u32, parent: None, answers: None, quote: None, end: None }, text: Some(text.to_string()) };
+        let row = Turn {
+            room: id(100),
+            session: id(101),
+            author: id(1),
+            at: Moment(7),
+            follows: None,
+            thread: None,
+            answers: None,
+            addressed_to: Vec::new(),
+            once_for: None,
+            regenerates: None,
+            asks_again: None,
+            started_session: None,
+            end: End::Complete,
+            mark: None,
+        };
+        let message = |(order, text): (usize, &&str)| MessageSeen {
+            message: id(200 + order as u64),
+            row: Message {
+                turn: id(50),
+                order: order as u32,
+                parent: None,
+                answers: None,
+                quote: None,
+                end: None,
+            },
+            text: Some(text.to_string()),
+        };
         TurnSeen {
             turn: id(50),
             row,
@@ -1950,13 +2013,38 @@ mod headers {
     fn a_header_gives_the_first_line_or_the_cut_body_and_the_whole_length() {
         let seen = turn(&["asked: the plan\r\nand more", "é".repeat(60).as_str()]);
         let h = TurnHeader::of(&seen, BodyLimit(0));
-        assert_eq!((h.room, h.turn, h.seat, h.at), (id(100), id(50), id(1), Moment(7)));
-        assert_eq!((h.messages[0].text.as_deref(), h.messages[0].shown, h.messages[0].bytes), (Some("asked: the plan"), Some(15), Some(25)));
-        assert_eq!((h.messages[1].shown, h.messages[1].bytes), (Some(120), Some(120)), "one line: the whole body");
+        assert_eq!(
+            (h.room, h.turn, h.seat, h.at),
+            (id(100), id(50), id(1), Moment(7))
+        );
+        assert_eq!(
+            (
+                h.messages[0].text.as_deref(),
+                h.messages[0].shown,
+                h.messages[0].bytes
+            ),
+            (Some("asked: the plan"), Some(15), Some(25))
+        );
+        assert_eq!(
+            (h.messages[1].shown, h.messages[1].bytes),
+            (Some(120), Some(120)),
+            "one line: the whole body"
+        );
         let h = TurnHeader::of(&seen, BodyLimit(5));
-        assert_eq!((h.messages[1].text.as_deref(), h.messages[1].shown, h.messages[1].bytes), (Some("éé"), Some(4), Some(120)));
+        assert_eq!(
+            (
+                h.messages[1].text.as_deref(),
+                h.messages[1].shown,
+                h.messages[1].bytes
+            ),
+            (Some("éé"), Some(4), Some(120))
+        );
         let h = TurnHeader::of(&seen, BodyLimit(1000));
-        assert_eq!(h.messages[0].text.as_deref(), Some("asked: the plan\r\nand more"), "a body under the limit comes whole");
+        assert_eq!(
+            h.messages[0].text.as_deref(),
+            Some("asked: the plan\r\nand more"),
+            "a body under the limit comes whole"
+        );
     }
 
     /// Headers alone (limit 0) give at most the first 60 characters of a long first line, the body's whole length,
@@ -1968,39 +2056,123 @@ mod headers {
         seen.row.follows = Some(id(49));
         let h = TurnHeader::of(&seen, BodyLimit(0));
         let shown = h.messages[0].text.as_deref().expect("text");
-        assert_eq!((shown.chars().count(), shown, h.messages[0].shown, h.messages[0].bytes), (HEADER_CHARS, &line[..180], Some(180), Some(line.len() as u64 + 16)));
+        assert_eq!(
+            (
+                shown.chars().count(),
+                shown,
+                h.messages[0].shown,
+                h.messages[0].bytes
+            ),
+            (
+                HEADER_CHARS,
+                &line[..180],
+                Some(180),
+                Some(line.len() as u64 + 16)
+            )
+        );
         assert_eq!(h.follows, Some(id(49)));
-        assert_eq!(TurnHeader::of(&turn(&["x"]), BodyLimit(0)).follows, None, "the first turn follows none");
-        assert_eq!(TurnHeader::of(&seen, BodyLimit(100)).messages[0].shown, Some(99), "a limit above 0 cuts by bytes between characters, as before");
+        assert_eq!(
+            TurnHeader::of(&turn(&["x"]), BodyLimit(0)).follows,
+            None,
+            "the first turn follows none"
+        );
+        assert_eq!(
+            TurnHeader::of(&seen, BodyLimit(100)).messages[0].shown,
+            Some(99),
+            "a limit above 0 cuts by bytes between characters, as before"
+        );
         let text = serde_json::to_string(&h).expect("json");
-        assert!(text.contains(&format!("\"follows\":\"{}\"", id(49).to_hex())), "{text}");
+        assert!(
+            text.contains(&format!("\"follows\":\"{}\"", id(49).to_hex())),
+            "{text}"
+        );
     }
 
     /// In JSON where to read on stands before the rows; the bytes keep the order of the fields as written, and a
     /// read's arguments without `limit` read as before.
     #[test]
     fn where_to_read_on_stands_first_in_json_and_the_bytes_keep_their_order() {
-        let after = RoomAfter { at: Moment(7), turn: id(50) };
-        let page = RoomPage { turns: vec![turn(&["x"])], next_after: Some(after), head: Some(id(9)), read_on: Some(after), turn_headers: Vec::new() };
+        let after = RoomAfter {
+            at: Moment(7),
+            turn: id(50),
+        };
+        let page = RoomPage {
+            turns: vec![turn(&["x"])],
+            next_after: Some(after),
+            head: Some(id(9)),
+            read_on: Some(after),
+            turn_headers: Vec::new(),
+        };
         let text = serde_json::to_string(&page).expect("json");
-        let at = |field: &str| text.find(&format!("\"{field}\":")).unwrap_or_else(|| panic!("{field} in {text}"));
+        let at = |field: &str| {
+            text.find(&format!("\"{field}\":"))
+                .unwrap_or_else(|| panic!("{field} in {text}"))
+        };
         let order = ["after", "head", "more", "next_after", "read_on", "turns"];
-        assert!(order.windows(2).all(|w| w[0] < w[1] && at(w[0]) < at(w[1])), "in the order of their letters, the rows last: {text}");
-        assert!(text.starts_with(&format!("{{\"after\":{}", serde_json::to_string(&after).expect("json"))), "{text}");
-        assert!(!text.contains("\"turn_headers\""), "no headers when none were asked: {text}");
+        assert!(
+            order.windows(2).all(|w| w[0] < w[1] && at(w[0]) < at(w[1])),
+            "in the order of their letters, the rows last: {text}"
+        );
+        assert!(
+            text.starts_with(&format!(
+                "{{\"after\":{}",
+                serde_json::to_string(&after).expect("json")
+            )),
+            "{text}"
+        );
+        assert!(
+            !text.contains("\"turn_headers\""),
+            "no headers when none were asked: {text}"
+        );
         assert!(text.contains("\"more\":true"), "{text}");
         let bytes = postcard::to_allocvec(&page).expect("bytes");
-        assert_eq!(postcard::from_bytes::<RoomPage>(&bytes).expect("reads back"), page);
-        assert_eq!(serde_json::from_str::<RoomPage>(&text).expect("json reads back"), page);
-        let headed = RoomPage { turns: Vec::new(), turn_headers: vec![TurnHeader::of(&turn(&["x"]), BodyLimit(0))], ..page };
-        assert_eq!(postcard::from_bytes::<RoomPage>(&postcard::to_allocvec(&headed).expect("bytes")).expect("reads back"), headed);
+        assert_eq!(
+            postcard::from_bytes::<RoomPage>(&bytes).expect("reads back"),
+            page
+        );
+        assert_eq!(
+            serde_json::from_str::<RoomPage>(&text).expect("json reads back"),
+            page
+        );
+        let headed = RoomPage {
+            turns: Vec::new(),
+            turn_headers: vec![TurnHeader::of(&turn(&["x"]), BodyLimit(0))],
+            ..page
+        };
+        assert_eq!(
+            postcard::from_bytes::<RoomPage>(&postcard::to_allocvec(&headed).expect("bytes"))
+                .expect("reads back"),
+            headed
+        );
         let text = serde_json::to_string(&headed).expect("json");
-        assert!(text.find("\"read_on\"").expect("read_on") < text.find("\"turn_headers\"").expect("headers"), "{text}");
-        let args: ReadRoomArgs = serde_json::from_str(&format!("{{\"room\":\"{}\",\"after\":null,\"rows\":3}}", id(100).to_hex())).expect("as before");
+        assert!(
+            text.find("\"read_on\"").expect("read_on")
+                < text.find("\"turn_headers\"").expect("headers"),
+            "{text}"
+        );
+        let args: ReadRoomArgs = serde_json::from_str(&format!(
+            "{{\"room\":\"{}\",\"after\":null,\"rows\":3}}",
+            id(100).to_hex()
+        ))
+        .expect("as before");
         assert_eq!(args.limit, None);
-        let args: ReadRoomArgs = serde_json::from_str(&format!("{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":0}}", id(100).to_hex())).expect("limit 0");
+        let args: ReadRoomArgs = serde_json::from_str(&format!(
+            "{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":0}}",
+            id(100).to_hex()
+        ))
+        .expect("limit 0");
         assert_eq!(args.limit, Some(BodyLimit(0)));
-        assert_eq!(postcard::from_bytes::<ReadRoomArgs>(&postcard::to_allocvec(&args).expect("bytes")).expect("reads back"), args);
-        assert!(serde_json::from_str::<ReadRoomArgs>(&format!("{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":-1}}", id(100).to_hex())).is_err());
+        assert_eq!(
+            postcard::from_bytes::<ReadRoomArgs>(&postcard::to_allocvec(&args).expect("bytes"))
+                .expect("reads back"),
+            args
+        );
+        assert!(
+            serde_json::from_str::<ReadRoomArgs>(&format!(
+                "{{\"room\":\"{}\",\"after\":null,\"rows\":3,\"limit\":-1}}",
+                id(100).to_hex()
+            ))
+            .is_err()
+        );
     }
 }

@@ -144,7 +144,10 @@ pub(super) fn press(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
 }
 
 // Never look up evidence for a turn outside the reader's projection.
-pub(super) fn read(call: &Call<'_>, turn: Option<TurnSeen>) -> Answer {
+pub(super) fn read(call: &Call<'_>, mut turn: Option<TurnSeen>) -> Answer {
+    if let Some(turn) = &mut turn {
+        super::imported::link(call, turn);
+    }
     let relay = turn.as_ref().and_then(|seen| {
         let key = evidence_key(seen.row.room, seen.turn);
         call.view.get(&key)?.read_in_form().ok()

@@ -9,7 +9,9 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::schedule::{JobDecl, When};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::store::{KindDecl, Shape, Travel};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, PlaceFrom, RolePreset, ShownTo, Undo, VerbDecl, Version,
+};
 
 /// The version of this pack's declaration.
 // 0.2.0 (the keeper's run): the core's four kinds gain this pack as their writer; talk.head, talk.line,
@@ -59,22 +61,50 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::CHOICE_WINNER, kinds::CHOICE_WINNER, Shape::Table)
             .goes_with(&[core_pack_api::rows::conversation::TABLE_TURN]),
     );
-    d.effects = vec![EffectDecl { name: effects::ROWS, guarded: false }];
+    d.effects = vec![EffectDecl {
+        name: effects::ROWS,
+        guarded: false,
+    }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     // One deadline for each open stream, armed at the begin and again at each append; it fires once, as the pack's
     // own act, on the machine that holds the stream's row (the row stays on one machine).
-    d.jobs = vec![JobDecl::new(verbs::STREAM_END_IDLE, When::PerArming).at_its_subject().under_power(verbs::STREAM_END_IDLE)];
+    d.jobs = vec![
+        JobDecl::new(verbs::STREAM_END_IDLE, When::PerArming)
+            .at_its_subject()
+            .under_power(verbs::STREAM_END_IDLE),
+    ];
     // Need G50 (landed): this pack is the ONE keeper of the core's four kinds of a conversation.
-    d.ports_filled = vec![board_section::PORT, core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER];
-    d.grant_asked.powers = [verbs::STREAM_END_IDLE, verbs::BOARD_SECTION, core_pack_api::decls::grant::powers::READ, Name::new("gpu.result.delivery")].into_iter().collect();
+    d.ports_filled = vec![
+        board_section::PORT,
+        core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER,
+    ];
+    d.grant_asked.powers = [
+        powers::SESSION_INGEST,
+        verbs::STREAM_END_IDLE,
+        verbs::BOARD_SECTION,
+        core_pack_api::decls::grant::powers::READ,
+        Name::new("gpu.result.delivery"),
+    ]
+    .into_iter()
+    .collect();
     d.words.receipt_words = receipts::ALL.to_vec();
     d.words.error_words = words::ALL.to_vec();
     // Every role that can be in a room posts and reads; WHERE each may is the room's roster, which is Scope's.
-    d.words.role_presets = [roles::DEPUTY, roles::ADMIN, roles::STEWARD, roles::MEMBER, roles::DELEGATE, roles::GUEST]
-        .into_iter()
-        .map(|role| RolePreset { role, powers: vec![powers::POST, powers::READ] })
-        .collect();
+    d.words.role_presets = [
+        roles::DEPUTY,
+        roles::ADMIN,
+        roles::STEWARD,
+        roles::MEMBER,
+        roles::DELEGATE,
+        roles::GUEST,
+    ]
+    .into_iter()
+    .map(|role| RolePreset {
+        role,
+        powers: vec![powers::POST, powers::READ],
+    })
+    .collect();
     d
 }
 
@@ -88,14 +118,45 @@ fn declared_kinds() -> Vec<KindDecl> {
     // person; they are dropped in the commit that writes the turn.
     let person = [Name::new("people.person")];
     let turn = [core_pack_api::rows::conversation::TABLE_TURN];
-    let stream = |kind: Name| KindDecl { travel: one_machine("a turn that arrives is held, one copy, by the machine that takes it"), ..KindDecl::new(kind.clone(), kind, Shape::Table) }.goes_with(&person);
-    let mine = |kind: Name| KindDecl { travel: one_machine("the branch one machine reads as the main line is that machine's own"), ..KindDecl::new(kind.clone(), kind, Shape::Table) };
+    let stream = |kind: Name| {
+        KindDecl {
+            travel: one_machine(
+                "a turn that arrives is held, one copy, by the machine that takes it",
+            ),
+            ..KindDecl::new(kind.clone(), kind, Shape::Table)
+        }
+        .goes_with(&person)
+    };
+    let mine = |kind: Name| KindDecl {
+        travel: one_machine("the branch one machine reads as the main line is that machine's own"),
+        ..KindDecl::new(kind.clone(), kind, Shape::Table)
+    };
     let under_turn = |kind: Name| KindDecl::new(kind.clone(), kind, Shape::Table).goes_with(&turn);
     let session = [core_pack_api::rows::conversation::TABLE_SESSION];
     // The head is keyed under the conversation's kept key: it goes with the conversation's erase, as a line goes
     // with its turn's.
     let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
-    vec![stream(kinds::STREAM), stream(kinds::STREAM_PART), mine(kinds::HEAD).goes_with(&conversation), KindDecl { travel: one_machine("made again from this machine's head"), ..under_turn(kinds::LINE) }, under_turn(kinds::TURN_TAIL), under_turn(kinds::TURN_ONCE), KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table).goes_with(&session), KindDecl::new(kinds::ROOM_INDEX, kinds::ROOM_INDEX, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::ROOM_BY_PLACE, kinds::ROOM_BY_PLACE, Shape::Table).goes_with(&conversation), KindDecl::new(kinds::WAKE_MARK, kinds::WAKE_MARK, Shape::Table).goes_with(&conversation)]
+    vec![
+        stream(kinds::STREAM),
+        stream(kinds::STREAM_PART),
+        mine(kinds::HEAD).goes_with(&conversation),
+        KindDecl {
+            travel: one_machine("made again from this machine's head"),
+            ..under_turn(kinds::LINE)
+        },
+        under_turn(kinds::TURN_TAIL),
+        under_turn(kinds::TURN_ONCE),
+        KindDecl::new(kinds::SESSION_CLOSED, kinds::SESSION_CLOSED, Shape::Table)
+            .goes_with(&session),
+        KindDecl::new(kinds::ROOM_INDEX, kinds::ROOM_INDEX, Shape::Table).goes_with(&[
+            kinds::CONVERSATION,
+            kinds::SESSION,
+            kinds::TURN,
+        ]),
+        KindDecl::new(kinds::ROOM_BY_PLACE, kinds::ROOM_BY_PLACE, Shape::Table)
+            .goes_with(&conversation),
+        KindDecl::new(kinds::WAKE_MARK, kinds::WAKE_MARK, Shape::Table).goes_with(&conversation),
+    ]
 }
 
 /// A watch's rows (`body::watch`): a subject's last sample and each hit it made due, keyed under
@@ -118,10 +179,19 @@ fn relay_binding() -> KindDecl {
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
-    let write = |name: Name, input: Name, output: Name, undo: Undo, power: Name| VerbDecl { power, ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::ROWS]) };
+    let write = |name: Name, input: Name, output: Name, undo: Undo, power: Name| VerbDecl {
+        power,
+        ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, undo, &[effects::ROWS])
+    };
     // The room is read from the input: the act is judged at the room's place.
-    let at_the_room = |verb: VerbDecl| VerbDecl { place: PlaceFrom::Input, ..verb };
-    let read = |name: Name, input: Name, output: Name| VerbDecl { power: powers::READ, ..VerbDecl::read(name, input, output) };
+    let at_the_room = |verb: VerbDecl| VerbDecl {
+        place: PlaceFrom::Input,
+        ..verb
+    };
+    let read = |name: Name, input: Name, output: Name| VerbDecl {
+        power: powers::READ,
+        ..VerbDecl::read(name, input, output)
+    };
     // NO verb declares a loss, and that is the true declaration: in the core a loss mark is a rule, not a label.
     // `SecretLeaving` is the hand-over of a kept value (held back on a copy that has not joined) and `MoneyLeaving`
     // asks a quote and a payer; a post hands over no kept value and `talk.turn.ask_again` pays nothing itself. A
@@ -131,61 +201,194 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // works the audience out itself, from the roster of the room (or private thread) whose place is the act's
     // place; people a caller's frame names are added to it and can only narrow what the act reads. The pack reads
     // no roster for it.
-    let shown_to_the_room = |verb: VerbDecl| VerbDecl { shows_to: ShownTo::Input { people: true, contacts: true }, ..verb };
+    let shown_to_the_room = |verb: VerbDecl| VerbDecl {
+        shows_to: ShownTo::Input {
+            people: true,
+            contacts: true,
+        },
+        ..verb
+    };
     vec![
         // No verb of this pack takes a post back: Memory's delete by reason is the core's verb. So no undo is stated.
         // NEED[TALK-N2]: a mark for "words shown to the people of a place".
-        shown_to_the_room(at_the_room(write(verbs::TURN_POST, form::POST_ARGS, form::POSTED, Undo::Unstated, powers::POST))),
+        shown_to_the_room(at_the_room(write(
+            verbs::TURN_POST,
+            form::POST_ARGS,
+            form::POSTED,
+            Undo::Unstated,
+            powers::POST,
+        ))),
         // It posts a request turn and calls nobody: the author's seat hears the turn and answers in an act of its
         // own. The paid run is that act's, judged there with its own quote and hold: this verb declares no money
         // (a verb that can make money leave names a quote and a payer, and this one takes no hold).
         // NEED[TALK-N3]: a mark for "it wakes an author whose answer is a paid run".
-        at_the_room(write(verbs::TURN_ASK_AGAIN, form::ASK_AGAIN_ARGS, form::POSTED, Undo::Unstated, powers::POST)),
+        at_the_room(write(
+            verbs::TURN_ASK_AGAIN,
+            form::ASK_AGAIN_ARGS,
+            form::POSTED,
+            Undo::Unstated,
+            powers::POST,
+        )),
         // A job's end: a post whose turn is marked `JobEnd`, written from outside by whoever ran the job, under its
         // own power (no role preset holds it: a Grant names it, or the Owner writes it). It records an end, no more.
         // NEED[TALK-N2]: as `talk.turn.post`.
-        shown_to_the_room(at_the_room(write(verbs::TURN_JOB_END, form::JOB_END_ARGS, form::POSTED, Undo::Unstated, powers::JOB_END))),
+        shown_to_the_room(at_the_room(write(
+            verbs::TURN_JOB_END,
+            form::JOB_END_ARGS,
+            form::POSTED,
+            Undo::Unstated,
+            powers::JOB_END,
+        ))),
         // The Owner's answer CARRIED on one ask (q84, ARCH-0097): the words alone, a turn of the carrier's own marked
         // `Carried`, under a power of its own that no role preset holds. It names no grant, role, permission, consent
         // or Setting: its form holds an ask's id and words, and the ask must be a turn or request at the frame's place.
         // Judged at the frame's place, the company's ONE place its carrier's Grant names, as the carrier's take.
-        write(verbs::TURN_CARRY_ANSWER, form::CARRY_ARGS, form::POSTED, Undo::Unstated, powers::CARRY_ANSWER),
+        write(
+            verbs::TURN_CARRY_ANSWER,
+            form::CARRY_ARGS,
+            form::POSTED,
+            Undo::Unstated,
+            powers::CARRY_ANSWER,
+        ),
         // NEED[TALK-N2]: as `talk.turn.post`.
-        shown_to_the_room(at_the_room(write(verbs::STREAM_BEGIN, form::STREAM_BEGIN_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
+        shown_to_the_room(at_the_room(write(
+            verbs::STREAM_BEGIN,
+            form::STREAM_BEGIN_ARGS,
+            form::STREAM_SEEN,
+            Undo::Unstated,
+            powers::POST,
+        ))),
         // NEED[TALK-N2]: as `talk.turn.post`, for each of the four below: an append that flushes and the three
         // ends post the stream's text to the room.
-        shown_to_the_room(at_the_room(write(verbs::STREAM_APPEND, form::STREAM_APPEND_ARGS, form::STREAM_SEEN, Undo::Unstated, powers::POST))),
-        shown_to_the_room(at_the_room(write(verbs::STREAM_FINISH, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST))),
-        shown_to_the_room(at_the_room(write(verbs::STREAM_CANCEL, form::STREAM_END_ARGS, form::STREAM_ENDED, Undo::Unstated, powers::POST))),
+        shown_to_the_room(at_the_room(write(
+            verbs::STREAM_APPEND,
+            form::STREAM_APPEND_ARGS,
+            form::STREAM_SEEN,
+            Undo::Unstated,
+            powers::POST,
+        ))),
+        shown_to_the_room(at_the_room(write(
+            verbs::STREAM_FINISH,
+            form::STREAM_END_ARGS,
+            form::STREAM_ENDED,
+            Undo::Unstated,
+            powers::POST,
+        ))),
+        shown_to_the_room(at_the_room(write(
+            verbs::STREAM_CANCEL,
+            form::STREAM_END_ARGS,
+            form::STREAM_ENDED,
+            Undo::Unstated,
+            powers::POST,
+        ))),
         // The job's firing, and nothing else: a person ends a stream with `finish` or `cancel`. It is fired at its
         // subject, the stream's row, which sits at the room's place: no frame names a place for it.
-        shown_to_the_room(write(verbs::STREAM_END_IDLE, form::ARMED, form::STREAM_ENDED, Undo::Unstated, verbs::STREAM_END_IDLE)),
+        shown_to_the_room(write(
+            verbs::STREAM_END_IDLE,
+            form::ARMED,
+            form::STREAM_ENDED,
+            Undo::Unstated,
+            verbs::STREAM_END_IDLE,
+        )),
         // Judged at the room's place its frame names, as a post is: the head of a room and its session are the
         // room's, never a wider place's.
-        at_the_room(write(verbs::HEAD_MOVE, form::HEAD_MOVE_ARGS, form::HEAD_MOVED, Undo::ByVerb { verb: verbs::HEAD_MOVE }, powers::READ)),
+        at_the_room(write(
+            verbs::HEAD_MOVE,
+            form::HEAD_MOVE_ARGS,
+            form::HEAD_MOVED,
+            Undo::ByVerb {
+                verb: verbs::HEAD_MOVE,
+            },
+            powers::READ,
+        )),
+        // Imports do not post. Only the seat's ingest power can create evidence;
+        // pages and byte ranges both use the ordinary read power.
+        at_the_room(write(
+            verbs::SESSION_INGEST,
+            form::INGEST_SESSION,
+            form::INGESTED,
+            Undo::Unstated,
+            powers::SESSION_INGEST,
+        )),
+        at_the_room(write(
+            verbs::SESSION_KEEP,
+            form::KEEP_SESSION,
+            form::NOTHING,
+            Undo::Unstated,
+            powers::SESSION_INGEST,
+        )),
+        read(
+            verbs::READ_SESSION,
+            form::READ_SESSION_ARGS,
+            form::SESSION_READ,
+        ),
         // The next turn opens a new session: nothing brings the closed one back.
-        at_the_room(write(verbs::SESSION_CLOSE, form::SESSION_CLOSE_ARGS, form::SESSION_CLOSED, Undo::Unstated, powers::POST)),
-        shown_to_the_room(at_the_room(write(verbs::ROOM_LINK_ORIGIN, form::LINK_ORIGIN_ARGS, form::LINKED, Undo::Unstated, powers::POST))),
+        at_the_room(write(
+            verbs::SESSION_CLOSE,
+            form::SESSION_CLOSE_ARGS,
+            form::SESSION_CLOSED,
+            Undo::Unstated,
+            powers::POST,
+        )),
+        shown_to_the_room(at_the_room(write(
+            verbs::ROOM_LINK_ORIGIN,
+            form::LINK_ORIGIN_ARGS,
+            form::LINKED,
+            Undo::Unstated,
+            powers::POST,
+        ))),
         // The room's headers and the single turn read both resolve visible answer links.
         read(verbs::READ_ROOM, form::READ_ROOM_ARGS, form::ROOM_PAGE),
-        read(verbs::READ_THREAD, form::READ_THREAD_ARGS, form::THREAD_PAGE),
-        read(verbs::READ_REPLIES, form::READ_REPLIES_ARGS, form::REPLIES_PAGE),
+        read(
+            verbs::READ_THREAD,
+            form::READ_THREAD_ARGS,
+            form::THREAD_PAGE,
+        ),
+        read(
+            verbs::READ_REPLIES,
+            form::READ_REPLIES_ARGS,
+            form::REPLIES_PAGE,
+        ),
         read(verbs::READ_TURN, form::READ_TURN_ARGS, form::TURN_READ),
         read(verbs::READ_SPAN, form::READ_SPAN_ARGS, form::SPAN_READ),
-        read(verbs::READ_TURN_MODELS, form::READ_TURN_MODELS_ARGS, form::TURN_MODELS),
+        read(
+            verbs::READ_TURN_MODELS,
+            form::READ_TURN_MODELS_ARGS,
+            form::TURN_MODELS,
+        ),
         // Read at the frame's place across every room the reader is shown there: the view gives only those turns.
         read(verbs::READ_ASKS, form::NOTHING, form::OPEN_ASKS),
         // Read at the call's place for each room its input names, as `talk.read.asks` is:
         // the view gives only the turns the caller is shown there, so a room it is shown no
         // turn of reads none.
-        read(verbs::READ_LAST_ACTIVITY, form::READ_LAST_ACTIVITY_ARGS, form::LAST_ACTIVITIES),
+        read(
+            verbs::READ_LAST_ACTIVITY,
+            form::READ_LAST_ACTIVITY_ARGS,
+            form::LAST_ACTIVITIES,
+        ),
         // A carrier's three (row m3-carrier-reads-are-verbs-of-their-own): what is due and the open asks and requests
         // at the frame's ONE place, read inside the vault, so a carrier's Grant holds these powers and no read of a
         // room's page or a note's text. Each under a power of its own that no role preset holds. A take writes its
         // mark, a row of its own kind, and nothing else.
-        VerbDecl { power: powers::WAKE_READ, ..VerbDecl::read(verbs::WAKE_READ, form::WAKE_ARGS, form::WAKE_LINE) },
-        write(verbs::WAKE_TAKE, form::WAKE_ARGS, form::WAKE_LINE, Undo::Unstated, powers::WAKE_TAKE),
-        VerbDecl { power: powers::PLACE_ASKS, ..VerbDecl::read(verbs::READ_PLACE_ASKS, form::PLACE_ASKS_ARGS, form::PLACE_ASKS) },
+        VerbDecl {
+            power: powers::WAKE_READ,
+            ..VerbDecl::read(verbs::WAKE_READ, form::WAKE_ARGS, form::WAKE_LINE)
+        },
+        write(
+            verbs::WAKE_TAKE,
+            form::WAKE_ARGS,
+            form::WAKE_LINE,
+            Undo::Unstated,
+            powers::WAKE_TAKE,
+        ),
+        VerbDecl {
+            power: powers::PLACE_ASKS,
+            ..VerbDecl::read(
+                verbs::READ_PLACE_ASKS,
+                form::PLACE_ASKS_ARGS,
+                form::PLACE_ASKS,
+            )
+        },
         // A watch rule's reader samples its stored read at the place its frame names, which must be
         // the rule's exact place, under a power of its own that no role preset holds. It writes the
         // watch's rows and nothing else: no turn, and no clock of its own.
@@ -232,21 +435,41 @@ fn declared_verbs() -> Vec<VerbDecl> {
                 form::RELAY_MAIL_PAGE,
             )
         },
-        VerbDecl::read(verbs::BOARD_SECTION, form::SECTION_REQUEST, form::SECTION_ANSWER).filling(board_section::PORT, board_section::FILL),
+        VerbDecl::read(
+            verbs::BOARD_SECTION,
+            form::SECTION_REQUEST,
+            form::SECTION_ANSWER,
+        )
+        .filling(board_section::PORT, board_section::FILL),
     ]
 }
 
 fn declared_keys() -> Vec<KeyDecl> {
-    let int = |name: Name, value: i64| KeyDecl::new(name, Value::Int(value), Value::Int(value), CompareRule::NotComparable);
+    let int = |name: Name, value: i64| {
+        KeyDecl::new(
+            name,
+            Value::Int(value),
+            Value::Int(value),
+            CompareRule::NotComparable,
+        )
+    };
     vec![
-        int(keys::SESSION_IDLE_AFTER, SESSION_IDLE_AFTER_S).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        int(keys::SESSION_IDLE_AFTER, SESSION_IDLE_AFTER_S)
+            .at(&[PlaceKind::Vault, PlaceKind::Project]),
         // No `talk.stream.default`: no verb takes a choice of whole or parts (a caller asks for parts by calling
         // `talk.stream.begin`), so a key would decide nothing (the second reading of talk-6, LOW declaration.rs:135).
-        int(keys::STREAM_IDLE_AFTER, STREAM_IDLE_AFTER_S).at(&[PlaceKind::Vault, PlaceKind::Person]),
+        int(keys::STREAM_IDLE_AFTER, STREAM_IDLE_AFTER_S)
+            .at(&[PlaceKind::Vault, PlaceKind::Person]),
         int(keys::MESSAGE_SPLIT_AT, MESSAGE_SPLIT_AT_BYTES).at(&[PlaceKind::Vault]),
         int(keys::THREAD_FRESH_FOR, THREAD_FRESH_FOR_S).at(&[PlaceKind::Vault, PlaceKind::Project]),
         // Today's `conversation_dag.reply_strips.max_page`: smaller is stricter, and a stored 0 reads as 1.
-        KeyDecl::new(keys::REPLY_STRIPS_PAGE_MAX, Value::Int(REPLY_STRIPS_PAGE_MAX), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]),
+        KeyDecl::new(
+            keys::REPLY_STRIPS_PAGE_MAX,
+            Value::Int(REPLY_STRIPS_PAGE_MAX),
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault]),
         int(keys::READ_TURN_MODELS_MAX, READ_TURN_MODELS_MAX).at(&[PlaceKind::Vault]),
         // The four ceilings on a count a caller chooses (the old constants in code): smaller is stricter.
         ceiling(keys::TURN_ADDRESSED_MAX, TURN_ADDRESSED_MAX),
@@ -307,14 +530,23 @@ fn declared_keys() -> Vec<KeyDecl> {
 }
 
 fn ceiling(name: Name, value: i64) -> KeyDecl {
-    KeyDecl::new(name, Value::Int(value), Value::Int(1), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault])
+    KeyDecl::new(
+        name,
+        Value::Int(value),
+        Value::Int(1),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
 }
 
 /// The number an Int key of `keys` reads at: the value in force when it is an Int of 0 or more (every Int key of
 /// this pack is a count or a duration), else the key's declared default. Never 0 for a value that does not read:
 /// a deadline read as 0 would end its stream at the next tick.
 pub fn int_in_force(keys: &[KeyDecl], in_force: Option<&Value>, key: &Name) -> Option<i64> {
-    let declared = keys.iter().find(|decl| decl.name == *key).map(|decl| &decl.default);
+    let declared = keys
+        .iter()
+        .find(|decl| decl.name == *key)
+        .map(|decl| &decl.default);
     match (in_force, declared) {
         (Some(Value::Int(n)), Some(Value::Int(_))) if *n >= 0 => Some(*n),
         (_, Some(Value::Int(default))) => Some(*default),

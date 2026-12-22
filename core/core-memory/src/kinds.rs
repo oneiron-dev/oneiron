@@ -7,9 +7,10 @@
 use crate::TABLE_ENTITY;
 use crate::contact::KIND_CONTACT;
 use crate::shapes::{
-    KIND_ARCHIVE_MARK, KIND_CLAIM, KIND_DELETE_MARK, KIND_DOCUMENT_EDIT, KIND_EDGE, KIND_ERASED_BY_KEY, KIND_ERASE_MARK, KIND_ERASE_SWEPT,
-    KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
-    TABLE_ERASED_BY_KEY, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
+    KIND_ARCHIVE_MARK, KIND_CLAIM, KIND_DELETE_MARK, KIND_DOCUMENT_EDIT, KIND_EDGE,
+    KIND_ERASE_MARK, KIND_ERASE_SWEPT, KIND_ERASED_BY_KEY, KIND_LINEAGE, KIND_RECORD,
+    KIND_REDACTION_MARK, TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE,
+    TABLE_ERASE_SWEPT, TABLE_ERASED_BY_KEY, TABLE_LINEAGE, TABLE_MARK, TABLE_RECORD,
 };
 use core_rows::store::{Indexed, KindDecl, OverLive, Shape};
 
@@ -20,28 +21,62 @@ pub fn kinds() -> Vec<KindDecl> {
     let with_any_row = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
 
     let mut record = KindDecl::new(KIND_RECORD, TABLE_RECORD, Shape::Record);
-    record.indexed = Indexed { words: true, vector: true, graph: false };
+    record.indexed = Indexed {
+        words: true,
+        vector: true,
+        graph: false,
+    };
     record.erased_with = with_any_row.clone();
 
     let mut claim = KindDecl::new(KIND_CLAIM, TABLE_CLAIM, Shape::Claim);
-    claim.indexed = Indexed { words: true, vector: false, graph: false };
+    claim.indexed = Indexed {
+        words: true,
+        vector: false,
+        graph: false,
+    };
     claim.erased_with = with_any_row.clone();
 
     let mut contact = KindDecl::new(KIND_CONTACT, TABLE_ENTITY, Shape::Entity { document: None });
-    contact.indexed = Indexed { words: true, vector: false, graph: true };
-    contact.erased_with = [vec![KIND_CLAIM, KIND_EDGE, KIND_DOCUMENT_EDIT, crate::text_ops::KIND_DOCUMENT_OP, crate::layout_ops::KIND_LAYOUT_OP], with_any_row.clone()].concat();
+    contact.indexed = Indexed {
+        words: true,
+        vector: false,
+        graph: true,
+    };
+    contact.erased_with = [
+        vec![
+            KIND_CLAIM,
+            KIND_EDGE,
+            KIND_DOCUMENT_EDIT,
+            crate::text_ops::KIND_DOCUMENT_OP,
+            crate::layout_ops::KIND_LAYOUT_OP,
+        ],
+        with_any_row.clone(),
+    ]
+    .concat();
 
     let mut edit = KindDecl::new(KIND_DOCUMENT_EDIT, TABLE_DOCUMENT, Shape::Table);
     edit.erased_with = with_any_row.clone();
     // Need G37: a text operation is a row of the same table, and goes as an edit goes.
-    let mut op = KindDecl::new(crate::text_ops::KIND_DOCUMENT_OP, TABLE_DOCUMENT, Shape::Table);
+    let mut op = KindDecl::new(
+        crate::text_ops::KIND_DOCUMENT_OP,
+        TABLE_DOCUMENT,
+        Shape::Table,
+    );
     op.erased_with = with_any_row.clone();
     // Need G48: a layout operation is a row of the same table too, and goes as an edit goes.
-    let mut layout_op = KindDecl::new(crate::layout_ops::KIND_LAYOUT_OP, TABLE_DOCUMENT, Shape::Table);
+    let mut layout_op = KindDecl::new(
+        crate::layout_ops::KIND_LAYOUT_OP,
+        TABLE_DOCUMENT,
+        Shape::Table,
+    );
     layout_op.erased_with = with_any_row.clone();
 
     let mut edge = KindDecl::new(KIND_EDGE, TABLE_EDGE, Shape::Table);
-    edge.indexed = Indexed { words: false, vector: false, graph: true };
+    edge.indexed = Indexed {
+        words: false,
+        vector: false,
+        graph: true,
+    };
     edge.erased_with = with_any_row.clone();
 
     // A row leaves a machine with its lineage, or does not leave (ARCH-0099 C4).
@@ -55,20 +90,34 @@ pub fn kinds() -> Vec<KindDecl> {
     };
 
     let archive = KindDecl::new(KIND_ARCHIVE_MARK, TABLE_ARCHIVED, Shape::Table)
-        .stays_on_one_machine("an archive is a local mark; it does not travel as a delete (step 3, 1.5)");
+        .stays_on_one_machine(
+            "an archive is a local mark; it does not travel as a delete (step 3, 1.5)",
+        );
 
     // Third pass: each machine sweeps its own old carriers; the record of it says nothing of another's.
     let mut swept = KindDecl::new(KIND_ERASE_SWEPT, TABLE_ERASE_SWEPT, Shape::Table)
-        .stays_on_one_machine("a machine's sweep of its own old carriers says nothing of another machine's");
+        .stays_on_one_machine(
+            "a machine's sweep of its own old carriers says nothing of another machine's",
+        );
     swept.over_live = OverLive::Live;
 
     // Each machine keeps its own way to the erase marks it holds: a copy of the marks alone starts without one,
     // and finds them by the scan until it is built there (`crate::marks::erase_marks_by_key`).
     let mut by_key = KindDecl::new(KIND_ERASED_BY_KEY, TABLE_ERASED_BY_KEY, Shape::Table)
-        .stays_on_one_machine("a machine's own way to the erase marks it holds; each builds it from its marks");
+        .stays_on_one_machine(
+            "a machine's own way to the erase marks it holds; each builds it from its marks",
+        );
     by_key.over_live = OverLive::Live;
 
     vec![
+        // Evidence about a kept part is a Record, not an index entry of
+        // the keeper tables. Only the ingest power is admitted at the
+        // pack record door; Memory builds the lineage and both indexes.
+        KindDecl {
+            name: core_base::register::Name::new("memory.conversation.part"),
+            writer_admission: vec![core_base::register::Name::new("talk.session.ingest")],
+            ..record.clone()
+        },
         record,
         claim,
         contact,
@@ -102,7 +151,10 @@ pub fn kinds() -> Vec<KindDecl> {
 /// order of a thread in a table of its own, so Memory makes no index row of one, and a put of one is forged. A
 /// conversation's sessions, turns and messages, and a turn's messages, go with its erase: their keys hang on its key.
 fn kept_kinds(with_any_row: &[core_base::register::Name]) -> Vec<KindDecl> {
-    use core_rows::conversation::{KEPT_TABLES, OPERATION_CREATE_ONCE, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN};
+    use core_rows::conversation::{
+        KEPT_TABLES, OPERATION_CREATE_ONCE, PORT_CONVERSATION_KEEPER, TABLE_CONVERSATION,
+        TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN,
+    };
     use core_rows::store::KeeperPort;
     KEPT_TABLES
         .iter()
@@ -110,11 +162,15 @@ fn kept_kinds(with_any_row: &[core_base::register::Name]) -> Vec<KindDecl> {
             let mut kind = KindDecl::new(table.clone(), table.clone(), Shape::Table);
             kind.erased_with = with_any_row.to_vec();
             if *table == TABLE_CONVERSATION {
-                kind.erased_with.extend([TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE]);
+                kind.erased_with
+                    .extend([TABLE_SESSION, TABLE_TURN, TABLE_MESSAGE]);
             } else if *table == TABLE_TURN {
                 kind.erased_with.push(TABLE_MESSAGE);
             }
-            kind.keeper_port = Some(KeeperPort { port: PORT_CONVERSATION_KEEPER, operation: OPERATION_CREATE_ONCE });
+            kind.keeper_port = Some(KeeperPort {
+                port: PORT_CONVERSATION_KEEPER,
+                operation: OPERATION_CREATE_ONCE,
+            });
             kind
         })
         .collect()

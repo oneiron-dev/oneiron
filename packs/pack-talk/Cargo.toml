@@ -14,6 +14,7 @@ layer = "pack"
 [dependencies]
 core-pack-api = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 postcard = { workspace = true }
 
 # The pack's tests: the declaration and the pure rules (`src/tests.rs`), and the pack in a rooted vault through the
@@ -27,7 +28,6 @@ pack-context-board = { path = "../pack-context-board" }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
-serde_json = { workspace = true }
 
 [[test]]
 name = "talk"

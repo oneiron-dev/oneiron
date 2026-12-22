@@ -3,6 +3,7 @@
 
 mod carrier;
 mod choice;
+mod imported;
 mod inward;
 mod job_end;
 mod kept;
@@ -11,12 +12,18 @@ mod relay;
 mod stream;
 mod watch;
 
-use crate::forms::{AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomArgs, ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs};
+use crate::forms::{
+    AskAgainArgs, HeadMoveArgs, LinkOriginArgs, PostArgs, ReadRepliesArgs, ReadRoomArgs,
+    ReadSpanArgs, ReadThreadArgs, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
+};
 use crate::turn_plan::Ceilings;
 use crate::{board_section, declaration, keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
+    read_input,
+};
 use kept::{Ask, ReadAsk};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -38,40 +45,72 @@ pub(crate) struct Call<'a> {
 
 impl TalkBody {
     pub fn new() -> TalkBody {
-        TalkBody { decl: declaration() }
+        TalkBody {
+            decl: declaration(),
+        }
     }
 
     /// An Int Setting's value in force for this act; a value that does not read as an Int is the declared default.
     pub(crate) fn int(&self, cx: &ActContext, key: &Name) -> Result<i64, Refusal> {
-        crate::declaration::int_in_force(&self.decl.keys, cx.settings.get(key), key).ok_or_else(|| no_entry(key))
+        crate::declaration::int_in_force(&self.decl.keys, cx.settings.get(key), key)
+            .ok_or_else(|| no_entry(key))
     }
 
     /// A ceiling's value as a count: a stored 0 or less reads as 1, as the strictest value of the key.
     pub(crate) fn most(&self, cx: &ActContext, key: &Name) -> Result<usize, Refusal> {
-        crate::declaration::ceiling_in_force(&self.decl.keys, cx.settings.get(key), key).ok_or_else(|| no_entry(key))
+        crate::declaration::ceiling_in_force(&self.decl.keys, cx.settings.get(key), key)
+            .ok_or_else(|| no_entry(key))
     }
 
     /// The rows a page is served at: the ask, cut to the Setting `key`'s value; a zero ask is refused.
     fn page_rows(&self, cx: &ActContext, asked: Option<u32>, key: &Name) -> Result<usize, Refusal> {
         let most = self.most(cx, key)?;
-        crate::room_pages::served_page_rows(asked.map(u64::from), most, i64::try_from(most).unwrap_or(i64::MAX)).map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))
+        crate::room_pages::served_page_rows(
+            asked.map(u64::from),
+            most,
+            i64::try_from(most).unwrap_or(i64::MAX),
+        )
+        .map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))
     }
 
     /// The two ceilings of one post.
     pub(crate) fn ceilings(&self, cx: &ActContext) -> Result<Ceilings, Refusal> {
-        Ok(Ceilings { addressed_max: self.most(cx, &keys::TURN_ADDRESSED_MAX)?, parts_max: self.most(cx, &keys::TURN_PARTS_MAX)? })
+        Ok(Ceilings {
+            addressed_max: self.most(cx, &keys::TURN_ADDRESSED_MAX)?,
+            parts_max: self.most(cx, &keys::TURN_PARTS_MAX)?,
+        })
     }
 
     /// The verb's raw arguments from the core's frame, before inner-form decoding.
-    pub(crate) fn raw_args(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<Vec<u8>, Refusal> {
-        let decl = self.decl.verbs.iter().find(|v| v.name == *verb).ok_or_else(|| no_entry(verb))?;
+    pub(crate) fn raw_args(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<Vec<u8>, Refusal> {
+        let decl = self
+            .decl
+            .verbs
+            .iter()
+            .find(|v| v.name == *verb)
+            .ok_or_else(|| no_entry(verb))?;
         Ok(read_input(decl, &cx.place, input)?.args)
     }
 
     /// The verb's arguments, decoded from the core's frame as the verb's form.
-    fn args<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
+    fn args<T: DeserializeOwned>(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<T, Refusal> {
         let raw = self.raw_args(verb, cx, input)?;
-        postcard::from_bytes(&raw).map_err(|_| refuse(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not decode")))
+        postcard::from_bytes(&raw).map_err(|_| {
+            refuse(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {verb} do not decode"),
+            )
+        })
     }
 }
 
@@ -90,15 +129,24 @@ pub(crate) struct Served<'a> {
 }
 
 impl Served<'_> {
-    fn served(&self, key: &core_pack_api::rows::store::RowKey, row: &core_pack_api::rows::store::Row) {
-        self.raise(core_pack_api::rows::conversation::stamped_level(&key.table, &row.body).unwrap_or(core_pack_api::rows::scope::level::UNSTAMPED));
+    fn served(
+        &self,
+        key: &core_pack_api::rows::store::RowKey,
+        row: &core_pack_api::rows::store::Row,
+    ) {
+        self.raise(
+            core_pack_api::rows::conversation::stamped_level(&key.table, &row.body)
+                .unwrap_or(core_pack_api::rows::scope::level::UNSTAMPED),
+        );
     }
     /// An inner call's read (the roster's): the core counts it at the unstamped floor, so the stamp counts it too.
     pub(crate) fn inner_read(&self) {
         self.raise(core_pack_api::rows::scope::level::UNSTAMPED);
     }
     fn raise(&self, band: u8) {
-        self.strictest.set(Some(self.strictest.get().map_or(band, |held| held.max(band))));
+        self.strictest.set(Some(
+            self.strictest.get().map_or(band, |held| held.max(band)),
+        ));
     }
     /// The strictest band of every row given so far; `None`: none was given.
     pub(crate) fn strictest(&self) -> Option<u8> {
@@ -107,7 +155,10 @@ impl Served<'_> {
 }
 
 impl View for Served<'_> {
-    fn get(&self, key: &core_pack_api::rows::store::RowKey) -> Option<core_pack_api::rows::store::Row> {
+    fn get(
+        &self,
+        key: &core_pack_api::rows::store::RowKey,
+    ) -> Option<core_pack_api::rows::store::Row> {
         let row = self.view.get(key)?;
         self.served(key, &row);
         Some(row)
@@ -115,21 +166,36 @@ impl View for Served<'_> {
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
         let rows = self.view.scan(table, prefix);
         for (key, row) in &rows {
-            self.served(&core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()), row);
+            self.served(
+                &core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()),
+                row,
+            );
         }
         rows
     }
-    fn scan_range(&self, table: &Name, from: &[u8], to: Option<&[u8]>, limit: usize) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
         let rows = self.view.scan_range(table, from, to, limit);
         for (key, row) in &rows {
-            self.served(&core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()), row);
+            self.served(
+                &core_pack_api::rows::store::RowKey::new(table.clone(), key.clone()),
+                row,
+            );
         }
         rows
     }
     fn seq(&self) -> u64 {
         self.view.seq()
     }
-    fn callers_value(&self, key: &core_pack_api::rows::store::RowKey) -> Option<core_pack_api::rows::scope::ScopeValue> {
+    fn callers_value(
+        &self,
+        key: &core_pack_api::rows::store::RowKey,
+    ) -> Option<core_pack_api::rows::scope::ScopeValue> {
         self.view.callers_value(key)
     }
     fn kind_of(&self, kind: &Name) -> Option<core_pack_api::rows::store::ReaderRule> {
@@ -146,12 +212,19 @@ pub(crate) fn refuse(word: Name, why: String) -> Refusal {
 }
 
 pub(crate) fn no_entry(name: &Name) -> Refusal {
-    refuse(words::NO_SUCH_ENTRY, format!("{name} is none of this pack's entries"))
+    refuse(
+        words::NO_SUCH_ENTRY,
+        format!("{name} is none of this pack's entries"),
+    )
 }
 
 /// An answer with this output and batch.
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
-    Answer { output: postcard::to_allocvec(output).expect("plain data"), batch, ..Answer::default() }
+    Answer {
+        output: postcard::to_allocvec(output).expect("plain data"),
+        batch,
+        ..Answer::default()
+    }
 }
 
 impl CompiledBody for TalkBody {
@@ -159,9 +232,24 @@ impl CompiledBody for TalkBody {
         self.decl.pin()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let served = Served { view, strictest: std::cell::Cell::new(None) };
-        let call = Call { body: self, cx, view: &served, core };
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let served = Served {
+            view,
+            strictest: std::cell::Cell::new(None),
+        };
+        let call = Call {
+            body: self,
+            cx,
+            view: &served,
+            core,
+        };
         let is = |verb: &Name| name == verb;
         if is(&verbs::TURN_POST) {
             let args: PostArgs = self.args(name, cx, input)?;
@@ -169,29 +257,66 @@ impl CompiledBody for TalkBody {
         } else if is(&verbs::TURN_JOB_END) {
             job_end::call(&call, &self.raw_args(name, cx, input)?)
         } else if is(&verbs::TURN_ASK_AGAIN) {
-            kept::keep(&call, Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?))
+            kept::keep(
+                &call,
+                Ask::AskAgain(self.args::<AskAgainArgs>(name, cx, input)?),
+            )
         } else if is(&verbs::STREAM_BEGIN) {
             stream::begin(&call, self.args(name, cx, input)?)
         } else if is(&verbs::STREAM_APPEND) {
             stream::append(&call, self.args(name, cx, input)?)
         } else if is(&verbs::STREAM_FINISH) {
-            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::turn_plan::HandOver::Finish)
+            stream::end_by_its_writer(
+                &call,
+                self.args(name, cx, input)?,
+                crate::turn_plan::HandOver::Finish,
+            )
         } else if is(&verbs::STREAM_CANCEL) {
-            stream::end_by_its_writer(&call, self.args(name, cx, input)?, crate::turn_plan::HandOver::Cancel)
+            stream::end_by_its_writer(
+                &call,
+                self.args(name, cx, input)?,
+                crate::turn_plan::HandOver::Cancel,
+            )
         } else if is(&verbs::STREAM_END_IDLE) {
             stream::end_idle(&call, input)
         } else if is(&verbs::HEAD_MOVE) {
-            kept::keep(&call, Ask::HeadMove(self.args::<HeadMoveArgs>(name, cx, input)?))
+            kept::keep(
+                &call,
+                Ask::HeadMove(self.args::<HeadMoveArgs>(name, cx, input)?),
+            )
+        } else if is(&verbs::SESSION_INGEST) {
+            imported::ingest(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::SESSION_KEEP) && core.calling_pack().as_ref() == Some(&crate::PACK) {
+            imported::keep(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::READ_SESSION) {
+            imported::read(&call, self.args(name, cx, input)?)
         } else if is(&verbs::SESSION_CLOSE) {
-            kept::keep(&call, Ask::SessionClose(self.args::<SessionCloseArgs>(name, cx, input)?))
+            kept::keep(
+                &call,
+                Ask::SessionClose(self.args::<SessionCloseArgs>(name, cx, input)?),
+            )
         } else if is(&verbs::ROOM_LINK_ORIGIN) {
             // NOT DONE in the keeper's run: a room's origin needs a row of its own. The input is read; nothing is written.
             self.args::<LinkOriginArgs>(name, cx, input)?;
-            Err(refuse(words::NOT_BUILT, format!("{name} writes nothing in this build: its row is not built")))
+            Err(refuse(
+                words::NOT_BUILT,
+                format!("{name} writes nothing in this build: its row is not built"),
+            ))
         } else if is(&verbs::READ_ROOM) {
             let args: ReadRoomArgs = self.args(name, cx, input)?;
             // rows 0 stays refused in its own words; after them it names the read that gives headers alone.
-            let rows = self.page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX).map_err(|refused| if args.rows == Some(0) { Refusal { why: format!("{}{ROWS_ZERO_SAYS}", refused.why), ..refused } } else { refused })?;
+            let rows = self
+                .page_rows(cx, args.rows, &keys::READ_ROOM_PAGE_MAX)
+                .map_err(|refused| {
+                    if args.rows == Some(0) {
+                        Refusal {
+                            why: format!("{}{ROWS_ZERO_SAYS}", refused.why),
+                            ..refused
+                        }
+                    } else {
+                        refused
+                    }
+                })?;
             kept::keep(&call, Ask::Read(ReadAsk::Room(args), rows))
         } else if is(&verbs::READ_THREAD) {
             let args: ReadThreadArgs = self.args(name, cx, input)?;
@@ -202,12 +327,30 @@ impl CompiledBody for TalkBody {
             let rows = self.page_rows(cx, args.rows, &keys::REPLY_STRIPS_PAGE_MAX)?;
             kept::keep(&call, Ask::Read(ReadAsk::Replies(args), rows))
         } else if is(&verbs::READ_TURN) {
-            kept::keep(&call, Ask::Read(ReadAsk::Turn(self.args::<ReadTurnArgs>(name, cx, input)?), 1))
+            kept::keep(
+                &call,
+                Ask::Read(
+                    ReadAsk::Turn(self.args::<ReadTurnArgs>(name, cx, input)?),
+                    1,
+                ),
+            )
         } else if is(&verbs::READ_SPAN) {
-            kept::keep(&call, Ask::Read(ReadAsk::Span(self.args::<ReadSpanArgs>(name, cx, input)?), 1))
+            kept::keep(
+                &call,
+                Ask::Read(
+                    ReadAsk::Span(self.args::<ReadSpanArgs>(name, cx, input)?),
+                    1,
+                ),
+            )
         } else if is(&verbs::READ_TURN_MODELS) {
             let rows = self.most(cx, &keys::READ_TURN_MODELS_MAX)?;
-            kept::keep(&call, Ask::Read(ReadAsk::TurnModels(self.args::<ReadTurnModelsArgs>(name, cx, input)?), rows))
+            kept::keep(
+                &call,
+                Ask::Read(
+                    ReadAsk::TurnModels(self.args::<ReadTurnModelsArgs>(name, cx, input)?),
+                    rows,
+                ),
+            )
         } else if is(&verbs::READ_ASKS) {
             self.args::<()>(name, cx, input)?;
             kept::open_asks(&call)
@@ -229,7 +372,10 @@ impl CompiledBody for TalkBody {
             watch::sample(&call, self.args(name, cx, input)?)
         } else if is(&verbs::TURN_CARRY_ANSWER) {
             let ceilings = self.ceilings(cx)?;
-            kept::keep(&call, carrier::carry(&call, self.args(name, cx, input)?, ceilings)?)
+            kept::keep(
+                &call,
+                carrier::carry(&call, self.args(name, cx, input)?, ceilings)?,
+            )
         } else if is(&verbs::BOARD_SECTION) {
             // The reader's room, its recent turns as references. The request is read as the board's form; the rows
             // are turns, which no pack can read before the keeper.
@@ -241,7 +387,13 @@ impl CompiledBody for TalkBody {
         }
     }
 
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_entry(hook))
     }
 

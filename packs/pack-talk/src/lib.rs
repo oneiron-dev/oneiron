@@ -12,8 +12,8 @@
 //! one conversation (`kept_forms::conversation_of`). The pack declares its own kinds `talk.head`, `talk.line`,
 //! `talk.turn.tail` and `talk.turn.once` beside them, and none of the four.
 
-mod body;
 pub mod board_section;
+mod body;
 pub mod conversation_shape;
 mod declaration;
 mod exchange;
@@ -22,6 +22,7 @@ pub mod kept_forms;
 mod lead_defaults;
 pub mod placed;
 pub mod room_pages;
+pub mod session;
 pub mod stream_text;
 pub mod turn_messages;
 pub mod turn_plan;
@@ -123,6 +124,11 @@ pub mod verbs {
     pub const STREAM_END_IDLE: Name = Name::new("talk.stream.end_idle");
     /// Write: this machine reads another branch as the main line.
     pub const HEAD_MOVE: Name = Name::new("talk.head.move");
+    /// Keep a source snapshot and index its readable parts, at the frame's place.
+    pub const SESSION_INGEST: Name = Name::new("talk.session.ingest");
+    /// Talk's own nested commit. The outer ingest indexes the standing rows.
+    pub const SESSION_KEEP: Name = Name::new("talk.session.ingest.keep");
+    pub const READ_SESSION: Name = Name::new("talk.read.session");
     /// Write: ends the open session of a room; the next turn opens a new one.
     pub const SESSION_CLOSE: Name = Name::new("talk.session.close");
     /// Write: a home room points at the turn it was born from.
@@ -181,6 +187,7 @@ pub mod verbs {
 pub mod powers {
     use core_pack_api::base::register::Name;
     pub const POST: Name = super::verbs::TURN_POST;
+    pub const SESSION_INGEST: Name = super::verbs::SESSION_INGEST;
     pub const READ: Name = super::verbs::READ_ROOM;
     pub const JOB_END: Name = super::verbs::TURN_JOB_END;
     /// A carrier's three, each under its own power that no role preset holds (row m3-carrier-reads-are-verbs-of-their-own).
@@ -256,7 +263,17 @@ pub mod receipts {
     pub const HEAD_MOVED: Name = Name::new("talk.head_moved");
     /// A cancel posted nothing and dropped a stream's saved text that no act could post (`HandedOver::Dropped`).
     pub const DROPPED: Name = Name::new("talk.dropped");
-    pub const ALL: &[Name] = &[POSTED, ARRIVING, COMPLETE, INCOMPLETE, CONTINUED, REGENERATED, ASKED_AGAIN, HEAD_MOVED, DROPPED];
+    pub const ALL: &[Name] = &[
+        POSTED,
+        ARRIVING,
+        COMPLETE,
+        INCOMPLETE,
+        CONTINUED,
+        REGENERATED,
+        ASKED_AGAIN,
+        HEAD_MOVED,
+        DROPPED,
+    ];
 }
 
 /// The words a refusal of this pack can end in.
