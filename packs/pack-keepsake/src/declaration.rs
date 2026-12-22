@@ -2,13 +2,13 @@
 
 use crate::forms::names as form_names;
 use crate::{
-    NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE,
-    STATED_BYTES, effects, kinds, verbs, words,
+    NO_DELETE, NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED,
+    REQUEST_ID_PURPOSE, STATED_BYTES, effects, kinds, verbs, words,
 };
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::grant::roles;
-use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
+use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
@@ -74,6 +74,13 @@ pub fn declaration() -> Declaration {
             Value::Int(0),
             CompareRule::SmallerIsStricter,
         ),
+        KeyDecl::new(
+            NO_DELETE,
+            Value::Bool(false),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
     ];
     d.effects = vec![EffectDecl {
         name: effects::ROWS,
@@ -122,6 +129,37 @@ pub fn declaration() -> Declaration {
         },
         VerbDecl::read(verbs::COPY, form_names::WHICH, form_names::COPY)
             .logged_in(kinds::COPY_RECORD),
+        VerbDecl::write(
+            verbs::ARCHIVE,
+            form_names::WHICH,
+            form_names::WHICH,
+            REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: verbs::RESTORE,
+            },
+            &[effects::ROWS],
+        ),
+        VerbDecl::write(
+            verbs::RESTORE,
+            form_names::WHICH,
+            form_names::WHICH,
+            REVERSIBLE_WORK,
+            Undo::ByVerb {
+                verb: verbs::ARCHIVE,
+            },
+            &[effects::ROWS],
+        ),
+        VerbDecl {
+            losses: vec![Loss::DataWithNoCopy],
+            ..VerbDecl::write(
+                verbs::DELETE,
+                form_names::WHICH,
+                form_names::WHICH,
+                DELETE_ITEMS,
+                Undo::OneWay,
+                &[effects::ROWS],
+            )
+        },
     ];
     d.direct_only = vec![
         verbs::LIST,
@@ -131,6 +169,9 @@ pub fn declaration() -> Declaration {
         verbs::NO,
         verbs::PARENT_COPY,
         verbs::COPY,
+        verbs::ARCHIVE,
+        verbs::RESTORE,
+        verbs::DELETE,
     ];
     d.words.purposes =
         vec![Name::parse(REQUEST_ID_PURPOSE.as_str()).expect("keepsake request id purpose")];

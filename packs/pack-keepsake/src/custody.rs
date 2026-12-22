@@ -3,10 +3,11 @@
 
 mod copies;
 mod decisions;
+mod ladder;
 
 use crate::declaration::{declaration, kind_draft, kind_kept};
 use crate::forms::{
-    CopyTaken, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ReadReply, Reply, ReplyState,
+    self, CopyTaken, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, Reply, ReplyState,
     Summary, SummaryState, WhichArgs,
 };
 use crate::stated::{Stated, check_budget};
@@ -25,6 +26,7 @@ use core_pack_api::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::Deref;
 
 /// Exact required filename for the kept GGUF v3 model artifact.
 pub const MODEL_FILE_NAME: &str = "model.gguf";
@@ -48,7 +50,8 @@ pub fn kept_key(id: Id) -> RowKey {
 /// Exact-place lookup and verified blob read of a kept model for future talk work.
 ///
 /// The act must see the root at this exact place. Only a model kept with parent
-/// sources depends on those sources still standing.
+/// sources depends on those sources still standing. An archived model keeps its file
+/// and gives it to nobody until it is restored.
 pub fn read_kept_bytes(
     cx: &ActContext,
     view: &dyn View,
@@ -66,6 +69,14 @@ fn file_bytes(
     key: &RowKey,
     file: &StoredFile,
 ) -> Result<Vec<u8>, Refusal> {
+    // Every route to a kept file opens it here, both copy verbs included, so the archive
+    // bit is asked here, before the blob. The row of a pending draft is no root and passes.
+    let root = view.get(key).and_then(|row| row.read_in_form().ok());
+    if root.is_some_and(|root: KeptRow| root.is_archived()) {
+        return Err(unavailable(
+            "keepsake is archived: restore it to use its file",
+        ));
+    }
     let expected_hash = BlobHash(file.hash);
     let bytes = core
         .read_blob(
@@ -138,6 +149,10 @@ impl CompiledBody for KeepsakeBody {
             decisions::decide(cx, view, &frame.args, core, name == &verbs::YES)
         } else if name == &verbs::PARENT_COPY || name == &verbs::COPY {
             copies::release(cx, view, &frame.args, core, name == &verbs::PARENT_COPY)
+        } else if name == &verbs::ARCHIVE || name == &verbs::RESTORE {
+            ladder::set_archived(cx, view, &frame.args, core, name == &verbs::ARCHIVE)
+        } else if name == &verbs::DELETE {
+            ladder::delete(cx, view, &frame.args, core)
         } else {
             Err(invalid("unknown keepsake verb"))
         }
@@ -263,7 +278,8 @@ impl DraftRow {
     }
 }
 
-/// The travelling root holds only model terms, never the projected personal parts.
+/// The travelling root holds only model terms, never the projected personal parts. Of them
+/// only `archived` ever changes.
 #[derive(Serialize, Deserialize)]
 struct KeptRow {
     id: Id,
@@ -276,14 +292,86 @@ struct KeptRow {
     kept_at: Moment,
     file: StoredFile,
     settings_at_keep: SettingsInForce,
+    // Always written, `false` at keep. `None` is a root kept before the bit was: its bytes
+    // name no such field, and only a value that leaves it out reads them back as canonical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archived: Option<bool>,
 }
 
 impl KeptRow {
+    fn is_archived(&self) -> bool {
+        self.archived == Some(true)
+    }
+
     fn parent_erase_takes_it(&self) -> Option<bool> {
         match self.settings_at_keep.get(&crate::PARENT_ERASE_TAKES_IT) {
             Some(Value::Bool(takes_it)) => Some(*takes_it),
             _ => None,
         }
+    }
+}
+
+/// The public record without its last field, the archive bit: a draft has none, and the parts
+/// joined to a kept model do not know their root's.
+struct ReadReply {
+    summary: Summary,
+    corpus_hash: BlobHash,
+    items: u64,
+    keeper: Option<Id>,
+    proposed_at: Moment,
+    kept_at: Option<Moment>,
+    file: FileMeta,
+    agreed: Vec<Id>,
+    words: String,
+    settings_at_keep: Option<SettingsInForce>,
+    decisions: Vec<forms::Decision>,
+    copies: Vec<CopyTaken>,
+    stated: Option<Stated>,
+}
+
+impl ReadReply {
+    fn with_archived(self, archived: bool) -> forms::ReadReply {
+        forms::ReadReply {
+            summary: self.summary,
+            corpus_hash: self.corpus_hash,
+            items: self.items,
+            keeper: self.keeper,
+            proposed_at: self.proposed_at,
+            kept_at: self.kept_at,
+            file: self.file,
+            agreed: self.agreed,
+            words: self.words,
+            settings_at_keep: self.settings_at_keep,
+            decisions: self.decisions,
+            copies: self.copies,
+            stated: self.stated,
+            archived,
+        }
+    }
+}
+
+/// A kept model with its joined parts, which finishes the public record with the root's bit.
+struct Kept(decisions::VisibleKept);
+
+impl Deref for Kept {
+    type Target = decisions::VisibleKept;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Kept {
+    fn to_read_reply(
+        self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        current: Option<(Id, CopyTaken)>,
+    ) -> forms::ReadReply {
+        let archived = self.root.is_archived();
+        self.0
+            .to_read_reply(view, core, current)
+            .with_archived(archived)
     }
 }
 
@@ -521,6 +609,19 @@ fn read_visible_draft(
     Some((row, record))
 }
 
+/// An archive or a restore gives the root a new time, and by that time alone the view would show
+/// an earlier model to someone whose history of the place begins after the keep. Whoever is shown
+/// the root by its time now must have been shown it by the time of its keep.
+fn keep_is_in_history(cx: &ActContext, row: &Row, kept_at: Moment) -> bool {
+    let shows = |at: Moment| {
+        cx.scope
+            .sights
+            .iter()
+            .any(|sight| row.place.is_inside(&sight.place) && sight.window.contains(at))
+    };
+    shows(kept_at) || !shows(row.stamp.when)
+}
+
 fn read_root(
     cx: &ActContext,
     view: &dyn View,
@@ -540,6 +641,7 @@ fn read_root(
         || record.items == 0
         || record.file.name != MODEL_FILE_NAME
         || record.file.size < 8
+        || !keep_is_in_history(cx, &row, record.kept_at)
     {
         return None;
     }
@@ -556,9 +658,9 @@ fn read_visible_kept(
     view: &dyn View,
     core: &dyn CoreCalls,
     id: Id,
-) -> Option<(Row, decisions::VisibleKept)> {
+) -> Option<(Row, Kept)> {
     let (row, root) = read_root(cx, view, core, id)?;
-    Some((row, decisions::join_links(root, view, core)))
+    Some((row, Kept(decisions::join_links(root, view, core))))
 }
 
 fn list(
@@ -567,7 +669,7 @@ fn list(
     args_bytes: &[u8],
     core: &dyn CoreCalls,
 ) -> Result<Answer, Refusal> {
-    let _args: PlaceArgs = decode_strict(args_bytes)?;
+    let PlaceArgs { archived } = decode_strict(args_bytes)?;
     let _caller = direct_person(cx, core)?;
 
     let mut by_id: BTreeMap<Id, Summary> = BTreeMap::new();
@@ -578,12 +680,19 @@ fn list(
         };
         if raw_key == kept_key(id).key
             && let Some((_, kept)) = read_visible_kept(cx, view, core, id)
+            && kept.root.is_archived() == archived
         {
             by_id.insert(id, kept.summary());
         }
     }
 
-    for (raw_key, _) in view.scan(&kinds::DRAFT, b"") {
+    // Only a kept model can be archived.
+    let drafts = if archived {
+        Vec::new()
+    } else {
+        view.scan(&kinds::DRAFT, b"")
+    };
+    for (raw_key, _) in drafts {
         let Some(id) = Id::from_stored(&raw_key) else {
             continue;
         };
@@ -621,7 +730,7 @@ fn read(
     }
     if let Some((_, draft)) = read_visible_draft(cx, view, core, args.id) {
         return Ok(Answer {
-            output: encode_postcard(&draft.to_read_reply()),
+            output: encode_postcard(&draft.to_read_reply().with_archived(false)),
             ..Answer::default()
         });
     }
@@ -772,6 +881,9 @@ fn keep(
     draft: &DraftRow,
     parents: &[RowKey],
 ) -> Result<Batch, Refusal> {
+    // `keepsake.no_delete` is asked live at every delete, so it is no term of the keep.
+    let mut settings_at_keep = cx.settings.clone();
+    settings_at_keep.remove(&crate::NO_DELETE);
     let root = KeptRow {
         id: draft.id,
         place: draft.place,
@@ -781,7 +893,8 @@ fn keep(
         proposed_at: draft.proposed_at,
         kept_at: cx.at,
         file: draft.file.clone(),
-        settings_at_keep: cx.settings.clone(),
+        settings_at_keep,
+        archived: Some(false),
     };
     let sources = match root.parent_erase_takes_it() {
         Some(true) => parents,

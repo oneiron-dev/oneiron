@@ -1,4 +1,4 @@
-# keepsake — custody, parent decisions and copies
+# keepsake — custody, parent decisions, copies, archive and delete
 
 Install `keepsake` explicitly. Linking the pack leaves every vault inert until the Owner
 installs it.
@@ -11,6 +11,9 @@ installs it.
 - `keepsake.copy` (no role preset): an explicit Grant allows a copy at the covered place
   without being a named parent.
 - `keepsake.propose` (no role preset): grants `keepsake.propose` at the covered place.
+- `keepsake.archive`, `keepsake.restore` and `keepsake.delete` (no role preset): three
+  separate powers, each granting the verb of its own name at the covered place and neither
+  of the other two.
 
 ## When is a model kept?
 The risky vault setting `keepsake.parents_yes_required` defaults to `false`. Only the Owner
@@ -32,19 +35,24 @@ or someone with an Owner Grant naming the key can change it.
   carry a stated training (below).
 - `keepsake.yes` and `keepsake.no`: a named standing parent answers for themselves. Send
   `id` and `words` (use `""` for no words). The verb gives the answer; text is verbatim.
-- `keepsake.list`: lists visible pending and kept entries strictly at the call place,
-  sorted by id ascending, without decision history.
+- `keepsake.list`: lists visible entries strictly at the call place, sorted by id
+  ascending, without decision history. `{}` or `{"archived": false}` selects pending and
+  active kept entries, `{"archived": true}` archived ones only.
 - `keepsake.read`: reads metadata and decision status for one visible entry strictly at
   the call place. `decisions` is in time order, then act id order. `agreed` lists parents
   whose last answer was yes; `words` is the last answer's text, or empty without answers.
-  `settings_at_keep` is null while pending and records all effective settings at the
-  actual keep, including the copy and parent erase settings. `copies` lists each answered release (`who`, `at`) by time then act id,
-  including repeats, or `[]` while pending. `stated` is the keeper's stated training or null.
-  Never returns file bytes or a loader handle.
+  `settings_at_keep` is null while pending and records the effective settings at the
+  actual keep, including the copy and parent erase settings but not `keepsake.no_delete`,
+  which a keep does not freeze. `copies` lists each answered release (`who`, `at`) by time
+  then act id, including repeats, or `[]` while pending. `stated` is the keeper's stated
+  training or null. `archived` is always `false` while pending. Never returns file bytes or
+  a loader handle.
 - `keepsake.parent_copy` and `keepsake.copy`: send just the `id` of a kept model. The
   answer pairs its full `record` (as in `keepsake.read`, including this release) with
   `bytes` (the entire file, verified against its recorded size, digest and GGUF header).
-  A draft cannot be copied. The file goes directly to the caller.
+  A draft or an archived model cannot be copied. The file goes directly to the caller.
+- `keepsake.archive`, `keepsake.restore` and `keepsake.delete`: send just the `id` of a kept
+  model. The answer is the same `id`. A draft is refused; a parent's no ends it.
 
 The risky vault setting `keepsake.no_parent_copy` defaults to `false`. When it is on,
 `keepsake.parent_copy` is unavailable, even for an earlier keep. This setting is checked
@@ -68,10 +76,27 @@ refused when proposed, before the file is stored. A later change to the setting 
 affect a draft or a kept model that already has a stated training. `settings_at_keep` always
 records the limit in force at the keep, even when nothing is stated.
 
+## Archive, restore & delete
+- Archive and restore undo each other. They change one bit of the model's record. The id,
+  place, parts, file and settings at keep stay as they are. Asking for the state a model
+  already has succeeds and writes nothing.
+- An archived model can still be read, and its parents can still answer yes or no. Its file
+  is given to nobody: every use answers `keepsake.unavailable` before the file is opened.
+  Restore makes the same bytes available again at once.
+- Archive and restore keep the parent erase choice frozen at keep, whatever the setting says
+  now. Where erasing a parent takes the model, they first check that the records of all its
+  parents still exist. If that cannot be shown, they refuse and change nothing.
+- Delete is one way, and no copy is kept. One commit takes the model, active or archived,
+  with all its remaining parts, and releases its use of the file. If any part is out of the
+  caller's reach, nothing is deleted.
+- The risky vault setting `keepsake.no_delete` defaults to `false`. While it is on,
+  `keepsake.delete` is unavailable for every kept model. It is checked at each delete, not
+  frozen at keep. It does not restrict archive, restore, ending a draft or an Owner erase.
+
 ## Custody & Erasure
 - `keepsake.draft` stays on the proposing machine. Erasing any parent or the keeper
   takes the pending draft and releases its file. A separate keeper never votes.
-- `keepsake.kept` travels, is written once, and has no update or delete verb. Anyone
+- `keepsake.kept` travels. After the keep only its archive bit changes. Anyone
   in the place within the allowed history and band can see the model row. It contains
   the original `parent_count`, not people's identities, the display name or answers.
 - The risky vault setting `keepsake.parent_erase_takes_it` defaults to `false`.
@@ -86,9 +111,9 @@ records the limit in force at the keep, even when nothing is stated.
   unavailable, `name`, `made`, `keeper` and `stated` are null. A gap does not say why.
 - The stated training stands only in the keeper's own part (in the draft while pending).
   Erasing the keeper removes it. Erasing someone else leaves it on a model that survives.
-- An Owner erase of the model takes all its parts and releases its file. A shared
-  file remains until the last use goes.
+- An Owner erase of the model, active or archived, takes all its parts and releases its
+  file. After a delete or an erase, a shared file remains until the last use goes.
 - The Gate records each answered copy in the private travelling `keepsake.copy_record`
   table by act, with the verb, proved caller acting for self, time and id-only request.
-  The log contains no answer bytes. A refusal leaves no copy entry. Erasing the model
-  in the vault does not recall a pair already saved by the caller.
+  The log contains no answer bytes. A refusal leaves no copy entry. Deleting or erasing the
+  model in the vault does not recall a pair already saved by the caller.

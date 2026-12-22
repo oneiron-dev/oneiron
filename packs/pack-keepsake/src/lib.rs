@@ -30,13 +30,16 @@ pub const PARENT_ERASE_TAKES_IT: Name = Name::new("keepsake.parent_erase_takes_i
 /// Vault setting: the most UTF-8 bytes of text a stated training may hold when it is proposed.
 pub const STATED_BYTES: Name = Name::new("keepsake.stated_bytes");
 
+/// Live risky vault setting blocking `keepsake.delete`, and nothing else.
+pub const NO_DELETE: Name = Name::new("keepsake.no_delete");
+
 /// Declared table kinds (`Shape::Table`).
 pub mod kinds {
     use core_pack_api::base::register::Name;
 
     /// Local-only pending proposals and parent decisions (`stays_on_one_machine`).
     pub const DRAFT: Name = Name::new("keepsake.draft");
-    /// Travelling immutable kept records written once at an absent id.
+    /// Travelling kept records made once at an absent id. Only their archive bit changes.
     pub const KEPT: Name = Name::new("keepsake.kept");
     /// Travelling participant links and subsequent decisions, one per act.
     pub const DECISION: Name = Name::new("keepsake.decision");
@@ -64,6 +67,9 @@ pub mod verbs {
     pub const NO: Name = Name::new("keepsake.no");
     pub const PARENT_COPY: Name = Name::new("keepsake.parent_copy");
     pub const COPY: Name = Name::new("keepsake.copy");
+    pub const ARCHIVE: Name = Name::new("keepsake.archive");
+    pub const RESTORE: Name = Name::new("keepsake.restore");
+    pub const DELETE: Name = Name::new("keepsake.delete");
 }
 
 /// Declared pack refusal words.
@@ -101,11 +107,12 @@ mod unit_tests {
         WhichArgs,
     };
     use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
     use core_pack_api::decls::grant::roles;
-    use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value as SettingValue};
+    use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value as SettingValue};
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{BlobHash, ReaderRule, Shape};
-    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom};
+    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom, Undo};
     use host_node::forms::Forms;
     use proptest::prelude::*;
     use serde_json::{Value, json};
@@ -145,6 +152,9 @@ mod unit_tests {
                 verbs::NO,
                 verbs::PARENT_COPY,
                 verbs::COPY,
+                verbs::ARCHIVE,
+                verbs::RESTORE,
+                verbs::DELETE,
             ]
         );
         for verb in &decl.verbs {
@@ -168,6 +178,27 @@ mod unit_tests {
                 continue;
             }
             assert_eq!(verb.logged_in, None);
+            let ladder = [
+                (&verbs::ARCHIVE, REVERSIBLE_WORK, Some(&verbs::RESTORE)),
+                (&verbs::RESTORE, REVERSIBLE_WORK, Some(&verbs::ARCHIVE)),
+                (&verbs::DELETE, DELETE_ITEMS, None),
+            ];
+            if let Some((_, class, back)) = ladder.iter().find(|(name, ..)| **name == verb.name) {
+                assert_eq!(verb.power, verb.name);
+                assert_eq!(verb.input, forms::names::WHICH);
+                assert_eq!(verb.output, forms::names::WHICH);
+                assert_eq!(verb.effects, vec![effects::ROWS]);
+                let undo = back.map_or(Undo::OneWay, |verb| Undo::ByVerb { verb: verb.clone() });
+                let class = class.clone();
+                assert_eq!(verb.access, Access::Write { class, undo });
+                let losses: &[Loss] = match back {
+                    Some(_) => &[],
+                    None => &[Loss::DataWithNoCopy],
+                };
+                assert_eq!(verb.losses, losses);
+                continue;
+            }
+            assert!(verb.losses.is_empty());
             if verb.name == verbs::LIST || verb.name == verbs::READ {
                 assert_eq!(verb.access, Access::Read);
                 assert_eq!(verb.power, verbs::READ);
@@ -206,7 +237,27 @@ mod unit_tests {
                 .iter()
                 .all(|p| !p.powers.contains(&verbs::COPY))
         );
-        assert_eq!(decl.keys.len(), 4);
+        for power in [verbs::ARCHIVE, verbs::RESTORE, verbs::DELETE] {
+            assert!(
+                decl.words
+                    .role_presets
+                    .iter()
+                    .all(|p| !p.powers.contains(&power)),
+                "{power} is given by name alone"
+            );
+        }
+        assert_eq!(decl.keys.len(), 5);
+        assert!(
+            decl.keys.contains(
+                &KeyDecl::new(
+                    NO_DELETE,
+                    SettingValue::Bool(false),
+                    SettingValue::Bool(true),
+                    CompareRule::TrueIsStricter,
+                )
+                .risky()
+            )
+        );
         // Equal in every field, so also not risky and at the vault alone.
         assert!(decl.keys.contains(&KeyDecl::new(
             STATED_BYTES,
@@ -355,6 +406,29 @@ mod unit_tests {
                 .expect("binding")
                 .is_err()
         );
+        // The selector is always one byte on the binary wire, and `{}` is `false`.
+        assert_eq!(list_in, [0]);
+        assert!(!PlaceArgs::default().archived);
+        for (archived, byte) in [(false, 0u8), (true, 1)] {
+            let asked = forms
+                .rpc_request_bytes(&verbs::LIST, json!({"archived": archived}))
+                .expect("binding")
+                .expect("valid selector");
+            assert_eq!(asked, [byte]);
+            assert_eq!(
+                postcard::from_bytes::<PlaceArgs>(&asked),
+                Ok(PlaceArgs { archived })
+            );
+        }
+        assert!(postcard::from_bytes::<PlaceArgs>(&[]).is_err());
+        for bad in [json!({"archived": 1}), json!({"archived": null})] {
+            assert!(
+                forms
+                    .rpc_request_bytes(&verbs::LIST, bad)
+                    .expect("binding")
+                    .is_err()
+            );
+        }
 
         let id = sample_id("k1");
         let p1 = sample_id("p1");
@@ -415,6 +489,33 @@ mod unit_tests {
                 .expect("binding")
                 .is_err()
         );
+
+        // keepsake.archive, keepsake.restore & keepsake.delete name one id and echo it.
+        for verb in [verbs::ARCHIVE, verbs::RESTORE, verbs::DELETE] {
+            let which = json!({"id": id.to_hex()});
+            let asked = forms
+                .rpc_request_bytes(&verb, which.clone())
+                .expect("binding")
+                .expect("valid id");
+            assert_eq!(
+                postcard::from_bytes::<WhichArgs>(&asked),
+                Ok(WhichArgs { id })
+            );
+            let echoed = forms.rpc_result_value(&verb, &asked).expect("echo json");
+            assert_eq!(echoed, which);
+            for bad in [
+                json!({}),
+                json!({"id": id.to_hex(), "archived": true}),
+                json!({"id": id.to_hex().to_uppercase()}),
+            ] {
+                assert!(
+                    forms
+                        .rpc_request_bytes(&verb, bad)
+                        .expect("binding")
+                        .is_err()
+                );
+            }
+        }
 
         // Duplicate key rejected by serde_json + serde.
         let dup_raw = format!(r#"{{"id":"{}","id":"{}"}}"#, id.to_hex(), id.to_hex());
@@ -492,6 +593,7 @@ mod unit_tests {
             decisions: vec![],
             copies: vec![],
             stated: None,
+            archived: false,
         };
         let read_out = forms
             .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&read_reply).unwrap())
@@ -505,12 +607,13 @@ mod unit_tests {
         assert_eq!(read_out["decisions"], json!([]));
         assert_eq!(read_out["copies"], json!([]));
         assert_eq!(read_out.get("stated"), Some(&Value::Null));
+        assert_eq!(read_out["archived"], false);
         assert!(read_out.get("bytes").is_none());
 
         let mut record = read_reply;
         assert_eq!(read_out["summary"]["parent_count"], 1);
         assert_eq!(read_out["summary"].as_object().unwrap().len(), 9);
-        assert_eq!(read_out.as_object().unwrap().len(), 13);
+        assert_eq!(read_out.as_object().unwrap().len(), 14);
         record.summary.state = SummaryState::Kept;
         record.kept_at = Some(record.summary.date);
         record.settings_at_keep = Some(Default::default());
@@ -542,6 +645,17 @@ mod unit_tests {
             serde_json::from_value::<ReadReply>(output).unwrap(),
             missing
         );
+        // The archive bit is the last byte of the record: no landed field moved for it.
+        let active = postcard::to_allocvec(&missing).unwrap();
+        missing.archived = true;
+        let archived = postcard::to_allocvec(&missing).unwrap();
+        let (last, landed) = active.split_last().unwrap();
+        assert_eq!((last, archived.last()), (&0, Some(&1)));
+        assert_eq!(landed, &archived[..archived.len() - 1]);
+        let output = forms
+            .rpc_result_value(&verbs::READ, &archived)
+            .expect("archived read json");
+        assert_eq!(output["archived"], true);
 
         for (state, expected) in [
             (ReplyState::Proposed, "proposed"),

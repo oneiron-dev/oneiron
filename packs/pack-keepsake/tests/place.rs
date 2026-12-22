@@ -1,6 +1,7 @@
 //! Exact-place isolation (vault home, project place, dedicated room place), Member Grant vs room
 //! roster enforcement, Member preset scope (`keepsake.read`, not `keepsake.propose`), withheld
-//! standing parent reads, and Home hook pattern non-interference tests for `pack-keepsake`.
+//! standing parent reads, the archive selector at each place, room history across an archive and
+//! a restore, and Home hook pattern non-interference tests for `pack-keepsake`.
 
 use core_gate::core_body::part_a::scope::{self, History, Nothing, RoomAdd};
 use core_gate::types::CallAnswer;
@@ -312,6 +313,133 @@ fn room_history_limits_even_a_source_free_kept_model() {
 }
 
 #[test]
+fn the_archive_selector_stays_at_its_place_and_member_may_read_it_but_not_archive() {
+    let (mut vault, project, room, _) = open_vault();
+    let owner = vault.owner_person().0;
+    let places = [home(), project, room];
+    // At each place: a model to archive, one to leave active, and a draft.
+    let made = places.map(|place| {
+        ["archived", "active", "draft"].map(|name| {
+            let file = gguf_v3(name.as_bytes());
+            let args = proposal(name, vec![owner], file);
+            let draft: Reply = vault.owner(verbs::PROPOSE, &args, place);
+            if name != "draft" {
+                let kept: Reply = vault.owner(verbs::YES, &decision(draft.id, ""), place);
+                assert_eq!(kept.state, ReplyState::Kept);
+            }
+            draft.id
+        })
+    });
+    for (place, [archived, ..]) in places.into_iter().zip(made) {
+        let which = WhichArgs { id: archived };
+        for elsewhere in places.into_iter().filter(|other| *other != place) {
+            for verb in [verbs::ARCHIVE, verbs::RESTORE, verbs::DELETE] {
+                let refusal = refusal_of(vault.owner_answer(verb, &which, elsewhere));
+                assert_eq!(refusal.word, words::UNAVAILABLE);
+            }
+        }
+        let echoed: WhichArgs = vault.owner(verbs::ARCHIVE, &which, place);
+        assert_eq!(echoed, which);
+    }
+    let labels = ["Bryony", "Sorrel", "Tansy"];
+    for ((place, label), [archived, active, draft]) in places.into_iter().zip(labels).zip(made) {
+        let member = vault.let_in(label, Some(place));
+        let mut current = vec![active, draft];
+        current.sort();
+        for (selector, ids) in [(false, current), (true, vec![archived])] {
+            let args = PlaceArgs { archived: selector };
+            let list: ListReply = vault.owner(verbs::LIST, &args, place);
+            assert!(list.items.iter().all(|item| item.place == place));
+            let listed: Vec<Id> = list.items.iter().map(|item| item.id).collect();
+            assert_eq!(listed, ids);
+            let answer = vault.call_as(&member.key, verbs::LIST, &args, place);
+            let seen: ListReply = decode(&done(answer, &verbs::LIST).0);
+            let seen: Vec<Id> = seen.items.iter().map(|item| item.id).collect();
+            // A draft needs all its people standing, and each of them does.
+            assert_eq!(seen, ids);
+        }
+        for (verb, id) in [
+            (verbs::ARCHIVE, active),
+            (verbs::RESTORE, archived),
+            (verbs::DELETE, active),
+        ] {
+            let answer = vault.call_as(&member.key, verb, &WhichArgs { id }, place);
+            assert_eq!(refusal_of(answer).word, Name::new("grant.missing_power"));
+        }
+        for (id, bit) in [(archived, true), (active, false), (draft, false)] {
+            let read: ReadReply = vault.owner(verbs::READ, &WhichArgs { id }, place);
+            assert_eq!(read.archived, bit);
+        }
+    }
+}
+
+#[test]
+fn an_archive_and_a_restore_show_an_earlier_model_to_nobody_new() {
+    let (mut vault, _, room, room_id) = open_vault();
+    let owner = vault.owner_person().0;
+    let keep = |vault: &mut Vault, name: &str| {
+        let args = proposal(name, vec![owner], gguf_v3(name.as_bytes()));
+        let draft: Reply = vault.owner(verbs::PROPOSE, &args, room);
+        let kept: Reply = vault.owner(verbs::YES, &decision(draft.id, ""), room);
+        assert_eq!(kept.state, ReplyState::Kept);
+        WhichArgs { id: kept.id }
+    };
+    let earlier = keep(&mut vault, "Earlier");
+    let powers = [
+        verbs::READ,
+        verbs::COPY,
+        verbs::ARCHIVE,
+        verbs::RESTORE,
+        verbs::DELETE,
+    ];
+    // Both hold every power. One has the whole history of the room, one has it from now on.
+    let [all, late] =
+        [("Rowan", History::Full), ("Juniper", History::FromNow)].map(|(label, history)| {
+            let who = vault.let_in(label, None);
+            vault.give(Holder::person(who.person), None, &powers, Reach::At(room));
+            let add = RoomAdd {
+                room: room_id,
+                who: who.person.0,
+                history,
+                role: None,
+            };
+            let added = scope_move(&mut vault, room, scope::ADD_TO_ROOM, &add);
+            vault.done_or_confirmed(added, &scope::ADD_TO_ROOM);
+            who
+        });
+    let later = keep(&mut vault, "Later");
+    for verb in [verbs::ARCHIVE, verbs::RESTORE] {
+        let archived = verb == verbs::ARCHIVE;
+        for which in [&earlier, &later] {
+            let answer = vault.call_as(&all.key, verb.clone(), which, room);
+            done(answer, &verb);
+        }
+        for (who, seen) in [(&all, vec![&earlier, &later]), (&late, vec![&later])] {
+            let args = PlaceArgs { archived };
+            let answer = vault.call_as(&who.key, verbs::LIST, &args, room);
+            let list: ListReply = decode(&done(answer, &verbs::LIST).0);
+            let mut ids: Vec<Id> = seen.iter().map(|which| which.id).collect();
+            ids.sort();
+            let listed: Vec<Id> = list.items.iter().map(|item| item.id).collect();
+            assert_eq!(listed, ids);
+        }
+        // The new time of the root opens nothing: not its record, its file or its state.
+        for verb in [verbs::READ, verbs::COPY, verbs::ARCHIVE, verbs::RESTORE] {
+            let answer = vault.call_as(&late.key, verb, &earlier, room);
+            assert_eq!(refusal_of(answer).word, words::UNAVAILABLE);
+        }
+    }
+    // The Gate asks the Owner before a member's delete. His yes does not open the model either.
+    let held = vault.call_as(&late.key, verbs::DELETE, &earlier, room);
+    assert!(matches!(held, CallAnswer::Held { .. }), "{held:?}");
+    vault.confirm_every_open_ask();
+    for (who, which) in [(&all, &earlier), (&all, &later), (&late, &later)] {
+        let answer = vault.call_as(&who.key, verbs::COPY, which, room);
+        done(answer, &verbs::COPY);
+    }
+}
+
+#[test]
 fn roster_without_grant_refused_and_member_preset_grants_read_not_propose() {
     let (mut vault, _project, room_at, room_id) = open_vault();
     let owner = vault.owner_person().0;
@@ -473,6 +601,9 @@ fn no_home_linked_hook_matches_any_keepsake_verb() {
         verbs::PROPOSE,
         verbs::YES,
         verbs::NO,
+        verbs::ARCHIVE,
+        verbs::RESTORE,
+        verbs::DELETE,
         Name::new("keepsake.talk"),
     ];
     let declarations: Vec<Declaration> = vec![

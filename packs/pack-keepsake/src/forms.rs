@@ -86,12 +86,17 @@ pub mod plain_hash {
     }
 }
 
-/// Input of `keepsake.list`: empty object `{}`.
+/// Input of `keepsake.list`. `false`, which `{}` also means, selects pending drafts and active
+/// kept models; `true` selects archived models alone. The binary form always carries the bool.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct PlaceArgs {}
+pub struct PlaceArgs {
+    #[serde(default)]
+    pub archived: bool,
+}
 
-/// Input of `keepsake.read`, `keepsake.parent_copy`, and `keepsake.copy`.
+/// Input of `keepsake.read`, `keepsake.parent_copy`, and `keepsake.copy`. Input and, echoed on
+/// success, output of `keepsake.archive`, `keepsake.restore`, and `keepsake.delete`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WhichArgs {
@@ -225,6 +230,8 @@ pub struct ReadReply {
     pub copies: Vec<CopyTaken>,
     /// As the keeper gave it, or `None` when none was given or the keeper's part is gone.
     pub stated: Option<Stated>,
+    /// Always `false` while pending: only a kept model can be archived.
+    pub archived: bool,
 }
 
 /// One answered release, in recording order with ties broken by act id.

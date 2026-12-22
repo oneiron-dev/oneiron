@@ -703,6 +703,23 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
         home(),
     ));
     assert_eq!(trail_refusal.word, words::INVALID);
+
+    // The list's selector is always sent, as one byte that is 0 or 1.
+    for args in [vec![], vec![2], vec![1, 0]] {
+        let frame = ActInput {
+            args,
+            ..ActInput::default()
+        };
+        let refusal = refusal_of(vault.owner_frame(verbs::LIST, frame, home()));
+        assert_eq!(refusal.word, words::INVALID);
+    }
+    for archived in [false, true] {
+        let args = PlaceArgs { archived };
+        assert_eq!(postcard::to_allocvec(&args).unwrap(), [u8::from(archived)]);
+        let list: ListReply = vault.owner(verbs::LIST, &args, home());
+        // The proposal made above is still pending.
+        assert_eq!(list.items.len(), usize::from(!archived));
+    }
 }
 
 #[test]
@@ -1276,6 +1293,93 @@ fn custody_read_kept_bytes_enforces_place_sources_and_integrity() {
             .word,
         words::INVALID
     );
+}
+
+#[test]
+fn custody_refuses_an_archived_file_before_opening_it_in_both_erase_modes() {
+    for tied in [false, true] {
+        let mut vault = open_vault();
+        if tied {
+            erase_takes_model(&mut vault);
+        }
+        let person = vault.owner_person();
+        let bytes = gguf_v3(b"opened only while active");
+        let args = proposal("Set aside", vec![person.0], bytes.clone());
+        let draft: Reply = vault.owner(verbs::PROPOSE, &args, home());
+        let kept: Reply = vault.owner(verbs::YES, &decision(draft.id, "yes"), home());
+        let which = WhichArgs { id: kept.id };
+        let now = Moment(vault.now());
+        let cx = ActContext {
+            actor: Holder::person(person),
+            for_whom: Holder::person(person),
+            place: home(),
+            settings: BTreeMap::new(),
+            at: now,
+            act: test_id("archived-read"),
+            scope: ScopeValue::nothing(person.0, now),
+        };
+        let core = SnapshotCore {
+            writer: Writer {
+                id: person.0,
+                class: WriterClass::Human,
+            },
+            blob_bytes: bytes.clone(),
+            sources: SourcesSeen {
+                shown: 1,
+                withheld: 0,
+                gone: 0,
+            },
+        };
+
+        let _: WhichArgs = vault.owner(verbs::ARCHIVE, &which, home());
+        let archived = vault.host().gate().store_snapshot();
+        let refusal = read_kept_bytes(&cx, &archived, &Unopened(core.clone()), kept.id);
+        assert_eq!(refusal.unwrap_err().word, words::UNAVAILABLE);
+
+        let _: WhichArgs = vault.owner(verbs::RESTORE, &which, home());
+        let restored = vault.host().gate().store_snapshot();
+        assert_eq!(read_kept_bytes(&cx, &restored, &core, kept.id), Ok(bytes));
+    }
+}
+
+/// [`SnapshotCore`] for an act that must not open a file.
+struct Unopened(SnapshotCore);
+
+impl CoreCalls for Unopened {
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        self.0.call_verb(verb, input)
+    }
+
+    fn call_port(
+        &self,
+        call: &PortCall,
+        request: &[u8],
+        bound: Option<&core_pack_api::BoundEnvelope>,
+    ) -> PortAnswer {
+        self.0.call_port(call, request, bound)
+    }
+
+    fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
+        self.0.fill_outcome(call)
+    }
+
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        self.0.stage_blob(bytes)
+    }
+
+    fn read_blob(
+        &self,
+        _view: &dyn View,
+        _row: &RowKey,
+        _hash: &BlobHash,
+        _range: ByteRange,
+    ) -> Result<Vec<u8>, Refusal> {
+        panic!("the file is not opened")
+    }
+
+    fn memory(&self) -> &dyn MemoryCalls {
+        &self.0
+    }
 }
 
 /// Minimal `CoreCalls` adapter backed by a real Store snapshot for testing stale batches and
