@@ -4,17 +4,17 @@
 then read the same turns in the same order: authors, words, ends and marks, branches and threads, answers and quotes.
 It gives which new turn stands for which old one. That map is the caller's alone: the new room is told nothing of it.
 
-The old room is only read. Every turn is told by its own author, under that author's own Grants, with the verb that
-writes its mark: a job's end with talk.turn.job_end, a carried answer with talk.turn.carry_answer. So neither comes to
-read as a fresh word of its author's. What an author may not do at the new place ends the run with the door's answer:
-nobody tells a turn for another, and nobody is added to a room.
+The old room is only read. Before telling any turn, every visible turn is checked and both rooms' rosters are compared so
+nobody in the new room can read carried history they could not read in the old room. Every turn is told by its own author,
+under that author's own Grants, with the verb that writes its mark: a job's end with talk.turn.job_end, a carried answer
+with talk.turn.carry_answer. So neither comes to read as a fresh word of its author's. What an author may not do at the
+new place ends the run with the door's answer: nobody tells a turn for another, and nobody is added to a room.
 
-A run that was cut is run again with the same arguments. A copy that stands whole is taken as it is. The rest is told
-under the call names it had, so the door gives its first answer for what it has done, and no turn is told twice.
+A run that was cut is run again with the same arguments. Every write is submitted under its stable call name (`once`), so
+the door gives its first answer for what it has already done, no turn is told twice, and unrelated local posts in the new
+room are never claimed by content alone.
 
 Left behind, because a copy that said it would not be true, or because no read or Grant gives it:
-- a turn with no words, which asks a seat to go on or to answer again: a copy would ask it afresh. It is not in the map,
-  and what followed it follows the turn before it;
 - the link from a turn to the session it started, which on a job's end says whose job it was: a copy started none;
 - whom a job's end was addressed to: a carrier's Grants let it name nobody, except as the end of a job it ran;
 - a turn's band: no read of a room tells it, so a copy gets the one the door gives any post there.
@@ -35,9 +35,10 @@ def copy_turns(call, reader, old, old_room, new, new_room):
     `old` and `new` are the rooms' places: a Place object, or None for the default place. `reader` reads both rooms.
     `call(who, verb, place, args, *, once=None)` submits as that Person and gives a done answer's output; at any other
     answer it raises. `once` is the call's stable name (--call)."""
-    source = with_words(read_room(call, reader, old, old_room))
+    source = read_room(call, reader, old, old_room)
     for seen in source.values():
         check_tellable(seen, source)
+    check_audience(call, reader, old, old_room, new, new_room, source)
     copies = Copies(call, reader, new, new_room, source)
     for first, *_ in copies.writes.values():
         copies.carry(first)
@@ -58,20 +59,55 @@ def read_room(call, reader, place, room):
             return turns
 
 
-def with_words(turns):
-    """The turns that have words. What followed one that has none follows the turn before it."""
-    for seen in turns.values():
-        for link in ("follows", "thread"):
-            while seen["row"][link] in turns and not turns[seen["row"][link]]["messages"]:
-                seen["row"][link] = turns[seen["row"][link]]["row"]["follows"]
-    return {turn: seen for turn, seen in turns.items() if seen["messages"]}
+def read_roster(call, reader, place, room):
+    """The room's roster as `reader` sees it across all history."""
+    return call(reader, "scope.read_roster", place,
+                {"of": room, "within": {"from": None, "until": None}, "labels": False})
+
+
+def stretch_covers_from(member, earliest_at):
+    """Whether `member` has a standing stretch covering from `earliest_at` (or earlier) through now."""
+    return any(
+        (window["from"] is None or window["from"] <= earliest_at) and window["until"] is None
+        for window in member.get("stretches", ())
+    )
+
+
+def check_audience(call, reader, old, old_room, new, new_room, source):
+    """Stop before anything is told when `new_room` has a standing reader who could not read `source` in `old_room`."""
+    old_roster = read_roster(call, reader, old, old_room)
+    new_roster = read_roster(call, reader, new, new_room)
+    if not isinstance(old_roster, dict) or not isinstance(old_roster.get("members"), list):
+        raise ValueError(f"cannot verify audience: old room {old_room} roster is unavailable")
+    if not isinstance(new_roster, dict) or not isinstance(new_roster.get("members"), list):
+        raise ValueError(f"cannot verify audience: new room {new_room} roster is unavailable")
+    if old_roster.get("private_thread") or new_roster.get("private_thread"):
+        raise ValueError("cannot carry turns when either roster is a private thread")
+    old_standing = {member["who"]: member for member in old_roster["members"] if member.get("in_now")}
+    earliest_at = min((seen["row"]["at"] for seen in source.values()), default=None)
+    extra = []
+    for member in new_roster["members"]:
+        if not member.get("in_now"):
+            continue
+        who = member["who"]
+        if who == reader:
+            continue
+        in_old = old_standing.get(who)
+        if in_old is None or (earliest_at is not None and not stretch_covers_from(in_old, earliest_at)):
+            extra.append(who)
+    if extra:
+        raise ValueError(f"destination room {new_room} has wider audience than {old_room}: {', '.join(sorted(extra))}")
 
 
 def check_tellable(seen, source):
     """Stop before anything is told when a turn cannot be told as it reads."""
     why, mark = None, seen["row"]["mark"]
-    if any(message["text"] is None for message in seen["messages"]):
+    if not seen["messages"] or seen["row"].get("asks_again") is not None:
+        why = "empty-message request turns cannot be carried without asking afresh or losing history"
+    elif any(message["text"] is None for message in seen["messages"]):
         why = "its words are not shown to the reader"
+    elif seen["row"]["once_for"] is not None and seen["row"]["once_for"]["turn"] not in source:
+        why = "its once_for target is not in the source room"
     elif mark == "Carried":
         answer = carried(seen)
         if answer is None or answer["what"] == "ask" and answer["id"] not in source:
@@ -80,6 +116,17 @@ def check_tellable(seen, source):
         why = f"no verb is known here that writes the mark {mark}"
     if why is not None:
         raise ValueError(f"turn {seen['turn']} cannot be carried: {why}")
+
+
+def is_call_id_reused(error):
+    """Whether `error` is an explicit door refusal for reusing an already-committed call id."""
+    if getattr(error, "word", None) == "gate.call_id_reused":
+        return True
+    data = getattr(error, "data", None)
+    if isinstance(data, dict) and data.get("word") == "gate.call_id_reused":
+        return True
+    text = str(error)
+    return "gate.call_id_reused" in text or "the call id was used for another request" in text
 
 
 def carried(seen):
@@ -109,7 +156,7 @@ class Copies:
             self.standing[there["row"]["follows"]].append(there)
 
     def carry(self, write):
-        """Give a write its copy: the one that stands, or one its author tells now."""
+        """Give a write its copy: its author tells it now under its stable call name."""
         if write[0]["message"] in self.messages:
             return
         for named in self.named(write):
@@ -120,7 +167,7 @@ class Copies:
             self.tell(write, self.last_quoted(write) or self.turns[seen["turn"]])
         elif parent is None:
             self.tell_first(write)
-        elif not self.take(seen, parent):
+        else:
             self.tell(write, parent)
 
     def named(self, write):
@@ -143,24 +190,15 @@ class Copies:
         turns = [self.holder[message][0]["row"]["turn"] for message in self.quoted(write) if message in self.holder]
         return next((copy for turn, copy in reversed(self.turns.items()) if turn in turns), None)
 
-    def take(self, seen, parent):
-        """Take the copy an earlier run finished, if one stands."""
-        for there in self.standing[parent]:
-            if there["turn"] not in self.turns.values() and self.reads_as(there, seen):
-                self.keep(there["turn"], seen["messages"], [message["message"] for message in there["messages"]])
-                return True
-        return False
-
     def keep(self, copy, messages, copied):
         self.turns[messages[0]["row"]["turn"]] = copy
         self.messages.update(zip((message["message"] for message in messages), copied, strict=True))
 
     def links(self, seen):
-        """Whom the turn addresses and which turns it names, by their copies' ids. A link to a turn with no copy is left
-        out, as a read leaves out a link to a turn it does not show."""
+        """Whom the turn addresses and which turns it names, by their copies' ids."""
         row, once = seen["row"], seen["row"]["once_for"]
         if once is not None:
-            once = {**once, "turn": self.turns[once["turn"]]} if once["turn"] in self.turns else None
+            once = {**once, "turn": self.turns[once["turn"]]}
         return {
             "addressed_to": [] if row["mark"] == "JobEnd" else row["addressed_to"],
             "thread": self.turns.get(row["thread"]),
@@ -176,33 +214,30 @@ class Copies:
         answers = self.messages.get(row["answers"])
         return {"text": message["text"], "end": row["end"], "answers": answers, "quote": quote}
 
-    def reads_as(self, there, seen):
-        """Whether a turn of the new room reads as the copy of `seen`, whatever it follows."""
-        row = {**self.links(seen), "author": seen["row"]["author"], "mark": seen["row"]["mark"]}
-        said = [self.message(message) for message in seen["messages"]]
-        if row["mark"] == "Carried":
-            ask = carried(seen)["id"]
-            said[0]["text"] = said[0]["text"].replace(ask, self.turns.get(ask, ask), 1)
-        reads = [{"text": message["text"], **{key: message["row"][key] for key in ("end", "answers", "quote")}}
-                 for message in there["messages"]]
-        return said == reads and all(there["row"][key] == value for key, value in row.items())
-
     def tell_first(self, write):
         """Tell a turn that follows nothing: it goes on the new room's own head.
 
-        A run that was cut may have told it on an earlier head. The door then refuses its name for another request, and
-        a turn that opens with its words shows which head that was. The same words do not make it the copy (two rooms
-        can open alike): the door alone knows what was told under the name."""
+        A run that was cut may have told it on an earlier head. The door then refuses its name with `gate.call_id_reused`,
+        and a standing turn that opens with its words shows candidate earlier heads to probe under that same name. Any
+        other failure propagates unchanged without probing an earlier head."""
         now = self.call(self.reader, "talk.read.room", self.place, {"room": self.room, "after": None, "rows": 1})
+        try:
+            self.tell(write, now["head"])
+            return
+        except Exception as error:
+            if not is_call_id_reused(error):
+                raise
+            refused = error
         earlier = [head for head, turns in self.standing.items()
-                   if any(there["messages"] and there["messages"][0]["text"] == write[0]["text"] for there in turns)]
-        refused = None
-        for head in [now["head"], *earlier]:
+                   if head != now["head"]
+                   and any(there["messages"] and there["messages"][0]["text"] == write[0]["text"] for there in turns)]
+        for head in earlier:
             try:
                 self.tell(write, head)
                 return
-            except (Exception, SystemExit) as error:  # a kit's call may end the program with the door's answer
-                refused = refused or error
+            except Exception as error:
+                if not is_call_id_reused(error):
+                    raise
         raise refused
 
     def tell(self, write, head):

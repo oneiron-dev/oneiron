@@ -8,9 +8,10 @@
 # The row's case: two successive turns of a room arrive in the new one, and both rooms read the same messages in the same
 # order, blanks and line ends as they were, by the same authors, with the same ends; one copy for each turn.
 # The builder's own, after it: a room of more than one page with answers, quotes, a thread, a branch, turns made again,
-# turns written bit by bit, a partial turn, a job's end, a carried answer and a request without words; a run cut after
-# every call it writes, then run again; a new room with words and a head of its own; a room read out of order; an author
-# who cannot write there; a turn no verb can tell again; a private thread.
+# turns written bit by bit, a partial turn, a job's end and a carried answer; a run cut after every call it writes, then
+# run again; a new room with words and a head of its own; a room read out of order; an author who cannot write there; a
+# turn no verb can tell again; a wider destination audience; an identical local reply after C1 on resume; a pre-submission
+# failure in tell_first; an empty-message ask_again turn; a private thread.
 # The last line is "resident room transfer green" only when all of it held; else a red line, and exit 1.
 set -uo pipefail
 umask 077
@@ -61,6 +62,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import time
 import traceback
 
 root, T, OWNER, program = sys.argv[1:]
@@ -137,29 +139,25 @@ def roster(at):
 
 
 def carried_whole(source, new, copies, own=(), in_order=True):
-    """Both rooms read the same under the map: every turn that has words, once, in order, with all its links. `own`: the
+    """Both rooms read the same under the map: every visible turn, once, in order, with all its links. `own`: the
     new room's own turns."""
     old, page = read(*source), read(*new)
-    spoken = [turn for turn in old["turns"] if turn["messages"]]
+    turns = old["turns"]
     told = {turn["turn"]: turn for turn in page["turns"] if turn["turn"] not in own}
-    assert set(copies) == {turn["turn"] for turn in spoken}, "the map does not name each old turn"
+    assert set(copies) == {turn["turn"] for turn in turns}, "the map does not name each old turn"
     assert len(copies) == len(told) and set(copies.values()) == set(told), "the new room does not hold each copy once"
     if in_order:
-        assert list(copies) == [turn["turn"] for turn in spoken] and list(copies.values()) == list(told), "another order"
+        assert list(copies) == [turn["turn"] for turn in turns] and list(copies.values()) == list(told), "another order"
     ids = {source[1]: new[1], **copies}
-    for turn in old["turns"]:
-        ids.setdefault(turn["turn"], ids.get(turn["row"]["follows"]))  # what follows a turn with no words follows the one before
-    for turn in spoken:
+    for turn in turns:
         ids.update((a["message"], b["message"]) for a, b in zip(turn["messages"], told[copies[turn["turn"]]]["messages"], strict=True))
-    for turn in spoken:
+    for turn in turns:
         there, here = with_ids(turn, ids), with_ids(told[copies[turn["turn"]]], {})
         if turn["row"]["mark"] == "Carried":
             ask = turn["answered"]["turn"]
             there["messages"][0]["text"] = there["messages"][0]["text"].replace(ask, ids[ask], 1)
         if turn["row"]["mark"] == "JobEnd":
             there["row"]["addressed_to"] = []
-        if turn["row"]["once_for"] and turn["row"]["once_for"]["turn"] not in copies:
-            there["row"]["once_for"] = None
         assert there == here, f"a copy reads otherwise: {there} and {here}"
     by_turn = lambda owners: sorted(owners, key=lambda one: one["turn"])
     assert by_turn(with_ids(old["owners"], ids)) == by_turn(one for one in page["owners"] if one["turn"] not in own), "the Owner's own words are not the same turns"
@@ -180,7 +178,8 @@ def the_rows_case():
     assert list(copies) == [turn["turn"] for turn in page["turns"]] and list(copies.values()) == [turn["turn"] for turn in arrived["turns"]]
     assert len(set(copies.values())) == 2 and not set(copies) & set(copies.values()), "a turn has no copy of its own"
     assert arrived["head"] == copies[page["head"]], "the next word would not go on from the last copy"
-    assert [one for one in asked if one[1] != "talk.read.room"] == [(lead, "talk.turn.post", new[0]), (other, "talk.turn.post", new[0])]
+    assert [one for one in asked if one[1] not in ("talk.read.room", "scope.read_roster")] == [(lead, "talk.turn.post", new[0]), (other, "talk.turn.post", new[0])]
+    assert (lead, "scope.read_roster", old[0]) in asked and (lead, "scope.read_roster", new[0]) in asked, "rosters were not checked"
     assert before == (read(*old), roster(old)), "the old room was changed"
     carried_whole(old, new, copies)
 
@@ -205,9 +204,8 @@ def tell_a_long_room(at):
     post(carrier, at, "the count came out even\n", None, verb="talk.turn.job_end")
     post(OWNER, at, "the scan came to its end", read(*at)["head"], verb="talk.turn.job_end", addressed=[{"Person": lead}])
     call(carrier, "talk.turn.carry_answer", at[0], {"room": at[1], "ask": ask["turn"], "text": " The blue one.\n\n  Keep   both pages. \n"})
-    request = call(OWNER, "talk.turn.ask_again", at[0], {"room": at[1], "ask": {"turn": both["turn"], "how": "MakeAgain"}})["turn"]
-    post(other, at, "Both, again.", ask["turn"], regenerates=both["turn"])
-    heard = post(other, at, "what I was asked", request, once_for={"turn": request, "scope": "Author"})
+    again = post(other, at, "Both, again.", ask["turn"], regenerates=both["turn"])
+    heard = post(other, at, "what I was asked", again["turn"], once_for={"turn": again["turn"], "scope": "Author"})
     last = post(OWNER, at, "  The Owner's own words.  ", heard["turn"], once_for={"turn": heard["turn"], "scope": "All"}, answers=heard["messages"][0])
     half = post(lead, at, "half a senten", last["turn"], end="Incomplete")["turn"]
     post(lead, at, "half a senten", last["turn"], end="Incomplete")
@@ -249,7 +247,7 @@ def long_rooms_case():
     asks = open_asks(long, copies)
     assert asks and asks == open_asks(new, {copy: copy for copy in copies.values()}), "another ask is open in the new room"
     assert copy_turns(counted, OWNER, *long, *new) == copies, "a second run gives another map"
-    assert len(told) < 2 * writes, "a second run told again what stands"
+    assert set(told) == set(told[:writes]), "a second run used different call identities"
     carried_whole(long, new, copies)
     return writes
 
@@ -282,7 +280,7 @@ def out_of_order_case():
 
     def backwards(who, verb, place, args, *, once=None):
         output = call(who, verb, place, args, once=once)
-        return {**output, "turns": output["turns"][::-1]} if once is None and args["room"] == long[1] else output
+        return {**output, "turns": output["turns"][::-1]} if verb == "talk.read.room" and args["room"] == long[1] else output
 
     carried_whole(long, new, copy_turns(backwards, OWNER, *long, *new), in_order=False)
 
@@ -304,8 +302,9 @@ def untellable_case():
         def changed(who, verb, place, args, *, once=None):
             assert once is None, f"{verb} was called"
             output = call(who, verb, place, args)
-            for turn in output["turns"]:
-                change(turn)
+            if verb == "talk.read.room":
+                for turn in output["turns"]:
+                    change(turn)
             return output
 
         try:
@@ -358,6 +357,153 @@ def absent_author_case():
     assert words_of(read(*new)) == two[:1], "somebody wrote for an author who was not there"
 
 
+def wider_audience_case():
+    """A destination room with a reader who could not read the source history fails closed before any turn is told."""
+    def no_writes(who, verb, place, args, *, once=None):
+        assert once is None, f"{verb} was called despite wider destination audience"
+        return call(who, verb, place, args)
+
+    new = make_room(narrower(), lead, other, outsider)
+    try:
+        copy_turns(no_writes, OWNER, *old, *new)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("copy_turns allowed a destination room with outsider having Full history")
+    assert read(*new)["turns"] == [], "turns were posted to a destination room with wider audience"
+    assert words_of(read(*new, who=outsider)) == [], "outsider read carried turns"
+
+    src = make_room(narrower(), lead, other)
+    post(lead, src, "written before outsider joined", None)
+    time.sleep(0.01)
+    call(OWNER, "scope.add_to_room", src[0], {"room": src[1], "who": outsider, "history": "FromNow", "role": None})
+    dst = make_room(narrower(), lead, other, outsider)
+    try:
+        copy_turns(no_writes, OWNER, *src, *dst)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("copy_turns allowed a FromNow member of source to read earlier turns in destination")
+    assert read(*dst)["turns"] == [], "turns were posted despite FromNow audience widening"
+    assert words_of(read(*dst, who=outsider)) == [], "outsider read earlier turns via FromNow widening"
+
+
+def identical_local_post_on_resume_case():
+    """Resuming after an identical local reply under C1 posts a distinct carried turn and targets it for follow-ups."""
+    src = make_room(narrower(), lead, other)
+    t1 = post(lead, src, "Opening question?", None)
+    t2 = post(other, src, "Exact same reply.", t1["turn"], answers=t1["messages"][0],
+              quotes=[words(t1, 0, 7)], addressed=[{"Person": lead}])
+    t3 = post(lead, src, "Follow-up to turn 2.", t2["turn"], answers=t2["messages"][0], quotes=[words(t2, 0, 5)])
+    dst = make_room(narrower(), lead, other)
+
+    def stop_before_t2(who, verb, place, args, *, once=None):
+        if once is not None and who == other:
+            raise Refused("interrupted before turn 2")
+        return call(who, verb, place, args, once=once)
+
+    try:
+        copy_turns(stop_before_t2, OWNER, *src, *dst)
+    except Refused as error:
+        assert str(error) == "interrupted before turn 2", error
+    else:
+        raise AssertionError("the interrupted run went through")
+
+    after_c1 = read(*dst)["turns"]
+    assert len(after_c1) == 1, f"expected only C1 after cut, got {len(after_c1)}"
+    c1 = after_c1[0]
+    c1_msg = c1["messages"][0]["message"]
+    local_t2 = post(
+        other, dst, "Exact same reply.", c1["turn"],
+        answers=c1_msg, quotes=[{"message": c1_msg, "start": 0, "end": 7}],
+        addressed=[{"Person": lead}],
+    )
+
+    copies = copy_turns(call, OWNER, *src, *dst)
+    assert copies[t1["turn"]] == c1["turn"], "C1 was not reused on resume"
+    assert copies[t2["turn"]] != local_t2["turn"], "resume claimed other's independent local post by content alone"
+    page = {turn["turn"]: turn for turn in read(*dst)["turns"]}
+    assert local_t2["turn"] in page, "the local post disappeared"
+    carried_whole(src, dst, copies, own=(local_t2["turn"],))
+    c2_msg = page[copies[t2["turn"]]]["messages"][0]["message"]
+    c3 = page[copies[t3["turn"]]]
+    assert c3["row"]["follows"] == copies[t2["turn"]], "follow-up did not follow the carried turn"
+    assert c3["messages"][0]["row"]["answers"] == c2_msg, "follow-up did not answer the carried turn"
+    assert c3["messages"][0]["row"]["quote"]["message"] == c2_msg, "follow-up did not quote the carried turn"
+    assert copy_turns(call, OWNER, *src, *dst) == copies, "a second resume did not keep the same carried map"
+
+
+def tell_first_preserves_failure_case():
+    """A pre-submission failure on head C in tell_first propagates unchanged and never retries on earlier head A."""
+    dst = make_room(narrower(), lead, other)
+    a = post(other, dst, "local turn A", None)["turn"]
+    b = post(lead, dst, two[0][2], a)["turn"]
+    c = post(other, dst, "local turn C", b)["turn"]
+    assert read(*dst)["head"] == c
+
+    write_attempts = []
+
+    def fail_before_submit(who, verb, place, args, *, once=None):
+        if once is not None:
+            write_attempts.append((verb, args["placing"]["head"]))
+            raise RuntimeError("adapter transport failure before submission")
+        return call(who, verb, place, args, once=once)
+
+    try:
+        copy_turns(fail_before_submit, OWNER, *old, *dst)
+    except RuntimeError as error:
+        assert str(error) == "adapter transport failure before submission", error
+    else:
+        raise AssertionError("pre-submission adapter failure did not propagate")
+    assert write_attempts == [("talk.turn.post", c)], f"tell_first retried unexpectedly: {write_attempts}"
+    assert [turn["turn"] for turn in read(*dst)["turns"]] == [a, b, c], "a turn was posted after pre-submission failure"
+
+    exit_attempts = []
+
+    def exit_before_submit(who, verb, place, args, *, once=None):
+        if once is not None:
+            exit_attempts.append((verb, args["placing"]["head"]))
+            raise SystemExit(7)
+        return call(who, verb, place, args, once=once)
+
+    try:
+        copy_turns(exit_before_submit, OWNER, *old, *dst)
+    except SystemExit as error:
+        assert error.code == 7, error
+    else:
+        raise AssertionError("SystemExit in tell_first did not propagate")
+    assert exit_attempts == [("talk.turn.post", c)], f"tell_first retried after SystemExit: {exit_attempts}"
+    assert [turn["turn"] for turn in read(*dst)["turns"]] == [a, b, c], "a turn was posted after SystemExit"
+
+    copies = copy_turns(call, OWNER, *old, *dst)
+    page = {turn["turn"]: turn for turn in read(*dst)["turns"]}
+    one, two_ = copies.values()
+    assert list(page) == [a, b, c, one, two_], "working run after failure did not append cleanly on C"
+    assert page[one]["row"]["follows"] == c and page[two_]["row"]["follows"] == one, "carried turns did not follow C"
+
+
+def ask_again_rejected_case():
+    """A source room containing an empty-message ask_again turn fails closed before any turn is posted."""
+    src = make_room(narrower(), lead, other)
+    ask = post(lead, src, "Which ledger?", None)
+    reply = post(other, src, "Both.", ask["turn"], answers=ask["messages"][0])
+    request = call(OWNER, "talk.turn.ask_again", src[0], {"room": src[1], "ask": {"turn": reply["turn"], "how": "MakeAgain"}})["turn"]
+    post(other, src, "what I was asked", request, once_for={"turn": request, "scope": "Author"})
+    dst = make_room(narrower(), lead, other)
+
+    def no_writes(who, verb, place, args, *, once=None):
+        assert once is None, f"{verb} was called despite empty-message ask_again turn"
+        return call(who, verb, place, args)
+
+    try:
+        copy_turns(no_writes, OWNER, *src, *dst)
+    except ValueError as error:
+        assert request in str(error) and "cannot be carried" in str(error), error
+    else:
+        raise AssertionError("copy_turns silently dropped an empty-message ask_again turn")
+    assert read(*dst)["turns"] == [], "turns were posted despite empty-message ask_again turn"
+
+
 def main():
     global world, old, two, long, PRIVATE
     room = call(OWNER, "scope.make_room", None, None)
@@ -385,6 +531,14 @@ def main():
     absent_author_case()
     untellable_case()
     print("passed: nobody told a turn for an absent author, and a turn no verb can tell stopped the run at its start")
+    wider_audience_case()
+    print("passed: a destination room with a wider audience stopped the run before anything was told")
+    identical_local_post_on_resume_case()
+    print("passed: an identical local post after C1 was never claimed on resume, and follow-ups targeted the carried turn")
+    tell_first_preserves_failure_case()
+    print("passed: pre-submission failures in tell_first propagated unchanged without retrying on an earlier head")
+    ask_again_rejected_case()
+    print("passed: an empty-message ask_again turn failed closed with zero turns posted")
     call(OWNER, "setting.set", None, {"key": "talk.read.room_page_max", "place": "Vault", "value": {"Int": 64}})
     out_of_order_case()
     print("passed: a room read backwards arrived with every link")
