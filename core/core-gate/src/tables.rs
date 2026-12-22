@@ -888,6 +888,7 @@ fn gate_purposes() -> Vec<Purpose> {
     all.extend(call_purposes());
     all.extend(tick_purposes());
     all.extend(effect_purposes());
+    all.extend(crate::meter::purposes());
     all.extend(receive_purposes());
     let mut seen = BTreeSet::new();
     all.retain(|p| seen.insert(p.as_str()));

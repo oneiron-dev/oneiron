@@ -5885,12 +5885,45 @@ pub(crate) fn drop_held_clearing(
         proved: None,
     };
     let policy_denied = if held::is_policy_hold(&read.snapshot, &row) {
+        let effect = crate::effect::IntentKey {
+            call: row.call,
+            number: 0,
+        }
+        .sent_under();
+        let prior = gate
+            .open_egress_decisions(effect, times)
+            .ok()
+            .and_then(|mut list| list.pop());
+        let line = prior.as_ref().and_then(|d| d.line);
+        let (policy_version, policy_digest) =
+            crate::meter::decision::policy_stamp(gate, &read.snapshot, line);
+        let decision = crate::meter::EgressDecision {
+            effect,
+            call: row.call,
+            verb: row.verb.clone(),
+            place: row.place,
+            person: row.for_whom.unwrap_or(actor).person_id(),
+            provider: prior.as_ref().and_then(|d| d.provider.clone()),
+            account: prior.as_ref().and_then(|d| d.account.clone()),
+            line,
+            hold: None,
+            quote_amount: prior.as_ref().and_then(|d| d.quote_amount),
+            room: prior.as_ref().and_then(|d| d.room),
+            shortfall: prior.as_ref().and_then(|d| d.shortfall),
+            policy_version,
+            policy_digest,
+            outcome: crate::meter::EgressOutcome::Denied,
+            word: Some(word.clone()),
+            at: times.authority,
+        };
+        let sealed = crate::meter::decision::record_batch(gate, &read, decision)?;
         held::put_policy_hold(
             &read.snapshot,
             row.id,
             row.place,
             held::PolicyHoldState::Denied,
         )
+        .and(sealed)
     } else {
         Batch::new()
     };

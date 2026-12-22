@@ -16,6 +16,7 @@
 //! At most one send of one intent in one tick.
 
 pub(super) mod named;
+pub(crate) use named::verified_limits;
 
 use super::broker;
 use super::rows::{
@@ -279,7 +280,15 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         }
         // The first move: the checks that need no try, then the work and its first try.
         if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
-            return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
+            let extra = egress_decision_batch(
+                gate,
+                &view,
+                &row,
+                crate::meter::EgressOutcome::Denied,
+                Some(refusal.word.clone()),
+                times,
+            )?;
+            return refused_before_send(gate, row, TryAt::None, extra, refusal, times, report);
         }
         if row.idempotent_outside.is_none() {
             row.idempotent_outside = Some(declared_idempotent(gate, &row.verb));
@@ -515,7 +524,15 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     // Need MW-16: a send whose caller stated a later deadline (`PortCall::until`) is waited for to that deadline,
     // so the Setting's wait does not give up a pass that is still inside the deadline it was told with.
     if !left && let Err(refusal) = crate::meter::before_send(gate, &view, &row, times) {
-        return refused_before_send(gate, row, at, Batch::new(), refusal, times, report);
+        let extra = egress_decision_batch(
+            gate,
+            &view,
+            &row,
+            crate::meter::EgressOutcome::Denied,
+            Some(refusal.word.clone()),
+            times,
+        )?;
+        return refused_before_send(gate, row, at, extra, refusal, times, report);
     }
     let awaited = awaited_since(&view, &row.key);
     let mut within_ms = None;
@@ -558,9 +575,20 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
             row.state = IntentState::Unknown;
             return look_up(gate, row, at, port, times, report);
         }
-        Err(refusal) => return refused_before_send(gate, row, at, Batch::new(), refusal, times, report),
+        Err(refusal) => {
+            let extra = egress_decision_batch(
+                gate,
+                &view,
+                &row,
+                crate::meter::EgressOutcome::Denied,
+                Some(refusal.word.clone()),
+                times,
+            )?;
+            return refused_before_send(gate, row, at, extra, refusal, times, report);
+        }
     };
     row.used = sent.used.or(row.used);
+    let was_withheld = sent.withheld.is_some();
     // An answer Secret withheld: the effect is recorded by the far side's status alone, and the refusal is told.
     report.refused.extend(sent.withheld);
     // MW-1: the far side's whole answer, of any status, is the outcome of an awaited send: its asker reads it.
@@ -569,15 +597,33 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
         SendOutcome::Sent { answer } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Sent)?;
             GATE_LIFE.go(S::Sent, M::RecordOutcome, S::Closed)?;
-            let receipt = record(gate, row, at, IntentOutcome::Sent { answer }, Batch::new(), Vec::new(), times, report)?;
+            let is_err = was_withheld
+                || core_pack_api::FarAnswer::read(&answer).is_some_and(|far| far.status >= 400);
+            let dec_outcome = if is_err {
+                crate::meter::EgressOutcome::Error
+            } else {
+                crate::meter::EgressOutcome::Admitted
+            };
+            let dec_word = is_err.then_some(words::SEND_FAILED);
+            let extra = egress_decision_batch(gate, &view, &row, dec_outcome, dec_word, times)?;
+            let sent_out = IntentOutcome::Sent { answer };
+            let receipt = record(gate, row, at, sent_out, extra, Vec::new(), times, report)?;
             report.receipts.push(receipt);
             Ok(Next::Stop)
         }
         SendOutcome::Failed { why } => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Failed)?;
             GATE_LIFE.go(S::Failed, M::RecordOutcome, S::Closed)?;
+            let extra = egress_decision_batch(
+                gate,
+                &view,
+                &row,
+                crate::meter::EgressOutcome::Error,
+                Some(words::SEND_FAILED),
+                times,
+            )?;
             let outcome = IntentOutcome::Failed { word: words::SEND_FAILED, why, before_send: false };
-            let receipt = record(gate, row, at, outcome, Batch::new(), Vec::new(), times, report)?;
+            let receipt = record(gate, row, at, outcome, extra, Vec::new(), times, report)?;
             report.receipts.push(receipt);
             Ok(Next::Stop)
         }
@@ -925,7 +971,12 @@ pub(super) fn record(
                 .iter()
                 .map(|o| if o.key == row.key { &row } else { o })
                 .find_map(|o| o.paid_charge);
-            match hold_move(gate, &view, &row.key.call, hold, &outcomes, paid_charge) {
+            let moved = if crate::meter::metered_hold(&view, hold) {
+                crate::meter::auto_close(gate, &view, &row.key.call, hold, &outcomes, times)
+            } else {
+                hold_move(gate, &view, &row.key.call, hold, &outcomes, paid_charge)
+            };
+            match moved {
                 // Line settled the hold or gave it back: the hold is over, so every try that
                 // carries it leaves Run's index of tries done with a hold in this same commit
                 // (Run's `settled_in`: the entry this batch's close would write is not written).
@@ -1073,6 +1124,29 @@ pub(super) fn settled_go(view: &dyn View, ask: &core_checkin::AskId) -> Result<O
         return Ok(None);
     }
     Ok(Some(holds_go(&row)))
+}
+
+fn egress_decision_batch(
+    gate: &mut Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    outcome: crate::meter::EgressOutcome,
+    word: Option<Name>,
+    times: Times,
+) -> Result<Batch, Refusal> {
+    if !crate::meter::is_egress_guarded(gate, view, row) {
+        return Ok(Batch::new());
+    }
+    let read = gate.read_state(times);
+    let decision = crate::meter::decision_for_intent(
+        gate,
+        &read.snapshot,
+        row,
+        outcome,
+        word,
+        times,
+    );
+    crate::meter::decision::record_batch(gate, &read, decision)
 }
 
 fn is_metered(gate: &Gate, row: &IntentRow) -> bool {

@@ -80,7 +80,7 @@ pub(crate) use paid::{
 };
 pub(crate) use read::{OfItsAct, read_outside_of_act};
 pub(crate) use step::named::PrepareError;
-pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine};
+pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine, verified_limits};
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
 /// (`core_pack_api::CoreCalls::call_port`). The Gate does not send it then: it is journalled with the act's commit

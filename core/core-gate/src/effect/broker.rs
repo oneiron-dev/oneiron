@@ -120,6 +120,21 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
         Some(pack) => declared_by(&gate.tables, view, Some(pack), leaving.verb, frame)?,
         None => declared(&gate.tables, view, leaving.verb, frame)?,
     }
+    if !leaving.paid_read && leaving.hold.is_none() {
+        let pack = leaving
+            .called_by
+            .or_else(|| gate.tables.verbs.owner_of(leaving.verb));
+        let table = table_of_pack(&gate.tables, view, pack);
+        let login = frame.login.as_ref().map(|l| &l.destination);
+        if core_secret::broker::classify_for(&table, &asked_of(frame), login)
+            == core_secret::broker::Classified::Listed(core_decls::secret::RequestClass::Pay)
+        {
+            return Err(Refusal::new(
+                core_secret::words::PAID_WITHOUT_HOLD,
+                "a paid use needs a hold on its line (LN-4)",
+            ));
+        }
+    }
     let Some(login) = &frame.login else { return Ok(None) };
     // TRIAL[gate-g7-12]: "the purpose its verb declared": `VerbDecl` declares no purpose, so the verb's own name is the purpose of the binding the use is admitted under; Secret refuses a value that is not bound to it.
     let binding = Binding { account: login.account, destination: login.destination.clone(), purpose: leaving.verb.clone() };
@@ -351,9 +366,46 @@ pub(super) fn send_beside(gate: &Gate, view: &dyn View, leaving: &Leaving, port:
 
 /// The last look at the one book of the line this request is paid from, right before its bytes are handed on. An
 /// answer that is only fetched leaves nothing, and neither it, a look-up nor a request that holds nothing is stopped.
+/// True when `row`'s request frame is classified as `RequestClass::Pay` by the sending pack's
+/// table or names a kept login whose custody record marks it paid.
+pub(crate) fn is_paid_intent(gate: &Gate, view: &dyn View, row: &IntentRow) -> bool {
+    let Some(frame) = RequestFrame::read(&row.request) else {
+        return false;
+    };
+    let pack = row
+        .called_by
+        .as_ref()
+        .or_else(|| gate.tables.verbs.owner_of(&row.verb));
+    let table = table_of_pack(&gate.tables, view, pack);
+    let login = frame.login.as_ref().map(|l| &l.destination);
+    if core_secret::broker::classify_for(&table, &asked_of(&frame), login)
+        == core_secret::broker::Classified::Listed(core_decls::secret::RequestClass::Pay)
+    {
+        return true;
+    }
+    if let Some(login) = &frame.login
+        && view
+            .get(&RowKey::by_id(TABLE_CUSTODY, login.login))
+            .and_then(|r| r.read::<CustodyRecord>())
+            .is_some_and(|record| record.paid)
+    {
+        return true;
+    }
+    false
+}
+
 fn may_leave(gate: &Gate, view: &dyn View, leaving: &Leaving) -> Result<(), Refusal> {
     match leaving.leaves_at {
-        Some(now) => crate::switch::dispatches(gate, view, leaving.hold, now),
+        Some(now) => {
+            crate::switch::dispatches(gate, view, leaving.hold, now)?;
+            if let Some(hold) = leaving.hold
+                && !core_line::read_hold_row(view, &hold)
+                    .is_some_and(|h| h.stage == core_line::HoldStage::Held && h.amount > 0)
+            {
+                return Err(crate::meter::conflict());
+            }
+            Ok(())
+        }
         None => Ok(()),
     }
 }

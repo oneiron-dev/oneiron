@@ -72,22 +72,113 @@ pub(crate) fn attach(
     Ok(m.admission.lease.hold)
 }
 
+fn verb_priced(gate: &Gate, verb: &Name) -> bool {
+    gate.tables
+        .verbs
+        .get(verb)
+        .is_some_and(|v| v.decl.money.is_some() || v.decl.can_make_money_leave())
+}
+
+fn port_metered(gate: &Gate, row: &IntentRow) -> bool {
+    gate.ports
+        .outside
+        .get(&row.port)
+        .is_some_and(|p| p.meters_operation(row.operation.as_ref()))
+}
+
+/// True when `row` is priced, metered by its host port, or classified as a paid request.
+pub(crate) fn is_egress_guarded(gate: &Gate, view: &dyn View, row: &IntentRow) -> bool {
+    row.hold.is_some()
+        || verb_priced(gate, &row.verb)
+        || port_metered(gate, row)
+        || effect::broker::is_paid_intent(gate, view, row)
+}
+
 pub(crate) fn before_send(
     gate: &Gate,
     view: &dyn View,
     row: &IntentRow,
     times: Times,
 ) -> Result<(), Refusal> {
-    let Some(hold) = row.hold else { return Ok(()) };
-    let Some(effect) = pointer(view, &key(b'h', hold.0))? else {
+    limits::still_authorized(gate, &row.under, times.authority)?;
+    let priced = verb_priced(gate, &row.verb);
+    let metered = port_metered(gate, row);
+    let paid_frame = effect::broker::is_paid_intent(gate, view, row);
+    let Some(hold) = row.hold else {
+        if paid_frame {
+            return Err(Refusal::new(
+                core_secret::words::PAID_WITHOUT_HOLD,
+                "a paid use needs a hold on its line (LN-4)",
+            ));
+        }
+        if priced || metered {
+            return Err(unavailable());
+        }
         return Ok(());
     };
-    let (m, _) = load(view, effect)?;
-    if named::exists(view, effect) || m.intent != Some(row.key) || row.tries != 1 {
+    crate::switch::dispatches(gate, view, Some(hold), times.authority)?;
+    if let Some(effect) = pointer(view, &key(b'h', hold.0))? {
+        let (m, _) = load(view, effect)?;
+        if named::exists(view, effect)
+            || m.admission.lease.hold != hold
+            || m.intent != Some(row.key)
+            || row.tries != 1
+            || row.place != m.place
+            || row.for_whom.person_id() != Some(m.quote.person)
+        {
+            return Err(conflict());
+        }
+        return m.live(gate, view, times.authority);
+    }
+    if metered {
+        return Err(unavailable());
+    }
+    let hold_row = core_line::read_hold_row(view, &hold).ok_or_else(unavailable)?;
+    if hold_row.stage != HoldStage::Held || hold_row.amount == 0 {
         return Err(conflict());
     }
-    limits::still_authorized(gate, &row.under, times.authority)?;
-    m.live(gate, view, times.authority)
+    let matches_act = match hold_row.held_for {
+        HeldFor::Act(act) => act == row.key.call.0,
+        HeldFor::Try { work, .. } => work == row.work.0,
+    };
+    if !matches_act {
+        return Err(conflict());
+    }
+    let line = core_line::read_line(view, &hold_row.line).ok_or_else(unavailable)?;
+    if line.generation != hold_row.generation || line.payer != hold_row.payer {
+        return Err(unavailable());
+    }
+    if let Some(money) = gate
+        .tables
+        .verbs
+        .get(&row.verb)
+        .and_then(|v| v.decl.money.as_ref())
+    {
+        let declared_unit = match &money.quote {
+            core_pack_api::Quote::Input { unit } | core_pack_api::Quote::Setting { unit, .. } => {
+                unit
+            }
+        };
+        if declared_unit.as_str() != "line.unit_of_payer" && line.unit.name != *declared_unit {
+            return Err(conflict());
+        }
+    }
+    if line.issuer == MachineId(gate.machine) {
+        core_line::check_issuer(
+            view,
+            &line.line,
+            line.generation,
+            &effect::this_machine(gate),
+        )?;
+        if gate.tables.keys.get(&core_line::KEY_CAP).is_some() {
+            let cap = budget::limit_in(gate, view, &line)?;
+            let room = budget::Room::on_line(view, &line, cap, 0).map_err(limits::hold_error)?;
+            if room.short() {
+                return Err(no_room());
+            }
+        }
+    }
+    Ok(())
 }
 
 impl Meter {
@@ -207,4 +298,426 @@ pub(crate) fn transition(
         extra = extra.expect(k.clone(), Expected::Absent).put(m.link(k))
     }
     Ok(extra)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect::{LookUp, OutsidePort, RequestFrame, SendOutcome};
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::tick::{self, CoreCommit};
+    use core_decls::secret::{RequestClass, RequestShape};
+    use core_decls::setting::Loss;
+    use core_line::{HoldRequest, LineSpec, Unit};
+    use core_pack_api::{
+        ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+        HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, PortDecl, PortOperation,
+        Quote as PackQuote, Reach, Undo, VerbDecl, Version,
+    };
+    use proofs_harness::{claim, hold};
+    use std::sync::Arc;
+
+    const PACK: Name = Name::new("egressfix");
+    const VERB_PRICED: Name = Name::new("egressfix.priced");
+    const VERB_PLAIN: Name = Name::new("egressfix.plain");
+    const PORT: Name = Name::new("egressfix.port");
+    const OP_METERED: Name = Name::new("egressfix.port.metered");
+    const OP_SEND: Name = Name::new("egressfix.port.send");
+    const FORM: Name = Name::new("egressfix.form");
+    const EFF: Name = Name::new("egressfix.eff");
+    const UNIT: Name = Name::new("egressfix.cents");
+
+    fn decl() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.effects = vec![EffectDecl {
+            name: EFF,
+            guarded: false,
+        }];
+        d.ports_offered = vec![
+            PortDecl::new(PORT, FORM, FORM)
+                .with(PortOperation::new(
+                    OP_METERED,
+                    Reach::EffectOutside,
+                    FORM,
+                    FORM,
+                ))
+                .with(PortOperation::new(
+                    OP_SEND,
+                    Reach::EffectOutside,
+                    FORM,
+                    FORM,
+                )),
+        ];
+        d.requests.shapes = vec![
+            RequestShape {
+                host: "pay.example".into(),
+                method: "POST".into(),
+                path: "/charge".into(),
+                class: RequestClass::Pay,
+            },
+            RequestShape {
+                host: "pay.example".into(),
+                method: "POST".into(),
+                path: "/ping".into(),
+                class: RequestClass::Send,
+            },
+        ];
+        let mut priced = VerbDecl::write(
+            VERB_PRICED,
+            FORM,
+            FORM,
+            core_checkin::classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[EFF],
+        )
+        .calling(PORT, OP_SEND);
+        priced.losses = vec![Loss::MoneyLeaving];
+        priced.money = Some(MoneyOut {
+            quote: PackQuote::Input { unit: UNIT },
+            payer: PayerLine::Input,
+        });
+        let plain = VerbDecl::write(
+            VERB_PLAIN,
+            FORM,
+            FORM,
+            core_checkin::classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[EFF],
+        )
+        .calling(PORT, OP_SEND)
+        .calling(PORT, OP_METERED);
+        d.verbs = vec![priced, plain];
+        d
+    }
+
+    struct StubBody;
+    impl CompiledBody for StubBody {
+        fn pin(&self) -> Pin {
+            decl().pin()
+        }
+        fn call(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            Ok(Answer::default())
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(vec![])
+        }
+    }
+
+    struct MeteredPort;
+    impl OutsidePort for MeteredPort {
+        fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+            SendOutcome::Failed {
+                why: "unexpected".into(),
+            }
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+        fn meters_operation(&self, op: Option<&Name>) -> bool {
+            op == Some(&OP_METERED)
+        }
+    }
+
+    fn at(ms: u64) -> Times {
+        Times {
+            authority: Moment(ms),
+            recording: Moment(ms),
+        }
+    }
+
+    fn open_gate() -> Gate {
+        let mut ports = crate::Ports::default();
+        ports.outside.insert(PORT, Arc::new(MeteredPort));
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![decl()],
+            bodies: vec![Arc::new(StubBody)],
+            ports,
+            start: Start::OwnersKey,
+            first_person: "Anne".into(),
+            times: at(1000),
+        })
+        .unwrap();
+        let install_call = CallId::of(&[b"install-egressfix"]);
+        let req = CallReq {
+            call: install_call,
+            verb: Name::new("pack.install"),
+            input: core_pack_api::ActInput {
+                args: decl().encode(),
+                ..Default::default()
+            }
+            .encode(),
+            presented: gate.present_signing_key(install_call, at(1010)).unwrap(),
+            place: core_vault::log::log_place(),
+            for_whom: None,
+        };
+        assert!(matches!(gate.call(req, at(1010)), CallAnswer::Done { .. }));
+        gate.tick(at(1020), crate::tick::TickBudget::default());
+        gate
+    }
+
+    fn intent_row(
+        gate: &Gate,
+        tag: &str,
+        verb: Name,
+        op: Option<Name>,
+        path: &str,
+        hold: Option<HoldId>,
+    ) -> IntentRow {
+        let call = CallId::of(&[tag.as_bytes()]);
+        let key = IntentKey { call, number: 0 };
+        let frame = RequestFrame {
+            host: "pay.example".into(),
+            method: "POST".into(),
+            path: path.into(),
+            ..Default::default()
+        }
+        .encode();
+        let owner = core_decls::grant::Holder::person(gate.first_person().unwrap());
+        IntentRow {
+            key,
+            verb,
+            actor: owner,
+            for_whom: owner,
+            place: core_vault::log::log_place(),
+            under: vec![],
+            outer: None,
+            port: PORT,
+            request: frame.clone(),
+            request_digest: effect::rows::request_digest(&PORT, &frame),
+            hold,
+            idempotent_outside: Some(false),
+            answer_bound: None,
+            carried: None,
+            state: IntentState::IntentWritten,
+            work: key.work(),
+            tries: 1,
+            ask: None,
+            again_by: None,
+            used: None,
+            outcome: None,
+            not_here_reported: false,
+            written: Moment(1100),
+            told: None,
+            operation: op,
+            bound: None,
+            look_up: Some(false),
+            sent_by: None,
+            never_sent_again: true,
+            called_by: None,
+            read: vec![],
+            until: None,
+            paid_charge: None,
+        }
+    }
+
+    #[test]
+    fn before_send_refuses_missing_dead_wrong_unit_and_over_tightened_holds() {
+        let mut gate = open_gate();
+        let place = core_vault::log::log_place();
+        let owner = gate.first_person().unwrap().0;
+
+        // 1. Missing hold on RequestClass::Pay (no login) -> PAID_WITHOUT_HOLD.
+        let pay_no_hold = intent_row(
+            &gate,
+            "pay-no-hold",
+            VERB_PLAIN,
+            Some(OP_SEND),
+            "/charge",
+            None,
+        );
+        let err = before_send(&gate, &gate.store.snapshot(), &pay_no_hold, at(1200)).unwrap_err();
+        assert_eq!(err.word, core_secret::words::PAID_WITHOUT_HOLD);
+
+        // 2. Missing hold on priced verb (even on Send path) -> meter_unavailable.
+        let priced_no_hold = intent_row(
+            &gate,
+            "priced-no-hold",
+            VERB_PRICED,
+            Some(OP_SEND),
+            "/ping",
+            None,
+        );
+        let err =
+            before_send(&gate, &gate.store.snapshot(), &priced_no_hold, at(1200)).unwrap_err();
+        assert_eq!(err.word, unavailable().word);
+
+        // 3. Missing hold on metered port operation -> meter_unavailable.
+        let metered_no_hold = intent_row(
+            &gate,
+            "metered-no-hold",
+            VERB_PLAIN,
+            Some(OP_METERED),
+            "/ping",
+            None,
+        );
+        let err =
+            before_send(&gate, &gate.store.snapshot(), &metered_no_hold, at(1200)).unwrap_err();
+        assert_eq!(err.word, unavailable().word);
+
+        // 4. Plain unpriced, non-Pay, non-metered send passes without hold.
+        let plain = intent_row(&gate, "plain-ok", VERB_PLAIN, Some(OP_SEND), "/ping", None);
+        before_send(&gate, &gate.store.snapshot(), &plain, at(1200)).unwrap();
+
+        // Open a Cash line and take a live hold of 10.
+        let spec = LineSpec {
+            payer: owner,
+            issuer: Some(MachineId(gate.machine)),
+            unit: Unit::new(UnitClass::Cash, UNIT),
+            place,
+        };
+        let (line, open_batch) = core_line::open_line(
+            &gate.store.snapshot(),
+            &effect::this_machine(&gate),
+            &spec,
+            owner,
+        )
+        .unwrap();
+        let open_commit = CoreCommit::new(&gate, Name::new("test.line"), b"open").batch(open_batch);
+        tick::land(&mut gate, open_commit, at(1210)).unwrap();
+        let good_call = CallId::of(&[b"good-priced"]);
+        let req = HoldRequest {
+            line,
+            amount: 10,
+            unit: spec.unit.clone(),
+            held_for: HeldFor::Act(good_call.0),
+        };
+        let core_line::HoldAnswer::Held { batch, hold } = core_line::hold(
+            &gate.store.snapshot(),
+            &effect::this_machine(&gate),
+            &req,
+            core_line::Cap::Uncapped,
+            None,
+        )
+        .unwrap() else {
+            panic!("expected Held");
+        };
+        let hold_commit = CoreCommit::new(&gate, Name::new("test.hold"), b"hold").batch(batch);
+        tick::land(&mut gate, hold_commit, at(1220)).unwrap();
+
+        // 5. Bare hold on metered port is refused (metered port requires meter admission).
+        let bare_on_metered = intent_row(
+            &gate,
+            "good-priced",
+            VERB_PLAIN,
+            Some(OP_METERED),
+            "/ping",
+            Some(hold.hold),
+        );
+        assert_eq!(
+            before_send(&gate, &gate.store.snapshot(), &bare_on_metered, at(1230))
+                .unwrap_err()
+                .word,
+            unavailable().word
+        );
+
+        // 6. Wrong act reusing another act's hold is refused.
+        let wrong_act = intent_row(
+            &gate,
+            "different-act",
+            VERB_PRICED,
+            Some(OP_SEND),
+            "/charge",
+            Some(hold.hold),
+        );
+        assert_eq!(
+            before_send(&gate, &gate.store.snapshot(), &wrong_act, at(1230))
+                .unwrap_err()
+                .word,
+            conflict().word
+        );
+
+        // 7. Live hold on matching act passes.
+        let good = intent_row(
+            &gate,
+            "good-priced",
+            VERB_PRICED,
+            Some(OP_SEND),
+            "/charge",
+            Some(hold.hold),
+        );
+        before_send(&gate, &gate.store.snapshot(), &good, at(1230)).unwrap();
+
+        // 8. Tightening line.cap below the live hold blocks before_send with no_room.
+        let cap_batch = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            core_setting::Value::Int(5),
+        )
+        .unwrap();
+        let cap_commit = CoreCommit::new(&gate, Name::new("test.tight"), b"cap").batch(cap_batch);
+        tick::land(&mut gate, cap_commit, at(1240)).unwrap();
+        assert_eq!(
+            before_send(&gate, &gate.store.snapshot(), &good, at(1250))
+                .unwrap_err()
+                .word,
+            no_room().word
+        );
+
+        // 9. Raise cap back to 20, give back the hold -> dead hold is refused.
+        let raise = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            core_setting::Value::Int(20),
+        )
+        .unwrap();
+        let gb = core_line::give_back(
+            &gate.store.snapshot(),
+            &effect::this_machine(&gate),
+            &hold.hold,
+            NotHappened::SurelyNotSent,
+        )
+        .unwrap();
+        let gb_commit = CoreCommit::new(&gate, Name::new("test.gb"), b"gb").batch(raise.and(gb));
+        tick::land(&mut gate, gb_commit, at(1260)).unwrap();
+        assert_eq!(
+            before_send(&gate, &gate.store.snapshot(), &good, at(1270))
+                .unwrap_err()
+                .word,
+            conflict().word
+        );
+    }
+
+    #[test]
+    fn budget_bound_integer_shortfall_and_overflow_laws_hold() {
+        use proofs_harness::proptest::prelude::any;
+        let cases = (any::<u64>(), any::<u64>(), any::<u64>());
+        let result = hold("integer bound laws", cases, |(held, spent, cap)| {
+            let bound = budget::Bound {
+                used: LineCount { held, spent },
+                cap,
+            };
+            match held.checked_add(spent) {
+                None => claim(bound.total().is_err(), "overflow must fail closed")?,
+                Some(total) => {
+                    claim(bound.total() == Ok(total), "exact integer sum")?;
+                    claim(
+                        bound.left() == i128::from(cap) - i128::from(total),
+                        "exact signed shortfall without wrap",
+                    )?;
+                }
+            }
+            Ok(())
+        });
+        assert!(result.is_ok(), "{result:?}");
+    }
 }

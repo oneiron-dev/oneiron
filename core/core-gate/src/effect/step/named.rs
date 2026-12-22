@@ -52,7 +52,13 @@ impl CoreCalls for ReadOnly<'_> {
     }
 }
 
-fn verified(read: &ReadState, row: &IntentRow, name: Name) -> Result<Verified, Refusal> {
+pub(crate) fn verified_limits(
+    read: &ReadState,
+    actor: core_decls::grant::Holder,
+    for_whom: core_decls::grant::Holder,
+    act: Id,
+    name: Name,
+) -> Result<Verified, Refusal> {
     let verb = read.verbs.get(&name).ok_or_else(budget::unavailable)?;
     let crate::verbs::VerbBody::Pack(body) = &verb.body else {
         return Err(budget::unavailable());
@@ -64,7 +70,7 @@ fn verified(read: &ReadState, row: &IntentRow, name: Name) -> Result<Verified, R
         return Err(budget::unavailable());
     }
     let place = core_vault::log::log_place();
-    let reader = judge::reader_at(read, &row.actor, &place).ok_or_else(budget::unavailable)?;
+    let reader = judge::reader_at(read, &actor, &place).ok_or_else(budget::unavailable)?;
     let view = crate::view::NarrowedView::new(
         read,
         crate::view::BodyOf::Pack(verb.owner.clone()),
@@ -78,17 +84,17 @@ fn verified(read: &ReadState, row: &IntentRow, name: Name) -> Result<Verified, R
         return Err(budget::unavailable());
     }
     let context = ActContext {
-        actor: row.actor,
-        for_whom: row.for_whom,
+        actor,
+        for_whom,
         place,
         at: read.times.recording,
-        act: row.key.sent_under(),
-        scope: judge::scope_now(read, &row.actor, &place).ok_or_else(budget::unavailable)?,
+        act,
+        scope: judge::scope_now(read, &actor, &place).ok_or_else(budget::unavailable)?,
         settings: judge::settings_in_force(
             read,
             &verb.owner,
             &judge::parent_chain_of(read, &place)?,
-            row.for_whom.person_id(),
+            for_whom.person_id(),
         )?,
     };
     let calls = ReadOnly {
@@ -107,6 +113,10 @@ fn verified(read: &ReadState, row: &IntentRow, name: Name) -> Result<Verified, R
         return Err(budget::unavailable());
     }
     Ok(Verified { read: name, bytes })
+}
+
+fn verified(read: &ReadState, row: &IntentRow, name: Name) -> Result<Verified, Refusal> {
+    verified_limits(read, row.actor, row.for_whom, row.key.sent_under(), name)
 }
 
 // Local issuer scope for subsequent decisions. There is deliberately no
@@ -178,38 +188,7 @@ fn line_of(q: &meter::Quote, payer: Id, cap: Option<u64>) -> Line {
     }
 }
 fn active_uses(gate: &Gate, read: &ReadState, exclude: Id) -> Result<Vec<ActiveUse>, Refusal> {
-    let mut uses = Vec::new();
-    for (_, row) in read.snapshot.scan(&meter::TABLE, b"i") {
-        let attempt: Attempt = row.read_in_form().map_err(|_| budget::unavailable())?;
-        let q = attempt.quote;
-        if q.effect == exclude || attempt.amount == 0 {
-            continue;
-        }
-        let entry = gate
-            .read_metered(q.effect, read.times)?
-            .ok_or_else(budget::unavailable)?;
-        if entry.stage == meter::Stage::Returned {
-            continue;
-        }
-        let hold = entry.hold;
-        let occupied = hold.stage == core_line::HoldStage::Held;
-        uses.push(ActiveUse {
-            key: q.effect,
-            line: line_of(&q, hold.payer, None),
-            place: attempt.place,
-            at: attempt.at,
-            account: Some(q.account),
-            person: Some(q.person),
-            tree: None,
-            project: None,
-            purpose: None,
-            ancestors: q.parents,
-            held: if occupied { hold.amount } else { 0 },
-            spent: hold.charged,
-            occupies_slot: occupied,
-        });
-    }
-    Ok(uses)
+    meter::active_uses_for_issuer(gate, read, exclude)
 }
 
 pub(in crate::effect) fn quote_for(
@@ -246,15 +225,92 @@ pub(in crate::effect) fn issue(
     checked: &broker::named::Checked,
     quote: &meter::Quote,
 ) -> Result<(Facts, IssuerFacts, Issued), Refusal> {
-    let issuer = gate
-        .ports
-        .named_issuer
-        .as_ref()
-        .ok_or_else(budget::unavailable)?;
-    let verified = verified(read, row, issuer.reads())?;
+    issue_with_decision(gate, read, row, checked, quote)
+        .map(|(facts, context, issued, _)| (facts, context, issued))
+        .map_err(|(r, _)| r)
+}
+
+#[allow(clippy::type_complexity)]
+fn issue_with_decision(
+    gate: &Gate,
+    read: &ReadState,
+    row: &IntentRow,
+    checked: &broker::named::Checked,
+    quote: &meter::Quote,
+) -> Result<
+    (Facts, IssuerFacts, Issued, (Option<u64>, Option<u64>)),
+    (Refusal, Option<meter::EgressDecision>),
+> {
     let view = &read.snapshot;
     let hold = &quote.request.hold;
-    let line = core_line::read_line(view, &hold.line).ok_or_else(budget::unavailable)?;
+    let (policy_version, policy_digest) =
+        meter::decision::policy_stamp(gate, view, Some(hold.line));
+    let mk_decision = |outcome: meter::EgressOutcome,
+                       word: Option<Name>,
+                       room: Option<u64>,
+                       shortfall: Option<u64>| meter::EgressDecision {
+        effect: row.key.sent_under(),
+        call: row.key.call,
+        verb: row.verb.clone(),
+        place: row.place,
+        person: row.for_whom.person_id(),
+        provider: Some(quote.provider.clone()),
+        account: Some(quote.account.clone()),
+        line: Some(hold.line),
+        hold: row.hold,
+        quote_amount: Some(hold.amount),
+        room,
+        shortfall,
+        policy_version,
+        policy_digest,
+        outcome,
+        word,
+        at: read.times.authority,
+    };
+    let issuer = match gate.ports.named_issuer.as_ref() {
+        Some(issuer) => issuer,
+        None => {
+            let r = budget::unavailable();
+            return Err((
+                r.clone(),
+                Some(mk_decision(
+                    meter::EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                )),
+            ));
+        }
+    };
+    let verified = match verified(read, row, issuer.reads()) {
+        Ok(v) => v,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(mk_decision(
+                    meter::EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                )),
+            ));
+        }
+    };
+    let line = match core_line::read_line(view, &hold.line) {
+        Some(line) => line,
+        None => {
+            let r = budget::unavailable();
+            return Err((
+                r.clone(),
+                Some(mk_decision(
+                    meter::EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                )),
+            ));
+        }
+    };
     if line.unit.class == UnitClass::Cash
         || line.unit != hold.unit
         || line.issuer != quote.request.issuer
@@ -264,12 +320,48 @@ pub(in crate::effect) fn issue(
         || quote.effect != row.key.sent_under()
         || Some(quote.person) != row.for_whom.person_id()
     {
-        return Err(budget::unavailable());
+        let r = budget::unavailable();
+        let (room, shortfall) = if line.unit.class == UnitClass::Cash {
+            (Some(0), Some(hold.amount))
+        } else {
+            (None, None)
+        };
+        return Err((
+            r.clone(),
+            Some(mk_decision(
+                meter::EgressOutcome::Held,
+                Some(r.word),
+                room,
+                shortfall,
+            )),
+        ));
     }
-    core_line::check_issuer(view, &line.line, line.generation, &this_machine(gate))?;
-    let cap = match budget::limit_in(gate, view, &line)? {
-        Cap::AtMost(n) => Some(n),
-        Cap::Uncapped => None,
+    if let Err(r) = core_line::check_issuer(view, &line.line, line.generation, &this_machine(gate))
+    {
+        return Err((
+            r.clone(),
+            Some(mk_decision(
+                meter::EgressOutcome::Held,
+                Some(r.word),
+                None,
+                None,
+            )),
+        ));
+    }
+    let cap = match budget::limit_in(gate, view, &line) {
+        Ok(Cap::AtMost(n)) => Some(n),
+        Ok(Cap::Uncapped) => None,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(mk_decision(
+                    meter::EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                )),
+            ));
+        }
     };
     let frame = &checked.frame;
     let facts = Facts {
@@ -281,30 +373,107 @@ pub(in crate::effect) fn issue(
         quote: frame.quote.clone(),
         reported: Reported::default(),
     };
+    let uses = match active_uses(gate, read, quote.effect) {
+        Ok(u) => u,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(mk_decision(
+                    meter::EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                )),
+            ));
+        }
+    };
+    let (room, shortfall) = meter::decision::room_and_shortfall(
+        &verified.bytes,
+        quote,
+        row.place,
+        line.payer,
+        read.times.authority,
+        cap,
+        &uses,
+    );
     let context = IssuerFacts {
         line: line_of(quote, line.payer, cap),
         place: row.place,
         account: Some(quote.account.clone()),
         person: Some(quote.person),
-        tree: None,
+        tree: Some(quote.person),
         project: None,
         purpose: None,
         ancestors: quote.parents.clone(),
         at: read.times.authority,
-        active_uses: active_uses(gate, read, quote.effect)?,
+        active_uses: uses,
         amount: hold.amount,
     };
-    let issued = issuer.issue(&verified, &facts, &context)?;
+    let issued = match issuer.issue(&verified, &facts, &context) {
+        Ok(issued) => issued,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(mk_decision(
+                    meter::EgressOutcome::Held,
+                    Some(r.word),
+                    room,
+                    shortfall,
+                )),
+            ));
+        }
+    };
     if issued.scope != row.place || issued.unit != line.unit {
-        return Err(meter::conflict());
+        let r = meter::conflict();
+        return Err((
+            r.clone(),
+            Some(mk_decision(
+                meter::EgressOutcome::Denied,
+                Some(r.word),
+                room,
+                shortfall,
+            )),
+        ));
     }
-    Ok((facts, context, issued))
+    Ok((facts, context, issued, (room, shortfall)))
+}
+
+fn named_decision_for_row(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    attempt: Option<&Attempt>,
+    outcome: meter::EgressOutcome,
+    word: Option<Name>,
+    at: Moment,
+) -> meter::EgressDecision {
+    let line = attempt.map(|a| a.quote.request.hold.line);
+    let (policy_version, policy_digest) = meter::decision::policy_stamp(gate, view, line);
+    meter::EgressDecision {
+        effect: row.key.sent_under(),
+        call: row.key.call,
+        verb: row.verb.clone(),
+        place: row.place,
+        person: row.for_whom.person_id(),
+        provider: attempt.map(|a| a.quote.provider.clone()),
+        account: attempt.map(|a| a.quote.account.clone()),
+        line,
+        hold: row.hold,
+        quote_amount: attempt.map(|a| a.amount),
+        room: None,
+        shortfall: None,
+        policy_version,
+        policy_digest,
+        outcome,
+        word,
+        at,
+    }
 }
 
 /// Why preparing a named or duplex awaited send failed before committing its intent.
 pub(crate) enum PrepareError {
     /// Policy / issuer / meter denial: opens a policy hold (no HTTP detour).
-    Policy(Refusal),
+    Policy(Refusal, Option<meter::EgressDecision>),
     /// Structural / broker / binding / descriptor / revocation failure on a duplex send:
     /// refuses immediately before any intent or I/O (no policy hold, no HTTP detour).
     Refuse(Refusal),
@@ -313,62 +482,133 @@ pub(crate) enum PrepareError {
 impl Gate {
     #[inline(never)]
     pub(crate) fn prepare_named(
-        &self,
+        &mut self,
         judged: &judge::Judged,
         key: IntentKey,
         batch: &mut Batch,
         proof: call::waiting::SendProof,
+        after_hold: bool,
     ) -> Result<(), PrepareError> {
         let read = self.read_state(judged.times);
         let view = &read.snapshot;
         if judged.seq != view.seq() || view.get(&Attempt::key(key.sent_under())).is_some() {
-            return Err(PrepareError::Policy(meter::conflict()));
+            return Err(PrepareError::Policy(meter::conflict(), None));
         }
-        let draft = batch
+        let draft_index = batch
             .wants
-            .iter_mut()
-            .find_map(|w| match w {
-                Want::Put(d) if d.key == key.row_key() => Some(d),
-                _ => None,
-            })
-            .ok_or_else(|| PrepareError::Policy(meter::conflict()))?;
-        let mut row: IntentRow = core_rows::form::decode(&draft.body)
-            .map_err(|_| PrepareError::Policy(meter::conflict()))?;
+            .iter()
+            .position(|w| matches!(w, Want::Put(d) if d.key == key.row_key()))
+            .ok_or_else(|| PrepareError::Policy(meter::conflict(), None))?;
+        let mut row: IntentRow = match &batch.wants[draft_index] {
+            Want::Put(d) => core_rows::form::decode(&d.body)
+                .map_err(|_| PrepareError::Policy(meter::conflict(), None))?,
+            _ => return Err(PrepareError::Policy(meter::conflict(), None)),
+        };
         let is_duplex = core_pack_api::outside::duplex::Frame::has_tag(&row.request);
         let (checked, duplex_plan) = if is_duplex {
             let (checked_duplex, plan) =
                 crate::effect::duplex::plan_of(self, view, &row).map_err(PrepareError::Refuse)?;
             (checked_duplex.named, Some(Box::new(plan)))
         } else {
-            (
-                broker::named::check_named(self, view, &row).map_err(PrepareError::Policy)?,
-                None,
-            )
+            match broker::named::check_named(self, view, &row) {
+                Ok(c) => (c, None),
+                Err(r) => {
+                    let dec = named_decision_for_row(
+                        self,
+                        view,
+                        &row,
+                        None,
+                        meter::EgressOutcome::Held,
+                        Some(r.word.clone()),
+                        judged.times.authority,
+                    );
+                    return Err(PrepareError::Policy(r, Some(dec)));
+                }
+            }
         };
-        let port = self
-            .ports
-            .outside
-            .get(&row.port)
-            .ok_or_else(|| PrepareError::Policy(budget::unavailable()))?;
-        let quote =
-            quote_for(port.as_ref(), &read, &row, &checked).map_err(PrepareError::Policy)?;
-        let (facts, mut context, issued) =
-            issue(self, &read, &row, &checked, &quote).map_err(PrepareError::Policy)?;
+        let port = match self.ports.outside.get(&row.port).cloned() {
+            Some(p) => p,
+            None => {
+                let r = budget::unavailable();
+                let dec = named_decision_for_row(
+                    self,
+                    view,
+                    &row,
+                    None,
+                    meter::EgressOutcome::Held,
+                    Some(r.word.clone()),
+                    judged.times.authority,
+                );
+                return Err(PrepareError::Policy(r, Some(dec)));
+            }
+        };
+        let quote = match quote_for(port.as_ref(), &read, &row, &checked) {
+            Ok(q) => q,
+            Err(r) => {
+                let dec = named_decision_for_row(
+                    self,
+                    view,
+                    &row,
+                    None,
+                    meter::EgressOutcome::Held,
+                    Some(r.word.clone()),
+                    judged.times.authority,
+                );
+                return Err(PrepareError::Policy(r, Some(dec)));
+            }
+        };
+        let (facts, mut context, issued, (room, _)) =
+            issue_with_decision(self, &read, &row, &checked, &quote)
+                .map_err(|(r, dec)| PrepareError::Policy(r, dec))?;
+        let (policy_version, policy_digest) =
+            meter::decision::policy_stamp(self, view, Some(quote.request.hold.line));
         let reservation = if issued.amount > 0 {
             context.amount = issued.amount;
             let mut reservation = quote.clone();
             reservation.request.hold.amount = issued.amount;
-            let (take, admission) =
-                meter::named::prepare(self, judged, &reservation, key, &facts, &context, &issued)
-                    .map_err(PrepareError::Policy)?;
+            let (take, admission) = match meter::named::prepare(
+                self,
+                judged,
+                &reservation,
+                key,
+                &facts,
+                &context,
+                &issued,
+            ) {
+                Ok(ok) => ok,
+                Err(r) => {
+                    let dec = meter::EgressDecision {
+                        effect: key.sent_under(),
+                        call: key.call,
+                        verb: row.verb.clone(),
+                        place: row.place,
+                        person: Some(quote.person),
+                        provider: Some(quote.provider.clone()),
+                        account: Some(quote.account.clone()),
+                        line: Some(quote.request.hold.line),
+                        hold: None,
+                        quote_amount: Some(issued.amount),
+                        room,
+                        shortfall: room.map(|rm| issued.amount.saturating_sub(rm)),
+                        policy_version,
+                        policy_digest,
+                        outcome: meter::EgressOutcome::Held,
+                        word: Some(r.word.clone()),
+                        at: judged.times.authority,
+                    };
+                    return Err(PrepareError::Policy(r, Some(dec)));
+                }
+            };
             row.hold = Some(admission.lease.hold);
-            *draft = super::super::rows::intent_draft(&row);
+            if let Want::Put(draft) = &mut batch.wants[draft_index] {
+                *draft = super::super::rows::intent_draft(&row);
+            }
             take
         } else {
             Batch::new()
         };
         let attempt = Attempt {
-            quote,
+            quote: quote.clone(),
             place: row.place,
             at: context.at,
             amount: issued.amount,
@@ -378,9 +618,38 @@ impl Gate {
             duplex: duplex_plan,
             duplex_end: None,
         };
+        let attempt_batch = attempt
+            .write(view)
+            .map_err(|r| PrepareError::Policy(r, None))?;
+        let admitted_decision = meter::EgressDecision {
+            effect: key.sent_under(),
+            call: key.call,
+            verb: row.verb.clone(),
+            place: row.place,
+            person: Some(quote.person),
+            provider: Some(quote.provider.clone()),
+            account: Some(quote.account.clone()),
+            line: Some(quote.request.hold.line),
+            hold: row.hold,
+            quote_amount: Some(issued.amount),
+            room,
+            shortfall: Some(0),
+            policy_version,
+            policy_digest,
+            outcome: if after_hold {
+                meter::EgressOutcome::ApprovedAfterHold
+            } else {
+                meter::EgressOutcome::Admitted
+            },
+            word: None,
+            at: judged.times.authority,
+        };
+        let decision_batch = meter::decision::record_batch(self, &read, admitted_decision)
+            .map_err(|r| PrepareError::Policy(r, None))?;
         *batch = std::mem::take(batch)
             .and(reservation)
-            .and(attempt.write(view).map_err(PrepareError::Policy)?);
+            .and(attempt_batch)
+            .and(decision_batch);
         Ok(())
     }
 }
@@ -470,55 +739,59 @@ fn start(
     lease: Option<&meter::Lease>,
     times: Times,
     report: &mut EffectReport,
-) -> Result<broker::named::Started, Refusal> {
-    access(gate, row, times)?;
+) -> Result<broker::named::Started, (Refusal, Option<meter::EgressDecision>)> {
+    access(gate, row, times).map_err(|r| (r, None))?;
     let port = gate
         .ports
         .outside
         .get(&row.port)
         .cloned()
-        .ok_or_else(budget::unavailable)?;
+        .ok_or_else(|| (budget::unavailable(), None))?;
     let read = gate.read_state(times);
-    let checked = broker::named::check_named(gate, &read.snapshot, row)?;
+    let checked = broker::named::check_named(gate, &read.snapshot, row).map_err(|r| (r, None))?;
     // Re-read both halves at the actual dispatch time. The reservation is
     // for this exact quote, but only the current issuer can authorize it.
-    let mut authorize = || {
-        let quote = quote_for(port.as_ref(), &read, row, &checked)?;
-        let (_, _, fresh) = issue(gate, &read, row, &checked, &quote)?;
+    let mut authorize = || -> Result<(), (Refusal, Option<meter::EgressDecision>)> {
+        let quote = quote_for(port.as_ref(), &read, row, &checked).map_err(|r| (r, None))?;
+        let (_, _, fresh, _) = issue_with_decision(gate, &read, row, &checked, &quote)?;
         if quote != attempt.quote || fresh.amount != attempt.amount {
-            return Err(budget::unavailable());
+            return Err((budget::unavailable(), None));
         }
         if let Some(lease) = lease {
-            meter::named::fence(gate, lease, times)?;
+            meter::named::fence(gate, lease, times).map_err(|r| (r, None))?;
         }
         Ok(())
     };
-    if let Err(r) = authorize() {
+    if let Err((r, dec)) = authorize() {
         gate.sessions.denied = Some((row.key, r.word.clone()));
-        return Err(r);
+        return Err((r, dec));
     }
     if lease.is_none() {
         // An uncovered send also consumes its one launch durably before the
         // port is called. A lost job is never permission to make another.
         let mut started = row.clone();
         started.tries = 1;
-        let batch = put_intent(gate, &started)?;
+        let batch = put_intent(gate, &started).map_err(|r| (r, None))?;
         let clear = marker_of(&read.snapshot, &row.key).into_iter().collect();
-        report.receipts.push(land(
-            gate,
-            row,
-            ReceiptEnd::IntentWritten,
-            None,
-            batch,
-            clear,
-            None,
-            times,
-        )?);
+        report.receipts.push(
+            land(
+                gate,
+                row,
+                ReceiptEnd::IntentWritten,
+                None,
+                batch,
+                clear,
+                None,
+                times,
+            )
+            .map_err(|r| (r, None))?,
+        );
     }
     if port.observes_vault() {
         port.observe_vault(&gate.read_state(times));
     }
     broker::named::start_checked(gate, &gate.store.snapshot(), row, &checked, port.as_ref())
+        .map_err(|r| (r, None))
 }
 
 pub(super) fn launch(
@@ -546,18 +819,40 @@ pub(super) fn launch(
     }
     let started = match start(gate, &row, &attempt, lease, times, report) {
         Ok(started) => started,
-        Err(r) => {
+        Err((r, dec)) => {
+            let read_now = gate.read_state(times);
+            let mut decision = dec.unwrap_or_else(|| {
+                named_decision_for_row(
+                    gate,
+                    &read_now.snapshot,
+                    &row,
+                    Some(&attempt),
+                    meter::EgressOutcome::Denied,
+                    Some(r.word.clone()),
+                    times.authority,
+                )
+            });
+            decision.outcome = meter::EgressOutcome::Denied;
+            decision.word = Some(r.word.clone());
+            let dec_batch = meter::decision::record_batch(gate, &read_now, decision)?;
             if let Some(lease) = lease {
                 let end = End::BeforeBytes {
                     why: r.word.to_string(),
                 };
-                let returned = meter::named::finish(gate, lease, &end, &Reported::default(), times);
+                let returned = meter::named::finish_with(
+                    gate,
+                    lease,
+                    &end,
+                    &Reported::default(),
+                    dec_batch,
+                    times,
+                );
                 gate.sessions.denied = None;
                 returned?;
                 report.refused.push(r);
             } else {
                 let closed =
-                    refused_before_send(gate, row, TryAt::None, Batch::new(), r, times, report);
+                    refused_before_send(gate, row, TryAt::None, dec_batch, r, times, report);
                 gate.sessions.denied = None;
                 closed?;
             }
@@ -583,7 +878,7 @@ pub(super) fn launch(
             report.refused.push(r);
             report
                 .receipts
-                .push(finish(gate, row, Outcome::Unknown, times)?);
+                .push(finish(gate, row, Outcome::Unknown, true, times)?);
         }
     }
     Ok(())
@@ -593,6 +888,7 @@ fn finish(
     gate: &mut Gate,
     mut row: IntentRow,
     outcome: Outcome,
+    had_error: bool,
     times: Times,
 ) -> Result<Receipt, Refusal> {
     let effect = row.key.sent_under();
@@ -606,7 +902,7 @@ fn finish(
         }
         Outcome::Unknown => crate::effect::duplex::DuplexEndRecord::Unknown,
     });
-    let (end, answer) = match outcome {
+    let (end, answer, err_word) = match outcome {
         Outcome::Finished(done) => {
             attempt.reported = done.reported;
             (
@@ -614,37 +910,65 @@ fn finish(
                 IntentOutcome::Sent {
                     answer: done.answer,
                 },
+                had_error.then_some(words::SEND_FAILED),
             )
         }
-        Outcome::Unknown => (End::Unknown, IntentOutcome::NotConfirmed),
+        Outcome::Unknown => (
+            End::Unknown,
+            IntentOutcome::NotConfirmed,
+            Some(words::SEND_OUTCOME_UNKNOWN),
+        ),
         Outcome::Failed { word } => (
             End::BeforeBytes {
                 why: word.to_string(),
             },
             IntentOutcome::Failed {
-                word,
+                word: word.clone(),
                 why: "the job ended before sending".into(),
                 before_send: true,
             },
+            Some(word),
         ),
     };
+    let error_batch = if let Some(word) = err_word {
+        let read_now = gate.read_state(times);
+        let dec = named_decision_for_row(
+            gate,
+            &read_now.snapshot,
+            &row,
+            Some(&attempt),
+            meter::EgressOutcome::Error,
+            Some(word),
+            times.authority,
+        );
+        meter::decision::record_batch(gate, &read_now, dec)?
+    } else {
+        Batch::new()
+    };
+    let mut carry_error = error_batch;
     if let Some(m) = gate.read_metered(effect, times)? {
         if m.stage != meter::Stage::Settled {
-            if matches!(end, End::BeforeBytes { .. })
-                && let Some(rec) = duplex_fallback_end.clone()
-            {
-                gate.sessions.duplex_end = Some((row.key, rec));
-            }
-            let res =
-                meter::named::finish(gate, &m.admission.lease, &end, &attempt.reported, times);
-            gate.sessions.duplex_end = None;
-            res?;
             if matches!(end, End::BeforeBytes { .. }) {
+                if let Some(rec) = duplex_fallback_end.clone() {
+                    gate.sessions.duplex_end = Some((row.key, rec));
+                }
+                let extra = std::mem::take(&mut carry_error);
+                let res = meter::named::finish_with(
+                    gate,
+                    &m.admission.lease,
+                    &end,
+                    &attempt.reported,
+                    extra,
+                    times,
+                );
+                gate.sessions.duplex_end = None;
+                res?;
                 let reading = gate
                     .read_metered(effect, times)?
                     .ok_or_else(meter::conflict)?;
                 return reading.receipts.last().cloned().ok_or_else(meter::conflict);
             }
+            meter::named::finish(gate, &m.admission.lease, &end, &attempt.reported, times)?;
         }
     }
     row.tries = 1;
@@ -656,7 +980,7 @@ fn finish(
         attempt.duplex_end = Some(rec);
     }
     attempt.proof = None;
-    let batch = attempt.write(&gate.store.snapshot())?;
+    let batch = attempt.write(&gate.store.snapshot())?.and(carry_error);
     record(
         gate,
         row,
@@ -716,7 +1040,7 @@ impl Gate {
                                 times,
                             ));
                         } else {
-                            receipts.push(finish(self, row, Outcome::Unknown, times));
+                            receipts.push(finish(self, row, Outcome::Unknown, true, times));
                         }
                     }
                 }
@@ -738,8 +1062,9 @@ impl Gate {
                 *pending.released.0.lock().unwrap() = events;
             }
             if let Some(outcome) = live::pump(self, &mut pending.stream, &allowed) {
+                let had_error = pending.started.had_error();
                 row.used = pending.started.used.take();
-                receipts.push(finish(self, row, outcome, times));
+                receipts.push(finish(self, row, outcome, had_error, times));
             } else {
                 self.sessions.named.insert(key, pending);
             }

@@ -108,6 +108,8 @@ pub struct Started {
     strip: Option<StreamStrip>,
     /// Secret withheld the rest of the answer: no byte more is handed.
     withheld: bool,
+    /// Last HTTP status observed on this named response head.
+    pub(crate) last_status: Option<u16>,
     /// The broker's receipt of the use of the login, when the request names one.
     pub used: Option<CustodyReceipt>,
 }
@@ -171,6 +173,7 @@ pub(crate) fn start_checked_frame(
         placed,
         strip,
         withheld: false,
+        last_status: None,
         used,
     })
 }
@@ -261,6 +264,10 @@ impl Started {
     /// the body stripped as it passes, the port's own sentence released as an answer is. Where
     /// Secret withholds the answer, no byte more is handed and the send ends as one whose outcome
     /// nobody can tell: no whole answer reached the reader.
+    pub(crate) fn had_error(&self) -> bool {
+        self.withheld || self.last_status.is_some_and(|status| status >= 400)
+    }
+
     pub fn drain(&mut self, gate: &Gate) -> Vec<Event> {
         let told = self.job.drain();
         told.into_iter()
@@ -272,6 +279,7 @@ impl Started {
         match event {
             Event::Head { .. } if self.withheld => Vec::new(),
             Event::Head { status, headers } => {
+                self.last_status = Some(status);
                 let head = FarAnswer {
                     status,
                     headers,

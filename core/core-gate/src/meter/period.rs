@@ -260,3 +260,117 @@ impl Meter {
         })
     }
 }
+
+/// Extracts the highest revision from a stored `budget.limits` entry or snapshot row.
+pub(super) fn entry_revision(bytes: &[u8]) -> Option<u64> {
+    entries(bytes)?.into_iter().map(|e| e.change.revision).max()
+}
+
+/// Evaluates remaining room and shortfall against the current `budget.limits` snapshot and
+/// optional Line cap, matching `pack_budget_presets::policy::show_amount` without importing the pack.
+pub(super) fn policy_room_and_shortfall(
+    snapshot_bytes: &[u8],
+    quote: &Quote,
+    place: Place,
+    payer: Id,
+    at: Moment,
+    line_cap: Option<u64>,
+    active_uses: &[crate::host::named::ActiveUse],
+) -> (Option<u64>, Option<u64>) {
+    let amount = quote.request.hold.amount;
+    let unit = &quote.request.hold.unit;
+    let all = entries(snapshot_bytes).unwrap_or_default();
+    let mut sources = std::collections::BTreeSet::new();
+    let mut heads: Vec<Entry> = all
+        .into_iter()
+        .rev()
+        .filter(|e| sources.insert((e.change.source.clone(), e.change.place)))
+        .collect();
+    heads.reverse();
+    let mut aliases: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for limit in heads.iter().flat_map(|e| &e.change.limits) {
+        let canonical = limit.scope.line.provider.clone();
+        aliases.insert(canonical.clone(), canonical.clone());
+        for alias in &limit.aliases {
+            aliases.insert(alias.clone(), canonical.clone());
+        }
+    }
+    let canon = |provider: &str| -> String {
+        aliases
+            .get(provider)
+            .cloned()
+            .unwrap_or_else(|| provider.to_string())
+    };
+    let req_provider = canon(&quote.provider);
+    let same_line = |u: &crate::host::named::ActiveUse| {
+        canon(&u.line.provider) == req_provider
+            && u.line.payer == payer
+            && u.line.class == unit.class
+            && u.line.unit == unit.name
+    };
+    let mut seen_keys = std::collections::BTreeSet::new();
+    let uses: Vec<&crate::host::named::ActiveUse> = active_uses
+        .iter()
+        .filter(|u| same_line(u) && seen_keys.insert(u.key))
+        .collect();
+    let mut room: Option<u64> = line_cap.map(|cap| {
+        let used = uses.iter().fold(0u64, |sum, u| {
+            sum.saturating_add(u.held).saturating_add(u.spent)
+        });
+        cap.saturating_sub(used)
+    });
+    let mut authorized = false;
+    for limit in heads
+        .iter()
+        .flat_map(|e| &e.change.limits)
+        .filter(|l| matches!(l.kind, Kind::Authority | Kind::Ceiling))
+    {
+        if !(limit.from <= at && at < limit.until) {
+            continue;
+        }
+        let s = &limit.scope;
+        let covers_req = canon(&s.line.provider) == req_provider
+            && s.line.payer == payer
+            && s.line.class == unit.class
+            && s.line.unit == unit.name
+            && place.is_inside(&s.place)
+            && s.account.as_ref().is_none_or(|a| a == &quote.account)
+            && s.person.is_none_or(|p| p == quote.person)
+            && s.tree
+                .is_none_or(|t| t == quote.person || quote.parents.contains(&t));
+        if !covers_req {
+            continue;
+        }
+        authorized = true;
+        let scoped = |from: Moment, until: Moment| -> u64 {
+            uses.iter()
+                .filter(|u| {
+                    u.at >= from
+                        && u.at < until
+                        && u.place.is_inside(&s.place)
+                        && s.account
+                            .as_ref()
+                            .is_none_or(|a| u.account.as_ref() == Some(a))
+                        && s.person.is_none_or(|p| u.person == Some(p))
+                        && s.tree
+                            .is_none_or(|t| u.tree == Some(t) || u.ancestors.contains(&t))
+                })
+                .fold(0u64, |sum, u| {
+                    sum.saturating_add(u.held).saturating_add(u.spent)
+                })
+        };
+        let left = limit.cap.saturating_sub(scoped(limit.from, limit.until));
+        room = Some(room.map_or(left, |r| r.min(left)));
+        for w in &limit.windows {
+            if w.from <= at && at < w.until {
+                let w_left = w.cap.saturating_sub(scoped(w.from, w.until));
+                room = Some(room.map_or(w_left, |r| r.min(w_left)));
+            }
+        }
+    }
+    if unit.class == UnitClass::Cash && !authorized {
+        room = Some(0);
+    }
+    let shortfall = room.map(|r| amount.saturating_sub(r));
+    (room, shortfall)
+}

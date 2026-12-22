@@ -47,10 +47,26 @@ impl Issuer for InferenceIssuer {
         let shown =
             policy::show_amount(&snapshot, &query, issuer.amount).map_err(policy_refusal)?;
         if !shown.allowed {
-            return Err(Refusal::new(
-                core_line::words::OVER_CAP,
-                "signed inference limits do not admit this send",
-            ));
+            let why = if let Some(room) = shown.room
+                && shown.quote > room
+            {
+                let shortfall = shown.quote - room;
+                format!(
+                    "signed inference limits do not admit this send: quote {} exceeds room {} (shortfall {})",
+                    shown.quote, room, shortfall
+                )
+            } else if shown.slots_left == Some(0) {
+                format!(
+                    "signed inference limits do not admit this send: no open slot (quote {}, shortfall 1 slot)",
+                    shown.quote
+                )
+            } else {
+                format!(
+                    "signed inference limits do not admit this send (quote {})",
+                    shown.quote
+                )
+            };
+            return Err(Refusal::new(core_line::words::OVER_CAP, why));
         }
         issued_from(shown)
     }

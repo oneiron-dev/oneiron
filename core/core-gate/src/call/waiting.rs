@@ -459,7 +459,39 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
             }
         }
     };
+    let after_hold = f
+        .resumed
+        .as_ref()
+        .is_some_and(|(held, _)| super::held::is_policy_hold(view, held));
     let header = f.header(row.at, judged.under());
+    let is_named = awaited.as_ref().is_some_and(|a| a.proof.is_some());
+    let mut metered_awaited = false;
+    let (hold_for_journal, meter_batch) = match &awaited {
+        Some(awaited) if !is_named && f.hold.is_none() && gate.metered.is_none() => {
+            match crate::meter::meter_awaited_send(
+                gate,
+                &read,
+                f,
+                judged,
+                &header,
+                &awaited.outside,
+                after_hold,
+                times,
+            ) {
+                Ok(Some((batch, hold))) => {
+                    metered_awaited = true;
+                    (Some(hold), batch)
+                }
+                Ok(None) => (f.hold, Batch::new()),
+                Err((r, dec)) => {
+                    return super::held::policy_hold_with_decision(
+                        gate, f, judged, r.word, dec, times,
+                    );
+                }
+            }
+        }
+        _ => (f.hold, Batch::new()),
+    };
     // MW-1: the awaited send is journalled in this, the commit that keeps the act waiting on it ("bind and journal"),
     // with the act's one hold; `tick` sends it after this commit (`effect::work`).
     // TRIAL[mw1-resumed-bind]: an act resumed from its own ask spends its answer above, before the send leaves, where an act that is not kept waiting binds it in the journal (C29); the journal is handed the act's own origin, so it binds nothing.
@@ -468,11 +500,11 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
             view,
             &header,
             &awaited.outside,
-            f.hold,
+            hold_for_journal,
             &awaited.facts,
             times,
         ) {
-            Ok(batch) => batch,
+            Ok(batch) => meter_batch.and(batch),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
         },
         None => Batch::new(),
@@ -484,10 +516,10 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
         if f.hold.is_some() || gate.metered.is_some() || inner != intent.awaited() {
             return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Body, times);
         }
-        if let Err(err) = gate.prepare_named(judged, intent, &mut journalled, proof) {
+        if let Err(err) = gate.prepare_named(judged, intent, &mut journalled, proof, after_hold) {
             return match err {
-                crate::effect::PrepareError::Policy(r) => {
-                    super::held::policy_hold(gate, f, judged, r.word, times)
+                crate::effect::PrepareError::Policy(r, dec) => {
+                    super::held::policy_hold_with_decision(gate, f, judged, r.word, dec, times)
                 }
                 crate::effect::PrepareError::Refuse(r) => {
                     refuse(gate, f, Some(judged), r, Stage::Body, times)
@@ -497,7 +529,11 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
     }
     let plan = CommitPlan {
         header,
-        end: if named { ReceiptEnd::IntentWritten } else { ReceiptEnd::Held },
+        end: if named || metered_awaited {
+            ReceiptEnd::IntentWritten
+        } else {
+            ReceiptEnd::Held
+        },
         word: None,
         batch: before
             .put(Draft::of(key, KIND_WAITING, row.at, &row))

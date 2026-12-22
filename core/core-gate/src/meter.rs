@@ -2,6 +2,7 @@
 //! Policy facts in Quote and evidence in End are supplied only by the trusted host.
 mod binding;
 mod checkin;
+pub(crate) mod decision;
 mod history;
 mod import;
 mod limits;
@@ -16,7 +17,9 @@ use crate::effect::{IntentKey, IntentState};
 use crate::effect::{IntentOutcome, IntentRow};
 use crate::{ActHeader, CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
 use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge};
-pub(crate) use binding::{at_entry, attach, before_send, continuation, metered_hold, transition};
+pub(crate) use binding::{
+    at_entry, attach, before_send, continuation, is_egress_guarded, metered_hold, transition,
+};
 pub(crate) use checkin::{
     ActiveQuote, QuoteHold, block_quoted_shortfall, check_quote_reply, check_quote_room,
     expected_quote_effect_for_held, expired_refusal, is_quote_hold, is_standing_go,
@@ -27,6 +30,21 @@ pub use checkin::{
     CeilingError, QuoteAskSeen, QuotedEffect, checked_ceiling, checked_room, fits_room,
     inputs_digest,
 };
+pub use decision::{
+    EgressDecision, EgressDecisionRef, EgressOutcome, PURPOSE_EGRESS_DECISION,
+    PURPOSE_EGRESS_POLICY_DIGEST, egress_decision_key,
+};
+
+const PURPOSE_AUTO_END: core_base::fingerprint::Purpose =
+    core_base::fingerprint::Purpose::new("gate.meter_auto_end");
+
+pub(crate) fn purposes() -> Vec<core_base::fingerprint::Purpose> {
+    vec![
+        decision::PURPOSE_EGRESS_DECISION,
+        decision::PURPOSE_EGRESS_POLICY_DIGEST,
+        PURPOSE_AUTO_END,
+    ]
+}
 use core_base::register::Name;
 use core_base::{Id, register::Refusal};
 use core_line::{HeldFor, HoldStage, NotHappened, UnitClass};
@@ -195,6 +213,8 @@ struct Meter {
     bound_row: Option<(RowKey, Id)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attested: Option<Attested>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    auto_settle: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     absolute_end: Option<Moment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -332,6 +352,7 @@ struct Reservation<'a> {
     nested_payer: Option<(Id, &'a judge::Power)>,
     authorizer_verb: Option<Name>,
     bound_row: Option<(RowKey, Id)>,
+    auto_settle: bool,
     price_at: Option<Moment>,
     extra_checks: Batch,
     absolute_end: Option<Moment>,
@@ -453,6 +474,7 @@ impl Reservation<'_> {
             authorizer_verb: self.authorizer_verb,
             bound_row: self.bound_row,
             attested: None,
+            auto_settle: self.auto_settle,
             absolute_end: self.absolute_end,
             price_bound: self.price_bound,
             unit_divisor: self.unit_divisor,
@@ -527,6 +549,7 @@ impl Gate {
             nested_payer: None,
             authorizer_verb: None,
             bound_row: None,
+            auto_settle: false,
             price_at: None,
             extra_checks: Batch::new(),
             absolute_end: None,
@@ -980,6 +1003,7 @@ pub(crate) fn meter_nested_fill(
         nested_payer: Some((person_id, &authorizer_power)),
         authorizer_verb: Some(auth_receipt.verb.clone()),
         bound_row: Some((bound_key.clone(), *bound_rev)),
+        auto_settle: false,
         price_at: None,
         extra_checks: Batch::new(),
         absolute_end: None,
@@ -1243,5 +1267,556 @@ pub(crate) fn probe_shortage(
     ) {
         Ok(_) => Ok(false),
         Err(r) => Ok(limits::hold_error(r).word == no_room().word),
+    }
+}
+
+/// All active and settled metered uses across all places for the named/awaited issuer's policy
+/// evaluation, including parent-tree identity (`tree: Some(person)` and `ancestors`).
+pub(crate) fn active_uses_for_issuer(
+    gate: &Gate,
+    read: &crate::ReadState,
+    exclude: Id,
+) -> Result<Vec<crate::host::named::ActiveUse>, Refusal> {
+    let view = &read.snapshot;
+    let mut uses = Vec::new();
+    for (_, row) in view.scan(&TABLE, b"e") {
+        let meter: Meter = row.read_in_form().map_err(|_| budget::unavailable())?;
+        let q = &meter.quote;
+        if q.effect == exclude {
+            continue;
+        }
+        let intent = meter.intent(view)?;
+        if meter.stage(intent.as_ref()) == Stage::Returned {
+            continue;
+        }
+        let hold = match meter.terminal() {
+            Some(h) => h.clone(),
+            None => match meter.current(view) {
+                Ok(h) => h,
+                Err(_) => continue,
+            },
+        };
+        let occupied = hold.stage == HoldStage::Held;
+        let unit = &q.request.hold.unit;
+        uses.push(crate::host::named::ActiveUse {
+            key: q.effect,
+            line: crate::host::named::Line {
+                provider: q.provider.clone(),
+                payer: hold.payer,
+                class: unit.class,
+                unit: unit.name.clone(),
+                cap: None,
+            },
+            place: meter.place,
+            at: meter.reserved,
+            account: Some(q.account.clone()),
+            person: Some(q.person),
+            tree: Some(q.person),
+            project: None,
+            purpose: None,
+            ancestors: q.parents.clone(),
+            held: if occupied { hold.amount } else { 0 },
+            spent: hold.charged,
+            occupies_slot: occupied,
+        });
+    }
+    let _ = gate;
+    Ok(uses)
+}
+
+/// Meters a non-named awaited outside send (e.g. `WireBody::send` on `wire_chat.provider.send`)
+/// whenever its host port requires metering (`OutsidePort::meters_operation`).
+/// Returns `Ok(None)` when no port requires metering, `Ok(Some((batch, hold)))` on admission,
+/// or `Err((refusal, decision))` when held/denied before journalling.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn meter_awaited_send(
+    gate: &mut Gate,
+    read: &crate::ReadState,
+    f: &call::Flight,
+    judged: &judge::Judged,
+    header: &ActHeader,
+    outside: &[effect::OutsideRequest],
+    after_hold: bool,
+    times: Times,
+) -> Result<Option<(Batch, HoldId)>, (Refusal, Option<EgressDecision>)> {
+    let mut metered_port = None;
+    for req in outside {
+        if let Some(port) = gate.ports.outside.get(&req.port)
+            && port.meters_operation(req.operation.as_ref())
+        {
+            if metered_port.is_some() {
+                return Err((conflict(), None));
+            }
+            metered_port = Some((req, port.clone()));
+        }
+    }
+    let Some((req, port)) = metered_port else {
+        return Ok(None);
+    };
+    if outside.len() != 1 || f.hold.is_some() || gate.metered.is_some() {
+        return Err((conflict(), None));
+    }
+    let intent = IntentKey {
+        call: f.call,
+        number: 0,
+    };
+    let effect_id = intent.sent_under();
+    let view = &read.snapshot;
+    let person_id = match judged.for_whom.person_id() {
+        Some(p) => p,
+        None => return Err((unavailable(), None)),
+    };
+    let mut quote = match port.meter_quote(
+        read,
+        f.call,
+        person_id,
+        judged.input.place,
+        req.operation.as_ref(),
+        &req.request,
+        times.authority,
+    ) {
+        Ok(q) => q,
+        Err(r) => {
+            let (policy_version, policy_digest) = decision::policy_stamp(gate, view, None);
+            let dec = EgressDecision {
+                effect: effect_id,
+                call: f.call,
+                verb: header.verb.clone(),
+                place: header.place,
+                person: Some(person_id),
+                provider: None,
+                account: None,
+                line: None,
+                hold: None,
+                quote_amount: None,
+                room: None,
+                shortfall: None,
+                policy_version,
+                policy_digest,
+                outcome: EgressOutcome::Held,
+                word: Some(r.word.clone()),
+                at: times.authority,
+            };
+            return Err((r, Some(dec)));
+        }
+    };
+    quote.person = person_id;
+    let line_id = quote.request.hold.line;
+    let (policy_version, policy_digest) = decision::policy_stamp(gate, view, Some(line_id));
+    let base_decision = |outcome: EgressOutcome,
+                         word: Option<Name>,
+                         hold: Option<HoldId>,
+                         room: Option<u64>,
+                         shortfall: Option<u64>| EgressDecision {
+        effect: effect_id,
+        call: f.call,
+        verb: header.verb.clone(),
+        place: header.place,
+        person: Some(person_id),
+        provider: Some(quote.provider.clone()),
+        account: Some(quote.account.clone()),
+        line: Some(line_id),
+        hold,
+        quote_amount: Some(quote.request.hold.amount),
+        room,
+        shortfall,
+        policy_version,
+        policy_digest,
+        outcome,
+        word,
+        at: times.authority,
+    };
+    if quote.mode != Mode::Measured
+        || quote.request.hold.held_for != HeldFor::Act(f.call.0)
+        || quote.effect != effect_id
+        || find(view, quote.effect).map_err(|r| (r, None))?.is_some()
+    {
+        return Err((
+            conflict(),
+            Some(base_decision(
+                EgressOutcome::Denied,
+                Some(conflict().word),
+                None,
+                None,
+                None,
+            )),
+        ));
+    }
+    let line = match limits::authorize(gate, view, &quote, judged) {
+        Ok(line) => line,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(base_decision(
+                    EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                    None,
+                )),
+            ));
+        }
+    };
+    if let Err(r) = limits::still_authorized(gate, &header.under, times.authority) {
+        return Err((
+            r.clone(),
+            Some(base_decision(
+                EgressOutcome::Denied,
+                Some(r.word),
+                None,
+                None,
+                None,
+            )),
+        ));
+    }
+    let line_cap = match budget::limit_in(gate, view, &line) {
+        Ok(core_line::Cap::AtMost(n)) => Some(n),
+        Ok(core_line::Cap::Uncapped) => None,
+        Err(r) => {
+            return Err((
+                r.clone(),
+                Some(base_decision(
+                    EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    None,
+                    None,
+                )),
+            ));
+        }
+    };
+    let mut room_seen: Option<u64> = None;
+    let mut shortfall_seen: Option<u64> = None;
+    if let Some(issuer) = gate.ports.named_issuer.as_ref().cloned()
+        && read.verbs.get(&issuer.reads()).is_some()
+    {
+        let verified = match effect::verified_limits(
+            read,
+            header.actor,
+            header.for_whom,
+            effect_id,
+            issuer.reads(),
+        ) {
+            Ok(v) => v,
+            Err(r) => {
+                return Err((
+                    r.clone(),
+                    Some(base_decision(
+                        EgressOutcome::Held,
+                        Some(r.word),
+                        None,
+                        None,
+                        None,
+                    )),
+                ));
+            }
+        };
+        let active_uses = match active_uses_for_issuer(gate, read, effect_id) {
+            Ok(u) => u,
+            Err(r) => {
+                return Err((
+                    r.clone(),
+                    Some(base_decision(
+                        EgressOutcome::Held,
+                        Some(r.word),
+                        None,
+                        None,
+                        None,
+                    )),
+                ));
+            }
+        };
+        let (r_val, sf_val) = decision::room_and_shortfall(
+            &verified.bytes,
+            &quote,
+            header.place,
+            line.payer,
+            times.authority,
+            line_cap,
+            &active_uses,
+        );
+        room_seen = r_val;
+        shortfall_seen = sf_val;
+        let facts = crate::host::named::Facts {
+            sent_under: effect_id,
+            key: req.port.clone(),
+            name: quote.provider.clone(),
+            digest: effect::rows::request_digest(&req.port, &req.request),
+            transport: core_pack_api::outside::named::Transport::Json,
+            quote: core_pack_api::outside::named::Quote::default(),
+            reported: core_pack_api::outside::named::Reported::default(),
+        };
+        let context = crate::host::named::IssuerFacts {
+            line: crate::host::named::Line {
+                provider: quote.provider.clone(),
+                payer: line.payer,
+                class: line.unit.class,
+                unit: line.unit.name.clone(),
+                cap: line_cap,
+            },
+            place: header.place,
+            account: Some(quote.account.clone()),
+            person: Some(quote.person),
+            tree: Some(quote.person),
+            project: None,
+            purpose: None,
+            ancestors: quote.parents.clone(),
+            at: times.authority,
+            active_uses,
+            amount: quote.request.hold.amount,
+        };
+        match issuer.issue(&verified, &facts, &context) {
+            Ok(issued) => {
+                if issued.scope != header.place
+                    || issued.unit != line.unit
+                    || issued.amount != quote.request.hold.amount
+                    || (line.unit.class == UnitClass::Cash && issued.amount == 0)
+                {
+                    let r = conflict();
+                    return Err((
+                        r.clone(),
+                        Some(base_decision(
+                            EgressOutcome::Denied,
+                            Some(r.word),
+                            None,
+                            room_seen,
+                            shortfall_seen,
+                        )),
+                    ));
+                }
+            }
+            Err(r) => {
+                return Err((
+                    r.clone(),
+                    Some(base_decision(
+                        EgressOutcome::Held,
+                        Some(r.word),
+                        None,
+                        room_seen,
+                        shortfall_seen,
+                    )),
+                ));
+            }
+        }
+    } else if line.unit.class == UnitClass::Cash
+        && quote.restrictions.is_empty()
+        && line_cap.is_none()
+    {
+        let r = unavailable();
+        return Err((
+            r.clone(),
+            Some(base_decision(
+                EgressOutcome::Held,
+                Some(r.word),
+                None,
+                Some(0),
+                Some(quote.request.hold.amount),
+            )),
+        ));
+    }
+    let reservation = Reservation {
+        header,
+        quote: &quote,
+        line,
+        request: f.request,
+        explicit_beneficiary: header.actor != header.for_whom,
+        intent: Some(intent),
+        issuer_cap: line_cap,
+        nested_payer: None,
+        authorizer_verb: None,
+        bound_row: None,
+        auto_settle: true,
+        price_at: None,
+        extra_checks: Batch::new(),
+        absolute_end: None,
+        price_bound: None,
+        unit_divisor: None,
+        book_joined: false,
+        mark_started: false,
+    };
+    match reservation.propose(gate, read, view, judged) {
+        Ok(Proposal::Reserved(batch, admission)) => {
+            let outcome = if after_hold {
+                EgressOutcome::ApprovedAfterHold
+            } else {
+                EgressOutcome::Admitted
+            };
+            let dec = base_decision(
+                outcome,
+                None,
+                Some(admission.lease.hold),
+                room_seen,
+                Some(0),
+            );
+            let dec_batch = decision::record_batch(gate, read, dec).map_err(|r| (r, None))?;
+            Ok(Some((batch.and(dec_batch), admission.lease.hold)))
+        }
+        Ok(Proposal::Blocked(_)) => {
+            let r = no_room();
+            Err((
+                r.clone(),
+                Some(base_decision(
+                    EgressOutcome::Held,
+                    Some(r.word),
+                    None,
+                    room_seen,
+                    shortfall_seen,
+                )),
+            ))
+        }
+        Err(r) => Err((
+            r.clone(),
+            Some(base_decision(
+                EgressOutcome::Held,
+                Some(r.word),
+                None,
+                room_seen,
+                shortfall_seen,
+            )),
+        )),
+    }
+}
+
+/// Settles or returns an `auto_settle` metered hold when its awaited intent closes in `step::record`,
+/// and retires the call continuation pointer so the waiting act can resume cleanly.
+pub(crate) fn auto_close(
+    gate: &Gate,
+    view: &dyn View,
+    call: &CallId,
+    hold: &HoldId,
+    outcomes: &[(u16, IntentOutcome)],
+    times: Times,
+) -> Result<Batch, Refusal> {
+    let Some(effect) = pointer(view, &key(b'h', hold.0))? else {
+        return Ok(Batch::new());
+    };
+    let (mut meter, version) = load(view, effect)?;
+    if !meter.auto_settle || meter.terminal().is_some() {
+        return Ok(Batch::new());
+    }
+    let mut extra = Batch::new();
+    let call_ptr = key(b'c', call.0);
+    if view.get(&call_ptr).and_then(|r| r.read::<Id>()) == Some(effect) {
+        extra = extra.and(budget::pin(view, call_ptr.clone()).delete(call_ptr));
+    }
+    let lease = &meter.admission.lease;
+    let here = effect::this_machine(gate);
+    if outcomes
+        .iter()
+        .any(|(_, o)| matches!(o, IntentOutcome::NotConfirmed))
+    {
+        core_line::on_unknown_outcome(view, hold)?;
+        return Ok(extra);
+    }
+    let (terminal, line_batch) = if outcomes
+        .iter()
+        .any(|(_, o)| matches!(o, IntentOutcome::Sent { .. }))
+    {
+        let start = meter.started.unwrap_or(meter.reserved);
+        let settled = core_line::settle(view, &here, hold, None)?;
+        if meter.quote.request.hold.unit.class == UnitClass::Cash {
+            meter.cash = Some(meter.quote.request.hold.amount);
+        }
+        let evidence = Id::of(PURPOSE_AUTO_END, &[&effect.to_stored(), b"sent"]);
+        (
+            End::Measured {
+                evidence,
+                start,
+                empty: times.authority.max(start),
+            },
+            settled,
+        )
+    } else {
+        let before = outcomes.iter().all(|(_, o)| {
+            matches!(
+                o,
+                IntentOutcome::Failed {
+                    before_send: true,
+                    ..
+                }
+            )
+        });
+        let why = if before {
+            NotHappened::RefusedBeforeSent
+        } else {
+            NotHappened::SurelyNotSent
+        };
+        let returned = core_line::give_back_take(view, &here, hold, lease.take, why)?;
+        let evidence = Id::of(PURPOSE_AUTO_END, &[&effect.to_stored(), b"not_sent"]);
+        (End::NotSent { evidence }, returned)
+    };
+    meter.closed = Some((terminal, binding::held_in(&line_batch)?));
+    meter.receipts.push(ReceiptId(commit::basis_of_next(
+        gate,
+        call,
+        ReceiptEnd::OutcomeRecorded,
+    )));
+    let closed_window = limits::closed(view, &meter)?;
+    Ok(line_batch
+        .and(closed_window)
+        .and(meter.write(Expected::Version(version))?)
+        .and(extra))
+}
+
+/// Builds an `EgressDecision` for a guarded intent on the `step.rs` path, reading line/provider/
+/// account/quote facts from any standing meter or hold row and stamping current policy version/digest.
+pub(crate) fn decision_for_intent(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    outcome: EgressOutcome,
+    word: Option<Name>,
+    times: Times,
+) -> EgressDecision {
+    let effect_id = row.key.sent_under();
+    let meter = row
+        .hold
+        .and_then(|h| pointer(view, &key(b'h', h.0)).ok().flatten())
+        .and_then(|eff| find(view, eff).ok().flatten())
+        .map(|(m, _)| m);
+    let hold_row = row.hold.and_then(|h| core_line::read_hold_row(view, &h));
+    let line = meter
+        .as_ref()
+        .map(|m| m.admission.lease.line)
+        .or_else(|| hold_row.as_ref().map(|h| h.line));
+    let (policy_version, policy_digest) = decision::policy_stamp(gate, view, line);
+    let quote_amount = meter
+        .as_ref()
+        .map(|m| m.quote.request.hold.amount)
+        .or_else(|| hold_row.as_ref().map(|h| h.amount));
+    let (room, shortfall) = if let Some(line_id) = line
+        && let Some(line_row) = core_line::read_line(view, &line_id)
+        && gate.tables.keys.get(&core_line::KEY_CAP).is_some()
+    {
+        match budget::limit_in(gate, view, &line_row) {
+            Ok(core_line::Cap::AtMost(cap)) => {
+                let count = core_line::read_line_count(view, &line_id).unwrap_or_default();
+                let left = cap.saturating_sub(count.held.saturating_add(count.spent));
+                let sf = quote_amount.map(|q| q.saturating_sub(left));
+                (Some(left), sf)
+            }
+            _ => (None, None),
+        }
+    } else {
+        (None, None)
+    };
+    EgressDecision {
+        effect: effect_id,
+        call: row.key.call,
+        verb: row.verb.clone(),
+        place: row.place,
+        person: row.for_whom.person_id(),
+        provider: meter.as_ref().map(|m| m.quote.provider.clone()),
+        account: meter.as_ref().map(|m| m.quote.account.clone()),
+        line,
+        hold: row.hold,
+        quote_amount,
+        room,
+        shortfall,
+        policy_version,
+        policy_digest,
+        outcome,
+        word,
+        at: times.authority,
     }
 }

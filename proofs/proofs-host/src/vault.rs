@@ -52,6 +52,8 @@ pub struct Build {
     /// Outside ports supplied at open, in place of the host's default for those names.
     pub outside:
         std::collections::BTreeMap<Name, Arc<dyn core_gate::effect::OutsidePort + Send + Sync>>,
+    /// Trusted named-send issuer supplied at open (`Ports::named_issuer`).
+    pub named_issuer: Option<Arc<dyn core_gate::host::named::Issuer + Send + Sync>>,
     /// The interpreters of the base host's in-program runner (need G23), each under the name of its fence. Empty:
     /// the host hands the vault no runner, and every call of the runner port is refused.
     pub fences: Vec<(Name, Arc<dyn InProgramFence>)>,
@@ -75,6 +77,7 @@ impl Default for Build {
             fences: Vec::new(),
             network,
             outside: Default::default(),
+            named_issuer: None,
             line_raise_allowed: false,
             prepare: None,
         }
@@ -218,6 +221,7 @@ impl Vault {
             bodies,
             network,
             outside,
+            named_issuer,
             fences,
             line_raise_allowed,
             prepare,
@@ -229,6 +233,7 @@ impl Vault {
         };
         let mut opening = Opening { compiled, bodies, network, start, line_raise_allowed, path: self.path.clone(), ..self.machine.opening() };
         opening.ports.outside.extend(outside);
+        opening.ports.named_issuer = named_issuer;
         if !fences.is_empty() {
             let runner = Runner::new(fences).unwrap_or_else(|refusal| panic!("the runner takes the interpreters: {refusal}"));
             let budget = RunnerBudget { fuel: 100_000, step: Duration::from_secs(10), setting: Name::new("proofs.runner_step_budget") };
@@ -243,6 +248,12 @@ impl Vault {
     pub fn close(&mut self) {
         if let Some(host) = self.host.take() {
             host.close();
+        }
+    }
+
+    pub fn close_durably(&mut self) {
+        if let Some(host) = self.host.take() {
+            host.close_durably().expect("the vault closes durably");
         }
     }
 
@@ -275,6 +286,12 @@ impl Vault {
             return self.call_signed_in(owner, verb, frame, place);
         }
         let call = self.step();
+        self.call_with_id(who, call, verb, frame, place)
+    }
+
+    /// One telling of an act with caller-chosen `call` id (for retelling a held or completed call).
+    pub fn call_with_id(&mut self, who: Option<KeyHandle>, call: CallId, verb: Name, frame: ActInput, place: Place) -> CallAnswer {
+        self.machine.later(10);
         let Some(key) = who else { return self.host().call_with_this_machines_key(call, verb, frame.encode(), place).expect("this machine keeps a key it signs with") };
         self.tell(call, &key, verb, frame.encode(), place)
     }
@@ -499,6 +516,17 @@ impl Vault {
         done(self.call(who, checkin_verbs::ANSWER, frame_of(&confirm), core_vault::log::log_place()), &checkin_verbs::ANSWER);
     }
 
+    /// The Owner answers `ask` with `reply` (ApproveOnce, Deny, etc.) over its exact effect.
+    pub fn answer_ask_with(&mut self, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
+        let args = AnswerArgs {
+            ask: ask.ask,
+            reply,
+            proof: ProofKind::ConfirmByHand,
+            effect: ask.effect,
+        };
+        self.owner_answer(checkin_verbs::ANSWER, &args, core_vault::log::log_place())
+    }
+
     /// The Owner confirms his one open ask. No tick.
     pub fn answer_the_one_open_ask(&mut self) {
         let asks = self.open_asks();
@@ -618,7 +646,32 @@ impl Vault {
 
     /// The same for a Grant of any kind (a Delegate's, one that ends): the Grant's id.
     pub fn give_of_kind(&mut self, holder: Holder, role: Option<Name>, powers: &[Name], reach: Reach, kind: GrantKind) -> GrantId {
-        let give = Give::new(holder, role, powers.iter().cloned().collect(), reach, kind);
+        self.give_of_kind_with_line_maxima(holder, role, powers, reach, kind, Default::default())
+    }
+
+    /// The Owner gives `holder` a Grant naming per-line spend maxima.
+    pub fn give_with_line_maxima(
+        &mut self,
+        holder: Holder,
+        role: Option<Name>,
+        powers: &[Name],
+        reach: Reach,
+        line_maxima: std::collections::BTreeMap<Id, u64>,
+    ) -> GrantId {
+        self.give_of_kind_with_line_maxima(holder, role, powers, reach, GrantKind::Ordinary, line_maxima)
+    }
+
+    fn give_of_kind_with_line_maxima(
+        &mut self,
+        holder: Holder,
+        role: Option<Name>,
+        powers: &[Name],
+        reach: Reach,
+        kind: GrantKind,
+        line_maxima: std::collections::BTreeMap<Id, u64>,
+    ) -> GrantId {
+        let mut give = Give::new(holder, role, powers.iter().cloned().collect(), reach, kind);
+        give.line_maxima = line_maxima;
         let given = self.owner_answer(GIVE, &give, core_vault::log::log_place());
         let (_, receipt) = self.settled(given).unwrap_or_else(|(refusal, _)| panic!("the Owner gives: {refusal}"));
         let [act] = receipt.acts.as_slice() else { panic!("one signed act: {receipt:?}") };
@@ -709,6 +762,12 @@ impl Vault {
     /// own item, set with `setting.set` (card T28). A paid act whose hold on the line is larger than the room left
     /// under `cap` is then refused by the Gate. It does NOT prove that a pack's act takes its hold on this line: the
     /// act's quote must name `payer` and `unit`. Nothing by hand: no row written, no hold placed.
+    /// Opens a Line with NO `line.cap` set (`Cap::Uncapped`).
+    pub fn open_line(&mut self, payer: PersonId, unit: Unit, place: Place) -> LineId {
+        let issuer = Some(MachineId(self.host().gate().machine()));
+        self.owner(line_verbs::OPEN, &LineSpec { payer: payer.0, unit, place, issuer }, core_vault::log::log_place())
+    }
+
     pub fn open_line_with_cap(&mut self, payer: PersonId, unit: Unit, place: Place, cap: i64) -> LineId {
         let issuer = Some(MachineId(self.host().gate().machine()));
         let line: LineId = self.owner(line_verbs::OPEN, &LineSpec { payer: payer.0, unit, place, issuer }, core_vault::log::log_place());

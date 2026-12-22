@@ -45,7 +45,10 @@ mod started_project;
 mod steered;
 mod vault;
 
-pub use core_grant::{Grant, GrantId, setting_key_power};
+pub use core_checkin::{ProofKind, Reply};
+pub use core_grant::{Grant, GrantId, Reach, setting_key_power};
+pub use core_secret::KeyHandle;
+pub use core_vault::log::log_place;
 pub use core_line::{LineId, Unit, UnitClass};
 pub use core_setting::SettingPlace;
 pub use host_node::outside::{Address, HttpPort, Network, Reached, Resolver};

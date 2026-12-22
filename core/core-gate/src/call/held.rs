@@ -1188,7 +1188,17 @@ pub(super) fn hold_act(
     ladder: Ladder,
     times: Times,
 ) -> CallAnswer {
-    open_hold(gate, read, f, judged, plan, ladder, times, None)
+    open_hold(
+        gate,
+        read,
+        f,
+        judged,
+        plan,
+        ladder,
+        times,
+        None,
+        Batch::new(),
+    )
 }
 
 pub(crate) use power::{
@@ -1598,17 +1608,40 @@ pub(super) fn policy_hold(
     reason: Name,
     times: Times,
 ) -> CallAnswer {
+    policy_hold_with_decision(gate, f, judged, reason, None, times)
+}
+
+pub(super) fn policy_hold_with_decision(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    reason: Name,
+    decision: Option<crate::meter::EgressDecision>,
+    times: Times,
+) -> CallAnswer {
     use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
     let read = gate.read_state(times);
     if let Some((held, _)) = &f.resumed
         && is_policy_hold(&read.snapshot, held)
     {
+        let dec_batch = match decision {
+            Some(mut d) => {
+                d.outcome = crate::meter::EgressOutcome::Denied;
+                d.word = Some(crate::budget::unavailable().word);
+                match crate::meter::decision::record_batch(gate, &read, d) {
+                    Ok(b) => b,
+                    Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+                }
+            }
+            None => Batch::new(),
+        };
         let mark = put_policy_hold(
             &read.snapshot,
             held.id,
             judged.input.place,
             PolicyHoldState::ReRefused,
-        );
+        )
+        .and(dec_batch);
         return super::refuse_with(
             gate,
             f,
@@ -1619,6 +1652,17 @@ pub(super) fn policy_hold(
             mark,
         );
     }
+    let dec_batch = match decision {
+        Some(mut d) => {
+            d.outcome = crate::meter::EgressOutcome::Held;
+            d.word = Some(reason.clone());
+            match crate::meter::decision::record_batch(gate, &read, d) {
+                Ok(b) => b,
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+            }
+        }
+        None => Batch::new(),
+    };
     let plan = AskPlan {
         to: AskTo::Ladder,
         proof: ProofWanted {
@@ -1639,7 +1683,17 @@ pub(super) fn policy_hold(
         rungs: vec![rung],
         skipped: Vec::new(),
     };
-    open_hold(gate, &read, f, judged, &plan, ladder, times, Some(reason))
+    open_hold(
+        gate,
+        &read,
+        f,
+        judged,
+        &plan,
+        ladder,
+        times,
+        Some(reason),
+        dec_batch,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1652,6 +1706,7 @@ fn open_hold(
     ladder: Ladder,
     times: Times,
     word: Option<Name>,
+    extra: Batch,
 ) -> CallAnswer {
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
         return CallAnswer::Refused {
@@ -1840,7 +1895,8 @@ fn open_hold(
     let batch = match &f.waited {
         Some(wait) => batch.and(wait.ends()),
         None => batch,
-    };
+    }
+    .and(extra);
     let plan = CommitPlan {
         header: f.header(judged.input.place, judged.under()),
         end: ReceiptEnd::Held,

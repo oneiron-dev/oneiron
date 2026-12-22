@@ -262,6 +262,7 @@ pub(crate) fn bring_in(
         authorizer_verb: None,
         bound_row: None,
         attested: Some(op.attested),
+        auto_settle: false,
         absolute_end: None,
         price_bound: None,
         unit_divisor: None,

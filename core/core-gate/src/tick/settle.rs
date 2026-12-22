@@ -3,15 +3,17 @@
 
 use super::{CoreCommit, Pass, land};
 use crate::Gate;
+use core_base::register::Refusal;
 use core_grant::{GrantId, GrantState};
 use core_line::{HoldId, HoldStage};
 use core_machine::MachineId;
-use core_base::register::Refusal;
-use core_run::{ClosedAs, EndHow};
 use core_rows::scope::Moment;
-use core_secret::custody::{EndReason, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP};
-use core_secret::{CustodyRecord, KeyHandle, LendRecord};
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
+use core_run::{ClosedAs, EndHow};
+use core_secret::custody::{
+    EndReason, KIND_CUSTODY_RECORD, KIND_LEND, TABLE_CUSTODY, TABLE_LEND, WORK_LEND_CLEANUP,
+};
+use core_secret::{CustodyRecord, KeyHandle, LendRecord};
 use core_vault::{ActBody, SignedAct};
 
 /// Line: a hold still held whose try ended done (its effect is confirmed) is settled at `tick`
@@ -19,6 +21,23 @@ use core_vault::{ActBody, SignedAct};
 /// reported (LN-3). Only the issuer of the hold's generation settles it; on another machine Line
 /// refuses and the report says so.
 // TRIAL[gate-g7-tick-12]: nothing records that a try's effect was unknown before it was confirmed, so the late settle cannot be told from the plain one; built: `settle_late` (the brief's) for every held hold whose try ended done.
+/// True when a hold still belongs to an act's outside intent that has not confirmed as `Sent`.
+/// A scheduled paid firing closes its schedule try when its intent is written; settling the hold
+/// before the outside intent actually leaves and confirms would violate LN-3/LN-4/LN-5 and leave
+/// the intent unable to send.
+fn hold_awaits_outside_outcome(view: &dyn View, row: &core_line::HoldRow) -> bool {
+    let core_line::HeldFor::Act(act) = row.held_for else {
+        return false;
+    };
+    match crate::effect::rows::intents_of_act(view, &crate::types::CallId(act)) {
+        Ok(intents) => intents.iter().any(|i| {
+            i.hold == Some(row.hold)
+                && !matches!(i.outcome, Some(crate::effect::IntentOutcome::Sent { .. }))
+        }),
+        Err(_) => true,
+    }
+}
+
 pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
     let view = gate.store.snapshot();
     let me = MachineId(gate.machine);
@@ -28,7 +47,11 @@ pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
         .filter(|tr| tr.closed_as() == Some(&ClosedAs::Ended(EndHow::Done)))
         .filter_map(|tr| tr.record().hold)
         .filter(|h| !crate::meter::metered_hold(&view, h))
-        .filter(|h| core_line::read_hold_row(&view, h).is_some_and(|row| row.stage == HoldStage::Held))
+        .filter(|h| {
+            core_line::read_hold_row(&view, h).is_some_and(|row| {
+                row.stage == HoldStage::Held && !hold_awaits_outside_outcome(&view, &row)
+            })
+        })
         .collect();
     drop(view);
     for hold in holds {
@@ -38,8 +61,12 @@ pub(super) fn settle_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
         // The settlement takes the hold's tries out of Run's index in its own commit (`settled_in`).
         let batch = {
             let view = gate.store.snapshot();
-            let here = core_line::ThisMachine { machine: MachineId(gate.machine), machines: &gate.folded.machine };
-            core_line::settle_late(&view, &here, &hold, None).map(|batch| core_run::settled_in(&view, hold, batch))
+            let here = core_line::ThisMachine {
+                machine: MachineId(gate.machine),
+                machines: &gate.folded.machine,
+            };
+            core_line::settle_late(&view, &here, &hold, None)
+                .map(|batch| core_run::settled_in(&view, hold, batch))
         };
         let batch = match batch {
             Ok(batch) => batch,
@@ -71,14 +98,18 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     if gate.signing_key.is_none() {
-        pass.refuse(Refusal::new(crate::words::NO_KEY_HERE, "a Grant ran out and this machine holds no key to sign its lapse"));
+        pass.refuse(Refusal::new(
+            crate::words::NO_KEY_HERE,
+            "a Grant ran out and this machine holds no key to sign its lapse",
+        ));
         return;
     }
     for grant in due {
         if !pass.take() {
             return;
         }
-        let payload = postcard::to_allocvec(&core_grant::fold::Lapse { grant }).expect("a lapse's payload is plain data");
+        let payload = postcard::to_allocvec(&core_grant::fold::Lapse { grant })
+            .expect("a lapse's payload is plain data");
         let act = match core_act(gate, core_grant::act_kinds::LAPSE, payload, now) {
             Ok(act) => act,
             Err(r) => {
@@ -97,7 +128,12 @@ pub(super) fn lapse_grants(gate: &mut Gate, pass: &mut Pass<'_>) {
 
 /// A signed act of the core's own upkeep (a Grant's lapse entry), signed by the key this machine
 /// acts with after every head of the log, to be folded in its commit.
-pub(super) fn core_act(gate: &Gate, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
+pub(super) fn core_act(
+    gate: &Gate,
+    kind: core_base::register::Name,
+    payload: Vec<u8>,
+    at: Moment,
+) -> Result<SignedAct, Refusal> {
     let key = gate.signing_key.ok_or_else(no_key)?;
     signed_by(gate, key, kind, payload, at)
 }
@@ -110,12 +146,27 @@ pub(super) fn core_act(gate: &Gate, kind: core_base::register::Name, payload: Ve
 /// parents (each act of a landing is bound to its own end). The key this machine acts with may be
 /// the root's (the machine that rooted the vault holds both): that key names no machine, and the
 /// fold counts no end of a hold from it.
-pub(super) fn machine_acts(gate: &Gate, drafts: Vec<(core_base::register::Name, Vec<u8>)>, at: Moment) -> Result<Vec<SignedAct>, Refusal> {
+pub(super) fn machine_acts(
+    gate: &Gate,
+    drafts: Vec<(core_base::register::Name, Vec<u8>)>,
+    at: Moment,
+) -> Result<Vec<SignedAct>, Refusal> {
     let me = MachineId(gate.machine);
-    let of_profile = gate.folded.machine.record(&me).map(|r| KeyHandle(r.key.id()));
+    let of_profile = gate
+        .folded
+        .machine
+        .record(&me)
+        .map(|r| KeyHandle(r.key.id()));
     // A vault with no root has one machine and no profile: its acting key is the machine's when it names it.
-    let acting = gate.signing_key.filter(|k| gate.keystore.public(k).is_some_and(|p| MachineId::of_key(&p) == me));
-    let key = of_profile.or(acting).filter(|k| gate.keystore.holds(k)).ok_or_else(no_key)?;
+    let acting = gate.signing_key.filter(|k| {
+        gate.keystore
+            .public(k)
+            .is_some_and(|p| MachineId::of_key(&p) == me)
+    });
+    let key = of_profile
+        .or(acting)
+        .filter(|k| gate.keystore.holds(k))
+        .ok_or_else(no_key)?;
     let mut after = None;
     let mut acts: Vec<SignedAct> = Vec::with_capacity(drafts.len());
     for (kind, payload) in drafts {
@@ -130,11 +181,20 @@ pub(super) fn machine_acts(gate: &Gate, drafts: Vec<(core_base::register::Name, 
 }
 
 fn no_key() -> Refusal {
-    Refusal::new(crate::words::NO_KEY_HERE, "the key this machine signs with is not in its keystore")
+    Refusal::new(
+        crate::words::NO_KEY_HERE,
+        "the key this machine signs with is not in its keystore",
+    )
 }
 
 /// One act signed by `key` after every head of the log, with the signer's next number.
-pub(super) fn signed_by(gate: &Gate, key: KeyHandle, kind: core_base::register::Name, payload: Vec<u8>, at: Moment) -> Result<SignedAct, Refusal> {
+pub(super) fn signed_by(
+    gate: &Gate,
+    key: KeyHandle,
+    kind: core_base::register::Name,
+    payload: Vec<u8>,
+    at: Moment,
+) -> Result<SignedAct, Refusal> {
     signed_after(gate, key, kind, payload, at, None)
 }
 
@@ -150,18 +210,34 @@ fn signed_after(
     after: Option<(u64, Vec<core_vault::ActId>)>,
 ) -> Result<SignedAct, Refusal> {
     let view = gate.store.snapshot();
-    let identity = core_vault::log::identity(&view)
-        .ok_or_else(|| Refusal::new(crate::words::NO_KEY_HERE, "this store holds no vault to sign an act in"))?;
+    let identity = core_vault::log::identity(&view).ok_or_else(|| {
+        Refusal::new(
+            crate::words::NO_KEY_HERE,
+            "this store holds no vault to sign an act in",
+        )
+    })?;
     let signer = gate.keystore.public(&key).ok_or_else(no_key)?;
     let (seq, parents) = match after {
         Some((seq, parents)) => (seq + 1, parents),
         None => {
             let mut heads = core_vault::log::heads(&view);
             heads.sort();
-            (core_vault::log::signer_seq(&view, &signer).map_or(1, |s| s.last + 1), heads)
+            (
+                core_vault::log::signer_seq(&view, &signer).map_or(1, |s| s.last + 1),
+                heads,
+            )
         }
     };
-    let body = ActBody { vault: Some(identity.vault), kind, payload, signer, seq, parents, at, actor: None };
+    let body = ActBody {
+        vault: Some(identity.vault),
+        kind,
+        payload,
+        signer,
+        seq,
+        parents,
+        at,
+        actor: None,
+    };
     SignedAct::sign(body, &gate.keystore, &key).ok_or_else(no_key)
 }
 
@@ -199,16 +275,32 @@ pub(super) fn end_lends_at_cutoff(gate: &mut Gate, pass: &mut Pass<'_>) {
 }
 
 fn end_lend(view: &dyn View, lend: &LendRecord) -> Result<Batch, Refusal> {
-    let missing = |what: &str| Refusal::new(core_secret::words::LEND_NOT_OPEN, format!("{what} is not on this machine"));
+    let missing = |what: &str| {
+        Refusal::new(
+            core_secret::words::LEND_NOT_OPEN,
+            format!("{what} is not on this machine"),
+        )
+    };
     let lend_key = RowKey::by_id(TABLE_LEND, lend.id.0);
     let record_key = RowKey::by_id(TABLE_CUSTODY, lend.secret.0);
-    let lend_row = view.get(&lend_key).ok_or_else(|| missing("the lend's row"))?;
-    let record_row = view.get(&record_key).ok_or_else(|| missing("the lent value's custody record"))?;
-    let record = record_row.read::<CustodyRecord>().ok_or_else(|| missing("a readable custody record"))?;
+    let lend_row = view
+        .get(&lend_key)
+        .ok_or_else(|| missing("the lend's row"))?;
+    let record_row = view
+        .get(&record_key)
+        .ok_or_else(|| missing("the lent value's custody record"))?;
+    let record = record_row
+        .read::<CustodyRecord>()
+        .ok_or_else(|| missing("a readable custody record"))?;
     let (record, ended, _receipt) = core_secret::custody::end(&record, lend, EndReason::Cutoff)?;
     Ok(Batch::new()
         .expect(record_key.clone(), Expected::Version(record_row.version()))
-        .put(Draft::of(record_key, KIND_CUSTODY_RECORD, record.place, &record))
+        .put(Draft::of(
+            record_key,
+            KIND_CUSTODY_RECORD,
+            record.place,
+            &record,
+        ))
         .expect(lend_key.clone(), Expected::Version(lend_row.version()))
         .put(Draft::of(lend_key, KIND_LEND, lend_row.place, &ended))
         .owe(WORK_LEND_CLEANUP, lend.id.0.to_stored().to_vec()))

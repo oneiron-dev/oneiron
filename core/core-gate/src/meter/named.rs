@@ -190,6 +190,7 @@ pub(crate) fn prepare(
         nested_payer: None,
         authorizer_verb: None,
         bound_row: None,
+        auto_settle: false,
         price_at: None,
         extra_checks: Batch::new(),
         absolute_end: None,
@@ -445,6 +446,17 @@ pub(crate) fn finish(
     reported: &Reported,
     times: Times,
 ) -> Result<(), Refusal> {
+    finish_with(gate, lease, end, reported, Batch::new(), times)
+}
+
+pub(crate) fn finish_with(
+    gate: &mut Gate,
+    lease: &Lease,
+    end: &SendEnd,
+    reported: &Reported,
+    extra: Batch,
+    times: Times,
+) -> Result<(), Refusal> {
     gate.serves()?;
     let view = gate.store.snapshot();
     let (mut meter, version, mut record) = attempt(&view, lease)?;
@@ -481,7 +493,8 @@ pub(crate) fn finish(
         .push(ReceiptId(commit::basis_of_next(gate, &meter.call, outcome)));
     let batch = batch
         .and(record.write(&view, lease.effect, meter.place)?)
-        .and(meter.write(Expected::Version(version))?);
+        .and(meter.write(Expected::Version(version))?)
+        .and(extra);
     if matches!(end, SendEnd::BeforeBytes { .. }) && row.state != IntentState::Closed {
         effect::proved_unsent(gate, row, batch, times)?;
     } else {
