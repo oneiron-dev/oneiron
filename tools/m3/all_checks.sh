@@ -35,7 +35,7 @@ usage() { sed -n '2,${/^#/!q;p}' "$SELF"; exit 2; }
 HELPERS=(
   all_checks.sh pieces.sh seams.sh
   carrier.sh company_asks.sh company_wake.sh move_company_back.sh move_company_in.sh move_resident_back.sh move_resident_in.sh
-  move_resident_to_machine.sh
+  move_resident_to_machine.sh definition_move.sh
   fill_history.py fill_lane_acts.py seat_kits_client.py stand_in_reader.py
   notes_find_flat.py notes_reads_flat.py talk_other_verbs_flat.py talk_turn_plan_flat.py hook_start_flat.py
   paired_pass.py

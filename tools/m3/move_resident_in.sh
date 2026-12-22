@@ -2,6 +2,7 @@
 # move_resident_in.sh: A RESIDENT MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-resident-moves-in-by-one-command; the
 # owner's line 4: the continuity of the house's people is the Engine itself).
 #   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_resident_in.sh [--harness <kind>] [--memory <folder>]... [--working <folder>]... [--into <folder>] <resident> <folder>
+#   by a saved definition: the same with --definition <REF> (BY A SAVED DEFINITION, below)
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it makes, as tools/m2/attach.sh does: the resident's person (an agent, a member at its own place
 # and no further), its OWN place, its ONE room there and its key folder lead-<resident> beside the vault on A and on B;
@@ -47,8 +48,8 @@
 #   working folder: <the nested folder's whole path>
 # Each grants that directory's files, not its siblings or children. Keep the built-in memory/*.md and journal/*.md.
 # Other branches: one not-carried count from metadata only. No content read, not even by the first --into copy.
-# It writes the resident's kit, as tools/m2/attach.sh prints it for the harness (<kind>: claude-code, antigravity, codex
-# or grok; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
+# It writes the resident's kit, as tools/m2/attach.sh prints it for the harness (<kind>: claude-code, antigravity, codex,
+# grok or sol; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
 # prints the resident's start line: the hooks' variables and hook line 1. It starts no resident, switches none, reads no
 # other folder. The start passes the harness and ONEIRON_MODEL (unknown if absent); the move picks no model.
 # Every remaining work text in the admitted roots becomes a held document. Non-inputs are reported by name and cause.
@@ -68,6 +69,14 @@
 # tools/m3/move_resident_back.sh (row m3-resident-way-back-runs-as-typed), which writes out what the new seat wrote. The
 # move keeps for it in the record lead-<resident>.made: old_seat=, new_seat=, memory_folder= (each line once) and
 # moved_at=<milliseconds> of the first green move.
+# BY A SAVED DEFINITION (row moves-use-the-definition-kit): --definition <REF> beside the arguments above, or a caller's
+# move_resident_in <resident> <folder> [<REF>]. REF is one JSON argument, {"place":PLACE,"definition":ID,"version":N}: the
+# saved version's place object, the definition's whole id and the saved version's number. It goes on as it came, as the
+# second argument of attach, which alone reads and admits it and returns the seat's harness and model. So no --harness is
+# needed, and neither a --harness, its default nor the caller's ONEIRON_MODEL stands in for them; what depends on the
+# harness (Claude Code's proposed memory folder, the kit's form) is chosen once attach has returned. The kit, written where
+# the seat works, and the start line name that one pair, and the one command names --definition with its REF in the
+# place of --harness; a seat of the vault's own loop gets its native handoff where the start line stands.
 # The last line but those is "resident move-in green: <resident>: person <p>, place <pl>, room <r>, <n> notes carried
 # now, <k> carried before"; a refusal's last line is "resident move-in red: <the first answer not expected>". Exit 0, 1, 2.
 # Sourced (tools/m3/resident_moves_in.sh), it defines move_resident_in and does nothing else.
@@ -75,6 +84,8 @@ set -uo pipefail
 M3_RES_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m2/attach.sh
 . "$M3_RES_HERE/../m2/attach.sh"
+# shellcheck source=definition_move.sh
+. "$M3_RES_HERE/definition_move.sh"
 
 M3_MEMORY_KIND='{"kind":"memory","name":"Memory","extraction":"allowed","level":"writer_only","retention":"durable","archive_after_days":null}'
 # THE STATE, THE PROGRESS AND THE MEMORY WHEREVER THEY LIE (row m3-resident-move-takes-state-and-memory; q108's lacks 4 to
@@ -275,10 +286,12 @@ PY
     || { WHY="the new seat's folder $NEW_SEAT/.oneiron could not be marked"; return 1; }
 }
 # one_command_said: ONE_COMMAND, the lines a green move prints last: the one command of the real move as a hand types
-# it (the page's memory and working folders) and the way back in three lines
+# it (the page's memory and working folders; <REF>, when one is given, in the place of the harness) and the way back in
+# three lines
 ONE_COMMAND=""
 one_command_said() {
-  local mems="" flags="" m p
+  local mems="" flags="" m p seat="--harness <claude-code|antigravity|codex|grok>"
+  [ -z "${1:-}" ] || seat="--definition $(printf %q "$1")"
   while IFS=$'\t' read -r p m; do
     [ "$p" != "${p#page }" ] && continue
     m=$(printf %q "$m")
@@ -292,28 +305,36 @@ one_command_said() {
   done < "$T/page.working"
   mems=${mems# }
   ONE_COMMAND="the one command of the real move, as a hand types it (each <...> a place-holder; $([ -n "$mems" ] && echo "--memory with the memory folder the page names" || echo "the page names no memory folder, so no --memory")):"$'\n'
-  ONE_COMMAND+="M2_VAULT=<the standing vault> bash tools/m3/move_resident_in.sh --harness <claude-code|antigravity|codex|grok>$flags --into <the new seat's folder, outside the old one> <the resident's name> <the old seat's folder>"$'\n'
+  ONE_COMMAND+="M2_VAULT=<the standing vault> bash tools/m3/move_resident_in.sh $seat$flags --into <the new seat's folder, outside the old one> <the resident's name> <the old seat's folder>"$'\n'
   ONE_COMMAND+="the way back, the old seat whole:"$'\n'
   ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy of the admitted work, its kit in .oneiron/kit.txt there"$'\n'
   ONE_COMMAND+="- in the vault nothing is closed or deleted: the resident's person, its own place and room and what was carried in stay, a record held to it"$'\n'
   ONE_COMMAND+="- the one act back: M2_VAULT=<the standing vault> bash tools/m3/move_resident_back.sh <the resident's name> --out <a new folder, outside the old seat> writes out what the new seat wrote in the vault (its notes, its turns, its open tasks) and prints the old seat's start line; start the old seat in its own folder by it and start the new seat no more"
 }
 
-# move_resident_in <resident> <folder>: attach (made once; a second run reads the record), the kind memory at its place,
-# the folder's notes carried in by the resident's key (each once), the kit into the folder, and START: the resident's
-# start line, printed. CARRIED: the notes carried now ("<kind> <note> <path>" a line); BEFORE: how many were carried before
+# move_resident_in <resident> <folder> [<REF>]: attach (made once; a second run reads the record; with REF, by that
+# definition, whose harness and model the kit and START then name), the kind memory at its place, the folder's notes
+# carried in by the resident's key (each once), the kit into the folder, and START: the resident's start line, printed.
+# CARRIED: the notes carried now ("<kind> <note> <path>" a line); BEFORE: how many were carried before
 START=""; CARRIED=""; BEFORE=0
 move_resident_in() {
-  local name=$1 folder=$2 kind rel title n
+  local name=$1 folder=$2 ref=${3:-} kind rel title n
   CARRIED=""; BEFORE=0
   [ -d "$folder" ] || { WHY="no folder $folder"; return 1; }
   folder=$(cd "$folder" && pwd)
   # Memory and working folders only from the resident's page, and a new seat's folder outside the old seat: refused before anything
   # is made
-  memory_from_page "$folder" || return 1
+  # (by a definition the harness is not known yet, so Claude Code's own memory folder is not looked for here)
+  if [ -n "$ref" ]; then HARNESS=- memory_from_page "$folder" || return 1
+  else memory_from_page "$folder" || return 1; fi
   into_seat "$folder" || return 1
   python3 -I "$RES_KIT/inventory.py" "$folder" "$T" "${MEMORY_DIRS[@]}" --working "${WORKING_DIRS[@]}" 2> "$T/inventory.err" || { WHY="cannot inventory the authorized roots: $(first "$T/inventory.err")"; return 1; }
-  attach "$name" && attached "$name" || return 1
+  if [ -n "$ref" ]; then
+    local VAULT_HOST=""   # the resident's kit and start line are the vault's own machine's: its move has no ssh form
+    definition_attach "$name" "$ref" || return 1
+    # the page's memory folders said again: the harness is known now, and Claude Code's own is proposed to its seat alone
+    MEMORY_SAID=""; folders_from_page "$folder" memory "${MEMORY_DIRS[@]}" || return 1
+  else attach "$name" && attached "$name" || return 1; fi
   ask "register document" "$T/kind.document" oa call notes.kind.register --place "$COMPANY" "$M3_DOCUMENT_KIND" && [ "$(jget "$T/kind.document" answer)" = done ] || { WHY="could not register document"; return 1; }
   ask "notes.kind.register of the kind memory at the resident's place on A" "$T/kind.memory" oa call notes.kind.register --place "$COMPANY" "$M3_MEMORY_KIND" || return 1
   [ "$(jget "$T/kind.memory" answer)" = done ] || { WHY="notes.kind.register of the kind memory at the resident's place did not answer done: $(first "$T/kind.memory")"; return 1; }
@@ -360,7 +381,7 @@ print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
   while IFS= read -r line; do grep -qxF -- "$line" "$made" || printf '%s\n' "$line" >> "$made"; done < "$T/rec.lines"
   grep -q '^moved_at=' "$made" || printf 'moved_at=%s\n' "$(date +%s%3N)" >> "$made"
   START="cd $(printf %q "$NEW_SEAT") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM ONEIRON_HARNESS=$(printf %q "${HARNESS:-claude-code}") ONEIRON_MODEL=$(printf %q "${ONEIRON_MODEL:-unknown}") && $(printf %q "$PA") hook start --query \"\$TASK\""
-  one_command_said
+  one_command_said "$ref"
   printf '%s' "$CARRIED" | sed 's/^/carried now: /'
   echo "carried before: $BEFORE"
   echo "the charter: $CHARTER_SAID"
@@ -368,14 +389,17 @@ print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
   printf '%s' "$MEMORY_SAID"
   echo "left out over 1 MiB: $OVER"
   [ -z "$NEW_SEAT_SAID" ] || echo "$NEW_SEAT_SAID"
-  echo "the resident's start line (its kit: $NEW_SEAT/.oneiron/kit.txt):"
-  echo "$START"
+  if [ -n "$ref" ] && [ "$HARNESS" = loop ]; then definition_handoff "the resident's" "$NEW_SEAT"
+  else
+    echo "the resident's start line (its kit: $NEW_SEAT/.oneiron/kit.txt):"
+    echo "$START"
+  fi
   # last, the one command of the real move and the way back (the command line prints them after its green line)
   [ -n "${M3_RES_CLI:-}" ] || printf '%s\n' "$ONE_COMMAND"
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
-NAME=""; FOLDER=""; HARNESS=claude-code
+NAME=""; FOLDER=""; HARNESS=claude-code; DEFINITION=""
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -383,18 +407,20 @@ while [ $# -gt 0 ]; do
     --memory) [ $# -ge 2 ] && [ -d "$2" ] || usage; MEMORY_DIRS+=("$(cd "$2" && pwd)"); shift 2 ;;
     --working) [ $# -ge 2 ] && [ -n "$2" ] || usage; WORKING_DIRS+=("$2"); shift 2 ;;
     --into) [ $# -ge 2 ] && [ -n "$2" ] || usage; INTO=$2; shift 2 ;;
+    --definition) [ $# -ge 2 ] && [ -n "$2" ] || usage; DEFINITION=$2; shift 2 ;;
     -*) usage ;;
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
 done
-case "$HARNESS" in claude-code|antigravity|codex|grok) ;; *) usage ;; esac
+# by a definition the harness is attach's to return, so it is not chosen here
+[ -n "$DEFINITION" ] || case "$HARNESS" in claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
 [ -n "$NAME" ] && [ -n "$FOLDER" ] || usage
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m3-resident-in.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 WHY=""; M3_RES_CLI=1
-if trial_vault && move_resident_in "$NAME" "$FOLDER"; then
+if trial_vault && move_resident_in "$NAME" "$FOLDER" ${DEFINITION:+"$DEFINITION"}; then
   echo "resident move-in green: $NAME: person $LEAD, place $COMPANY, room $ROOM, $(printf '%s' "$CARRIED" | grep -c .) notes carried now, $BEFORE carried before"
   printf '%s\n' "$ONE_COMMAND"
   exit 0

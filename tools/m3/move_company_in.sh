@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # move_company_in.sh: A COMPANY MOVES INTO A STANDING VAULT BY ONE COMMAND (row m3-company-moves-in-by-one-command).
 #   [M2_VAULT=<standing vault>] [M1_HOST_B=<ssh name>] bash tools/m3/move_company_in.sh [--harness <kind>] [--vault-host <ssh name>] <company> <folder>
+#   by a saved definition: the same with --definition <REF> (BY A SAVED DEFINITION, below)
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it does what tools/m2/attach.sh does for a company, in one go: the company's own place, its ONE
 # room there, the lead's person (an agent, a member at that place and no further) with its key folder lead-<company>
@@ -13,6 +14,14 @@
 # the kit as tools/m2/attach.sh --vault-host takes it (VAULT_HOST): the kit written is the ssh form, whose MCP entry and
 # wrapper reach the vault's host through ssh, and the start line runs hook start there through ssh. A caller that
 # sources this file sets VAULT_HOST. Without it the output and the kit are as before, byte for byte.
+# BY A SAVED DEFINITION (row moves-use-the-definition-kit): --definition <REF> beside the arguments above, or a caller's
+# move_company_in <company> <folder> [<REF>]. REF is one JSON argument, {"place":PLACE,"definition":ID,"version":N}: the
+# saved version's place object, the definition's whole id and the saved version's number. It goes on as it came, as the
+# second argument of attach, which alone reads and admits it and returns the seat's harness and model. So no --harness is
+# needed, and neither a --harness nor the caller's ONEIRON_MODEL stands in for them; what depends on the harness (whether
+# a kit is written, its form) is chosen once attach has returned. The kit and the start line name that one pair, with
+# --vault-host too; a seat of the vault's own loop gets its native handoff where the start line stands. One line more gives
+# the same move again with its REF. Without REF every line is as before, byte for byte.
 # THE HANDOVER (row m3-move-in-rehearsed-on-a-company-copy): when the folder holds the lead's handover, HANDOVER.md, else
 # STATE.md (what the company's loop carries from one turn to the next), the move writes it with the lead's own key as the
 # lead's first note at its place, of the kind plan (so hook start shows it as the newest plan), titled "handover: <file>,
@@ -52,13 +61,17 @@ set -uo pipefail
 M3_MOVE_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../m2/attach.sh
 . "$M3_MOVE_HERE/../m2/attach.sh"
+# shellcheck source=definition_move.sh
+. "$M3_MOVE_HERE/definition_move.sh"
 
-# move_company_in <company> <folder>: attach (made once; a second run reads the record), the kit into the folder, and
-# START: the lead's start line, printed
+# move_company_in <company> <folder> [<REF>]: attach (made once; a second run reads the record), the kit into the folder,
+# and START: the lead's start line, printed. With REF, attach by that definition, whose harness and model both then name
 START=""
 move_company_in() {
-  local name=$1 folder=$2
-  attach "$name" && attached "$name" && carry_in "$name" "$folder" && carry_handover "$name" "$folder" || return 1
+  local name=$1 folder=$2 ref=${3:-} pair=""
+  if [ -n "$ref" ]; then definition_attach "$name" "$ref" || return 1; pair=" $(definition_pair)"
+  else attach "$name" && attached "$name" || return 1; fi
+  carry_in "$name" "$folder" && carry_handover "$name" "$folder" || return 1
   START=""
   echo "carried in: $CARRIED_SAID"
   [ -z "$PHONE_SAID" ] || echo "the owner's phone: $PHONE_SAID"
@@ -73,9 +86,13 @@ move_company_in() {
   mkdir -p "$folder/.oneiron" && chmod 700 "$folder/.oneiron" || { WHY="the folder $folder/.oneiron could not be made"; return 1; }
   ( umask 077; kit "$name" > "$folder/.oneiron/kit.txt.new" && mv "$folder/.oneiron/kit.txt.new" "$folder/.oneiron/kit.txt" ) \
     || { WHY="the kit of $name was not written into $folder/.oneiron/kit.txt"; return 1; }
-  START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM && $(printf %q "$PA") hook start --query \"\$TASK\""
+  if [ -n "$ref" ]; then
+    echo "the same move again, by its definition: M2_VAULT=<the standing vault> bash tools/m3/move_company_in.sh --definition $(printf %q "$ref")${VAULT_HOST:+ --vault-host $(printf %q "$VAULT_HOST")} $(printf %q "$name") $(printf %q "$folder")"
+    [ "$HARNESS" != loop ] || { definition_handoff "the lead's" "$folder"; return 0; }
+  fi
+  START="cd $(printf %q "$folder") && export ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM$pair && $(printf %q "$PA") hook start --query \"\$TASK\""
   # the ssh form: on the lead's own machine, hook start on the vault's host through ssh, as the kit's wrapper runs it
-  [ -z "${VAULT_HOST:-}" ] || START="ssh -o BatchMode=yes -o ConnectTimeout=10 $(printf %q "$VAULT_HOST") $(printf %q "ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM $(printf %q "$PA") hook start --query ")\"\$(printf %q \"\$TASK\")\""
+  [ -z "${VAULT_HOST:-}" ] || START="ssh -o BatchMode=yes -o ConnectTimeout=10 $(printf %q "$VAULT_HOST") $(printf %q "ONEIRON_DOOR=$(printf %q "$SEAT_A") ONEIRON_AS=$(printf %q "$KA") ONEIRON_PLACE=$(printf %q "$COMPANY") ONEIRON_ROOM=$ROOM$pair $(printf %q "$PA") hook start --query ")\"\$(printf %q \"\$TASK\")\""
   echo "the lead's start line (its kit: $folder/.oneiron/kit.txt):"
   echo "$START"
 }
@@ -305,26 +322,30 @@ print(json.dumps({"kind": "plan", "title": "handover: %s, carried in at the move
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
-NAME=""; FOLDER=""; HARNESS=""; VAULT_HOST=""
+NAME=""; FOLDER=""; HARNESS=""; VAULT_HOST=""; DEFINITION=""
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || usage; HARNESS=$2; shift 2 ;;
     --vault-host) [ $# -ge 2 ] && [ -n "$2" ] || usage; VAULT_HOST=$2; shift 2 ;;
+    --definition) [ $# -ge 2 ] && [ -n "$2" ] || usage; DEFINITION=$2; shift 2 ;;
     -*) usage ;;
     *) if [ -z "$NAME" ]; then NAME=$1; elif [ -z "$FOLDER" ]; then FOLDER=$1; else usage; fi; shift ;;
   esac
 done
-case "$HARNESS" in ""|claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
-# the ssh form is the wrapper harnesses' (attach.sh --vault-host): the other two kits print both forms already
-case "$HARNESS:$VAULT_HOST" in *:|codex:*|grok:*|sol:*) ;; *) usage ;; esac
+# by a definition the harness is attach's to return, so neither choice is made here
+if [ -z "$DEFINITION" ]; then
+  case "$HARNESS" in ""|claude-code|antigravity|codex|grok|sol) ;; *) usage ;; esac
+  # the ssh form is the wrapper harnesses' (attach.sh --vault-host): the other two kits print both forms already
+  case "$HARNESS:$VAULT_HOST" in *:|codex:*|grok:*|sol:*) ;; *) usage ;; esac
+fi
 [ -n "$NAME" ] && [ -n "$FOLDER" ] || usage
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m3-move-in.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 WHY=""
-if trial_vault && move_company_in "$NAME" "$FOLDER"; then
+if trial_vault && move_company_in "$NAME" "$FOLDER" ${DEFINITION:+"$DEFINITION"}; then
   echo "company move-in green: $NAME: place $COMPANY, room $ROOM, lead $LEAD"
   exit 0
 fi
