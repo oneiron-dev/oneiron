@@ -38,11 +38,11 @@
 # the seat's charter and the asks, requests and letters as turns of its room; the cases standing words, open asks and
 # requests and rooms' turns read them. The case handover is green only when the new seat's first start shows the carried
 # file's text whole, line for line (a file over the start's one cap: to the cap, the rest by the one read it names).
-# A MEMORY FOLDER ONLY FROM THE PAGE (row m3-resident-move-memory-only-from-page): the move takes a --memory folder only
-# when the resident's page (its standing words) holds the line "memory folder: <whole path>"; the fixture's BRIEF.md
-# names its memory folder so. With --copied the copy's page must name the --memory folder. Three cases, on the fixture
-# only: memory not on the page (a move given a second folder the page does not name is refused by name, before anything
-# is made, and names the line that would allow it), memory on the page (the named folder's files are carried), memory
+# A MEMORY FOLDER AS THE OWNER GIVES IT (row move-takes-the-memory-flag-as-given): the move takes each --memory folder,
+# whether or not the resident's page (its standing words) holds the line "memory folder: <whole path>"; the fixture's
+# BRIEF.md names its memory folder so, and with --copied the copy's page need not. Three cases, on the fixture
+# only: memory not on the page (a move of the same old seat by a resident of its own, given a second folder the page does
+# not name beside the one it names, carries both), memory on the page (the named folder's files are carried), memory
 # proposed (a second fixture resident, a Claude Code seat whose page names none: the move prints the folder it proposes
 # under a scratch config folder, says it is there and its count of files, carries nothing of it and goes on).
 # THE CARRIED OUTSIDE TURNS ON A COPY (row m3-resident-rehearsal-on-the-real-copy): the case of the carried outside turns
@@ -55,8 +55,8 @@
 # folder given, listed before the move and after it, after the move run again and after the new seats' turns, the lists
 # compared (a difference is a red: the rehearsal exits 1). Case "one command and the way back": the last lines of the
 # green move and of its run again (and, on the fixture, of the second resident's, whose page names none) are the one
-# command of the real move (every flag the move's usage names, each value a place-holder but --memory and --working with the page's
-# folders) and the way back in at most three lines.
+# command of the real move (every flag the move's usage names, each value a place-holder but --memory with the folders given or on
+# the page and --working with the page's) and the way back in at most three lines.
 # Exit 0, 1, 2 (usage).
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd); m2=$(cd "$here/../m2" && pwd)
@@ -175,18 +175,21 @@ seat_sums() { python3 -I "$T/seat_sums.py" "$C" "$MEM" > "$1" 2> "$1.err" || red
 seat_sums "$T/old.before"
 : > "$T/seat.lines"
 
-# ---- the memory folder only from the page (fixture only): first the move given a folder its page does not name, beside
-# the one it names: refused by name before anything is made
+# ---- a memory folder as the Owner gives it (fixture only): first a resident of its own moves from the same old seat, given
+# a folder the page does not name beside the one it names: both are carried, and the folder stays as it was
 : > "$T/mem.lines"
 if [ -n "$MEM_OFF" ]; then
-  MEMORY_DIRS=("$MEM" "$MEM_OFF"); WHY=""
-  INTO=$N HARNESS=claude-code move_resident_in "$NAME" "$C" > "$T/move.refused" 2>&1; rc=$?
-  printf '%s\n' "$WHY" > "$T/move.refused.why"
-  if [ $rc != 0 ] && [[ "$WHY" == "resident.memory_not_on_page: "* ]] && [[ "$WHY" == *"\"memory folder: $MEM_OFF\""*"(BRIEF.md) would allow it"* ]] \
-     && [[ "$WHY" != *"\"memory folder: $MEM\""* ]] && [ ! -e "$FA/lead-$NAME.made" ] && [ ! -e "$N" ] && ! grep -q '^carried now: ' "$T/move.refused"; then
-    echo "memory not on the page: green (a move given a memory folder its page does not name is refused by name, resident.memory_not_on_page, before anything is made: no person, no note, no new seat's folder; the refusal names the line on the page, BRIEF.md, that would allow it)" >> "$T/mem.lines"
+  NAME0=resident0; MEMORY_DIRS=("$MEM" "$MEM_OFF"); WHY=""; off=$MEM_OFF/project_off_the_page.md
+  python3 -I "$T/seat_sums.py" "$MEM_OFF" > "$T/off.before"
+  INTO=$T/seat-$NAME0 HARNESS=claude-code move_resident_in "$NAME0" "$C" > "$T/move.given" 2>&1; rc=$?
+  NOTE=$(sed -n 's/^carried now: memory \([^ ]*\) .*\/project_off_the_page\.md$/\1/p' "$T/move.given")
+  if [ $rc = 0 ] && ! grep -q memory_not_on_page "$T/move.given" && [ -n "$NOTE" ] && [ "$(carry_head_sha256)" = "$(sha256sum < "$off")" ] \
+     && grep -qxF "the memory folder $MEM_OFF: given by --memory directly, not named on the resident's page, taken READ ONLY" "$T/move.given" \
+     && grep -qF "the memory folder $MEM: named on the resident's page (BRIEF.md), taken" "$T/move.given" && grep -q "^carried now: memory [^ ]* $MEM/" "$T/move.given" \
+     && grep -qxF "memory_folder=$MEM_OFF" "$FA/lead-$NAME0.made" && python3 -I "$T/seat_sums.py" "$MEM_OFF" | cmp -s - "$T/off.before"; then
+    echo "memory not on the page: green (a move given a memory folder its page does not name, beside the one it names, takes both and says which is which: the file of the folder not named is the resident's note, read back whole with its key; the folder is as it was and kept in the record)" >> "$T/mem.lines"
   else
-    echo "memory not on the page: LACKS: the move given a memory folder its page does not name answered exit $rc: $(first "$T/move.refused.why" "$T/move.refused")" >> "$T/mem.lines"
+    echo "memory not on the page: LACKS: the move given a memory folder its page does not name answered exit $rc: $WHY $(grep -m1 "^the memory folder $MEM_OFF" "$T/move.given" | head -c 200)" >> "$T/mem.lines"
   fi
 fi
 
@@ -435,15 +438,15 @@ S2=seat2-$W
   || red "swap: the codex wrapper around the stand-in exited non-zero: $(first "$T/run.codex.err" "$T/run.codex")"
 [ -s "$T/handed.codex" ] && [ -s "$T/s2.mcp" ] || red "swap: the stand-in was handed no brief or made no calls: $(first "$T/run.codex.err" "$T/s2.mcp.err")"
 room_of a "$T/room.after" || red "swap: the Owner's read of the room: $WHY"
-# ---- the memory folder only from the page (fixture only): the folder the page names was taken by the main move; a second
+# ---- a memory folder as the Owner gives it (fixture only): the folder the page names was taken by the main move; a second
 # resident, a Claude Code seat whose page names none, is shown the folder the move proposes and nothing of it is carried
 if [ -n "$MEM_OFF" ]; then
   nm=$(find "$MEM" -maxdepth 1 -type f -name '*.md' ! -name MEMORY.md | wc -l); mc=$(grep -c "^memory [^ ]* $MEM/" "$T/carried")
   if grep -qxF "the memory folder $MEM: named on the resident's page (BRIEF.md), taken READ ONLY, at most 1 MiB a file" "$T/move" && [ "$nm" -gt 0 ] && [ "$mc" = "$nm" ] \
      && ! grep -q "$MEM_OFF" "$T/carried" "$T/res.titles"; then
-    echo "memory on the page: green (the folder the page names by its line on BRIEF.md is taken: $mc of its $nm memory files carried, and nothing of the folder refused before)" >> "$T/mem.lines"
+    echo "memory on the page: green (the folder the page names by its line on BRIEF.md is taken: $mc of its $nm memory files carried, and nothing of a folder this move was not given)" >> "$T/mem.lines"
   else
-    echo "memory on the page: LACKS: of the $nm memory files of the folder the page names, $mc carried, or the folder refused before was carried: $(grep -m1 '^the memory folder ' "$T/move" | head -c 200)" >> "$T/mem.lines"
+    echo "memory on the page: LACKS: of the $nm memory files of the folder the page names, $mc carried, or a folder this move was not given was carried: $(grep -m1 '^the memory folder ' "$T/move" | head -c 200)" >> "$T/mem.lines"
   fi
   NAME2=resident2; C2=$T/folder-$NAME2; mkdir -p "$C2"
   printf '# Brief\nThe %sfern pages: the second resident of the rehearsal, its page naming no memory folder.\n' "$W" > "$C2/BRIEF.md"
@@ -453,7 +456,7 @@ if [ -n "$MEM_OFF" ]; then
     || red "the second resident's proposed memory folder could not be made"
   MEMORY_DIRS=()
   CLAUDE_CONFIG_DIR=$CFG HARNESS=claude-code move_resident_in "$NAME2" "$C2" > "$T/move.proposed" 2>&1; rc=$?
-  if [ $rc = 0 ] && grep -qxF "the memory folder proposed (Claude Code; the page names none): $PROP: it is there and holds 2 files at its top; no file in it opened, nothing of it copied; the line \"memory folder: $PROP\" on the page (BRIEF.md) and --memory $PROP would take it" "$T/move.proposed" \
+  if [ $rc = 0 ] && grep -qxF "the memory folder proposed (Claude Code; the page names none): $PROP: it is there and holds 2 files at its top; no file in it opened, nothing of it copied; --memory $PROP would take it" "$T/move.proposed" \
      && ! grep -q "^carried now: memory " "$T/move.proposed" && ! grep -q "$PROP" <(grep '^carried now: ' "$T/move.proposed") && grep -q '^carried now: plan ' "$T/move.proposed" && [ -s "$FA/lead-$NAME2.made" ]; then
     echo "memory proposed: green (a Claude Code seat whose page names no memory folder: the move prints the folder it proposes, <config>/projects/<the seat's folder>/memory, says it is there and holds 2 files, carries nothing of it, and goes on: the resident moved in with its handover)" >> "$T/mem.lines"
   else
@@ -566,9 +569,9 @@ mem = f" and the memory folder given, its {n['1']} entries," if MEM else ""
 print(f"the old seat is unchanged: green (the old seat's folder, its {n['0']} entries,{mem} hold the same names, bytes and modes after the move, after the move run again and after the new seats' turns as before the move: a sha256, a mode and a name an entry, the lists compared; the move copied the folder into the new seat's own and wrote its kit there, and the new seats worked there)"
       if not bad else "the old seat is unchanged: LACKS: " + "; ".join(bad))
 PY
-python3 -I - "$here/move_resident_in.sh" "$C" "$T/move" "$T/move.again" "$([ -n "$MEM_OFF" ] && echo "$T/move.proposed")" >> "$T/seat.lines" <<'PY' || red "the case of the one command could not be read"
+python3 -I - "$here/move_resident_in.sh" "$C" "$T/move" "$T/move.again" "$([ -n "$MEM_OFF" ] && echo "$T/move.proposed")" "$MEM" "$MEM_OFF" "$T/move.given" >> "$T/seat.lines" <<'PY' || red "the case of the one command could not be read"
 import os, re, shlex, sys
-script, C, moves, proposed = sys.argv[1], sys.argv[2], sys.argv[3:5], sys.argv[5]
+script, C, moves, proposed, MEM, MEM_OFF, both = sys.argv[1], sys.argv[2], sys.argv[3:5], *sys.argv[5:]
 usage = next(l for l in open(script, encoding="utf-8") if "bash tools/m3/move_resident_in.sh" in l and l.startswith("#"))
 flags = set(re.findall(r"--[a-z]+", usage))
 ORDER = ("CHARTER.MD", "CLAUDE.MD", "AGENTS.MD", "GEMINI.MD", "BRIEF.MD")
@@ -606,7 +609,7 @@ def held(f, mems, work):
     want = flags - ({"--memory"} if not mems else set()) - ({"--working"} if not work else set())
     if working != work: wrong.append("its --working paths differ from the resident's page")
     if named != want: wrong.append(f"it names the flags {sorted(named)}, the move takes {sorted(want)}")
-    if given != mems: wrong.append(f"its --memory gives {len(given)} folders, the page names {len(mems)}" + ("" if len(given) != len(mems) else ", not the same"))
+    if given != mems: wrong.append(f"its --memory gives {len(given)} folders, {len(mems)} were given or stand on the page" + ("" if len(given) != len(mems) else ", not the same"))
     if len(pos) != 2 or not all(ph(t) for t in pos): wrong.append("the resident and its folder are not two place-holders")
     if ("the page names no memory folder" in tail[0]) == bool(mems): wrong.append("its first line says otherwise of the page's memory folder")
     stays = next((l for l in back if l.startswith("- what stays where: ")), "")
@@ -615,11 +618,15 @@ def held(f, mems, work):
     if not any(l.startswith("- in the vault ") and "nothing is closed or deleted" in l for l in back): wrong.append("the way back does not say what is left in the vault")
     if not any(l.startswith("- the one act back: ") for l in back): wrong.append("the way back names no one act back")
     return wrong
-mems, work = page(C, "memory"), page(C, "working")
+# the folder given, whether the page names it or not, then the page's others
+mems, work = [MEM] * bool(MEM), page(C, "working")
+mems += [m for m in page(C, "memory") if os.path.realpath(m) not in map(os.path.realpath, mems)]
 bad = [f"{w} ({os.path.basename(f)})" for f in moves for w in held(f, mems, work)]
 if proposed: bad += [f"{w} (the second resident, its page naming none)" for w in held(proposed, [], [])]
-print(f"one command and the way back: green (after the green move and after it ran again, the move prints last the one command of the real move as a hand types it: M2_VAULT, then every flag the move takes ({', '.join(sorted(flags))}) and the resident and its folder each with a place-holder, but --memory with the {len(mems)} memory folder{'s' if len(mems) != 1 else ''} the page names and --working with its {len(work)} working folders; under it the way back in at most three lines: what stays where, nothing closed or deleted in the vault, the one act back"
-      + ("; the second resident, whose page names none, gets it with no --memory" if proposed else "") + ")" if not bad
+if MEM_OFF: bad += [f"{w} (the move given a folder its page does not name)" for w in held(both, [MEM, MEM_OFF], work)]
+print(f"one command and the way back: green (after the green move and after it ran again, the move prints last the one command of the real move as a hand types it: M2_VAULT, then every flag the move takes ({', '.join(sorted(flags))}) and the resident and its folder each with a place-holder, but --memory with the {len(mems)} memory folder{'s' if len(mems) != 1 else ''} given or named on the page and --working with its {len(work)} working folders; under it the way back in at most three lines: what stays where, nothing closed or deleted in the vault, the one act back"
+      + ("; the second resident, whose page names none, gets it with no --memory" if proposed else "")
+      + ("; the move given a folder its page does not name gets it with that one too" if MEM_OFF else "") + ")" if not bad
       else "one command and the way back: LACKS: " + "; ".join(bad))
 PY
 grep -q '^the old seat is unchanged: green' "$T/seat.lines" || OLD_SEAT_RED=$(grep -m1 '^the old seat is unchanged' "$T/seat.lines")
@@ -818,7 +825,7 @@ kept = [t for t in room_after if t["row"]["author"] == P and t["end"] == "Comple
 case("turn kept", len(kept) == 1, "the codex wrapper's hook end kept the new seat's turn Complete in the same room, by the same person",
      f"{len(kept)} turns of the new seat kept Complete in the room by the person, not one")
 if s2.get("red"): lines.append(f"calls: LACKS: the new seat's calls stopped: {s2['red'][:200]}")
-lines += [l for l in text("mem.lines").splitlines() if l]   # the memory folder only from the page (fixture only)
+lines += [l for l in text("mem.lines").splitlines() if l]   # a memory folder as the Owner gives it (fixture only)
 lines += [l for l in text("seat.lines").splitlines() if l]  # the old seat unchanged; the one command and the way back
 for l in lines: print(l)
 g = sum(1 for l in lines if ": green (" in l); o = sum(1 for l in lines if ": REAL RUN OWED (" in l)

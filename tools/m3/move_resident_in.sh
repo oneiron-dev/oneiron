@@ -38,11 +38,15 @@
 # the file's time), then the text whole (a file over 48 KiB in pieces cut at a line's end), oldest first; a carried ask
 # is a record: it starts nothing and notifies nobody. Each is kept in the record (carried=<turn> <file>:<its sha256, 16
 # digits>[#<piece> of <pieces>]); a run again posts only a file not carried yet or changed since.
-# A MEMORY FOLDER ONLY FROM THE PAGE (row m3-resident-move-memory-only-from-page; the Orchestrator's ruling of 8 Dec 15:54:
-# naming a harness's memory folder is an act of access). The resident's page is its standing words above (CHARTER.md,
+# A MEMORY FOLDER AS THE OWNER GIVES IT (row move-takes-the-memory-flag-as-given, which ends the refusal of row
+# m3-resident-move-memory-only-from-page): --memory is the Owner's own act of access, so each real folder given by it is
+# taken alike, named on the resident's page or not, and the move says which. A symlink is named and not followed; what
+# does not open as a folder ends the move before anything is made; the command line takes no folder from the environment
+# (MEMORY_DIRS counts when sourced). The resident's page is its standing words above (CHARTER.md,
 # CLAUDE.md, AGENTS.md, GEMINI.md, BRIEF.md at the folder's top), and a memory folder stands on it by ONE line form:
 #   memory folder: <the folder's whole path>
-# A --memory folder no such line names is refused by name (resident.memory_not_on_page) before anything is made: nothing
+# One that only the page names is not carried: the move says so, and the one command it prints last gives it. The page
+# stays the gate of a --working folder (below): one it does not name is refused by name before anything is made, nothing
 # of it is copied, and the refusal names the line that would allow it and the page's file. A folder the page names is
 # taken by --memory as before: READ ONLY, at most 1 MiB a file. For a Claude Code seat whose page names no memory folder
 # the move PROPOSES one and prints it: <config>/projects/<the seat's folder, each character not a letter or digit (so
@@ -67,8 +71,8 @@
 # A run again copies nothing (the new seat's own changes stay). A new folder that is the old one, lies inside it or
 # holds it, or lies inside a memory folder, is refused by name (resident.into_the_old_seat) before anything is made.
 # Without --into the kit goes into the folder, as before. After every green move it prints, last, the ONE command of
-# the real move as a hand types it (each value a place-holder <...>, but --memory with each path that stands on the
-# page; likewise --working; omit each flag when its kind has no line) and under it the way back in three lines: what stays where, what is left
+# the real move as a hand types it (each value a place-holder <...>, but --memory with each path taken or standing on the
+# page, and --working with each on the page; omit each flag when its kind has none) and under it the way back in three lines: what stays where, what is left
 # in the vault (nothing is closed or deleted) and the one act that returns the resident to the old seat: the way back,
 # tools/m3/move_resident_back.sh (row m3-resident-way-back-runs-as-typed), which writes out what the new seat wrote. The
 # move keeps for it in the record lead-<resident>.made: old_seat=, new_seat=, memory_folder= (each line once) and
@@ -122,11 +126,13 @@ with open(sys.argv[2], 'w') as memory, open(sys.argv[3], 'w') as working:
                 if m: print(f"{f}\t{m[2]}", file=memory if m[1] == 'memory' else working)
 PY
 }
-# Same gate and corrective line for both arguments. Only memory has a proposal.
-MEMORY_SAID=""
+# The page gates --working alone, with a corrective line. A --memory folder is taken as given: MEMORY_SAID says of each
+# whether the page names it too, MEMORY_TAKEN holds the whole path of each one taken. Only memory has a proposal.
+MEMORY_SAID=""; MEMORY_TAKEN=()
 folders_from_page() {
-  local folder=$1 type=$2 page=$T/page.$2 f pf d rd p named off="" taken="" cfg prop n
+  local folder=$1 type=$2 page=$T/page.$2 f pf d rd p named off="" taken="" given cfg prop n
   shift 2
+  [ "$type" = working ] || MEMORY_TAKEN=()
   # the page's file a line is proposed for: the one that names such a folder already, else BRIEF.md, else the first
   pf=$(grep -v '^page ' "$page" | cut -f1 | head -1)
   [ -n "$pf" ] || pf=$(sed -n 's/^page //p' "$page" | grep -ix brief.md | head -1)
@@ -142,6 +148,14 @@ folders_from_page() {
       [ "$f" != "${f#page }" ] && continue
       { [ "$p" = "$d" ] || [ "$(cd "$p" 2> /dev/null && pwd -P)" = "$rd" ]; } && { named=$f; break; }
     done < "$page"
+    if [ "$type" = memory ]; then
+      given=$(cd "$d" 2> /dev/null && pwd) || { WHY="the memory folder given by --memory does not open as a folder: $d; nothing of it was copied and nothing was made"; return 1; }
+      taken="$taken$rd"$'\n'
+      # the inventory follows no symlink, so none is said to be taken
+      [ ! -L "$given" ] || { MEMORY_SAID="${MEMORY_SAID}the memory folder $d: a symlink, not followed, so nothing of it is carried; --memory $rd would take its folder"$'\n'; continue; }
+      MEMORY_TAKEN+=("$given")
+      [ -n "$named" ] || { MEMORY_SAID="${MEMORY_SAID}the memory folder $d: given by --memory directly, not named on the resident's page, taken READ ONLY"$'\n'; continue; }
+    fi
     if [ -n "$named" ]; then
       [ "$type" = memory ] || continue
       taken="$taken$rd"$'\n'; MEMORY_SAID="${MEMORY_SAID}the memory folder $d: named on the resident's page ($named), taken READ ONLY, at most 1 MiB a file"$'\n'
@@ -149,7 +163,7 @@ folders_from_page() {
   done
   if [ -n "$off" ]; then
     p=$(sed -n 's/^page //p' "$page" | paste -sd, - | sed 's/,/, /g'); p=${p:-the folder holds none of its files}
-    WHY="resident.${type}_not_on_page: the $type folder given by --$type is not named on the resident's page ($p); nothing of it was copied and nothing was made. The line$off on the page ($pf) would allow it"
+    WHY="resident.working_not_on_page: the working folder given by --working is not named on the resident's page ($p); nothing of it was copied and nothing was made. The line$off on the page ($pf) would allow it"
     return 1
   fi
   [ "$type" = memory ] || return 0
@@ -163,9 +177,11 @@ folders_from_page() {
     if [ -z "$cfg" ]; then MEMORY_SAID="${MEMORY_SAID}the memory folder proposed: none (no CLAUDE_CONFIG_DIR and no HOME to find Claude Code's config folder by)"$'\n'
     else
       prop=$cfg/projects/$(printf '%s' "$folder" | sed 's/[^A-Za-z0-9]/-/g')/memory
+      rd=$(cd "$prop" 2> /dev/null && pwd -P) || rd=$prop
+      grep -qxF -- "$rd" <<< "$taken" && return 0   # given by --memory already: nothing left to propose
       if [ -d "$prop" ]; then n=$(find "$prop" -mindepth 1 -maxdepth 1 -type f 2> /dev/null | wc -l); n="it is there and holds $n files at its top"
       else n="it is not there"; fi
-      MEMORY_SAID="${MEMORY_SAID}the memory folder proposed (Claude Code; the page names none): $prop: $n; no file in it opened, nothing of it copied; the line \"memory folder: $prop\" on the page ($pf) and --memory $prop would take it"$'\n'
+      MEMORY_SAID="${MEMORY_SAID}the memory folder proposed (Claude Code; the page names none): $prop: $n; no file in it opened, nothing of it copied; --memory $prop would take it"$'\n'
     fi
   fi
   return 0
@@ -291,17 +307,18 @@ PY
     || { WHY="the new seat's folder $NEW_SEAT/.oneiron could not be marked"; return 1; }
 }
 # one_command_said: ONE_COMMAND, the lines a green move prints last: the one command of the real move as a hand types
-# it (the page's memory and working folders; <REF>, when one is given, in the place of the harness) and the way back in
-# three lines
+# it (the memory folders taken and the page's others, the page's working folders; <REF>, when one is given, in the place of
+# the harness) and the way back in three lines
 ONE_COMMAND=""
 one_command_said() {
-  local mems="" flags="" m p seat="--harness <claude-code|antigravity|codex|grok>"
+  local mems="" flags="" m p rd seen="" seat="--harness <claude-code|antigravity|codex|grok>"
   [ -z "${1:-}" ] || seat="--definition $(printf %q "$1")"
-  while IFS=$'\t' read -r p m; do
-    [ "$p" != "${p#page }" ] && continue
-    m=$(printf %q "$m")
-    case " $mems " in *" $m "*) ;; *) mems="$mems $m"; flags="$flags --memory $m" ;; esac
-  done < "$T/page.memory"
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    rd=$(cd "$m" 2> /dev/null && pwd -P) || rd=$m
+    grep -qxF -- "$rd" <<< "$seen" && continue   # one folder once, however it is written
+    seen="$seen$rd"$'\n'; m=$(printf %q "$m"); mems="$mems $m"; flags="$flags --memory $m"
+  done < <(printf '%s\n' "${MEMORY_TAKEN[@]}"; grep -v '^page ' "$T/page.memory" | cut -f2-)
   local work=""
   while IFS=$'\t' read -r p m; do
     [ "$p" != "${p#page }" ] && continue
@@ -309,7 +326,7 @@ one_command_said() {
     case " $work " in *" $m "*) ;; *) work="$work $m"; flags="$flags --working $m" ;; esac
   done < "$T/page.working"
   mems=${mems# }
-  ONE_COMMAND="the one command of the real move, as a hand types it (each <...> a place-holder; $([ -n "$mems" ] && echo "--memory with the memory folder the page names" || echo "the page names no memory folder, so no --memory")):"$'\n'
+  ONE_COMMAND="the one command of the real move, as a hand types it (each <...> a place-holder; $([ -n "$mems" ] && echo "--memory with each memory folder given or named on the page" || echo "the page names no memory folder, so no --memory")):"$'\n'
   ONE_COMMAND+="M2_VAULT=<the standing vault> bash tools/m3/move_resident_in.sh $seat$flags --into <the new seat's folder, outside the old one> <the resident's name> <the old seat's folder>"$'\n'
   ONE_COMMAND+="the way back, the old seat whole:"$'\n'
   ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy of the admitted work, its kit in .oneiron/kit.txt there"$'\n'
@@ -342,8 +359,8 @@ move_resident_in() {
   CARRIED=""; BEFORE=0; KINDS_SAID=""
   [ -d "$folder" ] || { WHY="no folder $folder"; return 1; }
   folder=$(cd "$folder" && pwd)
-  # Memory and working folders only from the resident's page, and a new seat's folder outside the old seat: refused before anything
-  # is made
+  # Memory folders as given, working folders only from the resident's page, and a new seat's folder outside the old seat and
+  # every memory folder: refused before anything is made
   # (by a definition the harness is not known yet, so Claude Code's own memory folder is not looked for here)
   if [ -n "$ref" ]; then HARNESS=- memory_from_page "$folder" || return 1
   else memory_from_page "$folder" || return 1; fi
@@ -353,7 +370,7 @@ move_resident_in() {
     local HARNESS="" ONEIRON_MODEL=""   # the definition's, for this move alone: the caller's own stand again when it returns
     local VAULT_HOST=""   # the resident's kit and start line are the vault's own machine's: its move has no ssh form
     definition_attach "$name" "$ref" || return 1
-    # the page's memory folders said again: the harness is known now, and Claude Code's own is proposed to its seat alone
+    # the memory folders said again: the harness is known now, and Claude Code's own is proposed to its seat alone
     MEMORY_SAID=""; folders_from_page "$folder" memory "${MEMORY_DIRS[@]}" || return 1
   else attach "$name" && attached "$name" || return 1; fi
   kind_at document "$M3_DOCUMENT_KIND" && kind_at memory "$M3_MEMORY_KIND" || return 1
@@ -419,11 +436,12 @@ print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
 NAME=""; FOLDER=""; HARNESS=claude-code; DEFINITION=""
+MEMORY_DIRS=()   # the folders given by --memory here, and none a caller's environment names
 usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || usage; HARNESS=$2; shift 2 ;;
-    --memory) [ $# -ge 2 ] && [ -d "$2" ] || usage; MEMORY_DIRS+=("$(cd "$2" && pwd)"); shift 2 ;;
+    --memory) [ $# -ge 2 ] && [ -d "$2" ] && MEM=$(cd "$2" && pwd) || usage; MEMORY_DIRS+=("$MEM"); shift 2 ;;
     --working) [ $# -ge 2 ] && [ -n "$2" ] || usage; WORKING_DIRS+=("$2"); shift 2 ;;
     --into) [ $# -ge 2 ] && [ -n "$2" ] || usage; INTO=$2; shift 2 ;;
     --definition) [ $# -ge 2 ] && [ -n "$2" ] || usage; DEFINITION=$2; shift 2 ;;

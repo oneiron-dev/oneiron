@@ -16,11 +16,13 @@
 #   company   Sol by its definition: the seat above;
 #   again     the command each move prints to repeat it, typed, and the two functions as a caller that sources the files
 #             calls them: REF whole again, nothing carried twice, the same kit and start line;
-#   mixed     a --harness and variables that say otherwise change nothing of either;
+#   mixed     a --harness and variables that say otherwise, a MEMORY_DIRS among them, change nothing of either;
 #   ssh       the company's --vault-host: the ssh form of the kit and of the start line, the same seat;
 #   model     a model the kit says is unknown (blank or unprintable) is unknown in the start line too;
 #   loop      a seat of the vault's own loop: the native handoff, with no hook, harness or ssh in it;
-#   memory    Claude Code's memory folder is looked for and proposed for the seat attach returned as Claude Code's alone;
+#   memory    Claude Code's memory folder is looked for and proposed for the seat attach returned as Claude Code's alone; a
+#             --memory folder no page names is taken as given: carried whole, left as it was, kept in the record and given
+#             again by the one command; a new seat inside it, or one inside the old seat, is refused, a symlink not followed;
 #   refused   a REF attach refuses, and an attach that takes none: red by name, nothing carried in, no kit;
 #   plain     with no definition: attach NAME alone, the kit that waits for its harness, the lines as they were;
 #   scoped    a shell that sourced the files: its own HARNESS and ONEIRON_MODEL stand as they were (value, unset or not,
@@ -252,11 +254,12 @@ same || red "again: a kit changed, or something was carried in twice"
 echo "again: green (the command each move prints, typed, and the two functions sourced: REF whole again, the same kits and start lines, nothing carried twice)"
 
 # ---- mixed: a harness and variables that say otherwise
-say=(HARNESS=grok VAULT_HOST=elsewhere ONEIRON_HARNESS=grok ONEIRON_MODEL=callers-own)
+mkdir "$T/stray" && printf 'No --memory gives this folder.\n' > "$T/stray/stray.md"
+say=(HARNESS=grok VAULT_HOST=elsewhere ONEIRON_HARNESS=grok ONEIRON_MODEL=callers-own MEMORY_DIRS="$T/stray")
 move resident "$T/ivy.3" "${say[@]}" -- --harness codex --definition "$REF" --memory "$MEM" --into "$NEW" ivy "$OLD" || red "mixed: the resident did not move in: $(last "$T/ivy.3" 3)"
 move company "$T/foundry.3" "${say[@]}" -- --harness codex --definition "$REF" foundry "$CO" || red "mixed: the company did not move in: $(last "$T/foundry.3" 3)"
-starts_as local "$T/ivy.3" "$(sole_start_of local "$T/ivy")" && starts_as local "$T/foundry.3" "$(sole_start_of local "$T/foundry")" && same || red "mixed: a --harness or a variable of the caller's changed a kit or a start line"
-echo "mixed: green (--harness codex and the caller's HARNESS, VAULT_HOST and ONEIRON_MODEL: the same kits and start lines)"
+starts_as local "$T/ivy.3" "$(sole_start_of local "$T/ivy")" && starts_as local "$T/foundry.3" "$(sole_start_of local "$T/foundry")" && same || red "mixed: a --harness or a variable of the caller's changed a kit or a start line, or had something carried in"
+echo "mixed: green (--harness codex and the caller's HARNESS, VAULT_HOST, ONEIRON_MODEL and MEMORY_DIRS: the same kits and start lines, nothing more carried in)"
 
 # ---- ssh: the company's --vault-host, Sol's remote wrapper
 move company "$T/far" -- --vault-host far-vault --definition "$REF" foundry "$CO" || red "ssh: it did not move in: $(last "$T/far" 3)"
@@ -292,10 +295,39 @@ move resident "$T/moss" -- --definition "$(ref "$CLAUDE" 1)" moss "$BARE" || red
 one_seat local "$T/moss" "$BARE/.oneiron/kit.txt" moss claude-code opus-5.5 || red "memory: $WHY"
 [ "$(grep -cF "the memory folder proposed (Claude Code; the page names none): $own: it is there and holds 1 files" "$T/moss")" = 1 ] && [ "$(cat "$T/looked")" = "$own" ] \
   || red "memory: Claude Code's seat was not proposed its memory folder, looked at once: $(grep '^the memory folder' "$T/moss" | cut -c1-300)"
-calls=$(wc -l < "$T/attach.calls")
-move resident "$T/moss.2" -- --definition "$REF" --memory "$MEM" moss "$BARE" && red "memory: a memory folder its page does not name was taken"
-grep -q '^resident move-in red: resident.memory_not_on_page: ' "$T/moss.2" && [ "$(wc -l < "$T/attach.calls")" = "$calls" ] || red "memory: a memory folder its page does not name was not refused before attach: $(last "$T/moss.2")"
-echo "memory: green (Claude Code's folder looked for and proposed for its own seat alone; one the page does not name is refused before attach, as before)"
+# as given: BARE holds no standing page, so no line names MEM; the Owner's --memory is enough
+said() { grep '^the memory folder\|^resident move-in' "$1" | cut -c1-300 | tr '\n' ' '; }
+given="the memory folder $MEM: given by --memory directly, not named on the resident's page, taken READ ONLY"; mem_was=$(sums "$MEM")
+move resident "$T/moss.2" -- --definition "$REF" --memory "$MEM" moss "$BARE" || red "memory: a memory folder no page names was not taken: $(last "$T/moss.2" 3)"
+grep -q 'memory_not_on_page' "$T/moss.2" && red "memory: the move still speaks of a memory folder not on the page: $(grep -m 1 'memory_not_on_page' "$T/moss.2" | cut -c1-300)"
+attach_had moss "$REF" && grep -qxF "$given" "$T/moss.2" && grep -q '^resident move-in green: moss: .* 1 notes carried now, 1 carried before$' "$T/moss.2" \
+  || red "memory: the move did not say that it took the folder as given and carried its one file: $(said "$T/moss.2")"
+python3 -I - "$STORE" "$FA/lead-moss/person" "$MEM" <<'PY' || red "memory: moss's own memory notes are not the files of the folder given, each whole"
+import json, os, sys
+store, person, mem = sys.argv[1:]
+who = open(person).read()
+held = {n["title"]: n["text"] for n in json.load(open(store))["notes"] if n["writer"] == who and n["kind"] == "memory"}
+sys.exit(held != {f"carried memory of {os.path.basename(mem)}/{f}": open(os.path.join(mem, f)).read() for f in os.listdir(mem)})
+PY
+[ "$(sums "$MEM")" = "$mem_was" ] || red "memory: the folder given changed"
+[ "$(grep -cxF "memory_folder=$MEM" "$FA/lead-moss.made")" = 1 ] || red "memory: the record does not keep the folder given: $(grep '^memory_folder=' "$FA/lead-moss.made" | tr '\n' ' ')"
+line=$(fill_in "$(sed -n '/^the one command of the real move, /{n;p;q}' "$T/moss.2")" "<the standing vault>" standing "<the new seat's folder, outside the old one>" "$T/moss's new seat" "<the resident's name>" moss "<the old seat's folder>" "$BARE") \
+  || red "memory: the one command lacks a place-holder"
+cp "$STORE" "$T/store.was"; kept() { cmp -s "$STORE" "$T/store.was" && [ "$(sums "$MEM")" = "$mem_was" ]; }
+typed bash -c "$line" > "$T/moss.3" && grep -qxF "$given" "$T/moss.3" && kept || red "memory: the one command, typed, did not give the folder again, or carried it twice: $(last "$T/moss.3" 3)"
+# what stays closed: a new seat inside a folder given, a folder given inside the old seat (both before attach), a symlink
+calls=$(wc -l < "$T/attach.calls"); mkdir "$BARE/inside"; ln -s "$MEM" "$T/alias"
+move resident "$T/moss.4" -- --definition "$REF" --memory "$MEM" --into "$MEM/seat" moss "$BARE" && red "memory: a new seat inside a memory folder given was made"
+move resident "$T/moss.5" -- --definition "$REF" --memory "$BARE/inside" moss "$BARE" && red "memory: a memory folder inside the old seat was taken"
+grep -q '^resident move-in red: resident.into_the_old_seat: ' "$T/moss.4" && grep -q '^resident move-in red: .*--memory must be outside the old seat: ' "$T/moss.5" && [ "$(wc -l < "$T/attach.calls")" = "$calls" ] && kept \
+  || red "memory: a new seat inside a folder given, or a folder given inside the old seat, was not refused by name before attach: $(last "$T/moss.4") $(last "$T/moss.5")"
+move resident "$T/moss.6" -- --definition "$REF" --memory "$T/alias" moss "$BARE" && grep -qF "the memory folder $T/alias: a symlink, not followed, " "$T/moss.6" && kept \
+  || red "memory: a symlink given was followed, or not said: $(said "$T/moss.6")"
+rmdir "$BARE/inside"
+# Claude Code's own folder, given: taken, and not proposed beside that
+move resident "$T/moss.7" -- --definition "$(ref "$CLAUDE" 1)" --memory "$own" moss "$BARE" && grep -qF "the memory folder $own: given by --memory directly, " "$T/moss.7" && ! grep -q '^the memory folder proposed' "$T/moss.7" \
+  || red "memory: Claude Code's own folder, given, was not taken, or was still proposed: $(said "$T/moss.7")"
+echo "memory: green (Claude Code's folder looked for and proposed for its own seat alone, and no more once it is given; one no page names is taken by --memory as given: carried whole, left as it was, kept in the record, given again by the one command; a new seat inside it and one inside the old seat refused before attach, a symlink not followed)"
 
 # ---- refused: by attach, or by none that takes a definition
 mkdir "$T/n1" "$T/n2"; cp "$CO/HANDOVER.md" "$T/n1"; cp "$CO/HANDOVER.md" "$T/n2"; cp "$STORE" "$T/store.was"

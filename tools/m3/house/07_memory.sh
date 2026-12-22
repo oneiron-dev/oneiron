@@ -94,7 +94,8 @@ def clock():
 
 def make_house(home):
     # The spokes belong to the same hub, but --memory roots must be
-    # outside the resident's own seat. Each needs its own page entry.
+    # outside the resident's own seat. The charter names north alone:
+    # south stands on no page, and --memory is enough to carry it.
     hub = home / "hub" / "desk"
     memory = hub / "memory"
     memory.mkdir(parents=True)
@@ -139,11 +140,9 @@ def make_house(home):
     assert fault() == "shape"
     board.write_text(good)
     assert fault() is None
-    # Keep the oracle outside the client processes. The only repair left
-    # for the move is to add the missing permission to the charter.
-    originals = {path: path.read_bytes() for path in home.rglob("*.md")}
-    originals[hub / "CHARTER.md"] += f"memory folder: {south}\n".encode()
-    return originals
+    # Keep the oracle outside the client processes. The move only reads
+    # these files: none is changed for it, the charter included.
+    return {path: path.read_bytes() for path in home.rglob("*.md")}
 
 
 # move_resident_in is sourced, never pointed at a standing vault. The two
@@ -162,12 +161,15 @@ PB=$TB/o; DOOR_B=$TB/b.keys/door; SEAT_B=$TB/b.seat
 move_resident_in neighbor "$HOME/neighbor" || exit 1
 hub=$HOME/hub/desk
 MEMORY_DIRS=("$HOME/hub/spokes/north" "$HOME/hub/spokes/south")
-if move_resident_in hub "$hub"; then exit 1; fi
-[[ $WHY == resident.memory_not_on_page:*"${MEMORY_DIRS[1]}"* ]] || exit 1
-[[ ! -e $FA/lead-hub && ! -e $FA/lead-hub.made && ! -e $hub/.oneiron ]] || exit 1
-printf 'memory folder: %s\n' "${MEMORY_DIRS[1]}" >> "$hub/CHARTER.md" || exit 1
-move_resident_in hub "$hub" || exit 1
+move_resident_in hub "$hub" > "$T/moved" || exit 1
 [[ $BEFORE == 0 && $OVER == 0 ]] || exit 1
+# The charter names north and not south. Both are carried, and the move
+# says which was which.
+! grep -q memory_not_on_page "$T/moved" || exit 1
+grep -qF "the memory folder ${MEMORY_DIRS[0]}: named on the resident's page (CHARTER.md), taken" "$T/moved" || exit 1
+grep -qF "the memory folder ${MEMORY_DIRS[1]}: given by --memory directly, not named on the resident's page, taken" "$T/moved" || exit 1
+[[ $CARRIED == *" ${MEMORY_DIRS[1]}/levels.md"$'\n'* ]] || exit 1
+grep -qxF "memory_folder=${MEMORY_DIRS[1]}" "$FA/lead-hub.made" || exit 1
 
 # Each step is a new client process. No live session, plan id or pin is
 # passed across the stop. Keep a snapshot only for the re-import comparison.
