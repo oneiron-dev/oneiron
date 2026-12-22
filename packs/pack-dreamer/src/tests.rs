@@ -422,7 +422,7 @@ fn the_weaves_longest_wait_is_an_int_of_milliseconds_that_the_weaves_recipe_read
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.5.0 a05a1ace9f7a2f9f3215412767e9d3279a3161a4aa01c001373ba27ee26eea9e");
+    declaration_pin::holds(&[crate::declaration()], "0.6.0 3c3990425611dd806446a8d57278f19924a6ceda56e65361efd237869e948258");
 }
 
 #[path = "../../declaration_pin.rs"]

@@ -247,7 +247,7 @@ fn held_tags_sent_in_another_order_are_moved_onto_the_turns_messages_or_refused_
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 5bfc78a6489e3ba721ea6e3b2e701733d8f458ce8570e9fbe53e9fb98f7cd87a");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 6ad5d7a4bfee66fcbeb1afd84287faad4b9ec94d1fb21afb8f086d3c1bcc0f65");
 }
 
 #[path = "../../declaration_pin.rs"]
