@@ -2,6 +2,7 @@
 //! The rows span places: inventory scopes their contents, not the row as a whole.
 
 pub mod admission;
+pub mod disk;
 pub mod history;
 pub mod measured;
 pub mod snapshot;
@@ -45,6 +46,8 @@ pub const EVERY: Name = Name::new("gpu.snapshot.every");
 const SAMPLE_FORM: Name = Name::new("gpu.form.sample");
 const INVENTORY_FORM: Name = Name::new("gpu.form.inventory");
 const SNAPSHOT_FORM: Name = Name::new("gpu.form.snapshot");
+const DISK_ASK_FORM: Name = Name::new("gpu.form.disk_ask");
+const DISK_PLAN_FORM: Name = Name::new("gpu.form.disk_plan");
 
 const TIMEOUT: i64 = 4_000;
 pub(crate) const STALE: i64 = 60_000;
@@ -74,6 +77,9 @@ pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
     w.form::<measured::Reported>(SAMPLE_FORM);
     w.form::<(Id, u32, u32)>(INVENTORY_FORM);
     w.form::<Option<Snapshot>>(SNAPSHOT_FORM);
+    w.form::<disk::Ask>(DISK_ASK_FORM);
+    w.form::<disk::Plan>(DISK_PLAN_FORM);
+    w.form::<disk::Leases>(disk::LEASE);
 }
 
 pub(crate) fn declare(d: &mut Declaration) {
@@ -98,11 +104,16 @@ pub(crate) fn declare(d: &mut Declaration) {
     history::declare(d);
     d.verbs.extend([
         VerbDecl::read(INVENTORY, INVENTORY_FORM, SNAPSHOT_FORM),
+        // In no preset, as the inventory: a Grant names them. Both show a caller the disks of its own lanes alone.
+        VerbDecl::read(disk::FIT, DISK_ASK_FORM, DISK_PLAN_FORM),
+        VerbDecl::read(disk::CHECK, DISK_ASK_FORM, DISK_PLAN_FORM),
         write(REPORT, SAMPLE_FORM),
         write(OBSERVE, names::NOTHING),
     ]);
     d.kinds.extend(
-        [PENDING, HEAD, ADMISSION].map(|name| KindDecl::new(name.clone(), name, Shape::Table)),
+        // A lease holds ids and numbers, no content of its order: it outlives an erase until its bytes are gone.
+        [PENDING, HEAD, ADMISSION, disk::LEASE]
+            .map(|name| KindDecl::new(name.clone(), name, Shape::Table)),
     );
     d.words.error_words.extend([WRONG_MACHINE, OLD_SAMPLE]);
     d.jobs.push(
@@ -621,6 +632,7 @@ fn compose_assessment(
     policy_paired: bool,
     expected_generation: Option<Generation>,
     marks: EffectiveMarks,
+    claim: Option<disk::Claim>,
 ) -> Vec<Blocker> {
     let stale_ms = marks.stale_after_ms.value().unwrap_or(STALE as u64);
     if let Some(snap) = &mut head {
@@ -646,6 +658,7 @@ fn compose_assessment(
         c.cx.at,
         c.window_ms(),
         waive_missing_ram,
+        claim.as_ref(),
     );
     match origin {
         AssessOrigin::ScalarOrExpiry => {
@@ -676,13 +689,14 @@ fn compose_assessment(
 /// to [`at_offer_live`] so the serving node always checks its own live policy.
 pub(crate) fn at_offer(
     c: &Call,
+    asker: &disk::Asker,
     pin: &WorkloadPin,
     order: &OrderRow,
     machine: Id,
     offer: &OfferRow,
 ) -> Result<Vec<Blocker>, Refusal> {
     if SERVING_MACHINE.with(|slot| slot.get()) == Some(machine) {
-        return at_offer_live(c, pin, order, machine, offer);
+        return at_offer_live(c, asker, pin, order, machine, offer);
     }
     let (head, head_ok) = read_head_unchecked(c, machine);
     let (pending, pending_ok) = read_authentic_pending(c, machine);
@@ -719,6 +733,7 @@ pub(crate) fn at_offer(
         policy_paired,
         expected_generation,
         marks,
+        asker.claim(pin, &order.request, machine),
     ))
 }
 
@@ -726,6 +741,7 @@ pub(crate) fn at_offer(
 /// directly, never trusting an issuer's or replica's copy.
 pub(crate) fn at_offer_live(
     c: &Call,
+    asker: &disk::Asker,
     pin: &WorkloadPin,
     order: &OrderRow,
     machine: Id,
@@ -776,5 +792,6 @@ pub(crate) fn at_offer_live(
         policy_paired,
         expected_generation,
         marks,
+        asker.claim(pin, &order.request, machine),
     ))
 }

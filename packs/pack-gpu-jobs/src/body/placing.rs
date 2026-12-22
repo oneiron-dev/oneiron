@@ -6,10 +6,11 @@ mod choice;
 use super::{Call, answer, numbered, part, parted, refuse};
 use crate::after::{AfterPick, RetryPolicy, after_rule};
 use crate::decider::{SlotPolicy, ask_for, decided};
+use crate::fleet::disk::{self, Book};
 use crate::forms::{
-    AttemptPhase, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow, Decision, End,
-    OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport, PlacementRow, RentState,
-    SlotAnswer, SteerLevel, SteerRow, Wait, WorkloadRow,
+    AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
+    Decision, End, OfferRow, OpenRow, OrderRow, OrderState, OrderStateRow, PassReport,
+    PlacementRow, RentState, SlotAnswer, SteerLevel, SteerRow, Wait, WorkloadRow,
 };
 use crate::{blocker, fit, keys, kinds, ports, purposes, rank, words};
 use core_pack_api::Answer;
@@ -62,13 +63,26 @@ struct Waiting {
 /// True when an ended attempt is a proved zero-use measured admission veto taken before
 /// any launch was asked of the scope. Such a refusal is not a workload failure and does
 /// not consume the finite after-retry count or strand `retry_safe = false`.
-fn is_measured_presend_veto(attempt: &AttemptRow, end: &End) -> bool {
+/// So is the veto of a leased disk; the same word on a request with the scalar alone is not.
+fn is_measured_presend_veto(
+    call: &Call,
+    order: &OrderRow,
+    attempt: &AttemptRow,
+    end: &End,
+) -> bool {
+    let of_a_leased_disk = || {
+        let workload = RowKey::by_id(kinds::WORKLOAD, order.workload);
+        [words::DISK_SHORT, words::DISK_UNKNOWN].contains(&end.cause)
+            && call
+                .row::<WorkloadRow>(&workload)
+                .is_some_and(|pinned| !disk::named(&pinned.pin.require).is_empty())
+    };
     attempt.phase == AttemptPhase::Ended
         && attempt.launch_not_asked
         && end.occupied_ms == 0
         && end.exit.is_none()
         && end.checkpoint.is_none()
-        && crate::fleet::admission::is_admission_word(&end.cause)
+        && (crate::fleet::admission::is_admission_word(&end.cause) || of_a_leased_disk())
 }
 
 fn apply_after_pick(pick: AfterPick, end: &End, state: &mut OrderStateRow) -> Option<OrderState> {
@@ -94,7 +108,7 @@ fn settle_ended_attempt(
     retry: &RetryPolicy,
     now: Moment,
 ) -> Option<OrderState> {
-    if is_measured_presend_veto(attempt, end) {
+    if is_measured_presend_veto(call, order, attempt, end) {
         return None;
     }
     let pinned = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))?;
@@ -423,6 +437,7 @@ struct PassState<'a> {
     shares: Shares,
     lines: BTreeMap<Option<Place>, Vec<Id>>,
     starts: Vec<Start>,
+    book: Book<'a>,
 }
 
 impl PassState<'_> {
@@ -449,7 +464,7 @@ impl PassState<'_> {
             .iter()
             .map(|(machine, offer)| {
                 super::place_exit::blockers(
-                    self.call, job.id, &job.order, &pinned, *machine, offer, false,
+                    self.call, &self.book, job.id, &job.order, &pinned, *machine, offer, None,
                 )
             })
             .collect::<Result<_, _>>()?;
@@ -550,16 +565,20 @@ impl PassState<'_> {
     ) -> Result<(), Refusal> {
         let (id, n, order) = (chosen.order, job.next, &job.order);
         let machine = chosen.machine;
+        let key = attempt_key(id, n);
+        let offered = self.offers.iter().any(|(m, _)| *m == machine);
+        if !offered || !self.promise_disk(job, machine, key) {
+            return Ok(());
+        }
         let Some((_, offer)) = self.offers.iter_mut().find(|(m, _)| *m == machine) else {
             return Ok(());
         };
         let split = offer.facts.devices.len() > 1;
         let devices =
             fit::devices_for(&order.request, offer, &order.limits.devices).unwrap_or_default();
-        let key = attempt_key(id, n);
         fit::hold(
             offer,
-            &order.request,
+            &self.book.borne_by_scalar(key, &order.request),
             &devices,
             key,
             order
@@ -592,6 +611,27 @@ impl PassState<'_> {
             weight,
         });
         Ok(())
+    }
+
+    /// Charges the disk of a start to the ledger, before anything else of it is written. A later order of this pass
+    /// finds the bytes gone, and so does every other act once the ledger's row lands with the placement.
+    fn promise_disk(&mut self, job: &Waiting, machine: Id, key: Id) -> bool {
+        let workload = RowKey::by_id(kinds::WORKLOAD, job.order.workload);
+        let Some(pinned) = self.call.row::<WorkloadRow>(&workload) else {
+            return false;
+        };
+        let request = &job.order.request;
+        let claim = super::place_exit::asker(self.call, &self.book, job.id, None).claim(
+            &pinned.pin,
+            request,
+            machine,
+        );
+        let attempt = AttemptRef {
+            order: job.id,
+            n: job.next,
+        };
+        self.book
+            .promise(claim.as_ref(), request, machine, attempt, key)
     }
 
     fn write_starts(&mut self, by_id: &BTreeMap<Id, &Waiting>) -> Result<(), Refusal> {
@@ -764,7 +804,9 @@ impl PassState<'_> {
 pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let now = call.cx.at;
     let retry = RetryPolicy::of_setting(call.setting(&keys::RETRY).unwrap_or(&Value::Absent));
-    let offers = call.offers();
+    let mut offers = call.offers();
+    let book = Book::read(call);
+    book.charge_scalars(&mut offers);
     let window_ms = call.window_ms();
     let worlds = worlds(call);
     let mut state = PassState {
@@ -787,6 +829,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         shares: Shares::default(),
         lines: BTreeMap::new(),
         starts: Vec::new(),
+        book,
     };
     let mut waiting = Vec::new();
     for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
@@ -806,7 +849,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         let started_before = attempts.iter().any(|(_, a)| {
             !a.end
                 .as_ref()
-                .is_some_and(|e| is_measured_presend_veto(a, e))
+                .is_some_and(|e| is_measured_presend_veto(call, &order, a, e))
         });
         let cancelled = call
             .row::<CancelRow>(&part(kinds::CANCEL, id, &[]))
@@ -1047,6 +1090,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         state.process_class(chunk, &by_id)?;
     }
     state.write_starts(&by_id)?;
+    state.batch = state.book.write(state.batch)?;
     boxes_looked_up(call, &mut state.batch, now)?;
     Ok(Answer {
         batch: state.batch,

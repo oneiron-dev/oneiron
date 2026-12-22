@@ -265,6 +265,7 @@ fn read(name: &Name, call: &Call) -> Result<Answer, Refusal> {
         n if n == &verbs::MACHINE_ADMISSION => place_exit::admission(call),
         n if n == &verbs::MACHINE_LIST => orders::machine_list(call),
         n if n == &fleet::INVENTORY => fleet::inventory(call),
+        n if [fleet::disk::FIT, fleet::disk::CHECK].contains(n) => fleet::disk::storage(call, n),
         n if n == &verbs::OUTPUT_READ => orders::output_read(call),
         n if n == &verbs::BOX_QUOTE => renting::quote_read(call),
         n if n == &verbs::UNKNOWN_BOX_LIST => renting::unknown_list(call),

@@ -3,6 +3,7 @@
 //! owns the lifetime of the unit, including while there is no host running.
 
 pub mod stage;
+pub mod volume;
 
 use core_base::{Id, Purpose};
 use core_machine::MachineId;
@@ -14,6 +15,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use volume::{START_ON_VOLUME, Selection, VolumeLease};
 
 pub const START: Purpose = Purpose::new("host.job.start");
 pub const STOP: Purpose = Purpose::new("host.job.stop");
@@ -84,6 +86,9 @@ pub struct Record {
     pub unit: String,
     pub lease: Option<Id>,
     pub state: State,
+    /// The volume of a job that was started on one, until its folder there is proved empty: the payload goes to that
+    /// root and to no other. `None` for a request that has the scalar alone.
+    pub volume: Option<VolumeLease>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,6 +119,10 @@ pub enum Error {
     Conflict,
     Closed,
     Uncertain,
+    /// Nobody can vouch for the volume now. It is not full: `Capacity` is.
+    NoAnswer,
+    /// The leased place is another volume than it was.
+    Moved,
 }
 /// A handle, not a cache. Different handles and processes share the same writer lock.
 #[derive(Debug)]
@@ -134,7 +143,7 @@ impl Job {
         self.state != State::Closed
     }
 
-    fn record(&self) -> Record {
+    fn record(&self, volume: Option<VolumeLease>) -> Record {
         let key = self.request.key;
         Record {
             key,
@@ -142,6 +151,7 @@ impl Job {
             unit: format!("oneiron-job-{}", key.to_hex()),
             lease: self.live().then_some(key),
             state: self.state.clone(),
+            volume,
         }
     }
 }
@@ -150,6 +160,10 @@ impl Job {
 struct Snapshot {
     machine: MachineId,
     jobs: BTreeMap<Id, Job>,
+    /// Behind the rest of the image, and only when there are any: an image without them has the bytes it always had.
+    /// A lease here outlives the `Closed` of its job, until the volume is proved to hold nothing of it.
+    #[serde(skip)]
+    volumes: BTreeMap<Id, VolumeLease>,
 }
 
 fn io(_: std::io::Error) -> Error {
@@ -163,17 +177,34 @@ impl Snapshot {
         if ContentHash::of(body).0 != *digest {
             return Err(Error::Io);
         }
-        let snapshot: Self = postcard::from_bytes(body).map_err(|_| Error::Io)?;
+        let (mut snapshot, rest) =
+            postcard::take_from_bytes::<Self>(body).map_err(|_| Error::Io)?;
+        if !rest.is_empty() {
+            snapshot.volumes = postcard::from_bytes(rest).map_err(|_| Error::Io)?;
+        }
         if fs::read(dir.join("owner")).map_err(io)? != snapshot.machine.id().to_stored() {
             return Err(Error::Io);
         }
         Ok(snapshot)
     }
+
+    fn image(&self) -> Result<Vec<u8>, Error> {
+        let mut body = postcard::to_allocvec(self).map_err(|_| Error::Io)?;
+        if !self.volumes.is_empty() {
+            body.extend(postcard::to_allocvec(&self.volumes).map_err(|_| Error::Io)?);
+        }
+        Ok(body)
+    }
+
+    fn record(&self, key: Id) -> Option<Record> {
+        let volume = self.volumes.get(&key).cloned();
+        self.jobs.get(&key).map(|job| job.record(volume))
+    }
 }
 
 /// Read one published image without taking the writer lock, even inside a manager call.
 pub fn committed(dir: &Path, key: Id) -> Result<Option<Record>, Error> {
-    Ok(Snapshot::read(dir)?.jobs.get(&key).map(Job::record))
+    Ok(Snapshot::read(dir)?.record(key))
 }
 
 struct Locked<'a> {
@@ -202,6 +233,7 @@ impl Journal {
             snapshot: Snapshot {
                 machine,
                 jobs: BTreeMap::new(),
+                volumes: BTreeMap::new(),
             },
         }
         .sync()?;
@@ -244,48 +276,20 @@ impl Journal {
         manager: &dyn UnitManager,
     ) -> Result<Record, Error> {
         let mut locked = self.lock()?;
-        let facts = locked.authorize(req, signature, START, env)?;
-        if facts.now >= req.cutoff {
-            return Err(Error::Expired);
-        }
-        if let Some(job) = locked.snapshot.jobs.get(&req.key) {
-            return if job.live() {
-                Ok(job.record())
-            } else {
-                Err(Error::Closed)
+        let facts = locked.authorize_start(req, None, signature, env)?;
+        if let Some(record) = locked.snapshot.record(req.key) {
+            return match (&record.state, &record.volume) {
+                (State::Closed, _) => Err(Error::Closed),
+                (_, Some(_)) => Err(Error::Conflict),
+                (_, None) => Ok(record),
             };
         }
-        locked.check_fit(req, facts)?;
-        let intent = locked.publish(req, State::Intent)?;
-        if manager.create(&intent).is_err() {
-            locked.publish(req, State::Uncertain)?;
-            return Err(Error::Uncertain);
-        }
-        locked.publish(req, State::Running)
+        locked.check_fit(req, facts, None)?;
+        locked.launch(req, manager)
     }
 
     pub fn status(&self, key: Id, manager: &dyn UnitManager) -> Result<Option<Record>, Error> {
-        let mut locked = self.lock()?;
-        let Some(job) = locked.snapshot.jobs.get(&key) else {
-            return Ok(None);
-        };
-        let record = job.record();
-        if !job.live() {
-            return Ok(Some(record));
-        }
-        let stopping = record.state == State::Stopping;
-        let state = match manager.inspect(&record.unit) {
-            Ok(Probe::EmptyClean) => State::Closed,
-            Ok(Probe::Running) if stopping => State::Stopping,
-            Ok(Probe::Running) => State::Running,
-            Ok(Probe::Unknown) | Err(_) => {
-                if !stopping {
-                    locked.publish(&record.request, State::Uncertain)?;
-                }
-                return Err(Error::Uncertain);
-            }
-        };
-        locked.publish(&record.request, state).map(Some)
+        self.lock()?.status(key, manager)
     }
 
     pub fn stop(
@@ -296,7 +300,7 @@ impl Journal {
         manager: &dyn UnitManager,
     ) -> Result<Record, Error> {
         let mut locked = self.lock()?;
-        locked.authorize(req, signature, STOP, env)?;
+        locked.authorize(req, None, signature, STOP, env)?;
         if !locked.snapshot.jobs.get(&req.key).is_some_and(Job::live) {
             return locked.publish(req, State::Closed);
         }
@@ -310,7 +314,7 @@ impl Locked<'_> {
     fn sync(&self) -> Result<(), Error> {
         // Only the renamed file is authoritative. A crash can leave a partial staging file;
         // the next writer under this same lock replaces it, never promotes it on recovery.
-        let body = postcard::to_allocvec(&self.snapshot).map_err(|_| Error::Io)?;
+        let body = self.snapshot.image()?;
         let next = self.dir.join("jobs.next");
         let mut file = File::create(&next).map_err(io)?;
         file.write_all(&ContentHash::of(&body).0).map_err(io)?;
@@ -321,25 +325,72 @@ impl Locked<'_> {
     }
 
     fn publish(&mut self, req: &Request, state: State) -> Result<Record, Error> {
-        let jobs = &mut self.snapshot.jobs;
-        if let Some(job) = jobs.get(&req.key)
-            && job.state == state
+        if let Some(record) = self.snapshot.record(req.key)
+            && record.state == state
         {
-            return Ok(job.record());
+            return Ok(record);
         }
         let job = Job {
             request: req.clone(),
             state,
         };
-        let record = job.record();
-        jobs.insert(req.key, job);
+        let record = job.record(self.snapshot.volumes.get(&req.key).cloned());
+        self.snapshot.jobs.insert(req.key, job);
         self.sync()?;
         Ok(record)
+    }
+
+    /// The intent, with everything it reserves, is on the disk before the manager hears of the job.
+    fn launch(&mut self, req: &Request, manager: &dyn UnitManager) -> Result<Record, Error> {
+        let intent = self.publish(req, State::Intent)?;
+        if manager.create(&intent).is_err() {
+            self.publish(req, State::Uncertain)?;
+            return Err(Error::Uncertain);
+        }
+        self.publish(req, State::Running)
+    }
+
+    fn status(&mut self, key: Id, manager: &dyn UnitManager) -> Result<Option<Record>, Error> {
+        let Some(record) = self.snapshot.record(key) else {
+            return Ok(None);
+        };
+        if record.state == State::Closed {
+            return Ok(Some(record));
+        }
+        let stopping = record.state == State::Stopping;
+        let state = match manager.inspect(&record.unit) {
+            Ok(Probe::EmptyClean) => State::Closed,
+            Ok(Probe::Running) if stopping => State::Stopping,
+            Ok(Probe::Running) => State::Running,
+            Ok(Probe::Unknown) | Err(_) => {
+                if !stopping {
+                    self.publish(&record.request, State::Uncertain)?;
+                }
+                return Err(Error::Uncertain);
+            }
+        };
+        self.publish(&record.request, state).map(Some)
+    }
+
+    fn authorize_start(
+        &self,
+        req: &Request,
+        selection: Option<&Selection>,
+        signature: &Signature,
+        env: &dyn Environment,
+    ) -> Result<Facts, Error> {
+        let purpose = selection.map_or(START, |_| START_ON_VOLUME);
+        let facts = self.authorize(req, selection, signature, purpose, env)?;
+        if facts.now >= req.cutoff {
+            return Err(Error::Expired);
+        }
+        Ok(facts)
     }
 
     fn authorize(
         &self,
         req: &Request,
+        selection: Option<&Selection>,
         signature: &Signature,
         purpose: Purpose,
         env: &dyn Environment,
@@ -349,12 +400,17 @@ impl Locked<'_> {
             return Err(Error::Invalid);
         }
         let bytes = postcard::to_allocvec(req).map_err(|_| Error::Invalid)?;
+        let signed = match selection {
+            Some(selection) => postcard::to_allocvec(&(req, selection)),
+            None => Ok(bytes.clone()),
+        };
+        let signed = signed.map_err(|_| Error::Invalid)?;
         if req.machine != self.snapshot.machine
             || req.machine != facts.machine
             || req.issuer != facts.issuer
             || req.generation != facts.generation
             || req.starter != facts.starter
-            || !core_secret::verify(&facts.signer, purpose, &bytes, signature)
+            || !core_secret::verify(&facts.signer, purpose, &signed, signature)
         {
             return Err(Error::Authority);
         }
@@ -377,7 +433,14 @@ impl Locked<'_> {
         Ok(facts)
     }
 
-    fn check_fit(&self, req: &Request, mut facts: Facts) -> Result<(), Error> {
+    /// The guards of every job. The scalar disk is that of a job with no selection: a named volume is judged by its
+    /// own map, whatever the scalar says.
+    fn check_fit(
+        &self,
+        req: &Request,
+        mut facts: Facts,
+        selection: Option<&Selection>,
+    ) -> Result<(), Error> {
         let entry = fs::read(&req.entry).map_err(|_| Error::Pin)?;
         if ContentHash::of(&entry) != req.pin {
             return Err(Error::Pin);
@@ -397,11 +460,14 @@ impl Locked<'_> {
             }
             facts.free_threads = facts.free_threads.saturating_sub(held.threads);
             facts.free_bytes = facts.free_bytes.saturating_sub(held.memory_bytes);
-            facts.free_disk = facts.free_disk.saturating_sub(held.disk_bytes);
+            if !self.snapshot.volumes.contains_key(&held.key) {
+                facts.free_disk = facts.free_disk.saturating_sub(held.disk_bytes);
+            }
         }
+        self.charge_scalar(&mut facts);
         if req.threads > facts.free_threads
             || req.memory_bytes > facts.free_bytes
-            || req.disk_bytes > facts.free_disk
+            || (selection.is_none() && req.disk_bytes > facts.free_disk)
         {
             return Err(Error::Capacity);
         }

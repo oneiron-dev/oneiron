@@ -405,6 +405,8 @@ pub mod words {
     pub const MEMORY_BUSY: Name = Name::new("gpu.memory_busy");
     pub const THREADS_BUSY: Name = Name::new("gpu.threads_busy");
     pub const DISK_SHORT: Name = Name::new("gpu.disk_short");
+    /// Nobody can vouch for a disk the workload names: it has no fresh measure, or it is not the leased volume.
+    pub const DISK_UNKNOWN: Name = Name::new("gpu.disk_unknown");
     pub const KEEP_FREE: Name = Name::new("gpu.keep_free");
     pub const PRESSURE_HIGH: Name = Name::new("gpu.pressure_high");
     pub const FREE_MEMORY_LOW: Name = Name::new("gpu.free_memory_low");
@@ -518,6 +520,7 @@ pub mod words {
         MEMORY_BUSY,
         THREADS_BUSY,
         DISK_SHORT,
+        DISK_UNKNOWN,
         KEEP_FREE,
         PRESSURE_HIGH,
         FREE_MEMORY_LOW,

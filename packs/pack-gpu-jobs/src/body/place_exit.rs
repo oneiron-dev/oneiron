@@ -2,6 +2,7 @@
 
 use super::orders::workload_id_at;
 use super::{Call, answer, encode, numbered, part, refuse};
+use crate::fleet::disk::{Asker, Book};
 use crate::forms::{
     AdmissionArgs, AttemptPhase, AttemptRow, Blocker, BoxRow, BoxState, LaneAdmission, LaneExpiry,
     OfferRow, OrderClass, OrderRow, PlacementRow, RentLookUp, RentState, UnknownBoxRow,
@@ -134,18 +135,33 @@ fn fits_now(call: &Call, order: &OrderRow, pinned: &WorkloadRow, offer: &OfferRo
     fit::fit(order, &pinned.pin, machine, &current, call.cx.at).is_empty()
 }
 
+/// Who asks for room for the order `id`: a new claim on a disk its pin names, or, for the machine that serves it,
+/// the lease that stands under the key of its placement.
+pub(super) fn asker<'a>(call: &Call, book: &'a Book, id: Id, placed: Option<Id>) -> Asker<'a> {
+    let row = call.view.get(&RowKey::by_id(kinds::ORDER, id));
+    Asker {
+        book,
+        place: row.map_or(call.cx.place, |row| row.place),
+        placed,
+    }
+}
+
 /// A fresh advert is necessary, not sufficient. In particular the Owner can close
 /// a lane between placement and serving. A running key never passes through here.
+/// `placed` is the key of the placement the machine is about to serve; `None` while a place is looked for.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn blockers(
     call: &Call,
+    book: &Book,
     id: Id,
     order: &OrderRow,
     pinned: &WorkloadRow,
     machine: Id,
     offer: &OfferRow,
-    serving: bool,
+    placed: Option<Id>,
 ) -> Result<Vec<Blocker>, Refusal> {
-    let mut blocked = crate::fleet::at_offer(call, &pinned.pin, order, machine, offer)?;
+    let asker = asker(call, book, id, placed);
+    let mut blocked = crate::fleet::at_offer(call, &asker, &pinned.pin, order, machine, offer)?;
     if !blocked.is_empty() {
         return Ok(blocked);
     }
@@ -154,22 +170,22 @@ pub(super) fn blockers(
     if execution(call) == fit::EXECUTION_DRAINING {
         blocked.push(reason(words::MACHINE_DRAINING));
     } else if !role.is_empty() {
-        let placed = call.view.get(&RowKey::by_id(kinds::ORDER, id));
-        let has_scope = scope_matches(call, machine, serving);
+        let stored = call.view.get(&RowKey::by_id(kinds::ORDER, id));
+        let has_scope = scope_matches(call, machine, placed.is_some());
         let allowed = execution(call) == fit::EXECUTION_ON
             && epoch(call).is_some()
             && has_scope
             && usable(call, machine, offer)
             && entries(call, machine, role).contains(&order.workload)
             && fits_now(call, order, pinned, offer)
-            && match placed {
+            && match stored {
                 Some(row) => {
                     let args = AdmissionArgs {
                         machine,
                         role: role.clone(),
                         place: row.place,
                     };
-                    fits(call, &args, offer, order.workload, pinned)?
+                    fits(call, &asker, &args, offer, order.workload, pinned)?
                 }
                 None => false,
             };
@@ -187,6 +203,7 @@ pub(super) fn blockers(
 // Test the pin's own request in all three paths, in addition to order-specific limits.
 fn fits(
     call: &Call,
+    asker: &Asker,
     args: &AdmissionArgs,
     offer: &OfferRow,
     id: Id,
@@ -213,7 +230,7 @@ fn fits(
         network: row.pin.network.clone(),
         placed_at: call.cx.at,
     };
-    let live = crate::fleet::at_offer(call, &row.pin, &order, args.machine, offer)?;
+    let live = crate::fleet::at_offer(call, asker, &row.pin, &order, args.machine, offer)?;
     Ok(live.is_empty() && fits_now(call, &order, row, offer))
 }
 
@@ -293,9 +310,15 @@ fn project(
     if !lane.blockers.is_empty() {
         return Ok(());
     }
+    let book = Book::read(call);
+    let asker = Asker {
+        book: &book,
+        place: args.place,
+        placed: None,
+    };
     for id in entries(call, machine, &args.role) {
         if let Some(pin) = call.row(&RowKey::by_id(kinds::WORKLOAD, id))
-            && fits(call, args, offer, id, &pin)?
+            && fits(call, &asker, args, offer, id, &pin)?
         {
             lane.allowed.push(id);
         }

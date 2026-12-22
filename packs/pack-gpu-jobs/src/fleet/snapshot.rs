@@ -1,5 +1,6 @@
 //! Machine evidence. None of these fields are appended to the positional scalar offer.
 
+use super::disk::{Claim, Verdict};
 use crate::forms::{Blocker, OfferRow, OrderRow, WorkloadPin};
 use crate::{blocker, fit, keys, words};
 use core_pack_api::base::fingerprint::Id;
@@ -149,6 +150,9 @@ fn enough(need: u64, offered_total: u64, measured: Option<&Capacity>) -> bool {
 
 /// A snapshot can veto a fit, never establish one. Mounts have no binding to the
 /// order's scalar disk request; only the offer can answer that part of the question.
+/// A disk the pin names is the other way about: only the snapshot can answer for it.
+/// It is judged here on every place the snapshot shows, as if nothing else were
+/// promised there. The loops judge it for the order's own lanes, beside every lease.
 pub fn assess(
     snapshot: Option<&Snapshot>,
     pin: &WorkloadPin,
@@ -158,7 +162,19 @@ pub fn assess(
     now: Moment,
     window_ms: u64,
 ) -> Vec<Blocker> {
-    assess_parts(snapshot, pin, order, machine, offer, now, window_ms, false).1
+    let claim = Claim::bare(pin, &order.request, machine);
+    assess_parts(
+        snapshot,
+        pin,
+        order,
+        machine,
+        offer,
+        now,
+        window_ms,
+        false,
+        claim.as_ref(),
+    )
+    .1
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -171,6 +187,7 @@ pub(crate) fn assess_parts(
     now: Moment,
     window_ms: u64,
     waive_missing_ram: bool,
+    claim: Option<&Claim>,
 ) -> (AssessOrigin, Vec<Blocker>) {
     let not_ready = |key| Blocker {
         key,
@@ -189,9 +206,31 @@ pub(crate) fn assess_parts(
         return (AssessOrigin::ScalarOrExpiry, blocked);
     }
     if let Some(head) = snapshot {
-        return snapshot_veto(head, order, machine, offer, waive_missing_ram);
+        let (origin, blocked) = snapshot_veto(head, order, machine, offer, waive_missing_ram);
+        if origin != AssessOrigin::Fit {
+            return (origin, blocked);
+        }
     }
-    (AssessOrigin::Fit, blocked)
+    claim.map_or((AssessOrigin::Fit, blocked), |claim| {
+        disk_veto(claim, snapshot, machine)
+    })
+}
+
+/// A named disk that is measured full closes the machine as a busy one does; one nobody can vouch for, as a
+/// machine with no reading does.
+fn disk_veto(
+    claim: &Claim,
+    snapshot: Option<&Snapshot>,
+    machine: Id,
+) -> (AssessOrigin, Vec<Blocker>) {
+    let verdict = claim.verdict(snapshot);
+    let origin = match verdict {
+        Verdict::Fits => AssessOrigin::Fit,
+        Verdict::NoRoom => AssessOrigin::SnapshotFreshCapacity,
+        Verdict::NoAnswer(_) => AssessOrigin::SnapshotUnavailable,
+    };
+    let reason = |word| blocker::because(word, Some(machine));
+    (origin, verdict.word().map(reason).into_iter().collect())
 }
 
 fn snapshot_veto(

@@ -5,6 +5,7 @@ use super::orders::{self, Binding};
 use super::results;
 use super::serving::{self, MeterSuspension};
 use super::{Call, answer, encode, part, refuse};
+use crate::fleet::disk::Book;
 use crate::forms::{
     AttemptPhase, AttemptRow, Blocker, CancelRow, OrderRef, OrderRow, OrderState, OrderStateRow,
     OrderStatusSeen, PlacementRow, Report, ReportAck, ReportHandover, ReportIntake, ReportItem,
@@ -523,7 +524,7 @@ pub(super) fn order_status(call: &Call) -> Result<Answer, Refusal> {
                     cutoff_at: order_row
                         .cutoff_ms
                         .map(|ms| Moment(call.cx.at.0.saturating_add(ms))),
-                    require: crate::scope_bounds::required_of(&pinned.pin),
+                    require: Book::read(call).launch_bounds(&pinned.pin, placement.key),
                     network: pinned.pin.network.clone(),
                     outputs: pinned.pin.outputs.clone(),
                 })

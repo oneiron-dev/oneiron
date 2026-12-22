@@ -6,13 +6,14 @@
 use super::orders::output_key;
 use super::place_exit;
 use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
+use crate::fleet::disk::Book;
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, KeepFree, OfferRow,
     OpenRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport,
     PlacementRow, ScopeFacts, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk, ScopeSignal,
     ScopeState, Signal, WorkloadRow,
 };
-use crate::{blocker, fit, keys, kinds, ports, scope_bounds, step, words, write_off};
+use crate::{blocker, fit, keys, kinds, ports, step, words, write_off};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -206,8 +207,10 @@ fn launch_result(call: &Call, attempt: AttemptRow, state: ScopeState) -> Attempt
     settled(&attempt, &state, call.cx.at, call.window_ms())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_blocker(
     call: &Call,
+    book: &Book,
     id: Id,
     order: &OrderRow,
     pinned: &WorkloadRow,
@@ -225,8 +228,8 @@ fn start_blocker(
     } else if place_exit::pin_place(call, order.workload, pinned).is_none() {
         Ok(Some(words::WORKLOAD_SHAPE))
     } else {
-        let blocked =
-            place_exit::blockers(call, id, order, pinned, placement.machine, offer, true)?;
+        let (machine, key) = (placement.machine, Some(placement.key));
+        let blocked = place_exit::blockers(call, book, id, order, pinned, machine, offer, key)?;
         if let Some(reason) = blocked.first() {
             return Ok(Some(refused_launch(&reason.word)));
         }
@@ -339,8 +342,10 @@ fn record_suspension(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launched(
     call: &Call,
+    book: &Book,
     id: Id,
     n: u16,
     placement: &PlacementRow,
@@ -393,6 +398,7 @@ fn launched(
     }
     let attempt = if let Some(cause) = start_blocker(
         call,
+        book,
         id,
         &order,
         &pinned,
@@ -411,7 +417,7 @@ fn launched(
             request: order.request.clone(),
             devices: placement.devices.clone(),
             cutoff_at: attempt.cutoff_at,
-            require: scope_bounds::required_of(&pinned.pin),
+            require: book.launch_bounds(&pinned.pin, placement.key),
             network: pinned.pin.network.clone(),
             outputs: pinned.pin.outputs.clone(),
         };
@@ -497,7 +503,7 @@ fn launched(
     if attempt.end.is_none() {
         fit::hold(
             offer,
-            &order.request,
+            &book.borne_by_scalar(attempt.key, &order.request),
             &placement.devices,
             attempt.key,
             attempt.cutoff_at,
@@ -673,6 +679,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     let batch = Batch::new().put(offer_draft).put(policy_draft);
     let mut batch = place_exit::acknowledge(call, machine, &filler, batch)?;
     let mut available = offer.clone();
+    let book = Book::read(call);
     // The keys of the attempts that have an end, each with the key of the attempt's row it was read from: a stop or
     // a forget of such a key is bound to that row.
     let (mut known, mut settled_keys) = (BTreeSet::new(), BTreeMap::new());
@@ -697,6 +704,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
             match crate::fleet::with_serving_machine(machine, || {
                 launched(
                     call,
+                    &book,
                     id,
                     n,
                     &placement,

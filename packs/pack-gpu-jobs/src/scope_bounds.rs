@@ -5,6 +5,7 @@
 //! scope without one of them runs no work.
 //!
 //! Ported from the old `crates/oneiron/src/job_workload/scope_bounds.rs`: values in, values out.
+use crate::fleet::disk;
 use crate::forms::{NETWORK_NONE, REQUIRE_CLOSED_NETWORK, REQUIRE_DEFAULT, WorkloadPin};
 use std::collections::BTreeSet;
 use core_pack_api::base::register::Name;
@@ -35,15 +36,18 @@ fn is_met(offered: &BTreeSet<&str>, requirement: &str) -> bool {
 }
 
 /// What a launch of `pin` requires: the default bounds (`forms::REQUIRE_DEFAULT`), without the closed network
-/// when the pin opens one, then the pin's own, each once.
+/// when the pin opens one, then the pin's own, each once. The disks a pin names are the one bound `disk::BOUND` of a
+/// scope: which of them it is, the lease of the attempt says (`fleet::disk`).
 pub fn required_of(pin: &WorkloadPin) -> Vec<Name> {
     let opens = pin.network != NETWORK_NONE;
     let defaults = REQUIRE_DEFAULT.iter().filter(|bound| !(opens && **bound == REQUIRE_CLOSED_NETWORK));
     let mut required: Vec<Name> = Vec::with_capacity(REQUIRE_DEFAULT.len() + pin.require.len());
     let mut seen = BTreeSet::new();
     for bound in defaults.chain(&pin.require) {
+        let of_a_disk = Some(disk::BOUND).filter(|a_disk| bound.is_under(a_disk));
+        let bound = of_a_disk.unwrap_or_else(|| bound.clone());
         if seen.insert(bound.clone()) {
-            required.push(bound.clone());
+            required.push(bound);
         }
     }
     required

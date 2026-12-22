@@ -7,6 +7,7 @@
 //! Ported from the old `crates/oneiron/src/work_order/fit.rs`: values in, values out.
 use crate::forms::{Blocker, NETWORK_NONE, OfferRow, OrderRow, Request, RunningHere, Tool, WorkloadPin};
 use std::collections::BTreeSet;
+use crate::fleet::disk;
 use crate::{blocker, device, keys, scope_bounds, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::base::fingerprint::Id;
@@ -68,7 +69,9 @@ pub fn fit(order: &OrderRow, pin: &WorkloadPin, machine: Id, offer: &OfferRow, n
         blocked.push(on(words::NOT_THIS_MACHINE));
     }
     fit_devices(order, machine, offer, &mut blocked);
-    fit_room(&order.request, machine, offer, now, &mut blocked);
+    // The scalar is the scratch's. It says nothing for or against a disk the pin names: `fleet::disk` judges that.
+    let by_scalar = disk::named(&pin.require).is_empty();
+    fit_room(&order.request, by_scalar, machine, offer, now, &mut blocked);
     blocked
 }
 
@@ -115,7 +118,14 @@ fn fit_devices(order: &OrderRow, machine: Id, offer: &OfferRow, blocked: &mut Ve
 
 /// Threads, memory, disk, then what the Owner keeps free, which counts only when nothing else blocks. A total of 0
 /// is a measure the machine does not offer, and limits nothing. Old: `fit_room`.
-fn fit_room(request: &Request, machine: Id, offer: &OfferRow, now: Moment, blocked: &mut Vec<Blocker>) {
+fn fit_room(
+    request: &Request,
+    by_scalar: bool,
+    machine: Id,
+    offer: &OfferRow,
+    now: Moment,
+    blocked: &mut Vec<Blocker>,
+) {
     let facts = &offer.facts;
     let on = |word: Name| blocker::because(word, Some(machine));
     let busy = |word: Name| Blocker { clears_at: frees_at(offer).filter(|at| *at > now), ..on(word) };
@@ -130,7 +140,7 @@ fn fit_room(request: &Request, machine: Id, offer: &OfferRow, now: Moment, block
     } else if measured(facts.memory_total_mib) && facts.memory_free_mib < request.memory_mib {
         blocked.push(busy(words::MEMORY_BUSY));
     }
-    if facts.disk_free_mib < request.disk_mib {
+    if by_scalar && facts.disk_free_mib < request.disk_mib {
         blocked.push(on(words::DISK_SHORT));
     }
     let keep = offer.keep_free;

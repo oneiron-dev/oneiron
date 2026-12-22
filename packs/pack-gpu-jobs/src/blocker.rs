@@ -47,6 +47,7 @@ pub fn clearing(word: &Name) -> Clearing {
         FREE_MEMORY_LOW,
         PRESSURE_UNKNOWN,
         FREE_MEMORY_UNKNOWN,
+        DISK_UNKNOWN,
     ]) {
         Clearing::Standing
     } else if among(&[NO_MACHINE, NOT_THIS_MACHINE, NO_SCOPE, BOUND_MISSING, NO_TOOL, NO_DEVICE, ABOVE_CEILING]) {
