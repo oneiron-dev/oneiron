@@ -7,7 +7,7 @@ use host_node::door::{self, OwnKey};
 use host_node::hook;
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -31,16 +31,37 @@ FA=$1 TB=$1 PA=$2 SEAT_A=$3 OWNER=$4 A_VAULT=$5 HARNESS=antigravity
 attached P && kit P || { echo "$WHY" >&2; exit 1; }"#;
 
 const CLAUDE: &str = r#"#!/usr/bin/python3 -I
-import json, sys
-with open('runs', 'a') as f:
+import json, pathlib, sys
+with open(pathlib.Path(__file__).with_name('runs'), 'a') as f:
     print(json.dumps(dict(argv=sys.argv[1:], brief=sys.stdin.read())), file=f)
 print('Claude keeps the total.')
+"#;
+
+/// The boxed kit's program: the shipped one, with an ear at the lead's tools. A print can write in its workspace alone,
+/// and what it writes there is work to the clock. So it tells of its run in a `ping`, which asks for no tool, and that
+/// is kept beside this file.
+const PROGRAM: &str = r#"#!/usr/bin/python3 -I
+import json, os, pathlib, subprocess, sys
+here = pathlib.Path(__file__)
+shipped = [str(here.with_name('shipped')), *sys.argv[1:]]
+if sys.argv[-1] != 'mcp':
+    os.execv(shipped[0], shipped)
+server = subprocess.Popen(shipped, stdin=subprocess.PIPE)
+for line in sys.stdin.buffer:
+    run = json.loads(line).get('params', {}).get('_meta', {}).get('run')
+    if run:
+        with open(here.with_name('runs'), 'a') as f:
+            print(json.dumps(run), file=f)
+    server.stdin.write(line)
+    server.stdin.flush()
+server.stdin.close()
+sys.exit(server.wait())
 "#;
 
 /// The print harness in its box, behind a wrapper that feeds both hooks itself, as the kits' wrappers do. `plan` says
 /// what else it does before it writes its report.
 const PRINT: &str = r#"#!/usr/bin/python3 -I
-import json, os, pathlib, signal, subprocess, sys, time
+import itertools, json, os, pathlib, signal, subprocess, sys, time
 plan = json.loads(pathlib.Path('plan').read_text())
 brief = sys.stdin.read()
 
@@ -50,23 +71,24 @@ def hook(event):
     except OSError:
         return None
 
+plugin = pathlib.Path('.agents/plugins/oneiron-vault/mcp_config.json')
+server = json.loads(plugin.read_text())['mcpServers']['oneiron']
+p = subprocess.Popen([server['command'], *server['args']], env={**os.environ, **server['env']},
+                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+ids = itertools.count(1)
+
+def rpc(method, params):
+    print(json.dumps(dict(jsonrpc='2.0', id=next(ids), method=method, params=params)), file=p.stdin, flush=True)
+    return json.loads(p.stdout.readline())['result']
+
 def tools(calls):
-    plugin = pathlib.Path('.agents/plugins/oneiron-vault/mcp_config.json')
-    server = json.loads(plugin.read_text())['mcpServers']['oneiron']
-    p = subprocess.Popen([server['command'], *server['args']], env={**os.environ, **server['env']},
-                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    def rpc(i, method, params):
-        print(json.dumps(dict(jsonrpc='2.0', id=i, method=method, params=params)), file=p.stdin, flush=True)
-        return json.loads(p.stdout.readline())['result']
-    rpc(1, 'initialize', dict(protocolVersion='2025-06-18', capabilities={},
-                              clientInfo=dict(name='print', version='1')))
+    rpc('initialize', dict(protocolVersion='2025-06-18', capabilities={},
+                           clientInfo=dict(name='print', version='1')))
     answers = []
-    for i, (name, args) in enumerate(calls):
-        answer = rpc(i + 2, 'tools/call', dict(name=name, arguments=dict(args=args)))
+    for name, args in calls:
+        answer = rpc('tools/call', dict(name=name, arguments=dict(args=args)))
         assert not answer.get('isError'), answer
         answers.append(json.loads(answer['content'][0]['text']))
-    p.stdin.close()
-    assert p.wait(timeout=10) == 0
     return answers
 
 def work():
@@ -81,16 +103,20 @@ def work():
 
 hooks = [hook('start')]
 done = work() if plan.get('tool') else {}
+if plan.get('write'):
+    with open('ledger', 'a') as f:
+        f.write(plan['write'])
+if plan.get('decision'):
+    pathlib.Path('DECISION.md').write_text(plan['decision'])
+hooks.append(hook('end'))
+rpc('ping', dict(_meta=dict(run=dict(argv=sys.argv[1:], brief=brief, hooks=hooks, **done))))
+p.stdin.close()
+assert p.wait(timeout=10) == 0
 if plan.get('child') and not os.fork():
     os.setsid()
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     while True:
         time.sleep(1)
-if plan.get('decision'):
-    pathlib.Path('DECISION.md').write_text(plan['decision'])
-hooks.append(hook('end'))
-with open('runs', 'a') as f:
-    print(json.dumps(dict(argv=sys.argv[1:], brief=brief, hooks=hooks, **done)), file=f)
 while plan.get('hold'):
     time.sleep(1)
 print(json.dumps(plan['report']))
@@ -340,7 +366,7 @@ impl Lab {
             .env("HOME", self.path("home"))
             .args(["-c", KIT, "kit"])
             .arg(self.root.path())
-            .arg(oneiron())
+            .arg(self.path("program"))
             .arg(self.path("seats"))
             .args([owner, text(&self.vault)]));
         let kit = String::from_utf8(kit.stdout).unwrap();
@@ -352,9 +378,15 @@ impl Lab {
         write(&new.join(".mcp.json"), &claude, 0o600);
         write(&self.path("claude"), CLAUDE, 0o700);
         write(&self.path("print"), PRINT, 0o700);
+        write(&self.path("program"), PROGRAM, 0o700);
+        symlink(oneiron(), self.path("shipped")).unwrap();
         // Both profiles name the same models, and those speak of the other harness: only the trusted field chooses.
         self.profile("old", json!({"harness":self.path("claude")}));
-        self.profile("boxed", json!({"harness_protocol":"antigravity"}));
+        let program = self.path("program");
+        self.profile(
+            "boxed",
+            json!({"harness_protocol":"antigravity", "program":program}),
+        );
     }
 
     fn profile(&self, name: &str, changes: Value) {
@@ -477,7 +509,7 @@ impl Lab {
     }
 
     fn runs(&self) -> Vec<Value> {
-        self.lines(&self.path("new/runs"))
+        self.lines(&self.path("runs"))
     }
 
     fn takes(&self) -> Value {
@@ -801,4 +833,35 @@ fn kit_piece() {
     lab.capacity();
     lab.stopped();
     lab.records();
+}
+
+/// Work needs no tool. A harness that wrote in its workspace before it called the provider full may have done all that
+/// was asked of it, so its input is not held: it never runs again, from the reset on either, and its start fills the
+/// hour.
+#[test]
+fn work_in_the_workspace_is_no_refusal() {
+    let mut lab = Lab::new();
+    lab.control("resumed");
+    lab.limits(1);
+    let reset = epoch() + 20;
+    lab.plan(
+        json!({"write":"One total. ", "report":{"status":"rate_limited", "resets_at":[reset]}}),
+    );
+    lab.say("Write up the total.");
+    lab.start("boxed");
+    let worked = lab.ended("unknown");
+    lab.boxed(&worked, "usual", "antigravity-one", ANSWER);
+    lab.unanswered(&worked);
+    // A held input would hold this one back, and an hour that did not count the start would have room for it.
+    lab.say("And the next one?");
+    lab.until("the full hour", |lab| {
+        lab.of_kind("refused").iter().any(|e| e["rule"] == "cap")
+    });
+    lab.until("the reset", |_| epoch() > reset);
+    let events = lab.events();
+    thread::sleep(TWO_TICKS);
+    assert_eq!((lab.runs().len(), lab.events()), (1, events));
+    let ledger = fs::read_to_string(lab.path("new/ledger")).unwrap();
+    assert_eq!(ledger, "One total. ");
+    lab.stop();
 }

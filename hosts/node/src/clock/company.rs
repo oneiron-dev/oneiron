@@ -5,9 +5,10 @@ use anyhow::{Context, Result, ensure};
 use host_node::{door, hook};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -49,11 +50,20 @@ pub(crate) struct Run<'a> {
     pub conversation: Option<&'a str>,
     /// The box was started, so the harness may have run.
     pub launched: AtomicBool,
-    /// The harness asked for a tool, so the model was served.
+    /// The harness asked for a tool, so the model was served, or its workspace is not as it found it.
     pub worked: AtomicBool,
     /// The report of a harness that left no decision and its opening as it was.
     #[allow(dead_code)] // Read by the clock alone.
     pub unanswered: Option<Vec<u8>>,
+}
+
+impl Run<'_> {
+    /// Work needs no tool: the box holds a shell, and the workspace is there to be written in. One that does not stand
+    /// as the harness `found` it, or can no longer be read, was worked in.
+    pub(super) fn compare(&self, workspace: &Path, found: [u8; 32]) {
+        let same = check_tree(workspace).is_ok_and(|left| left == found);
+        self.worked.fetch_or(!same, Ordering::AcqRel);
+    }
 }
 
 #[allow(dead_code)] // The clock names the conversation; the test of the company's turn runs it without one.
@@ -118,11 +128,12 @@ impl BoxTurn {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        let output = self.print(&recall, run, exit)?;
+        let (output, found) = self.print(&recall, run, exit)?;
         let undecided = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
         if decision.symlink_metadata().is_err_and(|e| undecided(&e))
             && self.opening(&key)? == opening
         {
+            run.compare(&self.new, found);
             run.unanswered = Some(output.clone());
         }
         ensure!(exit.is_some_and(|s| s.success()), "print failed");
@@ -594,24 +605,33 @@ impl Scratch {
 
 // No pre-existing sockets or links to host files through a writable tree.
 // Symlinks resolve inside the new root; never follow them during setup.
-fn check_tree(path: &Path) -> Result<()> {
+//
+// The answer is one hash of all that stands there: each name with its type, mode, length, target and time of change
+// (ctime). No file is read for it: every write, rename and new mode moves that time, a folder's moves with what is
+// made or removed in it, and nothing in a box can set it back.
+pub(super) fn check_tree(path: &Path) -> Result<[u8; 32]> {
     let meta = path.symlink_metadata()?;
+    let changed = (meta.ctime(), meta.ctime_nsec());
+    let mut stands = format!("{:o} {} {changed:?} ", meta.mode(), meta.size()).into_bytes();
     if meta.is_dir() {
+        let mut inside = BTreeMap::new();
         for entry in fs::read_dir(path)? {
             let entry = entry?;
             ensure!(
                 entry.file_name() != door::OWN_KEY_FILE,
                 "key folder in mount"
             );
-            check_tree(&entry.path())?;
+            inside.insert(entry.file_name(), check_tree(&entry.path())?);
         }
+        for (name, below) in inside {
+            stands.extend([name.as_bytes(), b"/", &below].concat());
+        }
+    } else if meta.is_symlink() {
+        stands.extend(fs::read_link(path)?.as_os_str().as_bytes());
     } else {
-        ensure!(
-            meta.is_symlink() || (meta.is_file() && meta.nlink() == 1),
-            "unsafe mount entry"
-        );
+        ensure!(meta.is_file() && meta.nlink() == 1, "unsafe mount entry");
     }
-    Ok(())
+    Ok(core_base::fingerprint::file_hash(&stands))
 }
 
 fn mount_point(path: &Path) -> Result<()> {
@@ -668,12 +688,13 @@ fn runtime(cmd: &mut Command, empty: &Path) -> Result<()> {
 }
 
 impl BoxTurn {
-    fn sandbox(&self, dir: &Path, conversation: Option<&str>) -> Result<Command> {
+    /// The box, and its workspace as the harness will find it.
+    fn sandbox(&self, dir: &Path, conversation: Option<&str>) -> Result<(Command, [u8; 32])> {
         let agents = self.new.join(".agents");
         let hidden = self.new.join(".oneiron");
         mount_point(&agents)?;
         mount_point(&hidden)?;
-        check_tree(&self.new)?;
+        let found = check_tree(&self.new)?;
         // Bubblewrap looks its first child up by number in /proc. Inside the clock's guard those numbers are a new
         // namespace's while /proc is still the host's, so it gets a namespace with a /proc of its own, which nothing
         // else sees. That namespace ends with the front process, so a box that fails early leaves nothing behind.
@@ -754,16 +775,23 @@ impl BoxTurn {
             .stdin(File::open(dir.join("brief"))?)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        Ok(cmd)
+        Ok((cmd, found))
     }
 
-    fn print(&self, recall: &str, run: &Run<'_>, exit: &mut Option<ExitStatus>) -> Result<Vec<u8>> {
+    /// The report the harness left, and the workspace as it found it.
+    fn print(
+        &self,
+        recall: &str,
+        run: &Run<'_>,
+        exit: &mut Option<ExitStatus>,
+    ) -> Result<(Vec<u8>, [u8; 32])> {
         let dir = Scratch::new(&self.session)?;
         let listener = UnixListener::bind(dir.0.join("socket"))?;
         listener.set_nonblocking(true)?;
         let input = format!("{recall}\n{}\n{}", self.choices, self.task);
         fs::write(dir.0.join("brief"), input)?;
-        let mut harness = Reap(self.sandbox(&dir.0, run.conversation)?.spawn()?);
+        let (mut sandbox, found) = self.sandbox(&dir.0, run.conversation)?;
+        let mut harness = Reap(sandbox.spawn()?);
         run.launched.store(true, Ordering::Release);
         let mut stdout = harness.0.stdout.take().unwrap();
         thread::scope(|scope| {
@@ -782,6 +810,7 @@ impl BoxTurn {
             *exit = Some(status?);
             output.join().unwrap()
         })
+        .map(|report| (report, found))
     }
 
     // Accept at most once. Bubblewrap's PID 1 exits with the print process:

@@ -122,7 +122,8 @@ fn wall_ms() -> u64 {
 
 /// The end of a turn with no answered pair. A box that never started attempted nothing. A capacity refusal is proved
 /// only by both sides: the harness, which left by itself, says so and names the reset; and the supervisor saw no tool
-/// asked for, no decision and the opening unchanged, so nothing of the input was worked on. All else is unknown.
+/// asked for, no decision, and the opening and the workspace unchanged, so nothing of the input was worked on. All else
+/// is unknown.
 fn unanswered(run: &Run<'_>, code: Option<i32>, now_ms: u64) -> End {
     if !run.launched.load(Ordering::Acquire) {
         return End::Unavailable;
@@ -303,7 +304,11 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::collections::BTreeSet;
+    use std::fs::Permissions;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::sync::atomic::AtomicBool;
+    use std::thread;
+    use std::time::Duration;
 
     const GAP_S: u64 = 5;
     const CAP: usize = 3;
@@ -561,6 +566,74 @@ mod tests {
                 End::Unknown,
                 "{report}"
             );
+        }
+    }
+
+    /// The box can be written in with no tool. Whatever was done there, even what was undone again, the provider's
+    /// refusal then proves nothing. What was only read leaves it a refusal.
+    #[test]
+    fn a_refusal_needs_the_workspace_as_it_was() {
+        let end = |done: fn(&Path)| {
+            let workspace = tempfile::tempdir().unwrap();
+            let new = workspace.path();
+            fs::create_dir(new.join("ledger")).unwrap();
+            fs::write(new.join("ledger/page"), "one").unwrap();
+            symlink("ledger", new.join("link")).unwrap();
+            let report = br#"{"status":"rate_limited","resets_at":[1000000060]}"#;
+            let run = Run {
+                launched: AtomicBool::new(true),
+                unanswered: Some(report.to_vec()),
+                ..Run::default()
+            };
+            let found = company::check_tree(new).unwrap();
+            // No box starts sooner, and the clock behind a file's times moves in steps.
+            thread::sleep(Duration::from_millis(20));
+            done(new);
+            run.compare(new, found);
+            unanswered(&run, Some(1), 1_000_000_000_000)
+        };
+        let reset_ms = 1_000_000_060_000;
+        assert_eq!(
+            end(|new| assert_eq!(fs::read(new.join("link/page")).unwrap(), b"one")),
+            End::Refused { reset_ms }
+        );
+        let works: [(&str, fn(&Path)); 9] = [
+            ("a file made", |new| {
+                fs::write(new.join("ledger/next"), "").unwrap()
+            }),
+            ("a file removed", |new| {
+                fs::remove_file(new.join("ledger/page")).unwrap()
+            }),
+            ("a file renamed", |new| {
+                fs::rename(new.join("ledger/page"), new.join("ledger/leaf")).unwrap()
+            }),
+            ("other words, as many, at the old time", |new| {
+                let page = new.join("ledger/page");
+                let old = page.metadata().unwrap().modified().unwrap();
+                fs::write(&page, "two").unwrap();
+                let page = fs::File::options().append(true).open(page).unwrap();
+                page.set_modified(old).unwrap();
+            }),
+            ("another mode", |new| {
+                fs::set_permissions(new.join("ledger/page"), Permissions::from_mode(0o755)).unwrap()
+            }),
+            ("another target", |new| {
+                fs::remove_file(new.join("link")).unwrap();
+                symlink("nobody", new.join("link")).unwrap();
+            }),
+            ("a folder made", |new| {
+                fs::create_dir(new.join("ledger/more")).unwrap()
+            }),
+            ("a file made and removed", |new| {
+                fs::write(new.join("draft"), "").unwrap();
+                fs::remove_file(new.join("draft")).unwrap();
+            }),
+            ("a tree no box would be given again", |new| {
+                fs::hard_link(new.join("ledger/page"), new.join("alias")).unwrap()
+            }),
+        ];
+        for (work, done) in works {
+            assert_eq!(end(done), End::Unknown, "{work}");
         }
     }
 }
