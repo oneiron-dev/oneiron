@@ -14,7 +14,7 @@ use core_pack_api::{
     BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version,
 };
 
-pub const VERSION: Version = Version::new(0, 6, 0);
+pub const VERSION: Version = Version::new(0, 7, 0);
 
 const DRAFT_LOCAL_REASON: &str =
     "pending keepsake proposals and parent decisions serialize on the proposing machine";
