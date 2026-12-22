@@ -22,6 +22,7 @@
 //! - the hand-down: [`kinds_for_store`] (`WriteHandle::set_kinds`), [`keys_for_setting`],
 //!   [`jobs_for_schedule`], [`requests_for_broker`].
 
+mod model_subjects;
 pub mod owner_open;
 
 use crate::verbs::VerbTable;
