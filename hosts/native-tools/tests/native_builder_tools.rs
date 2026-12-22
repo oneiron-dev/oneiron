@@ -547,6 +547,16 @@ impl Builder {
         done(off, &setting::SET);
     }
 
+    /// The Owner turns the review of outside code on; the key is off by default.
+    fn review_outside(&mut self) {
+        let on = self.v.set(
+            None,
+            pack_code_mode::keys::OUTSIDE_CODE_REVIEW,
+            Value::Bool(true),
+        );
+        done(on, &setting::SET);
+    }
+
     fn claimed(&mut self) -> NativeToolRunner {
         self.allow_outside();
         let mut runner = NativeToolRunner::new(self.a.clone()).unwrap();
@@ -922,6 +932,7 @@ fn guarded_remove(b: &mut Builder, runner: &NativeToolRunner) {
 fn preserves_review_revoked_power_and_held_guard() {
     let _one = one_at_a_time();
     let mut b = Builder::new(GREEN);
+    b.review_outside();
     let mut runner = NativeToolRunner::new(b.a.clone()).unwrap();
     assert!(runner.step(&mut b, plan()).is_err());
     let review = runner.step(&mut b, ToolAction::Claim).unwrap_err();

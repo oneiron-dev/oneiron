@@ -8,6 +8,7 @@ mod mend_two;
 mod mend_three;
 mod mend_four;
 mod owner_sovereign;
+mod review_default;
 
 use core_gate::types::{CallAnswer, Receipt};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -159,7 +160,7 @@ fn review(vault: &mut Vault, on: bool) {
     proofs_host::done(vault.set(None, pack_code_mode::keys::OUTSIDE_CODE_REVIEW, core_pack_api::decls::setting::Value::Bool(on)), &set);
 }
 
-/// The Owner turns `codemode.outside_code.review` on again (its default) with the core's own `setting.set`.
+/// The Owner turns `codemode.outside_code.review` on (it is off by default) with the core's own `setting.set`.
 pub fn review_on(vault: &mut Vault) {
     review(vault, true);
 }

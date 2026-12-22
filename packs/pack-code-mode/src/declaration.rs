@@ -133,7 +133,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     };
     vec![
         // Ruling (a): RISKY (outside text steering an agent); on is the strictest.
-        KeyDecl::new(keys::OUTSIDE_CODE_REVIEW, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter)
+        KeyDecl::new(keys::OUTSIDE_CODE_REVIEW, Value::Bool(false), Value::Bool(true), CompareRule::TrueIsStricter)
             .at(&[PlaceKind::Vault, PlaceKind::Project])
             .risky(),
         KeyDecl::new(keys::TYPECHECK, Value::Name(Name::new(defaults::TYPECHECK)), Value::Name(Name::new(defaults::TYPECHECK)), CompareRule::NotComparable),

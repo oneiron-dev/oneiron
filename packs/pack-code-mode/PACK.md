@@ -11,5 +11,6 @@ from the journal stops the run with `codemode.diverged`), and `codemode.cancel` 
 awaits from a verb's function then holds the short ids, wherever the host has that view of the answer, and a later
 call takes them back. The run keeps the choice, and a resume follows it. Without it the program sees whole ids.
 
-Code that came from outside the vault does not run while `codemode.outside_code.review` is on (a risky Setting):
-the run is kept as awaiting review.
+Code that came from outside the vault runs by default, under its caller's own Grants: the Gate judges each call it
+makes. `codemode.outside_code.review` (a risky Setting) is off by default. While it is on, at the vault or at the
+run's project, such code does not run: the run is kept as awaiting review.

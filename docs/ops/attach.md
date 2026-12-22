@@ -34,7 +34,9 @@ Each command below reads `ONEIRON_DOOR` (for an agent: `<seat door>`), `ONEIRON_
 `oneiron install codemode` and grants the seat `codemode.execute`, `codemode.resume`, `memory.read` (for
 `pack.list_verbs` and `setting.read`) and the reads its work needs, such as `notes.find` and `notes.list` with
 Notes installed. Grant writes separately. The Gate judges every call as the seat, including calls from a program.
-The usual review rule for outside code still applies.
+The usual review rule for outside code still applies: `codemode.outside_code.review` is off by default, so a seat's
+program runs with no review. While the Owner has the key on, at the vault or at a project, the run is kept as awaiting
+review.
 
 With Code Mode installed, the verb tools are `execute` and `resume`, each only if granted at `ONEIRON_PLACE`.
 Neither grant means neither tool, not the full catalogue. Pass the fields directly, for example:

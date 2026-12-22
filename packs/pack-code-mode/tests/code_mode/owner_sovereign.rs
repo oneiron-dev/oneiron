@@ -47,7 +47,7 @@ fn oid(n: u8) -> String {
 
 #[test]
 fn owner_sovereign() {
-    // A program of his own: with the review key at its default (on), the Owner's own record runs to its end at
+    // A program of his own: with the review key turned on, the Owner's own record runs to its end at
     // once. No run is parked, no guest waits on a reviewer.
     let script = Arc::new(Script::default());
     let mut vault = vault_with(&script);

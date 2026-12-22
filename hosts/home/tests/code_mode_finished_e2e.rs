@@ -410,6 +410,30 @@ impl Live {
         }
     }
 
+    /// The Owner installs `packs` (codemode among them) and sets no key; waits until codemode,
+    /// installed for the host's next turn, is in force and its keys are listed.
+    fn code_mode_with_no_key_set(&self, packs: &[&str]) {
+        for pack in packs {
+            self.owner_done(&["install", pack], pack);
+        }
+        let start = Instant::now();
+        while self.review_key().is_none() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "codemode comes into force"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
+    /// `codemode.outside_code.review` as the Owner's `setting.list` shows it, once it is listed.
+    fn review_key(&self) -> Option<Value> {
+        let listed = self.owner_done(&["call", "setting.list", "null"], "setting.list");
+        let listed = listed["output"].as_array().expect("the keys").clone();
+        let name = keys::OUTSIDE_CODE_REVIEW;
+        listed.into_iter().find(|key| key["key"] == name.as_str())
+    }
+
     /// An agent that holds no role, in a vault where no mode row stands, does its own reversible
     /// work with no ask (the class of `codemode.execute` and of the notes it writes): its first
     /// such act, a note of its own at the place, is done at once.
@@ -637,6 +661,67 @@ fn a_members_typescript_program_runs_through_the_live_door_and_its_erase_waits_f
     live.stop();
 }
 
+/// Row codemode-runs-handed-programs-by-default. Nobody ever sets `codemode.outside_code.review`:
+/// `setting.list` shows it off by its default, and a member's handed program that writes and reads
+/// notes runs to its end through the live door. Each inner call is judged by the Gate and receipted
+/// to the member, the one its Grant does not name refused as before.
+#[test]
+fn a_members_program_runs_through_the_live_door_with_the_review_key_never_set() {
+    let _one = one_at_a_time();
+    let mut live = Live::made();
+    live.start(tsrs_env());
+    live.code_mode_with_no_key_set(&["notes", "codemode"]);
+    let agent = live.let_in_an_agent(&member_powers());
+    let imports = ["notes.create", "notes.find", "notes.archive"];
+    let execute = execute_args("typescript", MEMBER_TS, "pear", &imports);
+    let call = ["call", "codemode.execute", "--place", &live.place, &execute];
+    let ran = done_at_door(&live.agent(&agent, &call), "the member's codemode.execute");
+    let ran = run_answer(&ran);
+    assert_eq!((&ran.state, ran.calls), (&RunState::Finished, 3), "{ran:?}");
+    let output: Value = serde_json::from_slice(&ran.output).expect("the program's JSON");
+    let found = output["found"].as_array().expect("found");
+    assert!(output["created"].is_string(), "{output}");
+    assert!(found.contains(&output["created"]), "{output}");
+    assert_eq!(output["denied"], "grant.missing_power", "{output}");
+
+    let member = Holder {
+        kind: HolderKind::Person,
+        id: serde_json::from_value(json!(agent.person)).expect("the member's id"),
+    };
+    let receipts = live.receipts().receipts;
+    let outer: Vec<_> = receipts
+        .iter()
+        .filter(|r| r.verb == verbs::EXECUTE)
+        .collect();
+    assert_eq!(outer.len(), 1, "{receipts:?}");
+    assert_eq!(outer[0].actor, member);
+    let inner: Vec<_> = receipts
+        .iter()
+        .filter(|r| r.outer == Some(outer[0].call))
+        .collect();
+    assert!(
+        inner.iter().all(|r| r.actor == member),
+        "every inner call is the member's: {inner:?}"
+    );
+    let mut called: Vec<_> = inner
+        .iter()
+        .map(|r| (r.verb.as_str(), r.end))
+        .filter(|(verb, _)| imports.contains(verb))
+        .collect();
+    called.sort_by_key(|(verb, _)| *verb);
+    let judged = [
+        ("notes.archive", ReceiptEnd::Refused),
+        ("notes.create", ReceiptEnd::Applied),
+        ("notes.find", ReceiptEnd::Applied),
+    ];
+    assert_eq!(called, judged, "each call of the program has its receipt");
+
+    let key = live.review_key().expect("the key is listed");
+    assert_eq!(key["value"], json!({"Bool": false}), "{key}");
+    assert_eq!(key["source"], "Default", "nobody ever set it: {key}");
+    live.stop();
+}
+
 const READ: Name = Name::new("probe.read");
 const REMOVE: Name = Name::new("probe.remove");
 
@@ -777,6 +862,19 @@ fn setup() -> Vault {
     v
 }
 
+/// The vault [`setup`] makes, but for the review key: here nobody ever set it.
+fn setup_with_no_key_set() -> Vault {
+    let build = Build::default()
+        .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
+        .with_pack(probe(), Probe)
+        .with_in_program_runner(FENCE_JS_IN_PROGRAM, Arc::new(HostRunner));
+    let mut v = Vault::open(build);
+    v.install(&pack_code_mode::declaration());
+    v.install(&probe());
+    v.never_ask_for_reversible_work();
+    v
+}
+
 /// A member with a Grant of `powers` at home, and no role.
 fn member(v: &mut Vault, label: &str, powers: &[Name]) -> LetIn {
     let member = v.let_in(label, None);
@@ -837,6 +935,37 @@ fn a_caught_hold_lets_the_program_finish_with_the_call_journalled_as_held() {
     );
     assert_eq!(answer.calls, 2);
     assert_eq!(first_call(&mut v, answer.run), CallAnswer::Held);
+}
+
+/// The Gate holds and refuses a program's inner calls the same whether the review key was never set
+/// or was set off: Check-in's guarded erase ends the run on its hold, and a read the member's Grant
+/// does not name reaches the program as `Denied`.
+#[test]
+fn the_gate_holds_and_refuses_inner_calls_the_same_with_the_review_key_never_set() {
+    let _one = one_at_a_time();
+    let erases = "await probe.remove(null);\nfinish('not reached');";
+    let reads = r#"try {
+            await globalThis.__callVerb("probe.read", null);
+        } catch (e) {
+            finish(JSON.stringify([e instanceof Denied, e instanceof Held, e.word]));
+        }"#;
+    for make in [setup_with_no_key_set, setup] {
+        let mut v = make();
+        let powers = [verbs::EXECUTE, REMOVE, powers::READ];
+        let starter = member(&mut v, "no-key-set-finished-e2e", &powers);
+        let args = program("javascript", erases, &[REMOVE]);
+        let held: RunAnswer = v.done_by(Some(starter.key), verbs::EXECUTE, &args, home());
+        assert_eq!(held.state, RunState::EndedOnHeld { held: None }, "{held:?}");
+        assert_eq!(first_call(&mut v, held.run), CallAnswer::Held);
+        let args = program("javascript", reads, &[READ]);
+        let refused: RunAnswer = v.done_by(Some(starter.key), verbs::EXECUTE, &args, home());
+        assert_eq!(refused.state, RunState::Finished, "{refused:?}");
+        let word = "grant.missing_power";
+        let shown = format!(r#"[true,false,"{word}"]"#);
+        assert_eq!(text(&refused.output), shown);
+        let journalled = CallAnswer::GateRefused { word: word.into() };
+        assert_eq!(first_call(&mut v, refused.run), journalled);
+    }
 }
 
 const SHELF: Name = Name::new("shelf.port");
