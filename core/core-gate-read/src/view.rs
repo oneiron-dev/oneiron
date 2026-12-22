@@ -43,6 +43,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+pub mod inputs;
 pub mod run_sight;
 mod word_sources;
 
@@ -196,6 +197,8 @@ pub struct NarrowedView {
     documents_given: RefCell<BTreeMap<EntityId, bool>>,
     /// Optional restrictive negative filter carried into this view under an active run cut.
     run_sight: Option<run_sight::RunSight>,
+    /// What the input-only runs on this act's way were given ([`NarrowedView::with_inputs_only`]).
+    inputs: inputs::InputsOnly,
 }
 
 /// What the judgement of an index entry asks of the row it names as that row stands now, the same for every reader:
@@ -428,6 +431,7 @@ impl NarrowedView {
             shown_kept: RefCell::new(None),
             documents_given: RefCell::new(BTreeMap::new()),
             run_sight: None,
+            inputs: inputs::InputsOnly::default(),
         }
     }
 
@@ -506,6 +510,13 @@ impl NarrowedView {
         self
     }
 
+    /// Attaches what the input-only runs on this act's way were given, beside the run sight of the same cut.
+    /// Can only narrow what this view serves; never widens any reader or rule.
+    pub fn with_inputs_only(mut self, inputs: inputs::InputsOnly) -> NarrowedView {
+        self.inputs = inputs;
+        self
+    }
+
     /// True when no run-sight filter is active or the active filter admits `place`.
     pub fn run_sight_admits_place(&self, place: &Place) -> bool {
         self.run_sight
@@ -515,23 +526,26 @@ impl NarrowedView {
 
     /// True when no run-sight filter is active or the active filter admits `(key, row)`.
     pub(crate) fn run_sight_admits_row(&self, key: &RowKey, row: &Row) -> bool {
-        self.run_sight.as_ref().is_none_or(|sight| {
-            sight.admits_row(&self.base.borrow(), &self.tables, &self.body, key, row)
-        })
+        self.inputs.admits(key, row)
+            && self.run_sight.as_ref().is_none_or(|sight| {
+                sight.admits_row(&self.base.borrow(), &self.tables, &self.body, key, row)
+            })
     }
 
     /// True when no run-sight filter is active or the active filter admits the archived row.
     pub(crate) fn run_sight_admits_archived(&self, key: &RowKey, row: &Row) -> bool {
-        self.run_sight
-            .as_ref()
-            .is_none_or(|sight| sight.admits_archived(&self.base.borrow(), &self.tables, key, row))
+        self.inputs.admits(key, row)
+            && self.run_sight.as_ref().is_none_or(|sight| {
+                sight.admits_archived(&self.base.borrow(), &self.tables, key, row)
+            })
     }
 
     /// True when no run-sight filter is active or the active filter admits the archived document.
     pub(crate) fn run_sight_admits_archived_document(&self, entity: EntityId) -> bool {
-        self.run_sight.as_ref().is_none_or(|sight| {
-            sight.admits_archived_document(&self.base.borrow(), &self.tables, entity)
-        })
+        self.inputs.names(&core_memory::entity_key(entity))
+            && self.run_sight.as_ref().is_none_or(|sight| {
+                sight.admits_archived_document(&self.base.borrow(), &self.tables, entity)
+            })
     }
 
     /// True when the bound of [`NarrowedView::kept_rows_from`] lets a scan serve this row.
@@ -939,9 +953,12 @@ impl NarrowedView {
     /// have been shown the erased row (`core_memory::could_see_erased`, at every moment and band its mark does not
     /// rule out, each reader valued over the world of the place the mark keeps). No reader: the one word.
     pub(crate) fn erase_word_seen(&self, pack: &Name, kind: Option<&Name>, place: &Place) -> bool {
-        self.run_sight
-            .as_ref()
-            .is_none_or(|s| s.admits_erase_word(pack, kind, place))
+        // The place alone does not say which row it was: under an input-only run the one word stands.
+        self.inputs.is_empty()
+            && self
+                .run_sight
+                .as_ref()
+                .is_none_or(|s| s.admits_erase_word(pack, kind, place))
             && erase_word_seen(&self.readers, pack, kind, place)
     }
 
@@ -1173,10 +1190,11 @@ impl NarrowedView {
         base: &Snapshot,
         facet: &core_rows::words::Facet,
     ) -> bool {
-        if self
-            .run_sight
-            .as_ref()
-            .is_some_and(|s| !s.admits_word_facet(facet))
+        if !self.inputs.is_empty()
+            || self
+                .run_sight
+                .as_ref()
+                .is_some_and(|s| !s.admits_word_facet(facet))
         {
             return false;
         }

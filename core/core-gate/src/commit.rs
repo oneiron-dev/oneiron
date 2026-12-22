@@ -612,6 +612,9 @@ fn land_with_outcomes(
     // A layout kept for a dispatch child goes with the child's agent and with whom it was made from.
     let erased_layouts = crate::call::run_cut::layout::erased_with(&before, &erased);
     batch = batch.and(erased_layouts);
+    // The one copy of a fork's change goes with the prompt, a version, the caller or the agent it was made from.
+    let erased_changes = crate::call::run_cut::spawn::forks::erased_with(&before, &erased);
+    batch = batch.and(erased_changes);
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);

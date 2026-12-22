@@ -4118,14 +4118,18 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "host-node",
  "pack-agent-definitions",
  "pack-agent-loop",
  "pack-critic-review",
  "pack-experiment-loop",
  "pack-notes",
+ "pack-tasks",
  "postcard",
  "proofs-host",
+ "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

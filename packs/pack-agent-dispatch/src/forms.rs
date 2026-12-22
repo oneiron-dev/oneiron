@@ -85,6 +85,8 @@ pub(crate) struct ChildRecord {
     pub definition: Id,
     pub requested_version: Option<u32>,
     pub resolved_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fork: Option<crate::fork_forms::ForkSeal>,
     pub agent: Id,
     pub seat: Name,
     pub need: Name,
@@ -519,7 +521,7 @@ pub(crate) enum CursorMoved {
 }
 
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
-    w.form::<SpawnArgs>(names::SPAWN);
+    w.form::<crate::fork_forms::SpawnInput>(names::SPAWN);
     w.form::<Spawned>(names::SPAWNED);
     w.form::<StepWork>(names::STEP);
     w.form::<()>(names::NOTHING);

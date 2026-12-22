@@ -249,6 +249,11 @@ fn dispatch_spawn_batch(
     under: &[Id],
     active_cut: Option<&super::run_cut::ActiveCut>,
 ) -> Result<Batch, Refusal> {
+    if enqueued.is_empty()
+        && super::run_cut::spawn::forks::repeat(read, f, judged, active_cut, output)?
+    {
+        return Ok(Batch::new());
+    }
     let bound = super::run_cut::spawn::bind_spawn(read, f, judged, active_cut)?;
     let prior_cut = super::run_cut::prior_cut_for_work(&read.snapshot, bound.work)?;
     if enqueued.is_empty() {
@@ -286,6 +291,7 @@ fn dispatch_spawn_batch(
         return Err(super::run_cut::run_narrowed());
     }
     let (session_batch, session_id) = dispatch_carry_session(read, f, judged, &bound)?;
+    let fork_batch = super::run_cut::spawn::forks::protect(&bound)?;
     let args = super::run_cut::OpenCutArgs {
         work: bound.work,
         opening_act: f.call.0,
@@ -315,7 +321,11 @@ fn dispatch_spawn_batch(
         bound.child,
         bound.agent,
     );
-    Ok(cut_batch.and(session_batch).and(layout_batch).and(made))
+    Ok(cut_batch
+        .and(fork_batch)
+        .and(session_batch)
+        .and(layout_batch)
+        .and(made))
 }
 
 fn dispatch_carry_session(

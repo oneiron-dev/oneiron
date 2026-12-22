@@ -45,6 +45,7 @@ use core_scope::route::Route;
 use std::cell::{Cell, RefCell};
 
 mod board_seed;
+mod fork_context;
 mod home_reads;
 mod model_reads;
 pub(crate) mod opening;
@@ -1164,7 +1165,12 @@ impl<'g> GateCalls<'g> {
             ) if slot.is_some() && refusal.word == crate::words::CALL_ID_REUSED => {
                 InnerCall::Refused(Refusal::new(super::words::FILL_CHANGED, refusal.why))
             }
-            (CallAnswer::Refused { refusal, .. }, ..) => self.inner_refused(refusal),
+            (CallAnswer::Refused { refusal, .. }, ..) => {
+                if let Some((input, ..)) = capture_dispatch {
+                    self.capture_unsaved_choice(&gate, verb, input, &refusal);
+                }
+                self.inner_refused(refusal)
+            }
         }
     }
 
@@ -2435,6 +2441,10 @@ impl CoreCalls for GateCalls<'_> {
 
     fn agent_run(&self) -> Option<core_pack_api::body::AgentRun> {
         self.agent_run.clone()
+    }
+
+    fn fork_context(&self, child: core_base::fingerprint::Id) -> Result<Option<Vec<u8>>, Refusal> {
+        self.recorded_fork(child)
     }
 
     fn child_layout(&self) -> Result<Option<core_pack_api::body::ChildLayout>, Refusal> {

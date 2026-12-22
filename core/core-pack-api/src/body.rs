@@ -522,6 +522,7 @@ pub trait CoreCalls {
     calls_caller::methods!();
     calls_carry::methods!();
     calls_evidence::methods!();
+    calls_fork::methods!();
     calls_grants::methods!();
     calls_memory::methods!();
     calls_models::methods!();

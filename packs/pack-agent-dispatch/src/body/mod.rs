@@ -120,9 +120,7 @@ impl CompiledBody for AgentDispatch {
             Some(frame.args)
         };
         if verb == &verbs::SPAWN {
-            return decode_frame().is_some_and(|args| {
-                decode_exact::<crate::forms::SpawnArgs>(&args, "spawn").is_ok()
-            });
+            return decode_frame().is_some_and(|args| spawn::decode(&args).is_ok());
         }
         if verb == &verbs::WAKE {
             return decode_frame()

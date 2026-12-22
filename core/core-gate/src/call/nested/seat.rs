@@ -346,7 +346,14 @@ impl GateCalls<'_> {
         if self.pack != DISPATCH_PACK || self.header.act.verb != DISPATCH_SPAWN {
             return;
         }
-        if ![AGENTDEF_GET, AGENTDEF_MADE_FROM, AGENTDEF_SEAT_OF].contains(verb) {
+        if ![
+            AGENTDEF_GET,
+            AGENTDEF_MADE_FROM,
+            AGENTDEF_SEAT_OF,
+            run_cut::spawn::forks::RESOLVE,
+        ]
+        .contains(verb)
+        {
             return;
         }
         if !gate
@@ -385,5 +392,23 @@ impl GateCalls<'_> {
                 served,
             },
         );
+    }
+
+    /// Records that `agentdef` answered a choice of `dispatch.spawn` with "there is no such definition". It is the one
+    /// refusal a fork goes on from, and the binder takes it from here alone: the dispatcher's word for it is no proof.
+    pub(super) fn capture_unsaved_choice(
+        &self,
+        gate: &Gate,
+        verb: &Name,
+        input: Vec<u8>,
+        refusal: &Refusal,
+    ) {
+        let own = |row: &crate::verbs::VerbRow| row.owner == AGENTDEF_PACK;
+        if *verb == run_cut::spawn::forks::RESOLVE
+            && refusal.word == run_cut::spawn::forks::NO_SUCH_DEFINITION
+            && gate.verbs.get(verb).is_some_and(own)
+        {
+            run_cut::spawn::record_unsaved_choice(self.outer, input);
+        }
     }
 }

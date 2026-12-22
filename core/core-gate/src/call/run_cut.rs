@@ -15,6 +15,7 @@ use crate::kinds::{KIND_RUN_CUT, KIND_RUN_CUT_PENDING, TABLE_RUN_CUT, TABLE_RUN_
 use crate::types::{CallId, CallReq, Origin, ReadState};
 use crate::verbs::VerbRow;
 use crate::view::NarrowedView;
+use crate::view::inputs::InputsOnly;
 use crate::view::run_sight::RunSight;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -206,6 +207,9 @@ pub(crate) struct RunCutRecord {
     pub(crate) seat: Option<Pin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) spawn: Option<spawn::SpawnBinding>,
+    /// What this run, and each run above it, reads of Memory where it is input-only (`function`).
+    #[serde(default, skip_serializing_if = "InputsOnly::is_empty")]
+    pub(crate) inputs: InputsOnly,
     pub(crate) ceilings: Vec<LaunchCeiling>,
     pub(crate) opening_request: Id,
     pub(crate) opening_seq: u64,
@@ -286,6 +290,11 @@ impl ActiveCut {
         {
             return false;
         }
+        self.is_seats_own(f, seat_pin)
+    }
+
+    /// True when the act stands on the way of the seat this child was bound to, and of nobody else.
+    fn is_seats_own(&self, f: &Flight, seat_pin: &Pin) -> bool {
         let expected_chain = [
             judge::pack_holder(&self.record.pack),
             judge::pack_holder(&seat_pin.name),
@@ -295,6 +304,26 @@ impl ActiveCut {
             ProvedActor::Carried { first, chain, .. }
                 if *first == expected_chain[0] && chain.as_slice() == expected_chain
         )
+    }
+
+    /// True when this act is the seat of a fork reading what the fork was launched with: its own recorded context, or
+    /// one of the exact versions that context names. The seat builds the child's window from it, so the powers left to
+    /// the child do not decide it; its place, the live Grants and the launch ceilings are judged as for any act.
+    fn is_read_of_own_start(&self, f: &Flight) -> bool {
+        let (Some(seat_pin), Some(bound)) = (&self.record.seat, &self.record.spawn) else {
+            return false;
+        };
+        matches!(
+            &f.origin,
+            Origin::Nested {
+                fills: None,
+                carried: None,
+                ..
+            }
+        ) && f.from_outer.work_of_try == Some(WorkId(self.record.work))
+            && f.row.owner == spawn::AGENTDEF_PACK
+            && self.is_seats_own(f, seat_pin)
+            && spawn::forks::reads_own_start(bound, &f.row.entry.decl.name, &f.input)
     }
 
     /// Builds the negative [`RunSight`] filter for `NarrowedView`.
@@ -533,6 +562,11 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         .ok_or_else(run_narrowed)?;
     let mut effective_cut = args.cut;
     let mut effective_powers = args.powers;
+    let mut inputs = args
+        .spawn
+        .as_ref()
+        .map(spawn::forks::inputs_only)
+        .unwrap_or_default();
     let mut ceilings = Vec::new();
     let mut parent_id = None;
     let mut starter = args.starter;
@@ -541,6 +575,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
     if let Some(parent) = args.parent {
         effective_cut = parent.record.cut.meet(&effective_cut);
         effective_powers = meet_opt_sets(parent.record.powers.as_ref(), effective_powers);
+        inputs = inputs.meet(&parent.record.inputs);
         ceilings.extend(parent.record.ceilings.iter().cloned());
         parent_id = Some(parent.record.run_id);
         if !args.preserve_child_agent {
@@ -555,6 +590,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         }
         effective_cut = prev.cut.meet(&effective_cut);
         effective_powers = meet_opt_sets(prev.powers.as_ref(), effective_powers);
+        inputs = inputs.meet(&prev.inputs);
         ceilings.extend(prev.ceilings.iter().cloned());
         if parent_id.is_none() {
             parent_id = prev.parent;
@@ -597,6 +633,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         powers: effective_powers,
         seat: args.seat,
         spawn: args.spawn,
+        inputs,
         ceilings,
         opening_request: args.opening_request,
         opening_seq: read.snapshot.seq(),
@@ -802,10 +839,11 @@ pub(crate) fn admit_cut(
         return Ok(());
     }
     let verb = &f.row.entry.decl.name;
-    if !active.record.cut.allows_verb(verb) {
+    let own_start = active.is_read_of_own_start(f);
+    if !own_start && !active.record.cut.allows_verb(verb) {
         return Err(run_narrowed());
     }
-    if let Some(allowed_powers) = &active.record.powers {
+    if let Some(allowed_powers) = active.record.powers.as_ref().filter(|_| !own_start) {
         let required = match (&f.origin, firing) {
             (
                 Origin::Nested {
@@ -1417,7 +1455,9 @@ fn reach_covers_at(
 /// returns `view` unchanged on plain paths.
 pub(crate) fn apply_sight(view: NarrowedView, active: Option<&ActiveCut>) -> NarrowedView {
     match active {
-        Some(active) => view.with_run_sight(active.run_sight()),
+        Some(active) => view
+            .with_run_sight(active.run_sight())
+            .with_inputs_only(active.record.inputs.clone()),
         None => view,
     }
 }

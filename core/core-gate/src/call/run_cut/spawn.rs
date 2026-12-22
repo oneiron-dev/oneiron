@@ -5,6 +5,9 @@
 //! verifies pins, served row versions, actor chain, live agent standing, and installed seat route
 //! on the fresh pre-commit snapshot, and hands the verified restrictions to `run_cut::open_cut`.
 
+#[path = "forks.rs"]
+pub(crate) mod forks;
+
 use super::{ActiveCut, RunCutRecord, run_narrowed};
 use crate::judge::{self, Judged, ProvedActor};
 use crate::types::{CallId, ReadState};
@@ -88,6 +91,8 @@ pub(crate) struct ChildRecord {
     pub(crate) definition: Id,
     pub(crate) requested_version: Option<u32>,
     pub(crate) resolved_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork: Option<forks::ForkSeal>,
     pub(crate) agent: Id,
     pub(crate) seat: Name,
     pub(crate) need: Name,
@@ -210,6 +215,8 @@ pub(crate) struct SpawnBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) narrowing: Option<SpawnNarrowing>,
     pub(crate) launch_cut: RunCut,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork: Option<forks::Record>,
 }
 
 /// Verified spawn facts produced by [`bind_spawn`] and handed to `work::batch_of` / `open_cut`.
@@ -224,6 +231,7 @@ pub(crate) struct BoundSpawn {
     pub(crate) binding: SpawnBinding,
     pub(crate) sign_in_alone: bool,
     pub(crate) child_draft: Option<ChildRecord>,
+    pub(crate) inline: Option<forks::Patch>,
 }
 
 /// Authenticated inner read observation captured inside `GateCalls::inner_act`.
@@ -249,6 +257,7 @@ struct OriginalStart {
 struct FlightTrack {
     original: Option<OriginalStart>,
     reads: Vec<CapturedRead>,
+    unsaved: Vec<Vec<u8>>,
     blind_submitted: bool,
     child_draft: Option<ChildRecord>,
 }
@@ -304,6 +313,13 @@ pub(crate) fn record_inner_read(outer: CallId, read: CapturedRead) {
     });
 }
 
+/// Records the frame of a fork choice that `agentdef` answered with "there is no such definition".
+pub(crate) fn record_unsaved_choice(outer: CallId, input: Vec<u8>) {
+    with_flight_mut(outer, |t| {
+        t.unsaved.push(input);
+    });
+}
+
 /// Marks a `dispatch.seat.run` fill call as having performed a blind submission.
 pub(crate) fn mark_blind_submitted(call: CallId) {
     with_flight_mut(call, |t| {
@@ -332,6 +348,14 @@ fn decode_spawn_args(input: &[u8]) -> Option<SpawnArgs> {
         return None;
     }
     decode_exact(&frame.args)
+}
+
+fn decode_fork(input: &[u8]) -> Option<forks::Launch> {
+    let frame: ActInput = decode_exact(input)?;
+    if frame.place.is_some() {
+        return None;
+    }
+    forks::decode(&frame.args).ok().flatten()
 }
 
 pub(crate) fn child_id(asker: Id, id_or_act: Id) -> Id {
@@ -422,6 +446,12 @@ pub(crate) fn verify_no_spawn_rewrite(f: &super::super::Flight) -> Result<(), Re
     if f.input == orig.input {
         return Ok(());
     }
+    if let (Some(original), Some(now)) = (decode_fork(&orig.input), decode_fork(&f.input)) {
+        return match now.only_narrows(&original, orig.place, f.place) {
+            true => Ok(()),
+            false => Err(run_narrowed()),
+        };
+    }
     let (Some(o_args), Some(c_args)) =
         (decode_spawn_args(&orig.input), decode_spawn_args(&f.input))
     else {
@@ -482,8 +512,12 @@ pub(crate) fn check_spawn_batch(
     batch: &Batch,
     output: &[u8],
 ) -> Result<(), Refusal> {
-    let args = decode_spawn_args(&f.input).ok_or_else(run_narrowed)?;
-    let expected_child = child_id(f.actor.holder().id, args.id.unwrap_or(f.call.0));
+    let fork = forks::decode(&judged.input.args)?;
+    let id = match &fork {
+        Some(fork) => fork.id(),
+        None => decode_spawn_args(&f.input).ok_or_else(run_narrowed)?.id,
+    };
+    let expected_child = child_id(f.actor.holder().id, id.unwrap_or(f.call.0));
     let reported: Spawned = decode_exact(output).ok_or_else(run_narrowed)?;
     if reported.child != expected_child || !batch.uses.is_empty() {
         return Err(run_narrowed());
@@ -509,11 +543,18 @@ pub(crate) fn check_spawn_batch(
     if rec.child != expected_child
         || rec.asker != f.actor.holder().id
         || rec.place != judged.input.place
-        || rec.definition != args.definition
-        || rec.requested_version != args.version
-        || rec.need != args.need
-        || rec.prompt != args.prompt
-        || rec.narrowing != args.narrowing
+        || !match &fork {
+            Some(fork) => fork.matches(&rec),
+            None => {
+                let args = decode_spawn_args(&f.input).ok_or_else(run_narrowed)?;
+                rec.fork.is_none()
+                    && rec.definition == args.definition
+                    && rec.requested_version == args.version
+                    && rec.need == args.need
+                    && rec.prompt == args.prompt
+                    && rec.narrowing == args.narrowing
+            }
+        }
     {
         return Err(run_narrowed());
     }
@@ -537,10 +578,8 @@ pub(crate) fn bind_spawn(
         return Err(run_narrowed());
     }
     verify_no_spawn_rewrite(f)?;
-    let args = decode_spawn_args(&f.input).ok_or_else(run_narrowed)?;
+    let fork = forks::decode(&judged.input.args)?;
     let asker = f.actor.holder();
-    let child = child_id(asker.id, args.id.unwrap_or(f.call.0));
-    let work = core_run::pack_work_id(&DISPATCH_PACK, &DISPATCH_STEP, &child.to_stored());
     let expected_chain = expected_inner_chain(judged);
     let agentdef_pin = verify_active_pack(read, &AGENTDEF_PACK)?;
     let _dispatch_pin = verify_active_pack(read, &DISPATCH_PACK)?;
@@ -551,6 +590,21 @@ pub(crate) fn bind_spawn(
         })
     });
 
+    let proof = forks::Proof {
+        read,
+        flight: f,
+        judged,
+        parent,
+        reads: &reads,
+        chain: &expected_chain,
+        pin: &agentdef_pin,
+    };
+    let (args, inherited) = match &fork {
+        Some(start) => proof.anchor(start)?,
+        None => (decode_spawn_args(&f.input).ok_or_else(run_narrowed)?, None),
+    };
+    let child = child_id(asker.id, args.id.unwrap_or(f.call.0));
+    let work = core_run::pack_work_id(&DISPATCH_PACK, &DISPATCH_STEP, &child.to_stored());
     verify_live_read_power(read, f, &expected_chain, &AGENTDEF_GET, judged.input.place)?;
     let seen = verify_get_capture(
         read,
@@ -569,8 +623,11 @@ pub(crate) fn bind_spawn(
         &args,
         &seen,
     )?;
-    let seat_name = match &seen.fields.seat {
-        Some(name) => name.clone(),
+    if inherited.is_some() && agent.0 != asker.id {
+        return Err(run_narrowed());
+    }
+    let seat_name = match inherited.or_else(|| seen.fields.seat.clone()) {
+        Some(name) => name,
         None => {
             verify_live_read_power(
                 read,
@@ -592,13 +649,17 @@ pub(crate) fn bind_spawn(
         }
     };
     let seat_pin = verify_installed_seat(read, &seat_name)?;
-    let cut = compute_spawn_cut(
+    let mut cut = compute_spawn_cut(
         &seen,
         &args,
         judged.input.place,
         f.from_outer.launch_cut.as_ref(),
     );
-    let powers: BTreeSet<Name> = seen.fields.bound.verbs.iter().cloned().collect();
+    let mut powers: BTreeSet<Name> = seen.fields.bound.verbs.iter().cloned().collect();
+    let selection = fork
+        .as_ref()
+        .map(|start| proof.resolve(start, &seen, &mut cut, &mut powers))
+        .transpose()?;
     let binding = SpawnBinding {
         child,
         asker,
@@ -613,6 +674,7 @@ pub(crate) fn bind_spawn(
         prompt: args.prompt,
         narrowing: args.narrowing,
         launch_cut: f.from_outer.launch_cut.clone().unwrap_or_default(),
+        fork: selection,
     };
     let sign_in_alone = match &f.actor {
         ProvedActor::Person(p) => matches!(p.kind, core_people::ProofKind::SignIn),
@@ -629,6 +691,7 @@ pub(crate) fn bind_spawn(
         binding,
         sign_in_alone,
         child_draft,
+        inline: fork.and_then(forks::Launch::inline),
     })
 }
 
@@ -643,7 +706,16 @@ pub(crate) fn validate_spawn_enqueue(
     if piece.kind != DISPATCH_STEP || piece.key != bound.child.to_stored() {
         return Err(run_narrowed());
     }
-    let sw: StepWork = decode_exact(&piece.bytes).ok_or_else(run_narrowed)?;
+    let sw: StepWork = if let Some(fork) = &bound.binding.fork {
+        let (sw, seal): (StepWork, forks::ForkSeal) =
+            decode_exact(&piece.bytes).ok_or_else(run_narrowed)?;
+        if seal != fork.seal {
+            return Err(run_narrowed());
+        }
+        sw
+    } else {
+        decode_exact(&piece.bytes).ok_or_else(run_narrowed)?
+    };
     let expected_parent = parent.map(|p| p.record.run_id);
     if sw.child != bound.child
         || reported.child != sw.child
@@ -662,7 +734,8 @@ pub(crate) fn validate_spawn_enqueue(
     let Some(rec) = &bound.child_draft else {
         return Err(run_narrowed());
     };
-    if rec.child != sw.child
+    if rec.fork.as_ref() != bound.binding.fork.as_ref().map(|r| &r.seal)
+        || rec.child != sw.child
         || rec.asker != sw.asker
         || rec.parent != sw.parent
         || rec.place != bound.binding.launch_place
@@ -713,7 +786,7 @@ fn expected_inner_chain(judged: &Judged) -> Vec<Holder> {
     chain
 }
 
-pub(super) fn verify_active_pack(read: &ReadState, pack: &Name) -> Result<Pin, Refusal> {
+pub(crate) fn verify_active_pack(read: &ReadState, pack: &Name) -> Result<Pin, Refusal> {
     let pin = read
         .tables
         .pins

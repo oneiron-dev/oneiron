@@ -97,6 +97,11 @@ pub const KIND_RUN_CUT_PENDING: Name = Name::new("gate.run_cut_pending");
 pub const TABLE_RUN_LAYOUT: Name = Name::new("gate.run_layout");
 pub const KIND_RUN_LAYOUT: Name = Name::new("gate.run_layout");
 
+/// The one change a fork was launched with (`call::run_cut::spawn::forks`): written once, in the commit that opens the
+/// child, and keyed by the child run. The only stored copy of its text: the run cut and the pack's own row keep its
+/// digest. No verb and no view gives the row. It goes with the erase of the prompt, a version, the caller or the agent.
+pub const TABLE_RUN_FORK: Name = Name::new("gate.run_fork");
+
 /// The marker a settlement leaves so that `tick` resumes or drops the held act is Check-in's
 /// (`checkin.settled`). The Gate's own markers:
 /// an intent whose outcome is not recorded yet.
@@ -179,6 +184,7 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_RUN_CUT_PENDING, TABLE_RUN_CUT_PENDING, Shape::Table)
             .stays_on_one_machine("a pending launch cut stays on the machine that holds the launch ask"),
         KindDecl::new(KIND_RUN_LAYOUT, TABLE_RUN_LAYOUT, Shape::Table),
+        KindDecl::new(TABLE_RUN_FORK, TABLE_RUN_FORK, Shape::Table),
         model_numbers::declaration(model_numbers::NUMBER),
         model_numbers::declaration(model_numbers::LONG),
         model_numbers::declaration(model_numbers::SHORT),

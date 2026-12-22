@@ -15,11 +15,9 @@ use serde::{Deserialize, Serialize};
 
 // Published wire projections of `agentdef` reads (no runtime dependency on pack-agent-definitions).
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct VersionRef {
-    definition: Id,
-    version: u32,
-}
+use crate::fork_forms::{ForkSeal, SpawnInput, VersionRef};
+#[path = "forks.rs"]
+mod forks;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct GetArgs {
@@ -109,18 +107,52 @@ struct DefinitionSeen {
     fields: Definition,
 }
 
+pub(super) fn decode(bytes: &[u8]) -> Result<SpawnInput, Refusal> {
+    let what = "the arguments of dispatch.spawn";
+    match bytes.first() {
+        Some(2 | 3) => decode_exact(bytes, what),
+        _ => decode_exact(bytes, what).map(SpawnInput::Legacy),
+    }
+}
+
+fn conflict() -> Refusal {
+    Refusal::new(
+        words::SPAWN_CONFLICT,
+        "this spawn repeat key is already bound to different start terms",
+    )
+}
+
 pub(crate) fn run_spawn(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
     args_bytes: &[u8],
 ) -> Result<Answer, Refusal> {
-    let args: SpawnArgs = decode_exact(args_bytes, "the arguments of dispatch.spawn")?;
-    let asker = cx.actor.id;
-    let child = child_id(&asker, &args.id.unwrap_or(cx.act));
+    let args = match decode(args_bytes)? {
+        SpawnInput::Legacy(args) => args,
+        SpawnInput::Fork { anchor, args } => {
+            return forks::launch(cx, view, core, anchor, args, ContentHash::of(args_bytes));
+        }
+    };
     let seen = read_definition(core, args.definition, args.version)?;
     let agent = resolve_admitted_agent(core, &args, &seen)?;
     let seat = resolve_seat(core, &args, &seen, agent)?;
+    enqueue(cx, view, core, args, seen, agent, seat, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enqueue(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    args: SpawnArgs,
+    seen: DefinitionSeen,
+    agent: Id,
+    seat: Name,
+    fork: Option<ForkSeal>,
+) -> Result<Answer, Refusal> {
+    let asker = cx.actor.id;
+    let child = child_id(&asker, &args.id.unwrap_or(cx.act));
     let parent = core.agent_run().map(|run| run.id);
 
     let record = ChildRecord {
@@ -131,6 +163,7 @@ pub(crate) fn run_spawn(
         definition: args.definition,
         requested_version: args.version,
         resolved_version: seen.made.version,
+        fork,
         agent,
         seat: seat.clone(),
         need: args.need.clone(),
@@ -151,10 +184,7 @@ pub(crate) fn run_spawn(
                 ..Answer::default()
             });
         }
-        return Err(Refusal::new(
-            words::SPAWN_CONFLICT,
-            "this spawn repeat key is already bound to different start terms",
-        ));
+        return Err(conflict());
     }
 
     let draft = Draft::in_form(key.clone(), kinds::CHILD, cx.place, &record).map_err(|_| {
@@ -175,13 +205,17 @@ pub(crate) fn run_spawn(
         narrowing: args.narrowing,
         parent,
     };
+    let bytes = match record.fork {
+        Some(seal) => encode(&(work_payload, seal)),
+        None => encode(&work_payload),
+    };
     let batch = Batch::new().expect(key, Expected::Absent).put(draft);
     Ok(Answer {
         output: encode(&Spawned { child }),
         batch,
         ..Answer::default()
     }
-    .enqueuing(verbs::STEP, &child.to_stored(), encode(&work_payload)))
+    .enqueuing(verbs::STEP, &child.to_stored(), bytes))
 }
 
 fn call_read<Req: Serialize, Res: serde::de::DeserializeOwned>(

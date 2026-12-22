@@ -9,7 +9,11 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::{Answer, CoreCalls, NextMove, WorkTry};
 
 pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-    let work: StepWork = decode_exact(&tried.bytes, "the queued bytes of dispatch.step")?;
+    let what = "the queued bytes of dispatch.step";
+    let work: StepWork = decode_exact(&tried.bytes, what).or_else(|_| {
+        decode_exact::<(StepWork, crate::fork_forms::ForkSeal)>(&tried.bytes, what)
+            .map(|(work, _)| work)
+    })?;
     let (landed, seat_left) = match &tried.left {
         None => (0, None),
         Some(bytes) => {

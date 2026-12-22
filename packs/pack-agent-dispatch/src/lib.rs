@@ -5,6 +5,7 @@
 
 mod body;
 mod declaration;
+pub mod fork_forms;
 pub mod forms;
 pub(crate) mod room;
 
@@ -117,6 +118,7 @@ pub mod words {
 /// Published names of outside verbs, kinds, packs, and error words this pack calls or hears.
 pub mod outside {
     use core_pack_api::base::register::Name;
+    pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
     pub const AGENTDEF_MADE_FROM: Name = Name::new("agentdef.made_from");
     pub const AGENTDEF_SEAT_OF: Name = Name::new("agentdef.seat_of");
