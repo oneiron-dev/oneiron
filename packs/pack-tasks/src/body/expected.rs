@@ -18,17 +18,17 @@ use std::collections::BTreeSet;
 
 /// Program's immutable proof, not a request to read another pack's rows.
 #[derive(Deserialize, PartialEq)]
-struct Proof {
-    id: Id,
-    at: Moment,
-    work: String,
-    task: Id,
-    place: Place,
-    repo: String,
-    branch: String,
-    head: String,
-    holder: Id,
-    attempt: Id,
+pub(super) struct Proof {
+    pub(super) id: Id,
+    pub(super) at: Moment,
+    pub(super) work: String,
+    pub(super) task: Id,
+    pub(super) place: Place,
+    pub(super) repo: String,
+    pub(super) branch: String,
+    pub(super) head: String,
+    pub(super) holder: Id,
+    pub(super) attempt: Id,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +39,7 @@ struct PeerCut {
     seq: Option<u64>,
 }
 
-fn moved() -> Refusal {
+pub(super) fn moved() -> Refusal {
     refuse(
         words::MOVED_SINCE_READ,
         "cannot establish the same task and hand-in cut",
@@ -82,7 +82,17 @@ impl Act<'_> {
         expected: ExpectedState,
         target: Option<Id>,
     ) -> Result<Option<(Proof, u64)>, Refusal> {
-        if self.local_table().map_err(|_| moved())?.cut() != expected.tasks {
+        let cut = self.local_table().map_err(|_| moved())?.cut();
+        self.compare_with_cut(cut, expected, target)
+    }
+
+    pub(super) fn compare_with_cut(
+        &self,
+        cut: TableCut,
+        expected: ExpectedState,
+        target: Option<Id>,
+    ) -> Result<Option<(Proof, u64)>, Refusal> {
+        if cut != expected.tasks {
             return Err(moved());
         }
         let task = target

@@ -32,6 +32,7 @@ pub mod names {
     pub const NOTE_ARGS: Name = Name::new("tasks.form.note_args");
     pub const GIVE_BACK_ARGS: Name = Name::new("tasks.form.give_back_args");
     pub const PAUSE_ARGS: Name = Name::new("tasks.form.pause_args");
+    pub const PAUSE_HANDED_IN_ARGS: Name = Name::new("tasks.form.pause_handed_in_args");
     pub const REPORT_ARGS: Name = Name::new("tasks.form.report_args");
     pub const FINISH_ARGS: Name = Name::new("tasks.form.finish_args");
     pub const MOVED: Name = Name::new("tasks.form.moved");
@@ -594,6 +595,20 @@ pub struct PauseArgs {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PauseHandedInArgs {
+    pub task: Id,
+    pub attempt: Id,
+    pub reason: String,
+    pub head: String,
+    pub session: String,
+    pub session_id: String,
+    pub via: String,
+    pub hand_in_seq: u64,
+    pub expected: ExpectedState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PauseSeen {
     pub id: Id,
     pub task: Id,
@@ -606,6 +621,25 @@ pub struct PauseSeen {
     pub session_id: String,
     pub via: String,
     pub resumes: Option<Id>,
+}
+
+/// Evidence of a non-holder handed-in pause (`tasks.pause_handed_in`), binding adapter actor,
+/// original counted holder, released attempt, hand-in proof id and ordinal, and reason.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandedInPauseSeen {
+    pub id: Id,
+    pub task: Id,
+    pub by: Id,
+    pub holder: Id,
+    pub attempt: Id,
+    pub hand_in: Id,
+    pub hand_in_seq: u64,
+    pub at: Moment,
+    pub reason: String,
+    pub head: String,
+    pub session: String,
+    pub session_id: String,
+    pub via: String,
 }
 
 /// `tasks.decline`, `tasks.give_back`, `tasks.refuse`, `tasks.redo`, `tasks.fail`, `tasks.cancel`: the task and one
@@ -962,6 +996,88 @@ impl Serialize for TriesSeen {
     }
 }
 
+/// The `TriesSeen` prefix followed, only when handed-in pauses exist, by `handed_in_pauses`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct TriesWire {
+    pub task: Id,
+    pub state: TaskState,
+    pub tries: Vec<TrySeen>,
+    pub made_by: Option<Id>,
+    pub made_at: Option<Moment>,
+    #[serde(default, deserialize_with = "tail")]
+    pub results: Vec<ResultEntry>,
+    #[serde(default, deserialize_with = "tail")]
+    pub declined: Vec<DeclinedReport>,
+    #[serde(default, deserialize_with = "tail")]
+    pub dispositions: Vec<TryDispositionSeen>,
+    #[serde(default, deserialize_with = "tail")]
+    pub pauses: Vec<PauseSeen>,
+    #[serde(default, deserialize_with = "tail")]
+    pub prior_check: Option<PriorCheck>,
+    #[serde(default, deserialize_with = "tail")]
+    pub entries: Vec<Entry>,
+    #[serde(default, deserialize_with = "tail")]
+    pub next: Option<EntryCursor>,
+    #[serde(default, deserialize_with = "tail")]
+    pub handed_in_pauses: Vec<HandedInPauseSeen>,
+}
+
+impl TriesWire {
+    pub(crate) fn with_handed_in(base: TriesSeen, handed_in_pauses: Vec<HandedInPauseSeen>) -> Self {
+        Self {
+            task: base.task,
+            state: base.state,
+            tries: base.tries,
+            made_by: base.made_by,
+            made_at: base.made_at,
+            results: base.results,
+            declined: base.declined,
+            dispositions: base.dispositions,
+            pauses: base.pauses,
+            prior_check: base.prior_check,
+            entries: base.entries,
+            next: base.next,
+            handed_in_pauses,
+        }
+    }
+}
+
+// Tasks without handed-in pauses preserve exact `TriesSeen` bytes and JSON fields.
+impl Serialize for TriesWire {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let with_handed_in = !self.handed_in_pauses.is_empty();
+        let with_entries =
+            to.is_human_readable() || !self.entries.is_empty() || self.next.is_some() || with_handed_in;
+        let len = if with_handed_in {
+            13
+        } else if with_entries {
+            12
+        } else {
+            10
+        };
+        let mut form = to.serialize_struct("TriesSeen", len)?;
+        form.serialize_field("task", &self.task)?;
+        form.serialize_field("state", &self.state)?;
+        form.serialize_field("tries", &self.tries)?;
+        form.serialize_field("made_by", &self.made_by)?;
+        form.serialize_field("made_at", &self.made_at)?;
+        form.serialize_field("results", &self.results)?;
+        form.serialize_field("declined", &self.declined)?;
+        form.serialize_field("dispositions", &self.dispositions)?;
+        form.serialize_field("pauses", &self.pauses)?;
+        form.serialize_field("prior_check", &self.prior_check)?;
+        if with_entries {
+            form.serialize_field("entries", &self.entries)?;
+            form.serialize_field("next", &self.next)?;
+        }
+        if with_handed_in {
+            form.serialize_field("handed_in_pauses", &self.handed_in_pauses)?;
+        }
+        form.end()
+    }
+}
+
 /// The check recorded with a kept result (row tasks-repeat-shows-result-and-check): the result, as `results` names
 /// it; the ask or the review that stood behind it; where "done means met" was judged (the brief's revision, and who
 /// judged); and the done means of THAT revision of the brief, word for word: empty when nothing was judged or that
@@ -1291,6 +1407,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<AssignArgs>(names::ASSIGN_ARGS);
     w.form::<NoteArgs>(names::NOTE_ARGS);
     w.form::<PauseRequest>(names::PAUSE_ARGS);
+    w.form::<PauseHandedInArgs>(names::PAUSE_HANDED_IN_ARGS);
     w.form::<ReportArgs>(names::REPORT_ARGS);
     w.form::<FinishRequest>(names::FINISH_ARGS);
     w.form::<Moved>(names::MOVED);
@@ -1319,7 +1436,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Revised>(names::REVISED);
     w.form::<BriefRef>(names::BRIEF_REF);
     w.form::<BriefSeen>(names::BRIEF_SEEN);
-    w.form::<TriesSeen>(names::TRIES_SEEN);
+    w.form::<TriesWire>(names::TRIES_SEEN);
     w.form::<QuestionsArgs>(names::QUESTIONS_ARGS);
     w.form::<QuestionsSeen>(names::QUESTIONS_SEEN);
     w.form::<SectionRequest>(ports::BOARD_FORM_REQUEST);

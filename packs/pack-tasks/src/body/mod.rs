@@ -2,6 +2,7 @@
 //! judges no permission (the Gate did) and starts nothing (a deadline is an armed job).
 
 mod ask;
+mod exit;
 mod expected;
 mod moves;
 mod pauses;
@@ -235,6 +236,7 @@ impl TasksBody {
             v if v == &verbs::WAIT => act.wait(args!()),
             v if v == &verbs::GIVE_BACK => act.give_back_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::PAUSE => act.pause_request(&self.raw_args(name, cx, input)?),
+            v if v == &verbs::PAUSE_HANDED_IN => act.pause_handed_in_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::REFUSE => act.refuse_task(args!()),
             v if v == &verbs::FINISH => act.finish_request(&self.raw_args(name, cx, input)?),
             v if v == &verbs::REDO => act.redo(v, args!()),
@@ -251,7 +253,7 @@ impl TasksBody {
             v if v == &verbs::TREE => act.tree(args!()),
             v if v == &verbs::REVISE => act.revise(args!()),
             v if v == &verbs::BRIEF => act.brief(args!()),
-            v if v == &verbs::TRIES => act.table_tries(&self.raw_args(name, cx, input)?),
+            v if v == &verbs::TRIES => act.exit_tries(&self.raw_args(name, cx, input)?),
             v if v == &verbs::QUESTIONS => act.questions(args!()),
             v if v == &jobs::ASK_CUTOFF => act.cutoff(input),
             v if v == &jobs::WATCH => act.watch(input),

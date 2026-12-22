@@ -66,6 +66,21 @@ pub enum Fact {
         via: String,
     },
     Resumed { by: Id, pause: Id },
+    /// A standing handed-in try released and paused by an authorized non-holder adapter
+    /// (`tasks.pause_handed_in`), keeping adapter actor, counted holder, attempt, hand-in proof,
+    /// ordinal, and pause metadata distinct. (Appended at tag 13 after prior variants.)
+    PausedHandedIn {
+        by: Id,
+        holder: Id,
+        attempt: Id,
+        hand_in: Id,
+        hand_in_seq: u64,
+        reason: String,
+        head: String,
+        session: String,
+        session_id: String,
+        via: String,
+    },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.

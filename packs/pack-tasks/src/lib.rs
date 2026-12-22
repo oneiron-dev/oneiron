@@ -83,6 +83,9 @@ pub mod verbs {
     pub const REPORT: Name = Name::new("tasks.report");
     pub const GIVE_BACK: Name = Name::new("tasks.give_back");
     pub const PAUSE: Name = Name::new("tasks.pause");
+    /// Atomically releases one standing handed-in try and pauses admission by a non-holder adapter.
+    /// Sits in NO role preset and grants no steering, resume, or dispatch power.
+    pub const PAUSE_HANDED_IN: Name = Name::new("tasks.pause_handed_in");
     pub const REFUSE: Name = Name::new("tasks.refuse");
     pub const FINISH: Name = Name::new("tasks.finish");
     pub const REDO: Name = Name::new("tasks.redo");

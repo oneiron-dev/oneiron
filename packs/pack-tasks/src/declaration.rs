@@ -119,6 +119,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
             power: verbs::GIVE_BACK,
             ..write(verbs::PAUSE, form::PAUSE_ARGS, form::MOVED, by(verbs::STEER))
         },
+        // Explicit non-preset power for a non-holder exit adapter: releases one handed-in try and pauses admission.
+        write(verbs::PAUSE_HANDED_IN, form::PAUSE_HANDED_IN_ARGS, form::MOVED, by(verbs::STEER)),
         write(verbs::REFUSE, form::NOTE_ARGS, form::MOVED, Undo::OneWay),
         write(verbs::FINISH, form::FINISH_ARGS, form::MOVED, by(verbs::REDO)),
         write(verbs::REDO, form::NOTE_ARGS, form::MOVED, by(verbs::FINISH)),

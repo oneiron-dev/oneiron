@@ -294,7 +294,10 @@ impl Loaded {
         let pauses: BTreeSet<_> = self
             .facts
             .iter()
-            .filter_map(|seen| matches!(seen.fact, Fact::Paused { .. }).then_some(seen.id))
+            .filter_map(|seen| {
+                matches!(seen.fact, Fact::Paused { .. } | Fact::PausedHandedIn { .. })
+                    .then_some(seen.id)
+            })
             .collect();
         let assignments: BTreeSet<_> = self
             .facts
@@ -329,7 +332,9 @@ impl Loaded {
                     after: Some(attempt),
                     ..
                 }
-                | Fact::TryDisposed { attempt, .. } => tries.contains(attempt),
+                | Fact::TryDisposed { attempt, .. }
+                | Fact::Paused { attempt, .. }
+                | Fact::PausedHandedIn { attempt, .. } => tries.contains(attempt),
                 Fact::Resumed { pause, .. } => pauses.contains(pause),
                 _ => true,
             };
@@ -402,6 +407,7 @@ struct Source {
     place: Place,
     who: Id,
     when: Moment,
+    basis: Id,
     body: Vec<u8>,
 }
 
@@ -412,6 +418,7 @@ impl From<Row> for Source {
             place: row.place,
             who: row.stamp.who,
             when: row.stamp.when,
+            basis: row.stamp.basis,
             body: row.body,
         }
     }
@@ -429,6 +436,7 @@ impl TaskRows<'_> {
             place: draft.place,
             who: self.act.me(),
             when: self.act.cx.at,
+            basis: self.act.cx.act,
             body: draft.body.clone(),
         }
     }
@@ -527,14 +535,18 @@ impl Act<'_> {
             .filter(|r| r.kind == kinds::TASK)?;
         let body: EntityBody = postcard::from_bytes(&row.body).ok()?;
         let mut meta = Meta::read(&body.fields)?;
+        let mut fact_bases = BTreeMap::new();
         let facts: Vec<FactSeen> = rows
             .parts::<FactRow>(&kinds::FACT, task, |row| row.task)?
             .into_iter()
-            .map(|(id, row, body)| FactSeen {
-                id,
-                fact: body.fact,
-                written_by: row.who,
-                at: row.when,
+            .map(|(id, row, body)| {
+                fact_bases.insert(id, row.basis);
+                FactSeen {
+                    id,
+                    fact: body.fact,
+                    written_by: row.who,
+                    at: row.when,
+                }
             })
             .collect();
         let owner = facts.iter().find_map(|seen| {
@@ -560,10 +572,12 @@ impl Act<'_> {
                 )
             })
             .collect();
+        let mut report_bases = BTreeMap::new();
         let reports: Vec<(state::ReportSeen, ReportRow)> = rows
             .parts::<ReportRow>(&kinds::REPORT, task, |row| row.task)?
             .into_iter()
             .map(|(id, row, body)| {
+                report_bases.insert(id, row.basis);
                 (
                     state::ReportSeen {
                         id,
@@ -611,7 +625,7 @@ impl Act<'_> {
         // NEED[roster]: the project's lead is no value a body can read, so nobody assigns beside the owner.
         // A pause closes admission, not the historical right to have taken the task.
         // Only the fold sees that earlier eligibility; every move reads the actual gate.
-        let pauses = Pauses::read(task, &facts, &reports)?;
+        let pauses = Pauses::read(task, &facts, &fact_bases, &reports, &report_bases)?;
         let rules = FoldRules {
             lead: None,
             open_to_take: meta.open_to_take || !pauses.history.is_empty(),

@@ -236,12 +236,12 @@ impl Act<'_> {
         if task.meta.watch { Err(refuse(words::NOT_IN_THAT_STATE, format!("the task is a watcher: its own job writes its result at its due time, and {verb} is no move of it"))) } else { Ok(()) }
     }
 
-    fn in_state(&self, task: &Loaded, verb: &Name, allowed: &[TaskState]) -> Result<(), Refusal> {
+    pub(super) fn in_state(&self, task: &Loaded, verb: &Name, allowed: &[TaskState]) -> Result<(), Refusal> {
         self.not_forked(task)?;
         if allowed.contains(&task.state) { Ok(()) } else { Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word()))) }
     }
 
-    fn report(&self, task: &Loaded, attempt: Option<Id>, kind: ReportKind, text: String, on: Vec<Id>) -> Result<Draft, Refusal> {
+    pub(super) fn report(&self, task: &Loaded, attempt: Option<Id>, kind: ReportKind, text: String, on: Vec<Id>) -> Result<Draft, Refusal> {
         self.fits("the text", text.len(), ceilings::TEXT_BYTES)?;
         let row = ReportRow { task: task.id, attempt, kind, text, on, by: self.me() };
         self.draft(&kinds::REPORT, id_key(&kinds::REPORT, task.id, act_row_id(self.cx.act, b"report")), task.place, &row)
@@ -255,7 +255,7 @@ impl Act<'_> {
         Ok((own, self.draft(&kinds::RESULT, id_key(&kinds::RESULT, task, own), place, &row)?))
     }
 
-    fn moved(&self, task: Id, state: TaskState, attempt: Option<Id>, batch: Batch) -> Result<Answer, Refusal> {
+    pub(super) fn moved(&self, task: Id, state: TaskState, attempt: Option<Id>, batch: Batch) -> Result<Answer, Refusal> {
         done(&Moved { task, state, attempt }, batch)
     }
 
@@ -604,7 +604,7 @@ impl Act<'_> {
     }
 
     /// These moves apply only to ordinary tasks, never asks, watchers or other roles.
-    fn ordinary_task(&self, id: Id) -> Result<Loaded, Refusal> {
+    pub(super) fn ordinary_task(&self, id: Id) -> Result<Loaded, Refusal> {
         let task = self.load(id)?;
         self.not_forked(&task)?;
         if task.meta.role != Role::Task || task.meta.watch {
@@ -1024,19 +1024,30 @@ impl Act<'_> {
         self.report_progress(ReportArgs { task: args.task, text: String::new(), blocked_on: args.on })
     }
 
-    fn validate_pause(&self, args: &PauseArgs) -> Result<(), Refusal> {
-        self.fits("the reason", args.reason.len(), ceilings::TEXT_BYTES)?;
-        self.fits("the session", args.session.len(), ceilings::LINE_BYTES)?;
-        self.fits("the session id", args.session_id.len(), ceilings::LINE_BYTES)?;
-        for text in [&args.reason, &args.session, &args.session_id] {
+    pub(super) fn validate_pause_labels(
+        &self,
+        reason: &str,
+        head: &str,
+        session: &str,
+        session_id: &str,
+    ) -> Result<(), Refusal> {
+        self.fits("the reason", reason.len(), ceilings::TEXT_BYTES)?;
+        self.fits("the session", session.len(), ceilings::LINE_BYTES)?;
+        self.fits("the session id", session_id.len(), ceilings::LINE_BYTES)?;
+        for text in [reason, session, session_id] {
             if text.trim().is_empty() || text.chars().any(char::is_control) {
                 return Err(refuse(words::INPUT_UNREADABLE, "blank or control in a pause label"));
             }
         }
         let hex = |byte: u8| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte);
-        if !matches!(args.head.len(), 40 | 64) || !args.head.bytes().all(hex) {
+        if !matches!(head.len(), 40 | 64) || !head.bytes().all(hex) {
             return Err(refuse(words::INPUT_UNREADABLE, "expected a lowercase hex head"));
         }
+        Ok(())
+    }
+
+    fn validate_pause(&self, args: &PauseArgs) -> Result<(), Refusal> {
+        self.validate_pause_labels(&args.reason, &args.head, &args.session, &args.session_id)?;
         if args.via != "kit/pause" || args.hand_in_seq.is_some() {
             return Err(refuse(words::INPUT_UNREADABLE, "only a holder's kit pause is supported"));
         }
@@ -1044,7 +1055,7 @@ impl Act<'_> {
     }
 
     /// The holder can close the gate, not revise the entity's other fields or document.
-    fn toggle_gate(&self, task: &Loaded, open_to_take: bool) -> Result<Batch, Refusal> {
+    pub(super) fn toggle_gate(&self, task: &Loaded, open_to_take: bool) -> Result<Batch, Refusal> {
         let meta = Meta { open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (id, batch) = self.write_entity(
             meta.made_as.clone(), task.place, task.line.clone(), &meta, None, Vec::new(),
