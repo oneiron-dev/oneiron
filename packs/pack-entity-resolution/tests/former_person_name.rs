@@ -791,6 +791,315 @@ fn a_read_of_a_linked_name_puts_nobody_down_as_a_reader_of_a_private_row() {
     assert_eq!(records, [], "nobody was given Ann's page");
 }
 
+/// Defect 1: a mention settled `Apart(A)` keeps its visible settled rejection binding across
+/// dependent mentions (pronouns) on both before-tick `resolve.read` and after-tick `hear`.
+#[test]
+fn rejected_former_name_stays_settled_through_pronoun() {
+    let mut vault = vault();
+    let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+    let text = "Robin Vale called and he left";
+    let turn = turn(&mut vault, text);
+    let first = tag(
+        &mut vault,
+        &turn,
+        text,
+        &[("Robin Vale", "person", None)],
+        Moment(0),
+    );
+    vault.tick_after(1_000);
+    assert_eq!(read(&mut vault, &first[0]), known(robin));
+    assert_eq!(
+        settle(&mut vault, &first[0], Choice::Apart(robin)),
+        Binding::Candidates(vec![]),
+        "mention 0 settled Apart(robin)"
+    );
+
+    let said = [("Robin Vale", "person", None), ("he", "pronoun", Some(0))];
+    let mentions = tag(&mut vault, &turn, text, &said, Moment(1));
+    let turns = ReadArgs::Turns(vec![turn.clone()]);
+    let before: ReadOutput = vault.owner(verbs::READ, &turns, home());
+    assert_eq!(before.links.len(), 2, "before tick: {before:?}");
+    assert_eq!(before.links[0].mention, mentions[0]);
+    assert_eq!(before.links[0].binding, Binding::Candidates(vec![]));
+    assert_eq!(before.links[0].state, LinkState::Settled);
+    assert_eq!(before.links[1].mention, mentions[1]);
+    assert_eq!(
+        before.links[1].binding,
+        Binding::Candidates(vec![]),
+        "before tick, pronoun must inherit settled rejection, never Known(robin)"
+    );
+    assert_eq!(before.links[1].rung, Rung::Context);
+    assert_ne!(before.links[1].binding, Binding::Known(robin));
+
+    vault.tick_after(1_000);
+    let after: ReadOutput = vault.owner(verbs::READ, &turns, home());
+    assert_eq!(after.links.len(), 2, "after tick: {after:?}");
+    assert_eq!(after.links[0].binding, Binding::Candidates(vec![]));
+    assert_eq!(after.links[0].state, LinkState::Settled);
+    assert_eq!(
+        after.links[1].binding,
+        Binding::Candidates(vec![]),
+        "after tick, hear must persist settled rejection for pronoun, never Known(robin)"
+    );
+    assert_eq!(after.links[1].rung, Rung::Context);
+    assert_ne!(after.links[1].binding, Binding::Known(robin));
+
+    let persisted = stored_links(&mut vault);
+    assert_eq!(persisted.len(), 2, "{persisted:?}");
+    assert!(
+        persisted
+            .iter()
+            .all(|link| link.binding == Binding::Candidates(vec![])),
+        "no persisted link contradicts the settled Apart(robin): {persisted:?}"
+    );
+}
+
+/// Defect 2: `ByName` pages through all visible active entities of the kind across batch
+/// boundaries so two entities sharing an unindexed former name on opposite sides of the cut both
+/// appear as `Candidates([A, B])`, and a single match strictly past the first page is still found.
+#[test]
+fn paged_lookup_finds_all_matches_across_batch_boundary() {
+    let build = Build::default()
+        .with_pack(
+            tag_stand_in::declaration(),
+            tag_stand_in::body_naming(&[("person", PEOPLE_PERSON)]),
+        )
+        .with_pack(
+            declaration(),
+            pack_entity_resolution::ResolveBody::with_lookup_page_size(2),
+        );
+    let mut vault = vault_of(build, &[]);
+
+    let mut entries: Vec<(String, EntityId)> = (0..6)
+        .map(|n| {
+            let origin = format!("paged-person-{n}");
+            let label = format!("Neutral {n}");
+            let id = put(
+                &mut vault,
+                home(),
+                PEOPLE_PERSON,
+                &origin,
+                &label,
+                former(&[]),
+            );
+            (origin, id)
+        })
+        .collect();
+    entries.sort_by(|a, b| a.1.0.to_stored().cmp(&b.1.0.to_stored()));
+
+    // Place two matching entities on opposite sides of multiple 2-row page cuts (indices 0 and 5),
+    // and a single matching entity strictly past the first page (index 4).
+    let first = put(
+        &mut vault,
+        home(),
+        PEOPLE_PERSON,
+        &entries[0].0,
+        "Robin Marsh",
+        former(&["Robin Vale"]),
+    );
+    let only_past_cut = put(
+        &mut vault,
+        home(),
+        PEOPLE_PERSON,
+        &entries[4].0,
+        "Morgan Oak",
+        former(&["Morgan Pine"]),
+    );
+    let last = put(
+        &mut vault,
+        home(),
+        PEOPLE_PERSON,
+        &entries[5].0,
+        "Robin Reed",
+        former(&["Robin Vale"]),
+    );
+    assert_eq!(
+        (first, only_past_cut, last),
+        (entries[0].1, entries[4].1, entries[5].1)
+    );
+    assert!(
+        found_by_words(&mut vault, "Robin Vale").is_empty(),
+        "`people.person` is not word-indexed"
+    );
+    assert!(
+        found_by_words(&mut vault, "Morgan Pine").is_empty(),
+        "`people.person` is not word-indexed"
+    );
+
+    let shared = observe(&mut vault, "I met Robin Vale today", "Robin Vale");
+    let past_cut = observe(&mut vault, "I met Morgan Pine today", "Morgan Pine");
+    assert_eq!(
+        read(&mut vault, &shared),
+        candidates([first, last]),
+        "before tick: ambiguity across page boundary must not collapse to Known(first)"
+    );
+    assert_eq!(
+        read(&mut vault, &past_cut),
+        known(only_past_cut),
+        "before tick: single match strictly past page 1 must be found"
+    );
+
+    vault.tick_after(1_000);
+    assert_eq!(
+        read(&mut vault, &shared),
+        candidates([first, last]),
+        "after tick: hear sees both candidates across page cuts"
+    );
+    assert_eq!(
+        read(&mut vault, &past_cut),
+        known(only_past_cut),
+        "after tick: hear finds the entity past page 1"
+    );
+    assert!(
+        stored(&mut vault, &kinds::PROVISIONAL).is_empty(),
+        "no duplicate provisional row minted for an entity past the first page"
+    );
+}
+
+/// Defect 3: calling `resolve.read` as the Owner BEFORE any tick on an unlinked person mention
+/// must resolve the person without recording `memory.owner_access` for an unrelated private row
+/// of another kind (`diary.page`).
+#[test]
+fn before_tick_read_does_not_record_owner_access_for_unrelated_private_row() {
+    let diary = Diary::new();
+    let packs = [diary.0.clone()];
+    let build = build_with(tag_stand_in::body()).with_pack(diary.0.clone(), diary);
+    let mut vault = vault_of(build, &packs);
+    let ann = vault.let_in("ann", Some(home()));
+    let page = (
+        PAGE,
+        b"page".as_slice(),
+        "Of today",
+        Fields::new(),
+        0u8,
+        Vec::<RowKey>::new(),
+    );
+    let args = postcard::to_allocvec(&page).expect("plain data");
+    let frame = ActInput {
+        place: Some(home()),
+        args,
+        ..ActInput::default()
+    };
+    done(
+        vault.call(Some(ann.key), PUT_ENTITY, frame, home()),
+        &PUT_ENTITY,
+    );
+
+    let robin = person(&mut vault, "robin", "Robin Marsh", &["Robin Vale"]);
+    let said = observe(&mut vault, "Robin Vale called today", "Robin Vale");
+    // Before any tick: `resolve.read` looks up `"Robin Vale"` through `Filter { kinds: [PERSON] }`.
+    assert_eq!(read(&mut vault, &said), known(robin));
+    let records: Vec<OwnerAccess> = vault.rows_of(&TABLE_OWNER_ACCESS);
+    assert_eq!(
+        records,
+        [],
+        "unrelated private `diary.page` must not trigger `memory.owner_access`"
+    );
+}
+
+/// Defect 4: non-person mentions (such as `place`) match strictly by label, never `alias.<n>`, in
+/// both lookup and take-back of a confirmed provisional row.
+#[test]
+fn non_person_place_mention_matches_label_only() {
+    let mut vault = vault();
+    let p = put(&mut vault, home(), PLACE, "place-p", "Vale", former(&[]));
+    let _q = put(
+        &mut vault,
+        home(),
+        PLACE,
+        "place-q",
+        "Hill",
+        former(&["Vale"]),
+    );
+    let t = turn(&mut vault, "meet at Vale");
+    let mention = tag(
+        &mut vault,
+        &t,
+        "meet at Vale",
+        &[("Vale", "place", None)],
+        Moment(0),
+    )
+    .remove(0);
+    assert_eq!(
+        read(&mut vault, &mention),
+        known(p),
+        "before tick: place matches label `Vale` alone, not Q's alias.0"
+    );
+    vault.tick_after(1_000);
+    assert_eq!(
+        read(&mut vault, &mention),
+        known(p),
+        "after tick: place link stays Known(P) alone"
+    );
+
+    // Take-back for a non-person provisional checks label-only: confirming `"Ridge"` as place `R`
+    // (whose label is `"Crag"` and `alias.0` is `"Ridge"`) and then unsettling restores later
+    // `"Ridge"` mentions to the provisional row rather than treating `alias.0` as R's own key.
+    let r = put(
+        &mut vault,
+        home(),
+        PLACE,
+        "place-r",
+        "Crag",
+        former(&["Ridge"]),
+    );
+    let t1 = turn(&mut vault, "hike to Ridge");
+    let m1 = tag(
+        &mut vault,
+        &t1,
+        "hike to Ridge",
+        &[("Ridge", "place", None)],
+        Moment(0),
+    )
+    .remove(0);
+    assert_eq!(
+        read(&mut vault, &m1),
+        nobody(),
+        "alias.0 does not match place"
+    );
+    vault.tick_after(1_000);
+    let made = read(&mut vault, &m1).0;
+    assert!(
+        matches!(made, Binding::Provisional(_)),
+        "unmatched place mints a provisional row: {made:?}"
+    );
+    assert_eq!(
+        settle(&mut vault, &m1, Choice::Entity(r)),
+        Binding::Known(r)
+    );
+
+    let t2 = turn(&mut vault, "back from Ridge");
+    let m2 = tag(
+        &mut vault,
+        &t2,
+        "back from Ridge",
+        &[("Ridge", "place", None)],
+        Moment(0),
+    )
+    .remove(0);
+    vault.tick_after(1_000);
+    assert_eq!(
+        read(&mut vault, &m2),
+        known(r),
+        "later place mention resolves through the confirmed provisional row"
+    );
+
+    let undone: UnsettleOutput = vault.owner(
+        verbs::UNSETTLE,
+        &UnsettleArgs {
+            mention: m1.clone(),
+        },
+        home(),
+    );
+    assert!(undone.restored);
+    assert_eq!(read(&mut vault, &m1).0, made);
+    assert_eq!(
+        read(&mut vault, &m2).0,
+        made,
+        "take-back must restore non-person mention when entity only has the name in alias.0"
+    );
+}
+
 /// A name of one or two words over two letters: two of them are often one key, or one a part of the
 /// other.
 fn a_name() -> impl Strategy<Value = String> {

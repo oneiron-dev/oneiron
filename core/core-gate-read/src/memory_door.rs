@@ -1029,6 +1029,9 @@ impl MemoryCalls for ActMemory<'_> {
         narrowed::read_row(view, key)
     }
     fn read_rows(&self, view: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
+        if std::ptr::addr_eq(view, self.0 as &dyn View) {
+            return self.0.read_rows_after(table, filter, b"", None, limit);
+        }
         narrowed::read_rows(view, table, filter, limit)
     }
     fn read_rows_after(
@@ -1040,6 +1043,9 @@ impl MemoryCalls for ActMemory<'_> {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Vec<Seen> {
+        if std::ptr::addr_eq(view, self.0 as &dyn View) {
+            return self.0.read_rows_after(table, filter, prefix, after, limit);
+        }
         narrowed::read_rows_after(view, table, filter, prefix, after, limit)
     }
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {

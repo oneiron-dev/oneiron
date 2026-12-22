@@ -10,26 +10,47 @@
   `core-vault` (the vault's own place). `check_order.py` 0 faults; `lint_boundaries.py` nothing for this crate;
   `check_budget.py` ok.
 
+## What the row `resolve-person-fix-hold-defects` changed
+- VISIBLE STORED/SETTLED BINDINGS ARE INHERITED BEFORE DECIDING DEPENDENT MENTIONS (`rungs::owed`,
+  `rungs::decide_mentions_with_stored`, `lookup::decide_turn`, `lookup::hear`, `verbs::read`). `resolve.read` passes
+  each visible stored link's `served` binding and `hear` passes each existing settled link's visible `served` binding
+  into `decide_turn`. When an antecedent already has a visible stored/settled binding (such as a settled `Apart(A)`),
+  `rungs::owed` does not mark it for fresh lookup and dependent mentions inherit that exact visible binding instead of
+  re-matching the rejected entity.
+- COMPLETE PAGED SCAN ACROSS BATCH BOUNDARIES (`lookup::ByName`, `ResolveBody::with_lookup_page_size`). `ByName`
+  reads every visible active entity of a kind in pages via `core.memory().read_rows_after` (defaulting to
+  `ROWS_CEILING` per page) until exhausted, never truncating ambiguity into uniqueness or minting a duplicate
+  provisional past the first batch cut.
+- `Filter.kinds` APPLIED BEFORE `memory.owner_access` RECORDING (`core/core-gate-read/src/view.rs`,
+  `core/core-gate-read/src/memory_door.rs`). `ActMemory::read_rows` and `read_rows_after` evaluate `Filter` on the
+  underlying table rows before checking reader visibility and recording served rows, so an Owner's before-tick
+  `resolve.read` for a person kind never triggers `memory.owner_access` on unrelated private entities (such as
+  `diary.page`), while rows of the requested kind keep their full visibility and `owner_access` auditing unchanged.
+- ALIAS MATCHING SCOPED TO PERSON MENTIONS ONLY (`rungs::matches_aliases`, `rungs::matches_name`, `lookup::ByName`,
+  `lookup::keyed`, `verbs::unsettle`). `alias.<decimal ordinal>` matching applies only when the mention/provisional
+  label is `"person"` or the mapped kind is `"people.person"`; non-person kinds (such as `place`) preserve strict
+  label-only matching in lookup, `ByName` (cached per `(kind, include_aliases)`), and take-back.
+
 ## What the row `resolve-person-by-former-name` changed
-- AN ALIAS IS AN EXACT KEY (`rungs::names_of`, `rungs::is_called`). An entity goes by its label and by the values of
-  its fields `alias.<decimal ordinal>` (a former name), each compared as a label always was: case and runs of white
-  space set aside, no part of a name, no sound. Of whatever kind the label map names. The take-back of a confirm asks
-  the same question, so it leaves a link the key made by an alias. The tests are in `tests/former_person_name.rs`.
-- EVERY LOOKUP READS THE ENTITIES OF THE KIND (`lookup::keyed`), once for an act, and joins them to what the word
-  search finds; before, only when the search came back full. The index does not hold every entity: `people.person`
-  declares no words, and a row back from the archive is indexed at a later tick. One it does hold must not pass for
-  the only one of the name, or the mention is known where there are two candidates.
-- A READ LOOKS UP ONLY THE NAMES IT MUST (`rungs::owed`): those of mentions with no stored link, and of an earlier
-  mention one of them goes back to. Before, one mention that never gets a link (a date) had every name of its turn
-  looked up at each read, for answers the read then dropped.
-- THE COST, measured on the builders' machine. The core has no read by kind: `read_rows` is given the whole table of
-  entities and cuts to the kind after. A read that looks a name up took 8 to 10 ms before, and takes 26, 40 and 77 ms
-  with 250, 1,000 and 4,000 entities. And the Gate counts every row so given as served: an Owner's read that looks a
-  name up puts him down in `memory.owner_access` as a reader of every entity row that another person holds (a private
-  note), though nothing of it is answered. That is so only while a mention of the turn has no stored link, and never
-  in the entry that hears, whose act is given no such row. G11 ends both.
-- NOT PROVED BY A TEST: that the word search's own hits are kept by an alias too (the read of the kind finds all the
-  same, up to its 100,000 entities).
+- AN ALIAS IS AN EXACT KEY (`rungs::names_of`, `rungs::is_called`). A person entity goes by its label and by the values
+  of its fields `alias.<decimal ordinal>` (a former name), each compared as a label always was: case and runs of white
+  space set aside, no part of a name, no sound (scoped to person mentions in `resolve-person-fix-hold-defects`). The
+  take-back of a confirm asks the same question, so it leaves a person link the key made by an alias while checking
+  label-only for non-person kinds. The tests are in `tests/former_person_name.rs`.
+- EVERY LOOKUP READS THE ENTITIES OF THE KIND (`lookup::keyed`), once per `(kind, include_aliases)` for an act, in
+  pages via `read_rows_after`, and joins them to what the word search finds; before, only when the search came back
+  full. The index does not hold every entity: `people.person` declares no words, and a row back from the archive is
+  indexed at a later tick. One it does hold must not pass for the only one of the name, or the mention is known where
+  there are two candidates.
+- A READ LOOKS UP ONLY THE NAMES IT MUST (`rungs::owed`): those of mentions with no visible stored/settled binding,
+  never re-looking up an antecedent that already carries a visible stored/settled binding. Before, one mention that
+  never gets a link (a date) had every name of its turn looked up at each read, for answers the read then dropped.
+- THE COST AND AUDIT BEHAVIOR. The core still scans `TABLE_ENTITY` when reading by kind until G11 adds an exact-field
+  index, so lookup cost scales with the table size, while `NarrowedView::read_rows_after` now applies `Filter` before
+  recording served rows so unrelated private kinds (e.g. `diary.page`) never appear in `memory.owner_access` on a
+  before-tick `resolve.read`.
+- NOT PROVED BY A TEST: that the word search's own hits are kept by an alias too (the paged read of the kind finds
+  all visible entities of the kind).
 
 ## What the third mend run changed (the reading after the second: 1 heavy line, 5 medium)
 - ONE TAKE-BACK GOES ONE STEP BACK (`rungs::settled`). A link that already holds a person's answer is itself what
@@ -91,8 +112,8 @@
   test keeps are held): no number of links refuses an act. `resolve.input_too_large` is left for a read of more
   than 4,096 turns.
 - THE KEY'S SEARCH: the core's query takes no kind (`Query` has words, vector, tables and a limit), so the cut at
-  256 hits comes before the filter by kind. So the entities of the kind are read too (`read_rows` with
-  `Filter.kinds`, at most 100,000) and their names compared. G11 stays the need.
+  256 hits comes before the filter by kind. So the entities of the kind are read too (in pages via `read_rows_after`
+  with `Filter.kinds`, `ROWS_CEILING` per page until exhausted) and their names compared. G11 stays the need.
 - An answer of `tag.read` that does not decode refuses the act with `resolve.observation_unreadable`.
 - The candidates are sorted and deduplicated after the row's entity is added to the key's hits.
 
@@ -225,8 +246,8 @@ settled (above); the stored row is the core's to take.
     again; not built. The link's moment is not asked before the read (it would leave a send open where a row named
     the entity before the answer taken back), so every link of the person's own name the key made is still read,
     up to the ceiling.
-  - A lookup reads at most 100,000 entities of the kind: one past that number is found where the word search has it,
-    and else NOT by its name, with no refusal (the mention then makes a provisional row). G11 ends it.
+  - A lookup reads all visible active entities of the kind in pages of `ROWS_CEILING` (`read_rows_after`) until
+    exhausted; G11 ends the full-kind scan.
   - The entry that hears reads every link at the observation's place once in an act that makes a provisional row
     (for the carry of a confirm); a settle or a take-back that makes a row anew reads them once more.
   - A MENTION WHOSE LINK KEY AN ERASE TOOK HAS NO LINK ANY MORE (the erase of an entity its link named as a source

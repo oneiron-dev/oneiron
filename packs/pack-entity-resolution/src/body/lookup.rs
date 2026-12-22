@@ -39,28 +39,89 @@ pub(super) struct Mint<'a> {
     at: Moment,
 }
 
-/// The entities of a kind by the normal form of each of their names (`rungs::names_of`), read ONCE for an act (when
-/// it first looks up a name of that kind) and kept for every later mention of the act, as `made` is kept. At most
-/// `ROWS_CEILING` entities of a kind are read: one past that number is found by the word search or not at all
-/// (NOTES.md, open).
-#[derive(Default)]
-pub(super) struct ByName(RefCell<BTreeMap<String, BTreeMap<String, Vec<EntityId>>>>);
+/// The visible active entities of a kind by the normal form of each of their matched names, read
+/// ONCE per `(kind, include_aliases)` for an act and kept for every later mention of the act, as
+/// `made` is kept. Reads in pages of `page_size` (default [`ROWS_CEILING`]) via `read_rows_after`
+/// until exhausted, so ambiguity is never truncated into uniqueness across a batch boundary.
+pub(super) struct ByName {
+    page_size: usize,
+    kinds: RefCell<BTreeMap<(String, bool), BTreeMap<String, Vec<EntityId>>>>,
+}
+
+impl Default for ByName {
+    fn default() -> Self {
+        Self::with_page_size(ROWS_CEILING)
+    }
+}
 
 impl ByName {
-    fn named(&self, view: &dyn View, core: &dyn CoreCalls, kind: Name, name: &str) -> Vec<EntityId> {
-        let mut kinds = self.0.borrow_mut();
-        let names = kinds.entry(kind.as_str().to_string()).or_insert_with(|| {
+    pub(super) fn with_page_size(page_size: usize) -> Self {
+        Self {
+            page_size: page_size.max(1),
+            kinds: RefCell::new(BTreeMap::new()),
+        }
+    }
+
+    fn named(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        kind: Name,
+        include_aliases: bool,
+        name: &str,
+    ) -> Vec<EntityId> {
+        let mut kinds = self.kinds.borrow_mut();
+        let cache_key = (kind.as_str().to_string(), include_aliases);
+        let names = kinds.entry(cache_key).or_insert_with(|| {
             let mut names: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
-            for seen in core.memory().read_rows(view, &TABLE_ENTITY, &Filter { kinds: vec![kind.clone()], ..Filter::default() }, ROWS_CEILING) {
-                if let (Some(body), Some(id)) = (seen.row.read::<EntityBody>(), seen.key.key.get(..33).and_then(Id::from_stored)) {
-                    for own in rungs::names_of(&body) {
-                        names.entry(rungs::normal_form(own)).or_default().push(EntityId(id));
+            let filter = Filter {
+                kinds: vec![kind.clone()],
+                ..Filter::default()
+            };
+            let mut after: Option<Vec<u8>> = None;
+            loop {
+                let page = core.memory().read_rows_after(
+                    view,
+                    &TABLE_ENTITY,
+                    &filter,
+                    b"",
+                    after.as_deref(),
+                    self.page_size,
+                );
+                let Some(last) = page.last().map(|seen| seen.key.key.clone()) else {
+                    break;
+                };
+                let full = page.len() == self.page_size;
+                for seen in page {
+                    let body = seen.row.read::<EntityBody>();
+                    let id = seen.key.key.get(..33).and_then(Id::from_stored);
+                    if let (Some(body), Some(id)) = (body, id) {
+                        if include_aliases {
+                            for own in rungs::names_of(&body) {
+                                names
+                                    .entry(rungs::normal_form(own))
+                                    .or_default()
+                                    .push(EntityId(id));
+                            }
+                        } else {
+                            names
+                                .entry(rungs::normal_form(&body.label))
+                                .or_default()
+                                .push(EntityId(id));
+                        }
                     }
                 }
+                if !full {
+                    break;
+                }
+                after = Some(last);
             }
             names
         });
-        names.get(&rungs::normal_form(name)).cloned().unwrap_or_default()
+        names
+            .get(&rungs::normal_form(name))
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -71,7 +132,8 @@ impl ResolveBody {
         let heard = HeardChanges::read(input)?;
         let mut batch = Batch::new();
         let mut out = HearOutput::default();
-        let (mut made, mut confirmed, by_name) = (BTreeMap::new(), None, ByName::default());
+        let by_name = ByName::with_page_size(self.lookup_page_size);
+        let (mut made, mut confirmed) = (BTreeMap::new(), None);
         for change in &heard.changes {
             if !matches!(change.how, HeardHow::Written | HeardHow::Changed) {
                 continue;
@@ -81,9 +143,44 @@ impl ResolveBody {
             // Read through `tag.read` with the key told, at the observation's place; its answer names the turn.
             let Some((turn, observation, labels)) = tag_read(core, &change.key, observed.place)? else { continue };
             out.observations += 1;
+            let mentions = mentions_of(&turn, &observation);
+            // Existing stored links as this act is shown them. Any already-settled link supplies
+            // its visible served binding to `decide_turn` so dependent mentions inherit the settled
+            // answer instead of triggering a fresh lookup on its antecedent.
+            let existing: Vec<(Option<Link>, Option<Link>)> = mentions
+                .iter()
+                .map(|mention| {
+                    let stored = link_of(view, mention).map(|(_, link)| link);
+                    let narrow = cx.is_own_act_of(&crate::PACK)
+                        && !self.source_withheld(view, core, mention);
+                    let old = stored.clone().map(|link| {
+                        if narrow {
+                            rungs::served(link, |entity| shows(view, core, entity))
+                        } else {
+                            link
+                        }
+                    });
+                    (stored, old)
+                })
+                .collect();
+            let settled: Vec<Option<Binding>> = existing
+                .iter()
+                .map(|(_, old)| {
+                    old.as_ref()
+                        .filter(|link| link.state == LinkState::Settled)
+                        .map(|link| {
+                            rungs::for_reader(&link.binding, |entity| shows(view, core, entity))
+                        })
+                })
+                .collect();
             // The job acts at the vault's level. A provisional row is its observation's place's own; the key searches
             // every entity this act is shown, and `resolve.read` cuts a link to what its reader reads.
-            let mint = Mint { made: &mut made, confirmed: &mut confirmed, observation: &change.key, at: cx.at };
+            let mint = Mint {
+                made: &mut made,
+                confirmed: &mut confirmed,
+                observation: &change.key,
+                at: cx.at,
+            };
             let decisions = self.decide_turn(
                 view,
                 core,
@@ -91,21 +188,16 @@ impl ResolveBody {
                 &turn,
                 &observation,
                 &labels,
-                &[],
+                &settled,
                 &by_name,
                 Some(mint),
             );
-            for (mention, decision) in mentions_of(&turn, &observation).into_iter().zip(decisions) {
-                let Some((binding, rung, confidence)) = decision else { continue };
-                let stored = link_of(view, &mention).map(|(_, link)| link);
-                // The stored link as this act is shown its entities. One that names an entity that is GONE (an erase
-                // took it; the link did not name it as a source, need ENTRES-N3) is no answer any more: it is
-                // decided again here, or written again without the id. Only this pack's own act at the vault's
-                // level does so, and never while a source of the link stands and is withheld from it.
-                let old = stored.clone().map(|link| match cx.is_own_act_of(&crate::PACK) && !self.source_withheld(view, core, &mention) {
-                    true => rungs::served(link, |entity| shows(view, core, entity)),
-                    false => link,
-                });
+            for ((mention, (stored, old)), decision) in
+                mentions.into_iter().zip(existing).zip(decisions)
+            {
+                let Some((binding, rung, confidence)) = decision else {
+                    continue;
+                };
                 let link = Link { mention: mention.clone(), observation: change.key.clone(), binding, rung, confidence, state: LinkState::Suggested, before: None, at: cx.at };
                 // A settled link is a person's answer: a replay of the observation does not undo it. And a replay
                 // finds the row the mention itself made: the same provisional id is the same link.
@@ -144,10 +236,10 @@ impl ResolveBody {
     /// nothing names makes its provisional row, which the next mention of that name finds. Without it (a read) the
     /// mention is `Candidates([])` by the rung `Minted`: what a reader is served where nothing matched.
     ///
-    /// `linked` says of each mention whether its stored link is what the caller answers (none for the entry that
-    /// hears): its name is then not looked up, unless a mention with no link takes its link from it (`rungs::owed`).
-    /// A lookup is given every entity row, and the Gate records the Owner as a reader of each one held by another
-    /// (`memory.owner_access`): a read of a turn already linked must not do that for an answer it does not use.
+    /// `stored` carries each mention's already-known visible binding (for `resolve.read`, each
+    /// visible stored link's served binding; for `hear`, each existing settled link's visible
+    /// served binding). Mentions present in `stored` are not looked up afresh (`rungs::owed`), and
+    /// dependent mentions inherit their exact visible binding (`rungs::decide_mentions_with_stored`).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn decide_turn(
         &self,
@@ -157,7 +249,7 @@ impl ResolveBody {
         turn: &RowKey,
         observation: &Observation,
         labels: &BTreeMap<String, String>,
-        linked: &[bool],
+        stored: &[Option<Binding>],
         by_name: &ByName,
         mut mint: Option<Mint<'_>>,
     ) -> Vec<Decision> {
@@ -179,7 +271,7 @@ impl ResolveBody {
         let names: Vec<Option<Named<'_>>> = observation
             .mentions
             .iter()
-            .zip(rungs::owed(&inherit, linked))
+            .zip(rungs::owed(&inherit, stored))
             .map(|(m, owed)| {
                 let kind = labels.get(&m.label).filter(|_| owed)?;
                 let name = mention_text(&texts, m.message, m.start, m.end)?;
@@ -188,7 +280,25 @@ impl ResolveBody {
             .collect();
         let confidences: Vec<f32> = observation.mentions.iter().map(|m| m.confidence).collect();
         let possessor = author_of(view, core, turn);
-        rungs::decide_mentions(&inherit, &names, &confidences, |named| keyed(view, core, turn, named, by_name), |named| self.decide_name(view, core, place, turn, named, possessor, by_name, mint.as_mut()))
+        rungs::decide_mentions_with_stored(
+            &inherit,
+            stored,
+            &names,
+            &confidences,
+            |named| keyed(view, core, turn, named, by_name),
+            |named| {
+                self.decide_name(
+                    view,
+                    core,
+                    place,
+                    turn,
+                    named,
+                    possessor,
+                    by_name,
+                    mint.as_mut(),
+                )
+            },
+        )
     }
 
     /// The rungs for one name, in the old order (`rungs::decide`).
@@ -317,11 +427,23 @@ pub(super) fn tag_read(core: &dyn CoreCalls, key: &RowKey, place: Place) -> Resu
 /// archived rows, is not built; the word search and the read of the kind's entities, joined, stand for the key until
 /// it is, and an archived entity is not found.
 fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>, by_name: &ByName) -> Vec<EntityId> {
-    let query = Query { words: Some(named.name.to_string()), tables: vec![TABLE_ENTITY], limit: SEARCH_CEILING, ..Query::default() };
+    let include_aliases = rungs::matches_aliases(named.label, named.kind);
+    let query = Query {
+        words: Some(named.name.to_string()),
+        tables: vec![TABLE_ENTITY],
+        limit: SEARCH_CEILING,
+        ..Query::default()
+    };
     let hits = core.memory().plain_search(view, &query);
     let mut found: Vec<EntityId> = hits
         .into_iter()
-        .filter(|found| found.row.kind.as_str() == named.kind && found.row.read::<EntityBody>().is_some_and(|body| rungs::is_called(&body, named.name)))
+        .filter(|found| {
+            found.row.kind.as_str() == named.kind
+                && found
+                    .row
+                    .read::<EntityBody>()
+                    .is_some_and(|body| rungs::matches_name(&body, named.name, include_aliases))
+        })
         .filter_map(|found| Id::from_stored(found.hit.row.key.get(..33)?).map(EntityId))
         .collect();
     // The search alone may miss an entity of the name. It takes no kind, so its cut comes BEFORE the filter by kind:
@@ -330,7 +452,7 @@ fn keyed(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, named: Named<'_>,
     // later tick. One the search does find must not pass for the only one, so the entities of the kind are always
     // read too, once for the act (until need G11 gives the read by a field's exact value).
     if let Ok(kind) = Name::parse(named.kind) {
-        found.extend(by_name.named(view, core, kind, named.name));
+        found.extend(by_name.named(view, core, kind, include_aliases, named.name));
     }
     found.retain(|entity| super::entity_key(entity) != *turn);
     found.sort();

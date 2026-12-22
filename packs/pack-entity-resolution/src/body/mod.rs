@@ -29,12 +29,25 @@ pub const SEARCH_CEILING: usize = 256;
 pub struct ResolveBody {
     declaration: Declaration,
     role_words: RoleWords,
+    lookup_page_size: usize,
 }
 
 impl ResolveBody {
     pub fn new() -> ResolveBody {
-        let role_words = RoleWords::read(std::str::from_utf8(crate::declaration::ROLE_WORDS).unwrap_or(""));
-        ResolveBody { declaration: crate::declaration(), role_words }
+        Self::with_lookup_page_size(ROWS_CEILING)
+    }
+
+    /// A compiled body whose entity-by-name scan reads `page_size` entities per page (at least 1).
+    /// Production uses [`ROWS_CEILING`] via [`ResolveBody::new`]; tests use a small page size to
+    /// exercise multi-page boundaries directly.
+    pub fn with_lookup_page_size(page_size: usize) -> ResolveBody {
+        let raw = std::str::from_utf8(crate::declaration::ROLE_WORDS).unwrap_or("");
+        let role_words = RoleWords::read(raw);
+        ResolveBody {
+            declaration: crate::declaration(),
+            role_words,
+            lookup_page_size: page_size.max(1),
+        }
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {

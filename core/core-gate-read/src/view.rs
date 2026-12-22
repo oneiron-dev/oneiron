@@ -1249,6 +1249,78 @@ impl NarrowedView {
         worlds
     }
 
+    /// One page of `MemoryCalls::read_rows` / `read_rows_after`: rows of a content table selected
+    /// by `filter`, whose key starts with `prefix` and sorts after `after`, cut at `limit` (0: no
+    /// cut). `filter.selects(row)` runs BEFORE visibility and served-row recording, so a row
+    /// excluded by the filter (such as another kind in `TABLE_ENTITY`) is never handed to the
+    /// caller and never triggers `memory.owner_access`. Every matching row passes the exact same
+    /// `in_kept_bound`, `gives`, and shown checks as `View::scan_range` + `narrowed::read_rows_after`,
+    /// and is recorded as served before being returned.
+    pub(crate) fn read_rows_after(
+        &self,
+        table: &Name,
+        filter: &core_rows::memory::Filter,
+        prefix: &[u8],
+        after: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<core_rows::memory::Seen> {
+        if !content(table) {
+            return Vec::new();
+        }
+        let cut = if limit == 0 { usize::MAX } else { limit };
+        let next_key = |key: &[u8]| [key, &[0]].concat();
+        let mut cursor = after
+            .map(next_key)
+            .filter(|past| past.as_slice() > prefix)
+            .unwrap_or_else(|| prefix.to_vec());
+        let to = prefix_end(prefix);
+        let mut window = if limit == 0 { usize::MAX } else { limit };
+        let mut out: Vec<(RowKey, Row)> = Vec::new();
+        while out.len() < cut {
+            let rows = self
+                .base
+                .borrow()
+                .scan_range(table, &cursor, to.as_deref(), window);
+            let Some(last) = rows.last().map(|(k, _)| k.clone()) else {
+                break;
+            };
+            let ended = rows.len() < window || !last.starts_with(prefix);
+            for (k, row) in rows {
+                if !k.starts_with(prefix) || out.len() >= cut {
+                    break;
+                }
+                if !filter.selects(&row) || !self.in_kept_bound(table, &row) {
+                    continue;
+                }
+                let key = RowKey::new(table.clone(), k);
+                if !self.gives(&key, &row) {
+                    continue;
+                }
+                let is_shown = {
+                    let base = self.base.borrow();
+                    core_memory::marks::presence(&*base, &key)
+                        == Some(core_memory::life::PresenceState::Shown)
+                        && core_memory::shapes::level_of(&*base, &key, &row).is_some()
+                };
+                if is_shown {
+                    out.push((key, row));
+                }
+            }
+            if ended {
+                break;
+            }
+            cursor = next_key(&last);
+            window = window.saturating_mul(2);
+        }
+        let mut seen = Vec::with_capacity(out.len());
+        for (key, row) in out {
+            self.record(&key, &row);
+            let row = self.handed(&key, row);
+            seen.push(core_rows::memory::Seen { key, row });
+        }
+        seen
+    }
+
     /// The rows of `table` read from the base that this view gives, each recorded and handed as a get's is: a scan's
     /// rows and an index's (row m3-go-open-asks-read-by-person) are narrowed alike.
     fn narrowed(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
@@ -1410,6 +1482,19 @@ impl View for NarrowedView {
     fn seq(&self) -> u64 {
         self.base.borrow().seq()
     }
+}
+
+/// The smallest byte slice strictly greater than every key starting with `prefix`, or `None` when
+/// no key can sort past `prefix` (empty or all `0xff`).
+fn prefix_end(prefix: &[u8]) -> Option<Vec<u8>> {
+    let mut end = prefix.to_vec();
+    while let Some(last) = end.pop() {
+        if last < u8::MAX {
+            end.push(last + 1);
+            return Some(end);
+        }
+    }
+    None
 }
 
 /// The id a row carries in Scope's `Shown`: its table and key.
@@ -2389,5 +2474,160 @@ mod tests {
             "handed with an empty body, not as stored: {:?}",
             given.body
         );
+    }
+
+    /// `read_rows_after` applies `Filter.kinds` BEFORE visibility and served-row recording, so
+    /// unrelated held rows never appear in `served()`, while held rows of the requested kind still
+    /// obey reader visibility and remain recorded in `served()`.
+    #[test]
+    fn read_rows_after_applies_filter_before_recording_served_rows_and_paginates() {
+        let person_kind = Name::new("notes.person");
+        let diary_kind = Name::new("notes.diary");
+        let mut core = core_pack::declaration_part();
+        core.kinds.extend(core_memory::kinds());
+        let mut notes = Declaration::new(NOTES, Version::new(1, 0, 0));
+        notes.body = BodyForm::Compiled;
+        let person_decl = KindDecl::new(
+            person_kind.clone(),
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity { document: None },
+        );
+        let diary_decl = KindDecl::new(
+            diary_kind.clone(),
+            core_rows::memory::TABLE_ENTITY,
+            Shape::Entity { document: None },
+        )
+        .read_by(ReaderRule::Holders);
+        notes.kinds = vec![person_decl.clone(), diary_decl.clone()];
+        let tables = Arc::new(put_together(&core, &[notes]).expect("tables"));
+        let (store, mut write) = Store::open_in_memory();
+        write.set_kinds(&tables.kinds).expect("kinds");
+        let mut v = Vault {
+            store,
+            write,
+            tables,
+        };
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(50),
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        let ann_cx = WriteContext {
+            writer: Writer {
+                id: id("ann"),
+                class: WriterClass::Human,
+            },
+            at: Moment(50),
+        };
+        let owner_cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(50),
+        };
+
+        let diary_id = core_memory::entity_id(&diary_kind, b"ann-diary");
+        let diary_body = EntityBody::new(diary_kind.clone(), "Private");
+        let diary_batch = core_memory::put_entity(
+            &v.store.snapshot(),
+            &diary_decl,
+            &ann_cx,
+            diary_id,
+            world("home"),
+            &diary_body,
+            &[],
+        )
+        .expect("put diary");
+        v.write
+            .apply(Change::from_batch(diary_batch, &stamp))
+            .expect("apply diary");
+
+        let mut person_keys = Vec::new();
+        for origin in [b"p1".as_slice(), b"p2".as_slice(), b"p3".as_slice()] {
+            let pid = core_memory::entity_id(&person_kind, origin);
+            let body = EntityBody::new(person_kind.clone(), "Robin");
+            let batch = core_memory::put_entity(
+                &v.store.snapshot(),
+                &person_decl,
+                &owner_cx,
+                pid,
+                world("home"),
+                &body,
+                &[],
+            )
+            .expect("put person");
+            v.write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply person");
+            person_keys.push(RowKey::by_id(core_rows::memory::TABLE_ENTITY, pid.0));
+        }
+        person_keys.sort();
+        let diary_key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, diary_id.0);
+
+        // 1. Filtering to `notes.person` paginates across 1-row pages and never records `diary_key`.
+        let owner_view = view(&v, owner());
+        let person_filter = core_rows::memory::Filter {
+            kinds: vec![person_kind.clone()],
+            ..core_rows::memory::Filter::default()
+        };
+        let mut collected = Vec::new();
+        let mut after: Option<Vec<u8>> = None;
+        loop {
+            let page = owner_view.read_rows_after(
+                &core_rows::memory::TABLE_ENTITY,
+                &person_filter,
+                b"",
+                after.as_deref(),
+                1,
+            );
+            let Some(last) = page.last().map(|seen| seen.key.key.clone()) else {
+                break;
+            };
+            collected.extend(page.into_iter().map(|seen| seen.key));
+            after = Some(last);
+        }
+        assert_eq!(collected, person_keys);
+        let served: Vec<RowKey> = owner_view.served().into_iter().map(|s| s.key).collect();
+        assert!(
+            !served.contains(&diary_key),
+            "unrelated held diary must not be recorded in served(): {served:?}"
+        );
+        assert_eq!(served, person_keys);
+
+        // 2. Filtering to `notes.diary` as Owner DOES serve and record `diary_key`.
+        let owner_diary_view = view(&v, owner());
+        let diary_filter = core_rows::memory::Filter {
+            kinds: vec![diary_kind.clone()],
+            ..core_rows::memory::Filter::default()
+        };
+        let diary_rows = owner_diary_view.read_rows_after(
+            &core_rows::memory::TABLE_ENTITY,
+            &diary_filter,
+            b"",
+            None,
+            10,
+        );
+        assert_eq!(diary_rows.len(), 1);
+        assert_eq!(diary_rows[0].key, diary_key);
+        let served_diary: Vec<RowKey> = owner_diary_view
+            .served()
+            .into_iter()
+            .map(|s| s.key)
+            .collect();
+        assert!(served_diary.contains(&diary_key));
+
+        // 3. Filtering to `notes.diary` as a non-holder Member withholds `diary_key`.
+        let bob_view = view(&v, person("bob", &[world("home")], level::PRIVATE));
+        let bob_rows = bob_view.read_rows_after(
+            &core_rows::memory::TABLE_ENTITY,
+            &diary_filter,
+            b"",
+            None,
+            10,
+        );
+        assert!(bob_rows.is_empty());
+        assert!(bob_view.served().is_empty());
     }
 }

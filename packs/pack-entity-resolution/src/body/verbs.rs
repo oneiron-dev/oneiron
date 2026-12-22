@@ -59,7 +59,7 @@ impl ResolveBody {
     /// `resolve.read`: links decided again for the reader; a read writes nothing.
     pub(super) fn read(&self, cx: &ActContext, view: &dyn View, args: ReadArgs, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let reads = |entity: &EntityId| shows(view, core, entity);
-        let by_name = super::lookup::ByName::default();
+        let by_name = super::lookup::ByName::with_page_size(self.lookup_page_size);
         let links = match args {
             ReadArgs::Turns(turns) => {
                 if turns.len() > TURNS_CEILING {
@@ -70,14 +70,29 @@ impl ResolveBody {
                     // A turn whose observation the reader is not shown gives nothing.
                     let Some((turn, observation, labels)) = tag_read(core, asked, cx.place)? else { continue };
                     let mentions = mentions_of(&turn, &observation);
-                    // The stored links first: the rungs run only when a mention has no link this reader is shown.
-                    let stored: Vec<Option<Link>> = mentions.iter().map(|mention| link_of(view, mention).filter(|(row, _)| row.place.is_inside(&cx.place)).map(|(_, link)| link)).collect();
-                    let linked: Vec<bool> = stored.iter().map(Option::is_some).collect();
-                    let decided = if linked.iter().all(|linked| *linked) {
+                    // The stored links first, narrowed to what this reader may read: the rungs run
+                    // only when a mention has no link this reader is shown, and any dependent
+                    // mention inherits its antecedent's visible served binding.
+                    let served: Vec<Option<Link>> = mentions
+                        .iter()
+                        .map(|mention| {
+                            link_of(view, mention)
+                                .filter(|(row, _)| row.place.is_inside(&cx.place))
+                                .map(|(_, link)| rungs::served(link, reads))
+                        })
+                        .collect();
+                    let bindings: Vec<Option<Binding>> = served
+                        .iter()
+                        .map(|link| link.as_ref().map(|link| link.binding.clone()))
+                        .collect();
+                    let decided = if served.iter().all(Option::is_some) {
                         Vec::new()
                     } else {
                         // A provisional row is its observation's place's own: the turn's place, where the reader is shown it.
-                        let place = core.memory().read_row(view, &turn).map_or(cx.place, |row| row.place);
+                        let place = core
+                            .memory()
+                            .read_row(view, &turn)
+                            .map_or(cx.place, |row| row.place);
                         self.decide_turn(
                             view,
                             core,
@@ -85,16 +100,17 @@ impl ResolveBody {
                             &turn,
                             &observation,
                             &labels,
-                            &linked,
+                            &bindings,
                             &by_name,
                             None,
                         )
                     };
-                    for (index, (mention, stored)) in mentions.into_iter().zip(stored).enumerate() {
-                        match stored {
-                            // The stored link, as this reader may read it: an entity he is not shown is named
-                            // nowhere in it, and it is not served as settled.
-                            Some(link) => links.push(rungs::served(link, reads)),
+                    for (index, (mention, served)) in mentions.into_iter().zip(served).enumerate() {
+                        match served {
+                            // The stored link, already narrowed to what this reader may read: an
+                            // entity he is not shown is named nowhere in it, and it is not served
+                            // as settled.
+                            Some(link) => links.push(link),
                             // A link the reader is not shown (it names an entity he does not read): decided again
                             // over what he reads, in the same order of the rungs; nothing is written.
                             None => {
@@ -249,12 +265,16 @@ impl ResolveBody {
                 // or an alias) is the row's: a link to it is the key's, not this row's, and stays. Any other entity
                 // (one this pack put, or a person confirmed under a name not their own) is found through the row
                 // alone.
+                let include_aliases =
+                    rungs::matches_aliases(&provisional.label, &provisional.kind);
                 let by_its_own_name = core
                     .memory()
                     .read_row(view, &entity_key(entity))
                     .filter(|found| found.kind.as_str() == provisional.kind)
                     .and_then(|found| found.read::<EntityBody>())
-                    .is_some_and(|body| rungs::is_called(&body, &provisional.name));
+                    .is_some_and(|body| {
+                        rungs::matches_name(&body, &provisional.name, include_aliases)
+                    });
                 let back_to = Binding::Provisional(provisional.id);
                 let mut turns_read = 0;
                 for (other_row, other) in links_where(view, &cx.place, |other| other.mention != link.mention && other.binding == link.binding) {

@@ -296,9 +296,31 @@ pub fn names_of(body: &EntityBody) -> impl Iterator<Item = &str> {
     std::iter::once(body.label.as_str()).chain(aliases.map(|(_, name)| name.as_str()))
 }
 
+/// The mention label that names a person in the tagger's label map.
+pub const PERSON_LABEL: &str = "person";
+/// The people pack kind that names a person.
+pub const PEOPLE_PERSON_KIND: &str = "people.person";
+
+/// Whether a mention or provisional row matches `alias.<decimal ordinal>` in addition to its
+/// label: only for person mentions (label `"person"` or mapped kind `"people.person"`). All
+/// non-person kinds match strictly by label.
+pub fn matches_aliases(label: &str, kind: &str) -> bool {
+    label == PERSON_LABEL || kind == PEOPLE_PERSON_KIND
+}
+
 /// Whether the key finds an entity by a name: one of its own names is that name.
 pub fn is_called(body: &EntityBody, name: &str) -> bool {
     names_of(body).any(|own| same_name(own, name))
+}
+
+/// Whether the key finds an entity by a name: label and `alias.<decimal ordinal>` when
+/// `include_aliases` is true (person mentions), or strictly label-only otherwise.
+pub fn matches_name(body: &EntityBody, name: &str, include_aliases: bool) -> bool {
+    if include_aliases {
+        is_called(body, name)
+    } else {
+        same_name(&body.label, name)
+    }
 }
 
 /// One mention's decision: its binding, the rung, how sure. `None`: the mention names nothing to link.
@@ -334,29 +356,50 @@ pub fn inherited_from(antecedents: Vec<Option<u32>>, context: &[(u32, Option<Bin
     slots
 }
 
-/// The mentions whose names are to be looked up: those with no stored link (`linked`), and each earlier mention of
-/// the turn that one of them takes its link from.
-pub fn owed(inherit: &[Option<Inherit>], linked: &[bool]) -> Vec<bool> {
-    let has_no_link = |at| linked.get(at) != Some(&true);
-    let mut owed: Vec<bool> = (0..inherit.len()).map(has_no_link).collect();
-    // An antecedent is always an earlier mention, so going from the last to the first marks a whole chain of them.
+/// The mentions whose names are to be looked up: those with no visible stored/settled binding
+/// (`stored`), and each earlier mention of the turn that one of them takes its link from only
+/// when that earlier mention does not already have a visible stored/settled binding.
+pub fn owed(inherit: &[Option<Inherit>], stored: &[Option<Binding>]) -> Vec<bool> {
+    let has_stored = |at: usize| stored.get(at).and_then(Option::as_ref).is_some();
+    let mut owed: Vec<bool> = (0..inherit.len()).map(|at| !has_stored(at)).collect();
+    // An antecedent is always an earlier mention; stop at any antecedent that already has a
+    // visible stored/settled binding so dependent mentions inherit it instead of looking up
+    // afresh.
     for at in (0..inherit.len()).rev() {
-        if let (true, Some(Inherit::InTurn(from))) = (owed[at], &inherit[at]) {
+        if let (true, Some(Inherit::InTurn(from))) = (owed[at], &inherit[at])
+            && !has_stored(*from)
+        {
             owed[*from] = true;
         }
     }
     owed
 }
 
-/// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338): no link to take and no name:
-/// nothing; a name alone: the rungs (`by_name`); a link to take and no name (a pronoun): that link; both: the key's
-/// own hits when it finds any, else the link taken: a name the key misses never makes a twin of its antecedent.
-/// The mentions are decided IN ORDER: `by_name` may keep what an earlier mention of the same act made.
-pub fn decide_mentions<N: Copy>(inherit: &[Option<Inherit>], names: &[Option<N>], confidences: &[f32], keyed: impl Fn(N) -> Vec<EntityId>, mut by_name: impl FnMut(N) -> (Binding, Rung, f32)) -> Vec<Decision> {
+/// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338), inheriting
+/// any visible stored/settled binding in `stored` before deciding dependent mentions.
+pub fn decide_mentions_with_stored<N: Copy>(
+    inherit: &[Option<Inherit>],
+    stored: &[Option<Binding>],
+    names: &[Option<N>],
+    confidences: &[f32],
+    keyed: impl Fn(N) -> Vec<EntityId>,
+    mut by_name: impl FnMut(N) -> (Binding, Rung, f32),
+) -> Vec<Decision> {
     let mut decisions: Vec<Decision> = Vec::with_capacity(names.len());
     for (index, name) in names.iter().enumerate() {
+        if let Some(binding) = stored.get(index).cloned().flatten() {
+            let confidence = confidences.get(index).copied().unwrap_or(1.0);
+            decisions.push(Some((binding, Rung::Settled, confidence)));
+            continue;
+        }
         let inherited: Option<Binding> = match inherit.get(index).cloned().flatten() {
-            Some(Inherit::InTurn(at)) => decisions.get(at).cloned().flatten().map(|(binding, _, _)| binding),
+            Some(Inherit::InTurn(at)) => stored.get(at).cloned().flatten().or_else(|| {
+                decisions
+                    .get(at)
+                    .cloned()
+                    .flatten()
+                    .map(|(binding, _, _)| binding)
+            }),
             Some(Inherit::Link(binding)) => binding,
             Some(Inherit::Nobody) | None => None,
         };
@@ -367,10 +410,28 @@ pub fn decide_mentions<N: Copy>(inherit: &[Option<Inherit>], names: &[Option<N>]
             (Some(inherited), None) => Some((inherited, Rung::Context, confidence)),
             (Some(inherited), Some(name)) => {
                 let hits = keyed(*name);
-                if hits.is_empty() { Some((inherited, Rung::Context, confidence)) } else { Some((binding_of(hits), Rung::ExactKey, 1.0)) }
+                if hits.is_empty() {
+                    Some((inherited, Rung::Context, confidence))
+                } else {
+                    Some((binding_of(hits), Rung::ExactKey, 1.0))
+                }
             }
         };
         decisions.push(decision);
     }
     decisions
+}
+
+/// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338): no link to take and no name:
+/// nothing; a name alone: the rungs (`by_name`); a link to take and no name (a pronoun): that link; both: the key's
+/// own hits when it finds any, else the link taken: a name the key misses never makes a twin of its antecedent.
+/// The mentions are decided IN ORDER: `by_name` may keep what an earlier mention of the same act made.
+pub fn decide_mentions<N: Copy>(
+    inherit: &[Option<Inherit>],
+    names: &[Option<N>],
+    confidences: &[f32],
+    keyed: impl Fn(N) -> Vec<EntityId>,
+    by_name: impl FnMut(N) -> (Binding, Rung, f32),
+) -> Vec<Decision> {
+    decide_mentions_with_stored(inherit, &[], names, confidences, keyed, by_name)
 }
