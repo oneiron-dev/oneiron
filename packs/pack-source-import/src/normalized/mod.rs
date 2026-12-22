@@ -4,9 +4,10 @@
 //!
 //! The forms of the old `types.rs` and the one-text source of the old registry (`registry.rs:118-131`), with the
 //! source readers that name them through `super::`: provider conversations, JSONL, meeting and dropped transcripts, the
-//! native export layouts and the AG-UI event dump.
+//! native export layouts, the AG-UI event dump and Antigravity CLI's step log.
 
 mod ag_ui;
+mod antigravity;
 mod docs_export;
 mod exports;
 mod file_drop_transcript;
@@ -17,6 +18,7 @@ mod transcripts;
 mod tests;
 
 pub use ag_ui::{AG_UI_SOURCE_ID, AgUiDecodedEvent, AgUiEventLinks, AgUiSource};
+pub use antigravity::{ANTIGRAVITY_SOURCE_ID, AntigravitySource};
 pub use docs_export::{
     ASSET_ENTITY_TYPE, ASSET_TEXT_ENTITY_TYPE, DOCS_EXPORT_SOURCE_ID, DOCS_SEGMENT_MAX_BYTES, DocsExport, DocsExportSource,
     DocsPage, DocsSegment, docs_extraction_id, docs_semantic_segments,
