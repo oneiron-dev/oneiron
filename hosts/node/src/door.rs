@@ -1322,7 +1322,10 @@ impl Host {
             (None, None) => Vec::new(),
         };
         let place = match params.place {
-            Some(place) if !place.is_null() => serde_json::from_value::<Place>(place.clone()).map_err(|e| bad(format!("the place does not read: {}", unquoted(&e.to_string(), &place))))?,
+            Some(place) if !place.is_null() => self
+                .forms
+                .outer_place(place)
+                .map_err(|why| bad(format!("the place does not read: {why}")))?,
             _ => core_vault::log::log_place(),
         };
         let frame_place = self.place_from_input.contains(&verb).then_some(place);

@@ -13,17 +13,27 @@
 //! kind of Memory's shapes (a record, an entity, a claim, the core's or a handed pack's) is read as that shape's body.
 //! A body whose kind declares no open form, or that does not read whole as it, stays as it is; `output_raw` keeps
 //! every byte.
+//!
+//! A host may hand in the short references a model is shown for ids and places ([`Forms::with_model_ids`],
+//! [`Forms::with_model_places`]). A call may then write them where its form holds an id or a place, and
+//! [`Forms::model_output`] shows them in an answer; [`Forms::output`] and all bytes stay whole ([`model_ids`]).
 
+use core_base::Id;
 use core_base::register::Name;
 use core_pack_api::Declaration;
 use core_pack_api::forms::FormWalker;
 use core_replica::copies::OpenForms;
 use core_rows::memory::{ClaimBody, EntityBody, RecordBody};
+use core_rows::scope::Place;
 use core_rows::store::{KindDecl, Shape};
+use model_ids::ModelIds;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+mod model_ids;
 
 /// The word of a line whose arguments are not the verb's form: nothing reaches the Gate.
 pub const DOOR_FRAME: &str = "host.door_frame";
@@ -41,6 +51,10 @@ pub fn form_name(text: &str) -> Option<Name> {
 struct Typed {
     to_bytes: fn(Value) -> Result<Vec<u8>, String>,
     to_text: fn(&[u8]) -> Result<Value, String>,
+    /// Writes out the short references in a call's JSON ([`ModelIds::write_out`]).
+    write_out: fn(&ModelIds, &mut Value) -> Result<Option<model_ids::Unknown>, String>,
+    /// The JSON of the form's bytes as a model reads it ([`ModelIds::write`]).
+    to_model: fn(&[u8], &ModelIds) -> Option<Value>,
     /// The form's fields as a JSON Schema, read off its type ([`crate::shape::schema`]).
     schema: fn() -> Value,
     /// That schema, read once: a refused call and the check for fields the form does not have read it.
@@ -50,6 +64,37 @@ struct Typed {
 impl Typed {
     fn fields(&self) -> &Value {
         self.read.get_or_init(self.schema)
+    }
+
+    /// The bytes of `value`, whose short references are written out in it first.
+    fn take(&self, model: &ModelIds, value: &mut Value) -> Result<Vec<u8>, NotTaken> {
+        let unknown = (self.write_out)(model, value).map_err(|why| NotTaken {
+            why,
+            at: (String::new(), self.fields().clone()),
+            unknown: false,
+        })?;
+        (self.to_bytes)(value.clone()).map_err(|first| {
+            let (why, unknown) = said(&first, value, unknown);
+            let at = crate::wants::place(&first, &why, value, self.fields());
+            NotTaken { why, at, unknown }
+        })
+    }
+}
+
+/// Why a value is not a typed form's: the sentence, the place that failed with what the form wants there, and whether
+/// it is a short reference that nobody knows.
+struct NotTaken {
+    why: String,
+    at: (String, Value),
+    unknown: bool,
+}
+
+/// The door's sentence for serde's `sentence` about `value`, and whether it names a short reference that nobody
+/// knows: `unknown`, when the sentence is about it.
+fn said(sentence: &str, value: &Value, unknown: Option<model_ids::Unknown>) -> (String, bool) {
+    match unknown.filter(|unknown| unknown.explains(sentence)) {
+        Some(unknown) => (unknown.to_string(), true),
+        None => (unquoted(sentence, value), false),
     }
 }
 
@@ -61,27 +106,39 @@ pub struct Forms {
     verbs: BTreeMap<Name, (Name, Name)>,
     /// The open form of each kind of row this host reads, by the kind's name.
     kinds: BTreeMap<Name, OpenBody>,
+    /// The short references this host's models are shown; none unless the host hands them in.
+    model: ModelIds,
 }
 
-/// The step from a row's body to the JSON of its kind's open form.
-type OpenBody = fn(&[u8]) -> Option<Value>;
+/// The step from a row's body to the JSON of its kind's open form: whole, and as a model reads it.
+#[derive(Clone, Copy)]
+struct OpenBody {
+    whole: fn(&[u8]) -> Option<Value>,
+    to_model: fn(&[u8], &ModelIds) -> Option<Value>,
+}
+
+impl OpenBody {
+    fn of<T: Serialize + DeserializeOwned>() -> OpenBody {
+        OpenBody {
+            whole: |body| serde_json::to_value(read_whole::<T>(body)?).ok(),
+            to_model: |body, model| model.write(&read_whole::<T>(body)?).ok(),
+        }
+    }
+}
 
 /// The body read WHOLE as a `T`: the bytes are the one form of that value, never a prefix of a longer body.
-fn open_whole<T: Serialize + DeserializeOwned>(body: &[u8]) -> Option<Value> {
+fn read_whole<T: Serialize + DeserializeOwned>(body: &[u8]) -> Option<T> {
     let typed: T = postcard::from_bytes(body).ok()?;
-    if postcard::to_allocvec(&typed).ok()? != body {
-        return None;
-    }
-    serde_json::to_value(&typed).ok()
+    (postcard::to_allocvec(&typed).ok()? == body).then_some(typed)
 }
 
 /// The open form a kind declares: a kind of Memory's shapes is written as that shape's body; a plain table declares
 /// none here.
 fn open_form_of(kind: &KindDecl) -> Option<OpenBody> {
     match kind.shape {
-        Shape::Record => Some(open_whole::<RecordBody>),
-        Shape::Entity { .. } => Some(open_whole::<EntityBody>),
-        Shape::Claim => Some(open_whole::<ClaimBody>),
+        Shape::Record => Some(OpenBody::of::<RecordBody>()),
+        Shape::Entity { .. } => Some(OpenBody::of::<EntityBody>()),
+        Shape::Claim => Some(OpenBody::of::<ClaimBody>()),
         Shape::Table => None,
     }
 }
@@ -115,6 +172,13 @@ fn bytes_to_text<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<Value,
     serde_json::to_value(&typed).map_err(|e| e.to_string())
 }
 
+fn bytes_to_model<T: Serialize + DeserializeOwned>(
+    bytes: &[u8],
+    model: &ModelIds,
+) -> Option<Value> {
+    model.write(&postcard::from_bytes::<T>(bytes).ok()?).ok()
+}
+
 impl FormWalker for Forms {
     fn form<T: Serialize + DeserializeOwned + 'static>(&mut self, name: Name) {
         self.typed.insert(
@@ -122,6 +186,8 @@ impl FormWalker for Forms {
             Typed {
                 to_bytes: text_to_bytes::<T>,
                 to_text: bytes_to_text::<T>,
+                write_out: ModelIds::write_out::<T>,
+                to_model: bytes_to_model::<T>,
                 schema: crate::shape::schema::<T>,
                 read: Default::default(),
             },
@@ -212,6 +278,31 @@ impl Forms {
         forms
     }
 
+    /// These forms with the short references a model is shown for ids: `long` gives the id a reference stands for,
+    /// `short` the reference of an id. [`Forms::args`] and [`Forms::rpc_request_bytes`] then take a reference
+    /// wherever the form's type holds an [`Id`], and [`Forms::model_output`] shows it there. A whole id is taken as
+    /// before and never looked up; an id with no reference is shown whole.
+    pub fn with_model_ids(
+        mut self,
+        long: Arc<dyn Fn(&str) -> Option<Id> + Send + Sync>,
+        short: Arc<dyn Fn(Id) -> Option<String> + Send + Sync>,
+    ) -> Self {
+        self.model.ids = Some((long, short));
+        self
+    }
+
+    /// These forms with the short references a model is shown for whole places, `sp` and a number: taken and shown
+    /// where the form's type holds a [`Place`], and nowhere else. A place with no reference is shown as its object,
+    /// with the references of its ids ([`Forms::with_model_ids`]).
+    pub fn with_model_places(
+        mut self,
+        long: Arc<dyn Fn(&str) -> Option<Place> + Send + Sync>,
+        short: Arc<dyn Fn(Place) -> Option<String> + Send + Sync>,
+    ) -> Self {
+        self.model.places = Some((long, short));
+        self
+    }
+
     /// The JSON Schema of the form `form` as the door reads it from JSON text: the fields of its type, each with its
     /// type, and which are required; a form that is bytes is their hex text or a list of numbers. `None`: this host
     /// walked no such form.
@@ -227,26 +318,37 @@ impl Forms {
     /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
     /// read whole as it (the emptied body of an erase).
     pub fn open_body(&self, kind: &Name, body: &[u8]) -> Option<Value> {
-        (self.kinds.get(kind)?)(body)
+        (self.kinds.get(kind)?.whole)(body)
+    }
+
+    /// [`Forms::open_body`] as a model reads it.
+    fn open_body_for_model(&self, kind: &Name, body: &[u8]) -> Option<Value> {
+        (self.kinds.get(kind)?.to_model)(body, &self.model)
     }
 
     /// Every row inside `value` (an object of a row's fields: its kind, place, stamp and body, and its readers where
-    /// the answer writes them) with its body written in its kind's open form, where it has one.
-    fn open_rows(&self, value: &mut Value) {
+    /// the answer writes them) with its body written in its kind's open form as `open` gives it, where it has one.
+    fn open_rows(&self, value: &mut Value, open: fn(&Forms, &Name, &[u8]) -> Option<Value>) {
         match value {
-            Value::Array(items) => items.iter_mut().for_each(|item| self.open_rows(item)),
-            Value::Object(fields) => match self.opened(fields) {
+            Value::Array(items) => items.iter_mut().for_each(|item| self.open_rows(item, open)),
+            Value::Object(fields) => match self.opened(fields, open) {
                 Some(open) => {
                     fields.insert("body".into(), open);
                 }
-                None => fields.values_mut().for_each(|field| self.open_rows(field)),
+                None => fields
+                    .values_mut()
+                    .for_each(|field| self.open_rows(field, open)),
             },
             _ => {}
         }
     }
 
     /// The open form of the body of `fields` when they are a row's.
-    fn opened(&self, fields: &Map<String, Value>) -> Option<Value> {
+    fn opened(
+        &self,
+        fields: &Map<String, Value>,
+        open: fn(&Forms, &Name, &[u8]) -> Option<Value>,
+    ) -> Option<Value> {
         let parts = if fields.contains_key("readers") { 5 } else { 4 };
         if fields.len() != parts || !fields.contains_key("place") || !fields.contains_key("stamp") {
             return None;
@@ -258,7 +360,7 @@ impl Forms {
             .iter()
             .map(|n| n.as_u64().and_then(|n| u8::try_from(n).ok()))
             .collect::<Option<_>>()?;
-        self.open_body(&kind, &body)
+        open(self, &kind, &body)
     }
 
     /// The input and output form of `verb`, when this host knows the verb.
@@ -301,18 +403,15 @@ impl Forms {
             }
         };
         canonical_setting_key(verb, &mut value);
-        let taken = match (typed.to_bytes)(value.clone()) {
-            Ok(bytes) => Ok(bytes),
-            Err(first) => {
-                let said = unquoted(&first, &value);
-                let at = crate::wants::place(&first, &said, &value, typed.fields());
-                let first = refused(said, at);
-                match as_bytes_field(value.clone(), from_input) {
-                    Some(value) => (typed.to_bytes)(value).map_err(|_| first),
-                    None => Err(first),
-                }
-            }
-        };
+        let taken = typed
+            .take(&self.model, &mut value)
+            .or_else(|first| match as_bytes_field(value.clone(), from_input) {
+                Some(mut value) => typed
+                    .take(&self.model, &mut value)
+                    .map_err(|again| if again.unknown { again } else { first }),
+                None => Err(first),
+            })
+            .map_err(|not| refused(not.why, not.at));
         // A field the form does not have would be dropped unread: the call is refused by its name, with the fields
         // the form takes there.
         Some(
@@ -352,8 +451,28 @@ impl Forms {
             return Some(Value::String(core_base::hex::encode(bytes)));
         }
         let mut value = (self.typed.get(form)?.to_text)(bytes).ok()?;
-        self.open_rows(&mut value);
+        self.open_rows(&mut value, Forms::open_body);
         Some(value)
+    }
+
+    /// [`Forms::output`] as a model reads it: each id and each whole place that has a short reference
+    /// ([`Forms::with_model_ids`], [`Forms::with_model_places`]) shown as that reference, in the bodies of opened
+    /// rows too. All else, words that spell an id or a reference among it, is what [`Forms::output`] gives.
+    pub fn model_output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
+        let (_, form) = self.verbs.get(verb)?;
+        if self.model.is_empty() || self.bytes.contains(form) {
+            return self.output(verb, bytes);
+        }
+        let mut value = (self.typed.get(form)?.to_model)(bytes, &self.model)?;
+        self.open_rows(&mut value, Forms::open_body_for_model);
+        Some(value)
+    }
+
+    /// The place a call is made at, read from the JSON beside the call's arguments as a place inside a form is read:
+    /// the object, or the short reference of it or of its ids.
+    pub(crate) fn outer_place(&self, mut value: Value) -> Result<Place, String> {
+        let unknown = self.model.write_out::<Place>(&mut value)?;
+        serde_json::from_value(value.clone()).map_err(|e| said(&e.to_string(), &value, unknown).0)
     }
 
     /// Typed call bindings from the verb table and the walked forms, in ascending verb name.
@@ -393,14 +512,9 @@ impl Forms {
         let typed = self.typed.get(&binding.input)?;
         canonical_setting_key(verb, &mut args);
         let schema = typed.fields();
-        let taken = match (typed.to_bytes)(args.clone()) {
-            Ok(bytes) => Ok(bytes),
-            Err(first) => {
-                let why = unquoted(&first, &args);
-                let at = crate::wants::place(&first, &why, &args, schema);
-                Err(refused_form(verb, &binding.input, why, at))
-            }
-        };
+        let taken = typed
+            .take(&self.model, &mut args)
+            .map_err(|not| refused_form(verb, &binding.input, not.why, not.at));
         Some(stray_or_bytes(verb, &binding.input, &args, schema, taken))
     }
 
@@ -409,7 +523,7 @@ impl Forms {
     pub fn rpc_result_value(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
         let binding = self.rpc_binding(verb)?;
         let mut value = (self.typed.get(&binding.output)?.to_text)(bytes).ok()?;
-        self.open_rows(&mut value);
+        self.open_rows(&mut value, Forms::open_body);
         Some(value)
     }
 }
@@ -553,14 +667,25 @@ pub fn unquoted(sentence: &str, input: &Value) -> String {
                 Some(shown(value))
             }
         };
+        let wrote = |quoted: &str| {
+            rest.strip_prefix(quoted)
+                .is_some_and(|after| after.starts_with(", "))
+        };
         let mut fits: Vec<(&str, String)> = all
             .iter()
             .filter_map(|(path, value)| Some((path.as_str(), quoted(value)?)))
-            .filter(|(_, quoted)| {
-                rest.strip_prefix(quoted.as_str())
-                    .is_some_and(|after| after.starts_with(", "))
-            })
+            .filter(|(_, quoted)| wrote(quoted))
             .collect();
+        if fits.is_empty() && !head.starts_with("unknown") {
+            // No value is shown so: it is a map's key that the form refused, and it stands at its map.
+            fits = all
+                .iter()
+                .filter_map(|(path, value)| Some((path.as_str(), value.as_object()?)))
+                .flat_map(|(path, fields)| fields.keys().map(move |key| (path, key)))
+                .map(|(path, key)| (path, serde::de::Unexpected::Str(key).to_string()))
+                .filter(|(_, quoted)| wrote(quoted))
+                .collect();
+        }
         // The longest is the one serde wrote: a shorter one that fits too is the start of it.
         let Some(longest) = fits.iter().map(|(_, quoted)| quoted.len()).max() else {
             break;
@@ -633,6 +758,58 @@ mod tests {
             unread.is_empty(),
             "forms of core verbs the door does not read: {unread:?}"
         );
+    }
+
+    /// Row forms-round-trip-vault-ids: the place a call is made at, beside its arguments, is read as a place inside a
+    /// form is: its reference, its object with the references of its ids, or its object as ever.
+    #[test]
+    fn the_place_beside_a_call_takes_what_a_place_inside_a_form_takes() {
+        let world = Id::from_stored(&[1; 33]).expect("an id of the first rule");
+        let place = Place::whole_world(world);
+        let bound = forms()
+            .with_model_ids(
+                Arc::new(move |text| (text == "m1").then_some(world)),
+                Arc::new(|_| None),
+            )
+            .with_model_places(
+                Arc::new(move |text| (text == "sp1").then_some(place)),
+                Arc::new(|_| None),
+            );
+        let whole = serde_json::json!(place);
+        let mut of_ids = whole.clone();
+        of_ids["world"] = "m1".into();
+        for written in ["sp1".into(), of_ids.clone(), whole.clone()] {
+            assert_eq!(bound.outer_place(written), Ok(place));
+        }
+        assert_eq!(forms().outer_place(whole), Ok(place));
+        // What is refused is refused as ever, but for a reference that nobody knows.
+        let refused = |forms: &Forms, written: Value| forms.outer_place(written).unwrap_err();
+        let no_place = "invalid type: string, expected struct Place";
+        assert_eq!(refused(&bound, "sp2".into()), "unknown reference `sp2`");
+        assert_eq!(refused(&bound, "m1".into()), no_place);
+        assert_eq!(refused(&forms(), "sp1".into()), no_place);
+        of_ids["facet"] = serde_json::json!({"One": "m2"});
+        let said = "the field facet.One: unknown reference `m2`";
+        assert_eq!(refused(&bound, of_ids), said);
+    }
+
+    /// The same row: the text a form refuses as the key of a map is told by its kind alone, as any other value is.
+    #[test]
+    fn a_refused_key_of_a_map_is_not_repeated() {
+        let refused = |call: Value| {
+            let form = serde_json::from_value::<BTreeMap<String, BTreeMap<Id, u8>>>(call.clone());
+            unquoted(&form.unwrap_err().to_string(), &call)
+        };
+        let said = refused(serde_json::json!({"by": {"a private word": 1}}));
+        let expected = "the field by: invalid value: string, expected an id: ";
+        assert!(said.starts_with(expected), "{said}");
+        assert!(!said.contains("private"), "{said}");
+        // A value that is shown the same way is still the one that is named.
+        let said = unquoted(
+            "invalid type: string \"by\", expected u8",
+            &serde_json::json!({"by": {"to": "by"}}),
+        );
+        assert_eq!(said, "the field by.to: invalid type: string, expected u8");
     }
 
     /// Row hole-doc-replace: `memory.edit_document` takes the splice as it always did or the whole text replaced at a
