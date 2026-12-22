@@ -12,6 +12,8 @@
 use crate::Gate;
 use core_base::Id;
 use core_base::register::Name;
+use core_memory::KIND_CONTACT;
+use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
 use core_people::person::KIND_PERSON;
 use core_project::revision::home_room_of;
 use core_project::{KIND_PROJECT, ProjectId};
@@ -35,7 +37,8 @@ const fn layout(table: Name, ids: usize, prefix: &'static str) -> Layout {
     Layout { table, ids, prefix }
 }
 
-/// The kinds with a prefix of their own. A pack's kind is spelled out: the Gate leans on no pack.
+/// The kinds known by name, each kept in one layout and no other: those with a prefix of their own,
+/// and Memory's own in its shared tables. A pack's kind is spelled out: the Gate leans on no pack.
 const RESERVED: &[(Name, Layout)] = &[
     (Name::new("notes.note"), layout(TABLE_ENTITY, 1, "no")),
     (
@@ -53,6 +56,11 @@ const RESERVED: &[(Name, Layout)] = &[
     (TABLE_MESSAGE, layout(TABLE_MESSAGE, 3, "ms")),
     (Name::new("codemode.run"), layout(TABLE_RECORD, 1, "rn")),
     (KIND_WORK, layout(TABLE_WORK, 1, "wk")),
+    // Memory's own, cited as ordinary things. They are known here, so in another shared table they
+    // name nothing; a kind not known here is an ordinary thing of the shared table it is in.
+    (KIND_CLAIM, layout(TABLE_CLAIM, 2, "cl")),
+    (KIND_RECORD, layout(TABLE_RECORD, 1, "rc")),
+    (KIND_CONTACT, layout(TABLE_ENTITY, 1, "en")),
 ];
 
 /// Kinds that sit in Memory's shared tables and are no object of their own to cite.
@@ -102,14 +110,16 @@ impl Gate {
         Some((layout.prefix, own_id(&key.key, layout.ids)?))
     }
 
-    /// The row of `kind` at `key` ([`Gate::model_subject`]) and every part of its place, each long
-    /// id under one prefix only: what is known of an id wins over a mere reference to it.
+    /// The row of `kind` at `key` ([`Gate::model_subject`]) and the parts of its place that this
+    /// call knows, each long id under one prefix only.
     ///
     /// The row's own answer comes first, and for a project the home room its id gives. Then the
-    /// world, and the facet, the project and the relationship the place holds; an axis that is
-    /// `Whole` gives nothing. The relationship is judged last, because a room's id may stand on
-    /// that axis: it is `rl` only when nothing before it says what the id is. The place as a whole
-    /// is no id; it is the ledger's to name.
+    /// world, and the facet and the project the place holds; an axis that is `Whole` gives nothing.
+    /// The relationship axis may hold a relationship's id or a room's, and the place does not say
+    /// which. Its id is named when it is the home room of the place's project, or is named already
+    /// as something else here. Any other is left out, and is no `rl` by a guess: the room's own row
+    /// says `rm`, and an id has one prefix whichever row is read first. The place as a whole is no
+    /// id; it is the ledger's to name.
     pub fn model_subjects(kind: &Name, key: &RowKey, place: Place) -> Vec<(&'static str, Id)> {
         let on = |prefix, axis| match axis {
             Axis::One(id) => Some((prefix, id)),
@@ -127,7 +137,6 @@ impl Gate {
             on("fc", place.facet),
             project,
             home_room(project).filter(|(_, room)| place.relationship == Axis::One(*room)),
-            on("rl", place.relationship),
         ];
         let mut named: Vec<(&'static str, Id)> = Vec::new();
         for subject in in_order_of_what_is_known.into_iter().flatten() {
