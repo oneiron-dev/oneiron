@@ -2,10 +2,10 @@
 //! send each call through the Gate as the caller, even if the surface is still in use.
 
 use crate::body::model_view::IdView;
-use core_pack_api::Version;
 use core_pack_api::base::register::Name;
+use core_pack_api::{PlaceFrom, Version};
 use serde::Deserialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// The postcard fields of the Gate's `VerbListed`, in wire order. A pack depends on
@@ -25,6 +25,7 @@ pub struct CatalogVerb {
     pub opening: Option<(Name, bool)>,
     pub class: Option<Name>,
     pub spends: bool,
+    pub place: PlaceFrom,
 }
 
 /// Even when all three fields are absent, the enclosing `Some` means no local body.
@@ -66,6 +67,16 @@ impl std::error::Error for SurfaceError {}
 
 pub fn decode_list_verbs(bytes: &[u8]) -> Result<Vec<CatalogVerb>, SurfaceError> {
     crate::forms::read(bytes).ok_or(SurfaceError::InvalidCatalogue)
+}
+
+/// The verbs of the listing that read their place from their input (`PlaceFrom::Input`), granted or not: whether the
+/// caller may call one is the Gate's to say at the call. A listing that cannot be read names none.
+pub(crate) fn placed_by_input(bytes: &[u8]) -> BTreeSet<Name> {
+    let listed = decode_list_verbs(bytes).unwrap_or_default().into_iter();
+    listed
+        .filter(|verb| verb.place == PlaceFrom::Input)
+        .map(|verb| verb.name)
+        .collect()
 }
 
 pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurface, SurfaceError> {
@@ -267,6 +278,7 @@ mod tests {
             opening: None,
             class: None,
             spends: false,
+            place: PlaceFrom::Call,
         }
     }
 

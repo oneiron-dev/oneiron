@@ -1,5 +1,16 @@
 # pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
 
+- ROW codemode-fills-the-place-of-a-called-verb. A program's call of a verb that reads its place from its input
+  (`PlaceFrom::Input`, such as `talk.turn.post` and `memory.edit_document`) is handed to the Gate in a frame that names
+  the run's place (`cx.place`), as the node's door names the call's. A verb that acts at the call's place is handed
+  none, and a whole frame of the program's own (`Execute::framed`) goes on as the program wrote it: `frame_at` in
+  `src/body.rs`, with its property test. Which verbs these are is read once, before the guest starts, from the caller's
+  own `pack.list_verbs` (its field `place`). The JavaScript lane read that list already; the Python lane now reads it
+  too when a program calls an import with args, so such a run has one more inner act and receipt.
+  - TODAY'S LIMIT, PINNED: a caller whose Grant does not give `memory.read` is shown no list, so their program's call
+    of such a verb is refused `pack.input_frame` as before. Door:
+    `todays_limit_a_caller_shown_no_listing_is_refused_the_call_and_nothing_is_written` in `tests/input_place.rs`.
+
 - MEND RUN 5, A SHORT ONE BEFORE THE FIRST LANDING (a reading of run 4: two MED lines).
   - A RESUME READS THE REVIEW KEY AS AN OPENING DOES: while `codemode.outside_code.review` is on, a resume parks the
     run for review (`AwaitingReview`) and starts no guest, also a run opened with the key off; the key is read at the

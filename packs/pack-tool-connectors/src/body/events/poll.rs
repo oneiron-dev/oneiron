@@ -22,7 +22,8 @@ use core_pack_api::rows::memory::{EntityBody, Filter, Newest, Seen, TABLE_ENTITY
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Expected, RowKey, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CoreCalls, FarAnswer, InnerCall, PortCall, RequestFrame, Version,
+    ActContext, ActInput, Answer, CoreCalls, FarAnswer, InnerCall, PlaceFrom, PortCall,
+    RequestFrame, Version,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -748,6 +749,7 @@ struct VerbListedSeen {
     _opening: Option<OpeningSeen>,
     _class: Option<Name>,
     _spends: bool,
+    _place: PlaceFrom,
 }
 
 #[derive(Deserialize)]

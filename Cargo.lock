@@ -4447,6 +4447,8 @@ dependencies = [
  "oxc_transformer",
  "pack-code-history",
  "pack-git-bridge",
+ "pack-notes",
+ "pack-talk",
  "postcard",
  "proofs-host",
  "proofs-test-client",

@@ -357,6 +357,9 @@ pub struct VerbListed {
     pub opening: Option<OpeningListed>,
     pub class: Option<Name>,
     pub spends: bool,
+    /// Where the place of a call of the verb is read from, as declared: a caller of a verb that says `Input` names
+    /// the place in the input's frame, and of one that says `Call` names none there.
+    pub place: PlaceFrom,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1330,6 +1333,7 @@ pub fn verbs_here(
                 core_pack_api::Access::Read => None,
             },
             spends: row.entry.decl.money.is_some(),
+            place: row.entry.decl.place,
         })
         .collect()
 }
@@ -1400,6 +1404,7 @@ fn list_verbs(
                 core_pack_api::Access::Read => None,
             },
             spends: d.what.decl.money.is_some(),
+            place: d.what.decl.place,
         })
         .collect();
     Ok(read_answer(&verbs))
@@ -2178,6 +2183,21 @@ mod tests {
             .expect("the install verb is listed");
         assert_eq!(install.owner, core_pack::CORE);
         assert!(install.writes);
+    }
+
+    /// Of every verb the list says where its place is read from, as the verb is declared: both sorts are listed.
+    #[test]
+    fn every_listed_verb_says_where_its_place_is_read_from() {
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let verbs: Vec<VerbListed> = output(&b.call(&LIST_VERBS, ana, world(), &Nothing).unwrap());
+        for verb in &verbs {
+            let declared = b.tables.verbs.get(&verb.name).expect("in the tables");
+            assert_eq!(verb.place, declared.decl.place, "{}", verb.name);
+        }
+        for place in [PlaceFrom::Call, PlaceFrom::Input] {
+            assert!(verbs.iter().any(|v| v.place == place), "{place:?}");
+        }
     }
 }
 

@@ -5,6 +5,7 @@
 pub(crate) mod model_view;
 
 use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, check_journal};
+use crate::forms::TypeDiagnostics;
 use crate::forms::{
     self, CodeSource, ExecuteInput, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd,
     RunNamed, RunState, RunStatus,
@@ -12,21 +13,24 @@ use crate::forms::{
 use crate::reach_evidence::{GuestTier, Lane, SourceTrust, lane_for};
 use crate::typed_prepare::{self, ProgramLanguage};
 use crate::{PACK, caller_surface, checker, declaration, keys, kinds, purposes, verbs, words};
-use crate::forms::TypeDiagnostics;
-use core_pack_api::base::{Id, hex};
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::{Id, hex};
 use core_pack_api::declaration::ContentHash;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key};
+use core_pack_api::rows::memory::{
+    NewRecord, RecordBody, RecordId, Source, WriteContext, Writer, WriterClass, record_key,
+};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View};
+use core_pack_api::rows::store::{
+    Batch, BlobHash, ByteRange, CORE_PREFIXES, Draft, Expected, KindDecl, RowKey, View,
+};
 use core_pack_api::runner::{self, ImportAnswer, RunnerDrop, RunnerStart, RunnerStep};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     InnerCall, Pin, PortCall, read_input,
 };
 use model_view::IdView;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The record fields of a run (its text is the program).
 mod field {
@@ -44,7 +48,10 @@ mod field {
 /// The key of a run's call `number`: the run's record key, `/c/`, the number big-endian (a18: the run and the
 /// call's number).
 pub fn call_key(run: Id, number: u64) -> RowKey {
-    RowKey::new(kinds::CALL, [call_prefix(run), number.to_be_bytes().to_vec()].concat())
+    RowKey::new(
+        kinds::CALL,
+        [call_prefix(run), number.to_be_bytes().to_vec()].concat(),
+    )
 }
 
 fn call_prefix(run: Id) -> Vec<u8> {
@@ -53,7 +60,10 @@ fn call_prefix(run: Id) -> Vec<u8> {
 
 /// The key of a run's end.
 pub fn end_key(run: Id) -> RowKey {
-    RowKey::new(kinds::RESULT, [record_key(RecordId(run)).key, b"/end".to_vec()].concat())
+    RowKey::new(
+        kinds::RESULT,
+        [record_key(RecordId(run)).key, b"/end".to_vec()].concat(),
+    )
 }
 
 /// A run as its record holds it.
@@ -98,9 +108,9 @@ impl<'a> Attempt<'a> {
         declarations_dts: Option<String>,
     ) -> TypeDiagnostics {
         match self {
-            Self::Execute => checker::feedback(
-                cx, core, stored.language, &stored.code, declarations_dts,
-            ),
+            Self::Execute => {
+                checker::feedback(cx, core, stored.language, &stored.code, declarations_dts)
+            }
             Self::Resume(_) => TypeDiagnostics::not_checked_on_resume(),
         }
     }
@@ -115,7 +125,11 @@ struct Ran {
 
 impl Ran {
     fn stopped(state: RunState, calls: Vec<JournalEntry>) -> Self {
-        Self { state, output: Vec::new(), calls }
+        Self {
+            state,
+            output: Vec::new(),
+            calls,
+        }
     }
 }
 
@@ -132,7 +146,10 @@ impl RunState {
     }
 
     fn terminal(&self) -> bool {
-        matches!(self, Self::Finished | Self::Cancelled | Self::EndedOnHeld { .. } | Self::Expired)
+        matches!(
+            self,
+            Self::Finished | Self::Cancelled | Self::EndedOnHeld { .. } | Self::Expired
+        )
     }
 }
 
@@ -144,17 +161,39 @@ pub struct CodeModeBody {
 impl CodeModeBody {
     pub fn new() -> CodeModeBody {
         let declaration = declaration();
-        CodeModeBody { pin: declaration.pin(), declaration }
+        CodeModeBody {
+            pin: declaration.pin(),
+            declaration,
+        }
     }
 
     fn kind(&self, name: &Name) -> &KindDecl {
-        self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("the pack declares its three kinds")
+        self.declaration
+            .kinds
+            .iter()
+            .find(|kind| &kind.name == name)
+            .expect("the pack declares its three kinds")
     }
 
-    fn args_of<T: serde::de::DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
+    fn args_of<T: serde::de::DeserializeOwned>(
+        &self,
+        verb: &Name,
+        cx: &ActContext,
+        input: &[u8],
+    ) -> Result<T, Refusal> {
+        let decl = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|v| &v.name == verb)
+            .ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
-        forms::read(&frame.args).ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, format!("the arguments of {verb} do not read as its input form")))
+        forms::read(&frame.args).ok_or_else(|| {
+            Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("the arguments of {verb} do not read as its input form"),
+            )
+        })
     }
 
     /// `codemode.execute`: every program screened first; the run's record put at the call's place; while the review
@@ -175,32 +214,71 @@ impl CodeModeBody {
         let (code, lane, origin, written_from) = match &args.source {
             CodeSource::Record { record } if args.code.is_empty() => {
                 let (code, lane) = program_of_record(cx, view, core, *record)?;
-                (code, lane, format!("record {}", hex::encode(&record.to_stored())), vec![record_key(RecordId(*record))])
+                (
+                    code,
+                    lane,
+                    format!("record {}", hex::encode(&record.to_stored())),
+                    vec![record_key(RecordId(*record))],
+                )
             }
-            CodeSource::Record { .. } => return Err(Refusal::new(words::INPUT_UNREADABLE, "a program named by its record carries no handed bytes")),
+            CodeSource::Record { .. } => {
+                return Err(Refusal::new(
+                    words::INPUT_UNREADABLE,
+                    "a program named by its record carries no handed bytes",
+                ));
+            }
             CodeSource::Vault => (args.code.clone(), Lane::Review, String::new(), Vec::new()),
-            CodeSource::Outside { origin } => (args.code.clone(), Lane::Review, origin.clone(), Vec::new()),
+            CodeSource::Outside { origin } => {
+                (args.code.clone(), Lane::Review, origin.clone(), Vec::new())
+            }
         };
         if let Some(stray) = args.framed.iter().find(|name| !args.imports.contains(name)) {
-            return Err(Refusal::new(words::INPUT_UNREADABLE, format!("{stray} is marked as called with a whole frame but is not among the imports")));
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!(
+                    "{stray} is marked as called with a whole frame but is not among the imports"
+                ),
+            ));
         }
         // A program a body asked for hands its imports args only: a guest never writes the framed list of a run.
         if core.called_by_a_body() {
             args.framed.clear();
         }
         // FIX 8276: the authored program is text.
-        crate::script_program::authored_script(code.as_bytes()).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
+        crate::script_program::authored_script(code.as_bytes())
+            .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
         // Before anything is written: a script that would be refused is not kept for a review either.
         prepare(args.language, &code, &args.imports, &args.input)?;
         let seed = seed_of(cx.act);
-        let guest_input = GuestInput { input: args.input.clone(), frozen_unix_ms: cx.at.0, seed };
+        let guest_input = GuestInput {
+            input: args.input.clone(),
+            frozen_unix_ms: cx.at.0,
+            seed,
+        };
         let vault_own = lane == Lane::Free;
         let mut fields = BTreeMap::new();
-        fields.insert(field::SOURCE.to_owned(), if vault_own { "vault" } else { "outside" }.to_owned());
+        fields.insert(
+            field::SOURCE.to_owned(),
+            if vault_own { "vault" } else { "outside" }.to_owned(),
+        );
         fields.insert(field::ORIGIN.to_owned(), origin);
-        fields.insert(field::IMPORTS.to_owned(), args.imports.iter().map(Name::as_str).collect::<Vec<_>>().join(","));
+        fields.insert(
+            field::IMPORTS.to_owned(),
+            args.imports
+                .iter()
+                .map(Name::as_str)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
         if !args.framed.is_empty() {
-            fields.insert(field::FRAMED.to_owned(), args.framed.iter().map(Name::as_str).collect::<Vec<_>>().join(","));
+            fields.insert(
+                field::FRAMED.to_owned(),
+                args.framed
+                    .iter()
+                    .map(Name::as_str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
         }
         match args.language {
             ProgramLanguage::Python => {}
@@ -228,7 +306,9 @@ impl CodeModeBody {
             written_from,
             origin: cx.act.to_stored().to_vec(),
         };
-        let (RecordId(run), batch) = core.memory().put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
+        let (RecordId(run), batch) =
+            core.memory()
+                .put_record(view, self.kind(&kinds::RUN), &wcx, new)?;
         let stored = StoredRun {
             run,
             key: record_key(RecordId(run)),
@@ -261,11 +341,22 @@ impl CodeModeBody {
         attempt: Attempt<'_>,
         batch: Batch,
     ) -> Result<Answer, Refusal> {
-        let end = RunEnd { state: RunState::AwaitingReview, output: Vec::new(), kept: None };
+        let end = RunEnd {
+            state: RunState::AwaitingReview,
+            output: Vec::new(),
+            kept: None,
+        };
         let batch = self.end_rows(view, core, cx, stored, &[], &end, batch)?;
         let calls = attempt.journal().len() as u64;
         let diagnostics = attempt.diagnostics(cx, core, stored, None);
-        Ok(run_answer(stored.run, end.state, calls, end.output, diagnostics, batch))
+        Ok(run_answer(
+            stored.run,
+            end.state,
+            calls,
+            end.output,
+            diagnostics,
+            batch,
+        ))
     }
 
     /// `codemode.resume`: the stored program run again; every call the journal holds is answered from it (a read
@@ -273,7 +364,13 @@ impl CodeModeBody {
     /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]). A resume reads the review key as
     /// an opening does: while it is on, a run with no reviewer's yes stored on it is parked for review, never run,
     /// whatever the key was when the run was opened (the reading of code-mode-4).
-    fn resume(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
+    fn resume(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: RunNamed,
+    ) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
         match end_of(cx, view, args.run)?.map(|end| end.state) {
             Some(state) if state.terminal() => return Err(run_ended()),
@@ -288,7 +385,10 @@ impl CodeModeBody {
             Some(RunState::AwaitingReview) => {
                 return Err(Refusal::new(
                     words::REVIEW_NEEDED,
-                    format!("a program parked for review while {} was on, at its opening or a resume, waits on a reviewer's yes stored on this run (none can be given yet: G171); codemode.cancel ends it", keys::OUTSIDE_CODE_REVIEW),
+                    format!(
+                        "a program parked for review while {} was on, at its opening or a resume, waits on a reviewer's yes stored on this run (none can be given yet: G171); codemode.cancel ends it",
+                        keys::OUTSIDE_CODE_REVIEW
+                    ),
                 ));
             }
             _ => {}
@@ -314,8 +414,8 @@ impl CodeModeBody {
     ) -> Result<Answer, Refusal> {
         let journal = attempt.journal();
         let run = || match stage_guest(core, stored)? {
-            StagedGuest::Ready(start, declarations_dts) => {
-                let ran = self.run_guest(cx, view, core, stored, journal, start)?;
+            StagedGuest::Ready(guest, declarations_dts) => {
+                let ran = self.run_guest(cx, view, core, stored, journal, guest)?;
                 Ok::<_, Refusal>((ran, declarations_dts))
             }
             StagedGuest::Held(id) => {
@@ -324,7 +424,11 @@ impl CodeModeBody {
             }
         };
         let (ran, declarations_dts) = runner::with_run_deadline(deadline_ms(cx), run)?;
-        let Ran { state, output, calls } = ran;
+        let Ran {
+            state,
+            output,
+            calls,
+        } = ran;
         let kept = if output.len() as u64 > inline_bytes(cx) {
             Some((core.stage_blob(&output)?, output.len() as u64))
         } else {
@@ -332,25 +436,53 @@ impl CodeModeBody {
         };
         let end = RunEnd {
             state: state.clone(),
-            output: if kept.is_some() { Vec::new() } else { output.clone() },
+            output: if kept.is_some() {
+                Vec::new()
+            } else {
+                output.clone()
+            },
             kept,
         };
         let total = journal.len() as u64 + calls.len() as u64;
         let batch = self.end_rows(view, core, cx, stored, &calls, &end, batch)?;
         let state = state.visible_to(core);
         let diagnostics = attempt.diagnostics(cx, core, stored, declarations_dts);
-        Ok(run_answer(stored.run, state, total, output, diagnostics, batch))
+        Ok(run_answer(
+            stored.run,
+            state,
+            total,
+            output,
+            diagnostics,
+            batch,
+        ))
     }
 
     /// The new call rows and the end row, each written from the run's record (which `batch` may put).
     #[allow(clippy::too_many_arguments)]
-    fn end_rows(&self, view: &dyn View, core: &dyn CoreCalls, cx: &ActContext, stored: &StoredRun, calls: &[JournalEntry], end: &RunEnd, mut batch: Batch) -> Result<Batch, Refusal> {
+    fn end_rows(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        cx: &ActContext,
+        stored: &StoredRun,
+        calls: &[JournalEntry],
+        end: &RunEnd,
+        mut batch: Batch,
+    ) -> Result<Batch, Refusal> {
         let wcx = write_context(cx, core);
         let source = std::slice::from_ref(&stored.key);
         for entry in calls {
             let key = call_key(stored.run, entry.number);
-            let draft = Draft::in_form(key.clone(), kinds::CALL, cx.place, entry).map_err(unwritable)?;
-            let rows = core.memory().put_table_row_in_batch(view, self.kind(&kinds::CALL), &wcx, draft, source, &batch)?;
+            let draft =
+                Draft::in_form(key.clone(), kinds::CALL, cx.place, entry).map_err(unwritable)?;
+            let rows = core.memory().put_table_row_in_batch(
+                view,
+                self.kind(&kinds::CALL),
+                &wcx,
+                draft,
+                source,
+                &batch,
+            )?;
             // What holds: a second act that commits the same call row is refused whole, so the journal never holds
             // two answers for one number. What does NOT hold: the live nested call ran before this row (its write
             // commits in its own act), so two overlapping resumes can each make the call past the journal; only
@@ -358,9 +490,19 @@ impl CodeModeBody {
             batch = batch.and(rows).expect(key, Expected::Absent);
         }
         let key = end_key(stored.run);
-        let end_was = view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        let draft = Draft::in_form(key.clone(), kinds::RESULT, cx.place, end).map_err(unwritable)?;
-        let mut rows = core.memory().put_table_row_in_batch(view, self.kind(&kinds::RESULT), &wcx, draft, source, &batch)?;
+        let end_was = view
+            .get(&key)
+            .map_or(Expected::Absent, |row| Expected::Version(row.version()));
+        let draft =
+            Draft::in_form(key.clone(), kinds::RESULT, cx.place, end).map_err(unwritable)?;
+        let mut rows = core.memory().put_table_row_in_batch(
+            view,
+            self.kind(&kinds::RESULT),
+            &wcx,
+            draft,
+            source,
+            &batch,
+        )?;
         if let Some((hash, _)) = end.kept {
             rows = rows.use_blob(key.clone(), hash);
         }
@@ -368,7 +510,8 @@ impl CodeModeBody {
     }
 
     /// The guest started on the stored program and run to its end. Import `n` (from 0) is answered from the journal
-    /// while it holds an entry `n`; past it, by a live call under the caller's Grant, journalled.
+    /// while it holds an entry `n`; past it, by a live call under the caller's Grant, journalled. A live call of a
+    /// verb that reads its place from its input is made at the run's place, as the node's door makes it at the call's.
     fn run_guest(
         &self,
         cx: &ActContext,
@@ -376,14 +519,14 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         stored: &StoredRun,
         journal: &[JournalEntry],
-        start: RunnerStart,
+        guest: ReadyGuest,
     ) -> Result<Ran, Refusal> {
         let mut cursor = JournalCursor::new(journal).answering_failed_calls();
         let mut calls = Vec::new();
         if runner::run_expired() {
             return Ok(Ran::stopped(RunState::Expired, calls));
         }
-        let mut step = runner_step(core, runner::START, start.encode());
+        let mut step = runner_step(core, runner::START, guest.start.encode());
         let mut held = None;
         loop {
             if runner::run_expired() {
@@ -393,11 +536,19 @@ impl CodeModeBody {
                 return Ok(Ran::stopped(RunState::Expired, calls));
             }
             let waiting = step?;
-            let RunnerStep::Import { instance, ref import, ref args, .. } = waiting else {
+            let RunnerStep::Import {
+                instance,
+                ref import,
+                ref args,
+                ..
+            } = waiting
+            else {
                 return finish(waiting, held, calls);
             };
             let answer = if cursor.is_complete() {
-                let frame = frame_of(import, args, &stored.framed, core.called_by_a_body());
+                let place = guest.placed_by_input.contains(import).then_some(cx.place);
+                let by_a_body = core.called_by_a_body();
+                let frame = frame_at(place, import, args, &stored.framed, by_a_body);
                 if runner::run_expired() {
                     drop_guest(core, instance);
                     return Ok(Ran::stopped(RunState::Expired, calls));
@@ -416,79 +567,160 @@ impl CodeModeBody {
                 drop_guest(core, instance);
                 return Ok(Ran::stopped(RunState::Expired, calls));
             }
-            let resume = waiting.resume_with(answer).expect("the step waits on an import");
+            let resume = waiting
+                .resume_with(answer)
+                .expect("the step waits on an import");
             step = runner_step(core, runner::RESUME, resume.encode());
         }
     }
 
     /// A journalled answer, as the guest is handed it again.
-    fn replayed(&self, view: &dyn View, core: &dyn CoreCalls, run: Id, number: u64, answer: &CallAnswer) -> Result<ImportAnswer, Refusal> {
+    fn replayed(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        run: Id,
+        number: u64,
+        answer: &CallAnswer,
+    ) -> Result<ImportAnswer, Refusal> {
         Ok(match answer {
             CallAnswer::Held => ImportAnswer::held(),
-            CallAnswer::Inline(output) => ImportAnswer::Answered { output: output.clone() },
+            CallAnswer::Inline(output) => ImportAnswer::Answered {
+                output: output.clone(),
+            },
             CallAnswer::Kept { handle, len } => {
-                let hash = hex::decode::<32>(handle).map(BlobHash).ok_or_else(|| Refusal::new(words::PROGRAM_FAILED, "a kept answer's handle does not read"))?;
-                ImportAnswer::Answered { output: core.read_blob(view, &call_key(run, number), &hash, ByteRange { from: 0, len: *len })? }
+                let hash = hex::decode::<32>(handle).map(BlobHash).ok_or_else(|| {
+                    Refusal::new(
+                        words::PROGRAM_FAILED,
+                        "a kept answer's handle does not read",
+                    )
+                })?;
+                ImportAnswer::Answered {
+                    output: core.read_blob(
+                        view,
+                        &call_key(run, number),
+                        &hash,
+                        ByteRange { from: 0, len: *len },
+                    )?,
+                }
             }
-            CallAnswer::VerbRefused { word } | CallAnswer::GateRefused { word } | CallAnswer::Failed { word } => ImportAnswer::Refused { word: name_of(word) },
-            CallAnswer::NotAtHand { word } => ImportAnswer::DoneNotAtHand { word: name_of(word) },
+            CallAnswer::VerbRefused { word }
+            | CallAnswer::GateRefused { word }
+            | CallAnswer::Failed { word } => ImportAnswer::Refused {
+                word: name_of(word),
+            },
+            CallAnswer::NotAtHand { word } => ImportAnswer::DoneNotAtHand {
+                word: name_of(word),
+            },
             // NEEDS[CMODE-NESTED-ANSWER, CMODE-READ-OR-WRITE]: a read's answer would be asked again through the Gate
             // under the resuming caller's view, and a write's given by the Gate; today the body cannot tell the two
             // apart, so neither is asked again (a write is never done twice) and the guest is told it is not at hand.
-            CallAnswer::AnswerWithheld => ImportAnswer::DoneNotAtHand { word: runner::ANSWER_WITHHELD },
-            CallAnswer::Erased => return Err(Refusal::new(words::PROGRAM_FAILED, "a journalled answer was erased")),
+            CallAnswer::AnswerWithheld => ImportAnswer::DoneNotAtHand {
+                word: runner::ANSWER_WITHHELD,
+            },
+            CallAnswer::Erased => {
+                return Err(Refusal::new(
+                    words::PROGRAM_FAILED,
+                    "a journalled answer was erased",
+                ));
+            }
         })
     }
 
     /// `codemode.cancel`: a run that has not finished or been cancelled ends cancelled, by its starter.
-    fn cancel(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
+    fn cancel(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: RunNamed,
+    ) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
         if stored.starter != cx.actor.id {
-            return Err(Refusal::new(words::NOT_YOUR_RUN, "only the run's starter cancels it"));
+            return Err(Refusal::new(
+                words::NOT_YOUR_RUN,
+                "only the run's starter cancels it",
+            ));
         }
         if end_of(cx, view, args.run)?.is_some_and(|end| end.state.terminal()) {
             return Err(run_ended());
         }
-        let end = RunEnd { state: RunState::Cancelled, output: Vec::new(), kept: None };
+        let end = RunEnd {
+            state: RunState::Cancelled,
+            output: Vec::new(),
+            kept: None,
+        };
         let batch = self.end_rows(view, core, cx, &stored, &[], &end, Batch::new())?;
         let status = status_of(cx, view, &stored, Some(end))?;
-        Ok(Answer { output: forms::encode(&status), batch, ..Answer::default() })
+        Ok(Answer {
+            output: forms::encode(&status),
+            batch,
+            ..Answer::default()
+        })
     }
 
     /// `codemode.status`: where a run the caller is shown is (CHOICE[CMODE-7]).
-    fn status(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: RunNamed) -> Result<Answer, Refusal> {
+    fn status(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: RunNamed,
+    ) -> Result<Answer, Refusal> {
         let stored = shown_run(cx, view, core, args.run)?;
         let mut status = status_of(cx, view, &stored, end_of(cx, view, args.run)?)?;
         status.state = status.state.visible_to(core);
-        Ok(Answer { output: forms::encode(&status), ..Answer::default() })
+        Ok(Answer {
+            output: forms::encode(&status),
+            ..Answer::default()
+        })
     }
 
     /// `codemode.result.read`: a stretch of a finished run's output, through the reader's view.
-    fn result_read(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ResultRead) -> Result<Answer, Refusal> {
+    fn result_read(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: ResultRead,
+    ) -> Result<Answer, Refusal> {
         shown_run(cx, view, core, args.run)?;
-        let end = end_of(cx, view, args.run)?.filter(|end| end.state == RunState::Finished).ok_or_else(|| Refusal::new(words::NO_RESULT, "the run has not finished"))?;
+        let end = end_of(cx, view, args.run)?
+            .filter(|end| end.state == RunState::Finished)
+            .ok_or_else(|| Refusal::new(words::NO_RESULT, "the run has not finished"))?;
         let total = end.kept.map_or(end.output.len() as u64, |(_, len)| len);
         let from = args.from.min(total);
         let len = args.len.min(total - from);
         let bytes = match end.kept {
-            Some((hash, _)) if len > 0 => core.read_blob(view, &end_key(args.run), &hash, ByteRange { from, len })?,
+            Some((hash, _)) if len > 0 => {
+                core.read_blob(view, &end_key(args.run), &hash, ByteRange { from, len })?
+            }
             Some(_) => Vec::new(),
             None => end.output[from as usize..(from + len) as usize].to_vec(),
         };
-        Ok(Answer { output: forms::encode(&ResultSlice { total, bytes }), ..Answer::default() })
+        Ok(Answer {
+            output: forms::encode(&ResultSlice { total, bytes }),
+            ..Answer::default()
+        })
     }
 }
 
 /// While `codemode.outside_code.review` is on, a program not of the Owner's own hand waits on a review, at its
 /// opening and at each resume. The Owner's yes runs it (G171).
 fn review_waits(cx: &ActContext) -> bool {
-    !matches!(cx.settings.get(&keys::OUTSIDE_CODE_REVIEW), Some(Value::Bool(false)))
+    !matches!(
+        cx.settings.get(&keys::OUTSIDE_CODE_REVIEW),
+        Some(Value::Bool(false))
+    )
 }
 
 /// The key as [`review_waits`] reads it, in force at `place` (inside the act's place). A read the core refuses
 /// is read as the key's default, on: a guard that cannot read its key keeps the run unrun.
 fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
-    !matches!(core.setting_at(&keys::OUTSIDE_CODE_REVIEW, place), Ok(Value::Bool(false)))
+    !matches!(
+        core.setting_at(&keys::OUTSIDE_CODE_REVIEW, place),
+        Ok(Value::Bool(false))
+    )
 }
 
 /// Check before keeping even a parked program, and again on every start from storage.
@@ -518,25 +750,42 @@ fn prepare(
     }
 }
 
+/// A guest ready to start, and which verbs read their place from their input (`PlaceFrom::Input`).
+struct ReadyGuest {
+    start: RunnerStart,
+    placed_by_input: BTreeSet<Name>,
+}
+
 enum StagedGuest {
-    Ready(RunnerStart, Option<String>),
+    Ready(ReadyGuest, Option<String>),
     Held(Id),
 }
 
 fn stage_guest(core: &dyn CoreCalls, stored: &StoredRun) -> Result<StagedGuest, Refusal> {
     let input = &stored.guest_input.input;
     let screened = prepare(stored.language, &stored.code, &stored.imports, input)?;
+    // One listing, read as the caller: the JavaScript lane's surface is made of it, and it says of each verb the
+    // program calls with args where its place is read from. A program that calls none needs neither. A caller the
+    // Gate shows no listing gets no place filled: which verbs these are is never guessed.
+    let by_a_body = core.called_by_a_body();
+    let by_args = |import: &Name| !is_whole_frame(import, &stored.framed, by_a_body);
+    let reads_listing =
+        matches!(screened, Screened::JavaScript(_)) || stored.imports.iter().any(by_args);
+    let listing = if reads_listing {
+        match core.call_as_caller(&Name::new("pack.list_verbs"), &ActInput::default().encode()) {
+            InnerCall::Done(bytes) => Some(bytes),
+            InnerCall::Held(held) => return Ok(StagedGuest::Held(held.0)),
+            InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => None,
+        }
+    } else {
+        None
+    };
     let (program, input, declarations_dts) = match screened {
         Screened::Python(code) => (code.into_bytes(), forms::encode(&stored.guest_input), None),
         Screened::JavaScript(source) => {
-            let list =
-                core.call_as_caller(&Name::new("pack.list_verbs"), &ActInput::default().encode());
-            let surface = match list {
-                InnerCall::Done(bytes) => caller_surface::guest_surface(&bytes, stored.ids).ok(),
-                InnerCall::Held(held) => return Ok(StagedGuest::Held(held.0)),
-                InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => None,
-            };
-            let (prelude, declarations_dts) = surface
+            let (prelude, declarations_dts) = listing
+                .as_deref()
+                .and_then(|bytes| caller_surface::guest_surface(bytes, stored.ids).ok())
                 .map(|s| (s.js_globals, Some(s.declarations_dts)))
                 .unwrap_or_default();
             // The program can shadow both the caller's namespaces and the fence's input.
@@ -551,8 +800,21 @@ fn stage_guest(core: &dyn CoreCalls, stored: &StoredRun) -> Result<StagedGuest, 
         }
     };
     let guest = ContentHash(core.stage_blob(&program)?.0);
-    let start = RunnerStart::new(guest, input, stored.language.fence(), stored.imports.clone());
-    Ok(StagedGuest::Ready(start, declarations_dts))
+    let start = RunnerStart::new(
+        guest,
+        input,
+        stored.language.fence(),
+        stored.imports.clone(),
+    );
+    let placed_by_input = listing
+        .as_deref()
+        .map(caller_surface::placed_by_input)
+        .unwrap_or_default();
+    let ready = ReadyGuest {
+        start,
+        placed_by_input,
+    };
+    Ok(StagedGuest::Ready(ready, declarations_dts))
 }
 
 const GUEST_SCRIPT: &str = "program.py";
@@ -562,10 +824,16 @@ const GUEST_SCRIPT: &str = "program.py";
 /// another interpreter, eval, exec, a dynamic flow, and a call the closed profile does not resolve are refused. The
 /// calls it may resolve are the run's imports.
 fn screen(code: &str, imports: &[Name]) -> Result<Screened, Refusal> {
-    let allowed = imports.iter().map(|name| name.as_str().to_owned()).collect();
+    let allowed = imports
+        .iter()
+        .map(|name| name.as_str().to_owned())
+        .collect();
     match crate::python_screen::screen_program(GUEST_SCRIPT, code, &allowed) {
         Ok(()) => Ok(Screened::Python(code.to_owned())),
-        Err(why) => Err(Refusal::new(words::SCRIPT_REFUSED, format!("the program does not clear the screen: {why}"))),
+        Err(why) => Err(Refusal::new(
+            words::SCRIPT_REFUSED,
+            format!("the program does not clear the screen: {why}"),
+        )),
     }
 }
 
@@ -573,8 +841,47 @@ fn screen(code: &str, imports: &[Name]) -> Result<Screened, Refusal> {
 /// place: nothing here reads them to guess what they are. Only an import the run named in `Execute::framed` hands
 /// its bytes as the whole frame, unread and unchanged (the Gate judges it as the same frame called directly), and
 /// never when a body asked for this act (the lead's ruling 3 of the third mend): then every import is args.
-pub(crate) fn frame_of(import: &Name, args: &[u8], framed: &[Name], called_by_a_body: bool) -> Vec<u8> {
-    if !called_by_a_body && framed.contains(import) { args.to_vec() } else { ActInput { args: args.to_vec(), ..ActInput::default() }.encode() }
+pub(crate) fn frame_of(
+    import: &Name,
+    args: &[u8],
+    framed: &[Name],
+    called_by_a_body: bool,
+) -> Vec<u8> {
+    if is_whole_frame(import, framed, called_by_a_body) {
+        args.to_vec()
+    } else {
+        ActInput {
+            args: args.to_vec(),
+            ..ActInput::default()
+        }
+        .encode()
+    }
+}
+
+/// Whether the bytes of an import's call are the whole frame ([`frame_of`]).
+fn is_whole_frame(import: &Name, framed: &[Name], called_by_a_body: bool) -> bool {
+    !called_by_a_body && framed.contains(import)
+}
+
+/// [`frame_of`], at a place. `place` is the run's for a verb declared `PlaceFrom::Input`, which the Gate judges at
+/// the place its frame names, and `None` for every other, whose frame may name none. A whole frame of the program's
+/// own stays as the program wrote it, its place included.
+pub(crate) fn frame_at(
+    place: Option<Place>,
+    import: &Name,
+    args: &[u8],
+    framed: &[Name],
+    called_by_a_body: bool,
+) -> Vec<u8> {
+    if place.is_none() || is_whole_frame(import, framed, called_by_a_body) {
+        return frame_of(import, args, framed, called_by_a_body);
+    }
+    ActInput {
+        place,
+        args: args.to_vec(),
+        ..ActInput::default()
+    }
+    .encode()
 }
 
 /// The text of a record of the vault the call names, read through the act's view at the call's place, and its lane by
@@ -583,16 +890,46 @@ pub(crate) fn frame_of(import: &Name, args: &[u8], framed: &[Name], called_by_a_
 /// (whose text was handed in); it is trusted only when it is that human's own statement written from no other row
 /// (`sources_of` names none). A member's record, an agent's, one written from rows, a run's own, and every record
 /// when the core tells of no Owners (`pack.owners_not_told`) take the review lane.
-fn program_of_record(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, record: Id) -> Result<(String, Lane), Refusal> {
+fn program_of_record(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    record: Id,
+) -> Result<(String, Lane), Refusal> {
     let key = record_key(RecordId(record));
-    let row = core.memory().read_row(view, &key).filter(|row| row.place.is_inside(&cx.place)).ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "no record by that id is shown here"))?;
-    let body = row.read::<RecordBody>().ok_or_else(|| unreadable("the named record"))?;
+    let row = core
+        .memory()
+        .read_row(view, &key)
+        .filter(|row| row.place.is_inside(&cx.place))
+        .ok_or_else(|| {
+            Refusal::new(
+                words::INPUT_UNREADABLE,
+                "no record by that id is shown here",
+            )
+        })?;
+    let body = row
+        .read::<RecordBody>()
+        .ok_or_else(|| unreadable("the named record"))?;
     let owners = core.owners().unwrap_or_default();
-    let owners_hand = body.writer.class == WriterClass::Human && owners.contains(&body.writer.id) && row.kind != kinds::RUN && !core.called_by_a_body();
-    let tier = if owners_hand { GuestTier::VaultOwn } else { GuestTier::Foreign };
+    let owners_hand = body.writer.class == WriterClass::Human
+        && owners.contains(&body.writer.id)
+        && row.kind != kinds::RUN
+        && !core.called_by_a_body();
+    let tier = if owners_hand {
+        GuestTier::VaultOwn
+    } else {
+        GuestTier::Foreign
+    };
     // The row was read through this act's view, so `None` here is a record that names no source.
-    let from_no_row = core.memory().sources_of(view, &key).is_none_or(|sources| sources.shown.is_empty() && sources.not_shown == 0);
-    let trust = if body.source == Source::UserStated && from_no_row { SourceTrust::Trusted } else { SourceTrust::Untrusted };
+    let from_no_row = core
+        .memory()
+        .sources_of(view, &key)
+        .is_none_or(|sources| sources.shown.is_empty() && sources.not_shown == 0);
+    let trust = if body.source == Source::UserStated && from_no_row {
+        SourceTrust::Trusted
+    } else {
+        SourceTrust::Untrusted
+    };
     Ok((body.text, lane_for(tier, trust)))
 }
 
@@ -612,10 +949,20 @@ pub(crate) fn source_of(writer: &Writer) -> Source {
 /// verb's own pack, not a core notion's, is the verb's, which a replay hands the program again. The exact answer of
 /// whose a refusal is waits on CMODE-REFUSED-BY.
 pub(crate) fn journalled_refusal(import: &Name, word: &Name) -> CallAnswer {
-    let pack_of = |name: &Name| name.as_str().split('.').next().unwrap_or_default().to_owned();
+    let pack_of = |name: &Name| {
+        name.as_str()
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    };
     let word_text = word.as_str().to_owned();
     let core_word = CORE_PREFIXES.iter().any(|prefix| word.is_under(prefix));
-    if pack_of(import) == pack_of(word) && !core_word { CallAnswer::VerbRefused { word: word_text } } else { CallAnswer::GateRefused { word: word_text } }
+    if pack_of(import) == pack_of(word) && !core_word {
+        CallAnswer::VerbRefused { word: word_text }
+    } else {
+        CallAnswer::GateRefused { word: word_text }
+    }
 }
 
 fn deadline_ms(cx: &ActContext) -> u64 {
@@ -637,11 +984,19 @@ fn drop_guest(core: &dyn CoreCalls, instance: runner::RunnerInstance) {
 
 fn finish(step: RunnerStep, held: Option<Id>, calls: Vec<JournalEntry>) -> Result<Ran, Refusal> {
     let state = match step {
-        RunnerStep::Done { output } => return Ok(Ran { state: RunState::Finished, output, calls }),
+        RunnerStep::Done { output } => {
+            return Ok(Ran {
+                state: RunState::Finished,
+                output,
+                calls,
+            });
+        }
         RunnerStep::Trapped { word } if word == runner::REPLAY_DIVERGED => {
             return Err(diverged("the Gate saw the re-run's guest ask otherwise"));
         }
-        RunnerStep::Trapped { word } if word == runner::IMPORT_HELD => RunState::EndedOnHeld { held },
+        RunnerStep::Trapped { word } if word == runner::IMPORT_HELD => {
+            RunState::EndedOnHeld { held }
+        }
         RunnerStep::Trapped { word } | RunnerStep::OutOfBudget { setting: word } => {
             RunState::Failed { word }
         }
@@ -652,8 +1007,13 @@ fn finish(step: RunnerStep, held: Option<Id>, calls: Vec<JournalEntry>) -> Resul
 
 fn replay_error(stop: ReplayStop) -> Refusal {
     match stop {
-        ReplayStop::Diverged { number, .. } => diverged(&format!("call {number} differs from the journal")),
-        _ => Refusal::new(words::PROGRAM_FAILED, format!("the journal stops the replay: {stop:?}")),
+        ReplayStop::Diverged { number, .. } => {
+            diverged(&format!("call {number} differs from the journal"))
+        }
+        _ => Refusal::new(
+            words::PROGRAM_FAILED,
+            format!("the journal stops the replay: {stop:?}"),
+        ),
     }
 }
 
@@ -674,10 +1034,9 @@ fn live_import(
         }
         Err(act) => (ImportAnswer::held(), Some(act.0), CallAnswer::Held),
     };
-    let entry = JournalEntry::record(number, import.as_str(), cx.at.0, cx.at.0, marker)
-        .map_err(|fault| {
-            Refusal::new(words::PROGRAM_FAILED, format!("cannot journal: {fault:?}"))
-        })?;
+    let entry = JournalEntry::record(number, import.as_str(), cx.at.0, cx.at.0, marker).map_err(
+        |fault| Refusal::new(words::PROGRAM_FAILED, format!("cannot journal: {fault:?}")),
+    )?;
     Ok((answer, held, entry))
 }
 
@@ -702,25 +1061,47 @@ fn inline_bytes(cx: &ActContext) -> u64 {
 
 /// The run's record when the act is shown it inside the call's place; else `codemode.unknown_run` (#8194: a run
 /// the caller may not see is missing, the same word as one that is not there).
-fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) -> Result<StoredRun, Refusal> {
+fn shown_run(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    run: Id,
+) -> Result<StoredRun, Refusal> {
     let key = record_key(RecordId(run));
-    let row = core.memory().read_row(view, &key).filter(|row| row.place.is_inside(&cx.place) && row.kind == kinds::RUN).ok_or_else(unknown_run)?;
-    let body = row.read::<RecordBody>().ok_or_else(|| unreadable("the run's record"))?;
+    let row = core
+        .memory()
+        .read_row(view, &key)
+        .filter(|row| row.place.is_inside(&cx.place) && row.kind == kinds::RUN)
+        .ok_or_else(unknown_run)?;
+    let body = row
+        .read::<RecordBody>()
+        .ok_or_else(|| unreadable("the run's record"))?;
     let get = |name: &str| body.fields.get(name).cloned().unwrap_or_default();
     let vault_own = get(field::SOURCE) == "vault";
-    let names = |field: &str, what: &str| get(field).split(',').filter(|s| !s.is_empty()).map(Name::parse).collect::<Result<Vec<_>, _>>().map_err(|_| unreadable(what));
+    let names = |field: &str, what: &str| {
+        get(field)
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(Name::parse)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| unreadable(what))
+    };
     let imports = names(field::IMPORTS, "the run's imports")?;
     let framed = names(field::FRAMED, "the run's framed imports")?;
     let input = hex::decode_vec(&get(field::INPUT)).ok_or_else(|| unreadable("the run's input"))?;
-    let frozen_unix_ms = get(field::CLOCK).parse().map_err(|_| unreadable("the run's clock"))?;
+    let frozen_unix_ms = get(field::CLOCK)
+        .parse()
+        .map_err(|_| unreadable("the run's clock"))?;
     let seed = hex::decode::<32>(&get(field::SEED)).ok_or_else(|| unreadable("the run's seed"))?;
     // Runs written before language selection were always Python.
     let language = match get(field::LANGUAGE).as_str() {
         "" => ProgramLanguage::Python,
-        name => typed_prepare::parse_language(name).map_err(|_| unreadable("the run's language"))?,
+        name => {
+            typed_prepare::parse_language(name).map_err(|_| unreadable("the run's language"))?
+        }
     };
-    let ids = IdView::read(&get(field::MODEL_IDS))
-        .ok_or_else(|| unreadable("the run's view of ids"))?;
+    let ids =
+        IdView::read(&get(field::MODEL_IDS)).ok_or_else(|| unreadable("the run's view of ids"))?;
     Ok(StoredRun {
         run,
         key,
@@ -741,7 +1122,10 @@ fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) ->
 }
 
 fn end_of(cx: &ActContext, view: &dyn View, run: Id) -> Result<Option<RunEnd>, Refusal> {
-    match view.get(&end_key(run)).filter(|row| row.place.is_inside(&cx.place)) {
+    match view
+        .get(&end_key(run))
+        .filter(|row| row.place.is_inside(&cx.place))
+    {
         Some(row) => row.read_in_form::<RunEnd>().map(Some).map_err(unwritable),
         None => Ok(None),
     }
@@ -755,13 +1139,32 @@ fn journal_of(cx: &ActContext, view: &dyn View, run: Id) -> Result<Vec<JournalEn
             entries.push(row.read_in_form::<JournalEntry>().map_err(unwritable)?);
         }
     }
-    check_journal(&entries).map_err(|fault| Refusal::new(words::PROGRAM_FAILED, format!("the run's journal is not one fact: {fault:?}")))?;
+    check_journal(&entries).map_err(|fault| {
+        Refusal::new(
+            words::PROGRAM_FAILED,
+            format!("the run's journal is not one fact: {fault:?}"),
+        )
+    })?;
     Ok(entries)
 }
 
-fn status_of(cx: &ActContext, view: &dyn View, stored: &StoredRun, end: Option<RunEnd>) -> Result<RunStatus, Refusal> {
-    let calls = view.scan(&kinds::CALL, &call_prefix(stored.run)).into_iter().filter(|(_, row)| row.kind == kinds::CALL && row.place.is_inside(&cx.place)).count() as u64;
-    Ok(RunStatus { run: stored.run, state: end.map_or(RunState::Running, |end| end.state), calls, outside: !stored.vault_own })
+fn status_of(
+    cx: &ActContext,
+    view: &dyn View,
+    stored: &StoredRun,
+    end: Option<RunEnd>,
+) -> Result<RunStatus, Refusal> {
+    let calls = view
+        .scan(&kinds::CALL, &call_prefix(stored.run))
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::CALL && row.place.is_inside(&cx.place))
+        .count() as u64;
+    Ok(RunStatus {
+        run: stored.run,
+        state: end.map_or(RunState::Running, |end| end.state),
+        calls,
+        outside: !stored.vault_own,
+    })
 }
 
 fn run_answer(
@@ -772,8 +1175,18 @@ fn run_answer(
     type_diagnostics: TypeDiagnostics,
     batch: Batch,
 ) -> Answer {
-    let answer = RunAnswer { run, state, calls, output, type_diagnostics };
-    Answer { output: forms::encode(&answer), batch, ..Answer::default() }
+    let answer = RunAnswer {
+        run,
+        state,
+        calls,
+        output,
+        type_diagnostics,
+    };
+    Answer {
+        output: forms::encode(&answer),
+        batch,
+        ..Answer::default()
+    }
 }
 
 /// The run's seed: from the act that started it, so a re-run of that act sees the same (CMODE-I4).
@@ -785,7 +1198,12 @@ fn seed_of(act: Id) -> [u8; 32] {
 }
 
 fn read_step(bytes: &[u8]) -> Result<RunnerStep, Refusal> {
-    RunnerStep::read(bytes).ok_or_else(|| Refusal::new(words::PROGRAM_FAILED, "the runner's answer does not read as a step"))
+    RunnerStep::read(bytes).ok_or_else(|| {
+        Refusal::new(
+            words::PROGRAM_FAILED,
+            "the runner's answer does not read as a step",
+        )
+    })
 }
 
 fn name_of(word: &str) -> Name {
@@ -794,7 +1212,13 @@ fn name_of(word: &str) -> Name {
 
 /// The writer is the Gate's, from the proved caller.
 fn write_context(cx: &ActContext, core: &dyn CoreCalls) -> WriteContext {
-    WriteContext { writer: core.memory().writer().unwrap_or(Writer { id: cx.actor.id, class: WriterClass::Outside }), at: cx.at }
+    WriteContext {
+        writer: core.memory().writer().unwrap_or(Writer {
+            id: cx.actor.id,
+            class: WriterClass::Outside,
+        }),
+        at: cx.at,
+    }
 }
 
 fn diverged(detail: &str) -> Refusal {
@@ -814,11 +1238,17 @@ fn unreadable(what: &str) -> Refusal {
 }
 
 fn unwritable(error: impl std::fmt::Debug) -> Refusal {
-    Refusal::new(words::INPUT_UNREADABLE, format!("a row of the run does not read or write in its form: {error:?}"))
+    Refusal::new(
+        words::INPUT_UNREADABLE,
+        format!("a row of the run does not read or write in its form: {error:?}"),
+    )
 }
 
 fn no_such_entry(name: &Name) -> Refusal {
-    Refusal::new(words::NO_SUCH_ENTRY, format!("the {PACK} pack has no verb, job or hook {name}"))
+    Refusal::new(
+        words::NO_SUCH_ENTRY,
+        format!("the {PACK} pack has no verb, job or hook {name}"),
+    )
 }
 
 impl Default for CodeModeBody {
@@ -832,7 +1262,14 @@ impl CompiledBody for CodeModeBody {
         self.pin.clone()
     }
 
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
         if name == &verbs::EXECUTE {
             self.execute(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::RESUME {
@@ -849,7 +1286,54 @@ impl CompiledBody for CodeModeBody {
     }
 
     /// The pack declares no hook.
-    fn hook(&self, hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
         Err(no_such_entry(hook))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Axis;
+    use proptest::prelude::*;
+
+    fn id(n: u64) -> Id {
+        Id::of(Purpose::new("codemode.frame_at"), &[&n.to_le_bytes()])
+    }
+
+    fn axis() -> impl Strategy<Value = Axis> {
+        prop::option::of(any::<u64>()).prop_map(|n| n.map_or(Axis::Whole, |n| Axis::One(id(n))))
+    }
+
+    proptest! {
+        /// LAW: what the Gate is handed for a program's call, in exact bytes. A whole frame of the program's own is
+        /// handed on as it is. Every other call is a frame whose args are the program's bytes; it names the run's
+        /// place when the verb reads its place from its input, and no place when it does not.
+        #[test]
+        fn a_call_names_the_runs_place_exactly_when_its_verb_reads_it_from_its_input(
+            (world, relationship, project) in (any::<u64>(), axis(), axis()),
+            bytes in prop::collection::vec(any::<u8>(), 0..64),
+            (by_input, framed, by_a_body) in any::<(bool, bool, bool)>(),
+        ) {
+            let run = Place { world: id(world), facet: Axis::Whole, relationship, project };
+            let verb = Name::new("talk.turn.post");
+            let mut whole = vec![Name::new("notes.create")];
+            whole.extend(framed.then(|| verb.clone()));
+            let handed = frame_at(by_input.then_some(run), &verb, &bytes, &whole, by_a_body);
+            let expected = if framed && !by_a_body {
+                bytes
+            } else {
+                let place = by_input.then_some(run);
+                ActInput { place, args: bytes, ..ActInput::default() }.encode()
+            };
+            prop_assert_eq!(handed, expected);
+        }
     }
 }
