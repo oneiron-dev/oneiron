@@ -11,7 +11,17 @@
 //! and the actual task; uncertain records prior and observed takes, not a win.
 //! Start dates authorization (boot id, elapsed and wall ms), not successful exec.
 //! End gives outcome, nullable code, signal, duration in ms and verified turn id.
+//!
+//! The profile's `harness_protocol` says how its lead's harness is driven:
+//! `claude-code` when it says nothing, or `antigravity`, the boxed lead kit
+//! (boxed_turn.rs, with the outcomes such a turn can end with). An end whose
+//! outcome is `refused` is the provider's refusal for capacity, not the clock's
+//! own line of that kind. It adds `reset_ms`, the wall clock from which the input
+//! it holds may run again. Until then nothing more is taken. Retry then admits
+//! that input under a new session and names the refused one in `of`: no second
+//! take, so no second won. Gap and cap do not count the refused start.
 
+mod boxed_turn;
 mod guard;
 mod record;
 mod turn;
@@ -57,6 +67,24 @@ pub struct ModelEntry {
     pub args: [String; 2],
 }
 
+/// How a lead's harness is driven, under the names the kits give as `ONEIRON_HARNESS`. Only the trusted profile says
+/// it: it is never read out of a model's, a program's or an entry's text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum HarnessProtocol {
+    /// The resident turn of a Claude Code kit.
+    #[default]
+    ClaudeCode,
+    /// The boxed print of an Antigravity lead kit.
+    Antigravity,
+}
+
+impl HarnessProtocol {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 fn deserialize_entries<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<Vec<ModelEntry>>, D::Error> {
@@ -82,6 +110,8 @@ pub struct Profile {
     pub program: PathBuf,
     #[serde(default)]
     pub harness: PathBuf,
+    #[serde(default, skip_serializing_if = "HarnessProtocol::is_default")]
+    pub harness_protocol: HarnessProtocol,
     #[serde(default)]
     pub resume: String,
     pub table: Option<String>,
@@ -340,6 +370,7 @@ pub fn read_profile(path: &Path) -> Result<Profile, ClockError> {
     )?;
     valid(p.lead != p.carrier)?;
     handoff::validate(&p, raw.get("receivers"))?;
+    boxed_turn::validate(&p)?;
     if let Some(table) = &p.table {
         place(table)?;
     }
@@ -456,6 +487,9 @@ impl Profile {
             return native::installed(self);
         }
         turn::preflight(&self.program, &self.harness, &self.resume).map_err(|_| InvalidProfile)?;
+        if self.harness_protocol == HarnessProtocol::Antigravity {
+            return boxed_turn::installed(self);
+        }
         let program = canon_profile(&self.program)?;
         let lead_key = canon_profile(&self.lead_key)?;
         let seats = canon_profile(&self.seats)?;
@@ -738,6 +772,7 @@ impl Profile {
         }
         let mut store = self.store()?;
         store.recover(None)?;
+        boxed_turn::tidy_last(self, &store);
         let mut arming = true;
         while !stopping() {
             let tick = Instant::now();
@@ -783,6 +818,12 @@ impl Profile {
         read: Wake,
         host: Option<&mut native::NativeHost<'_>>,
     ) -> ClockResult<()> {
+        // What this lead is already owed comes before anything new, and holds it back.
+        if self.native.is_none()
+            && let Some(held) = store.held(&self.lead)?
+        {
+            return self.retry(profile_arg, store, &read, &held);
+        }
         let Some(original) = read.live().filter(|_| read.due().is_some()) else {
             return Ok(());
         };
@@ -915,11 +956,7 @@ impl Profile {
             return Ok(());
         }
         let mut resolved = resolve_entry(self.entries.as_deref(), w.entry);
-        let scope = self.validated_scope.as_ref().ok_or(InvalidProfile)?;
-        let mut carried_holds = Vec::new();
-        for hold in scope.outstanding(store.events()).map_err(|_| Unavailable)? {
-            carried_holds.push(format!("Carrying held: cap ({})", hold.suspension));
-        }
+        let carried_holds = self.carried(store)?;
         if let Some(host) = host {
             return native::run(
                 self,
@@ -941,6 +978,30 @@ impl Profile {
         self.run(profile_arg, store, req, c, &reason, &resolved)
     }
 
+    fn carried(&self, store: &Store) -> ClockResult<Vec<String>> {
+        let scope = self.validated_scope.as_ref().ok_or(InvalidProfile)?;
+        let holds = scope.outstanding(store.events()).map_err(|_| Unavailable)?;
+        let line = |hold: &returns::CarryHold| format!("Carrying held: cap ({})", hold.suspension);
+        Ok(holds.iter().map(line).collect())
+    }
+
+    fn turn(&self, session: &str, task: &str) -> turn::Turn {
+        turn::Turn {
+            program: self.program.clone(),
+            harness: self.harness.clone(),
+            new: self.new.clone(),
+            seats: self.seats.clone(),
+            lead_key: self.lead_key.clone(),
+            place: json!(self.place).to_string(),
+            room: self.room.clone(),
+            lead: self.lead.clone(),
+            resume: self.resume.clone(),
+            session: session.into(),
+            task: task.into(),
+            table: self.table.clone(),
+        }
+    }
+
     fn spec(
         &self,
         profile_arg: &Path,
@@ -950,20 +1011,8 @@ impl Profile {
         resolved: &ResolvedEntry,
     ) -> ClockResult<guard::Spec> {
         let payload = RunnerInput {
-            turn: turn::Turn {
-                program: self.program.clone(),
-                harness: self.harness.clone(),
-                new: self.new.clone(),
-                seats: self.seats.clone(),
-                lead_key: self.lead_key.clone(),
-                place: json!(self.place).to_string(),
-                room: self.room.clone(),
-                lead: self.lead.clone(),
-                resume: self.resume.clone(),
-                session: session.into(),
-                task: reason.into(),
-                table: self.table.clone(),
-            },
+            harness_protocol: self.harness_protocol,
+            turn: self.turn(session, reason),
             launch: turn::TurnLaunch {
                 model: resolved.start.model.clone(),
                 opening_lines: resolved.opening_lines.clone(),
@@ -1061,6 +1110,10 @@ impl Profile {
             worker.join().unwrap()?;
             result
         });
+        let boxed = self.harness_protocol == HarnessProtocol::Antigravity;
+        if boxed {
+            boxed_turn::tidy(&self.lead_key, &req.session);
+        }
         if let Some(err) = failure {
             return Err(err.into());
         }
@@ -1080,6 +1133,9 @@ impl Profile {
         // The guard and its watcher have joined. Validate the journal before
         // sending, then publish the session end only after the exit sweep.
         store.check()?;
+        if boxed {
+            return boxed_turn::finish(self, store, c, &req.session, outcome);
+        }
         let swept = handoff::after_turn(self, store, c);
         finish(store, &req.session, outcome)?;
         swept
@@ -1169,6 +1225,7 @@ fn resolve_entry(entries: Option<&[ModelEntry]>, requested: Option<String>) -> R
 
 #[derive(Serialize, Deserialize)]
 struct RunnerInput {
+    harness_protocol: HarnessProtocol,
     turn: turn::Turn,
     launch: turn::TurnLaunch,
 }
@@ -1271,9 +1328,12 @@ fn runner() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     let input: RunnerInput = serde_json::from_reader(io::stdin())?;
-    let outcome = turn::run_turn_with(&input.turn, &input.launch, &mut || {
-        guard::request_exec().unwrap_or(false)
-    });
+    let mut allow = || guard::request_exec().unwrap_or(false);
+    let (turn, launch) = (&input.turn, &input.launch);
+    let outcome = match input.harness_protocol {
+        HarnessProtocol::ClaudeCode => json!(turn::run_turn_with(turn, launch, &mut allow)),
+        HarnessProtocol::Antigravity => json!(boxed_turn::run(turn, launch, &mut allow)),
+    };
     serde_json::to_writer(io::stdout(), &outcome)?;
     Ok(())
 }

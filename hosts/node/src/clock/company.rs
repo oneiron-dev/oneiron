@@ -14,6 +14,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
@@ -37,12 +38,36 @@ pub(crate) struct BoxOutcome {
     pub code: Option<i32>,
     pub signal: Option<i32>,
     pub kept_turn: Option<String>,
+    #[allow(dead_code)] // Read by the test of the company's turn alone.
     pub failure: Option<String>,
 }
 
+/// One run of a turn: the conversation its harness goes on with, and what the supervisor itself saw of the run,
+/// whatever the report claims.
+#[derive(Default)]
+pub(crate) struct Run<'a> {
+    pub conversation: Option<&'a str>,
+    /// The box was started, so the harness may have run.
+    pub launched: AtomicBool,
+    /// The harness asked for a tool, so the model was served.
+    pub worked: AtomicBool,
+    /// The report of a harness that left no decision and its opening as it was.
+    #[allow(dead_code)] // Read by the clock alone.
+    pub unanswered: Option<Vec<u8>>,
+}
+
+#[allow(dead_code)] // The clock names the conversation; the test of the company's turn runs it without one.
 pub(crate) fn run_boxed(t: &BoxTurn, allow_exec: &mut dyn FnMut() -> bool) -> BoxOutcome {
+    run_boxed_as(t, &mut Run::default(), allow_exec)
+}
+
+pub(crate) fn run_boxed_as(
+    t: &BoxTurn,
+    run: &mut Run<'_>,
+    allow_exec: &mut dyn FnMut() -> bool,
+) -> BoxOutcome {
     let mut exit = None;
-    let result = t.run(allow_exec, &mut exit);
+    let result = t.run(run, allow_exec, &mut exit);
     BoxOutcome {
         code: exit.and_then(|s| s.code()),
         signal: exit.and_then(|s| s.signal()),
@@ -64,6 +89,7 @@ impl Drop for LiveStart<'_> {
 impl BoxTurn {
     fn run(
         &self,
+        run: &mut Run<'_>,
         allow: &mut dyn FnMut() -> bool,
         exit: &mut Option<ExitStatus>,
     ) -> Result<String> {
@@ -92,7 +118,13 @@ impl BoxTurn {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
-        let output = self.print(&recall, exit)?;
+        let output = self.print(&recall, run, exit)?;
+        let undecided = |e: &io::Error| e.kind() == io::ErrorKind::NotFound;
+        if decision.symlink_metadata().is_err_and(|e| undecided(&e))
+            && self.opening(&key)? == opening
+        {
+            run.unanswered = Some(output.clone());
+        }
         ensure!(exit.is_some_and(|s| s.success()), "print failed");
         let report: Report = serde_json::from_slice(&output).context("invalid print report")?;
         ensure!(report.status == "SUCCESS", "unsuccessful print report");
@@ -368,7 +400,7 @@ impl BoxTurn {
         Ok(())
     }
 
-    fn validate_attachment(&self) -> Result<()> {
+    pub(super) fn validate_attachment(&self) -> Result<()> {
         let meta = self.lead_key.symlink_metadata()?;
         ensure!(
             meta.is_dir() && meta.mode() & 0o077 == 0,
@@ -451,8 +483,20 @@ impl BoxTurn {
             first.starts_with(&format!("attached: the company {name} to the vault ")),
             "wrong company kit"
         );
+        // A lead attached before each machine made its own key keeps a kit that says so in the older words.
+        let key = self.lead_key.display();
+        let bound = [
+            format!("a key of its own on each machine, made there ({key} on A ("),
+            format!("its key folder {key} on A ("),
+        ];
+        let lead = format!(
+            "its lead is the person {} (an agent, the role member at the company's place), ",
+            self.lead
+        );
         ensure!(
-            first.contains(&format!("its lead is the person {} (an agent, the role member at the company's place), its key folder {} on A (", self.lead, self.lead_key.display())),
+            first
+                .split_once(&lead)
+                .is_some_and(|(_, rest)| bound.iter().any(|words| rest.starts_with(words))),
             "wrong kit lead or key"
         );
         ensure!(
@@ -522,9 +566,16 @@ impl Drop for Scratch {
     }
 }
 
+/// The private folder of a session's print, known from the session alone: whoever outlives a killed supervisor can
+/// take it away.
+pub(crate) fn scratch(session: &str) -> PathBuf {
+    let name = core_base::hex::encode(&core_base::fingerprint::file_hash(session.as_bytes()));
+    Path::new("/tmp").join(format!("print-{name}"))
+}
+
 impl Scratch {
-    fn new() -> Result<Self> {
-        let path = Path::new("/tmp").join(format!("print-{}", door::fresh_name()));
+    fn new(session: &str) -> Result<Self> {
+        let path = scratch(session);
         DirBuilder::new().mode(0o700).create(&path)?;
         let here = Self(path);
         let plugin = here.0.join("agents/plugins/oneiron-vault");
@@ -617,14 +668,25 @@ fn runtime(cmd: &mut Command, empty: &Path) -> Result<()> {
 }
 
 impl BoxTurn {
-    fn sandbox(&self, dir: &Path) -> Result<Command> {
+    fn sandbox(&self, dir: &Path, conversation: Option<&str>) -> Result<Command> {
         let agents = self.new.join(".agents");
         let hidden = self.new.join(".oneiron");
         mount_point(&agents)?;
         mount_point(&hidden)?;
         check_tree(&self.new)?;
-        let mut cmd = isolated_command(Path::new("/usr/bin/bwrap"));
+        // Bubblewrap looks its first child up by number in /proc. Inside the clock's guard those numbers are a new
+        // namespace's while /proc is still the host's, so it gets a namespace with a /proc of its own, which nothing
+        // else sees. That namespace ends with the front process, so a box that fails early leaves nothing behind.
+        let mut cmd = isolated_command(Path::new("/usr/bin/unshare"));
         cmd.current_dir("/").env_clear().args([
+            "--user",
+            "--map-current-user",
+            "--pid",
+            "--mount-proc",
+            "--kill-child",
+            "--fork",
+            "--",
+            "/usr/bin/bwrap",
             "--unshare-all",
             "--unshare-user",
             "--disable-userns",
@@ -688,19 +750,21 @@ impl BoxTurn {
             .args(["--remount-ro", "/", "--chdir"])
             .arg(&self.new)
             .args(["--", "/print", "-p", &self.model])
+            .args(conversation.iter().flat_map(|id| ["--resume", *id]))
             .stdin(File::open(dir.join("brief"))?)
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         Ok(cmd)
     }
 
-    fn print(&self, recall: &str, exit: &mut Option<ExitStatus>) -> Result<Vec<u8>> {
-        let dir = Scratch::new()?;
+    fn print(&self, recall: &str, run: &Run<'_>, exit: &mut Option<ExitStatus>) -> Result<Vec<u8>> {
+        let dir = Scratch::new(&self.session)?;
         let listener = UnixListener::bind(dir.0.join("socket"))?;
         listener.set_nonblocking(true)?;
         let input = format!("{recall}\n{}\n{}", self.choices, self.task);
         fs::write(dir.0.join("brief"), input)?;
-        let mut harness = Reap(self.sandbox(&dir.0)?.spawn()?);
+        let mut harness = Reap(self.sandbox(&dir.0, run.conversation)?.spawn()?);
+        run.launched.store(true, Ordering::Release);
         let mut stdout = harness.0.stdout.take().unwrap();
         thread::scope(|scope| {
             let output = scope.spawn(move || {
@@ -713,7 +777,7 @@ impl BoxTurn {
                 ensure!(bytes.len() as u64 <= MAX_REPORT, "oversize print report");
                 Ok(bytes)
             });
-            let status = self.supervise(&mut harness.0, listener);
+            let status = self.supervise(&mut harness.0, listener, &run.worked);
             drop(harness);
             *exit = Some(status?);
             output.join().unwrap()
@@ -723,7 +787,12 @@ impl BoxTurn {
     // Accept at most once. Bubblewrap's PID 1 exits with the print process:
     // the kernel kills its entire namespace (even setsid descendants), closing
     // the box's copy of the channel. Stop the host side before joining the relay.
-    fn supervise(&self, harness: &mut Child, listener: UnixListener) -> Result<ExitStatus> {
+    fn supervise(
+        &self,
+        harness: &mut Child,
+        listener: UnixListener,
+        worked: &AtomicBool,
+    ) -> Result<ExitStatus> {
         let peer = loop {
             if let Some(status) = harness.try_wait()? {
                 return Ok(status);
@@ -742,7 +811,7 @@ impl BoxTurn {
         let output = server.0.stdout.take().unwrap();
         thread::scope(|scope| {
             let bridge = scope.spawn(|| {
-                let result = self.relay(&peer, input, BufReader::new(output));
+                let result = self.relay(&peer, input, BufReader::new(output), worked);
                 let _ = peer.shutdown(std::net::Shutdown::Both);
                 result
             });
@@ -805,6 +874,7 @@ impl BoxTurn {
         mut peer: &UnixStream,
         mut input: impl Write,
         mut output: impl BufRead,
+        worked: &AtomicBool,
     ) -> Result<()> {
         let mut reader = BufReader::new(peer);
         loop {
@@ -818,6 +888,7 @@ impl BoxTurn {
                 continue;
             };
             let method = &msg["method"];
+            worked.fetch_or(method == "tools/call", Ordering::AcqRel);
             let mut reply = if method == "tools/call" && !self.permitted(&msg["params"])? {
                 let content = json!([{"type":"text", "text":"outside this company turn"}]);
                 json!({"jsonrpc":"2.0", "id":id, "result":{"isError":true, "content":content}})

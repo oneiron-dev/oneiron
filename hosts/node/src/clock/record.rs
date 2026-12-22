@@ -6,6 +6,7 @@ use core_base::fingerprint::file_hash;
 use core_base::{Id, Purpose};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File};
 use std::io::{Error, ErrorKind, Result, Write};
 use std::os::fd::AsRawFd;
@@ -38,12 +39,30 @@ pub(crate) struct Time {
     pub(crate) boot_id: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub(crate) struct StartEntry {
     pub(crate) requested: Option<String>,
     pub(crate) entry: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) default_reason: Option<String>,
+}
+
+/// An input whose last attempt was refused for capacity: its one take is spent and nothing of it was worked on, so it
+/// is still owed a run, from `reset_ms` (wall clock, the provider's own moment) on.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[allow(dead_code)]
+pub(crate) struct Held {
+    pub(crate) session: String,
+    pub(crate) call: String,
+    pub(crate) takes: u64,
+    pub(crate) receipt: String,
+    pub(crate) reason: String,
+    #[serde(flatten)]
+    pub(crate) choice: StartEntry,
+    #[serde(default)]
+    pub(crate) due_token: String,
+    #[serde(default)]
+    pub(crate) reset_ms: u64,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -275,7 +294,7 @@ impl Store {
         store.phase = match store.last()["kind"].as_str() {
             None | Some("end" | "refused") => Phase::Ready,
             Some("uncertain") if store.last()["resolved"] == true => Phase::Ready,
-            Some("intent" | "won" | "start" | "uncertain") => Phase::Interrupted,
+            Some("intent" | "won" | "retry" | "start" | "uncertain") => Phase::Interrupted,
             _ => return Err(invalid()),
         };
         Ok(store)
@@ -364,7 +383,10 @@ impl Store {
             if event["kind"] == "refused" {
                 event.as_object_mut().unwrap().remove("call");
                 event.as_object_mut().unwrap().remove("session");
-            } else if event["kind"] != "intent" && event["kind"] != "native" {
+            } else if event["kind"] != "intent"
+                && event["kind"] != "retry"
+                && event["kind"] != "native"
+            {
                 for key in ["call", "lead", "carrier", "room"] {
                     event[key] = self.last()[key].clone();
                 }
@@ -400,6 +422,28 @@ impl Store {
         now: Time,
         control: Option<(&str, u64)>,
     ) -> Result<Decision> {
+        self.admit_as(req, now, control, None)
+    }
+
+    /// The second attempt at a held input, admitted as any other but with no second take: from here it is won.
+    #[allow(dead_code)]
+    pub(crate) fn retry(
+        &mut self,
+        held: &Held,
+        req: &Request,
+        now: Time,
+        control: (&str, u64),
+    ) -> Result<Decision> {
+        self.admit_as(req, now, Some(control), Some(held))
+    }
+
+    fn admit_as(
+        &mut self,
+        req: &Request,
+        now: Time,
+        control: Option<(&str, u64)>,
+        held: Option<&Held>,
+    ) -> Result<Decision> {
         self.check()?;
         require(self.phase == Phase::Ready || (req.busy && self.phase == Phase::Started))?;
         require(!now.boot_id.is_empty())?;
@@ -416,18 +460,79 @@ impl Store {
             return Ok(block.rule);
         }
         require(!req.session.is_empty() && !req.call.is_empty() && req.prior_takes < u64::MAX)?;
+        if let Some((revision, deadline)) = control {
+            event["stop_revision"] = json!(revision);
+            event["deadline_s"] = json!(deadline);
+        }
+        if let Some(held) = held {
+            self.release(held, &mut event)?;
+            self.append(event, Phase::Won)?;
+            return Ok(Decision::Admit);
+        }
         let replay = self.events().iter().any(|e| {
             (e["kind"] == "intent" && (e["session"] == req.session || e["call"] == req.call))
                 || (e["kind"] == "native" && e["step"]["call"] == req.call)
         });
         require(!replay)?;
-        if let Some((revision, deadline)) = control {
-            event["stop_revision"] = json!(revision);
-            event["deadline_s"] = json!(deadline);
-        }
         event["kind"] = json!("intent");
         self.append(event, Phase::Taking)?;
         Ok(Decision::Admit)
+    }
+
+    // Only the input this lead is owed, only from its reset on, and under a session of its own.
+    fn release(&self, held: &Held, event: &mut Value) -> Result<()> {
+        let lead = event["lead"].as_str().ok_or_else(invalid)?;
+        require(self.held(lead)?.as_ref() == Some(held))?;
+        require(event["wall_ms"].as_u64() >= Some(held.reset_ms))?;
+        require(
+            !self
+                .events()
+                .iter()
+                .any(|e| e["session"] == event["session"]),
+        )?;
+        event["kind"] = json!("retry");
+        event["of"] = json!(held.session);
+        event["takes"] = json!(held.takes);
+        event["receipt"] = json!(held.receipt);
+        Ok(())
+    }
+
+    /// The input `lead` is owed in this room: its last attempt there was refused for capacity, and no attempt at it
+    /// has run since. Any other end leaves nothing held.
+    #[allow(dead_code)]
+    pub(crate) fn held(&self, lead: &str) -> Result<Option<Held>> {
+        let room = self.room.as_deref().map(|room| json!(room));
+        let mut phases = self
+            .phases()
+            .filter(|e| Some(&e["room"]) == room.as_ref() && e["lead"] == lead);
+        while let Some(end) = phases.next() {
+            let mut begun = phases.next().unwrap_or(&Value::Null);
+            if end["outcome"] == "refused" {
+                return self.owed(begun, end["reset_ms"].as_u64());
+            }
+            if begun["kind"] == "start" {
+                begun = phases.next().unwrap_or(&Value::Null);
+            }
+            if end["outcome"] != "stopped-before-run" || begun["kind"] != "retry" {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    fn owed(&self, start: &Value, reset_ms: Option<u64>) -> Result<Option<Held>> {
+        let Some(reset_ms) = reset_ms else {
+            return Ok(None);
+        };
+        let admitted = |e: &&Value| {
+            (e["kind"] == "intent" || e["kind"] == "retry") && e["session"] == start["session"]
+        };
+        let admitted = self.events().iter().rev().find(admitted);
+        let token = admitted.and_then(|e| e["due_token"].as_str());
+        let mut held = Held::deserialize(start)?;
+        held.due_token = token.ok_or_else(invalid)?.to_owned();
+        held.reset_ms = reset_ms;
+        Ok(Some(held))
     }
 
     pub(crate) fn won(
@@ -466,7 +571,11 @@ impl Store {
                 .as_deref()
                 .is_none_or(|r| matches!(r, "entry-not-listed" | "invalid-entry")),
         )?;
-        let intent = self.phases().nth(1).ok_or_else(invalid)?;
+        // A retry took nothing: it is its own admission.
+        let intent = match self.last() {
+            retry if retry["kind"] == "retry" => retry,
+            _ => self.phases().nth(1).ok_or_else(invalid)?,
+        };
         require(intent["boot_id"] == now.boot_id)?;
         require(now.elapsed_ms >= intent["elapsed_ms"].as_u64().ok_or_else(invalid)?)?;
         let mut start = self.last().clone();
@@ -524,6 +633,26 @@ impl Store {
         self.append(end, Phase::Ready)
     }
 
+    /// The end of an attempt its provider refused for capacity. Only this end holds the input, and only a caller that
+    /// proved nothing of it was worked on may write it.
+    #[allow(dead_code)]
+    pub(crate) fn refuse(
+        &mut self,
+        session: &str,
+        code: Option<i32>,
+        elapsed_ms: u64,
+        reset_ms: u64,
+    ) -> Result<()> {
+        self.check()?;
+        let start = self.last();
+        require(self.phase == Phase::Started && start["session"] == session)?;
+        require(start["wall_ms"].as_u64().is_some_and(|at| at < reset_ms))?;
+        let end = json!({"kind":"end", "session":session, "outcome":"refused",
+            "code":code, "signal":null, "elapsed_ms":elapsed_ms, "turn":null,
+            "reset_ms":reset_ms});
+        self.append(end, Phase::Ready)
+    }
+
     pub(crate) fn recover(&mut self, takes: Option<u64>) -> Result<bool> {
         self.check()?;
         if self.phase == Phase::Ready {
@@ -533,7 +662,7 @@ impl Store {
         let session = last["session"].as_str().ok_or_else(invalid)?.to_owned();
         let outcome = match last["kind"].as_str() {
             Some("intent" | "uncertain") => return self.reconcile(takes),
-            Some("won") => "stopped-before-run",
+            Some("won" | "retry") => "stopped-before-run",
             Some("start") => "unknown",
             _ => return Err(invalid()),
         };
@@ -602,6 +731,14 @@ fn same_block(old: &Value, new: &Value) -> bool {
 }
 
 impl Store {
+    fn unserved(&self) -> BTreeSet<&str> {
+        self.events()
+            .iter()
+            .filter(|e| e["kind"] == "end" && e["outcome"] == "refused" && e["reset_ms"].is_u64())
+            .filter_map(|e| e["session"].as_str())
+            .collect()
+    }
+
     fn block(&self, req: &Request, now: &Time) -> Result<Option<Block>> {
         if req.busy {
             return Ok(Some(Block {
@@ -613,20 +750,22 @@ impl Store {
         }
         // Never subtract wall clocks. Across boots only this boot's uptime is proved.
         // Treat earlier starts as at boot zero, even if wall time jumped forward.
-        let starts = self
-            .events()
-            .iter()
-            .rev()
-            .filter(|e| e["kind"] == "start")
-            .map(|e| {
-                if e["boot_id"] == now.boot_id {
-                    e["elapsed_ms"].as_u64().unwrap()
-                } else {
-                    0
-                }
-            });
+        let at = |e: &Value| {
+            if e["boot_id"] == now.boot_id {
+                e["elapsed_ms"].as_u64().unwrap()
+            } else {
+                0
+            }
+        };
+        // A start refused for capacity was never served: neither limit bills it. Only the
+        // refusal of a retry spaces the next one, so that resets which keep passing do not
+        // launch at every tick.
+        let unserved = self.unserved();
+        let billed = |e: &&Value| !unserved.contains(e["session"].as_str().unwrap_or_default());
+        let starts = self.events().iter().rev().filter(|e| e["kind"] == "start");
         let gap = req.gap_s.checked_mul(1000).ok_or_else(invalid)?;
-        if let Some(last) = starts.clone().next() {
+        let mut spacing = starts.clone().filter(|e| billed(e) || e["of"].is_string());
+        if let Some(last) = spacing.next().map(at) {
             let age = now.elapsed_ms.saturating_sub(last);
             if age < gap {
                 return Ok(Some(Block {
@@ -638,6 +777,8 @@ impl Store {
             }
         }
         let recent: Vec<_> = starts
+            .filter(billed)
+            .map(at)
             .filter(|s| now.elapsed_ms.saturating_sub(*s) < HOUR_MS)
             .collect();
         let proposed = recent.len() as u64 + 1;

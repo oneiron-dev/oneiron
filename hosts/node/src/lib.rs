@@ -18,6 +18,9 @@
 //! [`child`] is the supervisor of the processes the host starts (an organ, a guest's runner), and [`runner`] the
 //! runner of guests inside this program.
 
+// The boxed company turn names this crate by its own name: its test includes that file from outside.
+extern crate self as host_node;
+
 pub mod child;
 #[cfg(target_os = "linux")]
 pub mod clock;
