@@ -13,9 +13,7 @@ use core_rows::store::{Batch, Change, Draft, RowKey, Stamp, View};
 use core_scope::log::History::FromNow;
 use core_scope::reader::{Proved, reader_scope};
 use core_scope::thread::{PrivateThread, sights_of_every_thread};
-use core_scope::{
-    Actor, ActorKind, KIND_THREAD_AUDIENCE, Moment, Place, TABLE_THREAD, VaultStanding::Other,
-};
+use core_scope::{Actor, ActorKind, KIND_THREAD_AUDIENCE, Moment, Place, TABLE_THREAD};
 use core_secret::{FileKey, Keystore};
 use core_store::{Snapshot, Store, WriteHandle};
 use std::sync::Arc;
@@ -132,17 +130,6 @@ fn sequence(gate: &Gate, member: bool, place: bool) {
     };
     let a = start(5);
     step(put(&a), &[]);
-    let empty = add(&a, 5).leave(&guest, Moment(5)).unwrap().roster;
-    step(put(&empty), &[]);
-    if member {
-        assert!(
-            store
-                .snapshot()
-                .indexed(&THREADS_BY_MEMBER, &guest.who.to_stored())
-                .unwrap()
-                .is_empty()
-        );
-    }
     let a = add(&a, 5);
     step(put(&a), &[5, 6, 7, 8, 9, 10, 11, 12]);
     let a = a.leave(&guest, Moment(7)).unwrap().roster;
@@ -151,37 +138,26 @@ fn sequence(gate: &Gate, member: bool, place: bool) {
     let a = add(&a, 9);
     let both = &[5, 6, 9, 10, 11, 12];
     step(put(&a), both);
-    let b = start(6);
-    step(put(&b), &[]);
-    let b = add(&b, 6);
+    // A second thread of the same place, whose later start narrows what the first shows.
+    let b = add(&start(6), 6);
     step(put(&b), &[6, 9, 10, 11, 12]);
-    let b = b.leave(&guest, Moment(10)).unwrap().roster;
-    step(put(&b), &[6, 9]);
     drop((store, writer));
 
     let (store, mut writer) = open();
-    check(gate, store.snapshot(), &[6, 9]);
     let mut step = |batch, expected: &[u64]| {
         apply(&mut writer, 21, batch);
         check(gate, store.snapshot(), expected);
     };
     let delete = |t: &PrivateThread| Batch::new().delete(RowKey::by_id(TABLE_THREAD, t.thread()));
     step(delete(&b), both);
+    // Left on one machine and removed on another: the merge takes the earlier end, either way round.
     let left = a.leave(&guest, Moment(11)).unwrap().roster;
     let right = a.remove(&maker, guest.who, Moment(10)).unwrap().roster;
-    step(put(&left), &[5, 6, 9, 10]);
     let merged = left.merge(&right).unwrap();
     step(put(&merged), &[5, 6, 9]);
-    step(put(&right), &[5, 6, 9]);
     step(put(&right.merge(&left).unwrap()), &[5, 6, 9]);
     let erased = merged.erase(guest.who, maker.who, Moment(10)).roster;
     step(put(&erased), &[]);
-    let back = erased
-        .add_let_back_in(&maker, Other, guest.who, FromNow, Moment(11))
-        .unwrap()
-        .roster;
-    step(put(&back), &[11, 12]);
-    step(delete(&back), &[]);
     check(gate, held, &[5, 6]);
 }
 

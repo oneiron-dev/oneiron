@@ -37,7 +37,6 @@ core-vault = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 postcard = { workspace = true }
-pack-agent-definitions = { path = "../../packs/pack-agent-definitions" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 proofs-harness = { workspace = true }
 tempfile = { workspace = true }

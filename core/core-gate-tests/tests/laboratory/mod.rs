@@ -1,0 +1,806 @@
+//! The laboratory of this crate's tests: one vault in a temporary folder behind the Gate's own entries (`call`,
+//! `tick`, `receive`), the Owner, people with a device each, and a probe pack. A test writes none of it again:
+//!
+//! ```text
+//! mod laboratory;
+//! use laboratory::*;
+//! let mut lab = Lab::rooted();
+//! let mina = lab.let_in("Mina", &[SET_NAME]);
+//! assert_eq!(refused(lab.call(&mina, SET_NAME, &args)).word, OPENING_REQUIRED);
+//! let opening = lab.open_to(&mina, &SET_NAME);
+//! done(lab.call(&mina, SET_NAME, &args));
+//! ```
+//!
+//! Who calls is a `&Device` or [`OWNER`]. A call is made at the vault's own place unless [`Lab::call_at`] names
+//! another. Reversible work and the widening of another's Grant ask nobody here until a test says so ([`Lab::mode`]).
+#![allow(dead_code)]
+
+mod calls;
+mod law;
+mod model_channels;
+mod openings;
+mod owner_keys;
+mod packs;
+mod pacts;
+mod projects;
+#[allow(unused_imports)]
+pub use {
+    calls::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*,
+    projects::*,
+};
+
+use core_base::fingerprint::{Id, Purpose};
+use core_base::register::{Name, Refusal};
+use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
+use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, mode_row_id};
+use core_decls::grant::{GrantId, GrantKind, Holder, Reach, owner_open_key};
+use core_decls::setting::{SlotValue, Value};
+use core_gate::call::{HandedValue, read_held};
+use core_gate::core_body::part_b::checkin::{
+    ANSWER, AnswerArgs, ModeChange, OPEN_ASKS, OpenAskSeen, WRITE_MODE_ROW,
+};
+use core_gate::core_body::part_b::grant::{GIVE, MAKE_OWNER, TAKE_BACK};
+use core_gate::core_body::part_b::machine::{NAME_AGENT, REDEEM, SHOW_LINK, ShowLinkArgs};
+use core_gate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
+use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
+use core_gate::tick::{TickBudget, TickReport};
+use core_gate::{CallAnswer, CallId, CallReq, Gate, HeldId, Ports, Receipt, Times};
+use core_grant::fold::{Give, TakeBack};
+use core_grant::judge::{is_owner_grant, setting_key_power};
+use core_machine::acts::AgentNamed;
+use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
+use core_machine::{DeviceClass, MachineClass, MachineId};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
+    HookPoint, InnerCall, Pin, PlaceFrom, VerbDecl, Version,
+};
+use core_people::proof::{PURPOSE_CALLER_PROOF, Presented};
+use core_people::{PersonId, PersonKind};
+use core_replica::{Unit, encode as encode_unit};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::View;
+use core_secret::{KeyHandle, Keystore, PublicKey};
+use core_setting::SettingPlace;
+use core_store::Snapshot;
+use core_vault::{ActBody, ActId, SignedAct, Verdict, log};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use std::cell::Cell;
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use tempfile::TempDir;
+
+/// The Owner, where a call names who makes it.
+pub const OWNER: Option<&Device> = None;
+
+/// An id of a test, by a label.
+pub fn id(label: &str) -> Id {
+    Id::of(Purpose::new("test.laboratory"), &[label.as_bytes()])
+}
+
+/// A world of a test, by a label.
+pub fn world(label: &str) -> Place {
+    Place::whole_world(id(label))
+}
+
+/// The two clocks at one moment.
+pub fn at(ms: u64) -> Times {
+    Times {
+        recording: Moment(ms),
+        authority: Moment(ms),
+    }
+}
+
+pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+    postcard::to_allocvec(value).unwrap()
+}
+
+pub fn decode<T: DeserializeOwned>(bytes: &[u8]) -> T {
+    postcard::from_bytes(bytes).unwrap()
+}
+
+/// The output and the receipt of a call that is done.
+#[track_caller]
+pub fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
+    match answer {
+        CallAnswer::Done { output, receipt } => (output, receipt),
+        other => panic!("not done: {other:?}"),
+    }
+}
+
+/// The refusal of a call that is refused.
+#[track_caller]
+pub fn refused(answer: CallAnswer) -> Refusal {
+    match answer {
+        CallAnswer::Refused { refusal, .. } => refusal,
+        other => panic!("not refused: {other:?}"),
+    }
+}
+
+/// The held act and the receipt of a call that waits.
+#[track_caller]
+pub fn held(answer: CallAnswer) -> (HeldId, Receipt) {
+    match answer {
+        CallAnswer::Held { held, receipt } => (held, receipt),
+        other => panic!("not held: {other:?}"),
+    }
+}
+
+/// The risky key by which the Owner opens `verb`, and the power that names it in a Grant.
+pub fn opening_of(verb: &Name) -> (Name, Name) {
+    let key = owner_open_key(verb.as_str()).unwrap();
+    let power = setting_key_power(&key).unwrap();
+    (key, power)
+}
+
+/// A person's own device: the one key that proves and signs for them, outside the vault.
+pub struct Device {
+    pub person: PersonId,
+    pub keys: Keystore,
+    pub key: KeyHandle,
+}
+
+impl Device {
+    /// A device whose key no vault knows yet.
+    pub fn new(person: PersonId) -> Device {
+        let mut keys = Keystore::in_memory();
+        let key = keys.generate();
+        Device { person, keys, key }
+    }
+
+    pub fn holder(&self) -> Holder {
+        Holder::person(self.person)
+    }
+
+    pub fn public(&self) -> PublicKey {
+        self.keys.public(&self.key).unwrap()
+    }
+
+    /// The proof of this device for one call.
+    pub fn present(&self, gate: &Gate, call: CallId, t: Times) -> Presented {
+        let message = gate.challenge_for(call, t).message();
+        Presented::Key {
+            key: self.public(),
+            signature: self
+                .keys
+                .sign(&self.key, PURPOSE_CALLER_PROOF, &message)
+                .unwrap(),
+        }
+    }
+}
+
+/// How the vault starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rooting {
+    /// In the Owner's key.
+    Rooted,
+    /// One machine, no root yet.
+    Unrooted,
+    /// In our host's key: the Owner signs in to an account and holds no key.
+    Hosted,
+}
+
+/// A pack compiled into the vault's build: its declaration and its body.
+#[derive(Clone)]
+pub struct Pack(pub Declaration, pub Arc<dyn CompiledBody + Send + Sync>);
+
+/// One vault on one machine.
+pub struct Lab {
+    pub gate: Gate,
+    pub owner: PersonId,
+    pub clock: u64,
+    start: Rooting,
+    packs: Vec<Pack>,
+    /// What the host fills, made anew at each open.
+    ports: Arc<dyn Fn() -> Ports>,
+    dir: TempDir,
+}
+
+fn account() -> Id {
+    id("the Owner's account")
+}
+
+fn open_in(dir: &TempDir, start: Rooting, packs: &[Pack], ports: Ports, t: Times) -> Gate {
+    let start = match start {
+        Rooting::Rooted => Start::OwnersKey,
+        Rooting::Unrooted => Start::NoRootYet,
+        Rooting::Hosted => Start::HostedFor { account: account() },
+    };
+    let keys = Keystore::open(&dir.path().join("keys")).unwrap();
+    OpenArgs::new(StoreAt::Folder(dir.path().join("vault")), keys, t)
+        .compiled(packs.iter().map(|p| p.0.clone()).collect())
+        .bodies(packs.iter().map(|p| p.1.clone()).collect())
+        .ports(ports)
+        .start(start)
+        .first_person("Ann")
+        .open()
+        .unwrap()
+}
+
+/// A new folder with a vault in it that is rooted in an Owner's key. The rooting is near two seconds of signatures, so
+/// a test program makes its first rooted vault once, its second once, and so on, and each test opens copies: two
+/// vaults of one test are never the same vault.
+fn rooted_folder() -> TempDir {
+    static MADE: Mutex<Vec<Arc<OnceLock<TempDir>>>> = Mutex::new(Vec::new());
+    thread_local!(static OPENED: Cell<usize> = const { Cell::new(0) });
+    let nth = OPENED.replace(OPENED.get() + 1);
+    let made = {
+        let mut made = MADE.lock().unwrap();
+        while made.len() <= nth {
+            made.push(Arc::default());
+        }
+        made[nth].clone()
+    };
+    let first = made.get_or_init(|| {
+        let dir = tempfile::tempdir().unwrap();
+        open_in(&dir, Rooting::Rooted, &[], Ports::default(), at(1_000));
+        dir
+    });
+    let dir = tempfile::tempdir().unwrap();
+    copy_folder(first.path(), dir.path());
+    dir
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&to).unwrap();
+            copy_folder(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+impl Lab {
+    /// A vault rooted in the Owner's key, with the probe pack ([`probe`]).
+    pub fn rooted() -> Lab {
+        Lab::open(Rooting::Rooted, vec![probe()])
+    }
+
+    /// A vault on one machine with no root yet.
+    pub fn unrooted() -> Lab {
+        Lab::open(Rooting::Unrooted, vec![probe()])
+    }
+
+    /// A vault our host roots: the Owner signs in to an account and holds no key.
+    pub fn hosted() -> Lab {
+        Lab::open(Rooting::Hosted, vec![probe()])
+    }
+
+    /// A vault of this start with these packs installed and in force.
+    pub fn open(start: Rooting, packs: Vec<Pack>) -> Lab {
+        Lab::open_on(start, packs, Arc::new(Ports::default))
+    }
+
+    /// The same on a host that fills these ports.
+    pub fn open_on(start: Rooting, packs: Vec<Pack>, ports: Arc<dyn Fn() -> Ports>) -> Lab {
+        let mut lab = Lab::bare_on(start, packs, ports);
+        for pack in lab.packs.clone() {
+            lab.install(&pack.0);
+        }
+        for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
+            lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+        }
+        lab
+    }
+
+    /// The same as the build stands: nothing installed, every wait of the core's as it starts.
+    pub fn bare(start: Rooting, packs: Vec<Pack>) -> Lab {
+        Lab::bare_on(start, packs, Arc::new(Ports::default))
+    }
+
+    /// The same on a host that fills these ports.
+    pub fn bare_on(start: Rooting, packs: Vec<Pack>, ports: Arc<dyn Fn() -> Ports>) -> Lab {
+        let dir = match start {
+            Rooting::Rooted => rooted_folder(),
+            _ => tempfile::tempdir().unwrap(),
+        };
+        let gate = open_in(&dir, start, &packs, ports(), at(1_500));
+        let owner = gate.first_person().unwrap();
+        Lab {
+            gate,
+            owner,
+            clock: 2_000,
+            start,
+            packs,
+            ports,
+            dir,
+        }
+    }
+
+    /// The vault closed and opened again from its folder.
+    pub fn reopen(self) -> Lab {
+        let packs = self.packs.clone();
+        self.reopen_with(packs)
+    }
+
+    /// The same with another build: a pack's next version compiled in.
+    pub fn reopen_with(mut self, packs: Vec<Pack>) -> Lab {
+        self.gate.keystore.save().unwrap();
+        let t = self.next();
+        let Lab {
+            gate,
+            owner,
+            clock,
+            start,
+            ports,
+            dir,
+            ..
+        } = self;
+        drop(gate);
+        let gate = open_in(&dir, start, &packs, ports(), t);
+        Lab {
+            gate,
+            owner,
+            clock,
+            start,
+            packs,
+            ports,
+            dir,
+        }
+    }
+
+    // ---- time, state ----
+
+    /// The next moment, 100 ms on.
+    pub fn next(&mut self) -> Times {
+        self.later(100)
+    }
+
+    pub fn later(&mut self, ms: u64) -> Times {
+        self.clock += ms;
+        at(self.clock)
+    }
+
+    /// One tick, whatever it refuses.
+    pub fn tick(&mut self) -> TickReport {
+        let t = self.next();
+        self.gate.tick(t, TickBudget::default())
+    }
+
+    pub fn rows(&self) -> Snapshot {
+        self.gate.store.snapshot()
+    }
+
+    pub fn machine(&self) -> MachineId {
+        MachineId(self.gate.machine())
+    }
+
+    /// How many asks, held acts and signed acts the vault keeps: what a refused call leaves as it was.
+    pub fn footprint(&self) -> [usize; 3] {
+        let rows = self.rows();
+        [
+            rows.scan(&core_checkin::TABLE_ASK, b"").len(),
+            rows.scan(&core_gate::kinds::TABLE_HELD, b"").len(),
+            log::acts(&rows).len(),
+        ]
+    }
+
+    // ---- calls ----
+
+    /// A call at the vault's own place: the Gate's answer as it is.
+    pub fn call<'a, T: Serialize>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        verb: Name,
+        args: &T,
+    ) -> CallAnswer {
+        self.call_at(who, verb, args, vault_place())
+    }
+
+    pub fn call_at<'a, T: Serialize>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        verb: Name,
+        args: &T,
+        place: Place,
+    ) -> CallAnswer {
+        let frame = self.frame(&verb, encode(args), place);
+        let req = self.request(verb, frame, place);
+        self.tell(who, &req)
+    }
+
+    /// A call's frame around the verb's arguments, with the place in it where the verb reads it from there.
+    pub fn frame(&self, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8> {
+        let declared = self.gate.tables.verbs.get(verb);
+        let from_input = declared.is_some_and(|v| v.decl.place == PlaceFrom::Input);
+        let place = from_input.then_some(place);
+        ActInput {
+            args,
+            place,
+            ..ActInput::default()
+        }
+        .encode()
+    }
+
+    /// A call with an id of its own that is not told yet ([`Lab::tell`] proves it and tells it, again and again).
+    pub fn request(&mut self, verb: Name, input: Vec<u8>, place: Place) -> CallReq {
+        let t = self.next();
+        CallReq {
+            call: CallId::of(&[b"laboratory", &t.recording.0.to_le_bytes()]),
+            verb,
+            input,
+            presented: Presented::OneMachine,
+            for_whom: None,
+            place,
+        }
+    }
+
+    /// One telling of a call: proved now, and each act the Gate asks the device to sign first is signed.
+    pub fn tell<'a>(&mut self, who: impl Into<Option<&'a Device>>, req: &CallReq) -> CallAnswer {
+        let who = who.into();
+        let t = self.next();
+        let mut req = req.clone();
+        for _round in 0..8 {
+            req.presented = self.proof(who, req.call, t);
+            let answer = self.gate.call(req.clone(), t);
+            let (Some(device), CallAnswer::Refused { refusal, .. }) = (who, &answer) else {
+                return answer;
+            };
+            if refusal.word != core_gate::words::SIGN_THIS_FIRST {
+                return answer;
+            }
+            let frames = self.gate.acts_to_sign(req.call, &req.presented, t);
+            let sign = |frame| SignedAct::sign(frame, &device.keys, &device.key).unwrap();
+            let signed = frames.into_iter().map(sign).collect();
+            self.gate.hand_signed_acts(req.call, signed);
+        }
+        panic!("the Gate asks for signatures without end")
+    }
+
+    /// The proof of who calls: the device's key, or the Owner's way of this start.
+    pub fn proof(&self, who: Option<&Device>, call: CallId, t: Times) -> Presented {
+        match (who, self.start) {
+            (Some(device), _) => device.present(&self.gate, call, t),
+            (None, Rooting::Unrooted) => Presented::OneMachine,
+            (None, Rooting::Hosted) => {
+                let challenge = self.gate.challenge_for(call, t);
+                self.gate
+                    .vouch_for_sign_in(&challenge, self.owner, account())
+                    .unwrap()
+            }
+            (None, Rooting::Rooted) => self.gate.present_signing_key(call, t).unwrap(),
+        }
+    }
+
+    /// The output of a call that is done, read as its form.
+    #[track_caller]
+    pub fn read<'a, A: Serialize, O: DeserializeOwned>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        verb: Name,
+        args: &A,
+    ) -> O {
+        decode(&done(self.call(who, verb, args)).0)
+    }
+
+    /// An act of the Owner's, done at once or held and confirmed by him: its receipt.
+    #[track_caller]
+    pub fn owner<T: Serialize>(&mut self, verb: Name, args: &T) -> Receipt {
+        let answer = self.call(OWNER, verb, args);
+        self.settled(answer)
+    }
+
+    /// The receipt of an act that is done, or held and then confirmed by the Owner.
+    #[track_caller]
+    pub fn settled(&mut self, answer: CallAnswer) -> Receipt {
+        let CallAnswer::Held { held, receipt } = answer else {
+            return done(answer).1;
+        };
+        done(self.answer(OWNER, held, Reply::ApproveOnce));
+        let report = self.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let applied = |r: &Receipt| r.call == receipt.call;
+        report.receipts.into_iter().find(applied).unwrap()
+    }
+
+    // ---- asks ----
+
+    pub fn asks<'a>(&mut self, who: impl Into<Option<&'a Device>>) -> Vec<OpenAskSeen> {
+        self.read(who, OPEN_ASKS, &())
+    }
+
+    /// An answer to the ask of a held act. No tick: the act resumes with the next.
+    pub fn answer<'a>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        held: HeldId,
+        reply: Reply,
+    ) -> CallAnswer {
+        let (act, _) = read_held(&self.rows(), &held).unwrap();
+        let proof = match self.start {
+            Rooting::Rooted => ProofKind::HolderKey,
+            _ => ProofKind::ConfirmByHand,
+        };
+        let args = AnswerArgs {
+            ask: act.ask,
+            reply,
+            proof,
+            effect: act.effect,
+        };
+        self.call_at(who, ANSWER, &args, act.place)
+    }
+
+    /// The Owner's standing row: whether what `about` names asks first when `whom` does it.
+    pub fn mode(&mut self, whom: Whom, about: Subject, mode: Mode) {
+        let author = Author::PolicyHolder(self.owner);
+        let row = ModeRow {
+            id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+            about,
+            at: Reach::Vault,
+            whom,
+            mode,
+            author,
+        };
+        self.owner(WRITE_MODE_ROW, &ModeChange::Put(row));
+    }
+
+    /// Every reversible work of this person waits for an ask, or none does.
+    pub fn asks_first(&mut self, person: PersonId, asks: bool) {
+        let mode = if asks {
+            Mode::AlwaysAsk
+        } else {
+            Mode::NeverAsk
+        };
+        self.mode(Whom::Person(person), Subject::Class(REVERSIBLE_WORK), mode);
+    }
+
+    // ---- people and Grants ----
+
+    /// A person let in by a link, with a device, and a Grant of the Owner's with these powers when there are any.
+    pub fn let_in(&mut self, label: &str, powers: &[Name]) -> Device {
+        self.let_in_as(label, PersonKind::Human, powers)
+    }
+
+    /// The same for an agent, named on this machine when the vault has a root.
+    pub fn let_in_agent(&mut self, label: &str, powers: &[Name]) -> Device {
+        let device = self.let_in_as(label, PersonKind::Agent, powers);
+        if self.start != Rooting::Unrooted {
+            let named = AgentNamed {
+                agent: device.person,
+                machine: self.machine(),
+                moved_from: None,
+            };
+            self.owner(NAME_AGENT, &named);
+        }
+        device
+    }
+
+    fn let_in_as(&mut self, label: &str, kind: PersonKind, powers: &[Name]) -> Device {
+        let (invited, secret) = self.invite(label, kind);
+        let device = self.join(label, &invited, secret);
+        if !powers.is_empty() {
+            self.give(device.holder(), powers);
+        }
+        device
+    }
+
+    /// An invitation by link that nobody accepted yet, and its secret.
+    pub fn invite(&mut self, label: &str, kind: PersonKind) -> (Invited, [u8; 32]) {
+        let invite = InviteArgs {
+            kind,
+            label: label.into(),
+            lasts: 86_400_000,
+            by_link: true,
+            asks_account: false,
+        };
+        let handed: HandedValue = self.read(OWNER, INVITE, &invite);
+        (
+            decode(&handed.answer),
+            handed.value.as_slice().try_into().unwrap(),
+        )
+    }
+
+    /// The Owner's Grant of these powers over the whole vault.
+    pub fn give(&mut self, holder: Holder, powers: &[Name]) -> GrantId {
+        let give = grant_of(holder, powers);
+        let receipt = self.owner(GIVE, &give);
+        granted(&receipt)
+    }
+
+    pub fn take_back(&mut self, grant: GrantId) {
+        self.owner(TAKE_BACK, &TakeBack { grant });
+    }
+
+    /// The Owner's Grant that names the key of `verb` for this person.
+    pub fn open_to(&mut self, who: &Device, verb: &Name) -> GrantId {
+        self.give(who.holder(), &[opening_of(verb).1])
+    }
+
+    /// The Owner sets a key at the vault.
+    pub fn set(&mut self, key: Name, value: Value) {
+        let slot = SlotValue {
+            key,
+            place: SettingPlace::Vault,
+            value,
+        };
+        self.owner(Name::new("setting.set"), &slot);
+    }
+
+    /// The Owner opens `verb` to everyone who has its power, or closes it, by its Setting.
+    pub fn open_to_all(&mut self, verb: &Name, open: bool) {
+        self.set(opening_of(verb).0, Value::Bool(open));
+    }
+
+    pub fn make_owner(&mut self, who: &Device) {
+        self.owner(MAKE_OWNER, &who.holder());
+    }
+
+    /// The Owner's own first Grant.
+    pub fn owner_grant(&self) -> GrantId {
+        let standing = self
+            .gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(self.owner));
+        standing.into_iter().find(|g| is_owner_grant(g)).unwrap().id
+    }
+
+    pub fn install(&mut self, declaration: &Declaration) {
+        let frame = ActInput {
+            args: declaration.encode(),
+            ..ActInput::default()
+        }
+        .encode();
+        let req = self.request(core_pack::verbs::INSTALL, frame, vault_place());
+        let answer = self.tell(OWNER, &req);
+        self.settled(answer);
+        let report = self.tick();
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+    }
+
+    // ---- signed acts and a second machine ----
+
+    /// An act signed by a device outside every verb, on these parents and its own last act (`None`: on what the
+    /// vault holds now).
+    pub fn sign(
+        &mut self,
+        who: &Device,
+        kind: Name,
+        payload: Vec<u8>,
+        parents: Option<Vec<ActId>>,
+    ) -> SignedAct {
+        let rows = self.rows();
+        let own_last = log::signer_seq(&rows, &who.public());
+        let mut parents = match parents {
+            Some(known) => known.into_iter().chain(own_last.map(|s| s.act)).collect(),
+            None => log::heads(&rows),
+        };
+        parents.sort();
+        parents.dedup();
+        let body = ActBody {
+            vault: self.gate.folded.vault.vault(),
+            kind,
+            payload,
+            signer: who.public(),
+            seq: own_last.map_or(1, |s| s.last + 1),
+            parents,
+            at: self.next().authority,
+            actor: None,
+        };
+        SignedAct::sign(body, &who.keys, &who.key).unwrap()
+    }
+
+    /// The act as another machine hands it over, and what the fold said of it.
+    pub fn receive(&mut self, act: SignedAct) -> Verdict {
+        let (act_id, t) = (act.id(), self.next());
+        let from = MachineId(id("another machine"));
+        self.gate
+            .receive(from, vec![encode_unit(&Unit::Act(act))], t);
+        log::verdict(&self.rows(), &act_id).unwrap()
+    }
+
+    /// A second machine of the Owner's, paired, with nothing exchanged yet (`exchange_until_quiet`).
+    pub fn pair(&mut self) -> Gate {
+        let t = self.next();
+        let mut peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t)
+            .start(Start::Joining)
+            .open()
+            .unwrap();
+        let link = ShowLinkArgs {
+            reach: Reach::Vault,
+            answer: Some(LinkAnswer {
+                owner: self.owner,
+                class: MachineClass::Yours,
+            }),
+            temporary: None,
+        };
+        let pin: ChallengeBoundPin = self.read(OWNER, SHOW_LINK, &link);
+        let t = self.next();
+        let reply = peer.answer_pairing_as(&pin, DeviceClass::Phone, t).unwrap();
+        self.owner(REDEEM, &reply);
+        peer
+    }
+}
+
+/// The form of a Grant of these powers over the whole vault.
+pub fn grant_of(holder: Holder, powers: &[Name]) -> Give {
+    let powers = powers.iter().cloned().collect();
+    Give::new(holder, None, powers, Reach::Vault, GrantKind::Ordinary)
+}
+
+/// The Grant an applied `grant.give` made, by its receipt.
+pub fn granted(receipt: &Receipt) -> GrantId {
+    match receipt.acts.first() {
+        Some(act) => GrantId::of(&[&act.0.to_stored()]),
+        None => GrantId::of(&[&receipt.call.0.to_stored()]),
+    }
+}
+
+// ---- the probe pack ----
+
+pub const PROBE: Name = Name::new("probe");
+/// Calls the verb it is handed, as the pack, and answers what came back ([`relayed`], [`Inner`]).
+pub const RELAY: Name = Name::new("probe.relay");
+
+/// What a call through [`RELAY`] was handed back.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Inner {
+    Done(Vec<u8>),
+    Refused(Name),
+    Other,
+}
+
+struct ProbeBody(Pin);
+
+/// The probe pack: one verb that calls another.
+pub fn probe() -> Pack {
+    let mut d = Declaration::new(PROBE, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    let form = Name::new("probe.form");
+    d.verbs = vec![VerbDecl::read(RELAY, form.clone(), form)];
+    let body = Arc::new(ProbeBody(d.pin()));
+    Pack(d, body)
+}
+
+impl Lab {
+    /// `verb` called by the probe pack for this person: what the pack was handed back. The person holds [`RELAY`],
+    /// the pack ([`core_decls::grant::pack_holder`] of [`PROBE`]) and the person the verb's own power.
+    pub fn through_a_pack<'a, T: Serialize>(
+        &mut self,
+        who: impl Into<Option<&'a Device>>,
+        verb: Name,
+        args: &T,
+    ) -> Inner {
+        let frame = self.frame(&verb, encode(args), vault_place());
+        self.read(who, RELAY, &(verb.as_str().to_string(), frame))
+    }
+}
+
+impl CompiledBody for ProbeBody {
+    fn pin(&self) -> Pin {
+        self.0.clone()
+    }
+
+    fn call(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let (verb, frame): (String, Vec<u8>) = decode(&decode::<ActInput>(input).args);
+        let inner = match core.call_verb(&Name::parse(&verb).unwrap(), &frame) {
+            InnerCall::Done(output) => Inner::Done(output),
+            InnerCall::Refused(refusal) => Inner::Refused(refusal.word),
+            _ => Inner::Other,
+        };
+        Ok(Answer {
+            output: encode(&inner),
+            ..Answer::default()
+        })
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}

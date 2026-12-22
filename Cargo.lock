@@ -816,7 +816,6 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
- "pack-agent-definitions",
  "pack-tasks",
  "postcard",
  "proofs-harness",
