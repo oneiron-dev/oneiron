@@ -404,7 +404,7 @@ fn the_owners_own_two_acts_skip_the_ask() {
 }
 
 #[test]
-fn an_agents_loosening_of_a_row_asks() {
+fn a_policy_holders_loosening_of_a_row_lands_for_agent_and_human_alike() {
     let d = shipped_role_defaults();
     let send = Subject::Class(classes::OUTBOUND_SEND);
     let vault_row = |author: Author, mode: Mode| ModeRow {
@@ -418,7 +418,7 @@ fn an_agents_loosening_of_a_row_asks() {
     let agent = Changer { person: person("dep"), kind: PersonKind::Agent, is_owner: false, policy_holder: true, parent_of: Vec::new() };
     let human = Changer { person: person("human1"), kind: PersonKind::Human, ..agent.clone() };
     let by_agent = judge_row_change(&RowChange::Put(vault_row(Author::PolicyHolder(agent.person), Mode::NeverAsk)), None, &agent, &d);
-    assert!(matches!(by_agent, ChangeVerdict::Asks(r) if r.word == words::AGENT_LOOSENING_ASKS));
+    assert_eq!(by_agent, ChangeVerdict::Lands);
     let tighter = judge_row_change(&RowChange::Put(vault_row(Author::PolicyHolder(agent.person), Mode::AlwaysAsk)), None, &agent, &d);
     assert_eq!(tighter, ChangeVerdict::Lands, "tightening is free");
     let by_human = judge_row_change(&RowChange::Put(vault_row(Author::PolicyHolder(human.person), Mode::NeverAsk)), None, &human, &d);

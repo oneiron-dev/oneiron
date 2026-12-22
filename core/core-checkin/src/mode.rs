@@ -222,10 +222,6 @@ impl RoleDefaults {
     pub fn set(&mut self, class: Name, role: Name, mode: Mode) {
         self.cells.insert((class, role), mode);
     }
-    /// The loosest default any role has for a class: what a vault row for everyone stands in for.
-    fn loosest_for(&self, class: &Name) -> Option<Mode> {
-        self.cells.iter().filter(|((c, _), _)| c == class).map(|(_, m)| *m).min()
-    }
 }
 
 /// The shipped defaults, read cell by cell from the page's table.
@@ -498,8 +494,7 @@ pub enum ChangeVerdict {
     /// It lands at once.
     Lands,
     /// It is a proposal to a holder, never standing by itself: an ask of the class `widen`, opened
-    /// by the Gate like any other ("Loosen your own row: ... It is a proposal to a holder"; "an
-    /// agent's loosening needs his signed yes", DESIGN.md 5).
+    /// by the Gate like any other ("Loosen your own row: ... It is a proposal to a holder").
     Asks(Refusal),
     Refused(Refusal),
 }
@@ -508,9 +503,15 @@ fn refused(word: Name, why: &str) -> ChangeVerdict {
     ChangeVerdict::Refused(Refusal::new(word, why))
 }
 
-/// Who may make which change of a row (ARCH-0082 `#changing-title`; DESIGN.md 5, "an agent's
-/// loosening of a Setting"). `replaced` is the row the change replaces or clears, as read.
-pub fn judge_row_change(change: &RowChange, replaced: Option<&ModeRow>, changer: &Changer, defaults: &RoleDefaults) -> ChangeVerdict {
+/// Who may make which change of a row (ARCH-0082 `#changing-title`): decided by the power held
+/// (`is_owner`, `policy_holder`, `parent_of`), never by whether the changer is human or agent.
+/// `replaced` is the row the change replaces or clears, as read.
+pub fn judge_row_change(
+    change: &RowChange,
+    replaced: Option<&ModeRow>,
+    changer: &Changer,
+    _defaults: &RoleDefaults,
+) -> ChangeVerdict {
     let row = match change {
         RowChange::Put(row) => row,
         RowChange::Clear(_) => {
@@ -519,11 +520,7 @@ pub fn judge_row_change(change: &RowChange, replaced: Option<&ModeRow>, changer:
                 // Taking back an Owner's loosening tightens: free for the Owner who wrote it or any Owner.
                 Author::OwnerLoosening(p) if changer.is_owner || p == changer.person => ChangeVerdict::Lands,
                 Author::OwnerLoosening(_) => refused(words::OWNER_ONLY, "an Owner's loosening row is taken back by an Owner"),
-                _ if changer.is_owner || (changer.policy_holder && changer.kind == PersonKind::Human) => ChangeVerdict::Lands,
-                _ if changer.policy_holder => ChangeVerdict::Asks(Refusal::new(
-                    words::AGENT_LOOSENING_ASKS,
-                    "clearing a row loosens it, and an agent's loosening waits for the Owner's signed yes",
-                )),
+                _ if changer.is_owner || changer.policy_holder => ChangeVerdict::Lands,
                 _ => ChangeVerdict::Asks(Refusal::new(words::LOOSENING_OWN_ROW, "clearing a row loosens it: it is a proposal to a holder")),
             };
         }
@@ -579,21 +576,6 @@ pub fn judge_row_change(change: &RowChange, replaced: Option<&ModeRow>, changer:
                     words::FLOOR_NOT_LOOSENED,
                     "a guarded act moves only by an Owner's explicit row at one project or one thread",
                 );
-            }
-            let loosens = match (replaced, &row.about, &row.whom) {
-                (Some(_), _, _) => looser_than_before,
-                (None, Subject::Class(class), whom) if row.at == Reach::Vault => {
-                    let stands_in_for = match whom {
-                        Whom::Role(role) => defaults.get(class, role),
-                        _ => defaults.loosest_for(class),
-                    };
-                    stands_in_for.is_none_or(|d| row.mode < d)
-                }
-                // Below the vault, and about an effect, a new row only narrows.
-                (None, _, _) => false,
-            };
-            if loosens && changer.kind == PersonKind::Agent && !changer.is_owner {
-                return ChangeVerdict::Asks(Refusal::new(words::AGENT_LOOSENING_ASKS, "an agent's loosening waits for the Owner's signed yes"));
             }
             ChangeVerdict::Lands
         }

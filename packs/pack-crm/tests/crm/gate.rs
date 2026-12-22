@@ -177,3 +177,84 @@ fn the_owners_word_moves_a_stage_only_past_the_ladders_proposal_stage_and_a_clas
     assert_eq!(pipeline.stages.iter().map(|count| (count.stage.as_str(), count.members)).collect::<Vec<_>>(), vec![("contacted", 0), ("replied", 0), ("met", 0), ("proposal", 0), ("deposit", 1)]);
     assert_eq!((pipeline.enrolled, pipeline.no_stage), (1, 0));
 }
+
+/// Permission to review program copy is decided by the `crm.program.review` Grant, not writer kind:
+/// an agent holding `crm.program.review` reviews a step's copy so `crm.step.send` accepts it, while
+/// an agent and a human lacking that power receive the exact same Gate refusal.
+#[test]
+fn a_granted_agent_reviews_program_copy_and_ungranted_callers_are_refused_identically() {
+    use core_gate::core_body::part_b::machine::NAME_AGENT;
+    use core_pack_api::base::fingerprint::Id;
+    use core_pack_api::decls::grant::{Holder, Reach};
+
+    let mut crm = Crm::opened();
+    // Three members at `home()`: none gets `crm.program.review` from the Member preset.
+    let ungranted_agent = crm.vault.vault_mut().let_in_agent("ungranted agent", Some(home()));
+    let ungranted_human = crm.vault.vault_mut().let_in("ungranted human", Some(home()));
+    let granted_agent = crm.vault.vault_mut().let_in_agent("granted agent", Some(home()));
+    let here = crm.vault.vault_mut().host().gate().machine();
+    for agent in [&ungranted_agent, &granted_agent] {
+        let named = crm.vault.owner_answer(
+            NAME_AGENT,
+            &(agent.person.0, here, None::<Id>),
+            core_vault::log::log_place(),
+        );
+        crm.vault.vault_mut().done_or_confirmed(named, &NAME_AGENT);
+    }
+    crm.vault.vault_mut().give(
+        Holder::person(granted_agent.person),
+        None,
+        &[verbs::PROGRAM_REVIEW],
+        Reach::At(home()),
+    );
+
+    let person = crm.reachable_contact("lead 7f3a", CONTACT);
+    let (campaign, step) = crm.campaign(None, 0, false);
+    let read: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(!read.steps[0].reviewed, "the step starts unreviewed");
+    let review = ProgramReview {
+        campaign,
+        seen_version: read.program_version,
+        steps: vec![step],
+    };
+
+    // An agent and a human lacking `crm.program.review` are refused identically by the Gate.
+    let agent_refusal = refused(crm.vault.call_as(
+        &ungranted_agent.key,
+        verbs::PROGRAM_REVIEW,
+        &review,
+        home(),
+    ));
+    let human_refusal = refused(crm.vault.call_as(
+        &ungranted_human.key,
+        verbs::PROGRAM_REVIEW,
+        &review,
+        home(),
+    ));
+    assert_eq!(agent_refusal.word, human_refusal.word);
+    assert_eq!(agent_refusal.word.as_str(), "grant.missing_power");
+
+    // Before review, `crm.step.send` still refuses unreviewed copy with `COPY_NOT_REVIEWED`.
+    crm.launch(campaign);
+    crm.enroll(campaign, person);
+    let unreviewed_send = refused(crm.send(campaign, person, step, CONTACT));
+    assert_eq!(unreviewed_send.word, words::COPY_NOT_REVIEWED);
+    assert_eq!(crm.sent(), 0);
+
+    // The granted agent reviews the step's copy cleanly; `crm.step.send` then accepts it.
+    let reviewed: ProgramAnswer = done_as(crm.vault.call_as(
+        &granted_agent.key,
+        verbs::PROGRAM_REVIEW,
+        &review,
+        home(),
+    ));
+    assert_eq!(reviewed.steps, vec![step]);
+    let after: CampaignView = crm.owner(verbs::CAMPAIGN_READ, &CampaignId { campaign });
+    assert!(after.steps[0].reviewed, "the granted agent's review stands");
+
+    crm.vault.ticks(6);
+    let handed: StepSent = done_as(crm.send(campaign, person, step, CONTACT));
+    assert_eq!(handed.state, EntryState::Sending);
+    crm.vault.ticks(3);
+    assert_eq!(crm.sent(), 1, "the message sent after the granted agent's review");
+}

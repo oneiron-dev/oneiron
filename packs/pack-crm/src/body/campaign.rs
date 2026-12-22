@@ -17,7 +17,7 @@ use crate::{keys, kinds, purposes, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, WriterClass, record_key};
+use core_pack_api::rows::memory::{EntityId, NewRecord, RecordId, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 
@@ -204,8 +204,8 @@ fn lines_of(campaign: &CampaignStored) -> Id {
     Id::of(purposes::REVIEWED_LINES, &[&serde_json::to_vec(&(&campaign.marking, &campaign.postal_address)).expect("plain data")])
 }
 
-/// Whether a person reviewed this step's copy as it leaves now: its words and subject (a put that changes them
-/// clears the mark) with the campaign's lines as they stand.
+/// Whether a holder of `crm.program.review` reviewed this step's copy as it leaves now: its words
+/// and subject (a put that changes them clears the mark) with the campaign's lines as they stand.
 pub(crate) fn review_stands(step: &StepStored, campaign: &CampaignStored) -> bool {
     step.reviewed && step.reviewed_with == Some(lines_of(campaign))
 }
@@ -214,15 +214,13 @@ fn step_origin(campaign: Id, step_ref: Id) -> Vec<u8> {
     rows::origin(&[b"step", &campaign.to_stored(), &step_ref.to_stored()])
 }
 
-/// `crm.program.review`: a person's own act, apart from the writing, says that the copy of the named steps was
-/// read and may send. It names the program's version that person read: a put since refuses it. The kept rule of
-/// the dropped held asks: a reviewed step sends exactly the copy that was approved.
+/// `crm.program.review`: an act apart from the writing, judged by the caller's `crm.program.review`
+/// power (human or agent alike), says that the copy of the named steps was read and may send. It
+/// names the program's version the reviewer read: a put since refuses it. The kept rule of the
+/// dropped held asks: a reviewed step sends exactly the copy that was approved.
 pub(crate) fn program_review(call: &Call, named: ProgramReview) -> Result<Answer, Refusal> {
     let (_, _, campaign) = load(call, named.campaign)?;
     program_edits_open(lifecycle(campaign.state)).map_err(step_invalid)?;
-    if call.writer().writer.class != WriterClass::Human {
-        return Err(refuse(words::COPY_NOT_REVIEWED, "a step's copy is reviewed by a person's own act"));
-    }
     let program = program(call, named.campaign).ok_or_else(|| refuse(words::NO_SUCH_ROW, "the campaign has no program shown here"))?;
     require_current_version(program.version, named.seen_version).map_err(step_invalid)?;
     let mut batch = Batch::new();
