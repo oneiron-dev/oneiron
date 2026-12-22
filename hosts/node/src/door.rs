@@ -64,6 +64,11 @@
 //! or not carried (`host.door_not_the_owners_side`). The door keeps no session and no table of who may: it fills
 //! what the caller presents, and every refusal of a call is the Gate's.
 //!
+//! ADMITTED WEBSOCKETS ([`ws_rpc`]): a connection upgraded and proved elsewhere is handed to the [`ws_rpc::Route`]
+//! that [`Host::serve_with_sockets`] gives out, and its typed calls wait in the one queue the lines wait in. It is no
+//! third side: there is no method and no `as` on it, its caller is the key the Gate bound and nobody else, and a call
+//! is answered as `call` is.
+//!
 //! THE DOOR'S LOG (row door-logs-each-call-with-its-connection): always, with or without [`TURN_TRACE_VAR`], the door
 //! says on its standard error (the unit's log) who called. Every connection that brings a line other than a beat, a
 //! `give` or a `prove` gets a number of its own for this run of the host, at that first line (a client's beat
@@ -76,11 +81,13 @@
 //! line of the door: what it could not take is dropped and said (`door.dropped:`).
 
 use crate::Host;
-use crate::forms::unquoted;
+use crate::forms::{Forms, unquoted};
 use crate::outside::Given;
+use crate::ws;
 mod company_frame;
 pub mod inherited;
 mod vault_ids;
+pub mod ws_rpc;
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -191,15 +198,50 @@ enum Side {
 /// removed at the stop), or none when the trusted host supplied it ([`supplied`]).
 type Listening = (Option<PathBuf>, UnixListener, Side);
 
-/// One line that came in at the door, the side it came in at, and where its answer goes.
+/// One piece of work that came in at the door, and where its answer goes.
 struct Asked {
-    line: String,
-    side: Side,
-    reply: mpsc::Sender<Answer>,
+    what: What,
+    reply: Reply,
     /// When the line came in at the door (the loop's clock, `TURN_TRACE_VAR`).
     came: Instant,
     /// The step profile's handle of the line, taken as the door's reader returned it ([`STEP_PROFILE_VAR`]).
     steps: Option<StepHandle>,
+}
+
+/// The work the door's loop takes, in the order it came.
+enum What {
+    /// One line, and the side it came in at.
+    Line { line: String, side: Side },
+    /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
+    Rpc(Box<ws_rpc::Call>),
+}
+
+impl What {
+    /// The method and the verb, as the trace says them.
+    fn method_and_verb(&self) -> (String, String) {
+        match self {
+            What::Line { line, .. } => method_and_verb(line),
+            What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
+        }
+    }
+}
+
+/// Where an answer goes. Work that is dropped unanswered ends the connection it came on.
+enum Reply {
+    /// To the conversation its line came on, which writes it.
+    Line(mpsc::Sender<Answer>),
+    /// To the WebSocket its call came on, under the call's id.
+    Rpc(ws::Complete<ws::Answer>),
+}
+
+/// What ends once an answer is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ends {
+    Nothing,
+    /// The WebSocket the call came on: its key no longer speaks for the caller it was bound to.
+    Connection,
+    /// The host, at the Owner's `stop`.
+    Host,
 }
 
 impl Host {
@@ -256,11 +298,22 @@ struct Answer {
 }
 
 impl Asked {
-    fn answer(self, line: String, stops: bool, pending: &mpsc::Sender<()>) {
+    fn answer(self, line: String, ends: Ends, pending: &mpsc::Sender<()>) {
+        let reply = match self.reply {
+            Reply::Line(reply) => reply,
+            Reply::Rpc(complete) => {
+                let answer = line.into_bytes();
+                let _ = complete(match ends {
+                    Ends::Connection => ws::Answer::last(answer),
+                    Ends::Nothing | Ends::Host => answer.into(),
+                });
+                return;
+            }
+        };
         let profile = self.steps.and_then(|steps| Some((steps.kept()?, steps)));
-        let _ = self.reply.send(Answer {
+        let _ = reply.send(Answer {
             line,
-            _written: (stops || profile.is_some()).then(|| pending.clone()),
+            _written: (ends == Ends::Host || profile.is_some()).then(|| pending.clone()),
             profile,
         });
     }
@@ -300,9 +353,23 @@ impl Host {
 
     /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
     pub fn serve_with_seats(&mut self, door: &Path, seats: Option<&Path>) -> io::Result<()> {
+        self.serve_with_sockets(door, seats, |_| Ok(()))
+    }
+
+    /// [`Host::serve_with_seats`], for a program that admits WebSockets beside the door. `sockets` is handed the
+    /// [`ws_rpc::Route`] into this door's queue before a path is bound, keeps it (or a clone) and returns; it serves
+    /// each connection from a thread of its own ([`ws_rpc::Route::serve`]). The host opens no listener for them and
+    /// admits nobody. An error of `sockets` is this one's, with nothing served.
+    pub fn serve_with_sockets(
+        &mut self,
+        door: &Path,
+        seats: Option<&Path>,
+        sockets: impl FnOnce(ws_rpc::Route) -> io::Result<()>,
+    ) -> io::Result<()> {
         let sides = door_sides(door, seats);
         // The host binds each path itself once it serves, and removes at the stop what it bound.
-        self.serve_on(|| {
+        self.serve_on(|route| {
+            sockets(route)?;
             sides
                 .into_iter()
                 .map(|(at, side)| Ok((Some(at.to_path_buf()), bind(at)?, side)))
@@ -327,13 +394,14 @@ impl Host {
         listeners: Vec<UnixListener>,
     ) -> io::Result<()> {
         let supplied = supplied(owner, seats, listeners)?;
-        self.serve_on(|| Ok(supplied))
+        self.serve_on(|_| Ok(supplied))
     }
 
-    /// The door's one loop, whoever made the listeners: `listening` gives them once it serves.
+    /// The door's one loop, whoever made the listeners: `listening` gives them once it serves, and is handed the way
+    /// of an admitted WebSocket into the loop's queue.
     fn serve_on(
         &mut self,
-        listening: impl FnOnce() -> io::Result<Vec<Listening>>,
+        listening: impl FnOnce(ws_rpc::Route) -> io::Result<Vec<Listening>>,
     ) -> io::Result<()> {
         say_probe_cost(self.steps.as_deref());
         // Before the door opens: what a caller reads at the door is never changed under it by this statement.
@@ -341,13 +409,14 @@ impl Host {
         // From here a loop serves: a model call is sent beside it, and the door answers while the model works.
         self.serving.store(true, Ordering::SeqCst);
         let _serving = Serving(self.serving.clone());
-        let listeners = listening()?;
-        let supplied = listeners.iter().all(|(at, _, _)| at.is_none());
-        let talks = Arc::new(Talks::default());
         // Raised by a conversation when it hands the loop a line, lowered by the loop before it looks for lines: a turn's
         // tick that sees it raised leaves its background work for the next turn (row m3-write-cost-flat-in-a-big-store).
         let waiting = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
+        let route = ws_rpc::Route::new(send.clone(), waiting.clone(), self.forms.clone());
+        let listeners = listening(route)?;
+        let supplied = listeners.iter().all(|(at, _, _)| at.is_none());
+        let talks = Arc::new(Talks::default());
         let mut accepting = Vec::new();
         for (at, listener, side) in listeners {
             let given = (side == Side::Owners).then(|| self.given.clone()).flatten();
@@ -479,8 +548,8 @@ impl Host {
         Ok(())
     }
 
-    /// Takes one line up and answers it. The Owner's `stop` is given back with its request's id, to
-    /// be answered last.
+    /// Takes one piece of work up and answers it. The Owner's `stop` is given back with its request's
+    /// id, to be answered last.
     fn take_up(
         &mut self,
         one: Asked,
@@ -492,11 +561,20 @@ impl Host {
         let before = core_store::rows_read();
         let answering = Instant::now();
         let parts_before = core_store::write_times();
-        let (answer, stop) = self.answer_line(&one.line, one.side, one.steps.as_ref());
+        let (answer, ends, stop) = match &one.what {
+            What::Line { line, side } => {
+                let (answer, stop) = self.answer_line(line, *side, one.steps.as_ref());
+                (answer, Ends::Nothing, stop)
+            }
+            What::Rpc(call) => {
+                let (answer, ends) = self.answer_rpc(call);
+                (answer, ends, None)
+            }
+        };
         let rows = core_store::rows_read().saturating_sub(before);
         DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
         if trace {
-            let (method, verb) = method_and_verb(&one.line);
+            let (method, verb) = one.what.method_and_verb();
             eprintln!(
                 "host.line: {} {} {} {method} {verb} {} took={}us waited={}us rows={rows}",
                 unix_ms(),
@@ -512,7 +590,7 @@ impl Host {
         if let Some(id) = stop {
             return Some((one, id));
         }
-        one.answer(answer, false, pending);
+        one.answer(answer, ends, pending);
         None
     }
 
@@ -563,7 +641,7 @@ impl Host {
                     error(id, code, &message, data)
                 }
             };
-            one.answer(answer, true, pending);
+            one.answer(answer, Ends::Host, pending);
         }
     }
 
@@ -1561,15 +1639,7 @@ impl Host {
         params: Params,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let call = call_id(&params);
-        let mut acts = Vec::new();
-        for text in params.acts_raw.unwrap_or_default() {
-            let bytes = core_base::hex::decode_vec_any_case(&text)
-                .ok_or_else(|| (-32602, "a signed act is not hex".to_string(), None))?;
-            acts.push(
-                postcard::from_bytes::<SignedAct>(&bytes)
-                    .map_err(|e| (-32602, format!("a signed act does not read: {e}"), None))?,
-            );
-        }
+        let acts = signed_acts(params.acts_raw.unwrap_or_default())?;
         let handed = acts.len();
         self.gate.hand_signed_acts(call, acts);
         Ok(json!({"handed": handed}))
@@ -1644,21 +1714,37 @@ impl Host {
             }
             (None, None) => Vec::new(),
         };
-        let place = match params.place {
-            Some(place) if !place.is_null() => self
-                .forms
-                .outer_place(place)
-                .map_err(|why| bad(format!("the place does not read: {why}")))?,
-            _ => core_vault::log::log_place(),
-        };
-        let frame_place = self.place_from_input.contains(&verb).then_some(place);
-        let input = core_pack_api::ActInput {
+        let place = place_of(&self.forms, params.place)?;
+        let input = self.framed(&verb, args, place);
+        Ok((call, verb, input, place, presented))
+    }
+
+    /// The arguments in the frame the Gate reads, with the call's place in it for a verb that takes it from there.
+    fn framed(&self, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8> {
+        let frame_place = self.place_from_input.contains(verb).then_some(place);
+        core_pack_api::ActInput {
             place: frame_place,
             args,
             ..core_pack_api::ActInput::default()
         }
-        .encode();
-        Ok((call, verb, input, place, presented))
+        .encode()
+    }
+
+    /// One call of `verb`, with what reports handed in taken up around it: before a verb that reads or changes what they
+    /// tell, and after a turn is posted.
+    fn with_report_intake<E>(
+        &mut self,
+        verb: &Name,
+        call: impl FnOnce(&mut Self) -> Result<CallAnswer, E>,
+    ) -> Result<CallAnswer, E> {
+        if needs_report_reconcile(verb) {
+            self.reconcile_report_intake();
+        }
+        let answer = call(self)?;
+        if verb.as_str() == "talk.turn.post" && matches!(answer, CallAnswer::Done { .. }) {
+            self.reconcile_report_intake();
+        }
+        Ok(answer)
     }
 
     fn door_call(
@@ -1668,33 +1754,26 @@ impl Host {
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let model = params.model_view();
         let (call, verb, input, place, presented) = self.call_parts(params, side)?;
-        if needs_report_reconcile(&verb) {
-            self.reconcile_report_intake();
-        }
         let called = verb.clone();
-        let answer = match presented {
-            Some(presented) => self.call(CallReq {
+        let answer = self.with_report_intake(&called, |host| match presented {
+            Some(presented) => Ok(host.call(CallReq {
                 call,
                 verb,
                 input,
                 presented,
                 for_whom: None,
                 place,
-            }),
-            None => match self.call_with_this_machines_key(call, verb, input, place) {
-                Some(answer) => answer,
-                None => {
-                    return Err((
+            })),
+            None => host
+                .call_with_this_machines_key(call, verb, input, place)
+                .ok_or_else(|| {
+                    (
                         -32001,
                         "this machine keeps no key it signs with".into(),
                         None,
-                    ));
-                }
-            },
-        };
-        if called.as_str() == "talk.turn.post" && matches!(answer, CallAnswer::Done { .. }) {
-            self.reconcile_report_intake();
-        }
+                    )
+                }),
+        })?;
         self.answer_in_view(called, answer, model)
     }
 
@@ -1703,12 +1782,23 @@ impl Host {
         called: Name,
         answer: CallAnswer,
     ) -> Result<Value, (i64, String, Option<Value>)> {
+        self.call_answer_with(called, answer, Forms::output)
+    }
+
+    /// The one construction of a call's answer, on a line and on a WebSocket. `output_of` reads a done call's bytes as
+    /// the JSON of the verb's output form; the bytes themselves go beside it in either case.
+    fn call_answer_with(
+        &self,
+        called: Name,
+        answer: CallAnswer,
+        output_of: impl FnOnce(&Forms, &Name, &[u8]) -> Option<Value>,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         match answer {
             CallAnswer::Done { output, receipt } => Ok(object([
                 ("answer", "done".into()),
                 (
                     "output",
-                    self.forms.output(&called, &output).unwrap_or(Value::Null),
+                    output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
                 ),
                 ("output_raw", core_base::hex::encode(&output).into()),
                 (
@@ -2103,10 +2193,35 @@ fn method_and_verb(line: &str) -> (String, String) {
 
 /// The call's id: from its name when the caller gives one, else fresh.
 fn call_id(params: &Params) -> CallId {
-    match params.call.as_deref() {
+    call_named(params.call.as_deref())
+}
+
+fn call_named(name: Option<&str>) -> CallId {
+    match name {
         Some(name) => CallId::of(&[name.as_bytes()]),
         None => CallId::of(&[&fresh_bytes()]),
     }
+}
+
+/// The place a call is made at, as its JSON or its short reference; with none, the place of the vault's log.
+fn place_of(forms: &Forms, place: Option<Value>) -> Result<Place, (i64, String, Option<Value>)> {
+    match place {
+        Some(place) if !place.is_null() => forms
+            .outer_place(place)
+            .map_err(|why| (-32602, format!("the place does not read: {why}"), None)),
+        _ => Ok(core_vault::log::log_place()),
+    }
+}
+
+/// The acts a caller's own device signed, each its postcard in hex, as they were signed.
+fn signed_acts(texts: Vec<String>) -> Result<Vec<SignedAct>, (i64, String, Option<Value>)> {
+    let read = |text: String| {
+        let bytes = core_base::hex::decode_vec_any_case(&text)
+            .ok_or_else(|| (-32602, "a signed act is not hex".to_string(), None))?;
+        postcard::from_bytes::<SignedAct>(&bytes)
+            .map_err(|e| (-32602, format!("a signed act does not read: {e}"), None))
+    };
+    texts.into_iter().map(read).collect()
 }
 
 /// A new world's place, as the JSON a call's `place` takes.
@@ -2654,9 +2769,11 @@ fn conversation(
         }
         let (reply, answer) = mpsc::channel();
         let asked = Asked {
-            line: line.clone(),
-            side,
-            reply,
+            what: What::Line {
+                line: line.clone(),
+                side,
+            },
+            reply: Reply::Line(reply),
             came: Instant::now(),
             steps,
         };

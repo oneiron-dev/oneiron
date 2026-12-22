@@ -28,15 +28,23 @@ impl<S: Read + Write> Wire<S> {
 
     /// The next envelope, or `None` once the peer closed the connection.
     pub(super) fn next_frame(&mut self) -> io::Result<Option<Frame>> {
+        let mut closed_by_peer = false;
         loop {
             match self.tx.socket.read() {
                 Ok(Message::Binary(bytes)) => return self.decode(&bytes).map(Some),
                 // tungstenite queued the pong, or the reply to a close: the next read sends it.
-                Ok(Message::Ping(_) | Message::Pong(_) | Message::Close(_)) => {}
+                Ok(Message::Ping(_) | Message::Pong(_)) => {}
+                Ok(Message::Close(_)) => closed_by_peer = true,
                 Ok(Message::Text(_) | Message::Frame(_)) => {
                     return Err(invalid("expected a binary WebSocket message"));
                 }
                 Err(Error::ConnectionClosed) => return Ok(None),
+                // A peer that closed and left at once is there no more to take the reply.
+                Err(Error::Io(error))
+                    if closed_by_peer && error.kind() == io::ErrorKind::BrokenPipe =>
+                {
+                    return Ok(None);
+                }
                 Err(error) => return Err(socket_error(error)),
             }
         }

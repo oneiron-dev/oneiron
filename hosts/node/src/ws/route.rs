@@ -9,6 +9,8 @@ use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Weak, mpsc};
 use tungstenite::Error;
+use tungstenite::protocol::CloseFrame;
+use tungstenite::protocol::frame::coding::CloseCode;
 
 impl<S: Read + Write> Wire<S> {
     /// Serves calls until the peer closes the connection. The route is the caller's table: it
@@ -27,15 +29,24 @@ impl<S: Socket> Wire<S> {
     /// Serves calls until the peer closes the connection, many at a time. The queue passes the
     /// bytes of each call and the way back for its answer on to the loop that does the work, and
     /// does not wait for the answer. Answers go out as they come, each under its call's id: a slow
-    /// call holds back none of the others. This pump alone reads and writes the socket.
-    pub fn pump_queued(
+    /// call holds back none of the others. This pump alone reads and writes the socket. Behind the
+    /// connection's last answer ([`Answer::last`]) it closes the connection itself.
+    pub fn pump_queued<A: Into<Answer> + 'static>(
         &mut self,
-        mut queue: impl FnMut(Vec<u8>, Complete) -> io::Result<()>,
+        mut queue: impl FnMut(Vec<u8>, Complete<A>) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut route = Route::new()?;
         loop {
             while let Some((id, answer)) = route.ready()? {
                 self.reply(id, &answer)?;
+                if route.over {
+                    let policy = CloseFrame {
+                        code: CloseCode::Policy,
+                        reason: "".into(),
+                    };
+                    // Queues the close and flushes it before it returns.
+                    return self.tx.socket.close(Some(policy)).map_err(socket_error);
+                }
             }
             match self.input()? {
                 Input::Call(call) => route.submit(call, &mut queue)?,
@@ -93,11 +104,33 @@ impl Socket for TcpStream {
 
 /// Takes the answer of one call back to the connection the call came on, under its id. It never
 /// waits; an error says that the connection is closed. Dropped uncalled, it ends the connection,
-/// as a line dropped at the Unix door does: the caller is not left waiting.
-pub type Complete = Box<dyn FnOnce(Vec<u8>) -> io::Result<()> + Send>;
+/// as a line dropped at the Unix door does: the caller is not left waiting. It takes the answer's
+/// bytes, or an [`Answer`] where one may be the connection's last.
+pub type Complete<A = Vec<u8>> = Box<dyn FnOnce(A) -> io::Result<()> + Send>;
+
+/// The answer to one call, and whether it is the connection's last.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer {
+    bytes: Vec<u8>,
+    last: bool,
+}
+
+impl Answer {
+    /// The connection's last answer: it goes out whole, as every other, and behind it the close, as
+    /// the server's policy (1008). No call is read after it, and none that is open is answered.
+    pub fn last(bytes: Vec<u8>) -> Self {
+        Self { bytes, last: true }
+    }
+}
+
+impl From<Vec<u8>> for Answer {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self { bytes, last: false }
+    }
+}
 
 /// The end of one call: its id and its answer, or none when its [`Complete`] was dropped.
-type Done = (u64, Option<Vec<u8>>);
+type Done = (u64, Option<Answer>);
 
 /// The calls of one connection that have no answer yet.
 pub(super) struct Route {
@@ -105,6 +138,8 @@ pub(super) struct Route {
     done: mpsc::Receiver<Done>,
     wake: UnixStream,
     back: Arc<Back>,
+    /// Whether the answer that [`Route::ready`] gave last is the connection's last one.
+    over: bool,
 }
 
 /// Where the calls of one connection end: each end, then a byte that wakes the pump.
@@ -123,16 +158,17 @@ impl Route {
             done,
             wake,
             back: Arc::new(Back { done: send, waker }),
+            over: false,
         })
     }
 
     /// Hands one call to the queue, once. An id whose call has no answer yet is refused: two
     /// answers under one id could not be told apart. Only calls come here ([`Wire::next_rpc`]), so
     /// the same number in another kind of envelope is no use of the id.
-    pub(super) fn submit(
+    pub(super) fn submit<A: Into<Answer> + 'static>(
         &mut self,
         call: Frame,
-        queue: &mut impl FnMut(Vec<u8>, Complete) -> io::Result<()>,
+        queue: &mut impl FnMut(Vec<u8>, Complete<A>) -> io::Result<()>,
     ) -> io::Result<()> {
         if !self.pending.insert(call.id) {
             return Err(invalid("RPC already pending"));
@@ -141,7 +177,7 @@ impl Route {
             id: call.id,
             back: Arc::downgrade(&self.back),
         };
-        let complete = move |answer| reply.end(Some(answer));
+        let complete = move |answer: A| reply.end(Some(answer.into()));
         queue(call.payload, Box::new(complete))
     }
 
@@ -152,7 +188,9 @@ impl Route {
         };
         self.pending.remove(&id);
         let dropped = || io::Error::new(io::ErrorKind::BrokenPipe, "RPC dropped unanswered");
-        answer.map(|bytes| Some((id, bytes))).ok_or_else(dropped)
+        let answer = answer.ok_or_else(dropped)?;
+        self.over = answer.last;
+        Ok(Some((id, answer.bytes)))
     }
 
     /// Waits until the socket has something to read or a call ended.
@@ -187,7 +225,7 @@ struct Reply {
 }
 
 impl Reply {
-    fn end(&mut self, answer: Option<Vec<u8>>) -> io::Result<()> {
+    fn end(&mut self, answer: Option<Answer>) -> io::Result<()> {
         let back = std::mem::take(&mut self.back)
             .upgrade()
             .ok_or_else(closed)?;
@@ -375,6 +413,44 @@ mod tests {
         ));
         let error = server.join().unwrap().unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+    }
+
+    /// Behind the connection's last answer comes the close. What was answered before it goes out
+    /// before it, and a call that is still open has no way back.
+    #[test]
+    fn the_last_answer_goes_out_and_the_connection_is_closed_behind_it() {
+        let (mut client, mut wire) = pair();
+        let (send_on, calls) = mpsc::channel();
+        let server = thread::spawn(move || {
+            wire.pump_queued(|call, complete: Complete<Answer>| {
+                send_on.send((call, complete)).map_err(|_| closed())
+            })
+        });
+        for id in [1, 2, 3] {
+            send(&mut client, "rpc.request", id, b"");
+        }
+        let [first, second, open] = [(); 3].map(|()| calls.recv_timeout(WAIT).unwrap().1);
+        first(b"to one".to_vec().into()).unwrap();
+        second(Answer::last(b"no more".to_vec())).unwrap();
+        answered(&mut client, 1, b"to one");
+        answered(&mut client, 2, b"no more");
+        let Message::Close(Some(close)) = client.read().unwrap() else {
+            panic!("expected the close");
+        };
+        assert_eq!(close.code, CloseCode::Policy);
+        server.join().unwrap().unwrap();
+        assert!(open(b"late".to_vec().into()).is_err());
+    }
+
+    /// A peer that closes and leaves at once, as the door's client does, has closed the connection:
+    /// that the reply to its close finds nobody is no fault of the connection.
+    #[test]
+    fn a_peer_that_closes_and_leaves_at_once_has_closed_the_connection() {
+        let (mut client, wire) = pair();
+        client.close(None).unwrap();
+        drop(client);
+        let (_calls, server) = serve(wire);
+        server.join().unwrap().unwrap();
     }
 
     proptest! {

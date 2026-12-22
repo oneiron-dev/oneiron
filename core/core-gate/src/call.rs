@@ -319,12 +319,7 @@ impl Gate {
     /// ```
     // TRIAL[gate-j1-13]: a verb's declaration names its input and output forms only by a name (`VerbDecl::input`), with no schema; a host learns which Rust type a name stands for from the code, so the forms are made public in `core_body` and named there.
     pub fn call(&mut self, req: CallReq, times: Times) -> CallAnswer {
-        let before = self.seq();
-        let answer = connection::dispatch_host_call(self, req, None, times);
-        if self.seq() != before {
-            self.notify_observing_ports(times);
-        }
-        answer
+        connection::dispatch_host_call(self, req, None, times)
     }
 
     /// [`Gate::call`] for a call whose challenge the host handed out earlier, at `asked` ([`Gate::challenge_for`]).

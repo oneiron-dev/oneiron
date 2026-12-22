@@ -86,13 +86,15 @@ fn resolve_key_actor(
 }
 
 /// Runs a host call through the normal Gate host-call wrapper (step profile, own-key
-/// tracking, execution, and caller receipt view filtering).
+/// tracking, execution, caller receipt view filtering, and the ports that observe the
+/// vault told of what the call committed).
 pub(super) fn dispatch_host_call(
     gate: &mut Gate,
     req: CallReq,
     bound: Option<&BoundKey>,
     times: Times,
 ) -> CallAnswer {
+    let before = gate.seq();
     // The step profile (row step-profile-of-notes-find-and-create): the handle the host armed
     // for this one call, taken as it enters; none when the host hands no observer, and then
     // nothing below reads the clock for it.
@@ -119,6 +121,9 @@ pub(super) fn dispatch_host_call(
     Step::ReceiptView.begins(steps.as_ref());
     let seen = as_its_caller_sees(gate, answer, times);
     Step::Reply.begins(steps.as_ref());
+    if gate.seq() != before {
+        gate.notify_observing_ports(times);
+    }
     seen
 }
 
@@ -222,12 +227,22 @@ impl Gate {
     pub fn call_bound(&mut self, bound: &BoundKey, req: CallReq, times: Times) -> CallAnswer {
         dispatch_host_call(self, req, Some(bound), times)
     }
+
+    /// Whether `bound` still speaks for the caller it was bound to, on this Gate as it stands
+    /// now: the resolution [`Gate::call_bound`] makes of it for every call, asked alone. The
+    /// refusal is the one such a call would be answered with; a host that reads it here ends the
+    /// connection. A call's own refusal does not say so: a held act told again, or an earlier
+    /// refusal kept for the call, can carry the same word while the caller still stands.
+    pub fn check_bound(&self, bound: &BoundKey, times: Times) -> Result<(), Refusal> {
+        bound.resolve_for(self, &self.read_state(times)).map(drop)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core_body::part_a::setting as setting_verbs;
+    use crate::core_body::part_b::people as people_verbs;
 
     use crate::core_body::part_b::vault as vault_verbs;
     use crate::open::{OpenArgs, Start, StoreAt};
@@ -486,5 +501,103 @@ mod tests {
             .bind_key(used_call, &replayed, at(1_200))
             .expect_err("replayed committed call id must fail");
         assert_eq!(err.word, crate::words::CALL_ID_REUSED);
+    }
+
+    /// `check_bound` says of a key what the next `call_bound` with it is answered, word and
+    /// sentence, and writes nothing: a key that stands, one taken off, one that speaks for
+    /// somebody else now, and one bound on another vault's Gate.
+    #[test]
+    fn check_bound_says_what_the_next_bound_call_is_refused_with() {
+        let mut gate = open_bench();
+        let mut other = open_bench();
+        let handshake = CallId::of(&[b"checked handshake"]);
+        let presented = gate
+            .present_signing_key(handshake, at(1_100))
+            .expect("owner signs");
+        let bound = gate
+            .bind_key(handshake, &presented, at(1_100))
+            .expect("owner binds");
+        let agreed = |gate: &mut Gate, name: &str, ms: u64| {
+            let seq = gate.seq();
+            let checked = gate.check_bound(&bound, at(ms));
+            assert_eq!(gate.seq(), seq, "{name}: a check writes nothing");
+            let req = bound_req(name, vault_verbs::READ, &());
+            match (checked, gate.call_bound(&bound, req, at(ms))) {
+                (Ok(()), CallAnswer::Done { .. }) => None,
+                (Err(checked), answer) => {
+                    let (refusal, receipt) = refused(answer);
+                    assert_eq!(checked, refusal, "{name}");
+                    assert!(receipt.is_none(), "{name}");
+                    Some(refusal.word)
+                }
+                (Ok(()), answer) => panic!("{name}: a key that stands, and {answer:?}"),
+            }
+        };
+
+        assert_eq!(agreed(&mut gate, "stands", 1_110), None);
+        let bad_proof = Some(core_people::words::BAD_PROOF);
+        assert_eq!(agreed(&mut other, "another vault", 1_120), bad_proof);
+
+        let not_bound = Some(core_people::words::KEY_NOT_BOUND);
+        gate.folded.people.unbind_key(&bound.key());
+        assert_eq!(agreed(&mut gate, "taken off", 1_130), not_bound);
+        let bob = PersonId::of(&[b"bob"]);
+        gate.folded.people.admit(bob, PersonKind::Human);
+        gate.folded.people.bind_key(bob, bound.key());
+        assert_eq!(agreed(&mut gate, "somebody else's", 1_140), not_bound);
+    }
+
+    /// Keeps the commit number of every look at the vault the Gate hands it.
+    #[derive(Default)]
+    struct Observer(std::sync::Mutex<Vec<u64>>);
+
+    impl crate::effect::OutsidePort for Observer {
+        fn send(&self, _: Id, _: &[u8]) -> crate::effect::SendOutcome {
+            panic!("an observer sends nothing")
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> crate::effect::LookUp {
+            panic!("an observer sent nothing")
+        }
+        fn observes_vault(&self) -> bool {
+            true
+        }
+        fn observe_vault(&self, read: &ReadState) {
+            self.0.lock().expect("one thread").push(read.snapshot.seq());
+        }
+    }
+
+    /// A port that observes the vault is shown what a bound caller's act committed before the
+    /// answer is out, as it is for a call proved by itself; a call that commits nothing shows it
+    /// nothing.
+    #[test]
+    fn an_observing_port_is_shown_a_bound_callers_commit_as_any_host_calls() {
+        let mut gate = open_bench();
+        let observer = std::sync::Arc::new(Observer::default());
+        let port = Name::new("test.observer");
+        gate.ports.outside.insert(port, observer.clone());
+        let shown = || std::mem::take(&mut *observer.0.lock().expect("one thread"));
+        let handshake = CallId::of(&[b"observed handshake"]);
+        let presented = gate
+            .present_signing_key(handshake, at(1_100))
+            .expect("owner signs");
+        let bound = gate
+            .bind_key(handshake, &presented, at(1_100))
+            .expect("owner binds");
+        assert_eq!(shown(), [0; 0], "a handshake commits nothing");
+
+        let face = |face| people_verbs::SetOwnFaceArgs { face: Some(face) };
+        let verb = people_verbs::SET_OWN_FACE;
+        done(owner_call(&mut gate, "face one", verb, &face(1), at(1_110)));
+        let by_itself = gate.seq();
+        assert_eq!(shown(), [by_itself]);
+
+        let req = bound_req("face two", people_verbs::SET_OWN_FACE, &face(2));
+        done(gate.call_bound(&bound, req, at(1_120)));
+        assert!(gate.seq() > by_itself, "the bound act committed");
+        assert_eq!(shown(), [gate.seq()]);
+
+        let req = bound_req("no verb", Name::new("no.such.verb"), &());
+        refused(gate.call_bound(&bound, req, at(1_130)));
+        assert_eq!(shown(), [0; 0], "a refusal commits nothing");
     }
 }

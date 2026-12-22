@@ -20,6 +20,8 @@ use std::num::NonZeroUsize;
 use tungstenite::WebSocket;
 use write::Tx;
 
+pub use route::{Answer, Complete, Socket};
+
 /// One application envelope. An absent `last` is not an explicit `false`: each crosses as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
