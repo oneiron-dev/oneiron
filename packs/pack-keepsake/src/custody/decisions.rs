@@ -5,9 +5,13 @@ use crate::declaration::kind_decision;
 use crate::forms::{Decision, DecisionArgs};
 use std::collections::BTreeSet;
 
-#[derive(Serialize, Deserialize)]
+/// The keeper's own words. They stand in the keeper's part alone, so erasing the keeper takes them.
+#[derive(Clone, Serialize, Deserialize)]
 struct KeeperText {
     name: String,
+    // Left out when none is given, so a part stored before this field still reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stated: Option<Stated>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,6 +94,7 @@ pub(super) fn add_links(
             yes: agreements.next().cloned(),
             keeper: (person == draft.keeper).then(|| KeeperText {
                 name: draft.name.clone(),
+                stated: draft.stated.clone(),
             }),
         };
         let row = Draft::in_form(
@@ -169,7 +174,7 @@ impl LinkRow {
 pub(super) struct VisibleKept {
     pub(super) root: KeptRow,
     parents: BTreeMap<Id, (RowKey, Id)>,
-    keeper: Option<(Id, String)>,
+    keeper: Option<(Id, KeeperText)>,
     decisions: Vec<ParentDecision>,
 }
 
@@ -206,7 +211,7 @@ pub(super) fn join_links(root: KeptRow, view: &dyn View, core: &dyn CoreCalls) -
             kept.decisions.extend(link.yes.clone());
         }
         if let Some(text) = &link.keeper {
-            kept.keeper = Some((link.person, text.name.clone()));
+            kept.keeper = Some((link.person, text.clone()));
         }
     }
     kept
@@ -222,7 +227,7 @@ impl VisibleKept {
         parents.sort_by_key(Id::to_stored);
         Summary {
             id: self.root.id,
-            name: self.keeper.as_ref().map(|(_, name)| name.clone()),
+            name: self.keeper.as_ref().map(|(_, text)| text.name.clone()),
             parents,
             place: self.root.place,
             date: self.root.kept_at,
@@ -265,11 +270,12 @@ impl VisibleKept {
             }
         }
         let (decisions, agreed, words) = project(&summary.parents, self.decisions);
+        let (keeper, stated) = self.keeper.map(|(id, text)| (id, text.stated)).unzip();
         ReadReply {
             summary,
             corpus_hash: BlobHash(root.corpus_hash),
             items: root.items,
-            keeper: self.keeper.map(|(id, _)| id),
+            keeper,
             proposed_at: root.proposed_at,
             kept_at: Some(root.kept_at),
             file: root.file.to_meta(),
@@ -278,6 +284,7 @@ impl VisibleKept {
             settings_at_keep: Some(self.root.settings_at_keep),
             decisions,
             copies: copies::history(view, self.root.id, self.root.place, current),
+            stated: stated.flatten(),
         }
     }
 }
@@ -429,7 +436,66 @@ fn agree(
 mod unit_tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::form;
     use proptest::prelude::*;
+
+    // The keeper's part as it was stored before a statement could stand in it.
+    #[derive(Serialize)]
+    struct EarlierText {
+        name: String,
+    }
+
+    #[derive(Serialize)]
+    struct EarlierLink {
+        id: Id,
+        person: Id,
+        slot: u64,
+        yes: Option<ParentDecision>,
+        keeper: Option<EarlierText>,
+    }
+
+    #[test]
+    fn rows_stored_before_statements_still_read_and_keep_their_bytes() {
+        let id = Id::of(Purpose::new("keepsake.test.model"), &[b"earlier"]);
+        let person = Id::of(Purpose::new("keepsake.test.person"), &[b"keeper"]);
+        let earlier = form::encode(&EarlierLink {
+            id,
+            person,
+            slot: 0,
+            yes: None,
+            keeper: Some(EarlierText {
+                name: "Earlier".into(),
+            }),
+        })
+        .unwrap();
+        let link: LinkRow = form::decode(&earlier).expect("an earlier part reads");
+        let text = link.keeper.as_ref().unwrap();
+        assert_eq!(text.name, "Earlier");
+        assert_eq!(text.stated, None);
+        assert_eq!(form::encode(&link).unwrap(), earlier);
+
+        let draft = DraftRow {
+            id,
+            name: "Earlier".into(),
+            parents: vec![person],
+            place: Place::whole_world(id),
+            corpus_hash: [1; 32],
+            items: 1,
+            keeper: person,
+            proposed_at: Moment(1),
+            file: StoredFile {
+                name: MODEL_FILE_NAME.into(),
+                hash: [2; 32],
+                size: 8,
+            },
+            decisions: Vec::new(),
+            words: String::new(),
+            stated: None,
+        };
+        let stored = form::encode(&draft).unwrap();
+        assert!(!stored.windows(6).any(|bytes| bytes == b"stated"));
+        assert_eq!(form::decode::<DraftRow>(&stored).unwrap(), draft);
+    }
 
     proptest! {
         #[test]

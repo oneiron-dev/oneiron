@@ -28,7 +28,8 @@ or someone with an Owner Grant naming the key can change it.
 
 ## Verbs (direct authenticated person only, exact place)
 - `keepsake.propose`: propose one copy of a GGUF v3 model file (`model.gguf`) for one or
-  more distinct standing parents (humans or agents). Returns `kept` or `proposed`.
+  more distinct standing parents (humans or agents). Returns `kept` or `proposed`. It can
+  carry a stated training (below).
 - `keepsake.yes` and `keepsake.no`: a named standing parent answers for themselves. Send
   `id` and `words` (use `""` for no words). The verb gives the answer; text is verbatim.
 - `keepsake.list`: lists visible pending and kept entries strictly at the call place,
@@ -38,7 +39,8 @@ or someone with an Owner Grant naming the key can change it.
   whose last answer was yes; `words` is the last answer's text, or empty without answers.
   `settings_at_keep` is null while pending and records all effective settings at the
   actual keep, including the copy and parent erase settings. `copies` lists each answered release (`who`, `at`) by time then act id,
-  including repeats, or `[]` while pending. Never returns file bytes or a loader handle.
+  including repeats, or `[]` while pending. `stated` is the keeper's stated training or null.
+  Never returns file bytes or a loader handle.
 - `keepsake.parent_copy` and `keepsake.copy`: send just the `id` of a kept model. The
   answer pairs its full `record` (as in `keepsake.read`, including this release) with
   `bytes` (the entire file, verified against its recorded size, digest and GGUF header).
@@ -47,6 +49,24 @@ or someone with an Owner Grant naming the key can change it.
 The risky vault setting `keepsake.no_parent_copy` defaults to `false`. When it is on,
 `keepsake.parent_copy` is unavailable, even for an earlier keep. This setting is checked
 at release, not decided by the snapshot at keep. It does not restrict `keepsake.copy`.
+
+## Stated training
+The keeper can say how the model was trained. `stated` on `keepsake.propose` is optional:
+leave it out, or send null, to state nothing. Otherwise it has these fields and no others:
+
+- `base`: `"from_scratch"`, or `{"named": {"name": ..., "revision_or_hash": ...}}`.
+- `recipe`, `training_settings`, `trainer_revision` and `ran_on`: free text, `""` for nothing.
+- `seed`: a whole number. Leave it out, or send null, for no stated seed. `0` is a stated seed.
+
+It is the keeper's word, kept verbatim. The pack does not check it, look up the base or run
+the recipe, and it changes nothing about which files are accepted. `keepsake.read` and the
+`record` of a copy return it. `keepsake.list` never does.
+
+The vault setting `keepsake.stated_bytes` (default `65536`, not risky) is the most UTF-8 bytes
+that all its texts may hold together. Zero or less allows only empty texts. A longer one is
+refused when proposed, before the file is stored. A later change to the setting does not
+affect a draft or a kept model that already has a stated training. `settings_at_keep` always
+records the limit in force at the keep, even when nothing is stated.
 
 ## Custody & Erasure
 - `keepsake.draft` stays on the proposing machine. Erasing any parent or the keeper
@@ -63,7 +83,9 @@ at release, not decided by the snapshot at keep. It does not restrict `keepsake.
   including their initial yes if any, and each later answer has its own part. Erasing
   a person removes their link and words. `parents` lists only visible surviving links;
   only those parents can vote or use the parent copy route. If the keeper's link is
-  unavailable, `name`, `made` and `keeper` are null. A gap does not say why.
+  unavailable, `name`, `made`, `keeper` and `stated` are null. A gap does not say why.
+- The stated training stands only in the keeper's own part (in the draft while pending).
+  Erasing the keeper removes it. Erasing someone else leaves it on a model that survives.
 - An Owner erase of the model takes all its parts and releases its file. A shared
   file remains until the last use goes.
 - The Gate records each answered copy in the private travelling `keepsake.copy_record`

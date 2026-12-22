@@ -6,6 +6,8 @@ use core_pack_api::rows::store::BlobHash;
 use core_pack_api::{FormWalker, SettingsInForce};
 use serde::{Deserialize, Serialize};
 
+pub use crate::stated::{Base, Stated};
+
 /// Declared wire form names for all keepsake verbs.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -118,6 +120,8 @@ pub struct ProposalArgs {
     pub corpus_hash: BlobHash,
     pub items: u64,
     pub file: ProposalFile,
+    /// The keeper's own account of the training. Omitted or null states none.
+    pub stated: Option<Stated>,
 }
 
 /// Input of `keepsake.yes` and `keepsake.no`.
@@ -219,6 +223,8 @@ pub struct ReadReply {
     pub settings_at_keep: Option<SettingsInForce>,
     pub decisions: Vec<Decision>,
     pub copies: Vec<CopyTaken>,
+    /// As the keeper gave it, or `None` when none was given or the keeper's part is gone.
+    pub stated: Option<Stated>,
 }
 
 /// One answered release, in recording order with ties broken by act id.

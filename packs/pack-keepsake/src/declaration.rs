@@ -2,8 +2,8 @@
 
 use crate::forms::names as form_names;
 use crate::{
-    NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, effects,
-    kinds, verbs, words,
+    NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE,
+    STATED_BYTES, effects, kinds, verbs, words,
 };
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -68,6 +68,12 @@ pub fn declaration() -> Declaration {
             CompareRule::TrueIsStricter,
         )
         .risky(),
+        KeyDecl::new(
+            STATED_BYTES,
+            Value::Int(65_536),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        ),
     ];
     d.effects = vec![EffectDecl {
         name: effects::ROWS,

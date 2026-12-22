@@ -30,6 +30,7 @@ pub fn proposal(name: &str, parents: Vec<Id>, bytes: Vec<u8>) -> ProposalArgs {
             size: bytes.len() as u64,
             bytes,
         },
+        stated: None,
     }
 }
 

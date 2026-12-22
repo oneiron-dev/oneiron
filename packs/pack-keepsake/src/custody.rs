@@ -9,6 +9,7 @@ use crate::forms::{
     CopyTaken, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs, ReadReply, Reply, ReplyState,
     Summary, SummaryState, WhichArgs,
 };
+use crate::stated::{Stated, check_budget};
 use crate::{PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -197,6 +198,9 @@ pub(crate) struct DraftRow {
     pub file: StoredFile,
     pub decisions: Vec<ParentDecision>,
     pub words: String,
+    // Left out when none is given, so a draft stored before this field still reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stated: Option<Stated>,
 }
 
 impl DraftRow {
@@ -244,6 +248,7 @@ impl DraftRow {
             settings_at_keep: None,
             decisions,
             copies: Vec::new(),
+            stated: self.stated,
         }
     }
 
@@ -322,6 +327,7 @@ pub(crate) struct ValidatedProposal {
     pub corpus_hash: BlobHash,
     pub items: u64,
     pub file: StoredFile,
+    pub stated: Option<Stated>,
 }
 
 pub(crate) fn validate_proposal(args: &ProposalArgs) -> Result<ValidatedProposal, Refusal> {
@@ -346,6 +352,7 @@ pub(crate) fn validate_proposal(args: &ProposalArgs) -> Result<ValidatedProposal
             hash: args.file.hash.0,
             size: args.file.size,
         },
+        stated: args.stated.clone(),
     })
 }
 
@@ -424,8 +431,9 @@ pub(crate) fn derive_request_id(
     let size_le = proposal.file.size.to_le_bytes();
     let parent_count_le = (proposal.parents.len() as u64).to_le_bytes();
     let parent_stored: Vec<[u8; 33]> = proposal.parents.iter().map(Id::to_stored).collect();
+    let stated = postcard::to_allocvec(&proposal.stated).expect("stated training encodes");
 
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(11 + parent_stored.len());
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(12 + parent_stored.len());
     parts.push(random.as_slice());
     parts.push(proposal.name.as_bytes());
     parts.push(&place_bytes);
@@ -440,6 +448,7 @@ pub(crate) fn derive_request_id(
     for stored in &parent_stored {
         parts.push(stored.as_slice());
     }
+    parts.push(&stated);
     Id::of(REQUEST_ID_PURPOSE, &parts)
 }
 
@@ -627,6 +636,7 @@ fn propose(
 ) -> Result<Answer, Refusal> {
     let args: ProposalArgs = decode_strict(args_bytes)?;
     let validated = validate_proposal(&args)?;
+    check_budget(validated.stated.as_ref(), &cx.settings)?;
     let caller = direct_person(cx, core)?;
 
     let random = core
@@ -653,6 +663,7 @@ fn propose(
         file: validated.file,
         decisions: Vec::new(),
         words: String::new(),
+        stated: validated.stated,
     };
     let wcx = WriteContext {
         writer: caller.writer,

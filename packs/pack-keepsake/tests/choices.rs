@@ -20,8 +20,8 @@ use pack_keepsake::forms::{
     Decision, ListReply, PlaceArgs, ReadReply, Reply, ReplyState, SummaryState, WhichArgs,
 };
 use pack_keepsake::{
-    NO_PARENT_COPY, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, body, declaration, kinds, verbs,
-    words,
+    NO_PARENT_COPY, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, STATED_BYTES, body, declaration,
+    kinds, verbs, words,
 };
 use proofs_host::{Build, Vault, decode, done, host_account, refused, setting_key_power};
 use support::{decision, gguf_v3, proposal, require_yes};
@@ -73,6 +73,7 @@ fn risky_setting_controls_new_proposals_and_votes_but_does_not_rewrite_history()
         (PARENTS_YES_REQUIRED, Value::Bool(false)),
         (NO_PARENT_COPY, Value::Bool(false)),
         (PARENT_ERASE_TAKES_IT, Value::Bool(false)),
+        (STATED_BYTES, Value::Int(65_536)),
     ]));
     assert_eq!(initial.settings_at_keep, off);
     assert_eq!(initial.kept_at, Some(initial.proposed_at));

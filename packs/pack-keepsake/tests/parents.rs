@@ -29,8 +29,8 @@ use pack_keepsake::forms::{
     ReplyState, SummaryState, WhichArgs,
 };
 use pack_keepsake::{
-    NO_PARENT_COPY, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, body, declaration, kinds, verbs,
-    words,
+    NO_PARENT_COPY, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED, STATED_BYTES, body, declaration,
+    kinds, verbs, words,
 };
 use proofs_host::{Build, Vault, calling_pack, decode, done, host_account};
 use serde::Serialize;
@@ -79,6 +79,7 @@ fn kept_settings() -> BTreeMap<Name, Value> {
         (PARENTS_YES_REQUIRED, Value::Bool(true)),
         (PARENT_ERASE_TAKES_IT, Value::Bool(false)),
         (NO_PARENT_COPY, Value::Bool(false)),
+        (STATED_BYTES, Value::Int(65_536)),
     ])
 }
 
@@ -653,6 +654,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
         // Zero items
         ProposalArgs {
             items: 0,
+            stated: None,
             ..proposal("Zero Items", vec![owner], bytes.clone())
         },
         // Wrong filename
@@ -661,6 +663,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
                 name: "wrong.gguf".into(),
                 ..proposal("Bad File", vec![owner], bytes.clone()).file
             },
+            stated: None,
             ..proposal("Bad File", vec![owner], bytes.clone())
         },
         // Bad GGUF version (v2 instead of v3)
@@ -677,6 +680,7 @@ fn direct_only_blocks_body_caller_and_proxy_for_whom_and_invalid_inputs() {
                 hash: BlobHash::of(b"different"),
                 ..proposal("Bad Hash", vec![owner], bytes.clone()).file
             },
+            stated: None,
             ..proposal("Bad Hash", vec![owner], bytes.clone())
         },
     ];

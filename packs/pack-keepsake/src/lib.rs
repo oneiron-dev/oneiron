@@ -4,6 +4,7 @@
 pub mod custody;
 mod declaration;
 pub mod forms;
+pub mod stated;
 
 pub use custody::KeepsakeBody;
 pub use declaration::{VERSION, declaration};
@@ -25,6 +26,9 @@ pub const NO_PARENT_COPY: Name = Name::new("keepsake.no_parent_copy");
 
 /// Risky vault setting frozen when the file becomes a kept model.
 pub const PARENT_ERASE_TAKES_IT: Name = Name::new("keepsake.parent_erase_takes_it");
+
+/// Vault setting: the most UTF-8 bytes of text a stated training may hold when it is proposed.
+pub const STATED_BYTES: Name = Name::new("keepsake.stated_bytes");
 
 /// Declared table kinds (`Shape::Table`).
 pub mod kinds {
@@ -92,8 +96,9 @@ mod unit_tests {
         validate_file_bytes, validate_proposal,
     };
     use crate::forms::{
-        CopyReply, CopyTaken, DecisionArgs, FileMeta, ListReply, Made, PlaceArgs, ProposalArgs,
-        ProposalFile, ReadReply, Reply, ReplyState, Summary, SummaryState, WhichArgs,
+        Base, CopyReply, CopyTaken, DecisionArgs, FileMeta, ListReply, Made, PlaceArgs,
+        ProposalArgs, ProposalFile, ReadReply, Reply, ReplyState, Stated, Summary, SummaryState,
+        WhichArgs,
     };
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::decls::grant::roles;
@@ -201,7 +206,14 @@ mod unit_tests {
                 .iter()
                 .all(|p| !p.powers.contains(&verbs::COPY))
         );
-        assert_eq!(decl.keys.len(), 3);
+        assert_eq!(decl.keys.len(), 4);
+        // Equal in every field, so also not risky and at the vault alone.
+        assert!(decl.keys.contains(&KeyDecl::new(
+            STATED_BYTES,
+            SettingValue::Int(65_536),
+            SettingValue::Int(0),
+            CompareRule::SmallerIsStricter,
+        )));
         assert!(
             decl.keys.contains(
                 &KeyDecl::new(
@@ -274,6 +286,54 @@ mod unit_tests {
         assert_eq!(walk.against(&decl), Ok(8));
     }
 
+    fn sample_statement() -> Stated {
+        Stated {
+            base: Base::Named {
+                name: "n".into(),
+                revision_or_hash: "r".into(),
+            },
+            recipe: "c".into(),
+            training_settings: "s".into(),
+            trainer_revision: "t".into(),
+            seed: Some(0),
+            ran_on: "o".into(),
+        }
+    }
+
+    #[test]
+    fn a_statement_has_one_shape_in_json_and_one_order_in_postcard() {
+        let named = sample_statement();
+        let from_scratch = Stated {
+            base: Base::FromScratch,
+            seed: None,
+            ..named.clone()
+        };
+        let named_json = json!({
+            "base": {"named": {"name": "n", "revision_or_hash": "r"}},
+            "recipe": "c",
+            "training_settings": "s",
+            "trainer_revision": "t",
+            "seed": 0,
+            "ran_on": "o",
+        });
+        let mut scratch_json = named_json.clone();
+        scratch_json["base"] = json!("from_scratch");
+        scratch_json["seed"] = Value::Null;
+        for (stated, text, wire) in [
+            (
+                named,
+                named_json,
+                &b"\x01\x01n\x01r\x01c\x01s\x01t\x01\x00\x01o"[..],
+            ),
+            (from_scratch, scratch_json, b"\x00\x01c\x01s\x01t\x00\x01o"),
+        ] {
+            assert_eq!(serde_json::to_value(&stated).unwrap(), text);
+            assert_eq!(serde_json::from_value::<Stated>(text).unwrap(), stated);
+            assert_eq!(postcard::to_allocvec(&stated).unwrap(), wire);
+            assert_eq!(postcard::from_bytes::<Stated>(wire).unwrap(), stated);
+        }
+    }
+
     #[test]
     fn host_node_forms_round_trip_and_strict_json_checks() {
         let core = core_gate::tables::core_decl().expect("core declaration");
@@ -324,6 +384,8 @@ mod unit_tests {
         let decoded: ProposalArgs = postcard::from_bytes(&propose_bytes).expect("decodes");
         assert_eq!(decoded.name, "Winter Keepsake");
         assert_eq!(decoded.file.hash, hash);
+        assert_eq!(decoded.stated, None);
+        assert_eq!(propose_bytes.last(), Some(&0), "none keeps its option tag");
 
         // Uppercase hash must be rejected in JSON.
         let bad_hash = json!({
@@ -429,6 +491,7 @@ mod unit_tests {
             settings_at_keep: None,
             decisions: vec![],
             copies: vec![],
+            stated: None,
         };
         let read_out = forms
             .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&read_reply).unwrap())
@@ -441,12 +504,13 @@ mod unit_tests {
         assert_eq!(read_out.get("settings_at_keep"), Some(&Value::Null));
         assert_eq!(read_out["decisions"], json!([]));
         assert_eq!(read_out["copies"], json!([]));
+        assert_eq!(read_out.get("stated"), Some(&Value::Null));
         assert!(read_out.get("bytes").is_none());
 
         let mut record = read_reply;
         assert_eq!(read_out["summary"]["parent_count"], 1);
         assert_eq!(read_out["summary"].as_object().unwrap().len(), 9);
-        assert_eq!(read_out.as_object().unwrap().len(), 12);
+        assert_eq!(read_out.as_object().unwrap().len(), 13);
         record.summary.state = SummaryState::Kept;
         record.kept_at = Some(record.summary.date);
         record.settings_at_keep = Some(Default::default());
@@ -454,6 +518,7 @@ mod unit_tests {
             who: p1,
             at: Moment(101),
         });
+        record.stated = Some(sample_statement());
         let copy = CopyReply { record, bytes };
         for verb in [verbs::PARENT_COPY, verbs::COPY] {
             let output = forms
@@ -466,10 +531,11 @@ mod unit_tests {
         missing.summary.name = None;
         missing.summary.made = None;
         missing.keeper = None;
+        missing.stated = None;
         let output = forms
             .rpc_result_value(&verbs::READ, &postcard::to_allocvec(&missing).unwrap())
             .expect("read without keeper");
-        for path in ["/keeper", "/summary/name", "/summary/made"] {
+        for path in ["/keeper", "/summary/name", "/summary/made", "/stated"] {
             assert_eq!(output.pointer(path), Some(&Value::Null));
         }
         assert_eq!(
@@ -587,6 +653,7 @@ mod unit_tests {
                     size: bytes.len() as u64,
                     bytes,
                 },
+                stated: None,
             };
             let v = validate_proposal(&proposal).expect("valid");
             let place = Place::whole_world(sample_id("w"));
