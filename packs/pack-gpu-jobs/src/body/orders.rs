@@ -67,13 +67,18 @@ fn place_args(call: &Call) -> Result<(PlaceArgs, Option<Vec<u8>>), Refusal> {
 /// of the key; never of the key alone, so no caller meets another's order by a key. The key itself is stored
 /// nowhere, and the pack keeps no row of a key with no order.
 pub(super) fn order_id_by_key(call: &Call, key: &[u8]) -> Result<Id, Refusal> {
+    order_id_by_key_of(call, call.cx.for_whom.id, key)
+}
+
+/// The order that stands, or would, under a key of `person` at the place of the call.
+pub(crate) fn order_id_by_key_of(call: &Call, person: Id, key: &[u8]) -> Result<Id, Refusal> {
     if key.is_empty() || key.len() > CALLER_KEY_BYTES_CEILING {
         return Err(refuse(
             words::INPUT_UNREADABLE,
             format!("a caller's key holds 1 to {CALLER_KEY_BYTES_CEILING} bytes"),
         ));
     }
-    Ok(keyed_order(&call.cx.place, call.cx.for_whom.id, key))
+    Ok(keyed_order(&call.cx.place, person, key))
 }
 
 fn keyed_order(place: &Place, person: Id, key: &[u8]) -> Id {
@@ -379,7 +384,7 @@ pub(super) fn order_binding(call: &Call, id: Id) -> Option<Binding> {
     call.row(&binding_key(id))
 }
 
-fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
+pub(crate) fn can_access_bound(call: &Call, id: Id) -> Result<bool, Refusal> {
     let Some(authority) = order_binding(call, id) else {
         return Ok(wake::can_access(call, id)?.unwrap_or(true));
     };
@@ -1009,7 +1014,7 @@ pub(super) fn order_read(call: &Call) -> Result<Answer, Refusal> {
 /// An order's state as the reads answer it: the placing side's snapshot with the caller's latest disposition
 /// (`gpu.order.steer`) laid over its blockers, so a steer shows at once, before the next pass. An order never
 /// steered reads exactly as before.
-pub(super) fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
+pub(crate) fn visible_state(call: &Call, id: Id) -> Option<OrderStateRow> {
     let state = call.state(id)?;
     Some(match call.row(&part(kinds::STEER, id, &[])) {
         Some(row) => super::steer::seen_state(state, &row),

@@ -979,7 +979,9 @@ impl<'de> Deserialize<'de> for OrderAnswer {
 
 // Postcard has no deserialize_any. At the end of a top-level form every remaining
 // byte reads as a u8, with no length or option tag before it.
-fn remaining_bytes<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+pub(crate) fn remaining_bytes<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Vec<u8>, D::Error> {
     struct Tail;
     impl<'de> serde::de::Visitor<'de> for Tail {
         type Value = Vec<u8>;

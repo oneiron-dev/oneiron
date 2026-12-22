@@ -12,6 +12,12 @@ This pack decides which machine runs a work order, and when.
 - Cancel an order (`gpu.order.cancel`): an open order is closed; a running attempt is stopped. By the key the
   order was placed under, in the place of its id: when no order stands under the key, nothing is placed.
 - Learn whether an order stands under a key of your own (`gpu.order.by_key`): the order, or nothing. It places none.
+- Note a run (`gpu.order.note`): what it is at, or what came of it, in your words. The author and the time are
+  yours and the call's; under one replay id a note stands once. A note ends no run and wakes no one.
+- Read the history (`gpu.order.history`): the runs of this machine, or of all merged, the newest first, each with
+  its waits, start, end, retry, pins, receipts and what was measured of it, and the notes on it. A measure nobody
+  could read is empty, never zero. A machine not heard lately, a key that names no order and a lost row are each
+  told apart. Ask for the next page with the `next` of the page before.
 - Read what came home (`gpu.output.read`): the outputs an attempt declared, each with its length and hash; with a
   name, a stretch of that one output's bytes.
 

@@ -156,9 +156,14 @@ pub(super) fn call_gate<T: Serialize, O: serde::de::DeserializeOwned>(
     }
 }
 
+/// The vault and the machine this call runs on, as the Gate states them.
+pub(crate) fn home_identity(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
+    call_gate(call, &HOME_IDENTITY, &())
+        .map_err(|_| refuse(words::RESULT_DENIED, "local home identity is unavailable"))
+}
+
 pub(super) fn require_issuer(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
-    let (vault, machine): (Option<Id>, Id) = call_gate(call, &HOME_IDENTITY, &())
-        .map_err(|_| refuse(words::RESULT_DENIED, "local home identity is unavailable"))?;
+    let (vault, machine) = home_identity(call)?;
     let expected = Holder::machine(machine);
     if call.core.called_by_a_body() || call.cx.actor != expected || call.cx.for_whom != expected {
         return Err(refuse(

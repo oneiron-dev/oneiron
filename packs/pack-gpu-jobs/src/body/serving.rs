@@ -1002,6 +1002,8 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         };
         let _ = call.call_of(&port, &encode(&ScopeKey { key: *key }), bound_row);
     }
+    // What this machine's sampler measured goes beside its attempts, apart from their rows: no end is read for it.
+    let batch = crate::fleet::measured::join_sampled(call, batch, machine)?;
     Ok(Answer {
         batch,
         ..answer(&report)

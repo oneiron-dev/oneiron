@@ -21,7 +21,7 @@ use core_pack_api::rows::store::{Batch, Expected, RowKey};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The key one attempt is known by at a scope and at a provider. A retry is a new attempt under a new key.
-pub(super) fn attempt_key(order: Id, n: u16) -> Id {
+pub(crate) fn attempt_key(order: Id, n: u16) -> Id {
     Id::of(purposes::ATTEMPT_KEY, &[order.as_bytes(), &n.to_be_bytes()])
 }
 

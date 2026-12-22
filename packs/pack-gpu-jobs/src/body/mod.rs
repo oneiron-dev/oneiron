@@ -15,6 +15,11 @@ mod steer;
 mod tests;
 mod waits;
 
+pub(crate) use orders::{can_access_bound, order_id_by_key_of, visible_state};
+pub(crate) use placing::attempt_key;
+pub(crate) use results::home_identity;
+pub(crate) use waits::{proved_starts, waits_of};
+
 use crate::declaration::declaration;
 use crate::forms::{AttemptRow, OrderRef, OrderStateRow, PlacementRow};
 use crate::{fleet, jobs, keys, kinds, verbs, words};
@@ -278,6 +283,8 @@ impl CompiledBody for GpuBody {
         match name {
             n if n == &verbs::WORKLOAD_PIN => orders::pin(&call),
             n if n == &verbs::WORKLOAD_WITHDRAW => orders::withdraw(&call),
+            n if n == &fleet::history::NOTE => fleet::history::note(&call),
+            n if n == &fleet::history::HISTORY => fleet::history::read(&call),
             n if n.is_under(&kinds::ORDER) => order_verb(&call, name),
             n if n.is_under(&kinds::RESULT) => results::verb(&call, name),
             n if n.is_under(&kinds::REPORT) => reports::verb(&call, name),

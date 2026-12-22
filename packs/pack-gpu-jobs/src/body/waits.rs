@@ -1108,16 +1108,38 @@ fn queue_members(call: &Call, order: Id, incident: Id, owner: bool) -> Vec<WaitM
 /// crossings, and those of the queue it was a member of, each member cut to what the caller is shown, by
 /// `(at, id)`.
 pub(super) fn history(call: &Call, order: Id) -> Result<Answer, Refusal> {
+    let events = events(call, order)
+        .ok_or_else(|| super::refuse(words::NO_SUCH_ORDER, "no order of this id is placed here"))?;
+    Ok(answer(&WaitHistory { order, events }))
+}
+
+/// The same crossings for the history of runs: none of an order whose waits the caller is not shown.
+pub(crate) fn waits_of(call: &Call, order: Id) -> Vec<WaitEvent> {
+    events(call, order).unwrap_or_default()
+}
+
+/// The runs of the order that a serving machine saw begin, by number.
+pub(crate) fn proved_starts(call: &Call, order: Id) -> BTreeMap<u16, WaitStart> {
+    let rows = call.rows::<WaitStart>(&HISTORY, &history_key(order, START, &[]).key);
+    let n = |key: &[u8]| {
+        Some(u16::from_be_bytes(
+            parted(key)?.1.get(1..)?.try_into().ok()?,
+        ))
+    };
+    rows.into_iter()
+        .filter_map(|(key, start)| Some((n(&key)?, start)))
+        .collect()
+}
+
+/// `None`: the caller is not shown the order's waits.
+fn events(call: &Call, order: Id) -> Option<Vec<WaitEvent>> {
     let owner = !call.core.called_by_a_body()
         && call
             .core
             .owners()
             .is_ok_and(|owners| call.cx.actor_is_owner(&owners));
     if !visible(call, order, owner) {
-        return Err(super::refuse(
-            words::NO_SUCH_ORDER,
-            "no order of this id is placed here",
-        ));
+        return None;
     }
     let open = call
         .row::<OpenRow>(&part(kinds::OPEN, order, &[]))
@@ -1169,7 +1191,7 @@ pub(super) fn history(call: &Call, order: Id) -> Result<Answer, Refusal> {
         });
     }
     events.sort_by_key(|event| (event.at, event.id));
-    Ok(answer(&WaitHistory { order, events }))
+    Some(events)
 }
 
 #[cfg(test)]

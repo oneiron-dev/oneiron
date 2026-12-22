@@ -10,6 +10,7 @@ mod http;
 pub mod job_journal;
 pub mod local_scope;
 pub mod paired_job;
+pub mod peaks;
 mod process;
 pub mod rented;
 pub(crate) mod websocket;

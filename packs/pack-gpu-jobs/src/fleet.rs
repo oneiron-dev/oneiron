@@ -2,6 +2,8 @@
 //! The rows span places: inventory scopes their contents, not the row as a whole.
 
 pub mod admission;
+pub mod history;
+pub mod measured;
 pub mod snapshot;
 pub mod wake;
 pub use snapshot::{Snapshot, assess};
@@ -68,7 +70,8 @@ pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
 
 pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
     wake::walk(w);
-    w.form::<Sample>(SAMPLE_FORM);
+    history::walk(w);
+    w.form::<measured::Reported>(SAMPLE_FORM);
     w.form::<(Id, u32, u32)>(INVENTORY_FORM);
     w.form::<Option<Snapshot>>(SNAPSHOT_FORM);
 }
@@ -92,6 +95,7 @@ pub(crate) fn declare(d: &mut Declaration) {
         .expect("order kind")
         .erased_with
         .push(wake::INTAKE);
+    history::declare(d);
     d.verbs.extend([
         VerbDecl::read(INVENTORY, INVENTORY_FORM, SNAPSHOT_FORM),
         write(REPORT, SAMPLE_FORM),
@@ -203,7 +207,7 @@ fn read_head_unchecked(c: &Call, machine: Id) -> (Option<Snapshot>, bool) {
 }
 
 pub(crate) fn report(c: &Call) -> Result<Answer, Refusal> {
-    let sample: Sample = c.args()?;
+    let (sample, sampled) = c.args::<measured::Reported>()?.parts();
     let stamp = &sample.stamp;
     if c.cx.actor != Holder::machine(stamp.machine) || c.core.called_by_a_body() {
         return Err(refuse(
@@ -213,8 +217,11 @@ pub(crate) fn report(c: &Call) -> Result<Answer, Refusal> {
     }
     let key = RowKey::by_id(PENDING, c.cx.actor.id);
     let head = RowKey::by_id(HEAD, stamp.machine);
+    let before = stored::<Sample>(c, &key)?;
     if stamp.at > c.cx.at
-        || stored::<Sample>(c, &key)?.is_some_and(|old| !stamp.follows(&old.stamp))
+        || before
+            .as_ref()
+            .is_some_and(|old| !stamp.follows(&old.stamp))
         || stored::<Snapshot>(c, &head)?.is_some_and(|old| !stamp.follows(&old.stamp))
     {
         return Err(refuse(
@@ -222,7 +229,8 @@ pub(crate) fn report(c: &Call) -> Result<Answer, Refusal> {
             "a future or out-of-order machine sample",
         ));
     }
-    let batch = c.put_as_read(Batch::new(), c.draft(key, &sample)?);
+    let batch = measured::pend(c, Batch::new(), &sample, before.as_ref(), &sampled)?;
+    let batch = c.put_as_read(batch, c.draft(key, &sample)?);
     Ok(Answer {
         batch,
         ..Answer::default()
