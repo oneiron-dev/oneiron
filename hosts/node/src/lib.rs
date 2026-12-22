@@ -35,11 +35,11 @@ mod init_fish_path;
 mod init_zsh_path;
 mod launchd;
 pub mod native_job;
-mod report_intake;
 pub mod outside;
 pub mod pool_io;
 pub mod program;
 mod progress;
+mod report_intake;
 pub mod runner;
 pub mod sandbox_run;
 pub mod session_redaction;
@@ -338,13 +338,10 @@ fn fill_leaving_ports(
 ) {
     let beside: Arc<dyn OutsidePort + Send + Sync> =
         Arc::new(outside::Beside::new(port.clone(), serving.clone()));
-    let leaving = compiled
-        .iter()
-        .flat_map(|d| &d.ports_offered)
-        .filter(|p| {
-            (allow_linux_scope_http || p.name.as_str() != "linux-scope.host")
-                && p.operations.iter().any(PortOperation::leaves_vault)
-        });
+    let leaving = compiled.iter().flat_map(|d| &d.ports_offered).filter(|p| {
+        (allow_linux_scope_http || p.name.as_str() != "linux-scope.host")
+            && p.operations.iter().any(PortOperation::leaves_vault)
+    });
     for (name, awaited) in leaving
         .map(|p| {
             (
@@ -419,6 +416,7 @@ fn read_came_in(file: &Path) -> Option<(u64, u64, Vec<(u64, core_rows::store::Ro
 
 pub struct Host {
     gate: Gate,
+    started_as: Option<door::inherited::Run>,
     clock: Arc<dyn Clock + Send + Sync>,
     path: SharedPath,
     /// The moment each challenge handed out was made for, until its call comes in.
@@ -685,6 +683,7 @@ impl Host {
             gate,
             clock,
             path,
+            started_as: None,
             asked: BTreeMap::new(),
             place_from_input,
             linked,

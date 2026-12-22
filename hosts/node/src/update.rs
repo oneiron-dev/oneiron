@@ -1,9 +1,10 @@
-//! The installation updater and update mode, factored into five submodules:
+//! The installation updater and update mode, factored into six submodules:
 //! - [`policy`]: `$HOME/.oneiron/update-mode.json`, pin/unpin, and read-only policy selection.
 //! - [`record`]: a release record, and the program file that hashes to what it names.
 //! - [`place`]: safe exclusive staging, retire-before-install placement, waiting-slot writes, and
 //!   the replaced command, kept until the new one has answered and put back when it does not.
 //! - [`first_run`]: the one bounded run that a release which replaces a command must answer.
+//! - [`swap`]: draining the old program and starting its successor on host-held listeners.
 //! - [`notice`]: rendering and reporting already-completed outcomes and paired metadata.
 //!
 //! `<program> host update` sets, pins, unpins and reports that mode, `--offer` offers a program
@@ -17,6 +18,7 @@ mod notice;
 mod place;
 mod policy;
 mod record;
+mod swap;
 
 use serde_json::{Map, Value, json};
 use std::io;
@@ -292,6 +294,13 @@ fn offer_inner(
 }
 
 fn press(engine: &Path) -> io::Result<Option<WaitingMetadata>> {
+    if !place::inspect_dir(engine)? {
+        return Ok(None);
+    }
+    // Lock the stable directory, not either command (both names change during a press).
+    // Read the waiting slot only under the lock, and keep it through any restart.
+    let installation = std::fs::File::open(engine)?;
+    installation.lock()?;
     let dir = engine.join(WAITING_DIR);
     let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);

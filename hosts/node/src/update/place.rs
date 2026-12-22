@@ -3,7 +3,7 @@
 //! replaces the installed command is run once it is in place, by [`first_run`]; the command it
 //! replaced is kept beside `bin` until it has answered.
 
-use super::{COMMAND, ReleaseSource, WAITING_DIR, WAITING_VERSION, first_run};
+use super::{COMMAND, ReleaseSource, WAITING_DIR, WAITING_VERSION, first_run, swap::Swap};
 use core_base::fingerprint::FileHasher;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -61,7 +61,7 @@ pub(super) fn install(engine: &Path, source: impl Read) -> io::Result<Placed> {
     let (command, staged, _) = stage_install(engine, source)?;
     let replaces = inspect_regular_or_absent(&command, "cannot inspect installed command")?;
     clear_waiting(&waiting)?;
-    commit(engine, staged, &command, replaces)
+    commit(engine, staged, &command, replaces, None)
 }
 
 /// `--now` installs the waiting release itself, not a newer automatic offer. Keeps the waiting
@@ -81,7 +81,13 @@ pub(super) fn install_waiting(engine: &Path, expected_hash: Option<&str>) -> io:
     // Probe with our own temporary file: a read-only waiting folder must block installation.
     inspect_dir(&dir)?;
     drop(create_exclusive(&waiting, 0o600)?);
-    let placed = commit(engine, staged, &command, replaces)?;
+    let swap = Swap::held()?;
+    if swap.is_some() && !replaces {
+        return Err(io::Error::other(
+            "cannot swap without an installed command to restore",
+        ));
+    }
+    let placed = commit(engine, staged, &command, replaces, swap)?;
     if matches!(placed, Placed::Installed) {
         clear_waiting(&dir)?;
     }
@@ -271,19 +277,34 @@ fn stage_install(engine: &Path, source: impl Read) -> io::Result<(PathBuf, Stage
 
 /// Renames `staged` over `command`. Where that `replaces` a command, the old one is kept until
 /// the new one has answered its first run, and is put back when it does not.
-fn commit(engine: &Path, staged: Staged, command: &Path, replaces: bool) -> io::Result<Placed> {
+fn commit(
+    engine: &Path,
+    staged: Staged,
+    command: &Path,
+    replaces: bool,
+    mut swap: Option<Swap>,
+) -> io::Result<Placed> {
     if !replaces {
         staged.rename_to(command)?;
         return Ok(Placed::Installed);
     }
     let previous = Previous::keep(command, engine.join(PREVIOUS))?;
     staged.rename_to(command)?;
-    match first_run::ask(command) {
+    match first_run::ask(command, swap.as_mut()) {
         Ok(answered) => previous.retire(answered).map(|()| Placed::Installed),
-        Err(why) => match previous.restore() {
-            Ok(()) => Ok(Placed::RolledBack(why)),
-            Err(error) => Err(io::Error::new(error.kind(), format!("{why}; {error}"))),
-        },
+        Err(why) => {
+            match previous.restore() {
+                Ok(()) => {
+                    if let Some(swap) = swap {
+                        swap.start(command).map_err(|error| io::Error::other(format!(
+                        "{why}; the previous command was restored but could not serve: {error}"
+                    )))?;
+                    }
+                    Ok(Placed::RolledBack(why))
+                }
+                Err(error) => Err(io::Error::new(error.kind(), format!("{why}; {error}"))),
+            }
+        }
     }
 }
 

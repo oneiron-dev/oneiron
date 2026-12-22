@@ -15,9 +15,23 @@ const POLL: Duration = Duration::from_millis(20);
 /// Proof that a command answered its first run: only [`ask`] makes one.
 pub(super) struct Answered(());
 
+/// The first run of a live replacement must answer on the very door it replaces.
+pub(super) fn ask(
+    command: &Path,
+    swap: Option<&mut super::swap::Swap>,
+) -> Result<Answered, String> {
+    match swap {
+        Some(swap) => swap
+            .replace(command)
+            .map(|()| Answered(()))
+            .map_err(|e| e.to_string()),
+        None => idle(command),
+    }
+}
+
 /// Runs `command` once and waits at most [`BOUND`] for it to exit with success. One that does
 /// not start, fails or hangs gives the reason instead; a hung one is killed and reaped first.
-pub(super) fn ask(command: &Path) -> Result<Answered, String> {
+fn idle(command: &Path) -> Result<Answered, String> {
     let mut child = Command::new(command)
         .arg(QUESTION)
         .stdin(Stdio::null())

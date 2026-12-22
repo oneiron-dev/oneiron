@@ -38,6 +38,7 @@ core-vault = { workspace = true }
 getrandom = { workspace = true }
 host-door-client = { workspace = true }
 host-job-unit = { path = "../job-unit" }
+libc = "0.2"
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
@@ -57,6 +58,7 @@ zstd = { version = "0.13", default-features = false }
 core-checkin = { workspace = true }
 core-grant = { workspace = true }
 core-setting = { workspace = true }
+pack-program = { path = "../../packs/pack-program" }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

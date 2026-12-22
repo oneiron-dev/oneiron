@@ -10,7 +10,9 @@
 //!   copy to join a vault, commit N; ...`.
 //! - `<program> run <data> <keys> [--seats <path>] [--peer <machine>=<door>]...`: opens the vault and serves its
 //!   door, the socket `<keys>/door`, until `stop`; with `--seats`, also the seats' side of the door at that path,
-//!   where a caller is proved by its own key alone. Each `--peer` names another machine of the vault and the socket
+//!   where a caller is proved by its own key alone. If the trusted host passes listening Unix
+//!   sockets across exec, they must be those exact sides (in any order). It keeps copies and
+//!   passes the same set to `host update --now` for a live swap. Each `--peer` names another machine of the vault and the socket
 //!   its door is reached at on this machine (its own door, or the Owner's ssh forward of it): the path door to door.
 //!   The network table is written from the request tables of the linked packs ([`network_of`]): each host they
 //!   declare, resolved at port 443, over TLS. Each `--reach <name>=<address>` adds a server of the Owner's own under
@@ -202,14 +204,24 @@ pub fn main_with_ports(
     linked: fn() -> Linked,
     configure_ports: fn(&mut core_gate::Ports),
 ) -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    main_on(name, linked, configure_ports, &words)
+}
+
+/// Runs the same program on command words supplied by its embedding host.
+pub fn main_on(
+    name: &'static str,
+    linked: fn() -> Linked,
+    configure_ports: fn(&mut core_gate::Ports),
+    words: &[&str],
+) -> ExitCode {
     let program = Program {
         name,
         linked,
         configure_ports,
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    match words.as_slice() {
+    match words {
         ["make", data, keys, rest @ ..] => program.make(data, keys, rest),
         ["run", "--unit", rest @ ..] => unit::serve(&program, rest),
         ["run", data, keys, rest @ ..] => program.run(data, keys, rest, OpenMode::MakeOnEmpty),
@@ -440,6 +452,10 @@ impl Program {
     }
 
     fn run(&self, data: &str, keys: &str, rest: &[&str], mode: OpenMode) -> ExitCode {
+        let listeners = match door::inherited::listeners() {
+            Ok(listeners) => listeners,
+            Err(e) => return bad(&format!("host.door: {e}")),
+        };
         let path = DoorPath::new();
         let mut peers = Vec::new();
         let mut seats = None;
@@ -585,7 +601,26 @@ impl Program {
         if let Some(seats) = seats {
             println!("the seats' side at {seats}");
         }
-        if let Err(e) = host.serve_with_seats(&at, seats.map(std::path::Path::new)) {
+        let seats = seats.map(std::path::Path::new);
+        let served = if listeners.is_empty() {
+            host.serve_with_seats(&at, seats)
+        } else {
+            let cwd = match std::env::current_dir() {
+                Ok(cwd) => cwd,
+                Err(e) => return bad(&format!("host.door: {e}")),
+            };
+            host.started_as = Some(door::inherited::Run {
+                pid: std::process::id(),
+                cwd,
+                unit: mode == OpenMode::ExistingOnly,
+                data: data.into(),
+                keys: keys.into(),
+                seats: seats.map(PathBuf::from),
+                options: rest.iter().map(|s| s.to_string()).collect(),
+            });
+            host.serve_listeners(&at, seats, listeners)
+        };
+        if let Err(e) = served {
             eprintln!("host.door: {e}");
             return ExitCode::from(1);
         }

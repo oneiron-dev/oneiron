@@ -34,7 +34,11 @@
 //!   slow call never makes the path look silent. The client beats once before each request and beside it while it
 //!   waits ([`ask_raw`]; row hole-call-is-told-the-path-is-down): a path that answers no beat for [`SILENT_AFTER`]
 //!   ends the request with [`PATH_SILENT`], `not sent` when the request was never written, else `not confirmed`.
-//! - `stop`: the host answers, stops serving, and closes the vault.
+//! - `started_as` (Owner only): for a supplied door, the `run` invocation and process id
+//!   that `host update --now` needs to replace the serving program.
+//! - `stop`: the host answers, stops serving, and closes the vault. On listeners the trusted host supplied
+//!   ([`Host::serve_listeners`]) it is answered last, after every line told on a connection the door took; what still
+//!   waits in their queue is left there, for the next host that serves them.
 //! - `answer_pairing` (`offer` as the JSON of the offer `machine.show_link` gave, or `offer_raw` in hex): the joining
 //!   machine's answer to it, in the shape of a done call (`output`, `output_raw`), to be redeemed on the machine that
 //!   showed the link.
@@ -73,12 +77,13 @@ use crate::Host;
 use crate::forms::unquoted;
 use crate::outside::Given;
 mod company_frame;
+pub mod inherited;
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::tick::TickBudget;
-use core_gate::types::{CallAnswer, CallId};
 use core_gate::types::CallReq;
+use core_gate::types::{CallAnswer, CallId};
 use core_people::Presented;
 use core_rows::scope::Place;
 use core_rows::time::{Step, StepHandle, StepObserver};
@@ -87,13 +92,15 @@ use host_door_client::{BEAT, Caller, fresh_bytes};
 use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use host_door_client::{
@@ -144,6 +151,15 @@ const DOOR_QUIET: Duration = Duration::from_millis(50);
 /// A supplied listener is looked at without blocking, so that the stop is seen with no knock at the
 /// supplier's path ([`supplied`]); the pause keeps that acceptor from spinning.
 const ACCEPT_LOOK: Duration = Duration::from_millis(10);
+
+/// How long a connection of a supplied door must have been quiet at the stop before the door ends
+/// it: a caller between two lines of one act (a challenge, then the call it proves) tells the
+/// second one here too.
+const TALK_QUIET: Duration = Duration::from_millis(250);
+
+/// How long the stop of a supplied door waits for a connection that does not move: one whose caller
+/// said nothing yet, or takes no answer.
+const TALK_GRACE: Duration = Duration::from_secs(1);
 
 /// The flag is shared with outside ports. Even an early return from bind must
 /// put the host back into synchronous, whole-turn mode.
@@ -206,13 +222,26 @@ impl Host {
 /// the changes built, the records appended with their sync, the moments published and the images written.
 fn write_parts(before: [u64; 8]) -> String {
     let now = core_store::write_times();
-    let d: Vec<u64> = now.iter().zip(before).map(|(n, b)| n.saturating_sub(b)).collect();
-    format!("build={}us/{} append={}us/{} publish={}us/{} image={}us/{}", d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7])
+    let d: Vec<u64> = now
+        .iter()
+        .zip(before)
+        .map(|(n, b)| n.saturating_sub(b))
+        .collect();
+    format!(
+        "build={}us/{} append={}us/{} publish={}us/{} image={}us/{}",
+        d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+    )
 }
 
 /// The tick's steps that took a millisecond or more since `before` ([`core_gate::tick::step_times`]), for the loop's clock.
 fn step_parts(before: &[(&'static str, u64)]) -> String {
-    core_gate::tick::step_times().iter().zip(before).map(|((name, now), (_, was))| (name, now.saturating_sub(*was))).filter(|(_, us)| *us >= 1000).map(|(name, us)| format!(" {name}={us}us")).collect()
+    core_gate::tick::step_times()
+        .iter()
+        .zip(before)
+        .map(|((name, now), (_, was))| (name, now.saturating_sub(*was)))
+        .filter(|(_, us)| *us >= 1000)
+        .map(|(name, us)| format!(" {name}={us}us"))
+        .collect()
 }
 
 /// A stop or a potential profile record holds a token from dispatch until the conversation
@@ -254,8 +283,13 @@ impl Host {
             None if turn.tick.more || self.gate.owes_work() => Duration::ZERO,
             None => {
                 let commit = self.gate.seq();
-                let retry = self.handed.values().filter_map(|h| h.next_try(commit)).min();
-                self.until(turn.tick.next_wake.into_iter().chain(retry).min()).min(LONGEST_SLEEP)
+                let retry = self
+                    .handed
+                    .values()
+                    .filter_map(|h| h.next_try(commit))
+                    .min();
+                self.until(turn.tick.next_wake.into_iter().chain(retry).min())
+                    .min(LONGEST_SLEEP)
             }
         };
         wait.min(self.reads_wait_left())
@@ -280,7 +314,9 @@ impl Host {
     /// not one listener at each path, each path absolute and a socket of mode 0600, is refused
     /// (`InvalidInput`) and the host stays as it was. The supplier owns the paths: the host never
     /// binds, connects to, changes or removes them, at the stop or on an error, and lets the
-    /// listeners go when it stops.
+    /// listeners go when it stops. A supplier that keeps a copy of them swaps the host behind them
+    /// with no caller refused: this host answers all it took ([`Host::drain`]), and a connection it
+    /// did not take waits in the queue for the next.
     pub fn serve_listeners(
         &mut self,
         owner: &Path,
@@ -303,16 +339,29 @@ impl Host {
         self.serving.store(true, Ordering::SeqCst);
         let _serving = Serving(self.serving.clone());
         let listeners = listening()?;
-        let stopped = Arc::new(AtomicBool::new(false));
+        let supplied = listeners.iter().all(|(at, _, _)| at.is_none());
+        let talks = Arc::new(Talks::default());
         // Raised by a conversation when it hands the loop a line, lowered by the loop before it looks for lines: a turn's
         // tick that sees it raised leaves its background work for the next turn (row m3-write-cost-flat-in-a-big-store).
         let waiting = Arc::new(AtomicBool::new(false));
         let (send, asked) = mpsc::channel::<Asked>();
         let mut accepting = Vec::new();
         for (at, listener, side) in listeners {
-            let (send, stopped, given, waiting) = (send.clone(), stopped.clone(), (side == Side::Owners).then(|| self.given.clone()).flatten(), waiting.clone());
+            let given = (side == Side::Owners).then(|| self.given.clone()).flatten();
+            let (send, talks, waiting) = (send.clone(), talks.clone(), waiting.clone());
             let steps = self.steps_at(side);
-            let accepts = move || accept(listener, side, send, stopped, given, waiting, steps);
+            let accepts = move || {
+                Acceptor {
+                    listener,
+                    side,
+                    send,
+                    talks,
+                    given,
+                    waiting,
+                    steps,
+                }
+                .run()
+            };
             accepting.push((at, std::thread::spawn(accepts)));
         }
         drop(send);
@@ -323,7 +372,7 @@ impl Host {
             core_store::trace_images(true);
         }
         let (pending, written) = mpsc::channel();
-        let mut stop = false;
+        let mut stops = Vec::new();
         let mut quiet = crate::heap::Quiet::default();
         // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within
         // WHOLE_TICK_AT_LEAST, so that a door that is never quiet still leaves the background work its turns.
@@ -333,7 +382,7 @@ impl Host {
         // Set once a tick leaves nothing more and the Gate owes no work: until then every tick runs whole, a line that
         // comes is answered between two ticks, and the work the start owed is done before a line sees the commit.
         let mut started = false;
-        while !stop {
+        while stops.is_empty() {
             let began = Instant::now();
             let parts_before = core_store::write_times();
             let steps_before = core_gate::tick::step_times();
@@ -354,11 +403,28 @@ impl Host {
             quiet.after_turn(self.gate.seq());
             if trace {
                 let [came_in, ticked, went_out] = turn.took.map(|took| took.as_millis());
-                eprintln!("host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={} {} took={}us{}", unix_ms(), began.elapsed().as_millis(), kept.elapsed().as_millis(), write_parts(parts_before), began.elapsed().as_micros(), step_parts(&steps_before));
+                eprintln!(
+                    "host.turn: {} {} in={came_in} tick={ticked} out={went_out} keys={} {} took={}us{}",
+                    unix_ms(),
+                    began.elapsed().as_millis(),
+                    kept.elapsed().as_millis(),
+                    write_parts(parts_before),
+                    began.elapsed().as_micros(),
+                    step_parts(&steps_before)
+                );
             }
             // A machine the path did not reach is said once per try, with the path's word (its next try waits out a pause).
-            for (machine, refusal) in turn.sent.iter().filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal))) {
-                eprintln!("host.path: the machine {} was not reached: {}: {}", machine.0.to_hex(), refusal.word.as_str(), refusal.why);
+            for (machine, refusal) in turn
+                .sent
+                .iter()
+                .filter_map(|(machine, sent)| sent.as_ref().err().map(|refusal| (machine, refusal)))
+            {
+                eprintln!(
+                    "host.path: the machine {} was not reached: {}: {}",
+                    machine.0.to_hex(),
+                    refusal.word.as_str(),
+                    refusal.why
+                );
             }
             let wait = self.wait_after_turn(quiet_since, &turn);
             waiting.store(false, Ordering::SeqCst);
@@ -368,23 +434,8 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
-                // The step profile: the loop takes the line up, and the line's parse begins.
-                Step::Parse.begins(one.steps.as_ref());
-                let before = core_store::rows_read();
-                let answering = Instant::now();
-                let parts_before = core_store::write_times();
-                let (answer, stops) = self.answer_line(&one.line, one.side, one.steps.as_ref());
-                let rows = core_store::rows_read().saturating_sub(before);
-                DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
-                if trace {
-                    let (method, verb) = method_and_verb(&one.line);
-                    eprintln!("host.line: {} {} {} {method} {verb} {} took={}us waited={}us rows={rows}", unix_ms(), answering.elapsed().as_millis(), answering.duration_since(one.came).as_millis(), write_parts(parts_before), answering.elapsed().as_micros(), answering.duration_since(one.came).as_micros());
-                    // Row m3-hook-reads-flat-with-the-companies: each line's rows read, `host.linerows: <method> <verb> <rows>`.
-                    eprintln!("host.linerows: {method} {verb} {rows}");
-                }
-                one.answer(answer, stops, &pending);
-                if stops {
-                    stop = true;
+                if let Some(stop) = self.take_up(one, trace, &pending) {
+                    stops.push(stop);
                     break;
                 }
                 line_at = Some(Instant::now());
@@ -398,6 +449,15 @@ impl Host {
                     .flatten();
             }
         }
+        if supplied {
+            talks.stopped.store(true, Ordering::SeqCst);
+            let sides: Vec<_> = accepting
+                .drain(..)
+                .filter_map(|(_, a)| a.join().ok())
+                .collect();
+            self.drain(&asked, &talks, &mut stops, trace, &pending, &sides);
+        }
+        self.answer_stops(stops, &pending);
         // No further answers. Only outstanding lines hold senders, never idle connections.
         // The last drop disconnects the channel; a blocked writer cannot extend the bound.
         drop(pending);
@@ -409,34 +469,136 @@ impl Host {
         }
         // What the door's log was handed is written before the host ends (the `stop` line's open and call among it).
         log_written(STOP_ANSWER_WAIT);
-        stopped.store(true, Ordering::SeqCst);
+        talks.stopped.store(true, Ordering::SeqCst);
         for (at, thread) in accepting {
             end_accepting(at.as_deref(), thread);
         }
         Ok(())
     }
 
-    /// The answer to one line, and whether it stops the host. `steps`: the line's handle under the step profile.
+    /// Takes one line up and answers it. The Owner's `stop` is given back with its request's id, to
+    /// be answered last.
+    fn take_up(
+        &mut self,
+        one: Asked,
+        trace: bool,
+        pending: &mpsc::Sender<()>,
+    ) -> Option<(Asked, Value)> {
+        // The step profile: the loop takes the line up, and the line's parse begins.
+        Step::Parse.begins(one.steps.as_ref());
+        let before = core_store::rows_read();
+        let answering = Instant::now();
+        let parts_before = core_store::write_times();
+        let (answer, stop) = self.answer_line(&one.line, one.side, one.steps.as_ref());
+        let rows = core_store::rows_read().saturating_sub(before);
+        DOOR_ROWS_READ.fetch_add(rows, Ordering::Relaxed);
+        if trace {
+            let (method, verb) = method_and_verb(&one.line);
+            eprintln!(
+                "host.line: {} {} {} {method} {verb} {} took={}us waited={}us rows={rows}",
+                unix_ms(),
+                answering.elapsed().as_millis(),
+                answering.duration_since(one.came).as_millis(),
+                write_parts(parts_before),
+                answering.elapsed().as_micros(),
+                answering.duration_since(one.came).as_micros()
+            );
+            // Row m3-hook-reads-flat-with-the-companies: each line's rows read, `host.linerows: <method> <verb> <rows>`.
+            eprintln!("host.linerows: {method} {verb} {rows}");
+        }
+        if let Some(id) = stop {
+            return Some((one, id));
+        }
+        one.answer(answer, false, pending);
+        None
+    }
+
+    /// The end of a door on supplied listeners, whose queue the next host serves: every line that
+    /// came on a connection this door took is answered, and each connection is ended without a line
+    /// being lost on it ([`Talks::end`]). Left open are the callers of `stops`, answered after this,
+    /// and those that take no answer, which hold the stop up for [`TALK_GRACE`] at most.
+    fn drain(
+        &mut self,
+        asked: &mpsc::Receiver<Asked>,
+        talks: &Talks,
+        stops: &mut Vec<(Asked, Value)>,
+        trace: bool,
+        pending: &mpsc::Sender<()>,
+        sides: &[Acceptor],
+    ) {
+        let began = Instant::now();
+        let mut until = began + 2 * TALK_GRACE;
+        while Instant::now() < until {
+            // `call_as` may send the proof of a challenge on a second connection.
+            // Only this process can check it. While one is outstanding, look for
+            // its continuation, even for a challenge taken just behind the stop.
+            // An abandoned challenge must not keep the old program alive.
+            if self.started_as.is_some() && !self.asked.is_empty() && began.elapsed() < TALK_GRACE {
+                for side in sides {
+                    side.take_one();
+                }
+            } else if talks.end(began) <= stops.len() {
+                break;
+            }
+            if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
+                stops.extend(self.take_up(one, trace, pending));
+                until = until.max(Instant::now() + TALK_GRACE);
+            }
+        }
+    }
+
+    /// Answers the Owner's `stop`, after every other line: the commits of the plain reads that wait
+    /// are written before the answer. When that write fails, `stop` is answered with the refusal,
+    /// never as done, and the door stops all the same.
+    fn answer_stops(&mut self, stops: Vec<(Asked, Value)>, pending: &mpsc::Sender<()>) {
+        let written = self.gate.drain_waiting();
+        for (one, id) in stops {
+            let answer = match &written {
+                Ok(()) => result(id, json!({"stopping": true, "commit": self.gate.seq()})),
+                Err(refusal) => {
+                    let (code, message, data) = refused(refusal.clone());
+                    error(id, code, &message, data)
+                }
+            };
+            one.answer(answer, true, pending);
+        }
+    }
+
+    /// An immediate reply, or no reply yet and the Owner's stop id for `answer_stops`.
     fn answer_line(
         &mut self,
         line: &str,
         side: Side,
         steps: Option<&StepHandle>,
-    ) -> (String, bool) {
+    ) -> (String, Option<Value>) {
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
-            Err(e) => return (error(Value::Null, -32700, &format!("the line is no request: {}", unquoted_text(&e, line)), None), false),
+            Err(e) => {
+                let why = format!("the line is no request: {}", unquoted_text(&e, line));
+                return (error(Value::Null, -32700, &why, None), None);
+            }
         };
         let id = request.id.unwrap_or(Value::Null);
-        let params: Params = match request.params.as_deref().map(|raw| serde_json::from_str(raw.get())).transpose() {
+        let params: Params = match request
+            .params
+            .as_deref()
+            .map(|raw| serde_json::from_str(raw.get()))
+            .transpose()
+        {
             Ok(params) => params.unwrap_or_default(),
-            Err(e) => return (error(id, -32602, &format!("the params do not read: {}", unquoted_text(&e, request.params.as_deref().map_or("", RawValue::get))), None), false),
+            Err(e) => {
+                let params = request.params.as_deref().map_or("", RawValue::get);
+                let why = format!("the params do not read: {}", unquoted_text(&e, params));
+                return (error(id, -32602, &why, None), None);
+            }
         };
         let Some(method) = request.method else {
-            return (error(id, -32600, "the request names no method", None), false);
+            return (error(id, -32600, "the request names no method", None), None);
         };
         let answered = match method.as_str() {
             "status" => Ok(self.door_status()),
+            "started_as" if side == Side::Owners => Ok(json!(self.started_as)),
+            "started_as" => Err(not_the_owners_side("only the Owner can ask how the program started")),
             // The store's own count of the rows its reads handed out while this host answered lines at its door (its
             // own turns between two lines not counted): what a read costs, measured as the difference around it
             // (tools/m2/room_read_flat.sh), never by a clock.
@@ -462,26 +624,15 @@ impl Host {
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
             "answer_pairing" | "give" | "prove" => Err(not_the_owners_side("answer_pairing, give and prove are taken on the Owner's side of the door alone")),
-            "stop" if side == Side::Owners => return self.door_stop(id),
+            "stop" if side == Side::Owners => return (String::new(), Some(id)),
             "stop" => Err(not_the_owners_side("stop is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
         };
-        match answered {
-            Ok(value) => (result(id, value), false),
-            Err((code, message, data)) => (error(id, code, &message, data), false),
-        }
-    }
-
-    /// The Owner's `stop`: the commits of the plain reads that wait are written before the answer. When that write
-    /// fails, `stop` is answered with the refusal, never as done, and the door stops all the same.
-    fn door_stop(&mut self, id: Value) -> (String, bool) {
-        match self.gate.drain_waiting() {
-            Ok(()) => (result(id, json!({"stopping": true, "commit": self.gate.seq()})), true),
-            Err(refusal) => {
-                let (code, message, data) = refused(refusal);
-                (error(id, code, &message, data), true)
-            }
-        }
+        let reply = match answered {
+            Ok(value) => result(id, value),
+            Err((code, message, data)) => error(id, code, &message, data),
+        };
+        (reply, None)
     }
 
     fn door_status(&self) -> Value {
@@ -528,16 +679,33 @@ impl Host {
     /// no id is answered as for a room where nothing came in; its cursor moves past the ids all the same. A caller who
     /// reads the room, with more turns than proofs left: no id, `kept` false, and the reader reads the room back once.
     /// A caller who does not read the room is never told how many turns came in.
-    fn door_arrived(&mut self, params: &Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_arrived(
+        &mut self,
+        params: &Params,
+        side: Side,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         let asked = params
             .room
             .as_deref()
             .and_then(core_base::hex::decode_vec_any_case)
             .and_then(|room| Id::from_stored(&room))
-            .ok_or_else(|| (-32602, "`room` of arrived is a room's id in hex".to_string(), None))?;
+            .ok_or_else(|| {
+                (
+                    -32602,
+                    "`room` of arrived is a room's id in hex".to_string(),
+                    None,
+                )
+            })?;
         let mut told = Vec::new();
         for one in params.calls.iter().flatten() {
-            let one: Told = serde_json::from_str(one.get()).map_err(|_| (-32602, "`calls` of arrived is a list of a call's name and its proof (`call`, `as`)".to_string(), None))?;
+            let one: Told = serde_json::from_str(one.get()).map_err(|_| {
+                (
+                    -32602,
+                    "`calls` of arrived is a list of a call's name and its proof (`call`, `as`)"
+                        .to_string(),
+                    None,
+                )
+            })?;
             told.push(one);
         }
         // A room's turns are kept under its conversation's key (pack-talk's `conversation_of`).
@@ -555,18 +723,29 @@ impl Host {
                 // room is answered as for a room where nothing came in, however many turns came in, and spends no
                 // further proof; a caller who reads the room is told the ids as before, by the proofs left.
                 let mut proofs = told.iter();
-                let reads_room = keys.is_empty() || told.is_empty() || {
-                    let args = json!({"room": asked.to_hex(), "after": null, "rows": 1, "order": "NewestFirst"});
-                    self.read_as(params, side, proofs.next(), READ_ROOM, &args)
-                        .is_some_and(|read| read.pointer("/output/head").is_some_and(|h| !h.is_null()) || read.pointer("/output/turns").and_then(Value::as_array).is_some_and(|t| !t.is_empty()))
-                };
+                let reads_room = keys.is_empty()
+                    || told.is_empty()
+                    || {
+                        let args = json!({"room": asked.to_hex(), "after": null, "rows": 1, "order": "NewestFirst"});
+                        self.read_as(params, side, proofs.next(), READ_ROOM, &args)
+                            .is_some_and(|read| {
+                                read.pointer("/output/head").is_some_and(|h| !h.is_null())
+                                    || read
+                                        .pointer("/output/turns")
+                                        .and_then(Value::as_array)
+                                        .is_some_and(|t| !t.is_empty())
+                            })
+                    };
                 let proofs: Vec<&Told> = proofs.collect();
                 if !reads_room {
                     json!({"commit": last, "kept": true, "turns": []})
                 } else if !told.is_empty() && proofs.len() < keys.len() {
                     json!({"commit": last, "kept": false, "turns": []})
                 } else {
-                    let ids: Vec<Id> = keys.iter().filter_map(|key| Id::from_stored(key.key.get(room.len()..)?)).collect();
+                    let ids: Vec<Id> = keys
+                        .iter()
+                        .filter_map(|key| Id::from_stored(key.key.get(room.len()..)?))
+                        .collect();
                     let mut turns = Vec::new();
                     for (i, turn) in ids.iter().enumerate() {
                         let proof = proofs.get(i).copied();
@@ -574,7 +753,12 @@ impl Host {
                             break;
                         }
                         let args = json!({"room": asked.to_hex(), "turn": turn.to_hex()});
-                        if self.read_as(params, side, proof, READ_TURN, &args).is_some_and(|read| read.pointer("/output/turn").is_some_and(|t| !t.is_null())) {
+                        if self
+                            .read_as(params, side, proof, READ_TURN, &args)
+                            .is_some_and(|read| {
+                                read.pointer("/output/turn").is_some_and(|t| !t.is_null())
+                            })
+                        {
                             turns.push(turn.to_hex());
                         }
                     }
@@ -594,7 +778,14 @@ impl Host {
     /// One read `arrived` makes as the caller: `verb` on `args` at the place `arrived` names, proved by `proof` (none:
     /// this machine's key on the Owner's side), by the same call a reader makes ([`Host::door_call`]). `None` when
     /// it is refused.
-    fn read_as(&mut self, params: &Params, side: Side, proof: Option<&Told>, verb: &str, args: &Value) -> Option<Value> {
+    fn read_as(
+        &mut self,
+        params: &Params,
+        side: Side,
+        proof: Option<&Told>,
+        verb: &str,
+        args: &Value,
+    ) -> Option<Value> {
         let one = Params {
             verb: Some(verb.to_string()),
             args: RawValue::from_string(args.to_string()).ok(),
@@ -634,7 +825,13 @@ impl Host {
             })),
             None => self
                 .call_with_this_machines_key(call, verb, input, place)
-                .ok_or_else(|| (-32001, "this machine keeps no key it signs with".into(), None)),
+                .ok_or_else(|| {
+                    (
+                        -32001,
+                        "this machine keeps no key it signs with".into(),
+                        None,
+                    )
+                }),
         }
     }
 
@@ -678,22 +875,43 @@ impl Host {
             placed: bool,
         }
 
-        let place_val = params
-            .place
-            .clone()
-            .ok_or_else(|| (-32602, "`place` of detached_facts is required".to_string(), None))?;
-        let place: Place = serde_json::from_value(place_val.clone())
-            .map_err(|_| (-32602, "`place` of detached_facts is invalid".to_string(), None))?;
-        let raw_args = params
-            .args
-            .as_deref()
-            .ok_or_else(|| (-32602, "`args` of detached_facts is required".to_string(), None))?;
-        let query: Query = serde_json::from_str(raw_args.get())
-            .map_err(|_| (-32602, "`args` of detached_facts is invalid".to_string(), None))?;
+        let place_val = params.place.clone().ok_or_else(|| {
+            (
+                -32602,
+                "`place` of detached_facts is required".to_string(),
+                None,
+            )
+        })?;
+        let place: Place = serde_json::from_value(place_val.clone()).map_err(|_| {
+            (
+                -32602,
+                "`place` of detached_facts is invalid".to_string(),
+                None,
+            )
+        })?;
+        let raw_args = params.args.as_deref().ok_or_else(|| {
+            (
+                -32602,
+                "`args` of detached_facts is required".to_string(),
+                None,
+            )
+        })?;
+        let query: Query = serde_json::from_str(raw_args.get()).map_err(|_| {
+            (
+                -32602,
+                "`args` of detached_facts is invalid".to_string(),
+                None,
+            )
+        })?;
         let mut told = Vec::new();
         for one in params.calls.iter().flatten() {
-            let one: Told = serde_json::from_str(one.get())
-                .map_err(|_| (-32602, "`calls` of detached_facts is invalid".to_string(), None))?;
+            let one: Told = serde_json::from_str(one.get()).map_err(|_| {
+                (
+                    -32602,
+                    "`calls` of detached_facts is invalid".to_string(),
+                    None,
+                )
+            })?;
             told.push(one);
         }
 
@@ -737,10 +955,7 @@ impl Host {
                         .and_then(|order_id| {
                             let mut bkey_bytes = order_id.to_stored().to_vec();
                             bkey_bytes.push(b'/');
-                            let bkey = RowKey::new(
-                                pack_gpu_jobs::kinds::BINDING,
-                                bkey_bytes,
-                            );
+                            let bkey = RowKey::new(pack_gpu_jobs::kinds::BINDING, bkey_bytes);
                             snapshot
                                 .get(&bkey)
                                 .and_then(|r| r.read_in_form::<StoredBinding>().ok())
@@ -850,9 +1065,9 @@ impl Host {
             let Source::Row(setting_place) = vif.source else {
                 return json!({"status": "no_answer"});
             };
-            let Some(rule_revision) =
-                self.gate
-                    .setting_slot_revision(&model_keys::ROLES, setting_place)
+            let Some(rule_revision) = self
+                .gate
+                .setting_slot_revision(&model_keys::ROLES, setting_place)
             else {
                 return json!({"status": "no_answer"});
             };
@@ -944,9 +1159,11 @@ impl Host {
                     )
                 })
                 .collect();
-            let roles_raw = core_base::hex::encode(&postcard::to_allocvec(&vif.value).unwrap_or_default());
+            let roles_raw =
+                core_base::hex::encode(&postcard::to_allocvec(&vif.value).unwrap_or_default());
             let shown_raw = core_base::hex::encode(&shown_bytes);
-            let offers_raw = core_base::hex::encode(&postcard::to_allocvec(&offers_wire).unwrap_or_default());
+            let offers_raw =
+                core_base::hex::encode(&postcard::to_allocvec(&offers_wire).unwrap_or_default());
             json!({
                 "status": "facts",
                 "at": at.0,
@@ -998,14 +1215,21 @@ impl Host {
         if ask.after.is_none() {
             self.reconcile_report_intake();
         }
-        let place_val = params
-            .place
-            .clone()
-            .ok_or_else(|| (-32602, "`place` of report_intake_for is required".to_string(), None))?;
+        let place_val = params.place.clone().ok_or_else(|| {
+            (
+                -32602,
+                "`place` of report_intake_for is required".to_string(),
+                None,
+            )
+        })?;
         let mut told = Vec::new();
         for one in params.calls.iter().flatten() {
             let one: Told = serde_json::from_str(one.get()).map_err(|_| {
-                (-32602, "`calls` of report_intake_for is invalid".to_string(), None)
+                (
+                    -32602,
+                    "`calls` of report_intake_for is invalid".to_string(),
+                    None,
+                )
             })?;
             told.push(one);
         }
@@ -1037,9 +1261,7 @@ impl Host {
                                 }));
                             }
                         }
-                        let next = page
-                            .next
-                            .map(|(at, report)| json!([at.0, report.to_hex()]));
+                        let next = page.next.map(|(at, report)| json!([at.0, report.to_hex()]));
                         json!({"status": "ok", "items": items, "next": next})
                     }
                     Err(_) => json!({"status": "denied"}),
@@ -1068,16 +1290,27 @@ impl Host {
         Ok(json!({"form": form, "schema": schema}))
     }
 
-    fn door_answer_pairing(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_answer_pairing(
+        &mut self,
+        params: &Params,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         let bad = |message: String| (-32602, message, None);
-        let offer: core_machine::pairing::ChallengeBoundPin = match (&params.offer_raw, &params.offer) {
-            (Some(text), _) => {
-                let bytes = core_base::hex::decode_vec_any_case(text).ok_or_else(|| bad("offer_raw is not hex".into()))?;
-                postcard::from_bytes(&bytes).map_err(|e| bad(format!("offer_raw is no offer: {e}")))?
-            }
-            (None, Some(offer)) => serde_json::from_value(offer.clone()).map_err(|e| bad(format!("the offer does not read: {}", unquoted(&e.to_string(), offer))))?,
-            (None, None) => return Err(bad("answer_pairing names no offer".into())),
-        };
+        let offer: core_machine::pairing::ChallengeBoundPin =
+            match (&params.offer_raw, &params.offer) {
+                (Some(text), _) => {
+                    let bytes = core_base::hex::decode_vec_any_case(text)
+                        .ok_or_else(|| bad("offer_raw is not hex".into()))?;
+                    postcard::from_bytes(&bytes)
+                        .map_err(|e| bad(format!("offer_raw is no offer: {e}")))?
+                }
+                (None, Some(offer)) => serde_json::from_value(offer.clone()).map_err(|e| {
+                    bad(format!(
+                        "the offer does not read: {}",
+                        unquoted(&e.to_string(), offer)
+                    ))
+                })?,
+                (None, None) => return Err(bad("answer_pairing names no offer".into())),
+            };
         match self.answer_pairing(&offer) {
             Ok(answer) => Ok(json!({
                 "answer": "done",
@@ -1085,15 +1318,34 @@ impl Host {
                 "output": serde_json::to_value(&answer).unwrap_or(Value::Null),
                 "output_raw": core_base::hex::encode(&postcard::to_allocvec(&answer).unwrap_or_default()),
             })),
-            Err(refusal) => Err((1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))),
+            Err(refusal) => Err((
+                1,
+                refusal.to_string(),
+                Some(json!({"word": refusal.word.as_str(), "why": refusal.why})),
+            )),
         }
     }
 
     fn door_seal_row(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
         let key = row_key_of(params)?;
-        let text = params.machine.as_deref().ok_or_else(|| (-32602, "seal_row names no machine".to_string(), None))?;
-        let machine = core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(core_machine::MachineId).ok_or_else(|| (-32602, "the machine is no machine id in hex".to_string(), None))?;
-        let (sealed, registration) = self.gate.seal_row_for(&machine, &key, self.clock.now()).map_err(refused)?;
+        let text = params
+            .machine
+            .as_deref()
+            .ok_or_else(|| (-32602, "seal_row names no machine".to_string(), None))?;
+        let machine = core_base::hex::decode_vec_any_case(text)
+            .and_then(|bytes| Id::from_stored(&bytes))
+            .map(core_machine::MachineId)
+            .ok_or_else(|| {
+                (
+                    -32602,
+                    "the machine is no machine id in hex".to_string(),
+                    None,
+                )
+            })?;
+        let (sealed, registration) = self
+            .gate
+            .seal_row_for(&machine, &key, self.clock.now())
+            .map_err(refused)?;
         Ok(json!({
             "row": serde_json::to_value(&key).unwrap_or(Value::Null),
             "machine": machine.0.to_hex(),
@@ -1103,25 +1355,51 @@ impl Host {
         }))
     }
 
-    fn door_open_sealed_row(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_open_sealed_row(
+        &mut self,
+        params: &Params,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         let key = row_key_of(params)?;
-        let text = params.sealed.as_deref().ok_or_else(|| (-32602, "open_sealed_row names no sealed capsule".to_string(), None))?;
-        let sealed = core_base::hex::decode_vec_any_case(text).and_then(core_secret::Envelope::from_bytes).ok_or_else(|| (-32602, "sealed is no capsule in hex".to_string(), None))?;
-        let row = self.gate.open_sealed_row(&key, &sealed, self.clock.now()).map_err(refused)?;
+        let text = params.sealed.as_deref().ok_or_else(|| {
+            (
+                -32602,
+                "open_sealed_row names no sealed capsule".to_string(),
+                None,
+            )
+        })?;
+        let sealed = core_base::hex::decode_vec_any_case(text)
+            .and_then(core_secret::Envelope::from_bytes)
+            .ok_or_else(|| (-32602, "sealed is no capsule in hex".to_string(), None))?;
+        let row = self
+            .gate
+            .open_sealed_row(&key, &sealed, self.clock.now())
+            .map_err(refused)?;
         let mut opened = serde_json::to_value(&row).unwrap_or(Value::Null);
         match self.forms.open_body(&row.kind, &row.body) {
             Some(open) => opened["body"] = open,
             // A kind with no open form here: its bytes as text too, so that the words a body holds read.
-            None => opened["body_text"] = Value::String(String::from_utf8_lossy(&row.body).into_owned()),
+            None => {
+                opened["body_text"] = Value::String(String::from_utf8_lossy(&row.body).into_owned())
+            }
         }
-        Ok(json!({"row": serde_json::to_value(&key).unwrap_or(Value::Null), "machine": self.gate.machine().to_hex(), "opened": opened}))
+        Ok(
+            json!({"row": serde_json::to_value(&key).unwrap_or(Value::Null), "machine": self.gate.machine().to_hex(), "opened": opened}),
+        )
     }
 
     fn door_challenge(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
-        let Some(names) = &params.calls else { return Ok(self.challenge_of(call_id(params))) };
+        let Some(names) = &params.calls else {
+            return Ok(self.challenge_of(call_id(params)));
+        };
         let mut challenges = Vec::new();
         for name in names {
-            let name: String = serde_json::from_str(name.get()).map_err(|_| (-32602, "`calls` of a challenge is a list of the calls' names".to_string(), None))?;
+            let name: String = serde_json::from_str(name.get()).map_err(|_| {
+                (
+                    -32602,
+                    "`calls` of a challenge is a list of the calls' names".to_string(),
+                    None,
+                )
+            })?;
             challenges.push(self.challenge_of(CallId::of(&[name.as_bytes()])));
         }
         Ok(json!({"challenges": challenges}))
@@ -1201,12 +1479,12 @@ impl Host {
                     self.reconcile_report_intake();
                 }
                 if let Some(done) = self.recall_reads(&reads, &span) {
-                rest = &rest[done.len()..];
-                for (req, answer) in reads.into_iter().zip(done) {
-                    trace_call(began, before, req.verb.as_str());
-                    answers.push(wrap(self.call_answer(req.verb, answer)));
-                }
-                continue;
+                    rest = &rest[done.len()..];
+                    for (req, answer) in reads.into_iter().zip(done) {
+                        trace_call(began, before, req.verb.as_str());
+                        answers.push(wrap(self.call_answer(req.verb, answer)));
+                    }
+                    continue;
                 }
             }
             rest = tail;
@@ -1235,32 +1513,56 @@ impl Host {
         };
         let arrived = match serde_json::from_str::<Params>(arrived.get()) {
             Ok(one) => self.door_arrived(&one, side),
-            Err(e) => Err((-32602, format!("the params of arrived do not read: {}", unquoted_text(&e, arrived.get())), None)),
+            Err(e) => Err((
+                -32602,
+                format!(
+                    "the params of arrived do not read: {}",
+                    unquoted_text(&e, arrived.get())
+                ),
+                None,
+            )),
         };
         let arrived = match arrived {
             Ok(value) => object([("result", value)]),
-            Err((code, message, data)) => json!({"error": {"code": code, "message": message, "data": data}}),
+            Err((code, message, data)) => {
+                json!({"error": {"code": code, "message": message, "data": data}})
+            }
         };
         Ok(object([("answers", answers), ("arrived", arrived)]))
     }
 
     /// The frames of a call, for the key that proves it is theirs: `as` is read as `call` reads it. With no key
     /// presented (none, or this machine's), nothing is read: the frames are never this machine's key's to sign.
-    fn door_acts_to_sign(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_acts_to_sign(
+        &mut self,
+        params: &Params,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         let acts = match presented_of(params)? {
             Some(presented) => self.acts_to_sign(call_id(params), &presented),
             None => Vec::new(),
         };
-        let raw: Vec<String> = acts.iter().map(|act| core_base::hex::encode(&postcard::to_allocvec(act).expect("an act body encodes"))).collect();
+        let raw: Vec<String> = acts
+            .iter()
+            .map(|act| {
+                core_base::hex::encode(&postcard::to_allocvec(act).expect("an act body encodes"))
+            })
+            .collect();
         Ok(json!({"acts": serde_json::to_value(&acts).unwrap_or(Value::Null), "acts_raw": raw}))
     }
 
-    fn door_hand_signed_acts(&mut self, params: Params) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_hand_signed_acts(
+        &mut self,
+        params: Params,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
         let call = call_id(&params);
         let mut acts = Vec::new();
         for text in params.acts_raw.unwrap_or_default() {
-            let bytes = core_base::hex::decode_vec_any_case(&text).ok_or_else(|| (-32602, "a signed act is not hex".to_string(), None))?;
-            acts.push(postcard::from_bytes::<SignedAct>(&bytes).map_err(|e| (-32602, format!("a signed act does not read: {e}"), None))?);
+            let bytes = core_base::hex::decode_vec_any_case(&text)
+                .ok_or_else(|| (-32602, "a signed act is not hex".to_string(), None))?;
+            acts.push(
+                postcard::from_bytes::<SignedAct>(&bytes)
+                    .map_err(|e| (-32602, format!("a signed act does not read: {e}"), None))?,
+            );
         }
         let handed = acts.len();
         self.gate.hand_signed_acts(call, acts);
@@ -1286,7 +1588,9 @@ impl Host {
             return self.door_call(params, side);
         };
         let verb = params.verb.as_deref();
-        let verb = PROFILED_VERBS.into_iter().find(|profiled| Some(*profiled) == verb);
+        let verb = PROFILED_VERBS
+            .into_iter()
+            .find(|profiled| Some(*profiled) == verb);
         observer.arm(steps.clone());
         let answered = self.door_call(params, side);
         // A call refused at the door never entered the Gate: its handle is taken back here.
@@ -1303,18 +1607,26 @@ impl Host {
         &self,
         params: Params,
         side: Side,
-    ) -> Result<(CallId, Name, Vec<u8>, Place, Option<Presented>), (i64, String, Option<Value>)> {
+    ) -> Result<(CallId, Name, Vec<u8>, Place, Option<Presented>), (i64, String, Option<Value>)>
+    {
         let bad = |message: String| (-32602, message, None);
         let presented = presented_of(&params)?;
         if presented.is_none() && side == Side::Seats {
-            return Err(not_the_owners_side("the seats' side of the door never lends this machine's key: a call here is proved by the caller's own key (`as`)"));
+            return Err(not_the_owners_side(
+                "the seats' side of the door never lends this machine's key: a call here is proved by the caller's own key (`as`)",
+            ));
         }
         let call = call_id(&params);
-        let verb = params.verb.ok_or_else(|| bad("the call names no verb".into()))?;
-        let verb = Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
+        let verb = params
+            .verb
+            .ok_or_else(|| bad("the call names no verb".into()))?;
+        let verb =
+            Name::parse(&verb).map_err(|e| bad(format!("the verb {verb} is no name: {e:?}")))?;
         let args = match (params.args_raw, params.args) {
-            (Some(text), _) => core_base::hex::decode_vec_any_case(&text).ok_or_else(|| bad("args_raw is not hex".into()))?,
-            (None, Some(args)) => match self.forms.args(&verb, args.get(), params.stdin.as_deref()) {
+            (Some(text), _) => core_base::hex::decode_vec_any_case(&text)
+                .ok_or_else(|| bad("args_raw is not hex".into()))?,
+            (None, Some(args)) => match self.forms.args(&verb, args.get(), params.stdin.as_deref())
+            {
                 Some(Ok(bytes)) => bytes,
                 Some(Err(not)) => return Err(not_the_form(&not)),
                 None => plain_bytes(args.get()).map_err(bad)?,
@@ -1329,7 +1641,12 @@ impl Host {
             _ => core_vault::log::log_place(),
         };
         let frame_place = self.place_from_input.contains(&verb).then_some(place);
-        let input = core_pack_api::ActInput { place: frame_place, args, ..core_pack_api::ActInput::default() }.encode();
+        let input = core_pack_api::ActInput {
+            place: frame_place,
+            args,
+            ..core_pack_api::ActInput::default()
+        }
+        .encode();
         Ok((call, verb, input, place, presented))
     }
 
@@ -1344,10 +1661,23 @@ impl Host {
         }
         let called = verb.clone();
         let answer = match presented {
-            Some(presented) => self.call(CallReq { call, verb, input, presented, for_whom: None, place }),
+            Some(presented) => self.call(CallReq {
+                call,
+                verb,
+                input,
+                presented,
+                for_whom: None,
+                place,
+            }),
             None => match self.call_with_this_machines_key(call, verb, input, place) {
                 Some(answer) => answer,
-                None => return Err((-32001, "this machine keeps no key it signs with".into(), None)),
+                None => {
+                    return Err((
+                        -32001,
+                        "this machine keeps no key it signs with".into(),
+                        None,
+                    ));
+                }
             },
         };
         if called.as_str() == "talk.turn.post" && matches!(answer, CallAnswer::Done { .. }) {
@@ -1364,20 +1694,27 @@ impl Host {
         match answer {
             CallAnswer::Done { output, receipt } => Ok(object([
                 ("answer", "done".into()),
-                ("output", self.forms.output(&called, &output).unwrap_or(Value::Null)),
+                (
+                    "output",
+                    self.forms.output(&called, &output).unwrap_or(Value::Null),
+                ),
                 ("output_raw", core_base::hex::encode(&output).into()),
-                ("receipt", serde_json::to_value(receipt).unwrap_or(Value::Null)),
+                (
+                    "receipt",
+                    serde_json::to_value(receipt).unwrap_or(Value::Null),
+                ),
             ])),
             CallAnswer::Held { held, receipt } => Ok(json!({
                 "answer": "held",
                 "held": serde_json::to_value(held).unwrap_or(Value::Null),
                 "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
             })),
-            CallAnswer::Refused { refusal, receipt } => {
-                Err(refused_call_for_declared(&called, refusal, receipt, |key| {
-                    self.key_admitted_by_known_decl(&called, key)
-                }))
-            }
+            CallAnswer::Refused { refusal, receipt } => Err(refused_call_for_declared(
+                &called,
+                refusal,
+                receipt,
+                |key| self.key_admitted_by_known_decl(&called, key),
+            )),
         }
     }
 
@@ -1455,12 +1792,27 @@ fn presented_of(params: &Params) -> Result<Option<Presented>, (i64, String, Opti
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(this)) if this == "this_machine" => Ok(None),
         Some(caller) => {
-            let caller: Caller = serde_json::from_value(caller.clone())
-                .map_err(|e| (-32602, format!("`as` is neither \"this_machine\" nor a key and its signature: {}", unquoted(&e.to_string(), caller)), None))?;
+            let caller: Caller = serde_json::from_value(caller.clone()).map_err(|e| {
+                (
+                    -32602,
+                    format!(
+                        "`as` is neither \"this_machine\" nor a key and its signature: {}",
+                        unquoted(&e.to_string(), caller)
+                    ),
+                    None,
+                )
+            })?;
             Ok(Some(match caller.second {
                 // The recovery kit: its authority key and its second key both signed the challenge (People's proof).
-                Some(second) => Presented::Kit { key: caller.key, signature: caller.signature, second },
-                None => Presented::Key { key: caller.key, signature: caller.signature },
+                Some(second) => Presented::Kit {
+                    key: caller.key,
+                    signature: caller.signature,
+                    second,
+                },
+                None => Presented::Key {
+                    key: caller.key,
+                    signature: caller.signature,
+                },
             }))
         }
     }
@@ -1468,18 +1820,37 @@ fn presented_of(params: &Params) -> Result<Option<Presented>, (i64, String, Opti
 
 /// The row's key a line names.
 fn row_key_of(params: &Params) -> Result<core_rows::store::RowKey, (i64, String, Option<Value>)> {
-    let row = params.row.clone().ok_or_else(|| (-32602, "the line names no row".to_string(), None))?;
-    serde_json::from_value(row.clone()).map_err(|e| (-32602, format!("the row is no row's key: {}", unquoted(&e.to_string(), &row)), None))
+    let row = params
+        .row
+        .clone()
+        .ok_or_else(|| (-32602, "the line names no row".to_string(), None))?;
+    serde_json::from_value(row.clone()).map_err(|e| {
+        (
+            -32602,
+            format!(
+                "the row is no row's key: {}",
+                unquoted(&e.to_string(), &row)
+            ),
+            None,
+        )
+    })
 }
 
 /// Serde's sentence for a `text` that does not read, without a word of what the text's fields hold.
 fn unquoted_text(e: &serde_json::Error, text: &str) -> String {
-    unquoted(&e.to_string(), &serde_json::from_str(text).unwrap_or(Value::Null))
+    unquoted(
+        &e.to_string(),
+        &serde_json::from_str(text).unwrap_or(Value::Null),
+    )
 }
 
 /// The Gate's refusal, as the door gives every refusal: the word and the why in `data`.
 fn refused(refusal: core_base::register::Refusal) -> (i64, String, Option<Value>) {
-    (1, refusal.to_string(), Some(json!({"word": refusal.word.as_str(), "why": refusal.why})))
+    (
+        1,
+        refusal.to_string(),
+        Some(json!({"word": refusal.word.as_str(), "why": refusal.why})),
+    )
 }
 
 fn opening_key_for_refusal(
@@ -1524,7 +1895,11 @@ fn refused_call_for_declared(
 
 /// The carriage's refusal of a call the seats' side does not take: nothing reaches the Gate.
 fn not_the_owners_side(why: &str) -> (i64, String, Option<Value>) {
-    (1, format!("{NOT_THE_OWNERS_SIDE}: {why}"), Some(json!({"word": NOT_THE_OWNERS_SIDE, "why": why})))
+    (
+        1,
+        format!("{NOT_THE_OWNERS_SIDE}: {why}"),
+        Some(json!({"word": NOT_THE_OWNERS_SIDE, "why": why})),
+    )
 }
 
 /// The carriage's refusal of arguments that are not the verb's form: nothing reaches the Gate.
@@ -1553,10 +1928,19 @@ fn bind(at: &Path) -> io::Result<UnixListener> {
             } else {
                 "something that is no socket"
             };
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("{what} is in the way of the door at {}: it is no door of a host, so it stays as it is; move it away and start again", at.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{what} is in the way of the door at {}: it is no door of a host, so it stays as it is; move it away and start again",
+                    at.display()
+                ),
+            ));
         }
         if UnixStream::connect(at).is_ok() {
-            return Err(io::Error::new(io::ErrorKind::AddrInUse, format!("a host already serves the door {}", at.display())));
+            return Err(io::Error::new(
+                io::ErrorKind::AddrInUse,
+                format!("a host already serves the door {}", at.display()),
+            ));
         }
         std::fs::remove_file(at)?;
     }
@@ -1657,27 +2041,51 @@ pub(super) fn trace_commit(event: &str, peer: core_machine::MachineId, at: u64) 
 pub(super) fn trace_sent(peer: core_machine::MachineId, units: usize, took: Duration) {
     if std::env::var_os(TURN_TRACE_VAR).is_some() {
         let out = took.as_millis();
-        eprintln!("host.sent: {} {} units={units} out={out}", unix_ms(), peer.0.to_hex());
+        eprintln!(
+            "host.sent: {} {} units={units} out={out}",
+            unix_ms(),
+            peer.0.to_hex()
+        );
     }
 }
 
 /// Now, in milliseconds since 1970 (the trace's clock, which a check compares with its own).
 fn unix_ms() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis())
 }
 
 /// A line's method and, for a `call`, its verb (for `calls`, the verbs of its calls joined by `+`), as the trace says them.
 fn method_and_verb(line: &str) -> (String, String) {
-    let Ok(request) = serde_json::from_str::<Value>(line) else { return ("-".into(), "-".into()) };
+    let Ok(request) = serde_json::from_str::<Value>(line) else {
+        return ("-".into(), "-".into());
+    };
     let method = request["method"].as_str().unwrap_or("-").to_string();
     let verb_of = |params: &Value| params["verb"].as_str().map(str::to_string);
     let verb = match &request["params"] {
-        Value::Object(_) if method == "calls" => request["params"]["calls"].as_array().map(|calls| {
-            calls.iter().filter_map(|call| verb_of(call).or_else(|| call.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()).and_then(|call| verb_of(&call)))).collect::<Vec<_>>().join("+")
-        }),
+        Value::Object(_) if method == "calls" => {
+            request["params"]["calls"].as_array().map(|calls| {
+                calls
+                    .iter()
+                    .filter_map(|call| {
+                        verb_of(call).or_else(|| {
+                            call.as_str()
+                                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                                .and_then(|call| verb_of(&call))
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join("+")
+            })
+        }
         params => verb_of(params),
     };
-    (method, verb.filter(|verb| !verb.is_empty()).unwrap_or_else(|| "-".into()))
+    (
+        method,
+        verb.filter(|verb| !verb.is_empty())
+            .unwrap_or_else(|| "-".into()),
+    )
 }
 
 /// The call's id: from its name when the caller gives one, else fresh.
@@ -1789,7 +2197,7 @@ fn log_written(wait: Duration) {
 /// Ends the acceptor of one side once the door stopped. The acceptor of a socket the host bound at
 /// `at` waits in `accept`: one knock lets it see the stop. A supplied listener's acceptor (no `at`)
 /// sees it at its next look and lets the listener go: no knock at the supplier's path, no removal.
-fn end_accepting(at: Option<&Path>, acceptor: std::thread::JoinHandle<()>) {
+fn end_accepting(at: Option<&Path>, acceptor: std::thread::JoinHandle<Acceptor>) {
     let _ = at.map(UnixStream::connect);
     let _ = acceptor.join();
     // The host removes the socket it bound, and nothing that came to stand at the path since.
@@ -1800,31 +2208,148 @@ fn end_accepting(at: Option<&Path>, acceptor: std::thread::JoinHandle<()>) {
     }
 }
 
-/// Takes every connection to the door, each on a thread of its own that hands its lines to the host's loop.
-fn accept(
+/// The open connections of a door, by the number it took each under: the stream, and where it
+/// stands.
+type OpenTalks = BTreeMap<u64, (Arc<UnixStream>, Stands)>;
+
+/// The connections this door took and did not end yet, and its word to its acceptors that it
+/// stopped.
+#[derive(Default)]
+struct Talks {
+    stopped: AtomicBool,
+    taken: AtomicU64,
+    open: Mutex<OpenTalks>,
+}
+
+/// Where an open connection stands.
+#[derive(Clone, Copy)]
+enum Stands {
+    /// No line came on it yet.
+    Silent,
+    /// A line that came on it is being answered.
+    Busy,
+    /// Its last answer was written then.
+    Quiet(Instant),
+    /// This door ended it: what came before is read, and nothing after.
+    Ended,
+}
+
+impl Talks {
+    fn open(&self) -> MutexGuard<'_, OpenTalks> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Counts `stream` among the open connections, for as long as what this gives is kept.
+    fn take(self: &Arc<Self>, stream: UnixStream) -> Talk {
+        let (number, stream) = (self.taken.fetch_add(1, Ordering::Relaxed), Arc::new(stream));
+        self.open().insert(number, (stream.clone(), Stands::Silent));
+        let talks = self.clone();
+        Talk {
+            talks,
+            number,
+            stream,
+        }
+    }
+
+    /// Ends the connections that were quiet for [`TALK_QUIET`], and every one once the stop that
+    /// `began` then is [`TALK_GRACE`] old; how many are still open. Shutting the reading side is
+    /// one step for both ends: a line that came whole before it is still read and answered, and of
+    /// a later one nothing is taken. Its caller's write fails, so the caller knows that line did
+    /// not go, and tells it again at the door's next host.
+    fn end(&self, began: Instant) -> usize {
+        let late = began.elapsed() >= TALK_GRACE;
+        let mut open = self.open();
+        for (stream, stands) in open.values_mut() {
+            let ends = match stands {
+                Stands::Ended => false,
+                Stands::Quiet(since) => late || since.elapsed() >= TALK_QUIET,
+                Stands::Silent | Stands::Busy => late,
+            };
+            if ends {
+                let _ = stream.shutdown(Shutdown::Read);
+                *stands = Stands::Ended;
+            }
+        }
+        open.len()
+    }
+}
+
+/// One connection the door took, open until its conversation is over.
+struct Talk {
+    talks: Arc<Talks>,
+    number: u64,
+    stream: Arc<UnixStream>,
+}
+
+impl Talk {
+    /// Says where the connection stands from now on, unless this door ended it.
+    fn stands(&self, now: Stands) {
+        if let Some((_, stands)) = self.talks.open().get_mut(&self.number)
+            && !matches!(stands, Stands::Ended)
+        {
+            *stands = now;
+        }
+    }
+
+    /// Whether this door ended the connection.
+    fn ended(&self) -> bool {
+        let open = self.talks.open();
+        matches!(open.get(&self.number), Some((_, Stands::Ended)))
+    }
+
+    /// The next line, without its end; `None` once the caller or this door ended the connection. A
+    /// line the door's end cut short is none: its caller was told that it did not go.
+    fn next_line(&self, lines: &mut impl BufRead) -> Option<String> {
+        let mut line = String::new();
+        if lines.read_line(&mut line).ok()? == 0 {
+            return None;
+        }
+        match line.strip_suffix('\n') {
+            Some(whole) => Some(whole.strip_suffix('\r').unwrap_or(whole).to_owned()),
+            None => (!self.ended()).then_some(line),
+        }
+    }
+}
+
+impl Drop for Talk {
+    fn drop(&mut self) {
+        self.talks.open().remove(&self.number);
+    }
+}
+
+/// A supplied acceptor gives its listener back to the loop for the final drain.
+struct Acceptor {
     listener: UnixListener,
     side: Side,
     send: mpsc::Sender<Asked>,
-    stopped: Arc<AtomicBool>,
+    talks: Arc<Talks>,
     given: Option<Given>,
     waiting: Arc<AtomicBool>,
     steps: Option<Arc<StepObserver>>,
-) {
-    for stream in listener.incoming() {
-        if stopped.load(Ordering::SeqCst) {
-            return;
+}
+
+impl Acceptor {
+    fn run(self) -> Self {
+        while !self.talks.stopped.load(Ordering::SeqCst) {
+            if !self.take_one() {
+                std::thread::sleep(ACCEPT_LOOK);
+            }
         }
-        // A listener looked at without blocking hands on that mode where it is inherited (macOS):
-        // a conversation reads its lines blocking. Nothing for it yet: a pause, never a spin.
+        self
+    }
+
+    fn take_one(&self) -> bool {
+        // A listener looked at without blocking hands on that mode where it is inherited
+        // (macOS): a conversation reads its lines blocking.
+        let stream = self.listener.accept().map(|(stream, _)| stream);
         let stream = stream.and_then(|stream| stream.set_nonblocking(false).map(|()| stream));
-        let Ok(stream) = stream else {
-            std::thread::sleep(ACCEPT_LOOK);
-            continue;
-        };
-        let (send, given, waiting) = (send.clone(), given.clone(), waiting.clone());
-        let steps = steps.clone();
+        let Ok(stream) = stream else { return false };
+        let talk = self.talks.take(stream);
+        let (side, send, given) = (self.side, self.send.clone(), self.given.clone());
+        let (waiting, steps) = (self.waiting.clone(), self.steps.clone());
         let accepted = unix_ms();
-        std::thread::spawn(move || converse(stream, side, send, given, waiting, accepted, steps));
+        std::thread::spawn(move || converse(talk, side, send, given, waiting, accepted, steps));
+        true
     }
 }
 
@@ -1879,10 +2404,17 @@ struct HeardData {
 
 impl HeardReceipt {
     fn did(&self) -> &'static str {
-        if self.changed.is_empty() && self.acts.is_empty() { "read" } else { "act" }
+        if self.changed.is_empty() && self.acts.is_empty() {
+            "read"
+        } else {
+            "act"
+        }
     }
     fn actor(&self) -> String {
-        self.actor.as_ref().map_or_else(|| "-".into(), |actor| format!("{} {}", actor.kind.to_lowercase(), actor.id))
+        self.actor.as_ref().map_or_else(
+            || "-".into(),
+            |actor| format!("{} {}", actor.kind.to_lowercase(), actor.id),
+        )
     }
 }
 
@@ -1890,15 +2422,37 @@ impl HeardReceipt {
 fn receipt_in(answer: &str) -> Option<HeardReceipt> {
     let heard: Heard = serde_json::from_str(answer).ok()?;
     match heard.result {
-        Some(result) => serde_json::from_str::<HeardResult>(result.get()).ok()?.receipt,
-        None => serde_json::from_str::<HeardData>(serde_json::from_str::<HeardError>(heard.error?.get()).ok()?.data?.get()).ok()?.receipt,
+        Some(result) => {
+            serde_json::from_str::<HeardResult>(result.get())
+                .ok()?
+                .receipt
+        }
+        None => {
+            serde_json::from_str::<HeardData>(
+                serde_json::from_str::<HeardError>(heard.error?.get())
+                    .ok()?
+                    .data?
+                    .get(),
+            )
+            .ok()?
+            .receipt
+        }
     }
 }
 
 /// The receipts of a `calls` answer, one for each call in its order; of any other answer, its one.
 fn receipts_in(answer: &str, method: &str) -> Vec<Option<HeardReceipt>> {
     let answers = (method == "calls")
-        .then(|| serde_json::from_str::<Heard>(answer).ok()?.result.and_then(|result| serde_json::from_str::<HeardResult>(result.get()).ok()?.answers))
+        .then(|| {
+            serde_json::from_str::<Heard>(answer)
+                .ok()?
+                .result
+                .and_then(|result| {
+                    serde_json::from_str::<HeardResult>(result.get())
+                        .ok()?
+                        .answers
+                })
+        })
         .flatten();
     match answers {
         Some(answers) => answers.iter().map(|one| receipt_in(one.get())).collect(),
@@ -1908,42 +2462,88 @@ fn receipts_in(answer: &str, method: &str) -> Vec<Option<HeardReceipt>> {
 
 /// A line's method and the verb of each of its calls (one for `call`, each for `calls`, `-` for none), for the door's log.
 fn method_and_verbs(line: &str) -> (String, Vec<String>) {
-    let Ok(request) = serde_json::from_str::<Value>(line) else { return ("-".into(), vec!["-".into()]) };
+    let Ok(request) = serde_json::from_str::<Value>(line) else {
+        return ("-".into(), vec!["-".into()]);
+    };
     // A name as the log says it: one word of at most NAME_MOST bytes, else `-` (the log never carries what a line wrote).
-    let named = |text: Option<&str>| text.filter(|text| !text.is_empty() && text.len() <= NAME_MOST && !text.contains(|c: char| c.is_whitespace() || c.is_control())).unwrap_or("-").to_string();
+    let named = |text: Option<&str>| {
+        text.filter(|text| {
+            !text.is_empty()
+                && text.len() <= NAME_MOST
+                && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+        })
+        .unwrap_or("-")
+        .to_string()
+    };
     let method = named(request["method"].as_str());
     let verb_of = |params: &Value| named(params["verb"].as_str());
     let verbs = match request["params"]["calls"].as_array() {
-        Some(calls) if method == "calls" => calls.iter().map(|call| match call.as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()) {
-            Some(read) => verb_of(&read),
-            None => verb_of(call),
-        }).collect(),
+        Some(calls) if method == "calls" => calls
+            .iter()
+            .map(|call| {
+                match call
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                {
+                    Some(read) => verb_of(&read),
+                    None => verb_of(call),
+                }
+            })
+            .collect(),
         _ => vec![verb_of(&request["params"])],
     };
-    (method, if verbs.is_empty() { vec!["-".into()] } else { verbs })
+    (
+        method,
+        if verbs.is_empty() {
+            vec!["-".into()]
+        } else {
+            verbs
+        },
+    )
 }
 
 /// The door's log of one line and its answer on a connection: its open at the first, then each call.
-fn log_answered(connection: &mut Option<Connection>, side: Side, accepted: u128, line: &str, answer: &str) {
+fn log_answered(
+    connection: &mut Option<Connection>,
+    side: Side,
+    accepted: u128,
+    line: &str,
+    answer: &str,
+) {
     let (method, verbs) = method_and_verbs(line);
     let receipts = receipts_in(answer, &method);
     let at = unix_ms();
     let connection = connection.get_or_insert_with(|| {
         let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
-        let actor = receipts.iter().flatten().find(|receipt| receipt.actor.is_some()).map_or_else(|| "-".into(), HeardReceipt::actor);
+        let actor = receipts
+            .iter()
+            .flatten()
+            .find(|receipt| receipt.actor.is_some())
+            .map_or_else(|| "-".into(), HeardReceipt::actor);
         let side = match side {
             Side::Owners => "owners",
             Side::Seats => "seats",
         };
         log_line(format!("door.open: {accepted} {number} {side} {actor}"));
-        Connection { number, actor, lines: 0 }
+        Connection {
+            number,
+            actor,
+            lines: 0,
+        }
     });
     connection.lines += 1;
     for (n, verb) in verbs.iter().enumerate() {
         let receipt = receipts.get(n).and_then(Option::as_ref);
         let did = receipt.map_or("-", HeardReceipt::did);
-        let actor = receipt.map(HeardReceipt::actor).filter(|actor| actor != "-" && *actor != connection.actor).map(|actor| format!(" {actor}")).unwrap_or_default();
-        log_line(format!("door.call: {at} {} {method} {verb} {did}{actor}", connection.number));
+        let actor = receipt
+            .map(HeardReceipt::actor)
+            .filter(|actor| actor != "-" && *actor != connection.actor)
+            .map(|actor| format!(" {actor}"))
+            .unwrap_or_default();
+        log_line(format!(
+            "door.call: {at} {} {method} {verb} {did}{actor}",
+            connection.number
+        ));
     }
 }
 
@@ -1956,7 +2556,9 @@ fn given_here(line: &str, given: Option<&Given>) -> Option<String> {
     let answered = match request.method.as_deref()? {
         "give" => given.give_raw(request.params),
         "prove" => {
-            let params = request.params.and_then(|raw| serde_json::from_str(raw.get()).ok());
+            let params = request
+                .params
+                .and_then(|raw| serde_json::from_str(raw.get()).ok());
             given.prove(params.as_ref())
         }
         _ => return None,
@@ -1973,11 +2575,12 @@ fn beat_here(line: &str) -> Option<String> {
         return None;
     }
     let request: Request = serde_json::from_str(line).ok()?;
-    (request.method.as_deref() == Some(BEAT)).then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
+    (request.method.as_deref() == Some(BEAT))
+        .then(|| result(request.id.unwrap_or(Value::Null), json!({ "beat": true })))
 }
 
 fn converse(
-    stream: UnixStream,
+    talk: Talk,
     side: Side,
     send: mpsc::Sender<Asked>,
     given: Option<Given>,
@@ -1987,15 +2590,29 @@ fn converse(
 ) {
     // The door's log names the connection at its first line the loop answers, and says its end when it had one.
     let mut connection: Option<Connection> = None;
-    conversation(stream, side, send, given, waiting, accepted, &mut connection, steps.as_deref());
+    conversation(
+        &talk,
+        side,
+        send,
+        given,
+        waiting,
+        accepted,
+        &mut connection,
+        steps.as_deref(),
+    );
     if let Some(connection) = connection {
-        log_line(format!("door.close: {} {} {}", unix_ms(), connection.number, connection.lines));
+        log_line(format!(
+            "door.close: {} {} {}",
+            unix_ms(),
+            connection.number,
+            connection.lines
+        ));
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn conversation(
-    stream: UnixStream,
+    talk: &Talk,
     side: Side,
     send: mpsc::Sender<Asked>,
     given: Option<Given>,
@@ -2004,18 +2621,22 @@ fn conversation(
     connection: &mut Option<Connection>,
     observer: Option<&StepObserver>,
 ) {
-    let Ok(mut out) = stream.try_clone() else { return };
-    for line in BufReader::new(stream).lines() {
-        let Ok(line) = line else { return };
+    let (mut lines, mut out) = (BufReader::new(&*talk.stream), &*talk.stream);
+    while let Some(line) = talk.next_line(&mut lines) {
         // The step profile: the line's handle, as the reader returned the line whole.
         let steps = observer.map(StepObserver::line_read);
         if line.trim().is_empty() {
             continue;
         }
+        talk.stands(Stands::Busy);
         if let Some(answer) = beat_here(&line).or_else(|| given_here(&line, given.as_ref())) {
-            if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+            if writeln!(out, "{answer}")
+                .and_then(|()| out.flush())
+                .is_err()
+            {
                 return;
             }
+            talk.stands(Stands::Quiet(Instant::now()));
             continue;
         }
         let (reply, answer) = mpsc::channel();
@@ -2034,9 +2655,13 @@ fn conversation(
         let Ok(answer) = answer.recv() else { return };
         // Said before the answer is written: the line a `stop` answers is in the log the host writes out before it ends.
         log_answered(connection, side, accepted, &line, &answer.line);
-        if writeln!(out, "{}", answer.line).and_then(|()| out.flush()).is_err() {
+        if writeln!(out, "{}", answer.line)
+            .and_then(|()| out.flush())
+            .is_err()
+        {
             return;
         }
+        talk.stands(Stands::Quiet(Instant::now()));
         say_steps(answer.profile);
     }
 }
@@ -2054,7 +2679,9 @@ fn say_probe_cost(steps: Option<&StepObserver>) {
 fn say_steps(profile: Option<(&'static str, StepHandle)>) {
     let Some((verb, steps)) = profile else { return };
     steps.end();
-    let Some(times) = steps.profile_times() else { return };
+    let Some(times) = steps.profile_times() else {
+        return;
+    };
     let mut record = format!("host.steps: {verb} whole={}", times.whole);
     for step in Step::ALL {
         record.push_str(&format!(" {}={}", step.name(), times.of(step)));
