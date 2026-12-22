@@ -246,7 +246,7 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     if args.message.as_ref().is_some_and(|message| message.len() > MESSAGE_MAX_BYTES) {
         return Err(unreadable("a message of more than 65,536 bytes"));
     }
-    let id = kept::id_of(call.cx.for_whom.id, args.run, args.step, args.part);
+    let id = kept::id_of(call, args.run, args.step, args.part);
     // A repeat for the same step and part answers the frame that was kept and writes nothing: one row stands for
     // each part of a step. Past a fold nothing is built again: the step's record is its hash.
     if keeps && let Some((_, before)) = kept::find(call, args.run, id) {
@@ -255,8 +255,9 @@ pub(crate) fn build(call: &Call<'_>, args: BuildArgs, keeps: bool) -> Result<Ans
     let settings = Settings::read(call);
     let count = |text: &str| count_tokens(text);
     let rules = RenderRules { order: &settings.order, fenced_as_data: settings.fenced, count_tokens: &count };
-    // The reader's own layout (with its waiting edits when this build applies them), or the Owner's default for a
-    // reader who has set none; the Owner's override is laid over it for the render and is never stored with it.
+    // The reader's own layout (with its waiting edits when this build applies them; a dispatch child has one from
+    // its opening on), or the Owner's default for a reader who has set none; the Owner's override is laid over it
+    // for the render and is never stored with it.
     let layout_row = layout_rows::row(call);
     let (stored_layout, applies) = match &layout_row {
         Some(row) => layout_rows::in_force(row, keeps, &args.turn),

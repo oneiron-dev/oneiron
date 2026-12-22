@@ -4554,10 +4554,13 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
+ "core-machine",
  "core-pack",
  "core-pack-api",
  "core-vault",
  "host-node",
+ "pack-agent-definitions",
+ "pack-agent-dispatch",
  "postcard",
  "proofs-host",
  "proofs-test-client",

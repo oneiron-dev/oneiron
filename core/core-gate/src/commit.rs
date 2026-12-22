@@ -602,13 +602,12 @@ fn land_with_outcomes(
     batch = batch.and(owed);
     // Need MQ-N2: an erase in this commit, or one that arrives with it, ends a pack's open work about the erased rows
     // and takes the input of its ended work (Run's index).
-    let erased_work = erased_work(
-        &before,
-        &crate::open::run_here(gate, times),
-        &batch,
-        &plan.arrived,
-    )?;
+    let erased = erased_rows(&batch, &plan.arrived);
+    let erased_work = erased_work(&before, &crate::open::run_here(gate, times), &erased)?;
     batch = batch.and(erased_work);
+    // A layout kept for a dispatch child goes with the child's agent and with whom it was made from.
+    let erased_layouts = crate::call::run_cut::layout::erased_with(&before, &erased);
+    batch = batch.and(erased_layouts);
     // Need G80: the values at a row of a keyed kind leave in the commit by which the row leaves.
     let leaving = hook::values_leaving(&before, &gate.tables, &batch, &plan.arrived);
     batch = batch.and(leaving);
@@ -924,15 +923,8 @@ pub(crate) fn staged_blob(gate: &Gate, hash: &BlobHash) -> Result<Option<Vec<u8>
     gate.writer.handle.staged_blob(hash)
 }
 
-/// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work
-/// about every row whose erase mark `batch` puts or `arrived` brings from another machine
-/// (`core_run::pack_work_erased`); empty when nothing is erased.
-fn erased_work(
-    before: &dyn View,
-    here: &core_run::Here,
-    batch: &Batch,
-    arrived: &[Op],
-) -> Result<Batch, Refusal> {
+/// Every row whose erase mark `batch` puts or `arrived` brings from another machine.
+fn erased_rows(batch: &Batch, arrived: &[Op]) -> Vec<RowKey> {
     let erased_at = |key: &RowKey, body: &[u8]| {
         matches!(
             postcard::from_bytes::<core_memory::Mark>(body),
@@ -949,11 +941,20 @@ fn erased_work(
         Op::Put { key, row } => erased_at(key, &row.body),
         _ => None,
     });
-    let erased: Vec<RowKey> = put.chain(came).collect();
+    put.chain(came).collect()
+}
+
+/// Need MQ-N2: Run's batch that ends a pack's OPEN work and takes the key, bytes and left-over of its ENDED work
+/// about every row of `erased` (`core_run::pack_work_erased`); empty when nothing is erased.
+fn erased_work(
+    before: &dyn View,
+    here: &core_run::Here,
+    erased: &[RowKey],
+) -> Result<Batch, Refusal> {
     if erased.is_empty() {
         return Ok(Batch::new());
     }
-    core_run::pack_work_erased(before, here, &erased)
+    core_run::pack_work_erased(before, here, erased)
 }
 
 /// Scrubs local `gate.opening` reservations (clearing `requester_reason`) atomically in any commit

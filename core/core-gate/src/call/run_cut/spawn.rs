@@ -713,7 +713,7 @@ fn expected_inner_chain(judged: &Judged) -> Vec<Holder> {
     chain
 }
 
-fn verify_active_pack(read: &ReadState, pack: &Name) -> Result<Pin, Refusal> {
+pub(super) fn verify_active_pack(read: &ReadState, pack: &Name) -> Result<Pin, Refusal> {
     let pin = read
         .tables
         .pins

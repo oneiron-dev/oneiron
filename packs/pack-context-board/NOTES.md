@@ -75,6 +75,7 @@ Old paths are in the old repository at commit fc850abbb26; lines are `wc -l`.
 | `src/body/kept.rs` | 152 | the kept frame and its replay (`context_board/history/`, `api/context_board/history.rs`, `chat_emit.rs`) | 2,946 | REWRITE |
 | `src/body/layout_rows.rs` | 136 | the layout's rows (`context_board/layout_store.rs`, `api/context_board/layout.rs`) | 579 | REWRITE |
 | `src/body/pins.rs` | 55 | pins (`context_board/memory_pins.rs`) | 349 | PORT in part |
+| `src/fork_layout.rs` | 42 | the layout a dispatch child starts with (part 12); no old file was read for it | none | NEW |
 | `src/lib.rs`, `src/declaration.rs`, `src/forms.rs`, `src/body/mod.rs` | 678 | the declaration (`context_board/setting_keys.rs`, `tables.rs`) | 179 | REWRITE |
 
 Lines of Rust: 2,589 of code and 1,508 of tests (548 of unit tests and properties, 960 through the base host). The
@@ -120,6 +121,11 @@ one-part `render` (see part 5, "cut until a caller exists").
 - A `board.layout` row holds shares, section keys, state tokens (short lower-case tokens) and the keys of the rows a
   fold keeps open: no word of content. It goes with its reader's erase (below). A fold's NOTE is the agent's own
   words and is still refused: with the row now going with its agent a next run can keep it (see part 5).
+- THE LAYOUT A DISPATCH CHILD STARTS WITH is not a row of this pack: the Gate keeps it (`gate.run_layout`, keyed by the
+  child's run). It holds what a `board.layout` row holds and no word of content, and it goes in the same commit as
+  the erase of the child's agent or of whoever it was made from
+  (`tests/fork_layout.rs`, `a_childs_start_goes_with_the_erase_...`). A child's own `board.layout` row starts with its
+  agent's id, so it goes with that agent as the rows below do.
 - After a fold a frame row keeps the fingerprint of the rendered text, its turn and its token counts, and NOTHING
   ELSE (`// CHOICE[BOARD-7]`): no line, no text, no name of a section, no key of a served row. The ROW holds no served key; MEMORY'S LINEAGE
   ROW OF IT STILL NAMES EVERY SERVED ROW, because the fold's put again NAMES them (and the turn) as its sources: a put
@@ -180,7 +186,9 @@ one-part `render` (see part 5, "cut until a caller exists").
   memories section is built, so it is not declared.
 - A fold's note is still refused. The reason it was refused is gone (a layout row now goes with its agent's erase,
   the brief's "erased with: the agent"): keeping the note is a small piece for a next run, with its erase proof.
-- A fork that starts from its parent's layout: the board is not told a run's parent (G83).
+- A fork starts from its parent's LAYOUT (part 12), and from nothing else of it: no frame, no pin, no waiting edit and
+  no count of a fold comes along, and the board is still not told which run the parent is (G83, closed for the
+  layout only).
 - `board.expand` answers the kept line; "in full" beyond the served line needs a row at an earlier version (G28).
 - A peek does not show the waiting layout edits; it renders under the layout in force and applies none.
 - The frame's id on a step's receipt (G114): the caller keeps the id it is answered.
@@ -196,11 +204,13 @@ one-part `render` (see part 5, "cut until a caller exists").
   log folds. Until a pack's own one-way work may go under a row of the Owner's, no frame is folded without him.
 - A fold by a pack that reads less than the frame's reader is refused by Memory (BOARD-N2).
 - WHAT EACH VERB READS OF THE KEPT FRAMES. A frame row's key is the reader, the run, the frame's id and the
-  fingerprint of the step's turn (nothing for a step without one). Read, drop, expand, a repeat of a build and a
+  fingerprint of the step's turn (nothing for a step without one); for a frame built in a dispatch child, then `/` and
+  the child's run, and an act of that child finds its own frames alone. Read, drop, expand, a repeat of a build and a
   delta's base read the one row under the prefix that ends with the frame's id. `board.frame.fold` names the reader
   (none: the reader the call is for) and the run in `FoldArgs`: it reads the rows under that one prefix and DECODES
-  only those whose key ends with a named turn. Expand's "an older frame" reads the stamps of one reader's run and
-  decodes none; staging a layout reads one reader's frames at the place and decodes the last. The rows of a prefix
+  only those whose key names one of the turns. Expand's "an older frame" reads the stamps of one reader's run and
+  decodes none; staging a layout reads one reader's frames at the place and decodes the last (in a dispatch child the
+  last of that child, elsewhere the last of no child). The rows of a prefix
   still arrive whole (the view's scan hands rows, not keys).
 - A FOLDED FRAME IS NOT DROPPED: `board.frame.drop` of it refuses `board.beyond_fold`. The folded row is the step's
   record; with it gone a repeat of the build would build the step again at today's rows.
@@ -251,7 +261,7 @@ mark of an erase keeps the erased reader's id), BOARD-N4 (a delete of a table ro
 ## 8. Points (`id | kind | weight | one line`)
 
 board-1 | CONTRACT-GAP | medium | A body cannot ask whether a verb is declared by another pack: the check of a filler's verbs stops at the pack's name.
-board-2 | SILENT | medium | A kept frame is found by reader, run and step, all read from the input until the context names the run and the step (G83).
+board-2 | SILENT | medium | A kept frame is found by reader, run and step, all read from the input until the context names the run and the step (G83). In a dispatch child also by the child, which the Gate proves (part 12).
 board-3 | SILENT | light | A repeat of a build answers the kept frame only while today's view still gives its row; a reader who lost a source builds a new frame.
 board-4 | DOCS-DIFFER | light | The brief has every verb read its place from the input; the verbs act at the call's place, which is where the Gate judged the act.
 board-6 | CONTRACT-GAP | medium | "One's own frames" is the frame row's key (it starts with the reader the call is for) on read, drop, expand and a repeat, until a power can be bound to the rows the caller made (G82).
@@ -293,3 +303,27 @@ assert of the test changed. Every other row the pack writes more than once was c
 nothing (one row stands for each part of a step); a pin put again at its key names its one row every time; a
 `board.layout` row is put plainly, names no source and holds no word of content (keys, shares, counts, state tokens),
 so no put again of it drops one.
+
+## 12. The layout of a dispatch child (closes G83 for the layout)
+
+- WHAT A CHILD STARTS WITH. When `dispatch.spawn` opens a child the Gate binds one start to it, in the commit that opens
+  it: the layout APPLIED at that place, at that moment, for whoever opened it. Opened from inside a child that is that
+  child's own applied layout, or its own start when it has applied none; opened by anyone else it is their ordinary
+  layout there; with neither it is the Owner's default (`board.layout.default`) as it stood. Shares, folds, the rows a
+  fold keeps open and filters come along; a fold's counts do not (`Layout::fork_seed`), so a fold shows no "since"
+  until an edit of the child's own applies. The Gate copies no fold's note either: no stored layout holds one today
+  (part 4), and one is its writer's own words. A repeated spawn binds nothing again.
+- WHO THE CHILD IS comes from the Gate (`CoreCalls::child_layout`, answered to the board alone, from the run the act
+  was proved to be made in), never from `BuildArgs::run`, which stays the caller's own word.
+- A LAYOUT OF ITS OWN. A child's `board.layout` row is keyed by its agent, the place and the child's run
+  (`core_pack_api::body::board_layout_key`, one function for the Gate that reads the row and the board that writes
+  it). Staging, rendering, applying, the turn an edit waits for, and the drop of a build all use that key. A session
+  that is no child keeps the key it had. Nothing is written until the child stages an edit: a peek writes no row.
+- OTHER WORK that an act of a child starts is a run of its own and no child: the board gives an act made there the
+  ordinary layout of the one it is for, and a child opened from there starts on its starter's ordinary layout.
+- THE OWNER'S OVERRIDE is not in a start: it is laid over every render as before, and comes and goes for a child too.
+- WITH NO BOARD in force when the child is opened nothing is bound and the spawn goes on. Such a child, a child that was
+  open before this change, and a child that is shown the board at ANOTHER place than it was opened at have the
+  Owner's default in force there, and lay their own edits over it.
+- A row a fold keeps open goes along by key and is named to a section's filler only when the child's own view gives it.
+- The tests are `tests/fork_layout.rs`: children opened by the real `dispatch.spawn`, in a real vault, with a stand-in seat.

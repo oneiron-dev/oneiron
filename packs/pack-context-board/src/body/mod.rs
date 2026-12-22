@@ -11,7 +11,9 @@ use crate::forms::{
     RoomPinPolicyReadArgs, RoomPinPolicySetArgs, RoomPinPutArgs, RoomPinReadArgs,
 };
 use crate::{declaration, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::body::ChildLayout;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
@@ -40,9 +42,15 @@ pub(crate) struct Call<'a> {
     pub cx: &'a ActContext,
     pub view: &'a dyn View,
     pub core: &'a dyn CoreCalls,
+    /// The dispatch child the act is made in, as the Gate proved it, with the layout bound to it when it was opened.
+    pub child: Option<ChildLayout>,
 }
 
 impl Call<'_> {
+    /// The run of the dispatch child the act is made in; `None`: an act of a session that is no child.
+    pub fn child_run(&self) -> Option<Id> {
+        self.child.as_ref().map(|own| own.child)
+    }
     pub fn kind(&self, name: &Name) -> &KindDecl {
         self.decl.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
     }
@@ -80,7 +88,8 @@ impl CompiledBody for BoardBody {
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(words::NO_SUCH_ENTRY, format!("the context board has no verb {name}")))?;
         let bytes = read_input(verb, &cx.place, input)?.args;
-        let call = Call { decl: &self.0, cx, view, core };
+        let child = core.child_layout()?;
+        let call = Call { decl: &self.0, cx, view, core, child };
         if name == &verbs::FRAME_BUILD {
             assembly::build(&call, args::<BuildArgs>(&bytes, "the build's arguments")?, true)
         } else if name == &verbs::FRAME_PEEK {

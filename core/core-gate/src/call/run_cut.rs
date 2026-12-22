@@ -5,6 +5,7 @@
 //! no `PackWorkRow::run_cut`, no `LaunchCeiling`, no `RunSight`).
 
 pub(crate) mod ceiling;
+pub(crate) mod layout;
 pub(crate) mod spawn;
 
 use self::ceiling::{LaunchCeiling, PowerCell};

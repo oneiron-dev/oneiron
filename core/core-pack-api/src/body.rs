@@ -10,7 +10,7 @@
 //! from a frame around the input ([`ActInput`]), as the verb's declaration says; the arguments
 //! inside the frame are the pack's and the core never reads them.
 
-pub use calls_agent::AgentRun;
+pub use calls_agent::{AgentRun, BOARD_LAYOUT, ChildLayout, LayoutSeed, board_layout_key};
 
 use crate::declaration::{
     HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, PortCall, Quote, ShownTo, VerbDecl,

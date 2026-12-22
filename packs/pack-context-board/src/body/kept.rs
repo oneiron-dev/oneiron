@@ -2,7 +2,8 @@
 //! The row names every row a line shows (and the step's turn) as its sources: it is given only to a reader of all
 //! of them, and an erase of any of them reaches it. Its key starts with the reader and the run, so the frames of
 //! one reader's run are the rows under one prefix, and ends with its turn, so a fold decodes only the frames of the
-//! turns it names.
+//! turns it names. A frame built in a dispatch child names that child last: the run in a key is the caller's own
+//! word, and two children of one agent may name one run.
 
 use super::layout_rows::{self, LayoutRow};
 use super::{Call, unreadable};
@@ -11,12 +12,15 @@ use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, KEY_PART, Row, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// The most turns one fold names: a ceiling in code.
 pub const FOLD_TURNS_MAX: usize = 256;
+
+/// The bytes of a stored id.
+const STORED_ID: usize = 33;
 
 const PURPOSE_FRAME: Purpose = Purpose::new("board.frame");
 const PURPOSE_TURN: Purpose = Purpose::new("board.frame.turn");
@@ -51,9 +55,16 @@ impl KeptFrame {
     }
 }
 
-/// A frame's id: the reader, the run, the step and the part. One frame row stands for each part of a step.
-pub(crate) fn id_of(reader: Id, run: Id, step: Id, part: Part) -> Id {
-    Id::of(PURPOSE_FRAME, &[&reader.to_stored(), &run.to_stored(), &step.to_stored(), &[part as u8]])
+/// A frame's id: the reader, the run, the step and the part, and the dispatch child the build is made in. One frame
+/// row stands for each part of a step; a child is never answered with a frame of its parent or of another child.
+pub(crate) fn id_of(call: &Call<'_>, run: Id, step: Id, part: Part) -> Id {
+    let own = [call.cx.for_whom.id, run, step].map(|id| id.to_stored());
+    let child = call.child_run().map(|child| child.to_stored());
+    let part = [part as u8];
+    let mut parts: Vec<&[u8]> = own.iter().map(|id| id.as_slice()).collect();
+    parts.push(&part);
+    parts.extend(child.as_ref().map(|child| child.as_slice()));
+    Id::of(PURPOSE_FRAME, &parts)
 }
 
 /// The key prefix of one reader's frames; with a run, of that reader's frames of the run.
@@ -79,9 +90,24 @@ fn key_to_frame(call: &Call<'_>, run: Id, frame: Id) -> Vec<u8> {
     [prefix(call, Some(run)).as_slice(), frame.to_stored().as_slice()].concat()
 }
 
-/// A frame row's key: [`key_to_frame`], then [`turn_part`].
+/// A frame row's key: [`key_to_frame`], then [`turn_part`]; for a frame built in a dispatch child, then `/` and
+/// that child.
 fn key(call: &Call<'_>, run: Id, frame: Id, turn: Option<&RowKey>) -> RowKey {
-    RowKey::new(kinds::FRAME, [key_to_frame(call, run, frame), turn_part(turn)].concat())
+    let mut key = [key_to_frame(call, run, frame), turn_part(turn)].concat();
+    if let Some(child) = call.child_run() {
+        key.push(KEY_PART);
+        key.extend_from_slice(&child.to_stored());
+    }
+    RowKey::new(kinds::FRAME, key)
+}
+
+/// The turn part of a frame row's key, and the dispatch child its frame was built in. The reader, the run and the
+/// frame's id stand before them, and [`KEY_PART`] begins no stored id.
+fn turn_and_child(key: &[u8]) -> (&[u8], Option<Id>) {
+    let after = key.get(3 * STORED_ID..).unwrap_or_default();
+    let turn = if after.first() == Some(&KEY_PART) { 0 } else { STORED_ID.min(after.len()) };
+    let (turn, tail) = after.split_at(turn);
+    (turn, tail.strip_prefix(&[KEY_PART]).and_then(Id::from_stored))
 }
 
 fn gone() -> Refusal {
@@ -92,11 +118,21 @@ pub(crate) fn beyond_fold() -> Refusal {
     Refusal::new(words::BEYOND_FOLD, "the frame's turn was folded: its hash stands, its lines are gone")
 }
 
-/// The reader's own kept frame of that run and id at the call's place, as today's view gives it.
+/// The reader's own kept frame of that run and id at the call's place, as today's view gives it. An act of a
+/// dispatch child finds the frames of that child alone.
 pub(crate) fn find(call: &Call<'_>, run: Id, frame: Id) -> Option<(Row, KeptFrame)> {
-    let (_, row) = call.own_rows(&kinds::FRAME, &key_to_frame(call, run, frame)).into_iter().next()?;
+    found(call, run, frame).map(|(_, row, kept)| (row, kept))
+}
+
+/// [`find`], with the frame row's whole key.
+fn found(call: &Call<'_>, run: Id, frame: Id) -> Option<(Vec<u8>, Row, KeptFrame)> {
+    let own = call.child_run();
+    let rows = call.own_rows(&kinds::FRAME, &key_to_frame(call, run, frame));
+    let (key, row) = rows
+        .into_iter()
+        .find(|(key, _)| own.is_none() || turn_and_child(key).1 == own)?;
     let kept = row.read_in_form::<KeptFrame>().ok()?;
-    Some((row, kept))
+    Some((key, row, kept))
 }
 
 /// The rows a frame shows: one per line that has an address.
@@ -138,13 +174,17 @@ pub(crate) fn read(call: &Call<'_>, asked: FrameRef) -> Result<Frame, Refusal> {
 /// force wait again. A frame that is not here is dropped already; a folded frame is the step's record and is not
 /// dropped (its build is not made again).
 pub(crate) fn drop(call: &Call<'_>, asked: FrameRef) -> Result<(Dropped, Batch), Refusal> {
-    let Some((row, kept)) = find(call, asked.run, asked.frame) else { return Ok((Dropped { frame: asked.frame, was_there: false }, Batch::new())) };
+    let Some((key, row, kept)) = found(call, asked.run, asked.frame) else {
+        return Ok((Dropped { frame: asked.frame, was_there: false }, Batch::new()));
+    };
     if kept.folded {
         return Err(beyond_fold());
     }
-    let mut batch = Batch::new().delete(key(call, asked.run, asked.frame, kept.turn.as_ref()));
+    let (_, child) = turn_and_child(&key);
+    let mut batch = Batch::new().delete(RowKey::new(kinds::FRAME, key.clone()));
     if let Some(before) = kept.layout_before {
-        batch = batch.and(layout_rows::taken_back(call, asked.frame, before, row.place)?);
+        let taken_back = layout_rows::taken_back(call, asked.frame, before, row.place, child)?;
+        batch = batch.and(taken_back);
     }
     Ok((Dropped { frame: asked.frame, was_there: true }, batch))
 }
@@ -152,17 +192,16 @@ pub(crate) fn drop(call: &Call<'_>, asked: FrameRef) -> Result<(Dropped, Batch),
 /// `board.frame.fold`: the kept frames of the named turns keep their hash, their turn and their token counts, and
 /// lose their lines, their text and the keys of the rows they were served (`// CHOICE[BOARD-7]`). The caller is
 /// the pack that folds the log: it names the reader and the run, whose frames are the rows under one prefix, and
-/// only the frames whose key ends with a named turn are decoded.
+/// only the frames whose key names one of the turns are decoded.
 pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), Refusal> {
     if asked.turns.len() > FOLD_TURNS_MAX {
         return Err(unreadable("a fold of more than 256 turns"));
     }
     let named: BTreeSet<Vec<u8>> = asked.turns.iter().map(|turn| turn_part(Some(turn))).collect();
     let of_run = prefix_of(asked.reader.unwrap_or(call.cx.for_whom.id), Some(asked.run));
-    let to_frame = of_run.len() + asked.run.to_stored().len();
     let (mut frames, mut batch) = (0, Batch::new());
     for (key, row) in call.own_rows(&kinds::FRAME, &of_run) {
-        if !key.get(to_frame..).is_some_and(|turn| named.contains(turn)) {
+        if !named.contains(turn_and_child(&key).0) {
             continue;
         }
         let Ok(kept) = row.read_in_form::<KeptFrame>() else { continue };
@@ -178,13 +217,17 @@ pub(crate) fn fold(call: &Call<'_>, asked: FoldArgs) -> Result<(Folded, Batch), 
     Ok((Folded { frames }, batch))
 }
 
-/// `board.expand`: one line of the reader's last frame of a run.
+/// `board.expand`: one line of the reader's last frame of a run; of a dispatch child's, that child's last frame.
 pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Refusal> {
-    let (row, kept) = find(call, asked.run, asked.frame).ok_or_else(gone)?;
+    let (key, row, kept) = found(call, asked.run, asked.frame).ok_or_else(gone)?;
     if kept.folded {
         return Err(beyond_fold());
     }
-    if call.own_rows(&kinds::FRAME, &prefix(call, Some(asked.run))).iter().any(|(_, other)| other.stamp.when > row.stamp.when) {
+    let (_, child) = turn_and_child(&key);
+    let of_run = call.own_rows(&kinds::FRAME, &prefix(call, Some(asked.run)));
+    if of_run.iter().any(|(key, other)| {
+        turn_and_child(key).1 == child && other.stamp.when > row.stamp.when
+    }) {
         return Err(Refusal::new(words::STALE_FRAME, "the line is of an older frame than the reader's last"));
     }
     let line = kept.frame.sections.into_iter().flat_map(|section| section.lines).find(|line| line.row.as_ref() == Some(&asked.row));
@@ -192,9 +235,15 @@ pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Ref
     Ok(Expanded { line })
 }
 
-/// The turn of the last kept frame, at the call's place, of the reader the call is for.
+/// The turn of the last kept frame, at the call's place, of the reader the call is for: in a dispatch child, of
+/// that child's frames; elsewhere, of the frames of no child.
 pub(crate) fn last_turn(call: &Call<'_>) -> Option<RowKey> {
-    let (_, last) = call.own_rows(&kinds::FRAME, &prefix(call, None)).into_iter().max_by_key(|(_, row)| row.stamp.when)?;
+    let own = call.child_run();
+    let (_, last) = call
+        .own_rows(&kinds::FRAME, &prefix(call, None))
+        .into_iter()
+        .filter(|(key, _)| turn_and_child(key).1 == own)
+        .max_by_key(|(_, row)| row.stamp.when)?;
     last.read_in_form::<KeptFrame>().ok()?.turn
 }
 
@@ -211,5 +260,23 @@ mod tests {
         let folded = KeptFrame { turn: Some(row("turn")), folded: false, served: vec![row("served")], frame: frame.clone(), layout_before: None }.folded();
         let kept_of_the_frame = Frame { state_text: String::new(), query_text: None, cut: Cut::default(), ..frame };
         assert_eq!(folded, KeptFrame { turn: Some(row("turn")), folded: true, served: Vec::new(), frame: kept_of_the_frame, layout_before: None });
+    }
+
+    #[test]
+    fn a_frame_rows_key_gives_back_its_turn_and_the_child_it_was_built_in() {
+        let id = |name: &str| Id::of(PURPOSE_FRAME, &[name.as_bytes()]);
+        let to_frame = ["reader", "run", "frame"].map(|part| id(part).to_stored()).concat();
+        let turn = turn_part(Some(&RowKey::new(kinds::PIN, b"a turn".to_vec())));
+        let tail = [&[KEY_PART][..], &id("child").to_stored()].concat();
+        for (turn, child) in [
+            (&[][..], None),
+            (&turn[..], None),
+            (&[][..], Some(id("child"))),
+            (&turn[..], Some(id("child"))),
+        ] {
+            let tail = child.map_or(&[][..], |_| &tail[..]);
+            let key = [&to_frame[..], turn, tail].concat();
+            assert_eq!(turn_and_child(&key), (turn, child));
+        }
     }
 }

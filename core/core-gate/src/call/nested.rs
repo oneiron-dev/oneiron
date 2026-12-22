@@ -44,6 +44,7 @@ use core_scope::audience::Shown;
 use core_scope::route::Route;
 use std::cell::{Cell, RefCell};
 
+mod board_seed;
 mod home_reads;
 mod model_reads;
 pub(crate) mod opening;
@@ -2392,6 +2393,10 @@ impl CoreCalls for GateCalls<'_> {
 
     fn agent_run(&self) -> Option<core_pack_api::body::AgentRun> {
         self.agent_run.clone()
+    }
+
+    fn child_layout(&self) -> Result<Option<core_pack_api::body::ChildLayout>, Refusal> {
+        self.board_seed()
     }
 
     fn person_is_live_agent(&self, agent: core_base::fingerprint::Id) -> bool {

@@ -307,7 +307,15 @@ fn dispatch_spawn_batch(
         hold_ceiling: f.from_outer.launch_hold_ceiling.clone(),
     };
     let cut_batch = super::run_cut::open_cut(read, args)?;
-    Ok(cut_batch.and(session_batch).and(made))
+    let layout_batch = super::run_cut::layout::bind(
+        read,
+        judged,
+        active_cut,
+        f.actor.holder().id,
+        bound.child,
+        bound.agent,
+    );
+    Ok(cut_batch.and(session_batch).and(layout_batch).and(made))
 }
 
 fn dispatch_carry_session(

@@ -90,6 +90,11 @@ pub const KIND_RUN_CUT: Name = Name::new("gate.run_cut");
 /// Gate-only pending launch cut carried atomically with a held launch call until resume or drop.
 pub const TABLE_RUN_CUT_PENDING: Name = Name::new("gate.run_cut_pending");
 pub const KIND_RUN_CUT_PENDING: Name = Name::new("gate.run_cut_pending");
+/// The layout of the context board a dispatch child starts with (`call::run_cut::layout`): written once, in the
+/// commit that opens the child, and keyed by the child run. It travels with the child's run cut, and goes with the
+/// erase of the child's agent or of anyone whose layout it was made from.
+pub const TABLE_RUN_LAYOUT: Name = Name::new("gate.run_layout");
+pub const KIND_RUN_LAYOUT: Name = Name::new("gate.run_layout");
 
 /// The marker a settlement leaves so that `tick` resumes or drops the held act is Check-in's
 /// (`checkin.settled`). The Gate's own markers:
@@ -160,6 +165,7 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_RUN_CUT, TABLE_RUN_CUT, Shape::Table),
         KindDecl::new(KIND_RUN_CUT_PENDING, TABLE_RUN_CUT_PENDING, Shape::Table)
             .stays_on_one_machine("a pending launch cut stays on the machine that holds the launch ask"),
+        KindDecl::new(KIND_RUN_LAYOUT, TABLE_RUN_LAYOUT, Shape::Table),
         model_numbers::declaration(model_numbers::NUMBER),
         model_numbers::declaration(model_numbers::LONG),
         model_numbers::declaration(model_numbers::SHORT),

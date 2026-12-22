@@ -15,12 +15,16 @@ serde = { workspace = true }
 postcard = { workspace = true }
 
 # The pack's tests: the pure parts (`src/tests.rs`) and the pack in a real, rooted vault through the base host
-# (`tests/board/`, ONE binary), with the set-up of `proofs-host`. The notes pack gives the tests rows to show.
+# (`tests/board/`, ONE binary), with the set-up of `proofs-host`. The notes pack gives the tests rows to show. The
+# layout of a dispatch child has a target of its own (`tests/fork_layout.rs`), with the packs that open a child.
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
+core-machine = { workspace = true }
 core-pack = { workspace = true }
 core-vault = { workspace = true }
+pack-agent-definitions = { path = "../pack-agent-definitions" }
+pack-agent-dispatch = { path = "../pack-agent-dispatch" }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
@@ -31,3 +35,7 @@ serde_json = { workspace = true }
 [[test]]
 name = "board"
 path = "tests/board/main.rs"
+
+[[test]]
+name = "fork_layout"
+path = "tests/fork_layout.rs"
