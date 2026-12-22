@@ -88,7 +88,7 @@ fn usable(call: &Call, machine: Id, offer: &OfferRow) -> bool {
 
 // The Owner's `gpu.machine.work_roles` must authorise the role.
 // The digests keep the order of the Owner's list, each once.
-fn entries(call: &Call, machine: Id, role: &str) -> Vec<Id> {
+pub(super) fn entries(call: &Call, machine: Id, role: &str) -> Vec<Id> {
     let roles = call
         .setting(&keys::MACHINE_WORK_ROLES)
         .and_then(Value::as_list)
@@ -277,6 +277,17 @@ pub(super) fn admission(call: &Call) -> Result<Answer, Refusal> {
     boxes(call, &args, &mut lane)?;
     project(call, &args, offer.as_ref(), &mut lane)?;
     Ok(answer(&lane))
+}
+
+/// The issuer's projection of one lane, for a check inside another act. It counts no obligations.
+pub(super) fn lane(call: &Call, args: &AdmissionArgs) -> Result<LaneAdmission, Refusal> {
+    let mut lane = LaneAdmission {
+        epoch: epoch(call),
+        draining: execution(call) == fit::EXECUTION_DRAINING,
+        ..Default::default()
+    };
+    project(call, args, call.offer(args.machine).as_ref(), &mut lane)?;
+    Ok(lane)
 }
 
 fn project(

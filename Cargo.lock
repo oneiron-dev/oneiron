@@ -4875,6 +4875,7 @@ dependencies = [
  "core-secret",
  "core-store",
  "core-vault",
+ "pack-model-routing",
  "pack-notes",
  "pack-talk",
  "pack-tasks",
@@ -4882,6 +4883,7 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

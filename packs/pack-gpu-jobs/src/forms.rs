@@ -283,6 +283,15 @@ pub struct JobTicket {
     pub order: PlaceArgs,
 }
 
+/// Ends the route in the `rule` of a lane job's ticket. The kind and the admission epoch follow it:
+/// `<route>;lane-v1:<kind>:<epoch>`.
+pub const LANE_V1: &str = ";lane-v1:";
+
+/// The route a ticket's `rule` names: all of it, but for the lane part of a lane job.
+pub fn route_of(rule: &str) -> &str {
+    rule.split_once(LANE_V1).map_or(rule, |(route, _)| route)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Redemption {
     pub ticket: Id,

@@ -5,7 +5,7 @@
 use super::Call;
 use super::orders::{exact, workload_id_at};
 use super::{encode, refuse};
-use crate::forms::{Difficulty, JobTicket, NETWORK_NONE, WorkloadPin};
+use crate::forms::{Difficulty, JobTicket, NETWORK_NONE, WorkloadPin, route_of};
 use crate::pin::{UNIT_SCOPE_FORM, WireUnitSpec};
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, file_hash};
@@ -147,7 +147,7 @@ enum WireExclusion {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct WireSelection {
-    role: String,
+    pub(super) role: String,
     person: Id,
     rule_revision: Id,
     revision: Id,
@@ -353,7 +353,9 @@ fn route_name_of(offer: &str) -> String {
 }
 
 pub(super) fn decode_selection(rule: &str) -> Result<WireSelection, Refusal> {
-    let hex_str = rule.strip_prefix(PLAN_V1_PREFIX).ok_or_else(invalid)?;
+    let hex_str = route_of(rule)
+        .strip_prefix(PLAN_V1_PREFIX)
+        .ok_or_else(invalid)?;
     if hex_str.is_empty()
         || !hex_str.len().is_multiple_of(2)
         || !hex_str

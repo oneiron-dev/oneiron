@@ -6,7 +6,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as SettingValue;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
-use pack_gpu_jobs::forms::{Difficulty, DispatchSeen, JobTicket, PlaceArgs, ReturnPath, Wait};
+use pack_gpu_jobs::forms::{
+    Difficulty, DispatchSeen, JobTicket, PlaceArgs, ReturnPath, Wait, route_of,
+};
 use pack_model_routing::cooldown::{self, HealthBounds, Try as CooldownTry};
 use pack_model_routing::forms::{
     CallKind, Cooldown, CooldownWhy, Here, Locality, Model, OfferAble, OfferRoute, OfferRow,
@@ -188,7 +190,7 @@ pub(crate) fn is_plain_rel(path: &str) -> bool {
 }
 
 pub(crate) fn decode_plan_v1(rule: &str) -> Option<Selection> {
-    let hex_str = rule.strip_prefix(PLAN_V1_PREFIX)?;
+    let hex_str = route_of(rule).strip_prefix(PLAN_V1_PREFIX)?;
     if hex_str.is_empty()
         || !hex_str.len().is_multiple_of(2)
         || !hex_str
@@ -693,7 +695,7 @@ pub(crate) fn validate_live_selection(read: &ReadState, ticket: &JobTicket, now:
 pub(crate) mod tests {
     use super::*;
     use core_base::fingerprint::{Purpose, file_hash};
-    use pack_gpu_jobs::forms::{Limits, OrderClass, Wishes};
+    use pack_gpu_jobs::forms::{LANE_V1, Limits, OrderClass, Wishes};
     use pack_model_routing::forms::{OffersAsked, OffersShown, OffersShownOnRoutes, Unable};
     use pack_model_routing::job_offer::LiveFacts;
 
@@ -918,6 +920,18 @@ pub(crate) mod tests {
 
     /// A dispatch that does not read, an offer asked for that cannot be paid by a plan, and a catalogue that does not answer
     /// each give no ticket.
+    #[test]
+    fn a_lane_part_leaves_the_plan_as_it_was_frozen() {
+        let dispatch = sample_dispatch();
+        let mut ticket = prepare(&dispatch, &sample_catalogue()).expect("prepare succeeds");
+        let frozen = decode_plan_v1(&ticket.rule).expect("canonical selection");
+        let lane = format!("{LANE_V1}build:{}", tid("admission epoch").to_hex());
+        ticket.rule.push_str(&lane);
+        assert_eq!(decode_plan_v1(&ticket.rule), Some(frozen));
+        assert!(dispatch_matches_ticket(&dispatch, &ticket));
+        assert_eq!(decode_plan_v1(&lane), None);
+    }
+
     #[test]
     fn prepare_rejects_invalid_and_ineligible() {
         let changes: [(fn(&mut Dispatch, &mut Offers), Error); 8] = [

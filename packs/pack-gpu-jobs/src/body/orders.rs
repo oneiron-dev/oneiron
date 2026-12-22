@@ -1,5 +1,6 @@
 //! The verbs a person or another pack calls: pin and withdraw a workload, place and cancel an order, and the reads.
 
+mod lane_kind;
 pub(super) mod wake;
 
 use super::{Call, answer, encode, numbered, part, parted, refuse};
@@ -633,13 +634,13 @@ fn specified(ticket: &JobTicket) -> bool {
         &ticket.deliverable,
         &ticket.unit,
         &ticket.entry,
-        &ticket.model,
         &ticket.revision,
         &ticket.rule,
         &ticket.verdict_file,
     ];
     let mut names = BTreeSet::new();
     text.iter().all(|value| !value.trim().is_empty())
+        && lane_kind::names_its_model(ticket)
         && ticket.need.trim() != ticket.prompt.trim()
         && !ticket.inputs.is_empty()
         && ticket
@@ -651,18 +652,19 @@ fn specified(ticket: &JobTicket) -> bool {
 /// The ticket agrees with its pinned workload: `entry`, `model`, `revision` and `rule` are each
 /// one whole element of the pin's `args`, every input is its name directly followed by its hash
 /// in lower-case hex, and `verdict_file` is one of the pin's outputs. `spec` is the scope's own.
+/// Machine-only work names no model, and its pin names that route.
 fn pin_agrees(call: &Call, ticket: &JobTicket, pin: &WorkloadPin) -> bool {
     if super::detached::is_plan_v1(&ticket.rule) {
         return super::detached::pin_agrees_plan_v1(call, ticket, pin);
     }
     let args = &pin.args;
-    let named = [&ticket.entry, &ticket.model, &ticket.revision, &ticket.rule];
+    let named = lane_kind::named(ticket);
     let input_pinned = |(name, hash): &(String, [u8; 32])| {
         let hash = hex::encode(hash);
         args.windows(2)
             .any(|pair| pair[0] == *name && pair[1] == hash)
     };
-    named.into_iter().all(|part| args.contains(part))
+    named.iter().all(|part| args.iter().any(|arg| arg == part))
         && ticket.inputs.iter().all(input_pinned)
         && pin.outputs.contains(&ticket.verdict_file)
         && pin.network == NETWORK_NONE
@@ -755,6 +757,7 @@ fn prepare_bound(call: &Call, ticket: &JobTicket) -> Result<(OrderRow, Batch), R
     if pinned.place != call.cx.place || !pin_agrees(call, ticket, &workload.pin) {
         return Err(invalid());
     }
+    let batch = lane_kind::admit(call, ticket, &workload.pin, batch)?;
     let row = prepare_order(call, ticket.order.clone(), workload, false).map_err(|_| invalid())?;
     Ok((row, batch.expect(key, Expected::Version(pinned.version()))))
 }

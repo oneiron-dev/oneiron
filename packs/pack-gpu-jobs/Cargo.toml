@@ -19,6 +19,8 @@ postcard = { workspace = true }
 # rooted vault through the base host (`tests/`), with a small pack in the tests' folder that fills the ports.
 [dev-dependencies]
 pack-notes = { path = "../pack-notes" }
+# The offers a lane job's frozen plan is checked against, in their real catalogue.
+pack-model-routing = { path = "../pack-model-routing" }
 pack-talk = { path = "../pack-talk" }
 pack-tasks = { path = "../pack-tasks" }
 core-machine = { workspace = true }
@@ -36,3 +38,5 @@ core-store = { workspace = true }
 core-vault = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
+# The typed values the lane's own binder reads are JSON.
+serde_json = { workspace = true }

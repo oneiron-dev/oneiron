@@ -138,6 +138,11 @@ pub(super) fn has_explicit_machine_list(call: &Call) -> bool {
         .is_some_and(|(_, _, _, explicit)| explicit)
 }
 
+/// Whether `person` is in `room` now, whoever asks.
+pub(super) fn in_room(call: &Call, room: Id, person: Id) -> bool {
+    query_authority(call, Some(room), Some(person), None).is_some_and(|(member, ..)| member)
+}
+
 /// Checks whether `person` holds live consumption reach under verified Owner-signed `talk.carry`
 /// and active enrollment in `room` at `call.cx.place`.
 fn has_live_carry_reach(call: &Call, room: Id, person: Id) -> bool {
