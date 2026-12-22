@@ -16,7 +16,7 @@ use core_pack_api::rows::memory::{EntityId, Source, Stake, TABLE_ENTITY, claim_o
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use pack_document_editing::forms::{AnchorArgs, AnchorSeen};
-use pack_notes::find_excerpt::EXCERPT_BYTES;
+use pack_notes::find_excerpt::{EXCERPT_BYTES, excerpt_around};
 use pack_notes::forms::{
     BriefView, CiteArgs, Cited, ClaimNamed, CreateArgs, Created, EditArgs, Edited, FindArgs,
 };
@@ -624,11 +624,11 @@ fn every_hit_of_notes_find_shows_a_short_excerpt_around_the_words_asked_for() {
             }
         }
     }
-    // Where the word stands in the title or in a tag alone, that. Where no excerpt can show it, the text's start.
+    // Where the word stands in the title, in a tag or in the kind alone, that.
     for (asked, excerpt) in [
         ("almanac", "The almanac of 1911"),
         ("orchard", "orchard rows"),
-        ("research", &filler[..EXCERPT_BYTES]),
+        ("research", "research"),
     ] {
         let hits: Vec<NoteFound> = vault.owner(verbs::FIND, &find(asked, None), home());
         let [hit] = &hits[..] else {
@@ -640,6 +640,133 @@ fn every_hit_of_notes_find_shows_a_short_excerpt_around_the_words_asked_for() {
             "{asked}: {}",
             hit.excerpt
         );
+        assert!(
+            hit.excerpt.contains(asked),
+            "the excerpt names what matched, {asked}: {}",
+            hit.excerpt
+        );
+    }
+}
+
+/// The excerpt `notes.find` gives of `note` for `asked`: one and the same with and without a cut.
+fn shown(vault: &mut Vault, note: Id, asked: &str) -> String {
+    let mut excerpt = |count| {
+        let hits: Vec<NoteFound> = vault.owner(verbs::FIND, &find(asked, count), home());
+        let hit = hits.into_iter().find(|hit| hit.note.note == note);
+        hit.unwrap_or_else(|| panic!("{asked} finds no such note"))
+            .excerpt
+    };
+    let uncut = excerpt(None);
+    assert_eq!(excerpt(Some(20)), uncut, "{asked}");
+    uncut
+}
+
+#[test]
+fn a_hit_shows_the_word_that_was_asked_for_and_never_one_that_only_looks_like_it() {
+    let mut vault = vault();
+    let far = " ".repeat(200);
+    let gold = format!("golf coat{far}gold");
+    let people = format!("人。{far}人人");
+    let marked = format!("人。{far}人々");
+    // The index finds the shared note, the pack's own match of whole words the diary: one rule shows both.
+    for kind in ["observation", "diary"] {
+        for (title, text, asked, excerpt) in [
+            ("Bank", "The band played.", "bank", "Bank"),
+            ("Mine", &gold, "gold coal", "gold"),
+            ("Street", &people, "人人", "人人"),
+            ("Square", &marked, "人々", "人々"),
+        ] {
+            let note = create(&mut vault, kind, title, text, home());
+            assert_eq!(shown(&mut vault, note, asked), excerpt, "{kind}: {asked}");
+        }
+    }
+}
+
+#[test]
+fn a_hit_shows_the_word_itself_before_its_stem_then_its_kind_and_else_the_start_of_the_text() {
+    let mut vault = vault();
+    let filler = "compost warms the beds and nothing grows there yet ".repeat(12);
+    let rivers = format!("{filler}three rivers meet here.");
+    let itself = create(&mut vault, "observation", "River", &rivers, home());
+    let stem = create(&mut vault, "observation", "Weather", &rivers, home());
+    assert_eq!(shown(&mut vault, itself, "river"), "River");
+    let excerpt = shown(&mut vault, stem, "river");
+    assert!(excerpt.ends_with("three rivers meet here."), "{excerpt}");
+    // The kind says the least of a note: a word of the text goes before it, and nothing else does.
+    let named = create(&mut vault, "handoff", "Beds", &rivers, home());
+    assert_eq!(shown(&mut vault, named, "handoff"), "handoff");
+    let excerpt = shown(&mut vault, named, "handoff rivers");
+    assert!(excerpt.ends_with("three rivers meet here."), "{excerpt}");
+    // The index files a note under its own level too, which no part of the note shows its reader.
+    let hidden = CreateArgs {
+        overrides: Overrides {
+            level: Some(Level::Vault),
+            ..Overrides::default()
+        },
+        ..a_note("observation", "Beds", &filler)
+    };
+    let hidden: Created = vault.owner(verbs::CREATE, &hidden, home());
+    let excerpt = shown(&mut vault, hidden.note, "vault");
+    assert!(
+        !excerpt.is_empty() && filler.starts_with(&excerpt),
+        "{excerpt}"
+    );
+}
+
+/// The law of the excerpt, held against the index itself: a word of a text is shown for a word asked for only where
+/// the search finds the note by it, and a regular ending of an English word is shown wherever the search finds it.
+#[test]
+fn a_word_is_shown_for_the_word_asked_for_exactly_where_the_search_finds_the_note_by_it() {
+    let mut vault = vault();
+    let english = [
+        "rivers", "running", "stories", "boxes", "changing", "hoping", "hopping", "caring", "cars",
+        "staring", "starring", "agreed", "seeds", "used", "band", "banks", "golf", "coat",
+        "category", "glasses",
+    ];
+    let runs = [
+        "人",
+        "人人",
+        "人々",
+        "漢字を変換する",
+        "変換した文字",
+        "東京都庁",
+        "京都",
+    ];
+    let mut notes = Vec::new();
+    for word in english.into_iter().chain(runs) {
+        let text = format!("the old map shows {word} on it");
+        notes.push((
+            create(&mut vault, "observation", "Map", &text, home()),
+            text,
+        ));
+    }
+    let bases = [
+        "river", "run", "story", "box", "change", "hope", "hop", "care", "car", "stare", "star",
+        "agree", "see", "seed", "use", "bank", "gold", "coal", "cat", "glass", "stores",
+    ];
+    for asked in bases {
+        let found = found(&mut vault, asked);
+        for (note, text) in &notes {
+            let shows = excerpt_around(text, asked).is_some();
+            assert_eq!(shows, found.contains(note), "{asked}: {text}");
+        }
+    }
+    for asked in [
+        "人",
+        "人人",
+        "人々",
+        "漢字",
+        "変換",
+        "漢字変換",
+        "東京都",
+        "京都",
+    ] {
+        let found = found(&mut vault, asked);
+        for (note, text) in &notes {
+            let shows = excerpt_around(text, asked).is_some();
+            assert!(!shows || found.contains(note), "{asked}: {text}");
+            assert!(shows || !text.contains(asked), "{asked}: {text}");
+        }
     }
 }
 

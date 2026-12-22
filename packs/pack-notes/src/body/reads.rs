@@ -9,7 +9,7 @@ use super::{Act, by_rule, no_such_note, read};
 use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
 use crate::diary_read_reason::diary_read_reason;
 use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
-use crate::find_excerpt::{excerpt_around, excerpt_from_the_start};
+use crate::find_excerpt::{excerpt_among, excerpt_around, excerpt_from_the_start};
 use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, ListOrder, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
 use crate::leans_on::START_BOOKKEEPING_TAGS;
 use crate::note_kinds::{Extraction, Level};
@@ -375,14 +375,14 @@ fn as_given(act: &Act, words: &str, found: NoteFound) -> NoteFound {
     }
 }
 
-/// The excerpt of a hit: around the words asked for in its text, else in its title, else in its tags. The index also
-/// files a note under its other facts, and a word under more forms than `find_excerpt` knows: of such a hit, the
-/// start of its text.
+/// The excerpt of a hit: around the words asked for in its text, else in its title, else in its tags (a word itself
+/// in any of them before another form of one), else the kind it was found by. The index also files a note under facts
+/// it does not show, and a word under more forms than `find_excerpt` knows: of such a hit, the start of its text.
 fn excerpt_of(note: &NoteSeen, text: &str, words: &str) -> String {
     let tags = note.tags.join("\n");
-    let held = [text, &note.title, &tags];
-    let around = held.iter().find_map(|held| excerpt_around(held, words));
-    let excerpt = around.unwrap_or_else(|| excerpt_from_the_start(text));
+    let excerpt = excerpt_among(&[text, &note.title, &tags], words)
+        .or_else(|| excerpt_around(&note.kind, words))
+        .unwrap_or_else(|| excerpt_from_the_start(text));
     excerpt.to_owned()
 }
 

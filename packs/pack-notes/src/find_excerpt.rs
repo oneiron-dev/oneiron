@@ -1,8 +1,11 @@
 //! The excerpt a hit of `notes.find` carries: one short piece of the note around the words asked
 //! for. The search says which note holds them and how well, not where; the place is looked for
-//! here, in the words of the text as the shared index cuts them: a run of letters and digits, in
-//! lower case, and each character by itself in Japanese, Chinese and Korean. The index also finds a
-//! word by its stem, so a word that shares most of its beginning with a word asked for counts too.
+//! here, by the rule the search finds a note by. A word is a run of letters and digits in lower
+//! case, and it is found whole. Japanese, Chinese and Korean are written with no space between the
+//! words, so a run of them is found, uncut, wherever it stands in a run of the text. The shared
+//! index also finds a word by another form of it: by its stem, and such a run by two of its
+//! characters side by side. Such a form is shown only where no word asked for stands itself, and
+//! two words that merely begin alike are two words.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,67 +19,156 @@ pub const EXCERPT_BYTES: usize = 160;
 /// longer run (a path, a sentence written without spaces) is cut where the edge falls.
 const WORD_AT_AN_EDGE: usize = 24;
 
-/// A word and its stem begin with as many characters alike, at the least.
+/// Two forms of one word begin with as many characters alike, at the least.
 const ALIKE_AT_LEAST: usize = 3;
 
+/// What a character counts of a word asked for that stands itself. A character of another form
+/// counts one, so all the other forms an excerpt has room for count no more than this.
+const ITSELF: usize = EXCERPT_BYTES;
+
 /// Whether the text of `c`'s script is written with no space between its words (Japanese, Chinese;
-/// Korean is cut the same way by the index).
+/// Korean is cut the same way by the index). The marks that stand for such a character are of it:
+/// `人々` is one run.
 fn stands_alone(c: char) -> bool {
     matches!(
         u32::from(c),
-        0x3041..=0x30ff
+        0x3005..=0x31ff
             | 0x3400..=0x4dbf
             | 0x4e00..=0x9fff
             | 0xac00..=0xd7af
             | 0xf900..=0xfaff
+            | 0xff66..=0xffdc
             | 0x20000..=0x323af
     )
 }
 
-/// The words of a text in their order, each with the byte it starts at.
+/// The words of a text in their order, each with the byte it starts at: its runs of letters and
+/// digits, cut where a script without spaces begins or ends, and nowhere inside it.
 fn words_in(text: &str) -> Vec<(usize, &str)> {
     let mut words = Vec::new();
     let mut run = None;
     for (at, c) in text.char_indices() {
-        let alone = stands_alone(c);
-        if c.is_alphanumeric() && !alone {
-            run.get_or_insert(at);
+        let alone = c.is_alphanumeric().then(|| stands_alone(c));
+        if run.is_some_and(|(_, so_far)| alone == Some(so_far)) {
             continue;
         }
-        words.extend(run.take().map(|from| (from, &text[from..at])));
-        if c.is_alphanumeric() {
-            words.push((at, &text[at..at + c.len_utf8()]));
-        }
+        words.extend(run.map(|(from, _)| (from, &text[from..at])));
+        run = alone.map(|alone| (at, alone));
     }
-    words.extend(run.map(|from| (from, &text[from..])));
+    words.extend(run.map(|(from, _)| (from, &text[from..])));
     words
 }
 
-/// How much of the word `asked` for a word of the text gives, in characters: all of it and one more
-/// where it is that word; the beginning the two share where that is three quarters of the shorter
-/// one and no less than [`ALIKE_AT_LEAST`] (a word and its stem); else nothing. Both in lower case.
-fn gives(asked: &str, word: &str) -> usize {
-    if asked == word {
-        return asked.chars().count() + 1;
-    }
-    let both = asked.chars().zip(word.chars());
-    let shared = both.take_while(|(a, b)| a == b).count();
-    if shared < ALIKE_AT_LEAST {
-        return 0;
-    }
-    let shorter = asked.chars().count().min(word.chars().count());
-    if shared * 4 >= shorter * 3 { shared } else { 0 }
+fn is_vowel(c: char) -> bool {
+    matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y')
 }
 
-/// The words asked for that `word` may give something of: itself, and those that begin as it does.
-/// They stand together in the set, so a find by many words does not ask each of them of each word.
+/// Whether a word is short as `hop` is: one vowel, closed by one letter. It doubles that letter
+/// before an ending (`hopping`), so where the letter is single an `e` is gone (`hoping`).
+fn is_short(word: &str) -> bool {
+    let mut back = word.chars().rev();
+    let closed = back
+        .next()
+        .is_some_and(|c| !is_vowel(c) && c != 'w' && c != 'x');
+    closed && back.next().is_some_and(is_vowel) && !back.any(is_vowel)
+}
+
+/// An English word without its regular ending, as the index stems it: `rivers` and `river`,
+/// `running` and `run`, `stories` and `story` have one stem, `caring` and `car` have two.
+fn stem(word: &str) -> String {
+    let mut stem = word.to_owned();
+    // An `s` stays on `glass` and `bonus`, and on `gas`, whose one vowel stands right before it.
+    let plural = word.strip_suffix('s');
+    let before = plural.and_then(|rest| rest.strip_suffix(|c| c != 's' && c != 'u'));
+    if before.is_some_and(|rest| rest.contains(is_vowel)) {
+        stem.pop();
+    }
+    let endings = [("ing", ""), ("eed", "ee"), ("ed", "")];
+    let ended = |(ending, left)| Some((stem.strip_suffix(ending)?, left));
+    if let Some((rest, left)) = endings.into_iter().find_map(ended)
+        && rest.contains(is_vowel)
+    {
+        let mut rest = format!("{rest}{left}");
+        if matches!(rest.as_bytes(), [.., a, b] if a == b && b"bdfgmnprt".contains(b)) {
+            rest.pop();
+        } else if is_short(&rest) {
+            rest.push('e');
+        }
+        stem = rest;
+    }
+    let silent = |rest: &str| rest.contains(is_vowel) && !is_short(rest);
+    if stem.strip_suffix('e').is_some_and(silent) {
+        stem.pop();
+    }
+    if stem.ends_with('y') {
+        stem.replace_range(stem.len() - 1.., "i");
+    }
+    stem
+}
+
+/// How much of the word `asked` for stands where `word` begins: of the word itself, every
+/// character and one more, each counted as [`ITSELF`]; of another form of it (one with the same
+/// [`stem`]), the characters the two begin with; else nothing. Both in lower case.
+fn gives(asked: &str, word: &str) -> usize {
+    let itself = if word.starts_with(stands_alone) {
+        word.starts_with(asked)
+    } else {
+        word == asked
+    };
+    if itself {
+        return (asked.chars().count() + 1) * ITSELF;
+    }
+    let both = asked.chars().zip(word.chars());
+    let shared = both.take_while(|(a, b)| a == b).count().min(ITSELF);
+    if shared >= ALIKE_AT_LEAST && stem(asked) == stem(word) {
+        shared
+    } else {
+        0
+    }
+}
+
+/// The words asked for that `word` may give something of: itself, and those that begin as it does
+/// (in a script without spaces, with its first character). They stand together in the set, so a
+/// find by many words does not ask each of them of each word.
 fn near<'a>(asked: &'a BTreeSet<String>, word: &str) -> impl Iterator<Item = &'a str> {
-    let end = word.char_indices().nth(ALIKE_AT_LEAST);
+    let alone = word.starts_with(stands_alone);
+    let end = word
+        .char_indices()
+        .nth(if alone { 1 } else { ALIKE_AT_LEAST });
     let begins = end.map_or(word, |(at, _)| &word[..at]);
     asked
         .range::<str, _>((Bound::Included(begins), Bound::Unbounded))
         .map(String::as_str)
         .take_while(move |asked| asked.starts_with(begins))
+}
+
+/// What a find asks for, in lower case.
+struct Asked {
+    words: BTreeSet<String>,
+    /// The characters side by side in each word of a script without spaces, two and two: the other
+    /// form the index files such a word under. One character alone is no form of a longer word.
+    pairs: BTreeSet<String>,
+}
+
+impl Asked {
+    fn of(asked: &str) -> Self {
+        let words = words_in(asked).into_iter();
+        let words: BTreeSet<String> = words.map(|(_, word)| word.to_lowercase()).collect();
+        let runs = words.iter().filter(|word| word.starts_with(stands_alone));
+        let pairs = runs
+            .flat_map(|run| run.chars().zip(run.chars().skip(1)))
+            .map(|(one, next)| String::from_iter([one, next]))
+            .collect();
+        Self { words, pairs }
+    }
+
+    /// The word asked for, or the pair of one, that stands where `word` begins and gives the most.
+    fn best_at(&self, word: &str) -> Option<(usize, &str)> {
+        let words = near(&self.words, word).map(|asked| (gives(asked, word), asked));
+        let pairs = near(&self.pairs, word).filter(|pair| word.starts_with(pair));
+        let best = words.chain(pairs.map(|pair| (2, pair))).max();
+        best.filter(|(gives, _)| *gives > 0)
+    }
 }
 
 /// A word of the text that gives something of a word asked for.
@@ -86,27 +178,36 @@ struct Stand<'a> {
     gives: usize,
 }
 
-/// The excerpt of `text` around the place that gives the most of the words `asked` for; of two
-/// places that give as much, the shorter, then the first. `None`: no word asked for stands in it.
-pub fn excerpt_around<'t>(text: &'t str, asked: &str) -> Option<&'t str> {
-    let asked: BTreeSet<String> = words_in(asked)
-        .into_iter()
-        .map(|(_, word)| word.to_lowercase())
-        .collect();
-    let stands: Vec<Stand> = words_in(text)
-        .into_iter()
-        .filter_map(|(from, word)| {
-            let lower = word.to_lowercase();
-            let given = near(&asked, &lower).map(|asked| (gives(asked, &lower), asked));
-            let (gives, asked) = given.max()?;
-            let place = from..from + word.floor_char_boundary(EXCERPT_BYTES);
-            (gives > 0).then_some(Stand {
-                place,
-                asked,
-                gives,
-            })
-        })
-        .collect();
+/// Each place of `text` where a word asked for stands, itself or in another form, in their order.
+fn stands_in<'a>(text: &str, asked: &'a Asked) -> Vec<Stand<'a>> {
+    let mut stands = Vec::new();
+    for (from, word) in words_in(text) {
+        // In a run without spaces a word may begin at each character; its lower case is the run.
+        let alone = word.starts_with(stands_alone);
+        let lower = word.to_lowercase();
+        let begins = lower
+            .char_indices()
+            .take(if alone { usize::MAX } else { 1 });
+        for (at, _) in begins {
+            if let Some((gives, asked)) = asked.best_at(&lower[at..]) {
+                let bytes = if alone { asked.len() } else { word.len() };
+                let bytes = word[at..].floor_char_boundary(bytes.min(EXCERPT_BYTES));
+                let place = from + at..from + at + bytes;
+                stands.push(Stand {
+                    place,
+                    asked,
+                    gives,
+                });
+            }
+        }
+    }
+    stands
+}
+
+/// The place of `text` that gives the most of what is `asked` for, and how much; of two places that
+/// give as much, the shorter, then the first.
+fn best_place(text: &str, asked: &Asked) -> Option<(usize, Range<usize>)> {
+    let stands = stands_in(text, asked);
     let mut best: Option<((usize, Reverse<usize>), Range<usize>)> = None;
     for (i, first) in stands.iter().enumerate() {
         let mut place = first.place.clone();
@@ -119,7 +220,7 @@ pub fn excerpt_around<'t>(text: &'t str, asked: &str) -> Option<&'t str> {
             let most = given.entry(stand.asked).or_default();
             if stand.gives > *most {
                 *most = stand.gives;
-                place.end = stand.place.end;
+                place.end = place.end.max(stand.place.end);
             }
         }
         let worth = (given.values().sum::<usize>(), Reverse(place.len()));
@@ -127,7 +228,31 @@ pub fn excerpt_around<'t>(text: &'t str, asked: &str) -> Option<&'t str> {
             best = Some((worth, place));
         }
     }
-    best.map(|(_, place)| around(text, place))
+    best.map(|((gives, _), place)| (gives, place))
+}
+
+/// The excerpt of `text` around the place that gives the most of the words `asked` for. `None`: no
+/// word asked for stands in it, itself or in another form.
+pub fn excerpt_around<'t>(text: &'t str, asked: &str) -> Option<&'t str> {
+    excerpt_among(&[text], asked)
+}
+
+/// The excerpt of the first of `texts` that a word `asked` for stands in itself; where it stands in
+/// none of them, of the first that holds another form of one. `None`: no text holds either.
+pub fn excerpt_among<'t>(texts: &[&'t str], asked: &str) -> Option<&'t str> {
+    let asked = Asked::of(asked);
+    let mut other_form = None;
+    for &text in texts {
+        let Some((gives, place)) = best_place(text, &asked) else {
+            continue;
+        };
+        let excerpt = around(text, place);
+        if gives > ITSELF {
+            return Some(excerpt);
+        }
+        other_form = other_form.or(Some(excerpt));
+    }
+    other_form
 }
 
 /// The start of a text, no longer than an excerpt: for a hit whose words asked for stand nowhere in
@@ -229,6 +354,96 @@ mod tests {
         assert_eq!(excerpt_from_the_start(&run), cut);
     }
 
+    #[test]
+    fn a_word_is_shown_where_it_stands_whole_and_a_run_where_it_stands_uncut() {
+        let far = " ".repeat(200);
+        assert_eq!(excerpt_around("The band played.", "bank"), None);
+        let text = format!("golf coat{far}gold");
+        assert_eq!(excerpt_around(&text, "gold coal"), Some("gold"));
+        for run in ["人人", "人々", "人ｶﾞ"] {
+            let text = format!("人。{far}{run}");
+            assert_eq!(excerpt_around(&text, run), Some(run));
+            assert_eq!(excerpt_around("人。", run), None, "{run} is not cut");
+        }
+        // The run itself goes before two characters of it, and a run in a longer one is whole.
+        let text = format!("漢字の本。{far}漢字変換");
+        assert_eq!(excerpt_around(&text, "漢字変換"), Some("漢字変換"));
+        assert_eq!(
+            excerpt_around("この漢字変換は", "字変"),
+            Some("この漢字変換は")
+        );
+        assert_eq!(excerpt_around("漢の字", "漢字"), None);
+        // A word that stands inside another does not end their place before the longer one ends.
+        let long: String = ('一'..).take(50).collect();
+        let far = "水".repeat(40);
+        let text = format!("{far}{long}{far}");
+        let excerpt = excerpt_around(&text, &format!("{long} 丁")).expect("it stands there");
+        assert!(long.contains('丁') && excerpt.contains(&long), "{excerpt}");
+    }
+
+    #[test]
+    fn the_forms_of_a_word_have_one_stem_and_two_words_that_look_alike_have_two() {
+        let words = [
+            "river rivers",
+            "run runs running",
+            "story stories storied",
+            "store stores stored storing",
+            "box boxes boxed boxing",
+            "change changes changed changing",
+            "hop hops hopped hopping",
+            "hope hopes hoped hoping",
+            "car cars",
+            "care cares cared caring",
+            "star stars starred starring",
+            "stare stares stared staring",
+            "agree agrees agreed agreeing",
+            "see sees seeing",
+            "seed seeds seeded seeding",
+            "use uses used using",
+            "glass glasses",
+            "bonus",
+            "gas",
+            "gold",
+            "golf",
+            "coal coals",
+            "coat coats",
+            "bank banks banked banking",
+            "band bands banded banding",
+            "thing things",
+            "café cafés",
+            "漢字",
+        ];
+        let stems: Vec<BTreeSet<String>> = words
+            .iter()
+            .map(|forms| forms.split(' ').map(stem).collect())
+            .collect();
+        for (forms, stems) in words.iter().zip(&stems) {
+            assert_eq!(stems.len(), 1, "{forms}: {stems:?}");
+        }
+        let apart: BTreeSet<&BTreeSet<String>> = stems.iter().collect();
+        assert_eq!(apart.len(), words.len(), "{stems:?}");
+    }
+
+    #[test]
+    fn a_text_that_holds_the_word_itself_goes_before_one_that_holds_another_form_of_it() {
+        let texts = ["three rivers run", "no water", "The River", "a river"];
+        assert_eq!(excerpt_among(&texts, "river"), Some("The River"));
+        assert_eq!(excerpt_among(&texts[..2], "river"), Some(texts[0]));
+        assert_eq!(excerpt_among(&texts[1..2], "river"), None);
+        assert_eq!(
+            excerpt_among(&["東京に", "東京都"], "東京都"),
+            Some("東京都")
+        );
+        // In one text too: no number of other forms goes before one word itself.
+        let far = " ".repeat(200);
+        let text = format!("golds coals rivers{far}gold");
+        assert_eq!(excerpt_around(&text, "river gold coal"), Some("gold"));
+        // Of two places that hold as much of the words themselves, the one with another form more.
+        let text = format!("a frost{far}the frost forecasts");
+        let excerpt = excerpt_around(&text, "frost forecast");
+        assert_eq!(excerpt, Some("the frost forecasts"));
+    }
+
     /// Any text at all, and texts of few words, so that a word asked for often stands in the other.
     fn texts() -> impl Strategy<Value = String> {
         prop_oneof![
@@ -238,7 +453,50 @@ mod tests {
         ]
     }
 
+    /// Texts of words that look alike, near each other and further apart than an excerpt is long.
+    fn look_alikes() -> impl Strategy<Value = String> {
+        let words = "Bank|band|gold|golf|coal|coat|river|rivers|人|人人|人々|漢字|漢字変換|変換";
+        proptest::string::string_regex(&format!("(({words})[ 。]( {{170}})?){{0,12}}"))
+            .expect("a pattern")
+    }
+
+    /// Whether a word of `asked` stands in `text` itself: whole, and in a script without spaces as a
+    /// piece of the text. Written apart from the code above, for texts that mix no scripts in a word.
+    fn itself_in(text: &str, asked: &str) -> bool {
+        let words = |text: &str| -> Vec<String> {
+            let words = text.split(|c: char| !c.is_alphanumeric());
+            words
+                .filter(|word| !word.is_empty())
+                .map(str::to_lowercase)
+                .collect()
+        };
+        let held = words(text);
+        words(asked).iter().any(|word| {
+            if word.is_ascii() {
+                held.contains(word)
+            } else {
+                text.contains(word.as_str())
+            }
+        })
+    }
+
     proptest! {
+        /// Wherever a word asked for stands in the text itself, the excerpt holds one itself, however
+        /// many words that look like it stand before it. And there is an excerpt only of such a text
+        /// or of one with another form of the word: `river` of `rivers`, two characters of a run.
+        #[test]
+        fn an_excerpt_holds_a_word_asked_for_itself_wherever_the_text_does(text in look_alikes(), asked in look_alikes()) {
+            let excerpt = excerpt_around(&text, &asked);
+            let itself = itself_in(&text, &asked);
+            if itself {
+                let held = excerpt.is_some_and(|excerpt| itself_in(excerpt, &asked));
+                prop_assert!(held, "{:?}", excerpt);
+            }
+            let forms = [("river", "river"), ("漢字変換", "漢字"), ("漢字変換", "変換")];
+            let form = forms.iter().any(|(of, form)| asked.contains(of) && text.contains(form));
+            prop_assert_eq!(excerpt.is_some(), itself || form, "{:?}", excerpt);
+        }
+
         /// Of any text and any words asked for: a piece of the text, no longer than the bound, that
         /// holds a word asked for; and none only where no word asked for is a word of the text.
         #[test]
