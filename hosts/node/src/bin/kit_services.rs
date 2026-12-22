@@ -109,7 +109,8 @@ mod receiver {
         socket: PathBuf,
         /// An owner-only folder: the receipts.
         state: PathBuf,
-        /// Words that mark a credential, a personal payload or a sealed file.
+        /// Words that mark a credential, a personal payload or a sealed file. No request hands one
+        /// on, however its JSON spells it.
         deny: Vec<String>,
         services: Services,
     }
@@ -858,11 +859,27 @@ mod receiver {
             allow(!marked, "screened")
         }
 
+        /// Every string in it, as its reader gets it: a JSON escape spells a word that the text of
+        /// the JSON never shows.
+        fn screen_each(&self, value: &Value) -> Result<(), Stop> {
+            let each = |inner: &Value| self.screen_each(inner);
+            match value {
+                Value::String(text) => self.screen(text),
+                Value::Array(items) => items.iter().try_for_each(each),
+                Value::Object(fields) => fields.values().try_for_each(each),
+                _ => Ok(()),
+            }
+        }
+
         /// The operator's policy, the approved brief, and the service's own authority, all as they
         /// stand now.
         fn clear(&self, seen: &Pinned) -> Result<Cleared, Stop> {
             let p = &self.profile;
             self.screen(&seen.text)?;
+            // Before the policy, so a word is answered alike however it is spelled. A text that
+            // does not read has no strings, and the policy refuses it.
+            let said: Value = serde_json::from_str(&seen.text).unwrap_or_default();
+            self.screen_each(&said)?;
             let permit = permit(&p.services, &seen.binding.key.kind, &seen.text, now())?;
             let mut asks = permit.asks;
             if let Some(brief) = permit.brief {
@@ -872,6 +889,8 @@ mod receiver {
                 self.screen(&note.text)?;
                 asks["brief"] = json!({"note": note.id, "pin": note.pin, "text": note.text});
             }
+            // The very strings handed over, too: a form may spell one anew, as it does an id.
+            self.screen_each(&asks)?;
             let shown = self.ask(&permit.terms.exchange, "grant.show", Value::Null)?;
             let grants = covers(&shown, permit.terms, now());
             allow(!grants.is_empty(), "service-not-authorized")?;

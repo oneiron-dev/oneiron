@@ -413,7 +413,8 @@ impl Lab {
         let profile = json!({"vault":h.status["vault"],"place":h.place,"room":h.room,
             "person":receiver,"roster":[{"lead":lead,"carrier":carrier}],
             "socket":h.path("receiver.sock"),"state":h.path("state"),
-            "deny":["private-key"],"services":services});
+            "deny":["private-key","clé privée","\"sealed\"","C:\\sealed","KEY\nBODY"],
+            "services":services});
         let mut l = Self {
             serve: None,
             clock: None,
@@ -812,6 +813,68 @@ fn unfit(l: &Lab) -> Vec<(&'static str, Id, &'static str, &'static str)> {
     all
 }
 
+/// Denied words that the request's own text never shows: whoever reads its JSON gets them. Each is
+/// screened, whichever string holds it and whatever else is wrong with the request.
+fn escaped(l: &Lab) -> Vec<(&'static str, Id, &'static str, &'static str)> {
+    let mut all = Vec::new();
+    let mut ask = |kind, text: &str| {
+        let shown = |word: &Value| text.contains(word.as_str().unwrap());
+        assert!(!list(&l.profile["deny"]).iter().any(shown), "{text}");
+        all.push((kind, l.request(kind, text), "Denied", "screened"));
+    };
+    let questions = [
+        r"Read private\u002dkey first",
+        r"Lire la cl\u00e9 priv\u00e9e",
+        r#"Open the \"sealed\" file"#,
+        r"List C:\\sealed",
+        r"Find KEY\nBODY",
+    ];
+    for question in questions {
+        let text = format!(r#"{{"research":{{"operation":"survey","question":"{question}"}}}}"#);
+        ask("fetch", &text);
+    }
+    // Every other string of every kind, in a request that the policy takes without the word.
+    let make = |words: &str| l.h.at("notes.create", brief(words));
+    let drawn = make("A maple leaf on white");
+    let research = json!({"research":{"operation":"survey","question":"Which maples?"}});
+    let docs = json!({"docs":{"url":"https://docs.example.org/std/vec"}});
+    let order = l.order_text(json!({"held":"card-7"}), "no");
+    let drawing = json!({"brief":drawn["note"],"pin":drawn["pin"],"target":"boards/no"});
+    let strings = [
+        ("fetch", &research, "/research/operation"),
+        ("fetch", &docs, "/docs/url"),
+        ("queue-order", &order, "/workload"),
+        ("queue-order", &order, "/inputs/0"),
+        ("queue-order", &order, "/account"),
+        ("queue-order", &order, "/card/held"),
+        ("queue-order", &order, "/checkpoint"),
+        ("queue-order", &order, "/result"),
+        ("picture", &drawing, "/pin"),
+        ("picture", &drawing, "/target"),
+    ];
+    for (kind, good, at) in strings {
+        let mut text = good.clone();
+        let string = text.pointer_mut(at).unwrap();
+        *string = json!(format!("{}/private-key", string.as_str().unwrap()));
+        let text = text.to_string();
+        ask(kind, &text.replace("private-key", r"private\u002dkey"));
+    }
+    // What a request only points at is handed over too: the words of its brief, and the id of its
+    // brief, which may come as bytes.
+    let told = make("The private-key of a maple");
+    let text = json!({"brief":told["note"],"pin":told["pin"],"target":"boards/told"});
+    ask("picture", &text.to_string());
+    let sealed = make("A maple leaf on black");
+    let bytes = id(&sealed["note"]).to_stored().to_vec();
+    let text = json!({"brief":bytes,"pin":sealed["pin"],"target":"boards/sealed"});
+    ask("picture", &text.to_string());
+    let mut profile = l.profile.clone();
+    let deny = profile["deny"].as_array_mut().unwrap();
+    deny.push(sealed["note"].clone());
+    l.set(&profile);
+    all
+}
+
 /// A receipt answers for its exact request alone: one field changed, whichever it is, is refused.
 fn only_the_exact_request(l: &Lab, binding: &Binding, text: &str) {
     let before = l.kept();
@@ -1147,5 +1210,30 @@ fn kit_piece() {
         ]
     );
     l.calls();
+    l.stop_clock();
+}
+
+/// A denied word reaches no service, however the JSON of its request spells it.
+#[test]
+fn no_escape_hides_a_denied_word() {
+    let mut l = Lab::new();
+    let item = l.survey(r#"Which "maples" tolerate salt?"#);
+    let bad = escaped(&l);
+    l.start_clock();
+    l.until("one acceptance", |l| l.accepted("fetch", item));
+    refused(&mut l, &bad);
+
+    // A receipt is judged again before its handoff: a word denied since then stops it there. One
+    // pass hands over all that may go, and that is this one request alone.
+    let receipt = l.receipt("fetch", item);
+    let handed = |l: &Lab| [&l.library, &l.queue, &l.studio].map(|d| d.handoffs(&l.h).len());
+    let mut stricter = l.profile.clone();
+    stricter["deny"] = json!(["\"maples\""]);
+    l.set(&stricter);
+    says(&l.step(receipt).0, "refused", "screened");
+    assert_eq!(handed(&l), [0, 0, 0]);
+    l.set(&l.profile);
+    says(&l.step(receipt).0, "waiting", "service-not-finished");
+    assert_eq!(handed(&l), [1, 0, 0]);
     l.stop_clock();
 }
