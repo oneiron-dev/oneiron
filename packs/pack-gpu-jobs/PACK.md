@@ -34,3 +34,11 @@ An order holds no device and no money while it waits. A machine runs work only w
 provider still shows is asked again after `gpu.rent.down_again_after_ms` (two minutes), for as long as it is shown;
 its row counts the requests. A request that waits for the Owner's yes is one ask for its box: no second one is sent
 while it waits.
+
+Accounts that are paid by a grant (`gpu.pool.accounts`) are one pool. A person says what they want of it
+(`gpu.pool.ask`): one runtime, or one that the watch keeps filled. One machine carries the pool, the one
+`gpu.pool.carrier` names: it reads each account, and asks at most once in `gpu.pool.ask_gap_ms` at one account,
+whoever asked for it, under units that the line's issuer already holds. An ask whose outcome is not known is looked
+up by its key and never made again. `gpu.pool.read` shows each account with its grants, each beside the age of its
+reading, and why nothing is asked there now. A grant that ended, an old reading and any chance of a charge in money
+start nothing.

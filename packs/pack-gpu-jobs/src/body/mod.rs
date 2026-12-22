@@ -291,6 +291,7 @@ impl CompiledBody for GpuBody {
             n if n.is_under(&kinds::REPORT) => reports::verb(&call, name),
             n if n == &fleet::REPORT => fleet::report(&call),
             n if n == &fleet::OBSERVE => fleet::observe(&call),
+            n if n.is_under(&fleet::pool::POOL) => fleet::pool::verb(&call, name),
             n if n == &verbs::MACHINE_CLEAR_DRAIN => orders::clear_drain(&call),
             n if n == &jobs::LOOP_PLACE => waits::placed(&call, placing::pass(&call)?),
             n if n == &jobs::LOOP_SERVE => waits::served(&call, serving::pass(&call)?),

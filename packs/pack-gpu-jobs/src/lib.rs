@@ -212,6 +212,7 @@ pub mod effects {
 
 /// Its Setting keys. The risky keys are listed in `RISKY`.
 pub mod keys {
+    use crate::fleet::pool;
     use core_pack_api::base::register::Name;
     /// RISKY. `off` (default), `on`, `paused`, `draining`: pairing alone makes no machine run work.
     pub const MACHINE_EXECUTION: Name = Name::new("gpu.machine.execution");
@@ -244,6 +245,15 @@ pub mod keys {
         STEER_WORLDS,
         MACHINE_PRESSURE_HIGH_PERMILLE,
         MACHINE_FREE_FLOOR_PERMILLE,
+        pool::ACCOUNTS,
+        pool::CARRIER,
+        pool::RATES,
+        pool::QUANTUM_MS,
+        pool::ASK_GAP_MS,
+        pool::EARLY_GAP_MS,
+        pool::REFUSED_ROUNDS,
+        pool::FULL_MS,
+        pool::READING_STALE_MS,
     ];
 
     pub const MACHINE_KEEP_FREE: Name = Name::new("gpu.machine.keep_free");

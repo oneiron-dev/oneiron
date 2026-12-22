@@ -5,6 +5,7 @@ pub mod admission;
 pub mod disk;
 pub mod history;
 pub mod measured;
+pub mod pool;
 pub mod snapshot;
 pub mod wake;
 pub use snapshot::{Snapshot, assess};
@@ -72,6 +73,7 @@ pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
 }
 
 pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
+    pool::walk(w);
     wake::walk(w);
     history::walk(w);
     w.form::<measured::Reported>(SAMPLE_FORM);
@@ -157,6 +159,7 @@ pub(crate) fn declare(d: &mut Declaration) {
         .at(&machine)
         .risky(),
     ]);
+    pool::declare(d);
 }
 
 pub(crate) fn enrolled_key(machine: Id) -> RowKey {

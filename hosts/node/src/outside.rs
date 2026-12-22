@@ -11,6 +11,7 @@ pub mod job_journal;
 pub mod local_scope;
 pub mod paired_job;
 pub mod peaks;
+pub mod pool;
 mod process;
 pub mod rented;
 pub(crate) mod websocket;

@@ -39,6 +39,7 @@ mod init_zsh_path;
 mod launchd;
 pub mod native_job;
 pub mod outside;
+pub mod pool;
 pub mod pool_io;
 pub mod program;
 mod progress;
