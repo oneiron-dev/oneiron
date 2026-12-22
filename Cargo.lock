@@ -4450,6 +4450,8 @@ dependencies = [
  "core-pack-api",
  "core-secret",
  "core-vault",
+ "host-mcp",
+ "host-node",
  "oxc_allocator",
  "oxc_codegen",
  "oxc_parser",
@@ -4466,6 +4468,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "tree-sitter",
  "tree-sitter-python",
 ]

@@ -1,10 +1,12 @@
 //! THE CODE MODE GUIDE (row code-mode-guide-at-the-start-and-in-verbs): what a model needs to write and run its first
 //! program, said in one place. [`lines`] is the only source of its words. A keyframe start shows them to a seat that
-//! may run programs ([`crate::hook`]), the MCP server's own tool [`HELP_TOOL`] says them before the seat's verbs, and
-//! the description of `execute` carries the first of them ([`first_call`]).
+//! may run programs ([`crate::hook`]), the MCP server's own tool [`HELP_TOOL`] and a program's `help()` say them before
+//! the seat's verbs ([`crate::code_mode_help`]), and the description of `execute` carries the first of them
+//! ([`first_call`]).
 //!
 //! `hosts/home/tests/code_mode_guide.rs` runs the example as it stands here and proves the claim of each line at a live
-//! door: a line changed here is proved again there.
+//! door: a line changed here is proved again there. The two calls of `help` in a program are run as they stand here by
+//! `packs/pack-code-mode/tests/help.rs`.
 
 /// The tool of the MCP server's own (no verb of the vault) that says the guide.
 pub const HELP_TOOL: &str = "help";
@@ -29,7 +31,7 @@ const GUIDE: [&str; 14] = [
     "```",
     "A refused call throws `Denied` (`e.word`, `e.message`), a held one `Held`: catch them or the run fails.",
     "A call the start prints as `<verb> <args>` is `await <verb>(<args>)` in a program.",
-    r#"`help` lists the names; `help {"path": "notes.find"}` gives one verb's fields; `help {"search": "note"}` finds one."#,
+    r#"`help` lists the names; `help {"path": "notes.find"}` gives one verb's fields; `help {"search": "note"}` finds one. In a program: `await help()`, `await help("notes.find")`."#,
     "One program may make several calls: read, decide and write in one reply.",
     "Vault IDs like pr12 (person) and tn17 (turn) work wherever an ID is asked for here; full IDs still work. Use the issuing vault.",
 ];

@@ -46,6 +46,19 @@ pub struct CallerSurface {
     pub declarations_dts: String,
 }
 
+/// A program's own `help(...)`, beside the verbs of its surface: the import [`HELP`], which the run answers from the
+/// listing. A namespace or a name of the program's own that is spelled `help` shadows it.
+///
+/// [`HELP`]: core_pack_api::runner::HELP
+pub(crate) const HELP_JS: &str =
+    "globalThis.help = async (asked) => globalThis.__callVerb(\"help\", asked);\n";
+/// [`HELP_JS`] as the type checker is told of it.
+pub(crate) const HELP_DTS: &str = concat!(
+    "declare function help(",
+    "asked?: string | { path?: string; search?: string }",
+    "): Promise<string>;\n"
+);
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SurfaceError {
     InvalidCatalogue,

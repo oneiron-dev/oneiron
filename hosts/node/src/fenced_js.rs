@@ -5,12 +5,13 @@ mod model_view;
 
 pub use model_view::Project;
 
+use crate::code_mode_help;
 use crate::fenced_code::GUEST_TRAPPED;
 use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
-use core_pack_api::runner::{IMPORT_HELD, TRAP_TEXT_BYTES, TrapText};
+use core_pack_api::runner::{HELP, IMPORT_HELD, TRAP_TEXT_BYTES, TrapText};
 use model_view::{Call, View};
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
 use serde_json::{Value, json};
@@ -357,7 +358,20 @@ async fn verb_call(
     store.set_fuel(budget)?;
     let step = store.data_mut();
     step.held |= answer == ImportAnswer::held();
-    Ok((Ok(reply(step, &verb, view, answer)),))
+    let said = match answer {
+        ImportAnswer::Answered { output } if verb == HELP => help(&step.forms, &input, &output),
+        answer => reply(step, &verb, view, answer),
+    };
+    Ok((Ok(said),))
+}
+
+/// What the program's `help(...)` is handed: its text, or its refusal, which the loader throws as a `Denied`.
+fn help(forms: &Forms, call: &str, facts: &[u8]) -> String {
+    let asked = serde_json::from_str(call).map(|mut call: Value| call[1].take());
+    match code_mode_help::in_a_program(forms, asked.unwrap_or_default(), facts) {
+        Ok(text) => json!([null, text]).to_string(),
+        Err(why) => json!([code_mode_help::REFUSED, why]).to_string(),
+    }
 }
 
 struct Step {

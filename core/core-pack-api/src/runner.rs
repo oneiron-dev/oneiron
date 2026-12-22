@@ -43,6 +43,7 @@
 use crate::declaration::{ContentHash, PortDecl, PortOperation, Reach};
 use crate::{AnswerNotAtHand, HeldAct, InnerCall};
 use core_base::register::Name;
+use core_decls::setting::Value;
 use core_rows::form;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -171,6 +172,9 @@ pub const ANSWER_NOT_KEPT: Name = Name::new("gate.runner_answer_not_kept");
 pub const ANSWER_WITHHELD: Name = Name::new("gate.runner_answer_withheld");
 /// A held import, not a refusal. A guest that lets it escape traps with this same word.
 pub const IMPORT_HELD: Name = Name::new("gate.runner_import_held");
+/// The import a program's own `help(...)` asks. It is no verb (a verb's name has a dot): the START's caller names it
+/// among the imports and answers it with [`HelpFacts`], and the fence, which knows the forms, words the text.
+pub const HELP: Name = Name::new("help");
 
 /// The core's declaration of the runner port: its three operations, each inside the vault's machines, with the
 /// forms above. The Gate offers exactly it in its tables and fills it with the host's local runner.
@@ -422,6 +426,19 @@ pub trait InProgramFence: Send + Sync {
     fn load(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name>;
 }
 
+/// The answer to the import [`HELP`]: the facts its text is worded from, each as the program's caller is told it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelpFacts {
+    /// The output of `pack.list_verbs`, which the run asked as the caller.
+    #[serde(with = "core_rows::form::bytes")]
+    pub verbs: Vec<u8>,
+    /// Whether the caller is a person who asked for the run by a call of their own, for themself. The listing above is
+    /// a call inside the run, and the Gate marks `checkin.request_opening` as granted to a person's own call alone.
+    pub direct: bool,
+    /// `codemode.setup_detail` in force at the run's place.
+    pub detail: Option<Value>,
+}
+
 macro_rules! read_and_encode {
     ($($form:ty),*) => {$(
         impl $form {
@@ -436,4 +453,4 @@ macro_rules! read_and_encode {
     )*};
 }
 
-read_and_encode!(RunnerResume, RunnerDrop, RunnerStep);
+read_and_encode!(RunnerResume, RunnerDrop, RunnerStep, HelpFacts);

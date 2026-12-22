@@ -25,6 +25,7 @@ pub mod child;
 #[cfg(target_os = "linux")]
 pub mod clock;
 pub mod code_mode_guide;
+pub mod code_mode_help;
 pub mod detached;
 pub mod door;
 pub mod fenced_code;

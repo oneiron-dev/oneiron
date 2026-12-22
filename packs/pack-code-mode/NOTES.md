@@ -1,5 +1,17 @@
 # pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
 
+- ROW code-run-has-help-as-a-function. A JavaScript or TypeScript program has a function `help(...)` that gives the
+  text of the MCP server's own `help` tool. The text is worded in one place, `hosts/node/src/code_mode_help.rs`, for
+  the forms' fields are known to the host alone; this pack answers the import `runner::HELP` with what the text is made
+  of: the listing it had read already, as the caller, for the program's surface, and `codemode.setup_detail` in force
+  (`help_answer` in `src/body.rs`). So a `help` costs no inner act, stands in no journal and is no call of the run; a
+  resume words it anew from the listing it reads itself.
+  - ONE VERB OF THE LIST IS MARKED BY WHO ASKS: the Gate shows `checkin.request_opening` as granted to a person's own
+    call alone, which the tool's listing is and a run's is not. The run says whether its caller asked for it directly
+    (`HelpFacts::direct`), and then the two texts are the same.
+  - TODAY'S LIMIT, PINNED: a Python program has no `help`; its closed screen admits the calls of imports alone.
+    Doors: `tests/help.rs`.
+
 - ROW codemode-fills-the-place-of-a-called-verb. A program's call of a verb that reads its place from its input
   (`PlaceFrom::Input`, such as `talk.turn.post` and `memory.edit_document`) is handed to the Gate in a frame that names
   the run's place (`cx.place`), as the node's door names the call's. A verb that acts at the call's place is handed

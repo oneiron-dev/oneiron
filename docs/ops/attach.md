@@ -52,6 +52,11 @@ THE GUIDE: a seat granted `codemode.execute` is told how to write a program by o
 top of what `help` says when asked nothing, and at `initialize`. The description of `execute` carries its first
 lines. A later start does not repeat it.
 
+A JavaScript or TypeScript program has `help` too, so a seat with no MCP server reads the same words: `await help()`
+gives what the tool says to `{}`, `await help("notes.find")` what it says to `{"path": "notes.find"}`, and
+`await help({ search: "note" })` what it says to those fields. What the tool refuses is thrown as a `Denied`. It is no
+call of the run: it writes nothing and is not among the run's `calls`.
+
 At `initialize`, Code Mode also shows the seat's granted verbs. The Owner can set `codemode.setup_detail` with
 `setting.set`, for example:
 

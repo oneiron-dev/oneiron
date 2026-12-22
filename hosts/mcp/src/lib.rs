@@ -8,7 +8,8 @@
 //! `execute` and `resume` take their fields directly (`run_ref` for `run`; `execute` needs its `code`
 //! alone) and speak text where a run's bytes are UTF-8, and beside `execute` the server's own tool
 //! `help` gives the guide to its programs ([`host_node::code_mode_guide`]), the verbs that person's
-//! Grant gives and the fields of one. The text of a reply of the two is the run's own (row
+//! Grant gives and the fields of one, in the words a program's own `help(...)` has
+//! ([`host_node::code_mode_help`]). The text of a reply of the two is the run's own (row
 //! mcp-execute-reply-is-the-programs-text): a finished run's output and nothing else, the state, error
 //! and run id of any other; the structured copy keeps every field, and a board update stands in it
 //! alone. Without Code Mode, or
@@ -83,6 +84,8 @@ mod model_reply;
 mod projection;
 
 use host_door_client::{self as door, OwnKey};
+pub use host_node::code_mode_help::takes_nothing;
+use host_node::code_mode_help::{fields_named, input_schema, kind_of, not_here_says};
 use host_node::forms::{Forms, WalkForms};
 use host_node::hook::{
     AS_VAR, DOOR_SESSION, MAP_TOOL, MCP_FULL_VAR, PLACE_VAR, REPLY_VIEW_VAR, SESSION_VAR, START_MAP,
@@ -1349,18 +1352,6 @@ impl Server {
     }
 }
 
-/// What kind of JSON value `v` is, in a word, for an error that quotes no value.
-fn kind_of(v: &Value) -> &'static str {
-    match v {
-        Value::Null => "null",
-        Value::Bool(_) => "a boolean",
-        Value::Number(_) => "a number",
-        Value::String(_) => "a text",
-        Value::Array(_) => "a list",
-        Value::Object(_) => "an object",
-    }
-}
-
 /// The kind of a JSON value, as an error names it.
 fn kind(value: &Value) -> &'static str {
     match value {
@@ -1779,31 +1770,6 @@ pub fn tool_name(verb: &str) -> String {
     verb.replace('.', "_")
 }
 
-/// The schema of the input form of `verb` (one verb of a listing `pack.list_verbs` answered), read off the form's type in
-/// `forms`; `None` when this program walked no such form.
-fn input_schema(verb: &Value, forms: &Forms) -> Option<Value> {
-    verb.get("input")
-        .and_then(Value::as_str)
-        .and_then(host_node::forms::form_name)
-        .and_then(|form| forms.schema(&form))
-}
-
-/// Whether a form's schema is that of a form that takes nothing: a unit (null) or an object without fields (row
-/// hole-mcp-no-args-empty-object). A map, or a form this program did not walk, takes something.
-pub fn takes_nothing(schema: &Value) -> bool {
-    match schema.get("type").and_then(Value::as_str) {
-        Some("null") => true,
-        Some("object") => {
-            schema.get("additionalProperties").is_none()
-                && schema
-                    .get("properties")
-                    .and_then(Value::as_object)
-                    .is_none_or(|fields| fields.is_empty())
-        }
-        _ => false,
-    }
-}
-
 /// Whether the args given are no args: null, or an object with no field (also as a text that holds one).
 fn no_args(raw: &str) -> bool {
     match serde_json::from_str::<Value>(&args_text(raw)) {
@@ -1936,36 +1902,6 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
     tools
 }
 
-/// The first sentence of the description of a listed verb that does not run here (the listing's `not_here`; row
-/// hole-verbs-listed-when-passed-on: ja-ocr's lead saw every talk_ tool vanish while talk stood under another
-/// declaration, and could not tell a pack that waits from one that is missing). Empty for a verb that runs here.
-fn not_here_says(verb: &Value) -> String {
-    let Some(not_here) = verb.get("not_here").filter(|v| v.is_object()) else {
-        return String::new();
-    };
-    let owner = verb.get("owner").and_then(Value::as_str).unwrap_or("-");
-    let version = |field: &str| {
-        let v = not_here.get(field)?;
-        let part = |p: &str| v.get(p).and_then(Value::as_u64);
-        Some(format!(
-            " ({}.{}.{})",
-            part("major")?,
-            part("minor")?,
-            part("patch")?
-        ))
-    };
-    match not_here.get("waits_on").and_then(Value::as_str) {
-        Some(act) => format!(
-            "NOT AVAILABLE HERE YET: the pack {owner} is in force under another declaration{} than the one this program links{}, and waits on the Owner's {act}; until the Owner takes it, a call is refused gate.not_available_here. ",
-            version("in_force").unwrap_or_default(),
-            version("linked").unwrap_or_default(),
-        ),
-        None => format!(
-            "NOT AVAILABLE HERE: no body of the pack {owner} that matches its declaration in force is on this machine; a call is refused gate.not_available_here. "
-        ),
-    }
-}
-
 /// What the description of a verb that takes nothing says of its args.
 const NOTHING_SAYS: &str = " It takes nothing: call it with {} (args left out), or with args null or {}; each gives the same answer.";
 
@@ -1978,33 +1914,6 @@ fn reply_says(verb: &str) -> &'static str {
         }
         _ => "",
     }
-}
-
-/// The input form's fields by name, and which of them a call needs, for the tool's description: a harness (or an agent
-/// that reads the description alone) knows every field to send, e.g. that a turn is read by its room AND its id.
-fn fields_named(args: &Value) -> String {
-    let Some(fields) = args
-        .get("properties")
-        .and_then(Value::as_object)
-        .filter(|f| !f.is_empty())
-    else {
-        return String::new();
-    };
-    let names: Vec<&str> = fields.keys().map(String::as_str).collect();
-    let required: Vec<&str> = args
-        .get("required")
-        .and_then(Value::as_array)
-        .map(|r| r.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-    let needed = match (required.len(), names.len()) {
-        (0, _) => "none of them required".to_string(),
-        (r, n) if r == n => format!("every one required ({})", required.join(", ")),
-        _ => format!("required: {}", required.join(", ")),
-    };
-    format!(
-        " Its args are an object of the fields {}; {needed}.",
-        names.join(", ")
-    )
 }
 
 /// What the input form's own fields say of themselves (a field that takes more than one kind of value says which, and

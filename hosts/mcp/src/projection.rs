@@ -2,10 +2,10 @@
 //! whether Code Mode is installed before looking at grants. Never infer it from a call.
 use super::{
     CALL_SAYS, CallParams, Failed, Forms, Replies, Server, VIEW_FIELD, View, arguments_text,
-    fields_named, granted, input_schema, kind_of, not_here_says, refused_result, takes_nothing,
-    tools_of,
+    granted, input_schema, not_here_says, refused_result, tools_of,
 };
 use host_node::code_mode_guide;
+use host_node::code_mode_help::{self, Asked, Granted, Help};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,33 +19,9 @@ const PAIR: [(&str, &str); 2] = [
 /// fields of one.
 pub(super) const HELP_TOOL: &str = code_mode_guide::HELP_TOOL;
 
-/// The verbs this seat's Grant gives, by name. Every view `initialize` and `help` show is made of
-/// one, and only [`Granted::of`] makes one from a listing, so no view can hold another verb.
-struct Granted<'a>(BTreeMap<&'a str, &'a Value>);
-
-impl<'a> Granted<'a> {
-    fn of(list: &'a [Value]) -> Self {
-        let named = |v: &'a Value| Some((v["name"].as_str()?, v));
-        let given = list.iter().filter(|v| v["granted"] == true);
-        Self(given.filter_map(named).collect())
-    }
-
-    fn only(&self, keep: impl Fn(&str) -> bool) -> Self {
-        let kept = self.0.iter().filter(|(name, _)| keep(name));
-        Self(kept.map(|(name, verb)| (*name, *verb)).collect())
-    }
-
-    /// The first word of each name, told to a seat that asks for what it does not hold.
-    fn top_branches(&self) -> String {
-        let tops = self.0.keys().filter_map(|name| name.split('.').next());
-        let tops: Vec<_> = tops.collect::<BTreeSet<_>>().into_iter().collect();
-        format!("your top branches are: {}", tops.join(", "))
-    }
-}
-
 /// Whether the seat may run programs. Its instructions then hold the guide, in either list.
 fn may_run(seat: &Granted) -> bool {
-    seat.0.contains_key("codemode.execute")
+    seat.holds("codemode.execute")
 }
 
 /// Whether the list holds [`HELP_TOOL`]: the short one of a seat that may run programs.
@@ -448,38 +424,31 @@ fn plain(value: &Value) -> String {
     }
 }
 
-/// What `help` is asked: one verb or branch, or words to look for, or neither; never both.
-enum Asked {
-    Default,
-    Path(String),
-    Search(String),
+/// What a call of `help` asks, by the tool's fields as given.
+fn asked(call: &CallParams) -> Result<Asked, String> {
+    let raw = call
+        .arguments
+        .as_deref()
+        .map(|raw| arguments_text(raw.get()));
+    let fields = raw.and_then(|raw| serde_json::from_str(&raw).ok());
+    Asked::read(&own_fields(fields.unwrap_or_default()))
 }
 
-impl Asked {
-    /// A field that is null is not given. One that is blank asks for nothing, but it is given: beside
-    /// the other it is refused.
-    fn read(call: &CallParams) -> Result<Asked, String> {
-        let raw = call
-            .arguments
-            .as_deref()
-            .map(|raw| arguments_text(raw.get()));
-        let fields = raw.and_then(|raw| serde_json::from_str(&raw).ok());
-        let given = own_fields(fields.unwrap_or_default());
-        let text = |field: &str| match given.get(field) {
-            None | Some(Value::Null) => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.trim())),
-            Some(other) => Err(format!(
-                "help.refused: {field} is a text; it was given {}",
-                kind_of(other)
-            )),
-        };
-        match (text("path")?, text("search")?) {
-            (None | Some(""), None) | (None, Some("")) => Ok(Asked::Default),
-            (Some(path), None) => Ok(Asked::Path(path.to_owned())),
-            (None, Some(words)) => Ok(Asked::Search(words.to_lowercase())),
-            (Some(_), Some(_)) => Err("help.refused: give only one of path and search".into()),
-        }
+/// The end of the instructions and what `help` says when asked nothing, one text so that the two cannot
+/// drift: the guide for a seat that may run programs, then the seat's verbs. The guide names the tools of
+/// the short list, so the full list says after it what its own are.
+fn guided_view<D: Fn() -> Option<Value>>(help: &Help<'_, D>, full: bool) -> String {
+    if !may_run(&help.seat) {
+        return help.view();
     }
+    if !full {
+        return help.guided();
+    }
+    code_mode_guide::lines().join("\n")
+        + "\nHere each verb is a tool of its own, and there is no tool `help`: run a program with \
+           `codemode_execute`, its fields in `args` and each verb it calls in `imports`. The tool \
+           list gives the fields of each verb.\n\n"
+        + &help.view()
 }
 
 impl Server {
@@ -492,7 +461,7 @@ impl Server {
         if !installed(&list) {
             return super::ordinary_tools() + &super::lead_instructions();
         }
-        let seat = Granted::of(&list);
+        let help = self.help_of(&list);
         let mut setup = if full {
             super::ordinary_tools()
         } else {
@@ -500,51 +469,23 @@ impl Server {
              place, call and view. Calls use your key and remain subject to the Gate."
                 .into()
         };
-        if seat.0.contains_key("talk.turn.post") && seat.0.contains_key("notes.create") {
+        if help.seat.holds("talk.turn.post") && help.seat.holds("notes.create") {
             setup += &super::lead_instructions();
         }
-        setup + "\n\n" + &self.guided_view(&seat, full)
+        setup + "\n\n" + &guided_view(&help, full)
     }
 
-    /// The end of the instructions above and what `help` says when asked nothing, one text so that
-    /// the two cannot drift: the guide for a seat that may run programs, then the seat's verbs. The
-    /// guide names the tools of the short list, so the full list says after it what its own are.
-    fn guided_view(&self, seat: &Granted, full: bool) -> String {
-        let view = self.granted_view(seat);
-        if !may_run(seat) {
-            return view;
+    /// What `help` says of the verbs in `list`, by this server's forms and the setting as the seat reads it.
+    fn help_of<'a>(&'a self, list: &'a [Value]) -> Help<'a, impl Fn() -> Option<Value> + 'a> {
+        let detail = move || {
+            let read = self.read_at("setting.read", json!("codemode.setup_detail"));
+            read.ok()?.get_mut("value").map(Value::take)
+        };
+        Help {
+            seat: Granted::of(list),
+            forms: &self.forms,
+            detail,
         }
-        let mut guide = code_mode_guide::lines().join("\n");
-        if full {
-            guide += "\nHere each verb is a tool of its own, and there is no `help`: run a program \
-                      with `codemode_execute`, its fields in `args` and each verb it calls in \
-                      `imports`. The tool list gives the fields of each verb.";
-        }
-        guide + "\n\n" + &view
-    }
-
-    /// The seat's verbs as it is shown them by default.
-    fn granted_view(&self, seat: &Granted) -> String {
-        "Code Mode: use dotted verb names in imports. In JavaScript or TypeScript, await the \
-         verb with its input and return text with finish(text). Granted verbs:"
-            .to_owned()
-            + &self.lines(seat)
-    }
-
-    /// A line a verb, with as much of each as `codemode.setup_detail` says.
-    fn lines(&self, seat: &Granted) -> String {
-        let setting = self
-            .read_at("setting.read", json!("codemode.setup_detail"))
-            .ok();
-        let levels = setting.as_ref().and_then(|v| v.pointer("/value/Map"));
-        let mut lines = String::new();
-        for (name, verb) in &seat.0 {
-            let detail = levels.and_then(|levels| level(name, levels));
-            lines.push('\n');
-            lines += name;
-            lines += &details(verb, detail, &self.forms);
-        }
-        lines
     }
 
     /// The server's own tool [`HELP_TOOL`]: a view of the seat's verbs as the Gate gives them now.
@@ -552,105 +493,18 @@ impl Server {
     pub(super) fn help(&self, replies: &Replies, call: &CallParams) -> Result<Value, Failed> {
         let full = replies.full;
         let list = self.verbs()?;
-        let seat = Granted::of(&list);
-        if !offers_help(&seat, full) {
+        let help = self.help_of(&list);
+        if !offers_help(&help.seat, full) {
             return self.call_tool(replies, call);
         }
-        let said = Asked::read(call).and_then(|asked| match asked {
-            Asked::Default => Ok(self.guided_view(&seat, full)),
-            Asked::Path(path) => self.at_path(&seat, &path),
-            Asked::Search(words) => Ok(self.found(&seat, &words)),
-        });
-        Ok(match said {
+        Ok(match asked(call).and_then(|asked| help.said(asked)) {
             Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
-            Err(why) => refused_result(&why, json!({"word": "help.refused", "message": why})),
+            Err(why) => refused_result(
+                &why,
+                json!({"word": code_mode_help::REFUSED, "message": why}),
+            ),
         })
     }
-
-    /// One verb whole, or the verbs under a branch. A verb in force that the Grant does not give is
-    /// refused in the words of one that does not exist.
-    fn at_path(&self, seat: &Granted, path: &str) -> Result<String, String> {
-        if let Some(verb) = seat.0.get(path) {
-            return self.whole(path, verb);
-        }
-        let under = seat.only(|name| {
-            name.strip_prefix(path)
-                .is_some_and(|rest| rest.starts_with('.'))
-        });
-        if under.0.is_empty() {
-            let tops = seat.top_branches();
-            return Err(format!(
-                "help.refused: no granted verb or branch {path:?}; {tops}"
-            ));
-        }
-        Ok(format!("Granted verbs under {path}:{}", self.lines(&under)))
-    }
-
-    /// The verbs whose names hold every one of `words`.
-    fn found(&self, seat: &Granted, words: &str) -> String {
-        let found = seat.only(|name| words.split_whitespace().all(|word| name.contains(word)));
-        if found.0.is_empty() {
-            return format!("No granted verb matches {words:?}; {}", seat.top_branches());
-        }
-        format!("Granted verbs that match {words:?}:{}", self.lines(&found))
-    }
-
-    /// Whether a verb runs here, its forms and fields, and how a program calls it. The guest binds no
-    /// name that holds a hyphen or a word of JavaScript's own (`mail.import`). A verb whose input form
-    /// this server did not walk is refused: told without its fields, it would read as told whole.
-    fn whole(&self, name: &str, verb: &Value) -> Result<String, String> {
-        let schema = input_schema(verb, &self.forms);
-        if schema.is_none()
-            && let Some(form) = verb.get("input").and_then(Value::as_str)
-        {
-            return Err(format!(
-                "help.refused: input schema for {name} ({form}) is not available in this server's \
-                 walked forms"
-            ));
-        }
-        let schema = schema.unwrap_or_default();
-        let not_here = not_here_says(verb);
-        let forms = details(verb, Some("full"), &self.forms);
-        let input = if takes_nothing(&schema) {
-            "null"
-        } else {
-            "input"
-        };
-        let fields = fields_named(&schema);
-        Ok(format!(
-            "{not_here}{name}{forms}\nIn the code of execute: await {name}({input}). When a part of \
-             the name is a JavaScript keyword or has a hyphen: await \
-             globalThis.__callVerb(\"{name}\", {input}).{fields}"
-        ))
-    }
-}
-
-/// A more specific branch wins. Match whole dotted segments, never arbitrary prefixes.
-fn level<'a>(mut name: &str, levels: &'a Value) -> Option<&'a str> {
-    loop {
-        if let Some(entry) = levels.get(name) {
-            return entry["Text"].as_str();
-        }
-        name = name.rsplit_once('.')?.0;
-    }
-}
-
-fn details(verb: &Value, detail: Option<&str>, forms: &Forms) -> String {
-    if !matches!(detail, Some("lines" | "full")) {
-        return String::new();
-    }
-    let action = if verb["writes"] == true {
-        "writes"
-    } else {
-        "reads"
-    };
-    let mut line = format!(" ({action}): {} -> {}", verb["input"], verb["output"]);
-    if detail == Some("full")
-        && let Some(schema) = input_schema(verb, forms)
-    {
-        line += &format!(" input: {schema}");
-    }
-    line
 }
 
 #[cfg(test)]

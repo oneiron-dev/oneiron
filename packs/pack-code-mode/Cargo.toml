@@ -41,3 +41,7 @@ pack-notes = { path = "../pack-notes" }
 pack-talk = { path = "../pack-talk" }
 # The Owner's own open of a sealed row in `owner_sovereign_opens_a_sealed_row`.
 core-secret = { workspace = true }
+# The door, the fence and the MCP server whose `help` tool a program's `help(...)` is held against (`tests/help.rs`).
+host-node = { workspace = true }
+host-mcp = { path = "../../hosts/mcp" }
+tempfile = { workspace = true }
