@@ -18,6 +18,7 @@ mod count_rows;
 mod hold_again;
 mod hold_form;
 mod line_of_place;
+mod switched_book;
 mod two_payers;
 
 const P: Purpose = Purpose::new("test.line");

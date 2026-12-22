@@ -78,6 +78,7 @@
 //! code is 1; a command line that does not read gives 2.
 
 mod import_folder;
+pub mod statement;
 mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};

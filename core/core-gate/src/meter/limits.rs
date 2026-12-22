@@ -221,7 +221,7 @@ impl Meter {
                     .any(|r| self.quote.includes(&r.scope, q)))
     }
     // A capped settlement and its adjustment are two separately durable legs.
-    fn spent(&self) -> Option<u64> {
+    pub(super) fn spent(&self) -> Option<u64> {
         if let Some(d) = &self.dispute
             && d.adjustment.is_some()
         {
@@ -231,6 +231,10 @@ impl Meter {
     }
     pub(super) fn live(&self, gate: &Gate, view: &dyn View, now: Moment) -> Result<(), Refusal> {
         self.current(view)?;
+        if self.imported() {
+            return Err(conflict());
+        }
+        crate::switch::dispatches(gate, view, Some(self.admission.lease.hold), now)?;
         let q = &self.quote;
         if now < self.reserved || matches!(q.mode,Mode::Turn{until,..} if now>=until) {
             return Err(unavailable());
@@ -415,7 +419,7 @@ fn apply_window(
     } else {
         lookup_period(view, line.line, interval)?.ok_or_else(unavailable)?
     };
-    let (count, pinned) = window_count(view, line.line, period, &win.provider)?;
+    let (count, pinned) = window_count(view, line.line, period, interval, &win.provider)?;
     Ok((period, count, checks.and(pinned)))
 }
 
@@ -722,26 +726,78 @@ pub(super) fn closed(view: &dyn View, m: &Meter) -> Result<Batch, Refusal> {
     let mut value: Exposure = row.read().ok_or_else(unavailable)?;
     value.held = 0;
     value.spent = m.spent().ok_or_else(conflict)?;
+    if m.attested.as_ref().is_some_and(|a| !a.shares.is_empty()) {
+        let line = m.admission.lease.line;
+        let booked = interval_of(view, line, value.period)?.ok_or_else(unavailable)?;
+        value.spent = m.within(booked).spent;
+    }
     Ok(budget::pin(view, k.clone()).put(Draft::of(k, budget::FACT, row.place, &value)))
+}
+
+fn interval_of(
+    view: &dyn View,
+    line: LineId,
+    period: u64,
+) -> Result<Option<(Moment, Moment)>, Refusal> {
+    let Some(row) = view.get(&periods_key(line)) else {
+        return Ok(None);
+    };
+    let periods: Vec<(Moment, Moment)> = row.read().ok_or_else(unavailable)?;
+    let at = usize::try_from(period.saturating_sub(1)).map_err(|_| unavailable())?;
+    Ok(periods.get(at).copied())
+}
+
+/// On a line under a switch: what the operations that are not booked in this interval take of it.
+/// An operation is counted once for the interval, whichever of the two tells it.
+fn projected(
+    view: &dyn View,
+    line: LineId,
+    interval: (Moment, Moment),
+    provider: &str,
+    booked: &std::collections::BTreeSet<Id>,
+) -> Result<(LineCount, Batch), Refusal> {
+    let mut count = LineCount::default();
+    let mut checks = Batch::new();
+    if core_line::read_book(view, &line)?.is_none() {
+        return Ok((count, checks));
+    }
+    for (bytes, row) in view.scan(&TABLE, b"e") {
+        let m: Meter = row.read_in_form().map_err(|_| unavailable())?;
+        let lease = &m.admission.lease;
+        if lease.line != line || m.quote.provider != provider || booked.contains(&lease.effect) {
+            continue;
+        }
+        let took = m.within(interval);
+        count.held = count.held.checked_add(took.held).ok_or_else(no_room)?;
+        count.spent = count.spent.checked_add(took.spent).ok_or_else(no_room)?;
+        checks = checks.expect(RowKey::new(TABLE, bytes), Expected::Version(row.version()));
+    }
+    Ok((count, checks))
 }
 
 pub(crate) fn window_count(
     view: &dyn View,
     id: LineId,
     period: u64,
+    interval: (Moment, Moment),
     provider: &str,
 ) -> Result<(LineCount, Batch), Refusal> {
     let prefix = budget::key(budget::FACT, b'e', &id.0.to_stored());
+    let mut booked = std::collections::BTreeSet::new();
     let mut count = LineCount::default();
     let mut checks = Batch::new();
     for (bytes, row) in view.scan(&budget::FACT, &prefix.key) {
         let value: Exposure = row.read().ok_or_else(unavailable)?;
         if value.period == period && value.provider == provider {
+            booked.extend(Id::from_stored(&bytes[prefix.key.len()..]));
             count.held = count.held.checked_add(value.held).ok_or_else(no_room)?;
             count.spent = count.spent.checked_add(value.spent).ok_or_else(no_room)?;
             let k = RowKey::new(budget::FACT, bytes);
             checks = checks.expect(k, Expected::Version(row.version()));
         }
     }
-    Ok((count, checks))
+    let (more, pinned) = projected(view, id, interval, provider, &booked)?;
+    count.held = count.held.checked_add(more.held).ok_or_else(no_room)?;
+    count.spent = count.spent.checked_add(more.spent).ok_or_else(no_room)?;
+    Ok((count, checks.and(pinned)))
 }

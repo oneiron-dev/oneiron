@@ -123,6 +123,7 @@ pub(crate) fn read_outside_of_act(
         within_ms: None,
         paid_read: is_paid,
         plain: plain.as_ref(),
+        leaves_at: is_paid.then_some(times.authority),
     };
     broker::preflight(gate, &view, &leaving)?;
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:

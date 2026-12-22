@@ -188,9 +188,14 @@ pub fn move_issuer(
         .expect(count_key(line, line_row.generation), as_seen(Some(&current_seen)));
     match basis {
         // TRIAL[line-11]: the table's "an Owner" moves the issuer; built: the move is applied on the old issuer, the only way rows alone stop it in the same write.
-        HandOnBasis::EndOfGeneration => must_be_here(line_row.issuer, here)?,
+        HandOnBasis::EndOfGeneration => {
+            must_be_here(line_row.issuer, here)?;
+            batch = batch.and(crate::cut::may_hand_on(view, line)?);
+        }
         HandOnBasis::EveryHoldSettled => {
             must_be_here(line_row.issuer, here)?;
+            // Frozen and compared first: from here on one writer only may be enabled, by its own proof.
+            batch = batch.and(crate::cut::may_hand_on(view, line)?);
             for (_, row) in view.scan(&crate::rows::TABLE_COUNT, &line.0.to_stored()) {
                 let count: CountRow = row.read().ok_or_else(|| unreadable("a count row of the line"))?;
                 if count.held > 0 || !count.out.is_empty() {

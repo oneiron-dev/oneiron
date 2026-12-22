@@ -22,7 +22,9 @@
 //! - the caller and the payer judged as values ([`Caller`]: the payers' permission apart from the
 //!   maxima, which only tighten; [`judge_payer`], [`hold_as`], [`PayerRequest`]);
 //! - the issuer check from values handed in ([`issuer_is`], [`check_issuer`]) and the request
-//!   to the issuer as data ([`IssuerRequest`]).
+//!   to the issuer as data ([`IssuerRequest`]);
+//! - a line's one book while its writer is switched, and the evidence a switch brings in ([`BOOK_LIFE`],
+//!   [`import_exposure`], [`land`]).
 //!
 //! Presets for lines, warnings, views of what is left and bills are a pack's (step 2, 3.1), and
 //! nothing of them is here.
@@ -35,6 +37,7 @@ use core_base::register::{Invariant, Name};
 use core_rows::store::{KindDecl, OverLive, Shape};
 use serde::{Deserialize, Serialize};
 
+mod cut;
 mod hold;
 mod issuer;
 mod line;
@@ -44,6 +47,11 @@ mod rows;
 #[cfg(test)]
 mod tests;
 
+pub use cut::{
+    BOOK_LIFE, BookMove, BookRow, BookStage, CutRow, EventId, IMPORT_LIFE, KIND_BOOK, KIND_CUT,
+    TABLE_BOOK, TABLE_CUT, begin_cut, book_key, cut_key, cut_kinds, events_of, freeze_book,
+    hand_back_book, import_exposure, land, open_book, read_book, read_event,
+};
 pub use hold::{
     CallerHoldAnswer, HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, give_back_take, hold, hold_as, on_unknown_outcome, record_charge,
     settle, settle_late, write_off,
@@ -163,6 +171,17 @@ pub mod words {
     pub const COUNT_OVERFLOW: Name = Name::new("line.count_overflow");
     /// Two lines of one unit sit at one place, or at two places equally near above it: Line picks neither.
     pub const TWO_LINES_OF_PLACE: Name = Name::new("line.two_lines_of_place");
+    /// The line's one book is being switched: nothing new is held on it.
+    pub const BOOK_NOT_OPEN: Name = Name::new("line.book_not_open");
+    /// The line's book is open: it is frozen before its issuer is moved.
+    pub const BOOK_OPEN: Name = Name::new("line.book_open");
+    pub const BOOK_NOT_FROZEN: Name = Name::new("line.book_not_frozen");
+    /// Events of the cut have not landed, or the event is none the cut still owes.
+    pub const CUT_OWED: Name = Name::new("line.cut_owed");
+    /// An event that was brought in before comes again with other bytes.
+    pub const EVENT_CHANGED: Name = Name::new("line.event_changed");
+    /// The book stood at this epoch or a later one before.
+    pub const EPOCH_SPENT: Name = Name::new("line.epoch_spent");
 }
 
 /// Every word of [`words`].
@@ -192,13 +211,20 @@ pub fn words() -> Vec<Name> {
         HOLDS_OUT,
         COUNT_OVERFLOW,
         TWO_LINES_OF_PLACE,
+        BOOK_NOT_OPEN,
+        BOOK_OPEN,
+        BOOK_NOT_FROZEN,
+        CUT_OWED,
+        EVENT_CHANGED,
+        EPOCH_SPENT,
     ]
 }
 
 /// Line's kinds of row. All of them travel: other machines read the status of a line and its
 /// holds from them, and decide nothing from them (step 3, 1.11; ARCH-0084 8.7). Over a live vault
 /// the live rows stand: an older image's count would free room that was spent (ARCH-0083 7.2,
-/// item 10: after a restore the line admits nothing until its claims are reconciled).
+/// item 10: after a restore the line admits nothing until its claims are reconciled). That rule fences no
+/// writer: a copy restored elsewhere holds the same rows. The kinds of a switch are [`cut_kinds`].
 pub fn kinds() -> Vec<KindDecl> {
     let kind = |name, table| KindDecl { over_live: OverLive::Live, ..KindDecl::new(name, table, Shape::Table) };
     vec![

@@ -90,8 +90,9 @@ impl Meter {
         mut self,
         gate: &mut Gate,
         version: Id,
-        proof: Batch,
+        mut proof: Batch,
         times: Times,
+        beside: Option<&Beside<'_>>,
     ) -> Result<Receipt, Refusal> {
         let view = gate.store.snapshot();
         let d = self.dispute.as_mut().ok_or_else(conflict)?;
@@ -107,6 +108,10 @@ impl Meter {
         if self.quote.request.hold.unit.class == UnitClass::Cash {
             self.cash = Some(d.reported);
         }
+        if let Some(told) = beside {
+            self.attest(told.attested);
+            proof = proof.and((told.evidence)(gate, receipt)?);
+        }
         let stamp = (self.call, receipt, times.recording);
         let batch = self.record(&view, version, stamp, Transition::Adjusted)?;
         self.commit(gate, batch.and(proof).and(debit), times)
@@ -118,12 +123,13 @@ impl Meter {
         evidence: Id,
         reported: u64,
         times: Times,
+        beside: Option<&Beside<'_>>,
     ) -> Result<Receipt, Refusal> {
         if let Some(d) = &self.dispute {
             if (d.evidence, d.reported) != (evidence, reported) {
                 return Err(conflict());
             }
-            return self.adjust(gate, version, Batch::new(), times);
+            return self.adjust(gate, version, Batch::new(), times, beside);
         }
         let view = gate.store.snapshot();
         // Reject an already billed act or reused evidence before claiming the
@@ -149,12 +155,12 @@ impl Meter {
         };
         if self.closed.is_some() {
             self.dispute = Some(dispute);
-            return self.adjust(gate, version, proof, times);
+            return self.adjust(gate, version, proof, times, beside);
         }
         let effect = self.quote.effect;
         self.cap(gate, version, dispute, proof, times)?;
         let (meter, version) = load(&gate.store.snapshot(), effect)?;
-        meter.adjust(gate, version, Batch::new(), times)
+        meter.adjust(gate, version, Batch::new(), times, beside)
     }
     fn cap(
         mut self,
@@ -217,6 +223,17 @@ impl Gate {
         report: &Reconciliation,
         times: Times,
     ) -> Result<Receipt, Refusal> {
+        self.reconcile_beside(lease, report, times, None)
+    }
+
+    /// [`Gate::reconcile_metered`] with what a switch adds to the commit of the difference.
+    pub(crate) fn reconcile_beside(
+        &mut self,
+        lease: &Lease,
+        report: &Reconciliation,
+        times: Times,
+        beside: Option<&Beside<'_>>,
+    ) -> Result<Receipt, Refusal> {
         self.serves()?;
         let view = self.store.snapshot();
         let (meter, version) = load(&view, lease.effect)?;
@@ -237,7 +254,7 @@ impl Gate {
         }
         match *report {
             Reconciliation::Excess { reported, .. } => {
-                meter.excess(self, version, evidence, reported, times)
+                meter.excess(self, version, evidence, reported, times, beside)
             }
             Reconciliation::Resolve { adjustment, .. } => {
                 meter.resolve(self, version, adjustment, evidence, times)

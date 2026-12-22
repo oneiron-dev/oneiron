@@ -50,6 +50,8 @@ impl Gate {
         if !joining || self.folded.rooted {
             return Err(Refusal::new(super::words::NOT_A_JOINING_COPY, "an archive is brought in only into a copy that joins later, before it holds a vault"));
         }
+        // Nothing this Gate compared before stands over the rows that come in now.
+        self.cleared.forget();
         // The key that proves the call.
         let key = match presented {
             Presented::Key { key, signature } => {

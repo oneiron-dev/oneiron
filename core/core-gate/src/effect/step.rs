@@ -190,6 +190,12 @@ pub(super) fn step(gate: &mut Gate, key: IntentKey, times: Times, report: &mut E
         let view = gate.store.snapshot();
         let row = read_intent(&view, &key)?.ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
         if row.state != IntentState::Closed && core_pack_api::outside::named::Frame::read(&row.request).is_ok() {
+            if row.state == IntentState::IntentWritten
+                && let Err(refusal) = crate::switch::dispatches(gate, &view, row.hold, t.authority)
+            {
+                kept_back(&row, refusal, report);
+                return Ok(());
+            }
             return named::launch(gate, row, t, report);
         }
         let next = match row.state {
@@ -242,13 +248,27 @@ fn power_ended(gate: &mut Gate, key: IntentKey, refusal: Refusal, times: Times, 
     refused_before_send(gate, row, TryAt::None, batch, refusal, times, report).map(|_| ())
 }
 
+/// The intent of a line whose book is switched stays as it is written: nothing leaves and nothing is given back,
+/// until its book is opened here with the work adopted, or it is drained by proof.
+fn kept_back(row: &IntentRow, refusal: Refusal, report: &mut EffectReport) -> Next {
+    report.fenced.push(row.key);
+    report.refused.push(refusal);
+    Next::Stop
+}
+
 /// "Intent written": make, claim and start a try of the work, then send.
 fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut bool, report: &mut EffectReport) -> Result<Next, Refusal> {
     let Some(port) = gate.ports.outside.get(&row.port).cloned() else { return not_here(gate, row, times, report) };
     let view = gate.store.snapshot();
     let here = run_here(gate, times);
+    // A line whose one book is switched sends nothing on a hold it already has. What was sent is still asked about
+    // and its answer taken: the guard stands where a request would leave, never before a look-up or a lapse.
+    let muted = crate::switch::dispatches(gate, &view, row.hold, times.authority).err();
 
     let Some(work) = core_run::read_work(&view, row.work) else {
+        if let Some(refusal) = muted {
+            return Ok(kept_back(&row, refusal, report));
+        }
         // The first move: the checks that need no try, then the work and its first try.
         if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             return refused_before_send(gate, row, TryAt::None, Batch::new(), refusal, times, report);
@@ -291,6 +311,9 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
         if row.tries > 0 && is_metered(gate, &row) {
             return wait_for_proof(gate, row, times, report);
         }
+        if let Some(refusal) = muted {
+            return Ok(kept_back(&row, refusal, report));
+        }
         // The last try is closed and the intent is "intent written": a look-up said it is not
         // there, or the verb is idempotent, or the owner said "send again". A send may go again.
         if *sent_now {
@@ -332,6 +355,9 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             if *sent_now {
                 return Ok(Next::Stop);
             }
+            if let Some(refusal) = muted {
+                return Ok(kept_back(&row, refusal, report));
+            }
             let hold = row.hold.and_then(|h| core_line::read_hold(&view, &h));
             // Run's claim under the Gate's verdict "the Grant stands" (RN-10: looked up live). A
             // claim Run refuses for a Grant that is gone leaves the try ready and ends the intent
@@ -342,7 +368,10 @@ fn written(gate: &mut Gate, mut row: IntentRow, times: Times, sent_now: &mut boo
             report.receipts.push(land(gate, &row, ReceiptEnd::IntentWritten, None, batch, Vec::new(), None, times)?);
             Ok(Next::Again)
         }
-        TryState::Claimed if ours => start_and_send(gate, row, open, port, times, sent_now, report),
+        TryState::Claimed if ours => match muted {
+            Some(refusal) => Ok(kept_back(&row, refusal, report)),
+            None => start_and_send(gate, row, open, port, times, sent_now, report),
+        },
         TryState::Claimed | TryState::Running if !ours => {
             // An earlier process held it (RN-9): Run's lapse; a try that started with no end is
             // unconfirmed (the kind may not be taken again), one that never started is closed.
@@ -497,7 +526,12 @@ fn send_on_started(gate: &mut Gate, row: IntentRow, open: TryId, port: Port, tim
     if port.observes_vault() {
         port.observe_vault(&gate.read_state(times));
     }
-    let sent = broker::send_beside(gate, &view, &broker::Leaving { within_ms, ..broker::Leaving::of(&row) }, port.as_ref());
+    let leaving = broker::Leaving {
+        within_ms,
+        leaves_at: (!left).then_some(times.authority),
+        ..broker::Leaving::of(&row)
+    };
+    let sent = broker::send_beside(gate, &view, &leaving, port.as_ref());
     // A login the issuer ended at this send's renewal is ended in custody now, before anything else is tried.
     if let Err(refusal) = super::renewal::settle(gate, times) {
         report.refused.push(refusal);

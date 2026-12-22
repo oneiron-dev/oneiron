@@ -63,6 +63,9 @@ pub(super) struct Leaving<'a> {
     pub paid_read: bool,
     /// G26: the request is a plain read of any host, as the read door let it through ([`super::plain_read`]).
     pub plain: Option<&'a PlainRead>,
+    /// The moment a request that is paid for on a hold leaves at (an effect's, a paid read's), judged against the one
+    /// book of its line; none where nothing paid leaves (a free read, a look-up, an answer that is only fetched).
+    pub leaves_at: Option<core_rows::scope::Moment>,
 }
 
 impl<'a> Leaving<'a> {
@@ -80,6 +83,7 @@ impl<'a> Leaving<'a> {
             within_ms: None,
             paid_read: false,
             plain: None,
+            leaves_at: None,
         }
     }
 }
@@ -88,6 +92,7 @@ impl<'a> Leaving<'a> {
 /// 4) and the admission of the secret's use (SE-3: judged at each use).
 pub(super) fn preflight(gate: &Gate, view: &dyn View, leaving: &Leaving) -> Result<(), Refusal> {
     named::reject_named_on_legacy(leaving.request)?;
+    may_leave(gate, view, leaving)?;
     route_check(leaving)?;
     if let Some(frame) = RequestFrame::read(leaving.request) {
         admission(gate, view, leaving, &frame)?;
@@ -344,12 +349,24 @@ pub(super) fn send_beside(gate: &Gate, view: &dyn View, leaving: &Leaving, port:
     send_or_later(gate, view, leaving, port, true)
 }
 
+/// The last look at the one book of the line this request is paid from, right before its bytes are handed on. An
+/// answer that is only fetched leaves nothing, and neither it, a look-up nor a request that holds nothing is stopped.
+fn may_leave(gate: &Gate, view: &dyn View, leaving: &Leaving) -> Result<(), Refusal> {
+    match leaving.leaves_at {
+        Some(now) => crate::switch::dispatches(gate, view, leaving.hold, now),
+        None => Ok(()),
+    }
+}
+
 fn send_or_later(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort, beside: bool) -> Result<Option<Sent>, Refusal> {
+    may_leave(gate, view, leaving)?;
     let (said, placed, used) = with_wire(gate, view, leaving, port, false, |wire| if beside { port.send_beside(leaving.sent_under, wire) } else { Some(port.send(leaving.sent_under, wire)) })?;
     let Some(said) = said else { return Ok(None) };
     let mut sent = (said, placed, used);
     // A login that renews itself: "not authorized" forces one renewal and one more send (`renewal.rs`).
-    if renewal::sends_once_more(gate, leaving, sent.1.as_ref(), &mut sent.0) {
+    if may_leave(gate, view, leaving).is_ok()
+        && renewal::sends_once_more(gate, leaving, sent.1.as_ref(), &mut sent.0)
+    {
         sent = with_wire(gate, view, leaving, port, true, |wire| port.send(leaving.sent_under, wire))?;
     }
     let (outcome, placed, used) = sent;

@@ -2,6 +2,7 @@
 //! Policy facts in Quote and evidence in End are supplied only by the trusted host.
 mod binding;
 mod history;
+mod import;
 mod limits;
 pub(crate) mod named;
 mod period;
@@ -24,6 +25,11 @@ use core_rows::{scope::Moment, store::RowKey};
 use core_rows::{
     scope::Place,
     store::{Batch, Draft, Expected, View},
+};
+pub use import::Share;
+pub(crate) use import::{
+    Attested, Beside, Incoming, Operation, attested, bring_in, facts, intervals, operation,
+    operations, usage,
 };
 pub(crate) use limits::{
     active_period, bound_window, lookup_period, parse_window, periods_key, window_count,
@@ -87,6 +93,13 @@ pub enum End {
     },
     NotSent {
         evidence: Id,
+    },
+    /// The provider's terminal invoice, within the reservation: the exact amount, whatever it is
+    /// made of (a fee is no time). No elapsed time is read from it. More than was reserved is
+    /// [`Reconciliation::Excess`].
+    Invoiced {
+        evidence: Id,
+        amount: u64,
     },
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +182,8 @@ struct Meter {
     authorizer_verb: Option<Name>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bound_row: Option<(RowKey, Id)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    attested: Option<Attested>,
 }
 
 fn key(prefix: u8, id: Id) -> RowKey {
@@ -223,7 +238,7 @@ impl Meter {
     fn stage(&self, intent: Option<&IntentRow>) -> Stage {
         if let Some((end, _)) = &self.closed {
             return match end {
-                End::Measured { .. } => Stage::Settled,
+                End::Measured { .. } | End::Invoiced { .. } => Stage::Settled,
                 End::NotSent { .. } => Stage::Returned,
             };
         }
@@ -251,7 +266,8 @@ impl Meter {
         q: &Quote,
         times: Times,
     ) -> Result<Times, Refusal> {
-        if &self.quote != q
+        if self.imported()
+            || &self.quote != q
             || self.call != req.call
             || self.explicit_beneficiary != req.for_whom.is_some()
         {
@@ -334,7 +350,9 @@ impl Reservation<'_> {
             (ReceiptEnd::Applied, None)
         };
         let (payer_person, permission) = match self.nested_payer {
-            Some((person, auth_power)) => (person, judge::payer_permission(read, person, auth_power)),
+            Some((person, auth_power)) => {
+                (person, judge::payer_permission(read, person, auth_power))
+            }
             None => (
                 self.header.actor.id,
                 judge::payer_permission(read, self.header.actor.id, &judged.power),
@@ -408,6 +426,7 @@ impl Reservation<'_> {
             dispute: None,
             authorizer_verb: self.authorizer_verb,
             bound_row: self.bound_row,
+            attested: None,
         };
         if self.intent.is_none() {
             meter.booking = Some(meter.book(gate, view, self.header.under.clone())?);
@@ -572,10 +591,23 @@ impl Gate {
         end: &End,
         times: Times,
     ) -> Result<Receipt, Refusal> {
+        self.finish_beside(lease, end, times, None)
+    }
+
+    /// [`Gate::finish_metered`] with what a switch adds to the same commit.
+    pub(crate) fn finish_beside(
+        &mut self,
+        lease: &Lease,
+        end: &End,
+        times: Times,
+        beside: Option<&Beside<'_>>,
+    ) -> Result<Receipt, Refusal> {
         self.serves()?;
         let view = self.store.snapshot();
         let (mut meter, version) = load(&view, lease.effect)?;
-        if &meter.admission.lease != lease || named::exists(&view, lease.effect) {
+        // A named attempt ends by its own answer. A provider's invoice for it ends it as any other.
+        let named = named::exists(&view, lease.effect) && !matches!(end, End::Invoiced { .. });
+        if &meter.admission.lease != lease || named {
             return Err(conflict());
         }
         if let Some((prior, _)) = &meter.closed {
@@ -620,6 +652,21 @@ impl Gate {
                     )?,
                 )
             }
+            End::Invoiced { evidence, amount } => {
+                // The invoice itself proves that the work ran, whatever this copy saw of its start.
+                if times.authority < meter.started.unwrap_or(meter.reserved)
+                    || amount > meter.quote.request.hold.amount
+                {
+                    return Err(invalid_end());
+                }
+                if meter.quote.request.hold.unit.class == UnitClass::Cash {
+                    meter.cash = Some(amount)
+                }
+                (
+                    evidence,
+                    core_line::settle(&view, &here, &lease.hold, Some(amount))?,
+                )
+            }
         };
         if evidence.as_bytes() == &[0; 32] {
             return Err(invalid_end());
@@ -632,16 +679,28 @@ impl Gate {
         let receipt = reconcile::next(self, call);
         meter.closed = Some((end.clone(), binding::held_in(&batch)?));
         let transition = match end {
-            End::Measured { .. } => Transition::Settled,
+            End::Measured { .. } | End::Invoiced { .. } => Transition::Settled,
             End::NotSent { .. } => Transition::Returned,
         };
+        let mut proof = proof;
+        if let Some(told) = beside {
+            meter.attest(told.attested);
+            proof = proof.and((told.evidence)(self, receipt)?);
+        }
         let stamp = (call, receipt, times.recording);
         let record = meter.record(&view, version, stamp, transition)?;
         let batch = core_run::settled_in(&view, lease.hold, batch.and(proof).and(record));
-        if let Some(row) = open {
-            effect::proved_unsent(self, row, batch, times)?;
-        } else {
-            meter.commit(self, batch, times)?;
+        match (open, end) {
+            // It ran, and nobody here heard its answer: the intent ends as the capped one does.
+            (Some(row), End::Invoiced { .. }) => {
+                effect::end_unconfirmed(self, row, batch, times)?;
+            }
+            (Some(row), _) => {
+                effect::proved_unsent(self, row, batch, times)?;
+            }
+            (None, _) => {
+                meter.commit(self, batch, times)?;
+            }
         }
         stored(&self.store.snapshot(), &receipt)
     }
@@ -872,9 +931,12 @@ pub(crate) fn meter_nested_fill(
         bound_row: Some((bound_key.clone(), *bound_rev)),
     };
     match reservation.propose(gate, read, view, &meter_judged)? {
-        Proposal::Reserved(batch, admission) => {
-            Ok(Some((batch, admission.lease.hold, beneficiary, extra_under)))
-        }
+        Proposal::Reserved(batch, admission) => Ok(Some((
+            batch,
+            admission.lease.hold,
+            beneficiary,
+            extra_under,
+        ))),
         Proposal::Blocked(_) => Err(no_room()),
     }
 }
@@ -1125,4 +1187,3 @@ pub(crate) fn probe_shortage(
         Err(r) => Ok(limits::hold_error(r).word == no_room().word),
     }
 }
-

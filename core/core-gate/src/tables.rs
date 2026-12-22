@@ -505,6 +505,7 @@ fn project_part() -> NotionPart {
 fn line_part() -> NotionPart {
     let mut p = empty("line");
     p.part.kinds = core_line::kinds();
+    p.part.kinds.extend(core_line::cut_kinds());
     p.part.keys = vec![core_line::cap_key()];
     p.part.effects = vec![effect(effects::LINE)];
     p.part.words.error_words = core_line::words();
@@ -578,6 +579,8 @@ fn gate_part() -> NotionPart {
     p.part.ports_offered = vec![core_pack_api::runner::port_decl()];
     p.part.words.error_words = gate_words();
     p.part.words.receipt_words = crate::open::receipt_words();
+    let switched = crate::switch::receipt_words();
+    p.part.words.receipt_words.extend(switched);
     p.part.words.purposes = purpose_names(&gate_purposes());
     p
 }
@@ -600,6 +603,7 @@ pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
         ("tick (G7)", tick_words()),
         ("effect (G7)", effect_words()),
         ("receive (G7)", receive_words()),
+        ("switch", crate::switch::words::words()),
     ]
 }
 
@@ -853,7 +857,8 @@ fn grant_purposes() -> Vec<Purpose> {
     vec![core_grant::GrantId::PURPOSE, core_grant::PactId::PURPOSE, core_grant::PassId::PURPOSE]
 }
 fn line_purposes() -> Vec<Purpose> {
-    vec![core_line::LineId::PURPOSE, core_line::HoldId::PURPOSE]
+    use core_line::{EventId, HoldId, LineId};
+    vec![LineId::PURPOSE, HoldId::PURPOSE, EventId::PURPOSE]
 }
 fn replica_purposes() -> Vec<Purpose> {
     core_replica::notion::purposes()
@@ -870,6 +875,7 @@ fn gate_purposes() -> Vec<Purpose> {
         crate::types::HeldId::PURPOSE,
         crate::types::ReceiptId::PURPOSE,
         crate::PURPOSE_BOOT,
+        crate::switch::PURPOSE,
         crate::view::PURPOSE_SHOWN_ROW,
         crate::judge::PURPOSE_PACK_HOLDER,
         crate::judge::PURPOSE_EFFECT,

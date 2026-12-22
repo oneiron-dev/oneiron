@@ -107,6 +107,10 @@ pub struct Ports {
     /// its evidence, or a refusal. Empty: no named send is authorized, and nothing stands in for
     /// it: no implicit permit, no reader, no other sender.
     pub named_issuer: Option<Arc<dyn named::Issuer + Send + Sync>>,
+    /// Who may write a line's one book, from outside every copy of the vault
+    /// ([`crate::switch::Authority`]). Empty: a line under a switch holds and sends nothing here,
+    /// and a line no switch is about is as it was.
+    pub book_authority: Option<Arc<dyn crate::switch::Authority + Send + Sync>>,
     /// Immutable host registry of trusted model channel links ([`model_channel::Registry`]).
     /// Empty by default: no model operation resolves or dispatches without explicit host wiring.
     pub model_channels: model_channel::Registry,

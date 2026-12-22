@@ -44,6 +44,7 @@ pub mod kinds;
 pub mod life;
 pub mod live;
 pub mod meter; // the answer of a call, the ports of a host and its clock
+pub mod switch;
 
 pub mod tables; // G2: the core's own declaration; the tables of declarations
 
@@ -144,6 +145,9 @@ pub struct Gate {
     pub(crate) renewed: effect::renewal::ShortLived,
     /// One-shot preview destinations, only for waits opened on this Gate.
     live: live::Observers,
+    /// The books of lines under a switch that were compared and opened since this open
+    /// ([`switch`]). Memory of this open Gate only: a reopen and a restore begin with none.
+    pub(crate) cleared: switch::Cleared,
     /// "Sign this first": the bytes asked of a caller's own device and what it signed, for one call: memory of this
     /// open Gate only.
     pub(crate) own_key: call::sign::OwnKeyActs,
@@ -284,6 +288,7 @@ impl Gate {
             ports,
             renewed: Default::default(),
             live: Default::default(),
+            cleared: Default::default(),
             own_key: Default::default(),
             runner: Default::default(),
             sessions: Default::default(),

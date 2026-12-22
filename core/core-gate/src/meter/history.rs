@@ -109,7 +109,7 @@ impl Meter {
                 e.occupied_ms = Some(empty.0 - start.0);
                 evidence
             }
-            End::NotSent { evidence } => evidence,
+            End::NotSent { evidence } | End::Invoiced { evidence, .. } => evidence,
         });
     }
     pub(super) fn append(
@@ -122,7 +122,11 @@ impl Meter {
             return Ok(Batch::new());
         };
         let e = self.fact(b, call, receipt, at, transition);
-        let mut readers = BTreeSet::from([None, Some(e.person)]);
+        // Use that nobody is named for is the Owner's to read, and no one else's.
+        let mut readers = BTreeSet::from([None]);
+        if !self.attested.as_ref().is_some_and(|a| a.nobody) {
+            readers.insert(Some(e.person));
+        }
         let mut limits = Vec::new();
         let mut trees = Vec::new();
         for r in &self.quote.restrictions {

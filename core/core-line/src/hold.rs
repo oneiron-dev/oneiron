@@ -181,6 +181,8 @@ fn hold_within(
     if let IssuerIs::Another(issuer) = issuer_is(line.issuer, here)? {
         return Ok(HoldAnswer::AskIssuer(IssuerRequest { issuer, generation: line.generation, hold: request.clone() }));
     }
+    // A line whose one book is being switched holds nothing new, the same act's next take included.
+    let book = crate::cut::may_hold(view, &line)?;
     // TRIAL[line-12]: one held hold per piece of work is checked on the issuer's own store; two tries of one work on two lines with two issuers both pass.
     let work_seen = match request.held_for.work() {
         Some(work) => {
@@ -220,7 +222,7 @@ fn hold_within(
         given_back: None,
         take,
     };
-    let mut batch = Batch::new()
+    let mut batch = book
         .expect(line_key(&line.line), as_seen(Some(&line_seen)))
         .expect(count_key(&line.line, line.generation), as_seen(Some(&count_seen)))
         .expect(hold_key(&id), as_seen(hold_seen.as_ref()))
@@ -383,20 +385,40 @@ fn close(view: &dyn View, here: &ThisMachine, seen: &core_rows::store::Row, row:
 /// with no hold before it. It is not judged against the cap, since it already left; a line it
 /// puts over its cap holds nothing new (LN-2).
 pub fn record_charge(view: &dyn View, here: &ThisMachine, line: &LineId, amount: u64, act: Id) -> Result<Batch, Refusal> {
+    HOLD_LIFE.go(HoldStage::NoHold, HoldMove::RecordCharge, HoldStage::Spent)?;
+    already_out(view, here, line, amount, act, HoldStage::Spent)
+}
+
+/// An amount that is out already, written on the line with no hold before it and past any cap: spent
+/// ([`record_charge`]), or still held for work another writer started ([`crate::import_exposure`]). The caller's
+/// table says which of the two it may be. The same act with the same amount again writes nothing.
+pub(crate) fn already_out(
+    view: &dyn View,
+    here: &ThisMachine,
+    line: &LineId,
+    amount: u64,
+    act: Id,
+    stage: HoldStage,
+) -> Result<Batch, Refusal> {
+    let charged = if stage == HoldStage::Spent { amount } else { 0 };
     let (line_seen, line) = load_line(view, line)?;
     let held_for = HeldFor::Act(act);
     let id = held_for.hold_id();
     if let Some(seen) = view.get(&hold_key(&id)) {
         let existing = hold_row_of(&seen).ok_or_else(|| unreadable("the entry of this act"))?;
-        if existing.line == line.line && existing.stage == HoldStage::Spent && existing.charged == amount {
+        let same = (existing.line, existing.stage, existing.charged) == (line.line, stage, charged);
+        if same && (stage == HoldStage::Spent || existing.amount == amount) {
             return Ok(Batch::new());
         }
         return Err(Refusal::new(words::ACT_HAS_A_HOLD, "this act already has another hold (LN-6)"));
     }
     must_be_here(line.issuer, here)?;
-    HOLD_LIFE.go(HoldStage::NoHold, HoldMove::RecordCharge, HoldStage::Spent)?;
     let (count_seen, mut count) = load_count(view, &line.line, line.generation)?;
-    count.spent = count.spent.checked_add(amount).ok_or_else(overflow)?;
+    count.spent = count.spent.checked_add(charged).ok_or_else(overflow)?;
+    if stage == HoldStage::Held {
+        count.held = count.held.checked_add(amount).ok_or_else(overflow)?;
+        count.out.insert(id);
+    }
     let row = HoldRow {
         hold: id,
         line: line.line,
@@ -404,9 +426,9 @@ pub fn record_charge(view: &dyn View, here: &ThisMachine, line: &LineId, amount:
         amount,
         held_for,
         payer: line.payer,
-        stage: HoldStage::Spent,
-        charged: amount,
-        reported: Some(amount),
+        stage,
+        charged,
+        reported: (stage == HoldStage::Spent).then_some(amount),
         given_back: None,
         take: 0,
     };

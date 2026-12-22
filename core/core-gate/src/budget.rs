@@ -172,6 +172,7 @@ pub(crate) fn draw(
 ) -> Result<Draw, Refusal> {
     let view = gate.store.snapshot();
     let line = core_line::read_line(&view, &request.line).ok_or_else(unavailable)?;
+    crate::switch::admits(gate, &view, &line, times.authority)?;
     let cap = match room {
         Some(room) => room.line_cap,
         None if meter::bound_window(gate, &view, line.line)?.is_some()
@@ -644,7 +645,7 @@ fn window_change(
         }
         _ => true,
     };
-    let (used, pinned) = meter::window_count(after, id, period, &win_after.provider)?;
+    let (used, pinned) = meter::window_count(after, id, period, interval, &win_after.provider)?;
     let bound = Bound {
         used,
         cap: win_after.cap,
