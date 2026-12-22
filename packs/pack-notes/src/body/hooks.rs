@@ -1,7 +1,7 @@
 //! The hook `notes.sealed_head`, before `documents.edit` and `documents.write_whole` of `document-editing`: a seal
 //! freezes the head and its version once; a later change lands on a fork (FIX 2401). A hook writes nothing and
 //! opens no fork: it stops the edit of a sealed note's head and names the verbs that open one.
-// CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds no `notes.edit`.
+// CHOICE[NOTE-4] `notes.edit` is this pack's own and asks the same of the seal in its body.
 // NAMES[document-editing]: the hook leans on ONE fact of each of the two input forms, their LEADING field
 // (`EditArgs` begins with `document: DocumentId`, `WriteWholeArgs` with `entity: EntityId`), and holds no copy of
 // either form: a field that pack adds after the first changes nothing here.
@@ -14,6 +14,10 @@ use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::View;
 use core_pack_api::{ActInput, HookOutcome, HookPoint};
+
+/// Why an edit of a sealed note's head is not made, and what is.
+pub const SEALED_HEAD: &str = "the note is sealed: its head does not move. Open a fork \
+     (documents.fork or documents.rewrite) and edit that";
 
 /// What a call would do to a document's head, as the hook reads it.
 enum HeadMove {
@@ -57,6 +61,8 @@ pub fn sealed_head(view: &dyn View, point: &HookPoint) -> HookOutcome {
     let sealed = view.get(&hangs_on(kinds::SEAL, entity, "/seal")).is_some();
     match sealed_head_answer(sealed) {
         SealedHeadAnswer::Continue => HookOutcome::Continue,
-        SealedHeadAnswer::OnNewFork => HookOutcome::Skip { reason: format!("{}: the note is sealed: its head does not move. Open a fork (documents.fork or documents.rewrite) and edit that", words::SEALED) },
+        SealedHeadAnswer::OnNewFork => HookOutcome::Skip {
+            reason: format!("{}: {SEALED_HEAD}", words::SEALED),
+        },
     }
 }

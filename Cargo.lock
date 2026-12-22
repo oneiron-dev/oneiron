@@ -5179,6 +5179,7 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-vault",
+ "host-node",
  "pack-artifacts",
  "pack-context-board",
  "pack-document-editing",
@@ -5186,6 +5187,7 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

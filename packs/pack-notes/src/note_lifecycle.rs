@@ -4,7 +4,7 @@
 //! seal; a later change of the text lands on a new fork and the sealed head reads as before. Also
 //! ported from `crates/oneiron/src/note/write_gate.rs` (`check_doc_plane_note_commit_in_txn`): the
 //! rule the hook `notes.sealed_head` answers by.
-// CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds two hooks and no `notes.edit`.
+// CHOICE[NOTE-4] `notes.edit` keeps this rule itself; the hook keeps it before `documents.edit`.
 
 /// Where a note stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

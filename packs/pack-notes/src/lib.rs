@@ -9,7 +9,8 @@
 // CHOICE[NOTE-1] the scratchpad is a note of this pack and a section of the board, no second store.
 // CHOICE[NOTE-2] a share to a named reader is the core's Grant; no table of shares. (Not built: a Grant reaches a place, not one note.)
 // CHOICE[NOTE-3] the classing of notes is the Dreamer's job: this pack calls no model.
-// CHOICE[NOTE-4] a note is edited with `documents.edit`; this pack adds no `notes.edit`.
+// CHOICE[NOTE-4] a note's whole text is written anew with `notes.edit`, which keeps the rule of the
+// hook before `documents.edit`: a sealed head does not move. A part of it is edited with that verb.
 
 mod body;
 mod declaration;
@@ -18,8 +19,10 @@ pub mod forms;
 pub mod brief_citation;
 pub mod diary_read_reason;
 pub mod dreamer_note_text;
+pub mod find_excerpt;
 pub mod found_value_restore;
 pub mod note_aging;
+pub mod note_edit;
 pub mod note_kinds;
 pub mod note_lifecycle;
 pub mod note_write_floor;
@@ -84,6 +87,7 @@ pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const RELAY_STOP: Name = Name::new("notes.relay_stop");
     pub const CREATE: Name = Name::new("notes.create");
+    pub const EDIT: Name = Name::new("notes.edit");
     pub const SEAL: Name = Name::new("notes.seal");
     pub const ARCHIVE: Name = Name::new("notes.archive");
     pub const RESTORE: Name = Name::new("notes.restore");
@@ -174,6 +178,10 @@ pub mod leans_on {
     /// The two verbs of `document-editing` that move a document's head: the hook `notes.sealed_head` runs before them.
     pub const DOCUMENTS_EDIT: Name = Name::new("documents.edit");
     pub const DOCUMENTS_WRITE_WHOLE: Name = Name::new("documents.write_whole");
+    /// The tags of the two notes the Engine's start hook keeps of its own starts: the map of a long
+    /// start, and a start mark that ended with no turn (`START_MAP_TAG` and `ENDED_NO_TURN_TAG` of
+    /// `hosts/node/src/hook.rs`).
+    pub const START_BOOKKEEPING_TAGS: [&str; 2] = ["start-map", "start-mark-ended"];
 }
 
 /// The hook before `documents.edit` and `documents.write_whole`: the head of a sealed note does not move.

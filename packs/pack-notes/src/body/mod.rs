@@ -108,6 +108,7 @@ impl CompiledBody for NotesBody {
         match name {
             n if n == &verbs::RELAY_STOP => relay::stop(&act, input),
             n if n == &verbs::CREATE => with_args!(writes::create),
+            n if n == &verbs::EDIT => with_args!(writes::edit),
             n if n == &verbs::SEAL => with_args!(writes::seal),
             n if n == &verbs::ARCHIVE => with_args!(writes::archive),
             n if n == &verbs::RESTORE => with_args!(writes::restore),

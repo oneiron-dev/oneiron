@@ -95,6 +95,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let artifact = |name: Name, operation: Name, asked: Name, answer: Name| VerbDecl::read(name, asked, answer).filling(leans_on::ARTIFACTS_KIND, operation);
     vec![
         work(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::ARCHIVE)),
+        // Taken back by an edit to the text before it, which stays readable at its pin.
+        work(verbs::EDIT, form::EDIT_ARGS, form::EDITED, by(verbs::EDIT)),
         work(
             verbs::RELAY_STOP,
             form::RELAY_STOP_ARGS,
@@ -179,7 +181,25 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// A member writes and reads notes and pads; an admin also registers kinds and reads the review's proposals. `notes.diary.read` and the Dreamer's
 /// two verbs are in no preset: each is given by a Grant that names it.
 fn role_presets() -> Vec<RolePreset> {
-    let member = [verbs::CREATE, verbs::SEAL, verbs::ARCHIVE, verbs::RESTORE, verbs::CITE, verbs::UNCITE, verbs::BRIEF_VIEW, verbs::ARCHIVED_VIEW, verbs::DIARY_READS, verbs::PAD_OPEN, verbs::PAD_LINE, verbs::PAD_MARK, verbs::PAD_RECALL, verbs::KIND_LIST, verbs::LIST, verbs::FIND];
+    let member = [
+        verbs::CREATE,
+        verbs::EDIT,
+        verbs::SEAL,
+        verbs::ARCHIVE,
+        verbs::RESTORE,
+        verbs::CITE,
+        verbs::UNCITE,
+        verbs::BRIEF_VIEW,
+        verbs::ARCHIVED_VIEW,
+        verbs::DIARY_READS,
+        verbs::PAD_OPEN,
+        verbs::PAD_LINE,
+        verbs::PAD_MARK,
+        verbs::PAD_RECALL,
+        verbs::KIND_LIST,
+        verbs::LIST,
+        verbs::FIND,
+    ];
     let admin = member.iter().cloned().chain([verbs::KIND_REGISTER, verbs::KIND_ARCHIVE, verbs::TOMBSTONE_PROPOSED]).collect();
     vec![RolePreset { role: roles::MEMBER, powers: member.to_vec() }, RolePreset { role: roles::ADMIN, powers: admin }]
 }

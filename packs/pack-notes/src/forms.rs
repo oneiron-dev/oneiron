@@ -21,6 +21,8 @@ pub mod names {
     pub const RELAY_STOPPED: Name = Name::new("notes.form.relay_stopped");
     pub const CREATE_ARGS: Name = Name::new("notes.form.create_args");
     pub const CREATED: Name = Name::new("notes.form.created");
+    pub const EDIT_ARGS: Name = Name::new("notes.form.edit_args");
+    pub const EDITED: Name = Name::new("notes.form.edited");
     pub const NOTE_NAMED: Name = Name::new("notes.form.note_named");
     pub const NOTE_STATE: Name = Name::new("notes.form.note_state");
     pub const CITE_ARGS: Name = Name::new("notes.form.cite_args");
@@ -80,8 +82,40 @@ impl From<Overrides> for NoteOverrides {
     }
 }
 
+/// What a caller who writes the arguments as text leaves out of them, or gives as `null`: `left_out`.
+/// The bytes of a form hold every one of its fields, so of the bytes a field is read as it stands.
+fn given_or<'de, D, T>(from: D, left_out: fn() -> T) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    if !from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    Ok(Option::deserialize(from)?.unwrap_or_else(left_out))
+}
+
+fn given_or_none<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    given_or(from, T::default)
+}
+
+/// The source of a note whose writer names none: the label a person and an agent may both give words
+/// of their own (`UserStated` is a person's alone, `Generated` an agent's, and a form is not told who
+/// writes).
+fn source_left_out() -> Source {
+    Source::Observed
+}
+
+fn given_source<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Source, D::Error> {
+    given_or(from, source_left_out)
+}
+
 /// `notes.create`: one note at the call's place, its text the first version of its document. It asks no model
-/// and calls no other pack.
+/// and calls no other pack. `kind`, `title` and `text` make a note: every other field may be left out, or `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateArgs {
     /// The kind's name: a shipped one (`scratchpad`, `observation`, `handoff`, `research`, `reflection`, `diary`)
@@ -91,14 +125,21 @@ pub struct CreateArgs {
     pub title: String,
     /// The markdown of the note.
     pub text: String,
+    /// Left out: none.
+    #[serde(default, deserialize_with = "given_or_none")]
     pub tags: Vec<String>,
-    /// The entities the note is about.
+    /// The entities the note is about. Left out: none.
+    #[serde(default, deserialize_with = "given_or_none")]
     pub about: Vec<Id>,
+    /// Left out: the kind's defaults stand.
+    #[serde(default, deserialize_with = "given_or_none")]
     pub overrides: Overrides,
-    /// Where the words came from, by the core's label.
+    /// Where the words came from, by the core's label. Left out: `Observed`.
+    #[serde(default = "source_left_out", deserialize_with = "given_source")]
     pub source: Source,
-    /// The rows the words came from (an asset's text, an admitted room note, a transcript); empty: the writer's own.
-    /// A row the caller is not shown refuses the call.
+    /// The rows the words came from (an asset's text, an admitted room note, a transcript). Empty or left out: the
+    /// writer's own. A row the caller is not shown refuses the call.
+    #[serde(default, deserialize_with = "given_or_none")]
     pub written_from: Vec<RowKey>,
     /// What makes the note one of its own, for a caller that may run again (a landing of one transcript): the
     /// same origin is the same note, and the call then answers that note with nothing written. `None`: the act.
@@ -110,6 +151,25 @@ pub struct CreateArgs {
 /// the note as it stood here (`None`: a note of no text).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Created {
+    pub note: Id,
+    pub bytes: u64,
+    pub pin: Option<OpId>,
+}
+
+/// `notes.edit`: the whole text of one note, written anew. The note stays the note it was: its kind, title, tags,
+/// writer and citations. A sealed or an archived note is not edited. The text it takes the place of is the one that
+/// stands at the call, whoever wrote it last; that one stays readable at its pin.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditArgs {
+    pub note: Id,
+    /// The markdown of the note as it is to read after the call.
+    pub text: String,
+}
+
+/// What `notes.edit` answers: the note, the length of its text in bytes, and the pin of that text (as
+/// `Created::pin`). A text the note already had writes nothing, and its pin is the one it stands at.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edited {
     pub note: Id,
     pub bytes: u64,
     pub pin: Option<OpId>,
@@ -182,6 +242,8 @@ pub enum ListOrder {
 /// t29-turn-end-notes-since-start): only the notes whose newest version was stamped at or after that moment (the
 /// recording clock: a note written then, or one written before and edited in place since), so a turn's end asks for
 /// what was written since its start and not for the place's whole history (`None`: every note).
+/// The notes the Engine keeps of its own starts (`leans_on::START_BOOKKEEPING_TAGS`) are given only where `tag` is
+/// one of theirs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListArgs {
     pub kind: Option<String>,
@@ -207,6 +269,9 @@ pub struct FindArgs {
 pub struct NoteFound {
     pub note: NoteSeen,
     pub score: f32,
+    /// A piece of the note's text around the words asked for, at most `find_excerpt::EXCERPT_BYTES` long: of its
+    /// title or its tags where only they hold one of the words, else the start of its text.
+    pub excerpt: String,
 }
 
 /// One claim, named as Memory keys it: `claim_key(EntityId(subject), ClaimId(claim))`.
@@ -620,6 +685,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     use crate::board_section_forms::{SectionAnswer, SectionRequest};
     w.form::<CreateArgs>(names::CREATE_ARGS);
     w.form::<Created>(names::CREATED);
+    w.form::<EditArgs>(names::EDIT_ARGS);
+    w.form::<Edited>(names::EDITED);
     w.form::<NoteNamed>(names::NOTE_NAMED);
     w.form::<NoteState>(names::NOTE_STATE);
     w.form::<CiteArgs>(names::CITE_ARGS);

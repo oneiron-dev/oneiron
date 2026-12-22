@@ -2,19 +2,23 @@
 //! ids, counts and states, never words: the Gate keeps a write's answer.
 // PORTED FROM crates/oneiron/src/note/verbs.rs, birth.rs and saved.rs (the cases; the transaction is the batch).
 
+use super::hooks::SEALED_HEAD;
 use super::jobs::AgedRow;
 use super::note::{Note, ROW_KINDS, fields_of, hangs_on, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
+use crate::forms::{EditArgs, Edited};
 use crate::dreamer_note_text::dreamer_note_text;
+use crate::note_edit::changed_span;
 use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
-use crate::note_lifecycle::seal_once;
+use crate::note_lifecycle::{SealedHeadAnswer, seal_once, sealed_head_answer};
 use crate::note_write_floor::{AUTO_NOTE_MIN_CHARS_DEFAULT, check_note_birth};
-use crate::{keys, kinds, words};
+use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::document::{DocumentId, TextCursor, Version};
+use core_pack_api::document::{DocumentId, TextChange, TextCursor, Version};
 use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, TABLE_ENTITY, WriterClass, claim_key, entity_id};
+use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::Answer;
@@ -30,6 +34,18 @@ fn within(count: usize, what: &str) -> Result<(), Refusal> {
         return Err(by_rule(&format!("one call names at most {NAMED_AT_MOST} {what}")));
     }
     Ok(())
+}
+
+/// The bytes of a text a call would write on a note, where `notes.note.max_bytes` in force lets it.
+fn within_the_cap(act: &Act, text: &str) -> Result<u64, Refusal> {
+    let bytes = text.len() as u64;
+    let cap = act.setting_int(&keys::NOTE_MAX_BYTES).unwrap_or(i64::MAX);
+    if i64::try_from(bytes).map_or(true, |bytes| bytes > cap) {
+        let key = keys::NOTE_MAX_BYTES;
+        let why = format!("the note has {bytes} bytes; {key} in force is {cap}");
+        return Err(Refusal::new(words::TOO_LONG, why));
+    }
+    Ok(bytes)
 }
 
 /// What makes a citation one of its own: its note, its act.
@@ -119,12 +135,7 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     let overrides: NoteOverrides = args.overrides.into();
     check_overrides(&overrides).map_err(|_| by_rule("days are named exactly with an archive_after_days override, and are positive"))?;
     let in_force = note_defaults(kind, &overrides);
-    let bytes = args.text.len() as u64;
-    if let Some(cap) = act.setting_int(&keys::NOTE_MAX_BYTES) {
-        if i64::try_from(bytes).map_or(true, |bytes| bytes > cap) {
-            return Err(Refusal::new(words::TOO_LONG, format!("the note has {bytes} bytes; {} in force is {cap}", keys::NOTE_MAX_BYTES)));
-        }
-    }
+    let bytes = within_the_cap(act, &args.text)?;
     let min_chars = act.setting_int(&keys::AUTO_MIN_CHARS).map_or(AUTO_NOTE_MIN_CHARS_DEFAULT, |n| u64::try_from(n).unwrap_or(0));
     let by_agent = act.writer().class == WriterClass::Agent;
     check_note_birth(by_agent, Some(&in_force), min_chars, &args.text).map_err(|_| Refusal::new(words::TOO_SHORT, format!("an agent's own note holds at least {min_chars} characters at its birth ({})", keys::AUTO_MIN_CHARS)))?;
@@ -153,6 +164,55 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     let (note, batch) = act.put_note(&stored_as, origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
     let pin = act.memory().version_written(act.view, &batch, EntityId(note)).and_then(|version| version.pin());
     wrote(&Created { note, bytes, pin }, batch)
+}
+
+/// `notes.edit`: a note's whole text, written anew as one change of its document. What the old text and the new share
+/// at their two ends keeps its characters, so a citation there stays on its words. The entity's row is not written, so
+/// its title, kind, tags and writer stay, and the earlier text stays readable at its pin. It reaches the notes this
+/// caller reads by name (a writer-only note is its writer's alone) and, as every edit, no sealed head.
+pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
+    let Ok(note) = act.note(args.note) else {
+        let (archived, restore) = (act.archived_note(args.note), verbs::RESTORE);
+        let why = format!("the note is archived: take it back with {restore} to edit it");
+        return Err(archived.map_or_else(no_such_note, |_| Refusal::new(words::ARCHIVED, why)));
+    };
+    if sealed_head_answer(act.sealed(note.id)) == SealedHeadAnswer::OnNewFork {
+        return Err(Refusal::new(words::SEALED, SEALED_HEAD));
+    }
+    let bytes = within_the_cap(act, &args.text)?;
+    let head = DocumentId::head(EntityId(note.id));
+    // A document that is not here whole, or not this reader's to read whole, takes no new whole text.
+    let read = act.memory().read_at(act.view, head, None);
+    let read = read.ok_or_else(no_such_note)?;
+    let edited = |version: &Version| Edited {
+        note: note.id,
+        bytes,
+        pin: version.pin(),
+    };
+    let Some((from, to, insert)) = changed_span(&read.text, &args.text) else {
+        return wrote(&edited(&read.version), Batch::new());
+    };
+    let change = TextChange {
+        from: read.cursor(from),
+        to: read.cursor(to),
+        insert: insert.to_owned(),
+    };
+    let source = match act.writer().class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::ToolOutput,
+    };
+    let (version, batch) = act.memory().edit(
+        act.view,
+        act.kind(&note.row.kind),
+        &act.write_context(),
+        head,
+        &read.version,
+        vec![change],
+        source,
+        &[],
+    )?;
+    wrote(&edited(&version), batch)
 }
 
 /// `notes.seal`: the head and its version are frozen once (FIX 2401): sealing a sealed note keeps the first seal.

@@ -226,9 +226,26 @@ notes-b6 | CHOICE | light | The monthly review's cadence is 30 days (a period), 
 
 `NAMES.md` of this build (in the builder's job folder, published by the lead) holds every form. In short: the kind
 `notes.note` (an Entity with a text document in `memory.entity`; its `fields`: `kind`, `tags`, `about`, `run`, and the
-note's own overrides); `notes.create` (a brief is the registered kind `brief`), `notes.find`, `notes.list`,
+note's own overrides); `notes.create` (a brief is the registered kind `brief`), `notes.edit` (a note's whole text), `notes.find`, `notes.list`,
 `notes.brief.view` (the read of any LIVE note's text; an archived note answers `notes.archived` and is read with `notes.archived.view`, a recorded read), `notes.cite`, `notes.uncite`, `notes.seal`, `notes.archive`,
 `notes.restore`, `notes.kind.register`; for the Dreamer `notes.review.next` and `notes.review.record` (in no role
 preset: the calling pack asks for both in its own Grant). The entries that fill `board.section` and `artifacts.kind`
 are named by the pack name `notes` (the board's `BuildArgs::filler`; the artifacts pack's key `artifacts.kind.fillers`,
 entry `"notes.note": notes`).
+
+## 7. Row notes-create-defaults-edit-find-excerpt: what was chosen
+
+- `notes.create`: `kind`, `title` and `text` alone make a note. The form's defaults act where the arguments are text
+  (JSON) and a field is missing or `null`; the form's bytes are what they were and hold every field. A note whose
+  writer names no `source` is `Observed`: the label a person and an agent may both give their own words. A form is
+  not told who writes, so a machine or an outside writer still names one (`ToolOutput`), or Memory refuses the call.
+- `notes.edit` (`note`, `text`) replaces the text by ONE change, of what differs between the two ends both texts share: a
+  citation or an anchor outside it stays. It writes on the head as `documents.edit` does (the seal is asked in the
+  body, by the sentence of the hook), with this verb's own power, which the member's preset holds. The entity's row
+  is not written: title, kind, tags and writer stay. The label follows the writer (`UserStated`, `Generated`,
+  `ToolOutput`). The floor for an agent's note is asked at its birth alone, the cap `notes.note.max_bytes` here too.
+- `notes.find`: `excerpt` is a slice of the note's text of at most 160 bytes, chosen by the words asked for
+  (`find_excerpt`); where they stand in the title or a tag alone, of that; else the start of the text (a word the
+  index finds by a form of its own). A hit costs one more read of its document, after the cut at `count`.
+- `notes.list` knows a note of the Engine's own starts by its tag (`leans_on::START_BOOKKEEPING_TAGS`), whoever wrote
+  it, and leaves it out before the cut. `notes.find` gives such a note as before.

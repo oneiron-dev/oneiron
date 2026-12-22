@@ -9,7 +9,9 @@ use super::{Act, by_rule, no_such_note, read};
 use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
 use crate::diary_read_reason::diary_read_reason;
 use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
+use crate::find_excerpt::{excerpt_around, excerpt_from_the_start};
 use crate::forms::{BriefView, CitationView, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, ListOrder, NoteForReview, NoteFound, NoteNamed, NoteSeen, ReadMode, ReadRecord, ReviewNextArgs, Status};
+use crate::leans_on::START_BOOKKEEPING_TAGS;
 use crate::note_kinds::{Extraction, Level};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -43,7 +45,7 @@ impl Act<'_> {
 
     /// An ARCHIVED note by its id, where this reader is given it: Memory's archived row inside the call's place,
     /// cut as a read by name is (a writer-only note to its writer alone).
-    fn archived_note(&self, id: Id) -> Option<Note> {
+    pub(super) fn archived_note(&self, id: Id) -> Option<Note> {
         self.archived_note_as(id, true)
     }
 
@@ -184,7 +186,20 @@ impl Act<'_> {
     }
 }
 
+/// Whether a list that asks for `asked` gives a note of these `tags`: a note with that tag, or any where none is
+/// asked for. A note the Engine keeps of its own starts is given only where the tag asked for is one of theirs.
+fn tags_are_listed(tags: &[String], asked: Option<&str>) -> bool {
+    let of_the_starts = |tag: &str| START_BOOKKEEPING_TAGS.contains(&tag);
+    match asked {
+        Some(asked) if !tags.iter().any(|tag| tag == asked) => false,
+        Some(asked) if of_the_starts(asked) => true,
+        _ => !tags.iter().any(|tag| of_the_starts(tag)),
+    }
+}
+
 /// `notes.list`: newest first by first version or (`order: edited`) by newest version.
+/// The notes the Engine keeps of its own starts are left out before the cut at `count`,
+/// unless `tag` asks for them.
 /// Without `since` or `about`, a list of one indexed tag walks that tag alone, even without
 /// a count. A bounded untagged list walks the order of the kind or of the whole place.
 /// With `since` alone, the walk stops at the first note edited before that moment.
@@ -225,7 +240,7 @@ fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: L
         // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
         .filter(|note| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
         .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
-        .filter(|note| args.tag.as_ref().is_none_or(|tag| note.tags().contains(tag)))
+        .filter(|note| tags_are_listed(&note.tags(), args.tag.as_deref()))
         .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
         .map(|note| note.seen(act.status(note.id)))
         .map(|seen| if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen })
@@ -327,7 +342,11 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         ));
         let hits = asked.iter().filter(|word| has.contains(*word)).count();
         if hits > 0 {
-            held.push(NoteFound { note: note.seen(act.status(note.id)), score: hits as f32 / asked.len() as f32 });
+            held.push(NoteFound {
+                note: note.seen(act.status(note.id)),
+                score: hits as f32 / asked.len() as f32,
+                excerpt: String::new(),
+            });
         }
     }
     let mut found = args.count.and_then(|count| found_first(act, &args, count as usize, &held)).unwrap_or_else(|| {
@@ -336,8 +355,35 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         all
     });
     sort_found(&mut found);
-    let found: Vec<NoteFound> = cut(found, args.count).into_iter().map(|found| NoteFound { score: found.score, note: act.with_edited_and_version(found.note) }).collect();
+    let found: Vec<NoteFound> = cut(found, args.count)
+        .into_iter()
+        .map(|found| as_given(act, &args.words, found))
+        .collect();
     read(&found)
+}
+
+/// A found note as the answer gives it, once it made the cut: with the version its text stands at, as a list gives
+/// it, and with its excerpt, for which its text is read.
+fn as_given(act: &Act, words: &str, found: NoteFound) -> NoteFound {
+    let note = act.with_edited_and_version(found.note);
+    let text = act.text_of(note.note).unwrap_or_default();
+    let excerpt = excerpt_of(&note, &text, words);
+    NoteFound {
+        note,
+        score: found.score,
+        excerpt,
+    }
+}
+
+/// The excerpt of a hit: around the words asked for in its text, else in its title, else in its tags. The index also
+/// files a note under its other facts, and a word under more forms than `find_excerpt` knows: of such a hit, the
+/// start of its text.
+fn excerpt_of(note: &NoteSeen, text: &str, words: &str) -> String {
+    let tags = note.tags.join("\n");
+    let held = [text, &note.title, &tags];
+    let around = held.iter().find_map(|held| excerpt_around(held, words));
+    let excerpt = around.unwrap_or_else(|| excerpt_from_the_start(text));
+    excerpt.to_owned()
 }
 
 fn sort_found(found: &mut [NoteFound]) {
@@ -351,7 +397,12 @@ fn found_note(act: &Act, args: &FindArgs, found: core_pack_api::rows::memory::Fo
     if !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
         return None;
     }
-    Some(NoteFound { note: note.seen(act.status(note.id)), score })
+    let note = note.seen(act.status(note.id));
+    Some(NoteFound {
+        note,
+        score,
+        excerpt: String::new(),
+    })
 }
 
 /// The notes of every hit of the search that this find keeps (`limit` 0: every hit).
