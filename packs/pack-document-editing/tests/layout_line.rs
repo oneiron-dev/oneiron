@@ -34,7 +34,8 @@ fn home() -> Place {
 }
 
 /// The pack that owns the pages: two kinds with a tree, one that admits the documents pack and keeps frozen versions
-/// and one that admits nobody; a verb that puts a page, and one that keeps a version of it.
+/// and one that admits nobody, and one kind each with a map and with a list; a verb that puts a page, and one that
+/// keeps a version of it.
 mod outlines {
     use core_pack_api::base::register::{Name, Refusal};
     use core_pack_api::decls::checkin::classes;
@@ -53,7 +54,9 @@ mod outlines {
 
     pub const PACK: Name = Name::new("outlines");
     pub const PAGE: Name = Name::new("outlines.page");
-    const CLOSED: Name = Name::new("outlines.closed");
+    pub const CLOSED: Name = Name::new("outlines.closed");
+    pub const SHEET: Name = Name::new("outlines.sheet");
+    pub const DECK: Name = Name::new("outlines.deck");
     pub const WRITE: Name = Name::new("outlines.write");
     pub const KEEP: Name = Name::new("outlines.keep");
     const ROWS: Name = Name::new("outlines.rows");
@@ -64,8 +67,8 @@ mod outlines {
     pub struct PageArgs {
         pub name: String,
         pub text: String,
-        /// A page of the kind that admits no writer of the documents pack's.
-        pub closed: bool,
+        /// The page's kind, one of those above: [`CLOSED`] admits no writer of the documents pack's.
+        pub kind: Name,
     }
 
     #[derive(Serialize, Deserialize)]
@@ -88,12 +91,15 @@ mod outlines {
             kind.laid_out_as(DocumentLayout::Tree)
                 .keeping_frozen_versions()
         };
+        let open = |kind| KindDecl {
+            writer_admission: vec![Name::new("documents")],
+            ..kind
+        };
         d.kinds = vec![
-            KindDecl {
-                writer_admission: vec![Name::new("documents")],
-                ..page(PAGE)
-            },
+            open(page(PAGE)),
             page(CLOSED),
+            open(page(SHEET).laid_out_as(DocumentLayout::Map)),
+            open(page(DECK).laid_out_as(DocumentLayout::MovableList)),
         ];
         d.effects = vec![EffectDecl {
             name: ROWS,
@@ -154,7 +160,8 @@ mod outlines {
                     source: Source::UserStated,
                     written_from: Vec::new(),
                 };
-                let kind = &kinds[usize::from(page.closed)];
+                let kind = kinds.iter().find(|kind| kind.name == page.kind);
+                let kind = kind.expect("a kind of the pack's");
                 let (entity, batch) = memory.put_entity(view, kind, &writer, new)?;
                 (postcard::to_allocvec(&entity), batch)
             };
@@ -188,8 +195,13 @@ fn vault() -> Vault {
 }
 
 fn page(vault: &mut Vault, name: &str, closed: bool) -> DocumentId {
+    let kinds = [outlines::PAGE, outlines::CLOSED];
+    page_of(vault, name, kinds[usize::from(closed)].clone())
+}
+
+fn page_of(vault: &mut Vault, name: &str, kind: Name) -> DocumentId {
     let (name, text) = (name.to_string(), TEXT.to_string());
-    let args = outlines::PageArgs { name, text, closed };
+    let args = outlines::PageArgs { name, text, kind };
     let entity: EntityId = vault.owner(outlines::WRITE, &args, home());
     DocumentId::head(entity)
 }
@@ -272,6 +284,39 @@ fn add(n: u32, after: Option<Block>, text: &str) -> [LayoutEdit; 2] {
 fn write(block: ContainerId, text: &str) -> LayoutEdit {
     let (block, text) = (Block::Of(block), text.to_string());
     LayoutEdit::Write { block, text }
+}
+
+/// The text of the block that the change `n` of the same call makes.
+fn write_new(n: u32, text: &str) -> LayoutEdit {
+    let (block, text) = (Block::New(n), text.to_string());
+    LayoutEdit::Write { block, text }
+}
+
+fn set(block: ContainerId, name: &str, value: Option<CellValue>) -> LayoutEdit {
+    let (block, name) = (Block::Of(block), name.to_string());
+    LayoutEdit::Set { block, name, value }
+}
+
+fn set_map(block: ContainerId, name: &str) -> LayoutEdit {
+    set(block, name, Some(CellValue::Map))
+}
+
+/// A page of `kind`, and a block of it that holds cells: the root of a map, a first child of a list and of a tree.
+fn page_with_a_block(vault: &mut Vault, kind: Name) -> (DocumentId, ContainerId) {
+    let head = page_of(vault, "heron", kind.clone());
+    if kind == outlines::SHEET {
+        return (head, ContainerId::root(head.entity));
+    }
+    let saved = save(vault, None, head, add(0, None, "a block").to_vec());
+    let made = saved.layout.expect("its layout part").made;
+    (head, made[0].expect("a block"))
+}
+
+/// The text of `block` on the line `document`, as it stands.
+fn text_of(vault: &mut Vault, document: DocumentId, block: ContainerId) -> String {
+    let seen = read(vault, None, document, None);
+    let held = seen.blocks.into_iter().find(|held| held.block == block);
+    held.expect("the block stands").text
 }
 
 /// A fork of the head as it stands, its layout named: the answer says where both bodies started.
@@ -566,6 +611,158 @@ fn words_of_text(vault: &mut Vault, document: DocumentId) -> String {
         DocumentSeen::Text(seen) => seen.text,
         other => panic!("a text read answers a text: {other:?}"),
     }
+}
+
+/// A cell's map that one call clears and makes again has the id it had and holds nothing, so what the call writes there
+/// is compared with nothing: the words it held, those and one more, and others all read back whole.
+#[test]
+fn a_cells_map_cleared_and_made_again_in_one_call_reads_the_whole_text_the_call_writes() {
+    let mut vault = vault();
+    let (head, block) = page_with_a_block(&mut vault, outlines::PAGE);
+    for (name, old, new) in [
+        ("the same", "two", "two"),
+        ("one more", "two", "one two"),
+        ("others", "old", "new"),
+    ] {
+        let note = ContainerId::named(block, name);
+        let first = vec![set_map(block, name), write(note, old)];
+        save(&mut vault, None, head, first);
+        let again = vec![
+            set(block, name, None),
+            set_map(block, name),
+            write_new(1, new),
+        ];
+        save(&mut vault, None, head, again);
+        assert_eq!(text_of(&mut vault, head, note), new, "{name}");
+    }
+}
+
+/// The same of a cell that held a plain value in between, and of a write that names the map by its id.
+#[test]
+fn a_cells_map_replaced_by_a_value_and_made_again_reads_the_whole_text_written_by_its_id() {
+    let mut vault = vault();
+    let (head, block) = page_with_a_block(&mut vault, outlines::PAGE);
+    let note = ContainerId::named(block, "note");
+    let first = vec![set_map(block, "note"), write(note, "two")];
+    save(&mut vault, None, head, first);
+    let plain = Some(CellValue::Value("plain".into()));
+    let again = vec![
+        set(block, "note", plain),
+        set_map(block, "note"),
+        write(note, "one two"),
+    ];
+    save(&mut vault, None, head, again);
+    assert_eq!(text_of(&mut vault, head, note), "one two");
+}
+
+/// A map goes with every map in it, in each layout that has cells: once the call has cleared or replaced the outer one
+/// and made both again, the inner one reads the whole text the call writes.
+#[test]
+fn a_map_in_a_map_cleared_or_replaced_in_the_call_reads_the_whole_text_the_call_writes() {
+    let mut vault = vault();
+    for kind in [outlines::SHEET, outlines::DECK, outlines::PAGE] {
+        let (head, block) = page_with_a_block(&mut vault, kind.clone());
+        let plain = Some(CellValue::Value("plain".into()));
+        for (name, gone) in [("cleared", None), ("replaced", plain)] {
+            let outer = ContainerId::named(block, name);
+            let note = ContainerId::named(outer, "note");
+            let both = || vec![set_map(block, name), set_map(outer, "note")];
+            let first = [both(), vec![write(note, "two")]].concat();
+            save(&mut vault, None, head, first);
+            let again = [
+                vec![set(block, name, gone)],
+                both(),
+                vec![write_new(2, "one two")],
+            ];
+            save(&mut vault, None, head, again.concat());
+            assert_eq!(text_of(&mut vault, head, note), "one two", "{kind}: {name}");
+        }
+    }
+}
+
+/// Of one block's writes in a call the last holds, whichever of its names each one uses, and whether or not the block
+/// was dropped between them. A cell set to the map it holds keeps it: a write after that is still made on its words.
+#[test]
+fn the_last_write_of_a_cells_map_holds_by_whichever_of_its_names_each_write_calls_it() {
+    let mut vault = vault();
+    let (head, block) = page_with_a_block(&mut vault, outlines::PAGE);
+    let note = ContainerId::named(block, "note");
+    let (clear, map) = (|| set(block, "note", None), || set_map(block, "note"));
+    save(&mut vault, None, head, vec![map(), write(note, "two")]);
+    for (edits, left) in [
+        (vec![map(), write_new(0, "one two")], "one two"),
+        (
+            vec![map(), write_new(0, "first"), write(note, "two")],
+            "two",
+        ),
+        (
+            vec![write(note, "first"), clear(), map(), write_new(2, "old")],
+            "old",
+        ),
+        (
+            vec![
+                map(),
+                write_new(0, "first"),
+                clear(),
+                map(),
+                write(note, "new"),
+            ],
+            "new",
+        ),
+    ] {
+        let asked = format!("{edits:?}");
+        save(&mut vault, None, head, edits);
+        assert_eq!(text_of(&mut vault, head, note), left, "{asked}");
+    }
+}
+
+/// A block the call took out is gone with the blocks in it, so a write of one is refused, the words it held too. What
+/// the call moved out of it first stands with its words, and so does a cell's map, which is no child to take out.
+#[test]
+fn a_write_of_a_block_the_call_took_out_is_refused_even_with_the_words_the_block_held() {
+    let mut vault = vault();
+    let (head, block) = page_with_a_block(&mut vault, outlines::PAGE);
+    let note = ContainerId::named(block, "note");
+    let (under, after) = (Block::Of(block), None);
+    let first = vec![
+        LayoutEdit::Insert { under, after },
+        write_new(0, "two"),
+        set_map(block, "note"),
+        write(note, "old"),
+    ];
+    let saved = save(&mut vault, None, head, first);
+    let inside = saved.layout.expect("its layout part").made[0].expect("a block");
+    let before = read(&mut vault, None, head, None);
+    let remove = |block| LayoutEdit::Remove {
+        block: Block::Of(block),
+    };
+    for (gone, held) in [(block, "a block"), (inside, "two")] {
+        let edit = changes(head, vec![remove(block), write(gone, held)]);
+        let refusal = refused(vault.owner_answer(verbs::EDIT, &edit, home()));
+        assert_eq!(refusal.word.as_str(), "memory.not_shown", "{held}");
+    }
+    assert_eq!(read(&mut vault, None, head, None), before);
+
+    save(
+        &mut vault,
+        None,
+        head,
+        vec![remove(note), write(note, "an old note")],
+    );
+    assert_eq!(text_of(&mut vault, head, note), "an old note");
+    let (moved, under) = (Block::Of(inside), Block::Root);
+    let out = LayoutEdit::Move {
+        block: moved,
+        under,
+        after,
+    };
+    save(
+        &mut vault,
+        None,
+        head,
+        vec![out, remove(block), write(inside, "one two")],
+    );
+    assert_eq!(text_of(&mut vault, head, inside), "one two");
 }
 
 /// A page whose kind admits no writer of this pack's is read, and no verb of the pack writes its layout: the owning

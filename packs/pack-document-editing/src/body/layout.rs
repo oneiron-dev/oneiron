@@ -21,7 +21,7 @@ use core_pack_api::layout::{
     CellValue, ChildPlace, ContainerId, DocumentCut, LayoutChange, LayoutRead, change_of_this_call,
 };
 use core_pack_api::rows::store::{KindDecl, RowKey};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The changes of a layout one call asks for, as the core takes them.
 pub(super) struct Plan {
@@ -42,6 +42,9 @@ struct Named<'a> {
     made: Vec<Option<ContainerId>>,
     /// The blocks this call put in a place: under which parent, and their slot there.
     put: BTreeMap<ContainerId, (ContainerId, OpId)>,
+    /// The blocks of the read this call dropped. What they held is gone, though a cell set to a map again makes the
+    /// block of the same id.
+    cleared: BTreeSet<ContainerId>,
 }
 
 impl Named<'_> {
@@ -87,19 +90,65 @@ impl Named<'_> {
             after: Some(slot),
         })
     }
+
+    /// Drops `block` with every block the read gave in it, as the core drops them: the maps of its cells, and its
+    /// children but those this call put elsewhere.
+    fn clear(&mut self, block: ContainerId) {
+        let mut todo = vec![block];
+        while let Some(block) = todo.pop() {
+            let Some(held) = self.read.containers.get(&block) else {
+                continue;
+            };
+            if !self.cleared.insert(block) {
+                continue;
+            }
+            let maps = held.cells.iter().filter(|(_, v)| **v == CellValue::Map);
+            todo.extend(maps.map(|(name, _)| ContainerId::named(block, name)));
+            let children = held.children.iter().copied();
+            todo.extend(children.filter(|child| !self.put.contains_key(child)));
+        }
+    }
+
+    /// The text a write of `block` is compared with: the one read, and none once this call dropped it.
+    fn text(&self, block: ContainerId) -> Option<&DocumentRead> {
+        let read = self.read.texts.get(&block);
+        read.filter(|_| !self.cleared.contains(&block))
+    }
 }
 
-/// The block whose text `edit` writes; `None` for a change that writes none.
-fn written(edit: &LayoutEdit) -> Option<&Block> {
-    match edit {
-        LayoutEdit::Write { block, .. } => Some(block),
-        _ => None,
+/// Which of `asked`, by number, write the text a block is left with: of one block's writes the last. A block is told by
+/// its container, for a cell's map has more names than one: its id, and every change that sets its cell to a map.
+fn last_writes(root: ContainerId, asked: &[LayoutEdit]) -> BTreeSet<usize> {
+    let mut made: Vec<Option<ContainerId>> = Vec::new();
+    let mut last: BTreeMap<ContainerId, usize> = BTreeMap::new();
+    for (n, edit) in asked.iter().enumerate() {
+        let container = |block: &Block| match block {
+            Block::Root => Some(root),
+            Block::Of(id) => Some(*id),
+            Block::New(change) => made.get(*change as usize).copied().flatten(),
+        };
+        let makes = match edit {
+            // The child has no id yet: this one is no block's, and only tells it from the others here.
+            LayoutEdit::Insert { .. } => Some(ContainerId::of(&[b"asked", &n.to_be_bytes()])),
+            LayoutEdit::Set {
+                block,
+                name,
+                value: Some(CellValue::Map),
+            } => container(block).map(|map| ContainerId::named(map, name)),
+            LayoutEdit::Write { block, .. } => {
+                last.extend(container(block).map(|block| (block, n)));
+                None
+            }
+            _ => None,
+        };
+        made.push(makes);
     }
+    last.into_values().collect()
 }
 
 /// The changes `asked` of `document`'s layout, made at the layout version `at` with a mark's characters counted in the
 /// text at `text_at` (each `None`: as the line stands). The text of a block is compared with its text at `at`, so only
-/// the characters that differ are written.
+/// the characters that differ are written; where the call dropped that text before, all of the new one is.
 pub(super) fn planned(
     act: &Act,
     kind: &KindDecl,
@@ -119,7 +168,9 @@ pub(super) fn planned(
         read: &read,
         made: Vec::new(),
         put: BTreeMap::new(),
+        cleared: BTreeSet::new(),
     };
+    let last = last_writes(named.root, asked);
     let (mut changes, mut places) = (Vec::new(), Vec::new());
     for (n, edit) in asked.iter().enumerate() {
         let next = changes.len();
@@ -145,12 +196,20 @@ pub(super) fn planned(
             }
             LayoutEdit::Remove { block } => {
                 let child = named.container(block)?;
+                // The core takes out children alone: it leaves out a change that names the root or a cell's map.
+                if read.slots.contains_key(&child) {
+                    named.clear(child);
+                }
                 changes.push(LayoutChange::Remove { child });
             }
             LayoutEdit::Set { block, name, value } => {
                 let map = named.container(block)?;
+                let cell = ContainerId::named(map, name);
+                // A map set to a map stands as it is, words and all; any other value drops it.
                 if *value == Some(CellValue::Map) {
-                    made = Some(ContainerId::named(map, name));
+                    made = Some(cell);
+                } else {
+                    named.clear(cell);
                 }
                 let (name, value) = (name.clone(), value.clone());
                 changes.push(LayoutChange::Set { map, name, value });
@@ -158,10 +217,9 @@ pub(super) fn planned(
             LayoutEdit::Write { block, text } => {
                 let block_id = named.container(block)?;
                 // A later write of the same block says its whole text: this one would leave nothing.
-                let mut later = asked[n + 1..].iter().filter_map(written);
-                if !later.any(|other| other == block) {
+                if last.contains(&n) {
                     let none = DocumentRead::default();
-                    let now = read.texts.get(&block_id).unwrap_or(&none);
+                    let now = named.text(block_id).unwrap_or(&none);
                     let (runs, copied) = changes_to(now, text);
                     if let Some((start, end)) = copied {
                         let words = &now.places[start..end];
