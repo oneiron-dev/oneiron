@@ -1,6 +1,8 @@
 //! The pure rules of a definition, with no Memory and no Gate: the bounds of its fields, and whether a save widens
 //! or tightens what is stored (ported from the old `agent_def/widening.rs` and `agent_def/models.rs`).
 
+pub mod tree;
+
 use crate::forms::Definition;
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
