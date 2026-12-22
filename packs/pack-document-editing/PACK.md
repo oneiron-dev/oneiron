@@ -36,3 +36,18 @@ over each landed span at `after` and replace it by what was taken out, in one ca
 - `documents.reject` and `documents.withdraw` archive a fork; `documents.reopen` opens it again. Nothing is deleted.
   Whoever reopened a fork takes that back with `documents.withdraw`: the fork is archived again as it was.
 - `documents.undo_accept` puts the head back once, while the accepted version is still the head.
+
+## A document with a layout
+
+Some documents have blocks beside their text: a tree of sections, a list of slides, the cells of a sheet. The pack that
+owns the entity says which; the verbs are the same, and the blocks are of the same line as the text.
+
+- `documents.read` with `Layout` gives every block of a line with its text, and the pin of both (`at`): read at it
+  again and it reads the same.
+- `documents.edit` takes changes of the blocks beside its edits: insert, move, remove, set a cell, write a block's
+  text, mark a span. All land together or none does. Write a block's whole new text: only what differs is changed, so
+  what another writer changes in the same block stands too.
+- A fork has the blocks of the head as they stood when it was opened. What is changed on it stays on it until an
+  accept, which brings both in. `documents.accept` with `ForkAt` settles exactly the version you read.
+- To take a change of blocks back, send `TakeBack` with the two cuts the answer named. A block that was removed comes
+  back under a new id.

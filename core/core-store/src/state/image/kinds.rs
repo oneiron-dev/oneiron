@@ -52,6 +52,9 @@ impl Image<'_> {
         if let Some(layout) = &kind.document_layout {
             self.fixed("document_layout", layout)?;
         }
+        if kind.frozen_versions {
+            self.fixed("frozen_versions", &kind.frozen_versions)?;
+        }
         self.fixed("from_own_archive", &kind.from_own_archive)?;
         if !kind.writer_admission.is_empty() {
             self.names("writer_admission", &kind.writer_admission)?;
@@ -96,6 +99,7 @@ fn field_count(kind: &KindDecl) -> usize {
         + usize::from(!kind.goes_with.is_empty())
         + usize::from(kind.keeper_port.is_some())
         + usize::from(kind.document_layout.is_some())
+        + usize::from(kind.frozen_versions)
         + usize::from(!kind.writer_admission.is_empty())
         + usize::from(kind.personal_export_setting.is_some())
 }

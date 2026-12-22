@@ -4,11 +4,20 @@
 //! No form here is a copy of a core type: a document line is `core_pack_api::document::DocumentId` (the head, or
 //! a fork by the operation that opened it), a version is `core_pack_api::document::Version`, a place in a text is
 //! `core_pack_api::document::TextCursor`, an entity is `core_pack_api::rows::memory::EntityId`.
+//!
+//! The forms of a document's layout stand in [`layout`]: a form that takes none reads and writes as it always did.
+
+mod layout;
+
+pub use layout::{
+    Block, BlockSeen, EditAnswer, EditCall, EditLayout, EditedLayout, ForkAnswer, ForkCall, ForkLayout, ForkedLayout, LayoutEdit, LayoutMoved, LayoutSeen, MarkSeen, SettleAnswer, SettledLayout,
+};
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::document::{DocumentId, TextCursor, Version};
+use core_pack_api::document::{DocumentId, DocumentSelector, TextCursor, Version};
+use core_pack_api::layout::DocumentCut;
 use core_pack_api::rows::memory::{EntityId, WriterClass};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
@@ -224,6 +233,9 @@ pub enum AcceptArgs {
     /// Every open fork of a proposal of `entity`'s, in one batch or none: `how` for all of them; `each` names a
     /// verdict for single forks (with `documents.review.each_fork` on, for EVERY open fork).
     Proposal { entity: EntityId, proposal: Id, how: AcceptHow, each: Vec<(DocumentId, Verdict)> },
+    /// One fork, at exactly the version of its text and of its layout that `at` names (a `layout: None`: as it stands),
+    /// so a call that waits for a person settles what was read, whatever is written on the fork meanwhile.
+    ForkAt { fork: DocumentId, how: AcceptHow, at: DocumentCut },
 }
 
 /// `documents.undo_accept`: the head move to take back.
@@ -286,6 +298,10 @@ pub enum ReadArgs {
     /// The version tree of an entity: the head's version, its forks (`archived`: also the rejected and the
     /// withdrawn), its proposals and its head moves.
     Tree { entity: EntityId, archived: bool },
+    /// The layout of a line (the head, a fork, or a page the caller's pack keeps under an origin of its own) at the
+    /// layout version `at` with the text at `text_at` (each `None`: as it stands): every block with its text, and the
+    /// marks of a marked text.
+    Layout { document: DocumentSelector, at: Option<Version>, text_at: Option<Version> },
 }
 
 /// A text at a version, as the core's read gives it.
@@ -351,6 +367,7 @@ pub enum DocumentSeen {
     Text(TextSeen),
     ForkAgainstHead { fork: TextSeen, head: TextSeen, base: TextSeen, state: ForkState },
     Tree { head: Version, forks: Vec<ForkSeen>, proposals: Vec<ProposalSeen>, head_moves: Vec<HeadMoveSeen> },
+    Layout(LayoutSeen),
 }
 
 /// `documents.anchor`.
@@ -393,6 +410,10 @@ pub struct ForkRow {
     /// state it had (rejected or withdrawn), so that taking the reopen back restores exactly that state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reopened: Option<Reopened>,
+    /// The version of the head's layout it started at. `None`: the entity's kind has no layout, or the fork was opened
+    /// before layouts were forked and has its text alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_base: Option<Version>,
 }
 
 /// A reopen that can still be taken back: by whom, and the archived state the fork had before it.
@@ -405,6 +426,11 @@ pub struct Reopened {
 impl ForkRow {
     pub fn seen(&self) -> ForkSeen {
         ForkSeen { fork: self.fork, base: self.base.clone(), proposal: self.proposal, opener: self.opener, rewrite: self.rewrite, state: self.state, opened_at: self.opened_at }
+    }
+
+    /// What the opening of this fork answers.
+    pub fn forked(&self) -> Forked {
+        Forked { fork: self.fork, base: self.base.clone(), proposal: self.proposal }
     }
 }
 
@@ -433,6 +459,9 @@ pub struct HeadMoveRow {
     pub fork: DocumentId,
     pub at: Moment,
     pub undone: bool,
+    /// The versions of the head's layout before and after it; `None` where the head has no layout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutMoved>,
 }
 
 impl HeadMoveRow {
@@ -444,17 +473,17 @@ impl HeadMoveRow {
 /// Walks every form the declaration names, once each, with the
 /// Rust type its bytes are (the FormWalker seam).
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
-    w.form::<EditArgs>(names::EDIT_ARGS);
-    w.form::<Edited>(names::EDITED);
+    w.form::<EditCall>(names::EDIT_ARGS);
+    w.form::<EditAnswer>(names::EDITED);
     w.form::<WriteWholeArgs>(names::WRITE_WHOLE_ARGS);
     w.form::<WholeWritten>(names::WHOLE_WRITTEN);
-    w.form::<ForkArgs>(names::FORK_ARGS);
+    w.form::<ForkCall>(names::FORK_ARGS);
     w.form::<RewriteArgs>(names::REWRITE_ARGS);
-    w.form::<Forked>(names::FORKED);
+    w.form::<ForkAnswer>(names::FORKED);
     w.form::<AcceptArgs>(names::ACCEPT_ARGS);
     w.form::<UndoAcceptArgs>(names::UNDO_ACCEPT_ARGS);
     w.form::<ForkRef>(names::FORK_REF);
-    w.form::<Settled>(names::SETTLED);
+    w.form::<SettleAnswer>(names::SETTLED);
     w.form::<ReadArgs>(names::READ_ARGS);
     w.form::<DocumentSeen>(names::DOCUMENT_SEEN);
     w.form::<AnchorArgs>(names::ANCHOR_ARGS);

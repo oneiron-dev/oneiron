@@ -7,6 +7,10 @@
 //! (`DocumentId` with `fork: Some(..)`), and every change is one operation of the core's. The ask of an accept
 //! with no power is Check-in's; the pack keeps no list of asks.
 //!
+//! A document may have a layout beside its text (`core_pack_api::layout`), of the same line: the same verbs read, edit,
+//! fork, settle and take back both, through the core's one move for each (`edit_cut`, `fork_at_cut`, `import_layout`,
+//! `take_back`). Which kinds have one, and whether this pack writes them, is the owning pack's to declare.
+//!
 //! Design: the pack design "document-editing"; its brief, sections 2, 3 and 6.
 //!
 //! What it declares:

@@ -6,7 +6,7 @@
 //! those rules only through [`MemoryCalls`], which the Gate hands it and Memory implements.
 
 use crate::document::{DocumentId, DocumentRead, TextChange, Version};
-use crate::layout::{LayoutChange, LayoutRead};
+use crate::layout::{CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead};
 use crate::scope::{Moment, Place, Window};
 use crate::store::{Batch, Draft, KindDecl, Row, RowKey, View};
 use core_base::fingerprint::Id;
@@ -838,14 +838,16 @@ pub trait MemoryCalls {
     /// Need G37: opens a fork of `document`'s entity that starts at the version `at` of `document`: one operation that
     /// inserts and deletes nothing, on the new line. The head stays as it is. Refused as [`MemoryCalls::edit`] is, and
     /// where `at` is missing for the reader (an erased or hidden operation): a fork never brings back what a read at
-    /// `at` would not give. It can NOT reach more than a read at `at`.
+    /// `at` would not give. It can NOT reach more than a read at `at`. Where the kind declares a layout, the fork takes
+    /// `document`'s layout with it, exactly as it stands now ([`MemoryCalls::fork_at_cut`] names an older one).
     fn fork_at(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version) -> Result<(DocumentId, Batch), Refusal> {
         move_not_made("fork_at")
     }
     /// Need G37 (DOCED-FORK-TEXT): [`MemoryCalls::fork_at`] and a first [`MemoryCalls::edit`] of the new fork in ONE
     /// batch, made on the text at `at`: the answer names the fork and its version after the changes. A body cannot edit a
     /// fork its own batch opens otherwise (the fork's line is not in the view until the batch lands). Refused as
-    /// `fork_at` and `edit` are; it can NOT reach more than a read at `at`, and the head is left as it is.
+    /// `fork_at` and `edit` are; it can NOT reach more than a read at `at`, and the head is left as it is. The fork takes
+    /// the layout with it as `fork_at`'s does.
     #[allow(clippy::too_many_arguments)]
     fn fork_at_and_edit(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<TextChange>, _source: Source, _written_from: &[RowKey]) -> Result<(DocumentId, Version, Batch), Refusal> {
         move_not_made("fork_at_and_edit")
@@ -855,29 +857,83 @@ pub trait MemoryCalls {
     /// on the source itself, never on who holds a handle: `at` must be a version of `from` that the reader is given
     /// whole, and `from` a line of `into`'s entity. Refused: another entity's line (`memory.not_shown`), a version
     /// with an operation that is erased or not shown. It can NOT reach: a word an erase emptied, a line of another
-    /// entity, a row of another kind than `kind`.
+    /// entity, a row of another kind than `kind`. It brings the TEXT alone, whatever the kind declares:
+    /// [`MemoryCalls::import_layout`] brings the layout with it.
     fn import(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _into: DocumentId, _from: DocumentId, _at: &Version) -> Result<(Version, Batch), Refusal> {
         move_not_made("import")
     }
-    /// Need G48: the layout of `document` (`crate::layout`) at the layout version `at` (`None`: its head as it stands,
-    /// with what waits named), and for a marked text the text at `text_at` (`None`: its head) with the marks over it.
+    /// Row document-fork-keeps-the-tree: [`MemoryCalls::import`] of BOTH bodies, for a kind that declares a layout: the
+    /// text at `at.text` and the layout at `at.layout` (`None`: `from`'s as it stands; a fork opened before layouts were
+    /// forked has none, and brings its text alone) come into `into` by one joining operation each, in ONE batch with one
+    /// rewrite of the entity's index entry. Each names `into`'s version now and the one brought in as its cause, so both
+    /// histories stay whole and every container keeps its id. The answer is `into`'s cut after it. Refused as `import`
+    /// is, for either body, and: a kind that declares no layout (`memory.layout_not_declared`).
+    fn import_layout(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _into: DocumentId, _from: DocumentId, _at: &DocumentCut) -> Result<(DocumentCut, Batch), Refusal> {
+        move_not_made("import_layout")
+    }
+    /// Row document-fork-keeps-the-tree: the version `document`'s layout stands at now, to compare two cuts or to name
+    /// one, without its containers. `None`: the kind declares no layout (asked of the declaration alone, no row is
+    /// read), or the line is a fork opened before layouts were forked. Refused as [`MemoryCalls::read_layout`] is. A
+    /// Memory that reads no layout answers `None`.
+    fn layout_now(&self, _view: &dyn View, _kind: &KindDecl, _document: DocumentId) -> Result<Option<Version>, Refusal> {
+        Ok(None)
+    }
+    /// Row document-fork-keeps-the-tree: opens a fork of `document` at the cut `at` of both its bodies and makes `edits`
+    /// on it (none: the fork alone), in ONE batch: what [`MemoryCalls::fork_at`] and [`MemoryCalls::fork_at_and_edit`]
+    /// do for the text, for the text and the layout together. The answer names the fork, its exact base and its cut
+    /// after the edits. Refused as they and [`MemoryCalls::edit_layout`] are; it can NOT reach more than reads at `at`,
+    /// and the line it was opened from is left as it is.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_cut(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &DocumentCut, _edits: DocumentEdits, _source: Source, _written_from: &[RowKey]) -> Result<(DocumentId, CutWritten, Batch), Refusal> {
+        move_not_made("fork_at_cut")
+    }
+    /// Row document-fork-keeps-the-tree: ONE save of `document`: `edits` to its text and to its layout, made at the cut
+    /// `at`, in one batch with one rewrite of the entity's index entry: both land or neither. Refused as
+    /// [`MemoryCalls::edit`] and [`MemoryCalls::edit_layout`] are.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_cut(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &DocumentCut, _edits: DocumentEdits, _source: Source, _written_from: &[RowKey]) -> Result<(CutWritten, Batch), Refusal> {
+        move_not_made("edit_cut")
+    }
+    /// Row document-fork-keeps-the-tree: takes back what changed `document` between the cuts `before` and `after`, by
+    /// new operations made on `after` that make it read as at `before`: no version is reset and nothing written since
+    /// `after` is lost. What was taken out since `before` comes back under fresh ids (a removed id never does), written
+    /// from the rows that wrote it, so an erase of one of those reaches the copy too. A cut that names no layout takes
+    /// back the text alone. The answer is the line's cut after it. Refused as [`MemoryCalls::edit_cut`] is.
+    #[allow(clippy::too_many_arguments)]
+    fn take_back(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _before: &DocumentCut, _after: &DocumentCut, _source: Source) -> Result<(DocumentCut, Batch), Refusal> {
+        move_not_made("take_back")
+    }
+    /// Row document-fork-keeps-the-tree: marks exactly the cut `at` of `document` as kept frozen, where the kind asks for
+    /// it ([`KindDecl::frozen_versions`]; else `memory.freeze_not_declared`): [`LayoutRead::frozen`] says so at that cut
+    /// and at no other. The answer is that cut, both halves named: the pin to read it at. It locks nothing: the line
+    /// and its forks are edited as before, and an erase reaches a frozen version as it reaches every other.
+    fn freeze_cut(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &DocumentCut) -> Result<(DocumentCut, Batch), Refusal> {
+        move_not_made("freeze_cut")
+    }
+    /// Need G48: the layout of the line `document` (`crate::layout`), a head or a fork, at the layout version `at`
+    /// (`None`: as the line stands, with what waits of it named), with the text of every block, and for a marked text
+    /// the text at `text_at` (`None`: the line's as it stands) with the marks over it. Of every layout `at` and `text_at`
+    /// name one cut together, and [`LayoutRead::frozen`] is said of exactly that one.
     /// `kind` is the entity's kind and declares its ONE layout. Refused: a kind that declares no layout fitting its
     /// shape (`memory.layout_not_declared`); an entity of another kind, a row written under another layout or under
     /// one this build does not read (`memory.layout_mismatch`: never read as a weaker form); one answer,
-    /// `memory.not_shown`, for an entity not there or not shown, a fork, a document one of whose rows the reader is not
-    /// given, and a version with an erased operation (missing, never read without it). It can NOT reach: another
-    /// entity's document, a word an erase emptied, a child taken out (no move brings it back), the writer or the
-    /// sources of an operation. A Memory that reads no layout: `memory.move_not_made`.
+    /// `memory.not_shown`, for an entity not there or not shown, a document one of whose rows the reader is not given,
+    /// a version that is not one of this line's (another line's, or written after the fork was opened), a fork opened
+    /// before layouts were forked, and a version with an erased operation (missing, never read without it). It can NOT
+    /// reach: another entity's document, a word an erase emptied, a child taken out (no move brings it back), the writer
+    /// or the sources of an operation. A Memory that reads no layout: `memory.move_not_made`.
     fn read_layout(&self, _view: &dyn View, _kind: &KindDecl, _document: DocumentId, _at: Option<&Version>, _text_at: Option<&Version>) -> Result<LayoutRead, Refusal> {
         move_not_made("read_layout")
     }
     /// Need G48: `changes` to `document`'s layout made at the layout version `at`, each one operation caused by the one
     /// before, in ONE batch. A change at an older version lands beside the later ones and the ONE fold joins them; a
     /// cell's value is replaced whole (no merge of text inside a cell). Refused as [`MemoryCalls::read_layout`] is, and:
-    /// a change the kind's layout does not hold (`memory.layout_mismatch`), a mark over a character the text's head
-    /// does not give the reader (`memory.not_shown`). It can NOT reach: another entity's document, a row of another kind
-    /// than `kind` (the Gate judges the kind), a word an erase emptied. A Memory that does not make it:
-    /// `memory.move_not_made`.
+    /// a change the kind's layout does not hold (`memory.layout_mismatch`), a mark over a character the line's text
+    /// does not give the reader, and a change of the text of a block that does not stand (`memory.not_shown`). A text
+    /// change ([`LayoutChange::Text`]) is written as characters, with the layout's step that names them in the same
+    /// batch. On a fork, `at` may name the fork's base: what is made there is of the fork alone. It can NOT reach:
+    /// another entity's document, a row of another kind than `kind` (the Gate judges the kind), a word an erase emptied.
+    /// A Memory that does not make it: `memory.move_not_made`.
     #[allow(clippy::too_many_arguments)]
     fn edit_layout(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _document: DocumentId, _at: &Version, _changes: Vec<LayoutChange>, _source: Source, _written_from: &[RowKey]) -> Result<(Version, Batch), Refusal> {
         move_not_made("edit_layout")

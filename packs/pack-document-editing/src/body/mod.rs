@@ -6,12 +6,15 @@
 //! - [`forks`]: `fork`, `rewrite`, `accept`, `undo_accept`, `reject`, `withdraw`, `reopen` (PORT of the old
 //!   `entity_doc/forks.rs`): the fork's row and its life; a merge is the core's import.
 //! - [`read`]: `read` and `anchor` (PORT of the old `entity_doc/pins.rs`).
+//! - [`layout`]: the layout half of `edit` and `read`, for an entity whose kind declares one.
 //!
 //! No text is kept, spliced or merged here: every text is a read of the core's (`MemoryCalls::read_at`), every
-//! change one call of `edit`, `fork_at` or `import`. A refusal of those calls passes through with the core's word.
+//! change one call of `edit`, `fork_at` or `import`, and where the document has a layout too, one call of the core's
+//! move for both bodies. A refusal of those calls passes through with the core's word.
 
 mod edit;
 mod forks;
+mod layout;
 mod read;
 
 #[cfg(test)]

@@ -42,7 +42,7 @@ use core_pack_api::{
 };
 use core_rows::act::MadeWith;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, TextCursor, Version};
-use core_rows::layout::{LayoutChange, LayoutRead};
+use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead};
 use core_rows::memory::{
     ClaimId, EntityId, Filter, Found, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Newest,
     Query, RecordId, Seen, Source, SourcesOf, SourcesSeen, WriteContext, Writer,
@@ -592,6 +592,82 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
         _source: Source,
         _written_from: &[RowKey],
     ) -> Result<(Version, Batch), Refusal> {
+        self.poison()
+    }
+
+    fn layout_now(
+        &self,
+        view: &dyn View,
+        kind: &KindDecl,
+        document: DocumentId,
+    ) -> Result<Option<Version>, Refusal> {
+        self.inner.layout_now(view, kind, document)
+    }
+
+    fn import_layout(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _into: DocumentId,
+        _from: DocumentId,
+        _at: &DocumentCut,
+    ) -> Result<(DocumentCut, Batch), Refusal> {
+        self.poison()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_cut(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _document: DocumentId,
+        _at: &DocumentCut,
+        _edits: DocumentEdits,
+        _source: Source,
+        _written_from: &[RowKey],
+    ) -> Result<(DocumentId, CutWritten, Batch), Refusal> {
+        self.poison()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn edit_cut(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _document: DocumentId,
+        _at: &DocumentCut,
+        _edits: DocumentEdits,
+        _source: Source,
+        _written_from: &[RowKey],
+    ) -> Result<(CutWritten, Batch), Refusal> {
+        self.poison()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_back(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _document: DocumentId,
+        _before: &DocumentCut,
+        _after: &DocumentCut,
+        _source: Source,
+    ) -> Result<(DocumentCut, Batch), Refusal> {
+        self.poison()
+    }
+
+    fn freeze_cut(
+        &self,
+        _view: &dyn View,
+        _kind: &KindDecl,
+        _cx: &WriteContext,
+        _document: DocumentId,
+        _at: &DocumentCut,
+    ) -> Result<(DocumentCut, Batch), Refusal> {
         self.poison()
     }
 }

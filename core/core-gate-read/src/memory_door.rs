@@ -18,6 +18,7 @@ use core_memory::read::{Filter, Found, Seen};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::{SideRows, narrowed, words};
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
+use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
 use core_rows::memory::{
     ClaimId, EntityId, MemoryCalls, NewClaim, NewEdge, NewEntity, NewRecord, Query, RecordId,
     Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
@@ -968,8 +969,9 @@ impl MemoryCalls for ActMemory<'_> {
         })?;
         core_memory::layout_ops::read_layout(self.0, registered, document, at, text_at)
     }
-    /// Need G48: Memory's `edit_layout` over the act's own view, for a kind the calling pack declared (no other pack's
-    /// kind: `writer_admission` names the text moves and a record only), on a document the view gives whole, every
+    /// Need G48: Memory's `edit_layout` over the act's own view, under the REGISTERED kind's layout, for a kind the
+    /// calling pack declared or one whose `writer_admission` admits the act, as [`Self::edit`] judges the text (row
+    /// document-fork-keeps-the-tree: the layout is of the same document), on a document the view gives whole, every
     /// source shown, by the proved writer; its batch kept for the commit (a layout operation enters only as Memory's
     /// move made it in this act).
     #[allow(clippy::too_many_arguments)]
@@ -984,9 +986,10 @@ impl MemoryCalls for ActMemory<'_> {
         source: Source,
         written_from: &[RowKey],
     ) -> Result<(Version, Batch), Refusal> {
-        let kind = self.own_kind(kind)?;
+        let kind = self.writable_kind(kind)?;
         self.document_writable(document.entity, written_from)?;
-        self.kept(
+        self.kept_for(
+            &kind.name,
             core_memory::layout_ops::edit_layout(
                 self.0,
                 kind,
@@ -1022,6 +1025,156 @@ impl MemoryCalls for ActMemory<'_> {
         self.kept_for(
             &kind.name,
             core_memory::import_document(self.0, kind, &self.proved(cx), into, from, at),
+            |(_, batch)| batch,
+        )
+    }
+    /// The version the layout stands at, under the layout the REGISTERED kind declares, given as [`Self::read_layout`]
+    /// gives the layout; a kind that declares none is answered from its declaration, and no row is read.
+    fn layout_now(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        document: DocumentId,
+    ) -> Result<Option<Version>, Refusal> {
+        let registered = self.0.tables().kinds.get(&kind.name);
+        if registered.is_some_and(|kind| kind.document_layout.is_none()) {
+            return Ok(None);
+        }
+        let registered = registered.filter(|_| self.document_given(document.entity));
+        let registered = registered.ok_or_else(|| {
+            Refusal::new(words::NOT_SHOWN, "no document this reader is given whole")
+        })?;
+        core_memory::layout_ops::layout_now(self.0, registered, document)
+    }
+    /// Memory's `import_cut` (both bodies of a line in one move), judged as [`Self::import`] is.
+    fn import_layout(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        into: DocumentId,
+        from: DocumentId,
+        at: &DocumentCut,
+    ) -> Result<(DocumentCut, Batch), Refusal> {
+        let kind = self.writable_kind(kind)?;
+        if from.entity != into.entity {
+            return Err(Refusal::new(
+                words::NOT_SHOWN,
+                "an import brings a line of the same entity only",
+            ));
+        }
+        self.document_writable(into.entity, &[])?;
+        self.kept_for(
+            &kind.name,
+            core_memory::layout_ops::import_cut(self.0, kind, &self.proved(cx), into, from, at),
+            |(_, batch)| batch,
+        )
+    }
+    /// Memory's `fork_cut` (a fork of both bodies, with its first save, in one batch), judged as
+    /// [`Self::fork_at_and_edit`] is.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_cut(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &DocumentCut,
+        edits: DocumentEdits,
+        source: Source,
+        written_from: &[RowKey],
+    ) -> Result<(DocumentId, CutWritten, Batch), Refusal> {
+        let kind = self.writable_kind(kind)?;
+        self.document_writable(document.entity, written_from)?;
+        self.kept_for(
+            &kind.name,
+            core_memory::layout_ops::fork_cut(
+                self.0,
+                kind,
+                &self.proved(cx),
+                document,
+                at,
+                edits,
+                source,
+                written_from,
+            ),
+            |(_, _, batch)| batch,
+        )
+    }
+    /// Memory's `edit_cut` (one save of both bodies), judged as [`Self::edit`] is.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_cut(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &DocumentCut,
+        edits: DocumentEdits,
+        source: Source,
+        written_from: &[RowKey],
+    ) -> Result<(CutWritten, Batch), Refusal> {
+        let kind = self.writable_kind(kind)?;
+        self.document_writable(document.entity, written_from)?;
+        self.kept_for(
+            &kind.name,
+            core_memory::layout_ops::edit_cut(
+                self.0,
+                kind,
+                &self.proved(cx),
+                document,
+                at,
+                edits,
+                source,
+                written_from,
+            ),
+            |(_, batch)| batch,
+        )
+    }
+    /// Memory's `take_back` (a change of both bodies taken back by new operations), judged as [`Self::edit`] is: what it
+    /// puts back is written from the document's own rows, which the view gives whole.
+    #[allow(clippy::too_many_arguments)]
+    fn take_back(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        before: &DocumentCut,
+        after: &DocumentCut,
+        source: Source,
+    ) -> Result<(DocumentCut, Batch), Refusal> {
+        let kind = self.writable_kind(kind)?;
+        self.document_writable(document.entity, &[])?;
+        self.kept_for(
+            &kind.name,
+            core_memory::layout_ops::take_back(
+                self.0,
+                kind,
+                &self.proved(cx),
+                document,
+                before,
+                after,
+                source,
+            ),
+            |(_, batch)| batch,
+        )
+    }
+    /// Memory's `freeze` (one exact cut marked as kept, where the REGISTERED kind asks for it), judged as
+    /// [`Self::edit`] is.
+    fn freeze_cut(
+        &self,
+        _handed: &dyn View,
+        kind: &KindDecl,
+        cx: &WriteContext,
+        document: DocumentId,
+        at: &DocumentCut,
+    ) -> Result<(DocumentCut, Batch), Refusal> {
+        let kind = self.writable_kind(kind)?;
+        self.document_writable(document.entity, &[])?;
+        self.kept_for(
+            &kind.name,
+            core_memory::layout_ops::freeze(self.0, kind, &self.proved(cx), document, at),
             |(_, batch)| batch,
         )
     }

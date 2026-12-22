@@ -140,3 +140,11 @@ fn only_the_cut_switches_the_head_and_it_carries_every_durable_frame() {
         assert_eq!(now.get(&key(name)).unwrap().body[0], seq as u8);
     }
 }
+
+/// Row document-fork-keeps-the-tree: a kind that asks for frozen versions streams the bytes its image has.
+#[test]
+fn v1_parity_includes_a_kind_that_keeps_frozen_versions() {
+    let kind = KindDecl::new(K, T, Shape::Table).laid_out_as(DocumentLayout::Tree);
+    let kinds = [(K, kind.keeping_frozen_versions())];
+    check_bytes(&State::default().with_kinds(kinds.into()));
+}

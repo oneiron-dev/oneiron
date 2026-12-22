@@ -10,8 +10,8 @@ use super::edit::{changed_runs, changes_to, sources_fit};
 use super::{Act, PURPOSE_HEAD_MOVE, PURPOSE_PROPOSAL, done, head_move_key, not_shown, over_bound, proposal_key, stored};
 use crate::fork_settlement::{AcceptStep, ForkToSettle, HeadAt, HeadChange, SettleRefusal, Settlement, plan_accept, plan_fork_settlement};
 use crate::forms::{
-    AcceptArgs, AcceptHow, ForkArgs, ForkRef, ForkRow, ForkSettled, ForkState, Forked, HeadMoveHow, HeadMoveRow, ProposalRow, REASON_BYTES, Reopened, RewriteArgs, Settled, TEXT_BYTES,
-    UndoAcceptArgs, Verdict,
+    AcceptArgs, AcceptHow, ForkAnswer, ForkArgs, ForkCall, ForkRef, ForkRow, ForkSettled, ForkState, ForkedLayout, HeadMoveHow, HeadMoveRow, LayoutMoved, ProposalRow, REASON_BYTES, Reopened,
+    RewriteArgs, SettleAnswer, Settled, SettledLayout, TEXT_BYTES, UndoAcceptArgs, Verdict,
 };
 use std::collections::BTreeMap;
 use crate::anchored_edit::whole_text_says_new;
@@ -19,15 +19,17 @@ use crate::{keys, kinds, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::document::{DocumentId, DocumentRead, Version};
+use core_pack_api::document::{DocumentId, DocumentRead, TextChange, Version};
+use core_pack_api::layout::{DocumentCut, DocumentEdits};
 use core_pack_api::rows::memory::{EntityId, WriterClass, document_op_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey};
+use core_pack_api::rows::text_diff::ChangedRun;
 
 fn refusal_of(why: SettleRefusal) -> Refusal {
     match why {
         SettleRefusal::AlreadySettled => Refusal::new(words::FORK_NOT_OPEN, "the fork is not open: it was merged, switched, rejected or withdrawn"),
-        SettleRefusal::BaseMoved => Refusal::new(words::BASE_MOVED, "the head moved since the fork's base (an earlier fork of the same accept moves it too): a switch would lose its edits; a merge still works"),
+        SettleRefusal::BaseMoved => Refusal::new(words::BASE_MOVED, "the head moved since the fork's base, its text or its layout (an earlier fork of the same accept moves it too): a switch would lose its edits; a merge still works"),
     }
 }
 
@@ -46,16 +48,43 @@ impl From<Refusal> for Refused {
     }
 }
 
+/// The version of the line's layout as it stands: `None` where the entity's kind has none (and no row is read), or the
+/// line is a fork opened before layouts were forked.
+fn layout_of(act: &Act, kind: &KindDecl, document: DocumentId) -> Result<Option<Version>, Refusal> {
+    act.memory.layout_now(act.view, kind, document)
+}
+
 /// Opens a fork of `entity`'s head at the version `base` was read at: the core's fork, the fork's row, and its
 /// proposal (joined by id, or started). A declared rewrite also writes its whole text on the fork, in the same
-/// batch.
-pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: EntityId, base: &DocumentRead, proposal: Option<Id>, reason: Option<String>, rewrite: Option<(&str, &[RowKey])>) -> Result<(Forked, Batch), Refusal> {
+/// batch. Where the document has a layout, the fork starts with it, at `layout` (`None`: as it stands), and the row keeps
+/// that exact version beside the text's.
+pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), (entity, base, layout): (EntityId, &DocumentRead, Option<Version>), proposal: Option<Id>, reason: Option<String>, rewrite: Option<(&str, &[RowKey])>) -> Result<(ForkRow, Batch), Refusal> {
     if reason.as_ref().is_some_and(|r| r.len() > REASON_BYTES) {
         return Err(over_bound("the proposal's reason"));
     }
     let writer = act.writer();
     let head = DocumentId::head(entity);
-    let (fork, mut batch) = match rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
+    let layout = match layout {
+        None => layout_of(act, kind, head)?,
+        named => named,
+    };
+    // A fork of a document with a layout is one move of the core's for both bodies; of the text alone, the one it was.
+    let laid_out = |layout: Version, changes, written_from: &[RowKey]| {
+        let at = DocumentCut { text: base.version.clone(), layout: Some(layout) };
+        let edits = DocumentEdits { text: changes, layout: Vec::new() };
+        let (fork, written, batch) = act.memory.fork_at_cut(
+            act.view,
+            kind,
+            &writer,
+            head,
+            &at,
+            edits,
+            act.source(),
+            written_from,
+        )?;
+        Ok::<_, Refusal>((fork, written.before.layout, batch))
+    };
+    let (fork, layout_base, mut batch) = match rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
         // A rewrite opens its fork WITH its whole new text, in one move of the core's: one change against the
         // base's read, naming the rows its writer read (FIX 7790). A rewrite equal to its base says nothing new:
         // the fork opens and no text is written on it (FIX 1227).
@@ -69,10 +98,31 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
                 written_from.sort();
                 written_from.dedup();
             }
-            let (fork, _, batch) = act.memory.fork_at_and_edit(act.view, kind, &writer, head, &base.version, changes, act.source(), &written_from)?;
-            (fork, batch)
+            match layout {
+                Some(layout) => laid_out(layout, changes, &written_from)?,
+                None => {
+                    let (fork, _, batch) = act.memory.fork_at_and_edit(
+                        act.view,
+                        kind,
+                        &writer,
+                        head,
+                        &base.version,
+                        changes,
+                        act.source(),
+                        &written_from,
+                    )?;
+                    (fork, None, batch)
+                }
+            }
         }
-        None => act.memory.fork_at(act.view, kind, &writer, head, &base.version)?,
+        None => match layout {
+            Some(layout) => laid_out(layout, Vec::new(), &[])?,
+            None => {
+                let at = &base.version;
+                let (fork, batch) = act.memory.fork_at(act.view, kind, &writer, head, at)?;
+                (fork, None, batch)
+            }
+        },
     };
     let proposal = match proposal {
         // A fork joins a proposal of its own opener's that is not closed (old lines 615 to 619): one this act is
@@ -94,16 +144,33 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), entity: E
             id
         }
     };
-    let row = ForkRow { fork, base: base.version.clone(), proposal, opener: act.cx.actor, rewrite: rewrite.is_some(), state: ForkState::Open, opened_at: act.cx.at, reopened: None };
+    let row = ForkRow {
+        fork,
+        base: base.version.clone(),
+        proposal,
+        opener: act.cx.actor,
+        rewrite: rewrite.is_some(),
+        state: ForkState::Open,
+        opened_at: act.cx.at,
+        reopened: None,
+        layout_base,
+    };
     batch = batch.and(act.put_fork(place, &row)?);
-    Ok((Forked { fork, base: row.base, proposal }, batch))
+    Ok((row, batch))
 }
 
-pub(super) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
-    let (place, kind) = act.entity(args.entity)?;
-    let base = act.text(DocumentId::head(args.entity), args.at.as_ref())?;
-    let (forked, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason, None)?;
-    done(&forked, batch, Some(receipts::FORKED))
+pub(super) fn fork(act: &Act, ForkCall { plain: args, layout }: ForkCall) -> Result<Answer, Refusal> {
+    let ForkArgs { entity, at, proposal, reason } = args;
+    let (place, kind) = act.entity(entity)?;
+    let base = act.text(DocumentId::head(entity), at.as_ref())?;
+    // Only a call that names the layout is answered its version: every other answer is as it always was.
+    let asked = layout.is_some();
+    let at = layout.and_then(|layout| layout.at);
+    let (row, batch) =
+        open_fork(act, (&place, &kind), (entity, &base, at), proposal, reason, None)?;
+    let plain = row.forked();
+    let layout = row.layout_base.filter(|_| asked).map(|base| ForkedLayout { base });
+    done(&ForkAnswer { plain, layout }, batch, Some(receipts::FORKED))
 }
 
 // CHOICE[DOCED-1]: a rewrite is not refused because a person is typing: it is a fork, and the head moves only by a
@@ -116,8 +183,11 @@ pub(super) fn rewrite(act: &Act, args: RewriteArgs) -> Result<Answer, Refusal> {
     let head = DocumentId::head(args.entity);
     let (place, kind) = act.entity(args.entity)?;
     let base = act.text(head, args.at.as_ref())?;
-    let (forked, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason, Some((&args.text, &args.sources)))?;
-    done(&forked, batch, Some(receipts::REWRITE_FORKED))
+    let whole: Option<(&str, &[RowKey])> = Some((&args.text, &args.sources));
+    let of = (args.entity, &base, None);
+    let (row, batch) =
+        open_fork(act, (&place, &kind), of, args.proposal, args.reason, whole)?;
+    done(&row.forked(), batch, Some(receipts::REWRITE_FORKED))
 }
 
 /// The word an accept ends in: the last head move it made, or `rejected` when every verdict was a reject.
@@ -170,8 +240,14 @@ pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_
 }
 
 pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
+    // The exact version of a fork this accept names, if it names one: else each fork as it stands.
+    let mut exact: Option<DocumentCut> = None;
     let (entity, pending, how, each): (_, Vec<ForkRow>, _, BTreeMap<_, _>) = match args {
         AcceptArgs::Fork { fork, how } => (fork.entity, vec![act.fork_row(fork)?], how, BTreeMap::new()),
+        AcceptArgs::ForkAt { fork, how, at } => {
+            exact = Some(at);
+            (fork.entity, vec![act.fork_row(fork)?], how, BTreeMap::new())
+        }
         AcceptArgs::Proposal { entity, proposal, how, each } => {
             // The forks of one proposal settle together: every open fork of it that this act is shown.
             let pending: Vec<ForkRow> = act.rows_of::<ForkRow>(&kinds::FORK, entity).into_iter().filter(|f| f.proposal == proposal && f.state == ForkState::Open).collect();
@@ -201,19 +277,28 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     let (place, kind) = act.entity(entity)?;
     let head_line = DocumentId::head(entity);
     let head = act.text(head_line, None)?;
+    // The head is what its text and its layout are, and so is a fork's base: a switch asks that BOTH stand as they did.
+    // A fork with no layout of its own (opened before layouts were forked) stands for the empty one there.
+    let head_layout = layout_of(act, &kind, head_line)?;
+    let laid_out = head_layout.is_some();
+    let cut = |text: &Version, layout: &Option<Version>| DocumentCut {
+        text: text.clone(),
+        layout: laid_out.then(|| layout.clone().unwrap_or_default()),
+    };
+    let head_now = cut(&head.version, &head_layout);
     let to_settle = pending.into_iter().map(|row| {
         let settlement = match each.get(&row.fork).copied().unwrap_or(Verdict::Accept(how)) {
             Verdict::Accept(AcceptHow::Merge) => Settlement::Merge,
             Verdict::Accept(AcceptHow::Switch) => Settlement::Switch,
             Verdict::Reject => Settlement::Reject,
         };
-        ForkToSettle { settlement, is_pending: row.state == ForkState::Open, base: HeadAt { document: head_line, version: row.base.clone() }, fork: row }
+        ForkToSettle { settlement, is_pending: row.state == ForkState::Open, base: HeadAt { document: head_line, version: cut(&row.base, &row.layout_base) }, fork: row }
     });
     // One batch for the whole accept, or none: the first fork that cannot settle refuses the act. The plan walks
     // the forks in order on the head as the accept moves it.
     let mut imports = Batch::new();
     let mut brought_in = 0;
-    let steps = plan_accept(&head_line, head.version.clone(), to_settle, |row: &ForkRow, _head_then: &Version| {
+    let steps = plan_accept(&head_line, head_now, to_settle, |row: &ForkRow, _head_then: &DocumentCut| {
         // A merge and a switch are the same move of the core's: the fork's version is brought into the head, and
         // no edit made on the head after the fork is lost. A switch was let through only on a head that is still
         // the fork's base, where bringing the fork in makes the head read as the fork does.
@@ -225,8 +310,18 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
             return Err(Refused(Refusal::new(words::ONE_FORK_IN_AN_ACCEPT, "this accept would bring more than one fork into the head, and the core cannot yet make a second import of one batch see the first (need DOCED-IMPORT-BATCH): accept the forks one by one with AcceptArgs::Fork, or name a reject for all but one")));
         }
         brought_in += 1;
-        let fork = act.text(row.fork, None)?;
-        let (after, wrote) = act.memory.import(act.view, &kind, &act.writer(), head_line, row.fork, &fork.version)?;
+        let fork = act.text(row.fork, exact.as_ref().map(|at| &at.text))?;
+        let layout = exact.as_ref().and_then(|at| at.layout.clone());
+        // Both bodies come in as one move of the core's; a layout named for an entity that has none is refused there.
+        let (writer, from) = (act.writer(), row.fork);
+        let (after, wrote) = if laid_out || layout.is_some() {
+            let at = DocumentCut { text: fork.version, layout };
+            act.memory.import_layout(act.view, &kind, &writer, head_line, from, &at)?
+        } else {
+            let at = &fork.version;
+            let (text, wrote) = act.memory.import(act.view, &kind, &writer, head_line, from, at)?;
+            (DocumentCut { text, layout: None }, wrote)
+        };
         imports = std::mem::take(&mut imports).and(wrote);
         Ok(after)
     })
@@ -247,7 +342,18 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
             Some((before, after)) => {
                 let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&entity.id().to_stored(), &row.fork.fork.map(|op| op.id().to_stored()).unwrap_or([0; 33]), &act.cx.act.to_stored()]);
                 let how = if change == HeadChange::SwitchedToFork { HeadMoveHow::Switch } else { HeadMoveHow::Merge };
-                let moved = HeadMoveRow { head_move, before, after: after.clone(), how, fork: row.fork, at: act.cx.at, undone: false };
+                let layout = before.layout.zip(after.layout.clone());
+                let layout = layout.map(|(before, after)| LayoutMoved { before, after });
+                let moved = HeadMoveRow {
+                    head_move,
+                    before: before.text,
+                    after: after.text.clone(),
+                    how,
+                    fork: row.fork,
+                    at: act.cx.at,
+                    undone: false,
+                    layout,
+                };
                 batch = batch.and(act.put_head_move(&place, entity, &moved)?);
                 head_after = Some(after);
                 Some(head_move)
@@ -257,7 +363,12 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
         forks.push(ForkSettled { fork: row.fork, state: row.state, head_move });
     }
     let ends_in = word_of(&forks);
-    done(&Settled { forks, head: head_after }, batch, Some(ends_in))
+    let (head, head_layout) = match head_after {
+        Some(DocumentCut { text, layout }) => (Some(text), layout),
+        None => (None, None),
+    };
+    let layout = exact.is_some().then_some(SettledLayout { head: head_layout });
+    done(&SettleAnswer { plain: Settled { forks, head }, layout }, batch, Some(ends_in))
 }
 
 // CHOICE[DOCED-6]: an accept can be undone once, while the accepted version is the head.
@@ -270,22 +381,75 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
     let head_line = DocumentId::head(args.entity);
     let (place, kind) = act.entity(args.entity)?;
     let head = act.text(head_line, None)?;
-    if head.version != moved.after {
+    let layout_moved = match &moved.layout {
+        Some(layout) => layout_of(act, &kind, head_line)?.as_ref() != Some(&layout.after),
+        None => false,
+    };
+    if head.version != moved.after || layout_moved {
         return Err(Refusal::new(words::BASE_MOVED, "the head moved since the accept: taking the accept back would take later edits with it"));
     }
     // The head reads again as it read before the accept: one operation of the core's, made on the accepted version,
     // that changes only the runs the accept changed. No operation is taken away: the accepted text stays readable
     // at its version. The words it puts back are a copy of older words: it is written from the rows THEY were
     // written from, so an erase of such a row reaches the copy too (no unsourced copy of historic text).
-    let before = act.text(head_line, Some(&moved.before))?;
-    let runs = changed_runs(&head.text, &before.text).ok_or_else(|| Refusal::new(words::UNDO_TOO_LARGE, "the accept changed more characters than one undo puts back: accept a fork that restores the old text, or edit it back"))?;
-    let restored: Vec<_> = runs.iter().flat_map(|run| before.places[run.text.0..run.text.1].iter().copied()).collect();
-    let sources = sources_of_words(act, args.entity, &restored)?;
-    let chars: Vec<char> = before.text.chars().collect();
-    let changes = runs.iter().map(|run| core_pack_api::document::TextChange { from: head.cursor(run.base.0), to: head.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect();
-    let (after, mut batch) = act.memory.edit(act.view, &kind, &act.writer(), head_line, &head.version, changes, act.source(), &sources)?;
+    let (after, mut batch) = match &moved.layout {
+        // An accept that moved the layout too is taken back as the one change it was: the core makes both bodies read as
+        // before, a block that was gone put in again under a new id, each restored word and block from the rows that
+        // first wrote it.
+        Some(LayoutMoved { before: layout_before, after: layout_after }) => {
+            let of = |text: &Version, layout: &Version| DocumentCut {
+                text: text.clone(),
+                layout: Some(layout.clone()),
+            };
+            let (was, is) = (of(&moved.before, layout_before), of(&moved.after, layout_after));
+            act.memory.take_back(act.view, &kind, &act.writer(), head_line, &was, &is, act.source())?
+        }
+        None => {
+            let before = act.text(head_line, Some(&moved.before))?;
+            let too_large = || {
+                Refusal::new(
+                    words::UNDO_TOO_LARGE,
+                    "the accept changed more characters than one undo puts back: accept a fork that restores the old text, or edit it back",
+                )
+            };
+            let runs = changed_runs(&head.text, &before.text).ok_or_else(too_large)?;
+            let of_run = |run: &ChangedRun| &before.places[run.text.0..run.text.1];
+            let restored: Vec<_> = runs.iter().flat_map(of_run).copied().collect();
+            let sources = sources_of_words(act, args.entity, &restored)?;
+            let chars: Vec<char> = before.text.chars().collect();
+            let put_back = |run: &ChangedRun| TextChange {
+                from: head.cursor(run.base.0),
+                to: head.cursor(run.base.1),
+                insert: chars[run.text.0..run.text.1].iter().collect(),
+            };
+            let changes = runs.iter().map(put_back).collect();
+            let (text, batch) = act.memory.edit(
+                act.view,
+                &kind,
+                &act.writer(),
+                head_line,
+                &head.version,
+                changes,
+                act.source(),
+                &sources,
+            )?;
+            (DocumentCut { text, layout: None }, batch)
+        }
+    };
     let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&args.entity.id().to_stored(), &moved.head_move.to_stored(), &act.cx.act.to_stored()]);
-    let undo = HeadMoveRow { head_move, before: moved.after.clone(), after: after.clone(), how: HeadMoveHow::Undo, fork: moved.fork, at: act.cx.at, undone: false };
+    let accepted = moved.layout.as_ref().map(|layout| layout.after.clone());
+    let layout = accepted.zip(after.layout).map(|(before, after)| LayoutMoved { before, after });
+    let after = after.text;
+    let undo = HeadMoveRow {
+        head_move,
+        before: moved.after.clone(),
+        after: after.clone(),
+        how: HeadMoveHow::Undo,
+        fork: moved.fork,
+        at: act.cx.at,
+        undone: false,
+        layout,
+    };
     batch = batch.and(act.put_head_move(&place, args.entity, &undo)?);
     moved.undone = true;
     batch = batch.and(act.put_head_move(&place, args.entity, &moved)?);

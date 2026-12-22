@@ -2,14 +2,21 @@
 //! rules are `anchored_edit`'s; the cursors, the versions and the one operation are the core's.
 
 use super::forks::open_fork;
+use super::layout;
 use super::{Act, OffsetsOfARead, done, over_bound};
 use crate::anchored_edit::{AnchorRefusal, CharIndex, DiffRun, EarlierEditsOfTheCall, EditPlacement, SealedQuote, WholeTextRoute, landed_spans, plan_anchored_edit, quote_hash, route_whole_text, whole_text_says_new};
-use crate::forms::{Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditArgs, Edited, ForkState, Placement, RunWritten, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten, WriteWholeArgs};
+use crate::forms::{
+    Anchor, AnchoredEdit, EDITS_IN_ONE_CALL, EditAnswer, EditArgs, EditCall, EditLayout, Edited, EditedLayout, ForkState, Placement, RunWritten, SOURCES_IN_ONE_CALL, Span, TEXT_BYTES, WholeWritten,
+    WriteWholeArgs,
+};
 use crate::{keys, receipts, verbs, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::document::{DocumentId, DocumentRead, TextChange};
-use core_pack_api::rows::store::Batch;
+use core_pack_api::layout::{DocumentCut, DocumentEdits};
+use core_pack_api::rows::store::{Batch, RowKey};
+/// What differs between two texts, as the core tells it: one rule for a whole text here and for the text of a block.
+pub(crate) use core_pack_api::rows::text_diff::{changed_runs, smallest_change};
 
 /// The word an anchor's refusal ends in. A span that no longer reads its quote, cursors that crossed, and a quote
 /// that was never at the anchor's version are all a detached anchor: the caller holds the original quote.
@@ -21,87 +28,6 @@ pub(super) fn refusal_of(why: AnchorRefusal) -> Refusal {
             Refusal::new(words::ANCHOR_DETACHED, "the anchor's span no longer reads its quote: read the document again; the original quote is in the anchor sent")
         }
     }
-}
-
-/// The smallest ONE change that turns `base` into `text`: the characters `start..end` of `base` (Unicode scalars)
-/// are replaced by the answer's text. Two passes, each over the shorter text at most; the core makes the change.
-pub(crate) fn smallest_change(base: &str, text: &str) -> (usize, usize, String) {
-    let (base, text): (Vec<char>, Vec<char>) = (base.chars().collect(), text.chars().collect());
-    let prefix = base.iter().zip(&text).take_while(|(a, b)| a == b).count();
-    let suffix = base[prefix..].iter().rev().zip(text[prefix..].iter().rev()).take_while(|(a, b)| a == b).count();
-    (prefix, base.len() - suffix, text[prefix..text.len() - suffix].iter().collect())
-}
-
-/// The most characters a whole text's diff takes out and puts in together; past it the diff is not finished and
-/// the whole text is kept as a rewrite fork, never a partly found diff (DOCED-I4). Its trace holds about the square
-/// of this many numbers.
-pub(crate) const DIFF_CHANGED_CHARACTERS: usize = 2048;
-
-/// One run a whole text changed: the characters `base.0..base.1` of the base are replaced by the characters
-/// `text.0..text.1` of the new text.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ChangedRun {
-    pub base: (usize, usize),
-    pub text: (usize, usize),
-}
-
-/// The runs that differ between `base` and `text` (Unicode scalars), each its own change, with every unchanged run
-/// between them left as it is (the shortest edit script, Myers 1986, after the common ends are cut). `None` when
-/// more than [`DIFF_CHANGED_CHARACTERS`] would change: the diff is not finished.
-pub(crate) fn changed_runs(base: &str, text: &str) -> Option<Vec<ChangedRun>> {
-    let (a, b): (Vec<char>, Vec<char>) = (base.chars().collect(), text.chars().collect());
-    let prefix = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let suffix = a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x, y)| x == y).count();
-    let (a, b) = (&a[prefix..a.len() - suffix], &b[prefix..b.len() - suffix]);
-    let (n, m) = (a.len() as isize, b.len() as isize);
-    let bound = (a.len() + b.len()).min(DIFF_CHANGED_CHARACTERS) as isize;
-    let off = bound + 1;
-    let mut v = vec![0isize; 2 * bound as usize + 3];
-    // `trace[d]`: the furthest x of each diagonal -d-1..=d+1 before round d.
-    let mut trace: Vec<Vec<isize>> = Vec::new();
-    let mut found = None;
-    'rounds: for d in 0..=bound {
-        trace.push(v[(off - d - 1) as usize..=(off + d + 1) as usize].to_vec());
-        for k in (-d..=d).step_by(2) {
-            let down = k == -d || (k != d && v[(off + k - 1) as usize] < v[(off + k + 1) as usize]);
-            let mut x = if down { v[(off + k + 1) as usize] } else { v[(off + k - 1) as usize] + 1 };
-            let mut y = x - k;
-            while x < n && y < m && a[x as usize] == b[y as usize] {
-                (x, y) = (x + 1, y + 1);
-            }
-            v[(off + k) as usize] = x;
-            if x >= n && y >= m {
-                found = Some(d);
-                break 'rounds;
-            }
-        }
-    }
-    found?;
-    // Back from the end: each round is one character taken out (a step right) or put in (a step down).
-    let (mut x, mut y, mut steps) = (n, m, Vec::new());
-    for d in (1..trace.len() as isize).rev() {
-        let at = |k: isize| trace[d as usize][(k + d + 1) as usize];
-        let k = x - y;
-        let prev_k = if k == -d || (k != d && at(k - 1) < at(k + 1)) { k + 1 } else { k - 1 };
-        let prev_x = at(prev_k);
-        let prev_y = prev_x - prev_k;
-        while x > prev_x && y > prev_y {
-            (x, y) = (x - 1, y - 1);
-        }
-        steps.push((prev_x as usize, prev_y as usize, x == prev_x));
-        (x, y) = (prev_x, prev_y);
-    }
-    // Each step taken out or put in joins the run it touches: a run is closed by an unchanged character.
-    let mut runs: Vec<ChangedRun> = Vec::new();
-    for (x, y, put_in) in steps.into_iter().rev() {
-        let (x, y) = (x + prefix, y + prefix);
-        let (base_end, text_end) = if put_in { (x, y + 1) } else { (x + 1, y) };
-        match runs.last_mut() {
-            Some(run) if run.base.1 == x && run.text.1 == y => (run.base.1, run.text.1) = (base_end, text_end),
-            _ => runs.push(ChangedRun { base: (x, base_end), text: (y, text_end) }),
-        }
-    }
-    Some(runs)
 }
 
 /// The changes that turn the text of `read` into `text`, as the core takes them: one for each run that differs,
@@ -150,22 +76,21 @@ fn open_line(act: &Act, document: DocumentId) -> Result<(), Refusal> {
     Ok(())
 }
 
-pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
-    if args.edits.len() > EDITS_IN_ONE_CALL {
-        return Err(over_bound("the number of edits in one call"));
-    }
-    if args.edits.iter().any(|e| e.text.len() > TEXT_BYTES) {
-        return Err(over_bound("the text of an edit"));
-    }
-    sources_fit(&args.sources)?;
-    let (_, kind) = act.entity(args.document.entity)?;
-    open_line(act, args.document)?;
+/// The anchored edits of one call, planned on the line's text as it stands: the changes the core is asked for, and
+/// what the answer says of each edit.
+struct Planned {
+    changes: Vec<TextChange>,
+    taken_out: Vec<String>,
+    said_new: Vec<bool>,
+    landed: Vec<Option<Span>>,
+}
+
+fn planned(act: &Act, args: &EditArgs, live: &DocumentRead) -> Result<Planned, Refusal> {
     let mut known_versions = std::collections::BTreeSet::new();
-    let live = act.text(args.document, None)?;
     // The read is walked once for the call, for the cursors its edits name: each edit's span and quote are then
     // look-ups, not walks of the text.
     let cursors = args.edits.iter().flat_map(|e| [&e.anchor.from, &e.anchor.to]);
-    let offsets = OffsetsOfARead::of(&live, cursors.clone());
+    let offsets = OffsetsOfARead::of(live, cursors.clone());
     let chars = CharIndex::at(&live.text, cursors.filter_map(|cursor| offsets.of_cursor(cursor)));
     let (mut changes, mut taken_out, mut plans) = (Vec::new(), Vec::new(), Vec::new());
     // The old verb applied the edits of a call one after another: a later edit whose anchor an earlier one had
@@ -208,14 +133,76 @@ pub(super) fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     // Where each text stands at the version after: the edits are made on the line as it stands, so that version
     // is this read and the one operation, and the inverse edit can be made from the answer alone.
     let landed = landed_spans(&plans).into_iter().map(|at| at.map(span).transpose()).collect::<Result<Vec<_>, _>>()?;
-    let (after, batch) = match changes.is_empty() {
-        // Nothing new was said: no operation, and the receipt ends in no word of this pack's.
-        true => return done(&Edited { document: args.document, before: live.version.clone(), after: live.version, taken_out, said_new, landed }, Batch::new(), None),
-        // Several edits of one call are ONE operation of the core's, however many: all land or none (FIX 9848).
-        // The operation names the rows its writer read for it (FIX 7790).
-        false => act.memory.edit(act.view, &kind, &act.writer(), args.document, &live.version, changes, act.source(), &args.sources)?,
+    Ok(Planned { changes, taken_out, said_new, landed })
+}
+
+pub(super) fn edit(act: &Act, EditCall { plain: args, layout }: EditCall) -> Result<Answer, Refusal> {
+    if args.edits.len() > EDITS_IN_ONE_CALL {
+        return Err(over_bound("the number of edits in one call"));
+    }
+    if args.edits.iter().any(|e| e.text.len() > TEXT_BYTES) {
+        return Err(over_bound("the text of an edit"));
+    }
+    sources_fit(&args.sources)?;
+    let (_, kind) = act.entity(args.document.entity)?;
+    open_line(act, args.document)?;
+    if let Some(EditLayout::TakeBack { before, after }) = &layout {
+        return layout::take_back(act, &kind, &args, before, after);
+    }
+    let live = act.text(args.document, None)?;
+    let Planned { changes, taken_out, said_new, landed } = planned(act, &args, &live)?;
+    let edited = |after| Edited {
+        document: args.document,
+        before: live.version.clone(),
+        after,
+        taken_out,
+        said_new,
+        landed,
     };
-    done(&Edited { document: args.document, before: live.version, after, taken_out, said_new, landed }, batch, Some(receipts::EDITED))
+    if let Some(EditLayout::Changes { at, text_at, changes: asked }) = layout {
+        // One save of both bodies: the changes of the text and of the layout are one move of the core's, or none is made.
+        let at = (at.as_ref(), text_at.as_ref());
+        let plan = layout::planned(act, &kind, args.document, at, &asked, args.sources)?;
+        let cut = DocumentCut { text: live.version.clone(), layout: Some(plan.at.clone()) };
+        let edits = DocumentEdits { text: changes, layout: plan.changes };
+        if edits.is_empty() {
+            let made = vec![None; asked.len()];
+            let layout = Some(EditedLayout { before: plan.at.clone(), after: plan.at, made });
+            return done(&EditAnswer { plain: edited(cut.text), layout }, Batch::new(), None);
+        }
+        let (written, batch) = act.memory.edit_cut(
+            act.view,
+            &kind,
+            &act.writer(),
+            args.document,
+            &cut,
+            edits,
+            act.source(),
+            &plan.sources,
+        )?;
+        let made = plan.places.into_iter().map(|at| at.and_then(|at| written.made[at])).collect();
+        let after = written.after.layout.unwrap_or_default();
+        let layout = Some(EditedLayout { before: plan.at, after, made });
+        let answer = EditAnswer { plain: edited(written.after.text), layout };
+        return done(&answer, batch, Some(receipts::EDITED));
+    }
+    // Nothing new was said: no operation, and the receipt ends in no word of this pack's.
+    if changes.is_empty() {
+        return done(&edited(live.version.clone()), Batch::new(), None);
+    }
+    // Several edits of one call are ONE operation of the core's, however many: all land or none (FIX 9848).
+    // The operation names the rows its writer read for it (FIX 7790).
+    let (after, batch) = act.memory.edit(
+        act.view,
+        &kind,
+        &act.writer(),
+        args.document,
+        &live.version,
+        changes,
+        act.source(),
+        &args.sources,
+    )?;
+    done(&edited(after), batch, Some(receipts::EDITED))
 }
 
 pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Refusal> {
@@ -230,8 +217,11 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     let rewrite_fork = || -> Result<Answer, Refusal> {
         // The whole text joins the caller's proposal as a rewrite fork (old lines 271 to 276). The head is not
         // written: the answer names the verb that takes the fork back.
-        let (fork, batch) = open_fork(act, (&place, &kind), args.entity, &base, args.proposal, args.reason.clone(), Some((&args.text, &args.sources)))?;
-        done(&WholeWritten::RewriteFork { fork, taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
+        let whole: Option<(&str, &[RowKey])> = Some((&args.text, &args.sources));
+        let (of, reason) = ((args.entity, &base, None), args.reason.clone());
+        let (row, batch) =
+            open_fork(act, (&place, &kind), of, args.proposal, reason, whole)?;
+        done(&WholeWritten::RewriteFork { fork: row.forked(), taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
     };
     // The old order (old line 243): a wait of 0 keeps the whole text as a rewrite fork at once, before the text is
     // compared with its base (a text equal to its base opens the fork and writes nothing on it, FIX 1227).

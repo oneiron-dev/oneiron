@@ -3,7 +3,7 @@
 //! not shown the entity is given no text, no fork's row, no proposal's reason and no version tree.
 
 use super::edit::{refusal_of, sealed};
-use super::{Act, encode};
+use super::{Act, encode, layout};
 use crate::anchor_resolution::{AnchorResolution, check_quote_at_version, resolve_anchor};
 use crate::anchored_edit::{AnchorRefusal, quote_hash, quote_of_span};
 use crate::forms::{Anchor, AnchorArgs, AnchorSeen, DocumentSeen, ForkRow, HeadMoveRow, ProposalRow, ProposalSeen, ReadArgs, TextSeen};
@@ -45,6 +45,12 @@ pub(super) fn read(act: &Act, args: ReadArgs) -> Result<Answer, Refusal> {
             let proposals = act.rows_of::<ProposalRow>(&kinds::PROPOSAL, entity).into_iter().map(|p| ProposalSeen { proposal: p.proposal, opener: p.opener, reason: p.reason }).collect();
             let head_moves = act.rows_of::<HeadMoveRow>(&kinds::HEAD_MOVE, entity).into_iter().map(|m| m.seen()).collect();
             answer(&DocumentSeen::Tree { head, forks, proposals, head_moves })
+        }
+        ReadArgs::Layout { document, at, text_at } => {
+            let document = document.document();
+            let (_, kind) = act.entity(document.entity)?;
+            let row = act.line_is_read(document)?;
+            answer(&DocumentSeen::Layout(layout::seen(act, &kind, row, document, (at.as_ref(), text_at.as_ref()))?))
         }
     }
 }

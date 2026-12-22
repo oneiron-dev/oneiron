@@ -135,22 +135,21 @@ pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>
 }
 
 /// What the word index is told of an entity: its label, its fields and its document, with an
-/// edit not yet stored spliced in.
-pub(crate) fn entity_text(view: &dyn View, entity: EntityId, body: &EntityBody, pending: Option<&DocumentEdit>) -> String {
+/// edit not yet stored spliced in, and of a `laid_out` document the text of every block of its head.
+pub(crate) fn entity_text(view: &dyn View, entity: EntityId, body: &EntityBody, pending: Option<&DocumentEdit>, laid_out: bool) -> String {
     let mut doc = crate::moves::document_text(view, entity);
     if let Some(e) = pending {
         doc = splice(&doc, e.offset, e.remove, &e.insert);
     }
-    entity_words(body, doc)
+    let blocks = laid_out.then(|| crate::layout_ops::head_words(view, entity)).unwrap_or_default();
+    entity_words(body, std::iter::once(doc).chain(blocks))
 }
 
-/// The words of an entity's index entry: its label, its fields, its document.
-pub(crate) fn entity_words(body: &EntityBody, doc: String) -> String {
+/// The words of an entity's index entry: its label, its fields, the texts of its document (its own, then its blocks').
+pub(crate) fn entity_words(body: &EntityBody, texts: impl IntoIterator<Item = String>) -> String {
     let mut parts = vec![body.label.clone()];
     parts.extend(body.fields.values().cloned());
-    if !doc.is_empty() {
-        parts.push(doc);
-    }
+    parts.extend(texts.into_iter().filter(|text| !text.is_empty()));
     parts.join(" ")
 }
 
@@ -215,10 +214,14 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
         let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
         doc.level = b.level;
-        doc.edited = crate::moves::document_edited(view, id).map(|(at, _)| at);
+        // One scan says when the document was last written and whether it holds a layout, whose blocks have words too.
+        let rows = crate::moves::document_rows(view, id);
+        doc.edited = rows.iter().map(|(_, row)| row.stamp.when).max();
+        let of_layout = |row: &RowKey| crate::layout_ops::layout_op_of_key(row).is_some();
+        let laid_out = rows.iter().any(|(row, _)| of_layout(row));
         doc.facets = crate::index::facets_of(&b);
         crate::index::file_held_by_writer(&mut doc, &row.kind, crate::holders::is_held(view, key), &row.stamp.who);
-        doc.text = Some(entity_text(view, id, &b, None));
+        doc.text = Some(entity_text(view, id, &b, None, laid_out));
         doc.sources = entity_sources(view, id, b.level, &lineage, None);
     } else if *t == TABLE_EDGE {
         let b = row.body::<EdgeBody>()?;

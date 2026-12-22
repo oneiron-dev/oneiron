@@ -11,6 +11,7 @@
 //! - [`replica`]: what is known of this copy of the vault (owner: Replica).
 //! - [`scope`]: the place and the moment a row carries (owner: Scope).
 //! - [`store`]: row key, stamp, row, draft, `Batch`, `View`, the steps of a change, the declaration of a kind (owner: Store).
+//! - [`text_diff`]: what differs between two texts, as runs of characters: pure functions (owner: Memory).
 //! - [`time`]: a measured length of time, or why there is none (owner: the Gate's measurement row).
 //!
 //! A pack reaches these through `core-pack-api`. No engine, no writer, no key bytes are named here, and nothing
@@ -26,5 +27,6 @@ pub mod replica;
 pub mod readers;
 pub mod scope;
 pub mod store;
+pub mod text_diff;
 pub mod time;
 pub mod words;

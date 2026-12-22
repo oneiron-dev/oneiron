@@ -271,6 +271,19 @@ pub struct Folded {
     pub skipped: Vec<OpId>,
 }
 
+impl Folded {
+    /// This fold as a read of the version `at` gives it.
+    pub(crate) fn into_read(self, at: Version) -> DocumentRead {
+        DocumentRead {
+            text: self.text,
+            version: at,
+            places: self.places,
+            skipped: self.skipped,
+            waiting: Vec::new(),
+        }
+    }
+}
+
 /// The causal depth of each operation: one more than the deepest of its causes. `None` for a ring or a cause that
 /// is not among `ops`.
 pub(crate) fn depths<T: Caused>(ops: &BTreeMap<OpId, T>) -> Option<BTreeMap<OpId, u64>> {
@@ -471,14 +484,7 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
 /// entity reads at its key (an erased path is missing, never an empty text).
 pub fn read_at(view: &dyn View, document: DocumentId, at: Option<&Version>) -> Option<DocumentRead> {
     entity_of(view, document)?;
-    let loaded = Loaded::of(view, document.entity);
-    let (version, waiting) = match at {
-        Some(at) => (at.clone(), Vec::new()),
-        None => line_now_waiting(view, &loaded.ops, document)?,
-    };
-    let set = closure(&loaded.ops, &version)?;
-    let folded = loaded.fold(&loaded.ops, &set, Some(&BTreeSet::new()))?;
-    Some(DocumentRead { text: folded.text, version, places: folded.places, skipped: folded.skipped, waiting })
+    Loaded::of(view, document.entity).read(view, document, at)
 }
 
 /// Row m3-notes-reads-flat-in-old-vault (q111): the version the head of `entity`'s document stands at, as [`read_at`]
@@ -561,13 +567,13 @@ pub fn read_written(view: &dyn View, batch: &core_rows::store::Batch, entity: En
 }
 
 /// A view with the rows a batch puts written over it, each stamped alike (the fold reads no stamp).
-struct Written<'a> {
+pub(crate) struct Written<'a> {
     view: &'a dyn View,
     puts: BTreeMap<RowKey, Row>,
 }
 
 impl<'a> Written<'a> {
-    fn over(view: &'a dyn View, batch: &core_rows::store::Batch, entity: EntityId) -> Written<'a> {
+    pub(crate) fn over(view: &'a dyn View, batch: &core_rows::store::Batch, entity: EntityId) -> Written<'a> {
         let stamp = core_rows::store::Stamp { who: entity.0, when: Moment::default(), basis: entity.0, machine: entity.0 };
         let puts = batch.wants.iter().filter_map(|want| match want {
             core_rows::store::Want::Put(draft) => Some(draft.clone().stamped(&stamp)),
@@ -653,6 +659,72 @@ impl Loaded {
     /// The number of places of the old door's base: its live characters and the hidden ones an operation names.
     pub fn base_places(&self) -> usize {
         self.base.len()
+    }
+
+    /// The text of `document` at `at` (`None`: its line as it stands), as [`read_at`] gives it.
+    fn read(
+        &self,
+        view: &dyn View,
+        document: DocumentId,
+        at: Option<&Version>,
+    ) -> Option<DocumentRead> {
+        let (version, waiting) = match at {
+            Some(at) => (at.clone(), Vec::new()),
+            None => line_now_waiting(view, &self.ops, document)?,
+        };
+        let set = closure(&self.ops, &version)?;
+        let folded = self.fold(&self.ops, &set, Some(&BTreeSet::new()))?;
+        Some(DocumentRead {
+            waiting,
+            ..folded.into_read(version)
+        })
+    }
+
+    /// [`Loaded::read`], and nothing where `at` is no version of `document`'s own line: what a pin of both bodies of a
+    /// line reads its text by, so that no version of another line is read as this one's.
+    pub(crate) fn read_on_line(
+        &self,
+        view: &dyn View,
+        document: DocumentId,
+        at: Option<&Version>,
+    ) -> Option<DocumentRead> {
+        if let Some(at) = at {
+            let line = closure(&self.ops, &self.line_now(view, document)?)?;
+            if !at.heads.iter().all(|head| line.contains(head)) {
+                return None;
+            }
+        }
+        self.read(view, document, at)
+    }
+
+    /// The text at `at` once `made` is written beside the operations the view gives.
+    pub(crate) fn read_written(
+        &self,
+        made: &[(OpId, OpRow)],
+        at: &Version,
+    ) -> Option<DocumentRead> {
+        let ops = self.with(made);
+        let folded = self.fold(&ops, &closure(&ops, at)?, Some(&BTreeSet::new()))?;
+        Some(folded.into_read(at.clone()))
+    }
+
+    /// Every operation whose causes are all here, with the line it was written on.
+    pub(crate) fn lines_of_complete(&self) -> BTreeMap<OpId, DocumentId> {
+        let whole = complete(&self.ops).into_iter();
+        whole.map(|id| (id, line_of(id, &self.ops[&id]))).collect()
+    }
+
+    /// The text that the operations `heads` and everything they were made on make by themselves, with the frontier
+    /// they stand at: a block's, whose line starts empty, on no edit of the old door. `named`: the operations a
+    /// write's cursors name, kept in the fold (see [`fold_places`]). `None` where one of them is not here.
+    pub(crate) fn folded_alone(
+        &self,
+        heads: &Version,
+        named: &BTreeSet<OpId>,
+    ) -> Option<(Version, Folded)> {
+        let set = closure(&self.ops, heads)?;
+        let folded = fold_places(&[], &self.ops, &set, Some(named))?;
+        Some((frontier(&self.ops, &set), folded))
     }
 
     fn with(&self, made: &[(OpId, OpRow)]) -> BTreeMap<OpId, DocumentOp> {
@@ -807,6 +879,22 @@ pub fn fork_op(document: DocumentId, at: &Version, cx: &WriteContext) -> (Docume
     let row = OpRow { op, writer: cx.writer, source: Source::UserStated, at: cx.at };
     let id = op_id(&row);
     (DocumentId { entity: document.entity, fork: Some(id) }, id, row)
+}
+
+/// The stored rows the operations `ops` of `entity`'s document stand in, whatever line they are of: an operation's
+/// under its own key, an edit of the old door under that edit's. What a copy of their words names as its sources.
+pub(crate) fn rows_of_ops(
+    view: &dyn View,
+    entity: EntityId,
+    ops: &BTreeSet<OpId>,
+) -> BTreeSet<RowKey> {
+    let keys = edit_keys(view, entity).into_iter();
+    let edits: BTreeMap<OpId, Vec<u8>> = keys.map(|key| (link_id(&key), key)).collect();
+    let row_of = |op: &OpId| match edits.get(op) {
+        Some(edit) => RowKey::new(TABLE_DOCUMENT, edit.clone()),
+        None => op_key(entity, *op),
+    };
+    ops.iter().map(row_of).collect()
 }
 
 /// The entity of a document, read as the view gives it.

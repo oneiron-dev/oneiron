@@ -11,6 +11,7 @@
 //! names both. Nothing here reads or writes a row: the calls are [`crate::memory::MemoryCalls`]'s.
 
 use crate::memory::EntityId;
+use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 
 core_base::typed_id!(
@@ -33,6 +34,35 @@ impl DocumentId {
     /// The head of an entity's text document.
     pub fn head(entity: EntityId) -> DocumentId {
         DocumentId { entity, fork: None }
+    }
+}
+
+/// Which document a caller means (row document-fork-keeps-the-tree): a line it holds the id of, or the head of an
+/// entity a pack put under an origin of its own choosing (a preset page), named by that entity's kind and origin, so
+/// that a client of the pack holds no id of it. Naming a document gives nobody a read of it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DocumentSelector {
+    /// The line itself: a head, or a fork by the operation that opened it.
+    Line(DocumentId),
+    /// The head of the entity the pack that owns `kind` put under `origin` ([`crate::memory::entity_id`]).
+    Preset { kind: Name, origin: Vec<u8> },
+}
+
+impl DocumentSelector {
+    /// The line named. It reads no row: an entity never put answers an id nothing stands under.
+    pub fn document(&self) -> DocumentId {
+        match self {
+            DocumentSelector::Line(document) => *document,
+            DocumentSelector::Preset { kind, origin } => {
+                DocumentId::head(crate::memory::entity_id(kind, origin))
+            }
+        }
+    }
+}
+
+impl From<DocumentId> for DocumentSelector {
+    fn from(document: DocumentId) -> DocumentSelector {
+        DocumentSelector::Line(document)
     }
 }
 
@@ -166,7 +196,7 @@ pub struct DocumentOp {
 
 /// A change a body asks for at a version it read: the characters between two cursors are replaced by
 /// `insert` (an insert alone: `from == to`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TextChange {
     pub from: TextCursor,
     pub to: TextCursor,

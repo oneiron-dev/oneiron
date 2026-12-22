@@ -33,6 +33,7 @@ use crate::life::PresenceState;
 use crate::marks::presence;
 use crate::moves::claim_row;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
+use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
 use crate::read::{Filter, Found, Seen};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
@@ -504,6 +505,50 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         }
         crate::layout_ops::edit_layout(view, kind, cx, document, at, changes, source, written_from)
     }
+    /// The version alone is given where the layout would be: to a reader given the document whole. A kind without a
+    /// layout is answered from its declaration, and no row is read.
+    fn layout_now(&self, view: &dyn View, kind: &KindDecl, document: DocumentId) -> Result<Option<Version>, core_base::register::Refusal> {
+        if kind.document_layout.is_none() {
+            return Ok(None);
+        }
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::layout_now(view, kind, document)
+    }
+    /// Both lines are read by this door's reader first, as `import` is made.
+    fn import_layout(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, into: DocumentId, from: DocumentId, at: &DocumentCut) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, from, Some(&at.text)).ok_or_else(crate::text_ops::missing)?;
+        self.read_at(view, into, None).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::import_cut(view, kind, cx, into, from, at)
+    }
+    /// Made only where this door's reader is given the cut whole and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_cut(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &DocumentCut, edits: DocumentEdits, source: crate::Source, written_from: &[RowKey]) -> Result<(DocumentId, CutWritten, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(&at.text)).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::layout_ops::fork_cut(view, kind, cx, document, at, edits, source, written_from)
+    }
+    /// Made only where this door's reader is given the document whole, and every source named.
+    #[allow(clippy::too_many_arguments)]
+    fn edit_cut(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &DocumentCut, edits: DocumentEdits, source: crate::Source, written_from: &[RowKey]) -> Result<(CutWritten, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        if !written_from.iter().all(|key| self.shows(view, key)) {
+            return Err(crate::body_moves::not_shown());
+        }
+        crate::layout_ops::edit_cut(view, kind, cx, document, at, edits, source, written_from)
+    }
+    /// Made only where this door's reader is given the document whole: what comes back is written from its own rows.
+    #[allow(clippy::too_many_arguments)]
+    fn take_back(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, before: &DocumentCut, after: &DocumentCut, source: crate::Source) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, None).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::take_back(view, kind, cx, document, before, after, source)
+    }
+    /// Made only where this door's reader is given the cut whole.
+    fn freeze_cut(&self, view: &dyn View, kind: &KindDecl, cx: &crate::WriteContext, document: DocumentId, at: &DocumentCut) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {
+        self.read_at(view, document, Some(&at.text)).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::freeze(view, kind, cx, document, at)
+    }
     fn restore(&self, _view: &dyn View, _cx: &crate::WriteContext, key: &RowKey) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
         let (side, _) = self.archived_of_own_kind(key).ok_or_else(|| core_base::register::Refusal::new(crate::words::NOT_SHOWN, "no archived row of this pack's kind that this reader is shown stands at this key"))?;
         crate::moves::restore(side.0, key)
@@ -593,6 +638,46 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     /// Refused, as `MemoryCalls::edit` is through this door.
     fn import(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: DocumentId, _: &Version) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    /// The layout as the trusted view gives the document, as [`Self::read_at`].
+    fn read_layout(&self, view: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, core_base::register::Refusal> {
+        read_entity_seen(view, document.entity).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::read_layout(view, kind, document, at, text_at)
+    }
+    /// As [`Self::read_layout`]; a kind without a layout is answered from its declaration.
+    fn layout_now(&self, view: &dyn View, kind: &KindDecl, document: DocumentId) -> Result<Option<Version>, core_base::register::Refusal> {
+        if kind.document_layout.is_none() {
+            return Ok(None);
+        }
+        read_entity_seen(view, document.entity).ok_or_else(crate::text_ops::missing)?;
+        crate::layout_ops::layout_now(view, kind, document)
+    }
+    /// Refused, as `MemoryCalls::edit` is through this door; so is every write of a layout below.
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_and_edit(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version, _: Vec<TextChange>, _: crate::Source, _: &[RowKey]) -> Result<(DocumentId, Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn edit_layout(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &Version, _: Vec<core_rows::layout::LayoutChange>, _: crate::Source, _: &[RowKey]) -> Result<(Version, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    fn import_layout(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: DocumentId, _: &DocumentCut) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn fork_at_cut(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &DocumentCut, _: DocumentEdits, _: crate::Source, _: &[RowKey]) -> Result<(DocumentId, CutWritten, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn edit_cut(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &DocumentCut, _: DocumentEdits, _: crate::Source, _: &[RowKey]) -> Result<(CutWritten, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn take_back(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &DocumentCut, _: &DocumentCut, _: crate::Source) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {
+        Err(no_write_on_a_document())
+    }
+    fn freeze_cut(&self, _: &dyn View, _: &KindDecl, _: &crate::WriteContext, _: DocumentId, _: &DocumentCut) -> Result<(DocumentCut, core_rows::store::Batch), core_base::register::Refusal> {
         Err(no_write_on_a_document())
     }
     fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
