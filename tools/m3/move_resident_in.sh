@@ -6,9 +6,13 @@
 # The vault is the standing vault named by M2_VAULT (tools/m2/attach.sh trial_vault; ja-ocr-trial when unset). With the
 # Owner's key at A's door it makes, as tools/m2/attach.sh does: the resident's person (an agent, a member at its own place
 # and no further), its OWN place, its ONE room there and its key folder lead-<resident> beside the vault on A and on B;
-# the Owner registers there the kind `memory` (held: writer_only). Then, with the RESIDENT'S OWN KEY at the seats' side of
-# A's door, it carries the folder's memory in as the resident's own notes, each held to it (level writer_only: only the
-# resident and the Owner read it; its source Imported), titled "carried <path in the folder>" and its text the file's whole:
+# the Owner registers there the kinds `memory` and `document`, open to whoever reads the place (level vault, as attach's
+# plan, decision and result are). THE MOVE SETS NO LEVEL OF ITS OWN (row move-carries-in-at-the-kinds-own-level; checked by
+# tools/m3/move_resident_open_level_check.sh): each note takes the level its kind has in the vault (the Setting
+# notes.kind.level). So a kind that stands there already is left as it stands, and a journal, of the shipped kind diary,
+# stays the resident's and the Owner's alone. Then, with the RESIDENT'S OWN KEY at the seats' side of A's door, it carries
+# the folder's memory in as the resident's own notes (source Imported), titled "carried <path in the folder>" and its text
+# the file's whole:
 #   HANDOVER.md (or handover.md)       one note of kind plan: the first line of every hook start's recall;
 #   STATE.md                           the plan when there is no HANDOVER.md, else a note of kind observation;
 #   PROGRESS.md                        one note of kind observation;
@@ -52,7 +56,7 @@
 # grok or sol; claude-code when none is named), into <folder>/.oneiron/kit.txt (mode 600; the keys' paths, never a key) and
 # prints the resident's start line: the hooks' variables and hook line 1. It starts no resident, switches none, reads no
 # other folder. The start passes the harness and ONEIRON_MODEL (unknown if absent); the move picks no model.
-# Every remaining work text in the admitted roots becomes a held document. Non-inputs are reported by name and cause.
+# Every remaining work text in the admitted roots becomes a note of kind document. Non-inputs are reported by name and cause.
 # Run again: the same person, place and room. The note writer decides which carried sources changed.
 # THE OLD SEAT STAYS WHOLE, THE ONE COMMAND AND THE WAY BACK (row m3-resident-move-command-and-way-back; the Orchestrator's
 # ruling of 8 Dec 16:54: the real move happens only while the old seat stays whole as the way back, its folder and its
@@ -88,7 +92,7 @@ M3_RES_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=definition_move.sh
 . "$M3_RES_HERE/definition_move.sh"
 
-M3_MEMORY_KIND='{"kind":"memory","name":"Memory","extraction":"allowed","level":"writer_only","retention":"durable","archive_after_days":null}'
+M3_MEMORY_KIND='{"kind":"memory","name":"Memory","extraction":"allowed","level":"vault","retention":"durable","archive_after_days":null}'
 # THE STATE, THE PROGRESS AND THE MEMORY WHEREVER THEY LIE (row m3-resident-move-takes-state-and-memory; q108's lacks 4 to
 # 6): STATE.md is taken as the company's move takes it, the plan when there is no HANDOVER.md (with both, HANDOVER.md is
 # the plan and STATE.md a note of kind observation the seat finds); PROGRESS.md a note of kind observation; and memory
@@ -99,7 +103,7 @@ declare -p MEMORY_DIRS > /dev/null 2>&1 || MEMORY_DIRS=()
 declare -p WORKING_DIRS > /dev/null 2>&1 || WORKING_DIRS=()
 RES_KIT=$M3_RES_HERE/../../kits/resident
 . "$RES_KIT/notes.sh" || return 1 2>/dev/null || exit 1
-M3_DOCUMENT_KIND='{"kind":"document","name":"Document","extraction":"disabled","level":"writer_only","retention":"durable","archive_after_days":null}'
+M3_DOCUMENT_KIND='{"kind":"document","name":"Document","extraction":"disabled","level":"vault","retention":"durable","archive_after_days":null}'
 
 # Read both kinds of folder with the same anchored line, in standing-page order.
 page_folders() {
@@ -188,7 +192,7 @@ for f in top:
     parts.append(f"# {f}: standing words, carried in at the move\n\n{t}" + ("" if t.endswith("\n") else "\n"))
 open(text, "w", encoding="utf-8").write("\n".join(parts))
 open(args, "w", encoding="utf-8").write(json.dumps({"kind": "plan", "title": f"charter: {', '.join(top)}, carried in at the move", "tags": ["charter"], "about": [],
-    "overrides": {"extraction": None, "level": "writer_only", "retention": None, "archive_after_days": None},
+    "overrides": {"extraction": None, "level": None, "retention": None, "archive_after_days": None},
     "source": "Imported", "written_from": [], "origin": None}, ensure_ascii=False) if top else "")
 PY
   [ -s "$T/charter.args" ] || { CHARTER_SAID="no standing words in the folder"; return 0; }
@@ -309,8 +313,23 @@ one_command_said() {
   ONE_COMMAND+="M2_VAULT=<the standing vault> bash tools/m3/move_resident_in.sh $seat$flags --into <the new seat's folder, outside the old one> <the resident's name> <the old seat's folder>"$'\n'
   ONE_COMMAND+="the way back, the old seat whole:"$'\n'
   ONE_COMMAND+="- what stays where: the old seat's folder$([ -n "$mems" ] && echo " and its memory folder $mems are only read, never written: they stay as they were" || echo " is only read, never written: it stays as it was"); the new seat works in a folder of its own, a copy of the admitted work, its kit in .oneiron/kit.txt there"$'\n'
-  ONE_COMMAND+="- in the vault nothing is closed or deleted: the resident's person, its own place and room and what was carried in stay, a record held to it"$'\n'
+  ONE_COMMAND+="- in the vault nothing is closed or deleted: the resident's person, its own place and room and what was carried in stay, each note at its kind's level"$'\n'
   ONE_COMMAND+="- the one act back: M2_VAULT=<the standing vault> bash tools/m3/move_resident_back.sh <the resident's name> --out <a new folder, outside the old seat> writes out what the new seat wrote in the vault (its notes, its turns, its open tasks) and prints the old seat's start line; start the old seat in its own folder by it and start the new seat no more"
+}
+
+# kind_at <kind> <its form>: the kind registered at the resident's place. One that stands there already with other defaults
+# (an earlier move's, or the Owner's own) is left as it stands: its level is the vault's to say. KINDS_SAID: each such kind
+KINDS_SAID=""
+kind_at() {
+  local level
+  if ask "notes.kind.register of the kind $1 at the resident's place on A" "$T/kind.$1" oa call notes.kind.register --place "$COMPANY" "$2"; then
+    [ "$(jget "$T/kind.$1" answer)" = done ] && return 0
+    WHY="notes.kind.register of the kind $1 at the resident's place did not answer done: $(first "$T/kind.$1")"; return 1
+  fi
+  grep -q 'notes.refused_by_rule' "$T/kind.$1.err" && oa call notes.kind.list --place "$COMPANY" null > "$T/kinds" 2> "$T/kinds.err" \
+    && level=$(unwrap < "$T/kinds" | python3 -I -c 'import json, sys; print(next(k["level"] for k in json.load(sys.stdin) if k["kind"] == sys.argv[1]))' "$1" 2> /dev/null) \
+    && [ -n "$level" ] || return 1
+  WHY=""; KINDS_SAID="${KINDS_SAID}the kind $1 stands at the resident's place already, at level $level: left as it stands (the Owner's Setting notes.kind.level changes it)"$'\n'
 }
 
 # move_resident_in <resident> <folder> [<REF>]: attach (made once; a second run reads the record; with REF, by that
@@ -320,7 +339,7 @@ one_command_said() {
 START=""; CARRIED=""; BEFORE=0
 move_resident_in() {
   local name=$1 folder=$2 ref=${3:-} kind rel title n
-  CARRIED=""; BEFORE=0
+  CARRIED=""; BEFORE=0; KINDS_SAID=""
   [ -d "$folder" ] || { WHY="no folder $folder"; return 1; }
   folder=$(cd "$folder" && pwd)
   # Memory and working folders only from the resident's page, and a new seat's folder outside the old seat: refused before anything
@@ -337,9 +356,7 @@ move_resident_in() {
     # the page's memory folders said again: the harness is known now, and Claude Code's own is proposed to its seat alone
     MEMORY_SAID=""; folders_from_page "$folder" memory "${MEMORY_DIRS[@]}" || return 1
   else attach "$name" && attached "$name" || return 1; fi
-  ask "register document" "$T/kind.document" oa call notes.kind.register --place "$COMPANY" "$M3_DOCUMENT_KIND" && [ "$(jget "$T/kind.document" answer)" = done ] || { WHY="could not register document"; return 1; }
-  ask "notes.kind.register of the kind memory at the resident's place on A" "$T/kind.memory" oa call notes.kind.register --place "$COMPANY" "$M3_MEMORY_KIND" || return 1
-  [ "$(jget "$T/kind.memory" answer)" = done ] || { WHY="notes.kind.register of the kind memory at the resident's place did not answer done: $(first "$T/kind.memory")"; return 1; }
+  kind_at document "$M3_DOCUMENT_KIND" && kind_at memory "$M3_MEMORY_KIND" || return 1
   # Resident notes, with their current identities and pins.
   lead_a call notes.list --place "$COMPANY" "$M2_NOTES" > "$T/res.listed" 2> "$T/res.listed.err" \
     && unwrap < "$T/res.listed" | python3 -I -c 'import json, sys; [print(n["title"]) for n in json.load(sys.stdin) if n["writer"] == sys.argv[1]]' "$LEAD" > "$T/res.titles" \
@@ -360,7 +377,7 @@ PY
     python3 -I -c '
 import json,sys
 print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
-  "overrides":{"extraction":None,"level":"writer_only","retention":None,"archive_after_days":None},
+  "overrides":{"extraction":None,"level":None,"retention":None,"archive_after_days":None},
   "source":"Imported","written_from":[],"origin":None}))' "$kind" "$title" > "$T/carry.args" || return 1
     carry_one "$src" "$title" "$T/carry.args" || return 1
     if [ "$ACTION" = before ]; then BEFORE=$((BEFORE + 1)); continue; fi
@@ -388,7 +405,7 @@ print(json.dumps({"kind":sys.argv[1],"title":sys.argv[2],"tags":[],"about":[],
   echo "carried before: $BEFORE"
   echo "the charter: $CHARTER_SAID"
   echo "the room: $WORDS_SAID"
-  printf '%s' "$MEMORY_SAID"
+  printf '%s' "$MEMORY_SAID$KINDS_SAID"
   echo "left out over 1 MiB: $OVER"
   [ -z "$NEW_SEAT_SAID" ] || echo "$NEW_SEAT_SAID"
   if [ -n "$ref" ] && [ "$HARNESS" = loop ]; then definition_handoff "the resident's" "$NEW_SEAT"

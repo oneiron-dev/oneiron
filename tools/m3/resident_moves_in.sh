@@ -13,9 +13,10 @@
 #              diary), each written by its own key; the fixture's files are as they were;
 #   2 recall   its first hook start, by the start line the command printed, recalls for its person the handover (the
 #              plan's text) and the five memory notes; its turn is kept by hook end;
-#   3 held     the Owner reads the seven whole (memory.read_document_at: the notes pack lists a writer_only note to
-#              its writer alone); keeper reads none of them (its hook start asked with their own words, notes.find,
-#              notes.list and memory.read_document_at by id, at its place and at newcomer's) and newcomer none of keeper's;
+#   3 held     the Owner reads the seven whole (memory.read_document_at); keeper, with no role at newcomer's place, reads
+#              none of them (its hook start asked with their own words, notes.find, notes.list and
+#              memory.read_document_at by id, at its place and at newcomer's) and newcomer none of keeper's (what a member
+#              at the place is given of them: tools/m3/move_resident_open_level_check.sh);
 #   4 standing keeper's record, its notes (as it reads them) and its room's turns read the same as before newcomer came;
 #   5 same     a new session with the kit in newcomer's folder speaks as the SAME person and recalls the same notes;
 #   6 again    the command run again for newcomer and keeper adds nothing: the same records, kits, places, rooms, keys
@@ -269,4 +270,4 @@ fi
 snapshot keeper "$T/keeper.end"
 cmp -s "$T/keeper.before" "$T/keeper.end" || red "8 refusal: standing keeper changed after refusal checks"
 echo "8 refusal: green ((c) when A's lead key cannot sign for B's people.enrol_key, attach ended red with a named error, wrote no lead-refuser.made and left B's key unbound (people.key_not_bound); a leftover key folder on B alone triggered the half-made refusal without creating KA or .made; keeper unchanged)"
-echo "resident move-in: green: newcomer moved in by one command as the person $P (place $(echo "$PLACE_N" | cut -c1-40), room ${ROOM_N:0:12}), 7 notes carried and held; its first hook start recalled them; neither resident read the other's held notes; keeper unchanged; a new session the same person; the second run adding nothing; (a) distinct keys on A and B both speaking as the resident; (c) enrolment refusal without lead-<name>.made and half-made refusal on B alone"
+echo "resident move-in: green: newcomer moved in by one command as the person $P (place $(echo "$PLACE_N" | cut -c1-40), room ${ROOM_N:0:12}), 7 notes carried; its first hook start recalled them; neither resident, with no role at the other's place, read the other's notes; keeper unchanged; a new session the same person; the second run adding nothing; (a) distinct keys on A and B both speaking as the resident; (c) enrolment refusal without lead-<name>.made and half-made refusal on B alone"
