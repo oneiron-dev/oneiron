@@ -76,7 +76,8 @@
 # needed, and neither a --harness, its default nor the caller's ONEIRON_MODEL stands in for them; what depends on the
 # harness (Claude Code's proposed memory folder, the kit's form) is chosen once attach has returned. The kit, written where
 # the seat works, and the start line name that one pair, and the one command names --definition with its REF in the
-# place of --harness; a seat of the vault's own loop gets its native handoff where the start line stands.
+# place of --harness; a seat of the vault's own loop gets its native handoff where the start line stands. A caller that
+# sources this file has its own HARNESS and ONEIRON_MODEL back after the move, as they stood.
 # The last line but those is "resident move-in green: <resident>: person <p>, place <pl>, room <r>, <n> notes carried
 # now, <k> carried before"; a refusal's last line is "resident move-in red: <the first answer not expected>". Exit 0, 1, 2.
 # Sourced (tools/m3/resident_moves_in.sh), it defines move_resident_in and does nothing else.
@@ -330,6 +331,7 @@ move_resident_in() {
   into_seat "$folder" || return 1
   python3 -I "$RES_KIT/inventory.py" "$folder" "$T" "${MEMORY_DIRS[@]}" --working "${WORKING_DIRS[@]}" 2> "$T/inventory.err" || { WHY="cannot inventory the authorized roots: $(first "$T/inventory.err")"; return 1; }
   if [ -n "$ref" ]; then
+    local HARNESS="" ONEIRON_MODEL=""   # the definition's, for this move alone: the caller's own stand again when it returns
     local VAULT_HOST=""   # the resident's kit and start line are the vault's own machine's: its move has no ssh form
     definition_attach "$name" "$ref" || return 1
     # the page's memory folders said again: the harness is known now, and Claude Code's own is proposed to its seat alone

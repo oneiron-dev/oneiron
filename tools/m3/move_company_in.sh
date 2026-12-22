@@ -21,7 +21,9 @@
 # needed, and neither a --harness nor the caller's ONEIRON_MODEL stands in for them; what depends on the harness (whether
 # a kit is written, its form) is chosen once attach has returned. The kit and the start line name that one pair, with
 # --vault-host too; a seat of the vault's own loop gets its native handoff where the start line stands. One line more gives
-# the same move again with its REF. Without REF every line is as before, byte for byte.
+# the same move again with its REF. A --vault-host is held to the harness attach returned: any but codex, grok, sol and the
+# vault's own loop is refused before anything is carried in. A caller that sources this file has its own HARNESS and
+# ONEIRON_MODEL back after the move, as they stood. Without REF every line is as before, byte for byte.
 # THE HANDOVER (row m3-move-in-rehearsed-on-a-company-copy): when the folder holds the lead's handover, HANDOVER.md, else
 # STATE.md (what the company's loop carries from one turn to the next), the move writes it with the lead's own key as the
 # lead's first note at its place, of the kind plan (so hook start shows it as the newest plan), titled "handover: <file>,
@@ -69,7 +71,15 @@ M3_MOVE_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 START=""
 move_company_in() {
   local name=$1 folder=$2 ref=${3:-} pair=""
-  if [ -n "$ref" ]; then definition_attach "$name" "$ref" || return 1; pair=" $(definition_pair)"
+  if [ -n "$ref" ]; then
+    local HARNESS="" ONEIRON_MODEL=""   # the definition's, for this move alone: the caller's own stand again when it returns
+    definition_attach "$name" "$ref" || return 1
+    # the ssh form is the wrapper harnesses' alone, as for a --harness; the loop's native handoff takes no ssh and stays
+    [ -z "${VAULT_HOST:-}" ] || case "$HARNESS" in
+      codex|grok|sol|loop) ;;
+      *) WHY="--vault-host only supports codex, grok, or sol (not $HARNESS), and the definition given for $name is saved for $HARNESS: nothing was carried in and no kit was written"; return 1 ;;
+    esac
+    pair=" $(definition_pair)"
   else attach "$name" && attached "$name" || return 1; fi
   carry_in "$name" "$folder" && carry_handover "$name" "$folder" || return 1
   START=""

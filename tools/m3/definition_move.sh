@@ -6,7 +6,9 @@
 # REF is one JSON argument, {"place":PLACE,"definition":ID,"version":N}: the place object of the saved version, the
 # definition's whole id at the door and the saved version's number (not a pack's stamp). The moves read nothing in it:
 # attach NAME REF alone reads, admits or refuses it, and returns the seat's HARNESS and the exported ONEIRON_MODEL beside
-# LEAD, COMPANY, ROOM, KA and KB.
+# LEAD, COMPANY, ROOM, KA and KB. Those two are that one move's: each move command makes them local to itself before it
+# calls definition_attach, so that a shell that sourced it has its own two back as they stood (the value, set or unset,
+# exported or not), whether the move went on or was refused.
 
 # definition_attach <name> <REF>: attach by the definition, REF handed on as it came, then the record read as for any
 # move. The caller's HARNESS and ONEIRON_MODEL (a --harness, the command's default, the model a seat's own kit exported)
