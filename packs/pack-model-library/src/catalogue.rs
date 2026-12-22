@@ -3,7 +3,8 @@
 
 use crate::forms::{Build, Entry, Hub, List, PlanRevision, Put, PutResult, Read};
 use crate::{
-    BUDGET, DIGEST, HEAD, INVALID_PLAN, OWNER_REQUIRED, PUT, REVISION, STALE_REVISION, UNREADABLE,
+    BUDGET, DIGEST, HEAD, INVALID_PLAN, OWNER_REQUIRED, PUT, READ, REVISION, STALE_REVISION,
+    UNREADABLE, job,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 
 pub struct Library(pub(crate) Declaration);
 
-fn unreadable() -> Refusal {
+pub(crate) fn unreadable() -> Refusal {
     Refusal::new(UNREADABLE, "unreadable library form or revision")
 }
 
@@ -30,14 +31,14 @@ fn invalid(reason: &str) -> Refusal {
     Refusal::new(INVALID_PLAN, reason)
 }
 
-fn args<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
+pub(crate) fn args<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Refusal> {
     match postcard::take_from_bytes(bytes) {
         Ok((value, [])) => Ok(value),
         _ => Err(unreadable()),
     }
 }
 
-fn encode(value: &impl Serialize) -> Vec<u8> {
+pub(crate) fn encode(value: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain library data")
 }
 
@@ -64,6 +65,9 @@ impl CompiledBody for Library {
         if name == &PUT {
             let owner = cx.actor_is_owner(&core.owners()?) && !core.called_by_a_body();
             return put(args(&frame.args)?, cx, view, owner);
+        }
+        if name != &READ {
+            return job::call(name, &frame.args, cx, view, core);
         }
         let list = scoped_read(args(&frame.args)?, cx, view)?;
         Ok(Answer {
@@ -119,10 +123,11 @@ fn revision(digest: Id, place: Place, view: &dyn View) -> Result<Option<Revision
     Ok(Some(saved))
 }
 
-fn budget(cx: &ActContext) -> Result<Option<u64>, Refusal> {
-    match cx.settings.get(&BUDGET) {
+/// The Owner's cap under `key`. A key he did not set is no cap.
+pub(crate) fn cap(cx: &ActContext, key: &Name) -> Result<Option<u64>, Refusal> {
+    match cx.settings.get(key) {
         None | Some(Value::Absent) => Ok(None),
-        Some(Value::Int(bytes)) => u64::try_from(*bytes).map(Some).map_err(|_| unreadable()),
+        Some(Value::Int(most)) => u64::try_from(*most).map(Some).map_err(|_| unreadable()),
         _ => Err(unreadable()),
     }
 }
@@ -143,7 +148,7 @@ fn put(plan: Put, cx: &ActContext, view: &dyn View, owner: bool) -> Result<Answe
     if !owner {
         check_lead(previous.as_ref().map(|r| &r.plan), &plan, &totals)?;
     }
-    if budget(cx)?.is_some_and(|cap| totals.proposed > cap) {
+    if cap(cx, &BUDGET)?.is_some_and(|cap| totals.proposed > cap) {
         return Err(invalid("proposals exceed library.budget_bytes"));
     }
     let saved = Revision {
@@ -172,7 +177,7 @@ fn put(plan: Put, cx: &ActContext, view: &dyn View, owner: bool) -> Result<Answe
 /// Exact place, even for an explicit digest. History follows the same cut as the head;
 /// the budget is always the current act's Setting, not an old plan's assertion.
 pub fn scoped_read(req: Read, cx: &ActContext, view: &dyn View) -> Result<List, Refusal> {
-    let budget_bytes = budget(cx)?;
+    let budget_bytes = cap(cx, &BUDGET)?;
     let mut list = List {
         plan: None,
         budget_bytes,
@@ -405,7 +410,7 @@ fn build(b: &Build, allow_empty_weights_meta: bool) -> Result<(), Refusal> {
 
 /// Literal, relative components only. In particular there is no expansion of globs,
 /// escapes, drive prefixes, parent directories or shell variables.
-fn literal(value: &str, extra: &str) -> Result<(), Refusal> {
+pub(crate) fn literal(value: &str, extra: &str) -> Result<(), Refusal> {
     prose(value)?;
     if value.trim() != value || value.len() > MODEL_NAME_BYTES {
         return Err(invalid("expected a bounded literal name or relative path"));

@@ -1,4 +1,5 @@
-//! The two verbs' wire forms. There are no fields for credentials, copies or access grants.
+//! The plan verbs' wire forms; the job verbs' are in `job`. There are no fields for credentials,
+//! copies or access grants.
 
 use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
@@ -98,4 +99,5 @@ pub fn forms(w: &mut impl FormWalker) {
     w.form::<PutResult>(SAVED);
     w.form::<Read>(QUERY);
     w.form::<List>(LIST);
+    crate::job::forms(w);
 }

@@ -43,6 +43,7 @@ host-job-unit = { path = "../job-unit" }
 libc = "0.2"
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }
+pack-model-library = { path = "../../packs/pack-model-library" }
 pack-model-routing = { path = "../../packs/pack-model-routing" }
 postcard = { workspace = true }
 ring = "0.17"
@@ -61,7 +62,9 @@ zstd = { version = "0.13", default-features = false }
 [dev-dependencies]
 core-checkin = { workspace = true }
 core-grant = { workspace = true }
+pack-notes = { path = "../../packs/pack-notes" }
 pack-program = { path = "../../packs/pack-program" }
+pack-tasks = { path = "../../packs/pack-tasks" }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

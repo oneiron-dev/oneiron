@@ -10,6 +10,8 @@ use core_pack_api::{ActContext, BodyForm, CompiledBody, FormNames, SettingsInFor
 use proofs_host::{Vault, refused};
 use std::collections::BTreeMap;
 
+mod jobs;
+
 fn place() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.world"), &[b"models"]))
 }
@@ -82,12 +84,12 @@ fn declaration_and_body_agree() {
     let mut names = FormNames::default();
     forms(&mut names);
     let d = declaration();
-    assert_eq!(names.against(&d), Ok(4));
+    assert_eq!(names.against(&d), Ok(10));
     assert_eq!(d.pin(), body().pin());
     assert_eq!(d.body, BodyForm::Compiled);
     assert!(d.jobs.is_empty());
     assert!(d.work.is_empty());
-    assert_eq!(d.kinds.len(), 2);
+    assert_eq!(d.kinds.len(), 3);
     assert!(d.kinds.iter().all(|k| k.shape == Shape::Table));
     assert_eq!(d.effects.len(), 1);
     assert!(!d.effects[0].guarded);
@@ -104,7 +106,7 @@ fn declaration_and_body_agree() {
     assert!(read_verb.ports.is_empty());
     assert_eq!((&read_verb.input, &read_verb.output), (&QUERY, &LIST));
 
-    assert_eq!(d.keys.len(), 1);
+    assert_eq!(d.keys.len(), 6);
     let key = &d.keys[0];
     assert_eq!(key.name, BUDGET);
     assert_eq!(key.default, Value::Absent);
@@ -115,7 +117,17 @@ fn declaration_and_body_agree() {
     assert!(!key.set_by.is_normal());
     assert_eq!(
         d.words.error_words,
-        vec![INVALID_PLAN, OWNER_REQUIRED, STALE_REVISION, UNREADABLE]
+        vec![
+            INVALID_PLAN,
+            OWNER_REQUIRED,
+            STALE_REVISION,
+            UNREADABLE,
+            JOB_INVALID,
+            JOB_OVER_LIMIT,
+            JOB_CONFLICT,
+            JOB_HELD,
+            JOB_UNKNOWN,
+        ]
     );
 }
 
