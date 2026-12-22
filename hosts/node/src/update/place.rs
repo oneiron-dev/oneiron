@@ -4,9 +4,11 @@
 //! replaced is kept beside `bin` until it has answered.
 
 use super::{COMMAND, ReleaseSource, WAITING_DIR, WAITING_VERSION, first_run, swap::Swap};
+use crate::door::inherited::Run;
 use core_base::fingerprint::FileHasher;
-use std::fs::File;
+use std::fs::{File, Metadata, TryLockError};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -67,8 +69,12 @@ pub(super) fn install(engine: &Path, source: impl Read) -> io::Result<Placed> {
 /// `--now` installs the waiting release itself, not a newer automatic offer. Keeps the waiting
 /// files in place for retry until the staged command has replaced the old one for good (one
 /// that is rolled back still waits), and verifies `expected_hash` when present against the
-/// exact bytes staged.
-pub(super) fn install_waiting(engine: &Path, expected_hash: Option<&str>) -> io::Result<Placed> {
+/// exact bytes staged. `held` gives the serving engine to swap it with, or none.
+pub(super) fn install_waiting(
+    engine: &Path,
+    expected_hash: Option<&str>,
+    held: impl FnOnce() -> io::Result<Option<Swap>>,
+) -> io::Result<Placed> {
     let dir = engine.join(WAITING_DIR);
     let waiting = dir.join(COMMAND);
     inspect_dir(engine)?;
@@ -81,39 +87,141 @@ pub(super) fn install_waiting(engine: &Path, expected_hash: Option<&str>) -> io:
     // Probe with our own temporary file: a read-only waiting folder must block installation.
     inspect_dir(&dir)?;
     drop(create_exclusive(&waiting, 0o600)?);
-    let swap = Swap::held()?;
+    let mut swap = held()?;
     if swap.is_some() && !replaces {
         return Err(io::Error::other(
             "cannot swap without an installed command to restore",
         ));
     }
-    let placed = commit(engine, staged, &command, replaces, swap)?;
+    let placed = commit(engine, staged, &command, replaces, swap.as_mut())?;
     if matches!(placed, Placed::Installed) {
         clear_waiting(&dir)?;
     }
     Ok(placed)
 }
 
-/// Keeps `source` waiting in `$HOME/.oneiron/update-waiting` (user-only) as a user-only copy,
+/// Swaps the waiting release with the engine that `swap` found serving as `run`, by the rule of
+/// [`install_waiting`], if nothing is in flight there. `None` when something is: then nothing was
+/// changed. The waiting file gets its second name beside the installed command before the engine
+/// is told to stop, so that nothing is copied while no engine serves.
+pub(super) fn install_if_idle(
+    engine: &Path,
+    swap: &mut Swap,
+    run: Run,
+) -> io::Result<Option<Placed>> {
+    let dir = engine.join(WAITING_DIR);
+    let (command, waiting) = (engine.join(BIN_DIR).join(COMMAND), dir.join(COMMAND));
+    let (staged, ()) = exclusive(&command, |path| std::fs::hard_link(&waiting, path))?;
+    if !swap.stop_if_idle(run)? {
+        return Ok(None);
+    }
+    let placed = commit(engine, staged, &command, true, Some(swap))?;
+    if matches!(placed, Placed::Installed) {
+        clear_waiting(&dir)?;
+    }
+    Ok(Some(placed))
+}
+
+/// Whether a command is installed in the engine home. A symlink at `bin` or at the command is
+/// refused.
+pub(super) fn has_command(engine: &Path) -> io::Result<bool> {
+    let bin = engine.join(BIN_DIR);
+    let what = "cannot inspect installed command";
+    Ok(inspect_dir(&bin)? && inspect_regular_or_absent(&bin.join(COMMAND), what)?)
+}
+
+/// Whether the installed command holds the bytes that hash to `hash`.
+pub(super) fn is_installed(engine: &Path, hash: &str) -> io::Result<bool> {
+    let command = engine.join(BIN_DIR).join(COMMAND);
+    Ok(hash_file(&command, "cannot inspect installed command")? == hash)
+}
+
+/// A release that this process left in the waiting slot ([`stage_waiting`]), or found and took over
+/// there ([`keep_waiting`]). Its command is open, and locked for as long as this is kept.
+pub(super) struct Waiting {
+    command: PathBuf,
+    _locked: File,
+    written: Metadata,
+    pub(super) hash: String,
+}
+
+impl Waiting {
+    /// Whether the slot still holds the very file that was written, with nothing written to it
+    /// since: not once `--now` installed it or another offer took its place.
+    pub(super) fn still_waits(&self) -> io::Result<bool> {
+        let of = |meta: &Metadata| {
+            let written = (meta.mtime(), meta.mtime_nsec());
+            (meta.dev(), meta.ino(), meta.len(), written)
+        };
+        match std::fs::symlink_metadata(&self.command) {
+            Ok(found) => Ok(of(&found) == of(&self.written)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(at(&self.command, "cannot inspect waiting update", error)),
+        }
+    }
+}
+
+/// Whether a process keeps the command that waits in `dir` ([`Waiting`]): an offer waits with it.
+pub(super) fn is_kept(dir: &Path) -> io::Result<bool> {
+    let command = dir.join(COMMAND);
+    let what = "cannot inspect waiting update";
+    match open_executable(&command)?.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(TryLockError::WouldBlock) => Ok(true),
+        Err(TryLockError::Error(error)) => Err(at(&command, what, error)),
+    }
+}
+
+/// Takes over the release that waits in `dir`, with which no offer waits: from now on this process
+/// keeps it. It gets the mode of an installed command, which [`install_if_idle`] makes it.
+pub(super) fn keep_waiting(dir: &Path) -> io::Result<Waiting> {
+    const WHAT: &str = "cannot keep waiting update";
+    let command = dir.join(COMMAND);
+    let locked = open_executable(&command)?;
+    let written = locked
+        .lock()
+        .and_then(|()| set_permission_bits(&locked, 0o755))
+        .and_then(|()| locked.metadata())
+        .map_err(|error| at(&command, WHAT, error))?;
+    let hash = hash_file(&command, WHAT)?;
+    Ok(Waiting {
+        command,
+        _locked: locked,
+        written,
+        hash,
+    })
+}
+
+/// Keeps `source` waiting in `$HOME/.oneiron/update-waiting` (user-only) as a copy with `mode`,
 /// paired with the metadata produced from its exact byte hash. Both files are staged exclusively
 /// and validated before any existing waiting file is touched, so any staging or target error
-/// keeps the previously waiting release intact.
+/// keeps the previously waiting release intact. The copy is locked before it can be seen there.
 pub(super) fn stage_waiting(
     engine: &Path,
     source: impl Read,
+    mode: u32,
     build_metadata: impl FnOnce(&str) -> String,
-) -> io::Result<()> {
+) -> io::Result<Waiting> {
     let dir = engine.join(WAITING_DIR);
     make_dirs(engine, &dir)?;
     let (command, label) = (dir.join(COMMAND), dir.join(WAITING_VERSION));
     inspect_regular_or_absent(&command, "cannot inspect waiting update")?;
     inspect_regular_or_absent(&label, "cannot inspect waiting update version")?;
-    let (staged_command, hash) = stage_hashed(&command, 0o700, source)?;
+    let (staged_command, hash) = stage_hashed(&command, mode, source)?;
     let metadata_text = build_metadata(&hash);
     let (staged_label, _) = stage_hashed(&label, 0o600, metadata_text.as_bytes())?;
+    let locked = open_executable(&staged_command.path)?;
+    let written = locked.lock().and_then(|()| locked.metadata());
+    let written = written.map_err(|error| at(&staged_command.path, "cannot stage", error))?;
     remove_present(&command)?;
     staged_label.rename_to(&label)?;
-    staged_command.rename_to(&command)
+    staged_command.rename_to(&command)?;
+    Ok(Waiting {
+        command,
+        _locked: locked,
+        written,
+        hash,
+    })
 }
 
 /// Hashes a regular file at `path` with BLAKE3 without executing it; `what` begins the error.
@@ -282,15 +390,26 @@ fn commit(
     staged: Staged,
     command: &Path,
     replaces: bool,
-    mut swap: Option<Swap>,
+    mut swap: Option<&mut Swap>,
 ) -> io::Result<Placed> {
     if !replaces {
         staged.rename_to(command)?;
         return Ok(Placed::Installed);
     }
-    let previous = Previous::keep(command, engine.join(PREVIOUS))?;
-    staged.rename_to(command)?;
-    match first_run::ask(command, swap.as_mut()) {
+    let kept = Previous::keep(command, engine.join(PREVIOUS));
+    let previous = match kept.and_then(|kept| staged.rename_to(command).map(|()| kept)) {
+        Ok(previous) => previous,
+        Err(error) => {
+            // The old command never left its place: an engine that stopped already serves again.
+            if let Some(swap) = swap {
+                swap.start(command).map_err(|down| {
+                    io::Error::other(format!("{error}; the engine could not serve again: {down}"))
+                })?;
+            }
+            return Err(error);
+        }
+    };
+    match first_run::ask(command, swap.as_deref_mut()) {
         Ok(answered) => previous.retire(answered).map(|()| Placed::Installed),
         Err(why) => {
             match previous.restore() {
@@ -403,14 +522,19 @@ fn stage_hashed(dest: &Path, mode: u32, mut source: impl Read) -> io::Result<(St
 }
 
 fn create_exclusive(dest: &Path, mode: u32) -> io::Result<(Staged, File)> {
+    exclusive(dest, |path| open_new(path, mode))
+}
+
+/// What `make` makes at a name beside `dest` that nothing had: `make` fails on one that exists.
+fn exclusive<T>(dest: &Path, make: impl Fn(&Path) -> io::Result<T>) -> io::Result<(Staged, T)> {
     let name = dest.file_name().unwrap_or_default().to_string_lossy();
     let pid = std::process::id();
     for _ in 0..STAGE_ATTEMPTS {
         let seq = STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
         let nonce = random_nonce()?;
         let path = dest.with_file_name(format!(".{name}.staged-{pid}-{seq}-{nonce:016x}"));
-        match open_new(&path, mode) {
-            Ok(file) => return Ok((Staged::new(path), file)),
+        match make(&path) {
+            Ok(made) => return Ok((Staged::new(path), made)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(at(&path, "cannot stage", error)),
         }

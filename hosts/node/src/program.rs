@@ -60,7 +60,8 @@
 //! - `<program> host update --offer <program file> --record <release record>`: offers that file as an update when it
 //!   hashes to what the record names, and installs it or keeps it waiting as the update mode says. The record is
 //!   JSON: `version`, `changes` (may be left out), and `executable_hash` (BLAKE3) or `sha256`. A file that does not
-//!   match changes nothing.
+//!   match changes nothing. In mode `automatic`, on the listeners of an engine that serves, the offer goes on until no
+//!   call is in hand and no run is in flight there, and then swaps the engine with no `--now`; `--status` says so.
 //! - `<program> key new <folder> [--person <id>]`: makes a caller's own key in a sealed keystore in that folder and
 //!   prints its public half; with `--person`, the arguments of `people.enrol_key` that bind it to that person in
 //!   the vault behind the door (`args_raw`, for `call people.enrol_key --args-raw`).

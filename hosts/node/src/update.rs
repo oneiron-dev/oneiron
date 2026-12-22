@@ -4,13 +4,22 @@
 //! - [`place`]: safe exclusive staging, retire-before-install placement, waiting-slot writes, and
 //!   the replaced command, kept until the new one has answered and put back when it does not.
 //! - [`first_run`]: the one bounded run that a release which replaces a command must answer.
-//! - [`swap`]: draining the old program and starting its successor on host-held listeners.
+//! - [`swap`]: draining the old program, at once for a press and once it is idle for an automatic
+//!   offer, and starting its successor on host-held listeners.
 //! - [`notice`]: rendering and reporting already-completed outcomes and paired metadata.
 //!
 //! `<program> host update` sets, pins, unpins and reports that mode, `--offer` offers a program
 //! file that its release record names, and `--now` installs a waiting release. A pin holds the
 //! installed version until `--unpin`. Then the mode from before the pin is back, and a release that
 //! waited through the pin goes by that mode.
+//!
+//! In `automatic` mode an offer made on the listeners of a serving engine never cuts a call in
+//! hand or a run in flight short: the release waits in the slot, `--status` says that it waits for
+//! idle, and the offer swaps it in by itself, with no `--now`, once both are over ([`when_idle`]).
+//! That offer returns when it is done, so it lasts as long as they do; ended before, it leaves the
+//! serving engine alone and the release waiting for `--now`. An `--unpin` that brings `automatic`
+//! back does the same on such listeners with a release that waited through the pin.
+//!
 //! [`offer_verified`] preserves the legacy idle byte-only contract, and
 //! [`offer_release`] pairs release identity, executable bytes, and supplied change metadata
 //! atomically end-to-end.
@@ -22,10 +31,13 @@ mod policy;
 mod record;
 mod swap;
 
+use crate::door::SILENT_AFTER;
 use serde_json::{Map, Value, json};
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{Duration, Instant};
 
 /// The folder of the update that waits for `--now`, in the engine home.
 const WAITING_DIR: &str = "update-waiting";
@@ -33,6 +45,10 @@ const WAITING_DIR: &str = "update-waiting";
 const COMMAND: &str = "oneiron";
 /// Beside the waiting command: `{"version": ..., "changes": [...], "executable_hash": ...}`.
 const WAITING_VERSION: &str = "version.json";
+/// How long an automatic offer pauses before it looks again at an engine that is not idle: twice
+/// as long after each look, up to the longest.
+const FIRST_PAUSE: Duration = Duration::from_millis(50);
+const LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 /// Where a verified release's executable bytes are read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,7 +119,8 @@ pub enum OfferOutcome {
         notice: String,
     },
     /// Kept waiting in `$HOME/.oneiron/update-waiting` for `host update --now`; the installed
-    /// command was not changed.
+    /// command was not changed. Also when the mode became `on-press` while an automatic offer
+    /// waited for an idle engine.
     Waiting {
         version: String,
         changes: Vec<String>,
@@ -199,14 +216,20 @@ fn status(as_json: bool) -> ExitCode {
         Ok(found) => found,
         Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
-    let waiting = match read_waiting(&engine.join(WAITING_DIR)) {
+    let dir = engine.join(WAITING_DIR);
+    let waiting = match read_waiting(&dir) {
         Ok(waiting) => waiting,
         Err(error) => return notice::report(notice::Outcome::Failed(&error.to_string())),
     };
+    // Said only while an offer really waits: one that ended keeps nothing.
+    let for_idle = mode == policy::Mode::Automatic
+        && waiting.is_some()
+        && place::is_kept(&dir).unwrap_or(false);
     notice::report(notice::Outcome::Status {
         path: &path,
         mode: &mode,
         waiting: waiting.as_ref(),
+        for_idle,
         as_json,
     })
 }
@@ -256,10 +279,13 @@ fn offer(program: &str, record_file: &str) -> ExitCode {
 /// `$HOME/.oneiron/bin/oneiron` (a whole copy staged in that folder and renamed over the
 /// command), and no update is left waiting. Where it replaces a command, it is run once in its
 /// place: when that run fails or hangs, the command it replaced is put back and the error says
-/// so. `on-press`: a user-only copy waits in `$HOME/.oneiron/update-waiting`, in place of any
-/// update that waited before, until `host update --now` installs it by the same rule; it is not
-/// run before. A pin, a damaged mode file and one that cannot be read refuse it and change
-/// nothing. The mode file is never written, and `executable` is only read.
+/// so. Where this process was handed the listeners of an engine that serves, this returns only
+/// once that engine was idle and the release serves in its place; until then it waits in
+/// `$HOME/.oneiron/update-waiting`, where one that is rolled back stays. `on-press`: a user-only
+/// copy waits in `$HOME/.oneiron/update-waiting`, in place of any update that waited before, until
+/// `host update --now` installs it by the same rule; it is not run before. A pin, a damaged mode
+/// file and one that cannot be read refuse it and change nothing. The mode file is never written,
+/// and `executable` is only read.
 pub fn offer_verified(version: &str, executable: &Path) -> io::Result<()> {
     let source = ReleaseSource::Path(executable.to_path_buf());
     offer_inner(version, &source, &[], false).map(|_| ())
@@ -290,9 +316,16 @@ fn offer_inner(
     let reader = place::open_source(source)?;
     match selection {
         policy::Selection::Automatic => {
-            let placed = place::install(&engine, reader)?;
             let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
-            stayed(&meta, placed)?;
+            match engine_to_swap(&engine)? {
+                Some(swap) => {
+                    let waiting = leave_waiting(&engine, reader, &meta)?;
+                    if when_idle(&engine, swap, waiting, &meta)? == policy::Selection::OnPress {
+                        return Ok(deferred(meta));
+                    }
+                }
+                None => stayed(&meta, place::install(&engine, reader)?)?,
+            }
             let notice = notice::render(notice::Outcome::InstalledRelease(&meta)).text;
             Ok(OfferOutcome::Installed {
                 version: meta.version,
@@ -301,17 +334,104 @@ fn offer_inner(
             })
         }
         policy::Selection::OnPress => {
-            place::stage_waiting(&engine, reader, |hash| {
+            place::stage_waiting(&engine, reader, 0o700, |hash| {
                 waiting_metadata_json(version, changes, hash)
             })?;
             let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
-            let notice = notice::render(notice::Outcome::DeferredRelease(&meta)).text;
-            Ok(OfferOutcome::Waiting {
-                version: meta.version,
-                changes: meta.changes,
-                notice,
-            })
+            Ok(deferred(meta))
         }
+    }
+}
+
+fn deferred(meta: WaitingMetadata) -> OfferOutcome {
+    let notice = notice::render(notice::Outcome::DeferredRelease(&meta)).text;
+    OfferOutcome::Waiting {
+        version: meta.version,
+        changes: meta.changes,
+        notice,
+    }
+}
+
+/// The engine that serves on listeners this process was handed, when the installed command is
+/// there to be replaced and an engine is open behind them. Else the installation is idle.
+fn engine_to_swap(engine: &Path) -> io::Result<Option<swap::Swap>> {
+    let Some(swap) = swap::Swap::held()? else {
+        return Ok(None);
+    };
+    Ok((place::has_command(engine)? && !swap.is_down()?).then_some(swap))
+}
+
+/// Leaves the release that `reader` gives in the waiting slot, for [`when_idle`].
+fn leave_waiting(
+    engine: &Path,
+    reader: impl Read,
+    meta: &WaitingMetadata,
+) -> io::Result<place::Waiting> {
+    let _installation = locked(engine)?;
+    place::stage_waiting(engine, reader, 0o755, |hash| {
+        waiting_metadata_json(&meta.version, &meta.changes, hash)
+    })
+}
+
+/// Waits with the release that is `waiting` in the slot until the engine that serves is idle, then
+/// swaps it in with no press. Nothing is forced, however long a run lasts. Gives the mode it ended
+/// under: automatic once the release is installed, on-press when that was chosen meanwhile and it
+/// waits for `--now`. A pin that was set meanwhile refuses it, and so does an engine that is there
+/// but not to be spoken with; the release waits on in both cases, and `--unpin` hands it on
+/// ([`hand_on_waiting`]). The installation is locked only while a look at the engine may change it,
+/// so that `--now` never waits for a run.
+fn when_idle(
+    engine: &Path,
+    mut swap: swap::Swap,
+    waiting: place::Waiting,
+    meta: &WaitingMetadata,
+) -> io::Result<policy::Selection> {
+    let on_hold = |error: io::Error| {
+        let version = &meta.version;
+        io::Error::new(
+            error.kind(),
+            format!("update {version} still waits: {error}"),
+        )
+    };
+    let mut pause = FIRST_PAUSE;
+    let mut unheard: Option<Instant> = None;
+    loop {
+        // Asked before the lock: the answer comes behind the call in hand, if there is one.
+        let run = swap.serving();
+        let installation = locked(engine)?;
+        if !waiting.still_waits()? {
+            // `--now` installed it, or another offer came.
+            if place::is_installed(engine, &waiting.hash)? {
+                return Ok(policy::Selection::Automatic);
+            }
+            let version = &meta.version;
+            let why = format!("update {version} waits no longer: another update took its place");
+            return Err(io::Error::other(why));
+        }
+        let mode = policy::select(engine).map_err(|why| on_hold(io::Error::other(why)))?;
+        if mode == policy::Selection::OnPress {
+            return Ok(mode);
+        }
+        let placed = match run {
+            Ok(run) => {
+                unheard = None;
+                place::install_if_idle(engine, &mut swap, run).map_err(on_hold)?
+            }
+            // An engine that ended may be started again: it has the door's own silence for it.
+            Err(_) if unheard.get_or_insert_with(Instant::now).elapsed() < SILENT_AFTER => None,
+            // None came. The installation is idle, and whoever starts the next engine starts this.
+            Err(_) if swap.is_down()? => {
+                let hash = Some(waiting.hash.as_str());
+                Some(place::install_waiting(engine, hash, || Ok(None))?)
+            }
+            Err(error) => return Err(on_hold(error)),
+        };
+        if let Some(placed) = placed {
+            return stayed(meta, placed).map(|()| mode);
+        }
+        drop(installation);
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(LONGEST_PAUSE);
     }
 }
 
@@ -319,45 +439,70 @@ fn press(engine: &Path) -> io::Result<Option<WaitingMetadata>> {
     if !place::inspect_dir(engine)? {
         return Ok(None);
     }
-    // Lock the stable directory, not either command (both names change during a press).
     // Read the waiting slot only under the lock, and keep it through any restart.
-    let installation = std::fs::File::open(engine)?;
-    installation.lock()?;
+    let _installation = locked(engine)?;
     let dir = engine.join(WAITING_DIR);
     let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);
     };
-    install_waiting(engine, &meta)?;
+    install_waiting(engine, &meta, swap::Swap::held)?;
     Ok(Some(meta))
 }
 
-fn install_waiting(engine: &Path, meta: &WaitingMetadata) -> io::Result<()> {
-    let placed = place::install_waiting(engine, meta.executable_hash.as_deref())?;
+/// Installs the release that waits. `held` gives the serving engine to swap it with, or none.
+fn install_waiting(
+    engine: &Path,
+    meta: &WaitingMetadata,
+    held: impl FnOnce() -> io::Result<Option<swap::Swap>>,
+) -> io::Result<()> {
+    let placed = place::install_waiting(engine, meta.executable_hash.as_deref(), held)?;
     stayed(meta, placed)
 }
 
+/// The installation, locked until the file is dropped. The lock is the stable directory's, not
+/// either command's (both names change during a swap).
+fn locked(engine: &Path) -> io::Result<File> {
+    let installation = File::open(engine)?;
+    installation.lock()?;
+    Ok(installation)
+}
+
 /// The release that waited through a pin to version `held`, and the mode it now goes by:
-/// `automatic` installs it and `on-press` keeps it waiting for `--now`. Where the installed version
-/// is not the one the pin held, `automatic` refuses it, and it waits on.
+/// `automatic` installs it, as an offer does once the engine that serves is idle ([`when_idle`]),
+/// and `on-press` keeps it waiting for `--now`. Where the installed version is not the one the pin
+/// held, `automatic` refuses it, and it waits on. None too where an automatic offer still waits
+/// with it, which did not hear of the pin: that offer goes on.
 fn hand_on_waiting(
     engine: &Path,
     held: &str,
 ) -> io::Result<Option<(policy::Selection, WaitingMetadata)>> {
     let selection = policy::select(engine).map_err(io::Error::other)?;
-    let Some(meta) = read_waiting(&engine.join(WAITING_DIR))? else {
+    let installation = locked(engine)?;
+    let dir = engine.join(WAITING_DIR);
+    let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);
     };
-    if selection == policy::Selection::Automatic {
-        policy::check_installed(held).map_err(|cause| {
-            let version = &meta.version;
-            io::Error::other(format!(
-                "waiting update {version} was held back: the pin held version {held}, but {cause}; \
-                 `host update --now` installs it"
-            ))
-        })?;
-        install_waiting(engine, &meta)?;
+    if selection == policy::Selection::OnPress {
+        return Ok(Some((selection, meta)));
     }
-    Ok(Some((selection, meta)))
+    if place::is_kept(&dir)? {
+        return Ok(None);
+    }
+    policy::check_installed(held).map_err(|cause| {
+        let version = &meta.version;
+        io::Error::other(format!(
+            "waiting update {version} was held back: the pin held version {held}, but {cause}; \
+             `host update --now` installs it"
+        ))
+    })?;
+    let Some(swap) = engine_to_swap(engine)? else {
+        install_waiting(engine, &meta, || Ok(None))?;
+        return Ok(Some((selection, meta)));
+    };
+    let waiting = place::keep_waiting(&dir)?;
+    drop(installation);
+    let ended_under = when_idle(engine, swap, waiting, &meta)?;
+    Ok(Some((ended_under, meta)))
 }
 
 /// A release that was rolled back is an error, and its message is the notice.

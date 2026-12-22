@@ -18,6 +18,8 @@ pub(super) enum Outcome<'a> {
         path: &'a Path,
         mode: &'a Mode,
         waiting: Option<&'a WaitingMetadata>,
+        /// An automatic offer waits with that release until the serving engine is idle.
+        for_idle: bool,
         as_json: bool,
     },
     InstalledWaiting(&'a WaitingMetadata),
@@ -53,14 +55,16 @@ pub(super) fn render(outcome: Outcome<'_>) -> Rendered {
             path,
             mode,
             waiting,
+            for_idle,
             as_json: true,
-        } => ok(status_json(path, mode, waiting)),
+        } => ok(status_json(path, mode, waiting, for_idle)),
         Outcome::Status {
             mode,
             waiting,
+            for_idle,
             as_json: false,
             ..
-        } => ok(status_text(mode, waiting)),
+        } => ok(status_text(mode, waiting, for_idle)),
         Outcome::InstalledWaiting(meta) => ok(installed_waiting_text(meta)),
         Outcome::NoWaitingUpdate => ok("no waiting update is present".to_string()),
         Outcome::InstalledRelease(meta) => ok(installed_release_text(meta)),
@@ -128,19 +132,28 @@ fn ok(text: String) -> Rendered {
     }
 }
 
-fn status_text(mode: &Mode, waiting: Option<&WaitingMetadata>) -> String {
+fn status_text(mode: &Mode, waiting: Option<&WaitingMetadata>, for_idle: bool) -> String {
     let mut text = match mode.pinned_version() {
         Some(version) => format!("update mode: pinned (pinned version {version})"),
         None => format!("update mode: {}", mode.name()),
     };
     if let Some(meta) = waiting {
         text.push_str(&format!("\nwaiting update: {}", meta.version));
+        if for_idle {
+            text.push_str("\nwaiting for idle: ");
+            text.push_str("it is swapped in once no call is in hand and no run is in flight");
+        }
         append_changes(&mut text, "waiting changes:", &meta.changes);
     }
     text
 }
 
-fn status_json(path: &Path, mode: &Mode, waiting: Option<&WaitingMetadata>) -> String {
+fn status_json(
+    path: &Path,
+    mode: &Mode,
+    waiting: Option<&WaitingMetadata>,
+    for_idle: bool,
+) -> String {
     let pinned = match mode.pinned_version() {
         Some(version) => Value::String(version.to_string()),
         None => Value::Null,
@@ -156,6 +169,7 @@ fn status_json(path: &Path, mode: &Mode, waiting: Option<&WaitingMetadata>) -> S
         "pinned_version": pinned,
         "waiting_version": waiting_version,
         "waiting_changes": waiting_changes,
+        "waiting_for_idle": for_idle,
         "path": path.display().to_string(),
     });
     value.to_string()

@@ -71,6 +71,7 @@ use core_pack_api::{CompiledBody, Declaration, PortOperation};
 use core_people::Challenge;
 use core_replica::path::Port;
 use core_rows::scope::{Moment, Place};
+use core_run::{TryRow, TryState};
 use core_secret::Keystore;
 use outside::{HttpPort, Network, NoPath, OsRandom, SharedPath, SteadyStd, SystemClock};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1507,6 +1508,26 @@ impl Host {
 
     fn machine(&self) -> MachineId {
         MachineId(self.gate.machine())
+    }
+
+    /// True when a stop now cuts no work short: no worker holds a try of this machine, and no port has live work of its
+    /// own. A restart ends every try a worker held (`core_run::after_restart`); one that waits for a worker, for an
+    /// answer or for a word on how it ended is after it as it was, and so is a person's claim. Any other state counts
+    /// as in flight, also one this host does not know yet.
+    fn idle(&self) -> bool {
+        let machine = self.machine();
+        let held = |open: &TryRow| {
+            open.machine() == machine
+                && !matches!(
+                    open.state(),
+                    TryState::Ready | TryState::Parked | TryState::Unconfirmed
+                )
+                && open.holder().is_none_or(|holder| !holder.person)
+        };
+        !core_run::open_tries(&self.gate.store_snapshot())
+            .iter()
+            .any(held)
+            && !self.outside_ports.iter().any(|port| port.has_live_work())
     }
 
     /// How long from now until `wake`, on the clock the tick judges what is due by (the authority clock); with nothing

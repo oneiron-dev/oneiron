@@ -41,6 +41,12 @@
 //! - `stop`: the host answers, stops serving, and closes the vault. On listeners the trusted host supplied
 //!   ([`Host::serve_listeners`]) it is answered last, after every line told on a connection the door took; what still
 //!   waits in their queue is left there, for the next host that serves them.
+//! - `stop_if_idle` (Owner only): a `stop` that cuts no run short, for an update that nobody pressed. The host takes one
+//!   more turn, which starts what the lines before this one asked for. When nothing is in flight then ([`Host::idle`])
+//!   and the asker is still there to start the next host, it answers `{"stopping": true}` and stops as for `stop`: the
+//!   vault is closed once every line it took is answered. Else, and when it stops on another's word already, it answers
+//!   `{"stopping": false}`. It is a method and no parameter of `stop`: a host that does not know it refuses it and
+//!   serves on.
 //! - `answer_pairing` (`offer` as the JSON of the offer `machine.show_link` gave, or `offer_raw` in hex): the joining
 //!   machine's answer to it, in the shape of a done call (`output`, `output_raw`), to be redeemed on the machine that
 //!   showed the link.
@@ -59,10 +65,10 @@
 //!   Replica's peer proof (`machine`, `key`, `signature`). Answered on the door's own thread, as `give`.
 //!
 //! One door, two sides. The OWNER'S SIDE is `<keys>/door`, reached by whoever may read the keys folder: there `as`
-//! may be this machine's key, and only there is `stop` taken. The SEATS' SIDE is a second socket at a path the
-//! opener names, for a harness fenced away from the keys folder: a call there is proved by the caller's own key
-//! or not carried (`host.door_not_the_owners_side`). The door keeps no session and no table of who may: it fills
-//! what the caller presents, and every refusal of a call is the Gate's.
+//! may be this machine's key, and only there are `stop` and `stop_if_idle` taken. The SEATS' SIDE is a second socket
+//! at a path the opener names, for a harness fenced away from the keys folder: a call there is proved by the caller's
+//! own key or not carried (`host.door_not_the_owners_side`). The door keeps no session and no table of who may: it
+//! fills what the caller presents, and every refusal of a call is the Gate's.
 //!
 //! ADMITTED WEBSOCKETS ([`ws_rpc`]): a connection upgraded and proved elsewhere is handed to the [`ws_rpc::Route`]
 //! that [`Host::serve_with_sockets`] gives out, and its typed calls wait in the one queue the lines wait in. It is no
@@ -105,6 +111,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -208,6 +215,14 @@ struct Asked {
     steps: Option<StepHandle>,
 }
 
+/// The Owner's word to stop, which is not answered as its line is taken up.
+struct Stop {
+    /// The id of its request.
+    id: Value,
+    /// `stop_if_idle`, judged after the next turn. Otherwise `stop`, which is answered last.
+    if_idle: bool,
+}
+
 /// The work the door's loop takes, in the order it came.
 enum What {
     /// One line, and the side it came in at.
@@ -228,8 +243,8 @@ impl What {
 
 /// Where an answer goes. Work that is dropped unanswered ends the connection it came on.
 enum Reply {
-    /// To the conversation its line came on, which writes it.
-    Line(mpsc::Sender<Answer>),
+    /// To the conversation its line came on, which writes it on that connection.
+    Line(mpsc::Sender<Answer>, Arc<UnixStream>),
     /// To the WebSocket its call came on, under the call's id.
     Rpc(ws::Complete<ws::Answer>),
 }
@@ -240,7 +255,7 @@ enum Ends {
     Nothing,
     /// The WebSocket the call came on: its key no longer speaks for the caller it was bound to.
     Connection,
-    /// The host, at the Owner's `stop`.
+    /// The host, at the Owner's word to stop.
     Host,
 }
 
@@ -298,9 +313,30 @@ struct Answer {
 }
 
 impl Asked {
+    /// Whether the asker still waits for the answer: one that gave up, or ended, closed its side of the connection.
+    fn is_awaited(&self) -> bool {
+        let stream = match &self.reply {
+            Reply::Line(_, stream) => stream,
+            // A typed call brings no word to stop: nothing stops for one.
+            Reply::Rpc(_) => return false,
+        };
+        let mut next = 0u8;
+        let look = libc::MSG_PEEK | libc::MSG_DONTWAIT;
+        // SAFETY: at most one byte is copied into the one-byte buffer, from a socket that `stream` keeps open.
+        let read = unsafe { libc::recv(stream.as_raw_fd(), (&raw mut next).cast(), 1, look) };
+        read != 0
+    }
+
+    /// The answer to a `stop_if_idle`: whether the door stops on it.
+    fn answer_if_idle(self, stop: Stop, stopping: bool, pending: &mpsc::Sender<()>) {
+        let line = result(stop.id, json!({"stopping": stopping}));
+        let ends = if stopping { Ends::Host } else { Ends::Nothing };
+        self.answer(line, ends, pending);
+    }
+
     fn answer(self, line: String, ends: Ends, pending: &mpsc::Sender<()>) {
         let reply = match self.reply {
-            Reply::Line(reply) => reply,
+            Reply::Line(reply, _) => reply,
             Reply::Rpc(complete) => {
                 let answer = line.into_bytes();
                 let _ = complete(match ends {
@@ -445,6 +481,8 @@ impl Host {
         }
         let (pending, written) = mpsc::channel();
         let mut stops = Vec::new();
+        // A `stop_if_idle` that was taken up, until the turn after it is over.
+        let mut if_idle: Option<(Asked, Stop)> = None;
         let mut quiet = crate::heap::Quiet::default();
         // The last turn whose tick no line cut short: a tick yields to the door only while one ran whole within
         // WHOLE_TICK_AT_LEAST, so that a door that is never quiet still leaves the background work its turns.
@@ -498,6 +536,14 @@ impl Host {
                     refusal.why
                 );
             }
+            // No line came between the turn and this look: what the lines before asked for is started and seen.
+            if let Some((one, stop)) = if_idle.take() {
+                let stopping = self.idle() && one.is_awaited();
+                one.answer_if_idle(stop, stopping, &pending);
+                if stopping {
+                    break;
+                }
+            }
             let wait = self.wait_after_turn(quiet_since, &turn);
             waiting.store(false, Ordering::SeqCst);
             let mut next = match asked.recv_timeout(wait) {
@@ -506,8 +552,12 @@ impl Host {
                 Err(RecvTimeoutError::Disconnected) => break,
             };
             while let Some(one) = next {
-                if let Some(stop) = self.take_up(one, trace, &pending) {
-                    stops.push(stop);
+                if let Some((one, stop)) = self.take_up(one, trace, &pending) {
+                    if stop.if_idle {
+                        if_idle = Some((one, stop));
+                    } else {
+                        stops.push((one, stop));
+                    }
                     break;
                 }
                 line_at = Some(Instant::now());
@@ -548,14 +598,14 @@ impl Host {
         Ok(())
     }
 
-    /// Takes one piece of work up and answers it. The Owner's `stop` is given back with its request's
-    /// id, to be answered last.
+    /// Takes one piece of work up and answers it. The Owner's word to stop is given back, to be
+    /// answered later.
     fn take_up(
         &mut self,
         one: Asked,
         trace: bool,
         pending: &mpsc::Sender<()>,
-    ) -> Option<(Asked, Value)> {
+    ) -> Option<(Asked, Stop)> {
         // The step profile: the loop takes the line up, and the line's parse begins.
         Step::Parse.begins(one.steps.as_ref());
         let before = core_store::rows_read();
@@ -587,8 +637,8 @@ impl Host {
             // Row m3-hook-reads-flat-with-the-companies: each line's rows read, `host.linerows: <method> <verb> <rows>`.
             eprintln!("host.linerows: {method} {verb} {rows}");
         }
-        if let Some(id) = stop {
-            return Some((one, id));
+        if let Some(stop) = stop {
+            return Some((one, stop));
         }
         one.answer(answer, ends, pending);
         None
@@ -602,7 +652,7 @@ impl Host {
         &mut self,
         asked: &mpsc::Receiver<Asked>,
         talks: &Talks,
-        stops: &mut Vec<(Asked, Value)>,
+        stops: &mut Vec<(Asked, Stop)>,
         trace: bool,
         pending: &mpsc::Sender<()>,
         sides: &[Acceptor],
@@ -622,7 +672,11 @@ impl Host {
                 break;
             }
             if let Ok(one) = asked.recv_timeout(ACCEPT_LOOK) {
-                stops.extend(self.take_up(one, trace, pending));
+                match self.take_up(one, trace, pending) {
+                    // The door stops on another's word: this asker is not the one to start the next host.
+                    Some((one, stop)) if stop.if_idle => one.answer_if_idle(stop, false, pending),
+                    stop => stops.extend(stop),
+                }
                 until = until.max(Instant::now() + TALK_GRACE);
             }
         }
@@ -631,9 +685,9 @@ impl Host {
     /// Answers the Owner's `stop`, after every other line: the commits of the plain reads that wait
     /// are written before the answer. When that write fails, `stop` is answered with the refusal,
     /// never as done, and the door stops all the same.
-    fn answer_stops(&mut self, stops: Vec<(Asked, Value)>, pending: &mpsc::Sender<()>) {
+    fn answer_stops(&mut self, stops: Vec<(Asked, Stop)>, pending: &mpsc::Sender<()>) {
         let written = self.gate.drain_waiting();
-        for (one, id) in stops {
+        for (one, Stop { id, .. }) in stops {
             let answer = match &written {
                 Ok(()) => result(id, json!({"stopping": true, "commit": self.gate.seq()})),
                 Err(refusal) => {
@@ -645,13 +699,13 @@ impl Host {
         }
     }
 
-    /// An immediate reply, or no reply yet and the Owner's stop id for `answer_stops`.
+    /// An immediate reply, or no reply yet and the Owner's word to stop.
     fn answer_line(
         &mut self,
         line: &str,
         side: Side,
         steps: Option<&StepHandle>,
-    ) -> (String, Option<Value>) {
+    ) -> (String, Option<Stop>) {
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
             Err(e) => {
@@ -705,8 +759,12 @@ impl Host {
             "give" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it was opened with no path door to door".into(), None)),
             "prove" if side == Side::Owners => Err((-32001, "this host hears no other machine at its door: it proves no machine to one".into(), None)),
             "answer_pairing" | "give" | "prove" => Err(not_the_owners_side("answer_pairing, give and prove are taken on the Owner's side of the door alone")),
-            "stop" if side == Side::Owners => return (String::new(), Some(id)),
+            "stop" | "stop_if_idle" if side == Side::Owners => {
+                let if_idle = method == "stop_if_idle";
+                return (String::new(), Some(Stop { id, if_idle }));
+            }
             "stop" => Err(not_the_owners_side("stop is taken on the Owner's side of the door alone")),
+            "stop_if_idle" => Err(not_the_owners_side("stop_if_idle is taken on the Owner's side of the door alone")),
             other => Err((-32601, format!("no method {other} at the door"), None)),
         };
         let reply = match answered {
@@ -2772,7 +2830,7 @@ fn conversation(
                 line: line.clone(),
                 side,
             },
-            reply: Reply::Line(reply),
+            reply: Reply::Line(reply, talk.stream.clone()),
             came: Instant::now(),
             steps,
         };

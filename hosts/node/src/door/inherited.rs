@@ -1,5 +1,6 @@
-//! A trusted host passes copies of its listening Unix sockets across exec, to `run` and
-//! to `host update --now`. The addresses, not descriptor numbers or order, name the sides.
+//! A trusted host passes copies of its listening Unix sockets across exec, to `run`, to
+//! `host update --now` and to a `host update --offer` that may swap by itself. The addresses,
+//! not descriptor numbers or order, name the sides.
 //! Only the serving program inherits the updater's copies, never programs run by the vault.
 
 use std::io;

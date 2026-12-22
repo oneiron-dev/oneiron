@@ -2489,6 +2489,7 @@ dependencies = [
  "core-people",
  "core-replica",
  "core-rows",
+ "core-run",
  "core-schedule",
  "core-secret",
  "core-setting",

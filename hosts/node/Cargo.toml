@@ -28,6 +28,7 @@ core-pack-api = { workspace = true }
 core-people = { workspace = true }
 core-replica = { workspace = true }
 core-rows = { workspace = true }
+core-run = { workspace = true }
 core-schedule = { workspace = true }
 core-secret = { workspace = true }
 core-setting = { workspace = true }

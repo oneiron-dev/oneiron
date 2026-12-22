@@ -1,5 +1,6 @@
-//! One press owns the replacement from placement to the new program's first answer, or
-//! through the restored program's first answer. The trusted host owns the listener queue.
+//! One press, or one automatic offer once the engine is idle, owns the replacement from
+//! placement to the new program's first answer, or through the restored program's first
+//! answer. The trusted host owns the listener queue.
 
 use crate::door::{
     self, SILENT_AFTER,
@@ -18,6 +19,8 @@ use std::time::{Duration, Instant};
 // Reserve time for rollback and A's restart inside a waiting caller's silence budget.
 const START: Duration = Duration::from_secs(SILENT_AFTER.as_secs() / 2);
 const POLL: Duration = Duration::from_millis(20);
+/// In the keys folder: locked by the engine that has it open.
+const KEYSTORE_LOCK: &str = "keystore.lock";
 
 pub(super) struct Swap {
     owner: PathBuf,
@@ -56,17 +59,61 @@ impl Swap {
         }))
     }
 
-    /// The replacement is already in place, but recoverable. Check both sides before
-    /// telling A to stop: a partial handoff must leave the old process serving.
-    pub fn replace(&mut self, command: &Path) -> io::Result<()> {
+    /// True when no engine is open behind the door: one holds its keystore's lock for as long
+    /// as it lives. Then nothing is in flight, and there is nothing to swap.
+    pub fn is_down(&self) -> io::Result<bool> {
+        let lock = match File::open(self.owner.with_file_name(KEYSTORE_LOCK)) {
+            Ok(lock) => lock,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(error) => return Err(error),
+        };
+        match lock.try_lock_shared() {
+            Ok(()) => Ok(true),
+            Err(TryLockError::WouldBlock) => Ok(false),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// How the serving engine A was started, answered behind any call it has in hand. Check
+    /// both sides before telling A to stop: a partial handoff must leave the old process serving.
+    pub fn serving(&self) -> io::Result<Run> {
         let mut answer = door::ask(&self.owner, "started_as", &json!({}))?;
         let run: Run = serde_json::from_value(answer["result"].take())?;
         run.check(&self.owner, &self.listeners)?;
-        let stop = door::ask(&self.owner, "stop", &json!({}))?;
-        if stop["result"]["stopping"] != true {
-            return Err(io::Error::other(format!("the durable stop failed: {stop}")));
+        Ok(run)
+    }
+
+    /// Tells A to stop if nothing is in flight there, and waits until it closed its vault. `false`
+    /// when A did not take the word: something is in flight, or it ends or ended on another's.
+    pub fn stop_if_idle(&mut self, run: Run) -> io::Result<bool> {
+        let Ok(answer) = door::ask(&self.owner, "stop_if_idle", &json!({})) else {
+            return Ok(false);
+        };
+        let Some(stopping) = answer["result"]["stopping"].as_bool() else {
+            let why = format!("the serving engine did not say whether it is idle: {answer}");
+            return Err(io::Error::other(why));
+        };
+        if stopping {
+            // A answers every line it took first, however long that takes.
+            for lock in locks(&run) {
+                File::open(lock)?.lock()?;
+            }
+            self.stopped = Some(run);
         }
-        self.stopped = Some(run);
+        Ok(stopping)
+    }
+
+    /// The replacement is already in place, but recoverable. A is told to stop here, unless it
+    /// stopped for the replacement already ([`Swap::stop_if_idle`]).
+    pub fn replace(&mut self, command: &Path) -> io::Result<()> {
+        if self.stopped.is_none() {
+            let run = self.serving()?;
+            let stop = door::ask(&self.owner, "stop", &json!({}))?;
+            if stop["result"]["stopping"] != true {
+                return Err(io::Error::other(format!("the durable stop failed: {stop}")));
+            }
+            self.stopped = Some(run);
+        }
         self.start(command)
     }
 
@@ -79,8 +126,9 @@ impl Swap {
         let until = Instant::now() + START;
         // `stop` answers after draining, just before close_durably drops the vault.
         // Do not race the opening of either store against that last close.
-        wait_for_close(&run.cwd.join(&run.data).join("oneiron.writer.lock"), until)?;
-        wait_for_close(&run.keys.join("keystore.lock"), until)?;
+        for lock in locks(run) {
+            wait_for_close(&lock, until)?;
+        }
         let mut next = Command::new(command);
         next.current_dir(&run.cwd).arg("run");
         if run.unit {
@@ -108,6 +156,15 @@ impl Swap {
         }
         Ok(())
     }
+}
+
+/// What A holds locked until its vault is closed.
+fn locks(run: &Run) -> [PathBuf; 2] {
+    let data = run.cwd.join(&run.data);
+    [
+        data.join("oneiron.writer.lock"),
+        run.keys.join(KEYSTORE_LOCK),
+    ]
 }
 
 fn wait_for_close(path: &Path, until: Instant) -> io::Result<()> {
@@ -159,5 +216,109 @@ fn ready(child: &mut Child, owner: PathBuf, until: Instant) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             Err(e) => return Err(io::Error::other(e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+
+    /// What an engine whose vault is open does with a `stop_if_idle`: the rest of its answer's
+    /// line, or none before it ends the connection, and whether it closes the vault then.
+    #[derive(Clone, Copy, Debug)]
+    struct Engine {
+        answers: Option<&'static str>,
+        closes: bool,
+    }
+
+    /// What the updater makes of `engine`, and whether it holds it for stopped.
+    fn told(engine: Engine) -> (io::Result<bool>, bool) {
+        let home = tempfile::tempdir().unwrap();
+        let run = Run {
+            pid: 1,
+            cwd: home.path().to_owned(),
+            unit: false,
+            data: "data".into(),
+            keys: home.path().join("keys"),
+            seats: None,
+            options: Vec::new(),
+        };
+        let held = locks(&run).map(|at| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            let lock = File::create(at).unwrap();
+            lock.lock().unwrap();
+            lock
+        });
+        let owner = door::door_in(&run.keys);
+        let listener = UnixListener::bind(&owner).unwrap();
+        std::thread::spawn(move || {
+            let mut held = Some(held);
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                if !line.contains("stop_if_idle") {
+                    writeln!(stream, r#"{{"id":0,"result":{{"beat":true}}}}"#).unwrap();
+                    continue;
+                }
+                if let Some(answer) = engine.answers {
+                    writeln!(stream, r#"{{"id":1,{answer}}}"#).unwrap();
+                }
+                if engine.closes {
+                    // As one that still answers the lines it took, for longer than a start may take.
+                    std::thread::sleep(START + 10 * POLL);
+                    held = None;
+                }
+            }
+            drop(held);
+        });
+        let mut swap = Swap {
+            owner,
+            listeners: Vec::new(),
+            stopped: None,
+        };
+        assert!(!swap.is_down().unwrap());
+        let said = swap.stop_if_idle(run);
+        if swap.stopped.is_some() {
+            assert!(swap.is_down().unwrap(), "stopped with its vault open");
+        }
+        (said, swap.stopped.is_some())
+    }
+
+    #[test]
+    fn an_engine_counts_as_stopped_only_on_its_own_word_and_once_its_vault_is_closed() {
+        let stops = Engine {
+            answers: Some(r#""result":{"stopping":true}"#),
+            closes: true,
+        };
+        let (said, stopped) = told(stops);
+        assert!(said.unwrap() && stopped);
+        // One that ends while it is asked ended on another's word, which was to stop it: nobody
+        // starts an engine for that.
+        let answers = Some(r#""result":{"stopping":false}"#);
+        for (answers, closes) in [
+            (answers, false),
+            (answers, true),
+            (None, false),
+            (None, true),
+        ] {
+            let engine = Engine { answers, closes };
+            let (said, stopped) = told(engine);
+            assert!(!said.unwrap() && !stopped, "{engine:?}");
+        }
+    }
+
+    /// An engine from before this word serves on, and the update says why it cannot go on.
+    #[test]
+    fn an_engine_that_does_not_know_the_word_is_an_error() {
+        let older = Engine {
+            answers: Some(r#""error":{"code":-32601,"message":"no method"}"#),
+            closes: false,
+        };
+        let (said, stopped) = told(older);
+        assert!(!stopped);
+        let why = said.unwrap_err().to_string();
+        assert!(why.contains("did not say whether it is idle"), "{why}");
     }
 }
