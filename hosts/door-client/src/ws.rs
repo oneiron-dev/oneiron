@@ -82,8 +82,13 @@ fn upgrade<S: Read + Write>(
     let config = WebSocketConfig::default()
         .max_frame_size(Some(limit))
         .max_message_size(Some(limit));
-    let (socket, _) = client_with_config(request, stream, Some(config))
+    let (socket, response) = client_with_config(request, stream, Some(config))
         .map_err(|e| io::Error::other(e.to_string()))?;
+    // We ask for no extension, so permessage-deflate cannot be agreed. tungstenite leaves it to
+    // its caller to refuse a server that answers with one all the same (RFC 6455, 4.1).
+    if response.headers().contains_key("Sec-WebSocket-Extensions") {
+        return Err(invalid("unrequested WebSocket extension"));
+    }
     Ok(socket)
 }
 
@@ -190,7 +195,10 @@ impl<S: Read + Write> Wire<S> {
         let socket = self.socket.as_mut().ok_or_else(disconnected)?;
         loop {
             match socket.read().map_err(wire_error)? {
-                Message::Binary(bytes) => return codec::decode(&bytes, &[], self.decoded_limit),
+                Message::Binary(bytes) => {
+                    // The peer may send what our own hello offered, whatever it reads itself.
+                    return codec::decode(&bytes, &codec::decoders(), self.decoded_limit);
+                }
                 Message::Ping(_) | Message::Pong(_) => continue,
                 Message::Close(_) => {
                     // Tungstenite queued the matching close when it read the peer's.

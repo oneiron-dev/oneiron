@@ -130,7 +130,12 @@ fn upgrade(mut stream: TcpStream, key: PublicKey) -> Peer {
         Ok(response)
     })
     .unwrap();
-    expect(&mut peer, "hello", 0, &pack(Value::Array(vec![])));
+    expect(
+        &mut peer,
+        "hello",
+        0,
+        &pack(Value::Array(vec!["zstd".into()])),
+    );
     peer
 }
 
@@ -441,7 +446,7 @@ fn only_one_unambiguous_map_and_binary_payload() {
 
 #[test]
 fn decoded_limit_is_supplied_by_the_caller() {
-    assert!(codec::decoders().is_empty());
+    assert_eq!(codec::decoders(), &["zstd"]);
     let frame = Frame {
         kind: "rpc.response".into(),
         id: u64::MAX,

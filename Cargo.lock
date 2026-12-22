@@ -2309,6 +2309,7 @@ dependencies = [
  "tempfile",
  "tungstenite 0.29.0",
  "zeroize",
+ "zstd",
 ]
 
 [[package]]
