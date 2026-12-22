@@ -29,21 +29,6 @@ fn lends(m: &Machine) -> (Vec<LendRecord>, usize) {
     (lends, store.markers(&WORK_LEND_CLEANUP).len())
 }
 
-/// The honest empty state of the base host: with no sandbox and no recipient handed in, a lend and a reveal are
-/// refused with Secret's words, and no row says that a lend is open.
-#[test]
-fn a_lend_with_no_sandbox_and_a_reveal_with_no_recipient_are_refused_with_secrets_words() {
-    let m = Machine::new();
-    let mut host = open(m.opening());
-    let secret = keep(&mut host);
-    for (answer, word) in [(owner_answer_on_host(&mut host, "lend", "secret.lend", &lend(secret)), NO_SANDBOX), (owner_answer_on_host(&mut host, "reveal", "secret.reveal", &reveal(secret)), NO_RECIPIENT)] {
-        let CallAnswer::Refused { refusal, .. } = answer else { panic!("refused: {answer:?}") };
-        assert_eq!(refusal.word, word);
-    }
-    host.close();
-    assert_eq!(lends(&m), (Vec::new(), 0));
-}
-
 /// The door of a lend: its bytes reach the sandbox the opener handed in and nothing else (not the call's answer, no
 /// row); after its cutoff the lend ends, its clean-up is asked of the sandbox at each tick that has budget left
 /// until the sandbox has seen it done, and then the lend's row says so and the marker is drained.

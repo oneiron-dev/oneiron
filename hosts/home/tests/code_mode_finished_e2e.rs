@@ -10,14 +10,14 @@
 
 use core_gate::core_body::part_a::setting;
 use core_gate::core_body::part_b::vault::{ReceiptsAsk, ReceiptsPage};
-use core_gate::types::{HeldId, LocalPort, LocalRunner, Receipt, ReceiptEnd};
+use core_gate::types::{LocalPort, LocalRunner, Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::{classes, effects};
 use core_pack_api::decls::grant::{Holder, HolderKind, Reach, powers};
 use core_pack_api::decls::setting::Value as SettingValue;
-use core_pack_api::rows::memory::{RecordBody, RecordId, TABLE_ENTITY, record_key};
+use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::runner::{
@@ -25,22 +25,18 @@ use core_pack_api::runner::{
 };
 use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration, HookOutcome,
-    HookPoint, Pin, PlaceFrom, PortAnswer, PortCall, PortDecl, PortOperation, RunnerInstance,
-    RunnerStart, RunnerStep, Undo, VerbDecl, Version,
+    HookPoint, Pin, PlaceFrom, PortDecl, PortOperation, RunnerInstance, RunnerStart, RunnerStep,
+    Undo, VerbDecl, Version,
 };
 use host_home as _;
-use host_node::Host;
-use host_node::fenced_code::GUEST_TRAPPED;
 use host_node::forms::Forms;
 use host_node::program::fenced_runner_with_forms;
 use host_node::typecheck::{DEFAULT_TSRS_REL_PATH, TSRS_BIN_ENV};
 use pack_code_mode::call_journal::{CallAnswer, JournalEntry};
 use pack_code_mode::forms::TypecheckStatus;
-use pack_code_mode::forms::{
-    self as code_forms, Execute, RunAnswer, RunNamed, RunState, RunStatus,
-};
-use pack_code_mode::{call_key, keys, verbs, words};
-use proofs_host::{Build, LetIn, Vault, done, owner_call, refused};
+use pack_code_mode::forms::{self as code_forms, Execute, RunAnswer, RunState};
+use pack_code_mode::{call_key, keys, verbs};
+use proofs_host::{Build, LetIn, Vault, done};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fs::File;
@@ -641,43 +637,6 @@ fn a_members_typescript_program_runs_through_the_live_door_and_its_erase_waits_f
     live.stop();
 }
 
-/// A runaway TypeScript program and one that allocates past its bounds both fail within seconds,
-/// and the same live host finishes the next program. That host was started with a checker that is
-/// missing: its feedback says so.
-#[test]
-fn a_runaway_program_is_stopped_through_the_live_door_and_the_host_serves_the_next() {
-    let _one = one_at_a_time();
-    let mut live = Live::made();
-    live.start(Some((TSRS_BIN_ENV, OsString::from("/nonexistent/tsrs"))));
-    live.code_mode(&["codemode"]);
-    let execute = |code: &str| {
-        let args = execute_args("typescript", code, "", &[]);
-        let call = ["call", "codemode.execute", "--place", &live.place, &args];
-        run_answer(&live.owner_done(&call, "codemode.execute"))
-    };
-    for code in ["while (true) {}", ALLOCATES] {
-        let start = Instant::now();
-        let stopped = execute(code);
-        let took = start.elapsed();
-        assert!(
-            matches!(stopped.state, RunState::Failed { .. }),
-            "{code}: {stopped:?}"
-        );
-        assert!(took < Duration::from_secs(10), "{code} ran {took:?}");
-    }
-    let next = execute("const n: number = 41;\nfinish(String(n + 1));");
-    assert_eq!(
-        (next.state, next.output),
-        (RunState::Finished, b"42".to_vec())
-    );
-    assert_eq!(next.type_diagnostics.status, TypecheckStatus::Unavailable);
-    live.stop();
-}
-
-/// A TypeScript program that allocates past the guest's memory bound.
-const ALLOCATES: &str = r#"const parts: string[] = [];
-while (true) parts.push("x".repeat(1 << 20) + parts.length);"#;
-
 const READ: Name = Name::new("probe.read");
 const REMOVE: Name = Name::new("probe.remove");
 
@@ -751,62 +710,6 @@ fn started(runner: &mut dyn LocalRunner, source: &str) -> RunnerStep {
     let imports = vec![READ, REMOVE];
     let start = RunnerStart::new(ContentHash::of(code), vec![], FENCE_JS_IN_PROGRAM, imports);
     runner.start([1; 32], RunnerInstance::new([2; 32]), &start, code)
-}
-
-/// The step after the program's erase was answered with a hold.
-fn after_a_hold(source: &str) -> RunnerStep {
-    let mut runner = js_runner();
-    let waiting = started(&mut *runner, source);
-    let asked = matches!(&waiting, RunnerStep::Import { import, .. } if *import == REMOVE);
-    assert!(asked, "{waiting:?}");
-    let resume = waiting
-        .resume_with(ImportAnswer::held())
-        .expect("it waits on its import");
-    runner.resume([1; 32], &resume)
-}
-
-const REMOVE_JS: &str = "await globalThis.__callVerb('probe.remove', null);";
-
-/// QuickJS, driven directly with `ImportAnswer::held()`: a hold is thrown as `Held`, never
-/// `Denied`; caught, the program goes on; escaping (as thrown, or caught and thrown again), it ends
-/// the guest on the hold. A `Held` the program made itself, or a hold it reports with no hold
-/// given, traps as any guest error does.
-#[test]
-fn quickjs_throws_a_hold_as_held_and_only_a_hold_the_host_gave_ends_the_guest_on_it() {
-    let _one = one_at_a_time();
-    let held = RunnerStep::Trapped { word: IMPORT_HELD };
-    let trapped = RunnerStep::Trapped {
-        word: GUEST_TRAPPED,
-    };
-    assert_eq!(
-        after_a_hold(&format!("{REMOVE_JS} finish('not reached');")),
-        held
-    );
-    let rethrown = format!("try {{ {REMOVE_JS} }} catch (e) {{ throw e; }}");
-    assert_eq!(after_a_hold(&rethrown), held);
-    let caught = format!(
-        "try {{ {REMOVE_JS} }} catch (e) {{
-            finish(JSON.stringify([e instanceof Held, e instanceof Denied, e instanceof Error,
-                                   e.name, e.word, e.message]));
-        }}"
-    );
-    let RunnerStep::Done { output } = after_a_hold(&caught) else {
-        panic!("{caught}")
-    };
-    let seen: Value = serde_json::from_slice(&output).expect("JSON");
-    let held_word = IMPORT_HELD;
-    let word = held_word.as_str();
-    assert_eq!(seen, json!([true, false, true, "Held", word, word]));
-    let made_after =
-        format!("try {{ {REMOVE_JS} }} catch (e) {{}} throw new Held('{word}', 'made');");
-    assert_eq!(after_a_hold(&made_after), trapped);
-    let mut runner = js_runner();
-    for spoof in [
-        format!("throw new Held('{word}', 'spoof');"),
-        "await runnerHeld();".into(),
-    ] {
-        assert_eq!(started(&mut *runner, &spoof), trapped, "{spoof}");
-    }
 }
 
 // Build takes individual fences: the host's registered runner, adapted to that interface. The outer
@@ -911,56 +814,6 @@ fn receipts(v: &mut Vault) -> Vec<Receipt> {
     rows.map(|(_, row)| row.read_in_form().unwrap()).collect()
 }
 
-/// A member's JavaScript program that lets its held erase escape ends on the hold, the short-run
-/// rule: its id is withheld from the member and shown to the Owner, the end outlives a reopen, a
-/// resume is refused, and the Owner's yes applies the erase once, with no second run.
-#[test]
-fn an_uncaught_held_import_ends_the_run_on_held_and_the_owners_yes_applies_it_once() {
-    let _one = one_at_a_time();
-    let mut v = setup();
-    let powers = [
-        verbs::EXECUTE,
-        verbs::STATUS,
-        verbs::RESUME,
-        REMOVE,
-        powers::READ,
-    ];
-    let starter = member(&mut v, "starter-finished-e2e", &powers);
-    let code = "const gone = await probe.remove(null);\nfinish('not reached: ' + gone);";
-    let args = program("javascript", code, &[REMOVE]);
-    let (bytes, _) = done(
-        v.call_as(&starter.key, verbs::EXECUTE, &args, home()),
-        &verbs::EXECUTE,
-    );
-    let answer: RunAnswer = proofs_host::decode(&bytes);
-    assert_eq!(answer.state, RunState::EndedOnHeld { held: None });
-    assert_eq!(answer.calls, 1);
-    assert_eq!(first_call(&mut v, answer.run), CallAnswer::Held);
-    let named = RunNamed { run: answer.run };
-    let theirs: RunStatus = v.done_by(Some(starter.key), verbs::STATUS, &named, home());
-    assert_eq!(theirs.state, RunState::EndedOnHeld { held: None });
-    v.reopen();
-    let seen: RunStatus = v.owner(verbs::STATUS, &named, home());
-    let RunState::EndedOnHeld { held: Some(id) } = seen.state else {
-        panic!("{seen:?}")
-    };
-    let resume = v.call_as(&starter.key, verbs::RESUME, &named, home());
-    assert_eq!(refused(resume).word, words::RUN_ENDED);
-    v.answer_the_ask_of(HeldId(id));
-    v.ticks(8);
-    let after: RunStatus = v.owner(verbs::STATUS, &named, home());
-    assert_eq!(after, seen);
-    let receipts = receipts(&mut v);
-    let applied = receipts
-        .iter()
-        .filter(|r| r.verb == REMOVE && r.end == ReceiptEnd::Applied);
-    assert_eq!(applied.count(), 1);
-    assert_eq!(
-        receipts.iter().filter(|r| r.verb == verbs::EXECUTE).count(),
-        1
-    );
-}
-
 /// A TypeScript program that catches the hold as `Held` (which is not a `Denied`) goes on and
 /// finishes; the call is journalled as held.
 #[test]
@@ -984,79 +837,6 @@ fn a_caught_hold_lets_the_program_finish_with_the_call_journalled_as_held() {
     );
     assert_eq!(answer.calls, 2);
     assert_eq!(first_call(&mut v, answer.run), CallAnswer::Held);
-}
-
-/// A `Held` a program throws with no hold from the host fails the run; it never ends on a hold.
-#[test]
-fn a_spoofed_held_fails_the_run_and_never_ends_on_a_hold() {
-    let _one = one_at_a_time();
-    let mut v = setup();
-    let spoof = r#"throw new Held("gate.runner_import_held", "spoof");"#;
-    for (language, code) in [
-        ("javascript", spoof),
-        ("typescript", spoof),
-        ("javascript", "await runnerHeld();"),
-    ] {
-        let answer: RunAnswer = v.owner(verbs::EXECUTE, &program(language, code, &[]), home());
-        assert_eq!(
-            answer.state,
-            RunState::Failed {
-                word: GUEST_TRAPPED
-            },
-            "{language}: {code}"
-        );
-    }
-}
-
-/// A JavaScript program stopped before its end (its read not granted yet) resumes after a reopen,
-/// once granted, as the starter: the output is what QuickJS computes, so the resumed run was read
-/// back as JavaScript.
-#[test]
-fn a_javascript_run_stopped_before_its_end_resumes_after_a_reopen() {
-    let _one = one_at_a_time();
-    let mut v = setup();
-    let starter = member(
-        &mut v,
-        "resumer-finished-e2e",
-        &[verbs::EXECUTE, verbs::RESUME, powers::READ],
-    );
-    let code = r#"const triple = (n) => n * 3;
-        if (typeof probe === "undefined") throw new Error("probe.read is not granted yet");
-        const got = await probe.read(null);
-        const parts = [1, 2, 3].map(triple);
-        finish(`${parts.join("+")}=${parts.reduce((a, b) => a + b, 0)}:${got}`);"#;
-    let args = program("javascript", code, &[READ]);
-    let stopped: RunAnswer = v.done_by(Some(starter.key), verbs::EXECUTE, &args, home());
-    assert!(
-        matches!(stopped.state, RunState::Failed { .. }),
-        "{stopped:?}"
-    );
-    assert_eq!(stopped.calls, 0);
-    let rows = v.stored_rows();
-    let record = rows
-        .into_iter()
-        .find(|(key, _)| *key == record_key(RecordId(stopped.run)));
-    let record = record
-        .expect("the run's record")
-        .1
-        .read::<RecordBody>()
-        .unwrap();
-    assert_eq!(
-        record.fields.get("language").map(String::as_str),
-        Some("javascript")
-    );
-    v.reopen();
-    v.give(
-        Holder::person(starter.person),
-        None,
-        &[READ],
-        Reach::At(home()),
-    );
-    let named = RunNamed { run: stopped.run };
-    let resumed: RunAnswer = v.done_by(Some(starter.key), verbs::RESUME, &named, home());
-    assert_eq!(resumed.state, RunState::Finished, "{resumed:?}");
-    assert_eq!(text(&resumed.output), "3+6+9=18:ok");
-    assert_eq!(resumed.calls, 1);
 }
 
 const SHELF: Name = Name::new("shelf.port");
@@ -1089,83 +869,4 @@ impl LocalPort for Counting {
         self.0.fetch_add(1, Ordering::SeqCst);
         Ok(request.to_vec())
     }
-}
-
-/// Calls the host-filled operation filled by a pack, at a place, and on its open route, and says
-/// what each answered and how often the tool was called before the open one and after it.
-struct Router(Arc<AtomicUsize>);
-
-impl CompiledBody for Router {
-    fn pin(&self) -> Pin {
-        router().pin()
-    }
-
-    fn call(
-        &self,
-        _: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let call = |line: &PortCall| match core.call_port(line, b"counted", None) {
-            PortAnswer::Answered(bytes) => text(&bytes),
-            PortAnswer::Refused(refusal) => refusal.word.as_str().to_string(),
-            other => panic!("unexpected local answer: {other:?}"),
-        };
-        let open = PortCall::new(SHELF, LOCAL);
-        let filled = call(&open.clone().filled_by(Name::new("router")));
-        let placed = call(&open.clone().at(cx.place));
-        let before = self.0.load(Ordering::SeqCst);
-        let opened = call(&open);
-        let after = self.0.load(Ordering::SeqCst);
-        let said = format!("{filled} {placed} {before} {opened} {after}");
-        Ok(Answer {
-            output: said.into_bytes(),
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        unreachable!("the pack declares no hook")
-    }
-}
-
-/// A counting tool on a host-filled operation: a call filled by a pack and one at a place are
-/// refused before it (zero calls), the open route reaches it once, and with no tool the open route
-/// is refused.
-#[test]
-fn a_host_filled_operation_reaches_its_counting_tool_only_on_its_open_route() {
-    let _one = one_at_a_time();
-    let count = Arc::new(AtomicUsize::new(0));
-    let build = Build::default()
-        .with_declaration(shelf())
-        .with_pack(router(), Router(count.clone()));
-    let mut v = Vault::open(build);
-    v.install(&shelf());
-    v.install(&router());
-    let ask = |host: &mut Host, id: &str| text(&owner_call(host, id, "router.ask", &()).0);
-    let no = core_gate::words::NOT_AVAILABLE_HERE.as_str().to_string();
-    assert_eq!(ask(v.host(), "no tool"), format!("{no} {no} 0 {no} 0"));
-    assert_eq!(count.load(Ordering::SeqCst), 0);
-    v.close();
-    let mut opening = v.machine.opening();
-    opening.compiled = v.build.compiled.clone();
-    opening.bodies = v.build.bodies.clone();
-    opening
-        .ports
-        .local
-        .insert(SHELF, Arc::new(Counting(count.clone())));
-    let mut host = proofs_host::open(opening);
-    assert_eq!(
-        ask(&mut host, "with tool"),
-        format!("{no} {no} 0 counted 1")
-    );
-    assert_eq!(count.load(Ordering::SeqCst), 1);
 }

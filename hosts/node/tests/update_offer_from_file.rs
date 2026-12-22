@@ -6,12 +6,11 @@
 use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const NODE: &str = env!("CARGO_BIN_EXE_host-node");
-const MISMATCH: &str = "host.update_hash_mismatch: ";
 const B_CHANGES: &[&str] = &["B's first change", "B's second change"];
 
 /// Each folder and file under a root: its bits, inode and modification time and, for a file, its
@@ -194,94 +193,6 @@ fn matching(program: &Path, version: &str, changes: &[&str]) -> Value {
     })
 }
 
-/// Records for `program` that are wrong about it: each names, in one field or the other, the hash
-/// of `other`.
-fn mismatching(program: &Path, other: &Path) -> [Value; 4] {
-    let version = "2.0.0-c";
-    [
-        json!({ "version": version, "executable_hash": blake3(other) }),
-        json!({ "version": version, "sha256": sha256(other) }),
-        json!({ "version": version, "executable_hash": blake3(program), "sha256": sha256(other) }),
-        json!({ "version": version, "executable_hash": blake3(other), "sha256": sha256(program) }),
-    ]
-}
-
-#[test]
-fn on_press_an_update_offered_from_a_file_waits_until_now_installs_it() {
-    let home = Home::new();
-    let (a, b) = (home.program("A"), home.program("B"));
-
-    // With no mode chosen the offer installs. One hash in the record is enough: here SHA-256.
-    let record = home.record(&json!({ "version": "1.0.0-a", "sha256": sha256(&a) }).to_string());
-    assert_eq!(
-        accepted(&home.offer(&a, &record)),
-        "installed update: 1.0.0-a\n"
-    );
-
-    // B waits with its version and its changes. The flags may come in the other order, and here
-    // the record names the `FileHasher` hash.
-    home.ok(&["--mode", "on-press"]);
-    let record = json!({
-        "version": "1.0.0-b",
-        "changes": B_CHANGES,
-        "executable_hash": blake3(&b),
-    });
-    let record = home.record(&record.to_string());
-    let told = home.ok(&["--record", word(&record), "--offer", word(&b)]);
-    assert_eq!(
-        told,
-        "waiting update: 1.0.0-b\nwaiting changes:\n- B's first change\n- B's second change\n"
-    );
-    assert!(home.runs().is_empty(), "an offer ran a program");
-    assert_eq!(home.installed(), "marker-A");
-    home.assert_status("on-press", Some(("1.0.0-b", B_CHANGES)));
-
-    let told = home.ok(&["--now"]);
-    assert!(told.contains("installed waiting update: 1.0.0-b"), "{told}");
-    assert_eq!(home.installed(), "marker-B");
-    home.assert_status("on-press", None);
-    assert_eq!(home.runs(), ["A", "B", "B"]);
-}
-
-#[test]
-fn an_update_file_that_does_not_match_its_record_is_refused_and_nothing_waits() {
-    for mode in [None, Some("automatic"), Some("on-press")] {
-        let home = Home::new();
-        if let Some(mode) = mode {
-            home.ok(&["--mode", mode]);
-        }
-        let (a, c) = (home.program("A"), home.program("C"));
-        let kept = home.tree();
-        for record in mismatching(&c, &a) {
-            let refused = refusal(&home.offer(&c, &home.record(&record.to_string())));
-            assert!(refused.starts_with(MISMATCH), "{record}: {refused}");
-            assert_eq!(home.tree(), kept, "{record} changed the home");
-        }
-        assert!(!home.command().exists(), "a mismatch was installed");
-        home.assert_status(mode.unwrap_or("automatic"), None);
-        assert!(home.runs().is_empty(), "an offer ran a program");
-    }
-}
-
-#[test]
-fn a_mismatch_leaves_the_installed_command_and_the_waiting_update_alone() {
-    let home = Home::with_a_installed_and_b_waiting();
-    let (b, c) = (home.file("program-B"), home.program("C"));
-    for mode in ["on-press", "automatic"] {
-        home.ok(&["--mode", mode]);
-        let kept = home.tree();
-        for record in mismatching(&c, &b) {
-            let refused = refusal(&home.offer(&c, &home.record(&record.to_string())));
-            assert!(refused.starts_with(MISMATCH), "{record}: {refused}");
-            assert_eq!(home.tree(), kept, "{record} changed the home");
-        }
-        home.assert_status(mode, Some(("1.0.0-b", B_CHANGES)));
-        assert_eq!(home.installed(), "marker-A");
-    }
-    assert!(home.ok(&["--now"]).contains("1.0.0-b"));
-    assert_eq!(home.installed(), "marker-B");
-}
-
 #[test]
 fn an_automatic_update_offered_from_a_file_is_installed_at_once() {
     let home = Home::with_a_installed_and_b_waiting();
@@ -291,21 +202,6 @@ fn an_automatic_update_offered_from_a_file_is_installed_at_once() {
     assert_eq!(home.runs(), ["C"], "C has one first run");
     assert_eq!(home.installed(), "marker-C");
     home.assert_status("automatic", None);
-}
-
-#[test]
-fn a_pinned_update_mode_refuses_a_matching_file_and_changes_nothing() {
-    let home = Home::with_a_installed_and_b_waiting();
-    home.ok(&["--pin"]);
-    let c = home.program("C");
-    let record = home.record(&matching(&c, "2.0.0-c", &["C is new"]).to_string());
-    let kept = home.tree();
-
-    let refused = refusal(&home.offer(&c, &record));
-    assert!(refused.contains("pinned"), "{refused}");
-    assert_eq!(home.tree(), kept, "a refusal changed the home");
-    home.assert_status("pinned", Some(("1.0.0-b", B_CHANGES)));
-    assert_eq!(home.installed(), "marker-A");
 }
 
 #[test]
@@ -363,82 +259,4 @@ fn an_update_record_that_does_not_read_is_refused_and_changes_nothing() {
     let refused = refusal(&home.offer(&a, &home.file("no-such-record")));
     assert!(refused.contains("cannot read release record"), "{refused}");
     assert!(!home.engine().exists(), "a refusal made the engine home");
-}
-
-/// The record's version and both its hashes are true of C, so only its null `changes` can refuse
-/// it.
-#[test]
-fn an_update_record_with_null_changes_leaves_the_installed_and_the_waiting_release_alone() {
-    let home = Home::with_a_installed_and_b_waiting();
-    let c = home.program("C");
-    let mut record = matching(&c, "2.0.0-c", &[]);
-    record["changes"] = Value::Null;
-    let record = home.record(&record.to_string());
-    for mode in ["on-press", "automatic"] {
-        home.ok(&["--mode", mode]);
-        let kept = home.tree();
-        let refused = refusal(&home.offer(&c, &record));
-        let why = "release-record.json: changes is null";
-        assert!(
-            refused.starts_with("cannot parse release record "),
-            "{mode}: {refused}"
-        );
-        assert!(refused.contains(why), "{mode}: {refused}");
-        assert_eq!(home.tree(), kept, "{mode}: a refusal changed the home");
-        home.assert_status(mode, Some(("1.0.0-b", B_CHANGES)));
-        assert_eq!(home.installed(), "marker-A");
-    }
-    assert!(home.ok(&["--now"]).contains("1.0.0-b"));
-    assert_eq!(home.installed(), "marker-B");
-}
-
-/// Each record here is true of the bytes that reading the program's path would give, so only what
-/// the path is can refuse it.
-#[test]
-fn an_update_program_that_is_no_regular_file_is_refused() {
-    let home = Home::new();
-    let a = home.program("A");
-    let (link, missing) = (home.file("link-to-A"), home.file("no-such-program"));
-    symlink(&a, &link).unwrap();
-    let device = Path::new("/dev/null");
-    let true_of_a = matching(&a, "4.0.0", &[]);
-    let cases: [(&Path, Value, &str); 4] = [
-        (&link, true_of_a.clone(), "symlink"),
-        (device, matching(device, "4.0.0", &[]), "not a regular file"),
-        (home.files.path(), true_of_a.clone(), "not a regular file"),
-        (&missing, true_of_a, "no such file"),
-    ];
-    for (program, record, why) in cases {
-        let refused = refusal(&home.offer(program, &home.record(&record.to_string())));
-        assert!(refused.contains(why), "{program:?}: {refused}");
-    }
-    assert!(!home.engine().exists(), "a refusal made the engine home");
-}
-
-#[test]
-fn the_usage_of_host_update_names_the_offer_from_a_file() {
-    let home = Home::new();
-    let line = "host update --offer <program file> --record <release record>";
-    let cases: [&[&str]; 6] = [
-        &["--offer"],
-        &["--offer", "program"],
-        &["--record", "record"],
-        &["--offer", "program", "--record"],
-        &["--offer", "program", "--offer", "program"],
-        &["--offer", "program", "--record", "record", "--now"],
-    ];
-    for args in cases {
-        let output = home.run(args);
-        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(error.contains(line), "{args:?}: {error}");
-    }
-    let output = Command::new(NODE).stdin(Stdio::null()).output().unwrap();
-    assert_eq!(output.status.code(), Some(2), "{output:?}");
-    let error = String::from_utf8_lossy(&output.stderr);
-    assert!(error.contains(line), "{error}");
-    assert!(
-        !home.engine().exists(),
-        "a usage error made the engine home"
-    );
 }

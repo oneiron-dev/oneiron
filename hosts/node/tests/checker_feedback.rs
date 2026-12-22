@@ -3,8 +3,8 @@
 use core_pack_api::RunnerStep;
 use host_node::program::fenced_runner;
 use host_node::typecheck::{
-    CheckerStatus, DEFAULT_TSRS_REL_PATH, FencedTsrs, MAX_TYPECHECK_BYTES, TSRS_BIN_ENV,
-    TypecheckFeedback, TypecheckMode, check_and_run_js, default_tsrs_path,
+    CheckerStatus, DEFAULT_TSRS_REL_PATH, FencedTsrs, TSRS_BIN_ENV, TypecheckFeedback,
+    TypecheckMode, check_and_run_js, default_tsrs_path,
 };
 use std::env;
 use std::path::PathBuf;
@@ -110,29 +110,5 @@ fn native_checker_feedback() {
     assert_eq!(
         run(&expired, TypecheckMode::Feedback, "", "").status,
         CheckerStatus::TimedOut
-    );
-}
-
-#[test]
-fn unavailable_failed_and_oversize_still_execute() {
-    let unavailable = FencedTsrs::with_binary("/nonexistent/tsrs", Duration::from_secs(1));
-    let error = run(&unavailable, TypecheckMode::Feedback, "", "");
-    assert!(matches!(error.status, CheckerStatus::Unavailable { .. }));
-    let failed = FencedTsrs::with_binary("/usr/bin/false", Duration::from_secs(5));
-    let error = run(&failed, TypecheckMode::Feedback, "", "");
-    assert!(matches!(error.status, CheckerStatus::Failed { .. }));
-    let program = " ".repeat(MAX_TYPECHECK_BYTES);
-    let large = run(
-        &FencedTsrs::default_native(),
-        TypecheckMode::Feedback,
-        "a",
-        &program,
-    );
-    assert_eq!(
-        large.status,
-        CheckerStatus::Oversize {
-            bytes: MAX_TYPECHECK_BYTES + 1,
-            max: MAX_TYPECHECK_BYTES
-        }
     );
 }

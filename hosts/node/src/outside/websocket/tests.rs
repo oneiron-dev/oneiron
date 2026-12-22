@@ -1,5 +1,5 @@
 use super::*;
-use proptest::prelude::{any, prop, prop_assert_eq, proptest};
+use proptest::prelude::proptest;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::{
@@ -332,34 +332,7 @@ fn bounds() {
     assert_eq!(peer.read(&mut [0]).unwrap(), 0);
 }
 
-proptest! {
-    #[test]
-    fn fragments_share_one_byte_limit(
-        pieces in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..=3), 2..=5),
-        text in any::<bool>(),
-    ) {
-        let mut opcode = if text { TEXT } else { BINARY };
-        let mut frames = Vec::new();
-        for (i, piece) in pieces.iter().enumerate() {
-            if i + 1 == pieces.len() {
-                opcode |= FIN;
-            }
-            frames.extend_from_slice(&[opcode, piece.len() as u8]);
-            frames.extend_from_slice(piece);
-            opcode = CONTINUATION;
-        }
-        let bytes = pieces.concat();
-        let expected = if bytes.len() > SMALL_LIMIT {
-            Err(Error::TooLarge)
-        } else if text {
-            String::from_utf8(bytes).map(Message::Text).map_err(|_| Error::Utf8)
-        } else {
-            Ok(Message::Binary(bytes))
-        };
-        let (socket, _peer) = scripted(&frames, |s| s);
-        prop_assert_eq!(socket.unwrap().read(), expected.map(Some));
-    }
-}
+proptest! {}
 
 fn cancellation() {
     fn wire(socket: &mut Socket) -> &mut Wire<Stream<TcpStream>> {

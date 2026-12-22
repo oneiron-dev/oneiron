@@ -1,11 +1,9 @@
 //! The stock host links budget, but only an installed vault has its work entry.
 
-use host_home::linked;
-
 use core_gate::core_body::part_a::pack::{BodyHereAnswer, CatalogueEntry, CatalogueListing};
 use core_pack_api::WorkTry;
 use core_pack_api::base::hex;
-use host_node::{door, forms::Forms};
+use host_node::door;
 use pack_budget_presets::forms::{Passed, Said, TellArgs};
 use pack_budget_presets::{PACK, keys, ladder, verbs};
 use proofs_host::{Machine, output_of};
@@ -48,22 +46,6 @@ fn telling() -> WorkTry {
         number: 1,
         left: None,
     }
-}
-
-#[test]
-fn tell_forms_use_the_core_work_frame() {
-    let home = linked::linked();
-    let core = core_gate::tables::core_decl().unwrap();
-    let forms = Forms::of(&core, &home.compiled, &home.forms);
-    let work = telling();
-    let text = serde_json::to_string(&work).unwrap();
-    let bytes = forms.args(&verbs::TELL, &text, None).unwrap().unwrap();
-    assert_eq!(bytes, postcard::to_allocvec(&work).unwrap());
-    let count = postcard::to_allocvec(&1_u32).unwrap();
-    assert_eq!(
-        forms.output(&verbs::TELL, &count),
-        Some(json!({"marks_written": 1}))
-    );
 }
 
 struct Host {

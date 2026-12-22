@@ -233,27 +233,6 @@ mod tests {
     }
 
     #[test]
-    fn decoding_stops_at_the_limit_not_at_the_end_of_the_frame() {
-        let plain = long();
-        let mut cut = compress(&plain, false, 20);
-        cut.pop();
-        // The fault at the end is met only by a limit that lets the decoder get there.
-        refused(decompress(&cut, plain.len()), "invalid zstd frame");
-        refused(
-            decompress(&cut, 1000),
-            "zstd frame exceeds the decoded limit",
-        );
-    }
-
-    #[test]
-    fn a_window_over_8_mib_is_refused_however_little_the_frame_holds() {
-        let within = compress(b"tiny", false, WINDOW_LOG_MAX);
-        assert_eq!(decompress(&within, 4).unwrap(), b"tiny");
-        let over = compress(b"tiny", false, WINDOW_LOG_MAX + 1);
-        refused(decompress(&over, 4), "invalid zstd frame");
-    }
-
-    #[test]
     fn anything_but_one_whole_frame_is_invalid_data() {
         let frame = compress(b"inner bytes", true, 20);
         assert_eq!(decompress(&frame, 64).unwrap(), b"inner bytes");

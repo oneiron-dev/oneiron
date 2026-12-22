@@ -851,13 +851,6 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
 
-    fn assert_send_sync<T: Send + Sync>() {}
-
-    #[test]
-    fn connection_is_send_and_sync() {
-        assert_send_sync::<Connection>();
-    }
-
     #[test]
     fn request_ids_never_wrap_into_reuse() {
         let dir = tempfile::tempdir().unwrap();

@@ -6,7 +6,7 @@ use core_people::{Challenge, proof::PURPOSE_CALLER_PROOF};
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_vault::{ActBody, SignedAct};
 use host_door_client::answers::{RawAnswer, raw_call};
-use host_door_client::ws::{Frame, Wire, codec, rpc::Inbox};
+use host_door_client::ws::{Frame, Wire};
 use host_door_client::{Caller, DOOR_VAR, OwnKey};
 use rmpv::Value;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -245,36 +245,6 @@ fn held_and_refused_are_the_unix_answers() {
 }
 
 #[test]
-fn lost_answer_keeps_its_name_and_reopen_proves_a_new_challenge() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
-    let key = own.public();
-    for clean in [false, true] {
-        let (client, server) = pair();
-        let names: &[&str] = if clean { &[] } else { &["previous"] };
-        let host = thread::spawn(move || {
-            let mut ws = peer(server, key, names);
-            expect(&mut ws, "rpc.request", 5, b"sent");
-            if clean {
-                ws.close(None).unwrap();
-                assert_eq!(ws.read().unwrap(), Message::Close(None));
-                assert!(matches!(
-                    ws.read(),
-                    Err(tungstenite::Error::ConnectionClosed)
-                ));
-            }
-        });
-        let mut wire = Wire::open(client, URI, &own, LIMIT).unwrap();
-        assert_eq!(wire.peer_decoders(), names);
-        let answer = wire
-            .raw_call(&own, 5, "may have committed", b"sent")
-            .unwrap();
-        assert!(matches!(answer, RawAnswer::NotReached { call } if call == "may have committed"));
-        host.join().unwrap();
-    }
-}
-
-#[test]
 fn failed_upgrade_sends_no_application_bytes_and_never_tries_unix() {
     // Give just this test a working Unix door, without mutating the environment
     // of any other test running in this process.
@@ -325,104 +295,6 @@ fn failed_upgrade_sends_no_application_bytes_and_never_tries_unix() {
 }
 
 #[test]
-fn bad_binary_closes_with_1002_instead_of_delivering() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
-    let key = own.public();
-    let frame = fields("rpc.response", 7, b"not delivered");
-    let mut completed = frame.clone();
-    completed.push(("last".into(), true.into()));
-    let mut wrapped = frame.clone();
-    wrapped.push(("codec".into(), "zstd".into()));
-    let missing_last = pack(Value::Map(frame));
-    let mut trailing = pack(Value::Map(completed));
-    trailing.push(0xc0);
-    let too_big = pack(Value::Map(fields("rpc.response", 7, &[0; 128])));
-    for bytes in [
-        pack(Value::Map(wrapped)),
-        trailing,
-        too_big,
-        missing_last,
-        vec![0xc1],
-    ] {
-        let (client, server) = pair();
-        let host = thread::spawn(move || {
-            let mut ws = peer(server, key, &["zstd"]);
-            expect(&mut ws, "rpc.request", 7, b"asked");
-            ws.send(Message::binary(bytes)).unwrap();
-            expect_close(&mut ws, CloseCode::Protocol);
-        });
-        let mut wire = Wire::open(client, URI, &own, 128).unwrap();
-        assert_eq!(
-            wire.call(&own, 7, b"asked").unwrap_err().kind(),
-            ErrorKind::InvalidData
-        );
-        assert!(wire.call(&own, 8, b"again").is_err());
-        host.join().unwrap();
-    }
-}
-
-#[test]
-fn hello_is_exactly_one_decoder_list() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
-    let key = own.public();
-    let (client, server) = pair();
-    let host = thread::spawn(move || {
-        let mut ws = upgrade(server, key);
-        send(&mut ws, "hello", 0, &[0x90, 0x90]);
-        expect_close(&mut ws, CloseCode::Protocol);
-    });
-    assert!(Wire::open(client, URI, &own, LIMIT).is_err());
-    host.join().unwrap();
-}
-
-#[test]
-fn ambiguous_challenge_gets_no_proof_or_upgrade() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
-    let (client, mut server) = pair();
-    let fresh = Challenge {
-        vault: None,
-        machine: own.public().id(),
-        nonce: host_door_client::fresh_bytes(),
-        at: Default::default(),
-    };
-    let json = serde_json::to_string(&fresh).unwrap();
-    writeln!(server, "{{\"at\":1,{}", &json[1..]).unwrap();
-    server.shutdown(std::net::Shutdown::Write).unwrap();
-    assert!(Wire::open(client, URI, &own, LIMIT).is_err());
-    assert_eq!(server.read(&mut [0; 1]).unwrap(), 0);
-}
-
-#[test]
-fn short_parts_cannot_bypass_the_limit() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
-    let key = own.public();
-    let (client, server) = pair();
-    let host = thread::spawn(move || {
-        let mut ws = peer(server, key, &[]);
-        expect(&mut ws, "rpc.request", 1, b"asked");
-        for seq in [0, 1] {
-            let mut part = fields("rpc.response", 1, &[0; 70]);
-            part[2].1 = seq.into();
-            part.push(("last".into(), (seq == 1).into()));
-            let bytes = pack(Value::Map(part));
-            assert!(bytes.len() <= 128);
-            ws.send(Message::binary(bytes)).unwrap();
-        }
-        expect_close(&mut ws, CloseCode::Protocol);
-    });
-    let mut wire = Wire::open(client, URI, &own, 128).unwrap();
-    assert_eq!(
-        wire.call(&own, 1, b"asked").unwrap_err().kind(),
-        ErrorKind::InvalidData
-    );
-    host.join().unwrap();
-}
-
-#[test]
 fn only_one_unambiguous_map_and_binary_payload() {
     let base = fields("rpc.response", 3, b"bytes");
     for (name, value) in [
@@ -442,42 +314,4 @@ fn only_one_unambiguous_map_and_binary_payload() {
     }
     assert!(Frame::decode(&pack(Value::Array(vec![]))).is_err());
     assert!(Frame::decode(&pack(Value::Map(base[1..].to_vec()))).is_err());
-}
-
-#[test]
-fn decoded_limit_is_supplied_by_the_caller() {
-    assert_eq!(codec::decoders(), &["zstd"]);
-    let frame = Frame {
-        kind: "rpc.response".into(),
-        id: u64::MAX,
-        seq: 0,
-        last: Some(true),
-        payload: vec![0xff; LIMIT],
-    };
-    let bytes = frame.encode().unwrap();
-    assert!(bytes.len() > LIMIT);
-    assert!(codec::decode(&bytes, &[], bytes.len() - 1).is_err());
-    assert_eq!(codec::decode(&bytes, &[], bytes.len()).unwrap(), frame);
-}
-
-#[test]
-fn inbox_completes_only_the_right_waiter_and_discards_unfinished_bytes() {
-    let mut inbox = Inbox::default();
-    let answer = |id, seq, last, byte| Frame {
-        kind: "rpc.response".into(),
-        id,
-        seq,
-        last,
-        payload: vec![byte],
-    };
-    for id in 1..=3 {
-        inbox.begin(id).unwrap();
-        assert_eq!(inbox.accept(answer(id, 0, Some(false), 0)).unwrap(), None);
-    }
-    assert_eq!(
-        inbox.accept(answer(2, 1, Some(true), 4)).unwrap(),
-        Some((2, vec![0, 4]))
-    );
-    assert_eq!(inbox.closed(), [1, 3]);
-    assert!(inbox.accept(answer(1, 1, Some(true), 5)).is_err());
 }

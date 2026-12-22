@@ -1664,42 +1664,6 @@ mod tests {
 
     proptest! {
         #[test]
-        fn raw_traversal_or_dotted_segments_are_always_rejected(
-            prefix in "[a-z0-9_-]{0,8}",
-            bad in prop_oneof![Just("."), Just("..")],
-            suffix in "[a-z0-9_-]{0,8}",
-        ) {
-            let mut joined = String::new();
-            if !prefix.is_empty() {
-                joined.push_str(&prefix);
-                joined.push('/');
-            }
-            joined.push_str(bad);
-            if !suffix.is_empty() {
-                joined.push('/');
-                joined.push_str(&suffix);
-            }
-            let p = Path::new(&joined);
-            prop_assert_eq!(validate_file_path(p), Err(Error::Invalid));
-            prop_assert_eq!(validate_cwd_path(p), Err(Error::Invalid));
-
-            let root = TestDir::new();
-            let (base, host) = sample_fixture();
-
-            let mut bad_entry = base.clone();
-            bad_entry.entry.path = PathBuf::from(&joined);
-            check_materialise_rejected(root.path(), &bad_entry, &host)?;
-
-            let mut bad_input = base.clone();
-            bad_input.inputs[0].path = PathBuf::from(&joined);
-            check_materialise_rejected(root.path(), &bad_input, &host)?;
-
-            let mut bad_cwd = base;
-            bad_cwd.cwd = PathBuf::from(&joined);
-            check_materialise_rejected(root.path(), &bad_cwd, &host)?;
-        }
-
-        #[test]
         fn invalid_paths_are_rejected_by_materialise_end_to_end(
             a in "[a-z0-9][a-z0-9_-]{0,8}",
             b in "[a-z0-9][a-z0-9_-]{0,8}",

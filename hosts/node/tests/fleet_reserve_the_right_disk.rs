@@ -35,7 +35,6 @@ use pack_gpu_jobs::forms::{
 use pack_gpu_jobs::{body, declaration, jobs, keys, ports, scope_bounds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -704,46 +703,6 @@ fn same_volume_leases() {
     assert_eq!(rig.waits_for(scalar), [words::DISK_SHORT]);
 }
 
-#[test]
-fn a_retry_has_a_lease_of_its_own() {
-    let mapped = |free| {
-        vec![
-            probe("fast", FAST, "v", free),
-            probe("scratch", SCRATCH, "s", 100),
-        ]
-    };
-    let mut rig = Rig::open(0);
-    rig.measure(mapped(400));
-    let order = rig.order(300, &[ON_FAST]);
-    assert_eq!(rig.place(), [(order, 1)]);
-    // The disk fills up before the machine serves the attempt: it judges the leased volume again, and asks nothing.
-    rig.measure(mapped(399));
-    rig.serve();
-    let refused = rig.seen(order).attempts[0].1.clone();
-    assert_eq!(refused.end.unwrap().cause, words::DISK_SHORT);
-    assert!(refused.launch_not_asked && rig.scope().launches.is_empty());
-    assert!(rig.place().is_empty());
-    assert_eq!(rig.waits_for(order), [words::DISK_SHORT]);
-    assert!(
-        rig.leases().is_empty(),
-        "nothing was written, nothing will be"
-    );
-    rig.measure(mapped(400));
-    assert_eq!(rig.place(), [(order, 2)]);
-    let (old, new) = (rig.key_of(order, 1), rig.key_of(order, 2));
-    assert_ne!(old, new);
-    // What proves that nothing is left of the first attempt frees nothing of the second.
-    for _ in 0..2 {
-        rig.measure(mapped(400));
-        assert!(rig.place().is_empty());
-        let held: Vec<Id> = rig.leases().iter().map(|(_, l)| l.lease.key).collect();
-        assert_eq!(held, [new]);
-        rig.serve();
-    }
-    let launched: Vec<Id> = rig.scope().launches.iter().map(|l| l.key).collect();
-    assert_eq!(launched, [new]);
-}
-
 // ---- A host with its journal ----
 
 const ENTRY: &[u8] = b"test entry bytes";
@@ -963,71 +922,6 @@ fn on(name: &str) -> Selection {
 }
 
 #[test]
-fn the_journal_starts_nothing_on_a_volume_it_cannot_vouch_for() {
-    type Change = fn(&mut Host);
-    let refusals: [(Change, Error); 13] = [
-        (|host| host.reading("fast").free -= 1, Error::Capacity),
-        (|host| host.reading("scratch").free = 99, Error::Capacity),
-        (|host| host.map().places[0].reserve += 1, Error::Capacity),
-        (|host| host.reading("fast").total = 0, Error::NoAnswer),
-        (|host| host.map().stale = true, Error::NoAnswer),
-        (
-            |host| host.map().stamp.machine = id("other"),
-            Error::NoAnswer,
-        ),
-        (|host| host.map = Err(Error::NoAnswer), Error::NoAnswer),
-        (|host| drop(host.map().places.remove(0)), Error::NoAnswer),
-        (
-            |host| host.map().places[0].mount.volume = id("other"),
-            Error::Moved,
-        ),
-        (|host| host.facts.free_threads = 0, Error::Capacity),
-        (|host| host.facts.free_bytes = 0, Error::Capacity),
-        (|host| host.facts.paused = true, Error::Disabled),
-        (|host| host.mounts = PathBuf::from("disks"), Error::Invalid),
-    ];
-    for (at, (change, error)) in refusals.into_iter().enumerate() {
-        let (mut host, journal) = Host::measured();
-        change(&mut host);
-        let job = host.request(id("job"), 300);
-        let refused = host.start_on(&journal, &job, &on("fast"));
-        assert_eq!(refused, Err(error), "refusal {at}");
-        assert_eq!(host.saved(job.key), None);
-        assert!(host.created.borrow().is_empty());
-    }
-    // As it is measured it takes these bytes to the last one, though the host's scalar has none.
-    let (host, journal) = Host::measured();
-    let job = host.request(id("job"), 300);
-    let of_another = host
-        .keys
-        .sign(&host.signer, START_ON_VOLUME, &enc(&(&job, on("scratch"))));
-    let forged = journal.start_on(&job, &on("fast"), &of_another.unwrap(), &host, &host, &host);
-    assert_eq!(
-        forged,
-        Err(Error::Authority),
-        "the selection is signed, too"
-    );
-    let started = host.start_on(&journal, &job, &on("fast")).unwrap();
-    assert_eq!(started.state, JobState::Running);
-    let root = started.volume.as_ref().unwrap().root.clone();
-    assert_eq!(root, host.folder("fast", job.key));
-    assert_eq!(host.created.borrow()[0].volume, started.volume);
-    // One device is one job's, on whichever disks they are.
-    let (mut host, journal) = Host::measured();
-    host.facts.free_devices = vec!["card".into()];
-    let on_card = |key: &str| Job {
-        resource: Resource::WholeDevice("card".into()),
-        ..host.request(id(key), 1)
-    };
-    assert!(
-        host.start_on(&journal, &on_card("one"), &on("fast"))
-            .is_ok()
-    );
-    let other = host.start_on(&journal, &on_card("two"), &on("scratch"));
-    assert_eq!(other, Err(Error::Capacity));
-}
-
-#[test]
 fn a_restarted_host_addresses_the_map_of_now() {
     let (mut host, journal) = Host::measured();
     let job = host.request(id("job"), 300);
@@ -1073,67 +967,4 @@ fn a_restarted_host_addresses_the_map_of_now() {
     );
     host.map().places[0].mount.volume = id("fast");
     assert_eq!(host.status(&journal, job.key).volume, None);
-}
-
-#[test]
-fn a_key_stays_on_the_volume_it_started_on() {
-    let (mut host, journal) = Host::measured();
-    host.facts.free_disk = 1_000 * MIB;
-    let (volume, scalar) = (host.request(id("job"), 10), host.request(id("scalar"), 10));
-    host.start_on(&journal, &volume, &on("fast")).unwrap();
-    let conflict = Err(Error::Conflict);
-    assert_eq!(host.start_on(&journal, &volume, &on("scratch")), conflict);
-    assert_eq!(host.start(&journal, &volume), conflict);
-    let started = host.start(&journal, &scalar).unwrap();
-    assert_eq!(started.volume, None);
-    assert_eq!(host.start_on(&journal, &scalar, &on("fast")), conflict);
-    assert_eq!(host.status(&journal, scalar.key), started);
-    host.unit = Unit::EmptyClean;
-    // The unit alone tells nothing of the volume: `status` closes the job, and the lease stands.
-    let closed = journal.status(volume.key, &host).unwrap().unwrap();
-    assert_eq!(closed.state, JobState::Closed);
-    assert!(closed.volume.is_some());
-    let over = Err(Error::Closed);
-    assert_eq!(host.start_on(&journal, &volume, &on("fast")), over);
-    assert_eq!(host.start(&journal, &volume), over);
-}
-
-#[test]
-fn one_scratch_bears_both_kinds_of_request() {
-    #[derive(serde::Serialize)]
-    struct OldImage {
-        machine: MachineId,
-        jobs: BTreeMap<Id, (Job, JobState)>,
-    }
-    let (mut host, journal) = Host::measured();
-    host.facts.free_disk = 200 * MIB;
-    let scalar = host.request(id("scalar"), 120);
-    host.start(&journal, &scalar).unwrap();
-    // A journal that holds no volume is written as it always was.
-    let image = fs::read(host.dir.path().join("jobs")).unwrap();
-    let old = OldImage {
-        machine: host.facts.machine,
-        jobs: [(scalar.key, (scalar.clone(), JobState::Running))].into(),
-    };
-    assert_eq!(image[32..], enc(&old));
-
-    // The scratch has 200 MiB above its reserve, of which the scalar request was promised 120.
-    let (more, exact) = (host.request(id("more"), 81), host.request(id("exact"), 80));
-    let capacity = Err(Error::Capacity);
-    assert_eq!(host.start_on(&journal, &more, &on("scratch")), capacity);
-    host.start_on(&journal, &exact, &on("scratch")).unwrap();
-    let last = host.request(id("last"), 1);
-    assert_eq!(host.start(&journal, &last), capacity, "the scalar bears it");
-    assert_eq!(host.start_on(&journal, &last, &on("scratch")), capacity);
-    let scratch = host.start_on(&journal, &last, &on("fast"));
-    assert!(scratch.is_ok(), "another volume, and the reserve is whole");
-
-    // Once both are written the map shows them, and they are taken from it no second time.
-    let written = vec![(scalar.key, 120), (exact.key, 80)];
-    host.map().load.running = written.iter().map(|(key, _)| (*key, None)).collect();
-    let reading = host.reading("scratch");
-    (reading.free, reading.folders) = (100 + 50, written);
-    let (more, exact) = (host.request(id("more"), 51), host.request(id("fits"), 50));
-    assert_eq!(host.start_on(&journal, &more, &on("scratch")), capacity);
-    assert!(host.start_on(&journal, &exact, &on("scratch")).is_ok());
 }

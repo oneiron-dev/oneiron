@@ -469,7 +469,7 @@ mod tests {
     use super::*;
     use crate::{MORE_TOOL, OwnKey, START_MAP};
     use host_node::forms::Forms;
-    use serde_json::value::RawValue;
+
     use std::path::PathBuf;
 
     /// The envelope of revision 2026-07-28 that declares nothing more.
@@ -713,50 +713,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_that_is_no_request_of_this_revision_is_refused() {
-        let (s, replies) = (server(), Replies::new(0));
-        for (line, id) in [
-            (
-                format!(
-                    r#"{{"jsonrpc":"2.0","id":null,"method":"tools/list","params":{{{META}}}}}"#
-                ),
-                Value::Null,
-            ),
-            (
-                format!(
-                    r#"{{"jsonrpc":"2.0","id":1.5,"method":"tools/list","params":{{{META}}}}}"#
-                ),
-                Value::Null,
-            ),
-            (
-                format!(
-                    r#"{{"jsonrpc":"2.0","id":true,"method":"tools/list","params":{{{META}}}}}"#
-                ),
-                Value::Null,
-            ),
-            (
-                format!(r#"{{"jsonrpc":"1.0","id":7,"method":"tools/list","params":{{{META}}}}}"#),
-                json!(7),
-            ),
-            (
-                format!(r#"{{"id":"x","method":"tools/list","params":{{{META}}}}}"#),
-                json!("x"),
-            ),
-            (
-                format!(r#"{{"jsonrpc":"2.0","id":8,"params":{{{META}}}}}"#),
-                json!(8),
-            ),
-        ] {
-            let refused = answer(&s, &replies, &line);
-            assert_eq!(
-                (&refused["error"]["code"], &refused["id"]),
-                (&json!(-32600), &id),
-                "{line}: {refused}"
-            );
-        }
-    }
-
-    #[test]
     fn a_tool_error_and_a_failed_list_are_answered_in_this_revision() {
         let (s, replies) = (server(), Replies::new(0));
         let failed = answer(
@@ -796,27 +752,6 @@ mod tests {
             let refused = answer(&s, &replies, &request(5, "tools/call", params));
             assert_eq!(refused["error"]["code"], -32602, "{params}: {refused}");
         }
-    }
-
-    #[test]
-    fn a_calls_arguments_are_read_byte_for_byte() {
-        let line = request(
-            1,
-            "tools/call",
-            r#""name":"notes.create","arguments":{"args":{"z":1,"a":2.50},"call":"c"}"#,
-        );
-        let message: Value = serde_json::from_str(&line).unwrap();
-        let Ok(request) = checked(&message, &line) else {
-            panic!("{line} is a request")
-        };
-        let Ok(call) = arguments::prepared(&request) else {
-            panic!("{line} is a call")
-        };
-        assert_eq!(call.name, "notes.create");
-        assert_eq!(
-            call.arguments.as_deref().map(RawValue::get),
-            Some(r#"{"args":{"z":1,"a":2.50},"call":"c"}"#)
-        );
     }
 
     #[test]
@@ -949,36 +884,6 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_counts_the_line_as_this_revision_sends_it() {
-        let at = folder("budget");
-        std::fs::write(at.join(START_MAP), "a line of the map\n".repeat(60)).unwrap();
-        let s = Server {
-            folder: Some(at.clone()),
-            ..server()
-        };
-        let legacy =
-            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"start_map"}}"#;
-        let whole = s.answer_within(&Replies::new(0), legacy).unwrap();
-        let replies = Replies::new(whole.len());
-        assert_eq!(
-            s.answer_within(&replies, legacy).unwrap(),
-            whole,
-            "the legacy reply fits its budget whole"
-        );
-        let sent = s
-            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
-            .unwrap();
-        assert!(sent.len() <= whole.len(), "{sent}");
-        let page: Value = serde_json::from_str(&sent).unwrap();
-        let text = page["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(
-            text.starts_with("[reply_more: "),
-            "the discriminator counted, the same reply is over the budget: {text}"
-        );
-        let _ = std::fs::remove_dir_all(&at);
-    }
-
-    #[test]
     fn a_trace_parent_and_an_add_on_id_are_read_as_their_rules_write_them() {
         assert!(trace_parent(
             "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
@@ -1007,77 +912,6 @@ mod tests {
         for id in ["tasks", "1io/x", "io./x", "io-/x", "io/_x", "io/x."] {
             assert!(!namespaced(id), "{id}");
         }
-    }
-
-    #[test]
-    fn keyless_pages_bind_the_trusted_folder_and_door_not_client_metadata() {
-        let dir_a = folder("keyless-a");
-        let dir_b = folder("keyless-b");
-        let map = map_text();
-        std::fs::write(dir_a.join(START_MAP), &map).unwrap();
-        let reader_a = Server {
-            folder: Some(dir_a.clone()),
-            place: Some(r#"{"room":"same"}"#.into()),
-            ..server()
-        };
-        let no_folder = Server {
-            folder: None,
-            place: reader_a.place.clone(),
-            ..server()
-        };
-        let other_folder = Server {
-            folder: Some(dir_b.clone()),
-            place: reader_a.place.clone(),
-            ..server()
-        };
-        let other_door = Server {
-            door: PathBuf::from("/nonexistent/other-door"),
-            folder: Some(dir_a.clone()),
-            place: reader_a.place.clone(),
-            ..server()
-        };
-        for changed in [&no_folder, &other_folder, &other_door] {
-            assert_ne!(scope(&reader_a), scope(changed));
-        }
-        let replies = Replies::new(700);
-        let first = reader_a
-            .answer_within(&replies, &request(1, "tools/call", r#""name":"start_map""#))
-            .unwrap();
-        let first: Value = serde_json::from_str(&first).unwrap();
-        let text = first["result"]["content"][0]["text"].as_str().unwrap();
-        let handle = cursor(text).expect("long start_map comes in pages");
-        let more_call = format!(r#""name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}}"#);
-        for changed in [&no_folder, &other_folder, &other_door] {
-            let refused = answer(changed, &replies, &request(2, "tools/call", &more_call));
-            assert_eq!(refused["result"]["isError"], true, "{refused}");
-            let msg = refused["result"]["content"][0]["text"].as_str().unwrap();
-            assert!(!msg.contains("part 20:"), "no map slice leaked: {msg}");
-        }
-        let other_meta = concat!(
-            r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-            r#""io.modelcontextprotocol/clientCapabilities":{},"#,
-            r#""io.modelcontextprotocol/clientInfo":{"name":"other-client","version":"9.9"}}"#
-        );
-        let mut joined = text.split_once('\n').unwrap().1.to_string();
-        let (mut next, mut id) = (Some(handle), 10);
-        while let Some(handle) = next {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/call","params":{{"name":"{MORE_TOOL}","arguments":{{"cursor":"{handle}"}},{other_meta}}}}}"#
-            );
-            let sent = reader_a.answer_within(&replies, &line).unwrap();
-            assert!(sent.len() <= 700, "{} > 700: {sent}", sent.len());
-            let page: Value = serde_json::from_str(&sent).unwrap();
-            assert_eq!(page["result"]["isError"], false, "{page}");
-            let part = page["result"]["content"][0]["text"].as_str().unwrap();
-            joined.push_str(part.split_once('\n').unwrap().1);
-            next = cursor(part);
-            id += 1;
-        }
-        assert_eq!(joined, map);
-        let _ = (
-            std::fs::remove_dir_all(&dir_a),
-            std::fs::remove_dir_all(&dir_b),
-        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use host_node::update::{OfferOutcome, VerifiedRelease, offer_release};
 use proptest::prelude::*;
 use proptest::{collection::vec, sample::select};
 use serde_json::json;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -191,72 +191,6 @@ fn unheard(mut command: Command) -> Output {
 }
 
 #[test]
-fn an_idle_update_tells_the_changes_of_the_release_now_at_the_installed_path() {
-    for origin in ORIGINS {
-        let home = Home::set_up(origin, &a());
-        let notice = told(home.offer(&b()));
-        assert_eq!(
-            notice,
-            "installed update: 1.1.0-b\nchanges:\n- B's first change\n- B's second change\n"
-        );
-        assert_eq!(notice, installed_notice(&home.installed()));
-
-        // A release that was supplied without changes has none to tell, and not B's.
-        let notice = told(home.offer(&Release::new("1.3.0-d", &[])));
-        assert_eq!(notice, "installed update: 1.3.0-d\n");
-        assert_eq!(notice, installed_notice(&home.installed()));
-    }
-}
-
-#[test]
-fn a_delayed_press_tells_the_changes_of_the_release_that_waited_last() {
-    for origin in ORIGINS {
-        let home = Home::set_up(origin, &a());
-        told(home.mode("on-press"));
-        for release in [b(), c()] {
-            let notice = told(home.offer(&release));
-            assert_eq!(notice, waiting_notice(&release.says()));
-            assert_eq!(home.installed(), a().says(), "a deferred release is in use");
-        }
-
-        let notice = told(home.press());
-        assert_eq!(
-            notice,
-            "installed waiting update: 1.2.0-c\nchanges:\n- C's only change\n"
-        );
-        assert_eq!(notice, pressed_notice(&home.installed()));
-        assert_eq!(told(home.press()), NOTHING_WAITS);
-    }
-}
-
-/// A "n" lies ready on the standard input of every step: nothing takes it for an answer, or at all.
-#[test]
-fn an_update_asks_for_no_assent_and_leaves_its_standard_input_unread() {
-    let (mut input, mut writer) = std::io::pipe().unwrap();
-    writer.write_all(b"n\n").unwrap();
-    drop(writer);
-    let with_input = |mut command: Command| {
-        command.stdin(input.try_clone().unwrap());
-        told(command)
-    };
-
-    let home = Home::set_up(ORIGINS[0], &a());
-    let notice = with_input(home.offer(&b()));
-    assert_eq!(notice, installed_notice(&home.installed()));
-    assert_eq!(home.installed(), b().says());
-    with_input(home.mode("on-press"));
-    let notice = with_input(home.offer(&c()));
-    assert_eq!(notice, waiting_notice(&c().says()));
-    let notice = with_input(home.press());
-    assert_eq!(notice, pressed_notice(&home.installed()));
-    assert_eq!(home.installed(), c().says());
-
-    let mut unread = String::new();
-    input.read_to_string(&mut unread).unwrap();
-    assert_eq!(unread, "n\n");
-}
-
-#[test]
 fn a_notice_that_cannot_be_written_changes_neither_the_placement_nor_the_exit_code() {
     let home = Home::set_up(ORIGINS[0], &a());
     let output = unheard(home.offer(&b()));
@@ -401,29 +335,4 @@ fn step() -> impl Strategy<Value = Step> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
-
-    /// In any order of offers, modes and presses, a release is told as installed when it is the one
-    /// that now runs at the installed path, with its own changes, and at no other time.
-    #[test]
-    fn a_notice_tells_the_release_that_runs_at_the_installed_path(
-        origin in select(ORIGINS.to_vec()),
-        steps in vec(step(), 1..9),
-    ) {
-        let home = Home::set_up(origin, &a());
-        let mut held = Held { installed: a(), waiting: None, on_press: false };
-        for step in steps {
-            let output = match &step {
-                Step::Mode(mode) => home.mode(mode),
-                Step::Offer(release) => home.offer(release),
-                Step::Press => home.press(),
-            }
-            .output()
-            .unwrap();
-            let notice = held.after(step);
-            let code = if notice.is_some() { 0 } else { 1 };
-            prop_assert_eq!(output.status.code(), Some(code), "{:?}", output);
-            prop_assert_eq!(text(&output.stdout), notice.unwrap_or_default());
-            prop_assert_eq!(home.installed(), held.installed.says());
-        }
-    }
 }

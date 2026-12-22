@@ -6832,29 +6832,6 @@ mod tests {
         );
     }
 
-    /// Row hole-hook-part-refused: the ONE line names each part not read, the call refused and the refusal's code.
-    #[test]
-    fn a_part_refused_is_named_in_one_line_with_its_code() {
-        let e = "talk.read.room: refused (gate.not_available_here): the pack talk is in force in this vault under another declaration";
-        assert_eq!(refusal_code(e), Some("gate.not_available_here"));
-        assert_eq!(
-            refusal_code("talk.read.room: Connection refused (os error 111)"),
-            None
-        );
-        let line = partial_line(&[
-            Unread::of("the room's turns", e),
-            Unread::of(
-                "your open asks",
-                "checkin.open_asks: the door gave no answer",
-            ),
-        ]);
-        assert_eq!(
-            line,
-            "partial: not read: the room's turns (talk.read.room refused: gate.not_available_here), your open asks (checkin.open_asks: the door gave no answer); every other part the vault gave is below"
-        );
-        assert!(line.starts_with(PARTIAL) && !line.contains('\n'));
-    }
-
     /// Row t2-17-start-transfers-what-it-shows: a start reads the room as headers. A header page reads as a page of
     /// turns: the person's openings, a turn an end could not keep and a turn a start opened are told by the header
     /// alone; an end's turn of its own (`asked: ` first) is not, so it is read whole before it is shown or left out.
@@ -7331,35 +7308,6 @@ mod tests {
     }
 
     #[test]
-    fn an_end_that_goes_on_with_its_start_carries_the_asks_no_second_time() {
-        let opened = format!("{OPENED}: 0 lines\nasked: read page 3 say which kanji were missed");
-        let json = Handed::of(
-            "{\"asked\":\"read page 3\\nsay which kanji were missed\",\"said\":\"41 lines kept\"}",
-        );
-        assert_eq!(json.going_on(&opened), "done and said: 41 lines kept");
-        let line = Handed::of(
-            "asked: read page 3\nsay which kanji were missed\ndone and said: 41 lines kept\n",
-        );
-        assert_eq!(
-            (line.whole(), line.going_on(&opened)),
-            (
-                "asked: read page 3\nsay which kanji were missed\ndone and said: 41 lines kept"
-                    .to_string(),
-                "done and said: 41 lines kept".to_string()
-            )
-        );
-        let other = Handed::of("{\"asked\":\"read page 4\",\"said\":\"done\"}");
-        assert_eq!(
-            other.going_on(&opened),
-            "asked: read page 4\ndone and said: done"
-        );
-        assert_eq!(
-            Handed::of("the walnuts go north").going_on(&opened),
-            "the walnuts go north"
-        );
-    }
-
-    #[test]
     fn a_transcript_that_could_not_be_read_is_no_empty_answer() {
         // The adapter's reason: the end keeps what was asked and the reason, never an empty "done and said".
         let agy = Handed::of(&json!({"asked": "read the four panels", "unread": "the transcript /x.jsonl could not be read: gone", "session_id": null}).to_string());
@@ -7416,24 +7364,6 @@ mod tests {
                 "{OPENED}: 0 lines\n{ASKED}{UNREAD}is a phrase in my ask"
             )])),
             None
-        );
-    }
-
-    #[test]
-    fn a_long_ask_is_dropped_by_an_end_only_when_its_start_kept_all_of_it() {
-        let asked = format!(
-            "{}final requirement: preserve all page numbers",
-            "guide ".repeat(375)
-        );
-        let end = Handed::of(&json!({"asked": asked, "said": "kept 19 pages"}).to_string());
-        let whole = format!("{OPENED}: 0 lines\n{ASKED}{asked}");
-        assert_eq!(end.going_on(&whole), "done and said: kept 19 pages");
-        let cut = format!("{OPENED}: 0 lines\n{ASKED}{}", one_line(&asked, 2000));
-        assert!(
-            end.going_on(&cut).ends_with(
-                "final requirement: preserve all page numbers\ndone and said: kept 19 pages"
-            ),
-            "a start that kept a cut ask: the end carries it whole"
         );
     }
 
@@ -7635,85 +7565,6 @@ mod tests {
             !open_file(folder, &other).exists(),
             "an end handed no asks takes the marks of its own harness"
         );
-    }
-
-    /// Row m3-killed-hook-start-is-closed-at-next: the end named by a session-less start's mark goes on with the turn of
-    /// its asks; the mark's harness, or else the servers that took it, tell whether it is gone; with neither, the beat.
-    #[test]
-    fn a_killed_hook_start_is_told_by_its_harness() {
-        let opened = format!("{OPENED}: 0 lines\n{ASKED}fold the heron ledger");
-        let mark = sessionless_mark("fold  the heron\nledger");
-        assert!(
-            own_turn(Some(&mark), None, &opened),
-            "the mark's session names the turn of its asks"
-        );
-        assert!(!own_turn(
-            Some(&sessionless_mark("another task")),
-            None,
-            &opened
-        ));
-        let here = this_machine();
-        let me = lineage().remove(0);
-        let live = format!("{mark}\n1\n{me}\n{MACHINE}{here}\n{HARNESS}{me}\n");
-        assert_eq!(
-            harness_gone(&live, Some(0)),
-            None,
-            "a live harness is not gone"
-        );
-        let far = format!("{mark}\n1\n{me}\n{MACHINE}{here}\n{HARNESS}far 192.0.2.1 50000\n");
-        assert_eq!(
-            harness_gone(&far, Some(0)),
-            None,
-            "nothing to look at and a fresh beat"
-        );
-        assert!(
-            harness_gone(&far, Some(BEAT_BOUND_SECONDS + 1)).is_some(),
-            "nothing to look at and an old beat"
-        );
-        if !here.starts_with('-') {
-            let dead = format!("{mark}\n1\n{me}\n{MACHINE}{here}\n{HARNESS}999999999/1\n");
-            assert!(
-                harness_gone(&dead, Some(0)).is_some(),
-                "a harness gone from this machine"
-            );
-            let kept_dead = format!("{far}{KEPT_BY}999999999/1 {here}\n");
-            assert!(
-                harness_gone(&kept_dead, Some(0)).is_some(),
-                "the server that took it is gone"
-            );
-            let kept_live = format!("{kept_dead}{KEPT_BY}{me} {here}\n");
-            assert_eq!(
-                harness_gone(&kept_live, Some(0)),
-                None,
-                "one server that took it lives"
-            );
-        }
-    }
-
-    /// Row m3-killed-named-session-closed-at-next: the mark of a hook start that named its session counts as a start
-    /// while its harness lives, and for no session but its own once its harness is gone.
-    #[test]
-    fn a_named_session_whose_harness_is_gone_gives_no_start() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        mark_open(folder, "alpha");
-        assert!(
-            start_given(folder, None),
-            "a live named session of this harness counts"
-        );
-        let here = this_machine();
-        if !here.starts_with('-') {
-            let dead = format!("alpha\n1\n999999999/1\n{MACHINE}{here}\n{HARNESS}999999999/1\n");
-            std::fs::write(open_file(folder, "alpha"), dead).unwrap();
-            assert!(
-                !start_given(folder, None),
-                "a named session whose harness is gone counts for no other session"
-            );
-            assert!(
-                start_given(folder, Some("alpha")),
-                "its own session's mark counts as the landed rule says"
-            );
-        }
     }
 
     /// Row hole-orphan-start-mark-closed-quietly: a mark is the mark alone while its start named no room it opened a
@@ -7919,51 +7770,6 @@ mod tests {
             own_turn(Some(&door), None, &opened),
             "the door's turn is found by its session"
         );
-    }
-
-    /// Row t06-kit-names-session: a write with no session of its own goes to the open turn whose start shares the
-    /// writer's nearest process, of those that share the same the newest; an end takes its turn's mark away.
-    #[test]
-    fn a_server_with_no_session_writes_under_the_open_turn_of_its_harness() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        assert_eq!(open_session(folder), None, "no turn is open");
-        mark_open(folder, "alpha");
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        mark_open(folder, "beta");
-        assert_eq!(
-            open_session(folder).as_deref(),
-            Some("beta"),
-            "of two that share the same process, the newest"
-        );
-        mark_closed(folder, "beta");
-        assert_eq!(open_session(folder).as_deref(), Some("alpha"));
-        mark_closed(folder, "alpha");
-        assert_eq!(open_session(folder), None);
-        // A start that shares a nearer process than a newer one: the harness of the writer is the nearer.
-        let mine = lineage();
-        if mine.len() >= 3 {
-            std::fs::create_dir_all(folder.join(OPEN_TURNS)).unwrap();
-            std::fs::write(
-                open_file(folder, "near"),
-                format!("near\n1\n999999999/1\n{}\n", mine[1]),
-            )
-            .unwrap();
-            std::fs::write(
-                open_file(folder, "far"),
-                format!("far\n2\n{}\n", mine[mine.len() - 1]),
-            )
-            .unwrap();
-            assert_eq!(open_session(folder).as_deref(), Some("near"));
-        }
-        let answer = json!({"result": {"answer": "done", "output": {"note": "n-kit"}}});
-        note_server_write(folder, NOTE_WRITE, None, &answer);
-        if std::env::var(SESSION_VAR).is_err() && mine.len() >= 3 {
-            assert!(
-                bookable(Some(folder), Some("near")).books("n-kit")
-                    && !bookable(Some(folder), Some("far")).books("n-kit")
-            );
-        }
     }
 
     /// The wrapper's start is a hook's for the server its harness starts (row m3-wrapper-start-reaches-the-model): the

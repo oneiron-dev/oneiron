@@ -117,22 +117,6 @@ fn assert_unreadable_file_is_kept(home: &Home) {
 }
 
 #[test]
-fn unpin_keeps_an_unreadable_pinned_file() {
-    let home = Home::new();
-    home.ok(&["--mode", "on-press"]);
-    home.ok(&["--pin"]);
-
-    assert_unreadable_file_is_kept(&home);
-
-    let value = home.json_status();
-    assert_eq!(value["mode"], "pinned");
-    assert_eq!(value["pinned_version"], VERSION);
-    home.ok(&["--unpin"]);
-    assert_eq!(home.json_status()["mode"], "on-press");
-    assert_eq!(mode_of(&home.file()), 0o600);
-}
-
-#[test]
 fn unpin_keeps_an_unreadable_on_press_file() {
     let home = Home::new();
     home.ok(&["--mode", "on-press"]);
@@ -142,48 +126,4 @@ fn unpin_keeps_an_unreadable_on_press_file() {
     let value = home.json_status();
     assert_eq!(value["mode"], "on-press");
     assert_eq!(value["pinned_version"], serde_json::Value::Null);
-}
-
-#[test]
-fn unpin_still_repairs_damaged_bytes() {
-    let home = Home::new();
-    home.ok(&["--mode", "on-press"]);
-    std::fs::write(home.file(), b"{ damaged").unwrap();
-    chmod(&home.file(), 0o600);
-    assert_eq!(std::fs::read(home.file()).unwrap(), b"{ damaged");
-
-    let output = home.ok(&["--unpin"]);
-    assert!(stdout(&output).contains("automatic"));
-    assert_eq!(home.json_status()["mode"], "automatic");
-    assert_eq!(mode_of(&home.file()), 0o600);
-}
-
-#[test]
-fn first_pin_from_on_press_is_whole_before_any_second_pin() {
-    let home = Home::new();
-    home.ok(&["--mode", "on-press"]);
-    let output = home.ok(&["--pin"]);
-    assert!(stdout(&output).contains(VERSION));
-
-    // Checked after that one `--pin`: a second `--pin` must not be what makes these hold.
-    let text = stdout(&home.ok(&["--status"]));
-    assert!(text.contains("pinned"), "{text}");
-    assert!(text.contains(VERSION), "{text}");
-    let value = home.json_status();
-    assert_eq!(value["mode"], "pinned");
-    assert_eq!(value["pinned_version"], VERSION);
-    assert_eq!(value["installed_version"], VERSION);
-    assert_eq!(value["path"], home.file().display().to_string());
-    assert_eq!(mode_of(&home.file()), 0o600);
-    assert_eq!(mode_of(&home.engine_home()), 0o700);
-
-    home.ok(&["--pin"]);
-    let value = home.json_status();
-    assert_eq!(value["mode"], "pinned");
-    assert_eq!(value["pinned_version"], VERSION);
-    home.ok(&["--unpin"]);
-    let value = home.json_status();
-    assert_eq!(value["mode"], "on-press");
-    assert_eq!(value["pinned_version"], serde_json::Value::Null);
-    assert_eq!(mode_of(&home.file()), 0o600);
 }

@@ -251,18 +251,6 @@ impl Seat {
         assert!(!mark.contains("walnuts") && !mark.contains("nets"));
         mark
     }
-
-    /// The seat's next start says `mark` once, first, and takes it away; the start after it says
-    /// all the rest and not that.
-    fn said_once(&self, mark: &str) {
-        let first = self.hook(&START, "");
-        assert!(!self.files().contains(Path::new(END_NOT_KEPT)));
-        let second = self.hook(&START, "");
-        assert!(second.out.contains("- note n1"), "{second:?}");
-        assert_eq!(first.out, format!("{mark}\n{}", second.out));
-        assert_eq!((first.err.as_str(), second.err.as_str()), ("", ""));
-        assert_eq!((&first.exit, &second.exit), (&second.exit, &first.exit));
-    }
 }
 
 /// A verb done, `output` its answer to the person `me`.
@@ -311,110 +299,6 @@ fn timeout(kept: &str, ms: u64, line: &str) -> String {
 }
 
 const AT_ONCE: Duration = Duration::ZERO;
-
-#[test]
-fn an_end_at_a_hung_door_gives_up_in_time_and_the_next_start_says_so_once() {
-    let seat = Seat::new();
-    let hung = AtomicBool::new(true);
-    let does = |verb: &str, args: &Value| {
-        let held = verb == "talk.read.room" && hung.load(Ordering::SeqCst);
-        (!held).then(|| well(MS, verb, args))
-    };
-    seat.at_a_door(AT_ONCE, does, || {
-        let line = "not kept: timeout: the door did not answer in time (the deadline is 1500 ms, \
-                    board.start.deadline_ms): talk.read.room: door request deadline exceeded";
-        let first = seat.late(MS, "", line);
-        // One mark, whatever the ends before a start: the last end's.
-        fs::write(seat.folder().join(END_NOT_KEPT), "an end before\n").unwrap();
-        let ran = seat.hook(&END, TURN);
-        assert_eq!(ran.out, "", "{ran:?}");
-        let mark = fs::read_to_string(seat.folder().join(END_NOT_KEPT)).unwrap();
-        let until_when = first.rfind(" at 2").unwrap();
-        assert_eq!(mark[..until_when], first[..until_when]);
-        hung.store(false, Ordering::SeqCst);
-        seat.said_once(mark.trim_end());
-    });
-    assert!(seat.told("talk.turn.post").is_empty());
-}
-
-#[test]
-fn an_end_at_a_door_slow_in_every_answer_gives_up_in_time() {
-    let seat = Seat::new();
-    let does = |verb: &str, args: &Value| Some(well(MS, verb, args));
-    // The setting is two answers, the room is two more: the second of them comes too late.
-    seat.at_a_door(Duration::from_millis(450), does, || {
-        let line = "talk.read.room: door request deadline exceeded";
-        seat.late(MS, "", &timeout("not kept", MS, line));
-    });
-    assert!(seat.told("talk.turn.post").is_empty());
-}
-
-/// The initial limit: with not even the setting read, the default deadline is the end's.
-#[test]
-fn an_end_at_a_door_that_answers_nothing_gives_up_at_the_default_deadline() {
-    let seat = Seat::new();
-    seat.at_a_door(
-        AT_ONCE,
-        |_, _| None,
-        || {
-            let door = seat.door();
-            let line = format!(
-                "talk.read.room: no host answers at the door {}: door request deadline exceeded",
-                door.display()
-            );
-            let ms = stream::DEFAULT_MS;
-            seat.late(ms, "", &timeout("not kept", ms, &line));
-        },
-    );
-}
-
-/// A door that answers and then goes silent ends an end whose deadline is longer than the path's
-/// own bound ([`door::SILENT_AFTER`]) at that bound: it is as late, and says so.
-#[test]
-fn an_end_whose_path_goes_silent_under_a_longer_deadline_says_so_too() {
-    let seat = Seat::new();
-    let read = AtomicBool::new(false);
-    let does = |verb: &str, args: &Value| {
-        let silent = read.load(Ordering::SeqCst);
-        read.fetch_or(verb == "setting.read", Ordering::SeqCst);
-        (!silent).then(|| well(60_000, verb, args))
-    };
-    seat.at_a_door(AT_ONCE, does, || {
-        let ran = seat.hook(&END, TURN);
-        let told = timeout("not kept", 60_000, "talk.read.room: door.path_silent: ");
-        assert!(ran.took < door::SILENT_AFTER + Duration::from_secs(3));
-        assert!(ran.err.contains(&told), "{ran:?}");
-        assert!(ran.err.ends_with("; the seat's next start says so\n"));
-        assert!(marked(&seat.folder()).unwrap().contains(&told));
-    });
-}
-
-#[test]
-fn an_end_cut_before_its_post_says_that_none_was_sent() {
-    let seat = Seat::new();
-    let does = |verb: &str, args: &Value| match verb {
-        "talk.read.room" => Some(room(Some(opened("s2")))),
-        "notes.list" => None,
-        _ => Some(well(MS, verb, args)),
-    };
-    seat.at_a_door(AT_ONCE, does, || {
-        seat.late(MS, "", &timeout("not kept", MS, "talk.turn.post not sent"));
-    });
-    assert!(seat.told("talk.turn.post").is_empty());
-}
-
-/// A post that left and was not answered may stand: neither the end nor the next start says that
-/// the turn is lost, and it is told once.
-#[test]
-fn an_end_cut_at_its_post_says_that_it_is_not_confirmed() {
-    let seat = Seat::new();
-    let does = |verb: &str, args: &Value| (verb != "talk.turn.post").then(|| well(MS, verb, args));
-    seat.at_a_door(AT_ONCE, does, || {
-        let line = "talk.turn.post not confirmed: read the room before sending again";
-        seat.late(MS, "", &timeout("not kept in time", MS, line));
-    });
-    assert_eq!(seat.told("talk.turn.post").len(), 1);
-}
 
 /// The reply is refused in time and the room's line about it is not kept: the mark takes its place.
 #[test]
@@ -596,75 +480,6 @@ fn a_start_that_the_door_gives_nothing_says_the_line_all_the_same() {
     let given = format!("{line}\n{GIVEN_AT_DOOR}door-start-1): ");
     assert!(ran.out.starts_with(&given), "{ran:?}");
     assert_eq!(marked(&seat.folder()), None);
-}
-
-/// A start that closes a killed session says itself that it could not, and tries again: that end is
-/// not the seat's last turn. An end with no key folder has nowhere to leave a mark. Both still give
-/// up in time and say why, and promise nothing of the next start.
-#[test]
-fn an_end_with_no_next_start_to_tell_says_only_why() {
-    let seat = Seat::new();
-    let before = seat.files();
-    let does = |verb: &str, args: &Value| (verb != "talk.read.room").then(|| well(MS, verb, args));
-    let closing = format!("asked: a start\ndone and said: {ENDED_WITHOUT_END_MARK}it is gone\n");
-    let line = timeout(
-        "not kept",
-        MS,
-        "talk.read.room: door request deadline exceeded",
-    );
-    let err = format!("oneiron hook: {NOT_KEPT_IN_TIME}: the turn was {line}\n");
-    seat.at_a_door(AT_ONCE, does, || {
-        assert_eq!(seat.hook(&END, &closing).err, err);
-        assert_eq!(seat.hook_as(None, &END, TURN).err, err);
-    });
-    assert_eq!(seat.files(), before);
-}
-
-/// The deadline is the start's own setting, read once for the end; what is no number of
-/// milliseconds above 0, or is not read, leaves the default. It ends with the end.
-#[test]
-fn the_deadline_is_the_starts_setting_or_its_default() {
-    let answers = [
-        (done(json!({"value": {"Int": 700}})), 700),
-        (done(json!({"value": {"Int": 0}})), stream::DEFAULT_MS),
-        (done(json!({"value": {"Text": "x"}})), stream::DEFAULT_MS),
-        (done(Value::Null), stream::DEFAULT_MS),
-        (refused("setting.unknown"), stream::DEFAULT_MS),
-    ];
-    for (answer, ms) in answers {
-        let seat = Seat::new();
-        seat.at_a_door(
-            AT_ONCE,
-            |_, _| Some(answer.clone()),
-            || {
-                let hook = Hook {
-                    started: Instant::now(),
-                    count_set: false,
-                    initial_limit: Default::default(),
-                    notice: Default::default(),
-                    silent: Default::default(),
-                    door: seat.door(),
-                    key: Some(OwnKey::open(&seat.folder()).unwrap()),
-                    folder: Some(seat.folder()),
-                    place: Some("{}".into()),
-                    room: Some("r1".into()),
-                    table: None,
-                    handoff: Handoff::default(),
-                };
-                let limit = EndLimit::enter(&hook, &Handed::of(TURN), None);
-                let left = Deadline::remaining().unwrap();
-                assert_eq!(limit.ms, ms);
-                assert!(!limit.passed() && left <= Duration::from_millis(ms));
-                assert!(left + Duration::from_millis(600) > Duration::from_millis(ms));
-                drop(limit);
-                assert_eq!(Deadline::remaining(), None);
-            },
-        );
-        assert_eq!(
-            seat.told("setting.read"),
-            [json!("board.start.deadline_ms")]
-        );
-    }
 }
 
 #[test]

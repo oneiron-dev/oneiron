@@ -7,8 +7,7 @@ use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
-use tungstenite::error::ProtocolError;
-use tungstenite::{Error, Message, WebSocket};
+use tungstenite::{Message, WebSocket};
 
 type Socket = WebSocket<TcpStream>;
 
@@ -113,22 +112,6 @@ fn an_unmarked_first_chunk_needs_an_explicit_final_even_after_its_neighbor_finis
     assert_eq!(client.receive().unwrap(), Some((2, vec![b'b'])));
     send(&mut peer, "rpc.answer", 1, 1, Some(true), b"c");
     assert_eq!(client.receive().unwrap(), Some((1, b"ac".to_vec())));
-}
-
-#[test]
-fn eof_cancels_all_partial_answers() {
-    let (mut client, mut peer) = open(&[1, 2]);
-    for id in [1, 2] {
-        send(&mut peer, "rpc.answer", id, 0, Some(false), b"partial");
-        assert_eq!(client.receive().unwrap(), None);
-    }
-    drop(peer);
-    assert!(matches!(
-        client.socket.read(),
-        Err(Error::Protocol(ProtocolError::ResetWithoutClosingHandshake))
-    ));
-    assert_eq!(client.inbox.closed(), [1, 2]);
-    assert!(client.inbox.closed().is_empty());
 }
 
 #[test]

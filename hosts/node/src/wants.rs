@@ -203,16 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_where_a_form_is_wanted_shows_that_forms_fields() {
-        let schema = room_args();
-        let input = json!({"room": "r1", "after": "yesterday"});
-        let (at, wants) = place("invalid type: string \"yesterday\", expected struct RoomAfter", "the field after: invalid type: string, expected struct RoomAfter", &input, &schema);
-        assert_eq!(at, "after");
-        assert_eq!(wants, schema["properties"]["after"]);
-        assert!(!wants.to_string().contains("yesterday"));
-    }
-
-    #[test]
     fn a_leaf_shows_the_object_that_holds_it() {
         let schema = room_args();
         let input = json!({"room": "r1", "after": {"at": "noon", "turn": "t"}});

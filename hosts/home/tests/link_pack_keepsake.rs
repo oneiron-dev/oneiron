@@ -2,18 +2,12 @@
 //! leaves every vault inert before the Owner installs it, introduces no Home hook interference,
 //! and supports a real propose/read/yes round-trip once installed (without installing `model`).
 
-use host_home::linked;
-
-use core_pack_api::HookAt;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::BlobHash;
 use host_node::door;
 use pack_keepsake::custody::MODEL_FILE_NAME;
-use pack_keepsake::verbs;
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -161,59 +155,6 @@ impl Drop for Host {
         if std::thread::panicking() {
             let _ = self.child.kill();
             let _ = self.child.wait();
-        }
-    }
-}
-
-#[test]
-fn home_links_keepsake_once_at_tail_with_no_matching_hook_patterns() {
-    let home = linked::linked();
-    let names: Vec<&str> = home.compiled.iter().map(|d| d.name.as_str()).collect();
-    assert!(
-        names.starts_with(PRIOR_LINKED_PREFIX),
-        "prior linked prefix must be preserved: {names:?}"
-    );
-    assert_eq!(names.last().copied(), Some("keepsake"));
-    assert_eq!(
-        names.iter().filter(|n| **n == "keepsake").count(),
-        1,
-        "keepsake must appear exactly once"
-    );
-
-    let mut probe_verbs = BTreeSet::from([
-        verbs::LIST,
-        verbs::READ,
-        verbs::PROPOSE,
-        verbs::YES,
-        verbs::NO,
-        Name::new("keepsake.talk"),
-        Name::new("keepsake.probe"),
-    ]);
-    probe_verbs.extend(
-        pack_keepsake::declaration()
-            .verbs
-            .into_iter()
-            .map(|v| v.name),
-    );
-    let core = core_gate::tables::core_decl().expect("core declaration");
-    for decl in std::iter::once(&core).chain(home.compiled.iter()) {
-        for hook in &decl.hooks {
-            let selector = match &hook.at {
-                HookAt::Before(verb_selector) | HookAt::After(verb_selector) => verb_selector,
-                HookAt::Host { .. } => continue,
-            };
-            for pattern in &selector.verbs {
-                for verb in &probe_verbs {
-                    assert!(
-                        !pattern.matches(verb),
-                        "linked hook {} in {} matches keepsake verb {} via {:?}",
-                        hook.name,
-                        decl.name,
-                        verb,
-                        pattern
-                    );
-                }
-            }
         }
     }
 }

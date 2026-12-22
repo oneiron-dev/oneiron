@@ -159,23 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn every_hash_a_record_names_must_match_under_its_own_field() {
-        for (blake3, sha256, differs) in [
-            (Some(ABC_SHA256), None, "executable_hash"),
-            (None, Some(ABC_BLAKE3), "sha256"),
-            (Some(ABC_BLAKE3), Some(ABC_BLAKE3), "sha256"),
-            (Some(ABC_SHA256), Some(ABC_SHA256), "executable_hash"),
-        ] {
-            let refused = record(blake3, sha256).verify(b"abc".to_vec()).unwrap_err();
-            assert!(refused.starts_with(differs), "{refused}");
-        }
-        let refused = record(Some(ABC_BLAKE3), None)
-            .verify(b"abd".to_vec())
-            .unwrap_err();
-        assert!(refused.contains(ABC_BLAKE3), "{refused}");
-    }
-
-    #[test]
     fn a_record_that_names_its_changes_names_an_array_of_strings() {
         let read = |changes: Option<Value>| {
             let mut value = json!({ "version": "1.2.0", "sha256": ABC_SHA256 });

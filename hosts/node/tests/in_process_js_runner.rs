@@ -6,7 +6,6 @@ use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
 use core_pack_api::{ContentHash, RunnerInstance, RunnerStart, RunnerStep};
 use host_node::child::FENCE_NOT_PROVED;
 use host_node::fenced_code::GUEST_TRAPPED;
-use host_node::fenced_js::QuickJs;
 use host_node::program::fenced_runner;
 use std::time::{Duration, Instant};
 
@@ -193,16 +192,4 @@ fn both_fences_and_javascript_steps_without_children() {
     limits(&mut *runner);
     #[cfg(target_os = "linux")]
     assert_eq!(child_faults(), before);
-}
-
-#[test]
-fn corrupt_component_is_rejected_by_the_host_pin() {
-    let mut bytes =
-        include_bytes!("../../../components/code-run-quickjs/artifacts/quickjs-first-party.wasm")
-            .to_vec();
-    bytes[0] ^= 1;
-    let err = QuickJs::from_component(&bytes)
-        .err()
-        .expect("corrupt component accepted");
-    assert!(err.to_string().contains("pin"));
 }

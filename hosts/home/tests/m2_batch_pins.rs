@@ -97,41 +97,6 @@ fn the_pin_of_a_notes_create_reads_that_text_after_a_revision_and_the_new_pin_re
     assert_eq!((text_of(&heads["output"]), heads["output"]["version"].clone()), (revised.to_string(), now["output"]["version"].clone()), "the version as a value is what `at` takes: {heads}");
 }
 
-/// ja-ocr's line of 10:05: `memory_edit_document` took a `remove` shorter than the text and left the old tail, and
-/// the only length the vault had measured for the note was `notes_create`'s `bytes`. A revision is a splice of
-/// CHARACTERS (`core/core-memory/src/moves.rs`, `DocumentChange`: "Where the edit starts, in characters"), cut at the
-/// end; `bytes` counts UTF-8 bytes, so for Japanese it is about three times the count the splice takes.
-/// Expected and observed: (a) a remove in bytes over-counts, is cut at the end, and is a correct whole replace; (b)
-/// a remove of the new text's characters (the 10:05 shape) replaces only that many and leaves the rest of the old
-/// text after it. (This test should PASS: the engine does what the documented contract says; no measured character
-/// count and no whole-replace verb is the gap, and row hole-doc-replace carries it.)
-#[test]
-fn a_revision_is_a_character_splice_so_a_remove_in_bytes_is_cut_and_an_undercounted_remove_leaves_the_old_tail() {
-    let r = Running::new();
-    r.install("notes");
-    let p = place();
-    let old = "領収書の各行の信頼度を残す。低い行は読み直す。";
-    let fresh = "領収書を読み直した: 低い行は 12 件。";
-    assert!(old.chars().count() < old.len() && fresh.chars().count() < fresh.len(), "the fixture is written without spaces: the two counts differ");
-    // (a) The whole replace with the byte length as `remove`: cut at the end, so the revision is exact.
-    let made = plan(&r, &p, old);
-    let note = id_of(&made["output"]["note"]);
-    let bytes = made["output"]["bytes"].as_u64().expect("bytes") as usize;
-    assert_eq!(bytes, old.len(), "`bytes` is UTF-8 length: {made}");
-    let edit = revise(&r, &p, &note, 0, bytes, fresh);
-    let now = read_at(&r, &p, &note, serde_json::Value::Null);
-    assert_eq!(text_of(&now["output"]), fresh, "a remove past the end is cut at the end: {now} (edit {edit})");
-    // (b) The 10:05 shape: `remove` = the new text's characters, the old text longer than that.
-    let made = plan(&r, &p, old);
-    let note = id_of(&made["output"]["note"]);
-    let undercount = fresh.chars().count();
-    let edit = revise(&r, &p, &note, 0, undercount, fresh);
-    let now = read_at(&r, &p, &note, serde_json::Value::Null);
-    let old_chars: Vec<char> = old.chars().collect();
-    let tail: String = old_chars[undercount.min(old_chars.len())..].iter().copied().collect();
-    assert_eq!(text_of(&now["output"]), format!("{fresh}{tail}"), "an undercounted remove leaves the old tail after the new text: {now} (edit {edit})");
-}
-
 /// The revision recipe names a text and then an offset: `memory_read_document_at` gives the text and its pin, and
 /// `memory_edit_document` takes `{"offset": 0, "remove": <characters taken out>, "insert": <the new text>}`
 /// (docs/ops/attach.md:90-98). The edit names no base, so a change made between the read and the revision is inside

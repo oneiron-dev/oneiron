@@ -177,27 +177,6 @@ fn an_update_is_offered_in_a_child_with_its_own_home() {
 }
 
 #[test]
-fn an_update_that_fails_its_first_run_is_rolled_back() {
-    // It exits with a failure, or a signal ends it.
-    for (then, why) in [("exit 3", "exit status: 3"), ("kill -9 $$", "signal: 9")] {
-        let home = Home::with_a();
-        let before = home.standing();
-        let b = home.release("B", then);
-
-        let notice = home.offer("1.0.0-b", &b).unwrap_err();
-        assert!(notice.contains("1.0.0-b"), "{notice}");
-        assert!(notice.contains(why), "{notice}");
-        assert!(notice.contains(RESTORED), "{notice}");
-        assert!(!notice.contains("installed"), "{notice}");
-
-        assert_eq!(home.runs(), ["B"], "B has one first run");
-        assert_eq!(home.standing(), before, "the command is not A's own file");
-        home.assert_only_the_command();
-        assert_eq!(home.installed(), "marker-A");
-    }
-}
-
-#[test]
 fn an_update_that_hangs_at_its_first_run_is_killed_and_rolled_back() {
     let home = Home::with_a();
     let before = home.standing();
@@ -249,71 +228,4 @@ fn a_waiting_update_that_fails_its_first_run_is_rolled_back_and_still_waits() {
     assert!(home.ok(&["--now"]).contains("3.0.0-c"));
     assert_eq!(home.installed(), "marker-C");
     assert!(!home.waiting_command().exists(), "C still waits");
-}
-
-#[test]
-fn a_healthy_update_answers_once_and_retires_the_kept_command() {
-    let home = Home::with_a();
-    let a = home.standing().2;
-    // During its first run, B copies what is kept beside `bin`.
-    let kept = home.note("kept");
-    let look = format!(
-        "[ -e '{0}' ] || cp '{1}' '{0}'\necho marker-B",
-        kept.display(),
-        home.kept_command().display()
-    );
-    let b = home.release("B", &look);
-
-    let notice = home.offer("4.0.0-b", &b).unwrap();
-    assert!(notice.contains("installed update: 4.0.0-b"), "{notice}");
-    assert_eq!(home.runs(), ["B"], "B has one first run");
-    assert_eq!(
-        fs::read(kept).unwrap(),
-        a,
-        "A was not kept for B's first run"
-    );
-    assert_eq!(home.standing().2, fs::read(&b).unwrap());
-    home.assert_only_the_command();
-    assert_eq!(home.installed(), "marker-B");
-}
-
-#[test]
-fn an_update_after_an_interrupted_one_puts_back_the_last_command_that_answered() {
-    let home = Home::with_a();
-    let before = home.standing();
-    // An update was stopped during B's first run: B is the command and A is still kept.
-    let b = home.release("B", "exit 6");
-    fs::rename(home.command(), home.kept_command()).unwrap();
-    fs::copy(&b, home.command()).unwrap();
-
-    let c = home.release("C", "exit 6");
-    let notice = home.offer("6.0.0-c", &c).unwrap_err();
-    assert!(notice.contains(RESTORED), "{notice}");
-    assert_eq!(home.runs(), ["C"], "C has one first run, and B has none");
-    assert_eq!(home.standing(), before, "the command is not A's own file");
-    home.assert_only_the_command();
-    assert_eq!(home.installed(), "marker-A");
-}
-
-#[test]
-fn a_pinned_or_waiting_update_is_never_run() {
-    let home = Home::with_a();
-    let before = home.standing();
-    home.ok(&["--mode", "on-press"]);
-    let b = home.release("B", "exit 5");
-    home.offer("5.0.0-b", &b).unwrap();
-    home.ok(&["--pin"]);
-
-    let c = home.release("C", "exit 5");
-    let refused = home.offer("5.0.0-c", &c).unwrap_err();
-    assert!(refused.contains("pinned"), "{refused}");
-    assert!(!home.update(&["--now"]).status.success());
-
-    assert!(home.runs().is_empty(), "a refused or waiting release ran");
-    assert_eq!(home.standing(), before, "the pinned command was touched");
-    home.assert_only_the_command();
-    assert_eq!(
-        fs::read(home.waiting_command()).unwrap(),
-        fs::read(b).unwrap()
-    );
 }

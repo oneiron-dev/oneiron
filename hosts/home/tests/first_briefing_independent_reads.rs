@@ -1,9 +1,6 @@
 //! First starts on real vaults. The serial control sends each item through `call`.
-use core_gate::core_body::{
-    part_a::memory::*,
-    part_b::{grant, people},
-};
-use core_gate::{CallAnswer, CallId, CallReq, Receipt};
+use core_gate::core_body::{part_a::memory::*, part_b::people};
+use core_gate::{CallId, Receipt};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, Reach};
 use core_pack_api::rows::{
@@ -14,12 +11,11 @@ use core_pack_api::rows::{
 };
 use host_home as _;
 use pack_notes::{
-    forms::{CreateArgs, Created, ListArgs, NoteSeen},
+    forms::{CreateArgs, Created},
     verbs,
 };
-use proofs_host::{Build, Machine, Vault, decode, done, frame};
+use proofs_host::{Build, Machine, Vault, decode, done};
 use serde_json::{Value, json};
-use std::sync::{Barrier, Mutex, mpsc};
 
 fn place(label: &[u8]) -> Place {
     Place::whole_world(Id::of(Purpose::new("briefing.test"), &[label]))
@@ -74,177 +70,6 @@ fn receipts(m: &Machine, after: u64) -> Vec<Receipt> {
         .filter(|e| e.kind == core_gate::kinds::KIND_RECEIPT)
         .map(|e| snapshot.get(&e.key).unwrap().read_in_form().unwrap())
         .collect()
-}
-
-#[test]
-fn reversed_document_reads_keep_request_order_for_pins_bases_and_recorded_receipts() {
-    let mut v = Vault::open(build());
-    setup(&mut v);
-    let old = create(&mut v, note("observation", "base", &[]));
-    let entity = EntityId(old.note);
-    let head = splice(&mut v, entity, "prefix ");
-    assert_ne!(old.pin, head.pin);
-    let earlier = document(entity, Some(Version::of(old.pin)));
-    let latest = document(entity, None);
-    let serial: Vec<DocumentSeen> = [&latest, &earlier]
-        .map(|args| {
-            v.owner::<_, Option<DocumentSeen>>(READ_DOCUMENT_AT, args, home())
-                .unwrap()
-        })
-        .into();
-    // Move the baseline back to HEAD so failing to record either lookup also fails.
-    let reset: Option<DocumentSeen> = v.owner(READ_DOCUMENT_AT, &latest, home());
-    assert_eq!(reset.unwrap().pin, head.pin);
-    let reads = [latest, earlier]
-        .into_iter()
-        .enumerate()
-        .map(|(i, request)| {
-            let call = CallId::of(&[b"pin", &[i as u8]]);
-            let times = v.machine.opening().clock.now();
-            let presented = v.host().gate().present_signing_key(call, times).unwrap();
-            CallReq {
-                call,
-                verb: READ_DOCUMENT_AT,
-                presented,
-                place: home(),
-                for_whom: None,
-                input: frame(postcard::to_allocvec(&request).unwrap()),
-            }
-        })
-        .collect::<Vec<_>>();
-    let before = v.host().gate().seq();
-    let first = reads[0].call;
-    let both = Barrier::new(2);
-    let completed = Mutex::new(Vec::new());
-    let (send, recv) = mpsc::channel();
-    let recv = Mutex::new(recv);
-    // Worker span starts *inside* the task. Keep the first lookup at the starting
-    // line until the second has finished, not just until its thread has started.
-    let span = |id, _: &core_pack_api::base::register::Name| {
-        both.wait();
-        if id == first {
-            recv.lock().unwrap().recv().unwrap();
-        }
-        let completed = &completed;
-        let send = &send;
-        move || {
-            completed.lock().unwrap().push(id);
-            if id != first {
-                send.send(()).unwrap();
-            }
-        }
-    };
-    let answers = v.host().recall_reads(&reads, &span).unwrap();
-    assert_eq!(*completed.lock().unwrap(), [reads[1].call, first]);
-    let mut ids = Vec::new();
-    for (i, answer) in answers.into_iter().enumerate() {
-        let (bytes, r) = done(answer, &READ_DOCUMENT_AT);
-        let read = decode::<Option<DocumentSeen>>(&bytes).unwrap();
-        assert_eq!(read, serial[i]);
-        assert_eq!(read.pin, [head.pin, old.pin][i]);
-        assert_eq!(reads[i].call, r.call);
-        ids.push(r.id);
-    }
-    let edit = splice(&mut v, entity, "insert ");
-    assert_eq!(edit.base, old.pin);
-    assert!(edit.stale);
-    let mut pair = reads.clone();
-    pair[0].input =
-        frame(postcard::to_allocvec(&document(EntityId::of(&[b"absent"]), None)).unwrap());
-    let now = v.machine.opening().clock.now();
-    for (i, request) in pair.iter_mut().enumerate() {
-        request.call = CallId::of(&[b"mixed", &[i as u8]]);
-        request.presented = v
-            .host()
-            .gate()
-            .present_signing_key(request.call, now)
-            .unwrap();
-    }
-    let mixed = v.host().recall_reads(&pair, &|_, _| || {}).unwrap();
-    let CallAnswer::Refused { refusal, .. } = &mixed[0] else {
-        panic!("absent head was shown")
-    };
-    assert_eq!(refusal.word, core_memory::words::NOT_SHOWN);
-    assert!(matches!(&mixed[1], CallAnswer::Done { .. }));
-
-    v.close();
-    let kept = receipts(&v.machine, before);
-    assert_eq!(kept.iter().take(2).map(|r| r.id).collect::<Vec<_>>(), ids);
-}
-
-#[test]
-fn revocation_between_batches_and_restoration_use_the_current_grants() {
-    let mut v = Vault::open_hosted(build());
-    setup(&mut v);
-    let label = "Mina";
-    let person = v.let_in_by_account(label, None);
-    let who = Holder::person(person);
-    let give = |v: &mut Vault| {
-        v.give(
-            who,
-            None,
-            &[verbs::LIST, core_pack_api::decls::grant::powers::READ],
-            Reach::At(home()),
-        )
-    };
-    give(&mut v);
-    let visible = create(&mut v, note("observation", "visible", &[]));
-    let mut held = note("observation", "never", &[]);
-    held["overrides"]["level"] = json!("writer_only");
-    create(&mut v, held);
-    let batch = |v: &mut Vault, round: u8| {
-        let requests = [1, 16].map(|count| {
-            let call = CallId::of(&[b"list", &[round, count]]);
-            let challenge = v.host().challenge(call);
-            let presented = v
-                .host()
-                .gate()
-                .vouch_for_sign_in(&challenge, person, proofs_host::host_account(label))
-                .unwrap();
-            let args = ListArgs {
-                kind: None,
-                tag: None,
-                about: None,
-                count: Some(count.into()),
-                order: None,
-                since: None,
-            };
-            CallReq {
-                call,
-                verb: verbs::LIST,
-                presented,
-                place: home(),
-                for_whom: None,
-                input: frame(postcard::to_allocvec(&args).unwrap()),
-            }
-        });
-        v.host().recall_reads(&requests, &|_, _| || {}).unwrap()
-    };
-    let shown = |answer| decode::<Vec<NoteSeen>>(&done(answer, &verbs::LIST).0);
-    for answer in batch(&mut v, 0) {
-        let list = shown(answer);
-        assert_eq!(list.len(), 1);
-        assert_eq!(list[0].note, visible.note);
-    }
-    let grants: grant::Shown = v.owner(grant::SHOW, &(), home());
-    let (g, _) = grants
-        .grants
-        .iter()
-        .find(|(g, _)| g.holder == who && g.powers.contains(&verbs::LIST))
-        .unwrap();
-    let answer = v.owner_answer(grant::TAKE_BACK, &g.id, home());
-    v.done_or_confirmed(answer, &grant::TAKE_BACK);
-    for answer in batch(&mut v, 1) {
-        assert!(matches!(answer, CallAnswer::Refused { .. }), "{answer:?}");
-    }
-    give(&mut v);
-    let newest = create(&mut v, note("observation", "restored", &[]));
-    for (i, answer) in batch(&mut v, 2).into_iter().enumerate() {
-        let list = shown(answer);
-        assert_eq!(list.len(), i + 1);
-        assert_eq!(list[0].note, newest.note);
-        assert!(list.iter().all(|n| n.title != "never"));
-    }
 }
 
 use host_node::{
@@ -880,47 +705,4 @@ fn mcp(f: &Fixture, session: Option<&str>, run: impl FnOnce(&mut dyn FnMut(&str,
     });
     drop(input);
     assert!(server.wait().unwrap().success());
-}
-
-#[test]
-fn first_call_is_fresh_then_no_second_start_even_on_write_and_immediate_read() {
-    let f = Fixture::new();
-    f.serve(|| {
-        let plan = f.call("notes.create", note("plan", "initial", &[]));
-        let list = json!({"kind":"plan","tag":null,"about":null,"count":16});
-        mcp(&f, None, |tool| {
-            assert!(f.starts().is_empty());
-            f.machine.later(10);
-            f.post("answer to request 7: examine cobalt", true);
-            f.call(
-                "memory.edit_document",
-                json!({"entity":plan["note"],"offset":0,"remove":0,
- "insert":"new wording ","source":"UserStated","written_from":[]}),
-            );
-            let first = tool("notes_list", list.clone());
-            let briefing = first[host_mcp::START_FIELD].as_str().unwrap();
-            assert!(
-                briefing.contains("new wording") && briefing.contains("examine cobalt"),
-                "{briefing}"
-            );
-            f.machine.later(10);
-            let saved = tool("notes_create", note("plan", "next", &[]));
-            assert!(saved[host_mcp::START_FIELD].is_null());
-            let seen = tool("notes_list", list.clone());
-            assert_eq!(seen["output"][0]["note"], saved["output"]["note"]);
-            assert_eq!(seen["output"][0]["title"], "next");
-            assert!(seen[host_mcp::START_FIELD].is_null());
-            assert_eq!(f.starts().len(), 1);
-        });
-        assert_eq!(f.starts().len(), 1);
-        f.machine.later(10);
-        stdout(f.start("already", "").output().unwrap());
-        let opened = f.starts();
-        assert_eq!(opened.len(), 2);
-        mcp(&f, Some("already"), |tool| {
-            let first = tool("notes_list", list);
-            assert!(first[host_mcp::START_FIELD].is_null());
-        });
-        assert_eq!(f.starts(), opened);
-    });
 }

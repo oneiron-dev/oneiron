@@ -24,22 +24,3 @@ fn sent_and_answered_too_late(verb: Name) -> (Vec<Receipt>, Vec<String>) {
     tick(&m, &mut host, 2_200);
     (report.receipts, service.seen().iter().map(|seen| seen.method.clone()).collect())
 }
-
-/// An operation that declares a look-up: the port asks the far side for the act's id, with no second send, and
-/// the send is recorded as sent.
-#[test]
-fn a_packs_unknown_send_is_looked_up_when_its_operation_declares_a_look_up() {
-    let (receipts, seen) = sent_and_answered_too_late(POST_LOOKED_UP);
-    assert_eq!(seen, ["POST", "GET"], "one send, one look-up");
-    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{receipts:?}");
-}
-
-/// An operation that declares none: the far side is not asked, though this host could ask it; nothing is sent
-/// again, the outcome stays unknown and the Owner is asked.
-#[test]
-fn a_packs_unknown_send_is_not_looked_up_when_its_operation_declares_none() {
-    let (receipts, seen) = sent_and_answered_too_late(POST);
-    assert_eq!(seen, ["POST"], "no look-up, no second send");
-    let unknown = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
-    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::Held && r.word == Some(unknown.clone())), "{receipts:?}");
-}

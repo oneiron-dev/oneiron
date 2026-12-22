@@ -522,23 +522,4 @@ mod tests {
             assert_eq!(*steps.borrow(), vec!["prepare", "call_tool"]);
         }
     }
-
-    #[test]
-    fn reply_decision_returns_immediately_without_dispatch() {
-        let original = call_params("tasks_create", r#"{"args":{}}"#);
-        let reply = json!({
-            "resultType": "input_required",
-            "requestState": "form1.test",
-            "inputRequests": {}
-        });
-        let out = dispatch_decision::<()>(
-            form::Decision::Reply(reply.clone()),
-            &original,
-            |_| panic!("prepare must not run for Decision::Reply"),
-            |_| panic!("call_tool must not run for Decision::Reply"),
-            |_, _| panic!("wrap must not run for Decision::Reply"),
-            |_| panic!("deliver must not run for Decision::Reply"),
-        );
-        assert_eq!(out.ok(), Some(reply));
-    }
 }

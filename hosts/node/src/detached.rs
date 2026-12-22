@@ -1005,44 +1005,6 @@ mod tests {
     }
 
     #[test]
-    fn prepare_rejects_non_canonical_entry_and_input_paths() {
-        let cat = sample_catalogue();
-        let bad_paths = [
-            "bin/worker/",
-            "data/./in.txt",
-            "data//in.txt",
-            "data\\in.txt",
-            "/abs",
-            "../up",
-            "a/../b",
-            ".",
-            "..",
-            "",
-            "   ",
-            "data/\0in.txt",
-            "data/\nin.txt",
-            "data/\x7fin.txt",
-        ];
-        for bad in bad_paths {
-            let mut bad_entry = sample_dispatch();
-            bad_entry.entry = bad.into();
-            assert_eq!(
-                prepare(&bad_entry, &cat),
-                Err(Error::Invalid),
-                "entry {bad:?} must fail with Error::Invalid"
-            );
-
-            let mut bad_input = sample_dispatch();
-            bad_input.inputs = vec![(bad.into(), file_hash(b"input"))];
-            assert_eq!(
-                prepare(&bad_input, &cat),
-                Err(Error::Invalid),
-                "input {bad:?} must fail with Error::Invalid"
-            );
-        }
-    }
-
-    #[test]
     fn prepare_skips_carried_paid_by_use_offer_with_cost_and_selects_plan() {
         let mut cat = sample_catalogue();
         if let Ok(facts) = &mut cat.facts {

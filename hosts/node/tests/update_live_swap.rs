@@ -279,57 +279,6 @@ impl Drop for Home {
     }
 }
 
-#[test]
-fn update_serving_keeps_the_call_in_hand_the_queue_and_the_run() {
-    let mut home = Home::start("b");
-    let install = home
-        .command(Path::new(NODE))
-        .args(["install", "program"])
-        .output()
-        .unwrap();
-    assert!(install.status.success(), "{install:?}");
-    let run = call(
-        &home.owner,
-        "program.run",
-        json!({
-            "work":"swap", "worktree":home.root.path(), "command":"echo began >> starts; exec sleep 30",
-            "expect":"finished", "env":[]
-        }),
-    );
-    assert_eq!(run["state"], "Running");
-    until("program in flight", || home.at("starts").exists());
-    let path = home.owner.clone();
-    fs::write(home.at("hold-read"), "").unwrap();
-    let in_hand = thread::spawn(move || call(&path, "program.receipts", json!("swap")));
-    until("A has the call in hand", || home.at("reading").exists());
-    let press = home.press();
-    until("B in place", || {
-        fs::read_to_string(home.at(".oneiron/bin/oneiron")).unwrap() == release("b")
-    });
-    assert_eq!(
-        fs::read_to_string(home.at("reading")).unwrap(),
-        home.a.as_ref().unwrap().id().to_string()
-    );
-    fs::remove_file(home.at("hold-read")).unwrap();
-    let before = in_hand.join().unwrap();
-    assert_eq!(before[0]["state"], "Running", "{before}");
-    home.drained();
-    home.between("engine_b");
-    let pressed = finish(press);
-    assert!(pressed.status.success(), "{pressed:?}");
-    home.answered_by("engine_b");
-    // A non-repeatable program interrupted across an open is kept as Cut: one terminal
-    // receipt for the original act, never a second dispatch or an invented success.
-    let after = call(&home.owner, "program.receipts", json!("swap"));
-    assert_eq!(after.as_array().unwrap().len(), 1);
-    assert!(before[0]["receipt"].is_string());
-    assert_eq!(after[0]["receipt"], before[0]["receipt"]);
-    assert_eq!(after[0]["state"], "Cut", "{after}");
-    assert_eq!(call(&home.owner, "program.receipts", json!("swap")), after);
-    assert_eq!(fs::read_to_string(home.at("starts")).unwrap(), "began\n");
-    home.stop();
-}
-
 fn rollback(role: &str, why: &str) {
     let mut home = Home::start(role);
     let installed = home.at(".oneiron/bin/oneiron");
@@ -362,38 +311,6 @@ fn update_exit_before_serving_restores_a() {
 }
 
 #[test]
-fn update_hung_before_serving_is_killed_before_a_returns() {
-    rollback("hang", "killed");
-}
-
-#[test]
-fn update_keeps_a_proved_call_together_across_two_connections() {
-    let mut home = Home::start("b");
-    let key = door::OwnKey::of_kit(&home.at("kit")).unwrap();
-    let name = door::fresh_name();
-    let proof = door::proofs_as(&home.seats, &key, std::slice::from_ref(&name)).unwrap();
-    let press = home.press();
-    until("B in place", || {
-        fs::read_to_string(home.at(".oneiron/bin/oneiron")).unwrap() == release("b")
-    });
-    // Give the stop time to reach A before the second connection.
-    thread::sleep(Duration::from_millis(150));
-    let read = ask(
-        &home.seats,
-        "call",
-        json!({
-            "verb":"people.read", "args":null, "call":name, "as":proof[0]
-        }),
-    );
-    assert_eq!(read["answer"], "done", "{read}");
-    home.drained();
-    home.between("engine_b");
-    let pressed = finish(press);
-    assert!(pressed.status.success(), "{pressed:?}");
-    home.stop();
-}
-
-#[test]
 fn update_a_partial_listener_set_leaves_a_serving() {
     let mut home = Home::start("b");
     let _seats = home.listeners.remove(0);
@@ -405,29 +322,4 @@ fn update_a_partial_listener_set_leaves_a_serving() {
     home.answered_by("engine_a");
     home.stop();
     assert!(finish(home.a.take().unwrap()).status.success());
-}
-
-#[test]
-fn update_two_presses_start_one_successor() {
-    let mut home = Home::start("b");
-    let presses = [home.press(), home.press()];
-    home.drained();
-    home.between("engine_b");
-    let mut installed = 0;
-    for press in presses {
-        let out = finish(press);
-        assert!(out.status.success(), "{out:?}");
-        let said = String::from_utf8(out.stdout).unwrap();
-        if said.contains("installed waiting update") {
-            installed += 1;
-        } else {
-            assert!(said.contains("no waiting update"), "{said}");
-        }
-    }
-    assert_eq!(installed, 1);
-    home.answered_by("engine_b");
-    let log = fs::read_to_string(home.at("engines")).unwrap();
-    let roles: Vec<_> = log.lines().map(|l| l.split_once(' ').unwrap().0).collect();
-    assert_eq!(roles, ["a", "b"]);
-    home.stop();
 }

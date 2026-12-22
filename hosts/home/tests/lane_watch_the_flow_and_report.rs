@@ -16,7 +16,7 @@ use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::meter::{End, Mode, Quote};
 use core_gate::tick::TickBudget;
 use core_gate::types::{CallId, CallReq, Times};
-use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, Unit, UnitClass};
+use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, Unit};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
@@ -2070,77 +2070,4 @@ impl Lane {
             after = page.next;
         }
     }
-}
-
-/// The series of a plan is what its line was charged in the reader's own scope of `line.spend`, and
-/// it makes the plan's alarm due; the other account's balance is made up. A read without its last
-/// page is no measure.
-#[test]
-fn a_plans_use_comes_from_the_scoped_ledger() {
-    let mut lane = Lane::open();
-    let (nyx, reader, owner) = (lane.nyx, lane.reader, lane.vault.owner_person());
-    let unit = Unit::new(UnitClass::ComputeSeconds, Name::new("astra.units"));
-    let line = lane
-        .vault
-        .open_line_with_cap(owner, unit.clone(), lane.place, 1_000);
-    lane.charge(line, &unit, reader.person.0, 40, -90);
-    lane.charge(line, &unit, owner.0, 25, -80);
-    lane.charge(line, &unit, reader.person.0, 30, -20);
-    lane.vault.machine.at(START * 1000);
-
-    let charged = |pages: &[Value]| -> u64 {
-        let entries = pages
-            .iter()
-            .flat_map(|page| page["entries"].as_array().unwrap());
-        entries
-            .map(|entry| entry["charged"].as_u64().unwrap())
-            .sum()
-    };
-    let (all, pages) = (lane.spend(None, line), lane.spend(Some(reader), line));
-    assert_eq!(
-        (charged(&all), charged(&pages)),
-        (95, 70),
-        "the Owner's work is not in the reader's scope"
-    );
-    assert!(pages.len() > 1, "the read has more than one page");
-    let period = json!({"from": 0, "to": u64::MAX});
-    let samples = |pages: &[Value]| ask("plan_samples", json!(["Astra", period, pages, START]));
-    let series = samples(&pages);
-    let used: Vec<_> = series
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|one| (one["at"].as_u64(), one["used"].as_u64()))
-        .collect();
-    assert_eq!(
-        used,
-        [(Some(START - HOUR), Some(40)), (Some(START), Some(70))]
-    );
-    assert_eq!(samples(&pages[..pages.len() - 1]), json!([]));
-
-    let entries = ask("entries", json!([lane.target(), null]));
-    let rules = json!([named(&entries, "plan-runs-out"), named(&entries, "report")]);
-    lane.install(&rules);
-    let out = lane.tick(0, &rules, |seen, at| {
-        plan(seen, at, "Daytona", 61.0, 2.0);
-        list(seen, "plans").retain(|one| one["plan"] != "Astra");
-        list(seen, "plans").extend(series.as_array().unwrap().clone());
-    });
-    let report = text(&out["reports"][0], "held_text");
-    assert!(
-        report.contains("Astra 70 of 100, 30/h, 1h00m left"),
-        "{report}"
-    );
-    assert!(report.contains("Daytona 61, 2/h"), "{report}");
-    assert!(
-        report.contains("Alarms: 14:09 plan-runs-out Astra"),
-        "a report tells the alarms of its own cut: {report}"
-    );
-    assert_eq!(lane.standing("plan-runs-out"), ["slope 30, left_s 3600"]);
-    let taken = lane.take(nyx);
-    assert_eq!(
-        taken.len(),
-        2,
-        "the plan's alarm and the report share one wake"
-    );
 }

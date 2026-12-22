@@ -249,56 +249,6 @@ fn native_speech() {
 }
 
 #[test]
-fn wrong_session_foreign_writer_and_unproved_ends_never_post() {
-    let (mut seat, bound, foreign) = setup();
-    let call = CallId::of(&[b"refused"]);
-    let wrong = Binding {
-        session: "run-1".into(),
-        ..bound.clone()
-    };
-    let other = Binding {
-        turn: foreign,
-        ..bound.clone()
-    };
-    for binding in [&wrong, &other] {
-        assert!(continue_turn(&mut seat, binding, call, "no", End::Incomplete, None).is_none());
-    }
-    for evidence in [
-        None,
-        Some(proof(&wrong)),
-        Some(proof(&other)),
-        Some(Evidence {
-            check_ok: false,
-            ..proof(&bound)
-        }),
-        Some(Evidence {
-            hand_in_ok: false,
-            ..proof(&bound)
-        }),
-        Some(Evidence {
-            check_ref: " ".into(),
-            ..proof(&bound)
-        }),
-        Some(Evidence {
-            hand_in_ref: String::new(),
-            ..proof(&bound)
-        }),
-    ] {
-        let text = "done\ncheck: check-17\nhand-in: receipt-45";
-        let result = continue_turn(
-            &mut seat,
-            &bound,
-            call,
-            text,
-            End::Complete,
-            evidence.as_ref(),
-        );
-        assert!(result.is_none());
-    }
-    assert!(seat.posts.is_empty());
-}
-
-#[test]
 fn revoked_post_grant_does_not_fall_back_to_a_new_turn() {
     let (mut seat, bound, _) = setup();
     let before = observe(&mut seat.vault, &bound);

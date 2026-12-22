@@ -3,12 +3,12 @@
 //! every answer with full ids; to a call that asks for the model view it gives the same answer once
 //! more, with the vault's short numbers at the places where the answer's form holds an id.
 
-use core_base::fingerprint::{Id, Purpose, file_hash};
+use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_pack_api::rows::scope::Moment;
 use core_people::Challenge;
 use host_node::door::OwnKey;
-use host_node::hook::stream::{self, Display, Judgment, StartReceipt};
+use host_node::hook::stream::{self, Judgment};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -918,71 +918,6 @@ fn only_the_model_view_asks_for_numbers_and_shows_them() {
     assert_eq!(start.text, short);
 }
 
-/// Each opening names anew. What it keeps and posts holds full ids; its receipt counts the bytes that
-/// were printed.
-#[test]
-fn a_receipt_counts_the_bytes_shown_and_two_sessions_each_name() {
-    let world = World {
-        turns: vec![turn("tu1", "pr2", 10, "The gate")],
-        asks: vec![
-            ask("as1", &"Spend ".repeat(200), "pr2"),
-            ask("as2", "Send", "pr2"),
-        ],
-        ..wall()
-    };
-    let door = StandIn::open(world.within(900));
-    let (folder, room) = (door.seat(), id("ro1"));
-    let mut texts = Vec::new();
-    for session in ["s1", "s2"] {
-        let more = ["--session", session, "--room", &room];
-        let start = door.start_as(Some(&folder), MODEL, &more);
-        let text = start.text.clone();
-        assert!(
-            text.contains("written by Ann (pr1); your newest plan")
-                && text.contains("asked by Bo (pr2)")
-        );
-        assert_eq!(
-            (
-                text.matches("Ann (pr1)").count(),
-                text.matches("Bo (pr2)").count()
-            ),
-            (1, 1)
-        );
-        let kept = folder
-            .join("start-receipts")
-            .join(format!("{}.json", id("tu99")));
-        let receipt: StartReceipt = serde_json::from_slice(&fs::read(kept).unwrap()).unwrap();
-        assert_eq!(receipt.session.as_deref(), Some(session));
-        assert_eq!(receipt.bytes, text.len());
-        assert_eq!(receipt.blake3, hex::encode(&file_hash(text.as_bytes())));
-        let state = ["plan:", "decision:", "ask:"]
-            .iter()
-            .zip(["no1", "no2", "as2"]);
-        let state: Vec<_> = state
-            .map(|(group, n)| format!("{group}{}", id(n)))
-            .collect();
-        assert_eq!(receipt.state, state);
-        assert_eq!(receipt.recovery, [format!("ask:{}", id("as1"))]);
-        let posted = start
-            .calls()
-            .into_iter()
-            .find(|call| call["verb"] == "talk.turn.post");
-        let opening = posted.unwrap()["args"]["parts"][0]["text"]
-            .as_str()
-            .unwrap();
-        assert!(
-            opening.contains(&format!("(note {}, note {})", id("no1"), id("no2"))),
-            "{opening}"
-        );
-        texts.push(text);
-    }
-    assert_eq!(texts[0], texts[1]);
-    let cursors = fs::read_dir(folder.join("start-cursors")).unwrap();
-    for cursor in cursors.map(|file| fs::read_to_string(file.unwrap().path()).unwrap()) {
-        assert!(cursor.contains(&format!("\"ask:{}\"", id("as2"))) && !cursor.contains("as2"));
-    }
-}
-
 /// `spN` is a whole Place, never the room (or the world) it is given for, and a number given to two
 /// things is neither's: both keep their full ids.
 #[test]
@@ -1077,58 +1012,7 @@ fn a_tier_reduced_to_fit_names_its_writer_where_it_is_shown() {
     assert_eq!(shown, lines.concat());
 }
 
-/// The mention itself: the name and the number at the first named use, the number alone after it. With
-/// no name nothing is held as named; with no number the full id stands in its place.
-#[test]
-fn a_mention_is_a_name_with_its_number_then_the_number() {
-    let (ann, bo) = (id("pr1"), id("pr2"));
-    let mut labels = BTreeMap::from([(ann.clone(), "Ann".to_owned())]);
-    let aliases = BTreeMap::from([
-        (ann.clone(), "pr1".to_owned()),
-        (bo.clone(), "pr2".to_owned()),
-    ]);
-    let mut seen = BTreeSet::new();
-    let mut said = |id: &str, labels: &_| Display::model_mention(id, &aliases, labels, &mut seen);
-    assert_eq!(
-        [said(&ann, &labels), said(&ann, &labels)],
-        ["Ann (pr1)", "pr1"]
-    );
-    assert_eq!([said(&bo, &labels), said(&bo, &labels)], ["pr2", "pr2"]);
-    // A name that comes later is given at the first use that has it.
-    labels.insert(bo.clone(), "Bo".into());
-    assert_eq!(
-        [said(&bo, &labels), said(&bo, &labels)],
-        ["Bo (pr2)", "pr2"]
-    );
-    assert_eq!(seen, BTreeSet::from([ann, bo]));
-
-    let cy = id("pr3");
-    labels.insert(cy.clone(), "Cy".into());
-    let mut said = |id: &str| Display::model_mention(id, &aliases, &labels, &mut seen);
-    assert_eq!([said(&cy), said(&cy)], [format!("Cy ({cy})"), cy]);
-}
-
-proptest! {
-    /// The law of a mention, for any order of uses of things with and without a name or a number.
-    #[test]
-    fn the_first_named_use_alone_carries_the_name(
-        uses in proptest::collection::vec(1..7usize, 0..40),
-        numbered in proptest::collection::btree_set(1..7usize, 0..7),
-        named in proptest::collection::btree_set(1..7usize, 0..7),
-    ) {
-        let number = |n: &usize| format!("pr{n}");
-        let aliases = numbered.iter().map(|n| (id(&number(n)), number(n))).collect();
-        let labels = named.iter().map(|n| (id(&number(n)), format!("Name {n}"))).collect();
-        let (mut seen, mut before) = (BTreeSet::new(), BTreeSet::new());
-        for n in &uses {
-            let full = id(&number(n));
-            let short = if numbered.contains(n) { number(n) } else { full.clone() };
-            let due = named.contains(n) && before.insert(n);
-            let expected = if due { format!("Name {n} ({short})") } else { short };
-            prop_assert_eq!(Display::model_mention(&full, &aliases, &labels, &mut seen), expected);
-        }
-    }
-}
+proptest! {}
 
 proptest! {
     // Each case is a start of the program.

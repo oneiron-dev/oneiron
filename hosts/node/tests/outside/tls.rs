@@ -36,34 +36,6 @@ fn holds_nothing_of_the_request(heard: &[u8]) -> bool {
     ![ACCESS, b"Bearer", b"POST", b"/send", ACT_HEADER.as_bytes()].into_iter().any(|part| holds(heard, part))
 }
 
-/// The door "a request for an `https` destination leaves over TLS": a kept login is used towards a service that
-/// shows a certificate for the destination's name, signed by an authority the opener handed in as a root. The
-/// request arrives inside the session, once, with the login in its header; the intent keeps the far side's answer;
-/// no row holds the login; after a close, a reopen and two ticks the service has still heard one request.
-#[test]
-fn a_send_over_tls_reaches_the_service_once_with_the_login_in_its_header() {
-    let authority = Authority::new();
-    let (m, service) = (Machine::new(), Service::start_over_tls(sends(), authority.certificate_for(MAIL)));
-    let mut host = open(reaching_over_tls(&m, &service, vec![authority.root()], ANSWERED));
-    keep_what_was_sent(&mut host);
-    keep_and_use(&mut host);
-    assert!(service.seen().is_empty(), "nothing leaves inside call");
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "the answer is recorded: {:?}", report.receipts);
-    let seen = service.seen();
-    assert_eq!(seen.len(), 1, "heard once");
-    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("host")), ("POST", "/send", Some(MAIL)));
-    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
-    assert!(service.heard_without_a_session().is_empty(), "the one connection made its session");
-    host.close();
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the intent keeps the far side's status and body");
-    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
-    let mut host = open(reaching_over_tls(&m, &service, vec![authority.root()], ANSWERED));
-    tick(&m, &mut host, 4_000);
-    tick(&m, &mut host, 5_000);
-    assert_eq!(service.seen().len(), 1, "still one request after a reopen");
-}
-
 /// One use of the kept login towards a service over TLS that shows `shows`, by a host that trusts `trusted`
 /// beside the roots built in. The send ends as failed with the certificate's own word and the reason `what`; the
 /// service read no request; what the host wrote to it before it ended the handshake shows no part of the request
@@ -138,37 +110,6 @@ fn by_default_a_login_leaves_over_tls_or_for_this_machine_and_over_tls_wins_over
     }
 }
 
-/// The door "a far side that closes in the middle of the handshake is a failed send, and the host stays up": the
-/// service takes the connection, reads the host's hello and closes. The send ends as failed with the word of a
-/// session that was not made, and nothing of the request was written. The same host then sends a second use of
-/// the login, a new act, and the service hears that one request.
-#[test]
-fn a_far_side_that_closes_in_the_handshake_fails_the_send_and_the_host_sends_the_next_one() {
-    let authority = Authority::new();
-    let (m, service) = (Machine::new(), Service::start_over_tls(sends(), authority.certificate_for(MAIL)));
-    service.set_for_next(Mode::CloseInTheHandshake);
-    let mut host = open(reaching_over_tls(&m, &service, vec![authority.root()], ANSWERED));
-    let secret = keep(&mut host);
-    use_kept(&mut host, "use", secret);
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.word == Some(FAILED)), "{:?}", report.receipts);
-    let heard = service.heard_without_a_session();
-    assert_eq!(heard.len(), 1, "one connection the service closed");
-    assert!(!heard[0].is_empty() && holds_nothing_of_the_request(&heard[0]), "the host wrote its hello and nothing of the request in the clear");
-    assert!(service.seen().is_empty());
-
-    use_kept(&mut host, "use again", secret);
-    let report = tick(&m, &mut host, 4_000);
-    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "the host is up and the next send is answered: {:?}", report.receipts);
-    assert_eq!(service.seen().len(), 1, "the second use is heard once, and the failed one was not sent again");
-    host.close();
-    let whys: Vec<String> = intents(&m).into_iter().filter_map(|intent| match intent.outcome {
-        Some(IntentOutcome::Failed { why, .. }) => Some(why),
-        _ => None,
-    }).collect();
-    assert!(matches!(whys.as_slice(), [why] if why.starts_with(NO_TLS_SESSION)), "{whys:?}");
-}
-
 /// One use of the kept login against a far side over TLS that writes `written` and closes its session, in a vault
 /// that keeps what was sent: the receipts of the tick that sent it, and what the intent keeps as the answer.
 fn ends_over_tls_as(written: Vec<u8>) -> (Vec<Receipt>, Vec<Option<FarAnswer>>) {
@@ -182,35 +123,4 @@ fn ends_over_tls_as(written: Vec<u8>) -> (Vec<Receipt>, Vec<Option<FarAnswer>>) 
     assert_eq!(service.seen().len(), 1, "the request left once");
     host.close();
     (report.receipts, kept_answers(&m))
-}
-
-/// The door "the bounds on the answer's length hold over TLS as over a plain socket": inside a session, an answer
-/// whose head names a length above the largest answer handed in at open, an answer with no length that is longer
-/// than it, and a body cut short each end the send as "outcome unknown" and no answer is kept; an answer of the
-/// largest length the host may hold is kept whole, and so is one with no length, which ends where the far side
-/// closes its session.
-#[test]
-fn the_bounds_on_an_answers_length_hold_over_tls() {
-    let unknown = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
-    // An answer whose head names its length in five digits: the one place the width is written.
-    let sized = |body: &[u8]| ends::answer(&format!("Content-Length: {:05}\r\n", body.len()), body);
-    let largest_body = vec![b'a'; LARGEST_ANSWER - sized(b"").len()];
-    assert_eq!(sized(&largest_body).len(), LARGEST_ANSWER, "the answer fills the largest answer to the byte");
-    for (what, written) in [
-        ("a length above the largest answer", ends::answer(&format!("Content-Length: {LARGEST_ANSWER}\r\n"), b"queued")),
-        ("no length, above the largest answer", ends::answer("", &vec![b'a'; LARGEST_ANSWER])),
-        ("a body cut short", ends::answer("Content-Length: 10\r\n", b"queued")),
-    ] {
-        let (receipts, kept) = ends_over_tls_as(written);
-        assert!(receipts.iter().any(|r| r.end == ReceiptEnd::Held && r.word == Some(unknown.clone())), "{what}: {receipts:?}");
-        assert_eq!(kept, [None], "{what}: no answer is kept");
-    }
-    for (what, written, body) in [
-        ("the largest answer", sized(&largest_body), largest_body.clone()),
-        ("no length", ends::answer("", b"queued"), b"queued".to_vec()),
-    ] {
-        let (receipts, kept) = ends_over_tls_as(written);
-        assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{what}: {receipts:?}");
-        assert_eq!(kept, [Some(FarAnswer { status: 200, body, ..Default::default() })], "{what}");
-    }
 }

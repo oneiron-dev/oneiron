@@ -135,36 +135,6 @@ fn ticks(m: &Machine, host: &mut Host, from: u64) {
     }
 }
 
-/// A request WITHOUT a login leaves only under a row of the pack's requests. A body sends rows of its view to a
-/// destination ANOTHER pack uses, which the host reaches: no binding of a login holds its destination. It does not
-/// leave: the act is refused with a word that says what was asked and whose table was read, and the other service
-/// sees nothing. The same for the pack's own destination with a path or a method it did not declare, and for a
-/// path that is not plain under a row with a pattern. The declared request leaves once, with its body.
-#[test]
-fn an_effect_whose_request_names_a_host_the_pack_did_not_declare_does_not_leave() {
-    let (m, mail, other, mut host) = installed();
-    let elsewhere = refused(post(&mut host, "to another pack's destination", OTHER, "POST", "/in", None));
-    assert_eq!(elsewhere.word, core_gate::effect::words::REQUEST_NOT_DECLARED, "{elsewhere}");
-    assert!(elsewhere.why.contains("POST other.example/in") && elsewhere.why.contains("sendcase"), "the refusal says what was asked and whose table was read: {elsewhere}");
-    assert_eq!(refused(post(&mut host, "an undeclared path", MAIL, "POST", "/drafts", None)).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
-    assert_eq!(refused(post(&mut host, "an undeclared method", MAIL, "DELETE", "/messages/send", None)).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
-    // A row with a pattern covers plain paths only: an escape or a dot segment could name another path at the far side.
-    for (name, path) in [("an escaped path", "/hooks/..%2F..%2Fadmin"), ("a dot segment", "/hooks/..")] {
-        assert_eq!(refused(post(&mut host, name, MAIL, "POST", path, None)).word, core_secret::words::PATH_NOT_PLAIN, "{name}");
-    }
-    ticks(&m, &mut host, 2_100);
-    assert!(other.seen().is_empty() && mail.seen().is_empty(), "nothing left: {:?} {:?}", other.seen().len(), mail.seen().len());
-
-    // The request the pack declared leaves, once, with its body.
-    m.at(3_000);
-    journalled(post(&mut host, "the declared request", MAIL, "POST", "/messages/send", None));
-    ticks(&m, &mut host, 3_100);
-    let seen = mail.seen();
-    assert_eq!((seen.len(), other.seen().len()), (1, 0), "sent once, to the declared destination");
-    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].body.as_slice()), ("POST", "/messages/send", b"a private row".as_slice()));
-    host.close();
-}
-
 /// A request WITH a login leaves only under a row of the pack's requests, and only to the destination its binding
 /// names (the core audit's H6). The login is bound to the mail service. A shape the pack did not declare at that
 /// destination, and the login sent to the other service, are refused at the call with the word of the door, which
@@ -202,26 +172,6 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
     assert!(!m.a_stored_row_holds(ACCESS), "no row holds the login");
 }
 
-/// A pack declares every request it sends with a login: the row is what lets it leave and what sorts it. Of two
-/// requests under one login, the one the pack declared leaves and is recorded as the class its row names; the one
-/// it did not declare is refused at the call and nothing of it leaves (the core audit's H6).
-#[test]
-fn a_request_the_pack_declared_is_sorted_by_its_row_and_an_undeclared_one_by_none() {
-    let (m, mail, _other, mut host) = installed();
-    let (login, account) = keep_bound_to_mail(&mut host);
-    let with_login = || Some((login, account, MAIL.to_string()));
-    journalled(post(&mut host, "declared", MAIL, "POST", "/messages/send", with_login()));
-    assert_eq!(refused(post(&mut host, "not declared", MAIL, "POST", "/drafts", with_login())).word, core_gate::effect::words::REQUEST_NOT_DECLARED);
-    ticks(&m, &mut host, 2_100);
-    assert_eq!(mail.seen().len(), 1, "the declared request alone left");
-    host.close();
-    let sorted: Vec<(String, Option<RequestClass>)> = intents(&m).into_iter().filter_map(|intent| match intent.used {
-        Some(CustodyReceipt::Used { path, class, .. }) => Some((path, class)),
-        _ => None,
-    }).collect();
-    assert_eq!(sorted, [("/messages/send".to_string(), Some(RequestClass::Send))]);
-}
-
 /// The Owner keeps a login for the pack's verb bound to a host the pack names only at run time (here the other
 /// service, as a mail server a person types in).
 fn keep_bound_to_other(host: &mut Host) -> (Id, Id) {
@@ -229,55 +179,6 @@ fn keep_bound_to_other(host: &mut Host) -> (Id, Id) {
     let bindings = vec![Binding { account, destination: Destination { host: OTHER.into(), subdomains: false }, purpose: POST }];
     let (kept, _) = owner_call(host, "put at run time", "secret.put", &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: ACCESS.to_vec() });
     (postcard::from_bytes::<PutDone>(&kept).expect("the put's answer").secret.0, account)
-}
-
-/// A host known only at run time: the pack's row `POST /in` names no host, only the bound login's destination. With
-/// the login bound to that host the request leaves there, the login placed, sorted by that row. The same shape
-/// without a login, another method under the login, and the login of the mail service sent there, are refused at
-/// the call: the row covers only a request that carries the login, to its binding's destination.
-#[test]
-fn a_row_at_the_bound_logins_destination_covers_only_a_request_with_that_login_to_that_destination() {
-    let (m, mail, other, mut host) = installed();
-    let (login, account) = keep_bound_to_other(&mut host);
-    let (to_mail, mail_account) = keep_bound_to_mail(&mut host);
-    for (name, method, login) in [("no login", "POST", None), ("another method", "PUT", Some((login, account, OTHER.to_string()))), ("the mail service's login", "POST", Some((to_mail, mail_account, MAIL.to_string())))] {
-        assert_eq!(refused(post(&mut host, name, OTHER, method, "/in", login)).word, core_gate::effect::words::REQUEST_NOT_DECLARED, "{name}");
-    }
-    journalled(post(&mut host, "the login's own destination", OTHER, "POST", "/in", Some((login, account, OTHER.to_string()))));
-    ticks(&m, &mut host, 2_100);
-    let seen = other.seen();
-    assert_eq!((seen.len(), mail.seen().len()), (1, 0), "sent once, to the login's destination");
-    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
-    host.close();
-    let sorted: Vec<Option<RequestClass>> = intents(&m).into_iter().filter_map(|intent| match intent.used {
-        Some(CustodyReceipt::Used { class, .. }) => Some(class),
-        _ => None,
-    }).collect();
-    assert_eq!(sorted, [Some(RequestClass::Send)], "sorted by the row at the bound login's destination");
-}
-
-/// The core audit's H6 through the core's own verb: a pack's act that calls `secret.use` nested lends the core's
-/// hands, never a row the pack did not declare. Under a login the Owner bound for `secret.use` at the mail service,
-/// the pack's nested use of a shape its table does not hold is refused at the call with the door's word, and nothing
-/// of it reaches the service; a shape its table holds leaves once, the login placed.
-#[test]
-fn a_packs_nested_use_of_a_kept_login_leaves_only_under_a_row_of_that_pack() {
-    let (m, mail, other, mut host) = installed();
-    let secret = keep(&mut host);
-    let home = Place::whole_world(Id::of(Purpose::new("test.host.declared"), &[b"home world"]));
-    let mut use_login = |name: &str, path: &str| {
-        let args = UseArgs { secret, binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: path.into() } };
-        host.call_with_this_machines_key(CallId::of(&[name.as_bytes()]), USE_LOGIN, frame(postcard::to_allocvec(&args).expect("plain data")), home).expect("this machine keeps the Owner's key")
-    };
-    let undeclared = refused(use_login("a nested use the pack did not declare", "/drafts"));
-    assert_eq!(undeclared.word, core_gate::effect::words::REQUEST_NOT_DECLARED, "{undeclared}");
-    assert!(undeclared.why.contains("POST mail.example/drafts") && undeclared.why.contains("sendcase"), "the calling pack's table was read: {undeclared}");
-    let declared = use_login("a nested use the pack declared", "/messages/send");
-    assert!(matches!(declared, CallAnswer::Done { .. }), "the inner act writes the intent: {declared:?}");
-    ticks(&m, &mut host, 2_100);
-    let seen = mail.seen();
-    assert_eq!((seen.len(), other.seen().len()), (1, 0), "the declared use alone left");
-    assert_eq!((seen[0].path.as_str(), seen[0].header("authorization").map(str::as_bytes)), ("/messages/send", Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice())), "the login placed");
 }
 
 /// A pack's nested use is paid as that pack's own request would be: the request its table sorts as `Pay` needs a

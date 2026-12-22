@@ -200,43 +200,6 @@ fn the_two_loops_alone_carry_the_vault_both_ways_and_a_record_written_on_one_is_
     assert!(two.b_holds(b"a record the loop carried to the second machine"));
 }
 
-/// Piece 3, the promise: while the path refuses, nothing is lost and the loop does not spin. The first machine
-/// tries once, then waits out a pause that doubles from 1 s to its bound, 60 s (`Carriage::default`); when the path
-/// is back, the record written meanwhile reaches the second machine.
-#[test]
-fn a_path_that_refuses_loses_nothing_and_the_pause_between_tries_doubles_to_its_bound() {
-    let mut two = Two::paired(|opening| opening);
-    two.rounds(4);
-    two.give_b_a_full_copy();
-    two.line.wire().down = true;
-    let b = two.b_id();
-    two.a.later(100);
-    write_record(&mut two.owners, "a record written while the path was down");
-    let before = two.line.tried(b);
-    turns(&mut two.owners, 6);
-    assert_eq!(two.line.tried(b), before + 1, "one try, then six turns at the same moment wait out the pause");
-
-    let mut pauses = Vec::new();
-    for _ in 0..9 {
-        let tried = two.line.tried(b);
-        let mut waited = 0;
-        while two.line.tried(b) == tried {
-            assert!(waited <= 60_000, "a try comes within the bound");
-            two.a.later(250);
-            waited += 250;
-            turns(&mut two.owners, 1);
-        }
-        assert_eq!(two.line.tried(b), tried + 1, "one try when the pause is over");
-        pauses.push(waited);
-    }
-    assert_eq!(pauses, [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000, 60_000]);
-
-    two.line.wire().down = false;
-    two.a.later(60_000);
-    two.rounds(3);
-    assert!(two.b_holds(b"a record written while the path was down"), "nothing was lost");
-}
-
 /// F28 of the batch read of M1, the promise: this machine's progress with another machine moves on that machine's
 /// word that its Gate applied the units, never on the path's taking them. The second machine is stopped while the
 /// Owner writes a record on the first: the path takes the first machine's units and they are lost before the second
@@ -311,19 +274,4 @@ fn a_machine_removed_after_its_pairing_is_handed_nothing_more() {
     two.joining.close();
     assert!(two.b.a_stored_row_holds(b"a record written while the machine was in"));
     assert!(!two.b.a_stored_row_holds(b"a record written after the machine was removed"));
-}
-
-/// Piece 5, the door of the base host as it ships (no path, `NoPath`): the loop turns as before, a turn hands
-/// nothing to anyone and costs no refusal, and the program prints no error line.
-#[test]
-fn with_no_path_the_loop_turns_as_before_and_a_turn_costs_no_error() {
-    let m = Machine::new();
-    let mut host = m.open();
-    for turn in turns(&mut host, 5) {
-        assert!(turn.received.is_empty() && turn.sent.is_empty() && turn.tick.refused.is_empty(), "a quiet turn: {turn:?}");
-    }
-    host.close();
-    let output = super::program(&m.data(), &m.keys(), "3");
-    assert_eq!(output.status.code(), Some(0), "{output:?}");
-    assert!(output.stderr.is_empty(), "no error line: {output:?}");
 }

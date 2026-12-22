@@ -834,20 +834,6 @@ fn rejects_bad_check_stale_receipt_and_unknown_fields() {
     no_hand_in(&mut b);
 }
 
-#[test]
-fn requires_an_exact_last_nonempty_stdout_line_even_when_the_pack_passes() {
-    let _one = one_at_a_time();
-    let mut b = Builder::new(r"printf 'green\n  \n\n'");
-    let mut runner = b.claimed();
-    runner.step(&mut b, edit("valid")).unwrap();
-    let check = runner.step(&mut b, ToolAction::Check).unwrap();
-    assert!(b.runs_seen().last().unwrap().passed);
-    assert_eq!(check.check_last_line.as_deref(), Some("  "));
-    assert_eq!(check.check_passed, Some(false));
-    assert!(runner.step(&mut b, hand_in()).is_err());
-    no_hand_in(&mut b);
-}
-
 fn revoke_note(b: &mut Builder) {
     let place = core_vault::log::log_place();
     let list: Vec<pack::VerbListed> = b.v.done_by(

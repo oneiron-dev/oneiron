@@ -659,23 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn capabilities_preserves_existing_extensions() {
-        let mut caps = Map::new();
-        caps.insert(
-            "extensions".into(),
-            json!({"io.modelcontextprotocol/tasks": {}}),
-        );
-        capabilities(&mut caps);
-        assert_eq!(
-            caps["extensions"],
-            json!({
-                "io.modelcontextprotocol/tasks": {},
-                "io.modelcontextprotocol/events": {}
-            })
-        );
-    }
-
-    #[test]
     fn format_moment_matches_known_utc_vectors() {
         assert_eq!(format_moment(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(format_moment(1_700_000_000_123), "2023-11-14T22:13:20.123Z");

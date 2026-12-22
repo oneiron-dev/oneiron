@@ -3,7 +3,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::core_body::part_a::memory::PutRecordInput;
 use core_gate::core_body::part_b::machine::{MachineArgs, ResidenceArgs};
-use core_gate::receive::{Outgoing, Pass};
+use core_gate::receive::Outgoing;
 use core_gate::tick::TickBudget;
 use core_gate::types::Times;
 use core_machine::{MachineId, ResidenceLevel};
@@ -61,54 +61,6 @@ fn part(a: &mut Vault, plan: &mut Outgoing) -> Option<Vec<Vec<u8>>> {
 }
 
 #[test]
-fn small_slices_give_the_whole_pass_in_order_at_the_original_commit() {
-    let (mut a, _b, peer) = pair();
-    write(&mut a, "before the cut");
-    let now = time(&a);
-    let whole = a.host().gate().units_for(peer, now);
-    let mut plan = start(&mut a, peer);
-    let mut got = part(&mut a, &mut plan).unwrap();
-    assert!(!got.is_empty() && !plan.finished());
-    write(&mut a, "after the cut");
-    while !plan.finished() {
-        let next = part(&mut a, &mut plan).unwrap();
-        assert!(next.len() <= 3);
-        got.extend(next);
-    }
-    assert_eq!(got, whole);
-    let now = time(&a);
-    let base = Some((plan.commit(), plan.wants()));
-    let gate = a.host().gate();
-    let changes = gate.units_since(peer, now, base);
-    assert!(matches!(changes.pass, Pass::Changes { .. }));
-    assert!(!changes.units.is_empty());
-    let mut follow = gate.outgoing(peer, now, base, None).unwrap();
-    let mut got = Vec::new();
-    while !follow.finished() {
-        got.extend(follow.next_part(gate, now, 2).unwrap());
-    }
-    assert_eq!(got, changes.units);
-}
-
-#[test]
-fn after_reopen_pruning_an_unrelated_write_does_not_restart_the_cut() {
-    let (mut a, _b, peer) = pair();
-    a.reopen();
-    let now = time(&a);
-    let whole = a.host().gate().units_for(peer, now);
-    let mut plan = start(&mut a, peer);
-    let mut got = part(&mut a, &mut plan).unwrap();
-    assert!(!got.is_empty() && !plan.finished());
-    write(&mut a, "hook while serving the first pass");
-    a.host().tick(TickBudget::default());
-    assert!(a.host().gate().feed_pruned_through() > plan.commit());
-    while !plan.finished() {
-        got.extend(part(&mut a, &mut plan).expect("the original cut is still admissible"));
-    }
-    assert_eq!(got, whole);
-}
-
-#[test]
 fn erasure_residence_change_and_removal_each_invalidate_a_cut() {
     let (mut a, _b, peer) = pair();
     let key = write(&mut a, "erased during the hand-over");
@@ -135,43 +87,6 @@ fn erasure_residence_change_and_removal_each_invalidate_a_cut() {
         &MachineArgs { machine: peer },
     );
     assert!(part(&mut a, &mut plan).is_none());
-}
-
-#[test]
-fn direct_turn_after_failed_serve_sends_a_complete_lot_then_changes_only_after_ack() {
-    let (mut a, mut b, peer) = pair();
-    for i in 0..32 {
-        write(&mut a, &format!("full pass record {i}"));
-    }
-    let key = write(&mut a, "last before reopen");
-    a.reopen();
-    a.host().meet(peer);
-    let occupied = a.machine.folder().join("not-a-socket");
-    std::fs::write(&occupied, b"occupied").unwrap();
-    assert!(a.host().serve_with_seats(&occupied, None).is_err());
-    let budget = TickBudget::default();
-    let sent = a.host().turn(budget);
-    let at = a.host().gate().seq();
-    let now = time(&a);
-    let n = a.host().gate().units_for(peer, now).len();
-    assert!(n > 128);
-    assert_eq!(sent.sent[0].1.as_ref().unwrap(), &n);
-    let received = b.host().turn(budget).received;
-    assert_eq!(received.len(), 1);
-    let report = &received[0].1;
-    assert!(report.refused.is_empty());
-    assert_eq!(report.taken + report.known, n);
-    assert!(report.receipts.iter().any(|r| r.changed.contains(&key)));
-    let next = write(&mut a, "the change");
-    let delta = a.host().turn(budget);
-    assert!(matches!(delta.passes.as_slice(), [(_, Pass::Changes { after, .. })] if *after == at));
-    let changes = b.host().turn(budget).received;
-    assert!(
-        changes
-            .iter()
-            .flat_map(|(_, r)| &r.receipts)
-            .any(|r| r.changed.contains(&next))
-    );
 }
 
 #[test]

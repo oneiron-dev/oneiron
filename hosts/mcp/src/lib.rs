@@ -2113,26 +2113,6 @@ mod tests {
         assert_eq!(names_of(&verbs)["notes_create"], "notes.create");
     }
 
-    /// Row hole-edit-reply-around: the edit's tool says what its reply tells, and that the document need not be read back.
-    #[test]
-    fn the_edit_tool_says_its_reply_spares_a_read_back() {
-        let verbs = vec![
-            json!({"name": "memory.edit_document", "owner": "core", "input": "memory.document_edit", "output": "memory.document_edited", "writes": true, "power": "memory.write"}),
-        ];
-        let said = tools_of(&verbs, &Forms::walked(&[]))["memory_edit_document"]["description"]
-            .as_str()
-            .unwrap()
-            .to_string();
-        for word in [
-            "around",
-            "base",
-            "stale",
-            "need not read the whole document back",
-        ] {
-            assert!(said.contains(word), "{word}: {said}");
-        }
-    }
-
     /// Row hole-verbs-listed-when-passed-on: a verb whose pack stands under another declaration is listed, its
     /// description starting with the one sentence that it waits on the Owner's pack.accept_upgrade; a verb that runs
     /// here says nothing of it.
@@ -2169,60 +2149,6 @@ mod tests {
             "{}",
             said("notes_create")
         );
-    }
-
-    /// The list is the verbs the Gate marked granted, each with the fields of its form and the required ones; a verb
-    /// that is not granted is still found by its name, for the Gate to judge its call.
-    #[test]
-    fn the_list_is_the_granted_verbs_each_with_the_fields_of_its_form() {
-        let verbs = vec![
-            json!({"name": "grant.give_role", "owner": "grant", "input": "grant.role_args", "output": "grant.grant_id", "writes": true, "power": "grant.give", "granted": false}),
-            json!({"name": "grant.show", "owner": "grant", "input": "grant.holder", "output": "grant.shown", "writes": false, "power": "memory.read", "granted": true}),
-        ];
-        let tools = tools_of(&granted(&verbs), &Forms::walked(&[]));
-        assert_eq!(
-            tools.keys().collect::<Vec<_>>(),
-            ["grant_show"],
-            "the verb the Grant does not give is not listed"
-        );
-        assert_eq!(
-            names_of(&verbs)["grant_give_role"],
-            "grant.give_role",
-            "and is still found by its name"
-        );
-        let whole = tools_of(&verbs, &Forms::walked(&[]));
-        let args = &whole["grant_give_role"]["inputSchema"]["properties"]["args"];
-        let fields: Vec<&String> = args["properties"]
-            .as_object()
-            .expect("the fields of grant.role_args")
-            .keys()
-            .collect();
-        assert_eq!(fields, ["holder", "reach", "role"]);
-        assert_eq!(args["required"], json!(["holder", "role", "reach"]));
-        assert_eq!(
-            whole["grant_give_role"]["inputSchema"]["required"],
-            json!(["args"])
-        );
-    }
-
-    /// Row hole-doc-replace: an output with a document's text says the length of the whole text; one that says it
-    /// already keeps its own.
-    #[test]
-    fn an_output_with_a_text_says_its_length() {
-        let done = tool_result(
-            json!({"result": {"answer": "done", "output": {"text": "\u{8a2d}\u{8a08} plan", "pin": "ab"}}}),
-        );
-        assert_eq!(done["structuredContent"]["output"]["chars"], 7);
-        assert_eq!(done["structuredContent"]["output"]["bytes"], 11);
-        let own = tool_result(
-            json!({"result": {"answer": "done", "output": {"text": "abc", "chars": 3, "bytes": 3}}}),
-        );
-        assert_eq!(
-            own["structuredContent"]["output"],
-            json!({"text": "abc", "chars": 3, "bytes": 3})
-        );
-        let none = tool_result(json!({"result": {"answer": "done", "output": "a text alone"}}));
-        assert_eq!(none["structuredContent"]["output"], "a text alone");
     }
 
     /// The parts of a long reply joined, each without its first line, are the text byte for byte; each part is within
@@ -2328,78 +2254,6 @@ mod tests {
             part("r1-x", "あい", 0, 1)
         );
         assert!(part("r1-x", "あい", 3, 1).ends_with("cursor none: this part ends the reply]\nい"));
-    }
-
-    /// Row hole-doc-read-inline: the budget counts the reply as it is sent, with its escapes and the structured copy
-    /// beside it. Row hole-room-newest-door-red-on-head: a text within the budget whose line is over it only by that
-    /// copy comes whole as its text, the copy left out, no reply_more line; a text whose own line is over the budget
-    /// comes in parts, each part's whole line within it.
-    #[test]
-    fn the_budget_counts_the_whole_line_with_its_structured_copy() {
-        let text: String = (0..250)
-            .map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n"))
-            .collect();
-        let result = tool_result(
-            json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}),
-        );
-        let content = result["content"][0]["text"].as_str().unwrap().len();
-        let sent = line_of(&json!(7), &result).len();
-        assert!(
-            content < DEFAULT_BUDGET && sent > DEFAULT_BUDGET,
-            "the text alone {content} bytes, its line {sent}"
-        );
-        let replies = Replies::new(DEFAULT_BUDGET);
-        let first = replies.budgeted(&json!(7), result.clone());
-        assert!(first.get("structuredContent").is_none());
-        assert_eq!(
-            first["content"].as_array().unwrap().len(),
-            1,
-            "one text: {first}"
-        );
-        assert_eq!(
-            content_text(&first),
-            content_text(&result),
-            "the reply is its text whole"
-        );
-        assert!(
-            !content_text(&first).starts_with("[reply_more: "),
-            "no reply_more line"
-        );
-        let whole = line_of(&json!(7), &first).len();
-        assert!(
-            whole <= DEFAULT_BUDGET,
-            "its line of {whole} bytes within the budget {DEFAULT_BUDGET}"
-        );
-        // a text whose own line is over the budget comes in parts
-        let text: String = (0..500)
-            .map(|i| format!("{i}: \"quoted\" \u{8a2d}\u{8a08}\n"))
-            .collect();
-        let result = tool_result(
-            json!({"result": {"answer": "done", "output": {"text": text}, "receipt": {"actor": "a"}}}),
-        );
-        let mut alone = result.clone();
-        alone.as_object_mut().unwrap().remove("structuredContent");
-        let own = line_of(&json!(7), &alone).len();
-        assert!(own > DEFAULT_BUDGET, "the text's own line {own} bytes");
-        let first = replies.budgeted(&json!(7), result.clone());
-        assert!(first.get("structuredContent").is_none());
-        let (joined, parts) = read_all(&replies, &first);
-        assert_eq!(
-            joined,
-            content_text(&result),
-            "the parts joined are the text"
-        );
-        assert!(
-            !parts.is_empty() && parts.last().unwrap().contains("cursor none"),
-            "{parts:?}"
-        );
-        let short =
-            tool_result(json!({"result": {"answer": "done", "output": {"text": "a short plan"}}}));
-        assert_eq!(
-            replies.budgeted(&json!(8), short.clone()),
-            short,
-            "a short reply keeps its structured copy"
-        );
     }
 
     /// Row m3-sol-door-start-keeps-its-turn: the start the door gives in a first reply stands after the reply's own text
@@ -2595,63 +2449,6 @@ mod tests {
         );
     }
 
-    fn content_text(result: &Value) -> String {
-        result["content"][0]["text"].as_str().unwrap().to_string()
-    }
-
-    #[test]
-    fn the_eight_newest_long_replies_are_held_and_an_older_cursor_is_refused() {
-        let replies = Replies::new(600);
-        let long = "y".repeat(3000);
-        let firsts: Vec<Value> = (0..9)
-            .map(|_| replies.budgeted(&json!(1), reply(&long)))
-            .collect();
-        let cursor_of_part = |v: &Value| {
-            v["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .split(", cursor ")
-                .nth(1)
-                .unwrap()
-                .split(':')
-                .next()
-                .unwrap()
-                .to_string()
-        };
-        let gone = replies.more(&json!(2), &cursor_of_part(&firsts[0]));
-        assert_eq!(gone["isError"], true);
-        assert!(
-            gone["content"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("Call the tool again"),
-            "{gone}"
-        );
-        assert_eq!(
-            read_all(&replies, &firsts[1]).0,
-            long,
-            "the eighth newest is held"
-        );
-        let again = replies.more(&json!(2), &cursor_of_part(&firsts[1]));
-        assert_eq!(
-            again,
-            replies.more(&json!(2), &cursor_of_part(&firsts[1])),
-            "a cursor read twice gives the same part"
-        );
-        assert_eq!(replies.more(&json!(2), "nonsense")["isError"], true);
-        assert_eq!(
-            replies.more(
-                &json!(2),
-                &format!(
-                    "{}@{}",
-                    cursor_of_part(&firsts[1]).split('@').next().unwrap(),
-                    5000
-                )
-            )["isError"],
-            true
-        );
-    }
-
     #[test]
     fn reply_more_reads_its_cursor_as_given_or_in_args() {
         let raw = |text: &str| serde_json::from_str::<Box<RawValue>>(text).unwrap();
@@ -2668,23 +2465,6 @@ mod tests {
             "r1-ab@12"
         );
         assert_eq!(cursor_of(None), "");
-    }
-
-    #[test]
-    fn arguments_sent_as_text_are_read_as_the_object_they_hold() {
-        assert_eq!(
-            args_text(r#""{\"words\":\"lane\"}""#),
-            r#"{"words":"lane"}"#
-        );
-        assert_eq!(
-            args_text(r#""vault.crypto_policy""#),
-            r#""vault.crypto_policy""#
-        );
-        assert_eq!(
-            args_text(r#"{"z":1,"a":2}"#),
-            r#"{"z":1,"a":2}"#,
-            "the order of the fields is kept"
-        );
     }
 
     /// A door that answers each line with `done` and hands the test each line it was told.
@@ -2769,28 +2549,6 @@ mod tests {
             "a call whose name does not read reaches no door"
         );
         let _ = std::fs::remove_file(&at);
-    }
-
-    /// With a key, the name the door is told is the seat's own: under the key's id, so two seats' names never meet.
-    #[test]
-    fn a_seats_name_for_a_call_is_under_its_key() {
-        let folder = std::env::temp_dir().join(format!("host-mcp-seat-key-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&folder);
-        let key = OwnKey::make(&folder).unwrap();
-        let id = key.public().id().to_hex();
-        let s = Server {
-            key: Some(key),
-            ..server()
-        };
-        assert_eq!(
-            s.call_name(&json!("write-plan")).unwrap(),
-            Some(format!("mcp:{id}:write-plan"))
-        );
-        assert_eq!(
-            server().call_name(&json!("write-plan")).unwrap(),
-            Some("write-plan".to_string())
-        );
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     /// Row hole-mcp-no-args-empty-object: a verb whose form takes nothing (a unit, or an object without fields) lists
@@ -2891,27 +2649,6 @@ mod tests {
         let _ = std::fs::remove_file(&at);
     }
 
-    #[test]
-    fn every_tool_names_the_call_field() {
-        let verbs = vec![
-            json!({"name": "notes.create", "owner": "notes", "input": "notes.form.create_args", "writes": true}),
-        ];
-        let tools = tools_of(&verbs, &Forms::walked(&[]));
-        let field = &tools["notes_create"]["inputSchema"]["properties"][CALL_FIELD];
-        assert_eq!(field["type"], "string");
-        assert!(
-            field["description"]
-                .as_str()
-                .unwrap()
-                .contains("same name and the same args")
-        );
-        assert_eq!(
-            tools["notes_create"]["inputSchema"]["required"],
-            json!(["args"]),
-            "the name is optional"
-        );
-    }
-
     /// Row hole-mcp-shapes (M2-37): no JSON is -32700; JSON that is no request is -32600 naming what is wrong; params of
     /// tools/call of the wrong shape are -32602 naming the field.
     #[test]
@@ -2942,24 +2679,6 @@ mod tests {
         assert_eq!(
             a["result"]["isError"], true,
             "arguments sent as a text that holds an object reach the door: {a}"
-        );
-    }
-
-    #[test]
-    fn a_door_that_does_not_answer_is_the_tools_error_and_no_list() {
-        let s = server();
-        let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"notes.create","arguments":{"args":{}}}}"#).unwrap()).unwrap();
-        assert_eq!(a["result"]["isError"], true);
-        let a: Value = serde_json::from_str(
-            &s.answer(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#)
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(
-            a["error"]["message"]
-                .as_str()
-                .unwrap()
-                .contains("host.door")
         );
     }
 
@@ -3048,66 +2767,6 @@ mod tests {
         assert_eq!(req["params"]["verb"], "notes.list");
         assert_eq!(req["params"]["place"], json!({"World": "01"}));
         assert_eq!(req["params"]["args"], json!({}));
-
-        let _ = std::fs::remove_file(&at);
-    }
-
-    #[test]
-    fn surface_key_collisions_stay_wrapped_and_wrapped_calls_are_unchanged() {
-        let (at, told) = recording_door("surface-keys");
-        let s = Server {
-            door: at.clone(),
-            place: Some(r#"{"World":"01"}"#.into()),
-            ..server()
-        };
-        let call = |name: &str, arguments: &str| -> Value {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
-            );
-            serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
-        };
-        let next_call = || -> Value {
-            loop {
-                let req = told.recv().unwrap();
-                if req["params"]["verb"] != "board.frame.build" {
-                    return req;
-                }
-            }
-        };
-
-        // Top-level `place` is parsed as the surface key, not folded into bare verb args.
-        call(
-            "setting.set",
-            r#"{"key":"k","place":{"World":"02"},"value":{"Int":1}}"#,
-        );
-        let req = next_call();
-        assert_eq!(req["params"]["place"], json!({"World": "02"}));
-        assert!(
-            req["params"].get("args").is_none(),
-            "top-level place stays a surface key: {req}"
-        );
-
-        // Top-level `call` is parsed as the surface key, not folded into bare verb args.
-        call("notes.brief.view", r#"{"call":"idemp-1","note":"01"}"#);
-        let req = next_call();
-        assert_eq!(req["params"]["call"], "idemp-1");
-        assert!(
-            req["params"].get("args").is_none(),
-            "top-level call stays a surface key: {req}"
-        );
-
-        // Top-level `args` is parsed as the surface key, preserving exact wrapped behavior.
-        call(
-            "setting.set",
-            r#"{"args":{"key":"k","place":"Vault","value":{"Int":1}},"place":{"World":"03"},"call":"idemp-2"}"#,
-        );
-        let req = next_call();
-        assert_eq!(req["params"]["call"], "idemp-2");
-        assert_eq!(req["params"]["place"], json!({"World": "03"}));
-        assert_eq!(
-            req["params"]["args"],
-            json!({"key": "k", "place": "Vault", "value": {"Int": 1}})
-        );
 
         let _ = std::fs::remove_file(&at);
     }

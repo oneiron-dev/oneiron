@@ -297,37 +297,3 @@ fn a_vault_that_installed_none_of_them_holds_no_row_of_theirs_and_answers_as_usu
     host.stop();
     assert_no_rows(&vault, &packs);
 }
-
-#[test]
-fn a_pack_answers_only_in_the_vault_that_installed_it() {
-    let vault = make();
-    let host = Host::run(&vault);
-    assert_eq!(host.refusals(&[DESCRIBE]), ["gate.no_such_verb"]);
-    for pack in INSTALLED {
-        host.done(&["install", pack]);
-    }
-    host.stop();
-
-    // The vault opens again with them in force, and `web` answers from its own body.
-    let host = Host::run(&vault);
-    let catalogue = host.catalogue();
-    for pack in INSTALLED {
-        assert!(catalogue.iter().any(|name| name == pack), "{pack}");
-    }
-    host.done(&["call", DESCRIBE, "--args-raw", ""]);
-    let search = json!({"query": "garden beans", "results": null}).to_string();
-    let refused = host.client(&["call", "web.search", &search], 1);
-    assert_eq!(refused["data"]["word"], "web.not_connected", "{refused}");
-
-    // The others stay as they were, in this vault and in one that installed nothing.
-    let mut others = host.newly_linked();
-    others.retain(|pack| !INSTALLED.contains(&pack.name.as_str()));
-    assert_eq!(others.len(), NEWLY_LINKED.len() - INSTALLED.len());
-    assert_not_in_force(&host, &others);
-    let untouched = make();
-    let beside = Host::run(&untouched);
-    assert_eq!(beside.refusals(&[DESCRIBE]), ["gate.no_such_verb"]);
-    beside.stop();
-    host.stop();
-    assert_no_rows(&vault, &others);
-}

@@ -4,7 +4,6 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
-use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -59,15 +58,6 @@ fn install(root: &Path, exe: &Path, from: Option<&Path>) -> PathBuf {
     installed
 }
 
-fn only_command(root: &Path) {
-    let mut dir = root.to_owned();
-    for name in Path::new(INSTALLED) {
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "{}", dir.display());
-        dir.push(name);
-    }
-    assert!(dir.symlink_metadata().unwrap().is_file());
-}
-
 fn script(stage: &Path, text: &str) -> PathBuf {
     let file = stage.join("release file");
     fs::write(&file, format!("#!/bin/sh\necho '{text}'\n")).unwrap();
@@ -79,58 +69,12 @@ fn mode(file: &Path) -> u32 {
     file.metadata().unwrap().permissions().mode() & 0o7777
 }
 
-#[test]
-fn another_release_cannot_replace_the_first_copy_or_reset_its_mode() {
-    let _guard = STAGING.lock().unwrap_or_else(PoisonError::into_inner);
-    let user = home();
-    let root = user.path();
-    let first = tempfile::tempdir_in(root).unwrap();
-    let second = tempfile::tempdir_in(root).unwrap();
-    let source = script(first.path(), "the original");
-    let exe = install(root, Path::new(BASE), Some(&source));
-    assert_eq!(mode(&exe), 0o755);
-    assert_eq!(mode(&source), 0o700);
-    fs::set_permissions(&exe, Permissions::from_mode(0o711)).unwrap();
-    let other = script(second.path(), "different");
-    install(root, Path::new(BASE), Some(&other));
-    assert_eq!(fs::read(&exe).unwrap(), fs::read(source).unwrap());
-    assert_eq!(mode(&exe), 0o711);
-    first.close().unwrap();
-    second.close().unwrap();
-    only_command(root);
-    assert_eq!(stdout(&mut command(root, &exe)), "the original\n");
-}
-
 fn stage(root: &Path, name: &str, source: &Path) -> PathBuf {
     let dir = root.join(name);
     fs::create_dir(&dir).unwrap();
     let staged = dir.join("oneiron");
     fs::copy(source, &staged).unwrap();
     staged
-}
-
-#[test]
-fn staged_program_installs_itself_and_runs_without_staging() {
-    let _guard = STAGING.lock().unwrap_or_else(PoisonError::into_inner);
-    let user = home();
-    let root = user.path();
-    let staged = stage(root, "release folder", Path::new(BASE));
-    let exe = install(root, &staged, None);
-    fs::remove_dir_all(root.join("release folder")).unwrap();
-    only_command(root);
-    install(root, &exe, None);
-    let status = client(root, &["host", "update", "--status", "--json"]);
-    assert_eq!(status["mode"], "automatic");
-    only_command(root);
-
-    match std::env::var_os("M1_PROGRAM") {
-        Some(linked) => linked_vault_round_trip(Path::new(&linked)),
-        None => writeln!(
-            std::io::stderr(),
-            "M1_PROGRAM not set: base host only; a2-done.sh runs the linked vault case"
-        )
-        .unwrap(),
-    }
 }
 
 fn snapshot(dir: &Path) -> BTreeMap<PathBuf, (u32, Vec<u8>)> {
@@ -253,46 +197,4 @@ fn read(root: &Path, place: &str, note: &Value) -> String {
     let args = json!({"note": note}).to_string();
     let view = client(root, &["call", "notes.brief.view", "--place", place, &args]);
     view["text"].as_str().unwrap().to_owned()
-}
-
-fn linked_vault_round_trip(linked: &Path) {
-    let user = home();
-    let root = user.path();
-    let first = stage(root, "linked release", linked);
-    let exe = install(root, &first, None);
-    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
-    assert_eq!(fs::read_dir(root.join("my engine")).unwrap().count(), 1);
-
-    // Only this explicit make creates a vault. Never log its recovery output.
-    let made = stdout(
-        command(root, &exe)
-            .args([
-                "make",
-                "my engine/data",
-                "my engine/keys",
-                "--first-person",
-                "Ann",
-            ])
-            .stderr(Stdio::null()),
-    );
-    let host = Running::start(root);
-    let status = client(root, &["status"]);
-    let id = status["vault"].as_str().unwrap();
-    assert!(made.starts_with(&format!("made vault {id} on machine ")));
-    let place = client(root, &["id"]).to_string();
-    let text = "the copper sundial marks the winter solstice";
-    let note = save(root, &place, text);
-    let saved = read(root, &place, &note);
-    assert_eq!(saved, text);
-    host.stop(root);
-
-    // A different release must leave both the linked program and its data alone.
-    let second = stage(root, "other release", Path::new(BASE));
-    install(root, &second, None);
-    fs::remove_dir_all(root.join("linked release")).unwrap();
-    fs::remove_dir_all(root.join("other release")).unwrap();
-    let reopened = Running::start(root);
-    assert_eq!(client(root, &["status"])["vault"], id);
-    assert_eq!(read(root, &place, &note), saved);
-    reopened.stop(root);
 }

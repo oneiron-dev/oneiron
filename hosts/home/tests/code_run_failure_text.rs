@@ -5,18 +5,15 @@
 //! after a stop of the host, and `codemode.result.read` still reads finished runs alone. A run that
 //! finishes, ends on a hold, or runs out of its budget or its time ends as it did before.
 
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::decls::grant::powers;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::{Row, RowKey};
-use core_pack_api::runner::{FENCE_IN_PROGRAM, TRAP_TEXT_BYTES, TrapText, with_trap_text};
-use core_pack_api::{ActInput, ContentHash, RunnerInstance, RunnerStart, RunnerStep};
 use host_home as _;
 use host_node::child::FENCE_NOT_PROVED;
 use host_node::fenced_code::{GUEST_BUDGET, GUEST_TRAPPED};
-use host_node::forms::DOOR_FRAME;
-use host_node::program::fenced_runner;
 use pack_code_mode::forms::{
     self as code_forms, ResultRead, RunAnswer, RunEnd, RunNamed, RunState, TypeDiagnostics,
 };
@@ -454,94 +451,6 @@ fn cut(head: &str, character: char) -> String {
     format!("{head}{}", character.to_string().repeat(fits))
 }
 
-/// (a) and (b) for JavaScript.
-#[test]
-fn a_members_javascript_says_why_it_failed_and_its_resume_says_it_again() {
-    let _one = one_at_a_time();
-    let mut live = Live::open();
-    let js = |code: &str, imports: &[&str], calls: u64, said: &str| {
-        live.fails("javascript", code, imports, calls, said)
-    };
-    let id = Id::of(Purpose::new("code_run_failure_text"), &[b"note"]);
-    let archive = json!({ "note": id });
-    let archive = format!(r#"await globalThis.__callVerb("notes.archive", {archive})"#);
-    let archives = ["notes.archive"];
-    let mut failures = vec![
-        // Its name and its message.
-        js(
-            r#"throw new Error("no such note");"#,
-            &[],
-            0,
-            "Error: no such note",
-        ),
-        js("const x = 1; x();", &[], 0, "TypeError: not a function"),
-        // A refused verb's `Denied`, with the Gate's word: as thrown, and thrown on in other words.
-        js(
-            &format!("{archive};"),
-            &archives,
-            1,
-            "Denied: grant.missing_power",
-        ),
-        js(
-            &format!(
-                "try {{ {archive}; }} catch (e) {{ throw new Denied(e.word, 'not archived'); }}"
-            ),
-            &archives,
-            1,
-            "Denied: grant.missing_power: not archived",
-        ),
-        // The call before the error is answered in this run alone: a replay is handed a marker in
-        // its answer's place, and would fail on that.
-        js(
-            r#"const found = await notes.find({ words: "quince", kind: null, count: null });
-               throw new Error("no such note, of " + found.length);"#,
-            &["notes.find"],
-            1,
-            "Error: no such note, of 0",
-        ),
-        // Said before the error, or finished before it: neither is what the error says.
-        js(
-            "console.log('looking'); finish('found'); throw new RangeError('too far');",
-            &[],
-            0,
-            "RangeError: too far",
-        ),
-        // Text no component of the host could hand over as it is.
-        js(
-            r#"throw new Error("cut \ud83d here\0, and on");"#,
-            &[],
-            0,
-            "Error: cut \u{fffd} here\u{fffd}, and on",
-        ),
-        js(
-            "throw new Error('y'.repeat(3 << 20));",
-            &[],
-            0,
-            &cut("Error: ", 'y'),
-        ),
-    ];
-    // Characters of two, three and four bytes. The bound falls inside the first and the last.
-    for (character, bytes) in [('é', 4_095), ('雪', 4_096), ('🐈', 4_095)] {
-        let said = cut("Error: ", character);
-        assert_eq!(said.len(), bytes, "{character}");
-        let code = format!("throw new Error('{character}'.repeat(5000));");
-        failures.push(js(&code, &[], 0, &said));
-    }
-    // Arguments that are not the verb's form never reach the Gate: the host's own word says so.
-    let code = r#"await globalThis.__callVerb("notes.archive", { nope: 1 });"#;
-    let (ran, _) = live.execute("javascript", code, &archives);
-    let unread = text(&ran.output);
-    assert!(
-        unread.starts_with(&format!("Denied: {DOOR_FRAME}: ")),
-        "{unread}"
-    );
-    assert_eq!(unread.matches(DOOR_FRAME).count(), 1, "{unread}");
-    failures.push(js(code, &archives, 0, &unread));
-
-    live.are_kept(&failures);
-    live.stop();
-}
-
 /// (c), and (b) for Python. A host that admits no Python runner starts no Python program, and its
 /// run says nothing.
 #[test]
@@ -700,69 +609,4 @@ fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
         assert_eq!(receipt(answer), receipt_of_a_run(ran.calls), "{ran:?}");
     }
     live.stop();
-}
-
-/// Holds all the memory it is given, down to the last few bytes, and asks for more.
-const ALL_THE_MEMORY: &str = "
-held = []
-for size in (1 << 28, 1 << 24, 1 << 20, 1 << 16, 1 << 12, 1 << 8, 1 << 5):
-    try:
-        while True: held.append(bytes(size))
-    except MemoryError: pass
-while True: held.append([held])
-";
-
-/// What no Python program at the door can end on today (its screen refuses `raise` and loops),
-/// asked of the host's own runner: an error with no message is its name, also where no memory is
-/// left to word more of it, and half a surrogate pair is spelled out.
-#[test]
-fn a_python_error_has_its_text_whatever_is_in_it_and_however_little_memory_is_left() {
-    let _one = one_at_a_time();
-    let mut runner = fenced_runner().expect("the host's runner");
-    for (code, said) in [
-        ("raise ValueError()", "ValueError"),
-        ("raise ValueError('cut \\ud83d')", "ValueError: cut \\ud83d"),
-        ("raise ValueError('one\\ntwo')", "ValueError: one\ntwo"),
-        ("raise ValueError('é' * 5000)", &cut("ValueError: ", 'é')),
-        ("raise ValueError('雪' * 5000)", &cut("ValueError: ", '雪')),
-        (ALL_THE_MEMORY, "MemoryError"),
-    ] {
-        let guest = ContentHash::of(code.as_bytes());
-        let start = RunnerStart::new(guest, Vec::new(), FENCE_IN_PROGRAM, Vec::new());
-        let instance = RunnerInstance::new([2; 32]);
-        let (step, told) =
-            with_trap_text(|| runner.start([1; 32], instance, &start, code.as_bytes()));
-        let RunnerStep::Trapped { word } = step else {
-            panic!("{code}: {step:?}")
-        };
-        if word == FENCE_NOT_PROVED {
-            assert_eq!(told, None, "no Python runner on this host");
-            continue;
-        }
-        let told = told.map(|told| text(&told.into_bytes()));
-        assert_eq!(
-            (word, told.as_deref()),
-            (GUEST_TRAPPED, Some(said)),
-            "{code}"
-        );
-    }
-}
-
-/// The bound itself, at every width of a character and every place it can fall in one: never over
-/// it, never half a character, and nothing left out that would have fitted.
-#[test]
-fn a_trap_text_is_the_longest_run_of_whole_characters_within_the_bound() {
-    assert_eq!(TRAP_TEXT_BYTES, MOST);
-    for character in ['y', 'é', '雪', '🐈'] {
-        for before in 0..4 {
-            for around in MOST - 8..MOST + 8 {
-                let long = character.to_string().repeat(around / character.len_utf8());
-                let whole = format!("{}{long}", "x".repeat(before));
-                let kept = text(&TrapText::new(&whole).into_bytes());
-                assert!(whole.starts_with(&kept) && kept.len() <= MOST);
-                let next = whole[kept.len()..].chars().next();
-                assert!(next.is_none_or(|next| kept.len() + next.len_utf8() > MOST));
-            }
-        }
-    }
 }

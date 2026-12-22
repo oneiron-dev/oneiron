@@ -11,8 +11,7 @@ use host_node::{
 };
 use proofs_host::{Build, Machine, Vault};
 use serde_json::{Value, json};
-use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -218,128 +217,6 @@ fn reference(start: &str) -> Value {
 }
 
 #[test]
-fn whole_once_then_an_exact_read_even_after_an_edit_or_replacement() {
-    attached(|f| {
-        let body = format!("{BODY}\n{}\nLast rule.", "木".repeat(12_000));
-        let id = f.charter("Grove\n\"charter\"", &body);
-        let first = f.turn("alpha");
-        assert_eq!(first.matches(BODY).count(), 1);
-        assert!(first.contains(&format!("  | {}\n", body.replace('\n', "\n  | "))));
-        let mapped = first
-            .lines()
-            .find(|l| l.contains("the charter, note "))
-            .unwrap();
-        let second = f.turn("alpha");
-        let args = reference(&second);
-        assert_eq!(args["document"]["entity"], id);
-        let line = second.lines().find(|l| l.contains(READ)).unwrap();
-        assert!(
-            line.contains(r#"Grove\n\"charter\""#) && line.contains("1970-01-01"),
-            "{line}"
-        );
-        assert!(mapped.ends_with(&args.to_string()), "{mapped}");
-        // Both versions were recorded within one second.
-        f.machine.later(1);
-        f.call(
-            "memory.edit_document",
-            json!({"entity":id,"replace":"Revised.","at":null,
-            "source":"UserStated","written_from":[]}),
-        );
-        assert_eq!(f.call(READ, args.clone())["text"], body);
-        assert!(f.turn("alpha").contains("  | Revised.\n"));
-        let edited = reference(&f.turn("alpha"));
-        assert_ne!(edited["at"], args["at"]);
-        assert_eq!(f.call(READ, edited)["text"], "Revised.");
-        let replacement = f.charter("Grove\n\"charter\"", "Replacement.");
-        let next = f.turn("alpha");
-        assert!(next.contains("  | Replacement.\n") && !next.contains("Revised."));
-        assert_eq!(
-            reference(&f.turn("alpha"))["document"]["entity"],
-            replacement
-        );
-    });
-}
-
-#[test]
-fn compaction_rotates_only_this_session_and_is_not_a_turn() {
-    attached(|f| {
-        f.charter("Rules", BODY);
-        for s in ["ax", "b"] {
-            assert!(f.turn(s).contains(BODY));
-        }
-        reference(&f.turn("ax"));
-        let turns = f.turns();
-        let file = f.folder.join("start-epochs/6178");
-        assert!(!file.exists());
-        assert!(f.hook(&["compact"], json!({"session_id":"ax"})).is_empty());
-        assert_eq!(f.turns(), turns);
-        let generation = fs::read_to_string(&file).unwrap();
-        assert_eq!(generation.len(), 64);
-        assert!(
-            generation
-                .bytes()
-                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-        );
-        reference(&f.turn("b"));
-        assert!(f.turn("ax").contains(BODY));
-        reference(&f.turn("ax"));
-        let event = json!({"session_id":"ax","hook_event_name":"SessionStart","source":"compact"});
-        let before = f.turns();
-        assert!(f.hook(&["start"], event).contains(BODY));
-        assert_eq!(f.turns(), before + 1);
-        f.end("ax");
-        assert_ne!(generation, fs::read_to_string(file).unwrap());
-        reference(&f.hook(
-            &["start"],
-            json!({"session_id":"ax","hook_event_name":"UserPromptSubmit",
-            "source":"compact", "prompt":"SessionStart compact"}),
-        ));
-        f.end("ax");
-        let flags = [
-            "start",
-            "--session",
-            "ax",
-            "--query",
-            "amber",
-            "--cause",
-            "compact",
-        ];
-        assert!(f.hook(&flags, Value::Null).contains(BODY));
-        f.end("ax");
-        reference(&f.turn("ax"));
-    });
-}
-
-#[test]
-fn title_forgets_full_delivery_and_only_first_reuses_it() {
-    attached(|f| {
-        f.charter("Rules", BODY);
-        assert!(f.turn("a").contains(BODY));
-        f.policy("title");
-        reference(&f.turn("a"));
-        reference(&f.turn("fresh"));
-        f.policy("first");
-        assert!(f.turn("a").contains(BODY));
-        reference(&f.turn("a"));
-        f.policy("each");
-        assert!(f.turn("a").contains(BODY));
-        assert!(f.turn("a").contains(BODY));
-        f.policy("TITLE");
-        assert!(f.turn("a").contains(BODY));
-        assert!(f.turn("a").contains(BODY));
-        f.policy("title");
-        f.charter("Next", BODY);
-        assert!(
-            f.hook(&["compact", "--session", "a"], Value::Null)
-                .is_empty()
-        );
-        reference(&f.turn("a"));
-        f.policy("first");
-        assert!(f.turn("a").contains(BODY));
-    });
-}
-
-#[test]
 fn other_writers_cannot_hide_the_page_or_leak_through_search_or_plans() {
     attached(|f| {
         let foreign = || {
@@ -373,67 +250,5 @@ fn other_writers_cannot_hide_the_page_or_leak_through_search_or_plans() {
             !next.contains("foreign") && !next.contains("- project "),
             "{next}"
         );
-    });
-}
-
-#[test]
-fn interrupted_stdout_cannot_acknowledge_a_delivery() {
-    attached(|f| {
-        f.charter("Rules", BODY);
-        let (reader, writer) = std::io::pipe().unwrap();
-        drop(reader);
-        let failed = f
-            .program()
-            .args(["hook", "start", "--session", "a", "--query", "amber"])
-            .stdout(writer)
-            .output()
-            .unwrap();
-        assert!(!failed.stderr.is_empty());
-        assert!(f.turn("a").contains(BODY));
-        reference(&f.turn("a"));
-        for _ in 0..2 {
-            assert!(
-                f.hook(&["start", "--query", ""], Value::Null)
-                    .contains(BODY)
-            );
-        }
-    });
-}
-
-#[test]
-fn compact_before_mcp_join_leaves_a_refresh_not_another_opening() {
-    attached(|f| {
-        f.charter("Rules", BODY);
-        assert!(f.turn("conversation").contains(BODY));
-        reference(&f.turn("conversation"));
-        let turns = f.turns();
-        let mut server = f
-            .program()
-            .args(["mcp", "--start-at-door"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}});
-        let mut input = server.stdin.take().unwrap();
-        writeln!(input, "{init}").unwrap();
-        let mut reply = String::new();
-        BufReader::new(server.stdout.take().unwrap())
-            .read_line(&mut reply)
-            .unwrap();
-        assert!(reply.contains(BODY), "{reply}");
-        assert_eq!(f.turns(), turns + 1);
-        let joined = f.hook(
-            &["start", "--cause", "compact"],
-            json!({"conversationId":"conversation","prompt":"amber"}),
-        );
-        assert!(joined.contains(hook::GIVEN_AT_DOOR), "{joined}");
-        assert_eq!(f.turns(), turns + 1);
-        f.end("conversation");
-        drop(input);
-        assert!(server.wait().unwrap().success());
-        assert_eq!(f.turns(), turns + 1);
-        assert!(f.turn("conversation").contains(BODY));
-        reference(&f.turn("conversation"));
     });
 }

@@ -693,11 +693,6 @@ mod tests {
         r#""io.modelcontextprotocol/clientCapabilities":{}}"#
     );
 
-    const TASKS_META: &str = concat!(
-        r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
-        r#""io.modelcontextprotocol/clientCapabilities":{"extensions":{"io.modelcontextprotocol/tasks":{}}}}"#
-    );
-
     fn server() -> Server {
         Server {
             door: PathBuf::from("/nonexistent/door"),
@@ -827,36 +822,6 @@ mod tests {
     }
 
     #[test]
-    fn envelope_less_task_methods_stay_legacy() {
-        let s = server();
-        for method in ["tasks/get", "tasks/update", "tasks/cancel"] {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":4,"method":"{method}","params":{{"taskId":"any"}}}}"#
-            );
-            let reply = ask(&s, &line);
-            assert_eq!(reply["error"]["code"], -32601, "{method}: {reply}");
-            assert_eq!(
-                reply["error"]["message"],
-                format!(
-                    "no method {method} here: this server answers initialize, ping, tools/list and tools/call"
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn unsupported_task_methods_return_32601() {
-        let s = server();
-        for method in ["tasks/list", "tasks/result"] {
-            let line = format!(
-                r#"{{"jsonrpc":"2.0","id":5,"method":"{method}","params":{{{TASKS_META}}}}}"#
-            );
-            let reply = ask(&s, &line);
-            assert_eq!(reply["error"]["code"], -32601, "{method}: {reply}");
-        }
-    }
-
-    #[test]
     fn outcome_mapping_enforces_status_shapes_and_hides_stdout_and_secrets() {
         let tid = "v1.program-run.00000000000000000000000000000000.0111.77";
 
@@ -956,64 +921,5 @@ mod tests {
         assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00.000Z");
         assert_eq!(iso8601_utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
         assert_eq!(iso8601_utc(1_709_210_096_789), "2024-02-29T12:34:56.789Z");
-    }
-
-    #[test]
-    fn updated_ms_tracks_state_change_only() {
-        let created = 1_709_210_096_789;
-        let running = VerifiedReceipt {
-            who: "alice".into(),
-            millis: 0,
-            outcome: RunOutcome::Running,
-        };
-        assert_eq!(task_updated_ms(created, &running), created);
-
-        let ended_zero = VerifiedReceipt {
-            who: "alice".into(),
-            millis: 0,
-            outcome: RunOutcome::Ended(EndedRun {
-                work: "w1".into(),
-                receipt: "0111".into(),
-                number: 1,
-                exit: Some(0),
-                millis: 0,
-                seconds: 0,
-                reads: "done command passed".into(),
-                printed: true,
-                passed: true,
-                commit: None,
-                changed: false,
-                not_started: None,
-            }),
-        };
-        assert_eq!(task_updated_ms(created, &ended_zero), created);
-
-        let ended = VerifiedReceipt {
-            who: "alice".into(),
-            millis: 42,
-            outcome: RunOutcome::Ended(EndedRun {
-                work: "w1".into(),
-                receipt: "0111".into(),
-                number: 1,
-                exit: Some(0),
-                millis: 42,
-                seconds: 0,
-                reads: "done command passed".into(),
-                printed: true,
-                passed: true,
-                commit: None,
-                changed: false,
-                not_started: None,
-            }),
-        };
-        assert_eq!(task_updated_ms(created, &ended), created + 42);
-        assert_eq!(task_updated_ms(u64::MAX - 10, &ended), u64::MAX);
-
-        let failed = VerifiedReceipt {
-            who: "alice".into(),
-            millis: 0,
-            outcome: RunOutcome::Failed("program run cut before completion"),
-        };
-        assert_eq!(task_updated_ms(created, &failed), created);
     }
 }

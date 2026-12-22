@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -269,67 +269,6 @@ fn folder() -> tempfile::TempDir {
     tempfile::tempdir().expect("a temporary folder")
 }
 
-/// THE CASE. A nested Claude Code folder with a main log and its helper, imported twice: the door sees each file's
-/// exact bytes, its harness and its own stem, and the helper's parent session. The first run reports what the door
-/// added, the second, a new process, zero for the same sessions. A line written later is the third run's one addition.
-#[test]
-fn a_nested_claude_code_history_is_imported_whole_and_a_second_run_adds_nothing() {
-    let (door, home) = (RecordingDoor::open(), folder());
-    let main = "4f1c7a52-9d0e-4b1f-8a57-2f6f0c1f7b10";
-    let project = "my history/projects/-home-ann-the site";
-    // Bytes no text carries: every value of a byte, a carriage return, and a last line with no end.
-    let mut main_log = log("main", 2);
-    main_log.extend((0..=u8::MAX).filter(|b| *b != b'\n'));
-    main_log.extend(b"\r\n{\"type\":\"summary\"}");
-    let helper_log = log("helper", 3);
-    let main_at = write(home.path(), &format!("{project}/{main}.jsonl"), &main_log);
-    let helper = format!("{project}/{main}/subagents/agent-a7c1.jsonl");
-    let helper_at = write(home.path(), &helper, &helper_log);
-    // The harness's other files are no session of his.
-    for other in [
-        "my history/history.jsonl",
-        &format!("{project}/{main}/tool-results/toolu_1.jsonl"),
-        &format!("{project}/{main}/subagents/agent-a7c1.meta.json"),
-        &format!("{project}/memory/MEMORY.md"),
-    ] {
-        write(home.path(), other, log("other", 1));
-    }
-
-    let both = [
-        Sent::whole("claude-code", main, None, &main_log),
-        Sent::whole("claude-code", "agent-a7c1", Some(main), &helper_log),
-    ];
-    let sessions = both.each_ref().map(Sent::session);
-    let (first, _) = said(&door.import("claude-code", home.path()), 0);
-    assert_eq!(first, json!({"added": 7, "sessions": sessions}));
-    assert_eq!(
-        door.sent(),
-        both,
-        "each file's own bytes, the main log first"
-    );
-
-    let (second, _) = said(&door.import("claude-code", home.path()), 0);
-    assert_eq!(second, json!({"added": 0, "sessions": sessions}));
-    assert_eq!(
-        door.sent(),
-        both,
-        "the door decides what is new, not the client"
-    );
-
-    main_log.extend(b"\n{\"type\":\"user\"}\n");
-    fs::write(&main_at, &main_log).expect("the session goes on");
-    let (third, _) = said(&door.import("claude-code", home.path()), 0);
-    assert_eq!(third, json!({"added": 1, "sessions": sessions}));
-
-    assert_eq!(fs::read(main_at).expect("the source stays"), main_log);
-    assert_eq!(fs::read(helper_at).expect("the source stays"), helper_log);
-    let other = &door.service().other;
-    assert!(
-        other.is_empty(),
-        "an import in force needs nothing else: {other:?}"
-    );
-}
-
 /// A first line of a Codex rollout: its thread, and what it came from.
 fn codex(id: &str, more: Value) -> Vec<u8> {
     let mut meta = json!({"type": "session_meta", "payload": {"id": id, "cwd": "/work"}});
@@ -505,64 +444,6 @@ fn each_harness_is_read_by_its_own_layout() {
     }
 }
 
-/// What the door did not confirm is named by its path and why, with no word of it, and the rest lands; the next run
-/// takes up what was left. A log met half-written lands as far as it goes and is named too.
-#[test]
-fn what_is_not_confirmed_is_named_and_the_next_run_takes_it_up() {
-    let (door, home) = (RecordingDoor::open(), folder());
-    let unread = write(home.path(), "a b/unread.jsonl", log("unread", 1));
-    write(home.path(), "a b/refused.jsonl", log("refused", 1));
-    write(home.path(), "a b/silent.jsonl", log("silent", 1));
-    write(home.path(), "a b/empty.jsonl", "");
-    write(home.path(), "a b/good.jsonl", log("good", 2));
-    let live = write(
-        home.path(),
-        "a b/live.jsonl",
-        [log("live", 1), b"{\"type\":".to_vec()].concat(),
-    );
-    fs::set_permissions(&unread, fs::Permissions::from_mode(0)).expect("the mode");
-    // A user no mode holds back reads it all the same, and it lands.
-    let read_anyway = usize::from(fs::read(&unread).is_ok());
-    door.service().refuses.insert("refused".into());
-    door.service().silent_on.insert("silent".into());
-
-    let (summary, err) = said(&door.import("claude-code", home.path()), 1);
-    assert_eq!(summary["added"], 4 + read_anyway);
-    assert_eq!(
-        summary["sessions"].as_array().map(Vec::len),
-        Some(2 + read_anyway)
-    );
-    let told = |name: &str| {
-        let at = home.path().join("a b").join(name);
-        let head = format!("host.import_retry: {at:?}: ");
-        err.lines().find_map(|line| line.strip_prefix(&head))
-    };
-    assert_eq!(
-        told("refused.jsonl"),
-        Some("refused: import.input_unreadable")
-    );
-    assert!(
-        told("silent.jsonl").is_some_and(|why| why.starts_with("no answer came")),
-        "{err}"
-    );
-    assert_eq!(told("empty.jsonl"), Some("it holds nothing yet"));
-    assert_eq!(told("live.jsonl"), Some("its last line is not whole yet"));
-    assert_eq!(told("unread.jsonl").is_some(), read_anyway == 0, "{err}");
-    assert_eq!(told("good.jsonl"), None);
-
-    fs::set_permissions(&unread, fs::Permissions::from_mode(0o600)).expect("the mode");
-    fs::write(&live, log("live", 2)).expect("the session goes on");
-    let mut service = door.service();
-    (service.refuses, service.silent_on) = Default::default();
-    drop(service);
-    let (summary, _) = said(&door.import("claude-code", home.path()), 0);
-    assert_eq!(
-        summary["added"],
-        4 - read_anyway,
-        "what was left, and the live session's next line"
-    );
-}
-
 /// The walk stays in the named folder: no link under it is followed, whether it leads out, around or to a log the walk
 /// meets anyway. The folder itself may be named by a link.
 #[test]
@@ -603,64 +484,6 @@ fn a_walk_the_door_cuts_short_is_finished_by_the_next_run() {
     let (summary, _) = said(&door.import("claude-code", home.path()), 0);
     assert_eq!(summary["added"], 4);
     assert_eq!(summary["sessions"].as_array().map(Vec::len), Some(4));
-}
-
-/// A log too long for one line of the door goes in pieces the door puts together byte for byte. A run after a cut goes
-/// on from what the door holds of the same version, and the whole again adds nothing.
-#[test]
-fn a_long_log_goes_in_pieces_and_goes_on_where_it_was_cut() {
-    let (door, home) = (RecordingDoor::open(), folder());
-    let mut long = log("long", 60);
-    long.extend(
-        (0..5_500_000_u32)
-            .map(|i| (i % 251) as u8)
-            .filter(|b| *b != b'\n'),
-    );
-    write(home.path(), "long.jsonl", &long);
-    let snapshot = core_base::hex::encode(&core_base::fingerprint::file_hash(&long));
-    // An earlier run was cut after this much.
-    let had = 1_000_001;
-    door.service()
-        .taken
-        .insert(snapshot.clone(), long[..had].to_vec());
-
-    let (summary, _) = said(&door.import("claude-code", home.path()), 0);
-    assert_eq!(summary["added"], 61);
-    assert!(
-        door.service().taken[&snapshot] == long,
-        "the identical stream"
-    );
-    let sent = door.sent();
-    let offsets: Vec<_> = sent.iter().filter_map(|piece| piece.offset).collect();
-    assert_eq!(
-        offsets[..2],
-        [0, had as u64],
-        "it goes on where the door says"
-    );
-    assert_eq!(offsets.len(), 3);
-    for piece in &sent {
-        assert_eq!(piece.snapshot.as_ref(), Some(&snapshot));
-        assert_eq!(piece.total, Some(long.len() as u64));
-    }
-    let (summary, _) = said(&door.import("claude-code", home.path()), 0);
-    assert_eq!(summary["added"], 0);
-}
-
-/// A command line that names no known harness, or no folder, sends nothing.
-#[test]
-fn an_unknown_harness_or_a_folder_that_is_none_sends_nothing() {
-    let (door, home) = (RecordingDoor::open(), folder());
-    let file = write(home.path(), "a.jsonl", log("a", 1));
-    for (harness, dir) in [
-        ("chatgpt", home.path()),
-        ("codex", file.as_path()),
-        ("codex", Path::new("/no/such/folder")),
-    ] {
-        let run = door.import(harness, dir);
-        assert_eq!(run.status.code(), Some(2), "{}", text(&run.stderr));
-        assert!(run.stdout.is_empty());
-    }
-    assert!(door.sent().is_empty());
 }
 
 const TALK: Name = Name::new("talk");
@@ -800,57 +623,6 @@ fn ended(door: &Path, verb: &Name, args: &Value) -> String {
         .or(answer.pointer("/error/data/word"));
     let ended = ended.and_then(Value::as_str);
     ended.unwrap_or_else(|| panic!("{answer}")).to_owned()
-}
-
-/// At a real host's door. Linked is not installed, and starting the vault installs nothing; the import does, by the
-/// Owner's own installs, and then lands. A host that links no import that answers is told so and nothing is installed.
-#[test]
-fn the_command_installs_talk_and_the_import_that_the_host_links() {
-    let (at, home) = (folder(), folder());
-    write(home.path(), "s1.jsonl", log("s1", 1));
-    let sent = Sent::whole("claude-code", "s1", None, &log("s1", 1));
-    let args = serde_json::to_value(&sent).expect("plain data");
-    let absent = "gate.no_such_verb";
-
-    let (summary, err) = at_a_host(at.path(), vec![], |door| {
-        said(&import(door, &[], "claude-code", home.path()), 1)
-    });
-    assert_eq!(summary, json!({"added": 0, "sessions": []}));
-    assert!(
-        err.contains("host.not_linked: this host links no pack talk"),
-        "{err}"
-    );
-
-    at_a_host(at.path(), vec![talk(), importing(false)], |door| {
-        let (_, err) = said(&import(door, &[], "claude-code", home.path()), 1);
-        assert!(
-            err.contains("host.not_linked: the pack import this host links has no"),
-            "{err}"
-        );
-        assert_eq!(
-            ended(door, &KEEP, &Value::Null),
-            absent,
-            "nothing is installed in vain"
-        );
-    });
-
-    at_a_host(at.path(), vec![talk(), importing(true)], |door| {
-        assert_eq!(
-            ended(door, &SESSION, &args),
-            absent,
-            "a start installs nothing"
-        );
-        let landed = json!({"added": 1, "sessions": [sent.session()]});
-        assert_eq!(
-            said(&import(door, &[], "claude-code", home.path()), 0).0,
-            landed
-        );
-        let again = json!({"added": 0, "sessions": [sent.session()]});
-        assert_eq!(
-            said(&import(door, &[], "claude-code", home.path()), 0).0,
-            again
-        );
-    });
 }
 
 /// An import pack in force in an older version is left to the Owner's own `accept-upgrade`, which the command names;

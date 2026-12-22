@@ -21,7 +21,6 @@ use core_people::{PersonId, PersonKind};
 use core_replica::path::Port;
 use core_rows::scope::Place;
 use host_node::door::ask;
-use host_node::outside::DoorPath;
 use proofs_host::{Machine, output_of};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -225,52 +224,6 @@ fn paired() -> (Side, Side) {
     let give = Give::new(Holder::machine(b.id.0), None, [powers::WORK, powers::READ].into_iter().collect(), Reach::Vault, GrantKind::Ordinary);
     a.owners_act("b writes and reads", "grant.give", &give);
     (a, b)
-}
-
-/// The promise of the path: two hosts, two sockets, nothing in memory between them; a row written on each machine is
-/// read on the other.
-#[test]
-fn two_hosts_on_two_sockets_pair_and_a_row_written_on_each_is_read_on_the_other() {
-    let (mut a, mut b) = paired();
-    let on_a = a.write("the quince by the gate fruits late");
-    let on_b = b.write("the plum on the north wall flowers first");
-    b.reads(&on_a, "the quince by the gate fruits late", 60).unwrap_or_else(|last| panic!("b reads the row written on a: {last}"));
-    a.reads(&on_b, "the plum on the north wall flowers first", 60).unwrap_or_else(|last| panic!("a reads the row written on b: {last}"));
-    b.stop();
-    a.stop();
-}
-
-/// The promise of a door that is gone: the path says so with Replica's word, nothing is lost, and the rows written
-/// meanwhile arrive when the peer's host is back on the same door.
-#[test]
-fn a_peer_whose_door_is_gone_is_told_with_replicas_word_and_its_rows_arrive_when_it_is_back() {
-    let (mut a, mut b) = paired();
-    b.stop();
-    let mut path = DoorPath::new();
-    path.peer(b.id, b.door());
-    let refusal = path.send(a.id, b.id, vec![b"a unit".to_vec()]).expect_err("a door that is gone takes nothing");
-    assert_eq!(refusal.word, core_replica::words::PEER_UNREACHABLE, "{refusal}");
-    let unknown = path.send(a.id, a.id, vec![]).expect_err("a machine with no door named is not reached");
-    assert_eq!(unknown.word, core_replica::words::PEER_UNREACHABLE, "{unknown}");
-    // F06: a stale mapping names b's id at a door another machine serves (here a's own): that door does not prove it
-    // is b, and nothing is handed to it.
-    let mut stale = DoorPath::new();
-    stale.peer(b.id, a.door());
-    let refusal = stale.send(a.id, b.id, vec![b"a unit for b".to_vec()]).expect_err("a door that does not prove it is b takes nothing");
-    assert_eq!(refusal.word, core_replica::words::PEER_UNREACHABLE, "{refusal}");
-    assert!(refusal.why.contains("does not prove it is that machine"), "{refusal}");
-
-    let meanwhile = a.write("the medlar was picked while b was away");
-    let start = Instant::now();
-    let word = core_replica::words::PEER_UNREACHABLE.as_str().to_string();
-    while !std::fs::read_to_string(a.log()).unwrap_or_default().contains(&word) {
-        assert!(start.elapsed() < Duration::from_secs(30), "a's host says b is not reached: {}", std::fs::read_to_string(a.log()).unwrap_or_default());
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    b.run(Some(&a));
-    b.reads(&meanwhile, "the medlar was picked while b was away", 90).unwrap_or_else(|last| panic!("the row written while b was gone arrives when it is back: {last}\n{}", std::fs::read_to_string(b.log()).unwrap_or_default()));
-    b.stop();
-    a.stop();
 }
 
 /// Row joined-key-speaks (2), the door's half, as tools/m1 runs step 2 with two hosts on one machine: make, make

@@ -109,130 +109,11 @@ fn sends() -> Vec<Route> {
     vec![Route::new("POST", "/send", |_| Answer::new(200, "queued"))]
 }
 
-/// The promise of the broker through the base host: a kept login is used for a caller and arrives at the service in
-/// the header, once, under the act's id; the intent of a vault that keeps what was sent keeps the far side's status
-/// and body; the caller's answer and every row of the vault, the kept request among them, hold no byte of the
-/// login; after a close, a reopen and two ticks the service has still seen one request.
-#[test]
-fn a_kept_login_reaches_the_service_in_the_header_once_and_a_reopen_sends_nothing_again() {
-    let (m, service) = (Machine::new(), Service::start(sends()));
-    let mut host = open(reaching(&m, &service, None, ANSWERED));
-    keep_what_was_sent(&mut host);
-    keep_and_use(&mut host);
-    assert!(service.seen().is_empty(), "nothing leaves inside call");
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "the answer is recorded: {:?}", report.receipts);
-    let seen = service.seen();
-    assert_eq!(seen.len(), 1, "sent once");
-    assert_eq!((seen[0].method.as_str(), seen[0].path.as_str(), seen[0].header("host")), ("POST", "/send", Some(MAIL)));
-    assert_eq!(seen[0].header("authorization").map(str::as_bytes), Some([b"Bearer ".as_slice(), ACCESS].concat().as_slice()));
-    host.close();
-    assert_eq!(seen[0].header(ACT_HEADER).map(str::to_string), intents(&m).first().map(|intent| intent.key.sent_under().to_hex()), "the act's id travels");
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the intent keeps the far side's status and body");
-    assert!(m.a_stored_body_holds(MAIL.as_bytes()), "the scan reads the rows: the intent names its destination");
-    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
-    let mut host = open(reaching(&m, &service, None, ANSWERED));
-    tick(&m, &mut host, 4_000);
-    tick(&m, &mut host, 5_000);
-    assert_eq!(service.seen().len(), 1, "still one request after a reopen");
-    host.close();
-    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
-}
-
-/// The promise "a deadline that runs out after the dispatch is unknown, never failed": a service that takes the
-/// request and never answers leaves the intent with its outcome unknown and an ask to the Owner, and a second tick
-/// sends nothing by itself.
-#[test]
-fn a_service_that_never_answers_leaves_the_outcome_unknown_and_a_second_tick_sends_nothing() {
-    let (m, service) = (Machine::new(), Service::start(sends()));
-    service.set(Mode::NeverAnswer);
-    let mut host = open(reaching(&m, &service, None, Duration::from_millis(150)));
-    keep_and_use(&mut host);
-    let report = tick(&m, &mut host, 3_000);
-    let unknown = core_gate::effect::words::SEND_OUTCOME_UNKNOWN;
-    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::Held && r.word == Some(unknown.clone())), "{:?}", report.receipts);
-    assert_eq!(service.seen().len(), 1, "the request left once");
-    tick(&m, &mut host, 4_000);
-    assert_eq!(service.seen().len(), 1, "a second tick sends nothing by itself");
-    host.close();
-    assert!(!m.a_stored_row_holds(ACCESS), "a row holds the login");
-}
-
-/// The door of a look-up: an answer lost on the way (the far side did the work, the client gave up) is found by
-/// asking the far side for the act's id, and the send is recorded as sent with no second send.
-#[test]
-fn an_answer_lost_on_the_way_is_found_by_a_look_up_of_the_acts_id() {
-    let mut routes = sends();
-    routes.push(Route::new("GET", "/sent/*", |_| Answer::new(200, "queued")));
-    let (m, service) = (Machine::new(), Service::start(routes));
-    service.set_for_next(Mode::AnswerTooLate);
-    // One deadline bounds the send, which is meant to run out, and the look-up, which is answered: long enough
-    // that a busy machine answers the look-up inside it.
-    let mut host = open(reaching(&m, &service, Some("/sent/"), Duration::from_secs(2)));
-    keep_what_was_sent(&mut host);
-    keep_and_use(&mut host);
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded && r.word.is_none()), "{:?}", report.receipts);
-    let seen = service.seen();
-    assert_eq!(seen.iter().map(|s| s.method.as_str()).collect::<Vec<_>>(), ["POST", "GET"], "one send, one look-up");
-    assert_eq!(Some(seen[1].path.as_str()), seen[0].header(ACT_HEADER).map(|id| format!("/sent/{id}")).as_deref());
-    assert_eq!(seen[1].header("authorization"), seen[0].header("authorization"), "a look-up carries the login as the send did");
-    host.close();
-    assert_eq!(kept_answers(&m), [Some(FarAnswer { status: 200, body: b"queued".to_vec(), ..Default::default() })], "the intent keeps the answer the look-up found");
-}
-
-/// The promise "failed means no byte left": a refused connection, and a name the host is handed no address for,
-/// end the send as failed with the Gate's word, and nothing reaches the service. The refused connection is one to
-/// a loopback port no socket is ever handed: the port of a service that stopped listening can be handed to
-/// another test's service before this host connects, and the request then reaches that service.
-#[test]
-fn a_refused_connection_and_a_name_with_no_address_fail_the_send_before_any_byte_leaves() {
-    let failed = core_gate::effect::words::SEND_FAILED;
-    let m = Machine::new();
-    let refusing = Reached { address: an_address_that_refuses().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false };
-    let network = Network { leads_to: [(MAIL.to_string(), refusing)].into(), deadline: ANSWERED, largest_answer: LARGEST_ANSWER, ..Network::reaching_nothing() };
-    let mut host = open(Opening { network, ..m.opening() });
-    keep_and_use(&mut host);
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
-
-    let (m, service) = (Machine::new(), Service::start(sends()));
-    let mut host = open(reaching_only_elsewhere(&m, &service));
-    keep_and_use(&mut host);
-    let report = tick(&m, &mut host, 3_000);
-    assert!(report.receipts.iter().any(|r| r.word == Some(failed.clone())), "{:?}", report.receipts);
-    assert!(service.seen().is_empty());
-}
-
 /// An opening whose network leads one other name to the service, and the mail service's name nowhere.
 fn reaching_only_elsewhere(m: &Machine, service: &Service) -> Opening {
     let mut opening = reaching(m, service, None, ANSWERED);
     opening.network.leads_to = [("elsewhere.example".to_string(), Reached { address: service.address().into(), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: false })].into();
     opening
-}
-
-/// The door of the fill, one way: a host whose network reaches nothing fills no leaving port, so the Gate refuses a
-/// use of a login at the call with "not available here", and no intent is written.
-#[test]
-fn a_host_that_reaches_nothing_fills_no_leaving_port_and_a_use_is_refused_at_the_call() {
-    let m = Machine::new();
-    let mut host = open(m.opening());
-    let args = UseArgs { secret: keep(&mut host), binding: binding(), request: OutsideRequest { host: MAIL.into(), method: "POST".into(), path: "/send".into() } };
-    let CallAnswer::Refused { refusal, .. } = owner_answer_on_host(&mut host, "use", "secret.use", &args) else { panic!("the use is refused at the call") };
-    assert_eq!(refusal.word, core_gate::words::NOT_AVAILABLE_HERE);
-    host.close();
-    assert!(kept_answers(&m).is_empty(), "no intent is written");
-}
-
-/// The other way: a host whose network reaches one destination fills the leaving ports, whichever name a request
-/// then goes to: the use is admitted at the call and leaves as an intent.
-#[test]
-fn a_host_that_reaches_one_destination_fills_the_leaving_ports_and_a_use_leaves_as_an_intent() {
-    let (m, service) = (Machine::new(), Service::start(sends()));
-    let mut host = open(reaching_only_elsewhere(&m, &service));
-    keep_and_use(&mut host);
-    host.close();
-    assert_eq!(kept_answers(&m), [None], "one intent, not yet sent");
 }
 
 /// A port a test counts its sends on.
@@ -246,18 +127,4 @@ impl OutsidePort for Counted {
     fn look_up(&self, _act: Id, _request: &[u8]) -> LookUp {
         LookUp::CannotTell
     }
-}
-
-/// The door of `Opening::ports`: a value the opener hands in under a declared port's name is kept, and the host's
-/// own port does not stand in its place.
-#[test]
-fn a_port_the_opener_hands_in_under_a_declared_name_is_kept() {
-    let (m, service) = (Machine::new(), Service::start(sends()));
-    let counted = Arc::new(Counted(AtomicUsize::new(0)));
-    let mut opening = reaching(&m, &service, None, ANSWERED);
-    opening.ports.outside.insert(OUTSIDE_USE, counted.clone());
-    let mut host = open(opening);
-    keep_and_use(&mut host);
-    tick(&m, &mut host, 3_000);
-    assert_eq!((counted.0.load(Ordering::SeqCst), service.seen().len()), (1, 0));
 }

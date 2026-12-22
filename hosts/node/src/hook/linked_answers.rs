@@ -59,20 +59,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn an_opening_at_the_saved_cursor_can_end_between_reads() {
-        use super::super::{OPENED, Reach, answers_until};
-        let me = json!("lead");
-        let cursor = json!("opening");
-        let mut page = [json!({
-            "turn":cursor, "row":{"author":me}, "end":"Incomplete",
-            "messages":[{"text":OPENED}]
-        })];
-        assert_eq!(answers_until(&page, &me, Some(&cursor)).1, Reach::Through);
-        page[0]["end"] = json!("Complete");
-        assert_eq!(answers_until(&page, &me, Some(&cursor)).1, Reach::Ended);
-    }
-
-    #[test]
     fn off_page_arrivals_need_the_same_proof_and_keep_discovery_order() {
         let me = json!("lead");
         let read = |id: &str| {

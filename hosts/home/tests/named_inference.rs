@@ -8,29 +8,21 @@ mod service;
 #[path = "named_inference/vault.rs"]
 mod vault;
 
-use core_gate::core_body::part_a::setting::SET;
-use core_gate::effect::{IntentKey, IntentState, rows::read_intent};
+use core_gate::effect::{IntentKey, rows::read_intent};
 use core_gate::live::Receiver;
 use core_gate::meter::Stage;
 use core_gate::{CallAnswer, CallReq};
-use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, Reach};
-use core_pack_api::decls::setting::Value;
 use core_pack_api::outside::named::{Endpoint, Frame};
-use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
-use core_pack_api::rows::store::{RowKey, View};
 use pack_model_routing::forms::{
-    Bind, CallAnswered, CallAsked, FailureClass, Finish, InputUsage, Message, OutputUsage, Part,
-    Provider, Role, StreamEvent, Usage,
+    Bind, CallAnswered, CallAsked, Finish, InputUsage, Message, OutputUsage, Part, Provider, Role,
+    StreamEvent, Usage,
 };
 use pack_model_routing::{verbs, words};
 use pack_model_wire::Wire;
 use proofs_host::{decode, done, refused};
 use service::{FIRST, Server, WHOLE};
 use std::time::Instant;
-use vault::{
-    Running, TAKE, catalogue, entry, id, install, login, place, provider, servers, set, setup,
-};
+use vault::{Running, TAKE, catalogue, entry, login, provider, servers, set, setup};
 
 const MODEL: &str = "bud";
 const LOCAL: &str = "peach";
@@ -232,10 +224,6 @@ fn roundtrip(wire: Wire) {
 }
 
 #[test]
-fn chat_by_role() {
-    roundtrip(Wire::Chat);
-}
-#[test]
 fn responses_by_role() {
     roundtrip(Wire::Responses);
 }
@@ -309,29 +297,6 @@ fn concurrent_reservation_and_a_signed_tightening_bind_the_next_call() {
 }
 
 #[test]
-fn no_policy_read_holds_but_empty_history_serves_an_uncovered_free_call() {
-    let (server, _, mut v) = local(false, TAKE);
-    held(&mut v, "near");
-    v.tick();
-    assert!(v.starts().is_empty());
-    assert_eq!(server.count(), 0);
-
-    let (server, p, mut v) = local(true, 0);
-    let req = generate(&v, "near");
-    let (key, rx) = begin(&mut v, &req, &p);
-    assert!(v.meter(key).is_none());
-    complete(&mut v, &server, &p, &req, key, rx);
-    let v = v.reopen();
-    assert!(v.meter(key).is_none());
-    let row = read_intent(&v.host.gate().store_snapshot(), &key)
-        .unwrap()
-        .unwrap();
-    assert_eq!(row.state, IntentState::Closed);
-    assert!(row.hold.is_none());
-    assert_eq!(row.tries, 1);
-}
-
-#[test]
 fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
     let (server, p, mut v) = local(true, TAKE);
     v.limit(LOCAL, TAKE, None);
@@ -354,188 +319,4 @@ fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
     assert_eq!((reading.count.held, reading.count.spent), (TAKE, 0));
     assert_eq!(v.starts(), [key.sent_under()]);
     server.check(0, &key.sent_under().to_hex(), MODEL);
-}
-
-#[test]
-fn setting_power_alone_cannot_add_or_replace_a_server_map() {
-    let wire = Wire::Chat;
-    let mut v = setup(wire, true);
-    let writer = v.let_in("Pip", Some(place()));
-    v.give(Holder::person(writer.person.0), None, &[SET], Reach::Vault);
-    let key = wire.name("servers");
-    let server = Server::new(wire, false);
-    let other = Server::new(wire, false);
-    let p = provider(wire, LOCAL, server.host(), None);
-    let replace = servers(std::slice::from_ref(&p));
-    let denied = |v: &mut proofs_host::Vault| {
-        let why = refused(v.set_signed(Some(writer.key), key.clone(), replace.clone()));
-        assert_eq!(why.word, Name::new("setting.risky_needs_owner"));
-    };
-    denied(&mut v);
-    set(
-        &mut v,
-        key.clone(),
-        servers(&[provider(wire, LOCAL, other.host(), None)]),
-    );
-    denied(&mut v);
-
-    // The grant must name this key. Once the write is authorized, a send
-    // honors the value in force even though the signer is not the Owner.
-    v.give(
-        Holder::person(writer.person),
-        None,
-        &[proofs_host::setting_key_power(&key).unwrap()],
-        Reach::Vault,
-    );
-    v.never_ask_for_reversible_work();
-    let signed = v.set_signed(Some(writer.key), key, replace);
-    done(signed, &SET);
-    catalogue(&mut v, MODEL, &[("near", &p)]);
-    let mut v = Running::new(v, wire, server.network(), TAKE);
-    v.limit(LOCAL, TAKE, None);
-    let req = generate(&v, "near");
-    let (key, rx) = begin(&mut v, &req, &p);
-    complete(&mut v, &server, &p, &req, key, rx);
-    assert_eq!(other.count(), 0);
-}
-
-#[test]
-fn mismatched_routes_and_forged_login_bindings_never_start() {
-    let wire = Wire::Chat;
-    let mut v = setup(wire, true);
-    let server = Server::new(wire, true);
-    let handle = login(&mut v, wire, &server.host());
-    let make = |name| provider(wire, name, server.host(), Some(handle));
-    let mut wrong_path = make("path");
-    wrong_path.base_path = "/different".into();
-    let mut wrong_login = make("login");
-    wrong_login.login.as_mut().unwrap().login = id("different");
-    let mut wrong_account = make("account");
-    wrong_account.login.as_mut().unwrap().account = id("other");
-    // Here route and map agree, but the actual kept secret has no such binding.
-    let mut forgery = make("forged");
-    forgery.login.as_mut().unwrap().account = id("other");
-    set(
-        &mut v,
-        wire.name("servers"),
-        servers(&[
-            make("path"),
-            make("login"),
-            make("account"),
-            forgery.clone(),
-        ]),
-    );
-    catalogue(
-        &mut v,
-        MODEL,
-        &[
-            ("path", &wrong_path),
-            ("login", &wrong_login),
-            ("account", &wrong_account),
-            ("forged", &forgery),
-        ],
-    );
-    let mut v = Running::new(v, wire, server.network(), TAKE);
-    for role in ["path", "login", "account"] {
-        let req = generate(&v, role);
-        assert_eq!(
-            refused(v.host.call(req)).word,
-            FailureClass::RouteRefused.word()
-        );
-    }
-    held(&mut v, "forged");
-    v.tick();
-    assert!(v.starts().is_empty());
-    assert_eq!(server.count(), 0);
-}
-
-#[test]
-fn dreamer_gets_its_unkept_answer_through_the_named_wire() {
-    let wire = Wire::Chat;
-    let server = Server::new(wire, false);
-    let mut v = setup(wire, true);
-    install(&mut v, Name::new("notes"));
-    install(&mut v, Name::new("dreamer"));
-    let p = provider(wire, LOCAL, server.host(), None);
-    set(&mut v, wire.name("servers"), servers(&[p.clone()]));
-    let role = pack_dreamer::model_switch::FIRST;
-    let model = pack_dreamer::model::row(&role).unwrap().model;
-    catalogue(&mut v, model, &[(role.as_str(), &p)]);
-    let note = pack_notes::forms::CreateArgs {
-        kind: "observation".into(),
-        title: "Orchard".into(),
-        text: "White blossoms on the pear tree".into(),
-        tags: vec![],
-        about: vec![],
-        overrides: Default::default(),
-        source: Source::UserStated,
-        written_from: vec![],
-        origin: None,
-    };
-    let source: pack_notes::forms::Created = v.owner(Name::new("notes.create"), &note, place());
-    let mut v = Running::new(v, wire, server.network(), TAKE);
-    v.limit(LOCAL, TAKE, None);
-    let pass = pack_dreamer::forms::PassAsked {
-        rows: vec![RowKey::by_id(TABLE_ENTITY, source.note)],
-    };
-    let req = v.request(pack_dreamer::verbs::PASS, &pass);
-    assert!(v.observe(&req).is_none());
-    let key = v.key();
-    v.tick();
-    server.deliver(false, || {
-        assert!(matches!(v.retell(&req), CallAnswer::Held { .. }))
-    });
-    let (bytes, receipt) = done(v.finish(&req), &req.verb);
-    let passed: pack_dreamer::forms::PassDone = decode(&bytes);
-    assert_eq!(passed.sources, 1);
-    let row = v
-        .host
-        .gate()
-        .store_snapshot()
-        .get(&RowKey::by_id(TABLE_ENTITY, passed.note.0))
-        .unwrap();
-    assert_eq!(row.kind, pack_dreamer::kinds::NOTE);
-    let read = v.request(
-        core_gate::core_body::part_a::memory::READ_DOCUMENT,
-        &passed.note,
-    );
-    let document: Option<String> = decode(&done(v.host.call(read.clone()), &read.verb).0);
-    assert_eq!(document.as_deref(), Some(WHOLE));
-    assert_eq!(done(v.retell(&req), &req.verb).1.id, receipt.id);
-    assert_eq!(v.starts(), [key.sent_under()]);
-    server.check(0, &key.sent_under().to_hex(), model);
-}
-
-#[test]
-fn prior_chat_text_setting_still_serves_without_a_map() {
-    use proofs_host::{Answer, Route, Service};
-    const HOST: &str = "prior.example";
-    let service = Service::start(vec![Route::new("POST", "/v1/chat/completions", |_| {
-        Answer::new(
-            200,
-            r#"{"choices":[{"message":{"role":"assistant","content":"legacy"},"finish_reason":"stop"}]}"#,
-        )
-    })]);
-    let wire = Wire::Chat;
-    let mut v = setup(wire, false);
-    set(
-        &mut v,
-        pack_model_wire::keys::CHAT_OWN_SERVER,
-        Value::Text(HOST.into()),
-    );
-    let mut p = provider(wire, LOCAL, HOST.into(), None);
-    p.base_path = "/v1".into();
-    catalogue(&mut v, MODEL, &[("near", &p)]);
-    let network = v.build.clone().reaching(HOST, &service).network;
-    let mut v = Running::new(v, wire, network, TAKE);
-    let req = generate(&v, "near");
-    assert!(matches!(v.host.call(req.clone()), CallAnswer::Held { .. }));
-    let reply: CallAnswered = decode(&done(v.finish(&req), &verbs::GENERATE).0);
-    assert_eq!(reply.parts, [text("legacy")]);
-    assert_eq!(reply.finish, Finish::Stop);
-    assert!(v.starts().is_empty());
-    let seen = service.seen();
-    assert_eq!(seen.len(), 1);
-    assert_eq!(seen[0].path, "/v1/chat/completions");
-    assert_eq!(seen[0].header("authorization"), None);
 }

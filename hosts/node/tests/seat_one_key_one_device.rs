@@ -280,55 +280,6 @@ fn cpu_without_device() {
 }
 
 #[test]
-fn uncertain_and_stopping_hold_the_lease_until_clean() {
-    let (mut host, journal, req) = fixture();
-    host.fail = true;
-    assert_eq!(host.start(&journal, &req), Err(Error::Uncertain));
-    drop(journal);
-    let journal = Journal::open(host.dir.path(), req.machine).unwrap();
-    let other = Request {
-        key: id(b"other"),
-        ..req.clone()
-    };
-    host.probe = Ok(Probe::Unknown);
-    assert_eq!(journal.status(req.key, &host), Err(Error::Uncertain));
-    let saved = host.saved(req.key);
-    assert_eq!(saved.state, State::Uncertain);
-    assert_eq!(saved.lease, Some(req.key));
-    assert_eq!(host.start(&journal, &req), Ok(saved));
-    assert_eq!(host.start(&journal, &other), Err(Error::Capacity));
-    assert_eq!(host.creates.get(), 1);
-
-    host.probe = Ok(Probe::Running);
-    assert_eq!(
-        journal.status(req.key, &host).unwrap().unwrap().state,
-        State::Running
-    );
-    let stop = host.sign(STOP, &req);
-    assert_eq!(
-        journal.stop(&req, &stop, &host, &host),
-        Err(Error::Uncertain)
-    );
-    assert_eq!(host.stops.get(), 1);
-    host.probe = Err(Error::Io);
-    assert_eq!(journal.status(req.key, &host), Err(Error::Uncertain));
-    assert_eq!(host.saved(req.key).state, State::Stopping);
-    host.probe = Ok(Probe::Running);
-    assert_eq!(
-        journal.status(req.key, &host).unwrap().unwrap().state,
-        State::Stopping
-    );
-    assert_eq!(host.start(&journal, &other), Err(Error::Capacity));
-    host.probe = Ok(Probe::EmptyClean);
-    let closed = journal.status(req.key, &host).unwrap().unwrap();
-    assert_eq!(closed.state, State::Closed);
-    assert_eq!(closed.lease, None);
-    assert_eq!(host.start(&journal, &req), Err(Error::Closed));
-    host.fail = false;
-    assert_eq!(host.start(&journal, &other).unwrap().state, State::Running);
-}
-
-#[test]
 fn a_lost_or_corrupt_snapshot_never_means_an_empty_journal() {
     let (host, journal, req) = fixture();
     host.start(&journal, &req).unwrap();

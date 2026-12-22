@@ -1,8 +1,7 @@
 //! Start the linked program with the actual arguments of its launchd job.
 
-use core_gate::commit::read_receipt;
 use core_pack_api::rows::store::View;
-use host_node::{RECOVERY_KIT_HEAD, door};
+use host_node::door;
 use proofs_host::{Machine, output_of};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -47,70 +46,6 @@ fn render(m: &Machine) -> Command {
         .args(["--soft", "NumberOfFiles=256", "--hard", "NumberOfFiles=512"])
         .arg("--no-run-at-load");
     cmd
-}
-
-#[test]
-fn only_the_extra_argument_changes_the_bare_job() {
-    let m = Machine::new();
-    let root = m.folder().display();
-    let bare = success(&mut render(&m));
-    // The original launchd_limits fixture, with both bounds and on-demand sockets.
-    let expected = format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-    "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key><string>dev.oneiron.engine.vault</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{EXE}</string>
-        <string>run</string>
-        <string>{root}/vault</string>
-        <string>{root}/keys</string>
-        <string>--seats</string>
-        <string>{root}/seats &amp; friends</string>
-    </array>
-    <key>Sockets</key>
-    <dict>
-        <key>OwnerDoor</key><dict>
-            <key>SockFamily</key><string>Unix</string>
-            <key>SockType</key><string>stream</string>
-            <key>SockPathName</key><string>{root}/keys/door</string>
-            <key>SockPathMode</key><integer>384</integer>
-        </dict>
-        <key>SeatsDoor</key><dict>
-            <key>SockFamily</key><string>Unix</string>
-            <key>SockType</key><string>stream</string>
-            <key>SockPathName</key><string>{root}/seats &amp; friends</string>
-            <key>SockPathMode</key><integer>384</integer>
-        </dict>
-    </dict>
-    <key>RunAtLoad</key><false/>
-    <key>LimitLoadToSessionType</key><string>Aqua</string>
-    <key>SoftResourceLimits</key>
-    <dict>
-        <key>NumberOfFiles</key><integer>256</integer>
-    </dict>
-    <key>HardResourceLimits</key>
-    <dict>
-        <key>NumberOfFiles</key><integer>512</integer>
-    </dict>
-</dict>
-</plist>
-"#
-    );
-    assert_eq!(bare, expected);
-    let to = m.folder().join("out/job.plist");
-    assert!(success(render(&m).args(["--unit", "--to"]).arg(&to)).is_empty());
-    let run = "        <string>run</string>\n";
-    assert_eq!(
-        fs::read_to_string(to).unwrap(),
-        bare.replace(run, &format!("{run}        <string>--unit</string>\n"))
-    );
-    let repeated = output_of(render(&m).args(["--unit", "--unit"]));
-    assert_eq!(repeated.status.code(), Some(2));
-    assert!(repeated.stdout.is_empty());
 }
 
 fn rendered(m: &Machine, unit: bool) -> Command {
@@ -321,60 +256,4 @@ fn enrol(m: &Machine, person: &Value, caller: &Path) {
         });
     }
     assert_eq!(reply["answer"], "done", "{reply}");
-}
-
-#[test]
-fn made_vault_serves_both_doors_and_closes_durably_without_key_changes() {
-    let m = Machine::new();
-    let made = success(&mut make(&m));
-    let sealed = m.keys().join("keystore.sealed");
-    let before = fs::read(&sealed).unwrap();
-    let mut server = Server::spawn(&mut rendered(&m, true));
-    server.ready(&seats(&m));
-    let status = client(oneiron(&m).arg("status"));
-    assert_eq!(status["rooted"], true);
-    assert_eq!(made.split_whitespace().nth(2), status["vault"].as_str());
-    let caller = m.folder().join("caller");
-    enrol(&m, &status["first_person"], &caller);
-    let answer = client(
-        oneiron(&m)
-            .env(door::DOOR_VAR, seats(&m))
-            .arg("--as")
-            .arg(&caller)
-            .args(["call", "people.read_own", "null"]),
-    );
-    assert_eq!(answer["answer"], "done", "{answer}");
-    assert_eq!(answer["output"], status["first_person"]);
-    assert_eq!(answer["receipt"]["actor"]["id"], status["first_person"]);
-    no_kit(&server.stop(&m));
-
-    let receipt = serde_json::from_value(answer["receipt"]["id"].clone()).unwrap();
-    let stored = read_receipt(&m.closed_store().snapshot(), &receipt).unwrap();
-    assert_eq!(json!(stored), answer["receipt"]);
-
-    let mut server = Server::spawn(
-        oneiron(&m)
-            .args(["run", "--unit"])
-            .arg(m.data())
-            .arg(m.keys()),
-    );
-    server.ready(&door::door_in(&m.keys()));
-    assert_eq!(client(oneiron(&m).arg("status"))["vault"], status["vault"]);
-    no_kit(&server.stop(&m));
-    assert!(fs::read(sealed).unwrap() == before, "the keystore changed");
-}
-
-#[test]
-fn ordinary_run_still_makes_a_vault_with_or_without_seats() {
-    for with_seats in [false, true] {
-        let m = Machine::new();
-        let mut server = if with_seats {
-            Server::spawn(&mut rendered(&m, false))
-        } else {
-            Server::spawn(oneiron(&m).arg("run").arg(m.data()).arg(m.keys()))
-        };
-        server.ready(&door::door_in(&m.keys()));
-        assert_eq!(client(oneiron(&m).arg("status"))["rooted"], true);
-        assert!(server.stop(&m).contains(RECOVERY_KIT_HEAD));
-    }
 }

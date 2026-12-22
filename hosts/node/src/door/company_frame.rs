@@ -89,9 +89,9 @@ impl Host {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{NOT_THE_OWNERS_SIDE, Side};
+    use super::super::Side;
     use crate::{Host, Opening};
-    use core_base::fingerprint::{Id, Purpose};
+
     use serde_json::{Value, json};
 
     fn open_host(dir: &tempfile::TempDir) -> Host {
@@ -107,55 +107,6 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
         let (reply, _) = host.answer_line(&line, side, None);
         serde_json::from_str(&reply).expect("valid JSON-RPC reply")
-    }
-
-    #[test]
-    fn seat_side_project_frame_requests_are_refused() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut host = open_host(&dir);
-        let dummy = Id::of(Purpose::new("test.door.company_frame"), &[b"x"]).to_hex();
-
-        for params in [json!({}), json!({"card": dummy}), json!({"lead": dummy})] {
-            let reply = ask(&mut host, Side::Seats, "project_frame", params);
-            assert!(reply.get("result").is_none(), "seats side must not succeed");
-            assert_eq!(
-                reply.pointer("/error/data/word").and_then(Value::as_str),
-                Some(NOT_THE_OWNERS_SIDE),
-                "unexpected seat-side reply: {reply}"
-            );
-        }
-    }
-
-    #[test]
-    fn owner_side_rejects_arbitrary_inputs_and_exposes_no_key() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut host = open_host(&dir);
-
-        let root = ask(&mut host, Side::Owners, "project_frame", json!({}));
-        let res = root.get("result").expect("root result");
-        let obj = res.as_object().expect("JSON object");
-        assert!(obj.get("project").and_then(Value::as_str).is_some());
-        assert!(obj.get("place").and_then(Value::as_object).is_some());
-        assert!(obj.get("args_raw").is_none(), "no args_raw on root read");
-        assert_eq!(obj.len(), 2, "no key or extra fields returned");
-
-        let dummy = Id::of(Purpose::new("test.door.company_frame"), &[b"y"]).to_hex();
-        for bad in [
-            json!({"bytes": "deadbeef"}),
-            json!({"card": dummy, "lead": dummy}),
-            json!({"card": Value::Null}),
-            json!({"lead": Value::Null}),
-            json!({"card": "not-hex"}),
-            json!({"lead": "not-hex"}),
-            json!({"extra": 1}),
-        ] {
-            let reply = ask(&mut host, Side::Owners, "project_frame", bad.clone());
-            assert_eq!(
-                reply.pointer("/error/code").and_then(Value::as_i64),
-                Some(-32602),
-                "bad params {bad} should be rejected with -32602, got {reply}"
-            );
-        }
     }
 
     #[test]

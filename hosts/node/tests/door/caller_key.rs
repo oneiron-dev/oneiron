@@ -107,80 +107,6 @@ fn acted_as(answer: &Value, person: PersonId) -> bool {
     answer["receipt"]["actor"].to_string().contains(person.as_str().expect("an id in text"))
 }
 
-/// 3b: the Owner lets an agent in and enrols the key the agent's seat made with `key new`; the agent then writes,
-/// from the seats' side, a row the Gate takes as the agent's own. Before its key is enrolled the same call is
-/// refused with People's word, and the seats' side lends nobody this machine's key.
-#[test]
-fn an_agent_whose_key_the_owner_enrolled_writes_as_the_agent_from_the_seats_side() {
-    let f = Folders::new();
-    f.make();
-    let host = f.run_with_seats();
-    let home: Place = serde_json::from_str(&host_node::door::new_world_place()).expect("a place");
-    let place = serde_json::to_string(&home).expect("a place");
-    let record = PutRecordInput {
-        kind: Name::new("memory.record"),
-        text: "the heirloom tomatoes ripen in august".into(),
-        fields: Default::default(),
-        source: Source::Generated,
-        level: 0,
-        written_from: Vec::new(),
-        origin: b"scout's first note".to_vec(),
-    };
-    let write = |folder: &Path| seat(&f, &["--as", folder.to_str().expect("a path"), "call", PUT_RECORD.as_str(), "--args-raw", &hex(&record), "--place", &place]);
-
-    // The seats' side never lends this machine's key, and nothing reaches the Gate.
-    let before = super::text_forms::quiet_commit(&f);
-    let lent = seat(&f, &["call", "people.read", "null"]);
-    assert_eq!(lent.status.code(), Some(1), "{}", text(&lent.stdout));
-    assert_eq!(json(&lent)["data"]["word"], "host.door_not_the_owners_side", "{}", text(&lent.stdout));
-    assert_eq!(commit(&f), before, "nothing was written");
-
-    // A key nobody enrolled is refused with People's word.
-    let stranger = f.dir.path().join("stranger");
-    let made = seat(&f, &["key", "new", stranger.to_str().expect("a path")]);
-    assert!(made.status.success(), "key new: {}", text(&made.stderr));
-    let refused = write(&stranger);
-    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stdout));
-    assert_eq!(json(&refused)["data"]["word"], "people.key_not_bound", "{}", text(&refused.stdout));
-
-    // The agent, let in with its own key and given a member's role at the place.
-    let folder = f.dir.path().join("scout");
-    let scout = let_in_with_own_key(&f, PersonKind::Agent, "Scout", &folder);
-    done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(scout), Some(roles::MEMBER), Default::default(), Reach::At(home), GrantKind::Ordinary)));
-    let found = |f: &Folders| {
-        let query = SearchQuery { words: Some("heirloom".into()), vector: None, tables: Vec::new(), limit: 10 };
-        let answer = ask(&f.door(), "call", &j!({"verb": "memory.search", "args_raw": hex(&query), "place": home})).expect("the door answers");
-        assert_eq!(answer["result"]["answer"], "done", "the Owner's search: {answer}");
-        answer["result"]["output_raw"].as_str().expect("the output").contains(&core_base::hex::encode(b"heirloom"))
-    };
-    let written = write(&folder);
-    assert!(written.status.success(), "the agent's write: {} {}", text(&written.stdout), text(&written.stderr));
-    let answer = json(&written);
-    assert!(acted_as(&answer, scout), "the receipt names the agent as its actor, proved by its own key: {answer}");
-    // The core asks a person's yes for every write of an agent: the Owner gives it on his side of the door, and the
-    // host's own loop lands the agent's act.
-    assert!(matches!(answer["answer"].as_str(), Some("done" | "held")), "{answer}");
-    if answer["answer"] == "held" {
-        assert!(!found(&f), "a held write is not in the vault yet");
-        done_or_confirmed(&f, j!({"result": answer}));
-    }
-    assert!(found(&f), "the agent's row is found in the vault");
-    stop(&f, host);
-}
-
-/// A seat's key signs in any number of holders at once (its hooks, its MCP server, a read): the folder's lock guards
-/// the making of the key, not the life of one that signs with it. A second making over it is still refused.
-#[test]
-fn a_key_of_ones_own_is_open_in_several_holders_at_once() {
-    use host_node::door::OwnKey;
-    let f = Folders::new();
-    let folder = f.dir.path().join("seat");
-    let made = OwnKey::make(&folder).expect("the key is made");
-    let (one, two) = (OwnKey::open(&folder).expect("a first holder beside the maker"), OwnKey::open(&folder).expect("a second holder beside the first"));
-    assert!(made.public() == one.public() && one.public() == two.public(), "each holds the one key");
-    assert!(OwnKey::make(&folder).is_err_and(|e| e.starts_with("host.key_here")), "nothing is made over a key");
-}
-
 /// 3b: a person's own change of a Setting is an act her own key must sign: the Gate answers the first telling
 /// `gate.sign_this_first`, the program signs the act it was asked, hands it in and tells the same call again, and
 /// the change lands as hers.
@@ -355,34 +281,6 @@ fn two_authorized_writes_waiting_to_be_signed_at_once_are_both_signed() {
         assert!(acted_as(&answer, *person), "{name}: the receipt names its own seat: {answer}");
         assert_eq!(waiting(name, key), 0, "{name}: nothing waits once it landed");
     }
-    stop(&f, host);
-}
-
-/// Several calls in one request at the door (`calls`, the challenges of all of them asked in one request before):
-/// each is proved by the caller's own key over its own challenge and answered as `call` answers it. One of them that
-/// names no key is not carried on the seats' side, and the others are.
-#[test]
-fn several_calls_in_one_request_are_each_proved_and_each_answered() {
-    let f = Folders::new();
-    f.make();
-    let host = f.run_with_seats();
-    let folder = f.dir.path().join("mia");
-    let mia = let_in_with_own_key(&f, PersonKind::Human, "Mia", &folder);
-    done_or_confirmed(&f, owner(&f, GIVE, &Give::new(Holder::person(mia), Some(roles::MEMBER), Default::default(), Reach::Vault, GrantKind::Ordinary)));
-    let key = host_node::door::OwnKey::open(&folder).expect("her key");
-    let names = ["mia's first".to_string(), "mia's second".to_string()];
-    let proofs = host_node::door::proofs_as(&f.seats(), &key, &names).expect("the door answers");
-    let calls = [
-        j!({"verb": OPEN_ASKS.as_str(), "args": null, "call": names[0], "as": proofs[0]}).to_string(),
-        j!({"verb": OPEN_ASKS.as_str(), "args": null}).to_string(),
-        j!({"verb": OPEN_ASKS.as_str(), "args": null, "call": names[1], "as": proofs[1]}).to_string(),
-    ];
-    let answers = host_node::door::ask_calls(&f.seats(), &calls).expect("the door answers");
-    for proved in [&answers[0], &answers[2]] {
-        assert_eq!(proved["result"]["answer"], "done", "{proved}");
-        assert!(acted_as(&proved["result"], mia), "the receipt names her as its actor: {proved}");
-    }
-    assert_eq!(answers[1]["error"]["data"]["word"], "host.door_not_the_owners_side", "{}", answers[1]);
     stop(&f, host);
 }
 

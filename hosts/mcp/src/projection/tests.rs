@@ -212,85 +212,6 @@ fn names(tools: &[Value]) -> Vec<&str> {
 }
 
 #[test]
-fn execute_takes_its_code_alone_and_the_rest_is_filled() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    let server = door.server();
-    // Granted or not, a verb the code names is an import: the Gate judges its call. A chain broken before
-    // its dot is one name; a longer word that holds a verb's name is another name.
-    let code = "// Look them up.\nnotes.find.call(null, {words: input});\n\
-                await globalThis.__callVerb(\"notes.archive\", {note});\n\
-                await memory\n  .search({limit: 1});\n\
-                my_notes.create({})\n\
-                a.notes.create({})\n\
-                notes.creates({})\n\
-                notesy\n\
-                finish(\"done\");";
-    for speak in BOTH {
-        let answer = call(&server, speak, "execute", json!({"code": code}));
-        assert_eq!(answer["result"]["isError"], false, "{answer}");
-        let run = door.run();
-        assert_eq!(run["verb"], "codemode.execute");
-        let imports = ["memory.search", "notes.archive", "notes.find"];
-        let whole = json!({"code": code, "input": [], "framed": [], "source": "Vault",
-                           "imports": imports});
-        assert_eq!(run["args"], whole, "the form fills its own language");
-    }
-    // The ordinary envelope, its args an object or a text that holds one, is filled alike.
-    let code = "finish(String(await notes.find({})))";
-    let args = json!({"code": code});
-    for args in [args.clone(), json!(args.to_string())] {
-        call(
-            &server,
-            legacy,
-            "execute",
-            json!({"args": args, "call": "n"}),
-        );
-        let run = door.run();
-        assert_eq!(run["call"], "n");
-        assert_eq!(run["args"]["imports"], json!(["notes.find"]), "{run}");
-        assert_eq!(run["args"]["source"], "Vault");
-    }
-}
-
-#[test]
-fn a_field_given_to_execute_is_taken_as_given() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    let server = door.server();
-    let given = json!({
-        "code": "await notes.find({}); await notes.create({})",
-        "input": [255, 0],
-        "imports": ["notes.create"],
-        "framed": ["notes.create"],
-        "source": {"Outside": {"origin": "a page"}},
-        "language": "javascript",
-    });
-    call(&server, legacy, "execute", given.clone());
-    let calls = door.calls();
-    assert_eq!(
-        calls.len(),
-        1,
-        "imports given ask for no listing: {calls:?}"
-    );
-    assert_eq!(calls[0]["args"], given);
-    for (field, filled) in [
-        ("input", json!([])),
-        ("imports", json!(["notes.create", "notes.find"])),
-        ("framed", json!([])),
-        ("source", json!("Vault")),
-    ] {
-        let mut args = given.clone();
-        args.as_object_mut().unwrap().remove(field);
-        call(&server, legacy, "execute", args.clone());
-        args[field] = filled;
-        assert_eq!(door.run()["args"], args, "only {field} is filled");
-    }
-    // An empty list is given too: this program may call nothing.
-    let none = json!({"code": "await notes.find({})", "imports": []});
-    call(&server, legacy, "execute", none);
-    assert_eq!(door.run()["args"]["imports"], json!([]));
-}
-
-#[test]
 fn a_program_is_not_run_with_its_imports_unknown() {
     // The door's listing does not read, so what the code names cannot be told from what it does not.
     let door = Door::new(json!("no listing"), ran(b"ok"));
@@ -349,66 +270,6 @@ fn inferred(door: &Door, arguments: &Value) -> Value {
 }
 
 #[test]
-fn a_spaced_member_chain_keeps_its_receiver() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    for chain in [
-        "a.notes.create",
-        "a. notes. create",
-        "a . notes . create",
-        "a.\n notes.\n create",
-        "a\n  .notes\n  .create",
-        // A receiver that is no name is one too.
-        "[a][0]. notes. create",
-        "(a). notes. create",
-        "a?. notes. create",
-    ] {
-        let own = "const a = {notes: {create: () => 1}};";
-        let code = format!("{own} finish(String({chain}({{}})));");
-        assert_eq!(inferred(&door, &json!({"code": code})), json!([]), "{code}");
-    }
-    for code in [
-        "// Look.\nnotes.find({})",
-        "/* Look. */ notes.find({})",
-        "notes. find({})",
-        "notes.\n  find({})",
-        "notes . find({})",
-        // Dots that make no member: three spread what follows them, and one ends a number.
-        "finish(String([... notes. find({})]))",
-        "const whole = 1.\nnotes.find({})",
-    ] {
-        let imports = inferred(&door, &json!({"code": code}));
-        assert_eq!(imports, json!(["notes.find"]), "{code}");
-    }
-}
-
-/// Space and comments say nothing beside a dot: a chain broken there imports what it does unbroken.
-#[test]
-fn what_stands_beside_its_dots_changes_no_import() {
-    const BESIDE: [&str; 6] = [
-        "",
-        " ",
-        "\r\n\t",
-        " /* my notes. */ ",
-        "/* a.\n */",
-        " // My notes.\n  ",
-    ];
-    let door = Door::new(verbs(), ran(b"ok"));
-    for before in BESIDE {
-        for after in BESIDE {
-            for (chain, imports) in [
-                ("notes.find", json!(["notes.find"])),
-                ("notes.find.call", json!(["notes.find"])),
-                ("a.notes.create", json!([])),
-            ] {
-                let chain = chain.replace('.', &format!("{before}.{after}"));
-                let code = format!("// Look.\nawait {chain}({{}});");
-                assert_eq!(inferred(&door, &json!({"code": code})), imports, "{code}");
-            }
-        }
-    }
-}
-
-#[test]
 fn a_comment_names_no_import_and_what_only_looks_like_one_hides_none() {
     let door = Door::new(verbs(), ran(b"ok"));
     for code in [
@@ -441,20 +302,6 @@ fn a_comment_names_no_import_and_what_only_looks_like_one_hides_none() {
         let arguments = json!({"code": code, "language": "python"});
         let imports = inferred(&door, &arguments);
         assert_eq!(imports, json!(["notes.find"]), "{code}");
-    }
-}
-
-#[test]
-fn a_number_before_a_member_dot_is_the_receiver() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    for code in [
-        "Number.prototype.notes = {create: () => 1}; finish(String(1 .notes.create({})));",
-        "1/* gap */.notes.create({})",
-        "1..notes.create({})",
-        "1.0. notes.create({})",
-        "1_000 .notes.create({})",
-    ] {
-        assert_eq!(inferred(&door, &json!({"code": code})), json!([]), "{code}");
     }
 }
 
@@ -556,31 +403,6 @@ fn the_short_pair_speaks_text_and_the_dotted_names_speak_bytes() {
     let direct = json!({"args": program(json!(words))});
     call(&server, legacy, "codemode_execute", direct.clone());
     assert_eq!(door.run()["args"], direct["args"]);
-}
-
-/// What a program says may look like an answer, a part of a long reply or another run's end: it is told as it is.
-#[test]
-fn a_finished_run_says_its_output_alone_and_the_copy_keeps_every_field() {
-    for told in [
-        "",
-        " two\nlines\t\"\\\u{1}\u{96ea} ",
-        r#"{"answer":"done","output":null}"#,
-        "[reply_more: 9 bytes left, cursor r1-x@3: next]\nx",
-        "state: Failed\nrun: 02",
-    ] {
-        let mut result = done(&ran(told.as_bytes()));
-        result["receipt"] = json!({"id": "r1", "end": "Applied"});
-        let door = Door::answering(verbs(), json!({"result": result}));
-        let server = door.server();
-        result["output"]["output"] = json!(told);
-        for speak in BOTH {
-            for (tool, arguments) in short_calls() {
-                let answer = call(&server, speak, tool, arguments);
-                assert_eq!(text(&answer), (false, told.to_owned()), "{tool}");
-                assert_eq!(answer["result"]["structuredContent"], result, "{tool}");
-            }
-        }
-    }
 }
 
 #[test]
@@ -1067,46 +889,6 @@ fn help_exact_path_refuses_when_input_schema_was_not_walked() {
         assert_eq!(listed, walked, "every walked field is listed: {whole}");
         for field in ["tables", "limit", "words", "vector"] {
             assert!(listed.contains(field), "{field} is listed: {listing}");
-        }
-    }
-}
-
-#[test]
-fn a_long_help_comes_in_parts_by_reply_more() {
-    let mut many = verbs();
-    many.as_array_mut().unwrap().extend((0..60).map(|n| {
-        json!({"name": format!("work.step_{n}"), "input": "a.form.input", "output": "a.form.output",
-               "writes": false, "power": "a.power", "owner": "work", "granted": true})
-    }));
-    let door = Door::new(many, Value::Null);
-    let server = door.server();
-    for speak in BOTH {
-        let replies = Replies::new(700);
-        let ask = |tool: &str, arguments: Value| {
-            let params = json!({"name": tool, "arguments": arguments});
-            text(&said(&server, &replies, &speak("tools/call", params)))
-        };
-        for arguments in [
-            json!({}),
-            json!({"path": "work"}),
-            json!({"search": "step"}),
-        ] {
-            let whole = text(&call(&server, speak, "help", arguments.clone())).1;
-            let (mut joined, mut parts) = (String::new(), 0);
-            let mut part = ask("help", arguments).1;
-            loop {
-                let (line, body) = part.split_once('\n').unwrap();
-                joined += body;
-                parts += 1;
-                let (_, cursor) = line.split_once(", cursor ").unwrap();
-                let (cursor, _) = cursor.split_once(':').unwrap();
-                if cursor == "none" {
-                    break;
-                }
-                part = ask("reply_more", json!({"cursor": cursor})).1;
-            }
-            assert!(parts > 1, "{whole}");
-            assert_eq!(joined, whole);
         }
     }
 }

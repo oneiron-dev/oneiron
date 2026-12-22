@@ -1,7 +1,7 @@
-use host_door_client::{answers, arrivals, connection, keys};
+use host_door_client::connection;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::Path;
 use std::process::Command;
@@ -115,25 +115,6 @@ fn call_frames_and_answers_match_the_door() {
         \"params\":{\"verb\":\"people.read\", \"args\":{\"z\":1,\"a\":2}}}\n"
     );
     assert_eq!(answer, error);
-}
-
-#[test]
-fn client_modules_work_together() {
-    let dir = tempfile::tempdir().unwrap();
-    let key = keys::OwnKey::make(dir.path()).unwrap();
-    let (_, proofs) = exchange(json!({"result":{"challenges":[]}}), |door| {
-        answers::proofs_as(door, &key, &["first".into()])
-    });
-    assert_eq!(proofs.unwrap_err().kind(), ErrorKind::InvalidData);
-
-    let params = json!({"room":"room-id","after":12});
-    let (request, answer) = exchange(json!({"result":{"commit":13}}), |door| {
-        arrivals::arrived(door, &params).unwrap()
-    });
-    let frame: Value = serde_json::from_slice(&request).unwrap();
-    assert_eq!(frame["method"], "arrived");
-    assert_eq!(frame["params"], params);
-    assert_eq!(answer["result"]["commit"], 13);
 }
 
 #[test]

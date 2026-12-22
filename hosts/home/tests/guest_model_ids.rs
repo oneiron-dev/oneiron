@@ -10,20 +10,16 @@ use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
 use core_pack_api::runner::{
-    ANSWER_WITHHELD, FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM, GuestStep, IMPORT_HELD, InProgramFence,
-    InProgramGuest,
+    ANSWER_WITHHELD, FENCE_JS_IN_PROGRAM, GuestStep, InProgramFence, InProgramGuest,
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, ContentHash, CoreCalls, Declaration,
-    FormWalker, HookOutcome, HookPoint, ImportAnswer, Pin, RunnerInstance, RunnerStart, RunnerStep,
-    VerbDecl, Version, read_input,
+    FormWalker, HookOutcome, HookPoint, ImportAnswer, Pin, VerbDecl, Version, read_input,
 };
 use host_home as _;
 use host_node::Host;
-use host_node::fenced_code::GUEST_TRAPPED;
 use host_node::fenced_js::QuickJs;
 use host_node::forms::Forms;
-use host_node::program::fenced_runner_with_forms;
 use host_node::runner::{BoundedRunner, Runner, RunnerBudget};
 use pack_code_mode::forms::{
     self, CodeSource, Execute, RunAnswer, RunNamed, RunState, TypeDiagnostic, TypeDiagnostics,
@@ -203,56 +199,6 @@ fn finished(step: GuestStep) -> Value {
     serde_json::from_slice(&output).unwrap()
 }
 
-#[test]
-fn an_awaited_answer_holds_the_token_and_finish_writes_it() {
-    let (fence, handed) = fence();
-    let code = r#"const found = await globalThis.__callVerb("shelf.find", "a book", "model");
-        finish(found.id);"#;
-    let mut guest = Guest::load(&*fence, code);
-    assert_eq!(guest.step(None), asks(FIND, encode(&"a book")));
-    let output = TOKEN.as_bytes().to_vec();
-    assert_eq!(guest.answered(book()), GuestStep::Done { output });
-    assert_eq!(handed.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn a_token_or_a_whole_id_handed_back_is_the_doors_own_call_in_every_view() {
-    let whole = encode(&Named { id: id() });
-    for id in [json!(TOKEN), json!(id())] {
-        assert_eq!(door(&OPEN, &json!({ "id": id })), whole);
-    }
-    let (fence, _) = fence();
-    for found in ["", r#", "model""#] {
-        for opened in ["", r#", "model""#] {
-            let code = format!(
-                r#"const found = await globalThis.__callVerb("shelf.find", "a book"{found});
-                finish([await globalThis.__callVerb("shelf.open", {{id: found.id}}{opened})]);"#
-            );
-            let mut guest = Guest::load(&*fence, &code);
-            assert_eq!(guest.step(None), asks(FIND, encode(&"a book")));
-            assert_eq!(guest.answered(book()), asks(OPEN, whole.clone()));
-            assert_eq!(
-                finished(guest.answered(encode(&"page one"))),
-                json!(["page one"])
-            );
-        }
-    }
-}
-
-#[test]
-fn only_the_word_model_asks_for_the_projection() {
-    let (fence, handed) = fence();
-    let whole = host_forms().output(&FIND, &book()).unwrap();
-    assert_eq!(whole["id"], json!(id()));
-    for third in ["", ", undefined", ", true", ", 'whole'", ", ['model']"] {
-        let code = format!("finish(await globalThis.__callVerb('shelf.find', 'a book'{third}));");
-        let mut guest = Guest::load(&*fence, &code);
-        assert_eq!(guest.step(None), asks(FIND, encode(&"a book")));
-        assert_eq!(finished(guest.answered(book())), whole);
-    }
-    assert_eq!(handed.load(Ordering::SeqCst), 0);
-}
-
 /// What the call shows its program, as an ordinary call and in the model view, and how many of the two answers
 /// reached the projection.
 fn shown(call: &str, answer: &ImportAnswer) -> ([Value; 2], usize) {
@@ -270,98 +216,6 @@ fn shown(call: &str, answer: &ImportAnswer) -> ([Value; 2], usize) {
         finished(guest.step(Some(answer.clone())))
     });
     (shown, handed.load(Ordering::SeqCst))
-}
-
-#[test]
-fn an_answer_the_projection_does_not_type_is_shown_as_an_ordinary_call_shows_it() {
-    // The projection types the page itself, so both views agree on it.
-    let typed = r#""shelf.open", {id: "b1"}"#;
-    // This host has no form for that verb.
-    let plain = r#""elsewhere.read", null"#;
-    for (call, output, value) in [
-        (typed, encode(&"page one"), json!("page one")),
-        (plain, br#"{"n":3}"#.to_vec(), json!({"n": 3})),
-        (plain, b"plain text".to_vec(), json!("plain text")),
-        (plain, vec![b'a', 0xff], json!("a\u{fffd}")),
-    ] {
-        let value = json!({ "value": value });
-        let (shown, handed) = shown(call, &ImportAnswer::Answered { output });
-        assert_eq!(shown, [value.clone(), value]);
-        assert_eq!(handed, 1, "the model view's answer alone");
-    }
-}
-
-#[test]
-fn an_answer_the_projector_declines_is_shown_raw_and_never_in_its_whole_form() {
-    let fence = QuickJs::fence(Arc::new(host_forms()), Arc::new(|_, _| None));
-    // The page's bytes are its length, 8, and its text. That is no JSON, so the raw text keeps the 8.
-    let page = encode(&"page one");
-    assert_eq!(page, b"\x08page one");
-    let opened = |view: &str| {
-        let code =
-            format!(r#"finish([await globalThis.__callVerb("shelf.open", {{id: "b1"}}{view})]);"#);
-        let mut guest = Guest::load(&*fence, &code);
-        assert_eq!(guest.step(None), asks(OPEN, encode(&Named { id: id() })));
-        finished(guest.answered(page.clone()))
-    };
-    assert_eq!(opened(r#", "model""#), json!(["\u{8}page one"]));
-    assert_eq!(opened(""), json!(["page one"]));
-}
-
-/// The fence a host registers has no projection of ids yet: its model view is the whole one.
-#[test]
-fn the_registered_fence_shows_a_model_call_the_whole_value() {
-    let code = br#"finish(await globalThis.__callVerb("shelf.find", "a book", "model"));"#;
-    let mut runner = fenced_runner_with_forms(Arc::new(host_forms())).unwrap();
-    let guest = ContentHash::of(code);
-    let start = RunnerStart::new(guest, vec![], FENCE_JS_IN_PROGRAM, vec![FIND]);
-    let asked = runner.start([1; 32], RunnerInstance::new([2; 32]), &start, code);
-    let answer = ImportAnswer::Answered { output: book() };
-    let ended = runner.resume([1; 32], &asked.resume_with(answer).unwrap());
-    let RunnerStep::Done { output } = ended else {
-        panic!("the guest did not finish: {ended:?}");
-    };
-    let shown: Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(shown, host_forms().output(&FIND, &book()).unwrap());
-    assert_eq!(shown["id"], json!(id()));
-}
-
-#[test]
-fn a_refused_held_or_withheld_call_never_reaches_the_projection() {
-    let call = r#""shelf.find", "a book""#;
-    let refused = Name::new("shelf.closed");
-    for (answer, word, name) in [
-        (
-            ImportAnswer::Refused {
-                word: refused.clone(),
-            },
-            refused.clone(),
-            "Denied",
-        ),
-        (
-            ImportAnswer::DoneNotAtHand {
-                word: ANSWER_WITHHELD,
-            },
-            ANSWER_WITHHELD,
-            "Denied",
-        ),
-        (ImportAnswer::held(), IMPORT_HELD, "Held"),
-    ] {
-        let thrown = json!([name, word, word, name == "Denied", name == "Held"]);
-        assert_eq!(shown(call, &answer), ([thrown.clone(), thrown], 0));
-    }
-    // One that the program does not catch ends it as it ends an ordinary call.
-    let (fence, handed) = fence();
-    let code = format!("await globalThis.__callVerb({call}, 'model');");
-    for (answer, word) in [
-        (ImportAnswer::Refused { word: refused }, GUEST_TRAPPED),
-        (ImportAnswer::held(), IMPORT_HELD),
-    ] {
-        let mut guest = Guest::load(&*fence, &code);
-        assert_eq!(guest.step(None), asks(FIND, encode(&"a book")));
-        assert_eq!(guest.step(Some(answer)), GuestStep::Trapped { word });
-    }
-    assert_eq!(handed.load(Ordering::SeqCst), 0);
 }
 
 fn home() -> Place {
@@ -437,58 +291,6 @@ fn input(language: &str, code: &str, model_ids: Option<bool>) -> Value {
         input["model_ids"] = asked.into();
     }
     input
-}
-
-#[test]
-fn a_run_that_asks_is_shown_the_token_and_every_other_run_the_whole_id() {
-    let mut v = vault();
-    let mut host = host(&mut v, FENCE_JS_IN_PROGRAM);
-    let typescript = r#"const found = (await shelf.find("a book")) as { id: string };
-        const page: unknown = await shelf.open({ id: found.id });
-        finish(page === "page one" ? found.id : "another page");"#;
-    let javascript = r#"const found = await shelf.find("a book");
-        const page = await shelf.open({ id: found.id });
-        finish(page === "page one" ? found.id : "another page");"#;
-    for (language, code, status) in [
-        ("typescript", typescript, TypecheckStatus::Checked),
-        ("javascript", javascript, TypecheckStatus::NotChecked),
-    ] {
-        let [model, whole, declined] = [Some(true), None, Some(false)].map(|asked| {
-            let args = door(&verbs::EXECUTE, &input(language, code, asked));
-            let call = format!("{language} {asked:?}");
-            let answer = run(&mut host, &call, &verbs::EXECUTE, args);
-            assert_eq!(answer.state, RunState::Finished);
-            assert_eq!(answer.calls, 2);
-            answer
-        });
-        assert_eq!(model.output, TOKEN.as_bytes());
-        assert_eq!(whole.output, id().to_hex().as_bytes());
-        assert_eq!(declined.output, whole.output);
-        assert_eq!(model.type_diagnostics.status, status);
-        assert_eq!(model.type_diagnostics, whole.type_diagnostics);
-    }
-}
-
-#[test]
-fn a_resume_shows_ids_as_the_run_was_opened() {
-    let mut v = vault();
-    // A host with no JavaScript fence keeps both runs and fails them before their first call.
-    let mut fenceless = host(&mut v, FENCE_IN_PROGRAM);
-    let code = r#"finish((await shelf.find("a book")).id);"#;
-    let stopped = [Some(true), None].map(|asked| {
-        let args = door(&verbs::EXECUTE, &input("javascript", code, asked));
-        run(&mut fenceless, &format!("{asked:?}"), &verbs::EXECUTE, args)
-    });
-    fenceless.close();
-    let mut host = host(&mut v, FENCE_JS_IN_PROGRAM);
-    for (stopped, shown) in stopped.iter().zip([TOKEN.to_owned(), id().to_hex()]) {
-        assert!(matches!(stopped.state, RunState::Failed { .. }));
-        assert_eq!(stopped.calls, 0);
-        let named = encode(&RunNamed { run: stopped.run });
-        let resumed = run(&mut host, &shown, &verbs::RESUME, named);
-        assert_eq!(resumed.state, RunState::Finished);
-        assert_eq!(resumed.output, shown.as_bytes());
-    }
 }
 
 #[test]

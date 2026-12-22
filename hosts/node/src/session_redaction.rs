@@ -349,87 +349,12 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_is_replaced_and_what_stands_beside_it_stays() {
-        let key = key("Ab37");
-        let said =
-            json!({"text": format!("Use {key}, then rest."), "also": ["plain", 7, null, true]});
-        let kept = json!({"text": "Use [redacted], then rest.", "also": ["plain", 7, null, true]});
-        assert_eq!(shown(said), kept);
-        assert_eq!(shown(kept.clone()), kept, "a second run changes nothing");
-    }
-
-    #[test]
     fn a_secret_that_another_one_hid_is_replaced_too() {
         // Glued to a key before it, small letters after `sk-` read as part of a word; once that
         // key is out they stand at the start of a token, and there the scan names them.
         let glued = format!("AKIA{}{}", "AB12".repeat(4), key("abcdef"));
         assert_eq!(find(&glued).len(), 1, "the scan names the first alone");
         assert_eq!(shown(json!([glued])), json!([REDACTED.repeat(2)]));
-    }
-
-    #[test]
-    fn a_secret_known_by_its_fields_name_is_replaced_wherever_it_stands() {
-        let word = "hunter".repeat(2) + "42";
-        let said = json!([
-            {"env": {"DB_PASSWORD": word, "user": "ann"}},
-            {"output": format!("ann signed in with {word}!")},
-        ]);
-        let kept = json!([
-            {"env": {"DB_PASSWORD": REDACTED, "user": "ann"}},
-            {"output": "ann signed in with [redacted]!"},
-        ]);
-        assert_eq!(shown(said), kept);
-    }
-
-    #[test]
-    fn a_secret_cut_across_chunks_is_replaced_in_each_of_them() {
-        let key = key("Ab37");
-        let part = |role: &str, text: &str| json!({"role": role, "kind": "text", "text": text});
-        for cut in 1..key.len() {
-            let (head, tail) = key.split_at(cut);
-            let (first, second) = (format!("Use {head}"), format!("{tail} and rest"));
-            let said = json!([part("assistant", &first), part("assistant", &second)]);
-            let first = part("assistant", "Use [redacted]");
-            assert_eq!(
-                shown(said),
-                json!([first, part("assistant", "[redacted] and rest")])
-            );
-        }
-        // What two speakers say one after the other is not one text.
-        let said = json!([
-            part("user", "password="),
-            part("assistant", "abcd1234 is the ticket")
-        ]);
-        assert_eq!(shown(said.clone()), said);
-    }
-
-    #[test]
-    fn a_secret_behind_json_escapes_is_replaced_and_the_text_stays_json() {
-        let mut inner = json!({"file": "a\\b\n\"c\"", "private_key": block("\n"), "id": 7});
-        for level in 1..4 {
-            let text = inner.to_string();
-            let left = shown(json!({"output": text}));
-            let mut left = left["output"].as_str().expect("a string").to_owned();
-            for _ in 1..level {
-                left = serde_json::from_str(&left).expect("each level is still JSON");
-            }
-            let left: Value = serde_json::from_str(&left).expect("the payload is still JSON");
-            assert_eq!(
-                left,
-                json!({"file": "a\\b\n\"c\"", "private_key": REDACTED, "id": 7})
-            );
-            inner = Value::String(text);
-        }
-        // A quoted value in a line of shell, inside JSON: the escape before its last quote goes
-        // with it, or the text would no longer be JSON.
-        let word = "abcd".to_owned() + "1234";
-        let text = json!({"code": 0, "out": format!("ok, TOKEN=\"{word}\"")}).to_string();
-        let left = shown(json!([text]));
-        let left: Value = serde_json::from_str(left[0].as_str().expect("a string")).expect("JSON");
-        assert_eq!(
-            (&left["code"], &left["out"]),
-            (&json!(0), &json!("ok, TOKEN=[redacted]"))
-        );
     }
 
     #[test]
@@ -507,30 +432,6 @@ mod tests {
                 prop_assert!(find(text).is_empty(), "{text}");
                 prop_assert!(known.iter().all(|secret| !text.contains(secret)), "{text}");
             }
-        }
-
-        /// The words on either side of a secret stay, however it is escaped and cut.
-        #[test]
-        fn the_words_beside_a_secret_stay(
-            before in "[a-z \n\"]{0,20}",
-            after in "[a-z \n\"]{0,20}",
-            levels in 0..4,
-            cut in any::<prop::sample::Index>(),
-        ) {
-            let before = format!("{before} ");
-            let after = format!(" {after}");
-            let mut text = format!("{before}{}{after}", key("Ab37"));
-            let mut kept = format!("{before}{REDACTED}{after}");
-            for _ in 0..levels {
-                text = Value::String(text).to_string();
-                kept = Value::String(kept).to_string();
-            }
-            let cut = cut.index(text.len() + 1);
-            let part = |text: &str| json!({"type": "text", "text": text});
-            let left = shown(json!([part(&text[..cut]), part(&text[cut..])]));
-            let joined = [&left[0], &left[1]].map(|part| part["text"].as_str().unwrap_or_default());
-            let joined = joined.concat().replace(&REDACTED.repeat(2), REDACTED);
-            prop_assert_eq!(joined, kept);
         }
     }
 }

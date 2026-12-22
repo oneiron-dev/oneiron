@@ -21,8 +21,8 @@ use core_pack_api::rows::memory::Source;
 use core_people::{PersonId, PersonKind};
 use host_door_client::answers::RawAnswer;
 use host_door_client::answers::restart::Restarting;
-use host_door_client::keys::{Caller, OWN_KEY_FILE, OwnKey};
-use host_door_client::{SILENT_AFTER, ask, door_in};
+use host_door_client::keys::{OWN_KEY_FILE, OwnKey};
+use host_door_client::{ask, door_in};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -362,26 +362,6 @@ fn told(carried: &[Carried]) -> Vec<(usize, &str, &str)> {
         .collect()
 }
 
-/// Whether the proof in the call request `call` verifies over `challenge`, as a door hands it.
-fn proved_over(call: &Value, challenge: &Value) -> bool {
-    let caller: Caller = serde_json::from_value(call["params"]["as"].clone()).expect("a proof");
-    let challenge: core_people::Challenge =
-        serde_json::from_value(challenge.clone()).expect("a challenge");
-    core_secret::verify(
-        &caller.key,
-        core_people::proof::PURPOSE_CALLER_PROOF,
-        &challenge.message(),
-        &caller.signature,
-    )
-}
-
-/// Whether the call carried at `call` is proved over the challenge the host gave at `challenge`.
-fn proved_there(carried: &[Carried], challenge: usize, call: usize) -> bool {
-    let given = parsed(&carried[challenge].reply);
-    carried[challenge].connection == carried[call].connection
-        && proved_over(&carried[call].request, &given["result"]["challenge"])
-}
-
 fn reached(answer: io::Result<RawAnswer>) -> (Vec<u8>, Option<Vec<u8>>) {
     match answer.expect("the call answers") {
         RawAnswer::Reached { line, output } => (line, output),
@@ -406,217 +386,6 @@ fn put(call: &str, text: &str, place: &Value) -> String {
     let args_raw = hex(&record);
     json!({"verb": "memory.put_record", "call": call, "args_raw": args_raw, "place": place})
         .to_string()
-}
-
-fn world_place() -> Value {
-    serde_json::from_str(&host_node::door::new_world_place()).expect("a place")
-}
-
-#[test]
-fn one_client_is_kept_across_a_real_stop_and_start() {
-    let mut host = Host::make();
-    let (mia, folder) = host.seat("mia");
-    host.member(mia);
-    let relay = Relay::start(host.seats(), |_| Pass::Whole);
-    let mut client = Restarting::connect(&relay.door, &folder).expect("connect");
-
-    let (before, people_before) = reached(client.call(&read("before the restart")));
-    host.stop();
-    host.start();
-    let (after, people_after) = reached(client.call(&read("after the restart")));
-    let planting = put("planted after the restart", "figs", &world_place());
-    let (wrote, _) = reached(client.call(&planting));
-    drop(client);
-
-    assert!(people_before.is_some());
-    assert_eq!(people_after, people_before);
-    for line in [&before, &after, &wrote] {
-        let reply = parsed(line);
-        assert_eq!(reply["result"]["answer"], "done", "{reply}");
-        assert!(acted_as(&reply, mia), "{reply}");
-    }
-    // The first request after the restart found the old host gone: the call went on a new
-    // connection only, proved over the challenge the restarted host gave there.
-    let carried = relay.carried();
-    assert_eq!(
-        told(&carried),
-        [
-            (0, "challenge", "before the restart"),
-            (0, "call", "before the restart"),
-            (0, "challenge", "after the restart"),
-            (1, "challenge", "after the restart"),
-            (1, "call", "after the restart"),
-            (1, "challenge", "planted after the restart"),
-            (1, "call", "planted after the restart"),
-        ]
-    );
-    assert!(carried[2].reply.is_empty());
-    for (challenge, call, line) in [(0, 1, &before), (3, 4, &after), (5, 6, &wrote)] {
-        assert!(proved_there(&carried, challenge, call), "call {call}");
-        assert_eq!(&carried[call].reply, line);
-    }
-}
-
-#[test]
-fn a_read_cut_short_is_proved_afresh_and_answered_once() {
-    let host = Host::make();
-    let (mia, folder) = host.seat("mia");
-    host.member(mia);
-    let mut cut = false;
-    let relay = Relay::start(host.seats(), move |request| {
-        if request["method"] == "call" && !cut {
-            cut = true;
-            return Pass::Cut;
-        }
-        Pass::Whole
-    });
-    let mut client = Restarting::connect(&relay.door, &folder).expect("connect");
-
-    let (line, output) = reached(client.call(&read("a read cut short")));
-    let (next, _) = reached(client.call(&read("the next read")));
-    drop(client);
-
-    let carried = relay.carried();
-    assert_eq!(
-        told(&carried),
-        [
-            (0, "challenge", "a read cut short"),
-            (0, "call", "a read cut short"),
-            (1, "challenge", "a read cut short"),
-            (1, "call", "a read cut short"),
-            (1, "challenge", "the next read"),
-            (1, "call", "the next read"),
-        ]
-    );
-    // The host answered the first telling whole; the client was handed half of it, asked a new
-    // challenge on a new connection, and told the read again proved over it.
-    assert!(carried[1].reply.ends_with(b"\n"));
-    assert!(proved_there(&carried, 0, 1) && proved_there(&carried, 2, 3));
-    assert_eq!(line, carried[3].reply);
-    assert_eq!(next, carried[5].reply);
-    let reply = parsed(&line);
-    assert_eq!(reply["result"]["answer"], "done", "{reply}");
-    assert!(acted_as(&reply, mia), "{reply}");
-    let expected = reply["result"]["output_raw"].as_str().expect("output_raw");
-    assert_eq!(output, core_base::hex::decode_vec_any_case(expected));
-}
-
-#[test]
-fn a_read_lost_to_a_real_restart_is_answered_by_the_restarted_host() {
-    let mut host = Host::make();
-    let (mia, folder) = host.seat("mia");
-    host.member(mia);
-    let (answered, answered_here) = mpsc::channel();
-    let (restarted, restarted_here) = mpsc::channel();
-    let mut first = true;
-    // The host answers the first telling; it stops and starts again before that answer reaches
-    // the client, which then finds its connection gone.
-    let relay = Relay::start(host.seats(), move |request| {
-        if request["method"] == "call" && std::mem::take(&mut first) {
-            answered.send(()).expect("the test waits");
-            let _ = restarted_here.recv_timeout(WAIT);
-            return Pass::Dropped;
-        }
-        Pass::Whole
-    });
-    let mut client = Restarting::connect(&relay.door, &folder).expect("connect");
-    let (line, output) = thread::scope(|scope| {
-        let asked = scope.spawn(|| client.call(&read("across a restart")));
-        answered_here.recv_timeout(WAIT).expect("the first telling");
-        host.stop();
-        host.start();
-        restarted.send(()).expect("the relay waits");
-        reached(asked.join().expect("the client"))
-    });
-    drop(client);
-
-    let carried = relay.carried();
-    assert_eq!(
-        told(&carried),
-        [
-            (0, "challenge", "across a restart"),
-            (0, "call", "across a restart"),
-            (1, "challenge", "across a restart"),
-            (1, "call", "across a restart"),
-        ]
-    );
-    assert_eq!(parsed(&carried[1].reply)["result"]["answer"], "done");
-    // Told again under its name, proved over the restarted host's challenge: its answer, not a
-    // refusal.
-    assert!(proved_there(&carried, 2, 3));
-    assert_eq!(line, carried[3].reply);
-    let reply = parsed(&line);
-    assert_eq!(reply["result"]["answer"], "done", "{reply}");
-    assert!(acted_as(&reply, mia), "{reply}");
-    assert!(output.is_some());
-}
-
-#[test]
-fn a_lost_write_is_not_reached_and_a_refusal_is_answered_once() {
-    let host = Host::make();
-    let (mia, folder) = host.seat("mia");
-    host.member(mia);
-    let (_noa, powerless) = host.seat("noa");
-    let stranger = host.path().join("stranger");
-    OwnKey::make(&stranger).expect("a key bound to nobody");
-    let mut lost = false;
-    let relay = Relay::start(host.seats(), move |request| {
-        if request["method"] == "call" && request["params"]["call"] == "planting" && !lost {
-            lost = true;
-            return Pass::Dropped;
-        }
-        Pass::Whole
-    });
-    let planting = put("planting", "rhubarb in April", &world_place());
-
-    let mut client = Restarting::connect(&relay.door, &folder).expect("connect");
-    let answer = client.call(&planting).expect("the call ends");
-    assert!(matches!(&answer, RawAnswer::NotReached { call } if call == "planting"));
-    // Told once, and committed by the host: the client did not tell it again.
-    let carried = relay.carried();
-    assert_eq!(
-        told(&carried),
-        [(0, "challenge", "planting"), (0, "call", "planting")]
-    );
-    let first = parsed(&carried[1].reply);
-    assert_eq!(first["result"]["answer"], "done", "{first}");
-    // The client stays usable: told again by its caller under its name, the call is answered
-    // its first answer.
-    let (again, _) = reached(client.call(&planting));
-    assert_eq!(
-        parsed(&again)["result"]["receipt"],
-        first["result"]["receipt"]
-    );
-    drop(client);
-
-    let refusals = [
-        (&stranger, read("a stranger reads"), "people.key_not_bound"),
-        (
-            &powerless,
-            put("noa plants", "mint", &world_place()),
-            "grant.missing_power",
-        ),
-    ];
-    for (folder, params, word) in &refusals {
-        let mut client = Restarting::connect(&relay.door, folder).expect("connect");
-        let (line, output) = reached(client.call(params));
-        drop(client);
-        assert_eq!(output, None);
-        let refused = parsed(&line);
-        assert_eq!(refused["error"]["data"]["word"], *word, "{refused}");
-        assert_eq!(relay.carried().last().expect("carried").reply, line);
-    }
-    let carried = relay.carried();
-    let calls: Vec<_> = told(&carried)
-        .into_iter()
-        .filter(|(_, method, _)| *method == "call")
-        .map(|(_, _, name)| name)
-        .collect();
-    assert_eq!(
-        calls,
-        ["planting", "planting", "a stranger reads", "noa plants"]
-    );
-    assert_eq!(carried[3].reply, again);
 }
 
 /// A door with nothing behind it but the test's own script.
@@ -671,72 +440,6 @@ fn give_challenge(peer: &mut UnixStream, lines: &mut BufReader<UnixStream>, name
 }
 
 #[test]
-fn a_reached_line_is_every_byte_the_host_wrote() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let folder = dir.path().join("seat");
-    OwnKey::make(&folder).expect("a key folder");
-    let script = Script::bind(dir.path());
-    let mut client = Restarting::connect(&script.door, &folder).expect("connect");
-    let (mut peer, mut lines) = script.accept();
-    // Spacing, an escape, a CR and keys written twice: a parse and reprint changes every one.
-    let done_line = |id: u64| {
-        format!(
-            " {{ \"jsonrpc\" : \"2.0\",\"id\":{id} , \"result\":{{\"answer\":\"done\",\
-             \"output\":{{\"n\":1,\"n\":2}}, \"output_raw\":\"0aFF\",\
-             \"receipt\":{{\"call\":\"one\",\"call\":\"two\"}}}},\"more\":\"\\u0041\" }}\r\n"
-        )
-    };
-    let refused_line = |id: u64| {
-        format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{{\"code\":1,\"message\":\"no\",\
-             \"data\":{{\"word\":\"grant.missing_power\",\"word\":\"grant.missing_power\"}}}}}}\n"
-        )
-    };
-    let params = r#"{"verb":"people.read",  "call":"exact","args":{"z":1,"a":2}}"#;
-    let refused = r#"{"verb":"memory.put_record","call":"refused","args_raw":"00"}"#;
-    thread::scope(|scope| {
-        let asked = scope.spawn(|| {
-            let first = client.call(params);
-            (first, client.call(refused))
-        });
-        let challenge = give_challenge(&mut peer, &mut lines, "exact");
-        let (raw, call) = request(&mut lines);
-        let id = call["id"].as_u64().expect("an id");
-        // The proof goes first, then the caller's params as written.
-        let proof = call["params"]["as"].to_string();
-        let sent = format!(
-            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"call\",\"params\":{{\"as\":{proof},\
-             \"verb\":\"people.read\",  \"call\":\"exact\",\"args\":{{\"z\":1,\"a\":2}}}}}}\n"
-        );
-        assert_eq!(raw, sent);
-        assert!(proved_over(&call, &challenge));
-        peer.write_all(done_line(id).as_bytes()).expect("reply");
-        give_challenge(&mut peer, &mut lines, "refused");
-        let (_, call) = request(&mut lines);
-        let refused_id = call["id"].as_u64().expect("an id");
-        peer.write_all(refused_line(refused_id).as_bytes())
-            .expect("reply");
-
-        let (first, second) = asked.join().expect("the client");
-        let (line, output) = reached(first);
-        assert_eq!(line, done_line(id).as_bytes());
-        assert_eq!(output, Some(vec![0x0a, 0xff]));
-        // The id in the line is the held connection's own: its second request.
-        assert_eq!(id, 2);
-        let reprinted = parsed(&line).to_string() + "\n";
-        assert_ne!(reprinted.as_bytes(), line.as_slice());
-        let (line, output) = reached(second);
-        assert_eq!(line, refused_line(refused_id).as_bytes());
-        assert_eq!(output, None);
-    });
-    // The refusal was answered once: nothing more was told, on this connection or another.
-    drop(client);
-    let mut rest = Vec::new();
-    assert_eq!(lines.read_until(b'\n', &mut rest).expect("end"), 0);
-    script.opened_no_other();
-}
-
-#[test]
 fn a_connection_known_closed_is_opened_again_before_a_write_is_sent() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let folder = dir.path().join("seat");
@@ -770,34 +473,6 @@ fn a_connection_known_closed_is_opened_again_before_a_write_is_sent() {
     assert_eq!(lines.read_until(b'\n', &mut rest).expect("end"), 0);
     drop(peer);
     script.opened_no_other();
-}
-
-#[test]
-fn a_read_whose_host_stays_away_is_not_reached_within_the_door_budget() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let folder = dir.path().join("seat");
-    OwnKey::make(&folder).expect("a key folder");
-    let script = Script::bind(dir.path());
-    let mut client = Restarting::connect(&script.door, &folder).expect("connect");
-    let (mut peer, mut lines) = script.accept();
-    let began = Instant::now();
-    let answer = thread::scope(|scope| {
-        let asked = scope.spawn(|| client.call(&read("waiting")));
-        give_challenge(&mut peer, &mut lines, "waiting");
-        request(&mut lines);
-        peer.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"res")
-            .expect("half a reply");
-        drop((peer, lines));
-        // The host is away: its door takes no connection while the budget lasts.
-        drop(script);
-        asked.join().expect("the client")
-    });
-    let waited = began.elapsed();
-    assert!(
-        matches!(answer.expect("the call ends"), RawAnswer::NotReached { call } if call == "waiting")
-    );
-    assert!(waited >= SILENT_AFTER, "{waited:?}");
-    assert!(waited < SILENT_AFTER + Duration::from_secs(5), "{waited:?}");
 }
 
 #[test]

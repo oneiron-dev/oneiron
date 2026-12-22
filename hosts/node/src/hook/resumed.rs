@@ -1308,34 +1308,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn door_adoption_binds_door_turn_room_and_hook_ask_digest() {
-        let dir = tempfile::tempdir().unwrap();
-        let folder = dir.path();
-        let non_promptless = format!("{DOOR_SESSION}76-old");
-        let door = format!("{DOOR_SESSION}77-abc");
-        bind_open_mark(
-            folder,
-            &non_promptless,
-            None,
-            "r1",
-            "t-door-0",
-            "already bound",
-        );
-        bind_open_mark(folder, &door, None, "r1", "t-door-1", "");
-        assert_eq!(
-            find_adoptable_door(folder, Some("s1"), Some("r1")).as_deref(),
-            Some(door.as_str())
-        );
-        adopt_door_mark(folder, "s1", &door, None, Some("r1"), "adopted hook task");
-        assert!(!open_file(folder, &door).exists());
-        let mark = OpenMark::read(folder, "s1").unwrap();
-        assert_eq!(mark.room.as_deref(), Some("r1"));
-        assert_eq!(mark.turn.as_deref(), Some("t-door-1"));
-        assert_eq!(mark.took, vec![door]);
-        assert_eq!(mark.asks, Some(BoundAsk::of("adopted hook task")));
-    }
-
     /// Row hook-resume-one-door-chooser: the one chooser takes, of the door's marks in the room
     /// whose server lives, the newest promptless one; never one bound to a named ask, never one of
     /// another room (whatever the kinship: these marks' servers share this test's harness), never

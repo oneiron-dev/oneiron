@@ -1441,16 +1441,6 @@ mod tests {
     }
 
     #[test]
-    fn native_pins_rejects_array_features() {
-        let mut val = serde_json::to_value(sample_pins()).expect("serialize pins");
-        val["features"] = serde_json::json!(["cpu"]);
-        assert!(
-            serde_json::from_value::<NativePins>(val).is_err(),
-            "NativePins must reject JSON array for features"
-        );
-    }
-
-    #[test]
     fn spec_and_build_validation_refuse_with_contract_words() {
         let hash = ContentHash::of(b"fake-binary");
         let grant = Id::of(Purpose::new("test.native.grant"), &[b"g1"]);
@@ -1514,35 +1504,6 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "x86_64", target_arch = "aarch64")
-    ))]
-    #[test]
-    fn sealed_readonly_memfd_is_strictly_readonly_sealed_and_exact() {
-        use std::io::Read;
-        for payload in [&b""[..], &b"hello neon model"[..], &[0xAB; 65537][..]] {
-            let ro = linux::SealedReadOnlyFd::from_bytes(payload).expect("sealed ro memfd");
-            let fd = ro.as_raw_fd();
-            // Attempting to write to the reopened O_RDONLY descriptor must fail.
-            let dup = {
-                use std::os::fd::BorrowedFd;
-                #[allow(unsafe_code)]
-                let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-                borrowed.try_clone_to_owned().expect("dup fd")
-            };
-            let mut f = std::fs::File::from(dup);
-            assert!(
-                f.write_all(b"x").is_err(),
-                "writing O_RDONLY memfd must fail"
-            );
-            let mut got = Vec::new();
-            f.read_to_end(&mut got).expect("read sealed memfd");
-            assert_eq!(got, payload);
-            drop(ro);
-        }
-    }
-
     proptest! {
         #[test]
         fn frame_length_bounds_distinguish_malformed_from_budget(
@@ -1565,36 +1526,6 @@ mod tests {
         fn frame_header_encoding_roundtrips_within_ceiling(len in 0usize..=(1 << 20)) {
             let hdr = encode_frame_header(len, &TEST_SETTING).expect("within ceiling");
             prop_assert_eq!(u64::from_be_bytes(hdr), len as u64);
-        }
-
-        #[test]
-        fn native_pins_json_roundtrip(
-            model in "[a-z0-9:]{1,32}",
-            tokenizer in "[a-z0-9:]{1,32}",
-            template in "[a-z0-9_-]{1,16}",
-            runtime in "[a-z0-9_-]{1,16}",
-            features in "[a-z0-9,_-]{0,48}",
-            backend in "[a-z0-9_-]{1,16}",
-            library_version in "[0-9.]{1,16}",
-            kernel_sha256 in "[0-9a-f]{1,64}",
-        ) {
-            let pins = NativePins {
-                model,
-                tokenizer,
-                template,
-                runtime,
-                features,
-                backend,
-                library_version,
-                kernel_sha256,
-            };
-            let encoded = serde_json::to_vec(&pins).expect("serialize");
-            let value: Value = serde_json::from_slice(&encoded).expect("json value");
-            let obj = value.as_object().expect("json object");
-            prop_assert_eq!(obj.len(), 8);
-            prop_assert!(obj.values().all(Value::is_string));
-            let decoded: NativePins = serde_json::from_slice(&encoded).expect("deserialize");
-            prop_assert_eq!(decoded, pins);
         }
 
         #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]

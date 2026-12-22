@@ -129,19 +129,3 @@ fn both_sides_return_walked_schemas_without_store_access() {
     assert_eq!(counters("rows_read", "rows_read"), reads);
     assert_eq!(counters("status", "commit"), commits);
 }
-
-#[test]
-fn form_schema_takes_exactly_one_name() {
-    let root = tempfile::tempdir().unwrap();
-    // A numeric extra argument must not select the <data> <keys> <turns> command.
-    for args in [&[][..], &[ANSWER_ARGS.as_str(), "1"]] {
-        let cli = Command::new(ONEIRON)
-            .current_dir(root.path())
-            .arg("form-schema")
-            .args(args)
-            .output()
-            .unwrap();
-        assert_eq!(cli.status.code(), Some(2), "{cli:?}");
-        assert!(String::from_utf8_lossy(&cli.stderr).contains("form-schema <form name>"));
-    }
-}

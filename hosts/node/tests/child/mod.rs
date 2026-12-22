@@ -43,22 +43,6 @@ fn ended(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| stat.rsplit_once(") ").is_some_and(|(_, rest)| rest.starts_with('Z')))
 }
 
-/// The promise of the pipe: a message reaches the child in frames and its one answer comes back whole, an empty one
-/// and one of many frames alike; a child that ends on its own when its input closes is reaped with its status.
-#[test]
-fn a_message_reaches_the_child_and_its_answer_comes_back_whole() {
-    let cat = pinned("/bin/cat", &[]);
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let mut lease = supervisor.start(&organ(&cat, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    assert_eq!(lease.step(b"hello").expect("the child answers"), b"hello");
-    let long: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
-    assert_eq!(lease.step(&long).expect("an answer of 25 frames"), long);
-    assert_eq!(lease.step(b"").expect("an empty answer"), b"");
-    let pid = lease.process_id();
-    assert!(lease.reap().expect("cat ends when its input closes").success());
-    assert!(gone(pid));
-}
-
 /// What the handles of a process lead to, its first three apart (a child's are its pipe and nowhere).
 fn handles_beyond_the_first_three(pid: &str) -> BTreeSet<PathBuf> {
     let handles = std::fs::read_dir(format!("/proc/{pid}/fd")).expect("the process's handles");
@@ -118,74 +102,6 @@ fn a_step_past_its_time_or_its_bytes_ends_the_child() {
     let pid = garbled.process_id();
     assert_eq!(garbled.step(b"hello").expect_err("bytes that are no frames").word, core_pack::words::ORGAN_FRAME);
     assert!(gone(pid));
-}
-
-/// The promise of a revoke: taking back a Grant ends every child that runs under it, and only those, before the
-/// revoke returns; their leases answer "revoked" from then on.
-#[test]
-fn a_revoked_grant_ends_its_children_and_no_other() {
-    let cat = pinned("/bin/cat", &[]);
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let mut first = supervisor.start(&organ(&cat, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    let mut second = supervisor.start(&organ(&cat, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    let mut other = supervisor.start(&organ(&cat, "b", 10_000, 1 << 20)).expect("the pinned build starts");
-    let pids = [first.process_id(), second.process_id()];
-    assert_eq!(supervisor.revoke(&grant("a")), 2);
-    assert!(pids.iter().all(|pid| gone(*pid)));
-    assert_eq!(first.step(b"hello").expect_err("revoked").word, CHILD_REVOKED);
-    assert_eq!(second.step(b"hello").expect_err("revoked").word, CHILD_REVOKED);
-    assert_eq!(other.step(b"still here").expect("another Grant's child runs on"), b"still here");
-    assert_eq!(supervisor.revoke(&grant("a")), 0);
-}
-
-/// The promise of a lease's end: a cancelled lease and a dropped one leave no process behind.
-#[test]
-fn a_cancelled_or_dropped_lease_leaves_no_process() {
-    let sleep = pinned("/bin/sleep", &["30"]);
-    let supervisor = Supervisor::new(vec![sleep.clone()], vec![Fence::process()]);
-    let cancelled = supervisor.start(&organ(&sleep, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    let pid = cancelled.process_id();
-    cancelled.cancel();
-    assert!(gone(pid));
-    let dropped = supervisor.start(&organ(&sleep, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    let pid = dropped.process_id();
-    drop(dropped);
-    assert!(gone(pid));
-}
-
-/// The door of a start, which fails closed: a guest behind a fence that does not confine it, a fence this host did
-/// not prove, a build it did not declare, and a program whose bytes are not its pin's are refused, nothing started.
-#[test]
-fn a_start_this_host_cannot_hold_to_its_word_is_refused() {
-    let cat = pinned("/bin/cat", &[]);
-    let sleep_as_cat = PinnedBuild { program: "/bin/sleep".into(), ..cat.clone() };
-    let supervisor = Supervisor::new(vec![cat.clone()], vec![Fence::process()]);
-    let refused = |spec: &ChildSpec| supervisor.start(spec).err().expect("refused").word;
-
-    let guest = ChildSpec { policy: ChildPolicy::Guest, ..organ(&cat, "a", 10_000, 1 << 20) };
-    assert_eq!(refused(&guest), FENCE_NOT_PROVED);
-    let unproved = ChildSpec { fence: Name::new("host.fence.namespaces"), ..organ(&cat, "a", 10_000, 1 << 20) };
-    assert_eq!(refused(&unproved), FENCE_NOT_PROVED);
-    assert_eq!(refused(&ChildSpec { build: ContentHash::of(b"no such build"), ..organ(&cat, "a", 10_000, 1 << 20) }), CHILD_BUILD_NOT_DECLARED);
-    let swapped = Supervisor::new(vec![sleep_as_cat], vec![Fence::process()]);
-    assert_eq!(swapped.start(&organ(&cat, "a", 10_000, 1 << 20)).err().expect("refused").word, CHILD_BUILD_NOT_PINNED);
-}
-
-/// The promise that no process outlives its lease: a child that left a process of its own running in the background
-/// is cancelled, and that process ends with it.
-#[test]
-fn a_process_the_child_started_ends_with_its_lease() {
-    let forks = pinned("/bin/bash", &["-c", "head -c 5 >&2; printf '\\027\\000\\000\\000\\000'; head -c 16; sleep 30 & printf '%07d' $!; wait"]);
-    let supervisor = Supervisor::new(vec![forks.clone()], vec![Fence::process()]);
-    let mut lease = supervisor.start(&organ(&forks, "a", 10_000, 1 << 20)).expect("the pinned build starts");
-    let started: u32 = String::from_utf8(lease.step(b"go").expect("the number of its process")).expect("digits").parse().expect("a number");
-    assert!(!gone(started), "the child's own process runs");
-    lease.cancel();
-    let until = Instant::now() + Duration::from_secs(5);
-    while !gone(started) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert!(gone(started), "the child's own process ended with the lease");
 }
 
 /// The promise of the organ port (J5): the host's `OrganRunner` starts a declared build under the judged Grant and

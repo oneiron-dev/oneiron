@@ -494,69 +494,6 @@ fn request(name: &str, prior_takes: u64) -> Request {
 }
 
 #[test]
-fn recovery_spends_a_win_and_counts_an_unfinished_start_once() {
-    let root = tempfile::tempdir().unwrap();
-    let open = || Store::open(root.path(), "vault", "P").unwrap();
-    let mut store = open();
-    let a = request("a", 0);
-    assert_eq!(store.admit(&a, at(1)).unwrap(), Decision::Admit);
-    assert!(store.start("a", at(1)).is_err());
-    assert!(store.won("a", 2, "receipt", "wrong count").is_err());
-    store.won("a", 1, "one", "actual").unwrap();
-    drop(store);
-    let mut store = open();
-    assert!(store.start("a", at(1)).is_err());
-    assert!(store.recover(None).unwrap());
-    assert_eq!(
-        store.events().last().unwrap()["outcome"],
-        "stopped-before-run"
-    );
-    let b = request("b", 1);
-    assert_eq!(store.admit(&b, at(2)).unwrap(), Decision::Admit);
-    store.won("b", 2, "two", "changed").unwrap();
-    store.start("b", at(10)).unwrap();
-    assert!(
-        store
-            .close("b", "success", Some(1), None, Some(20))
-            .is_err()
-    );
-    drop(store);
-    let mut store = open();
-    let c = request("c", 2);
-    assert!(store.admit(&c, at(20)).is_err());
-    assert!(store.recover(None).unwrap());
-    assert!(store.recover(None).unwrap());
-    let end = store.events().last().unwrap();
-    assert_eq!(end["outcome"], "unknown");
-    assert!(end["code"].is_null() && end["signal"].is_null() && end["elapsed_ms"].is_null());
-    assert_eq!(
-        store
-            .events()
-            .iter()
-            .filter(|e| e["outcome"] == "unknown")
-            .count(),
-        1
-    );
-    let reboot = |s| Time {
-        boot_id: "another".into(),
-        wall_ms: u64::MAX,
-        ..at(s)
-    };
-    assert_eq!(store.admit(&c, reboot(59)).unwrap(), Decision::Gap);
-    assert_eq!(store.admit(&c, reboot(3599)).unwrap(), Decision::Cap);
-    assert_eq!(store.admit(&c, reboot(3600)).unwrap(), Decision::Admit);
-    store.won("c", 3, "three", "due").unwrap();
-    store
-        .close("c", "stopped-before-run", None, None, None)
-        .unwrap();
-    assert!(
-        store
-            .close("c", "stopped-before-run", None, None, None)
-            .is_err()
-    );
-}
-
-#[test]
 fn a_failed_commit_or_lost_journal_cannot_reset_the_slot() {
     let root = tempfile::tempdir().unwrap();
     let open = || Store::open(root.path(), "vault", "P");

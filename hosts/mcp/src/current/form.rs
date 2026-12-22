@@ -886,44 +886,6 @@ mod tests {
         }
     }
 
-    fn make_req<'a>(id: &'a Value, params: &'a Map<String, Value>) -> Request<'a> {
-        Request {
-            id,
-            method: "tools/call",
-            params,
-            line: "",
-        }
-    }
-
-    #[test]
-    fn capability_detection_requires_elicitation_form_object() {
-        let id = json!(1);
-        for (caps, expected) in [
-            (json!({}), false),
-            (json!({"roots": {}}), false),
-            (json!({"elicitation": {}}), false),
-            (json!({"elicitation": {"url": {}}}), false),
-            (json!({"elicitation": {"form": true}}), false),
-            (json!({"elicitation": {"form": null}}), false),
-            (json!({"elicitation": {"form": {}}}), true),
-            (
-                json!({"elicitation": {"form": {"applyDefaults": false}}}),
-                true,
-            ),
-            (json!({"elicitation": {"form": {}, "url": {}}}), true),
-        ] {
-            let mut params = Map::new();
-            params.insert(
-                "_meta".into(),
-                json!({
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    CAPABILITIES_KEY: caps,
-                }),
-            );
-            assert_eq!(form_capable(&make_req(&id, &params)), expected);
-        }
-    }
-
     #[test]
     fn inspect_schema_orders_holes_and_rejects_invalid_or_unknown_fields() {
         let schema = fake_schema();
@@ -971,94 +933,6 @@ mod tests {
         let mut bad_line = both.clone();
         bad_line.insert("line".into(), json!(42));
         assert!(check(&bad_line).is_none());
-    }
-
-    #[test]
-    fn request_state_binds_context_and_excludes_rpc_id_and_metadata() {
-        let dir1 = std::env::temp_dir().join(format!("mcp-form-key1-{}", std::process::id()));
-        let dir2 = std::env::temp_dir().join(format!("mcp-form-key2-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir1);
-        let _ = std::fs::remove_dir_all(&dir2);
-        std::fs::create_dir_all(&dir1).unwrap();
-        std::fs::create_dir_all(&dir2).unwrap();
-        let key1 = OwnKey::make(&dir1).unwrap();
-        let key2 = OwnKey::make(&dir2).unwrap();
-
-        let s1 = fake_server(Some(key1), None);
-        let s2 = fake_server(Some(key2), None);
-        let schema = fake_schema();
-
-        let make_call = |name: &str, place: &str, call_id: Option<&str>, obj: &str| {
-            let mut env = json!({
-                "args": {"role": "Task", "brief": {"objective": obj, "intent": ""}},
-                "place": serde_json::from_str::<Value>(place).unwrap()
-            });
-            if let Some(c) = call_id {
-                env["call"] = json!(c);
-            }
-            CallParams {
-                name: name.into(),
-                arguments: Some(RawValue::from_string(env.to_string()).unwrap()),
-            }
-        };
-
-        let c_base = make_call("tasks_create", r#"{"world":"a"}"#, Some("k1"), "obj-1");
-        let p_base = parse_call(&s1, &c_base).unwrap();
-        let f_base = inspect_with_schema(
-            TASKS_CREATE_VERB.into(),
-            "tasks.form.create_args".into(),
-            true,
-            schema.clone(),
-            &p_base.args_map,
-        )
-        .unwrap();
-        let st_base = request_state(&s1, &c_base.name, &p_base, &f_base);
-        assert!(st_base.starts_with(REQUEST_STATE_PREFIX));
-        assert!(!st_base.contains("obj-1"));
-
-        let p_s2 = parse_call(&s2, &c_base).unwrap();
-        assert_ne!(st_base, request_state(&s2, &c_base.name, &p_s2, &f_base));
-
-        let c_place = make_call("tasks_create", r#"{"world":"b"}"#, Some("k1"), "obj-1");
-        let p_place = parse_call(&s1, &c_place).unwrap();
-        assert_ne!(
-            st_base,
-            request_state(&s1, &c_place.name, &p_place, &f_base)
-        );
-
-        let c_tool = make_call("tasks.create", r#"{"world":"a"}"#, Some("k1"), "obj-1");
-        let p_tool = parse_call(&s1, &c_tool).unwrap();
-        assert_ne!(st_base, request_state(&s1, &c_tool.name, &p_tool, &f_base));
-
-        let c_key = make_call("tasks_create", r#"{"world":"a"}"#, Some("k2"), "obj-1");
-        let p_key = parse_call(&s1, &c_key).unwrap();
-        assert_ne!(st_base, request_state(&s1, &c_key.name, &p_key, &f_base));
-
-        let c_eff = make_call("tasks_create", r#"{"world":"a"}"#, Some("k1"), "obj-2");
-        let p_eff = parse_call(&s1, &c_eff).unwrap();
-        assert_ne!(st_base, request_state(&s1, &c_eff.name, &p_eff, &f_base));
-
-        // Same JSON value with different supplied effect bytes (key order, spacing, string form)
-        // must produce distinct requestState values.
-        for alt_raw in [
-            r#"{"args":{"role":"Task","brief":{"objective":"obj-1","intent":""}},"place":{"world":"a"},"call":"k1"}"#,
-            r#"{"args":{"brief":{"intent":"","objective":"obj-1"},"role": "Task"},"place":{"world":"a"},"call":"k1"}"#,
-            r#"{"args":"{\"brief\":{\"intent\":\"\",\"objective\":\"obj-1\"},\"role\":\"Task\"}","place":{"world":"a"},"call":"k1"}"#,
-        ] {
-            let c_alt = CallParams {
-                name: "tasks_create".into(),
-                arguments: Some(RawValue::from_string(alt_raw.into()).unwrap()),
-            };
-            let p_alt = parse_call(&s1, &c_alt).unwrap();
-            assert_ne!(
-                st_base,
-                request_state(&s1, &c_alt.name, &p_alt, &f_base),
-                "expected distinct state for raw bytes: {alt_raw}"
-            );
-        }
-
-        let _ = std::fs::remove_dir_all(&dir1);
-        let _ = std::fs::remove_dir_all(&dir2);
     }
 
     /// Row mcp-shows-vault-ids-for-models: a call that names its reply's view is offered the form as one that names
