@@ -57,6 +57,36 @@ impl GrantPart {
         for ends in out.take_backs.values_mut() {
             ends.retain(|(act, _)| known.contains(act));
         }
+        out.role_powers = out
+            .role_powers
+            .into_iter()
+            .filter_map(|(cell, hist)| hist.as_known(known).map(|h| (cell, h)))
+            .collect();
+        out.legacy_take_backs.retain(|_, rec| {
+            rec.ends.retain(|act, _| known.contains(act));
+            rec.ended_by = rec.ends.first_key_value().map(|(a, _)| *a);
+            rec.cause = rec.ends.first_key_value().map(|(_, c)| *c);
+            !rec.ends.is_empty()
+        });
+        for (id, entry) in &mut out.legacy_openings {
+            if entry.grant.state == GrantState::Ended && !entry.ends.is_empty() {
+                entry.ends.retain(|act, _| known.contains(act));
+                match entry.ends.first_key_value().map(|(a, c)| (*a, *c)) {
+                    Some((first, how)) => (entry.ended_by, entry.cause) = (Some(first), Some(how)),
+                    None => {
+                        entry.grant.state = GrantState::Standing;
+                        entry.ended_by = None;
+                        entry.cause = None;
+                    }
+                }
+            } else if entry.grant.state == GrantState::Ended && unseen(&entry.ended_by) {
+                entry.grant.state = GrantState::Standing;
+                entry.ended_by = None;
+                entry.cause = None;
+            }
+            let _ = id;
+        }
+        out.translated_grants.retain(|id, _| out.grants.contains_key(id));
         out
     }
 }

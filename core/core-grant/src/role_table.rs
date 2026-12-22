@@ -6,6 +6,7 @@
 use crate::words;
 use core_base::register::{Name, Refusal};
 use core_decls::setting::Value;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use core_decls::grant::{powers, roles};
@@ -29,7 +30,7 @@ pub fn powers() -> Vec<Name> {
 
 /// The role table, read from the Setting's value. Made once per value; [`crate::judge_with`] takes it
 /// so a Gate that keeps one per value in force does not read the `Value` again on every act.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoleTable {
     roles: BTreeMap<Name, BTreeSet<Name>>,
 }
@@ -71,6 +72,28 @@ impl RoleTable {
 
     pub fn roles(&self) -> impl Iterator<Item = &Name> {
         self.roles.keys()
+    }
+
+    /// Imports existing `grant.role_scope` contents into Grant's effective role table:
+    /// retains custom rows and removals while stripping any privileged `x.power.y` act powers
+    /// so a live Setting cannot vote on act powers.
+    pub fn import_from_setting(value: &Value) -> Result<RoleTable, Refusal> {
+        let mut table = RoleTable::read(value)?;
+        table.strip_act_powers();
+        Ok(table)
+    }
+
+    /// Removes any privileged `x.power.y` act powers from all non-Owner rows.
+    pub fn strip_act_powers(&mut self) {
+        for (role, powers) in &mut self.roles {
+            if *role != roles::OWNER {
+                powers.retain(|p| crate::act_power::verb_of_act_power(p).is_none());
+            }
+        }
+    }
+
+    pub fn contains_role(&self, role: &Name) -> bool {
+        self.roles.contains_key(role)
     }
 
     /// This table with the role presets of the packs in force joined (`core_pack_api::RolePreset`): each preset's

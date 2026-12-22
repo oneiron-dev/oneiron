@@ -71,7 +71,7 @@ pub fn owner_access(
     if let Some((grant, giver)) = named_grant(input, person, &last_use_of) {
         return OwnerAccess::Named { grant, giver };
     }
-    if input.setting_open {
+    if input.setting_open && !input.grants.is_legacy_opening_closed_for_verb(input.verb) {
         return OwnerAccess::SettingOpen;
     }
     OwnerAccess::Closed
@@ -138,7 +138,11 @@ pub fn owner_access_at(input: &OwnerAccessAtIn<'_>) -> OwnerAccess {
     if let Some((grant, giver)) = named_grant_at(input, person, at_parents) {
         return OwnerAccess::Named { grant, giver };
     }
-    if input.setting_open {
+    if input.setting_open
+        && !input
+            .grants
+            .is_any_legacy_opening_ended_for_verb_act(input.verb, input.act)
+    {
         return OwnerAccess::SettingOpen;
     }
     OwnerAccess::Closed
@@ -170,8 +174,16 @@ fn grant_opens_live(
     input: &OwnerAccessIn<'_>,
     last_use_of: &impl Fn(&GrantId) -> Option<Moment>,
 ) -> bool {
-    if !grant_matches_power_and_reach(g, person, power, input.at, input.chain, input.authority_now)
-    {
+    let branch_power = crate::act_power::act_power_name(input.verb.as_str());
+    if !grant_matches_power_and_reach(
+        g,
+        person,
+        power,
+        branch_power.as_ref(),
+        input.at,
+        input.chain,
+        input.authority_now,
+    ) {
         return false;
     }
     crate::access::paused(
@@ -188,6 +200,7 @@ fn grant_matches_power_and_reach(
     g: &Grant,
     person: PersonId,
     power: &Name,
+    branch_power: Option<&Name>,
     at: &Reach,
     chain: &ParentChain,
     now: Moment,
@@ -204,14 +217,15 @@ fn grant_matches_power_and_reach(
     if !g.reach.reaches(at, chain) {
         return false;
     }
-    !g.narrowings
-        .iter()
-        .any(|n| n.removes.contains(power) && n.at.reaches(at, chain))
+    !g.narrowings.iter().any(|n| {
+        (n.removes.contains(power) || branch_power.is_some_and(|bp| n.removes.contains(bp)))
+            && n.at.reaches(at, chain)
+    })
 }
 
 /// Strict provenance: distinct `Giver::Person` who is currently a live Owner AND whose standing
 /// Owner Grant is `g.parent` (`grant.parent == Some(own_standing)`).
-fn strict_owner_giver(
+pub(crate) fn strict_owner_giver(
     g: &Grant,
     holder: PersonId,
     grants: &GrantPart,
@@ -238,6 +252,7 @@ fn named_grant_at(
 ) -> Option<(GrantId, PersonId)> {
     let key = owner_open_key(input.verb.as_str())?;
     let power = setting_key_power(&key)?;
+    let branch_power = crate::act_power::act_power_name(input.verb.as_str());
     let holder = Holder::person(person);
     candidates(input.grants, &holder, at_parents)
         .into_iter()
@@ -247,6 +262,7 @@ fn named_grant_at(
                 g,
                 person,
                 &power,
+                branch_power.as_ref(),
                 input.at,
                 input.chain,
                 input.act_moment,
@@ -259,7 +275,7 @@ fn named_grant_at(
         .min_by_key(|(id, _)| *id)
 }
 
-fn strict_owner_giver_at(
+pub(crate) fn strict_owner_giver_at(
     g: &Grant,
     holder: PersonId,
     grants: &GrantPart,

@@ -50,6 +50,8 @@ pub mod act_kinds {
     /// "approve once" landing on the pass of the ask that was answered: the pass's id is the ask's
     /// ([`crate::pass::pass_of_ask`]), so one ask carries at most one pass (second pass, item 7).
     pub const PASS_MAKE_FOR_ASK: Name = Name::new("grant.act.pass_make_for_ask");
+    /// One signed Grant role-power operation over `(role, exact act power, reach, member, observed_basis)`.
+    pub const ROLE_POWER_CHANGE: Name = Name::new("grant.act.role_power_change");
 }
 
 /// Every kind of signed act whose rule Grant keeps.
@@ -75,6 +77,7 @@ pub const ACT_KINDS: &[Name] = &[
     act_kinds::PACT_NARROW,
     act_kinds::PACT_RESIGN,
     act_kinds::PACT_END_V2,
+    act_kinds::ROLE_POWER_CHANGE,
 ];
 
 // --- Payloads -----------------------------------------------------------------------------------
@@ -352,6 +355,24 @@ pub struct GrantPart {
     /// Each take-back's act and the Grant it ended, by holder (GR-3).
     pub(crate) take_backs: BTreeMap<Holder, Vec<(ActId, GrantId)>>,
     pub(crate) first_done: bool,
+    /// Imported base role table from `grant.role_scope` (retaining custom rows/removals, stripped
+    /// of any privileged `x.power.y` act powers so a live Setting never votes on act powers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) imported_role_table: Option<RoleTable>,
+    /// Grant-owned per-cell role power edits (`RolePowerChange` at Vault or Project reach).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) role_powers: BTreeMap<crate::act_power::RolePowerCell, crate::act_power::RolePowerHistory>,
+    /// Translated revocable vault Grant sources derived from settled `true` historical risky
+    /// `<first>.owner_open.<rest>` slots.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) legacy_openings: BTreeMap<GrantId, crate::act_power::LegacyOpeningEntry>,
+    /// Permanent record of consumed/taken-back legacy opening source ids so they never revive.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) legacy_take_backs: BTreeMap<GrantId, crate::act_power::LegacyEndRecord>,
+    /// Translated act powers (`x.power.y`) on standing Grants with live Owner-parented
+    /// `setting.key.<K>` powers (keyed by that same Grant's id).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) translated_grants: BTreeMap<GrantId, BTreeMap<Name, crate::act_power::TranslatedGrantPower>>,
 }
 
 impl GrantPart {
@@ -391,8 +412,22 @@ impl GrantPart {
     }
     /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
     pub fn end_of(&self, id: &GrantId) -> Option<Ended> {
-        let e = self.grants.get(id)?;
-        (e.state == GrantState::Ended).then(|| Ended { by: e.ended_by, cause: e.cause.unwrap_or(EndCause::TakenBack) })
+        if let Some(e) = self.grants.get(id) {
+            return (e.state == GrantState::Ended).then(|| Ended {
+                by: e.ended_by,
+                cause: e.cause.unwrap_or(EndCause::TakenBack),
+            });
+        }
+        if let Some(e) = self.legacy_openings.get(id) {
+            return (e.grant.state == GrantState::Ended).then(|| Ended {
+                by: e.ended_by,
+                cause: e.cause.unwrap_or(EndCause::TakenBack),
+            });
+        }
+        self.legacy_take_backs.get(id).map(|r| Ended {
+            by: r.ended_by,
+            cause: r.cause.unwrap_or(EndCause::TakenBack),
+        })
     }
     /// Every Grant with its standing, in id order.
     pub fn all(&self) -> impl Iterator<Item = (&Grant, GrantState)> {
@@ -869,6 +904,8 @@ pub fn place_of_act(kind: &Name, payload: &[u8]) -> Option<Reach> {
         decode::<PassMake>(payload).ok().map(|p| p.reach)
     } else if *kind == act_kinds::PASS_MAKE_FOR_ASK {
         decode::<PassMakeForAsk>(payload).ok().map(|p| p.make.reach)
+    } else if *kind == act_kinds::ROLE_POWER_CHANGE {
+        decode::<crate::act_power::RolePowerChange>(payload).ok().map(|p| p.reach)
     } else {
         None
     }
@@ -990,6 +1027,8 @@ fn apply_opened(
         crate::pact::narrow(part, decode(bytes)?, d, people)
     } else if *kind == k::PACT_END_V2 {
         crate::pact::end(part, decode(bytes)?, d, people, pact_opening)
+    } else if *kind == k::ROLE_POWER_CHANGE {
+        role_power_change(part, decode(bytes)?, d, people, table, chain)
     } else {
         Err(refuse(words::NOT_A_KIND_OF_GRANT, format!("{kind} is not one of Grant's kinds of signed act")))
     }
@@ -1177,10 +1216,16 @@ fn give(
             BTreeSet::new()
         }
         Some(r) => {
-            let t = table.map_err(Clone::clone)?;
-            t.powers_of(r)
-                .cloned()
-                .ok_or_else(|| refuse(words::UNKNOWN_ROLE, format!("the role table has no row {r}")))?
+            let effective = match &auth.imported_role_table {
+                Some(t) => Ok(t),
+                None => table,
+            };
+            let t = effective.map_err(Clone::clone)?;
+            let mut ps = t.powers_of(r).cloned().ok_or_else(|| {
+                refuse(words::UNKNOWN_ROLE, format!("the role table has no row {r}"))
+            })?;
+            ps.extend(auth.active_role_powers_for(r, &p.reach, chain, effective));
+            ps
         }
     };
 
@@ -1455,6 +1500,124 @@ fn narrow(
     Ok(())
 }
 
+/// Folds one signed (or one-machine row) `RolePowerChange` over `(role, exact act power, reach,
+/// member, observed_basis)`. Distinct cells fold independently; the same cell retains GR-3
+/// grant/end semantics.
+fn role_power_change(
+    part: &mut GrantPart,
+    p: crate::act_power::RolePowerChange,
+    d: &Decided,
+    people: &PeoplePart,
+    table: Result<&RoleTable, &Refusal>,
+    chain: &ParentChain,
+) -> Result<(), Refusal> {
+    let by = signer(d)?;
+    let cell = p.cell()?;
+    if p.observed_basis.iter().any(|obs| !d.history.knows(obs)) {
+        return Err(refuse(
+            words::PAYLOAD_UNREADABLE,
+            "RolePowerChange names an observed basis that is not in its causal history",
+        ));
+    }
+    let auth = authority(part, d);
+    let effective = match &auth.imported_role_table {
+        Some(t) => Ok(t),
+        None => table,
+    };
+    let t = effective.map_err(Clone::clone)?;
+    if t.powers_of(&cell.role).is_none() {
+        return Err(refuse(
+            words::UNKNOWN_ROLE,
+            format!("the role table has no row {}", cell.role),
+        ));
+    }
+    let giver = Holder::person(by);
+    let parent = if let Some(owner_grant) = owner_grant_of(by, &auth, people) {
+        Some(owner_grant)
+    } else {
+        let (assign_basis, _) = holds(
+            &giver,
+            &powers::ASSIGN_ROLE,
+            &cell.reach,
+            &auth,
+            effective,
+            people,
+            chain,
+            d.at,
+            p.member,
+        )
+        .map_err(lacks(&powers::ASSIGN_ROLE))?;
+        if p.member {
+            holds(
+                &giver,
+                &cell.power,
+                &cell.reach,
+                &auth,
+                effective,
+                people,
+                chain,
+                d.at,
+                true,
+            )
+            .map_err(lacks(&cell.power))?;
+        } else {
+            holds(
+                &giver,
+                &powers::TAKE_BACK,
+                &cell.reach,
+                &auth,
+                effective,
+                people,
+                chain,
+                d.at,
+                false,
+            )
+            .map_err(|_| {
+                refuse(
+                    words::NOT_YOURS_TO_TAKE_BACK,
+                    "only an Owner or a holder of grant.role.assign and grant.take_back takes a role power off",
+                )
+            })?;
+        }
+        assign_basis.grant()
+    };
+    drop(auth);
+    let hist = part.role_powers.entry(cell).or_default();
+    match d.act_id {
+        Some(act_id) => {
+            let mut seen_cell_acts: BTreeSet<ActId> = hist
+                .entries
+                .keys()
+                .filter(|existing| d.history.knows(existing))
+                .copied()
+                .collect();
+            seen_cell_acts.extend(p.observed_basis.iter().copied());
+            hist.apply_rooted(
+                act_id,
+                crate::act_power::RolePowerRecord {
+                    act: Some(act_id),
+                    member: p.member,
+                    giver: Giver::Person(by),
+                    parent,
+                    observed_basis: p.observed_basis,
+                    seen_cell_acts,
+                },
+            );
+        }
+        None => {
+            hist.apply_linear(crate::act_power::RolePowerRecord {
+                act: None,
+                member: p.member,
+                giver: Giver::Person(by),
+                parent,
+                observed_basis: Vec::new(),
+                seen_cell_acts: BTreeSet::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn take_back(
     part: &mut GrantPart,
     p: TakeBack,
@@ -1479,6 +1642,55 @@ fn take_back(
     // giver, its reach); a Grant whose give the take-back had not seen is no Grant to it, whether
     // the give is folded already or not.
     let auth = authority(part, d);
+    if let Some(legacy_known) = auth.legacy_openings.get(&p.grant).cloned() {
+        let joins = |e: &crate::act_power::LegacyOpeningEntry| {
+            d.act_id.is_some()
+                && e.grant.state == GrantState::Ended
+                && !e.ends.is_empty()
+                && e.ends.keys().all(|a| !d.history.knows(a))
+        };
+        if part
+            .legacy_openings
+            .get(&p.grant)
+            .is_some_and(|e| e.grant.state == GrantState::Ended && !joins(e))
+        {
+            return Ok(());
+        }
+        let by = signer(d)?;
+        let by_owner = owner_grant_of(by, &auth, people).is_some();
+        let may = by_owner
+            || legacy_known.grant.giver == Giver::Person(by)
+            || holds(
+                &Holder::person(by),
+                &powers::TAKE_BACK,
+                &Reach::Vault,
+                &auth,
+                table,
+                people,
+                chain,
+                d.at,
+                false,
+            )
+            .is_ok();
+        if !may {
+            return Err(refuse(
+                words::NOT_YOURS_TO_TAKE_BACK,
+                "only the giver, an Owner, or a holder of grant.take_back takes this Grant back",
+            ));
+        }
+        drop(auth);
+        let entry = part
+            .legacy_openings
+            .entry(p.grant)
+            .or_insert_with(|| legacy_known);
+        entry.record_end(d.act_id, EndCause::TakenBack);
+        let record = crate::act_power::LegacyEndRecord::from_entry(entry);
+        part.legacy_take_backs.insert(p.grant, record);
+        return Ok(());
+    }
+    if part.legacy_take_backs.contains_key(&p.grant) {
+        return Ok(());
+    }
     let target = auth.grants.get(&p.grant).map(|e| e.grant.clone()).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
     // GR-6: taking back twice is the same as once, and writes nothing. A second authorised end of
     // one moment (it had not seen the first) is kept beside it, in both orders (lead's word b11-3-3).

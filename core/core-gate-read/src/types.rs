@@ -220,6 +220,27 @@ impl CoreFacts<'_> {
     pub fn deny_opening(&self, family: Refusal) -> Refusal {
         self.owner_access_of.deny_opening(family)
     }
+
+    /// Active registered act-power descriptors derived from `self.tables` and `self.folded`'s
+    /// in-force catalogue (only in-force declarations participate).
+    pub fn active_act_power_descriptors(
+        &self,
+    ) -> std::vec::IntoIter<core_grant::ActPowerDescriptor> {
+        self.folded.active_act_power_descriptors(self.tables)
+    }
+
+    /// Looks up the active registered act-power descriptor for `verb`, if in force.
+    pub fn act_power_descriptor(&self, verb: &Name) -> Option<core_grant::ActPowerDescriptor> {
+        self.folded.act_power_descriptor(self.tables, verb)
+    }
+
+    /// Unified Grant act-power judgement on `self.folded` (hand-off for switch and Gate callers).
+    pub fn act_power_at(
+        &self,
+        query: &core_grant::ActPowerQuery<'_>,
+    ) -> core_grant::ActPowerJudgement {
+        self.folded.act_power_at(query)
+    }
 }
 
 /// The body of one of the core's own verbs.

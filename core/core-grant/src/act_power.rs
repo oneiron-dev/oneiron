@@ -1,0 +1,3074 @@
+//! Act powers (`x.power.y`), Grant-owned role power changes ([`RolePowerChange`]), translated
+//! legacy openings ([`LegacyOpeningGrant`], [`TranslatedGrantPower`]), and the unified Grant
+//! judgement ([`judge_act_power`]).
+//!
+//! Laws held by types:
+//! - [`ActPower`] and [`ActPowerDescriptor`] validate the `x.power.y` identity so a pre-existing
+//!   ordinary power `x.y` or free string can never become a privileged act power.
+//! - [`RolePowerCell`] restricts role-level power edits to [`Reach::Vault`] or a Project reach
+//!   (`place.project != Axis::Whole`), never an arbitrary world/facet reach.
+//! - [`RolePowerHistory`] folds concurrent edits to distinct cells independently and retains GR-3
+//!   grant/end semantics on the same cell (an unseen off/take dominates a concurrent on/give in
+//!   every arrival order).
+
+use crate::ends::{ActAt, Ends, stands_for};
+use crate::fold::{GrantPart, merge_min, saw};
+use crate::judge::owner_access::{strict_owner_giver, strict_owner_giver_at};
+use crate::judge::{
+    Allowed, AtParents, Basis, Under, candidates, grant_gives, owner_grant_at, setting_key_power,
+    version_of,
+};
+use crate::role_table::{RoleTable, roles};
+use crate::types::{
+    AgentReach, Giver, Grant, GrantId, GrantState, Holder, HolderKind, HolderPerson, Reach,
+    ReachRule,
+};
+use crate::words;
+use core_base::fingerprint::{Fingerprinter, Id};
+use core_base::register::{Name, Refusal};
+use core_decls::grant::owner_open_key;
+use core_decls::setting::{Loss, Value};
+use core_people::{PeoplePart, PersonKind};
+use core_rows::scope::{Axis, Moment, Place};
+use core_scope::ParentChain;
+use core_vault::{ActId, VaultId};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+const LEGACY_OPENING_DOMAIN: &[u8] = b"legacy_opening.v1";
+
+// ---------------------------------------------------------------------------------------------
+// Validated power identity (`x.y` <-> `x.power.y`)
+// ---------------------------------------------------------------------------------------------
+
+/// Derives the privileged act power name `x.power.y` for verb `x.y` (inserting `.power.` after the
+/// first dot, mirroring [`owner_open_key`]). Rejects names without a dot, invalid names, or names
+/// already under `.power.` or `.owner_open.`.
+pub fn act_power_name(verb: &str) -> Option<Name> {
+    let parsed_verb = Name::parse(verb).ok()?;
+    let (first, rest) = verb.split_once('.')?;
+    if first.is_empty()
+        || rest.is_empty()
+        || rest == "power"
+        || rest.starts_with("power.")
+        || rest == "owner_open"
+        || rest.starts_with("owner_open.")
+    {
+        return None;
+    }
+    let power = Name::parse(&format!("{first}.power.{rest}")).ok()?;
+    (power != parsed_verb).then_some(power)
+}
+
+/// Inverse of [`act_power_name`]: returns the verb `x.y` for a valid `x.power.y` act power.
+/// Returns `None` for ordinary powers like `x.y` or malformed strings.
+pub fn verb_of_act_power(power: &Name) -> Option<Name> {
+    let (first, tail) = power.as_str().split_once('.')?;
+    let rest = tail.strip_prefix("power.")?;
+    let verb = Name::parse(&format!("{first}.{rest}")).ok()?;
+    (act_power_name(verb.as_str()).as_ref() == Some(power)).then_some(verb)
+}
+
+/// Inverse of [`owner_open_key`]: returns the verb `x.y` for a valid `x.owner_open.y` Setting key.
+pub fn verb_of_owner_open_key(key: &Name) -> Option<Name> {
+    let (first, tail) = key.as_str().split_once('.')?;
+    let rest = tail.strip_prefix("owner_open.")?;
+    let verb = Name::parse(&format!("{first}.{rest}")).ok()?;
+    (owner_open_key(verb.as_str()).as_ref() == Some(key)).then_some(verb)
+}
+
+/// Maps a historical `x.owner_open.y` key to its validated `x.power.y` act power.
+pub fn act_power_of_owner_open_key(key: &Name) -> Option<Name> {
+    verb_of_owner_open_key(key).and_then(|v| act_power_name(v.as_str()))
+}
+
+/// Maps a validated `x.power.y` act power to its historical `x.owner_open.y` key.
+pub fn owner_open_key_of_act_power(power: &Name) -> Option<Name> {
+    verb_of_act_power(power).and_then(|v| owner_open_key(v.as_str()))
+}
+
+/// A validated exact act power (`x.power.y`). Cannot hold an ordinary power `x.y` or free string.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct ActPower(Name);
+
+impl ActPower {
+    /// Parses a validated `x.power.y` power name.
+    pub fn parse(power: Name) -> Option<Self> {
+        verb_of_act_power(&power)?;
+        Some(Self(power))
+    }
+
+    /// Constructs the validated `x.power.y` power for verb `x.y`.
+    pub fn for_verb(verb: &Name) -> Option<Self> {
+        act_power_name(verb.as_str()).map(Self)
+    }
+
+    pub fn as_name(&self) -> &Name {
+        &self.0
+    }
+
+    pub fn into_name(self) -> Name {
+        self.0
+    }
+
+    pub fn verb(&self) -> Name {
+        verb_of_act_power(&self.0).expect("ActPower invariant guarantees a valid verb")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Registered act power descriptor
+// ---------------------------------------------------------------------------------------------
+
+/// Registered descriptor for a verb's privileged act power (`x.power.y`).
+///
+/// Always validated at construction so `branch_power == x.power.y`, `ordinary_power != branch_power`,
+/// and any `legacy_key` matches `owner_open_key(verb)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActPowerDescriptor {
+    owner: Name,
+    pin_hash: Option<[u8; 32]>,
+    verb: Name,
+    ordinary_power: Name,
+    branch_power: Name,
+    legacy_key: Option<Name>,
+    role_defaults: BTreeSet<Name>,
+    risky: bool,
+    loss: Option<Loss>,
+}
+
+impl ActPowerDescriptor {
+    /// Constructs a validated descriptor for `verb`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        owner: Name,
+        pin_hash: Option<[u8; 32]>,
+        verb: Name,
+        ordinary_power: Name,
+        branch_power: Name,
+        legacy_key: Option<Name>,
+        role_defaults: BTreeSet<Name>,
+        risky: bool,
+        loss: Option<Loss>,
+    ) -> Result<Self, Refusal> {
+        if act_power_name(verb.as_str()).as_ref() != Some(&branch_power) {
+            return Err(Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                format!("act power {branch_power} does not match verb {verb}"),
+            ));
+        }
+        if ordinary_power == branch_power {
+            return Err(Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                format!(
+                    "ordinary power {ordinary_power} cannot equal privileged act power {branch_power}"
+                ),
+            ));
+        }
+        if let Some(ref key) = legacy_key
+            && owner_open_key(verb.as_str()).as_ref() != Some(key)
+        {
+            return Err(Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                format!("legacy key {key} does not match verb {verb}"),
+            ));
+        }
+        if role_defaults.contains(&roles::OWNER) {
+            return Err(Refusal::new(
+                words::OWNER_BY_STRUCTURE,
+                "Owner holds every power by structure and is never listed as a role default",
+            ));
+        }
+        Ok(Self {
+            owner,
+            pin_hash,
+            verb,
+            ordinary_power,
+            branch_power,
+            legacy_key,
+            role_defaults,
+            risky,
+            loss,
+        })
+    }
+
+    /// Constructs a legacy-registered descriptor (empty `role_defaults`, `risky = true`).
+    pub fn from_legacy_registration(
+        owner: Name,
+        pin_hash: Option<[u8; 32]>,
+        verb: Name,
+        ordinary_power: Name,
+        legacy_key: Name,
+        loss: Option<Loss>,
+    ) -> Result<Self, Refusal> {
+        let branch_power = act_power_name(verb.as_str()).ok_or_else(|| {
+            Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                format!("verb {verb} does not yield a valid act power name"),
+            )
+        })?;
+        Self::new(
+            owner,
+            pin_hash,
+            verb,
+            ordinary_power,
+            branch_power,
+            Some(legacy_key),
+            BTreeSet::new(),
+            true,
+            loss,
+        )
+    }
+
+    /// Returns a copy with additional shipped role defaults (for declaration-row consumers and tests).
+    pub fn with_role_defaults(mut self, role_defaults: BTreeSet<Name>) -> Result<Self, Refusal> {
+        if role_defaults.contains(&roles::OWNER) {
+            return Err(Refusal::new(
+                words::OWNER_BY_STRUCTURE,
+                "Owner holds every power by structure and is never listed as a role default",
+            ));
+        }
+        self.role_defaults = role_defaults;
+        Ok(self)
+    }
+
+    pub fn owner(&self) -> &Name {
+        &self.owner
+    }
+    pub fn pin_hash(&self) -> Option<[u8; 32]> {
+        self.pin_hash
+    }
+    pub fn verb(&self) -> &Name {
+        &self.verb
+    }
+    pub fn ordinary_power(&self) -> &Name {
+        &self.ordinary_power
+    }
+    pub fn branch_power(&self) -> &Name {
+        &self.branch_power
+    }
+    pub fn legacy_key(&self) -> Option<&Name> {
+        self.legacy_key.as_ref()
+    }
+    pub fn role_defaults(&self) -> &BTreeSet<Name> {
+        &self.role_defaults
+    }
+    pub fn is_risky(&self) -> bool {
+        self.risky
+    }
+    pub fn loss(&self) -> Option<Loss> {
+        self.loss
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grant-owned role power table & RolePowerChange
+// ---------------------------------------------------------------------------------------------
+
+/// True when `reach` is a valid reach for a role-power cell: either [`Reach::Vault`] or a Project
+/// (`Reach::At(place)` with `place.project != Axis::Whole`).
+pub fn is_valid_role_power_reach(reach: &Reach) -> bool {
+    match reach {
+        Reach::Vault => true,
+        Reach::At(place) => place.project != Axis::Whole,
+    }
+}
+
+/// One cell of Grant's effective role-power table: `(role, exact act power, Vault or Project)`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RolePowerCell {
+    pub role: Name,
+    pub power: Name,
+    pub reach: Reach,
+}
+
+impl RolePowerCell {
+    pub fn new(role: Name, power: Name, reach: Reach) -> Result<Self, Refusal> {
+        if role == roles::OWNER {
+            return Err(Refusal::new(
+                words::OWNER_BY_STRUCTURE,
+                "an Owner holds every power by structure and is not edited by role power changes",
+            ));
+        }
+        if verb_of_act_power(&power).is_none() {
+            return Err(Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                format!("{power} is not a validated act power (expected x.power.y)"),
+            ));
+        }
+        if !is_valid_role_power_reach(&reach) {
+            return Err(Refusal::new(
+                words::PAYLOAD_UNREADABLE,
+                "a role power change applies only at Reach::Vault or a Project reach",
+            ));
+        }
+        Ok(Self { role, power, reach })
+    }
+}
+
+/// One signed Grant operation over `(role, exact act power, reach, desired membership, observed
+/// basis)` (`act_kinds::ROLE_POWER_CHANGE`), with a row-only equivalent on one machine.
+///
+/// - `member = true`: grants `power` to `role` at `reach` (including future members). A Project
+///   `reach` grants to the role at that Project alone, without changing Vault membership.
+/// - `member = false`: takes `power` off `role` at `reach` (explicit off even after shipped preset
+///   expansion, including future members).
+/// - Concurrent edits to distinct `(role, power, reach)` cells fold independently.
+/// - On the same cell, GR-3 grant/end semantics hold: an off (`member = false`) dominates any
+///   concurrent on (`member = true`) that did not know of it, in every fold order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolePowerChange {
+    pub role: Name,
+    pub power: Name,
+    pub reach: Reach,
+    pub member: bool,
+    pub observed_basis: Vec<ActId>,
+}
+
+impl RolePowerChange {
+    pub fn new(
+        role: Name,
+        power: Name,
+        reach: Reach,
+        member: bool,
+        mut observed_basis: Vec<ActId>,
+    ) -> Result<Self, Refusal> {
+        let cell = RolePowerCell::new(role, power, reach)?;
+        observed_basis.sort();
+        observed_basis.dedup();
+        Ok(Self {
+            role: cell.role,
+            power: cell.power,
+            reach: cell.reach,
+            member,
+            observed_basis,
+        })
+    }
+
+    pub fn give(
+        role: Name,
+        power: Name,
+        reach: Reach,
+        observed_basis: Vec<ActId>,
+    ) -> Result<Self, Refusal> {
+        Self::new(role, power, reach, true, observed_basis)
+    }
+
+    pub fn take(
+        role: Name,
+        power: Name,
+        reach: Reach,
+        observed_basis: Vec<ActId>,
+    ) -> Result<Self, Refusal> {
+        Self::new(role, power, reach, false, observed_basis)
+    }
+
+    pub fn cell(&self) -> Result<RolePowerCell, Refusal> {
+        RolePowerCell::new(self.role.clone(), self.power.clone(), self.reach)
+    }
+}
+
+/// One accepted entry in a cell's causal history.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RolePowerRecord {
+    pub(crate) act: Option<ActId>,
+    pub(crate) member: bool,
+    pub(crate) giver: Giver,
+    pub(crate) parent: Option<GrantId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) observed_basis: Vec<ActId>,
+    /// Earlier entries on this same cell that were in the act's causal history when folded.
+    /// Captures causal dominance on a single cell so live evaluation needs no external `Ancestry`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) seen_cell_acts: BTreeSet<ActId>,
+}
+
+/// Materialized row projection of one role-power cell in `grant.grant`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RolePowerRow {
+    pub cell: RolePowerCell,
+    pub member: bool,
+    pub giver: Giver,
+    pub parent: Option<GrantId>,
+    pub act: Option<ActId>,
+}
+
+/// Effective decision of a single `(role, power, reach)` cell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleCellDecision {
+    On {
+        act: Option<ActId>,
+        giver: Giver,
+        parent: Option<GrantId>,
+    },
+    ExplicitOff,
+}
+
+/// Effective state of `(role, power)` at a target `(reach, chain)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoleCellEffective {
+    On {
+        role_reach: Reach,
+        role_change_act: Option<ActId>,
+        from_default: bool,
+        giver: Giver,
+    },
+    ExplicitOff,
+}
+
+/// Per-cell causal history for Grant's effective role-power table.
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct RolePowerHistory {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) entries: BTreeMap<ActId, RolePowerRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) linear: Option<RolePowerRecord>,
+}
+
+impl RolePowerHistory {
+    pub(crate) fn apply_rooted(&mut self, act: ActId, record: RolePowerRecord) {
+        self.entries.insert(act, record);
+    }
+
+    pub(crate) fn apply_linear(&mut self, record: RolePowerRecord) {
+        self.linear = Some(record);
+    }
+
+    /// Evaluates the live state of this cell (order-independent GR-3 grant/end law):
+    /// a `member == true` entry survives iff it saw EVERY `member == false` entry on this cell.
+    pub(crate) fn evaluate_live(&self) -> Option<RoleCellDecision> {
+        if !self.entries.is_empty() {
+            let offs: Vec<ActId> = self
+                .entries
+                .iter()
+                .filter(|(_, r)| !r.member)
+                .map(|(id, _)| *id)
+                .collect();
+            let surviving = self
+                .entries
+                .iter()
+                .find(|(_, r)| r.member && offs.iter().all(|off| r.seen_cell_acts.contains(off)));
+            return match surviving {
+                Some((id, r)) => Some(RoleCellDecision::On {
+                    act: Some(*id),
+                    giver: r.giver,
+                    parent: r.parent,
+                }),
+                None => Some(RoleCellDecision::ExplicitOff),
+            };
+        }
+        self.linear.as_ref().map(|r| {
+            if r.member {
+                RoleCellDecision::On {
+                    act: r.act,
+                    giver: r.giver,
+                    parent: r.parent,
+                }
+            } else {
+                RoleCellDecision::ExplicitOff
+            }
+        })
+    }
+
+    /// Evaluates this cell historically at an act's parents with Card T2 proved ends.
+    pub(crate) fn evaluate_at(
+        &self,
+        cell: &RolePowerCell,
+        act: &ActAt<'_>,
+    ) -> Option<RoleCellDecision> {
+        if !self.entries.is_empty() {
+            // Every off/end that reaches `act` (did NOT see `act`), whether folded or proved.
+            let mut reaching_offs: BTreeSet<ActId> = self
+                .entries
+                .iter()
+                .filter(|(id, r)| !r.member && act.reaches_by(id))
+                .map(|(id, _)| *id)
+                .collect();
+            for end in act.ends {
+                if let Ends::RolePower { role, power, reach } = &end.ends
+                    && *role == cell.role
+                    && *power == cell.power
+                    && *reach == cell.reach
+                    && act.reaches_by(&end.act)
+                {
+                    reaching_offs.insert(end.act);
+                }
+            }
+            // Entries visible at `act`'s parents.
+            let visible_ons: Vec<(&ActId, &RolePowerRecord)> = self
+                .entries
+                .iter()
+                .filter(|(id, r)| r.member && saw(act.parents, act.ancestry, id))
+                .collect();
+            let surviving = visible_ons.into_iter().find(|(on_id, r)| {
+                reaching_offs.iter().all(|off_id| {
+                    r.seen_cell_acts.contains(off_id) || act.ancestry.is_ancestor(off_id, on_id)
+                })
+            });
+            return match surviving {
+                Some((id, r)) => Some(RoleCellDecision::On {
+                    act: Some(*id),
+                    giver: r.giver,
+                    parent: r.parent,
+                }),
+                None if !reaching_offs.is_empty() => Some(RoleCellDecision::ExplicitOff),
+                None => None,
+            };
+        }
+        // Check if a proved end not yet folded reaches `act`.
+        let proved_off = act.ends.iter().any(|end| {
+            matches!(
+                &end.ends,
+                Ends::RolePower { role, power, reach }
+                    if *role == cell.role && *power == cell.power && *reach == cell.reach
+            ) && act.reaches_by(&end.act)
+        });
+        if proved_off {
+            return Some(RoleCellDecision::ExplicitOff);
+        }
+        self.linear.as_ref().map(|r| {
+            if r.member {
+                RoleCellDecision::On {
+                    act: r.act,
+                    giver: r.giver,
+                    parent: r.parent,
+                }
+            } else {
+                RoleCellDecision::ExplicitOff
+            }
+        })
+    }
+
+    /// Canonical sorted maximal heads of this cell (live or at `act`'s parents).
+    pub(crate) fn heads_at(&self, act: Option<&ActAt<'_>>) -> Vec<ActId> {
+        let visible: BTreeMap<ActId, &RolePowerRecord> = match act {
+            Some(a) => self
+                .entries
+                .iter()
+                .filter(|(id, _)| saw(a.parents, a.ancestry, id))
+                .map(|(id, r)| (*id, r))
+                .collect(),
+            None => self.entries.iter().map(|(id, r)| (*id, r)).collect(),
+        };
+        let mut seen_by_other = BTreeSet::new();
+        for r in visible.values() {
+            seen_by_other.extend(r.seen_cell_acts.iter().copied());
+            seen_by_other.extend(r.observed_basis.iter().copied());
+        }
+        visible
+            .keys()
+            .filter(|id| !seen_by_other.contains(id))
+            .copied()
+            .collect()
+    }
+
+    pub(crate) fn as_known(&self, known: &BTreeSet<ActId>) -> Option<Self> {
+        if !self.entries.is_empty() {
+            let entries: BTreeMap<ActId, RolePowerRecord> = self
+                .entries
+                .iter()
+                .filter(|(id, _)| known.contains(id))
+                .map(|(id, r)| (*id, r.clone()))
+                .collect();
+            return (!entries.is_empty()).then_some(Self {
+                entries,
+                linear: None,
+            });
+        }
+        self.linear.clone().map(|linear| Self {
+            entries: BTreeMap::new(),
+            linear: Some(linear),
+        })
+    }
+
+    pub(crate) fn to_row(&self, cell: &RolePowerCell) -> Option<RolePowerRow> {
+        match self.evaluate_live()? {
+            RoleCellDecision::On { act, giver, parent } => Some(RolePowerRow {
+                cell: cell.clone(),
+                member: true,
+                giver,
+                parent,
+                act,
+            }),
+            RoleCellDecision::ExplicitOff => {
+                let off_rec = self
+                    .entries
+                    .iter()
+                    .rev()
+                    .find(|(_, r)| !r.member)
+                    .map(|(id, r)| (Some(*id), r.giver, r.parent))
+                    .or_else(|| self.linear.as_ref().map(|r| (r.act, r.giver, r.parent)))?;
+                Some(RolePowerRow {
+                    cell: cell.clone(),
+                    member: false,
+                    giver: off_rec.1,
+                    parent: off_rec.2,
+                    act: off_rec.0,
+                })
+            }
+        }
+    }
+
+    pub(crate) fn from_row(row: RolePowerRow) -> (RolePowerCell, Self) {
+        let rec = RolePowerRecord {
+            act: row.act,
+            member: row.member,
+            giver: row.giver,
+            parent: row.parent,
+            observed_basis: Vec::new(),
+            seen_cell_acts: BTreeSet::new(),
+        };
+        (
+            row.cell,
+            Self {
+                entries: BTreeMap::new(),
+                linear: Some(rec),
+            },
+        )
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Translated legacy vault openings and translated setting.key.<K> Grant powers
+// ---------------------------------------------------------------------------------------------
+
+/// Derives the stable, deterministic `GrantId` for a revocable vault Grant translated from a
+/// settled `true` historical risky Setting slot (`vault + registered act + canonical source ids`).
+pub fn legacy_opening_grant_id(
+    vault: Option<VaultId>,
+    verb: &Name,
+    branch_power: &Name,
+    source_ids: &[Id],
+) -> GrantId {
+    let mut sorted = source_ids.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let mut fp = Fingerprinter::new(GrantId::PURPOSE);
+    fp.part(LEGACY_OPENING_DOMAIN);
+    fp.flag(vault.is_some());
+    if let Some(v) = vault {
+        fp.part(&v.0.to_stored());
+    }
+    fp.part(verb.as_str().as_bytes());
+    fp.part(branch_power.as_str().as_bytes());
+    fp.u64(sorted.len() as u64);
+    for sid in &sorted {
+        fp.part(&sid.to_stored());
+    }
+    GrantId(fp.finish())
+}
+
+/// One revocable vault-level Grant source deterministically derived from a standing settled `true`
+/// historical risky `<first>.owner_open.<rest>` Setting slot.
+///
+/// This is a derived Grant role for holders of `ordinary_power` (including future eligible holders),
+/// never a grant of `ordinary_power` to everyone and never expanded to a list of current people.
+/// Once closed/taken back, it stays consumed and cannot spring back on reopen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegacyOpeningGrant {
+    pub id: GrantId,
+    pub verb: Name,
+    pub ordinary_power: Name,
+    pub branch_power: Name,
+    pub legacy_key: Name,
+    pub giver: Giver,
+    pub parent: Option<GrantId>,
+    pub source_ids: Vec<Id>,
+    pub state: GrantState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LegacyOpeningEntry {
+    pub(crate) grant: LegacyOpeningGrant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_by: Option<ActId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cause: Option<crate::ends::EndCause>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) ends: BTreeMap<ActId, crate::ends::EndCause>,
+}
+
+impl LegacyOpeningEntry {
+    pub(crate) fn record_end(&mut self, by: Option<ActId>, cause: crate::ends::EndCause) {
+        self.grant.state = GrantState::Ended;
+        match by {
+            Some(act) => {
+                self.ends.insert(act, cause);
+                let (first, how) = self
+                    .ends
+                    .first_key_value()
+                    .map(|(a, c)| (*a, *c))
+                    .expect("end recorded");
+                (self.ended_by, self.cause) = (Some(first), Some(how));
+            }
+            None => {
+                self.ended_by = self.ended_by.or(by);
+                self.cause = self.cause.or(Some(cause));
+            }
+        }
+    }
+}
+
+/// Permanent record of a consumed/taken-back legacy vault opening so it cannot revive on reopen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct LegacyEndRecord {
+    pub(crate) snapshot: LegacyOpeningGrant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ended_by: Option<ActId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cause: Option<crate::ends::EndCause>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) ends: BTreeMap<ActId, crate::ends::EndCause>,
+}
+
+impl LegacyEndRecord {
+    pub(crate) fn from_entry(e: &LegacyOpeningEntry) -> Self {
+        let mut snapshot = e.grant.clone();
+        snapshot.state = GrantState::Ended;
+        Self {
+            snapshot,
+            ended_by: e.ended_by,
+            cause: e.cause,
+            ends: e.ends.clone(),
+        }
+    }
+
+    pub(crate) fn into_entry(&self) -> LegacyOpeningEntry {
+        LegacyOpeningEntry {
+            grant: self.snapshot.clone(),
+            ended_by: self.ended_by,
+            cause: self.cause,
+            ends: self.ends.clone(),
+        }
+    }
+}
+
+/// Translated act power carried on an existing Grant that holds a live Owner-parented
+/// `setting.key.<K>` opening power. Keeps the original Grant's id, holder, giver, Owner parent,
+/// base-power condition, reach, bounds, expiry, narrowings, pause/last-use, ends, and unrelated
+/// powers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TranslatedGrantPower {
+    pub verb: Name,
+    pub ordinary_power: Name,
+    pub branch_power: Name,
+    pub legacy_key: Name,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Authenticated binding for new power-backed signed effects
+// ---------------------------------------------------------------------------------------------
+
+/// Issuer basis bound by a new power-backed signed effect at its parents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ActPowerBasis {
+    Owner {
+        grant: GrantId,
+    },
+    Role {
+        role: Name,
+        membership_grant: GrantId,
+        role_reach: Reach,
+    },
+    Explicit {
+        grant: GrantId,
+    },
+    LegacyOpening {
+        grant: GrantId,
+    },
+}
+
+/// Authenticated authority binding for a new power-backed signed effect: binds exact act power,
+/// reach, issuer basis, applicable declaration pin, and observed role revision at the act's parents.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActPowerBinding {
+    pub power: Name,
+    pub reach: Reach,
+    pub basis: ActPowerBasis,
+    pub declaration_pin: [u8; 32],
+    pub role_revision: Vec<ActId>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Unified Grant act-power judgement (`Folded::act_power_at` hand-off surface)
+// ---------------------------------------------------------------------------------------------
+
+/// Proved route of a call or historical signed act.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActPowerRoute<'a> {
+    /// Direct call by `holder` acting for self (`Origin::Host`, `for_whom == holder`).
+    Direct {
+        direct_owner_eligible: bool,
+        machine_reach: AgentReach,
+        run_grants: Option<&'a BTreeSet<GrantId>>,
+    },
+    /// Non-forwarded nested call (`Origin::Nested { carried: None, .. }`) preserving every-holder
+    /// checks across `holders`.
+    NestedNonForwarded {
+        holders: &'a [Holder],
+        for_self: bool,
+        machine_reach: AgentReach,
+        run_grants: Option<&'a BTreeSet<GrantId>>,
+    },
+    /// Forwarded / carried call (`Origin::Nested { carried: Some(_), .. }`): never direct Owner,
+    /// never legacy opening.
+    Forwarded {
+        holders: &'a [Holder],
+        machine_reach: AgentReach,
+        run_grants: Option<&'a BTreeSet<GrantId>>,
+    },
+    /// Acting for another holder, or pack job / work / outcome.
+    CarriedOrForAnother {
+        holders: &'a [Holder],
+        machine_reach: AgentReach,
+        run_grants: Option<&'a BTreeSet<GrantId>>,
+    },
+    /// Historical signed-act replay at the act's parents (preserving signer exclusion).
+    Historical {
+        direct_owner_eligible: bool,
+        signer_excluded: bool,
+    },
+}
+
+/// Live clock/use context or historical signed-act context for [`ActPowerQuery`].
+pub enum ActPowerContext<'a> {
+    Live {
+        authority_now: Moment,
+        recording_now: Moment,
+        pause_after: &'a Value,
+        last_use_of: &'a dyn Fn(&GrantId) -> Option<Moment>,
+    },
+    Historical {
+        act_moment: Moment,
+        act: &'a ActAt<'a>,
+    },
+}
+
+/// Complete inputs to `Folded::act_power_at` / [`judge_act_power`].
+pub struct ActPowerQuery<'a> {
+    pub descriptor: &'a ActPowerDescriptor,
+    pub holder: Holder,
+    pub reach: &'a Reach,
+    pub chain: &'a ParentChain,
+    pub route: ActPowerRoute<'a>,
+    pub context: ActPowerContext<'a>,
+    /// Optional pack role presets in force (joined to ordinary role rows when checking ordinary power).
+    pub role_presets: Option<&'a BTreeMap<Name, BTreeSet<Name>>>,
+}
+
+/// One concrete Grant source authorizing an act power (never `SettingOpen`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActPowerSource {
+    /// Structural Owner Grant.
+    Owner { grant: GrantId },
+    /// Role power cell + holder's standing membership Grant in that role.
+    Role {
+        role: Name,
+        membership_grant: GrantId,
+        role_reach: Reach,
+        role_change_act: Option<ActId>,
+        from_default: bool,
+        giver: Giver,
+    },
+    /// Explicit Grant giving `branch_power` (directly or translated from a live Owner-parented
+    /// `setting.key.<K>` on that same Grant).
+    Explicit {
+        grant: GrantId,
+        giver: Giver,
+        reach: Reach,
+        translated_from: Option<Name>,
+        base_power_grant: Option<GrantId>,
+        proposal_only: bool,
+    },
+    /// Single revocable vault-level Grant source derived from a standing settled `true`
+    /// historical risky `<first>.owner_open.<rest>` Setting slot.
+    LegacyVaultOpening {
+        grant: GrantId,
+        giver: Giver,
+        reach: Reach,
+        legacy_key: Name,
+        source_ids: Vec<Id>,
+        ordinary_grants: Vec<GrantId>,
+    },
+}
+
+impl ActPowerSource {
+    /// Primary `GrantId` of this authorizing source.
+    pub fn grant_id(&self) -> GrantId {
+        match self {
+            ActPowerSource::Owner { grant }
+            | ActPowerSource::Role {
+                membership_grant: grant,
+                ..
+            }
+            | ActPowerSource::Explicit { grant, .. }
+            | ActPowerSource::LegacyVaultOpening { grant, .. } => *grant,
+        }
+    }
+}
+
+/// Affirmative Grant judgement for an act power.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActPowerAllowed {
+    pub power: Name,
+    pub sources: Vec<ActPowerSource>,
+    pub under: Allowed,
+    pub proposal_only: bool,
+}
+
+impl ActPowerAllowed {
+    pub fn primary(&self) -> Option<&ActPowerSource> {
+        self.sources.first()
+    }
+}
+
+/// Effective Grant judgement for a registered act power.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ActPowerJudgement {
+    Allowed(ActPowerAllowed),
+    Missing(Refusal),
+}
+
+impl ActPowerJudgement {
+    pub fn is_allowed(&self) -> bool {
+        matches!(self, ActPowerJudgement::Allowed(_))
+    }
+
+    pub fn allowed(&self) -> Option<&ActPowerAllowed> {
+        match self {
+            ActPowerJudgement::Allowed(a) => Some(a),
+            ActPowerJudgement::Missing(_) => None,
+        }
+    }
+
+    pub fn into_result(self) -> Result<ActPowerAllowed, Refusal> {
+        match self {
+            ActPowerJudgement::Allowed(a) => Ok(a),
+            ActPowerJudgement::Missing(r) => Err(r),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Role-power cell evaluation helpers on GrantPart
+// ---------------------------------------------------------------------------------------------
+
+fn distance_for_project_cell(
+    cell_place: &Place,
+    target: &Place,
+    chain: &ParentChain,
+) -> Option<u32> {
+    if !Reach::At(*cell_place).reaches(&Reach::At(*target), chain) {
+        return None;
+    }
+    let mut best: Option<u32> = None;
+    if target.is_inside(cell_place) {
+        best = Some(0);
+    }
+    for (dist, anc) in &chain.ancestors {
+        if anc.is_inside(cell_place) {
+            best = Some(best.map_or(*dist, |b| b.min(*dist)));
+        }
+    }
+    best
+}
+
+impl GrantPart {
+    /// Imports existing `grant.role_scope` contents into Grant's own effective role table,
+    /// retaining custom rows and removals while stripping any privileged `x.power.y` act powers
+    /// so a live Setting cannot vote on act powers.
+    pub fn import_role_table(&mut self, value: &Value) {
+        self.imported_role_table = RoleTable::import_from_setting(value).ok();
+    }
+
+    /// Clears the imported role table (when `grant.role_scope` is undeclared).
+    pub fn clear_imported_role_table(&mut self) {
+        self.imported_role_table = None;
+    }
+
+    /// The imported base role table held by Grant, if present.
+    pub fn effective_role_table(&self) -> Option<&RoleTable> {
+        self.imported_role_table.as_ref()
+    }
+
+    /// Evaluates Grant's effective role table for `(role, power)` at `(reach, chain)`.
+    ///
+    /// Rules:
+    /// - A role absent from `base_table` holds nothing (even if `defaults` names it).
+    /// - Nearest matching Project cell along `chain` decides (multi-parent tie: strictest/Off wins).
+    /// - Otherwise, the `Reach::Vault` cell decides (explicit Off overrides `defaults`).
+    /// - Otherwise, `defaults.contains(role)` decides at `Reach::Vault`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn role_power_state(
+        &self,
+        role: &Name,
+        power: &Name,
+        reach: &Reach,
+        chain: &ParentChain,
+        base_table: Result<&RoleTable, &Refusal>,
+        defaults: &BTreeSet<Name>,
+        at: Option<&ActAt<'_>>,
+    ) -> Result<Option<RoleCellEffective>, Refusal> {
+        if *role == roles::OWNER {
+            return Ok(None);
+        }
+        let table = base_table.map_err(Clone::clone)?;
+        if table.powers_of(role).is_none() {
+            return Ok(None);
+        }
+        // 1. Project-scoped cells reaching `reach`.
+        if let Reach::At(target_place) = reach {
+            let mut nearest_dist: Option<u32> = None;
+            let mut nearest_matches: Vec<(Reach, RoleCellDecision)> = Vec::new();
+            for (cell, hist) in &self.role_powers {
+                if &cell.role != role || &cell.power != power {
+                    continue;
+                }
+                let Reach::At(cell_place) = cell.reach else {
+                    continue;
+                };
+                let Some(dist) = distance_for_project_cell(&cell_place, target_place, chain) else {
+                    continue;
+                };
+                let dec = match at {
+                    Some(act_at) => hist.evaluate_at(cell, act_at),
+                    None => hist.evaluate_live(),
+                };
+                let Some(dec) = dec else {
+                    continue;
+                };
+                match nearest_dist {
+                    None => {
+                        nearest_dist = Some(dist);
+                        nearest_matches.push((cell.reach, dec));
+                    }
+                    Some(d) if dist < d => {
+                        nearest_dist = Some(dist);
+                        nearest_matches.clear();
+                        nearest_matches.push((cell.reach, dec));
+                    }
+                    Some(d) if dist == d => {
+                        nearest_matches.push((cell.reach, dec));
+                    }
+                    Some(_) => {}
+                }
+            }
+            if !nearest_matches.is_empty() {
+                if nearest_matches
+                    .iter()
+                    .any(|(_, d)| matches!(d, RoleCellDecision::ExplicitOff))
+                {
+                    return Ok(Some(RoleCellEffective::ExplicitOff));
+                }
+                if let Some((role_reach, RoleCellDecision::On { act, giver, .. })) =
+                    nearest_matches.into_iter().next()
+                {
+                    return Ok(Some(RoleCellEffective::On {
+                        role_reach,
+                        role_change_act: act,
+                        from_default: false,
+                        giver,
+                    }));
+                }
+            }
+        }
+        // 2. Vault-level cell (explicit On or explicit Off overriding defaults).
+        let vault_cell = RolePowerCell {
+            role: role.clone(),
+            power: power.clone(),
+            reach: Reach::Vault,
+        };
+        if let Some(hist) = self.role_powers.get(&vault_cell) {
+            let dec = match at {
+                Some(act_at) => hist.evaluate_at(&vault_cell, act_at),
+                None => hist.evaluate_live(),
+            };
+            match dec {
+                Some(RoleCellDecision::On { act, giver, .. }) => {
+                    return Ok(Some(RoleCellEffective::On {
+                        role_reach: Reach::Vault,
+                        role_change_act: act,
+                        from_default: false,
+                        giver,
+                    }));
+                }
+                Some(RoleCellDecision::ExplicitOff) => {
+                    return Ok(Some(RoleCellEffective::ExplicitOff));
+                }
+                None => {}
+            }
+        }
+        // Check proved ends for an unseen Vault off even if `role_powers` had no folded entry yet.
+        if let Some(act_at) = at
+            && act_at.ends.iter().any(|end| {
+                matches!(
+                    &end.ends,
+                    Ends::RolePower { role: r, power: p, reach: Reach::Vault }
+                        if r == role && p == power
+                ) && act_at.reaches_by(&end.act)
+            })
+        {
+            return Ok(Some(RoleCellEffective::ExplicitOff));
+        }
+        // 3. Shipped descriptor role defaults (never for a removed role).
+        if defaults.contains(role) {
+            return Ok(Some(RoleCellEffective::On {
+                role_reach: Reach::Vault,
+                role_change_act: None,
+                from_default: true,
+                giver: Giver::Root,
+            }));
+        }
+        Ok(None)
+    }
+
+    /// Used by `judge.rs` when judging an act power `x.power.y` on a role membership Grant without
+    /// descriptor defaults (defaults flow through `ActPowerDescriptor` / `judge_act_power`).
+    pub(crate) fn role_power_allows_at(
+        &self,
+        role: &Name,
+        power: &Name,
+        reach: &Reach,
+        chain: &ParentChain,
+        table: Result<&RoleTable, &Refusal>,
+        at_parents: Option<AtParents<'_>>,
+    ) -> Result<bool, Refusal> {
+        let effective = match &self.imported_role_table {
+            Some(t) => Ok(t),
+            None => table,
+        };
+        let act_at = at_parents.and_then(|a| a.act);
+        let empty = BTreeSet::new();
+        Ok(matches!(
+            self.role_power_state(
+                role,
+                power,
+                reach,
+                chain,
+                effective,
+                &empty,
+                act_at.as_ref()
+            )?,
+            Some(RoleCellEffective::On { .. })
+        ))
+    }
+
+    /// Every act power currently enabled for `role` at `reach` via Grant's `role_powers`
+    /// (used by `give` so a non-Owner assigning a role must also hold every act power that role
+    /// carries there).
+    pub(crate) fn active_role_powers_for(
+        &self,
+        role: &Name,
+        reach: &Reach,
+        chain: &ParentChain,
+        table: Result<&RoleTable, &Refusal>,
+    ) -> BTreeSet<Name> {
+        let mut candidates: BTreeSet<Name> = BTreeSet::new();
+        for cell in self.role_powers.keys() {
+            if &cell.role == role {
+                candidates.insert(cell.power.clone());
+            }
+        }
+        let empty = BTreeSet::new();
+        candidates
+            .into_iter()
+            .filter(|power| {
+                matches!(
+                    self.role_power_state(role, power, reach, chain, table, &empty, None),
+                    Ok(Some(RoleCellEffective::On { .. }))
+                )
+            })
+            .collect()
+    }
+
+    /// Canonical sorted revision heads of one role-power cell (live or at `act`'s parents).
+    pub fn role_power_heads(&self, cell: &RolePowerCell, act: Option<&ActAt<'_>>) -> Vec<ActId> {
+        self.role_powers
+            .get(cell)
+            .map(|h| h.heads_at(act))
+            .unwrap_or_default()
+    }
+
+    /// Materialized role-power cell rows held by this part.
+    pub fn role_power_rows(&self) -> Vec<RolePowerRow> {
+        self.role_powers
+            .iter()
+            .filter_map(|(cell, hist)| hist.to_row(cell))
+            .collect()
+    }
+
+    /// A translated legacy vault opening Grant and its standing.
+    pub fn legacy_opening(&self, id: &GrantId) -> Option<(&LegacyOpeningGrant, GrantState)> {
+        self.legacy_openings
+            .get(id)
+            .map(|e| (&e.grant, e.grant.state))
+    }
+
+    /// Every translated legacy vault opening Grant held in this part.
+    pub fn legacy_openings(&self) -> impl Iterator<Item = (&LegacyOpeningGrant, GrantState)> {
+        self.legacy_openings
+            .values()
+            .map(|e| (&e.grant, e.grant.state))
+    }
+
+    /// The standing translated legacy vault opening Grant for `verb`, if any.
+    pub fn legacy_opening_for_verb(&self, verb: &Name) -> Option<&LegacyOpeningGrant> {
+        self.legacy_openings
+            .values()
+            .find(|e| e.grant.verb == *verb && e.grant.state == GrantState::Standing)
+            .map(|e| &e.grant)
+    }
+
+    /// True when a translated legacy opening for `key` was explicitly closed/consumed (taken back)
+    /// and no standing legacy opening exists for `key`.
+    pub fn is_legacy_opening_closed_for_key(&self, key: &Name) -> bool {
+        let has_standing = self
+            .legacy_openings
+            .values()
+            .any(|e| e.grant.legacy_key == *key && e.grant.state == GrantState::Standing);
+        if has_standing {
+            return false;
+        }
+        self.legacy_take_backs
+            .values()
+            .any(|r| r.snapshot.legacy_key == *key)
+            || self
+                .legacy_openings
+                .values()
+                .any(|e| e.grant.legacy_key == *key && e.grant.state == GrantState::Ended)
+    }
+
+    /// True when a translated legacy opening for `verb` was explicitly closed/consumed (taken back)
+    /// and no standing legacy opening exists for `verb`.
+    pub fn is_legacy_opening_closed_for_verb(&self, verb: &Name) -> bool {
+        let has_standing = self
+            .legacy_openings
+            .values()
+            .any(|e| e.grant.verb == *verb && e.grant.state == GrantState::Standing);
+        if has_standing {
+            return false;
+        }
+        self.legacy_take_backs
+            .values()
+            .any(|r| r.snapshot.verb == *verb)
+            || self
+                .legacy_openings
+                .values()
+                .any(|e| e.grant.verb == *verb && e.grant.state == GrantState::Ended)
+    }
+
+    /// True when a specific legacy opening `id` was ended by an end that reaches `act` (Card T2).
+    pub fn is_legacy_opening_ended_for_act(&self, id: &GrantId, act: &ActAt<'_>) -> bool {
+        if let Some(rec) = self.legacy_take_backs.get(id) {
+            if rec.ends.is_empty() {
+                // One-machine linear end: always ended.
+                return true;
+            }
+            if rec.ends.keys().any(|end| act.reaches_by(end)) {
+                return true;
+            }
+        }
+        if let Some(entry) = self.legacy_openings.get(id)
+            && entry.grant.state == GrantState::Ended
+        {
+            if entry.ends.is_empty() {
+                return true;
+            }
+            if entry.ends.keys().any(|end| act.reaches_by(end)) {
+                return true;
+            }
+        }
+        act.ends
+            .iter()
+            .any(|end| matches!(end.ends, Ends::Grant(g) if g == *id) && act.reaches_by(&end.act))
+    }
+
+    /// True when any consumed legacy opening for `verb` has an end reaching `act` (used by
+    /// `owner_access_at` when checking a historical `setting_open` flag).
+    pub(crate) fn is_any_legacy_opening_ended_for_verb_act(
+        &self,
+        verb: &Name,
+        act: &ActAt<'_>,
+    ) -> bool {
+        let mut ids: BTreeSet<GrantId> = self
+            .legacy_take_backs
+            .iter()
+            .filter(|(_, r)| r.snapshot.verb == *verb)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.extend(
+            self.legacy_openings
+                .iter()
+                .filter(|(_, e)| e.grant.verb == *verb)
+                .map(|(id, _)| *id),
+        );
+        ids.into_iter()
+            .any(|id| self.is_legacy_opening_ended_for_act(&id, act))
+    }
+
+    /// Deterministically synchronizes `legacy_openings` from the currently settled-true registered
+    /// legacy Setting slots.
+    ///
+    /// - Any `source_id` previously closed/taken back (`legacy_take_backs`) stays `Ended` forever
+    ///   and can never spring back on reopen or refold.
+    /// - Any active slot not in `legacy_take_backs` stands as `GrantState::Standing`.
+    /// - Any non-taken-back slot that is no longer settled `true` is dropped.
+    pub fn sync_legacy_openings(&mut self, active_slots: Vec<LegacyOpeningGrant>) {
+        let mut next: BTreeMap<GrantId, LegacyOpeningEntry> = BTreeMap::new();
+        for (id, rec) in &self.legacy_take_backs {
+            next.insert(*id, rec.into_entry());
+        }
+        for mut grant in active_slots {
+            if let Some(rec) = self.legacy_take_backs.get(&grant.id) {
+                next.insert(grant.id, rec.into_entry());
+            } else {
+                grant.state = GrantState::Standing;
+                next.insert(
+                    grant.id,
+                    LegacyOpeningEntry {
+                        grant,
+                        ended_by: None,
+                        cause: None,
+                        ends: BTreeMap::new(),
+                    },
+                );
+            }
+        }
+        self.legacy_openings = next;
+    }
+
+    /// Deterministically synchronizes translated act powers (`setting.key.<K>` -> `x.power.y`) on
+    /// existing standing Grants with strict live Owner provenance.
+    pub fn sync_translated_grants(
+        &mut self,
+        descriptors: &[ActPowerDescriptor],
+        people: &PeoplePart,
+    ) {
+        let mut next: BTreeMap<GrantId, BTreeMap<Name, TranslatedGrantPower>> = BTreeMap::new();
+        if descriptors.is_empty() {
+            self.translated_grants = next;
+            return;
+        }
+        // Precompute registered `(setting_key_power, descriptor)` table.
+        let mut by_setting_power: BTreeMap<Name, &ActPowerDescriptor> = BTreeMap::new();
+        for desc in descriptors {
+            if let Some(key) = desc.legacy_key()
+                && let Some(sk_power) = setting_key_power(key)
+            {
+                by_setting_power.insert(sk_power, desc);
+            }
+        }
+        if by_setting_power.is_empty() {
+            self.translated_grants = next;
+            return;
+        }
+        for (id, entry) in &self.grants {
+            if entry.state != GrantState::Standing {
+                continue;
+            }
+            let Some(person) = entry.grant.holder.as_person() else {
+                continue;
+            };
+            if !people.is_in(&person) {
+                continue;
+            }
+            if strict_owner_giver(&entry.grant, person, self, people).is_none() {
+                continue;
+            }
+            let mut translated = BTreeMap::new();
+            for p in &entry.grant.powers {
+                if let Some(desc) = by_setting_power.get(p) {
+                    let Some(key) = desc.legacy_key() else {
+                        continue;
+                    };
+                    translated.insert(
+                        desc.branch_power().clone(),
+                        TranslatedGrantPower {
+                            verb: desc.verb().clone(),
+                            ordinary_power: desc.ordinary_power().clone(),
+                            branch_power: desc.branch_power().clone(),
+                            legacy_key: key.clone(),
+                        },
+                    );
+                }
+            }
+            if !translated.is_empty() {
+                next.insert(*id, translated);
+            }
+        }
+        self.translated_grants = next;
+    }
+
+    /// Returns the translated act powers on Grant `id`, if any.
+    pub fn translated_act_powers(
+        &self,
+        id: &GrantId,
+    ) -> Option<&BTreeMap<Name, TranslatedGrantPower>> {
+        self.translated_grants.get(id)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Unified judgement (`judge_act_power`)
+// ---------------------------------------------------------------------------------------------
+
+struct JudgeCtx<'a> {
+    part: &'a GrantPart,
+    people: &'a PeoplePart,
+    query: &'a ActPowerQuery<'a>,
+    effective_table: Result<&'a RoleTable, &'a Refusal>,
+    defaults: &'a BTreeSet<Name>,
+    at_parents: Option<AtParents<'a>>,
+    at_act: Option<ActAt<'a>>,
+    now: Moment,
+    pause_ctx: Option<(Moment, &'a Value, &'a dyn Fn(&GrantId) -> Option<Moment>)>,
+    run_grants: Option<&'a BTreeSet<GrantId>>,
+    historical_legacy: Option<&'a LegacyOpeningGrant>,
+}
+
+impl<'a> JudgeCtx<'a> {
+    fn in_ceiling(&self, id: GrantId) -> bool {
+        self.run_grants.is_none_or(|set| set.contains(&id))
+    }
+
+    fn check_paused(&self, g: &Grant) -> Result<(), Refusal> {
+        match self.pause_ctx {
+            Some((rec_now, pause_after, last_use_of)) => {
+                crate::access::paused(g, last_use_of(&g.id), pause_after, self.people, rec_now)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn enforce_machine_reach(
+        &self,
+        machine_reach: AgentReach,
+        allowed: ActPowerAllowed,
+    ) -> ActPowerJudgement {
+        let is_agent = self
+            .query
+            .holder
+            .as_person()
+            .is_some_and(|p| self.people.kind(&p) == Some(PersonKind::Agent));
+        if is_agent && machine_reach == AgentReach::Proposes {
+            ActPowerJudgement::Missing(Refusal::new(
+                words::MACHINE_NOT_NAMED,
+                "this machine is not named for the agent: its writes wait as proposals, and a holder taps",
+            ))
+        } else {
+            ActPowerJudgement::Allowed(allowed)
+        }
+    }
+
+    fn eval_ordinary(&self, h: Holder) -> Result<(Basis, BTreeMap<Id, u64>, bool), Refusal> {
+        let desc = self.query.descriptor;
+        if let Some(p) = h.as_person() {
+            if !self.people.is_in(&p) {
+                return Err(Refusal::new(
+                    words::NOT_STANDING,
+                    "the actor is not in the vault",
+                ));
+            }
+            if let Some(owner_grant) = owner_grant_at(p, self.part, self.people, self.at_parents)
+                && self.in_ceiling(owner_grant)
+            {
+                return Ok((Basis::Owner(owner_grant), BTreeMap::new(), false));
+            }
+        }
+        let mut proposal: Option<(Basis, BTreeMap<Id, u64>)> = None;
+        let mut first_err: Option<Refusal> = None;
+        for g in candidates(self.part, &h, self.at_parents) {
+            if !self.in_ceiling(g.id) {
+                continue;
+            }
+            let Some(ver) = version_of(self.part, &g.id, self.at_parents) else {
+                continue;
+            };
+            if let Err(r) = self.check_paused(&ver) {
+                first_err.get_or_insert(r);
+                continue;
+            }
+            match grant_gives(
+                self.part,
+                g.id,
+                desc.ordinary_power(),
+                self.query.reach,
+                self.effective_table,
+                self.people,
+                self.query.chain,
+                self.now,
+                false,
+                0,
+                self.at_parents,
+            ) {
+                Ok(Some((false, maxima))) => return Ok((Basis::Grant(g.id), maxima, false)),
+                Ok(Some((true, maxima))) => {
+                    proposal.get_or_insert((Basis::Grant(g.id), maxima));
+                }
+                Ok(None) => {}
+                Err(r) => first_err = Some(r),
+            }
+        }
+        if let Some((basis, maxima)) = proposal {
+            return Ok((basis, maxima, true));
+        }
+        Err(first_err.unwrap_or_else(|| {
+            Refusal::new(
+                words::MISSING_POWER,
+                format!(
+                    "no standing Grant gives ordinary power {} here",
+                    desc.ordinary_power()
+                ),
+            )
+        }))
+    }
+
+    fn delegate_parent_ok(&self, ver: &Grant, branch_power: &Name) -> bool {
+        if !ver.kind.is_delegate() {
+            return true;
+        }
+        ver.parent.is_some_and(|parent| {
+            matches!(
+                grant_gives(
+                    self.part,
+                    parent,
+                    branch_power,
+                    self.query.reach,
+                    self.effective_table,
+                    self.people,
+                    self.query.chain,
+                    self.now,
+                    false,
+                    1,
+                    self.at_parents,
+                ),
+                Ok(Some((false, _)))
+            )
+        })
+    }
+
+    fn eval_direct_or_role(
+        &self,
+        h: Holder,
+        allow_owner_in_chain: bool,
+    ) -> Result<(Vec<ActPowerSource>, Allowed, bool), Refusal> {
+        let branch_power = self.query.descriptor.branch_power();
+        if let Some(p) = h.as_person() {
+            if !self.people.is_in(&p) {
+                return Err(Refusal::new(
+                    words::NOT_STANDING,
+                    "the actor is not in the vault",
+                ));
+            }
+            if allow_owner_in_chain
+                && let Some(owner_grant) =
+                    owner_grant_at(p, self.part, self.people, self.at_parents)
+                && self.in_ceiling(owner_grant)
+            {
+                return Ok((
+                    vec![ActPowerSource::Owner { grant: owner_grant }],
+                    Allowed {
+                        under: vec![Under {
+                            holder: h,
+                            basis: Basis::Owner(owner_grant),
+                        }],
+                        line_maxima: BTreeMap::new(),
+                    },
+                    false,
+                ));
+            }
+        }
+        let mut ord = SourceAcc::default();
+        let mut prop = SourceAcc::default();
+        let mut first_err: Option<Refusal> = None;
+
+        for g in candidates(self.part, &h, self.at_parents) {
+            if !self.in_ceiling(g.id) {
+                continue;
+            }
+            let Some(ver) = version_of(self.part, &g.id, self.at_parents) else {
+                continue;
+            };
+            if !self.grant_reaches_unexpired(&ver, branch_power) {
+                continue;
+            }
+            if let Err(r) = self.check_paused(&ver) {
+                first_err.get_or_insert(r);
+                continue;
+            }
+            if !self.delegate_parent_ok(&ver, branch_power) {
+                continue;
+            }
+            if ver.powers.contains(branch_power) {
+                let src = ActPowerSource::Explicit {
+                    grant: ver.id,
+                    giver: ver.giver,
+                    reach: ver.reach,
+                    translated_from: None,
+                    base_power_grant: None,
+                    proposal_only: ver.kind.is_proposal(),
+                };
+                let dst = if ver.kind.is_proposal() {
+                    &mut prop
+                } else {
+                    &mut ord
+                };
+                dst.push(h, Basis::Grant(ver.id), src, ver.line_maxima.clone());
+                continue;
+            }
+            if let Some(ref role) = ver.role
+                && *role != roles::OWNER
+            {
+                match self.part.role_power_state(
+                    role,
+                    branch_power,
+                    self.query.reach,
+                    self.query.chain,
+                    self.effective_table,
+                    self.defaults,
+                    self.at_act.as_ref(),
+                ) {
+                    Ok(Some(RoleCellEffective::On {
+                        role_reach,
+                        role_change_act,
+                        from_default,
+                        giver,
+                    })) => {
+                        ord.push(
+                            h,
+                            Basis::Grant(ver.id),
+                            ActPowerSource::Role {
+                                role: role.clone(),
+                                membership_grant: ver.id,
+                                role_reach,
+                                role_change_act,
+                                from_default,
+                                giver,
+                            },
+                            ver.line_maxima.clone(),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(r) => first_err = Some(r),
+                }
+            }
+        }
+        ord.finish_or(prop, first_err, branch_power)
+    }
+
+    fn grant_reaches_unexpired(&self, ver: &Grant, branch_power: &Name) -> bool {
+        if ver.kind.ends().is_some_and(|ends| self.now >= ends) {
+            return false;
+        }
+        if !ver.reach.reaches(self.query.reach, self.query.chain) {
+            return false;
+        }
+        !ver.narrowings.iter().any(|n| {
+            n.removes.contains(branch_power) && n.at.reaches(self.query.reach, self.query.chain)
+        })
+    }
+
+    fn collect_translated_grants(
+        &self,
+        base_basis: Basis,
+        base_maxima: &BTreeMap<Id, u64>,
+        base_is_proposal: bool,
+        ord: &mut SourceAcc,
+        prop: &mut SourceAcc,
+        first_err: &mut Option<Refusal>,
+    ) {
+        let desc = self.query.descriptor;
+        let branch_power = desc.branch_power();
+        let Some(person) = self.query.holder.as_person() else {
+            return;
+        };
+        let Some(legacy_key) = desc.legacy_key() else {
+            return;
+        };
+        let Some(sk_power) = setting_key_power(legacy_key) else {
+            return;
+        };
+        for g in candidates(self.part, &self.query.holder, self.at_parents) {
+            if !self.in_ceiling(g.id) {
+                continue;
+            }
+            let Some(ver) = version_of(self.part, &g.id, self.at_parents) else {
+                continue;
+            };
+            if ver.holder != Holder::person(person)
+                || !ver.powers.contains(&sk_power)
+                || ver.kind.ends().is_some_and(|ends| self.now >= ends)
+                || !ver.reach.reaches(self.query.reach, self.query.chain)
+            {
+                continue;
+            }
+            let narrowed = ver.narrowings.iter().any(|n| {
+                (n.removes.contains(&sk_power) || n.removes.contains(branch_power))
+                    && n.at.reaches(self.query.reach, self.query.chain)
+            });
+            if narrowed {
+                continue;
+            }
+            if let Err(r) = self.check_paused(&ver) {
+                first_err.get_or_insert(r);
+                continue;
+            }
+            let giver = match self.at_parents {
+                Some(_) => {
+                    strict_owner_giver_at(&ver, person, self.part, self.people, self.at_parents)
+                }
+                None => strict_owner_giver(&ver, person, self.part, self.people),
+            };
+            let Some(giver_person) = giver else {
+                continue;
+            };
+            let is_prop = ver.kind.is_proposal() || base_is_proposal;
+            let src = ActPowerSource::Explicit {
+                grant: ver.id,
+                giver: Giver::Person(giver_person),
+                reach: ver.reach,
+                translated_from: Some(legacy_key.clone()),
+                base_power_grant: base_basis.grant(),
+                proposal_only: is_prop,
+            };
+            let mut merged_maxima = base_maxima.clone();
+            merge_min(&mut merged_maxima, ver.line_maxima.clone());
+            let leg = Allowed {
+                under: vec![
+                    Under {
+                        holder: self.query.holder,
+                        basis: base_basis,
+                    },
+                    Under {
+                        holder: self.query.holder,
+                        basis: Basis::Grant(ver.id),
+                    },
+                ],
+                line_maxima: merged_maxima,
+            };
+            let dst = if is_prop { &mut *prop } else { &mut *ord };
+            dst.push_allowed(src, leg);
+        }
+    }
+
+    fn eval_multi_holder(
+        &self,
+        holders: &[Holder],
+        legacy_vault_eligible: bool,
+        machine_reach: AgentReach,
+    ) -> ActPowerJudgement {
+        let desc = self.query.descriptor;
+        let branch_power = desc.branch_power();
+        if holders.is_empty() {
+            return ActPowerJudgement::Missing(Refusal::new(
+                words::MISSING_POWER,
+                "no holder to judge under",
+            ));
+        }
+        let mut all_sources = Vec::new();
+        let mut all_under = Allowed {
+            under: Vec::new(),
+            line_maxima: BTreeMap::new(),
+        };
+        let mut any_proposal = false;
+        let mut multi_err: Option<Refusal> = None;
+        for &h in holders {
+            match self.eval_direct_or_role(h, true) {
+                Ok((srcs, allowed, prop)) => {
+                    if h == self.query.holder {
+                        all_sources.extend(srcs);
+                    }
+                    all_under = all_under.merged_with(allowed);
+                    any_proposal |= prop;
+                }
+                Err(r) => {
+                    multi_err = Some(r);
+                    break;
+                }
+            }
+        }
+        if multi_err.is_none() && !all_sources.is_empty() {
+            return self.enforce_machine_reach(
+                machine_reach,
+                ActPowerAllowed {
+                    power: branch_power.clone(),
+                    sources: all_sources,
+                    under: all_under,
+                    proposal_only: any_proposal,
+                },
+            );
+        }
+        if legacy_vault_eligible
+            && self.query.holder.kind == HolderKind::Person
+            && let Some(allowed) = self.eval_multi_legacy_opening(holders)
+        {
+            return self.enforce_machine_reach(machine_reach, allowed);
+        }
+        ActPowerJudgement::Missing(multi_err.unwrap_or_else(|| {
+            Refusal::new(
+                words::MISSING_POWER,
+                format!("no standing Grant gives {branch_power} across all holders here"),
+            )
+        }))
+    }
+
+    fn eval_multi_legacy_opening(&self, holders: &[Holder]) -> Option<ActPowerAllowed> {
+        let desc = self.query.descriptor;
+        let legacy = find_legacy_opening(
+            self.part,
+            desc,
+            self.at_act.as_ref(),
+            self.historical_legacy,
+        )?;
+        if !self.in_ceiling(legacy.id) {
+            return None;
+        }
+        let mut ord_grants = Vec::new();
+        let mut ord_under = Allowed {
+            under: Vec::new(),
+            line_maxima: BTreeMap::new(),
+        };
+        let mut ord_proposal = false;
+        for &h in holders {
+            let (basis, maxima, prop) = self.eval_ordinary(h).ok()?;
+            if let Some(gid) = basis.grant() {
+                ord_grants.push(gid);
+            }
+            ord_under = ord_under.merged_with(Allowed {
+                under: vec![Under { holder: h, basis }],
+                line_maxima: maxima,
+            });
+            ord_proposal |= prop;
+        }
+        ord_under.under.push(Under {
+            holder: self.query.holder,
+            basis: Basis::Grant(legacy.id),
+        });
+        Some(ActPowerAllowed {
+            power: desc.branch_power().clone(),
+            sources: vec![ActPowerSource::LegacyVaultOpening {
+                grant: legacy.id,
+                giver: legacy.giver,
+                reach: Reach::Vault,
+                legacy_key: legacy.legacy_key.clone(),
+                source_ids: legacy.source_ids.clone(),
+                ordinary_grants: ord_grants,
+            }],
+            under: ord_under,
+            proposal_only: ord_proposal,
+        })
+    }
+}
+
+#[derive(Default)]
+struct SourceAcc {
+    sources: Vec<ActPowerSource>,
+    under: Vec<Under>,
+    line_maxima: BTreeMap<Id, u64>,
+}
+
+impl SourceAcc {
+    fn push(
+        &mut self,
+        holder: Holder,
+        basis: Basis,
+        source: ActPowerSource,
+        maxima: BTreeMap<Id, u64>,
+    ) {
+        self.sources.push(source);
+        let u = Under { holder, basis };
+        if !self.under.contains(&u) {
+            self.under.push(u);
+        }
+        merge_min(&mut self.line_maxima, maxima);
+    }
+
+    fn push_allowed(&mut self, source: ActPowerSource, allowed: Allowed) {
+        self.sources.push(source);
+        for u in allowed.under {
+            if !self.under.contains(&u) {
+                self.under.push(u);
+            }
+        }
+        merge_min(&mut self.line_maxima, allowed.line_maxima);
+    }
+
+    fn extend(&mut self, sources: Vec<ActPowerSource>, allowed: Allowed) {
+        self.sources.extend(sources);
+        for u in allowed.under {
+            if !self.under.contains(&u) {
+                self.under.push(u);
+            }
+        }
+        merge_min(&mut self.line_maxima, allowed.line_maxima);
+    }
+
+    fn finish_or(
+        self,
+        prop: SourceAcc,
+        first_err: Option<Refusal>,
+        branch_power: &Name,
+    ) -> Result<(Vec<ActPowerSource>, Allowed, bool), Refusal> {
+        if !self.sources.is_empty() {
+            return Ok((
+                self.sources,
+                Allowed {
+                    under: self.under,
+                    line_maxima: self.line_maxima,
+                },
+                false,
+            ));
+        }
+        if !prop.sources.is_empty() {
+            return Ok((
+                prop.sources,
+                Allowed {
+                    under: prop.under,
+                    line_maxima: prop.line_maxima,
+                },
+                true,
+            ));
+        }
+        Err(first_err.unwrap_or_else(|| {
+            Refusal::new(
+                words::MISSING_POWER,
+                format!("no standing Grant gives {branch_power} here"),
+            )
+        }))
+    }
+}
+
+fn build_effective_table(
+    part: &GrantPart,
+    role_table: Result<&RoleTable, &Refusal>,
+    role_presets: Option<&BTreeMap<Name, BTreeSet<Name>>>,
+) -> Option<RoleTable> {
+    let base = part.imported_role_table.as_ref().or(role_table.ok())?;
+    let mut t = base.clone();
+    t.strip_act_powers();
+    if let Some(presets) = role_presets {
+        let filtered: BTreeMap<Name, BTreeSet<Name>> = presets
+            .iter()
+            .map(|(r, ps)| {
+                (
+                    r.clone(),
+                    ps.iter()
+                        .filter(|p| verb_of_act_power(p).is_none())
+                        .cloned()
+                        .collect(),
+                )
+            })
+            .collect();
+        t = t.with_presets(&filtered);
+    }
+    Some(t)
+}
+
+/// Single unified Grant judgement for a registered act power (`x.power.y`), reused by
+/// `Folded::act_power_at`, Gate fold entries, and downstream call/switch rows.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_act_power(
+    part: &GrantPart,
+    people: &PeoplePart,
+    role_table: Result<&RoleTable, &Refusal>,
+    query: &ActPowerQuery<'_>,
+    allow_role_defaults: bool,
+    historical_legacy_opening: Option<&LegacyOpeningGrant>,
+) -> ActPowerJudgement {
+    if let Some(p) = query.holder.as_person()
+        && !people.is_in(&p)
+    {
+        return ActPowerJudgement::Missing(Refusal::new(
+            words::NOT_STANDING,
+            "the actor is not in the vault",
+        ));
+    }
+
+    let (at_parents, at_act, now, pause_ctx) = match &query.context {
+        ActPowerContext::Live {
+            authority_now,
+            recording_now,
+            pause_after,
+            last_use_of,
+        } => (
+            None,
+            None,
+            *authority_now,
+            Some((*recording_now, *pause_after, *last_use_of)),
+        ),
+        ActPowerContext::Historical { act_moment, act } => {
+            (Some(AtParents::of_act(act)), Some(**act), *act_moment, None)
+        }
+    };
+
+    let base_table_owned = build_effective_table(part, role_table, query.role_presets);
+    let default_missing_table =
+        Refusal::new(words::ROLE_TABLE_MISSING, "no role table is in force");
+    let effective_table: Result<&RoleTable, &Refusal> = match &base_table_owned {
+        Some(t) => Ok(t),
+        None => Err(role_table.err().unwrap_or(&default_missing_table)),
+    };
+    let empty_defaults = BTreeSet::new();
+    let defaults = if allow_role_defaults {
+        query.descriptor.role_defaults()
+    } else {
+        &empty_defaults
+    };
+
+    let (direct_owner, legacy_named, legacy_vault, machine_reach, run_grants, multi_holders) =
+        match &query.route {
+            ActPowerRoute::Direct {
+                direct_owner_eligible,
+                machine_reach,
+                run_grants,
+            } => (
+                *direct_owner_eligible,
+                true,
+                true,
+                *machine_reach,
+                *run_grants,
+                None,
+            ),
+            ActPowerRoute::NestedNonForwarded {
+                holders,
+                for_self,
+                machine_reach,
+                run_grants,
+            } => (
+                false,
+                false,
+                *for_self,
+                *machine_reach,
+                *run_grants,
+                Some(*holders),
+            ),
+            ActPowerRoute::Forwarded {
+                holders,
+                machine_reach,
+                run_grants,
+            }
+            | ActPowerRoute::CarriedOrForAnother {
+                holders,
+                machine_reach,
+                run_grants,
+            } => (
+                false,
+                false,
+                false,
+                *machine_reach,
+                *run_grants,
+                Some(*holders),
+            ),
+            ActPowerRoute::Historical {
+                direct_owner_eligible,
+                signer_excluded,
+            } => (
+                *direct_owner_eligible && !*signer_excluded,
+                !*signer_excluded,
+                !*signer_excluded,
+                AgentReach::Acts,
+                None,
+                None,
+            ),
+        };
+
+    let ctx = JudgeCtx {
+        part,
+        people,
+        query,
+        effective_table,
+        defaults,
+        at_parents,
+        at_act,
+        now,
+        pause_ctx,
+        run_grants,
+        historical_legacy: historical_legacy_opening,
+    };
+
+    // 1. Structural Owner.
+    if direct_owner
+        && let Some(person) = query.holder.as_person()
+        && let Some(owner_grant) = owner_grant_at(person, part, people, at_parents)
+        && ctx.in_ceiling(owner_grant)
+    {
+        return ctx.enforce_machine_reach(
+            machine_reach,
+            ActPowerAllowed {
+                power: query.descriptor.branch_power().clone(),
+                sources: vec![ActPowerSource::Owner { grant: owner_grant }],
+                under: Allowed {
+                    under: vec![Under {
+                        holder: query.holder,
+                        basis: Basis::Owner(owner_grant),
+                    }],
+                    line_maxima: BTreeMap::new(),
+                },
+                proposal_only: false,
+            },
+        );
+    }
+
+    // 2. Multi-holder routes.
+    if let Some(holders) = multi_holders {
+        return ctx.eval_multi_holder(holders, legacy_vault, machine_reach);
+    }
+
+    // 3. Direct / Historical single-holder route.
+    let mut ord = SourceAcc::default();
+    let mut prop = SourceAcc::default();
+    let mut first_err: Option<Refusal> = None;
+
+    match ctx.eval_direct_or_role(query.holder, false) {
+        Ok((srcs, allowed, false)) => ord.extend(srcs, allowed),
+        Ok((srcs, allowed, true)) => prop.extend(srcs, allowed),
+        Err(r) if r.word != words::MISSING_POWER => {
+            first_err.get_or_insert(r);
+        }
+        Err(_) => {}
+    }
+
+    let ordinary_res = (legacy_named || legacy_vault).then(|| ctx.eval_ordinary(query.holder));
+    if let Some(Ok((base_basis, ref base_maxima, base_is_proposal))) = ordinary_res {
+        if legacy_named {
+            ctx.collect_translated_grants(
+                base_basis,
+                base_maxima,
+                base_is_proposal,
+                &mut ord,
+                &mut prop,
+                &mut first_err,
+            );
+        }
+        if legacy_vault
+            && query.holder.kind == HolderKind::Person
+            && let Some(legacy) = find_legacy_opening(
+                part,
+                query.descriptor,
+                at_act.as_ref(),
+                historical_legacy_opening,
+            )
+            && ctx.in_ceiling(legacy.id)
+        {
+            let src = ActPowerSource::LegacyVaultOpening {
+                grant: legacy.id,
+                giver: legacy.giver,
+                reach: Reach::Vault,
+                legacy_key: legacy.legacy_key.clone(),
+                source_ids: legacy.source_ids.clone(),
+                ordinary_grants: base_basis.grant().into_iter().collect(),
+            };
+            let leg = Allowed {
+                under: vec![
+                    Under {
+                        holder: query.holder,
+                        basis: base_basis,
+                    },
+                    Under {
+                        holder: query.holder,
+                        basis: Basis::Grant(legacy.id),
+                    },
+                ],
+                line_maxima: base_maxima.clone(),
+            };
+            let dst = if base_is_proposal {
+                &mut prop
+            } else {
+                &mut ord
+            };
+            dst.push_allowed(src, leg);
+        }
+    }
+
+    match ord.finish_or(prop, first_err, query.descriptor.branch_power()) {
+        Ok((sources, under, proposal_only)) => ctx.enforce_machine_reach(
+            machine_reach,
+            ActPowerAllowed {
+                power: query.descriptor.branch_power().clone(),
+                sources,
+                under,
+                proposal_only,
+            },
+        ),
+        Err(r) => ActPowerJudgement::Missing(r),
+    }
+}
+
+fn find_legacy_opening<'a>(
+    part: &'a GrantPart,
+    desc: &ActPowerDescriptor,
+    at_act: Option<&ActAt<'_>>,
+    historical_override: Option<&'a LegacyOpeningGrant>,
+) -> Option<&'a LegacyOpeningGrant> {
+    let legacy_key = desc.legacy_key()?;
+    if let Some(act) = at_act {
+        if let Some(hist) = historical_override
+            && hist.verb == *desc.verb()
+            && hist.branch_power == *desc.branch_power()
+            && hist.legacy_key == *legacy_key
+            && !part.is_legacy_opening_ended_for_act(&hist.id, act)
+        {
+            return Some(hist);
+        }
+        return part
+            .legacy_openings
+            .values()
+            .find(|e| {
+                e.grant.verb == *desc.verb()
+                    && e.grant.branch_power == *desc.branch_power()
+                    && e.grant.legacy_key == *legacy_key
+                    && e.grant
+                        .source_ids
+                        .iter()
+                        .all(|sid| saw(act.parents, act.ancestry, &ActId(*sid)))
+                    && !part.is_legacy_opening_ended_for_act(&e.grant.id, act)
+            })
+            .map(|e| &e.grant);
+    }
+    part.legacy_openings
+        .values()
+        .find(|e| {
+            e.grant.verb == *desc.verb()
+                && e.grant.branch_power == *desc.branch_power()
+                && e.grant.legacy_key == *legacy_key
+                && e.grant.state == GrantState::Standing
+        })
+        .map(|e| &e.grant)
+}
+
+/// Helper used by `owner_access` when judging a translated opening Grant's historical standing.
+pub(crate) fn stands_for_legacy_opening(part: &GrantPart, id: &GrantId, at: &ActAt<'_>) -> bool {
+    if part.is_legacy_opening_ended_for_act(id, at) {
+        return false;
+    }
+    let Some(entry) = part.legacy_openings.get(id) else {
+        return false;
+    };
+    entry
+        .grant
+        .source_ids
+        .iter()
+        .all(|sid| saw(at.parents, at.ancestry, &ActId(*sid)))
+        && stands_for_legacy_ends(entry, at)
+}
+
+fn stands_for_legacy_ends(entry: &LegacyOpeningEntry, at: &ActAt<'_>) -> bool {
+    if entry.grant.state == GrantState::Ended {
+        if entry.ends.is_empty() {
+            return false;
+        }
+        return entry.ends.keys().all(|end| !at.reaches_by(end));
+    }
+    true
+}
+
+// Keep `stands_for` imported & checked cleanly for future callers.
+#[allow(dead_code)]
+pub(crate) fn grant_stands_for_act(part: &GrantPart, grant: &GrantId, at: &ActAt<'_>) -> bool {
+    stands_for(part, grant, at) || stands_for_legacy_opening(part, grant, at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fold::{FirstGrants, Give, Narrow, TakeBack, act_kinds, fold_act, payload};
+    use crate::role_table::{default_role_table, powers};
+    use crate::rows::{apply_on_one_machine, part_from_rows};
+    use crate::types::GrantKind;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_decls::grant::EndChoice;
+    use core_people::PersonId;
+    use core_rows::scope::{Axis, Moment, Place};
+    use core_rows::store::{Change, Stamp};
+    use core_secret::{KeyHandle, Keystore};
+    use core_store::Store;
+    use core_vault::{ActBody, ActId, Ancestry, SignedAct, VaultId};
+
+    const P: Purpose = Purpose::new("test.grant.act_power");
+
+    fn tid(s: &str) -> Id {
+        Id::of(P, &[s.as_bytes()])
+    }
+
+    fn world(s: &str) -> Place {
+        Place::whole_world(tid(s))
+    }
+
+    fn project_place(world_name: &str, proj_name: &str) -> Place {
+        Place {
+            world: tid(world_name),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::One(tid(proj_name)),
+        }
+    }
+
+    fn set_name_desc() -> ActPowerDescriptor {
+        ActPowerDescriptor::from_legacy_registration(
+            Name::new("core"),
+            Some([7u8; 32]),
+            Name::new("machine.set_name"),
+            Name::new("machine.set_name"),
+            Name::new("machine.owner_open.set_name"),
+            None,
+        )
+        .expect("valid descriptor")
+    }
+
+    struct Env {
+        ks: Keystore,
+        keys: BTreeMap<&'static str, (PersonId, KeyHandle)>,
+        people: PeoplePart,
+        part: GrantPart,
+        table: Value,
+        ancestry: Ancestry,
+        history: BTreeSet<ActId>,
+        seq: u64,
+    }
+
+    impl Env {
+        fn new(humans: &[&'static str], agents: &[&'static str]) -> Self {
+            let mut ks = Keystore::in_memory();
+            let mut people = PeoplePart::default();
+            let mut keys = BTreeMap::new();
+            for name in humans {
+                let p = PersonId::of(&[name.as_bytes()]);
+                let h = ks.generate();
+                people.admit(p, PersonKind::Human);
+                people.bind_key(p, ks.public(&h).expect("pub"));
+                keys.insert(*name, (p, h));
+            }
+            for name in agents {
+                let p = PersonId::of(&[name.as_bytes()]);
+                let h = ks.generate();
+                people.admit(p, PersonKind::Agent);
+                people.bind_key(p, ks.public(&h).expect("pub"));
+                keys.insert(*name, (p, h));
+            }
+            let table = default_role_table();
+            let mut env = Self {
+                ks,
+                keys,
+                people,
+                part: GrantPart::default(),
+                table: table.clone(),
+                ancestry: Ancestry::new(),
+                history: BTreeSet::new(),
+                seq: 0,
+            };
+            env.part.import_role_table(&table);
+            let first = env.person(humans[0]);
+            let fg = FirstGrants::of_build(first, vec![]);
+            let act = env.sign(humans[0], act_kinds::FIRST_GRANTS, payload(&fg), vec![], 10);
+            env.fold_with_parents(&act, &ParentChain::default())
+                .expect("first");
+            env
+        }
+
+        fn person(&self, n: &str) -> PersonId {
+            self.keys[n].0
+        }
+
+        fn holder(&self, n: &str) -> Holder {
+            Holder::person(self.person(n))
+        }
+
+        fn sign(
+            &mut self,
+            by: &str,
+            kind: Name,
+            bytes: Vec<u8>,
+            mut parents: Vec<ActId>,
+            at: u64,
+        ) -> SignedAct {
+            self.seq += 1;
+            parents.sort();
+            let h = self.keys[by].1;
+            let body = ActBody {
+                vault: None,
+                kind,
+                payload: bytes,
+                signer: self.ks.public(&h).expect("pub"),
+                seq: self.seq,
+                parents,
+                at: Moment(at),
+                actor: None,
+            };
+            SignedAct::sign(body, &self.ks, &h).expect("sign")
+        }
+
+        fn sign_tip(&mut self, by: &str, kind: Name, bytes: Vec<u8>, at: u64) -> SignedAct {
+            let parents: Vec<ActId> = self.history.iter().copied().collect();
+            self.sign(by, kind, bytes, parents, at)
+        }
+
+        fn fold_with_parents(
+            &mut self,
+            act: &SignedAct,
+            chain: &ParentChain,
+        ) -> Result<(), Refusal> {
+            let mut next_anc = self.ancestry.clone();
+            next_anc.add(act);
+            let known = next_anc.ancestors(&act.id());
+            fold_act(
+                &mut self.part,
+                act,
+                &self.people,
+                &self.table,
+                chain,
+                &known,
+            )?;
+            self.ancestry = next_anc;
+            self.history.insert(act.id());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn act_power_identity_and_validation_reject_ordinary_and_malformed_names() {
+        let verb = Name::new("machine.set_name");
+        let power = act_power_name(verb.as_str()).expect("machine.power.set_name");
+        assert_eq!(power, Name::new("machine.power.set_name"));
+        assert_eq!(verb_of_act_power(&power), Some(verb.clone()));
+        assert_eq!(
+            verb_of_act_power(&verb),
+            None,
+            "ordinary x.y never becomes privileged"
+        );
+        assert_eq!(
+            act_power_name(power.as_str()),
+            None,
+            "no double power wrapping"
+        );
+        assert_eq!(act_power_name("machine.owner_open.set_name"), None);
+        assert_eq!(act_power_name("nodot"), None);
+        assert_eq!(
+            act_power_of_owner_open_key(&Name::new("machine.owner_open.set_name")),
+            Some(power.clone())
+        );
+        assert_eq!(
+            owner_open_key_of_act_power(&power),
+            Some(Name::new("machine.owner_open.set_name"))
+        );
+
+        let nested = Name::new("demo.read.secret");
+        let nested_power = ActPower::for_verb(&nested).expect("demo.power.read.secret");
+        assert_eq!(nested_power.as_name(), &Name::new("demo.power.read.secret"));
+        assert_eq!(nested_power.verb(), nested);
+        assert!(ActPower::parse(verb.clone()).is_none());
+
+        // RolePowerCell rejects Owner role, ordinary power x.y, and non-project Reach::At.
+        assert_eq!(
+            RolePowerCell::new(roles::OWNER, power.clone(), Reach::Vault)
+                .unwrap_err()
+                .word,
+            words::OWNER_BY_STRUCTURE
+        );
+        assert_eq!(
+            RolePowerCell::new(roles::MEMBER, verb, Reach::Vault)
+                .unwrap_err()
+                .word,
+            words::PAYLOAD_UNREADABLE
+        );
+        assert_eq!(
+            RolePowerCell::new(roles::MEMBER, power.clone(), Reach::At(world("w")))
+                .unwrap_err()
+                .word,
+            words::PAYLOAD_UNREADABLE
+        );
+        assert!(
+            RolePowerCell::new(roles::MEMBER, power, Reach::At(project_place("w", "p"))).is_ok()
+        );
+    }
+
+    #[test]
+    fn role_power_change_explicit_off_project_scope_future_members_and_row_round_trip() {
+        let mut env = Env::new(&["owner", "alice", "bob", "future_member", "admin"], &[]);
+        let power = Name::new("machine.power.set_name");
+        let proj_a = project_place("w", "proj-a");
+        let proj_a_child = project_place("w", "proj-a-child");
+        let proj_b = project_place("w", "proj-b");
+        let chain_child = ParentChain {
+            ancestors: vec![(0, proj_a_child), (1, proj_a)],
+        };
+        let chain_a = ParentChain::alone(proj_a);
+        let chain_b = ParentChain::alone(proj_b);
+
+        // Give alice & admin roles.
+        let give_alice = env.sign_tip(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("alice"),
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            20,
+        );
+        env.fold_with_parents(&give_alice, &ParentChain::default())
+            .unwrap();
+
+        let give_admin = env.sign_tip(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("admin"),
+                Some(roles::ADMIN),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            21,
+        );
+        env.fold_with_parents(&give_admin, &ParentChain::default())
+            .unwrap();
+
+        // Descriptor with shipped default on `member` (testing explicit off after shipped preset).
+        let desc_with_default = set_name_desc()
+            .with_role_defaults([roles::MEMBER].into())
+            .unwrap();
+        let pause = Value::Absent;
+        let judge_vault = |env: &Env, who: &str| {
+            let chain = ParentChain::default();
+            let q = ActPowerQuery {
+                descriptor: &desc_with_default,
+                holder: env.holder(who),
+                reach: &Reach::Vault,
+                chain: &chain,
+                route: ActPowerRoute::Direct {
+                    direct_owner_eligible: true,
+                    machine_reach: AgentReach::Acts,
+                    run_grants: None,
+                },
+                context: ActPowerContext::Live {
+                    authority_now: Moment(100),
+                    recording_now: Moment(100),
+                    pause_after: &pause,
+                    last_use_of: &|_| None,
+                },
+                role_presets: None,
+            };
+            judge_act_power(
+                &env.part,
+                &env.people,
+                RoleTable::read(&env.table).as_ref(),
+                &q,
+                true,
+                None,
+            )
+        };
+
+        // Shipped default gives member the power initially.
+        let j = judge_vault(&env, "alice");
+        assert!(matches!(
+            j.allowed().and_then(|a| a.primary()),
+            Some(ActPowerSource::Role {
+                from_default: true,
+                ..
+            })
+        ));
+
+        // Admin cannot enable or disable a privileged act power they do not hold.
+        let admin_try = env.sign_tip(
+            "admin",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![]).unwrap(),
+            ),
+            22,
+        );
+        assert_eq!(
+            env.fold_with_parents(&admin_try, &ParentChain::default())
+                .unwrap_err()
+                .word,
+            words::GIVER_LACKS_POWER
+        );
+
+        // Owner explicitly turns OFF `(member, power, Vault)` -> overrides shipped preset!
+        let off_vault = env.sign_tip(
+            "owner",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::take(roles::MEMBER, power.clone(), Reach::Vault, vec![]).unwrap(),
+            ),
+            25,
+        );
+        env.fold_with_parents(&off_vault, &ParentChain::default())
+            .unwrap();
+
+        // Add a FUTURE member after explicit off -> also stays OFF!
+        let give_future = env.sign_tip(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("future_member"),
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            26,
+        );
+        env.fold_with_parents(&give_future, &ParentChain::default())
+            .unwrap();
+        assert!(!judge_vault(&env, "alice").is_allowed());
+        assert!(!judge_vault(&env, "future_member").is_allowed());
+
+        // Owner enables `(member, power, Reach::At(proj_a))` -> Project on is a Grant to the role
+        // at proj_a (and its sub-projects), NOT a vault membership change!
+        let on_proj_a = env.sign_tip(
+            "owner",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::At(proj_a), vec![])
+                    .unwrap(),
+            ),
+            30,
+        );
+        env.fold_with_parents(&on_proj_a, &chain_a).unwrap();
+
+        let reach_a = Reach::At(proj_a);
+        let reach_child = Reach::At(proj_a_child);
+        let reach_b = Reach::At(proj_b);
+        let check_live = |who: &str, reach: &Reach, chain: &ParentChain| {
+            judge_act_power(
+                &env.part,
+                &env.people,
+                RoleTable::read(&env.table).as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc_with_default,
+                    holder: env.holder(who),
+                    reach,
+                    chain,
+                    route: ActPowerRoute::Direct {
+                        direct_owner_eligible: true,
+                        machine_reach: AgentReach::Acts,
+                        run_grants: None,
+                    },
+                    context: ActPowerContext::Live {
+                        authority_now: Moment(100),
+                        recording_now: Moment(100),
+                        pause_after: &pause,
+                        last_use_of: &|_| None,
+                    },
+                    role_presets: None,
+                },
+                true,
+                None,
+            )
+        };
+        assert!(!check_live("alice", &Reach::Vault, &ParentChain::default()).is_allowed());
+        assert!(!check_live("alice", &reach_b, &chain_b).is_allowed());
+        assert!(matches!(
+            check_live("alice", &reach_a, &chain_a).allowed().and_then(|a| a.primary()),
+            Some(ActPowerSource::Role { role, role_reach, from_default: false, .. })
+                if *role == roles::MEMBER && *role_reach == reach_a
+        ));
+        assert!(check_live("future_member", &reach_child, &chain_child).is_allowed());
+        // Admin (non-member role) still does NOT inherit member's power (a role is not a rank!).
+        assert!(!check_live("admin", &reach_a, &chain_a).is_allowed());
+
+        // Row-only equivalent on one machine round-trips explicit OFF and Project ON via TABLE_GRANT.
+        let (store, mut write) = Store::open_in_memory();
+        let vp = world("vault");
+        let (part0, b0) = crate::rows::first_commit(
+            env.person("owner"),
+            vec![],
+            [1; 32],
+            &vp,
+            tid("rcpt0"),
+            &env.people,
+        )
+        .unwrap();
+        let stamp = Stamp {
+            who: env.person("owner").0,
+            when: Moment(1),
+            basis: tid("s1"),
+            machine: tid("m1"),
+        };
+        write.apply(Change::from_batch(b0, &stamp)).unwrap();
+        let (part1, b1) = apply_on_one_machine(
+            &store.snapshot(),
+            &part0,
+            Some(env.person("owner")),
+            &act_kinds::ROLE_POWER_CHANGE,
+            &payload(
+                &RolePowerChange::take(roles::MEMBER, power.clone(), Reach::Vault, vec![]).unwrap(),
+            ),
+            tid("rcpt1"),
+            Moment(2),
+            &env.people,
+            &env.table,
+            &ParentChain::default(),
+            &vp,
+        )
+        .unwrap();
+        write.apply(Change::from_batch(b1, &stamp)).unwrap();
+        let (part2, b2) = apply_on_one_machine(
+            &store.snapshot(),
+            &part1,
+            Some(env.person("owner")),
+            &act_kinds::ROLE_POWER_CHANGE,
+            &payload(
+                &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::At(proj_a), vec![])
+                    .unwrap(),
+            ),
+            tid("rcpt2"),
+            Moment(3),
+            &env.people,
+            &env.table,
+            &chain_a,
+            &vp,
+        )
+        .unwrap();
+        write.apply(Change::from_batch(b2, &stamp)).unwrap();
+
+        let (mut rebuilt, unreadable) = part_from_rows(&store.snapshot());
+        assert!(unreadable.is_empty());
+        rebuilt.import_role_table(&env.table);
+        let rt = RoleTable::read(&env.table);
+        assert_eq!(
+            rebuilt
+                .role_power_state(
+                    &roles::MEMBER,
+                    &power,
+                    &Reach::Vault,
+                    &ParentChain::default(),
+                    rt.as_ref(),
+                    &[roles::MEMBER].into(),
+                    None
+                )
+                .unwrap(),
+            Some(RoleCellEffective::ExplicitOff)
+        );
+        assert!(matches!(
+            rebuilt
+                .role_power_state(&roles::MEMBER, &power, &reach_a, &chain_a, rt.as_ref(), &[roles::MEMBER].into(), None)
+                .unwrap(),
+            Some(RoleCellEffective::On { role_reach, .. }) if role_reach == reach_a
+        ));
+        assert_eq!(rebuilt.role_power_rows(), part2.role_power_rows());
+    }
+
+    #[test]
+    fn concurrent_role_power_edits_distinct_cells_independent_same_cell_off_dominates_all_orders() {
+        let base = Env::new(&["owner"], &[]);
+        let power = Name::new("machine.power.set_name");
+        let root_id = *base.history.iter().next().unwrap();
+
+        // Re-use base's exact keystore/people by building acts on a clone of base.
+        let mut s = base;
+        let on_member = s.sign(
+            "owner",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![]).unwrap(),
+            ),
+            vec![root_id],
+            20,
+        );
+        let off_member = s.sign(
+            "owner",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::take(roles::MEMBER, power.clone(), Reach::Vault, vec![]).unwrap(),
+            ),
+            vec![root_id],
+            21,
+        );
+        let on_steward = s.sign(
+            "owner",
+            act_kinds::ROLE_POWER_CHANGE,
+            payload(
+                &RolePowerChange::give(roles::STEWARD, power.clone(), Reach::Vault, vec![])
+                    .unwrap(),
+            ),
+            vec![root_id],
+            22,
+        );
+
+        let acts = [on_member.clone(), off_member.clone(), on_steward.clone()];
+        let perms = [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ];
+        let mut results = Vec::new();
+        let rt = RoleTable::read(&s.table);
+        for perm in perms {
+            let mut copy = Env {
+                ks: Keystore::in_memory(),
+                keys: BTreeMap::new(),
+                people: s.people.clone(),
+                part: s.part.clone(),
+                table: s.table.clone(),
+                ancestry: s.ancestry.clone(),
+                history: s.history.clone(),
+                seq: s.seq,
+            };
+            for idx in perm {
+                copy.fold_with_parents(&acts[idx], &ParentChain::default())
+                    .unwrap();
+            }
+            // Same cell (member): concurrent off dominates on in ALL 6 permutations (GR-3).
+            assert_eq!(
+                copy.part
+                    .role_power_state(
+                        &roles::MEMBER,
+                        &power,
+                        &Reach::Vault,
+                        &ParentChain::default(),
+                        rt.as_ref(),
+                        &BTreeSet::new(),
+                        None
+                    )
+                    .unwrap(),
+                Some(RoleCellEffective::ExplicitOff)
+            );
+            // Distinct cell (steward): independent, stays ON in ALL 6 permutations.
+            assert!(matches!(
+                copy.part
+                    .role_power_state(
+                        &roles::STEWARD,
+                        &power,
+                        &Reach::Vault,
+                        &ParentChain::default(),
+                        rt.as_ref(),
+                        &BTreeSet::new(),
+                        None
+                    )
+                    .unwrap(),
+                Some(RoleCellEffective::On { .. })
+            ));
+            results.push(copy.part.role_powers.clone());
+        }
+        for w in results.windows(2) {
+            assert_eq!(
+                w[0], w[1],
+                "role_powers must be identical across all arrival orders"
+            );
+        }
+    }
+
+    #[test]
+    fn translated_setting_key_and_legacy_opening_enforce_provenance_base_power_narrowing_expiry_pause_and_close()
+     {
+        let mut env = Env::new(&["owner", "alice", "bob", "non_owner_giver"], &["scout"]);
+        let desc = set_name_desc();
+        let legacy_key = desc.legacy_key().unwrap().clone();
+        let sk_power = setting_key_power(&legacy_key).unwrap();
+        let ord_power = desc.ordinary_power().clone();
+        let branch_power = desc.branch_power().clone();
+        let pause = Value::Int(50);
+
+        // Give alice & scout ordinary `machine.set_name`; bob has NO ordinary power.
+        for who in ["alice", "scout"] {
+            let g = env.sign_tip(
+                "owner",
+                act_kinds::GIVE,
+                payload(&Give::new(
+                    env.holder(who),
+                    None,
+                    [ord_power.clone()].into(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                )),
+                20,
+            );
+            env.fold_with_parents(&g, &ParentChain::default()).unwrap();
+        }
+        // Give alice an Owner-parented `setting.key.machine.owner_open.set_name` Grant ending at 500.
+        let g_alice_open = env.sign_tip(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("alice"),
+                None,
+                [sk_power.clone()].into(),
+                Reach::Vault,
+                GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(Moment(500)),
+                },
+            )),
+            25,
+        );
+        env.fold_with_parents(&g_alice_open, &ParentChain::default())
+            .unwrap();
+        let alice_open_id = GrantId::of(&[&g_alice_open.id().0.to_stored()]);
+
+        // Give bob an Owner-parented `setting.key.*` Grant WITHOUT ordinary power -> base-power condition blocks!
+        let g_bob_open = env.sign_tip(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("bob"),
+                None,
+                [sk_power.clone()].into(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            26,
+        );
+        env.fold_with_parents(&g_bob_open, &ParentChain::default())
+            .unwrap();
+
+        // Give scout a Proposal Grant for `branch_power` -> proposal_only = true, and unnamed machine refuses MACHINE_NOT_NAMED.
+        let g_scout_prop = env.sign_tip(
+            "owner",
+            act_kinds::GIVE,
+            payload(&Give::new(
+                env.holder("scout"),
+                None,
+                [branch_power.clone()].into(),
+                Reach::Vault,
+                GrantKind::Proposal {
+                    end: EndChoice::At(Moment(500)),
+                },
+            )),
+            27,
+        );
+        env.fold_with_parents(&g_scout_prop, &ParentChain::default())
+            .unwrap();
+        let scout_prop_id = GrantId::of(&[&g_scout_prop.id().0.to_stored()]);
+
+        env.part
+            .sync_translated_grants(&[desc.clone()], &env.people);
+        assert!(
+            env.part
+                .translated_act_powers(&alice_open_id)
+                .is_some_and(|m| m.contains_key(&branch_power))
+        );
+
+        let eval = |env: &Env,
+                    who: &str,
+                    auth_now: u64,
+                    rec_now: u64,
+                    last_use: Option<Moment>,
+                    mreach: AgentReach| {
+            judge_act_power(
+                &env.part,
+                &env.people,
+                RoleTable::read(&env.table).as_ref(),
+                &ActPowerQuery {
+                    descriptor: &desc,
+                    holder: env.holder(who),
+                    reach: &Reach::Vault,
+                    chain: &ParentChain::default(),
+                    route: ActPowerRoute::Direct {
+                        direct_owner_eligible: true,
+                        machine_reach: mreach,
+                        run_grants: None,
+                    },
+                    context: ActPowerContext::Live {
+                        authority_now: Moment(auth_now),
+                        recording_now: Moment(rec_now),
+                        pause_after: &pause,
+                        last_use_of: &|_| last_use,
+                    },
+                    role_presets: None,
+                },
+                false,
+                None,
+            )
+        };
+
+        // Alice succeeds under the SAME GrantId `alice_open_id`.
+        let a_ok = eval(&env, "alice", 100, 100, None, AgentReach::Acts);
+        assert!(matches!(
+            a_ok.allowed().and_then(|a| a.primary()),
+            Some(ActPowerSource::Explicit { grant, translated_from: Some(k), .. })
+                if *grant == alice_open_id && *k == legacy_key
+        ));
+        // Expired at 500 -> Missing!
+        assert!(!eval(&env, "alice", 500, 100, None, AgentReach::Acts).is_allowed());
+        // Bob lacks ordinary power -> Missing!
+        assert!(!eval(&env, "bob", 100, 100, None, AgentReach::Acts).is_allowed());
+        // Scout proposal grant on named machine -> Allowed with proposal_only = true.
+        let s_prop = eval(&env, "scout", 100, 100, Some(Moment(80)), AgentReach::Acts);
+        assert_eq!(s_prop.allowed().map(|a| a.proposal_only), Some(true));
+        // Scout paused (150 - 80 = 70 >= 50) -> Missing(PAUSED).
+        assert_eq!(
+            eval(&env, "scout", 100, 150, Some(Moment(80)), AgentReach::Acts)
+                .into_result()
+                .unwrap_err()
+                .word,
+            words::PAUSED
+        );
+        // Scout on unnamed machine -> Missing(MACHINE_NOT_NAMED).
+        assert_eq!(
+            eval(
+                &env,
+                "scout",
+                100,
+                100,
+                Some(Moment(80)),
+                AgentReach::Proposes
+            )
+            .into_result()
+            .unwrap_err()
+            .word,
+            words::MACHINE_NOT_NAMED
+        );
+        // Narrowing `setting.key.<K>` on alice's Grant removes translated `branch_power` too!
+        let narrow = env.sign_tip(
+            "owner",
+            act_kinds::NARROW,
+            payload(&Narrow {
+                grant: alice_open_id,
+                at: Reach::Vault,
+                removes: [sk_power.clone()].into(),
+                lower_maxima: BTreeMap::new(),
+            }),
+            30,
+        );
+        env.fold_with_parents(&narrow, &ParentChain::default())
+            .unwrap();
+        assert!(!eval(&env, "alice", 100, 100, None, AgentReach::Acts).is_allowed());
+
+        // LegacyOpeningGrant: close consumes source and cannot revive on re-sync!
+        let legacy_id = legacy_opening_grant_id(
+            Some(VaultId(tid("vault"))),
+            desc.verb(),
+            &branch_power,
+            &[tid("setting-act-1")],
+        );
+        let legacy = LegacyOpeningGrant {
+            id: legacy_id,
+            verb: desc.verb().clone(),
+            ordinary_power: ord_power,
+            branch_power: branch_power.clone(),
+            legacy_key,
+            giver: Giver::Person(env.person("owner")),
+            parent: None,
+            source_ids: vec![tid("setting-act-1")],
+            state: GrantState::Standing,
+        };
+        env.part.sync_legacy_openings(vec![legacy.clone()]);
+        let a_legacy = eval(&env, "alice", 100, 100, None, AgentReach::Acts);
+        assert!(matches!(
+            a_legacy.allowed().and_then(|a| a.primary()),
+            Some(ActPowerSource::LegacyVaultOpening { grant, .. }) if *grant == legacy_id
+        ));
+        let tb = env.sign_tip(
+            "owner",
+            act_kinds::TAKE_BACK,
+            payload(&TakeBack { grant: legacy_id }),
+            40,
+        );
+        env.fold_with_parents(&tb, &ParentChain::default()).unwrap();
+        assert!(!eval(&env, "alice", 100, 100, None, AgentReach::Acts).is_allowed());
+        // Re-syncing the same settled-true slot CANNOT revive the consumed source!
+        env.part.sync_legacy_openings(vec![legacy]);
+        assert_eq!(
+            env.part.legacy_opening(&legacy_id).map(|(_, s)| s),
+            Some(GrantState::Ended)
+        );
+        assert!(!eval(&env, "alice", 100, 100, None, AgentReach::Acts).is_allowed());
+        let _ = (scout_prop_id, powers::READ);
+    }
+}

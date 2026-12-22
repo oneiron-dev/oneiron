@@ -2,8 +2,8 @@
 //! preserving historical replay and verified signer / parent authority semantics.
 
 use super::{
-    grants_end_with_a_put_out, owner_at, person_holds, root_machine_at, signer_machine,
-    signer_owner_access, signer_person, signs_people_in,
+    grants_end_with_a_put_out, owner_at, person_holds, root_machine_at, signer_act_power_opened_at,
+    signer_machine, signer_person, signs_people_in,
 };
 use crate::folded::{FoldContext, Folded};
 use core_base::register::{Name, Refusal};
@@ -15,6 +15,7 @@ use core_vault::life::RootState;
 pub(super) fn fold_people(
     f: &mut Folded,
     proved_at: Option<&Folded>,
+    view: &dyn core_rows::store::View,
     cx: &FoldContext<'_>,
     act: &SignedAct,
 ) -> Result<(), Refusal> {
@@ -61,7 +62,7 @@ pub(super) fn fold_people(
         // Owner who signs at the tip). A signer at parents from before a take-back, a give or a put-out is judged
         // as card T2 has it: which removals of one moment count waits for the owner's ruling.
         h.signer_is_owner = Some(judged_for.is_some_and(|p| owner_at(s, act, p)));
-        h.let_back_in_opened = let_back_in_opened(s, cx, act);
+        h.let_back_in_opened = let_back_in_opened(s, view, cx, act);
         // Card T24: the id of the machine whose key signed, for the settler of a hold.
         let machine = signer_machine(s, act);
         h.signer_is_machine = machine.is_some();
@@ -272,7 +273,20 @@ const VERB_LET_BACK_IN: Name = Name::new("people.let_back_in");
 
 /// Verified Owner-access opening for `people.person_let_back_in` alone, evaluated at the act's
 /// own parents and stamp (never for any other People kind).
-fn let_back_in_opened(s: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> bool {
+fn let_back_in_opened(
+    s: &Folded,
+    view: &dyn core_rows::store::View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+) -> bool {
     act.body.kind == people_acts::KIND_PERSON_LET_BACK_IN
-        && signer_owner_access(s, cx, act, &VERB_LET_BACK_IN).is_open()
+        && signer_act_power_opened_at(
+            s,
+            view,
+            cx,
+            act,
+            &VERB_LET_BACK_IN,
+            &core_grant::Reach::Vault,
+        )
+        .is_open()
 }

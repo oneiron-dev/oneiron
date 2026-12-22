@@ -874,6 +874,9 @@ fn pause_after_in_force(read: &ReadState, chain: &core_scope::ParentChain) -> Va
 }
 
 pub(crate) fn setting_is_open(read: &ReadState, key: &Name) -> bool {
+    if read.folded.grant.is_legacy_opening_closed_for_key(key) {
+        return false;
+    }
     if crate::judge::mark_of_key(read, key).ok() != Some(SetBy::Risky) {
         return false;
     }

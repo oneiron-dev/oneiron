@@ -1,0 +1,1219 @@
+//! Deterministic translation of legacy `owner_open` Setting slots and live Owner-parented
+//! `setting.key.<K>` Grants into the Grant fold, plus the active registered act-power descriptor
+//! feed from in-force pinned declarations.
+//!
+//! No migration verb, no Owner online, no per-machine issuance, no re-signing, and no Setting
+//! write: both `Folded::from_log` and `Folded::from_rows` (read-only rebuilds, incremental
+//! receive, late refold, and later rooting) derive the exact same Grant state.
+
+use crate::folded::Folded;
+use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_decls::grant::{Holder, owner_open_key};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Value, ValueType};
+use core_grant::judge::is_owner_grant;
+use core_grant::{
+    ActPowerDescriptor, Giver, GrantId, GrantState, LegacyOpeningGrant, legacy_opening_grant_id,
+};
+use core_pack::{CORE, PackState, Tables};
+use core_pack_api::{Callers, Pin};
+use core_people::PersonId;
+use core_rows::store::View;
+use core_setting::{DefaultRow, SettingPlace, SlotId, SlotRead};
+use core_vault::{ActId, log};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Exact historical declaration shape for a vault-level risky `owner_open` Setting key.
+/// A spelling alone, an ordinary guard key, a non-Bool key, a default-true key, or a key
+/// declared at a non-Vault place is inert and never normalized.
+pub fn is_valid_legacy_owner_open_decl(decl: &KeyDecl) -> bool {
+    decl.value_type == ValueType::Bool
+        && decl.default == Value::Bool(false)
+        && decl.strictest == Value::Bool(false)
+        && decl.rule == CompareRule::FalseIsStricter
+        && decl.set_by == SetBy::Risky
+        && decl.places == [PlaceKind::Vault]
+}
+
+/// Computes the exact in-force pinned declarations for this store view and folded install pins.
+///
+/// - `core` is always active when present in `tables.pins`.
+/// - A pack with a `pack.catalogue` row is active ONLY when `row.state == PackState::Active`,
+///   `row.pin_in_force()` resolves to a verified `Pin` in `tables.pins`, and its held declaration
+///   decodes under that pin hash (Off, Removed, Candidate, or NoPinInForce packs never participate).
+/// - On a log-only replay without catalogue rows, a rooted vault's signed `ACT_INSTALL` pins in
+///   `folded_pins` matching `tables.pins` participate.
+pub fn active_in_force_pins(
+    view: &dyn View,
+    tables: &Tables,
+    folded_pins: &BTreeMap<Name, BTreeSet<[u8; 32]>>,
+    rooted: bool,
+) -> BTreeMap<Name, Pin> {
+    let mut out = BTreeMap::new();
+    if let Some(core_pin) = tables.pins.iter().find(|p| p.name == CORE) {
+        out.insert(CORE, core_pin.clone());
+    }
+    let (rows, _unreadable) = core_pack::read_catalogue(view);
+    let mut in_catalogue = BTreeSet::new();
+    for row in rows {
+        let name = row.name().clone();
+        if name == CORE {
+            continue;
+        }
+        in_catalogue.insert(name.clone());
+        if row.state != PackState::Active {
+            continue;
+        }
+        let Some(pin) = row.pin_in_force() else {
+            continue;
+        };
+        if !tables.pins.contains(&pin) || row.declaration(&pin.hash).is_err() {
+            continue;
+        }
+        out.insert(name, pin);
+    }
+    if rooted {
+        for (name, hashes) in folded_pins {
+            if *name == CORE || in_catalogue.contains(name) {
+                continue;
+            }
+            if let Some(pin) = tables
+                .pins
+                .iter()
+                .find(|p| p.name == *name && hashes.contains(&p.hash.0))
+            {
+                out.insert(name.clone(), pin.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Builds the active registered [`ActPowerDescriptor`] feed from `tables` and an explicit map of
+/// in-force pinned declarations (accepting old pinned registrations as input, never a hardcoded
+/// list of pack names).
+///
+/// Legacy registrations carry empty `role_defaults` (the declaration row supplies new defaults).
+pub fn descriptors_from_pins(
+    tables: &Tables,
+    in_force_pins: &BTreeMap<Name, Pin>,
+) -> Vec<ActPowerDescriptor> {
+    let mut out = Vec::new();
+    for declared in tables.verbs.iter() {
+        let Some(pin) = in_force_pins.get(&declared.owner) else {
+            continue;
+        };
+        if !tables.pins.contains(pin) {
+            continue;
+        }
+        let verb = &declared.what.decl;
+        if verb.callers == Callers::CoreOnly || verb.fills.is_some() {
+            continue;
+        }
+        let Some(key) = owner_open_key(verb.name.as_str()) else {
+            continue;
+        };
+        // Verify declaring namespace matches the verb's owner.
+        if tables.keys.owner_of(&key) != Some(&declared.owner) {
+            continue;
+        }
+        let Some(key_decl) = tables.keys.get(&key) else {
+            continue;
+        };
+        if !is_valid_legacy_owner_open_decl(key_decl) {
+            continue;
+        }
+        if let Ok(desc) = ActPowerDescriptor::from_legacy_registration(
+            declared.owner.clone(),
+            Some(pin.hash.0),
+            verb.name.clone(),
+            verb.power.clone(),
+            key,
+            verb.losses.first().copied(),
+        ) {
+            out.push(desc);
+        }
+    }
+    out
+}
+
+/// Active registered [`ActPowerDescriptor`]s for `(folded, tables)`.
+///
+/// When `folded` was built through `from_log`, `from_rows`, or `refresh_active_catalogue`, uses
+/// its folded in-force catalogue pins strictly (excluding Off/Removed/Candidate/uninstalled packs).
+/// For hand-built test fixtures starting from `Folded::empty()`, falls back to `core`'s pin alone.
+pub fn active_descriptors_for(folded: &Folded, tables: &Tables) -> Vec<ActPowerDescriptor> {
+    if folded.values.catalogue_loaded {
+        return descriptors_from_pins(tables, &folded.values.active_pins);
+    }
+    let mut pins = BTreeMap::new();
+    if let Some(core_pin) = tables.pins.iter().find(|p| p.name == CORE) {
+        pins.insert(CORE, core_pin.clone());
+    }
+    descriptors_from_pins(tables, &pins)
+}
+
+fn live_owner_grant_of(f: &Folded, person: PersonId) -> Option<GrantId> {
+    if !f.people.is_in(&person) {
+        return None;
+    }
+    f.grant
+        .standing_of(&Holder::person(person))
+        .into_iter()
+        .find(|g| is_owner_grant(g))
+        .map(|g| g.id)
+}
+
+fn originating_signer_for_slot(
+    f: &Folded,
+    view: &dyn View,
+    key: &Name,
+    canonical_head: Id,
+) -> (Giver, Option<GrantId>) {
+    if let Some((giver, parent)) = f.values.setting_act_signers.get(&canonical_head) {
+        return (*giver, *parent);
+    }
+    if f.rooted {
+        if let Some(act) = log::act(view, &ActId(canonical_head)) {
+            if let Some(p) = f.people.person_of_key(&act.body.signer) {
+                return (Giver::Person(p), live_owner_grant_of(f, p));
+            }
+            if f.vault.root().is_some_and(|r| r.key == act.body.signer)
+                && let Some(first) = f.people.first_person()
+            {
+                return (Giver::Person(first), live_owner_grant_of(f, first));
+            }
+        }
+        return (Giver::Root, None);
+    }
+    // Unrooted one-machine store: read originating actor from the Setting row's stamp.
+    if let Some(row) = view.get(&core_setting::value_row_key(key, &SettingPlace::Vault)) {
+        let who = PersonId(row.stamp.who);
+        if f.people.is_in(&who) {
+            return (Giver::Person(who), live_owner_grant_of(f, who));
+        }
+    }
+    (Giver::Root, None)
+}
+
+/// Deterministically synchronizes Grant's imported `grant.role_scope`, derived `LegacyOpeningGrant`
+/// sources, and translated `setting.key.<K>` Grant act powers on `f`.
+pub fn sync_folded_grant_translations(
+    f: &mut Folded,
+    view: &dyn View,
+    tables: &Tables,
+    refresh_catalogue: bool,
+) {
+    if refresh_catalogue || !f.values.catalogue_loaded {
+        f.values.active_pins = active_in_force_pins(view, tables, &f.pins, f.rooted);
+        f.values.active_descriptors = descriptors_from_pins(tables, &f.values.active_pins);
+        f.values.catalogue_loaded = true;
+    }
+
+    if tables.keys.get(&core_grant::KEY_ROLE_TABLE).is_some() {
+        f.grant.import_role_table(&f.values.role_value);
+    } else {
+        f.grant.clear_imported_role_table();
+    }
+
+    // 1. Normalize registered historical settled-true `owner_open` Setting slots.
+    let mut active_legacy = Vec::new();
+    for desc in &f.values.active_descriptors {
+        let Some(key) = desc.legacy_key() else {
+            continue;
+        };
+        let slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Vault,
+        };
+        if !f.setting.has_slot(&slot) {
+            continue;
+        }
+        let Some(key_decl) = tables.keys.get(key) else {
+            continue;
+        };
+        if !is_valid_legacy_owner_open_decl(key_decl) {
+            continue;
+        }
+        if f.setting.mark(key).unwrap_or(key_decl.set_by) != SetBy::Risky {
+            continue;
+        }
+        // Replay accepted default under original rules (strictest = false if missing/unreadable/wider).
+        let empty = match view
+            .get(&core_setting::default_row_key(key))
+            .and_then(|r| r.read::<DefaultRow>())
+        {
+            Some(d)
+                if d.key == *key
+                    && core_setting::value_fits(key_decl, &d.value)
+                    && d.value == Value::Bool(false) =>
+            {
+                SlotRead::Value(d.value)
+            }
+            _ => SlotRead::Value(Value::Bool(false)),
+        };
+        let settled_true = matches!(
+            f.setting.read(&slot, &tables.keys, &empty),
+            Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+        );
+        if !settled_true {
+            continue;
+        }
+        let mut heads = f.setting.heads(&slot);
+        heads.sort();
+        heads.dedup();
+        if heads.is_empty() {
+            continue;
+        }
+        let id = legacy_opening_grant_id(f.vault.vault(), desc.verb(), desc.branch_power(), &heads);
+        let (giver, parent) = originating_signer_for_slot(f, view, key, heads[0]);
+        active_legacy.push(LegacyOpeningGrant {
+            id,
+            verb: desc.verb().clone(),
+            ordinary_power: desc.ordinary_power().clone(),
+            branch_power: desc.branch_power().clone(),
+            legacy_key: key.clone(),
+            giver,
+            parent,
+            source_ids: heads,
+            state: GrantState::Standing,
+        });
+    }
+    f.grant.sync_legacy_openings(active_legacy);
+
+    // 2. Translate live Owner-parented `setting.key.<K>` Grants into act powers on the same Grant.
+    f.grant
+        .sync_translated_grants(&f.values.active_descriptors, &f.people);
+}
+
+/// Private historical replay decoder for an old vault-level risky `owner_open` Setting slot at an
+/// act's own parents (`act`), never consulted for live verdicts.
+///
+/// Replays accepted default (`false`), marks, replacements, clears, proposals, and concurrent
+/// heads strictly within `act`'s causal ancestors, computes the canonical `GrantId`, and verifies
+/// that no proved/folded `TAKE_BACK` of that `GrantId` reaches `act`.
+pub(crate) fn historical_legacy_opening_at(
+    f: &Folded,
+    desc: &ActPowerDescriptor,
+    act: &core_grant::ActAt<'_>,
+) -> Option<LegacyOpeningGrant> {
+    let key = desc.legacy_key()?;
+    let slot = SlotId {
+        key: key.clone(),
+        place: SettingPlace::Vault,
+    };
+    if !f.setting.has_slot(&slot) {
+        return None;
+    }
+    let mut ancestors = BTreeSet::new();
+    for parent in act.parents {
+        ancestors.insert(parent.0);
+        ancestors.extend(act.ancestry.ancestors(parent).into_iter().map(|a| a.0));
+    }
+    if f.setting
+        .mark_among(key, &ancestors)
+        .unwrap_or(SetBy::Risky)
+        != SetBy::Risky
+    {
+        return None;
+    }
+    let decl = KeyDecl::new(
+        key.clone(),
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky();
+    let (read, standing, mut heads) = f.setting.read_decl_among(
+        &slot,
+        &decl,
+        &SlotRead::Value(Value::Bool(false)),
+        &ancestors,
+    );
+    if read != SlotRead::Value(Value::Bool(true)) || standing != SlotStanding::Settled {
+        return None;
+    }
+    heads.sort();
+    heads.dedup();
+    if heads.is_empty() {
+        return None;
+    }
+    let id = legacy_opening_grant_id(f.vault.vault(), desc.verb(), desc.branch_power(), &heads);
+    if f.grant.is_legacy_opening_ended_for_act(&id, act) {
+        return None;
+    }
+    let (giver, parent) = f
+        .values
+        .setting_act_signers
+        .get(&heads[0])
+        .copied()
+        .unwrap_or((Giver::Root, None));
+    Some(LegacyOpeningGrant {
+        id,
+        verb: desc.verb().clone(),
+        ordinary_power: desc.ordinary_power().clone(),
+        branch_power: desc.branch_power().clone(),
+        legacy_key: key.clone(),
+        giver,
+        parent,
+        source_ids: heads,
+        state: GrantState::Standing,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fold::{FoldOutcome, fold_one, fold_run};
+    use crate::folded::FoldContext;
+    use crate::types::{CoreFacts, ReadState, Times};
+    use crate::verbs::VerbTable;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_decls::grant::{Holder, powers, roles};
+    use core_decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, SetBy, Value};
+    use core_grant::fold::{FirstGrants, Give, act_kinds as grant_kinds, payload as grant_payload};
+    use core_grant::{
+        ActPowerBasis, ActPowerBinding, ActPowerSource, GrantId, GrantKind, Reach, RolePowerCell,
+        RolePowerChange,
+    };
+    use core_pack::{Tables, put_together};
+    use core_pack_api::{Access, Declaration, PlaceFrom, ShownTo, Undo, VerbDecl, Version};
+    use core_people::acts::{
+        Admitted, KIND_KEY_ENROLLED, KIND_PERSON_ADMITTED, KeyClass, KeyEnrolment,
+        PURPOSE_KEY_POSSESSION, possession_message,
+    };
+    use core_people::{PersonId, PersonKind};
+    use core_project::{ProjectId, Revision, RevisionKind, Seats, SignedRevision, Slice};
+    use core_rows::replica::CopyState;
+    use core_rows::scope::{Axis, Moment, Place};
+    use core_rows::store::{Batch, Change, Stamp};
+    use core_secret::{KeyHandle, Keystore, PublicKey};
+    use core_setting::{
+        ACT_MOVE_MARK, ACT_SET, MarkMove, SettingActPayload, SettingPlace, SlotWrite,
+    };
+    use core_store::{Store, WriteHandle};
+    use core_vault::{ActBody, ActId, SignedAct, VaultId, log};
+    use std::sync::Arc;
+
+    const P: Purpose = Purpose::new("test.gate_read.old_powers");
+
+    fn tid(label: &str) -> Id {
+        Id::of(P, &[label.as_bytes()])
+    }
+
+    fn world() -> Place {
+        Place::whole_world(tid("world"))
+    }
+
+    fn stamp() -> Stamp {
+        Stamp {
+            who: tid("gate"),
+            when: Moment(1),
+            basis: tid("rcpt"),
+            machine: tid("m"),
+        }
+    }
+
+    fn verb_decl(name: &'static str, power: &'static str, effect: &'static str) -> VerbDecl {
+        VerbDecl {
+            name: Name::new(name),
+            input: Name::new("test.in"),
+            output: Name::new("test.out"),
+            access: Access::Write {
+                class: core_checkin::classes::REVERSIBLE_WORK,
+                undo: Undo::Unstated,
+            },
+            effects: vec![Name::new(effect)],
+            losses: vec![Loss::SecretLeaving],
+            place: PlaceFrom::Call,
+            shows_to: ShownTo::Caller,
+            money: None,
+            answer_not_kept: false,
+            power: Name::new(power),
+            reads_recipients: false,
+            ports: Vec::new(),
+            on_outcome: None,
+            fills: None,
+            callers: Callers::HoldersOfPower,
+            logged_in: None,
+        }
+    }
+
+    fn core_with_set_name() -> Declaration {
+        let mut d = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        d.body = core_pack_api::BodyForm::Compiled;
+        d.effects.push(core_pack_api::EffectDecl {
+            name: Name::new("machine.eff"),
+            guarded: false,
+        });
+        d.verbs.push(verb_decl(
+            "machine.set_name",
+            "machine.set_name",
+            "machine.eff",
+        ));
+        d.keys.push(
+            KeyDecl::new(
+                core_grant::KEY_ROLE_TABLE,
+                core_grant::default_role_table(),
+                Value::Map(BTreeMap::new()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        d.keys.push(
+            KeyDecl::new(
+                Name::new("machine.owner_open.set_name"),
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        // Malformed / inert legacy shapes: wrong type, wrong default, non-risky, wrong place.
+        d.verbs.push(verb_decl(
+            "machine.bad_normal",
+            "machine.bad_normal",
+            "machine.eff",
+        ));
+        d.keys.push(
+            KeyDecl::new(
+                Name::new("machine.owner_open.bad_normal"),
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault]),
+        );
+        d.verbs.push(verb_decl(
+            "machine.bad_place",
+            "machine.bad_place",
+            "machine.eff",
+        ));
+        d.keys.push(
+            KeyDecl::new(
+                Name::new("machine.owner_open.bad_place"),
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Project])
+            .risky(),
+        );
+        d
+    }
+
+    fn pack_decl(name: &'static str, verb: &'static str) -> Declaration {
+        let mut d = Declaration::new(Name::new(name), Version::new(1, 0, 0));
+        d.body = core_pack_api::BodyForm::Compiled;
+        let eff = format!("{name}.eff");
+        d.effects.push(core_pack_api::EffectDecl {
+            name: Name::parse(&eff).unwrap(),
+            guarded: false,
+        });
+        d.verbs
+            .push(verb_decl(verb, verb, Box::leak(eff.into_boxed_str())));
+        let key = owner_open_key(verb).expect("owner_open key");
+        d.keys.push(
+            KeyDecl::new(
+                key,
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        d
+    }
+
+    struct Bench {
+        store: Store,
+        write: WriteHandle,
+        folded: Folded,
+        tables: Arc<Tables>,
+        ks: Keystore,
+        seq: BTreeMap<PublicKey, u64>,
+        owner: PersonId,
+        owner_key: KeyHandle,
+        vault: VaultId,
+    }
+
+    impl Bench {
+        fn new(extra_packs: &[Declaration]) -> Self {
+            let core = core_with_set_name();
+            let tables = Arc::new(put_together(&core, extra_packs).expect("tables"));
+            let (store, mut write) = Store::open_in_memory();
+            // Write accepted default row for grant.role_scope so refresh_role_table reads it.
+            let def_batch = core_setting::first_commit(&tables.keys);
+            write
+                .apply(Change::from_batch(def_batch, &stamp()))
+                .expect("defaults apply");
+
+            let mut ks = Keystore::in_memory();
+            let owner_key = ks.generate();
+            let owner_pub = ks.public(&owner_key).unwrap();
+            let owner = PersonId::of(&[b"owner"]);
+
+            let first_chain =
+                core_vault::start::start_a(&ks, &owner_key, [3u8; 32], Moment(10)).unwrap();
+            let vault = first_chain.vault();
+            let first = first_chain.first().clone();
+
+            let mut seq = BTreeMap::new();
+            seq.insert(owner_pub, 1);
+            let sign = |ks: &Keystore,
+                        seq: &mut BTreeMap<PublicKey, u64>,
+                        kh: &KeyHandle,
+                        kind: Name,
+                        payload: Vec<u8>,
+                        parents: Vec<ActId>| {
+                let pubk = ks.public(kh).unwrap();
+                let n = seq.entry(pubk).or_insert(0);
+                *n += 1;
+                let mut parents = parents;
+                parents.sort();
+                let body = ActBody {
+                    vault: Some(vault),
+                    kind,
+                    payload,
+                    signer: pubk,
+                    seq: *n,
+                    parents,
+                    at: Moment(10 + *n),
+                    actor: None,
+                };
+                SignedAct::sign(body, ks, kh).unwrap()
+            };
+
+            let admit = sign(
+                &ks,
+                &mut seq,
+                &owner_key,
+                KIND_PERSON_ADMITTED,
+                postcard::to_allocvec(&Admitted {
+                    person: owner,
+                    kind: PersonKind::Human,
+                    invitation: None,
+                    rooting: true,
+                    first: true,
+                })
+                .unwrap(),
+                vec![first.id()],
+            );
+            let fg = sign(
+                &ks,
+                &mut seq,
+                &owner_key,
+                grant_kinds::FIRST_GRANTS,
+                grant_payload(&FirstGrants::of_build(owner, vec![])),
+                vec![admit.id()],
+            );
+            let poss = ks
+                .sign(
+                    &owner_key,
+                    PURPOSE_KEY_POSSESSION,
+                    &possession_message(Some(vault), owner, owner_pub, KeyClass::Device),
+                )
+                .unwrap();
+            let enrol = sign(
+                &ks,
+                &mut seq,
+                &owner_key,
+                KIND_KEY_ENROLLED,
+                postcard::to_allocvec(&KeyEnrolment {
+                    person: owner,
+                    key: owner_pub,
+                    class: KeyClass::Device,
+                    possession: Some(poss),
+                })
+                .unwrap(),
+                vec![fg.id()],
+            );
+
+            let mut b = Self {
+                store,
+                write,
+                folded: Folded::empty(),
+                tables,
+                ks,
+                seq,
+                owner,
+                owner_key,
+                vault,
+            };
+            let steps = fold_run(&b.read(), &[first, admit, fg, enrol]).expect("rooting folds");
+            assert!(steps.iter().all(|s| s.outcome == FoldOutcome::Counted));
+            b.apply(steps);
+            b
+        }
+
+        fn read(&self) -> ReadState {
+            ReadState {
+                snapshot: self.store.snapshot(),
+                folded: self.folded.clone(),
+                tables: self.tables.clone(),
+                verbs: Arc::new(VerbTable::default()),
+                copy: CopyState {
+                    storage: tid("copy"),
+                    joined: true,
+                },
+                machine: tid("copy"),
+                times: Times {
+                    recording: Moment(100),
+                    authority: Moment(100),
+                },
+            }
+        }
+
+        fn apply(&mut self, steps: Vec<crate::fold::FoldStep>) {
+            let Some(next) = steps.last().map(|s| s.next.clone()) else {
+                return;
+            };
+            let batch = steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch));
+            let done = self
+                .write
+                .apply(Change::from_batch(batch, &stamp()))
+                .expect("apply");
+            self.folded = next;
+            self.folded.store_seq = done.seq;
+        }
+
+        fn sign(
+            &mut self,
+            kh: &KeyHandle,
+            kind: Name,
+            payload: Vec<u8>,
+            mut parents: Vec<ActId>,
+            at: u64,
+        ) -> SignedAct {
+            let pubk = self.ks.public(kh).unwrap();
+            let n = self.seq.entry(pubk).or_insert(0);
+            *n += 1;
+            parents.sort();
+            let body = ActBody {
+                vault: Some(self.vault),
+                kind,
+                payload,
+                signer: pubk,
+                seq: *n,
+                parents,
+                at: Moment(at),
+                actor: None,
+            };
+            SignedAct::sign(body, &self.ks, kh).unwrap()
+        }
+
+        fn take(&mut self, act: &SignedAct) -> FoldOutcome {
+            let step = fold_one(&self.read(), act).expect("fold");
+            let out = step.outcome;
+            self.apply(vec![step]);
+            out
+        }
+
+        fn heads(&self) -> Vec<ActId> {
+            log::heads(&self.store.snapshot())
+        }
+
+        fn admit_person(&mut self, label: &str) -> (PersonId, KeyHandle) {
+            let person = PersonId::of(&[label.as_bytes()]);
+            let key = self.ks.generate();
+            let pubk = self.ks.public(&key).unwrap();
+            let admit = self.sign(
+                &self.owner_key.clone(),
+                KIND_PERSON_ADMITTED,
+                postcard::to_allocvec(&Admitted {
+                    person,
+                    kind: PersonKind::Human,
+                    invitation: None,
+                    rooting: false,
+                    first: false,
+                })
+                .unwrap(),
+                self.heads(),
+                50,
+            );
+            assert_eq!(self.take(&admit), FoldOutcome::Counted);
+            let poss = self
+                .ks
+                .sign(
+                    &key,
+                    PURPOSE_KEY_POSSESSION,
+                    &possession_message(Some(self.vault), person, pubk, KeyClass::Device),
+                )
+                .unwrap();
+            let enrol = self.sign(
+                &self.owner_key.clone(),
+                KIND_KEY_ENROLLED,
+                postcard::to_allocvec(&KeyEnrolment {
+                    person,
+                    key: pubk,
+                    class: KeyClass::Device,
+                    possession: Some(poss),
+                })
+                .unwrap(),
+                self.heads(),
+                51,
+            );
+            assert_eq!(self.take(&enrol), FoldOutcome::Counted);
+            (person, key)
+        }
+    }
+
+    #[test]
+    fn active_descriptors_exclude_inactive_packs_and_malformed_keys_and_expose_via_core_facts() {
+        let alpha = pack_decl("alpha", "alpha.do_thing");
+        let beta = pack_decl("beta", "beta.do_thing");
+        let mut b = Bench::new(&[alpha.clone(), beta.clone()]);
+
+        // Neither alpha nor beta is installed yet -> only valid core verb `machine.set_name` participates
+        // (malformed `bad_normal` and `bad_place` are excluded!).
+        let active: Vec<Name> = b
+            .folded
+            .active_act_power_descriptors(&b.tables)
+            .map(|d| d.verb().clone())
+            .collect();
+        assert_eq!(active, vec![Name::new("machine.set_name")]);
+
+        // Install alpha as Active (`hold_code = false`), beta as Active then switched Off -> only core + alpha participate!
+        let (_, alpha_batch) =
+            core_pack::install_given(&b.store.snapshot(), &alpha, false, world()).unwrap();
+        b.write
+            .apply(Change::from_batch(alpha_batch, &stamp()))
+            .unwrap();
+        let (_, beta_batch) =
+            core_pack::install_given(&b.store.snapshot(), &beta, false, world()).unwrap();
+        b.write
+            .apply(Change::from_batch(beta_batch, &stamp()))
+            .unwrap();
+        let beta_off =
+            core_pack::switch_off(&b.store.snapshot(), &Name::new("beta"), world()).unwrap();
+        b.write
+            .apply(Change::from_batch(beta_off, &stamp()))
+            .unwrap();
+
+        b.folded
+            .refresh_active_catalogue(&b.store.snapshot(), &b.tables);
+        let active2: Vec<Name> = b
+            .folded
+            .active_act_power_descriptors(&b.tables)
+            .map(|d| d.verb().clone())
+            .collect();
+        assert_eq!(
+            active2,
+            vec![Name::new("alpha.do_thing"), Name::new("machine.set_name")]
+        );
+
+        // Verify CoreFacts exposes the exact same iterator via its existing `tables` and `folded` fields.
+        let facts = CoreFacts {
+            folded: &b.folded,
+            tables: &b.tables,
+            machine: tid("copy"),
+            copy: CopyState {
+                storage: tid("copy"),
+                joined: true,
+            },
+            times: Times {
+                recording: Moment(100),
+                authority: Moment(100),
+            },
+            signer: None,
+            large_bytes_of: &|_| Vec::new(),
+            called_by: None,
+            parent_fields: &[],
+            children_in_vault: &|_, _| Vec::new(),
+            owner_access_of: &|| core_decls::grant::OwnerAccess::Closed,
+        };
+        let from_facts: Vec<ActPowerDescriptor> = facts.active_act_power_descriptors().collect();
+        let from_folded: Vec<ActPowerDescriptor> =
+            b.folded.active_act_power_descriptors(&b.tables).collect();
+        assert_eq!(from_facts, from_folded);
+    }
+
+    #[test]
+    fn legacy_slot_conflict_false_clear_mark_move_and_concurrent_true_heads() {
+        let mut b = Bench::new(&[]);
+        let key = Name::new("machine.owner_open.set_name");
+        let verb = Name::new("machine.set_name");
+        let slot = SlotId {
+            key: key.clone(),
+            place: SettingPlace::Vault,
+        };
+        let (alice, alice_key) = b.admit_person("alice");
+        let (owner2, owner2_key) = b.admit_person("owner2");
+        let make_o2 = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(owner2),
+                Some(roles::OWNER),
+                BTreeSet::new(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            55,
+        );
+        assert_eq!(b.take(&make_o2), FoldOutcome::Counted);
+        let give_ord = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(alice),
+                None,
+                [verb.clone()].into(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            60,
+        );
+        assert_eq!(b.take(&give_ord), FoldOutcome::Counted);
+
+        let base_heads = b.heads();
+        // Unauthorized Proposal write of `true` by alice -> Pending, NOT Settled -> no legacy opening!
+        let prop_true = b.sign(
+            &alice_key,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    key.clone(),
+                    SettingPlace::Vault,
+                    &Value::Bool(true),
+                    vec![],
+                )],
+            }
+            .encode(),
+            base_heads.clone(),
+            61,
+        );
+        assert_eq!(b.take(&prop_true), FoldOutcome::Counted);
+        assert!(b.folded.grant.legacy_opening_for_verb(&verb).is_none());
+
+        // Owner sets true seeing the pending proposal -> Settled true!
+        let seen = b.folded.setting.heads(&slot);
+        let set_true = b.sign(
+            &b.owner_key.clone(),
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    key.clone(),
+                    SettingPlace::Vault,
+                    &Value::Bool(true),
+                    seen,
+                )],
+            }
+            .encode(),
+            b.heads(),
+            62,
+        );
+        assert_eq!(b.take(&set_true), FoldOutcome::Counted);
+        let legacy = b
+            .folded
+            .grant
+            .legacy_opening_for_verb(&verb)
+            .expect("settled true creates legacy opening")
+            .clone();
+        assert_eq!(legacy.giver, Giver::Person(b.owner));
+        assert_eq!(legacy.source_ids, vec![set_true.id().0]);
+
+        // Move mark to Normal -> no longer a risky opening -> closed!
+        let move_normal = b.sign(
+            &b.owner_key.clone(),
+            ACT_MOVE_MARK,
+            MarkMove {
+                key: key.clone(),
+                to: SetBy::Normal,
+            }
+            .encode(),
+            b.heads(),
+            63,
+        );
+        assert_eq!(b.take(&move_normal), FoldOutcome::Counted);
+        assert!(b.folded.grant.legacy_opening_for_verb(&verb).is_none());
+
+        // Move mark back to Risky -> standing again with same id.
+        let move_risky = b.sign(
+            &b.owner_key.clone(),
+            ACT_MOVE_MARK,
+            MarkMove {
+                key: key.clone(),
+                to: SetBy::Risky,
+            }
+            .encode(),
+            b.heads(),
+            64,
+        );
+        assert_eq!(b.take(&move_risky), FoldOutcome::Counted);
+        assert_eq!(
+            b.folded.grant.legacy_opening_for_verb(&verb).map(|g| g.id),
+            Some(legacy.id)
+        );
+
+        // Clear replaces `true` -> no legacy opening!
+        let heads_before_clear = b.heads();
+        let seen_true = b.folded.setting.heads(&slot);
+        let clear = b.sign(
+            &b.owner_key.clone(),
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::clear(
+                    key.clone(),
+                    SettingPlace::Vault,
+                    seen_true.clone(),
+                )],
+            }
+            .encode(),
+            heads_before_clear.clone(),
+            65,
+        );
+        assert_eq!(b.take(&clear), FoldOutcome::Counted);
+        assert!(b.folded.grant.legacy_opening_for_verb(&verb).is_none());
+
+        // Concurrent `true` || `Clear` on a fresh branch from `set_true` (signed by second Owner):
+        // FalseIsStricter meets `true` with `Clear` (`false`) -> false!
+        let branch_true = b.sign(
+            &owner2_key,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    key.clone(),
+                    SettingPlace::Vault,
+                    &Value::Bool(true),
+                    seen_true.clone(),
+                )],
+            }
+            .encode(),
+            heads_before_clear,
+            66,
+        );
+        // `branch_true` is concurrent with `clear` -> `true` meets `Clear` (`false`) -> false!
+        assert_eq!(b.take(&branch_true), FoldOutcome::Counted);
+        assert!(
+            b.folded.grant.legacy_opening_for_verb(&verb).is_none(),
+            "concurrent true and Clear must meet to false"
+        );
+        // Read-only `Folded::from_log` derives the exact same state.
+        let read = b.read();
+        let refolded = Folded::from_log(&read.snapshot, &FoldContext::of(&read)).unwrap();
+        assert_eq!(refolded.grant, b.folded.grant);
+    }
+
+    #[test]
+    fn fold_grant_reconstructs_actual_project_ancestry_and_verifies_act_power_binding() {
+        let mut b = Bench::new(&[]);
+        let (deputy, deputy_key) = b.admit_person("deputy");
+        let (alice, alice_key) = b.admit_person("alice");
+
+        // Create real parent -> child Project revisions in the Store.
+        let parent_id = ProjectId::of(&[b"parent-proj"]);
+        let child_id = ProjectId::of(&[b"child-proj"]);
+        let parent_place = Place {
+            world: tid("world"),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::One(parent_id.0),
+        };
+        let child_place = Place {
+            world: tid("world"),
+            facet: Axis::Whole,
+            relationship: Axis::Whole,
+            project: Axis::One(child_id.0),
+        };
+        let parent_rev = SignedRevision::sign(
+            Revision {
+                project: parent_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(b.owner),
+                    board: vec![b.owner],
+                    members: vec![b.owner, deputy, alice],
+                    parents: vec![],
+                }),
+                goal: None,
+                home_room: tid("room-parent"),
+                place: parent_place,
+                slice: Slice::whole(),
+                at: Moment(20),
+            },
+            b.owner,
+            &b.ks,
+            &b.owner_key,
+        )
+        .unwrap();
+        let child_rev = SignedRevision::sign(
+            Revision {
+                project: child_id,
+                kind: RevisionKind::Birth,
+                follows: None,
+                seats: core_project::normalized(&Seats {
+                    lead: Some(b.owner),
+                    board: vec![b.owner],
+                    members: vec![b.owner, deputy, alice],
+                    parents: vec![parent_id],
+                }),
+                goal: None,
+                home_room: tid("room-child"),
+                place: child_place,
+                slice: Slice::whole(),
+                at: Moment(21),
+            },
+            b.owner,
+            &b.ks,
+            &b.owner_key,
+        )
+        .unwrap();
+        let rev_batch = Batch::new()
+            .put(core_rows::store::Draft::of(
+                core_project::read::revision_key(parent_id, parent_rev.id()),
+                core_project::KIND_REVISION,
+                parent_place,
+                &parent_rev,
+            ))
+            .put(core_rows::store::Draft::of(
+                core_project::read::revision_key(child_id, child_rev.id()),
+                core_project::KIND_REVISION,
+                child_place,
+                &child_rev,
+            ));
+        b.write
+            .apply(Change::from_batch(rev_batch, &stamp()))
+            .unwrap();
+        // Do NOT even pre-write project.in_force: `fold_grant` must reconstruct Project ancestry!
+        let branch_power = Name::new("machine.power.set_name");
+        // Give deputy `ASSIGN_ROLE` + `branch_power` at `parent_place` ONLY (not Vault!).
+        let give_deputy = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(deputy),
+                None,
+                [powers::ASSIGN_ROLE, branch_power.clone()].into(),
+                Reach::At(parent_place),
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            60,
+        );
+        assert_eq!(b.take(&give_deputy), FoldOutcome::Counted);
+
+        // Give alice `member` at `child_place`.
+        let give_alice = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(alice),
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                Reach::At(child_place),
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            61,
+        );
+        assert_eq!(b.take(&give_alice), FoldOutcome::Counted);
+        let alice_mem_grant = GrantId::of(&[&give_alice.id().0.to_stored()]);
+
+        // Deputy uses their `parent_place` Grant to run `RolePowerChange` at `child_place`!
+        // This ONLY succeeds because `fold_grant` reconstructed the real parent->child Project chain!
+        let rpc = b.sign(
+            &deputy_key,
+            grant_kinds::ROLE_POWER_CHANGE,
+            grant_payload(
+                &RolePowerChange::give(
+                    roles::MEMBER,
+                    branch_power.clone(),
+                    Reach::At(child_place),
+                    vec![],
+                )
+                .unwrap(),
+            ),
+            b.heads(),
+            62,
+        );
+        assert_eq!(
+            b.take(&rpc),
+            FoldOutcome::Counted,
+            "parent-project Grant must reach child-project RolePowerChange via reconstructed Project ancestry"
+        );
+
+        // Verify `ActPowerBinding` for a new signed effect by alice at `child_place`!
+        let desc = b
+            .folded
+            .act_power_descriptor(&b.tables, &Name::new("machine.set_name"))
+            .expect("descriptor");
+        let cell = RolePowerCell::new(roles::MEMBER, branch_power.clone(), Reach::At(child_place))
+            .unwrap();
+        let role_rev = b.folded.grant.role_power_heads(&cell, None);
+        assert_eq!(role_rev, vec![rpc.id()]);
+
+        let alice_effect = b.sign(
+            &alice_key,
+            Name::new("machine.name_set"),
+            vec![],
+            b.heads(),
+            71,
+        );
+        let binding = ActPowerBinding {
+            power: branch_power.clone(),
+            reach: Reach::At(child_place),
+            basis: ActPowerBasis::Role {
+                role: roles::MEMBER,
+                membership_grant: alice_mem_grant,
+                role_reach: Reach::At(child_place),
+            },
+            declaration_pin: desc.pin_hash().unwrap(),
+            role_revision: vec![rpc.id()],
+        };
+        let verified = b
+            .folded
+            .verify_act_power_binding(
+                &b.store.snapshot(),
+                &b.tables,
+                &alice_effect,
+                &desc,
+                &binding,
+            )
+            .expect("binding verifies against parents, declaration pin, and role revision");
+        assert!(verified.sources.iter().any(|s| matches!(
+            s,
+            ActPowerSource::Role { membership_grant, role_change_act: Some(a), .. }
+                if *membership_grant == alice_mem_grant && *a == rpc.id()
+        )));
+
+        // Wrong declaration pin or stale role revision must be refused!
+        let bad_pin = ActPowerBinding {
+            declaration_pin: [0xee; 32],
+            ..binding.clone()
+        };
+        assert!(
+            b.folded
+                .verify_act_power_binding(
+                    &b.store.snapshot(),
+                    &b.tables,
+                    &alice_effect,
+                    &desc,
+                    &bad_pin
+                )
+                .is_err()
+        );
+        let bad_rev = ActPowerBinding {
+            role_revision: vec![],
+            ..binding
+        };
+        assert!(
+            b.folded
+                .verify_act_power_binding(
+                    &b.store.snapshot(),
+                    &b.tables,
+                    &alice_effect,
+                    &desc,
+                    &bad_rev
+                )
+                .is_err()
+        );
+    }
+}

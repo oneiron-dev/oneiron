@@ -28,6 +28,7 @@
 //! [`pass::pass_of_ask`] and the pass moves of an ask, [`fold::PassMakeForAsk`].
 
 pub mod access;
+pub mod act_power;
 pub mod ends;
 pub mod fold;
 pub mod judge;
@@ -61,6 +62,14 @@ pub use judge::{
 };
 pub use pass::{Pass, PassEndReason, PassId, PassMove, PassState, pass_of_ask};
 pub use role_table::{KEY_ROLE_TABLE, PowerMismatch, RoleTable, check_roles_against_verbs, default_role_table, powers, roles, with_presets};
+pub use act_power::{
+    ActPower, ActPowerAllowed, ActPowerBasis, ActPowerBinding, ActPowerContext,
+    ActPowerDescriptor, ActPowerJudgement, ActPowerQuery, ActPowerRoute, ActPowerSource,
+    LegacyOpeningGrant, RoleCellDecision, RoleCellEffective, RolePowerCell, RolePowerChange,
+    RolePowerRow, TranslatedGrantPower, act_power_name, act_power_of_owner_open_key,
+    is_valid_role_power_reach, judge_act_power, legacy_opening_grant_id,
+    owner_open_key_of_act_power, verb_of_act_power, verb_of_owner_open_key,
+};
 pub use types::*;
 
 use core_base::register::{Invariant, Life, Name, Row};

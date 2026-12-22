@@ -396,7 +396,10 @@ fn grant_ended_in_view(view: &dyn View, id: Id) -> bool {
             } | GrantRow::OwnData {
                 state: GrantState::Ended,
                 ..
-            }
+            } | GrantRow::LegacyOpening(core_grant::LegacyOpeningGrant {
+                state: GrantState::Ended,
+                ..
+            })
         )
     )
 }

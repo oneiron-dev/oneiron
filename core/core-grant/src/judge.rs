@@ -17,7 +17,7 @@ use core_vault::{ActId, Ancestry};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-mod owner_access;
+pub(crate) mod owner_access;
 pub use core_decls::grant::{OwnerAccess, owner_open_key};
 pub use owner_access::{OwnerAccessAtIn, OwnerAccessIn, owner_access, owner_access_at};
 
@@ -32,14 +32,14 @@ pub(crate) struct AtParents<'a> {
 }
 
 impl<'a> AtParents<'a> {
-    fn of_act(act: &ActAt<'a>) -> AtParents<'a> {
+    pub(crate) fn of_act(act: &ActAt<'a>) -> AtParents<'a> {
         AtParents { parents: act.parents, ancestry: act.ancestry, act: Some(*act) }
     }
 }
 
 /// The Grants of a holder the judgement looks at: the standing ones; for an act judged with the
 /// proved ends (card T2), also an ended one, which still counts for the acts its end had seen.
-fn candidates<'p>(part: &'p GrantPart, holder: &Holder, at: Option<AtParents<'_>>) -> Vec<&'p Grant> {
+pub(crate) fn candidates<'p>(part: &'p GrantPart, holder: &Holder, at: Option<AtParents<'_>>) -> Vec<&'p Grant> {
     match at.and_then(|a| a.act) {
         Some(_) => part.all_of(holder),
         None => part.standing_of(holder),
@@ -176,7 +176,7 @@ pub(crate) fn owner_grant_of(person: PersonId, part: &GrantPart, people: &People
 }
 
 /// [`owner_grant_of`], and with `at` only an Owner's Grant that stood at the act's parents.
-fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: Option<AtParents<'_>>) -> Option<GrantId> {
+pub(crate) fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: Option<AtParents<'_>>) -> Option<GrantId> {
     if !people.is_in(&person) {
         return None;
     }
@@ -197,7 +197,7 @@ fn owner_grant_at(person: PersonId, part: &GrantPart, people: &PeoplePart, at: O
 /// does not count for it ("a grant authorizes only its own causal descendants", ARCH-0040
 /// `#vault-authority`), while every narrowing and every lowered maximum does, known or not
 /// ("revocations project onto concurrent history", the same anchor; GR-3).
-fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
+pub(crate) fn version_of<'p>(part: &'p GrantPart, id: &GrantId, at: Option<AtParents<'_>>) -> Option<Cow<'p, Grant>> {
     let e = part.grants.get(id)?;
     if let Some(act) = at.and_then(|a| a.act) {
         // Card T2: the Grant as it stood for this act, with every narrowing that had not seen it.
@@ -360,7 +360,7 @@ pub fn owners(part: &GrantPart, people: &PeoplePart) -> Vec<PersonId> {
 /// Whether one Grant gives `power` at `at` now, and with which line maxima. A role grant whose
 /// table cannot be read gives nothing and says why.
 #[allow(clippy::too_many_arguments)]
-fn grant_gives(
+pub(crate) fn grant_gives(
     part: &GrantPart,
     id: GrantId,
     power: &Name,
@@ -397,6 +397,9 @@ fn grant_gives(
         || g.powers.contains(power)
         || match &g.role {
             None => false,
+            Some(r) if crate::act_power::verb_of_act_power(power).is_some() => {
+                part.role_power_allows_at(r, power, at, chain, table, at_parents)?
+            }
             Some(r) => table.map_err(Clone::clone)?.powers_of(r).is_some_and(|s| s.contains(power)),
         };
     if !named {
@@ -437,7 +440,7 @@ pub(crate) fn holds(
 
 /// [`holds`], at an act's parents when `at_parents` is given.
 #[allow(clippy::too_many_arguments)]
-fn holds_at(
+pub(crate) fn holds_at(
     actor: &Holder,
     power: &Name,
     at: &Reach,

@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 mod machine_entry;
+pub mod old_powers;
 mod person_entry;
 
 /// What the fold did with one act.
@@ -384,7 +385,7 @@ fn step(work: &mut Work<'_>, folded: &Folded, cx: &FoldContext<'_>, act: &Signed
     // Card T2 at the tip: every act held is among this act's ancestors, so the state folded so far IS
     // the fold of its own ancestors alone. An end that counts here is proved, and held from now on.
     let judged = judge(&mut next, None, work, cx, act);
-    let ends = kind_ends(&act.body.kind);
+    let ends = act_ends(act);
     let verdict = match &judged {
         Ok(()) => Verdict::Counted,
         Err(r) => Verdict::CountsForNothing(r.word.clone()),
@@ -438,6 +439,15 @@ pub(crate) fn kind_ends(kind: &Name) -> Option<Name> {
     core_people::acts::ends(kind).or_else(|| core_machine::MachineFold.ends(kind)).or_else(|| core_grant::GrantRule.ends(kind))
 }
 
+/// Card T2 end classification for a specific act: includes payload-discriminated ends such as
+/// `RolePowerChange { member: false }` (`Ends::RolePower`), while leaving `member: true` as a give.
+pub(crate) fn act_ends(act: &SignedAct) -> Option<Name> {
+    if act.body.kind == grant_kinds::ROLE_POWER_CHANGE {
+        return core_grant::ends_of(&act.body.kind, &act.body.payload).map(|e| e.standing());
+    }
+    kind_ends(&act.body.kind)
+}
+
 /// What an end that counted took: Machine's and Grant's ends say it from the act alone; People's is
 /// read from People's part before the end and after it.
 fn took(people_before: Option<&core_people::PeoplePart>, after: &Folded, act: &SignedAct) -> Took {
@@ -455,7 +465,7 @@ fn took(people_before: Option<&core_people::PeoplePart>, after: &Folded, act: &S
 /// here is proved (card T2) and held from now on. No state is copied: only People's part, and only
 /// for an end of People's, whose rule does not say what it took.
 fn judge_at_tip(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Judged {
-    let ends = kind_ends(&act.body.kind);
+    let ends = act_ends(act);
     let end = ends.is_some();
     let people_before = (end && core_people::acts::ends(&act.body.kind).is_some()).then(|| f.people.clone());
     let verdict = match judge(f, None, view, cx, act) {
@@ -566,7 +576,7 @@ fn fold_acts(
     // among an end's own ancestors is proved before it and the fold of its branch asks for no further proof.
     for id in &order[trunk..] {
         let act = act_of(id)?;
-        if kind_ends(&act.body.kind).is_none() || proofs.contains_key(id) {
+        if act_ends(act).is_none() || proofs.contains_key(id) {
             continue;
         }
         let (mut at, _) = fold_acts(view, cx, by_id, acts.branch_of(id), proofs, trunk_first, trunk_first.then_some(&at_trunk))?;
@@ -577,6 +587,9 @@ fn fold_acts(
     }
     at_trunk.values.ancestry = acts;
     at_trunk.store_seq = view.seq();
+    if !at_trunk.values.catalogue_loaded {
+        old_powers::sync_folded_grant_translations(&mut at_trunk, view, cx.tables, true);
+    }
     if trunk == order.len() {
         return Ok((at_trunk, verdicts));
     }
@@ -633,7 +646,7 @@ fn fold_acts(
                 },
             };
             f.values.order.push(*id);
-            rest.push((*id, Judged { verdict, ends: if end { kind_ends(&act.body.kind) } else { None } }));
+            rest.push((*id, Judged { verdict, ends: if end { act_ends(act) } else { None } }));
             was_lost.extend(f.machine.ends_lost().map(|(end, _)| *end));
         }
         // Machine's word on every end of a machine's, read at the END of the pass: a later fold of Machine's can make
@@ -711,7 +724,7 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
     // The owner's ruling of 1 Dec 2026: the holder of the root always stays. Asked before an end of
     // People's or Machine's is proved.
     let root_stays = match proved_at {
-        None if kind_ends(&act.body.kind).is_some() => core_vault::end_spares_root(&next.vault, &standing_taken(next, act)).err(),
+        None if act_ends(act).is_some() => core_vault::end_spares_root(&next.vault, &standing_taken(next, act)).err(),
         _ => None,
     };
 
@@ -724,10 +737,10 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 
     if let Some(root_stays) = root_stays {
         // The rule's own refusal is the act's word; an end the rule would count is refused here.
-        dispatch(&mut next.clone(), proved_at, cx, act, parts)?;
+        dispatch(&mut next.clone(), proved_at, view, cx, act, parts)?;
         return Err(root_stays);
     }
-    dispatch(next, proved_at, cx, act, parts)?;
+    dispatch(next, proved_at, view, cx, act, parts)?;
     after_counted(next, view, cx, act);
     Ok(())
 }
@@ -737,16 +750,16 @@ fn judge(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &Fo
 /// fold straight into it; Vault's and Setting's own kinds, which are few, fold into a copy. The one
 /// refusal that moves a part: an end of a machine's that loses its moment, which Machine folds `Ok`
 /// and keeps as lost (and which may turn other ends of that moment) before the fold gives it its word.
-fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn dispatch(next: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     match kind_owners().get(&act.body.kind) {
         Some(KindOwner::Vault) => fold_vault(next, act),
-        Some(KindOwner::People) => person_entry::fold_people(next, proved_at, cx, act),
-        Some(KindOwner::Grant) => fold_grant(next, proved_at, cx, act),
-        Some(KindOwner::Machine) => machine_entry::fold_machine(next, proved_at, cx, act),
+        Some(KindOwner::People) => person_entry::fold_people(next, proved_at, view, cx, act),
+        Some(KindOwner::Grant) => fold_grant(next, proved_at, view, cx, act),
+        Some(KindOwner::Machine) => machine_entry::fold_machine(next, proved_at, view, cx, act),
         Some(KindOwner::Setting) => fold_setting(next, cx, act, parts),
         Some(KindOwner::Secret) => fold_secret(next, act),
         Some(KindOwner::Replica) => fold_replica(next, act),
-        Some(KindOwner::Scope) => fold_scope(next, cx, act, parts),
+        Some(KindOwner::Scope) => fold_scope(next, view, cx, act, parts),
         Some(KindOwner::Pack) => fold_pack(next, act),
         None => Err(Refusal::new(KIND_NOT_OWNED, format!("no notion keeps the rule of {}", act.body.kind))),
     }
@@ -770,6 +783,14 @@ fn after_counted(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &Si
     f.refresh_owners();
     if act.body.kind == KIND_FIRST_ACT || core_setting::ACT_KINDS.contains(&act.body.kind) {
         f.refresh_role_table(view, &cx.tables.keys);
+    }
+    if act.body.kind == KIND_FIRST_ACT || act.body.kind == core_pack::ACT_INSTALL {
+        old_powers::sync_folded_grant_translations(f, view, cx.tables, true);
+    } else if core_setting::ACT_KINDS.contains(&act.body.kind)
+        || core_grant::ACT_KINDS.contains(&act.body.kind)
+        || core_people::ACT_KINDS.contains(&act.body.kind)
+    {
+        old_powers::sync_folded_grant_translations(f, view, cx.tables, false);
     }
 }
 
@@ -968,6 +989,7 @@ fn fold_vault(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
         f.secret = Default::default();
         f.copies = Default::default();
         f.scope = Default::default();
+        f.values.setting_act_signers.clear();
         f.hold_machine_ends_again();
     }
     Ok(())
@@ -1028,6 +1050,32 @@ pub(crate) fn signer_owner_access(
     signer_owner_access_at(f, cx, act, verb, &Reach::Vault)
 }
 
+/// Reconstructs the actual Project [`ParentChain`] for `reach` from `view` and the folded state
+/// `s` at the act's parents (never returning an empty chain for a Project whose revisions exist).
+pub(crate) fn project_chain_at(view: &dyn View, s: &Folded, reach: Option<Reach>) -> ParentChain {
+    let Some(Reach::At(place)) = reach else {
+        return ParentChain::default();
+    };
+    match place.project {
+        core_rows::scope::Axis::Whole => ParentChain::alone(place),
+        core_rows::scope::Axis::One(project) => {
+            let pid = core_project::ProjectId(project);
+            if let Ok(chain) = core_project::parent_chain(view, pid) {
+                return chain;
+            }
+            let batch = core_project::moves::fold_unfolded(view, &project_handed(s));
+            if !batch.is_empty() {
+                let mut overlay = Work::new(view);
+                overlay.take_in(batch);
+                if let Ok(chain) = core_project::parent_chain(&overlay, pid) {
+                    return chain;
+                }
+            }
+            ParentChain::alone(place)
+        }
+    }
+}
+
 /// Signed-act Owner-access predicate evaluated at `reach` from verified signer and parent
 /// authority alone, preserving deterministic historical replay (no wall clock, no local rows).
 pub(crate) fn signer_owner_access_at(
@@ -1036,6 +1084,17 @@ pub(crate) fn signer_owner_access_at(
     act: &SignedAct,
     verb: &Name,
     reach: &Reach,
+) -> core_decls::grant::OwnerAccess {
+    signer_owner_access_at_chain(f, cx, act, verb, reach, &ParentChain::default())
+}
+
+fn signer_owner_access_at_chain(
+    f: &Folded,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
 ) -> core_decls::grant::OwnerAccess {
     if act.body.actor.is_some() || signer_machine(f, act).is_some() {
         return core_decls::grant::OwnerAccess::Closed;
@@ -1054,12 +1113,84 @@ pub(crate) fn signer_owner_access_at(
         at: reach,
         grants: &f.grant,
         people: &f.people,
-        chain: &ParentChain::default(),
+        chain,
         act_moment: act.body.at,
         act: &at,
         setting_open,
     };
     core_grant::judge::owner_access_at(&input)
+}
+
+/// Unified historical Grant act-power check for signed-act fold entries (`machine.name_set`,
+/// `people.person_let_back_in`, `scope.*`, `grant.pact_*`), reconstructing actual Project ancestry
+/// and disallowing retroactive shipped role defaults on old-form acts.
+pub(crate) fn signer_act_power_opened_at(
+    f: &Folded,
+    view: &dyn View,
+    cx: &FoldContext<'_>,
+    act: &SignedAct,
+    verb: &Name,
+    reach: &Reach,
+) -> core_decls::grant::OwnerAccess {
+    if act.body.actor.is_some() || signer_machine(f, act).is_some() {
+        return core_decls::grant::OwnerAccess::Closed;
+    }
+    let Some(proves) = signer_proves(f, act) else {
+        return core_decls::grant::OwnerAccess::Closed;
+    };
+    let chain = project_chain_at(view, f, Some(*reach));
+    if let Some(desc) = f.act_power_descriptor(cx.tables, verb) {
+        let id = act.id();
+        let at = act_at(f, id, act);
+        let query = core_grant::ActPowerQuery {
+            descriptor: &desc,
+            holder: Holder::person(proves.person),
+            reach,
+            chain: &chain,
+            route: core_grant::ActPowerRoute::Historical {
+                direct_owner_eligible: proves.owner_grade(),
+                signer_excluded: false,
+            },
+            context: core_grant::ActPowerContext::Historical {
+                act_moment: act.body.at,
+                act: &at,
+            },
+            role_presets: None,
+        };
+        return match f.act_power_at_without_role_defaults(&query) {
+            core_grant::ActPowerJudgement::Allowed(allowed) => match allowed.primary() {
+                Some(core_grant::ActPowerSource::Owner { .. }) => {
+                    core_decls::grant::OwnerAccess::Direct
+                }
+                Some(core_grant::ActPowerSource::Explicit {
+                    grant,
+                    giver: core_grant::Giver::Person(giver),
+                    ..
+                })
+                | Some(core_grant::ActPowerSource::Role {
+                    membership_grant: grant,
+                    giver: core_grant::Giver::Person(giver),
+                    ..
+                })
+                | Some(core_grant::ActPowerSource::LegacyVaultOpening {
+                    grant,
+                    giver: core_grant::Giver::Person(giver),
+                    ..
+                }) => core_decls::grant::OwnerAccess::Named {
+                    grant: *grant,
+                    giver: *giver,
+                },
+                Some(core_grant::ActPowerSource::LegacyVaultOpening { .. })
+                | Some(core_grant::ActPowerSource::Role { .. })
+                | Some(core_grant::ActPowerSource::Explicit { .. }) => {
+                    core_decls::grant::OwnerAccess::SettingOpen
+                }
+                None => core_decls::grant::OwnerAccess::Closed,
+            },
+            core_grant::ActPowerJudgement::Missing(_) => core_decls::grant::OwnerAccess::Closed,
+        };
+    }
+    signer_owner_access_at_chain(f, cx, act, verb, reach, &chain)
 }
 
 #[allow(dead_code)]
@@ -1069,34 +1200,49 @@ fn owner_open_setting_among(
     verb: &Name,
     ancestors: &BTreeSet<Id>,
 ) -> bool {
-    use core_decls::setting::{CompareRule, PlaceKind, SetBy, Value, ValueType};
+    use core_decls::setting::{SetBy, SlotStanding, Value};
     let Some(key) = core_decls::grant::owner_open_key(verb.as_str()) else {
         return false;
     };
     let Some(decl) = keys.get(&key) else {
         return false;
     };
-    let valid_decl = decl.value_type == ValueType::Bool
-        && decl.default == Value::Bool(false)
-        && decl.strictest == Value::Bool(false)
-        && decl.rule == CompareRule::FalseIsStricter
-        && decl.set_by == SetBy::Risky
-        && decl.places == [PlaceKind::Vault];
-    if !valid_decl || f.setting.mark_among(&key, ancestors).unwrap_or(decl.set_by) != SetBy::Risky {
+    if !old_powers::is_valid_legacy_owner_open_decl(decl)
+        || f.setting.mark_among(&key, ancestors).unwrap_or(decl.set_by) != SetBy::Risky
+    {
         return false;
     }
     let slot = core_setting::SlotId {
         key,
         place: core_setting::SettingPlace::Vault,
     };
-    f.setting
-        .values_replaced(&slot, keys, &[], ancestors)
-        .is_some_and(|vals| vals == [Value::Bool(true)])
+    matches!(
+        f.setting.read_among(
+            &slot,
+            keys,
+            &core_setting::SlotRead::Value(Value::Bool(false)),
+            ancestors,
+        ),
+        Some((
+            core_setting::SlotRead::Value(Value::Bool(true)),
+            SlotStanding::Settled,
+            ref heads,
+        )) if !heads.is_empty()
+    )
 }
 
-fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
+fn grant_act_reach(s: &Folded, act: &SignedAct) -> Option<Reach> {
+    core_grant::place_of_act(&act.body.kind, &act.body.payload).or_else(|| {
+        (act.body.kind == grant_kinds::TAKE_BACK)
+            .then(|| act.read::<core_grant::fold::TakeBack>())
+            .flatten()
+            .and_then(|t| s.grant.grant(&t.grant).map(|(g, _)| g.reach))
+    })
+}
+
+fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct) -> Result<(), Refusal> {
     let k = &act.body.kind;
-    let (history, proves) = {
+    let (history, proves, chain) = {
         let s: &Folded = proved_at.unwrap_or(f);
         // d. Grant's first Grants need no Grant (none exists) and Grant cannot see Vault's part: the
         // Gate checks that the key that roots the vault signed them.
@@ -1118,11 +1264,34 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, 
                 return Err(Refusal::new(HOLDER_NOT_IN, "a Grant is given to a person or a machine that is in"));
             }
         }
+        let history = s.values.ancestry.ancestors(&act.id());
+        if *k == grant_kinds::ROLE_POWER_CHANGE {
+            let change = act.read::<core_grant::RolePowerChange>().ok_or_else(|| {
+                Refusal::new(
+                    core_grant::words::PAYLOAD_UNREADABLE,
+                    "the RolePowerChange payload does not decode",
+                )
+            })?;
+            if change.observed_basis.iter().any(|obs| !history.contains(obs)) {
+                return Err(Refusal::new(
+                    SEEN_NOT_ANCESTOR,
+                    "a RolePowerChange names an observed basis it was not written after",
+                ));
+            }
+            let registered = old_powers::active_descriptors_for(s, cx.tables)
+                .iter()
+                .any(|d| *d.branch_power() == change.power);
+            if !registered {
+                return Err(Refusal::new(
+                    core_grant::words::MISSING_POWER,
+                    format!("act power {} is not registered in force", change.power),
+                ));
+            }
+        }
+        let chain = project_chain_at(view, s, grant_act_reach(s, act));
         // Grant judges a narrowing and a take-back on their target as it stood at the act's own parents: the history is the act's own ancestors.
-        (s.values.ancestry.ancestors(&act.id()), signer_proves_for_grant(s, act))
+        (history, signer_proves_for_grant(s, act), chain)
     };
-    // TRIAL[gate-g4-7]: the chain of parents of the act's place (`place_of_act`) is made from Project's rows as they stood at the act, which the fold does not keep; the trial hands the empty chain.
-    let chain = ParentChain::default();
     // The values of the state folded so far, or of a proved end's own branch; Grant's part is folded
     // in place (Grant's rule leaves it as it was when it refuses).
     let (people, role_table, rooting) = match proved_at {
@@ -1155,7 +1324,7 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, cx: &FoldContext<'_>, 
             ]
             .into_iter()
             .find(|(kind, _)| kind == k)
-            .map(|(_, verb)| (signer_owner_access(s, cx, act, &verb), verb))
+            .map(|(_, verb)| (signer_act_power_opened_at(s, view, cx, act, &verb, &Reach::Vault), verb))
             .filter(|(access, verb)| {
                 matches!(
                     access,
@@ -1324,6 +1493,28 @@ fn fold_setting(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Op
             core_people::asks_more_than_a_sign_in(&f.rooting(), p.how())?;
         }
     }
+    if let Some(p) = signer_proves(f, act) {
+        let owner_grant = f
+            .grant
+            .standing_of(&Holder::person(p.person))
+            .into_iter()
+            .find(|g| core_grant::judge::is_owner_grant(g))
+            .map(|g| g.id);
+        f.values
+            .setting_act_signers
+            .insert(id.0, (core_grant::Giver::Person(p.person), owner_grant));
+    } else if f.vault.root().is_some_and(|r| r.key == act.body.signer) {
+        let first = f.people.first_person();
+        let giver = first.map_or(core_grant::Giver::Root, core_grant::Giver::Person);
+        let owner_grant = first.and_then(|p| {
+            f.grant
+                .standing_of(&Holder::person(p))
+                .into_iter()
+                .find(|g| core_grant::judge::is_owner_grant(g))
+                .map(|g| g.id)
+        });
+        f.values.setting_act_signers.insert(id.0, (giver, owner_grant));
+    }
     f.setting = setting;
     f.machine.follow_setting(&f.setting);
     Ok(())
@@ -1420,7 +1611,7 @@ fn fold_secret(f: &mut Folded, act: &SignedAct) -> Result<(), Refusal> {
 /// proved of the mover at this act as values: whom the signer proves (People's one answer), their
 /// standing in the vault (Grant's), and the counted acts of Scope the act was written after.
 // TRIAL[join-scope-fold]: two values are not yet as the act knew them: `agent_joins_by_itself` is the value set at the vault in Setting's part as folded so far (no default row, not the room's own place, which Scope now names: `Rosters::room_place_of`); `erased` is never handed (`core_scope::acts::erasure_in` names the person; People's part does not say which act erased a person); `let_back_in` is People's put-out and let-back-in as the act knew them (`erased_before`), not which roster erasure came last.
-fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
+fn fold_scope(f: &mut Folded, view: &dyn View, cx: &FoldContext<'_>, act: &SignedAct, parts: Option<ActParts>) -> Result<(), Refusal> {
     use core_scope::acts::Mover;
     use core_scope::ActorKind;
     let nobody = || Refusal::new(core_grant::words::SIGNER_UNKNOWN, "the key that signed speaks for nobody who is in the vault");
@@ -1430,7 +1621,7 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
         Some(core_people::PersonKind::Agent) => ActorKind::Agent,
         _ => ActorKind::Human,
     };
-    let standing = scope_standing(f, cx, act, &parts, &proves);
+    let standing = scope_standing(f, view, cx, act, &parts, &proves);
     // The counted acts of Scope nearest before this act: the walk goes from its parents through
     // the acts of every other notion, and through Scope's acts that counted for nothing.
     let (mut todo, mut seen, mut before) = (act.body.parents.clone(), BTreeSet::new(), Vec::new());
@@ -1463,6 +1654,7 @@ fn fold_scope(f: &mut Folded, cx: &FoldContext<'_>, act: &SignedAct, parts: Opti
 /// standing at the act's parents, else `Other`.
 fn scope_standing(
     f: &Folded,
+    view: &dyn View,
     cx: &FoldContext<'_>,
     act: &SignedAct,
     parts: &ActParts,
@@ -1470,7 +1662,7 @@ fn scope_standing(
 ) -> core_scope::VaultStanding {
     use core_scope::VaultStanding;
     let person = proves.person;
-    if owner_grade_at(f, act, proves) || scope_owner_opened(f, cx, act, parts, person) {
+    if owner_grade_at(f, act, proves) || scope_owner_opened(f, view, cx, act, parts, person) {
         return VaultStanding::Owner;
     }
     let at = act_at(f, act.id(), act);
@@ -1486,6 +1678,7 @@ fn scope_standing(
 /// place. Owners stay on `owner_grade_at` so direct signer-grade rules remain intact.
 fn scope_owner_opened(
     f: &Folded,
+    view: &dyn View,
     cx: &FoldContext<'_>,
     act: &SignedAct,
     parts: &ActParts,
@@ -1495,7 +1688,7 @@ fn scope_owner_opened(
         return false;
     }
     f.scope.owner_open_act(parts).is_some_and(|(op, place)| {
-        signer_owner_access_at(f, cx, act, &op.verb(), &Reach::At(place)).is_open()
+        signer_act_power_opened_at(f, view, cx, act, &op.verb(), &Reach::At(place)).is_open()
     })
 }
 
@@ -1566,7 +1759,7 @@ fn views(view: &dyn View, before: &Folded, after: &Folded, cx: &FoldContext<'_>,
         // tip only adds or changes rows.
         batch = batch.and(match (folding, after.rooted) {
             (Folding::Again, true) => core_grant::rows::rewrite_rows_with_deletes(view, &after.grant, &place),
-            _ => core_grant::rows::rewrite_rows(view, &after.grant, &place),
+            _ => core_grant::rows::rewrite_rows_syncing_derived(view, &before.grant, &after.grant, &place),
         });
     }
     if before.setting != after.setting {

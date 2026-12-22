@@ -144,6 +144,15 @@ pub(crate) struct Values {
     /// The last key that was the root, kept when a fork leaves no root key (VA-6), so that
     /// People still knows how the vault is rooted.
     pub(crate) last_root: Option<PublicKey>,
+    /// True once `active_pins` and `active_descriptors` were loaded from the store catalogue / log.
+    pub(crate) catalogue_loaded: bool,
+    /// In-force pinned declarations (`core` plus active installed packs with verified pins).
+    pub(crate) active_pins: BTreeMap<Name, core_pack_api::Pin>,
+    /// Cached active registered act-power descriptors derived from `(tables, active_pins)`.
+    pub(crate) active_descriptors: Vec<core_grant::ActPowerDescriptor>,
+    /// Originating signer `(Giver, Option<OwnerGrantId>)` recorded when folding Setting acts,
+    /// used so derived legacy opening Grant sources keep their actual originating signer.
+    pub(crate) setting_act_signers: BTreeMap<Id, (core_grant::Giver, Option<core_grant::GrantId>)>,
 }
 
 impl Values {
@@ -157,6 +166,10 @@ impl Values {
             role_value,
             owners: OnceLock::new(),
             last_root: None,
+            catalogue_loaded: false,
+            active_pins: BTreeMap::new(),
+            active_descriptors: Vec::new(),
+            setting_act_signers: BTreeMap::new(),
         }
     }
 }
@@ -237,6 +250,7 @@ impl Folded {
         f.machine = core_machine::MachinePart::one_machine(cx.copy.storage);
         f.store_seq = view.seq();
         f.refresh_role_table(view, &cx.tables.keys);
+        crate::fold::old_powers::sync_folded_grant_translations(&mut f, view, cx.tables, true);
         f.refresh_owners();
         Ok(f)
     }
@@ -290,6 +304,203 @@ impl Folded {
     /// The role table read once from [`Folded::role_value`], for `core_grant::judge_with`.
     pub fn role_table(&self) -> Result<&RoleTable, &Refusal> {
         self.values.roles.as_ref()
+    }
+
+    /// Unified Grant judgement for a registered act power (`x.power.y`), returning concrete
+    /// authorizing Grant sources (structural Owner, role + membership Grant, explicit Grant
+    /// including translated live `setting.key.<K>`, or revocable translated `LegacyVaultOpening`)
+    /// or `Missing`.
+    ///
+    /// Live evaluation reads only Grant and People (never the legacy Setting slot directly);
+    /// historical evaluation privately decodes legacy slots at the act's own parents.
+    pub fn act_power_at(
+        &self,
+        query: &core_grant::ActPowerQuery<'_>,
+    ) -> core_grant::ActPowerJudgement {
+        self.act_power_at_inner(query, true)
+    }
+
+    /// Historical evaluation for old signed-act forms where no retroactive shipped role defaults
+    /// may authorize an older act.
+    pub(crate) fn act_power_at_without_role_defaults(
+        &self,
+        query: &core_grant::ActPowerQuery<'_>,
+    ) -> core_grant::ActPowerJudgement {
+        self.act_power_at_inner(query, false)
+    }
+
+    fn act_power_at_inner(
+        &self,
+        query: &core_grant::ActPowerQuery<'_>,
+        allow_role_defaults: bool,
+    ) -> core_grant::ActPowerJudgement {
+        let historical_legacy = match &query.context {
+            core_grant::ActPowerContext::Live { .. } => None,
+            core_grant::ActPowerContext::Historical { act, .. } => {
+                crate::fold::old_powers::historical_legacy_opening_at(self, query.descriptor, act)
+            }
+        };
+        core_grant::judge_act_power(
+            &self.grant,
+            &self.people,
+            self.role_table(),
+            query,
+            allow_role_defaults,
+            historical_legacy.as_ref(),
+        )
+    }
+
+    /// Iterator over active registered [`core_grant::ActPowerDescriptor`]s from in-force pinned
+    /// declarations (only active installed packs and `core` participate).
+    pub fn active_act_power_descriptors<'a>(
+        &'a self,
+        tables: &'a Tables,
+    ) -> std::vec::IntoIter<core_grant::ActPowerDescriptor> {
+        crate::fold::old_powers::active_descriptors_for(self, tables).into_iter()
+    }
+
+    /// Looks up the active registered [`core_grant::ActPowerDescriptor`] for `verb`, if in force.
+    pub fn act_power_descriptor(
+        &self,
+        tables: &Tables,
+        verb: &Name,
+    ) -> Option<core_grant::ActPowerDescriptor> {
+        self.active_act_power_descriptors(tables)
+            .find(|d| d.verb() == verb)
+    }
+
+    /// In-force pinned declarations currently folded on this state.
+    pub fn active_in_force_pins(&self) -> &BTreeMap<Name, core_pack_api::Pin> {
+        &self.values.active_pins
+    }
+
+    /// Refreshes the in-force catalogue pins and synchronizes Grant's deterministic legacy
+    /// translations when the catalogue changes (e.g. pack install, switch off, removal).
+    pub fn refresh_active_catalogue(&mut self, view: &dyn View, tables: &Tables) {
+        crate::fold::old_powers::sync_folded_grant_translations(self, view, tables, true);
+    }
+
+    /// Verifies an authenticated [`core_grant::ActPowerBinding`] on a new power-backed signed
+    /// effect: checks exact power, active declaration pin, reconstructed Project ancestry at the
+    /// act's parents, issuer basis, and exact role-power cell revision at the act's parents.
+    pub fn verify_act_power_binding(
+        &self,
+        view: &dyn View,
+        tables: &Tables,
+        act: &core_vault::SignedAct,
+        descriptor: &core_grant::ActPowerDescriptor,
+        binding: &core_grant::ActPowerBinding,
+    ) -> Result<core_grant::ActPowerAllowed, Refusal> {
+        if binding.power != *descriptor.branch_power() {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                format!(
+                    "bound power {} does not match registered act power {}",
+                    binding.power,
+                    descriptor.branch_power()
+                ),
+            ));
+        }
+        let active_pin = self
+            .active_act_power_descriptors(tables)
+            .find(|d| d.verb() == descriptor.verb() && d.branch_power() == descriptor.branch_power())
+            .and_then(|d| d.pin_hash());
+        if active_pin != Some(binding.declaration_pin) {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "bound declaration pin does not match the active in-force declaration",
+            ));
+        }
+        let signer_excluded =
+            act.body.actor.is_some() || crate::fold::signer_machine(self, act).is_some();
+        let proves = crate::fold::signer_proves(self, act).ok_or_else(|| {
+            Refusal::new(
+                core_grant::words::SIGNER_UNKNOWN,
+                "the act's signer proves nobody in the vault",
+            )
+        })?;
+        let chain = crate::fold::project_chain_at(view, self, Some(binding.reach));
+        let mut ancestry = self.values.ancestry.clone();
+        ancestry.add(act);
+        let at = core_grant::ActAt {
+            act: act.id(),
+            parents: &act.body.parents,
+            ancestry: &ancestry,
+            ends: &self.values.ends.grant,
+        };
+        let query = core_grant::ActPowerQuery {
+            descriptor,
+            holder: core_decls::grant::Holder::person(proves.person),
+            reach: &binding.reach,
+            chain: &chain,
+            route: core_grant::ActPowerRoute::Historical {
+                direct_owner_eligible: proves.owner_grade(),
+                signer_excluded,
+            },
+            context: core_grant::ActPowerContext::Historical {
+                act_moment: act.body.at,
+                act: &at,
+            },
+            role_presets: None,
+        };
+        let allowed = self.act_power_at(&query).into_result()?;
+        let basis_matches = match &binding.basis {
+            core_grant::ActPowerBasis::Owner { grant } => {
+                binding.role_revision.is_empty()
+                    && allowed
+                        .sources
+                        .iter()
+                        .any(|s| matches!(s, core_grant::ActPowerSource::Owner { grant: g } if g == grant))
+            }
+            core_grant::ActPowerBasis::Role {
+                role,
+                membership_grant,
+                role_reach,
+            } => {
+                let cell = core_grant::RolePowerCell::new(
+                    role.clone(),
+                    binding.power.clone(),
+                    *role_reach,
+                )?;
+                let expected_rev = self.grant.role_power_heads(&cell, Some(&at));
+                let mut bound_rev = binding.role_revision.clone();
+                bound_rev.sort();
+                bound_rev.dedup();
+                bound_rev == expected_rev
+                    && allowed.sources.iter().any(|s| {
+                        matches!(
+                            s,
+                            core_grant::ActPowerSource::Role {
+                                role: r,
+                                membership_grant: mg,
+                                role_reach: rr,
+                                ..
+                            } if r == role && mg == membership_grant && rr == role_reach
+                        )
+                    })
+            }
+            core_grant::ActPowerBasis::Explicit { grant } => {
+                binding.role_revision.is_empty()
+                    && allowed
+                        .sources
+                        .iter()
+                        .any(|s| matches!(s, core_grant::ActPowerSource::Explicit { grant: g, .. } if g == grant))
+            }
+            core_grant::ActPowerBasis::LegacyOpening { grant } => {
+                binding.role_revision.is_empty()
+                    && allowed
+                        .sources
+                        .iter()
+                        .any(|s| matches!(s, core_grant::ActPowerSource::LegacyVaultOpening { grant: g, .. } if g == grant))
+            }
+        };
+        if !basis_matches {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "bound issuer basis or role revision does not match authority at the act's parents",
+            ));
+        }
+        Ok(allowed)
     }
 
     /// The ancestry of the whole log this state was folded from.
@@ -387,6 +598,11 @@ impl Folded {
         if value != self.values.role_value {
             self.values.roles = RoleTable::read(&value);
             self.values.role_value = value;
+        }
+        if keys.get(&KEY_ROLE_TABLE).is_some() {
+            self.grant.import_role_table(&self.values.role_value);
+        } else {
+            self.grant.clear_imported_role_table();
         }
     }
 }

@@ -162,6 +162,9 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // default level ("shallow") a peer is sent no content (gate-g7r-11), and the first machine is
     // the home, which only a full copy can be (RP-8).
     let mut settings = core_setting::rooting_payload(view, &read.tables.keys);
+    // A legacy `owner_open` opening already closed/consumed on one machine must never spring back
+    // when the vault is rooted later.
+    settings.writes.retain(|w| !read.folded.grant.is_legacy_opening_closed_for_key(&w.key));
     settings.writes.push(SlotWrite::set(KEY_RESIDENCE, SettingPlace::Machine(machine.0), &ResidenceLevel::FullCopy.value(), Vec::new()));
 
     let mut drafts: Vec<(Name, Vec<u8>)> = people.into_iter().map(|d| (d.kind, d.payload)).collect();
@@ -173,6 +176,18 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     drafts.extend(core_setting::rooting_mark_moves(view, &read.tables.keys).into_iter().map(|m| (core_setting::ACT_MOVE_MARK, m.encode())));
     // The batch act is never empty now (the residence is in it): TRIAL[gate-g6-15] no longer bites.
     drafts.push((core_setting::ACT_BATCH, settings.encode()));
+    // Carry any start-C row-only RolePowerChange cells forward into the rooted log.
+    for row in read.folded.grant.role_power_rows() {
+        if let Ok(change) = core_grant::RolePowerChange::new(
+            row.cell.role,
+            row.cell.power,
+            row.cell.reach,
+            row.member,
+            Vec::new(),
+        ) {
+            drafts.push((grant_kinds::ROLE_POWER_CHANGE, grant_payload(&change)));
+        }
+    }
 
     // The chain: each act the child of the one before, the signer's number the next one.
     // TRIAL[gate-g6-13]: Vault's `Chain::sign_next` encodes a payload it is handed, and every other notion hands its draft already encoded; the Gate frames the chain's bodies itself.
@@ -243,10 +258,8 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // not hold goes (Grant's `rewrite_rows` writes the part's rows and never deletes).
     // TRIAL[gate-j3-7]: G6's rooting left the first commit's Owner Grant row beside the fold's views (a Grant no machine's fold holds, sent to every peer); the rooting deletes the rows of Grants the fold does not hold.
     for (k, row) in laid.scan(&core_grant::rows::TABLE_GRANT, b"") {
-        let Some(id) = core_base::fingerprint::Id::from_stored(&k) else { continue };
-        let g = core_grant::GrantId(id);
-        if after.grant.grant(&g).is_none() && after.grant.own_data_grant(&g).is_none() {
-            let key = core_rows::store::RowKey::by_id(core_grant::rows::TABLE_GRANT, id);
+        if !core_grant::rows::is_wanted_grant_key(&after.grant, &k) {
+            let key = core_rows::store::RowKey::new(core_grant::rows::TABLE_GRANT, k);
             let b = Batch::new().expect(key.clone(), core_rows::store::Expected::Version(row.version())).delete(key);
             batch = batch.and(laid.take_in(b));
         }

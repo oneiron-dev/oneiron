@@ -31,6 +31,32 @@ pub const KIND_GUEST: Name = Name::new("grant.guest");
 pub enum GrantRow {
     Vault { grant: Grant, state: GrantState },
     OwnData { grant: OwnDataGrant, state: GrantState },
+    /// Materialized revocable vault Grant translated from a settled `true` legacy `owner_open` slot.
+    LegacyOpening(crate::act_power::LegacyOpeningGrant),
+    /// Materialized effective role-power cell edited by `RolePowerChange`.
+    RolePower(crate::act_power::RolePowerRow),
+    /// Materialized translated act powers (`x.power.y`) on an existing `setting.key.<K>` Grant.
+    TranslatedGrant {
+        grant: GrantId,
+        powers: BTreeMap<Name, crate::act_power::TranslatedGrantPower>,
+    },
+}
+
+const ROLE_POWER_KEY_PREFIX: &[u8] = b"role_power:";
+const TRANSLATED_GRANT_KEY_PREFIX: &[u8] = b"translated:";
+
+/// Key in [`TABLE_GRANT`] for a materialized [`GrantRow::RolePower`] row.
+pub fn role_power_row_key(cell: &crate::act_power::RolePowerCell) -> RowKey {
+    let mut key = ROLE_POWER_KEY_PREFIX.to_vec();
+    key.extend_from_slice(&postcard::to_allocvec(cell).expect("role power cell encodes"));
+    RowKey::new(TABLE_GRANT, key)
+}
+
+/// Key in [`TABLE_GRANT`] for a materialized [`GrantRow::TranslatedGrant`] row.
+pub fn translated_grant_row_key(grant: GrantId) -> RowKey {
+    let mut key = TRANSLATED_GRANT_KEY_PREFIX.to_vec();
+    key.extend_from_slice(&grant.0.to_stored());
+    RowKey::new(TABLE_GRANT, key)
 }
 
 impl GrantRow {
@@ -93,10 +119,89 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
     for pass in part.passes.values() {
         add(draft(RowKey::by_id(TABLE_PASS, pass.id.0), KIND_PASS, place_of(&pass.reach, vault_place), pass));
     }
+    for entry in part.legacy_openings.values() {
+        let key = RowKey::by_id(TABLE_GRANT, entry.grant.id.0);
+        add(draft(key, KIND_GRANT, *vault_place, &GrantRow::LegacyOpening(entry.grant.clone())));
+    }
+    for row in part.role_power_rows() {
+        let key = role_power_row_key(&row.cell);
+        let place = place_of(&row.cell.reach, vault_place);
+        add(draft(key, KIND_GRANT, place, &GrantRow::RolePower(row)));
+    }
+    for (grant_id, powers) in &part.translated_grants {
+        if powers.is_empty() {
+            continue;
+        }
+        let place = part
+            .grant(grant_id)
+            .map(|(g, _)| place_of(&g.reach, vault_place))
+            .unwrap_or(*vault_place);
+        add(draft(
+            translated_grant_row_key(*grant_id),
+            KIND_GRANT,
+            place,
+            &GrantRow::TranslatedGrant {
+                grant: *grant_id,
+                powers: powers.clone(),
+            },
+        ));
+    }
     for pact in part.pacts.values() {
         add(draft(RowKey::by_id(TABLE_GUEST, pact.id.0), KIND_GUEST, *vault_place, pact));
     }
     out
+}
+
+fn derived_grant_keys(part: &GrantPart) -> BTreeSet<RowKey> {
+    let mut keys = BTreeSet::new();
+    for id in part.legacy_openings.keys() {
+        keys.insert(RowKey::by_id(TABLE_GRANT, id.0));
+    }
+    for row in part.role_power_rows() {
+        keys.insert(role_power_row_key(&row.cell));
+    }
+    for (grant_id, powers) in &part.translated_grants {
+        if !powers.is_empty() {
+            keys.insert(translated_grant_row_key(*grant_id));
+        }
+    }
+    keys
+}
+
+/// True when `raw_key` (in [`TABLE_GRANT`]) belongs to a row currently held by `part`
+/// (Vault Grant, OwnData Grant, LegacyOpening, RolePower, or TranslatedGrant).
+pub fn is_wanted_grant_key(part: &GrantPart, raw_key: &[u8]) -> bool {
+    if let Some(id) = Id::from_stored(raw_key) {
+        let g = GrantId(id);
+        return part.grant(&g).is_some()
+            || part.own_data_grant(&g).is_some()
+            || part.legacy_opening(&g).is_some();
+    }
+    let rk = RowKey::new(TABLE_GRANT, raw_key.to_vec());
+    derived_grant_keys(part).contains(&rk)
+}
+
+/// [`rewrite_rows`] for an incremental fold step: puts every added/changed row and deletes any
+/// derived projection row (`LegacyOpening`, `RolePower`, `TranslatedGrant`) that `before` held
+/// and `after` no longer holds, in the same commit as the source change.
+pub fn rewrite_rows_syncing_derived(
+    view: &dyn View,
+    before: &GrantPart,
+    after: &GrantPart,
+    vault_place: &Place,
+) -> Batch {
+    let mut batch = rewrite_rows(view, after, vault_place);
+    let after_derived = derived_grant_keys(after);
+    for old_key in derived_grant_keys(before) {
+        if !after_derived.contains(&old_key)
+            && let Some(row) = view.get(&old_key)
+        {
+            batch = batch
+                .expect(old_key.clone(), Expected::Version(row.version()))
+                .delete(old_key);
+        }
+    }
+    batch
 }
 
 fn pass_rank(state: PassState) -> u8 {
@@ -194,6 +299,31 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
             }
             Some((GrantRow::OwnData { grant, state }, _)) => {
                 part.own_data.insert(grant.id, (grant, state));
+            }
+            Some((GrantRow::LegacyOpening(legacy), _)) => {
+                let ended = legacy.state == GrantState::Ended;
+                let entry = crate::act_power::LegacyOpeningEntry {
+                    grant: legacy,
+                    ended_by: None,
+                    cause: ended.then_some(crate::ends::EndCause::TakenBack),
+                    ends: BTreeMap::new(),
+                };
+                if ended {
+                    part.legacy_take_backs.insert(
+                        entry.grant.id,
+                        crate::act_power::LegacyEndRecord::from_entry(&entry),
+                    );
+                }
+                part.legacy_openings.insert(entry.grant.id, entry);
+            }
+            Some((GrantRow::RolePower(row), _)) => {
+                let (cell, hist) = crate::act_power::RolePowerHistory::from_row(row);
+                part.role_powers.insert(cell, hist);
+            }
+            Some((GrantRow::TranslatedGrant { grant, powers }, _)) => {
+                if !powers.is_empty() {
+                    part.translated_grants.insert(grant, powers);
+                }
             }
             None => unreadable.push(RowKey::new(TABLE_GRANT, key)),
         }

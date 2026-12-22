@@ -38,6 +38,9 @@ pub enum Ends {
     Guest { pact: PactId, grant: GrantId },
     /// The end of a pact: every guest Grant under it.
     Pact(PactId),
+    /// A role power cell turned off (`RolePowerChange { member: false }`): ends that cell's power
+    /// for concurrent acts it had not seen.
+    RolePower { role: Name, power: Name, reach: Reach },
 }
 
 /// Which standing an act of one of Grant's kinds ends, or `None` when the act is no end (a give,
@@ -48,6 +51,16 @@ pub enum Ends {
 /// exception: a `grant.act.pact_end_v2` with the other Owner's proof gives `None`, because it ends the pact only
 /// once the pact is read under terms signed by both that name its key ([`crate::pact::view`]).
 pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
+    if *kind == act_kinds::ROLE_POWER_CHANGE {
+        return fold::decode::<crate::act_power::RolePowerChange>(payload)
+            .ok()
+            .filter(|c| !c.member && c.cell().is_ok())
+            .map(|c| Ends::RolePower {
+                role: c.role,
+                power: c.power,
+                reach: c.reach,
+            });
+    }
     ENDING_KINDS.iter().find(|(k, ..)| k == kind).and_then(|(_, _, which)| which(payload))
 }
 
@@ -81,7 +94,7 @@ impl Ends {
     pub fn standing(&self) -> Name {
         use crate::rule::standing;
         match self {
-            Ends::Grant(_) | Ends::Powers { .. } => standing::GRANT,
+            Ends::Grant(_) | Ends::Powers { .. } | Ends::RolePower { .. } => standing::GRANT,
             Ends::Pass(_) => standing::PASS,
             Ends::Guest { .. } => standing::GUEST,
             Ends::Pact(_) => standing::PACT,

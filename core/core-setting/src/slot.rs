@@ -348,9 +348,68 @@ impl SettingPart {
         self.slots.values().any(|s| s.acts.contains_key(act))
     }
 
+    /// True when this slot holds at least one act.
+    pub fn has_slot(&self, slot: &SlotId) -> bool {
+        self.slots.get(slot).is_some_and(|s| !s.acts.is_empty())
+    }
+
     /// The heads of a slot: the acts no later act on it saw.
     pub fn heads(&self, slot: &SlotId) -> Vec<Id> {
         self.slots.get(slot).map(Slot::heads).unwrap_or_default()
+    }
+
+    /// Reads `slot` considering ONLY the acts in `ancestors` (deterministic replay at an act's
+    /// parents), returning the read value, standing, and canonical sorted head ids among
+    /// `ancestors`. `None` for a key this build does not know.
+    pub fn read_among(
+        &self,
+        slot: &SlotId,
+        keys: &KeyTable,
+        empty: &SlotRead,
+        ancestors: &BTreeSet<Id>,
+    ) -> Option<(SlotRead, SlotStanding, Vec<Id>)> {
+        let decl = keys.get(&slot.key)?;
+        let rule = keys.supplied(&slot.key);
+        Some(self.read_decl_rule_among(slot, decl, rule, empty, ancestors))
+    }
+
+    /// Like [`SettingPart::read_among`], taking a validated [`KeyDecl`] with no supplied rule
+    /// directly (zero allocation for historical replay of legacy vault-level Bool slots).
+    pub fn read_decl_among(
+        &self,
+        slot: &SlotId,
+        decl: &KeyDecl,
+        empty: &SlotRead,
+        ancestors: &BTreeSet<Id>,
+    ) -> (SlotRead, SlotStanding, Vec<Id>) {
+        self.read_decl_rule_among(slot, decl, None, empty, ancestors)
+    }
+
+    fn read_decl_rule_among(
+        &self,
+        slot: &SlotId,
+        decl: &KeyDecl,
+        rule: Option<&SuppliedRule>,
+        empty: &SlotRead,
+        ancestors: &BTreeSet<Id>,
+    ) -> (SlotRead, SlotStanding, Vec<Id>) {
+        let Some(held) = self.slots.get(slot) else {
+            return (empty.clone(), SlotStanding::Empty, Vec::new());
+        };
+        let acts: BTreeMap<Id, SlotAct> = held
+            .acts
+            .iter()
+            .filter(|(id, _)| ancestors.contains(id))
+            .map(|(id, act)| (*id, act.clone()))
+            .collect();
+        if acts.is_empty() {
+            return (empty.clone(), SlotStanding::Empty, Vec::new());
+        }
+        let sub = Slot { acts };
+        let counted = sub.counted(decl, rule);
+        let heads = counted.heads();
+        let (read, standing) = counted.read_counted(decl, empty, &slot.place);
+        (read, standing, heads)
     }
 
     /// What the slot gives and its standing. `empty` is what the empty slot gives: the accepted
