@@ -1,4 +1,4 @@
-//! The probe of NOTE-N9 (a row given to its writer and the vault's Owner, whose access is logged) and of its family (G82, TALK-N1, FED-N2, NOTE-N2, G95):
+//! The probe of NOTE-N9 (a row given to its writer and the vault's Owner, whose access was logged) and of its family (G82, TALK-N1, FED-N2, NOTE-N2, G95):
 //! through the real Gate on a rooted vault, two members A and B at one place; A writes a diary page through the
 //! pack `diary`, B reads it by every read path this crate reaches. Each test is named `todays_limit_...` and holds
 //! what happens TODAY, one path each, so the mend turns each one (its assertion becomes "B is given nothing").
@@ -7,8 +7,10 @@
 //! Memory writes the page's holders row (it names its writer) beside it, and every read and write of Memory's judges the
 //! row by it. Each test keeps its name and holds the new condition: B is given nothing, B's write is refused and A's
 //! page reads as A wrote it. Since the owner's ruling PERSONBAND-OWNER-READ (the mend's run), the Owner is given the
-//! row and his edit lands, and since its second half each such access leaves a record the page's holder reads
-//! (`memory.owner_access`; tests in `owner_access`). Before the first run the page declared nothing and every member at the place read it.
+//! row and his edit lands. Its second half had each such access leave a record the page's holder reads
+//! (`memory.owner_access`; tests in `owner_access`); since the row `owner-reads-write-no-access-record` no access
+//! leaves one, and a test that counted records after the Owner's act counts none, under the name it had.
+//! Before the first run the page declared nothing and every member at the place read it.
 
 use crate::g1::{at, call, call_framed, call_signed_at, done};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
@@ -365,6 +367,30 @@ fn a_wrote_a_page(dir: &tempfile::TempDir) -> (Gate, Member, Member) {
     let own = output::<Peek>(as_member(&mut gate, &a, "A reads its own page", &PEEK, &"a-diary".to_string(), 2_010));
     assert_eq!(own.read_at.as_deref(), Some(WORDS), "the writer reads its own page: the row is there");
     (gate, a, b)
+}
+
+/// A record of the Owner's access as a standing vault keeps it: the Gate wrote one for each held row the Owner read
+/// or wrote until the row `owner-reads-write-no-access-record`, and writes none now. It lands as it did then, by the
+/// Gate's own commit in the Owner's name, with its receipt line; it names the call of the receipt handed back.
+fn a_record_stood(
+    gate: &mut Gate,
+    name: &str,
+    row: core_rows::store::RowKey,
+    act: core_rows::memory::OwnerAct,
+    ms: u64,
+) -> crate::types::Receipt {
+    use crate::types::{CallId, Origin, ReceiptEnd};
+    let call = CallId::of(&[name.as_bytes()]);
+    let when = core_rows::scope::Moment(ms);
+    let record = core_rows::memory::OwnerAccess { row, act, at: when, call: call.0 };
+    let step = core_memory::owner_access_step(&record, home());
+    let owner = gate.first_person().expect("the vault has its Owner");
+    let owner = core_decls::grant::Holder::person(owner);
+    let verb = Name::new("memory.read_row");
+    let end = ReceiptEnd::Applied;
+    let plan = crate::open::plan_of(call, verb, owner, Origin::Host, end, step);
+    let landed = crate::commit::commit_at(gate, plan, at(ms));
+    landed.expect("the record lands").receipt
 }
 
 /// The rooted vault with `diary` and `quill` installed, members A and B at home, and nothing written by either.
@@ -771,14 +797,23 @@ fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
     done(as_member(&mut gate, &a, "A writes its page", &PUT, &"a-diary".to_string(), 3_000));
     done(as_member(&mut gate, &a, "A writes a sealed page", &PUT, &"sealed-a".to_string(), 3_100));
     assert_eq!(a_reads(&mut gate, &a), as_a_wrote_it(), "A's held page is there");
-    // The Owner reads and edits A's pages, so their access records stand too.
+    // The Owner reads and edits A's pages, and no record of it is written.
     for (named, ms) in [("a-diary", 3_200), ("sealed-a", 3_300)] {
         done(call(&mut gate, &format!("the Owner reads {named}"), "memory.read_document", &page(named), home(), at(ms)));
         let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page(named), offset: 0, remove: 0, insert: "Seen. ".into(), source: Source::UserStated, written_from: Vec::new() };
         let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&edit).expect("an edit encodes"), ..ActInput::default() };
         done(call_framed(&mut gate, &format!("the Owner edits {named}"), &Name::new("memory.edit_document"), frame, home(), at(ms + 50)));
     }
-    assert_eq!(core_memory::owner_access_of(&gate.store.snapshot(), None).len(), 4, "the Owner's reads and edits are recorded");
+    let logged = |gate: &Gate| core_memory::owner_access_of(&gate.store.snapshot(), None).len();
+    assert_eq!(logged(&gate), 0, "the Owner's reads and edits leave no record");
+    // A standing vault keeps the records of such acts, so four stand here too: B's answers show nothing of them.
+    for (named, ms) in [("a-diary", 3_400), ("sealed-a", 3_500)] {
+        let row = core_memory::shapes::entity_key(page(named));
+        let (read, edit) = (core_rows::memory::OwnerAct::Read, core_rows::memory::OwnerAct::Edit);
+        a_record_stood(&mut gate, &format!("a read of {named} before"), row.clone(), read, ms);
+        a_record_stood(&mut gate, &format!("an edit of {named} before"), row, edit, ms + 50);
+    }
+    assert_eq!(logged(&gate), 4, "the records that stood before are there");
     let with = answers(&mut gate, &b, 4_000);
     assert_eq!(with.len(), without.len());
     for (at, (one, other)) in with.iter().zip(&without).enumerate() {
@@ -788,7 +823,7 @@ fn b_is_given_the_same_bytes_whether_or_not_as_held_pages_exist() {
 }
 
 /// The erase of a held row is the Owner's too (the design, chapter 2c; PERSONBAND-OWNER-READ): his erase reaches A's
-/// page, and the page's holders row goes with it.
+/// page, and the page's holders row goes with it, as does an access record that stood before.
 #[test]
 fn the_owner_erases_a_held_page_and_its_holders_row_goes_with_it() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -796,7 +831,14 @@ fn the_owner_erases_a_held_page_and_its_holders_row_goes_with_it() {
     let key = core_memory::shapes::entity_key(page("a-diary"));
     assert!(gate.store.snapshot().get(&core_memory::holders_key(&key)).is_some(), "Memory wrote the page's holders row");
     done(call(&mut gate, "the Owner reads A's page before the erase", "memory.read_document", &page("a-diary"), home(), at(4_900)));
-    assert_eq!(core_memory::owner_access_of(&gate.store.snapshot(), Some(&key)).len(), 1, "the Owner's read is recorded");
+    let logged = |gate: &Gate| {
+        let snapshot = gate.store.snapshot();
+        core_memory::owner_access_of(&snapshot, Some(&key)).len()
+    };
+    assert_eq!(logged(&gate), 0, "the Owner's read leaves no record");
+    let read = core_rows::memory::OwnerAct::Read;
+    a_record_stood(&mut gate, "a read of A's page before", key.clone(), read, 4_950);
+    assert_eq!(logged(&gate), 1, "a record of the page stood before the erase");
     let CallAnswer::Held { receipt, .. } = call(&mut gate, "the Owner erases A's page", "memory.erase", &key, home(), at(5_000)) else { panic!("an erase waits for the Owner's own confirm: it was not refused") };
     let (row, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
     let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
@@ -893,9 +935,9 @@ fn the_owners_edit_of_a_members_held_page_lands() {
     assert_eq!(a_reads(&mut gate, &a).read_at, Some(format!("Seen. {WORDS}")), "the Owner's edit lands on A's page");
 }
 
-/// The seam of the ruling's second half: every giving of a held row to the Owner passes
-/// `core_scope::reader::owner_access`, and the act that gives it leaves ONE row in Memory's tables, its access record
-/// (`memory.owner_access`); no other row of Memory's is added or changed by that read.
+/// The seam of the ruling: every giving of a held row to the Owner passes `core_scope::reader::owner_access`, and the
+/// act that gives it leaves NO row in Memory's tables (it left one before, its access record in
+/// `memory.owner_access`); no row of Memory's is added or changed by that read.
 #[test]
 fn the_owner_reads_as_held_page_and_one_access_record_stands() {
     fn memory_rows(gate: &Gate) -> Vec<(RowKey, Id)> {
@@ -910,8 +952,9 @@ fn the_owner_reads_as_held_page_and_one_access_record_stands() {
     assert_eq!(text.as_deref(), Some(WORDS), "the Owner reads A's held page");
     let after = memory_rows(&gate);
     let added: Vec<&(RowKey, Id)> = after.iter().filter(|row| !before.contains(row)).collect();
-    assert_eq!(added.len(), 1, "one row is added: {added:?}");
-    assert_eq!(added[0].0.table, core_rows::memory::TABLE_OWNER_ACCESS, "the row added is the access record");
+    assert_eq!(added.len(), 0, "no row is added: {added:?}");
+    let log = core_rows::memory::TABLE_OWNER_ACCESS;
+    assert!(after.iter().all(|(key, _)| key.table != log), "no access record stands");
     assert!(before.iter().all(|row| after.contains(row)), "no other row of Memory's changes");
 }
 

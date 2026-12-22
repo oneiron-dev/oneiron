@@ -692,7 +692,8 @@ fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, t
 /// (`core_memory::row_named_by`), is taken only where the act's CALLER is shown that row by the one judge (a holder,
 /// or the Owner through `core_scope::reader::owner_access`): else it is refused with the word and the line a raw
 /// draft of the held kind at a key where no row stands gets, so the refusal tells no one that the row is there.
-/// No step of a body enters the Owner's access log (`memory.owner_access`): the Gate writes it after this check.
+/// No step of a body enters the Owner's access log (`memory.owner_access`): no read or write leaves a record there any
+/// more, and the records a standing vault holds are no body's to write, rewrite or delete.
 /// A pack's OWN act (`own_pack`: a job under its own Grant) takes its steps at a held row of a kind of its own (an
 /// archive mark its retention sets on a diary): its body was given that row by the view's same rule.
 /// It can NOT tell a list a later move (a give) writes: such a move is the core's and passes the early return.
@@ -715,7 +716,8 @@ fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, cal
             Want::Owe { .. } => continue,
         };
         if key.table == core_rows::memory::TABLE_OWNER_ACCESS {
-            return refuse(NOT_YOUR_TABLE, format!("only the Gate writes {}", core_rows::memory::TABLE_OWNER_ACCESS));
+            let log = core_rows::memory::TABLE_OWNER_ACCESS;
+            return refuse(NOT_YOUR_TABLE, format!("no body writes {log}"));
         }
         let row = core_memory::row_named_by(key);
         if row.table != TABLE_HOLDERS && not_shown(&row) {
@@ -744,54 +746,6 @@ fn held_rows_as_memory_made(view: &dyn View, batch: &Batch, tables: &Tables, cal
         }
     }
     Ok(())
-}
-
-/// The Owner's access records of one act (the owner's ruling PERSONBAND-OWNER-READ, its second half: "you can open
-/// and read but access gets logged"): for each held row (`core_memory::is_held`, read on `seen`, the store before
-/// this commit) that the act's view SERVED (`served`: the row, or a side or document row of it) or that a step of its
-/// batch writes, ONE record of each act word (`core_memory::owner_act_of_step`), where a reader of the act is the
-/// vault's Owner at the row (`core_scope::reader::owner_access`) and is no named person holder of it. Each record is
-/// expected absent in the act's own commit: a commit that cannot write it lands nothing and gives no answer. The Gate
-/// adds it after [`check_side_rows_over`], which refuses every step of a body at the log's table. It can NOT record a
-/// row's words or title, nor any person (the receipt of `call` says who acted); it records nothing for a row the
-/// Owner holds himself, nothing for a reader who is no Owner, nothing for a row no list or kind holds, and nothing
-/// for a row the act takes out (a delete or an erase of the row itself): its log goes with it (`core_memory::moves::
-/// take_out`), and no holder is left to read one.
-pub(crate) fn owner_access_records(seen: &dyn View, readers: &[crate::view::Reader], verb: &Name, served: &[RowKey], batch: &Batch, call: Id, at: Moment) -> Batch {
-    use core_rows::memory::{OwnerAccess, OwnerAct};
-    // An export (with secrets or without) gives every row of the vault, outside any view: each held row is given.
-    let export = [crate::core_body::part_b::replica::EXPORT, crate::core_body::part_b::replica::EXPORT_WITH_SECRETS].contains(verb);
-    let read_word = if export { OwnerAct::Export } else { OwnerAct::Read };
-    let written: std::collections::BTreeSet<(RowKey, OwnerAct)> = batch
-        .wants
-        .iter()
-        .filter_map(|want| match want {
-            Want::Put(d) => Some((&d.key, want)),
-            Want::Delete(key) => Some((key, want)),
-            Want::Owe { .. } => None,
-        })
-        .flat_map(|(key, want)| core_memory::held_rows_carried_by(seen, key).into_iter().map(move |row| (row, core_memory::owner_act_of_step(seen, verb, want))))
-        .collect();
-    // A row the act writes is recorded by its write's word alone: the move read it to write it. A row served carries
-    // the words of every held row on its way (itself, a claim's subject, a lineage's sources).
-    let given: Vec<RowKey> = if export { core_memory::rows_with_holders(seen) } else { served.iter().flat_map(|key| core_memory::held_rows_carried_by(seen, key)).collect() };
-    let read = given.into_iter().map(|row| (row, read_word)).filter(|(row, _)| !written.iter().any(|(at, _)| at == row));
-    // A row this act takes out (a step deletes the row itself) leaves with its log: no record of it is written.
-    let taken: std::collections::BTreeSet<&RowKey> = batch.wants.iter().filter_map(|want| if let Want::Delete(key) = want { Some(key) } else { None }).collect();
-    let acts: std::collections::BTreeSet<(RowKey, OwnerAct)> = read.chain(written.iter().cloned()).filter(|(row, _)| !taken.contains(row)).collect();
-    let the_owner_not_holding = |row: &RowKey, stands: &core_rows::store::Row| {
-        let held_by = core_memory::holders_of(seen, row);
-        readers.iter().any(|reader| {
-            let value = reader.value_over(&std::collections::BTreeSet::from([stands.place.world]));
-            core_scope::reader::owner_access(&value, &stands.place, stands.stamp.when) && !held_by.as_ref().is_some_and(|holders| holders.names_person(reader.id()))
-        })
-    };
-    acts.into_iter()
-        .filter_map(|(row, act)| {
-            let stands = seen.get(&row)?;
-            (core_memory::is_held(seen, &row) && the_owner_not_holding(&row, &stands)).then(|| core_memory::owner_access_step(&OwnerAccess { row, act, at, call }, stands.place))
-        })
-        .fold(Batch::new(), Batch::and)
 }
 
 /// A row of a document a pack's batch may hold beside its entity: an old-door edit, or a text operation (need G37) or

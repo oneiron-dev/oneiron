@@ -1,8 +1,8 @@
 //! A plain read's commit may wait for the disk (row read-receipts-reach-disk-as-one-group): its receipt is in the
 //! vault state at once and reaches the journal in one frame with the next record that must be durable. Judged here,
 //! at the Gate, and checked again by the door on the commit's final ops (`commit::commit_plain_read_at`). A logged
-//! read, an Owner's access record, a Grant's last use and a hook's rows put more than the receipt: they wait for the
-//! disk as every other commit does.
+//! read, a Grant's last use and a hook's rows put more than the receipt: they wait for the disk as every other commit
+//! does.
 
 use super::{Flight, Judged, hands};
 use crate::Gate;

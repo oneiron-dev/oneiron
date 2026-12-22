@@ -2,6 +2,11 @@
 //! lines (a raw put or an archive mark over a held row, a receipt line of the commit that deleted one) and the Owner's
 //! access record (the owner's ruling PERSONBAND-OWNER-READ, its second half: "you can open and read but access gets
 //! logged", "they can see the access log if they want to").
+//!
+//! Since the row `owner-reads-write-no-access-record` the Gate writes no such record, on no read and on no write: a
+//! test that held one record an act holds none, under the name it had, and the Owner is given and writes the same
+//! rows. What holds of the log itself (who reads it, that no body writes it) is held on a record that stood before
+//! ([`a_record_stood`]), as a standing vault keeps its own.
 
 use super::*;
 use core_rows::memory::{OwnerAccess, OwnerAct};
@@ -80,9 +85,9 @@ fn b_is_handed_no_receipt_line_of_as_held_page_once_it_does_not_stand() {
     }
 }
 
-/// PERSONBAND-OWNER-READ, its second half: the Owner reads A's held page by every read path of the probe that gives
-/// it (a pack body's doors, `memory.read_document`, `read_by_kind`, `read_row`) and is given it; each act leaves
-/// exactly one record that names the row, the act and the time. A search that gives no hit of the page records none.
+/// PERSONBAND-OWNER-READ: the Owner reads A's held page by every read path of the probe that gives it (a pack body's
+/// doors, `memory.read_document`, `read_by_kind`, `read_row`) and is given it; no act leaves a record (each left
+/// exactly one before), and neither does a search, whether or not it gives the page.
 #[test]
 fn the_owner_reads_as_held_page_on_each_path_and_one_record_names_row_act_and_time() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -91,27 +96,28 @@ fn the_owner_reads_as_held_page_on_each_path_and_one_record_names_row_act_and_ti
     let (output, receipt) = done(as_owner(&mut gate, "the Owner peeks", &PEEK, &"a-diary".to_string(), 5_000));
     let peek: Peek = postcard::from_bytes(&output).expect("a peek");
     assert_eq!(peek, as_a_wrote_it(), "a pack body in the Owner's act is given A's page by every door");
-    assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Read, 5_000, &receipt), "the body's read is recorded once");
+    assert_eq!(left_by(&gate, &receipt), Vec::new(), "the body's read leaves no record");
     let (output, receipt) = done(call(&mut gate, "the Owner reads the document", "memory.read_document", &page("a-diary"), home(), at(5_100)));
     assert_eq!(postcard::from_bytes::<Option<String>>(&output).expect("a text"), Some(WORDS.into()));
-    assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Read, 5_100, &receipt));
+    assert_eq!(left_by(&gate, &receipt), Vec::new(), "nor does the document's");
     let kind = crate::core_body::part_a::memory::KindSelection { kind: PAGE, limit: 0 };
     let (output, receipt) = done(call(&mut gate, "the Owner lists pages", "memory.read_by_kind", &kind, home(), at(5_200)));
     assert!(output.len() > 40, "the Owner's list holds A's page");
-    assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Read, 5_200, &receipt));
+    assert_eq!(left_by(&gate, &receipt), Vec::new(), "nor does the list");
     let (output, receipt) = done(call(&mut gate, "the Owner reads the row", "memory.read_row", &a_page(), home(), at(5_300)));
     assert!(output.len() > 40, "the Owner is given A's page");
-    assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Read, 5_300, &receipt));
+    assert_eq!(left_by(&gate, &receipt), Vec::new(), "nor does the row's");
     let query = crate::core_body::part_a::memory::SearchQuery { words: Some("harbour".into()), vector: None, tables: vec![core_rows::memory::TABLE_ENTITY], limit: 0 };
     let (output, receipt) = done(call(&mut gate, "the Owner searches", "memory.search", &query, home(), at(5_400)));
     let hits: Vec<crate::core_body::part_a::memory::SearchHit> = postcard::from_bytes(&output).expect("hits");
     let found = hits.iter().any(|hit| hit.key == a_page());
-    assert_eq!(left_by(&gate, &receipt).len(), usize::from(found), "a search records the held page exactly when it gives it");
-    assert_eq!(records(&gate).len(), 4 + usize::from(found), "one record an act, no more");
+    assert_eq!(left_by(&gate, &receipt).len(), 0, "nor does a search (page given: {found})");
+    assert_eq!(records(&gate).len(), 0, "the log is as empty as before the first read");
 }
 
-/// The Owner's edit and archive of A's held page land, each recorded by its word; A reads the log and sees them,
-/// and so does A's own act's body (a body in the holder's act); B reads the log and is given nothing.
+/// The Owner's edit and archive of A's held page land, and neither leaves a record. Of an edit and an archive
+/// recorded before, each by its word: A reads the log and sees them, and so does A's own act's body (a body in the
+/// holder's act); B reads the log and is given nothing.
 #[test]
 fn the_owners_edit_and_archive_are_recorded_and_as_log_shows_them_and_bs_shows_nothing() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -119,9 +125,17 @@ fn the_owners_edit_and_archive_are_recorded_and_as_log_shows_them_and_bs_shows_n
     let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("a-diary"), offset: 0, remove: 0, insert: "Seen. ".into(), source: Source::UserStated, written_from: Vec::new() };
     let (_, edited) = done(as_owner_at(&mut gate, "the Owner edits A's page", &Name::new("memory.edit_document"), &edit, 5_000));
     assert_eq!(a_reads(&mut gate, &a).read_at, Some(format!("Seen. {WORDS}")), "the Owner's edit lands");
-    assert_eq!(left_by(&gate, &edited), the_record(OwnerAct::Edit, 5_000, &edited), "the edit is recorded as an edit");
+    assert_eq!(left_by(&gate, &edited), Vec::new(), "the edit leaves no record");
     let (_, archived) = done(as_owner_at(&mut gate, "the Owner archives A's page", &Name::new("memory.archive"), &a_page(), 5_100));
-    assert_eq!(left_by(&gate, &archived), the_record(OwnerAct::Archive, 5_100, &archived), "the archive is recorded as an archive");
+    assert_eq!(left_by(&gate, &archived), Vec::new(), "the archive leaves no record");
+    assert_eq!(records(&gate), Vec::new(), "no act so far left one");
+    let edit_before = a_record_stood(&mut gate, "an edit before", a_page(), OwnerAct::Edit, 5_200);
+    let its_record = the_record(OwnerAct::Edit, 5_200, &edit_before);
+    assert_eq!(left_by(&gate, &edit_before), its_record, "an edit recorded before stands");
+    let (name, act) = ("an archive before", OwnerAct::Archive);
+    let archive_before = a_record_stood(&mut gate, name, a_page(), act, 5_300);
+    let its_record = the_record(act, 5_300, &archive_before);
+    assert_eq!(left_by(&gate, &archive_before), its_record, "and an archive recorded before");
     let all = records(&gate);
     assert_eq!(all.len(), 2);
     let log = |answer: CallAnswer| postcard::from_bytes::<Vec<OwnerAccess>>(&done(answer).0).expect("records");
@@ -139,23 +153,33 @@ fn the_owners_edit_and_archive_are_recorded_and_as_log_shows_them_and_bs_shows_n
     assert_eq!(log(as_member(&mut gate, &b, "B reads the log", &Name::new("memory.owner_access"), &None::<RowKey>, 6_100)), Vec::new(), "B is given no record");
     assert_eq!(log(as_member(&mut gate, &b, "B reads A's page's log", &Name::new("memory.owner_access"), &Some(a_page()), 6_110)), Vec::new(), "B is given no record of A's page");
     assert_eq!(log(as_member(&mut gate, &b, "B's body reads A's page's log", &CHANGE, &("a-diary".to_string(), Move::ReadLog(true)), 6_120)), Vec::new(), "nor is a body in B's act");
-    // The receipt of the Owner's edit names its access record's key, which holds the row's key: B is handed no such
-    // line, A is.
+    // The receipt of an edit recorded before names its access record's key, which holds the row's key: B is handed no
+    // such line, A is. The receipt of the Owner's edit here names no record.
     let read = gate.read_state(at(7_000));
     let holder = |m: &Member| core_decls::grant::Holder { kind: core_decls::grant::HolderKind::Person, id: m.person };
-    let seen = |m: &Member| crate::commit::receipt_as_seen(&read.snapshot, &edited.id, &crate::judge::reader_at(&read, &holder(m), &home()).expect("a member reads at home")).expect("the receipt's head").changed;
+    let seen = |m: &Member, receipt: &crate::types::Receipt| {
+        let reader = crate::judge::reader_at(&read, &holder(m), &home());
+        let reader = reader.expect("a member reads at home");
+        let shown = crate::commit::receipt_as_seen(&read.snapshot, &receipt.id, &reader);
+        shown.expect("the receipt's head").changed
+    };
     let records_named = |keys: Vec<RowKey>| keys.into_iter().filter(|key| key.table == core_rows::memory::TABLE_OWNER_ACCESS).count();
-    assert_eq!(records_named(seen(&a)), 1, "A is handed the line of the record of its page");
-    assert_eq!(records_named(seen(&b)), 0, "B is handed no line of a record of A's page");
+    let (of_a, of_b) = (seen(&a, &edit_before), seen(&b, &edit_before));
+    assert_eq!(records_named(of_a), 1, "A is handed the line of the record of its page");
+    assert_eq!(records_named(of_b), 0, "B is handed no line of a record of A's page");
+    assert_eq!(records_named(seen(&a, &edited)), 0, "the Owner's edit here names no record");
 }
 
 /// No body writes, rewrites or deletes an access record, not even a body in the Owner's own act: each is refused by
-/// word, and the log stands as the Gate wrote it.
+/// word, and the log stands as the Gate wrote it before (the Owner's read here leaves no record).
 #[test]
 fn a_body_in_the_owners_act_cannot_write_rewrite_or_delete_an_access_record() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let (mut gate, _a, _b) = a_wrote_a_page(&dir);
     let (_, read) = done(call(&mut gate, "the Owner reads the document", "memory.read_document", &page("a-diary"), home(), at(5_000)));
+    assert_eq!(left_by(&gate, &read), Vec::new(), "the Owner's read leaves no record");
+    // From here on `read` is a read recorded before: the steps below forge beside its record, rewrite and delete it.
+    let read = a_record_stood(&mut gate, "a read before", a_page(), OwnerAct::Read, 5_050);
     let before = records(&gate);
     assert_eq!(before.len(), 1);
     let forged = Id::of(Purpose::new("test.gate.personband"), &[b"a call that never was"]);
@@ -245,23 +269,26 @@ fn bs_supersede_of_a_claim_a_superseded_out_of_bs_sight_is_refused_and_the_chain
 
 /// Piece G (the first run's NEED-NOW 3): a write's kept answer is given again at a repeat of its call. One made over
 /// A's held page (the Owner's edit of it) is NOT served again: the repeat is told its answer is not at hand (no
-/// output), so no giving passes without today's judge and a record. Before the run the repeat was handed the kept
-/// answer and left no record.
+/// output), so no giving passes without today's judge. Before the run the repeat was handed the kept answer. The page
+/// is edited once, and neither the edit nor its repeat leaves a record.
 #[test]
 fn a_kept_answer_made_over_a_held_page_is_not_served_again() {
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let (mut gate, _a, _b) = a_wrote_a_page(&dir);
+    let (mut gate, a, _b) = a_wrote_a_page(&dir);
     let edit = crate::core_body::part_a::memory::EditDocumentInput { entity: page("a-diary"), offset: 0, remove: 0, insert: "Seen. ".into(), source: Source::UserStated, written_from: Vec::new() };
     let (first, _) = done(as_owner_at(&mut gate, "the Owner edits A's page once", &Name::new("memory.edit_document"), &edit, 5_000));
     assert!(!first.is_empty(), "the edit answers the page's key");
     let (again, _) = done(as_owner_at(&mut gate, "the Owner edits A's page once", &Name::new("memory.edit_document"), &edit, 5_100));
     assert_eq!(again, Vec::<u8>::new(), "the repeat is handed no kept answer made over A's held page");
-    assert_eq!(records(&gate).len(), 1, "one edit, one record");
+    let text = a_reads(&mut gate, &a).read_at;
+    assert_eq!(text, Some(format!("Seen. {WORDS}")), "one edit, not two");
+    assert_eq!(records(&gate).len(), 0, "and no record of it");
 }
 
-/// A row that carries a held row's words is an access to that row: the Owner given A's claim about A's held page, or
-/// a record A wrote from it, leaves a record that names A's page; and his export of the vault (`replica.export`,
-/// which gives every row outside any view) leaves an export record of it.
+/// A row that carries a held row's words was an access to that row: the Owner given A's claim about A's held page, or
+/// a record A wrote from it, left a record that names A's page, and so did his export of the vault
+/// (`replica.export`, which gives every row outside any view). He is given both rows and his export is done, and no
+/// act of these leaves a record.
 #[test]
 fn the_owner_given_a_claim_about_or_a_row_from_as_held_page_or_an_export_leaves_a_record_of_it() {
     let dir = tempfile::tempdir().expect("a temporary folder");
@@ -273,8 +300,9 @@ fn the_owner_given_a_claim_about_or_a_row_from_as_held_page_or_an_export_leaves_
     for (row, ms) in [(claim, 6_000), (record, 6_100)] {
         let (output, receipt) = done(call(&mut gate, &format!("the Owner reads {row:?}"), "memory.read_row", &row, home(), at(ms)));
         assert!(output.len() > 40, "the Owner is given the row");
-        assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Read, ms, &receipt), "the row's read names A's page");
+        assert_eq!(left_by(&gate, &receipt), Vec::new(), "the row's read leaves no record");
     }
     let (_, receipt) = done(call(&mut gate, "the Owner exports the vault", "replica.export", &(), vault_place(), at(7_000)));
-    assert_eq!(left_by(&gate, &receipt), the_record(OwnerAct::Export, 7_000, &receipt), "the export names A's page");
+    assert_eq!(left_by(&gate, &receipt), Vec::new(), "the export leaves no record");
+    assert_eq!(records(&gate), Vec::new(), "and the log is empty after all of them");
 }

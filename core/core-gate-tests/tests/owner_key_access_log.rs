@@ -2,6 +2,9 @@
 //! migrating `memory.owner_access` to `CoreFacts::owner_access()` under
 //! `memory.owner_open.owner_access` while preserving named-holder access,
 //! closed-empty responses, held-word isolation, and zero notice/ask side effects.
+//!
+//! Since the row `owner-reads-write-no-access-record` the Owner's reads write no record: the matrix
+//! of who may read the log is held on records that stood before (`Env::record_stood`).
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -14,7 +17,7 @@ use core_decls::grant::{
 };
 use core_decls::setting::{SlotValue, Value};
 use core_gate::call::{HandedValue, invitee::accept_on_own_proof};
-use core_gate::commit::read_receipt;
+use core_gate::commit::{commit_at, read_receipt};
 use core_gate::core_body::part_a::memory::{
     OWNER_ACCESS as VERB_MEMORY_OWNER_ACCESS, PUT_RECORD as VERB_MEMORY_PUT_RECORD, PutRecordInput,
     READ_ROW as VERB_MEMORY_READ_ROW, SeenRow,
@@ -23,9 +26,9 @@ use core_gate::core_body::part_b::{
     checkin::{AnswerArgs, ModeChange, OpenAskSeen},
     people::{InviteArgs, Invited},
 };
-use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
+use core_gate::open::{OpenArgs, Start, StoreAt, plan_of, vault_place};
 use core_gate::tick::TickBudget;
-use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, ReceiptEnd, Times};
+use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, Ports, Receipt, ReceiptEnd, Times};
 use core_grant::fold::{Give, TakeBack};
 use core_grant::judge::setting_key_power;
 use core_memory::shapes::record_id;
@@ -551,6 +554,25 @@ impl Env {
         key
     }
 
+    /// A record of an Owner's read as a standing vault keeps it (the Gate writes none now): it lands
+    /// by the Gate's own commit in the Owner's name, and names the call of the receipt handed back.
+    fn record_stood(&mut self, row: &RowKey, place: Place) -> Receipt {
+        let t = self.next_time();
+        let call = CallId::of(&[b"a read recorded before", &t.recording.0.to_be_bytes()]);
+        let record = OwnerAccess {
+            row: row.clone(),
+            act: OwnerAct::Read,
+            at: t.recording,
+            call: call.0,
+        };
+        let step = core_memory::owner_access_step(&record, place);
+        let owner = Holder::person(self.owner_id);
+        let (verb, end) = (VERB_MEMORY_READ_ROW, ReceiptEnd::Applied);
+        let plan = plan_of(call, verb, owner, Origin::Host, end, step);
+        let landed = commit_at(&mut self.gate, plan, t);
+        landed.expect("the record lands").receipt
+    }
+
     fn table_scan_records(&self, row: Option<&RowKey>) -> Vec<OwnerAccess> {
         let snap = self.gate.store.snapshot();
         let via_helper = core_memory::owner_access_of(&snap, row);
@@ -748,20 +770,29 @@ fn owner_key_access_log() {
         assert!(!h_b.names_person(nadia.id.0));
     }
 
-    // Owner reads BOTH held rows via memory.read_row -> Gate writes real TABLE_OWNER_ACCESS records.
-    let (raw_owner_a, rec_owner_a) = env.owner_done(VERB_MEMORY_READ_ROW, &row_a, home);
+    // Owner reads BOTH held rows via memory.read_row -> both are given, no TABLE_OWNER_ACCESS record.
+    let (raw_owner_a, _) = env.owner_done(VERB_MEMORY_READ_ROW, &row_a, home);
     assert!(
         postcard::from_bytes::<Option<SeenRow>>(&raw_owner_a)
             .expect("seen row a")
             .is_some()
     );
-    let (raw_owner_b, rec_owner_b) = env.owner_done(VERB_MEMORY_READ_ROW, &row_b, home);
+    let (raw_owner_b, _) = env.owner_done(VERB_MEMORY_READ_ROW, &row_b, home);
     assert!(
         postcard::from_bytes::<Option<SeenRow>>(&raw_owner_b)
             .expect("seen row b")
             .is_some()
     );
 
+    assert_eq!(
+        env.table_scan_records(None),
+        Vec::new(),
+        "the Owner's reads write no access record"
+    );
+
+    // The log of a standing vault: one record per held row, written before.
+    let rec_owner_a = env.record_stood(&row_a, home);
+    let rec_owner_b = env.record_stood(&row_b, home);
     let initial_all = env.table_scan_records(None);
     assert_eq!(initial_all.len(), 2, "one access record per held row");
     assert!(
@@ -987,8 +1018,17 @@ fn owner_key_access_log() {
     env.assert_read_row_miss(&clara, &row_a, home);
     env.assert_read_row_miss(&clara, &row_b, home);
 
-    // Dynamic table scan proof: Owner reads row_a once more -> Clara sees the newly appended record immediately.
-    let (_, rec_owner_a2) = env.owner_done(VERB_MEMORY_READ_ROW, &row_a, home);
+    // Owner reads row_a once more -> the log stays as it was.
+    let (raw_owner_a2, _) = env.owner_done(VERB_MEMORY_READ_ROW, &row_a, home);
+    assert_eq!(raw_owner_a2, raw_owner_a, "the Owner is given the same row");
+    assert_eq!(
+        env.table_scan_records(None),
+        table_before_clara,
+        "the Owner's further read appends no access record"
+    );
+
+    // Dynamic table scan proof: one more record in the log -> Clara sees it immediately.
+    let rec_owner_a2 = env.record_stood(&row_a, home);
     let updated_all = env.table_scan_records(None);
     assert!(
         updated_all
