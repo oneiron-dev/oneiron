@@ -30,6 +30,9 @@ pub struct ProgramBody;
 /// The fewest last lines the host is asked to keep.
 const KEEP: usize = 20;
 
+/// Used both by the local workspace build and by its outside proof.
+pub(crate) const BUILD_FLAGS: &str = "build --workspace --all-targets --manifest-path";
+
 fn raw_args(input: &[u8]) -> Result<Vec<u8>, Refusal> {
     let frame: ActInput = postcard::from_bytes(input)
         .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the input is no frame"))?;
@@ -763,6 +766,7 @@ impl ProgramBody {
             ("LAND_TARGET".to_string(), asked.target.clone()),
             ("LAND_REMOTE".to_string(), asked.remote.clone()),
             ("LAND_PRIVATE".to_string(), asked.private.clone()),
+            ("LAND_BUILD_FLAGS".to_string(), BUILD_FLAGS.to_string()),
             ("LAND_CHECK".to_string(), taken.run.asked.command.clone()),
             ("LAND_EXPECT".to_string(), taken.run.asked.expect.clone()),
             (
@@ -811,13 +815,17 @@ impl ProgramBody {
                     .unwrap_or_default(),
             ),
         ];
-        // none declared: not one pair more, and the landing program runs as it did before
         if let Some(rule) = &declared {
             let proof = sent_accepted
                 .and_then(|id| crate::hand_ins::accepted(view, cx.place, &landing.work, id));
-            let requests = crate::review::ahead_of(view, cx.place, &landing.work);
-            let done = &taken.run.asked;
-            env.extend(rule.pairs(&landing, proof.as_ref(), requests, &asked, done, set));
+            env.extend(rule.pairs(&landing, proof.as_ref(), &asked, &taken, set));
+        } else {
+            // No client at dispatch. The landing must still confirm the policy in its turn.
+            env.push((
+                "LAND_PLACE".into(),
+                serde_json::to_string(&cx.place).expect("plain data"),
+            ));
+            env.push(("LAND_POLICY".into(), list));
         }
         let request = ProcessRequest {
             worktree: landing.repo.clone(),
@@ -1281,7 +1289,7 @@ impl ProgramBody {
         landing.reads = reads_of(landing.state).to_string();
     }
 
-    fn landing(&self, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
+    fn landing(&self, cx: &ActContext, view: &dyn View, input: &[u8]) -> Result<Answer, Refusal> {
         let work: String = args(input)?;
         let not_in = || {
             Refusal::new(
@@ -1293,8 +1301,19 @@ impl ProgramBody {
         let mut landing = landing_of_row(&kept).ok_or_else(not_in)?;
         landing.machine = landing.machine.or(Some(kept.stamp.machine));
         landing.reads = reads_of(landing.state).to_string();
+        let mut output = out(&landing);
+        // Discover requests on each read in the turn, not when the landing is queued. This
+        // extension belongs only to the read, never to the stored landing or the sent record.
+        if landing.state == LandState::Landing && kept.place == cx.place {
+            let list = Self::command_set(cx, &keys::LAND_REQUIRED);
+            if let Ok(Some(_)) = crate::ahead::Rule::of(&list, cx.place, kept.place) {
+                output.extend(out(&crate::ahead::Requests {
+                    requests: crate::review::ahead_of(view, cx.place, &landing.work),
+                }));
+            }
+        }
         Ok(Answer {
-            output: out(&landing),
+            output,
             ..Answer::default()
         })
     }
@@ -1493,7 +1512,7 @@ impl CompiledBody for ProgramBody {
                 crate::hand_ins::cut_request(view, cx.place, &raw_args(input)?)
             }
             _ if name == &verbs::LAND => self.land(cx, view, input, core),
-            _ if name == &verbs::LANDING => self.landing(view, input),
+            _ if name == &verbs::LANDING => self.landing(cx, view, input),
             _ if name == &verbs::RESTORE_LANDING => self.restore_landing(cx, view, input),
             _ if name == &verbs::SECOND_READING => self.second_reading(cx, view, input, core),
             _ if name == &verbs::READING => self.reading(view, input),

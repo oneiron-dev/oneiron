@@ -115,7 +115,7 @@ held() { [ -z "$unmet" ] || say "held $unmet"; }
 # what is judged is what the push sends: no replacement of an object by the repository's own refs
 [ -z "${LAND_STEPS:-}" ] || export GIT_NO_REPLACE_OBJECTS=1
 # the question is for the client alone: no command run on the merged tree is given it
-asked=${LAND_ASKED:-}; unset LAND_ASKED
+asked=${LAND_ASKED:-}; policy_at_dispatch=${LAND_POLICY:-}; unset LAND_ASKED LAND_POLICY
 git rev-parse --git-dir > /dev/null 2>&1 || say "failed $PWD is no git repository"
 at=$(git rev-parse -q --verify "refs/heads/$LAND_BRANCH^{commit}") || say "handed-back the branch $LAND_BRANCH is not in the repository |"
 head=$(git rev-parse -q --verify "$LAND_HEAD^{commit}") || say "handed-back the handed-in head $LAND_HEAD is not in the repository |"
@@ -249,12 +249,36 @@ paths='(^|[^A-Za-z0-9_.-])(/home/[a-z]|/Users/[A-Za-z])'
 # THE NAMES LIST (row m3-inside-scan-stops-host-names): each line of LAND_PRIVATE is matched as a WHOLE WORD (not inside
 # a longer word), in any case, in the added lines and the commit messages; a removed line is not scanned. The record
 # says whether a list was scanned: "names list of <n> line(s)", or that none was (none given, or the one given not read).
-own=""; names="no names list given: no names scanned"
-if [ -n "${LAND_PRIVATE:-}" ]; then
-  if [ -r "$LAND_PRIVATE" ] && n=$(grep -c -v -e '^#' -e '^$' "$LAND_PRIVATE") && [ "$n" -gt 0 ]; then
-    own="(^|[^A-Za-z0-9_])($(grep -v -e '^#' -e '^$' "$LAND_PRIVATE" | paste -sd'|' -))([^A-Za-z0-9_]|\$)"; names="names list of $n line(s)"
+private_id() {
+  if [ -n "${LAND_PRIVATE:-}" ] && [ -f "$LAND_PRIVATE" ]; then
+    sha256sum < "$LAND_PRIVATE" 2> /dev/null
+  fi
+}
+private_names() {
+  own=""; names="no names list given: no names scanned"
+  [ -n "${LAND_PRIVATE:-}" ] || return 0
+  private_before=$(private_id)
+  if patterns=$(grep -v -e '^#' -e '^$' "$LAND_PRIVATE" 2> /dev/null); then
+    own="(^|[^A-Za-z0-9_])($(printf '%s\n' "$patterns" | paste -sd'|' -))([^A-Za-z0-9_]|\$)"
+    names="names list of $(printf '%s\n' "$patterns" | grep -c '') line(s)"
+    grep -E "$own" < /dev/null > /dev/null 2>&1
+    [ "$?" = 1 ] || miss "names: not configured: the list this landing was given is no pattern"
+  elif declared names; then miss "names: not configured: the list this landing was given was not read or holds no name"
   else names="the names list given was not read or holds no name: no names scanned"; fi
-fi
+  held
+}
+
+# With no rule there is no installed client. Read the policy directly through the host's door;
+# any change requires a new dispatch, with the new rule's own client and bindings.
+policy() {
+  current=$(cd / && "$ONEIRON_PROGRAM" call setting.read --place "$LAND_PLACE" '"program.land.required"' 2> /dev/null) \
+    || say "held policy: unanswered: could not read program.land.required"
+  printf '%s' "$current" | python3 -I -B -c '
+import json, sys
+reply = json.load(sys.stdin)
+sys.exit(0 if reply["answer"] == "done" and reply["output"]["value"]["Text"].strip() == sys.argv[1] else 1)
+' "$policy_at_dispatch" || say "held policy: drifted: the Setting program.land.required changed since this landing was asked"
+}
 
 # stands: what a declared step needs before it can answer at all, asked first: its own name is what the record then says
 stands() {
@@ -263,18 +287,8 @@ stands() {
   declared guard && [ -z "${LAND_GUARD_CMD:-}" ] && miss "guard: not configured: the Setting program.land.guard is empty"
   declared gitleaks && ! command -v gitleaks > /dev/null 2>&1 && miss "gitleaks: not installed: the PATH of this machine has none"
   declared stamp && [ ! -r "${LAND_STAMP:-}" ] && miss "stamp: missing: no stamp is kept for this hand-in at ${LAND_STAMP:-any path}"
-  if declared names; then
-    own_names=$(grep -v -e '^#' -e '^[[:space:]]*$' "${LAND_NAMES:-/dev/null}" 2> /dev/null)
-    names="the place's own names list of $(printf '%s\n' "$own_names" | grep -c '') line(s)"
-    listed="(^|[^A-Za-z0-9_])($(printf '%s' "$own_names" | paste -sd'|' -))([^A-Za-z0-9_]|\$)"
-    grep -E "$listed" < /dev/null > /dev/null 2>&1; lrc=$?  # 1: a pattern, and no line to match; 2: it is no pattern
-    [ -n "$own_names" ] && [ "$lrc" = 1 ] \
-      || miss "names: not configured: the names list ${LAND_NAMES:-} is missing, was not read, holds no name or is no pattern"
-    [ -z "${LAND_PRIVATE:-}" ] || [ -n "$own" ] || miss "names: not configured: the list this landing was given was not read or holds no name"
-  fi
   held
 }
-listed=""
 
 # exact_commit: the squash (and the stamp) in the merge's worktree, as the one commit that is the same made anywhere
 exact_commit() {
@@ -313,7 +327,7 @@ judge() {
   answers=""; fault=$(client_fault)
   [ -z "$fault" ] || { miss "day_check: not installed: $fault"; held; }
   jout=$(mktemp); jerr=$(mktemp)
-  ( cd / && printf '%s' "$asked" | env -i PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" ONEIRON_PROGRAM="${ONEIRON_PROGRAM:-}" \
+  ( repo=$PWD; cd / && printf '%s' "$asked" | env -i LAND_REPO="$repo" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" ONEIRON_PROGRAM="${ONEIRON_PROGRAM:-}" \
       python3 -I -B "$LAND_CLIENT" judge "$common" "$base" "$tip" ) > "$jout" 2> "$jerr" 8>&- 9>&-; jrc=$?
   now=$(sed -n 's/^candidate //p' "$jout")
   while IFS= read -r l; do
@@ -369,15 +383,31 @@ merge_and_scan() {
   else g $ident commit -q --no-verify -m "$LAND_WORK: landed" -m "From the branch $LAND_BRANCH at $head." > /dev/null 2>&1 || say "failed the squash commit failed"; fi
   tip=$(g rev-parse HEAD)
   [ -z "${LAND_STEPS:-}" ] || judge
+  private_names
   added=$(mktemp)
   { if [ -n "${LAND_STEPS:-}" ]; then exact_lines
-    else git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}'; fi | grep -v '^Cargo.lock: '
+    else git diff "$base..$tip" --unified=0 --no-color | awk '/^\+\+\+ b\//{f=substr($0,7)} /^\+[^+]/{print f": "substr($0,2)}' | grep -v '^Cargo.lock: '; fi
     git log --format='commit message %h: %B' "$base..$tip"
     # the hand-in's own commit messages too (row m3-inside-scan-stops-host-names), as the outside landing scans them
     git log --format='commit message %h: %B' "$base..$at"; } > "$added"
   hits=""; nhits=0
   kind "$keys" "a key shape"; kind "$paths" "a private path"; kind "$own" "a name or path of this machine's own list"
-  kind "$listed" "names: a name or path of the place's own list"
+  if declared names; then
+    count=0
+    while IFS= read -r list; do
+      if ! patterns=$(grep -v -e '^#' -e '^[[:space:]]*$' "$list" 2> /dev/null); then
+        miss "names: not configured: the names list $list was not read or holds no name"; continue
+      fi
+      listed="(^|[^A-Za-z0-9_])($(printf '%s\n' "$patterns" | paste -sd'|' -))([^A-Za-z0-9_]|\$)"
+      grep -E "$listed" < /dev/null > /dev/null 2>&1
+      if [ "$?" != 1 ]; then miss "names: not configured: the names list $list is no pattern"; continue; fi
+      count=$((count + $(printf '%s\n' "$patterns" | grep -c '')))
+      kind "$listed" "names: a name or path of the place's own list"
+    done <<EOF
+$LAND_NAMES
+EOF
+    names="the place's own names list of $count line(s)"
+  fi
   line="text scan ($names)"
   if command -v gitleaks > /dev/null 2>&1; then
     rep=$(mktemp)
@@ -408,7 +438,9 @@ kind() {  # <pattern> <what>: each file of the added lines the pattern hits, nam
 owner_scan() {
   if [ -z "${LAND_SCAN_CMD:-}" ]; then oscan="scan: not set"; return 0; fi
   sout=$(mktemp)
-  ( cd "$wt" && LAND_SCAN_TREE=$wt LAND_SCAN_RANGE="$base..$tip" exec sh -c "$LAND_SCAN_CMD" land-scan "$wt" "$base..$tip" ${candidate:+"$candidate"} ) < /dev/null > "$sout" 2>&1; src=$?
+  set -- "$wt" "$base..$tip"
+  if declared scan; then set -- "$@" "$candidate"; fi
+  ( cd "$wt" && LAND_SCAN_TREE=$wt LAND_SCAN_RANGE="$base..$tip" exec sh -c "$LAND_SCAN_CMD" land-scan "$@" ) < /dev/null > "$sout" 2>&1; src=$?
   if [ "$src" = 0 ]; then
     verdicts scan "$sout"
     sl=$(sed 's/[[:space:]]*$//' "$sout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300)
@@ -474,7 +506,7 @@ build_and_guard() {
   while IFS= read -r m; do
     [ -n "$m" ] || continue
     bout=$(mktemp)
-    ( cd "$wt" && exec env "$@" sh -c 'exec "${CARGO:-cargo}" build --workspace --all-targets --manifest-path "$1"' land-build "$m" ) \
+    ( cd "$wt" && exec env "$@" sh -c 'exec "${CARGO:-cargo}" "$@"' land-build $LAND_BUILD_FLAGS "$m" ) \
       < /dev/null > "$bout" 2>&1 8>&- 9>&-; brc=$?
     if [ "$brc" != 0 ]; then
       # the compiler's own lines: <file>:<line>:<column>: error..., at most five; else the last lines it printed
@@ -495,8 +527,9 @@ EOF
   if [ -z "${LAND_GUARD_CMD:-}" ]; then guarded="guard: not set"; return 0; fi
   gout=$(mktemp)
   # it answers for the place: none of the builder's pairs, and the commit itself, whatever ran in the tree before it
-  if declared guard; then set --; g reset -q --hard "$tip"; g clean -fdxq; fi
-  ( cd "$wt" && exec env "$@" sh -c "$LAND_GUARD_CMD" land-guard "$wt" "$base..$tip" ${candidate:+"$candidate"} ) < /dev/null > "$gout" 2>&1 8>&- 9>&-; grc=$?
+  wall_candidate=""
+  if declared guard; then set --; g reset -q --hard "$tip"; g clean -fdxq; wall_candidate=$candidate; fi
+  ( cd "$wt" && exec env "$@" sh -c "$LAND_GUARD_CMD" land-guard "$wt" "$base..$tip" ${wall_candidate:+"$wall_candidate"} ) < /dev/null > "$gout" 2>&1 8>&- 9>&-; grc=$?
   if [ "$grc" = 0 ]; then
     verdicts guard "$gout"
     gl=$(sed 's/[[:space:]]*$//' "$gout" | grep -v '^$' | tail -n 1 | tr '|\t' '/ ' | head -c 300)
@@ -511,7 +544,7 @@ EOF
 # again, at most 3 times.
 tries=0
 while [ -z "$pre" ]; do
-  [ -z "${LAND_STEPS:-}" ] || stands
+  if [ -n "${LAND_STEPS:-}" ]; then stands; else policy; fi
   merge_and_scan
   owner_scan
   merged_check
@@ -524,6 +557,11 @@ while [ -z "$pre" ]; do
   if [ -n "${LAND_STEPS:-}" ]; then
     answered
     lease="--force-with-lease=refs/heads/$LAND_TARGET:$base"; pushing="$pushing; required and green on candidate $candidate: $LAND_STEPS"
+  else
+    policy
+  fi
+  if [ -n "${LAND_PRIVATE:-}" ] && [ "$private_before" != "$(private_id)" ]; then
+    say "held names: drifted: the supplied private list changed during the scan"
   fi
   printf 'tip %s\nhead %s\nscan %s\n' "$tip" "$head" "$pushing" > "$pub"
   git push -q ${lease:+"$lease"} "$LAND_REMOTE" "$tip:refs/heads/$LAND_TARGET" > /dev/null 2>&1 && { pre=$pushing; break; }

@@ -16,14 +16,14 @@ Both make the squash, the stamp and the commit again on <base>, and bind a verdi
   tree, commit   the final tree and the final commit
   range          <base>..<commit>, and that it holds that commit alone
   parent, stack  where the hand-in left the target, and its own commits from there, the oldest first
-  inputs:<step>  for each declared step what its answer rests on: the host's files it names, by content, and the
-                 command of a wall, or of `done` with its expected output
+  inputs:<step>  for each declared step what its answer rests on: the host's files it names, by content,
+                 the caller's private list, the gitleaks executable, wall commands and receipt execution settings
 
 `subjects` prints a JSON object: the candidate (one digest of it all), the commit, the policy that the Owner names a
 referee for in `program.review.policy`, and for each outside check the subject of its `program.review` request.
 
 `judge` prints `candidate <digest>`, then for each step it answers for `green <step> <digest>` or
-`held <step>: <cause>`. Of the requests made for the work before its landing was asked, an outside check needs one about
+`held <step>: <cause>`. Of all current Ahead requests for the work at the place, an outside check needs one about
 EXACTLY this subject that stands cleared, as the place's own reader reads it in the vault now, by an empowered referee
 who neither asked for it nor built the hand-in; and none about it may stand rejected. Exit 0: it ran to its end. Any
 other exit answers for nothing.
@@ -34,6 +34,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -181,8 +182,28 @@ class Day:
                 except (OSError, ValueError) as error:
                     why = getattr(error, "strerror", None) or error
                     faults.append(f"{name}: not configured: {plain(path)} does not read ({plain(why)})")
-            command = self.asked["done"] if name == "done" else self.asked["settings"].get(name)
+            command = self.asked["settings"].get(name)
+            if name in ("done", "build"):
+                command = {key: self.asked[key] for key in ("done", "env", "fence", "admitted", "build")}
+            if name == "gitleaks":
+                tool = shutil.which("gitleaks")
+                if not tool:
+                    faults.append("gitleaks: not installed: the PATH of this machine has none")
+                else:
+                    try:
+                        resolved = Path(tool).resolve(strict=True)
+                        command = [tool, str(resolved), contents(resolved)]
+                    except OSError as error:
+                        faults.append(f"gitleaks: not installed: {plain(error)}")
             found[name] = [command, files]
+        private = self.asked["private"]
+        if private:
+            try:
+                # The shell reads relative paths in the repository; the installed judge starts in /.
+                path = Path(os.environ.get("LAND_REPO", "."), private).absolute()
+                found["names/private"] = [private, str(path), hashlib.sha256(path.read_bytes()).hexdigest()]
+            except OSError as error:
+                faults.append(f"names: not configured: the supplied private list does not read ({plain(error)})")
         if faults:
             raise Held(*faults)
         return found
@@ -276,7 +297,7 @@ def moved(asked, door):
     if [kept["state"], kept["head"].strip().lower(), kept["branch"], kept["attempt"]] \
             != ["Landing", asked["head"], asked["branch"], asked["kept"]]:
         faults.append("hand-in: drifted: the work holds another hand-in than the one this landing carries")
-    return faults
+    return faults, kept
 
 
 def judge(day, tip):
@@ -284,7 +305,7 @@ def judge(day, tip):
     if day.commit != tip or day.objects.lines("rev-list", f"{day.base}..{tip}") != [tip]:
         return [], [f"squash: drifted: made again it is {day.commit}, and the landing holds {plain(tip)}"]
     door = Door(day.asked)
-    faults = moved(day.asked, door)
+    faults, kept = moved(day.asked, door)
     if faults:
         return [], faults
     green = [name for name in ("stamp", "filenames") if name in day.steps]
@@ -292,8 +313,10 @@ def judge(day, tip):
     if hits:
         green.remove("filenames")
         faults.append(f"filenames: rejecting: a forbidden name in the range: {', '.join(map(plain, hits[:5]))}")
-    reviews = [door.call("program.review_read", {"request": request}) for request in day.asked["requests"]]
-    for check in day.outside():
+    outside = day.outside()
+    requests = kept["delta"]["requests"] if outside else []
+    reviews = [door.call("program.review_read", {"request": request}) for request in requests]
+    for check in outside:
         why = day.unanswered(check, reviews)
         if why:
             faults.append(f"{check}: {why}")

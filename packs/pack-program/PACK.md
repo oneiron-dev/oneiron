@@ -59,22 +59,30 @@ The Engine runs a builder's program in its worktree and keeps the run.
   (a person who may read Settings, `program.landing` and `program.review_read`); and `steps`, each a `name`, the host's
   files its answer rests on (`inputs`) and the `members` of a compound wall. A place with no rule lands as above, and a
   step it does not name stays optional as above. A list that does not read is refused `program.required_list_unread`;
-  one declared while a landing runs holds the next one. With a rule, the landing takes the base from the remote alone
+  even without a rule at dispatch the landing reads the policy in its turn and again before pushing (using the host's
+  `ONEIRON_DOOR` when there is no client). A changed or unreadable policy holds this landing for a new dispatch.
+  With a rule, the landing takes the base from the remote alone
   and makes one commit that is the same made anywhere: the squash, and the stamp kept for the hand-in when `stamp` is
   named. In its turn, before its checks and again right before the push, the client makes that commit and every binding
   again and answers for each OUTSIDE check: every name but the six below, such as `done`, `build`, `verifier` or
   `hidden`. It is green only by a `program.review` filing in the phase `Ahead` about exactly this commit, base, hand-in,
   try, policy and these inputs, cleared by an empowered referee who neither asked for it nor built the hand-in; it is
-  never run here. The six are answered in the turn: `scan` and `guard` by the Owner's commands, which get the candidate
-  as their third argument and print `verdict: <step> green <candidate>`, and `verdict: <step>/<member> green
-  <candidate>` for every member (exit 0 alone answers nothing; a declared guard gets none of the run's environment
-  pairs); `gitleaks` (`inputs`: its configuration, else what it finds in the tree) by its empty report; `names` by no
-  hit of its list (`inputs`) in the added lines and messages; `filenames` by no path added or changed under a name its
-  list forbids (one shell pattern a line, held against the path and each part of it); `stamp` (`inputs`: a folder with
-  `<hand-in commit>.diff`, a git patch or an empty file) by applying. A step that is missing, not installed, not
+  never run here. Any current rejection on the same subject stops the push, even on a request made during the scan.
+  The `done` and `build` bindings include the selected receipt's command, expectation, environment, fence and admissions,
+  and the workspace build flags. The six are answered in the turn: only declared `scan` and `guard`
+  commands get the candidate as their third argument. They print `verdict: <step> green <candidate>` and
+  `verdict: <step>/<member> green <candidate>` for every member (exit 0 alone answers nothing; a declared guard gets
+  none of the run's environment pairs). `gitleaks` (`inputs`: its configuration, else what it finds in the tree)
+  requires an empty report from the same executable (path and bytes). `names` requires no hit of any of its lists
+  (`inputs`) in the added lines (including root `Cargo.lock`) and messages. The caller's private list is bound and
+  rechecked too. `filenames` forbids a path added or changed under a name on its list (one shell pattern a line,
+  held against the path and each part of it). `stamp` requires the patch to apply (`inputs`: a folder with
+  `<hand-in commit>.diff`, a git patch or an empty file). A step that is missing, not installed, not
   configured, unanswered, rejecting or judged on something else is named with its cause: `land.required_unmet`, nothing
   is pushed, and the row stays `handed-in` until `program.land` is asked again.
-- `program.landing` (the verb that reads a landing): the row under a work id, on either machine.
+- `program.landing` (the verb that reads a landing): the row under a work id, on either machine. While a landing
+  with a rule is in flight, a read at its place also lists the current `Ahead` request IDs in `delta.requests`;
+  their verdicts still require `program.review_read`.
 - `program.restore_landing` (a restore of the lane's table keeps a landing): the row's work id in the restored table,
   and the branch and landed commit its copy carried for a row that landed and was not finished yet. The row reads
   `landed` at that commit from that branch; nothing is merged or pushed. No role's preset holds it: the Owner's act.

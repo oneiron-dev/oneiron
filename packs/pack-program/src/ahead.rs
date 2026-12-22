@@ -12,7 +12,7 @@
 //! the turn, before its own checks and once more right before the push. A step that is missing, not installed, not
 //! configured, unanswered or rejecting is named in the row's `why` ([`crate::REQUIRED_UNMET`]) and nothing is pushed.
 
-use crate::forms::{HandInProof, LandArgs, LandingSeen, RunArgs};
+use crate::forms::{HandInProof, LandArgs, LandingSeen, ReceiptRow};
 use crate::{keys, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -50,6 +50,13 @@ struct Step {
     members: Vec<String>,
 }
 
+/// Read-only extension of an in-flight landing. Only IDs are exposed here; reading a verdict
+/// still requires program.review_read at the same place.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Requests {
+    pub requests: Vec<Id>,
+}
+
 /// What the client is asked, on its standard input: whose landing it is and what each binding is recomputed from.
 #[derive(Serialize)]
 struct Asked<'a> {
@@ -66,10 +73,14 @@ struct Asked<'a> {
     kept: Option<Id>,
     /// Who handed in and who holds the try: a verdict of theirs is no outside verdict.
     builders: BTreeSet<Id>,
-    /// The questions asked outside about this work before the landing; what they answer is read in the turn.
-    requests: Vec<Id>,
-    /// The done command and its expected output, as the receipt taken holds them.
+    /// The caller's names file, in addition to any lists the place requires.
+    private: &'a str,
+    /// The execution inputs of the selected receipt and the workspace build that uses its pairs.
     done: [&'a str; 2],
+    env: &'a [(String, String)],
+    fence: Option<&'a str>,
+    admitted: Option<&'a str>,
+    build: &'a str,
     /// By the step it configures: each Setting and its text at the act. One that changed since is a drift.
     settings: BTreeMap<&'static str, (String, String)>,
     rule: &'a Rule,
@@ -139,6 +150,9 @@ impl Rule {
         if let Some(name) = parts.into_iter().find(|name| !plain(name)) {
             return Some(format!("{name:?} is no name of a step"));
         }
+        if self.inputs("names").iter().any(|path| path.contains('\n')) {
+            return Some("a names list path must fit on one line".to_string());
+        }
         let mut seen = BTreeSet::new();
         let named = self.obligations();
         let twice = named.iter().find(|name| !seen.insert(*name));
@@ -156,11 +170,11 @@ impl Rule {
             .collect()
     }
 
-    /// The first input of a step: the list of `names`, the configuration of `gitleaks`, the folder of `stamp`.
-    fn input(&self, name: &str) -> &str {
-        let step = self.steps.iter().find(|step| step.name == name);
-        step.and_then(|step| step.inputs.first())
-            .map_or("", String::as_str)
+    fn inputs(&self, name: &str) -> &[String] {
+        self.steps
+            .iter()
+            .find(|step| step.name == name)
+            .map_or(&[], |step| &step.inputs)
     }
 
     /// The environment pairs that hold the landing program to this list. A place without a rule gets none of them.
@@ -168,16 +182,16 @@ impl Rule {
         &self,
         landing: &LandingSeen,
         proof: Option<&HandInProof>,
-        requests: Vec<Id>,
         onto: &LandArgs,
-        done: &RunArgs,
+        receipt: &ReceiptRow,
         set: impl Fn(&Name) -> String,
     ) -> Vec<(String, String)> {
         let head = landing.head.trim().to_ascii_lowercase();
-        let stamp = match self.input("stamp") {
-            "" => String::new(),
-            folder => format!("{folder}/{head}.diff"),
-        };
+        let stamp = self
+            .inputs("stamp")
+            .first()
+            .map_or_else(String::new, |folder| format!("{folder}/{head}.diff"));
+        let done = &receipt.run.asked;
         let mut settings = BTreeMap::new();
         for (step, key) in [
             ("policy", keys::LAND_REQUIRED),
@@ -203,8 +217,12 @@ impl Rule {
                 .into_iter()
                 .chain([landing.handed_in_by])
                 .collect(),
-            requests,
+            private: &onto.private,
             done: [&done.command, &done.expect],
+            env: &done.env,
+            fence: receipt.fence.as_deref(),
+            admitted: receipt.admitted.as_deref(),
+            build: crate::body::BUILD_FLAGS,
             settings,
             rule: self,
         };
@@ -212,8 +230,11 @@ impl Rule {
             ("LAND_STEPS", self.obligations().join(" ")),
             ("LAND_CLIENT", self.client.path.clone()),
             ("LAND_CLIENT_SHA256", self.client.sha256.clone()),
-            ("LAND_NAMES", self.input("names").to_string()),
-            ("LAND_GITLEAKS", self.input("gitleaks").to_string()),
+            ("LAND_NAMES", self.inputs("names").join("\n")),
+            (
+                "LAND_GITLEAKS",
+                self.inputs("gitleaks").first().cloned().unwrap_or_default(),
+            ),
             ("LAND_STAMP", stamp),
             (
                 "LAND_ASKED",

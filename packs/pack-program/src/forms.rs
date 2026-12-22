@@ -111,7 +111,14 @@ pub struct ReceiptFenced {
 
 impl From<ReceiptFenced> for ReceiptRow {
     fn from(b: ReceiptFenced) -> ReceiptRow {
-        ReceiptRow { receipt: b.receipt, number: b.number, run: b.run, tree: b.tree, fence: b.fence, admitted: None }
+        ReceiptRow {
+            receipt: b.receipt,
+            number: b.number,
+            run: b.run,
+            tree: b.tree,
+            fence: b.fence,
+            admitted: None,
+        }
     }
 }
 
@@ -126,7 +133,14 @@ pub struct ReceiptBefore {
 
 impl From<ReceiptBefore> for ReceiptRow {
     fn from(b: ReceiptBefore) -> ReceiptRow {
-        ReceiptRow { receipt: b.receipt, number: b.number, run: b.run, tree: b.tree, fence: None, admitted: None }
+        ReceiptRow {
+            receipt: b.receipt,
+            number: b.number,
+            run: b.run,
+            tree: b.tree,
+            fence: None,
+            admitted: None,
+        }
     }
 }
 
@@ -697,9 +711,26 @@ pub struct LandingAfter {
 impl From<LandingAfter> for LandingSeen {
     fn from(b: LandingAfter) -> LandingSeen {
         LandingSeen {
-            work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
-            target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
-            hits: b.hits, files: b.files, why: b.why, receipt: b.receipt, after: b.after, grade: b.grade, attempt: None,
+            work: b.work,
+            repo: b.repo,
+            branch: b.branch,
+            head: b.head,
+            handed_in_by: b.handed_in_by,
+            state: b.state,
+            reads: b.reads,
+            target: b.target,
+            remote: b.remote,
+            landed_by: b.landed_by,
+            machine: b.machine,
+            commit: b.commit,
+            scan: b.scan,
+            hits: b.hits,
+            files: b.files,
+            why: b.why,
+            receipt: b.receipt,
+            after: b.after,
+            grade: b.grade,
+            attempt: None,
         }
     }
 }
@@ -740,9 +771,26 @@ pub struct LandingReceipt {
 impl From<LandingReceipt> for LandingSeen {
     fn from(b: LandingReceipt) -> LandingSeen {
         LandingSeen {
-            work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
-            target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
-            hits: b.hits, files: b.files, why: b.why, receipt: b.receipt, after: None, grade: None, attempt: None,
+            work: b.work,
+            repo: b.repo,
+            branch: b.branch,
+            head: b.head,
+            handed_in_by: b.handed_in_by,
+            state: b.state,
+            reads: b.reads,
+            target: b.target,
+            remote: b.remote,
+            landed_by: b.landed_by,
+            machine: b.machine,
+            commit: b.commit,
+            scan: b.scan,
+            hits: b.hits,
+            files: b.files,
+            why: b.why,
+            receipt: b.receipt,
+            after: None,
+            grade: None,
+            attempt: None,
         }
     }
 }
@@ -771,9 +819,26 @@ pub struct LandingBefore {
 impl From<LandingBefore> for LandingSeen {
     fn from(b: LandingBefore) -> LandingSeen {
         LandingSeen {
-            work: b.work, repo: b.repo, branch: b.branch, head: b.head, handed_in_by: b.handed_in_by, state: b.state, reads: b.reads,
-            target: b.target, remote: b.remote, landed_by: b.landed_by, machine: b.machine, commit: b.commit, scan: b.scan,
-            hits: b.hits, files: b.files, why: b.why, receipt: None, after: None, grade: None, attempt: None,
+            work: b.work,
+            repo: b.repo,
+            branch: b.branch,
+            head: b.head,
+            handed_in_by: b.handed_in_by,
+            state: b.state,
+            reads: b.reads,
+            target: b.target,
+            remote: b.remote,
+            landed_by: b.landed_by,
+            machine: b.machine,
+            commit: b.commit,
+            scan: b.scan,
+            hits: b.hits,
+            files: b.files,
+            why: b.why,
+            receipt: None,
+            after: None,
+            grade: None,
+            attempt: None,
         }
     }
 }
@@ -886,7 +951,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CutQuery>(names::HAND_IN_CUT_ARGS);
     w.form::<Extended<HandInCutSeen, Standing>>(names::HAND_IN_CUT_SEEN);
     w.form::<LandArgs>(names::LAND_ARGS);
-    w.form::<LandingSeen>(names::LANDING_SEEN);
+    w.form::<Extended<LandingSeen, crate::ahead::Requests>>(names::LANDING_SEEN);
     w.form::<Vec<RunSeen>>(names::RUNS_SEEN);
     w.form::<RestoreLandingArgs>(names::RESTORE_LANDING_ARGS);
     w.form::<ReadingArgs>(names::READING_ARGS);
