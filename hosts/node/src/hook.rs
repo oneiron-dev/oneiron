@@ -2849,11 +2849,12 @@ fn openings_of(page: &Value, person: &Value) -> Vec<u64> {
 
 /// Whether a listed note is one the starts keep for themselves: the map of a long start ([`START_MAP_TAG`]) or a mark
 /// ended with no turn ([`ENDED_NO_TURN_TAG`]). Both are the person's own notes of kind `research`, read only when asked
-/// for by name, and a start lists that kind by its name ([`NEWEST_KINDS`]): it leaves them out itself.
+/// for by name, and a start lists that kind by its name ([`NEWEST_KINDS`]): it leaves them out itself. A note of any
+/// other kind tagged so (a plan, a decision, a result) is one the person wrote: its tag does not leave it out.
 fn kept_by_starts(note: &Value) -> bool {
     note["tags"].as_array().is_some_and(|tags| {
-        tags.iter()
-            .any(|t| t == START_MAP_TAG || t == ENDED_NO_TURN_TAG)
+        let kept = |kind: &str, tag: &str| note["kind"] == kind && tags.iter().any(|t| t == tag);
+        kept(START_MAP_KIND, START_MAP_TAG) || kept(ENDED_NO_TURN_KIND, ENDED_NO_TURN_TAG)
     })
 }
 
@@ -6959,6 +6960,63 @@ mod tests {
             note(ENDED_NO_TURN_TITLE, "research", "me", &[ENDED_NO_TURN_TAG]),
         );
         assert_eq!(note_lines_of_a_start(&held, test), expected);
+    }
+
+    /// Row start-research-fix-internal-tag-filter: the tags of the notes the starts keep for themselves leave out notes
+    /// of the kind the starts write them under, `research`, and no other: a plan, a decision or a result the person
+    /// tagged so stands in its start as any other of its kind.
+    #[test]
+    fn internal_start_tags_only_exclude_research_notes() {
+        if std::env::var_os(AS_ONE_START).is_some() {
+            main(None, "start", &["--query", "", "--place", "{}"]);
+            return;
+        }
+        let test = "hook::tests::internal_start_tags_only_exclude_research_notes";
+        let note = |title: &str, kind: &str, tags: &[&str]| {
+            json!({
+                "note": title, "title": title, "kind": kind, "writer": "me", "tags": tags
+            })
+        };
+        // Each tag on each kind a start lists, alone and beside a tag of the person's.
+        for kind in ["plan", "decision", "result", "research"] {
+            for tag in [START_MAP_TAG, ENDED_NO_TURN_TAG] {
+                for tags in [&[tag][..], &["project", tag][..]] {
+                    let note = note("figs", kind, tags);
+                    assert_eq!(kept_by_starts(&note), kind == "research", "{note}");
+                }
+            }
+            assert!(!kept_by_starts(&note("figs", kind, &["project"])));
+        }
+        // One whole start: of each kind, the newest note is the tagged one.
+        let held = [
+            note("map every start", "plan", &["project", "start-map"]),
+            note("an older plan", "plan", &[]),
+            note("maps go at the door", "decision", &["start-map"]),
+            note("an older decision", "decision", &[]),
+            note("six marks ended", "result", &["start-mark-ended"]),
+            note("an older result", "result", &[]),
+            note(START_MAP_TITLE, "research", &["start-map"]),
+            note(ENDED_NO_TURN_TITLE, "research", &["start-mark-ended"]),
+            note("where walnuts keep", "research", &[]),
+        ];
+        let shown = |title: &str, kind: &str| {
+            format!(
+                "- note {title}: \"{title}\" (a note of kind {kind}, written by me; your newest {kind}"
+            )
+        };
+        let lines = note_lines_of_a_start(&held, test);
+        let (plan, standing) = lines.split_first().unwrap();
+        // The plan's line goes on with its version and its text.
+        assert!(
+            plan.starts_with(&shown("map every start", "plan")),
+            "{lines:#?}"
+        );
+        let expected = [
+            shown("maps go at the door", "decision"),
+            shown("six marks ended", "result"),
+            shown("where walnuts keep", "research"),
+        ];
+        assert_eq!(standing, expected.map(|line| format!("{line})")));
     }
 
     #[test]
