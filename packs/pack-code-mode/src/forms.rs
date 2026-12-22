@@ -2,8 +2,9 @@
 //! calls `codemode.execute`, `codemode.resume` and `codemode.status` with these; `NOTES.md` copies them.
 
 use crate::typed_prepare::ProgramLanguage;
+use core_pack_api::ServedLink;
 use core_pack_api::base::Id;
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::BlobHash;
 use serde::de::{Error, Unexpected};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -19,6 +20,8 @@ pub mod names {
     pub const RUN_STATUS: Name = Name::new("codemode.form.run_status");
     pub const RESULT_READ: Name = Name::new("codemode.form.result_read");
     pub const RESULT_SLICE: Name = Name::new("codemode.form.result_slice");
+    pub const VIEW: Name = Name::new("codemode.form.view");
+    pub const VIEWED: Name = Name::new("codemode.form.viewed");
 }
 
 /// Where a program came from, as its caller labels it. No label is a lane: `Vault` and `Outside { origin }` are bytes
@@ -222,6 +225,91 @@ pub struct ResultRead {
 pub struct ResultSlice {
     pub total: u64,
     pub bytes: Vec<u8>,
+}
+
+/// `codemode.view`: the sources to read for the caller, each answered by itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewArgs {
+    pub sources: Vec<ViewSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ViewSource {
+    Question(Question),
+    Code(Block),
+}
+
+/// One read to answer. Its bytes are those of a read a lens names (`pack-lens`, `ReadDecl`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Question {
+    /// The name its asker knows the answer by.
+    pub handle: String,
+    pub role: ReadRole,
+    /// A READ verb of any pack or of the core.
+    pub verb: Name,
+    /// That verb's arguments, in that verb's own input form.
+    pub args: Vec<u8>,
+    /// The frame names the place of the call. Where it does not, a verb that reads its place there is still read at
+    /// that place.
+    #[serde(default)]
+    pub place_in_frame: bool,
+}
+
+/// What a question's rows are, as a lens says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReadRole {
+    ClaimSet,
+    EntitySet,
+    Timeline,
+    QueryResult,
+    /// Reach for an action only: its rows are never shown.
+    ActionTarget,
+}
+
+/// A Code Mode program that only reads, its fields as an [`Execute`]'s.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    /// The name its asker knows the answer by.
+    pub handle: String,
+    /// Empty when `source` names the record that holds the program.
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub input: Vec<u8>,
+    pub imports: Vec<Name>,
+    pub source: CodeSource,
+    #[serde(default = "default_language")]
+    pub language: ProgramLanguage,
+}
+
+/// The answer of `codemode.view`: one for each source, in the order asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Viewed {
+    pub sources: Vec<SourceAnswer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceAnswer {
+    pub handle: String,
+    pub state: SourceState,
+    /// The rows the answer names or was made from, each with the version read and who wrote it.
+    pub links: Vec<ServedLink>,
+}
+
+/// How one source ended. It says nothing of the sources beside it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SourceState {
+    /// A question's answer, in the output form of its verb.
+    Rows {
+        role: ReadRole,
+        verb: Name,
+        output: Vec<u8>,
+    },
+    /// A block, where a run of its program would be: `Finished` with its text, `Failed` with what its uncaught error
+    /// said, `Expired`, or `AwaitingReview`, not run.
+    Ran { state: RunState, output: Vec<u8> },
+    /// Not answered, with why.
+    Refused(Refusal),
 }
 
 /// What the guest is handed as its input: the caller's input, and the clock and seed from the run's row

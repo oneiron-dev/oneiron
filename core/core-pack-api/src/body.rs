@@ -11,6 +11,7 @@
 //! inside the frame are the pack's and the core never reads them.
 
 pub use calls_agent::{AgentRun, BOARD_LAYOUT, ChildLayout, LayoutSeed, board_layout_key};
+pub use calls_view::{ServedLink, ViewRead};
 
 use crate::declaration::{
     HookDecl, OutcomeKind, PayerLine, Phase, PlaceFrom, PortCall, Quote, ShownTo, VerbDecl,
@@ -533,6 +534,7 @@ pub trait CoreCalls {
     calls_settings::methods!();
     calls_talk::methods!();
     calls_verbs::methods!();
+    calls_view::methods!();
     calls_window::methods!();
     calls_work::methods!();
 }

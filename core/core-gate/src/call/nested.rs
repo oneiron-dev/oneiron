@@ -51,6 +51,7 @@ mod model_reads;
 pub(crate) mod opening;
 pub(crate) mod runner;
 mod seat;
+mod view_read;
 
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
@@ -976,6 +977,9 @@ impl<'g> GateCalls<'g> {
         at: Option<Place>,
         forward: Option<(crate::types::CarriedBy, CallId)>,
     ) -> InnerCall {
+        if let Some(refusal) = view_read::refuses(self, verb) {
+            return InnerCall::Refused(refusal);
+        }
         let caller = caller.into();
         let is_program = matches!(&caller, InnerCaller::Program(_));
         let (chain, of_first) = caller.with_proof(self.of_first);
@@ -2017,6 +2021,14 @@ impl CoreCalls for GateCalls<'_> {
             return InnerCall::Refused(opening::concurrent_hold_refusal());
         }
         self.inner_act(verb, input, caller, None, None, at, None)
+    }
+
+    fn read_as_viewer(
+        &self,
+        verb: &Name,
+        input: &[u8],
+    ) -> Result<core_pack_api::ViewRead, Refusal> {
+        view_read::read(self, verb, input)
     }
 
     fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {

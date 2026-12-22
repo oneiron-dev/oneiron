@@ -3,6 +3,7 @@
 //! they are shown to its readers and go with its erase. Every read is cut to the call's place.
 
 pub(crate) mod model_view;
+mod view;
 
 use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, check_journal};
 use crate::caller_surface::{HELP_DTS, HELP_JS};
@@ -30,7 +31,7 @@ use core_pack_api::runner::{
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, PortCall, read_input,
+    InnerCall, Pin, PortCall, ServedLink, read_input,
 };
 use model_view::IdView;
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,12 +95,28 @@ enum Attempt<'a> {
     Execute,
     /// The run's journal, and the end this resume found.
     Resume(&'a [JournalEntry], Option<&'a RunEnd>),
+    /// A block of a view: how each of its calls is read. It has no journal and is kept nowhere.
+    View(&'a dyn Fn(&Name, &[u8]) -> Result<Vec<u8>, Refusal>),
 }
 
 impl<'a> Attempt<'a> {
+    /// One call of the program: an act of its caller's or, in a view, a read.
+    fn call(self, core: &dyn CoreCalls, verb: &Name, frame: &[u8]) -> InnerCall {
+        match self {
+            Self::View(read) => read(verb, frame).map_or_else(InnerCall::Refused, InnerCall::Done),
+            Self::Execute | Self::Resume(..) => core.call_as_caller(verb, frame),
+        }
+    }
+
+    /// The verbs the guest is handed functions of, when they are not all its caller's. A block of a view is made ready
+    /// anew at each look, and its imports are all it can call.
+    fn only(self, imports: &[Name]) -> Option<&[Name]> {
+        matches!(self, Self::View(_)).then_some(imports)
+    }
+
     fn journal(self) -> &'a [JournalEntry] {
         match self {
-            Self::Execute => &[],
+            Self::Execute | Self::View(_) => &[],
             Self::Resume(journal, _) => journal,
         }
     }
@@ -129,6 +146,7 @@ impl<'a> Attempt<'a> {
                 checker::feedback(cx, core, stored.language, &stored.code, declarations_dts)
             }
             Self::Resume(..) => TypeDiagnostics::not_checked_on_resume(),
+            Self::View(_) => TypeDiagnostics::not_checked(),
         }
     }
 }
@@ -234,28 +252,14 @@ impl CodeModeBody {
         core: &dyn CoreCalls,
         mut args: ExecuteInput,
     ) -> Result<Answer, Refusal> {
+        let Program {
+            code,
+            lane,
+            origin,
+            record,
+        } = program_of(cx, view, core, &args.source, &args.code)?;
         // A program read from a record is written FROM that record: an erase of the record reaches the run's copy.
-        let (code, lane, origin, written_from) = match &args.source {
-            CodeSource::Record { record } if args.code.is_empty() => {
-                let (code, lane) = program_of_record(cx, view, core, *record)?;
-                (
-                    code,
-                    lane,
-                    format!("record {}", hex::encode(&record.to_stored())),
-                    vec![record_key(RecordId(*record))],
-                )
-            }
-            CodeSource::Record { .. } => {
-                return Err(Refusal::new(
-                    words::INPUT_UNREADABLE,
-                    "a program named by its record carries no handed bytes",
-                ));
-            }
-            CodeSource::Vault => (args.code.clone(), Lane::Review, String::new(), Vec::new()),
-            CodeSource::Outside { origin } => {
-                (args.code.clone(), Lane::Review, origin.clone(), Vec::new())
-            }
-        };
+        let written_from = record.into_iter().map(|record| record.row).collect();
         if let Some(stray) = args.framed.iter().find(|name| !args.imports.contains(name)) {
             return Err(Refusal::new(
                 words::INPUT_UNREADABLE,
@@ -440,17 +444,7 @@ impl CodeModeBody {
         batch: Batch,
     ) -> Result<Answer, Refusal> {
         let journal = attempt.journal();
-        let run = || match stage_guest(cx, core, stored)? {
-            StagedGuest::Ready(guest, declarations_dts) => {
-                let ran = self.run_guest(cx, view, core, stored, attempt, guest)?;
-                Ok::<_, Refusal>((ran, declarations_dts))
-            }
-            StagedGuest::Held(id) => {
-                let state = RunState::EndedOnHeld { held: Some(id) };
-                Ok((Ran::stopped(state, vec![]), None))
-            }
-        };
-        let (ran, declarations_dts) = runner::with_run_deadline(deadline_ms(cx), run)?;
+        let (ran, declarations_dts) = self.run_program(cx, view, core, stored, attempt)?;
         let Ran {
             state,
             output,
@@ -484,6 +478,29 @@ impl CodeModeBody {
             diagnostics,
             batch,
         ))
+    }
+
+    /// The stored program staged and run to its end, within the budget of one run; with the declarations of the
+    /// surface it was handed.
+    fn run_program(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        stored: &StoredRun,
+        attempt: Attempt<'_>,
+    ) -> Result<(Ran, Option<String>), Refusal> {
+        let run = || match stage_guest(cx, core, stored, attempt)? {
+            StagedGuest::Ready(guest, declarations_dts) => {
+                let ran = self.run_guest(cx, view, core, stored, attempt, guest)?;
+                Ok((ran, declarations_dts))
+            }
+            StagedGuest::Held(id) => {
+                let state = RunState::EndedOnHeld { held: Some(id) };
+                Ok((Ran::stopped(state, vec![]), None))
+            }
+        };
+        runner::with_run_deadline(deadline_ms(cx), run)
     }
 
     /// The new call rows and the end row, each written from the run's record (which `batch` may put).
@@ -591,7 +608,7 @@ impl CodeModeBody {
                     return Ok(Ran::stopped(RunState::Expired, calls));
                 }
                 let number = journal.len() as u64 + calls.len() as u64;
-                let (answer, act, entry) = live_import(cx, core, number, import, &frame)?;
+                let (answer, act, entry) = live_import(cx, core, attempt, number, import, &frame)?;
                 calls.push(entry);
                 held = act;
                 answer
@@ -828,6 +845,7 @@ fn stage_guest(
     cx: &ActContext,
     core: &dyn CoreCalls,
     stored: &StoredRun,
+    attempt: Attempt<'_>,
 ) -> Result<StagedGuest, Refusal> {
     let input = &stored.guest_input.input;
     let screened = prepare(stored.language, &stored.code, &stored.imports, input)?;
@@ -840,7 +858,7 @@ fn stage_guest(
         matches!(screened, Screened::JavaScript(_)) || stored.imports.iter().any(by_args);
     let listed = if reads_listing {
         let list_verbs = Name::new("pack.list_verbs");
-        let listed = core.call_as_caller(&list_verbs, &ActInput::default().encode());
+        let listed = attempt.call(core, &list_verbs, &ActInput::default().encode());
         match ImportAnswer::from_inner_call(listed) {
             Ok(listed) => Some(listed),
             Err(held) => return Ok(StagedGuest::Held(held.0)),
@@ -857,8 +875,9 @@ fn stage_guest(
     let (program, input, declarations_dts) = match screened {
         Screened::Python(code) => (code.into_bytes(), forms::encode(&stored.guest_input), None),
         Screened::JavaScript(source) => {
+            let only = attempt.only(&stored.imports);
             let (prelude, declarations_dts) = listing
-                .and_then(|bytes| caller_surface::guest_surface(bytes, stored.ids).ok())
+                .and_then(|bytes| caller_surface::guest_surface(bytes, stored.ids, only).ok())
                 .map(|s| (s.js_globals, Some(s.declarations_dts)))
                 .unwrap_or_default();
             let declarations_dts = declarations_dts.map(|verbs| HELP_DTS.to_owned() + &verbs);
@@ -955,6 +974,46 @@ pub(crate) fn frame_at(
     .encode()
 }
 
+/// A program, by what its source makes of it.
+struct Program {
+    code: String,
+    lane: Lane,
+    /// Where it came from, as the record of a run of it says.
+    origin: String,
+    /// The record that holds it, when it was read from one.
+    record: Option<ServedLink>,
+}
+
+/// The program a call names: the text of a record the body reads itself, or bytes handed in with the call, which are
+/// outside code whatever label stands beside them.
+fn program_of(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    source: &CodeSource,
+    handed: &str,
+) -> Result<Program, Refusal> {
+    let origin = match source {
+        CodeSource::Record { record } if handed.is_empty() => {
+            return program_of_record(cx, view, core, *record);
+        }
+        CodeSource::Record { .. } => {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                "a program named by its record carries no handed bytes",
+            ));
+        }
+        CodeSource::Vault => String::new(),
+        CodeSource::Outside { origin } => origin.clone(),
+    };
+    Ok(Program {
+        code: handed.to_owned(),
+        lane: Lane::Review,
+        origin,
+        record: None,
+    })
+}
+
 /// The text of a record of the vault the call names, read through the act's view at the call's place, and its lane by
 /// what the row is (the ported `lane_for`; the lead's ruling 2 of the second mend): the free lane's tier is the
 /// Owner's own hand only, never a body's call (and the lane itself is closed: [`review_waits`]). The vault's own tier is a record whose writer is a human among `core.owners()`, and not a run's record
@@ -966,7 +1025,7 @@ fn program_of_record(
     view: &dyn View,
     core: &dyn CoreCalls,
     record: Id,
-) -> Result<(String, Lane), Refusal> {
+) -> Result<Program, Refusal> {
     let key = record_key(RecordId(record));
     let row = core
         .memory()
@@ -1001,7 +1060,17 @@ fn program_of_record(
     } else {
         SourceTrust::Untrusted
     };
-    Ok((body.text, lane_for(tier, trust)))
+    Ok(Program {
+        code: body.text,
+        lane: lane_for(tier, trust),
+        origin: format!("record {}", hex::encode(&record.to_stored())),
+        record: Some(ServedLink {
+            row: key,
+            version: row.version(),
+            writer: body.writer.class,
+            source: Some(body.source),
+        }),
+    })
 }
 
 /// The source of the run's record follows the proved writer, in the classes Memory names: a human's own statement,
@@ -1110,11 +1179,12 @@ fn replay_error(stop: ReplayStop) -> Refusal {
 fn live_import(
     cx: &ActContext,
     core: &dyn CoreCalls,
+    attempt: Attempt<'_>,
     number: u64,
     import: &Name,
     frame: &[u8],
 ) -> Result<(ImportAnswer, Option<Id>, JournalEntry), Refusal> {
-    let result = core.call_as_caller(import, frame);
+    let result = attempt.call(core, import, frame);
     let (answer, held, marker) = match ImportAnswer::from_inner_call(result) {
         Ok(answer) => {
             let marker = journal_marker(import, &answer);
@@ -1368,6 +1438,8 @@ impl CompiledBody for CodeModeBody {
             self.status(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::RESULT_READ {
             self.result_read(cx, view, core, self.args_of(name, cx, input)?)
+        } else if name == &verbs::VIEW {
+            self.view(cx, view, core, self.args_of(name, cx, input)?)
         } else {
             Err(no_such_entry(name))
         }

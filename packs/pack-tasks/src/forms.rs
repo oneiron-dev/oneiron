@@ -1181,15 +1181,21 @@ pub struct ListQuery {
     /// A peer's local stamp read. Returns the same cut without loading a reply page.
     #[serde(default, deserialize_with = "tail")]
     pub stamp_only: bool,
+    /// The newest made first, in place of the order of their ids (and, with `ready_only`, in place of the order their
+    /// owner gave). Every task asked for is put in this order before the page is cut; `next` goes on in it.
+    #[serde(default, deserialize_with = "tail")]
+    pub newest_first: bool,
 }
 
 // Write through the last true flag, retaining intervening false tags in postcard.
 impl Serialize for ListQuery {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let has_cut = self.cut || self.stamp_only;
+        let has_stamp = self.stamp_only || self.newest_first;
+        let has_cut = self.cut || has_stamp;
         let has_ready = self.ready_only || has_cut;
-        let len = 6 + usize::from(has_ready) + usize::from(has_cut) + usize::from(self.stamp_only);
+        let tail = [has_ready, has_cut, has_stamp, self.newest_first];
+        let len = 6 + tail.into_iter().filter(|written| *written).count();
         let mut form = to.serialize_struct("ListQuery", len)?;
         form.serialize_field("asked", &self.asked)?;
         form.serialize_field("origin", &self.origin)?;
@@ -1203,8 +1209,11 @@ impl Serialize for ListQuery {
         if has_cut {
             form.serialize_field("cut", &self.cut)?;
         }
-        if self.stamp_only {
-            form.serialize_field("stamp_only", &true)?;
+        if has_stamp {
+            form.serialize_field("stamp_only", &self.stamp_only)?;
+        }
+        if self.newest_first {
+            form.serialize_field("newest_first", &true)?;
         }
         form.end()
     }

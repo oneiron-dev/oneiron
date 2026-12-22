@@ -268,6 +268,10 @@ Every verb acts at the call's place; its power is its own name; postcard, fields
   `Asked`), `tasks.ask.withdraw` (`TaskRef` to `Moved`), `tasks.answer` (`AnswerArgs` to `Answered`), `tasks.wait`
   (`WaitArgs` to `Moved`), `tasks.checkin` (`CheckinArgs` to `CheckedIn`), `tasks.get` (`TaskRef` to `TaskSeen`),
   `tasks.list` (`ListArgs` to `TasksSeen`), `tasks.tree` (`TreeArgs` to `TasksSeen`).
+- `ListQuery`, the walked form of `tasks.list`, ends in `newest_first` (row context-read-and-code-as-the-viewer): the
+  tasks asked for in the order they were made, the newest first, with `next` and `after` in that order
+  (`src/body/newest.rs`). Written only when set, after the flags before it; without it the bytes, the order and the
+  answer are those of before.
 - Two fields added at the END of two forms in the sixth run (a caller's copy from before still calls: the first
   forms `CreateArgsFirst` and `AskArgsFirst` are read when today's does not read): `CreateArgs::written_from:
   Vec<RowKey>` (the rows of Memory the task is made from; at most 64; Memory refuses one the caller is not shown)

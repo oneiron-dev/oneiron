@@ -1,0 +1,115 @@
+//! `codemode.view`: each source read for the one who looks, and answered by itself. A question is one read. A Code
+//! Mode block goes the way of a run's program (its source policy, its screen, its runner, its budget), but every call
+//! it makes is a read, and nothing of it is kept: no run, no journal, no end.
+
+use super::*;
+use crate::forms::{Block, Question, SourceAnswer, SourceState, ViewArgs, ViewSource, Viewed};
+use core_pack_api::ViewRead;
+use std::cell::RefCell;
+
+impl CodeModeBody {
+    pub(super) fn view(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: ViewArgs,
+    ) -> Result<Answer, Refusal> {
+        let answered = args.sources.into_iter().map(|source| match source {
+            ViewSource::Question(question) => ask(cx, core, question),
+            ViewSource::Code(block) => self.evaluate(cx, view, core, block),
+        });
+        let sources = answered.collect();
+        Ok(Answer {
+            output: forms::encode(&Viewed { sources }),
+            ..Answer::default()
+        })
+    }
+
+    /// A block, from its program to its end. It was read from its program's record, when it is a saved one, and from
+    /// the rows named by the answers its calls were given.
+    fn evaluate(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        block: Block,
+    ) -> SourceAnswer {
+        let Block {
+            handle,
+            code,
+            input,
+            imports,
+            source,
+            language,
+        } = block;
+        let sources = RefCell::new(BTreeMap::new());
+        let note = |link: ServedLink| {
+            sources.borrow_mut().insert(link.row.clone(), link);
+        };
+        let read = |verb: &Name, frame: &[u8]| -> Result<Vec<u8>, Refusal> {
+            let ViewRead { output, links } = core.read_as_viewer(verb, frame)?;
+            links.into_iter().for_each(note);
+            Ok(output)
+        };
+        let run = || -> Result<Ran, Refusal> {
+            let program = program_of(cx, view, core, &source, &code)?;
+            program.record.into_iter().for_each(note);
+            // As at an opening: a program that would be refused does not wait for a review either.
+            prepare(language, &program.code, &imports, &input)?;
+            // In the form the runner's path takes a run. No record holds this one: its id is this act's.
+            let block = StoredRun {
+                run: cx.act,
+                key: record_key(RecordId(cx.act)),
+                place: cx.place,
+                starter: cx.actor.id,
+                code: program.code,
+                language,
+                ids: IdView::asked(false),
+                vault_own: program.lane == Lane::Free,
+                imports,
+                framed: Vec::new(),
+                guest_input: GuestInput {
+                    input,
+                    frozen_unix_ms: cx.at.0,
+                    seed: seed_of(cx.act),
+                },
+            };
+            if !block.vault_own && review_waits(cx) {
+                return Ok(Ran::stopped(RunState::AwaitingReview, Vec::new()));
+            }
+            let (ran, _) = self.run_program(cx, view, core, &block, Attempt::View(&read))?;
+            Ok(ran)
+        };
+        let state = match run() {
+            Ok(Ran { state, output, .. }) => SourceState::Ran { state, output },
+            Err(refusal) => SourceState::Refused(refusal),
+        };
+        SourceAnswer {
+            handle,
+            state,
+            links: sources.into_inner().into_values().collect(),
+        }
+    }
+}
+
+/// One question, read as it stands: its order and its count are its verb's own.
+fn ask(cx: &ActContext, core: &dyn CoreCalls, question: Question) -> SourceAnswer {
+    let frame = ActInput {
+        place: question.place_in_frame.then_some(cx.place),
+        args: question.args,
+        ..ActInput::default()
+    };
+    let (state, links) = match core.read_as_viewer(&question.verb, &frame.encode()) {
+        Ok(ViewRead { output, links }) => {
+            let (role, verb) = (question.role, question.verb);
+            (SourceState::Rows { role, verb, output }, links)
+        }
+        Err(refusal) => (SourceState::Refused(refusal), Vec::new()),
+    };
+    SourceAnswer {
+        handle: question.handle,
+        state,
+        links,
+    }
+}

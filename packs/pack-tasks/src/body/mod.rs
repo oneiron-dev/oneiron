@@ -5,6 +5,7 @@ mod ask;
 mod exit;
 mod expected;
 mod moves;
+mod newest;
 mod pauses;
 mod read;
 mod roster;

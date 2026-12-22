@@ -50,14 +50,14 @@ pub fn declaration() -> Declaration {
         ),
     ];
     d.verbs = declared_verbs();
-    d.runs_caller_program = vec![verbs::EXECUTE, verbs::RESUME];
+    d.runs_caller_program = vec![verbs::EXECUTE, verbs::RESUME, verbs::VIEW];
     d.keys = declared_keys();
     // CHOICE[CMODE-2]: the pack asks for no Grant of its own; it adds no power to a call and takes none away (G34).
     d.words = Words {
         purposes: vec![Name::new(purposes::RUN_SEED.as_str())],
         receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
-        role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::EXECUTE, verbs::RESUME, verbs::CANCEL, verbs::STATUS, verbs::RESULT_READ].into_iter().collect() }],
+        role_presets: vec![RolePreset { role: MEMBER, powers: [verbs::EXECUTE, verbs::RESUME, verbs::CANCEL, verbs::STATUS, verbs::RESULT_READ, verbs::VIEW].into_iter().collect() }],
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
@@ -88,6 +88,10 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::write(verbs::CANCEL, form::RUN_NAMED, form::RUN_STATUS, REVERSIBLE_WORK, Undo::OneWay, &fx),
         VerbDecl::read(verbs::STATUS, form::RUN_NAMED, form::RUN_STATUS),
         VerbDecl::read(verbs::RESULT_READ, form::RESULT_READ, form::RESULT_SLICE),
+        VerbDecl::read(verbs::VIEW, form::VIEW, form::VIEWED)
+            .calling(runner::PORT, runner::START)
+            .calling(runner::PORT, runner::RESUME)
+            .calling(runner::PORT, runner::DROP),
     ]
 }
 

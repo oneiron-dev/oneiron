@@ -30,7 +30,7 @@ fn optional<T: serde::de::DeserializeOwned + Default>(bytes: &mut &[u8]) -> Resu
     Ok(value)
 }
 
-fn list_request(raw: &[u8]) -> Result<(ListArgs, bool, bool), Refusal> {
+fn list_request(raw: &[u8]) -> Result<(ListArgs, bool, bool, bool), Refusal> {
     let (first, mut tail) =
         postcard::take_from_bytes::<ListArgsFirst>(raw).map_err(|_| bad_input())?;
     let args = ListArgs {
@@ -40,10 +40,11 @@ fn list_request(raw: &[u8]) -> Result<(ListArgs, bool, bool), Refusal> {
     };
     let cut = optional(&mut tail)?;
     let stamp_only = optional(&mut tail)?;
+    let newest_first = optional(&mut tail)?;
     if !tail.is_empty() {
         return Err(bad_input());
     }
-    Ok((args, cut, stamp_only))
+    Ok((args, cut, stamp_only, newest_first))
 }
 
 fn incomplete() -> Refusal {
@@ -355,9 +356,9 @@ impl Act<'_> {
     }
 
     pub(super) fn table_list(&self, raw: &[u8]) -> Result<Answer, Refusal> {
-        let (args, cut, stamp_only) = list_request(raw)?;
+        let (args, cut, stamp_only, newest_first) = list_request(raw)?;
         if !cut && !stamp_only {
-            return self.list(args);
+            return self.list(args, newest_first);
         }
         if args.asked.is_some()
             || args.origin.is_some()
@@ -379,7 +380,7 @@ impl Act<'_> {
             return done(&stamp, Batch::new());
         }
         // The ordinary page byte for byte, read in the same view, then the cut.
-        let mut answer = self.list(args)?;
+        let mut answer = self.list(args, newest_first)?;
         answer
             .output
             .extend(postcard::to_allocvec(&Some(cut)).expect("plain data"));

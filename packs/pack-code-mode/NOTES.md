@@ -1,5 +1,22 @@
 # pack-code-mode: notes of the first build (core wave, run 1) and its mend runs (runs 2 to 5)
 
+- ROW context-read-and-code-as-the-viewer. `codemode.view` (a read; `ViewArgs` to `Viewed`) answers sources for the one
+  who looks: a `Question` (byte for byte the `ReadDecl` of `pack-lens`) or a `Block` of Code Mode. `src/body/view.rs`.
+  - A block goes the way of a run: `program_of` (its source and the review key), `prepare`, `run_program` (the staging,
+    the runner's port, the deadline). It differs in `Attempt::View` alone: no run, journal or end is written, and each
+    call goes through `CoreCalls::read_as_viewer`, under which the Gate refuses `gate.read_wrote` every act that writes,
+    reaches an effect, spends or leaves the vault, in whatever body it starts. `codemode.execute` is as it was: it
+    records a run, so it could not stand behind a view.
+  - Each source ends by itself (`SourceState`). A block that would wait for a review answers `AwaitingReview` and leaves
+    nothing to review: its caller runs the same program with `codemode.execute` for that.
+  - A block is handed `help`, as a run is, and the functions of its imports alone (`Attempt::only`); a run is handed
+    those of every verb its caller holds.
+    FOUND, NOT MENDED (a run is as it was): a caller who holds a verb and one under its name, as the Owner holds
+    `tasks.cancel` and `tasks.cancel.force`, is handed no function at all in a run (`SurfaceError::NamespaceCollision`);
+    there `globalThis.__callVerb(name, input)` still calls each import.
+  - TODAY'S LIMIT: a link is given for a row that this pack's own view is given: Memory's rows (records, claims and
+    entities) and this pack's own. An answer made from another pack's own tables says no version of them.
+
 - ROW code-run-has-help-as-a-function. A JavaScript or TypeScript program has a function `help(...)` that gives the
   text of the MCP server's own `help` tool. The text is worded in one place, `hosts/node/src/code_mode_help.rs`, for
   the forms' fields are known to the host alone; this pack answers the import `runner::HELP` with what the text is made

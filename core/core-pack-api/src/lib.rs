@@ -60,7 +60,8 @@ pub use body::{
     EnqueueWork, HeardChange, HeardChanges, HeardHow, HeldAct, HookEnd, HookOutcome, HookPoint,
     InnerCall, InputRead, LineRead, MODELS_OF_ACTS_PAGE, ModelOfAct, MoneyRead, NextMove,
     OutcomeTold, OutsideOutcome, READ_MODELS_OF_ACTS, ReadLogged, Recipient, RecipientRole,
-    SettingsInForce, TestRun, WorkAbout, WorkTry, armed_about, check_outcomes, read_input,
+    ServedLink, SettingsInForce, TestRun, ViewRead, WorkAbout, WorkTry, armed_about,
+    check_outcomes, read_input,
 };
 pub use carry::{CarryDecl, CarryLive, CarrySessionId, Narrowing};
 pub use declaration::{

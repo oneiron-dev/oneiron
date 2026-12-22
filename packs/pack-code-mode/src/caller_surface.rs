@@ -98,8 +98,16 @@ pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurfac
 
 /// Keep the strict builder for callers that need the entire catalogue. A guest can still
 /// use every valid binding when an unrelated verb has a reserved or hyphenated segment.
-pub(crate) fn guest_surface(bytes: &[u8], ids: IdView) -> Result<CallerSurface, SurfaceError> {
+/// `only`: the guest is handed these of the caller's verbs, and no other stands in their way.
+pub(crate) fn guest_surface(
+    bytes: &[u8],
+    ids: IdView,
+    only: Option<&[Name]>,
+) -> Result<CallerSurface, SurfaceError> {
     let mut verbs = decode_list_verbs(bytes)?;
+    if let Some(only) = only {
+        verbs.retain(|verb| only.contains(&verb.name));
+    }
     match surface(&verbs, ids) {
         Err(SurfaceError::InvalidIdentifier(_)) => {
             verbs.retain(|verb| verb.name.as_str().split('.').all(identifier));

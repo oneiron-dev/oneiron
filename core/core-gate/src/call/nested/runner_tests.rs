@@ -83,6 +83,18 @@ fn past_the_bound_of_steps_the_oldest_slot_is_forgotten() {
     assert_eq!(start(&mut bindings, &mut local, 0, b"in"), diverged());
 }
 
+/// A read that answered leaves no slot: nothing would ever find its commit landed. One that ended refused keeps its
+/// steps for its run again, and a write that answered keeps them until its commit is found.
+#[test]
+fn only_a_read_that_answered_forgets_its_slots_at_its_end() {
+    for (answered, kept, left) in [(true, false, 0), (false, false, 1), (true, true, 1)] {
+        let (mut bindings, mut local) = (Bindings::default(), OneImport::default());
+        assert!(matches!(start(&mut bindings, &mut local, 0, b"in"), RunnerStep::Import { .. }));
+        bindings.end_act(ACT, (answered, kept), Some(&mut local));
+        assert_eq!((bindings.slots.len(), local.0.len()), (left, 0), "{answered} {kept}");
+    }
+}
+
 /// The door of a START with another request on a slot that keeps steps: a re-run whose body builds another START
 /// (an input made from a read that changed in the hold) answers `REPLAY_DIVERGED` and starts nothing; the same
 /// request replays under a new instance.

@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 mod model_ids;
 mod setting_help;
+mod view_sources;
 
 /// The word of a line whose arguments are not the verb's form: nothing reaches the Gate.
 pub const DOOR_FRAME: &str = "host.door_frame";
@@ -318,7 +319,8 @@ impl Forms {
             );
         }
         let fields = self.typed.get(form)?.fields().clone();
-        Some(setting_help::annotated(form, fields))
+        let fields = setting_help::annotated(form, fields);
+        Some(view_sources::annotated(form, fields))
     }
 
     /// A row's body as the JSON of its kind's open form; `None` when the kind declares none here or the body does not
@@ -419,6 +421,9 @@ impl Forms {
             }
         };
         canonical_setting_key(verb, &mut value);
+        if let Err(refused) = self.questions_written_out(verb, &mut value, model) {
+            return Some(Err(refused));
+        }
         if model
             && verb.as_str() == "codemode.execute"
             && let Some(fields) = value.as_object_mut()
@@ -473,6 +478,7 @@ impl Forms {
             return Some(Value::String(core_base::hex::encode(bytes)));
         }
         let mut value = (self.typed.get(form)?.to_text)(bytes).ok()?;
+        self.show_sources(verb, &mut value, Forms::output);
         self.open_rows(&mut value, Forms::open_body);
         Some(value)
     }
@@ -486,6 +492,7 @@ impl Forms {
             return self.output(verb, bytes);
         }
         let mut value = (self.typed.get(form)?.to_model)(bytes, &self.model)?;
+        self.show_sources(verb, &mut value, Forms::model_output);
         self.open_rows(&mut value, Forms::open_body_for_model);
         Some(value)
     }
@@ -539,6 +546,9 @@ impl Forms {
         let binding = self.rpc_binding(verb)?;
         let typed = self.typed.get(&binding.input)?;
         canonical_setting_key(verb, &mut args);
+        if let Err(refused) = self.questions_written_out(verb, &mut args, false) {
+            return Some(Err(refused));
+        }
         let schema = typed.fields();
         let taken = typed
             .take(&self.model, &args)
@@ -551,6 +561,7 @@ impl Forms {
     pub fn rpc_result_value(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
         let binding = self.rpc_binding(verb)?;
         let mut value = (self.typed.get(&binding.output)?.to_text)(bytes).ok()?;
+        self.show_sources(verb, &mut value, Forms::output);
         self.open_rows(&mut value, Forms::open_body);
         Some(value)
     }

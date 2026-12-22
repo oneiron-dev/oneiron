@@ -151,6 +151,30 @@ impl Bindings {
         Ok(binding.instance)
     }
 
+    /// The body of `act` ended: no guest of it is left waiting. One that `answered` marks its slots to go once the act's
+    /// commit is found landed. The answer of a read is `kept` nowhere it could be found: its slots go now.
+    fn end_act(
+        &mut self,
+        act: [u8; 32],
+        (answered, kept): (bool, bool),
+        mut local: Option<&mut (dyn LocalRunner + 'static)>,
+    ) {
+        for binding in self.slots.values_mut().filter(|b| b.act == act) {
+            if let (Some(_), Some(local)) = (binding.waits.take(), local.as_deref_mut()) {
+                local.drop_guest(
+                    act,
+                    &RunnerDrop {
+                        instance: binding.instance,
+                    },
+                );
+            }
+            binding.answered = answered;
+        }
+        if answered && !kept {
+            self.slots.retain(|_, b| b.act != act);
+        }
+    }
+
     /// Forgets the slots of acts whose commit has landed (an act that ends refused or held keeps them: it may run again).
     fn forget_landed(&mut self, now: &dyn View) {
         if self.slots.values().any(|b| b.answered) {
@@ -230,8 +254,9 @@ impl GateCalls<'_> {
     }
 
     /// Need G23: at the end of the body's run, no guest it started is left waiting in the runner (a re-run replays it
-    /// under a new instance). The steps of its slots stay until the act's commit is found landed: `answered` (the body
+    /// under a new instance). The steps of a write's slots stay until its commit is found landed: `answered` (the body
     /// answered and waits on nothing) marks them to go then, never sooner; an act that ends refused or held keeps them.
+    /// A read that answered leaves none ([`Bindings::end_act`]).
     pub(crate) fn end_guests(&self, answered: bool) {
         if !self
             .header
@@ -244,19 +269,11 @@ impl GateCalls<'_> {
             return;
         };
         let (act, now) = (self.runner_act(&gate), gate.store.snapshot());
+        let verb = gate.tables.verbs.get(&self.header.act.verb);
+        let kept = verb.is_none_or(|verb| verb.decl.is_write());
         let Gate { ports, runner, .. } = &mut **gate;
         runner.forget_landed(&now);
-        for binding in runner.slots.values_mut().filter(|b| b.act == act) {
-            if let (Some(_), Some(local)) = (binding.waits.take(), ports.runner.as_deref_mut()) {
-                local.drop_guest(
-                    act,
-                    &RunnerDrop {
-                        instance: binding.instance,
-                    },
-                );
-            }
-            binding.answered = answered;
-        }
+        runner.end_act(act, (answered, kept), ports.runner.as_deref_mut());
     }
 
     /// One call of the runner port, after its line was found declared and its slot taken.

@@ -1,6 +1,7 @@
 //! The reads: `tasks.get`, `tasks.list`, `tasks.tree`. "Ready" and the state are worked out here, from the rows
 //! this act's view gives; a task the reader is not shown is no task.
 
+use super::newest::made;
 use super::rows::{Loaded, ceilings, part_key, task_key};
 use crate::forms::DispatchSeen;
 use crate::kinds;
@@ -169,8 +170,7 @@ impl Act<'_> {
             })
             .collect();
         declined.sort_by_key(|entry| (entry.at, entry.report));
-        // Who made it and when: the earliest Owner fact its own writer stamped (the one that proves the owner).
-        let made = task.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
+        let made = made(&task);
         let prior_check = self.prior_check(&task, &results);
         done(
             &TriesSeen {
@@ -230,7 +230,7 @@ impl Act<'_> {
             for ask in &walked.tasks {
                 let Some(spec) = &ask.meta.ask else { continue };
                 let row = ask.meta.parent.and_then(|parent| self.try_load(parent));
-                let asked = ask.facts.iter().filter(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by)).min_by_key(|seen| (seen.at, seen.id));
+                let asked = made(ask);
                 let answer = ask.closing().map(|(seen, row)| QuestionAnswer { text: row.text.clone(), by: row.by, at: seen.at });
                 questions.push(QuestionSeen {
                     ask: ask.id,
@@ -258,14 +258,15 @@ impl Act<'_> {
         task.closing().is_some_and(|(seen, _)| task.standing.closed_by_steering.iter().any(|(result, _)| *result == seen.id))
     }
 
-    fn states(tasks: &[Loaded]) -> BTreeMap<Id, TaskState> {
+    pub(super) fn states(tasks: &[Loaded]) -> BTreeMap<Id, TaskState> {
         tasks.iter().map(|task| (task.id, task.state)).collect()
     }
 
     /// `tasks.list`: the tasks at the call's place, in the order of their ids (the same rows give the same list),
     /// from the row after `after`. One call loads at most the ceiling of tasks; `more` with `next` says where the
-    /// next call goes on, so a live task is never hidden behind ended ones.
-    pub fn list(&self, args: ListArgs) -> Result<Answer, Refusal> {
+    /// next call goes on, so a live task is never hidden behind ended ones. `newest_first` gives the same tasks in the
+    /// order they were made ([`Act::newest_page`]).
+    pub fn list(&self, args: ListArgs, newest_first: bool) -> Result<Answer, Refusal> {
         let default = self.cx.settings.get(&keys::LIST_DEFAULT_COUNT).and_then(Value::as_int).unwrap_or(crate::declaration::defaults::LIST_DEFAULT_COUNT).clamp(1, ceilings::TASKS_READ as i64) as usize;
         let count = if args.count == 0 { default } else { (args.count as usize).min(ceilings::TASKS_READ) };
         let wanted = |task: &Loaded| {
@@ -280,8 +281,24 @@ impl Act<'_> {
             let asked = args.asked.is_none_or(open_with);
             asked && args.origin.is_none_or(|origin| task.meta.origin == Some(origin)) && args.role.is_none_or(|role| task.meta.role == role) && !(args.live_only && task.state.is_end())
         };
+        let next_up = |task: &Loaded| {
+            task.state == TaskState::Open && task.meta.open_to_take && wanted(task)
+        };
+        if newest_first {
+            // What is next is read as `ready_page` reads it: open to take, with a result on everything it waits on.
+            let ready = |task: &Loaded| {
+                next_up(task) && self.seen(task, false, &BTreeMap::new()).ready
+            };
+            return self.newest_page(args.after, count, |task| {
+                if args.ready_only {
+                    ready(task)
+                } else {
+                    wanted(task)
+                }
+            });
+        }
         if args.ready_only {
-            return self.ready_page(args.after, count, |task| task.state == TaskState::Open && task.meta.open_to_take && wanted(task));
+            return self.ready_page(args.after, count, next_up);
         }
         let walked = self.walk(args.after, ceilings::TASKS_READ, wanted);
         let states = Self::states(&walked.tasks);
