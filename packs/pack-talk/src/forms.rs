@@ -1228,8 +1228,9 @@ pub struct WakeArgs {
 }
 
 /// What a wake read says, in ONE line: "paused", "due now: <reason>", "not before <unix seconds>: <reason>", "on a
-/// turn in the room: <reason>" or "nothing due"; a take that took: "taken: <reason>" and `taken` true. `rows`: the
-/// rows this call read (notes and turns).
+/// turn in the room: <reason>" or "nothing due"; a take that took: "taken: <reason>" and `taken` true. Where
+/// `talk.wake.clock` names the place and yet wakes no lead here, any line but "paused" goes on "; no clock: <why>".
+/// `rows`: the rows this call read (notes and turns).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WakeLine {
     pub line: String,

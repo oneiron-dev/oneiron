@@ -5872,7 +5872,7 @@ mod relay {
     use core_base::fingerprint::{Id, Purpose};
     use core_base::register::{Name, Refusal};
     use core_decls::grant::{GrantId, Holder, OwnerAccess, Reach};
-    use core_decls::setting::Value;
+    use core_decls::setting::{AtPlace, Value};
     use core_grant::judge::{is_owner, is_owner_grant};
     use core_grant::{Allowed, Giver, GrantState, HolderPerson, RoleTable, Verdict, judge_under};
     use core_people::{PersonId, PersonKind, ProofKind};
@@ -6531,13 +6531,10 @@ mod relay {
         place: Place,
         settings: &std::collections::BTreeMap<Name, Value>,
     ) -> bool {
-        let Some(Value::Map(worlds)) = settings.get(&KEY_WAKE_CLOCK) else {
+        let Some(Value::Map(places)) = settings.get(&KEY_WAKE_CLOCK) else {
             return false;
         };
-        if place != Place::whole_world(place.world) || worlds.len() != 1 {
-            return false;
-        }
-        let Some(Value::Map(fields)) = worlds.get(&place.world.to_hex()) else {
+        let AtPlace::One(_, Value::Map(fields)) = AtPlace::of(places, &place) else {
             return false;
         };
         let positive = |key: &str| match fields.get(key)? {

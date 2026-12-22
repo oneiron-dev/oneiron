@@ -12,6 +12,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
+mod by_place;
+pub use by_place::{AtPlace, place_key};
+
 /// The value of a Setting: a small closed data model, the same on every machine.
 ///
 /// The role table (the key `grant.role_scope`) is a `Map` from a role's name to a `List` of

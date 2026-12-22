@@ -32,7 +32,7 @@ use core_machine::MachineId;
 use core_memory::Body as _;
 use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
 use core_pack_api::decls::grant::{Holder, HolderKind, OwnerAccess};
-use core_pack_api::decls::setting::{SetBy, SettingPlace, SlotStanding, Value};
+use core_pack_api::decls::setting::{AtPlace, SetBy, SettingPlace, SlotStanding, Value};
 use core_pack_api::{
     ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, RequestKey, ScopeRoster,
     ScopeRosterQuery,
@@ -3590,13 +3590,10 @@ fn k1_wake_clock_setting_ok(read: &ReadState, owners: &[PersonId], place: Place)
 }
 
 fn valid_wake_clock_value(value: &Value, place: Place) -> bool {
-    let Value::Map(worlds) = value else {
+    let Value::Map(places) = value else {
         return false;
     };
-    if place != Place::whole_world(place.world) || worlds.len() != 1 {
-        return false;
-    }
-    let Some(Value::Map(fields)) = worlds.get(&place.world.to_hex()) else {
+    let AtPlace::One(_, Value::Map(fields)) = AtPlace::of(places, &place) else {
         return false;
     };
     let positive = |k: &str| match fields.get(k)? {
@@ -4011,6 +4008,31 @@ mod tests {
         )
         .unwrap();
         DurableState::load(dir)
+    }
+
+    /// The wake clock lets an exact place launch, whatever other places the Owner enrolled beside it.
+    #[test]
+    fn a_wake_clock_entry_is_its_own_places_alone() {
+        let world = Place::whole_world(tid("world"));
+        let project = |name: &str| Place {
+            project: core_rows::scope::Axis::One(tid(name)),
+            ..world
+        };
+        let key = core_pack_api::decls::setting::place_key;
+        let limits = |per_hour| {
+            let limits = [("gap_s", 60), ("per_hour", per_hour), ("deadline_s", 300)];
+            let limits = limits.map(|(name, n)| (name.to_owned(), Value::Int(n)));
+            Value::Map(limits.into())
+        };
+        let clock = Value::Map(BTreeMap::from([
+            (world.world.to_hex(), limits(2)),
+            (key(&project("a")), limits(2)),
+            (key(&project("b")), limits(0)),
+        ]));
+        let runs = |place| valid_wake_clock_value(&clock, place);
+        assert!(runs(world) && runs(project("a")));
+        assert!(!runs(project("b")) && !runs(project("c")));
+        assert!(!runs(Place::whole_world(tid("another world"))));
     }
 
     /// Receipts of both layouts of version 1 are read whole, and are of today's version once saved.

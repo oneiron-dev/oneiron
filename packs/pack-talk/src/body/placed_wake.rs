@@ -10,13 +10,13 @@ use crate::forms::{End, WakeArgs, WakeMark};
 use crate::kept_forms::{turn_of, turn_row_key};
 use crate::placed::{
     Action, Binding, Claim, Finish, GuardedWake, Outcome, SlotState, WakeInput, decode_read_args,
-    decode_take_args, is_immutable_repo_rev, slot_key,
+    decode_take_args, is_immutable_repo_rev, slot_key_at,
 };
 use crate::{keys, kinds, powers, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::decls::setting::Value;
+use core_pack_api::decls::setting::{AtPlace, Value};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
@@ -56,8 +56,8 @@ struct SlotRow {
 }
 
 impl SlotRow {
-    fn load(call: &Call<'_>, world: Id) -> Result<Self, Refusal> {
-        let key = slot_key(world);
+    fn load(call: &Call<'_>) -> Result<Self, Refusal> {
+        let key = slot_key_at(&call.cx.place);
         let Some(row) = call.view.get(&key) else {
             return Ok(Self {
                 key,
@@ -108,11 +108,6 @@ fn parse_binding(val: &Value) -> Option<Binding> {
     })
 }
 
-fn has_ambiguous_world_key(map: &BTreeMap<String, Value>, world_hex: &str) -> bool {
-    map.keys()
-        .any(|k| k.as_str() != world_hex && k.trim().eq_ignore_ascii_case(world_hex))
-}
-
 fn resolve_placement(call: &Call<'_>) -> PlacementState {
     let Some(effective) = call.cx.settings.get(&keys::WAKE_PLACEMENT) else {
         return PlacementState::Unbound;
@@ -120,28 +115,20 @@ fn resolve_placement(call: &Call<'_>) -> PlacementState {
     let Some(map) = effective.as_map() else {
         return PlacementState::Invalid("talk.wake.placement is not a map");
     };
-    if map.is_empty() {
-        return PlacementState::Unbound;
+    match AtPlace::of(map, &call.cx.place) {
+        AtPlace::Nothing => PlacementState::Unbound,
+        AtPlace::One(key, entry) => validate_entry(call, effective, map, key, entry),
+        AtPlace::Twice | AtPlace::Misspelled => {
+            PlacementState::Invalid("ambiguous key of this place in talk.wake.placement")
+        }
     }
-    let place = call.cx.place;
-    if place != Place::whole_world(place.world) {
-        return PlacementState::Unbound;
-    }
-    let world_hex = place.world.to_hex();
-    if has_ambiguous_world_key(map, &world_hex) {
-        return PlacementState::Invalid("ambiguous world key in talk.wake.placement");
-    }
-    let Some(raw_entry) = map.get(&world_hex) else {
-        return PlacementState::Unbound;
-    };
-    validate_entry(call, effective, map, &world_hex, raw_entry)
 }
 
 fn validate_entry(
     call: &Call<'_>,
     effective: &Value,
     map: &BTreeMap<String, Value>,
-    world_hex: &str,
+    own_key: &str,
     raw_entry: &Value,
 ) -> PlacementState {
     let Some(revision) = verify_owner_revision_for(call, &keys::WAKE_PLACEMENT, effective) else {
@@ -155,7 +142,7 @@ fn validate_entry(
     let Ok(owners) = call.core.owners() else {
         return PlacementState::Invalid("vault Owners unavailable for talk.wake.placement");
     };
-    if room_duplicated_in_map(map, world_hex, binding.room)
+    if room_duplicated_in_map(map, own_key, binding.room)
         || binding.carrier == binding.lead
         || owners.contains(&binding.carrier)
         || !call.core.room_has_member(binding.room, binding.lead)
@@ -267,7 +254,7 @@ fn guarded_read(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
         ));
     }
     let eval = carrier::evaluate_wake(call, &args)?;
-    let slot = SlotRow::load(call, call.cx.place.world)?;
+    let slot = SlotRow::load(call)?;
     let out = guarded_answer(&eval, binding, revision, &slot.state, call.cx.at.0);
     Ok(done(&out, Batch::new()))
 }
@@ -287,10 +274,7 @@ pub(crate) fn take(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> 
 }
 
 fn check_slot_fence_for_plain_take(call: &Call<'_>, args: &WakeArgs) -> Result<(), Refusal> {
-    if call.cx.place != Place::whole_world(call.cx.place.world) {
-        return Ok(());
-    }
-    let slot = SlotRow::load(call, call.cx.place.world)?;
+    let slot = SlotRow::load(call)?;
     if slot.state.active.is_some() {
         return Err(refuse(
             words::SHAPE_REFUSED,
@@ -319,7 +303,8 @@ fn plain_take(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
         PlacementState::Bound { .. } => {
             return Err(refuse(
                 words::SHAPE_REFUSED,
-                "unguarded talk.wake.take is rejected for a placed world".into(),
+                "unguarded talk.wake.take is rejected where talk.wake.placement binds a carrier"
+                    .into(),
             ));
         }
         PlacementState::Invalid(why) => {
@@ -353,7 +338,7 @@ fn guarded_claim(call: &Call<'_>, args: WakeArgs, claim: Claim) -> Result<Answer
     check_bound_target(&args, &binding)?;
 
     let mut eval = carrier::evaluate_wake(call, &args)?;
-    let mut slot = SlotRow::load(call, call.cx.place.world)?;
+    let mut slot = SlotRow::load(call)?;
     let resume_note_id = check_claim_preconditions(call, &eval, &slot.state, revision, &claim)?;
 
     let reason = eval
@@ -415,10 +400,11 @@ fn check_claim_preconditions(
         resume_note,
     } = eval.control
     else {
-        return Err(refuse(
-            words::SHAPE_REFUSED,
-            "place is paused or not enrolled under talk.wake.clock".into(),
-        ));
+        let why = match eval.control {
+            Control::Manual(Some(why)) => format!("place has no clock: {why}"),
+            _ => "place is paused or not enrolled under talk.wake.clock".into(),
+        };
+        return Err(refuse(words::SHAPE_REFUSED, why));
     };
     if claim.place != call.cx.place
         || claim.prior != eval.mark.takes
@@ -465,13 +451,7 @@ fn resolve_finish_binding(call: &Call<'_>, slot: &SlotState) -> Result<(Binding,
 }
 
 fn guarded_finish(call: &Call<'_>, args: WakeArgs, finish: Finish) -> Result<Answer, Refusal> {
-    if call.cx.place != Place::whole_world(call.cx.place.world) {
-        return Err(refuse(
-            words::SHAPE_REFUSED,
-            "guarded talk.wake.take requires a whole-world place".into(),
-        ));
-    }
-    let mut slot = SlotRow::load(call, call.cx.place.world)?;
+    let mut slot = SlotRow::load(call)?;
     let (binding, revision) = resolve_finish_binding(call, &slot.state)?;
     direct_carrier_allowed(call, &binding)?;
     check_bound_target(&args, &binding)?;

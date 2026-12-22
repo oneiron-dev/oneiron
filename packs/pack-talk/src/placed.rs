@@ -6,6 +6,7 @@ use crate::kinds;
 use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::place_key;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::de::{self, DeserializeOwned, SeqAccess, Visitor};
@@ -18,7 +19,7 @@ pub const SEAT_TAG: &[u8; 4] = b"seat";
 /// One hour in issuer recording-clock milliseconds (`ActContext.at`).
 pub const HOUR_MS: u64 = 3_600_000;
 
-/// The `talk.wake.placement` binding in force for a whole-world place.
+/// The `talk.wake.placement` binding in force for one exact place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Binding {
     pub room: Id,
@@ -183,6 +184,17 @@ pub fn slot_key(world: Id) -> RowKey {
         kinds::WAKE_SLOT,
         [world.to_stored().as_slice(), b"/slot"].concat(),
     )
+}
+
+/// Row key of the single `talk.wake.slot` row of one exact place: [`slot_key`] for a whole world, and
+/// for a place inside it that key and the place's own after it, so no two places share a slot.
+pub fn slot_key_at(place: &Place) -> RowKey {
+    let mut key = slot_key(place.world);
+    if *place != Place::whole_world(place.world) {
+        key.key.push(b'/');
+        key.key.extend_from_slice(place_key(place).as_bytes());
+    }
+    key
 }
 
 /// True when `rev` is an immutable lowercase hex repository commit hash (40-hex SHA-1,
@@ -637,12 +649,35 @@ impl<'de> Deserialize<'de> for WakeOutput {
 mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::rows::scope::Axis;
     use proptest::prelude::*;
 
     const P: Purpose = Purpose::new("talk.placed_test");
 
     fn tid(n: u64) -> Id {
         Id::of(P, &[&n.to_be_bytes()])
+    }
+
+    /// Every exact place of two worlds with two ids on each axis: no two share a slot, and a whole
+    /// world's is the one it had before a place inside it could have one.
+    #[test]
+    fn each_exact_place_has_a_slot_of_its_own() {
+        let mut slots = std::collections::BTreeSet::new();
+        for n in 0..54 {
+            let axis = |step: u64| match n / step % 3 {
+                0 => Axis::Whole,
+                one => Axis::One(tid(one)),
+            };
+            let place = Place {
+                world: tid(n % 2),
+                facet: axis(2),
+                relationship: axis(6),
+                project: axis(18),
+            };
+            assert!(slots.insert(slot_key_at(&place)), "{place:?}");
+        }
+        let world = tid(0);
+        assert_eq!(slot_key_at(&Place::whole_world(world)), slot_key(world));
     }
 
     fn sample_win(n: u64) -> Win {

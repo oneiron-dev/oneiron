@@ -85,7 +85,7 @@ pub mod kinds {
     pub const STREAM_PART: Name = Name::new("talk.stream.part");
     /// The newest take of a room's wake (`forms::WakeMark`), keyed under the room's conversation.
     pub const WAKE_MARK: Name = Name::new("talk.wake.mark");
-    /// The place-level fence and start accounting for guarded wakes (`placed::SlotState`), keyed by whole place.
+    /// The place-level fence and start accounting for guarded wakes (`placed::SlotState`), keyed by exact place.
     pub const WAKE_SLOT: Name = Name::new("talk.wake.slot");
     pub const RELAY_EVIDENCE: Name = Name::new("talk.relay.evidence");
     /// One bound relay route for a room, keyed under the room's conversation so it goes with the
@@ -209,7 +209,8 @@ pub mod powers {
 /// Its Setting keys. The wake clock, lead kit and watch rules are Risky.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// The Owner's limits for automatic wakes at one whole world. Empty by default.
+    /// The Owner's limits for automatic wakes, a map by exact place: its key is `decls::setting::place_key`'s, or a
+    /// world's bare id for the whole of it, and its entry reaches no other place. Empty by default.
     pub const WAKE_CLOCK: Name = Name::new("talk.wake.clock");
     /// Non-secret limits for the lead kit. Setting limits does not enrol a world.
     pub const LEAD_DEFAULTS: Name = Name::new("talk.lead.defaults");
@@ -240,7 +241,7 @@ pub mod keys {
     pub const READ_ROOM_PAGE_MAX: Name = Name::new("talk.read.room_page_max");
     /// Risky, Owner-only Vault map from exact place to return room, lead and typed handlers.
     pub const CARRY: Name = Name::new("talk.carry");
-    /// Risky, Owner-only Vault map from exact whole world to bound room, lead, issuing carrier,
+    /// Risky, Owner-only Vault map from exact place (keyed as `WAKE_CLOCK`) to bound room, lead, issuing carrier,
     /// authorised turn workload id and current authority revision. Empty by default.
     pub const WAKE_PLACEMENT: Name = Name::new("talk.wake.placement");
 }

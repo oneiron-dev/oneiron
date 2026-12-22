@@ -166,7 +166,7 @@ fn watch_hit() -> KindDecl {
     KindDecl::new(kinds::WATCH_HIT, kinds::WATCH_HIT, Shape::Table).goes_with(&conversation)
 }
 
-/// The place-level fence and K1 start accounting for guarded wakes, keyed by whole place.
+/// The place-level fence and K1 start accounting for guarded wakes, keyed by exact place.
 fn wake_slot() -> KindDecl {
     KindDecl::new(kinds::WAKE_SLOT, kinds::WAKE_SLOT, Shape::Table)
 }
@@ -517,7 +517,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&[PlaceKind::Vault])
         .risky(),
-        // Risky, Owner-signed per-world placement binding for guarded wakes (`body::placed_wake`).
+        // Risky, Owner-signed placement binding of an exact place for guarded wakes (`body::placed_wake`).
         KeyDecl::new(
             keys::WAKE_PLACEMENT,
             Value::Map(Default::default()),

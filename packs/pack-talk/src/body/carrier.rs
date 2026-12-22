@@ -24,10 +24,10 @@ use crate::{keys, kinds, powers, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::setting::{SetBy, Value};
+use core_pack_api::decls::setting::{SetBy, Value, place_key};
 use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Newest, Seen, TABLE_ENTITY};
-use core_pack_api::rows::scope::{Axis, Moment, Place, Window};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
 use wake_decision::control;
@@ -151,26 +151,28 @@ fn notes(call: &Call<'_>) -> Vec<Noted> {
 
 /// The notes at the act's ONE place tagged `tag` that the view gives, newest first (row m3-wake-read-flat-in-old-vault):
 /// read from Memory's order of the place's rows by that tag, newest first, a page at a time, so a read touches the
-/// notes of that tag and not every note at the place; `all` false: the newest alone. `rows` counts every row the order
-/// gave. Where this Memory keeps no order, every note of the place is read, as before.
+/// notes of that tag and not every note at the place; `all` false: the newest of the exact place alone, since a word
+/// on the wakes or a timer at a place inside it is that place's own. `rows` counts every row the order gave. Where
+/// this Memory keeps no order, every note of the place is read, as before.
 fn tagged(call: &Call<'_>, tag: &str, all: bool, rows: &mut u64) -> Vec<Noted> {
-    let has = |n: &Noted| n.tags.iter().any(|t| t == tag);
+    let has = |n: &Noted| n.tags.iter().any(|t| t == tag) && (all || n.place == call.cx.place);
     let at = Newest {
         place: call.cx.place,
         facet: format!("\u{2}{tag}"),
         edited: false,
     };
+    let (most, mut limit) = if all { (usize::MAX, 64) } else { (1, 1) };
     let mut got: Vec<Noted> = Vec::new();
     let mut after: Option<Vec<u8>> = None;
     loop {
-        let Some((page, next)) =
-            call.core
-                .memory()
-                .newest(call.view, &at, after.as_deref(), if all { 64 } else { 1 })
+        let Some((page, next)) = call
+            .core
+            .memory()
+            .newest(call.view, &at, after.as_deref(), limit)
         else {
             let mut every: Vec<Noted> = notes(call).into_iter().filter(has).collect();
-            *rows += every.len().min(if all { usize::MAX } else { 1 }) as u64;
-            every.truncate(if all { usize::MAX } else { 1 });
+            *rows += every.len().min(most) as u64;
+            every.truncate(most);
             return every;
         };
         *rows += page.len() as u64;
@@ -180,12 +182,12 @@ fn tagged(call: &Call<'_>, tag: &str, all: bool, rows: &mut u64) -> Vec<Noted> {
                 .filter(has),
         );
         match next {
-            Some(next) if all || got.is_empty() => after = Some(next),
+            Some(next) if got.len() < most => (after, limit) = (Some(next), 64),
             _ => break,
         }
     }
     newest_first(&mut got);
-    got.truncate(if all { usize::MAX } else { 1 });
+    got.truncate(most);
     got
 }
 
@@ -286,7 +288,7 @@ impl WakeEval {
         reason: String,
         event: tool_event::Due,
     ) -> Result<(WakeLine, Batch), Refusal> {
-        self.answer.line = format!("taken: {reason}");
+        self.answer.line = self.control.told(format!("taken: {reason}"));
         self.answer.taken = true;
         self.answer.takes = self.mark.takes.checked_add(1).ok_or_else(|| {
             refuse(
@@ -563,23 +565,6 @@ pub(super) fn parse_id_hex(s: &str) -> Option<Id> {
     }
     let id = Id::from_stored(&bytes)?;
     (id.to_hex() == s).then_some(id)
-}
-
-fn axis_key(axis: Axis) -> String {
-    match axis {
-        Axis::Whole => "*".into(),
-        Axis::One(id) => id.to_hex(),
-    }
-}
-
-fn place_key(place: &Place) -> String {
-    format!(
-        "{}:{}:{}:{}",
-        place.world.to_hex(),
-        axis_key(place.facet),
-        axis_key(place.relationship),
-        axis_key(place.project),
-    )
 }
 
 fn parse_accepts(list: &[Value]) -> Option<Vec<String>> {

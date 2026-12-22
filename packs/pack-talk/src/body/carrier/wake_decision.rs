@@ -1,16 +1,26 @@
 use super::*;
+use core_pack_api::decls::setting::AtPlace;
 
-/// Admission is all or nothing. Only the exact world can use the Vault setting;
-/// durations must also fit the recording clock's milliseconds.
-fn limits(call: &Call<'_>) -> Option<[u64; 3]> {
-    let place = call.cx.place;
-    let Value::Map(worlds) = call.cx.settings.get(&keys::WAKE_CLOCK)? else {
-        return None;
+/// Why a place that `talk.wake.clock` names has no clock. `None`: it has no entry of its own, or
+/// one whose values do not hold.
+pub(in crate::body) type NoClock = Option<&'static str>;
+
+/// Only the entry of the act's exact place sets its clock.
+fn limits(call: &Call<'_>) -> Result<[u64; 3], NoClock> {
+    let Some(Value::Map(places)) = call.cx.settings.get(&keys::WAKE_CLOCK) else {
+        return Err(None);
     };
-    if place != Place::whole_world(place.world) || worlds.len() != 1 {
-        return None;
+    match AtPlace::of(places, &call.cx.place) {
+        AtPlace::Nothing => Err(None),
+        AtPlace::One(_, entry) => limits_of(entry).ok_or(None),
+        AtPlace::Twice => Err(Some("two spellings of this place in talk.wake.clock")),
+        AtPlace::Misspelled => Err(Some("a misspelled key of this place in talk.wake.clock")),
     }
-    let Value::Map(fields) = worlds.get(&place.world.to_hex())? else {
+}
+
+/// Admission is all or nothing; durations must also fit the recording clock's milliseconds.
+fn limits_of(entry: &Value) -> Option<[u64; 3]> {
+    let Value::Map(fields) = entry else {
         return None;
     };
     let positive = |key: &str| match fields.get(key)? {
@@ -35,19 +45,28 @@ fn due_token(wake: Option<Id>, turn: Option<Id>) -> Option<String> {
 }
 
 pub(in crate::body) enum Control {
-    Manual,
+    Manual(NoClock),
     Paused(Option<WakeClock>),
     Resumed { clock: WakeClock, resume_note: Id },
+}
+
+impl Control {
+    /// The line of an answer and, after it, why the place has no clock.
+    pub(super) fn told(&self, line: String) -> String {
+        match self {
+            Control::Manual(Some(why)) => format!("{line}; no clock: {why}"),
+            _ => line,
+        }
+    }
 }
 
 pub(super) fn control(call: &Call<'_>, rows: &mut u64) -> Control {
     let limits = limits(call);
     let notes = tagged(call, "wake-pause", false, rows);
     let Some(note) = notes.first() else {
-        return if limits.is_some() {
-            Control::Paused(None)
-        } else {
-            Control::Manual
+        return match limits {
+            Ok(_) => Control::Paused(None),
+            Err(why) => Control::Manual(why),
         };
     };
     // A lookalike blocks an earlier resume but never supplies a clock revision.
@@ -73,8 +92,9 @@ pub(super) fn control(call: &Call<'_>, rows: &mut u64) -> Control {
     {
         return Control::Paused(None);
     }
-    let Some([gap_s, per_hour, deadline_s]) = limits else {
-        return Control::Manual;
+    let [gap_s, per_hour, deadline_s] = match limits {
+        Ok(limits) => limits,
+        Err(why) => return Control::Manual(why),
     };
     Control::Resumed {
         clock: WakeClock {
@@ -125,6 +145,14 @@ pub(in crate::body) fn evaluate_wake(
 ) -> Result<WakeEval, Refusal> {
     let mut rows = 0;
     let mut control = control(call, &mut rows);
+    // An act at a place inside a world is also shown the rooms around it. The place's clock is for
+    // the leads of its own room and wakes nobody there.
+    if matches!(control, Control::Resumed { .. })
+        && call.cx.place != Place::whole_world(call.cx.place.world)
+        && !call.core.room_has_member(args.room, args.lead)
+    {
+        control = Control::Manual(Some("the lead is in no room of this exact place"));
+    }
     let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
     let (target, previous) = LeadMark::load(call, args)?;
     let page = call.body.page_rows(
@@ -178,10 +206,10 @@ pub(in crate::body) fn evaluate_wake(
             Some(clock.clone())
         }
         Control::Paused(clock) => clock.clone(),
-        Control::Manual => None,
+        Control::Manual(_) => None,
     };
     let answer = WakeLine {
-        line: wake_line(paused, due.as_deref(), later),
+        line: control.told(wake_line(paused, due.as_deref(), later)),
         taken: false,
         rows: rows + watched.rows,
         takes: mark.takes,
