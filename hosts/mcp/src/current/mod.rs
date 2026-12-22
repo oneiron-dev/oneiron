@@ -19,6 +19,7 @@
 //! `resultType: "complete"`; every protocol error is one of this revision's codes ([`Refusal`]).
 
 mod arguments;
+mod builder;
 mod event_reads;
 mod events;
 mod form;

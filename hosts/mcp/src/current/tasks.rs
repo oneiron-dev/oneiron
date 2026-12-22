@@ -1,4 +1,5 @@
-//! MCP Tasks add-on (`io.modelcontextprotocol/tasks`) for one durable `program.run`.
+//! MCP Tasks add-on (`io.modelcontextprotocol/tasks`) for durable `program.run` and bound
+//! builder (`gpu.order.authorize`) tasks.
 //!
 //! Only a proved seat at its fixed place issuing a durable (named-`call`) `program.run` with
 //! `program.receipts` granted and a valid catalogue cadence (`talk.lead.defaults` `mcp.poll_ms`)
@@ -12,7 +13,7 @@
 //! receipt, scope, and `who == newly proved actor`, and answers missing, cross-seat, wrong-place,
 //! or revoked requests identically (`-32602`).
 
-use super::{CAPABILITIES_KEY, Group, Refusal, Replies, Request, Server, kind};
+use super::{CAPABILITIES_KEY, Group, Refusal, Replies, Request, Server, builder, kind};
 use crate::{CallArguments, CallParams, arguments_text, names_of};
 use serde_json::{Map, Value, json};
 
@@ -27,9 +28,9 @@ const VERSION: &str = "v1";
 const ADAPTER: &str = "program-run";
 const PLACE_DOMAIN: &str = "oneiron host-mcp 2026-07-28 task place v1";
 const LOCATOR_CHECK_DOMAIN: &str = "oneiron host-mcp 2026-07-28 task locator v1";
-const PLACE_HEX: usize = 32;
+pub(super) const PLACE_HEX: usize = 32;
 const CREATED_HEX: usize = 16;
-const CHECK_HEX: usize = 16;
+pub(super) const CHECK_HEX: usize = 16;
 
 const RUN_VERB: &str = "program.run";
 const RUN_TOOL: &str = "program_run";
@@ -39,8 +40,8 @@ const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
 const GATE_SEND_FAILED: &str = "gate.send_failed";
 const MACHINE_WORD_PROOF: &str = "proved by the machine's word";
 
-const MISSING_TASK: &str = "Task not found";
-const UNSOLICITED_INPUT: &str = "task is not awaiting input: unsolicited input rejected";
+pub(super) const MISSING_TASK: &str = "Task not found";
+pub(super) const UNSOLICITED_INPUT: &str = "task is not awaiting input: unsolicited input rejected";
 
 /// The task methods (`tasks/get`, `tasks/update`, `tasks/cancel`). None is in `fresh`: an
 /// envelope-less message naming one stays a legacy message.
@@ -73,9 +74,16 @@ pub(super) fn declared(request: &Request) -> bool {
         .is_some_and(Value::is_object)
 }
 
-/// Pre-dispatch proof that a `tools/call` is eligible for task wrapping: extension declared,
-/// proved seat, fixed place not overridden, named durable `call`, `program.receipts` granted at
-/// that place, and live `poll_ms` cadence read from `talk.lead.defaults`.
+/// Pre-dispatch proof that a `tools/call` is eligible for task wrapping under one of the
+/// registered task providers (`program.run` or `gpu.order.authorize`).
+pub(super) enum PreparedTask {
+    ProgramRun(PreparedRun),
+    Builder(builder::PreparedBuilder),
+}
+
+/// Pre-dispatch proof that a `tools/call` is eligible for `program.run` task wrapping: extension
+/// declared, proved seat, fixed place not overridden, named durable `call`, `program.receipts`
+/// granted at that place, and live `poll_ms` cadence read from `talk.lead.defaults`.
 pub(super) struct PreparedRun {
     place: Value,
     poll_ms: u64,
@@ -87,10 +95,17 @@ pub(super) fn prepare(
     server: &Server,
     request: &Request,
     call: &CallParams,
-) -> Option<PreparedRun> {
-    if !declared(request) || !matches!(call.name.as_str(), RUN_VERB | RUN_TOOL) {
+) -> Option<PreparedTask> {
+    if !declared(request) {
         return None;
     }
+    if matches!(call.name.as_str(), RUN_VERB | RUN_TOOL) {
+        return prepare_program_run(server, call).map(PreparedTask::ProgramRun);
+    }
+    builder::prepare(server, request, call).map(PreparedTask::Builder)
+}
+
+fn prepare_program_run(server: &Server, call: &CallParams) -> Option<PreparedRun> {
     server.key.as_ref()?;
     let place = fixed_place(server)?;
     if !durable_at_fixed_place(server, call, &place) {
@@ -104,11 +119,17 @@ pub(super) fn prepare(
     Some(PreparedRun { place, poll_ms })
 }
 
-/// Wraps an already-dispatched `program.run` reply into a task handle ONLY when it succeeded
-/// (`done`, not `held`, not `isError`) and a live `program.receipts` read confirms the exact
-/// receipt row for the same proved actor. Never dispatches again: returns `None` if wrapping is
-/// not confirmed so the caller receives the accepted ordinary reply.
-pub(super) fn wrap(server: &Server, ready: PreparedRun, result: &Value) -> Option<Value> {
+/// Wraps an already-dispatched tool reply into a task handle ONLY when its provider confirms a
+/// committed durable ticket/receipt for the same proved actor. Never dispatches again: returns
+/// `None` if wrapping is not confirmed so the caller receives the accepted ordinary reply.
+pub(super) fn wrap(server: &Server, ready: PreparedTask, result: &Value) -> Option<Value> {
+    match ready {
+        PreparedTask::ProgramRun(run) => wrap_program_run(server, run, result),
+        PreparedTask::Builder(ready) => builder::wrap(server, ready, result),
+    }
+}
+
+fn wrap_program_run(server: &Server, ready: PreparedRun, result: &Value) -> Option<Value> {
     if result.get("isError") != Some(&Value::Bool(false)) {
         return None;
     }
@@ -166,18 +187,36 @@ fn answer(server: &Server, _replies: &Replies, request: &Request) -> Result<Valu
     }
 }
 
+enum DecodedLocator {
+    ProgramRun(TaskLocator),
+    Builder(builder::BuilderLocator),
+}
+
+fn decode_locator(task_id: &str) -> Option<DecodedLocator> {
+    if let Some(locator) = TaskLocator::decode(task_id) {
+        return Some(DecodedLocator::ProgramRun(locator));
+    }
+    builder::BuilderLocator::decode(task_id).map(DecodedLocator::Builder)
+}
+
 fn get_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
     let task_id = required_task_id(params)?;
-    let resolved = resolve_task(server, task_id)?;
-    let poll_ms = read_poll_ms(server);
-    let updated_ms = task_updated_ms(resolved.created_ms, &resolved.verified);
-    Ok(detailed_task(
-        task_id,
-        &resolved.verified.outcome,
-        resolved.created_ms,
-        updated_ms,
-        poll_ms,
-    ))
+    match decode_locator(task_id) {
+        Some(DecodedLocator::ProgramRun(locator)) => {
+            let resolved = resolve_program_task(server, locator)?;
+            let poll_ms = read_poll_ms(server);
+            let updated_ms = task_updated_ms(resolved.created_ms, &resolved.verified);
+            Ok(detailed_task(
+                task_id,
+                &resolved.verified.outcome,
+                resolved.created_ms,
+                updated_ms,
+                poll_ms,
+            ))
+        }
+        Some(DecodedLocator::Builder(locator)) => builder::get_task(server, task_id, &locator),
+        None => Err(Refusal::Params(MISSING_TASK.into())),
+    }
 }
 
 fn task_updated_ms(created_ms: u64, verified: &VerifiedReceipt) -> u64 {
@@ -191,14 +230,26 @@ fn task_updated_ms(created_ms: u64, verified: &VerifiedReceipt) -> u64 {
 fn update_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
     let task_id = required_task_id(params)?;
     require_input_responses(params)?;
-    let _verified = resolve_task(server, task_id)?;
-    Err(Refusal::Params(UNSOLICITED_INPUT.into()))
+    match decode_locator(task_id) {
+        Some(DecodedLocator::ProgramRun(locator)) => {
+            let _verified = resolve_program_task(server, locator)?;
+            Err(Refusal::Params(UNSOLICITED_INPUT.into()))
+        }
+        Some(DecodedLocator::Builder(locator)) => builder::update_task(server, &locator),
+        None => Err(Refusal::Params(MISSING_TASK.into())),
+    }
 }
 
 fn cancel_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refusal> {
     let task_id = required_task_id(params)?;
-    let _verified = resolve_task(server, task_id)?;
-    Ok(json!({}))
+    match decode_locator(task_id) {
+        Some(DecodedLocator::ProgramRun(locator)) => {
+            let _verified = resolve_program_task(server, locator)?;
+            Ok(json!({}))
+        }
+        Some(DecodedLocator::Builder(locator)) => builder::cancel_task(server, &locator),
+        None => Err(Refusal::Params(MISSING_TASK.into())),
+    }
 }
 
 fn required_task_id(params: &Map<String, Value>) -> Result<&str, Refusal> {
@@ -358,11 +409,10 @@ struct EndedRun {
 /// Resolves `task_id` live through `program.receipts` as the current proved seat at the server's
 /// fixed place. Every failure (malformed id, wrong place, cross-seat, revoked grant, missing
 /// receipt) maps to the exact same missing-task error so nothing is leaked.
-fn resolve_task(server: &Server, task_id: &str) -> Result<ResolvedTask, Refusal> {
+fn resolve_program_task(server: &Server, locator: TaskLocator) -> Result<ResolvedTask, Refusal> {
     let missing = || Refusal::Params(MISSING_TASK.into());
     server.key.as_ref().ok_or_else(missing)?;
     let place = fixed_place(server).ok_or_else(missing)?;
-    let locator = TaskLocator::decode(task_id).ok_or_else(missing)?;
     if locator.place != place_binding(&place) {
         return Err(missing());
     }
@@ -582,7 +632,7 @@ fn can_read_receipts(verbs: &[Value]) -> bool {
 
 /// Reads `mcp.poll_ms` from the real installed catalogue (`talk.lead.defaults`) as this seat.
 /// Never falls back to a hard-coded literal and never enforces a rate limit.
-fn read_poll_ms(server: &Server) -> Option<u64> {
+pub(super) fn read_poll_ms(server: &Server) -> Option<u64> {
     let output = server
         .read_at(SETTING_READ_VERB, json!(LEAD_DEFAULTS_KEY))
         .ok()?;
@@ -592,20 +642,20 @@ fn read_poll_ms(server: &Server) -> Option<u64> {
     (ms > 0).then_some(ms as u64)
 }
 
-fn fixed_place(server: &Server) -> Option<Value> {
+pub(super) fn fixed_place(server: &Server) -> Option<Value> {
     let raw = server.place.as_deref()?;
     let value: Value = serde_json::from_str(raw).ok()?;
     value.is_object().then_some(value)
 }
 
-fn place_binding(place: &Value) -> String {
+pub(super) fn place_binding(place: &Value) -> String {
     let text = place.to_string();
     let mut digest = blake3::Hasher::new_derive_key(PLACE_DOMAIN);
     digest.update(text.as_bytes());
     digest.finalize().to_hex()[..PLACE_HEX].to_string()
 }
 
-fn proved_person_actor(receipt: &Value) -> Option<&str> {
+pub(super) fn proved_person_actor(receipt: &Value) -> Option<&str> {
     let proved = receipt.get("proved").and_then(Value::as_str)?;
     if proved.is_empty() || proved == MACHINE_WORD_PROOF {
         return None;
@@ -620,7 +670,7 @@ fn proved_person_actor(receipt: &Value) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-fn is_lower_hex(text: &str, exact_len: Option<usize>) -> bool {
+pub(super) fn is_lower_hex(text: &str, exact_len: Option<usize>) -> bool {
     let len_ok = match exact_len {
         Some(len) => text.len() == len,
         None => !text.is_empty() && text.len().is_multiple_of(2),
@@ -659,7 +709,7 @@ fn hex_nibble(byte: u8) -> Option<u8> {
 }
 
 /// Formats Unix-epoch milliseconds as an ISO 8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SS.sssZ`).
-fn iso8601_utc(ms: u64) -> String {
+pub(super) fn iso8601_utc(ms: u64) -> String {
     let secs = ms / 1_000;
     let millis = ms % 1_000;
     let days = (secs / 86_400) as i64;
