@@ -1217,14 +1217,9 @@ impl Server {
         };
         let mut arguments: CallArguments = match call.arguments.as_deref() {
             Some(raw) if raw.get().trim() != "null" => {
-                let raw_args = strip_untrusted_as(&call.name, arguments_text(raw.get()));
+                let raw_args = strip_untrusted_as(arguments_text(raw.get()));
                 let text = projection::arguments(self, &call.name, raw_args)?;
-                serde_json::from_str(&text).map_err(|e| {
-                    (
-                        -32602,
-                        format!("the arguments of {} do not read: {e}", call.name),
-                    )
-                })?
+                parse_call_arguments(&call.name, text)?
             }
             _ => CallArguments::default(),
         };
@@ -1439,12 +1434,12 @@ fn arguments_text(raw: &str) -> String {
     }
 }
 
-/// Strip any untrusted top-level `"as"` field from projected short-tool arguments so it is never
+/// The surface's own top-level keys in `tools/call` arguments.
+const SURFACE_KEYS: [&str; 3] = ["args", "place", CALL_FIELD];
+
+/// Strip any untrusted top-level `"as"` field from tool arguments so it is never
 /// folded into verb arguments; only the server seat key signs door calls.
-fn strip_untrusted_as(tool: &str, raw: String) -> String {
-    if projection::target(tool).is_none() {
-        return raw;
-    }
+fn strip_untrusted_as(raw: String) -> String {
     let Ok(mut fields) = serde_json::from_str::<serde_json::Map<String, Value>>(&raw) else {
         return raw;
     };
@@ -1452,6 +1447,25 @@ fn strip_untrusted_as(tool: &str, raw: String) -> String {
         return raw;
     }
     Value::Object(fields).to_string()
+}
+
+/// Parse `tools/call` arguments after text unwrapping, untrusted-`as` stripping and projection.
+/// Any JSON object containing none of [`SURFACE_KEYS`] (`args`, `place`, `call`) is taken directly
+/// as the verb's `args` input at the server's default place with no `call` idempotency name;
+/// an object containing any surface key parses as [`CallArguments`] unchanged.
+fn parse_call_arguments(tool: &str, text: String) -> Result<CallArguments, Failed> {
+    let bad = |e: serde_json::Error| (-32602, format!("the arguments of {tool} do not read: {e}"));
+    let value: Value = serde_json::from_str(&text).map_err(bad)?;
+    if let Value::Object(fields) = &value
+        && !SURFACE_KEYS.iter().any(|key| fields.contains_key(*key))
+    {
+        return Ok(CallArguments {
+            args: Some(RawValue::from_string(text).map_err(bad)?),
+            place: None,
+            call: None,
+        });
+    }
+    serde_json::from_str(&text).map_err(bad)
 }
 
 /// The cursor `reply_more` was given: `{"cursor": ...}`, or the same in `args` as a verb's tool takes it.
@@ -2895,5 +2909,154 @@ mod tests {
                 .unwrap()
                 .contains("host.door")
         );
+    }
+
+    #[test]
+    fn bare_object_arguments_forward_as_verb_args_at_servers_place() {
+        let (at, told) = recording_door("bare-args");
+        let default_place = r#"{"World":"01"}"#;
+        let s = Server {
+            door: at.clone(),
+            place: Some(default_place.into()),
+            ..server()
+        };
+        let call = |name: &str, arguments: &str| -> String {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+            );
+            s.answer(&line).unwrap()
+        };
+        let next_call = || -> Value {
+            loop {
+                let req = told
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .expect("expected door call");
+                let verb = req["params"]["verb"].as_str().unwrap_or("");
+                if verb != "board.frame.build" && verb != LIST_VERBS {
+                    return req;
+                }
+            }
+        };
+
+        // Bare object with none of args/place/call forwards verbatim as verb args at self.place.
+        let bare_reply = call("notes.brief.view", r#"{"note":"01abc"}"#);
+        let bare_json: Value = serde_json::from_str(&bare_reply).unwrap();
+        assert_eq!(bare_json["result"]["isError"], false, "{bare_reply}");
+        let req = next_call();
+        assert_eq!(req["params"]["verb"], "notes.brief.view");
+        assert_eq!(req["params"]["place"], json!({"World": "01"}));
+        assert_eq!(req["params"]["args"], json!({"note": "01abc"}));
+        assert!(req["params"].get("call").is_none());
+
+        // Wrapped form yields the exact same response bytes and door payload.
+        let wrapped_reply = call("notes.brief.view", r#"{"args":{"note":"01abc"}}"#);
+        assert_eq!(wrapped_reply, bare_reply);
+        let wrapped_req = next_call();
+        assert_eq!(wrapped_req, req);
+
+        // Nested printed start call shape and stringified-JSON bare arguments work too.
+        call(
+            "memory.read_document_at",
+            r#"{"document":{"entity":"01doc","fork":null},"at":null}"#,
+        );
+        let req = next_call();
+        assert_eq!(
+            req["params"]["args"],
+            json!({"document": {"entity": "01doc", "fork": null}, "at": null})
+        );
+        assert_eq!(req["params"]["place"], json!({"World": "01"}));
+
+        let str_reply = call("notes.brief.view", r#""{\"note\":\"02str\"}""#);
+        assert_eq!(
+            serde_json::from_str::<Value>(&str_reply).unwrap()["result"]["isError"],
+            false,
+            "{str_reply}"
+        );
+        let req = next_call();
+        assert_eq!(req["params"]["args"], json!({"note": "02str"}));
+
+        // Untrusted top-level `as` is stripped before bare classification.
+        call(
+            "notes.brief.view",
+            r#"{"note":"03safe","as":{"key":"deadbeef"}}"#,
+        );
+        let req = next_call();
+        assert_eq!(req["params"]["args"], json!({"note": "03safe"}));
+        assert!(req["params"].get("as").is_none());
+
+        // Untrusted top-level `as` alone strips to `{}` (never forwarded as verb args).
+        call("notes.list", r#"{"as":{"key":"deadbeef"}}"#);
+        let req = next_call();
+        assert_eq!(req["params"]["verb"], "notes.list");
+        assert_eq!(req["params"]["args"], json!({}));
+
+        // Empty object passes `{}` for verbs that do not take nothing.
+        call("notes.list", r#"{}"#);
+        let req = next_call();
+        assert_eq!(req["params"]["verb"], "notes.list");
+        assert_eq!(req["params"]["place"], json!({"World": "01"}));
+        assert_eq!(req["params"]["args"], json!({}));
+
+        let _ = std::fs::remove_file(&at);
+    }
+
+    #[test]
+    fn surface_key_collisions_stay_wrapped_and_wrapped_calls_are_unchanged() {
+        let (at, told) = recording_door("surface-keys");
+        let s = Server {
+            door: at.clone(),
+            place: Some(r#"{"World":"01"}"#.into()),
+            ..server()
+        };
+        let call = |name: &str, arguments: &str| -> Value {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{{"name":"{name}","arguments":{arguments}}}}}"#
+            );
+            serde_json::from_str(&s.answer(&line).unwrap()).unwrap()
+        };
+        let next_call = || -> Value {
+            loop {
+                let req = told.recv().unwrap();
+                if req["params"]["verb"] != "board.frame.build" {
+                    return req;
+                }
+            }
+        };
+
+        // Top-level `place` is parsed as the surface key, not folded into bare verb args.
+        call(
+            "setting.set",
+            r#"{"key":"k","place":{"World":"02"},"value":{"Int":1}}"#,
+        );
+        let req = next_call();
+        assert_eq!(req["params"]["place"], json!({"World": "02"}));
+        assert!(
+            req["params"].get("args").is_none(),
+            "top-level place stays a surface key: {req}"
+        );
+
+        // Top-level `call` is parsed as the surface key, not folded into bare verb args.
+        call("notes.brief.view", r#"{"call":"idemp-1","note":"01"}"#);
+        let req = next_call();
+        assert_eq!(req["params"]["call"], "idemp-1");
+        assert!(
+            req["params"].get("args").is_none(),
+            "top-level call stays a surface key: {req}"
+        );
+
+        // Top-level `args` is parsed as the surface key, preserving exact wrapped behavior.
+        call(
+            "setting.set",
+            r#"{"args":{"key":"k","place":"Vault","value":{"Int":1}},"place":{"World":"03"},"call":"idemp-2"}"#,
+        );
+        let req = next_call();
+        assert_eq!(req["params"]["call"], "idemp-2");
+        assert_eq!(req["params"]["place"], json!({"World": "03"}));
+        assert_eq!(
+            req["params"]["args"],
+            json!({"key": "k", "place": "Vault", "value": {"Int": 1}})
+        );
+
+        let _ = std::fs::remove_file(&at);
     }
 }
