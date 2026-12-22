@@ -1,0 +1,232 @@
+use super::*;
+
+/// Admission is all or nothing. Only the exact world can use the Vault setting;
+/// durations must also fit the recording clock's milliseconds.
+fn limits(call: &Call<'_>) -> Option<[u64; 3]> {
+    let place = call.cx.place;
+    let Value::Map(worlds) = call.cx.settings.get(&keys::WAKE_CLOCK)? else {
+        return None;
+    };
+    if place != Place::whole_world(place.world) || worlds.len() != 1 {
+        return None;
+    }
+    let Value::Map(fields) = worlds.get(&place.world.to_hex())? else {
+        return None;
+    };
+    let positive = |key: &str| match fields.get(key)? {
+        Value::Int(n) if *n > 0 => u64::try_from(*n).ok(),
+        _ => None,
+    };
+    let gap = positive("gap_s")?;
+    let deadline = positive("deadline_s")?;
+    gap.checked_mul(1_000)?;
+    deadline.checked_mul(1_000)?;
+    (fields.len() == 3).then_some([gap, positive("per_hour")?, deadline])
+}
+
+fn due_token(wake: Option<Id>, turn: Option<Id>) -> Option<String> {
+    const DUE: Purpose = Purpose::new("talk.wake.due");
+    wake.or(turn)?;
+    let wake = wake.map(|id| id.to_stored());
+    let turn = turn.map(|id| id.to_stored());
+    let note = wake.as_ref().map_or(&[][..], |bytes| bytes.as_slice());
+    let answer = turn.as_ref().map_or(&[][..], |bytes| bytes.as_slice());
+    Some(Id::of(DUE, &[note, answer]).to_hex())
+}
+
+pub(in crate::body) enum Control {
+    Manual,
+    Paused(Option<WakeClock>),
+    Resumed { clock: WakeClock, resume_note: Id },
+}
+
+pub(super) fn control(call: &Call<'_>, rows: &mut u64) -> Control {
+    let limits = limits(call);
+    let notes = tagged(call, "wake-pause", false, rows);
+    let Some(note) = notes.first() else {
+        return if limits.is_some() {
+            Control::Paused(None)
+        } else {
+            Control::Manual
+        };
+    };
+    // A lookalike blocks an earlier resume but never supplies a clock revision.
+    if note.place != call.cx.place || !call.core.wake_pause_current(note.id) {
+        return Control::Paused(None);
+    }
+    if note.title == "paused" {
+        // Gate proved a direct Owner pause or a committed relay stop. Both
+        // change the revision without authorizing a start or a deadline.
+        return Control::Paused(Some(WakeClock {
+            gap_s: 0,
+            per_hour: 0,
+            deadline_s: 0,
+            stop_revision: note.id.to_hex(),
+            due_token: None,
+        }));
+    }
+    if note.title != "resumed"
+        || !call
+            .core
+            .owners()
+            .is_ok_and(|owners| owners.contains(&note.writer))
+    {
+        return Control::Paused(None);
+    }
+    let Some([gap_s, per_hour, deadline_s]) = limits else {
+        return Control::Manual;
+    };
+    Control::Resumed {
+        clock: WakeClock {
+            gap_s,
+            per_hour,
+            deadline_s,
+            stop_revision: note.id.to_hex(),
+            due_token: None,
+        },
+        resume_note: note.id,
+    }
+}
+
+fn wake_line(paused: bool, due: Option<&str>, later: Option<(Option<u64>, String)>) -> String {
+    match (paused, due, later) {
+        (true, _, _) => "paused".into(),
+        (_, Some(reason), _) => format!("due now: {reason}"),
+        (_, _, Some((Some(at), reason))) => format!("not before {at}: {reason}"),
+        (_, _, Some((None, reason))) => format!("on a turn in the room: {reason}"),
+        _ => "nothing due".into(),
+    }
+}
+
+/// Before either kind of mark exists, the move-in notes name ids already taken.
+/// The cursor will cover the turns; carry a named timer forward even on a winning take.
+fn first_mark(
+    call: &Call<'_>,
+    newest_wake: Option<Id>,
+    rows: &mut u64,
+    taken: &mut BTreeSet<String>,
+) -> WakeMark {
+    for note in tagged(call, "wake-taken", true, rows) {
+        taken.extend(text_of(call, note.id).split_whitespace().map(str::to_owned));
+    }
+    WakeMark {
+        read_on: None,
+        wake: newest_wake.filter(|id| taken.contains(&id.to_hex())),
+        took: Vec::new(),
+        by: call.cx.actor.id,
+        at: call.cx.at,
+        takes: 0,
+    }
+}
+
+pub(in crate::body) fn evaluate_wake(
+    call: &Call<'_>,
+    args: &WakeArgs,
+) -> Result<WakeEval, Refusal> {
+    let mut rows = 0;
+    let mut control = control(call, &mut rows);
+    let newest_wake = tagged(call, "wake", false, &mut rows).into_iter().next();
+    let (target, previous) = LeadMark::load(call, args)?;
+    let page = call.body.page_rows(
+        call.cx,
+        Some(args.page.unwrap_or(64).max(1)),
+        &keys::READ_ROOM_PAGE_MAX,
+    )?;
+    let mut noted_taken = BTreeSet::new();
+    let mark = previous.unwrap_or_else(|| {
+        first_mark(
+            call,
+            newest_wake.as_ref().map(|w| w.id),
+            &mut rows,
+            &mut noted_taken,
+        )
+    });
+    let taken = |id: Id| {
+        mark.wake == Some(id) || (!noted_taken.is_empty() && noted_taken.contains(&id.to_hex()))
+    };
+    let wake_batch::RoomBatch {
+        read_on,
+        seen,
+        mut due,
+        took,
+        newest,
+    } = wake_batch::since(call, args.room, args.lead, mark.read_on, page, taken)?;
+    rows += seen as u64;
+
+    let mut later = None;
+    let mut wake_due = None;
+    let mut wake_entry = None;
+    if let Some(w) = newest_wake.filter(|w| !taken(w.id)) {
+        let at = at_of(&w.title);
+        let reason = one_line(&text_of(call, w.id), 160);
+        match at {
+            Some(at) if at <= call.cx.at.0 / 1_000 => {
+                wake_due = Some(w.id);
+                wake_entry = wake_entry_from_tags(&w.tags);
+                due.get_or_insert_with(|| format!("the wake the lead set: {reason}"));
+            }
+            _ => later = Some((at, reason)),
+        }
+    }
+    let paused = matches!(control, Control::Paused(_));
+    // A watch rule's hits due for this lead, each checked again now; none while paused.
+    let watched = super::watch::due(call, args, paused);
+    let due = due.or_else(|| watched.reason());
+    let clock = match &mut control {
+        Control::Resumed { clock, .. } => {
+            clock.due_token = due_token(wake_due, newest);
+            Some(clock.clone())
+        }
+        Control::Paused(clock) => clock.clone(),
+        Control::Manual => None,
+    };
+    let answer = WakeLine {
+        line: wake_line(paused, due.as_deref(), later),
+        taken: false,
+        rows: rows + watched.rows,
+        takes: mark.takes,
+        clock,
+        watch_ids: watched.ids(),
+        entry: (!paused).then_some(wake_entry).flatten(),
+    };
+    Ok(WakeEval {
+        control,
+        target,
+        mark,
+        read_on,
+        seen,
+        page,
+        due,
+        took,
+        wake_due,
+        watched,
+        answer,
+    })
+}
+
+/// `talk.wake.read` and `talk.wake.take`: shared controls and notes, consumed per lead.
+pub(crate) fn wake(call: &Call<'_>, args: WakeArgs, take: bool) -> Result<Answer, Refusal> {
+    let mut eval = evaluate_wake(call, &args)?;
+    if matches!(eval.control, Control::Paused(_)) {
+        return Ok(done(&eval.answer, Batch::new()));
+    }
+    let event = eval.apply_tool_event(call, &args);
+    if !take || args.expect_entry != eval.answer.entry {
+        return Ok(done(&eval.answer, Batch::new()));
+    }
+    if let Some(reason) = eval.due.take() {
+        let (answer, batch) = eval.finish_take(call, &args, reason, event)?;
+        Ok(done(&answer, batch))
+    } else if eval.read_on != eval.mark.read_on
+        && (eval.target.expected == Expected::Absent || eval.seen > eval.page)
+    {
+        // Bound empty polls without counting a take or replacing the last take's record.
+        eval.mark.read_on = eval.read_on;
+        let batch = eval
+            .watched
+            .spend(eval.target.put(call.cx.place, &eval.mark)?);
+        Ok(done(&eval.answer, batch))
+    } else {
+        Ok(done(&eval.answer, Batch::new()))
+    }
+}
