@@ -11,7 +11,10 @@
 
 use crate::change::{Actor, ChangeOf, Kin, RowRelation, SlotRef, change_of, record_change, relation};
 use crate::compare::{Direction, meet_many, value_fits};
-use core_decls::setting::{ChangeSigner, KeyDecl, SetBy, SuppliedRule, Sync};
+use core_decls::setting::{
+    ChangeSigner, KEY_MODEL_ROLES, KeyDecl, SeatSlotChange, SeatSlotPrevious, SetBy,
+    SlotRevision, SuppliedRule, Sync, ValueType,
+};
 use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{
@@ -357,6 +360,143 @@ impl SettingPart {
         let decl = keys.get(&slot.key)?;
         let rule = keys.supplied(&slot.key);
         Some(self.slots.get(slot).map_or((empty.clone(), SlotStanding::Empty), |s| s.read(decl, rule, empty, &slot.place)))
+    }
+
+    /// Reads one slot's own value (none when absent and inherited), its standing, and its current
+    /// signed heads. Refuses an unknown key or a place the key does not admit.
+    pub fn slot_revision(&self, slot: &SlotId, keys: &KeyTable) -> Result<SlotRevision, Refusal> {
+        let decl = keys.require(&slot.key)?;
+        if !decl.admits(slot.place.kind()) {
+            return Err(Refusal::new(
+                words::PLACE_NOT_ADMITTED,
+                format!("the setting key {} admits no value at {:?}", slot.key, slot.place.kind()),
+            ));
+        }
+        let (read, standing) =
+            self.read(slot, keys, &SlotRead::NoRow).expect("required key exists");
+        let (value, standing) = match read {
+            SlotRead::NoRow => (None, standing),
+            SlotRead::Value(v) => (Some(v), standing),
+            SlotRead::Unreadable => (None, SlotStanding::Unreadable),
+        };
+        Ok(SlotRevision {
+            key: slot.key.clone(),
+            place: slot.place,
+            value,
+            standing,
+            heads: self.heads(slot),
+        })
+    }
+
+    /// Plans a single-role replacement or restoration on `model.roles` at `slot` against the
+    /// caller's `observed` slot heads, merging only `role` into the slot's map and capturing the
+    /// exact previous state of `role` (including slot absence when inherited).
+    ///
+    /// Returns `Ok(None)` when `observed` contains duplicates, does not match the slot's current
+    /// heads, or the slot is not settled (`Pending`, `Held`, `Conflict`).
+    pub fn plan_seat_slot(
+        &self,
+        slot: &SlotId,
+        keys: &KeyTable,
+        observed: &[Id],
+        role: &str,
+        change: &SeatSlotChange,
+    ) -> Result<Option<(SeatSlotPrevious, Option<Value>, SlotWrite)>, Refusal> {
+        if slot.key != KEY_MODEL_ROLES {
+            return Err(Refusal::new(
+                words::UNKNOWN_KEY,
+                format!("seat slot changes apply only to {}, not {}", KEY_MODEL_ROLES, slot.key),
+            ));
+        }
+        if !valid_seat_token(role) {
+            return Err(Refusal::new(
+                words::WRONG_TYPE,
+                "a model.roles role must be non-empty text without outer space or control chars",
+            ));
+        }
+        validate_seat_change(change)?;
+        let decl = keys.require(&slot.key)?;
+        if !decl.admits(slot.place.kind()) {
+            return Err(Refusal::new(
+                words::PLACE_NOT_ADMITTED,
+                format!("the setting key {} admits no value at {:?}", slot.key, slot.place.kind()),
+            ));
+        }
+        if decl.value_type != ValueType::Map {
+            return Err(Refusal::new(
+                words::WRONG_TYPE,
+                format!("the setting key {} is not a map", slot.key),
+            ));
+        }
+        let mut seen = observed.to_vec();
+        seen.sort();
+        if seen.windows(2).any(|w| w[0] == w[1]) || seen != self.heads(slot) {
+            return Ok(None);
+        }
+        let (read, standing) =
+            self.read(slot, keys, &SlotRead::NoRow).expect("required key exists");
+        if standing == SlotStanding::Unreadable || read == SlotRead::Unreadable {
+            return Err(Refusal::new(
+                words::ACT_UNREADABLE,
+                "the seat slot value is unreadable",
+            ));
+        }
+        if !matches!(standing, SlotStanding::Empty | SlotStanding::Settled) {
+            return Ok(None);
+        }
+        let existing = match read {
+            SlotRead::NoRow => None,
+            SlotRead::Value(Value::Map(map)) => Some(map),
+            SlotRead::Value(_) | SlotRead::Unreadable => {
+                return Err(Refusal::new(
+                    words::WRONG_TYPE,
+                    "the model.roles slot does not hold a map",
+                ));
+            }
+        };
+        let previous = match &existing {
+            None => SeatSlotPrevious::SlotAbsent,
+            Some(map) => match map.get(role) {
+                None => SeatSlotPrevious::RoleAbsent,
+                Some(Value::List(items)) => SeatSlotPrevious::Offers(items.clone()),
+                Some(_) => {
+                    return Err(Refusal::new(
+                        words::WRONG_TYPE,
+                        format!("existing model.roles entry for {role} is not an offer list"),
+                    ));
+                }
+            },
+        };
+        let next_value = match change {
+            SeatSlotChange::Replace(offers) => {
+                let mut map = existing.unwrap_or_default();
+                let list = offers.iter().cloned().map(Value::Text).collect();
+                map.insert(role.to_string(), Value::List(list));
+                Some(Value::Map(map))
+            }
+            SeatSlotChange::Restore(SeatSlotPrevious::SlotAbsent) => match existing {
+                None => None,
+                Some(mut map) => {
+                    map.remove(role);
+                    if map.is_empty() { None } else { Some(Value::Map(map)) }
+                }
+            },
+            SeatSlotChange::Restore(SeatSlotPrevious::RoleAbsent) => {
+                let mut map = existing.unwrap_or_default();
+                map.remove(role);
+                Some(Value::Map(map))
+            }
+            SeatSlotChange::Restore(SeatSlotPrevious::Offers(items)) => {
+                let mut map = existing.unwrap_or_default();
+                map.insert(role.to_string(), Value::List(items.clone()));
+                Some(Value::Map(map))
+            }
+        };
+        let write = match &next_value {
+            Some(value) => SlotWrite::set(slot.key.clone(), slot.place, value, seen),
+            None => SlotWrite::clear(slot.key.clone(), slot.place, seen),
+        };
+        Ok(Some((previous, next_value, write)))
     }
 
     /// Whether an act that saw every head of the slot and wrote `after` (`None`: a clear) would count by the check its
@@ -1111,4 +1251,259 @@ fn projection_over(view: &dyn View, part: &SettingPart, keys: &KeyTable, default
         }
     }
     batch
+}
+
+
+fn valid_seat_token(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 256
+        && token.trim() == token
+        && !token.chars().any(char::is_control)
+}
+
+fn validate_seat_change(change: &SeatSlotChange) -> Result<(), Refusal> {
+    match change {
+        SeatSlotChange::Replace(offers) => {
+            if offers.iter().all(|o| valid_seat_token(o)) {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    words::WRONG_TYPE,
+                    "every model.roles offer must be non-empty text without outer space or controls",
+                ))
+            }
+        }
+        SeatSlotChange::Restore(SeatSlotPrevious::SlotAbsent | SeatSlotPrevious::RoleAbsent) => {
+            Ok(())
+        }
+        SeatSlotChange::Restore(SeatSlotPrevious::Offers(entries)) => {
+            let ok = entries.iter().all(|entry| match entry {
+                Value::Text(s) => valid_seat_token(s),
+                Value::Name(_) => true,
+                Value::Map(m) => {
+                    m.get("model").and_then(Value::as_text).is_some_and(valid_seat_token)
+                }
+                _ => false,
+            });
+            if ok {
+                Ok(())
+            } else {
+                Err(Refusal::new(
+                    words::WRONG_TYPE,
+                    "a restored offer list may hold only offer names or model entries",
+                ))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod seat_slot_tests {
+    use super::*;
+    use crate::mark::{SettingFold, SettingHanded};
+    use core_base::fingerprint::Purpose;
+    use core_decls::setting::{CompareRule, PlaceKind};
+    use core_rows::act::{ActParts, FoldRule};
+    use proptest::prelude::*;
+
+    fn model_roles_keys() -> KeyTable {
+        let decl = KeyDecl::new(
+            KEY_MODEL_ROLES,
+            Value::Map(BTreeMap::new()),
+            Value::Map(BTreeMap::new()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person, PlaceKind::Machine]);
+        KeyTable::build([(Name::new("model"), decl)]).expect("valid table")
+    }
+
+    fn test_id(tag: &str) -> Id {
+        Id::of(Purpose::new("test.seat_slot"), &[tag.as_bytes()])
+    }
+
+    fn fold_write(part: &mut SettingPart, keys: &KeyTable, act_id: Id, write: SlotWrite) {
+        let proofs = ActProofs {
+            decider: Some(Actor::Person(test_id("carrier"))),
+            power_live: true,
+            doubt: Doubt::None,
+            kin: Kin::default(),
+        };
+        let payload = SettingActPayload { writes: vec![write] }.encode();
+        let parts = ActParts {
+            id: act_id,
+            vault: None,
+            kind: ACT_SET,
+            signer: test_id("carrier-key"),
+            seq: 1,
+            parents: Vec::new(),
+            at: core_rows::scope::Moment(1),
+            payload,
+        };
+        let ancestors = BTreeSet::new();
+        let rows = BTreeMap::new();
+        let handed = SettingHanded {
+            keys,
+            proofs: &proofs,
+            signer_is_owner: false,
+            owner_grants: &[],
+            ancestors: &ancestors,
+            rows: &rows,
+            rootings_batch: false,
+        };
+        SettingFold.fold_act(part, &parts, &handed).expect("fold seat write");
+    }
+
+    fn token_strategy() -> impl Strategy<Value = String> {
+        "[a-z][a-z0-9._-]{0,12}"
+    }
+
+    fn offers_strategy() -> impl Strategy<Value = Vec<String>> {
+        prop::collection::vec(token_strategy(), 0..4)
+    }
+
+    fn initial_map_strategy() -> impl Strategy<Value = Option<BTreeMap<String, Value>>> {
+        prop::option::of(prop::collection::btree_map(
+            token_strategy(),
+            offers_strategy()
+                .prop_map(|xs| Value::List(xs.into_iter().map(Value::Text).collect())),
+            0..4,
+        ))
+    }
+
+    proptest! {
+        #[test]
+        fn replace_and_undo_restore_exact_slot_and_preserve_other_roles(
+            initial in initial_map_strategy(),
+            role in token_strategy(),
+            replacement in offers_strategy(),
+        ) {
+            let keys = model_roles_keys();
+            let slot = SlotId {
+                key: KEY_MODEL_ROLES,
+                place: SettingPlace::Project(test_id("proj")),
+            };
+            let mut part = SettingPart::new();
+
+            if let Some(ref map) = initial {
+                let init_write = SlotWrite::set(
+                    KEY_MODEL_ROLES,
+                    slot.place,
+                    &Value::Map(map.clone()),
+                    Vec::new(),
+                );
+                fold_write(&mut part, &keys, test_id("init"), init_write);
+            }
+
+            let rev0 = part.slot_revision(&slot, &keys).unwrap();
+            prop_assert_eq!(rev0.value.clone(), initial.clone().map(Value::Map));
+
+            let change1 = SeatSlotChange::Replace(replacement.clone());
+            let (previous, next_val, write1) = part
+                .plan_seat_slot(&slot, &keys, &rev0.heads, &role, &change1)
+                .unwrap()
+                .expect("matching heads plan succeeds");
+            prop_assert_eq!(&write1.seen, &rev0.heads);
+
+            let expected_other: BTreeMap<String, Value> = initial
+                .clone()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(k, _)| k != &role)
+                .collect();
+            let after_replace_map = match next_val.as_ref() {
+                Some(Value::Map(m)) => m,
+                other => panic!("expected map after replace, got {other:?}"),
+            };
+            for (k, v) in &expected_other {
+                prop_assert_eq!(after_replace_map.get(k), Some(v));
+            }
+            prop_assert_eq!(
+                after_replace_map.get(&role),
+                Some(&Value::List(replacement.iter().cloned().map(Value::Text).collect()))
+            );
+
+            fold_write(&mut part, &keys, test_id("replace"), write1);
+            let rev1 = part.slot_revision(&slot, &keys).unwrap();
+            prop_assert_eq!(&rev1.heads, &vec![test_id("replace")]);
+
+            // Stale heads are always refused.
+            let restore = SeatSlotChange::Restore(previous.clone());
+            let stale = part
+                .plan_seat_slot(&slot, &keys, &rev0.heads, &role, &restore)
+                .unwrap();
+            prop_assert!(stale.is_none());
+
+            // Duplicate heads are always refused.
+            let dup = part
+                .plan_seat_slot(
+                    &slot,
+                    &keys,
+                    &[test_id("replace"), test_id("replace")],
+                    &role,
+                    &restore,
+                )
+                .unwrap();
+            prop_assert!(dup.is_none());
+
+            // Undo against rev1 restores the exact previous slot (including None when absent).
+            let (_, _, write2) = part
+                .plan_seat_slot(&slot, &keys, &rev1.heads, &role, &restore)
+                .unwrap()
+                .expect("undo plan succeeds");
+            prop_assert_eq!(&write2.seen, &rev1.heads);
+            if initial.is_none() {
+                prop_assert_eq!(&write2.value, &Written::Clear);
+            }
+            fold_write(&mut part, &keys, test_id("undo"), write2);
+
+            let rev2 = part.slot_revision(&slot, &keys).unwrap();
+            prop_assert_eq!(rev2.standing, SlotStanding::Settled);
+            prop_assert_eq!(rev2.value, initial.map(Value::Map));
+            prop_assert_eq!(rev2.heads, vec![test_id("undo")]);
+        }
+    }
+
+    #[test]
+    fn undo_of_initially_absent_slot_preserves_other_role_added_later() {
+        let keys = model_roles_keys();
+        let slot = SlotId {
+            key: KEY_MODEL_ROLES,
+            place: SettingPlace::Project(test_id("proj2")),
+        };
+        let mut part = SettingPart::new();
+
+        let rev0 = part.slot_revision(&slot, &keys).unwrap();
+        let c1 = SeatSlotChange::Replace(vec!["m1".into()]);
+        let (prev, _, w1) = part
+            .plan_seat_slot(&slot, &keys, &rev0.heads, "chat", &c1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(prev, SeatSlotPrevious::SlotAbsent);
+        fold_write(&mut part, &keys, test_id("a1"), w1);
+
+        let rev1 = part.slot_revision(&slot, &keys).unwrap();
+        let c2 = SeatSlotChange::Replace(vec!["c1".into()]);
+        let (_, _, w2) = part
+            .plan_seat_slot(&slot, &keys, &rev1.heads, "code", &c2)
+            .unwrap()
+            .unwrap();
+        fold_write(&mut part, &keys, test_id("a2"), w2);
+
+        let rev2 = part.slot_revision(&slot, &keys).unwrap();
+        let c3 = SeatSlotChange::Restore(SeatSlotPrevious::SlotAbsent);
+        let (_, next_val, w3) = part
+            .plan_seat_slot(&slot, &keys, &rev2.heads, "chat", &c3)
+            .unwrap()
+            .unwrap();
+        let expected = Some(Value::Map(BTreeMap::from([(
+            "code".to_string(),
+            Value::List(vec![Value::Text("c1".into())]),
+        )])));
+        assert_eq!(next_val, expected);
+        fold_write(&mut part, &keys, test_id("a3"), w3);
+
+        let rev3 = part.slot_revision(&slot, &keys).unwrap();
+        assert_eq!(rev3.value, next_val);
+        assert_eq!(rev3.heads, vec![test_id("a3")]);
+    }
 }

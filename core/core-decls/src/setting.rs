@@ -614,6 +614,84 @@ pub struct SlotValue {
     pub value: Value,
 }
 
+/// One slot of a Setting: a key at a place. Input of `setting.clear` and `setting.read_slot`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub key: Name,
+    pub place: SettingPlace,
+}
+
+/// The output of `setting.read_slot`: one slot's own value (none when absent and inherited),
+/// standing, and signed heads at this moment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotRevision {
+    pub key: Name,
+    pub place: SettingPlace,
+    /// The slot's own value at `place`; `None` when no row stands at `place` (it inherits from a
+    /// wider place or the accepted default).
+    pub value: Option<Value>,
+    pub standing: SlotStanding,
+    /// The signed heads of this slot (sorted, each once). Empty when no signed act has written this
+    /// slot yet, or for a `sync: install` key.
+    pub heads: Vec<Id>,
+}
+
+/// The Setting key that binds model roles to ordered offer lists (`pack-model-routing`).
+pub const KEY_MODEL_ROLES: Name = Name::new("model.roles");
+
+/// The core verb that reads one slot's own value, standing, and signed heads.
+pub const VERB_READ_SLOT: Name = Name::new("setting.read_slot");
+
+/// The ONE seat operation exposed to a body: replace or restore one role's offer list in
+/// `model.roles` at a place against its observed slot heads.
+pub const VERB_SEAT_SLOT: Name = Name::new("setting.seat_slot");
+
+/// The exact previous state of one role's entry in `model.roles` at a place, so an undo restores
+/// it losslessly — including absence when the slot was inherited.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatSlotPrevious {
+    /// The slot had no row of its own at `place` (inherited from a wider place or default).
+    /// Restoring removes this role and clears the slot (`Written::Clear`) when no other
+    /// roles remain.
+    SlotAbsent,
+    /// The slot held an explicit `Value::Map` row at `place`, without an entry for this role.
+    /// Restoring removes this role from the map and keeps the explicit slot row.
+    RoleAbsent,
+    /// The slot held this exact offer list for this role (`Value::List` of offer entries).
+    Offers(Vec<Value>),
+}
+
+/// What `setting.seat_slot` does to one role's entry in `model.roles` at a place.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SeatSlotChange {
+    /// Replace `role`'s offer list with these offer names (`Value::List` of `Value::Text`).
+    Replace(Vec<String>),
+    /// Restore `role` to its exact previous slot state.
+    Restore(SeatSlotPrevious),
+}
+
+/// Input of `setting.seat_slot`: binds place, `model.roles` (implicit and fixed), role, observed
+/// slot heads, and replacement or restoration to the signer's act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatSlotWrite {
+    pub place: SettingPlace,
+    pub role: String,
+    /// Observed signed heads of `(model.roles, place)` this change replaces.
+    pub seen: Vec<Id>,
+    pub change: SeatSlotChange,
+}
+
+/// Output of `setting.seat_slot`: the slot changed, the exact previous state of `role` for undo,
+/// the new slot heads after this change, and whether it landed as a signed act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatSlotDone {
+    pub place: SettingPlace,
+    pub role: String,
+    pub previous: SeatSlotPrevious,
+    pub heads: Vec<Id>,
+    pub signed: bool,
+}
+
 /// The output of `setting.read`, whose input is the key alone (a `Name`), and each entry of `setting.list`: the value
 /// in force, with what decided it, the standing of the deciding row and the key's mark (risky or normal).
 /// It can NOT be read at a place the caller picks: the read walks from the place of the act, for the person the act
@@ -762,5 +840,35 @@ mod tests {
             assert_eq!(decode::<Value>(&encode(&at_the_limit).unwrap()).unwrap(), at_the_limit);
             assert_eq!(decode::<KeyDecl>(&encode(&key(at_the_limit.clone())).unwrap()).unwrap().default, at_the_limit);
         }
+    }
+
+    #[test]
+    fn seat_slot_forms_round_trip() {
+        let head = Id::of(core_base::fingerprint::Purpose::new("test.seat_head"), &[b"h1"]);
+        let slot = Slot { key: KEY_MODEL_ROLES, place: SettingPlace::Vault };
+        assert_eq!(decode::<Slot>(&encode(&slot).unwrap()).unwrap(), slot);
+        let rev = SlotRevision {
+            key: KEY_MODEL_ROLES,
+            place: SettingPlace::Vault,
+            value: None,
+            standing: SlotStanding::Empty,
+            heads: vec![head],
+        };
+        assert_eq!(decode::<SlotRevision>(&encode(&rev).unwrap()).unwrap(), rev);
+        let write = SeatSlotWrite {
+            place: SettingPlace::Project(head),
+            role: "chat".into(),
+            seen: vec![head],
+            change: SeatSlotChange::Restore(SeatSlotPrevious::SlotAbsent),
+        };
+        assert_eq!(decode::<SeatSlotWrite>(&encode(&write).unwrap()).unwrap(), write);
+        let done = SeatSlotDone {
+            place: SettingPlace::Project(head),
+            role: "chat".into(),
+            previous: SeatSlotPrevious::Offers(vec![Value::Text("offer-a".into())]),
+            heads: vec![head],
+            signed: true,
+        };
+        assert_eq!(decode::<SeatSlotDone>(&encode(&done).unwrap()).unwrap(), done);
     }
 }

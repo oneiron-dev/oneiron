@@ -34,6 +34,7 @@ use std::collections::BTreeSet;
 
 mod handover;
 pub(super) mod opening;
+mod seat;
 mod settle_handover;
 
 /// What the Gate must hand the verb's step.
@@ -60,6 +61,8 @@ pub(crate) enum Hands {
     HeldActs,
     /// The direct caller's proved credential, not a signing key of the Gate's.
     CallerProof,
+    /// The carrier person's own signing key, specific to `setting.seat_slot`.
+    CarrierKey,
 }
 
 /// The Gate's step for one route.
@@ -89,6 +92,7 @@ pub(crate) enum Step {
     Answer,
     OpenAsks,
     OwnHeldActs,
+    SeatSlot,
 }
 
 /// One verb's route.
@@ -384,7 +388,7 @@ pub(crate) fn route_of(verb: &Name, rooted: bool) -> Option<&'static HandRoute> 
     // Alongside the resource routes, filing and hand-over settlement need direct caller proof.
     ROUTES
         .iter()
-        .chain([&handover::ROUTE, &settle_handover::ROUTE])
+        .chain([&handover::ROUTE, &settle_handover::ROUTE, &seat::ROUTE])
         .find(|r| &r.verb == verb && (rooted || !r.rooted_only))
 }
 
@@ -1396,6 +1400,7 @@ pub(super) fn run(
                 super::sign::sign_drafts_with(gate, read, &judged.actor, key, &tapped.acts, times)?;
             Ok(out)
         }
+        Step::SeatSlot => seat::run(gate, read, judged, f, &cx, &view, &facts, times),
     })()?;
     let floor =
         core_rows::readers::Readers::meet_fields(out.floor.as_ref(), view.served_floor().as_ref());

@@ -1,0 +1,1476 @@
+//! Proves signed seat slot replacement and undo through a pack call in a rooted vault:
+//! - A non-Owner carrier with ordinary scoped power uses a pack call to replace one role's offer
+//!   list in `model.roles` at the observed slot heads.
+//! - The signed `setting.set` act names those observed slot heads, is signed by the carrier's own
+//!   key (never the Owner's), and folds under that carrier's own authority.
+//! - Reading the new revision, undoing against it, and reopening the persisted vault restores the
+//!   exact previous slot — including absence when inherited from a wider place, explicit `{}` vs
+//!   absent distinction, and preserving other roles merged in the same slot.
+//! - Signing stays strictly specific to `setting.seat_slot`: nested `setting.set` / `setting.clear`
+//!   still fail with `gate.no_key_here`, stale/duplicate heads fail with `gate.stale`, and place
+//!   and authority boundaries hold.
+
+use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
+use core_checkin::{ProofKind as CheckinProofKind, Reply, classes};
+use core_decls::grant::{Give, GrantKind, Holder, Reach, powers};
+use core_decls::setting::{
+    CompareRule, KEY_MODEL_ROLES, KeyDecl, PlaceKind, SeatSlotChange, SeatSlotDone,
+    SeatSlotPrevious, SeatSlotWrite, SetBy, SettingPlace, Slot, SlotRevision, SlotStanding,
+    SlotValue, Source, VERB_READ_SLOT, VERB_SEAT_SLOT, Value, ValueInForce,
+};
+use core_gate::call::read_held;
+use core_gate::core_body::part_a::project as project_verbs;
+use core_gate::core_body::part_a::setting::{self as setting_verbs, MarkMove};
+use core_gate::core_body::part_b::{
+    checkin as checkin_verbs, grant as grant_verbs, people as people_verbs,
+};
+use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
+use core_gate::tick::TickBudget;
+use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, Times};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+    GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, Undo, VerbDecl, Version,
+};
+use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
+use core_people::{PersonId, PersonKind, Presented};
+use core_project::moves::NewCard;
+use core_project::{CardId, ProjectId, SignedRevision, Slice};
+use core_rows::scope::{Moment, Place};
+use core_rows::store::View;
+use core_secret::{KeyHandle, Keystore, PublicKey};
+use core_setting::{ACT_SET, SettingActPayload, SlotId, SlotWrite};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tempfile::TempDir;
+
+const PACK_MODEL: Name = Name::new("model");
+const PACK_TRAIN: Name = Name::new("train");
+
+const VERB_MODEL_PING: Name = Name::new("model.ping");
+const VERB_TRAIN_READ: Name = Name::new("train.seat_read");
+const VERB_TRAIN_REPLACE: Name = Name::new("train.seat_replace");
+const VERB_TRAIN_UNDO: Name = Name::new("train.seat_undo");
+const VERB_TRAIN_RAW_SET: Name = Name::new("train.raw_set");
+const VERB_TRAIN_RAW_CLEAR: Name = Name::new("train.raw_clear");
+
+const EFFECT_SEAT: Name = Name::new("train.seat_effect");
+const WORD_BAD_INPUT: Name = Name::new("train.bad_input");
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TrainReadArgs {
+    place: SettingPlace,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TrainReplaceArgs {
+    place: SettingPlace,
+    role: String,
+    offers: Vec<String>,
+    /// When `None`, the pack body reads the live revision first via `setting.read_slot`.
+    /// When `Some`, the pack body passes these exact observed heads (for stale/duplicate testing).
+    observed_heads: Option<Vec<Id>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TrainUndoArgs {
+    place: SettingPlace,
+    role: String,
+    seen: Vec<Id>,
+    previous: SeatSlotPrevious,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TrainRawSetArgs {
+    place: SettingPlace,
+    value: Value,
+}
+
+fn at(ms: u64) -> Times {
+    Times {
+        recording: Moment(ms),
+        authority: Moment(ms),
+    }
+}
+
+fn frame(args: &impl Serialize) -> Vec<u8> {
+    ActInput {
+        args: postcard::to_allocvec(args).expect("args encode"),
+        ..ActInput::default()
+    }
+    .encode()
+}
+
+fn model_decl() -> Declaration {
+    let mut d = Declaration::new(PACK_MODEL, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.verbs.push(VerbDecl::read(
+        VERB_MODEL_PING,
+        Name::new("model.ping_in"),
+        Name::new("model.ping_out"),
+    ));
+    // Exact `model.roles` declaration shape from `pack-model-routing`.
+    let empty = Value::Map(BTreeMap::new());
+    d.keys.push(
+        KeyDecl::new(
+            KEY_MODEL_ROLES,
+            empty.clone(),
+            empty,
+            CompareRule::NotComparable,
+        )
+        .at(&[
+            PlaceKind::Vault,
+            PlaceKind::Project,
+            PlaceKind::Person,
+            PlaceKind::Machine,
+        ]),
+    );
+    d
+}
+
+fn train_decl() -> Declaration {
+    let mut d = Declaration::new(PACK_TRAIN, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    d.effects.push(EffectDecl {
+        name: EFFECT_SEAT,
+        guarded: false,
+    });
+    d.words.error_words = vec![WORD_BAD_INPUT];
+    d.verbs.push(VerbDecl::read(
+        VERB_TRAIN_READ,
+        Name::new("train.seat_read_in"),
+        Name::new("train.seat_read_out"),
+    ));
+    d.verbs.push(VerbDecl::write(
+        VERB_TRAIN_REPLACE,
+        Name::new("train.seat_replace_in"),
+        Name::new("train.seat_replace_out"),
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: VERB_TRAIN_UNDO,
+        },
+        &[EFFECT_SEAT],
+    ));
+    d.verbs.push(VerbDecl::write(
+        VERB_TRAIN_UNDO,
+        Name::new("train.seat_undo_in"),
+        Name::new("train.seat_undo_out"),
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: VERB_TRAIN_REPLACE,
+        },
+        &[EFFECT_SEAT],
+    ));
+    d.verbs.push(VerbDecl::write(
+        VERB_TRAIN_RAW_SET,
+        Name::new("train.raw_set_in"),
+        Name::new("train.raw_set_out"),
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: VERB_TRAIN_RAW_CLEAR,
+        },
+        &[EFFECT_SEAT],
+    ));
+    d.verbs.push(VerbDecl::write(
+        VERB_TRAIN_RAW_CLEAR,
+        Name::new("train.raw_clear_in"),
+        Name::new("train.raw_clear_out"),
+        classes::REVERSIBLE_WORK,
+        Undo::ByVerb {
+            verb: VERB_TRAIN_RAW_SET,
+        },
+        &[EFFECT_SEAT],
+    ));
+    d.grant_asked = GrantAsked {
+        powers: [setting_verbs::SET, powers::READ].into_iter().collect(),
+    };
+    d
+}
+
+struct ModelBody {
+    pin: Pin,
+}
+
+impl CompiledBody for ModelBody {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(
+        &self,
+        _name: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        Ok(Answer::default())
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+struct TrainBody {
+    pin: Pin,
+}
+
+impl CompiledBody for TrainBody {
+    fn pin(&self) -> Pin {
+        self.pin.clone()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let inp: ActInput = postcard::from_bytes(input)
+            .map_err(|_| Refusal::new(WORD_BAD_INPUT, "train input frame unreadable"))?;
+        let decode_err = || Refusal::new(WORD_BAD_INPUT, "train args unreadable");
+        if *name == VERB_TRAIN_READ {
+            let a: TrainReadArgs = postcard::from_bytes(&inp.args).map_err(|_| decode_err())?;
+            let inner = frame(&Slot {
+                key: KEY_MODEL_ROLES,
+                place: a.place,
+            });
+            return match core.call_verb(&VERB_READ_SLOT, &inner) {
+                InnerCall::Done(bytes) => Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected setting.read_slot answer: {other:?}"),
+            };
+        }
+        if *name == VERB_TRAIN_REPLACE {
+            let a: TrainReplaceArgs = postcard::from_bytes(&inp.args).map_err(|_| decode_err())?;
+            let seen = match a.observed_heads {
+                Some(heads) => heads,
+                None => {
+                    let read_in = frame(&Slot {
+                        key: KEY_MODEL_ROLES,
+                        place: a.place,
+                    });
+                    let bytes = match core.call_verb(&VERB_READ_SLOT, &read_in) {
+                        InnerCall::Done(bytes) => bytes,
+                        InnerCall::Refused(r) => return Err(r),
+                        other => panic!("unexpected setting.read_slot answer: {other:?}"),
+                    };
+                    let rev: SlotRevision =
+                        postcard::from_bytes(&bytes).expect("slot revision decodes");
+                    rev.heads
+                }
+            };
+            let req = SeatSlotWrite {
+                place: a.place,
+                role: a.role,
+                seen,
+                change: SeatSlotChange::Replace(a.offers),
+            };
+            return match core.call_verb(&VERB_SEAT_SLOT, &frame(&req)) {
+                InnerCall::Done(bytes) => Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected setting.seat_slot answer: {other:?}"),
+            };
+        }
+        if *name == VERB_TRAIN_UNDO {
+            let a: TrainUndoArgs = postcard::from_bytes(&inp.args).map_err(|_| decode_err())?;
+            let req = SeatSlotWrite {
+                place: a.place,
+                role: a.role,
+                seen: a.seen,
+                change: SeatSlotChange::Restore(a.previous),
+            };
+            return match core.call_verb(&VERB_SEAT_SLOT, &frame(&req)) {
+                InnerCall::Done(bytes) => Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected setting.seat_slot answer: {other:?}"),
+            };
+        }
+        if *name == VERB_TRAIN_RAW_SET {
+            let a: TrainRawSetArgs = postcard::from_bytes(&inp.args).map_err(|_| decode_err())?;
+            let req = SlotValue {
+                key: KEY_MODEL_ROLES,
+                place: a.place,
+                value: a.value,
+            };
+            return match core.call_verb(&setting_verbs::SET, &frame(&req)) {
+                InnerCall::Done(bytes) => Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected setting.set answer: {other:?}"),
+            };
+        }
+        if *name == VERB_TRAIN_RAW_CLEAR {
+            let a: TrainReadArgs = postcard::from_bytes(&inp.args).map_err(|_| decode_err())?;
+            let req = Slot {
+                key: KEY_MODEL_ROLES,
+                place: a.place,
+            };
+            return match core.call_verb(&setting_verbs::CLEAR, &frame(&req)) {
+                InnerCall::Done(bytes) => Ok(Answer {
+                    output: bytes,
+                    ..Answer::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected setting.clear answer: {other:?}"),
+            };
+        }
+        Err(Refusal::new(WORD_BAD_INPUT, format!("unknown verb {name}")))
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+struct Env {
+    _dir: TempDir,
+    store_dir: PathBuf,
+    keys_dir: PathBuf,
+    gate: Gate,
+    owner: PersonId,
+    owner_key: KeyHandle,
+    owner_pub: PublicKey,
+    clock: u64,
+    seq: u64,
+}
+
+struct LocalCarrier {
+    person: PersonId,
+    key: KeyHandle,
+    public: PublicKey,
+}
+
+struct RemoteCarrier {
+    person: PersonId,
+    device: Keystore,
+    key: KeyHandle,
+}
+
+impl Env {
+    fn open() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store_dir = dir.path().join("vault");
+        let keys_dir = dir.path().join("keys");
+        let m_decl = model_decl();
+        let t_decl = train_decl();
+        let m_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(ModelBody { pin: m_decl.pin() });
+        let t_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(TrainBody { pin: t_decl.pin() });
+        let keystore = Keystore::open(&keys_dir).expect("keystore opens");
+        let gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(store_dir.clone()),
+            keystore,
+            compiled: vec![m_decl.clone(), t_decl.clone()],
+            bodies: vec![m_body, t_body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Alice".into(),
+            times: at(1_000),
+        })
+        .expect("rooted gate opens");
+        let owner = gate.folded.people.first_person().expect("first person");
+        let owner_key = gate.signing_key.expect("owner signing key");
+        let owner_pub = gate.keystore.public(&owner_key).expect("owner public key");
+        let mut env = Self {
+            _dir: dir,
+            store_dir,
+            keys_dir,
+            gate,
+            owner,
+            owner_key,
+            owner_pub,
+            clock: 1_100,
+            seq: 1,
+        };
+        // Install both compiled packs and tick them into force.
+        for decl in [m_decl, t_decl] {
+            let verb = Name::new("pack.install");
+            let input = env.frame_for(&verb, decl.encode(), vault_place());
+            env.owner_call_raw(verb, input, vault_place());
+            let r = env.tick();
+            assert!(
+                r.refused.is_empty(),
+                "install tick refused: {:?}",
+                r.refused
+            );
+        }
+        env
+    }
+
+    fn reopen(mut self) -> Self {
+        self.gate.keystore.save().expect("keystore saves");
+        let t = self.next_time();
+        let Self {
+            _dir,
+            store_dir,
+            keys_dir,
+            gate,
+            owner,
+            owner_key,
+            owner_pub,
+            clock,
+            seq,
+        } = self;
+        drop(gate);
+        let m_decl = model_decl();
+        let t_decl = train_decl();
+        let m_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(ModelBody { pin: m_decl.pin() });
+        let t_body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(TrainBody { pin: t_decl.pin() });
+        let keystore = Keystore::open(&keys_dir).expect("keystore reopens");
+        let gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(store_dir.clone()),
+            keystore,
+            compiled: vec![m_decl, t_decl],
+            bodies: vec![m_body, t_body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Alice".into(),
+            times: t,
+        })
+        .expect("rooted gate reopens");
+        assert!(gate.folded.rooted, "reopened vault stays rooted");
+        Self {
+            _dir,
+            store_dir,
+            keys_dir,
+            gate,
+            owner,
+            owner_key,
+            owner_pub,
+            clock,
+            seq,
+        }
+    }
+
+    fn next_time(&mut self) -> Times {
+        self.clock += 10;
+        at(self.clock)
+    }
+
+    fn next_call(&mut self, tag: &str) -> CallId {
+        self.seq += 1;
+        CallId::of(&[tag.as_bytes(), &self.seq.to_le_bytes()])
+    }
+
+    fn tick(&mut self) -> core_gate::tick::TickReport {
+        let t = self.next_time();
+        self.gate.tick(t, TickBudget::default())
+    }
+
+    fn frame_for(&self, verb: &Name, args: Vec<u8>, place: Place) -> Vec<u8> {
+        let from = self
+            .gate
+            .tables
+            .verbs
+            .get(verb)
+            .expect("verb in table")
+            .decl
+            .place;
+        ActInput {
+            place: (from == PlaceFrom::Input).then_some(place),
+            args,
+            ..ActInput::default()
+        }
+        .encode()
+    }
+
+    fn call_with_keystore(
+        &mut self,
+        tag: &str,
+        ks: Option<&Keystore>,
+        key: KeyHandle,
+        verb: Name,
+        input: Vec<u8>,
+        place: Place,
+    ) -> CallAnswer {
+        let call = self.next_call(tag);
+        let t = self.next_time();
+        let message = self.gate.challenge_for(call, t).message();
+        let purpose = core_people::proof::PURPOSE_CALLER_PROOF;
+        let presented = match ks {
+            Some(device) => Presented::Key {
+                key: device.public(&key).expect("device public key"),
+                signature: device.sign(&key, purpose, &message).expect("device sign"),
+            },
+            None => Presented::Key {
+                key: self.gate.keystore.public(&key).expect("local public key"),
+                signature: self
+                    .gate
+                    .keystore
+                    .sign(&key, purpose, &message)
+                    .expect("local sign"),
+            },
+        };
+        let req = CallReq {
+            call,
+            verb,
+            input,
+            presented,
+            for_whom: None,
+            place,
+        };
+        self.gate.call(req, t)
+    }
+
+    fn owner_call_raw(&mut self, verb: Name, input: Vec<u8>, place: Place) -> (Vec<u8>, Receipt) {
+        let key = self.owner_key;
+        let tag = verb.as_str().to_string();
+        match self.call_with_keystore(&tag, None, key, verb, input, place) {
+            CallAnswer::Done { output, receipt } => (output, receipt),
+            other => panic!("expected owner Done, got {other:?}"),
+        }
+    }
+
+    fn owner_apply_or_approve<A: Serialize>(&mut self, verb: Name, args: &A, place: Place) {
+        let input = self.frame_for(
+            &verb,
+            postcard::to_allocvec(args).expect("args encode"),
+            place,
+        );
+        let key = self.owner_key;
+        let tag = verb.as_str().to_string();
+        match self.call_with_keystore(&tag, None, key, verb, input, place) {
+            CallAnswer::Done { .. } => {}
+            CallAnswer::Held { held, .. } => {
+                let (row, _) = read_held(&self.gate.store.snapshot(), &held).expect("held row");
+                let yes = checkin_verbs::AnswerArgs {
+                    ask: row.ask,
+                    effect: row.effect,
+                    reply: Reply::ApproveOnce,
+                    proof: CheckinProofKind::HolderKey,
+                };
+                let ans_in = self.frame_for(
+                    &checkin_verbs::ANSWER,
+                    postcard::to_allocvec(&yes).expect("yes encode"),
+                    vault_place(),
+                );
+                self.owner_call_raw(checkin_verbs::ANSWER, ans_in, vault_place());
+                let rep = self.tick();
+                assert!(
+                    rep.refused.is_empty(),
+                    "approved held tick refused: {:?}",
+                    rep.refused
+                );
+            }
+            other => panic!("expected owner Done or Held, got {other:?}"),
+        }
+    }
+
+    fn owner_done<A: Serialize, R: serde::de::DeserializeOwned>(
+        &mut self,
+        verb: Name,
+        args: &A,
+        place: Place,
+    ) -> (R, Receipt) {
+        let input = self.frame_for(
+            &verb,
+            postcard::to_allocvec(args).expect("args encode"),
+            place,
+        );
+        let (out, receipt) = self.owner_call_raw(verb, input, place);
+        (postcard::from_bytes(&out).expect("output decodes"), receipt)
+    }
+
+    fn call_local<A: Serialize>(
+        &mut self,
+        who: &LocalCarrier,
+        tag: &str,
+        verb: Name,
+        args: &A,
+        place: Place,
+    ) -> CallAnswer {
+        let input = self.frame_for(
+            &verb,
+            postcard::to_allocvec(args).expect("args encode"),
+            place,
+        );
+        self.call_with_keystore(tag, None, who.key, verb, input, place)
+    }
+
+    fn call_remote<A: Serialize>(
+        &mut self,
+        who: &RemoteCarrier,
+        tag: &str,
+        verb: Name,
+        args: &A,
+        place: Place,
+    ) -> CallAnswer {
+        let input = self.frame_for(
+            &verb,
+            postcard::to_allocvec(args).expect("args encode"),
+            place,
+        );
+        self.call_with_keystore(tag, Some(&who.device), who.key, verb, input, place)
+    }
+
+    fn enrol_local_carrier(&mut self, label: &str) -> LocalCarrier {
+        let invite = people_verbs::InviteArgs {
+            kind: PersonKind::Human,
+            label: label.into(),
+            lasts: 1_000_000,
+            by_link: false,
+            asks_account: false,
+        };
+        let (invited, _): (people_verbs::Invited, _) =
+            self.owner_done(people_verbs::INVITE, &invite, vault_place());
+        let _: (PersonId, _) = self.owner_done(
+            people_verbs::ACCEPT,
+            &people_verbs::InvitationArgs {
+                invitation: invited.invitation,
+            },
+            vault_place(),
+        );
+        let key = self.gate.keystore.generate();
+        let public = self.gate.keystore.public(&key).expect("carrier pubkey");
+        let msg = possession_message(
+            self.gate.folded.vault.vault(),
+            invited.person,
+            public,
+            KeyClass::Device,
+        );
+        let possession = self
+            .gate
+            .keystore
+            .sign(&key, PURPOSE_KEY_POSSESSION, &msg)
+            .expect("possession sig");
+        let enrol = people_verbs::EnrolKeyArgs {
+            person: invited.person,
+            key: public,
+            class: KeyClass::Device,
+            possession: Some(possession),
+        };
+        self.owner_apply_or_approve(people_verbs::ENROL_KEY, &enrol, vault_place());
+        self.gate.keystore.save().expect("keystore saves");
+        assert!(
+            !self.gate.is_owner_person(invited.person.0),
+            "carrier must not be an Owner"
+        );
+        LocalCarrier {
+            person: invited.person,
+            key,
+            public,
+        }
+    }
+
+    fn enrol_remote_carrier(&mut self, label: &str) -> RemoteCarrier {
+        let invite = people_verbs::InviteArgs {
+            kind: PersonKind::Human,
+            label: label.into(),
+            lasts: 1_000_000,
+            by_link: false,
+            asks_account: false,
+        };
+        let (invited, _): (people_verbs::Invited, _) =
+            self.owner_done(people_verbs::INVITE, &invite, vault_place());
+        let _: (PersonId, _) = self.owner_done(
+            people_verbs::ACCEPT,
+            &people_verbs::InvitationArgs {
+                invitation: invited.invitation,
+            },
+            vault_place(),
+        );
+        let mut device = Keystore::in_memory();
+        let key = device.generate();
+        let public = device.public(&key).expect("remote pubkey");
+        let msg = possession_message(
+            self.gate.folded.vault.vault(),
+            invited.person,
+            public,
+            KeyClass::Device,
+        );
+        let possession = device
+            .sign(&key, PURPOSE_KEY_POSSESSION, &msg)
+            .expect("possession sig");
+        let enrol = people_verbs::EnrolKeyArgs {
+            person: invited.person,
+            key: public,
+            class: KeyClass::Device,
+            possession: Some(possession),
+        };
+        self.owner_apply_or_approve(people_verbs::ENROL_KEY, &enrol, vault_place());
+        RemoteCarrier {
+            person: invited.person,
+            device,
+            key,
+        }
+    }
+
+    fn give(&mut self, holder: Holder, powers: &[Name], reach: Reach) {
+        let g = Give {
+            holder,
+            role: None,
+            powers: powers.iter().cloned().collect(),
+            reach,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        self.owner_apply_or_approve(grant_verbs::GIVE, &g, vault_place());
+    }
+
+    fn read_in_force(&mut self, who: &LocalCarrier, place: Place) -> ValueInForce {
+        let ans = self.call_local(
+            who,
+            "read model.roles",
+            setting_verbs::READ,
+            &KEY_MODEL_ROLES,
+            place,
+        );
+        let CallAnswer::Done { output, .. } = ans else {
+            panic!("expected setting.read Done, got {ans:?}");
+        };
+        postcard::from_bytes(&output).expect("ValueInForce decodes")
+    }
+
+    fn start_project(&mut self, name: &str) -> (ProjectId, Place) {
+        let root =
+            core_project::read::root_project(&self.gate.store.snapshot()).expect("root project");
+        let card = NewCard {
+            name: name.into(),
+            goal: None,
+            lead: Some(self.owner),
+            board: vec![self.owner],
+            members: vec![self.owner],
+            parents: vec![root],
+            world: vault_place().world,
+            slice: Slice::default(),
+        };
+        let proposal = project_verbs::CardProposal {
+            card,
+            shown_to: self.owner,
+        };
+        let (card_id, _): (CardId, _) =
+            self.owner_done(project_verbs::PROPOSE, &proposal, vault_place());
+        let row = core_project::moves::card(&self.gate.store.snapshot(), card_id).expect("card");
+        let birth = core_project::moves::birth_of(&row);
+        let signed = SignedRevision::sign(birth, self.owner, &self.gate.keystore, &self.owner_key)
+            .expect("signed birth");
+        let start = project_verbs::StartInput {
+            card: card_id,
+            signed: Some(signed),
+        };
+        let (started, _): (project_verbs::Started, _) =
+            self.owner_done(project_verbs::START, &start, vault_place());
+        let place = core_project::read::history(&self.gate.store.snapshot(), started.project)
+            .into_iter()
+            .next()
+            .expect("started project revision")
+            .body
+            .place;
+        (started.project, place)
+    }
+
+    fn train_read(
+        &mut self,
+        who: &LocalCarrier,
+        slot_place: SettingPlace,
+        call_place: Place,
+    ) -> SlotRevision {
+        let ans = self.call_local(
+            who,
+            "train.seat_read",
+            VERB_TRAIN_READ,
+            &TrainReadArgs { place: slot_place },
+            call_place,
+        );
+        let CallAnswer::Done { output, .. } = ans else {
+            panic!("expected train.seat_read Done, got {ans:?}");
+        };
+        postcard::from_bytes(&output).expect("SlotRevision decodes")
+    }
+}
+
+fn expect_done<T: serde::de::DeserializeOwned>(ans: CallAnswer) -> (T, Receipt) {
+    match ans {
+        CallAnswer::Done { output, receipt } => (
+            postcard::from_bytes(&output).expect("output decodes"),
+            receipt,
+        ),
+        other => panic!("expected Done, got {other:?}"),
+    }
+}
+
+fn expect_refused(ans: CallAnswer) -> Name {
+    match ans {
+        CallAnswer::Refused { refusal, .. } => refusal.word,
+        other => panic!("expected Refused, got {other:?}"),
+    }
+}
+
+fn map_of(entries: &[(&str, &[&str])]) -> Value {
+    Value::Map(
+        entries
+            .iter()
+            .map(|(role, offers)| {
+                (
+                    (*role).to_string(),
+                    Value::List(
+                        offers
+                            .iter()
+                            .map(|o| Value::Text((*o).to_string()))
+                            .collect(),
+                    ),
+                )
+            })
+            .collect(),
+    )
+}
+
+#[test]
+fn signed_seat_slot() {
+    let mut env = Env::open();
+    assert!(env.gate.folded.rooted, "vault is rooted");
+
+    let (project_id, project_place) = env.start_project("train-lab");
+    let project_slot = SettingPlace::Project(project_id.0);
+
+    // Owner seeds the Vault slot of `model.roles`; the root project slot stays absent (inherited).
+    let vault_initial = map_of(&[("chat", &["vault-chat-v1"]), ("code", &["vault-code-v1"])]);
+    let (_, vault_seed_receipt): (setting_verbs::Change, _) = env.owner_done(
+        setting_verbs::SET,
+        &SlotValue {
+            key: KEY_MODEL_ROLES,
+            place: SettingPlace::Vault,
+            value: vault_initial.clone(),
+        },
+        vault_place(),
+    );
+    assert_eq!(vault_seed_receipt.acts.len(), 1);
+    let vault_head_0 = vault_seed_receipt.acts[0].0;
+
+    // Enrol a non-Owner carrier (`bob`) with ordinary scoped powers (no Owner role, no risky-key
+    // Grant): vault-level `setting.set` for Setting's fold authority, and pack verbs scoped
+    // strictly to `project_place` for the first scenario.
+    let bob = env.enrol_local_carrier("Bob");
+    let bob_holder = Holder::person(bob.person);
+    env.give(
+        bob_holder,
+        &[setting_verbs::SET, powers::READ],
+        Reach::Vault,
+    );
+    env.give(
+        bob_holder,
+        &[
+            VERB_TRAIN_READ,
+            VERB_TRAIN_REPLACE,
+            VERB_TRAIN_UNDO,
+            VERB_TRAIN_RAW_SET,
+            VERB_TRAIN_RAW_CLEAR,
+        ],
+        Reach::At(project_place),
+    );
+    assert_ne!(bob.public, env.owner_pub);
+    assert!(!env.gate.is_owner_person(bob.person.0));
+    assert_eq!(
+        env.gate
+            .signing_key
+            .and_then(|k| env.gate.keystore.public(&k)),
+        Some(env.owner_pub),
+        "Gate's default signing key stays the Owner's"
+    );
+
+    // =========================================================================
+    // 1. Inherited absence at Project slot -> replace one role via pack call ->
+    //    verify signed act names observed heads & folds under carrier's authority ->
+    //    read new revision -> reject stale heads -> undo against new revision ->
+    //    reopen from disk -> exact previous absence (inherited from Vault) is back.
+    // =========================================================================
+    let before_in_force = env.read_in_force(&bob, project_place);
+    assert_eq!(before_in_force.value, vault_initial);
+    assert_eq!(before_in_force.source, Source::Row(SettingPlace::Vault));
+
+    let rev0 = env.train_read(&bob, project_slot, project_place);
+    assert_eq!(rev0.value, None);
+    assert_eq!(rev0.standing, SlotStanding::Empty);
+    assert!(rev0.heads.is_empty());
+
+    let (replaced, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "replace chat at inherited project slot",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: project_slot,
+            role: "chat".into(),
+            offers: vec!["trained-chat-v2".into()],
+            observed_heads: None,
+        },
+        project_place,
+    ));
+    assert!(replaced.signed);
+    assert_eq!(replaced.place, project_slot);
+    assert_eq!(replaced.role, "chat");
+    assert_eq!(replaced.previous, SeatSlotPrevious::SlotAbsent);
+    assert_eq!(replaced.heads.len(), 1);
+    let act1_id = replaced.heads[0];
+
+    // Inspect the signed act in the vault log: signed by carrier's own key, naming observed heads `[]`.
+    let act1 = core_vault::log::act(&env.gate.store.snapshot(), &core_vault::ActId(act1_id))
+        .expect("signed seat replace act is in the log");
+    assert_eq!(act1.body.kind, ACT_SET);
+    assert_eq!(act1.body.signer, bob.public, "signed by carrier's own key");
+    assert_ne!(act1.body.signer, env.owner_pub, "not signed by Owner's key");
+    assert_eq!(
+        act1.body.actor, None,
+        "carrier signed directly, not impersonated"
+    );
+    let payload1 = SettingActPayload::decode(&act1.body.payload).expect("SettingActPayload");
+    assert_eq!(
+        payload1.writes,
+        vec![SlotWrite::set(
+            KEY_MODEL_ROLES,
+            project_slot,
+            &map_of(&[("chat", &["trained-chat-v2"])]),
+            Vec::new(),
+        )]
+    );
+
+    // Folded state and live read reflect the carrier's settled project slot; Vault is untouched.
+    let after_replace = env.read_in_force(&bob, project_place);
+    assert_eq!(
+        after_replace.value,
+        map_of(&[("chat", &["trained-chat-v2"])])
+    );
+    assert_eq!(after_replace.source, Source::Row(project_slot));
+    assert_eq!(after_replace.standing, SlotStanding::Settled);
+    assert_eq!(env.read_in_force(&bob, vault_place()).value, vault_initial);
+
+    // Read the new revision through the pack call.
+    let rev1 = env.train_read(&bob, project_slot, project_place);
+    assert_eq!(rev1.value, Some(map_of(&[("chat", &["trained-chat-v2"])])));
+    assert_eq!(rev1.standing, SlotStanding::Settled);
+    assert_eq!(rev1.heads, vec![act1_id]);
+    assert_eq!(
+        env.gate.folded.setting.heads(&SlotId {
+            key: KEY_MODEL_ROLES,
+            place: project_slot,
+        }),
+        vec![act1_id]
+    );
+
+    // Stale and duplicate observed heads are refused with `gate.stale` and write nothing.
+    let log_heads_before_stale = core_vault::log::heads(&env.gate.store.snapshot());
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "undo with stale empty heads",
+            VERB_TRAIN_UNDO,
+            &TrainUndoArgs {
+                place: project_slot,
+                role: "chat".into(),
+                seen: Vec::new(),
+                previous: SeatSlotPrevious::SlotAbsent,
+            },
+            project_place,
+        )),
+        core_gate::words::STALE
+    );
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "undo with duplicate heads",
+            VERB_TRAIN_UNDO,
+            &TrainUndoArgs {
+                place: project_slot,
+                role: "chat".into(),
+                seen: vec![act1_id, act1_id],
+                previous: SeatSlotPrevious::SlotAbsent,
+            },
+            project_place,
+        )),
+        core_gate::words::STALE
+    );
+    assert_eq!(
+        core_vault::log::heads(&env.gate.store.snapshot()),
+        log_heads_before_stale,
+        "stale seat calls append no signed act"
+    );
+
+    // Undo against the new revision (`rev1.heads`) restoring exact absence.
+    let (undone, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "undo chat back to inherited absence",
+        VERB_TRAIN_UNDO,
+        &TrainUndoArgs {
+            place: project_slot,
+            role: "chat".into(),
+            seen: rev1.heads.clone(),
+            previous: replaced.previous.clone(),
+        },
+        project_place,
+    ));
+    assert!(undone.signed);
+    assert_eq!(
+        undone.previous,
+        SeatSlotPrevious::Offers(vec![Value::Text("trained-chat-v2".into())])
+    );
+    assert_eq!(undone.heads.len(), 1);
+    let act2_id = undone.heads[0];
+
+    let act2 = core_vault::log::act(&env.gate.store.snapshot(), &core_vault::ActId(act2_id))
+        .expect("signed seat undo act is in the log");
+    assert_eq!(act2.body.signer, bob.public);
+    assert_eq!(act2.body.actor, None);
+    let payload2 = SettingActPayload::decode(&act2.body.payload).expect("SettingActPayload");
+    assert_eq!(
+        payload2.writes,
+        vec![SlotWrite::clear(
+            KEY_MODEL_ROLES,
+            project_slot,
+            vec![act1_id]
+        )]
+    );
+
+    // Reopen from disk and confirm the exact previous absence (inherited from Vault) is back.
+    let mut env = env.reopen();
+    assert!(
+        env.gate
+            .store
+            .snapshot()
+            .get(&core_setting::value_row_key(
+                &KEY_MODEL_ROLES,
+                &project_slot
+            ))
+            .is_none(),
+        "reopened project slot row must be absent"
+    );
+    let rev2 = env.train_read(&bob, project_slot, project_place);
+    assert_eq!(rev2.value, None);
+    assert_eq!(rev2.standing, SlotStanding::Settled);
+    assert_eq!(rev2.heads, vec![act2_id]);
+
+    let reopened_in_force = env.read_in_force(&bob, project_place);
+    assert_eq!(reopened_in_force.value, vault_initial);
+    assert_eq!(reopened_in_force.source, Source::Row(SettingPlace::Vault));
+
+    // After a Clear, empty `seen: []` is stale; only `[act2_id]` is valid.
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "replace with stale empty seen after clear",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: project_slot,
+                role: "chat".into(),
+                offers: vec!["stale-attempt".into()],
+                observed_heads: Some(Vec::new()),
+            },
+            project_place,
+        )),
+        core_gate::words::STALE
+    );
+
+    // While `bob`'s pack verbs are scoped to `project_place`, calling `train.seat_replace` at
+    // `vault_place()` is refused with `grant.missing_power`.
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "project-scoped carrier refused at vault place",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: SettingPlace::Vault,
+                role: "chat".into(),
+                offers: vec!["out-of-scope".into()],
+                observed_heads: Some(vec![vault_head_0]),
+            },
+            vault_place(),
+        )),
+        core_grant::words::MISSING_POWER
+    );
+
+    // =========================================================================
+    // 2. Populated multi-role Vault slot -> replace ONLY `chat` (preserving `code`) ->
+    //    read new revision -> undo against it -> reopen -> exact previous slot is back.
+    // =========================================================================
+    env.give(
+        bob_holder,
+        &[
+            VERB_TRAIN_READ,
+            VERB_TRAIN_REPLACE,
+            VERB_TRAIN_UNDO,
+            VERB_TRAIN_RAW_SET,
+            VERB_TRAIN_RAW_CLEAR,
+        ],
+        Reach::Vault,
+    );
+    let v_rev0 = env.train_read(&bob, SettingPlace::Vault, vault_place());
+    assert_eq!(v_rev0.value, Some(vault_initial.clone()));
+    assert_eq!(v_rev0.heads, vec![vault_head_0]);
+
+    let (v_replaced, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "replace chat in populated vault slot",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: SettingPlace::Vault,
+            role: "chat".into(),
+            offers: vec!["vault-chat-v2".into(), "vault-chat-fallback".into()],
+            observed_heads: None,
+        },
+        vault_place(),
+    ));
+    assert_eq!(
+        v_replaced.previous,
+        SeatSlotPrevious::Offers(vec![Value::Text("vault-chat-v1".into())])
+    );
+    let v_act1_id = v_replaced.heads[0];
+    let v_act1 = core_vault::log::act(&env.gate.store.snapshot(), &core_vault::ActId(v_act1_id))
+        .expect("vault replace act");
+    assert_eq!(v_act1.body.signer, bob.public);
+    let v_payload1 = SettingActPayload::decode(&v_act1.body.payload).expect("payload");
+    let expected_merged = map_of(&[
+        ("chat", &["vault-chat-v2", "vault-chat-fallback"]),
+        ("code", &["vault-code-v1"]),
+    ]);
+    assert_eq!(
+        v_payload1.writes,
+        vec![SlotWrite::set(
+            KEY_MODEL_ROLES,
+            SettingPlace::Vault,
+            &expected_merged,
+            vec![vault_head_0],
+        )]
+    );
+
+    let v_rev1 = env.train_read(&bob, SettingPlace::Vault, vault_place());
+    assert_eq!(v_rev1.value, Some(expected_merged));
+    assert_eq!(v_rev1.heads, vec![v_act1_id]);
+
+    let (v_undone, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "undo chat in vault slot",
+        VERB_TRAIN_UNDO,
+        &TrainUndoArgs {
+            place: SettingPlace::Vault,
+            role: "chat".into(),
+            seen: v_rev1.heads.clone(),
+            previous: v_replaced.previous.clone(),
+        },
+        vault_place(),
+    ));
+    let v_act2_id = v_undone.heads[0];
+
+    let mut env = env.reopen();
+    let v_rev2 = env.train_read(&bob, SettingPlace::Vault, vault_place());
+    assert_eq!(v_rev2.value, Some(vault_initial.clone()));
+    assert_eq!(v_rev2.heads, vec![v_act2_id]);
+    assert_eq!(env.read_in_force(&bob, vault_place()).value, vault_initial);
+
+    // =========================================================================
+    // 3. Explicit empty map `{}` (`RoleAbsent`) stays explicit after undo, not cleared;
+    //    and `SlotAbsent` undo preserves another role added concurrently before clearing.
+    // =========================================================================
+    let (chat_again, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "replace chat on cleared project slot",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: project_slot,
+            role: "chat".into(),
+            offers: vec!["concurrent-chat".into()],
+            observed_heads: None,
+        },
+        project_place,
+    ));
+    assert_eq!(chat_again.previous, SeatSlotPrevious::SlotAbsent);
+    let (code_added, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "add code alongside chat on project slot",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: project_slot,
+            role: "code".into(),
+            offers: vec!["concurrent-code".into()],
+            observed_heads: None,
+        },
+        project_place,
+    ));
+    assert_eq!(code_added.previous, SeatSlotPrevious::RoleAbsent);
+    let rev_both = env.train_read(&bob, project_slot, project_place);
+    assert_eq!(
+        rev_both.value,
+        Some(map_of(&[
+            ("chat", &["concurrent-chat"]),
+            ("code", &["concurrent-code"]),
+        ]))
+    );
+    // Undoing `chat` with `SlotAbsent` removes only `chat` and preserves `code`.
+    let (undo_chat_only, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "undo chat with SlotAbsent while code stands",
+        VERB_TRAIN_UNDO,
+        &TrainUndoArgs {
+            place: project_slot,
+            role: "chat".into(),
+            seen: rev_both.heads,
+            previous: SeatSlotPrevious::SlotAbsent,
+        },
+        project_place,
+    ));
+    let rev_code_only = env.train_read(&bob, project_slot, project_place);
+    assert_eq!(
+        rev_code_only.value,
+        Some(map_of(&[("code", &["concurrent-code"])]))
+    );
+    assert_eq!(rev_code_only.heads, undo_chat_only.heads);
+    // Now undoing `code` with `SlotAbsent` empties the map and clears the slot back to absent.
+    let (undo_last_role, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "undo last remaining role back to absent",
+        VERB_TRAIN_UNDO,
+        &TrainUndoArgs {
+            place: project_slot,
+            role: "code".into(),
+            seen: rev_code_only.heads,
+            previous: SeatSlotPrevious::SlotAbsent,
+        },
+        project_place,
+    ));
+    let act2_id = undo_last_role.heads[0];
+    let rev_cleared_again = env.train_read(&bob, project_slot, project_place);
+    assert_eq!(rev_cleared_again.value, None);
+    assert_eq!(rev_cleared_again.heads, vec![act2_id]);
+
+    let person_slot = SettingPlace::Person(bob.person.0);
+    // Seed an explicit empty map `{}` at bob's person slot via direct `setting.seat_slot` Restore(RoleAbsent).
+    let (seed_empty, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "bob seeds explicit empty map at person slot",
+        VERB_SEAT_SLOT,
+        &SeatSlotWrite {
+            place: person_slot,
+            role: "chat".into(),
+            seen: Vec::new(),
+            change: SeatSlotChange::Restore(SeatSlotPrevious::RoleAbsent),
+        },
+        vault_place(),
+    ));
+    assert!(seed_empty.signed);
+
+    let (p_replaced, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "replace chat on explicit empty person slot",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: person_slot,
+            role: "chat".into(),
+            offers: vec!["person-chat".into()],
+            observed_heads: None,
+        },
+        vault_place(),
+    ));
+    assert_eq!(p_replaced.previous, SeatSlotPrevious::RoleAbsent);
+    let p_rev1 = env.train_read(&bob, person_slot, vault_place());
+    let (_, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "undo chat back to explicit empty map",
+        VERB_TRAIN_UNDO,
+        &TrainUndoArgs {
+            place: person_slot,
+            role: "chat".into(),
+            seen: p_rev1.heads,
+            previous: SeatSlotPrevious::RoleAbsent,
+        },
+        vault_place(),
+    ));
+    let mut env = env.reopen();
+    let p_after = env.read_in_force(&bob, vault_place());
+    assert_eq!(p_after.value, Value::Map(BTreeMap::new()));
+    assert_eq!(
+        p_after.source,
+        Source::Row(person_slot),
+        "RoleAbsent keeps explicit empty slot rather than clearing to Vault"
+    );
+
+    // =========================================================================
+    // 4. Signing path stays strictly specific to `setting.seat_slot` and enforces
+    //    place, key-presence, scoped-power, and risky-mark boundaries.
+    // =========================================================================
+    // Ordinary nested `setting.set` and `setting.clear` still fail with `gate.no_key_here`.
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "nested raw setting.set fails",
+            VERB_TRAIN_RAW_SET,
+            &TrainRawSetArgs {
+                place: project_slot,
+                value: map_of(&[("chat", &["raw-should-fail"])]),
+            },
+            project_place,
+        )),
+        core_gate::words::NO_KEY_HERE
+    );
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "nested raw setting.clear fails",
+            VERB_TRAIN_RAW_CLEAR,
+            &TrainReadArgs {
+                place: project_slot
+            },
+            project_place,
+        )),
+        core_gate::words::NO_KEY_HERE
+    );
+
+    // Place mismatch: trying to write Vault slot from project-scoped call is refused.
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "vault slot from project call refused",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: SettingPlace::Vault,
+                role: "chat".into(),
+                offers: vec!["wrong-place".into()],
+                observed_heads: Some(vec![v_act2_id]),
+            },
+            project_place,
+        )),
+        core_gate::core_body::part_a::words::OUTSIDE_THE_PLACE
+    );
+
+    // Carrier with NO `setting.set` power is refused.
+    let carol = env.enrol_local_carrier("Carol");
+    env.give(
+        Holder::person(carol.person),
+        &[powers::READ, VERB_TRAIN_REPLACE],
+        Reach::Vault,
+    );
+    assert_eq!(
+        expect_refused(env.call_local(
+            &carol,
+            "carol lacks setting.set",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: project_slot,
+                role: "chat".into(),
+                offers: vec!["no-power".into()],
+                observed_heads: Some(vec![act2_id]),
+            },
+            project_place,
+        )),
+        core_grant::words::MISSING_POWER
+    );
+
+    // Carrier with ONLY project-scoped `setting.set` (not vault-level, so fold would only count as Proposal)
+    // is refused before signing rather than leaving a dead Pending proposal act.
+    let dave = env.enrol_local_carrier("Dave");
+    env.give(
+        Holder::person(dave.person),
+        &[powers::READ, VERB_TRAIN_REPLACE, setting_verbs::SET],
+        Reach::At(project_place),
+    );
+    let heads_before_dave = core_vault::log::heads(&env.gate.store.snapshot());
+    assert_eq!(
+        expect_refused(env.call_local(
+            &dave,
+            "dave lacks vault setting.set for fold",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: project_slot,
+                role: "chat".into(),
+                offers: vec!["no-vault-fold-power".into()],
+                observed_heads: Some(vec![act2_id]),
+            },
+            project_place,
+        )),
+        core_grant::words::MISSING_POWER
+    );
+    assert_eq!(
+        core_vault::log::heads(&env.gate.store.snapshot()),
+        heads_before_dave,
+        "refused fold-authority call appends no signed act"
+    );
+
+    // Carrier whose key is NOT kept in this Gate's keystore is refused `gate.no_key_here`
+    // (never silently signed by the Owner's key or another carrier's key).
+    let eve = env.enrol_remote_carrier("Eve");
+    env.give(
+        Holder::person(eve.person),
+        &[powers::READ, VERB_TRAIN_REPLACE, setting_verbs::SET],
+        Reach::Vault,
+    );
+    assert_eq!(
+        expect_refused(env.call_remote(
+            &eve,
+            "eve has no local key on gate",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: project_slot,
+                role: "chat".into(),
+                offers: vec!["no-local-key".into()],
+                observed_heads: Some(vec![act2_id]),
+            },
+            project_place,
+        )),
+        core_gate::words::NO_KEY_HERE
+    );
+
+    // If Owner moves `model.roles` to Risky, ordinary carrier `bob` is refused `setting.risky_needs_owner`.
+    env.owner_apply_or_approve(
+        setting_verbs::MOVE_MARK,
+        &MarkMove {
+            key: KEY_MODEL_ROLES,
+            to: SetBy::Risky,
+        },
+        vault_place(),
+    );
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "bob refused after owner marks model.roles risky",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: project_slot,
+                role: "chat".into(),
+                offers: vec!["risky-blocked".into()],
+                observed_heads: Some(vec![act2_id]),
+            },
+            project_place,
+        )),
+        core_setting::words::RISKY_NEEDS_OWNER
+    );
+    assert_eq!(
+        expect_refused(env.call_local(
+            &bob,
+            "bob refused risky even with stale heads",
+            VERB_TRAIN_REPLACE,
+            &TrainReplaceArgs {
+                place: project_slot,
+                role: "chat".into(),
+                offers: vec!["risky-stale-probe".into()],
+                observed_heads: Some(Vec::new()),
+            },
+            project_place,
+        )),
+        core_setting::words::RISKY_NEEDS_OWNER
+    );
+}

@@ -33,7 +33,10 @@ use core_base::register::{Name, Refusal};
 use core_rows::scope::Axis;
 #[cfg(test)]
 use core_scope::ParentChain;
-use core_decls::setting::{ChangeSigner, SetBy, Sync, Value};
+use core_decls::setting::{
+    ChangeSigner, KEY_MODEL_ROLES, SetBy, SlotStanding, Sync, VERB_READ_SLOT, VERB_SEAT_SLOT,
+    Value,
+};
 use core_grant::{Giver, Reach};
 use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 pub use core_setting::MarkMove;
@@ -57,6 +60,11 @@ pub const MOVE_MARK: Name = Name::new("setting.move_mark");
 pub const READ_AT_ROW: Name = Name::new("setting.read_at_row");
 pub const SET_AT_ROW: Name = Name::new("setting.set_at_row");
 pub const CLEAR_AT_ROW: Name = Name::new("setting.clear_at_row");
+/// Read one slot's own value (none when absent and inherited), standing, and signed heads.
+pub const READ_SLOT: Name = VERB_READ_SLOT;
+/// The ONE seat operation exposed to a body: replace or restore one role's offer list in
+/// `model.roles` at an observed revision.
+pub const SEAT_SLOT: Name = VERB_SEAT_SLOT;
 
 const F_KEY: Name = Name::new("setting.key");
 const F_NOTHING: Name = Name::new("setting.nothing");
@@ -71,6 +79,9 @@ const F_MARK_MOVE: Name = Name::new("setting.mark_move");
 const F_MARK: Name = Name::new("setting.mark");
 const F_ROW_SLOT: Name = Name::new("setting.row_slot");
 const F_ROW_SLOT_VALUE: Name = Name::new("setting.row_slot_value");
+const F_SLOT_REVISION: Name = Name::new("setting.slot_revision");
+const F_SEAT_SLOT_WRITE: Name = Name::new("setting.seat_slot_write");
+const F_SEAT_SLOT_DONE: Name = Name::new("setting.seat_slot_done");
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
@@ -84,6 +95,8 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: read_at_row_decl(), run: read_at_row },
         CoreVerb { decl: set_at_row_decl(), run: set_at_row },
         CoreVerb { decl: clear_at_row_decl(), run: clear_at_row },
+        CoreVerb { decl: read_slot_decl(), run: read_slot },
+        CoreVerb { decl: seat_slot_decl(), run: seat_slot },
     ]
 }
 
@@ -123,6 +136,24 @@ fn set_at_row_decl() -> VerbDecl {
 fn clear_at_row_decl() -> VerbDecl {
     VerbDecl { power: SET, ..VerbDecl::write(CLEAR_AT_ROW, F_ROW_SLOT, F_CHANGE, classes::REVERSIBLE_WORK, Undo::ByVerb { verb: SET_AT_ROW }, &[EFFECT_VALUE]) }
 }
+fn read_slot_decl() -> VerbDecl {
+    VerbDecl { power: powers::READ, ..VerbDecl::read(READ_SLOT, F_SLOT, F_SLOT_REVISION) }
+}
+/// A seat slot change writes `model.roles` under the one power to set so Setting's fold judges
+/// its signed act by that power.
+fn seat_slot_decl() -> VerbDecl {
+    VerbDecl {
+        power: SET,
+        ..VerbDecl::write(
+            SEAT_SLOT,
+            F_SEAT_SLOT_WRITE,
+            F_SEAT_SLOT_DONE,
+            classes::REVERSIBLE_WORK,
+            Undo::ByVerb { verb: SEAT_SLOT },
+            &[EFFECT_VALUE],
+        )
+    }
+}
 
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,13 +161,10 @@ pub struct Nothing;
 
 /// The input of `setting.set` and the answer of `setting.read` are the seam's, where a pack's body names them for a
 /// nested call (the packs' need TRAIN-N1): defined once there.
-pub use core_decls::setting::{SlotValue, ValueInForce};
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Slot {
-    pub key: Name,
-    pub place: SettingPlace,
-}
+pub use core_decls::setting::{
+    SeatSlotChange, SeatSlotDone, SeatSlotPrevious, SeatSlotWrite, Slot, SlotRevision, SlotValue,
+    ValueInForce,
+};
 
 /// The input of `setting.read_at_row` and `setting.clear_at_row`: a key, and the row of a kind the key names; with
 /// `person`, that person's own value at the row.
@@ -427,11 +455,12 @@ fn read_args<T: serde::de::DeserializeOwned>(args: &[u8]) -> Option<T> {
 /// or clears a value), and the reader of the key its arguments name. A new verb that changes a Setting is a row
 /// here and nowhere else: the door's judgement of who may change a key, its card T23 check and
 /// [`crate::core_body::reaches`] all read this list.
-const CHANGERS: [(Name, bool, fn(&[u8]) -> Option<Name>); 5] = [
+const CHANGERS: [(Name, bool, fn(&[u8]) -> Option<Name>); 6] = [
     (SET, false, |args| read_args::<SlotValue>(args).map(|a| a.key)),
     (CLEAR, false, |args| read_args::<Slot>(args).map(|a| a.key)),
     (SET_AT_ROW, false, |args| read_args::<RowSlotValue>(args).map(|a| a.at.key)),
     (CLEAR_AT_ROW, false, |args| read_args::<RowSlot>(args).map(|a| a.key)),
+    (SEAT_SLOT, false, |args| read_args::<SeatSlotWrite>(args).map(|_| KEY_MODEL_ROLES)),
     (MOVE_MARK, true, |args| read_args::<MarkMove>(args).map(|a| a.key)),
 ];
 
@@ -459,6 +488,30 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
         args::<RowSlotValue>(&set_at_row_decl(), cx, input).and_then(|a| at_row(a.at, Some(a.value)))?
     } else if *verb == CLEAR_AT_ROW {
         args::<RowSlot>(&clear_at_row_decl(), cx, input).and_then(|a| at_row(a, None))?
+    } else if *verb == SEAT_SLOT {
+        if cx.for_whom != cx.actor {
+            return Err(Refusal::new(
+                words::OUTSIDE_THE_PLACE,
+                "setting.seat_slot must act for the signer themself",
+            ));
+        }
+        let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
+        check_seat_place(&a.place)?;
+        slot_fits(cx, facts, &a.place, None)?;
+        let _ = may_change(cx, view, facts, &KEY_MODEL_ROLES)?;
+        let slot = SlotId { key: KEY_MODEL_ROLES, place: a.place };
+        let part = live_setting(view, facts);
+        let planned = part.plan_seat_slot(
+            &slot,
+            &facts.tables.keys,
+            &a.seen,
+            &a.role,
+            &a.change,
+        )?;
+        let Some((_, next_value, _)) = planned else {
+            return Err(stale_seat_slot());
+        };
+        (KEY_MODEL_ROLES, a.place, next_value)
     } else {
         args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?
     };
@@ -497,6 +550,264 @@ fn clear_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFact
     let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
     let (row, slot) = row_slot(cx, view, facts, SET, &a)?;
     change(cx, view, facts, a.key, slot, None, Some(&row))
+}
+
+fn live_setting<'a>(
+    view: &dyn View,
+    facts: &'a CoreFacts<'_>,
+) -> std::borrow::Cow<'a, core_setting::SettingPart> {
+    if facts.folded.rooted {
+        std::borrow::Cow::Borrowed(&facts.folded.setting)
+    } else {
+        std::borrow::Cow::Owned(core_setting::SettingPart::from_rows(view))
+    }
+}
+
+fn stale_seat_slot() -> Refusal {
+    Refusal::new(
+        core_gate_read::words::STALE,
+        "the model.roles slot changed since the observed heads were read or is not settled",
+    )
+}
+
+fn check_seat_place(place: &SettingPlace) -> Result<(), Refusal> {
+    if place.row().is_some() || matches!(place, SettingPlace::Item(_)) {
+        return Err(Refusal::new(
+            core_setting::words::PLACE_NOT_ADMITTED,
+            "setting.seat_slot does not write at a row or item place",
+        ));
+    }
+    Ok(())
+}
+
+/// Reads one slot's own value (none when absent and inherited), standing, and signed heads.
+fn read_slot(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: Slot = args(&read_slot_decl(), cx, input)?;
+    if a.place.row().is_some() {
+        return Err(Refusal::new(
+            core_setting::words::PLACE_NOT_ADMITTED,
+            "setting.read_slot does not read a pack's row slot; use setting.read_at_row",
+        ));
+    }
+    slot_fits(cx, facts, &a.place, None)?;
+    let keys = &facts.tables.keys;
+    let decl = keys.require(&a.key)?;
+    if !decl.admits(a.place.kind()) {
+        return Err(Refusal::new(
+            core_setting::words::PLACE_NOT_ADMITTED,
+            format!("the setting key {} admits no value at {:?}", a.key, a.place.kind()),
+        ));
+    }
+    if let SettingPlace::Item(item) = a.place
+        && item_within_reach(cx, view, facts, &a.key, item).is_none()
+    {
+        return Ok(read_answer(&SlotRevision {
+            key: a.key,
+            place: a.place,
+            value: None,
+            standing: SlotStanding::Empty,
+            heads: Vec::new(),
+        }));
+    }
+    let rk = core_setting::value_row_key(&a.key, &a.place);
+    let row = view.get(&rk);
+    let slot = SlotId { key: a.key.clone(), place: a.place };
+    if facts.folded.rooted && decl.sync == Sync::Vault {
+        let rev = facts.folded.setting.slot_revision(&slot, keys)?;
+        return Ok(read_answer(&rev));
+    }
+    let (value, standing) = match &row {
+        None => (None, SlotStanding::Empty),
+        Some(r) => match r.read::<core_setting::ValueRow>() {
+            Some(vr) if vr.key == a.key && vr.place == a.place => match vr.value {
+                core_setting::RowValue::Set(v)
+                    if vr.standing != SlotStanding::Unreadable
+                        && core_setting::value_fits(decl, &v) =>
+                {
+                    (Some(v), vr.standing)
+                }
+                _ => (None, SlotStanding::Unreadable),
+            },
+            _ => (None, SlotStanding::Unreadable),
+        },
+    };
+    let heads = if !facts.folded.rooted && decl.sync == Sync::Vault {
+        row.map(|r| vec![r.stamp.basis]).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(read_answer(&SlotRevision { key: a.key, place: a.place, value, standing, heads }))
+}
+
+/// What the Gate's seat step signs and commits for one `setting.seat_slot` call in a rooted vault.
+pub struct PreparedSeatSlot {
+    pub place: SettingPlace,
+    pub role: String,
+    pub seen: Vec<core_base::fingerprint::Id>,
+    pub previous: SeatSlotPrevious,
+    pub batch: Batch,
+    pub draft: ActDraft,
+}
+
+/// Validates and plans a signed `setting.seat_slot` act against the observed heads of `model.roles`
+/// at `place`, merging only `role`. Called by `core-gate`'s `call::hands::seat` step.
+pub fn prepare_seat_slot(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<PreparedSeatSlot, Refusal> {
+    let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
+    if !facts.folded.rooted {
+        return Err(Refusal::new(
+            crate::core_body::part_b::words::NEEDS_ROOT,
+            "a signed seat slot change needs a rooted vault",
+        ));
+    }
+    if cx.for_whom != cx.actor {
+        return Err(Refusal::new(
+            words::OUTSIDE_THE_PLACE,
+            "setting.seat_slot must act for the signer themself",
+        ));
+    }
+    check_seat_place(&a.place)?;
+    slot_fits(cx, facts, &a.place, None)?;
+    let key = KEY_MODEL_ROLES;
+    let keys = &facts.tables.keys;
+    let decl = keys.require(&key)?;
+    if decl.sync == Sync::Install {
+        return Err(Refusal::new(
+            core_setting::words::INSTALL_KEY_DOES_NOT_TRAVEL,
+            format!("the setting key {key} is install-local and cannot be signed"),
+        ));
+    }
+    let slot = SlotId { key: key.clone(), place: a.place };
+    let planned = facts.folded.setting.plan_seat_slot(
+        &slot,
+        keys,
+        &a.seen,
+        &a.role,
+        &a.change,
+    )?;
+    let Some((previous, next_value, write)) = planned else {
+        return Err(stale_seat_slot());
+    };
+    let actor = setting_actor(cx)?;
+    let _class = core_setting::classify_change(
+        view,
+        keys,
+        &actor,
+        &Kin::default(),
+        &key,
+        a.place,
+        next_value.as_ref(),
+    )?;
+    let signer = if actor_is_owner(cx, facts) {
+        ChangeSigner::Owner
+    } else {
+        ChangeSigner::UnderGrant
+    };
+    let folded = Some(&facts.folded.setting);
+    let _row_write = match &next_value {
+        Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, folded)?,
+        None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
+    };
+    let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
+    let relied_on = expect_as_seen(view, core_setting::value_row_key(&key, &a.place), relied_on);
+    let under = match verdict {
+        MayChange::UnderOwnerGrant(id) => Some(id),
+        MayChange::Ordinary | MayChange::Owner => None,
+    };
+    let batch = if cx.actor.as_person().is_some() {
+        let change = core_setting::value_change(view, keys, &key, a.place, next_value.as_ref())?;
+        core_setting::record_change(view, keys, relied_on, &key, change, under)?
+    } else {
+        relied_on
+    };
+    let seen = write.seen.clone();
+    let payload = SettingActPayload { writes: vec![write] };
+    Ok(PreparedSeatSlot {
+        place: a.place,
+        role: a.role,
+        seen,
+        previous,
+        batch,
+        draft: ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() },
+    })
+}
+
+/// Core verb body for `setting.seat_slot`. In a rooted vault the Gate's `call::hands::seat` step
+/// runs instead (so this fails closed if ever called directly); with no root it updates the slot
+/// row.
+fn seat_slot(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    if facts.folded.rooted {
+        return Err(Refusal::new(
+            crate::core_body::part_b::words::BODY_NEEDS_SIGNED_ACT,
+            "setting.seat_slot in a rooted vault is signed by the Gate's seat step",
+        ));
+    }
+    if cx.for_whom != cx.actor {
+        return Err(Refusal::new(
+            words::OUTSIDE_THE_PLACE,
+            "setting.seat_slot must act for the signer themself",
+        ));
+    }
+    let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
+    check_seat_place(&a.place)?;
+    slot_fits(cx, facts, &a.place, None)?;
+    let key = KEY_MODEL_ROLES;
+    let keys = &facts.tables.keys;
+    let slot = SlotId { key: key.clone(), place: a.place };
+    let part = core_setting::SettingPart::from_rows(view);
+    let planned = part.plan_seat_slot(&slot, keys, &a.seen, &a.role, &a.change)?;
+    let Some((previous, next_value, _)) = planned else {
+        return Err(stale_seat_slot());
+    };
+    let actor = setting_actor(cx)?;
+    let _class = core_setting::classify_change(
+        view,
+        keys,
+        &actor,
+        &Kin::default(),
+        &key,
+        a.place,
+        next_value.as_ref(),
+    )?;
+    let signer = if actor_is_owner(cx, facts) {
+        ChangeSigner::Owner
+    } else {
+        ChangeSigner::UnderGrant
+    };
+    let row_write = match &next_value {
+        Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, None)?,
+        None => core_setting::clear_as(view, keys, &key, a.place, signer, None)?,
+    };
+    let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
+    let under = match verdict {
+        MayChange::UnderOwnerGrant(id) => Some(id),
+        MayChange::Ordinary | MayChange::Owner => None,
+    };
+    let change = core_setting::value_change(view, keys, &key, a.place, next_value.as_ref())?;
+    let batch =
+        core_setting::record_change(view, keys, relied_on.and(row_write), &key, change, under)?;
+    let out = SeatSlotDone {
+        place: a.place,
+        role: a.role,
+        previous,
+        heads: Vec::new(),
+        signed: false,
+    };
+    Ok(answer(&out, batch))
 }
 
 /// The Owner moves a key's mark. Setting's rule refuses everyone else (`setting.mark_needs_owner`), whatever Grant they hold.
@@ -750,4 +1061,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<SetBy>(F_MARK);
     w.form::<RowSlot>(F_ROW_SLOT);
     w.form::<RowSlotValue>(F_ROW_SLOT_VALUE);
+    w.form::<SlotRevision>(F_SLOT_REVISION);
+    w.form::<SeatSlotWrite>(F_SEAT_SLOT_WRITE);
+    w.form::<SeatSlotDone>(F_SEAT_SLOT_DONE);
 }
