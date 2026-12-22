@@ -1,4 +1,4 @@
-# keepsake — custody, parent decisions, copies, archive and delete
+# keepsake — custody, parent decisions, copies, talk, archive and delete
 
 Install `keepsake` explicitly. Linking the pack leaves every vault inert until the Owner
 installs it.
@@ -10,6 +10,8 @@ installs it.
   Only a named parent can use `keepsake.parent_copy`, while still in and acting for self.
 - `keepsake.copy` (no role preset): an explicit Grant allows a copy at the covered place
   without being a named parent.
+- `keepsake.talk` (included in the `Member` role preset): grants `keepsake.talk` at the
+  covered place. A room roster entry alone does not, and neither does being a parent.
 - `keepsake.propose` (no role preset): grants `keepsake.propose` at the covered place.
 - `keepsake.archive`, `keepsake.restore` and `keepsake.delete` (no role preset): three
   separate powers, each granting the verb of its own name at the covered place and neither
@@ -42,17 +44,18 @@ or someone with an Owner Grant naming the key can change it.
   the call place. `decisions` is in time order, then act id order. `agreed` lists parents
   whose last answer was yes; `words` is the last answer's text, or empty without answers.
   `settings_at_keep` is null while pending and records the effective settings at the
-  actual keep, including the copy and parent erase settings but not `keepsake.no_delete`,
-  which a keep does not freeze. `copies` lists each answered release (`who`, `at`) by time
-  then act id, including repeats, or `[]` while pending. `stated` is the keeper's stated
-  training or null. `archived` is always `false` while pending. Never returns file bytes or
-  a loader handle.
+  actual keep, including the copy and parent erase settings but not `keepsake.no_delete`
+  or the two talk limits, which a keep does not freeze. `copies` lists each answered
+  release (`who`, `at`) by time then act id, including repeats, or `[]` while pending.
+  `stated` is the keeper's stated training or null. `archived` is always `false` while
+  pending. Never returns file bytes or a loader handle.
 - `keepsake.parent_copy` and `keepsake.copy`: send just the `id` of a kept model. The
   answer pairs its full `record` (as in `keepsake.read`, including this release) with
   `bytes` (the entire file, verified against its recorded size, digest and GGUF header).
   A draft or an archived model cannot be copied. The file goes directly to the caller.
 - `keepsake.archive`, `keepsake.restore` and `keepsake.delete`: send just the `id` of a kept
   model. The answer is the same `id`. A draft is refused; a parent's no ends it.
+- `keepsake.talk`: lets an active kept model continue a text (see Talk below).
 
 The risky vault setting `keepsake.no_parent_copy` defaults to `false`. When it is on,
 `keepsake.parent_copy` is unavailable, even for an earlier keep. This setting is checked
@@ -75,6 +78,33 @@ that all its texts may hold together. Zero or less allows only empty texts. A lo
 refused when proposed, before the file is stored. A later change to the setting does not
 affect a draft or a kept model that already has a stated training. `settings_at_keep` always
 records the limit in force at the keep, even when nothing is stated.
+
+## Talk
+`keepsake.talk` hands the model's whole verified file and your text to the model slot of this
+vault, and answers `{"id": ..., "branches": [...]}`. Send all of these fields:
+
+- `id`: an active kept model at the call place.
+- `text`: what every branch continues, used exactly as sent. It can be empty.
+- `temperature`: 0 or more. `top_k`: 0 turns it off. `top_p`: above 0 and at most 1.
+- `max_output_tokens`: the most tokens in each branch, at least 1.
+- `n`: how many branches, at least 1.
+- `seed`: 0 to 4294967294, for the first branch. Each later branch takes the next number, and
+  0 comes after 4294967294.
+
+Each branch has its `seed`, the `text` the model added and `finish`, which is `"stop"` when the
+model ended it or `"length"` at `max_output_tokens`. Two branches can say the same. The answer
+holds all `n` branches in order. Otherwise there is one refusal and no branch.
+
+- The vault settings `keepsake.max_branches` (default `8`) and `keepsake.max_output_tokens`
+  (default `256`, for each branch) are not risky. They are checked at each talk, not frozen
+  at keep. A request for more is `keepsake.invalid`, never cut down to fit. Zero for either
+  setting turns talk off: `keepsake.unavailable`.
+- Nothing you send or get back is stored. The ordinary receipt says who talked, where and when.
+  It names neither the kept model nor the text.
+- Talk needs the `model` pack, and a host that fills its operation `model.slot.continue`. Where
+  one is missing you get the Gate's own refusal, and everything else here works as before.
+- `keepsake.cannot_continue` means the model failed or its answer was not whole. It never says
+  more, and nothing is tried again.
 
 ## Archive, restore & delete
 - Archive and restore undo each other. They change one bit of the model's record. The id,

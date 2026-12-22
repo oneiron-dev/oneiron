@@ -4919,6 +4919,8 @@ dependencies = [
  "host-node",
  "pack-budget-presets",
  "pack-claim-extraction",
+ "pack-local-inference",
+ "pack-model-routing",
  "pack-notes",
  "pack-recall-ranking",
  "postcard",

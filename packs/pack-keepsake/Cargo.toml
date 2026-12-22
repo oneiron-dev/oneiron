@@ -25,6 +25,8 @@ core-vault = { workspace = true }
 host-node = { workspace = true }
 pack-budget-presets = { path = "../pack-budget-presets" }
 pack-claim-extraction = { path = "../pack-claim-extraction" }
+pack-local-inference = { path = "../pack-local-inference" }
+pack-model-routing = { path = "../pack-model-routing" }
 pack-notes = { path = "../pack-notes" }
 pack-recall-ranking = { path = "../pack-recall-ranking" }
 proofs-host = { workspace = true }

@@ -4,6 +4,7 @@
 mod copies;
 mod decisions;
 mod ladder;
+mod talk;
 
 use crate::declaration::{declaration, kind_draft, kind_kept};
 use crate::forms::{
@@ -47,7 +48,7 @@ pub fn kept_key(id: Id) -> RowKey {
     RowKey::by_id(kinds::KEPT, id)
 }
 
-/// Exact-place lookup and verified blob read of a kept model for future talk work.
+/// Exact-place lookup and verified blob read of a kept model, for `keepsake.talk`.
 ///
 /// The act must see the root at this exact place. Only a model kept with parent
 /// sources depends on those sources still standing. An archived model keeps its file
@@ -153,6 +154,8 @@ impl CompiledBody for KeepsakeBody {
             ladder::set_archived(cx, view, &frame.args, core, name == &verbs::ARCHIVE)
         } else if name == &verbs::DELETE {
             ladder::delete(cx, view, &frame.args, core)
+        } else if name == &verbs::TALK {
+            talk::talk(cx, view, &frame.args, core)
         } else {
             Err(invalid("unknown keepsake verb"))
         }
@@ -881,9 +884,15 @@ fn keep(
     draft: &DraftRow,
     parents: &[RowKey],
 ) -> Result<Batch, Refusal> {
-    // `keepsake.no_delete` is asked live at every delete, so it is no term of the keep.
+    // What every delete and every talk asks live is no term of the keep.
     let mut settings_at_keep = cx.settings.clone();
-    settings_at_keep.remove(&crate::NO_DELETE);
+    for live in [
+        crate::NO_DELETE,
+        crate::MAX_BRANCHES,
+        crate::MAX_OUTPUT_TOKENS,
+    ] {
+        settings_at_keep.remove(&live);
+    }
     let root = KeptRow {
         id: draft.id,
         place: draft.place,

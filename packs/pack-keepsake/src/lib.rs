@@ -33,6 +33,12 @@ pub const STATED_BYTES: Name = Name::new("keepsake.stated_bytes");
 /// Live risky vault setting blocking `keepsake.delete`, and nothing else.
 pub const NO_DELETE: Name = Name::new("keepsake.no_delete");
 
+/// Live vault setting: the most branches one talk may ask for. Zero turns talk off.
+pub const MAX_BRANCHES: Name = Name::new("keepsake.max_branches");
+
+/// Live vault setting: the most tokens a talk may ask for in each branch. Zero turns talk off.
+pub const MAX_OUTPUT_TOKENS: Name = Name::new("keepsake.max_output_tokens");
+
 /// Declared table kinds (`Shape::Table`).
 pub mod kinds {
     use core_pack_api::base::register::Name;
@@ -70,6 +76,7 @@ pub mod verbs {
     pub const ARCHIVE: Name = Name::new("keepsake.archive");
     pub const RESTORE: Name = Name::new("keepsake.restore");
     pub const DELETE: Name = Name::new("keepsake.delete");
+    pub const TALK: Name = Name::new("keepsake.talk");
 }
 
 /// Declared pack refusal words.
@@ -79,6 +86,17 @@ pub mod words {
     pub const INVALID: Name = Name::new("keepsake.invalid");
     pub const UNAVAILABLE: Name = Name::new("keepsake.unavailable");
     pub const NOT_PARENT: Name = Name::new("keepsake.not_parent");
+    /// The model slot gave no whole answer. The refusal never says why.
+    pub const CANNOT_CONTINUE: Name = Name::new("keepsake.cannot_continue");
+}
+
+/// Names of the `model` pack this one leans on, copied from what that pack publishes.
+pub mod leans_on {
+    use core_pack_api::base::register::Name;
+
+    pub const MODEL_SLOT: Name = Name::new("model.slot");
+    /// Continues a text with a model file handed over by value. The host alone fills it.
+    pub const MODEL_SLOT_CONTINUE: Name = Name::new("model.slot.continue");
 }
 
 /// Returns the compiled body for `pack-keepsake`.
@@ -108,7 +126,7 @@ mod unit_tests {
     use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, Value as SettingValue};
     use core_pack_api::rows::scope::{Moment, Place};
     use core_pack_api::rows::store::{BlobHash, ReaderRule, Shape};
-    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom, Undo};
+    use core_pack_api::{Access, BodyForm, FormNames, PlaceFrom, Undo, VerbDecl};
     use host_node::forms::Forms;
     use proptest::prelude::*;
     use serde_json::{Value, json};
@@ -150,6 +168,7 @@ mod unit_tests {
                 verbs::ARCHIVE,
                 verbs::RESTORE,
                 verbs::DELETE,
+                verbs::TALK,
             ]
         );
         for verb in &decl.verbs {
@@ -173,6 +192,17 @@ mod unit_tests {
                 continue;
             }
             assert_eq!(verb.logged_in, None);
+            if verb.name == verbs::TALK {
+                // Every field: a read under its own power, one port line and no kept answer.
+                let talk = VerbDecl {
+                    answer_not_kept: true,
+                    ..VerbDecl::read(verbs::TALK, forms::names::TALK, forms::names::BRANCHES)
+                        .calling(leans_on::MODEL_SLOT, leans_on::MODEL_SLOT_CONTINUE)
+                };
+                assert_eq!(verb, &talk);
+                continue;
+            }
+            assert!(verb.ports.is_empty());
             let ladder = [
                 (&verbs::ARCHIVE, REVERSIBLE_WORK, Some(&verbs::RESTORE)),
                 (&verbs::RESTORE, REVERSIBLE_WORK, Some(&verbs::ARCHIVE)),
@@ -219,6 +249,8 @@ mod unit_tests {
             .find(|p| p.role == roles::MEMBER)
             .expect("Member role preset");
         assert!(member_preset.powers.contains(&verbs::READ));
+        assert!(member_preset.powers.contains(&verbs::TALK));
+        assert!(decl.grant_asked.powers.is_empty());
         assert!(
             decl.words
                 .role_presets
@@ -241,7 +273,15 @@ mod unit_tests {
                 "{power} is given by name alone"
             );
         }
-        assert_eq!(decl.keys.len(), 5);
+        assert_eq!(decl.keys.len(), 7);
+        for (limit, start) in [(MAX_BRANCHES, 8), (MAX_OUTPUT_TOKENS, 256)] {
+            assert!(decl.keys.contains(&KeyDecl::new(
+                limit,
+                SettingValue::Int(start),
+                SettingValue::Int(0),
+                CompareRule::SmallerIsStricter,
+            )));
+        }
         assert!(
             decl.keys.contains(
                 &KeyDecl::new(
@@ -324,12 +364,17 @@ mod unit_tests {
 
         assert_eq!(
             decl.words.error_words,
-            vec![words::INVALID, words::UNAVAILABLE, words::NOT_PARENT]
+            vec![
+                words::INVALID,
+                words::UNAVAILABLE,
+                words::NOT_PARENT,
+                words::CANNOT_CONTINUE,
+            ]
         );
 
         let mut walk = FormNames::default();
         crate::forms(&mut walk);
-        assert_eq!(walk.against(&decl), Ok(8));
+        assert_eq!(walk.against(&decl), Ok(10));
     }
 
     fn sample_statement() -> Stated {

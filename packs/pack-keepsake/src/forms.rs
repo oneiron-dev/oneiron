@@ -4,7 +4,9 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::BlobHash;
 use core_pack_api::{FormWalker, SettingsInForce};
-use serde::{Deserialize, Serialize};
+use serde::de::{IntoDeserializer, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::fmt;
 
 pub use crate::stated::{Base, Stated};
 
@@ -21,6 +23,8 @@ pub mod names {
     pub const LIST: Name = Name::new("keepsake.form.list");
     pub const ONE: Name = Name::new("keepsake.form.one");
     pub const COPY: Name = Name::new("keepsake.form.copy");
+    pub const TALK: Name = Name::new("keepsake.form.talk");
+    pub const BRANCHES: Name = Name::new("keepsake.form.branches");
 }
 
 /// Serde adapter for plain 32-byte BLAKE3 hashes (`BlobHash`):
@@ -251,6 +255,139 @@ pub struct CopyReply {
     pub bytes: Vec<u8>,
 }
 
+/// Input of `keepsake.talk`: the model, the text that every branch continues, and how to draw.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, remote = "Self")]
+pub struct TalkArgs {
+    pub id: Id,
+    pub text: String,
+    pub temperature: f32,
+    /// `0` turns it off.
+    pub top_k: u32,
+    pub top_p: f32,
+    /// For each branch.
+    pub max_output_tokens: u32,
+    /// The seed of the first branch.
+    pub seed: u32,
+    /// How many branches.
+    pub n: u32,
+}
+
+/// How a branch ended: the model stopped, or the branch reached its most tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", remote = "Self")]
+pub enum Finish {
+    Stop,
+    Length,
+}
+
+/// What the model wrote after the text for one seed. The text itself is not repeated.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, remote = "Self")]
+pub struct Branch {
+    pub seed: u32,
+    pub text: String,
+    pub finish: Finish,
+}
+
+/// Output of `keepsake.talk`: every branch that was asked for, in the order of the seeds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, remote = "Self")]
+pub struct BranchesReply {
+    pub id: Id,
+    pub branches: Vec<Branch>,
+}
+
+/// A form of `keepsake.talk` keeps its derived codec, and its JSON is read only as it is written.
+macro_rules! strict_json {
+    ($($form:ident)*) => {$(
+        impl Serialize for $form {
+            fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                Self::serialize(self, to)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $form {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                if from.is_human_readable() {
+                    Self::deserialize(AsWritten(from))
+                } else {
+                    Self::deserialize(from)
+                }
+            }
+        }
+    )*};
+}
+
+strict_json! { TalkArgs Finish Branch BranchesReply }
+
+/// A derived reader would also take a struct as an array of its fields by position, and a bare
+/// name as an object. This hands it neither. The field names and the bare names are still told,
+/// since a host makes the schema of a form from what its reader asks for.
+struct AsWritten<D>(D);
+
+impl<'de, D: Deserializer<'de>> Deserializer<'de> for AsWritten<D> {
+    type Error = D::Error;
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        fields: &'static [&'static str],
+        reader: V,
+    ) -> Result<V::Value, D::Error> {
+        self.0.deserialize_struct(name, fields, Object(reader))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        names: &'static [&'static str],
+        reader: V,
+    ) -> Result<V::Value, D::Error> {
+        self.0.deserialize_any(BareName { names, reader })
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, reader: V) -> Result<V::Value, D::Error> {
+        self.0.deserialize_any(reader)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option
+        unit unit_struct newtype_struct seq tuple tuple_struct map identifier ignored_any
+    }
+}
+
+struct Object<V>(V);
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for Object<V> {
+    type Value = V::Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.expecting(f)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<V::Value, A::Error> {
+        self.0.visit_map(map)
+    }
+}
+
+struct BareName<V> {
+    names: &'static [&'static str],
+    reader: V,
+}
+
+impl<'de, V: Visitor<'de>> Visitor<'de> for BareName<V> {
+    type Value = V::Value;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.names.join(" or "))
+    }
+
+    fn visit_str<E: serde::de::Error>(self, name: &str) -> Result<V::Value, E> {
+        self.reader.visit_enum(name.into_deserializer())
+    }
+}
+
 /// Walks every verb input/output form declared by `keepsake`, once each.
 pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<PlaceArgs>(names::PLACE);
@@ -261,4 +398,6 @@ pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<ListReply>(names::LIST);
     w.form::<ReadReply>(names::ONE);
     w.form::<CopyReply>(names::COPY);
+    w.form::<TalkArgs>(names::TALK);
+    w.form::<BranchesReply>(names::BRANCHES);
 }

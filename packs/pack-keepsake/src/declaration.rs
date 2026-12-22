@@ -2,8 +2,8 @@
 
 use crate::forms::names as form_names;
 use crate::{
-    NO_DELETE, NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT, PARENTS_YES_REQUIRED,
-    REQUEST_ID_PURPOSE, STATED_BYTES, effects, kinds, verbs, words,
+    MAX_BRANCHES, MAX_OUTPUT_TOKENS, NO_DELETE, NO_PARENT_COPY, PACK, PARENT_ERASE_TAKES_IT,
+    PARENTS_YES_REQUIRED, REQUEST_ID_PURPOSE, STATED_BYTES, effects, kinds, leans_on, verbs, words,
 };
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
@@ -81,6 +81,18 @@ pub fn declaration() -> Declaration {
             CompareRule::TrueIsStricter,
         )
         .risky(),
+        KeyDecl::new(
+            MAX_BRANCHES,
+            Value::Int(8),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        ),
+        KeyDecl::new(
+            MAX_OUTPUT_TOKENS,
+            Value::Int(256),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        ),
     ];
     d.effects = vec![EffectDecl {
         name: effects::ROWS,
@@ -160,6 +172,11 @@ pub fn declaration() -> Declaration {
                 &[effects::ROWS],
             )
         },
+        VerbDecl {
+            answer_not_kept: true,
+            ..VerbDecl::read(verbs::TALK, form_names::TALK, form_names::BRANCHES)
+                .calling(leans_on::MODEL_SLOT, leans_on::MODEL_SLOT_CONTINUE)
+        },
     ];
     d.direct_only = vec![
         verbs::LIST,
@@ -172,13 +189,19 @@ pub fn declaration() -> Declaration {
         verbs::ARCHIVE,
         verbs::RESTORE,
         verbs::DELETE,
+        verbs::TALK,
     ];
     d.words.purposes =
         vec![Name::parse(REQUEST_ID_PURPOSE.as_str()).expect("keepsake request id purpose")];
-    d.words.error_words = vec![words::INVALID, words::UNAVAILABLE, words::NOT_PARENT];
+    d.words.error_words = vec![
+        words::INVALID,
+        words::UNAVAILABLE,
+        words::NOT_PARENT,
+        words::CANNOT_CONTINUE,
+    ];
     d.words.role_presets = vec![RolePreset {
         role: roles::MEMBER,
-        powers: vec![verbs::READ],
+        powers: vec![verbs::READ, verbs::TALK],
     }];
     d
 }
