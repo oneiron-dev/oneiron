@@ -41,11 +41,11 @@ keystore), not a process that signs.
 
 `bash tools/m2/attach.sh --harness antigravity <company>` (row attach-antigravity; Claude Code's lines are the default) prints the
 company's lines as Antigravity's files, each ready to write into the lead's workspace: the plugin with the MCP server
-(`.agents/plugins/oneiron-vault/plugin.json` and `mcp_config.json`) and `.agents/hooks.json` with the two hook lines (SessionStart
-and Stop, through the adapter `M2_ANTIGRAVITY_HOOK` of attach.sh, which speaks Antigravity's JSON to the two hook commands), kept
-in `attach-<company>.antigravity.txt`. `bash tools/m2/attach_antigravity.sh` checks them alone, in its own vault: the files parse
-as JSON, the two hook commands answer Antigravity's payloads through the keyed door, the MCP command lists the seat's tools; it
-prints `attach antigravity green: ...` or `attach antigravity red: ...`.
+(`.agents/plugins/oneiron-vault/plugin.json` and `mcp_config.json`) and `.agents/hooks.json` with `PreInvocation` and
+`Stop`, kept in `attach-<company>.antigravity.txt`. The adapter `M2_ANTIGRAVITY_HOOK` of attach.sh opens a turn with recall at
+the first model call of each top-level prompt and completes it at `Stop`. `bash tools/m2/attach_antigravity.sh` checks the
+files in its own vault: they parse as JSON, the hooks answer through the keyed door for two prompts in one conversation, and
+the MCP command lists the seat's tools. It prints `attach antigravity green: ...` or `attach antigravity red: ...`.
 
 `bash tools/m2/model_beside.sh` (row m2-model-beside): the door answers while a model call is open. Alone, in its own vault on A
 and on B, with a model server of its own that holds its answer 30 seconds (`held_model.py`); it prints `model beside green: ...`

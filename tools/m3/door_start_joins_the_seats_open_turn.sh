@@ -246,7 +246,7 @@ elif k == "antigravity":
     hooks = json.loads(after("hooks.json, for a harness on A" if f == "a" else "hooks.json, for a harness on another machine"))["oneiron"]
     tp = f"{ws}/transcript.jsonl"
     open(tp, "w").write(json.dumps({"type": "USER_INPUT", "content": TASK}) + "\n" + json.dumps({"type": "PLANNER_RESPONSE", "content": RESULT}) + "\n")
-    spec = {"start": {"argv": ["sh", "-c", hooks["SessionStart"][0]["command"]], "env": env, "stdin": json.dumps({"conversationId": SID, "lastUserInput": TASK})},
+    spec = {"start": {"argv": ["sh", "-c", hooks["PreInvocation"][0]["command"]], "env": env, "stdin": json.dumps({"conversationId": SID, "lastUserInput": TASK})},
             "end": {"argv": ["sh", "-c", hooks["Stop"][0]["command"]], "env": env, "stdin": json.dumps({"conversationId": SID, "lastUserInput": TASK, "transcriptPath": tp})}}
 elif k in ("codex", "grok"):
     seat = json.loads(next(l for l in lines if l.startswith("SEAT = "))[len("SEAT = "):])

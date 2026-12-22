@@ -26,7 +26,7 @@
 # --harness antigravity prints the company's lines as Antigravity reads them instead, each file ready to write into the
 # lead's workspace, and keeps them in attach-<company>.antigravity.txt: the plugin with the MCP server
 # (.agents/plugins/oneiron-vault/plugin.json and mcp_config.json) and .agents/hooks.json with the two hook lines
-# (SessionStart and Stop), for a harness on A and for one on another machine. tools/m2/attach_antigravity.sh checks them.
+# (PreInvocation and Stop), for a harness on A and for one on another machine. tools/m2/attach_antigravity.sh checks them.
 # --harness codex and --harness grok print them as Codex and Grok read them (row seat-kit-codex-and-grok), kept in
 # attach-<company>.codex.txt and .grok.txt: the MCP entry, one TOML line for <workspace>/.codex/config.toml or
 # <workspace>/.grok/config.toml, and ONE wrapper script (<workspace>/.codex/oneiron-seat, .grok/oneiron-seat) around the
@@ -60,8 +60,9 @@ M2_ANSWER='{"placing":{"room":"@ROOM@","thread":"TURN","head":"TURN","answers":"
 # Antigravity's hook contract (antigravity.google/docs/hooks): a hook reads one JSON object on its standard input
 # (camelCase: lastUserInput, transcriptPath) and answers with one on its standard output. This is the command of both
 # hook lines in hooks.json: `python3 -c <this> start|end <the words that run the program with the four variables>`.
-# start hands `hook start` the turn's words and the session (conversationId: each end closes only its own session's
-# turn) and gives its recall back as a system message of the session; end reads
+# PreInvocation runs before each model call. Only the first call of each top-level prompt hands `hook start` the
+# turn's words and the session (conversationId: each end closes only its own session's turn) and gives its recall
+# back as a system message of the session; end reads
 # what the lead said from Antigravity's transcript (JSON lines: USER_INPUT, then PLANNER_RESPONSE rows with content),
 # hands `hook end` what was asked and said, and lets the session stop. A transcript it cannot read (none named, missing,
 # not JSON lines) is no empty answer: it hands `hook end` the reason as `unread`, says it on the standard error, and the
@@ -72,6 +73,11 @@ event, run = sys.argv[1], sys.argv[2:] + ["hook", sys.argv[1]]
 hook = json.load(sys.stdin)
 asked, said, session = hook.get("lastUserInput") or "", [], hook.get("conversationId")
 if event == "start":
+    invocation, root = hook.get("invocationNum"), hook.get("rootConversationId")
+    first = invocation is None or (type(invocation) is int and invocation == 0)
+    if not first or (root is not None and root != session):
+        print("{}")
+        sys.exit(0)
     recall = subprocess.run(run, input=json.dumps({"prompt": asked, "session_id": session}), stdout=subprocess.PIPE, text=True).stdout
     print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recall}}]} if recall.strip() else {}))
 else:
@@ -439,18 +445,20 @@ if harness == "antigravity":
                              + list(identity.items()) + ([("ONEIRON_TABLE", table)] if table else [])) + " " + q(program)
     there = f"ssh -o BatchMode=yes {host} {q(four + ' ' + q(program))}"
     hooks = lambda run: json.dumps({"oneiron": {event: [{"type": "command", "command": f"python3 -c {q(adapter)} {word} {run}", "timeout": 60}]
-                                                for event, word in [("SessionStart", "start"), ("Stop", "end")]}})
+                                                for event, word in [("PreInvocation", "start"), ("Stop", "end")]}})
     company = company[:3] + [
         f"Antigravity: three files in the lead's workspace, each the one line after its path. The plugin, {at}/plugins/{plugin}/plugin.json:",
         json.dumps({"name": plugin, "version": "1.0.0", "description": f"The vault of {name} through its own keyed door, as its lead: notes (plan, decision, result), the room, the asks."}),
-        f"{at}/plugins/{plugin}/mcp_config.json, for a harness on A (the lead sees the server as {plugin}_oneiron; a session allows its tools with the permission mcp({plugin}_oneiron/*); with the sandbox on, Antigravity starts it outside the sandbox):",
+        f"{at}/plugins/{plugin}/mcp_config.json, for a harness on A (the lead sees the server as {plugin}_oneiron; a session allows its tools with the permission mcp({plugin}_oneiron/*); with the sandbox on, Antigravity starts it outside the sandbox). A headless session (agy -p) denies the tools unless its settings allow mcp({plugin}_oneiron/*):",
         json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": roomed}}}),
-        f"{at}/hooks.json, for a harness on A (SessionStart: the vault's recall reaches the lead as a system message and the turn is opened in the room; Stop: the turn is kept in the room, with the notes the lead wrote in it):",
+        f"{at}/hooks.json, for a harness on A (PreInvocation: at the first model call of each prompt the vault's recall reaches the lead as a system message and the turn is opened in the room; Stop: the turn is kept in the room, with the notes the lead wrote in it):",
         hooks(here),
         f"{at}/plugins/{plugin}/mcp_config.json, for a harness on another machine (the server runs on A, through ssh):",
         json.dumps({"mcpServers": {"oneiron": far_entry}}),
         f"{at}/hooks.json, for a harness on another machine (the two hook lines run on A, through ssh):",
         hooks(there),
+        "With agy 1.6.1, an interactive session read these files once the workspace was added.",
+        "Antigravity gives the vault no signal when it compacts a conversation, so the charter comes whole once per conversation unless the Setting notes.start.charter is each for that person.",
     ] + company[-2 - len(table_export):]
 elif harness in ("codex", "grok"):
     # THE SEAT KITS OF CODEX AND GROK (row seat-kit-codex-and-grok; checked by tools/m3/seat_kits.sh). Each harness reads
