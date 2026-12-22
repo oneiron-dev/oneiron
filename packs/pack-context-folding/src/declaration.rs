@@ -71,6 +71,7 @@ pub fn declaration() -> Declaration {
     d.work = vec![
         WorkDecl::new(verbs::WRITE).may_be_taken_again(&[Name::new("gate.work_entry_guarded")]),
     ];
+    d.hears = vec![crate::loop_step::STEP];
     d.ports_filled = vec![board::SECTION];
     d.words.receipt_words = words::RECEIPTS.to_vec();
     d.words.error_words = words::ERRORS.to_vec();

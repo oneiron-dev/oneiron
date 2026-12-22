@@ -132,6 +132,261 @@ pub struct Window {
     pub raw: Vec<u64>,
 }
 
+/// The extended answer of `fold.window`: `Window` stays the exact postcard wire prefix for legacy
+/// byte readers, followed by the typed `SeatPlan` for seat renderers that never parse a stub back.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowWithPlan {
+    pub window: Window,
+    pub plan: SeatPlan,
+}
+
+/// One visibility-checked row identity (`key` and live `version`) needed to journal a `SeatPlan`
+/// projection. Never carries denied keys or counts of unseen rows.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceIdentity {
+    pub key: RowKey,
+    pub version: Id,
+}
+
+/// How a standing keyframe represents its covered span: either the escaped document of a generated
+/// epoch summary, or a reserved reference-only cut carrying no generated summary text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KeyframeBody {
+    /// Escaped text (`escape_compacted_text`) of the epoch entity's document, read once under the viewer.
+    EscapedDocument(String),
+    /// Reserved reference-only cut carrying no generated summary text.
+    ReferenceOnly,
+}
+
+/// Summary-free in-log reference for a standing epoch (never carries summary prose).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyframeInLogRef {
+    pub fold: u64,
+    pub handle: String,
+    pub epoch: EpochRef,
+    pub stub_key: RowKey,
+    pub stub_version: Id,
+    /// Summary-free rendered reference label (e.g. `⟨f1 · epoch 1 · t0–t2⟩`), never containing summary prose.
+    pub text: String,
+    pub handles: Vec<String>,
+    pub ids: Vec<String>,
+}
+
+/// One standing keyframe: distinguishes the escaped document (or reserved reference-only cut)
+/// from its summary-free in-log reference.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingKeyframe {
+    pub epoch: EpochRef,
+    pub fold: u64,
+    pub handle: String,
+    pub stub_key: RowKey,
+    pub stub_version: Id,
+    pub body: KeyframeBody,
+    pub in_log_ref: KeyframeInLogRef,
+}
+
+/// One per-position replacement carried by an active by-kind stub (never inferred for an absent output).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PositionReplacement {
+    /// Vector position in `WindowArgs::turns`.
+    pub position: u64,
+    /// Exact row key at `WindowArgs::turns[position]`.
+    pub key: RowKey,
+    /// Rendered replacement text for this position (for `ReplOutput`: console stub; for `Program`: comment stub).
+    pub text: String,
+    /// Typed handles kept for this position, preserving exact order.
+    pub handles: Vec<String>,
+    /// Typed ids kept for this position, preserving exact order.
+    pub ids: Vec<String>,
+}
+
+/// One standing, active fold span in `SeatPlan`, ordered by `(from, fold)` (position then handle).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveStub {
+    pub fold: u64,
+    pub handle: String,
+    pub from: u64,
+    pub through: u64,
+    /// `None` for a whole-span epoch fold; `Some(FoldKind)` for a fold by kind.
+    pub kind: Option<FoldKind>,
+    /// The `fold.stub` row's key and live version as read in this act.
+    pub row_key: RowKey,
+    pub row_version: Id,
+    /// Exact positional keys from `WindowArgs::turns[from..=through]`.
+    pub source_keys: Vec<RowKey>,
+    /// Standing epoch reference when `kind` is `None`.
+    pub epoch: Option<EpochRef>,
+    /// Summary-free head carried once: `kind_head` for a by-kind fold, or summary-free reference for an epoch fold.
+    pub head: String,
+    /// Aggregate typed handles and ids preserved on this stub.
+    pub handles: Vec<String>,
+    pub ids: Vec<String>,
+    /// Per-position replacements in ascending `position` order (only for recorded outputs; never inferred).
+    pub replacements: Vec<PositionReplacement>,
+}
+
+/// One standing, dated unfold append event, ordered by `(at, fold)` (insertion point then handle).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppendEvent {
+    /// Insertion point in the log (`step + 1` from `fold.unfold`).
+    pub at: u64,
+    pub fold: u64,
+    pub handle: String,
+    pub from: u64,
+    pub through: u64,
+    pub kind: Option<FoldKind>,
+    pub stub_key: RowKey,
+    pub stub_version: Id,
+    pub source_keys: Vec<RowKey>,
+    /// When the standing `fold.stub` row carrying this unfold was stamped.
+    pub stamped_at: core_pack_api::rows::scope::Moment,
+}
+
+/// Compact typed reference to one standing dated append event, ordered by `(at, fold)`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AppendEventRef {
+    pub at: u64,
+    pub fold: u64,
+    pub stub_key: RowKey,
+    pub stub_version: Id,
+    pub stamped_at: core_pack_api::rows::scope::Moment,
+}
+
+/// Reply half of a closed `loop.step`, when the step closed with a reply.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedStepReply {
+    pub model: String,
+    pub program: Option<String>,
+    pub speech: Option<String>,
+    /// The heal's refusal feedback (`HealSeen::refusal`), if the reply did not heal.
+    pub feedback: Option<String>,
+}
+
+/// Outcome tag of a closed `loop.step`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClosedStepEnd {
+    Ran,
+    Rested,
+    Waits {
+        on: core_pack_api::base::register::Name,
+    },
+    Cut {
+        settled: Vec<Id>,
+    },
+    Declined,
+    Unreadable,
+    NotCarried,
+    NotConfirmed,
+    Failed {
+        word: core_pack_api::base::register::Name,
+    },
+}
+
+/// Caller-visible projection of one closed `loop.step` row.
+/// Program, console and feedback come from that closed half, not a new record.
+/// An unreplied close consumes its vector position with `reply: None`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClosedStepProjection {
+    /// The step number stored in `StepRow::step` (distinct from vector position).
+    pub step: u64,
+    pub reply: Option<ClosedStepReply>,
+    pub console: String,
+    pub end: ClosedStepEnd,
+}
+
+/// Caller-visible projection of one `memory.message` row with its turn evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TalkMessageProjection {
+    pub conversation: Id,
+    pub turn: Id,
+    pub turn_key: RowKey,
+    pub turn_version: Id,
+    pub author: Id,
+    /// Talk message ordinal (`MessageBody::order`), distinct from vector position.
+    pub order: u32,
+    pub text: String,
+    /// True when this message belongs to a verified complete Talk turn group in this vector.
+    pub turn_complete: bool,
+}
+
+/// Caller-visible raw item at one uncovered position of `WindowArgs::turns`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RawItem {
+    TalkMessage(TalkMessageProjection),
+    ClosedStep(ClosedStepProjection),
+    Record {
+        kind: core_pack_api::base::register::Name,
+        text: String,
+    },
+    Row {
+        kind: core_pack_api::base::register::Name,
+    },
+}
+
+/// One visible raw position in `SeatPlan`, in ascending `position` order.
+/// Unseen rows are omitted completely (no placeholders).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawPosition {
+    pub position: u64,
+    pub key: RowKey,
+    pub version: Id,
+    pub item: RawItem,
+}
+
+/// Typed distinction between a cut eligible for generated summary text and a reference-only cut
+/// (no generated text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum PrefixCutKind {
+    /// Complete PUBLIC prefix eligible for a generated writer summary.
+    GeneratedSummary,
+    /// Reserved reference-only cut carrying no generated summary text.
+    ReferenceOnly,
+}
+
+/// One eligible complete prefix end before/at the hot-policy boundary (`fold.hot_steps`),
+/// never splitting a multi-message Talk turn.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EligiblePrefixEnd {
+    /// Inclusive end position in `WindowArgs::turns`.
+    pub end: u64,
+    /// Exact row key at `WindowArgs::turns[end]`.
+    pub key: RowKey,
+    pub cut_kind: PrefixCutKind,
+    /// Latest standing append event covered by the prefix ending at `end` (`event.at <= end`).
+    pub latest_append_covered: Option<AppendEventRef>,
+}
+
+/// Typed seat rendering plan returned after the legacy `Window` prefix of `fold.window`.
+/// Carries only standing, caller-visible evidence of this vector; no denied keys or counts,
+/// and no board summary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SeatPlan {
+    /// Selected standing keyframe (highest-numbered standing epoch), distinguishing its escaped
+    /// document from its summary-free in-log reference.
+    pub keyframe: Option<StandingKeyframe>,
+    /// Any earlier standing keyframes before `keyframe`, in position order.
+    pub earlier_keyframes: Vec<StandingKeyframe>,
+    /// All standing epoch references in position order.
+    pub epochs: Vec<EpochRef>,
+    /// Standing active stubs (whole-span and by-kind) in `(from, fold)` (position then handle) order.
+    pub spans: Vec<ActiveStub>,
+    /// Visible uncovered raw positions (including raw holes before a later standing epoch) in position order.
+    pub raw: Vec<RawPosition>,
+    /// Standing dated unfold append events in `(at, fold)` (insertion point then handle) order.
+    pub append_events: Vec<AppendEvent>,
+    /// Hot-policy setting (`fold.hot_steps`) and derived boundaries (`owed_fold.rs:104-111`).
+    pub hot_steps: u64,
+    pub hot_from: u64,
+    pub max_cold_end: Option<u64>,
+    /// Ordered set (strictly ascending by `end`) of eligible complete prefix ends before/at `max_cold_end`.
+    pub eligible_prefix_ends: Vec<EligiblePrefixEnd>,
+    /// Latest standing append event covered by the standing keyframe's prefix (`event.at <= keyframe.epoch.through`).
+    pub latest_append_covered: Option<AppendEventRef>,
+    /// Visibility-checked source identities (`key` + live `version`) needed to journal this projection
+    /// (never denied keys or counts), deduplicated and sorted by `(key, version)`.
+    pub sources: Vec<SourceIdentity>,
+}
+
 // ---------------------------------------------------------------------------------------------
 // fold.mark, fold.unmark, fold.compact, fold.stub.put, fold.unfold
 // ---------------------------------------------------------------------------------------------
@@ -500,7 +755,7 @@ pub mod board_forms {
 /// Walks every form `pack-context-folding` declares, once each, with its Rust type.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<WindowArgs>(names::WINDOW_ARGS);
-    w.form::<Window>(names::WINDOW);
+    w.form::<WindowWithPlan>(names::WINDOW);
     w.form::<MarkArgs>(names::MARK_ARGS);
     w.form::<Marked>(names::MARKED);
     w.form::<FoldRef>(names::FOLD_REF);
@@ -529,4 +784,57 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<board_forms::SectionAnswer>(names::SECTION_ANSWER);
     w.form::<LandOrder>(names::LAND_ORDER);
     w.form::<Landing>(names::LANDING);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn window_with_plan_keeps_window_as_exact_postcard_prefix() {
+        let window = Window {
+            mode: Mode::Own,
+            epoch: None,
+            stubs: vec![StubLine {
+                fold: 1,
+                from: 0,
+                through: 1,
+                kind: Some(FoldKind::ReplOutput),
+                text: Some("stub".into()),
+            }],
+            raw_from: 0,
+            unfolded: vec![(1, 2)],
+            pressure: Pressure::Soft,
+            raw: vec![0, 1, 2],
+        };
+        let plan = SeatPlan {
+            keyframe: None,
+            earlier_keyframes: Vec::new(),
+            epochs: Vec::new(),
+            spans: Vec::new(),
+            raw: Vec::new(),
+            append_events: Vec::new(),
+            hot_steps: 2,
+            hot_from: 1,
+            max_cold_end: Some(0),
+            eligible_prefix_ends: Vec::new(),
+            latest_append_covered: None,
+            sources: Vec::new(),
+        };
+        let combined = WindowWithPlan {
+            window: window.clone(),
+            plan,
+        };
+        let bytes = postcard::to_allocvec(&combined).expect("WindowWithPlan encodes");
+        let prefix_bytes = postcard::to_allocvec(&window).expect("Window encodes");
+        assert!(
+            bytes.starts_with(&prefix_bytes),
+            "Window bytes must be exact prefix"
+        );
+        let legacy: Window = postcard::from_bytes(&bytes).expect("legacy Window decodes prefix");
+        assert_eq!(legacy, window);
+        let decoded: WindowWithPlan =
+            postcard::from_bytes(&bytes).expect("WindowWithPlan decodes whole");
+        assert_eq!(decoded, combined);
+    }
 }

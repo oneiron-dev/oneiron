@@ -71,6 +71,14 @@ pub mod verbs {
     pub const LAND: Name = Name::new("fold.land");
 }
 
+/// The step row kind of `pack-agent-loop` this pack hears (`Declaration::hears`) so `fold.window`
+/// and the fold ledger can verify closed seat-step evidence through the caller's narrowed view
+/// (under `loop.step`'s existing `ReaderRule::ReadersOfSources`).
+pub mod loop_step {
+    use core_pack_api::base::register::Name;
+    pub const STEP: Name = Name::new("loop.step");
+}
+
 /// The port it fills and the verb it calls, as the board publishes them.
 pub mod board {
     use core_pack_api::base::register::Name;
@@ -92,8 +100,13 @@ pub mod hub {
     pub const FILL_TURN: Name = Name::new("model.fill");
 
     /// The key of the fill turn at `place`, which a caller of the hub's walk names in `ActInput::binds`.
-    pub fn fill_turn(place: &core_pack_api::rows::scope::Place) -> core_pack_api::rows::store::RowKey {
-        core_pack_api::rows::store::RowKey::new(FILL_TURN, postcard::to_allocvec(place).unwrap_or_default())
+    pub fn fill_turn(
+        place: &core_pack_api::rows::scope::Place,
+    ) -> core_pack_api::rows::store::RowKey {
+        core_pack_api::rows::store::RowKey::new(
+            FILL_TURN,
+            postcard::to_allocvec(place).unwrap_or_default(),
+        )
     }
 }
 
@@ -177,8 +190,22 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("fold.no_such_entry");
 
     pub const RECEIPTS: &[Name] = &[LANDED, KEPT_RAW];
-    pub const ERRORS: &[Name] =
-        &[WINDOW_FULL, STALE_REQUEST, OVERLAP, SOURCE_GONE, ALREADY_STARTED, EPOCH_CONFLICT, WRITER_UNREACHABLE, SPAN_SEALED, ROUTE_NOT_PROVED, BOARD_NOT_FOLDED, NO_SUCH_FOLD, NOT_YOUR_RUN, INPUT_UNREADABLE, NO_SUCH_ENTRY];
+    pub const ERRORS: &[Name] = &[
+        WINDOW_FULL,
+        STALE_REQUEST,
+        OVERLAP,
+        SOURCE_GONE,
+        ALREADY_STARTED,
+        EPOCH_CONFLICT,
+        WRITER_UNREACHABLE,
+        SPAN_SEALED,
+        ROUTE_NOT_PROVED,
+        BOARD_NOT_FOLDED,
+        NO_SUCH_FOLD,
+        NOT_YOUR_RUN,
+        INPUT_UNREADABLE,
+        NO_SUCH_ENTRY,
+    ];
 }
 
 /// The compiled body a host adds beside [`declaration`].

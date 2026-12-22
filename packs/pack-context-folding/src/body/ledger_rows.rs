@@ -3,13 +3,19 @@
 //! one takes it. The ledger's rules are the ported `fold_ledger`'s; this file reads and writes its rows.
 
 use super::{Call, output, unreadable};
-use crate::fold_ledger::{FoldLedger, FoldMark, FoldRecord, FoldRefusal, FoldUnfold, FoldedOutput, MAX_LEDGER_ENTRIES, fold_handle};
-use crate::forms::{EpochRef, FoldDescription, FoldLine, FoldList, FoldRef, ListArgs, MarkArgs, Marked, StubArgs, StubPut, UnfoldArgs, Unfolded, Unmarked};
+use crate::fold_ledger::{
+    FoldLedger, FoldMark, FoldRecord, FoldRefusal, FoldUnfold, FoldedOutput, MAX_LEDGER_ENTRIES,
+    fold_handle,
+};
+use crate::forms::{
+    EpochRef, FoldDescription, FoldLine, FoldList, FoldRef, ListArgs, MarkArgs, Marked, StubArgs,
+    StubPut, UnfoldArgs, Unfolded, Unmarked,
+};
 use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
 use serde::{Deserialize, Serialize};
 
@@ -55,19 +61,41 @@ pub(crate) struct RunRows {
 impl RunRows {
     /// The ported ledger over these rows.
     pub fn ledger(&self) -> FoldLedger {
-        let last = self.marks.iter().map(|(_, row)| row.mark.fold).chain(self.stubs.iter().map(|(_, row)| row.record.fold)).max().unwrap_or(0);
+        let last = self
+            .marks
+            .iter()
+            .map(|(_, row)| row.mark.fold)
+            .chain(self.stubs.iter().map(|(_, row)| row.record.fold))
+            .max()
+            .unwrap_or(0);
         FoldLedger {
             last,
             marks: self.marks.iter().map(|(_, row)| row.mark.clone()).collect(),
             compact: None,
-            folds: self.stubs.iter().map(|(_, row)| row.record.clone()).collect(),
-            unfolds: self.stubs.iter().flat_map(|(_, row)| row.unfolds.iter().map(|at| FoldUnfold { fold: row.record.fold, at: *at })).collect(),
+            folds: self
+                .stubs
+                .iter()
+                .map(|(_, row)| row.record.clone())
+                .collect(),
+            unfolds: self
+                .stubs
+                .iter()
+                .flat_map(|(_, row)| {
+                    row.unfolds.iter().map(|at| FoldUnfold {
+                        fold: row.record.fold,
+                        at: *at,
+                    })
+                })
+                .collect(),
         }
     }
 
     /// The last turn the standing epoch covers: the compacted prefix.
     pub fn prefix_end(&self) -> Option<u64> {
-        self.stubs.iter().filter_map(|(_, row)| row.epoch.as_ref().map(|epoch| epoch.through)).max()
+        self.stubs
+            .iter()
+            .filter_map(|(_, row)| row.epoch.as_ref().map(|epoch| epoch.through))
+            .max()
     }
 
     fn stub(&self, fold: u64) -> Option<&(RowKey, StubRow)> {
@@ -91,17 +119,56 @@ pub(crate) fn new_key(table: Name, run: Id, act: Id) -> RowKey {
     RowKey::new(table, [prefix(run), act.to_stored().to_vec()].concat())
 }
 
-fn rows_of<T: Serialize + for<'de> Deserialize<'de>>(call: &Call<'_>, table: &Name, run: Id) -> Vec<(RowKey, T)> {
+/// Live metadata captured from a standing row in `call.view`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RowMeta {
+    pub version: Id,
+    pub stamped_at: Moment,
+    pub place: Place,
+}
+
+fn rows_of_with_meta<T: Serialize + for<'de> Deserialize<'de>>(
+    call: &Call<'_>,
+    table: &Name,
+    run: Id,
+) -> Vec<(RowKey, RowMeta, T)> {
     let inside = |row: &Row| row.place.is_inside(&call.cx.place);
-    let mut rows: Vec<(RowKey, T)> = call
+    let mut rows: Vec<(RowKey, RowMeta, T)> = call
         .view
         .scan(table, &prefix(run))
         .into_iter()
         .filter(|(_, row)| inside(row) && &row.kind == table)
-        .filter_map(|(key, row)| row.read_in_form::<T>().ok().map(|value| (RowKey::new(table.clone(), key), value)))
+        .filter_map(|(key, row)| {
+            let meta = RowMeta {
+                version: row.version(),
+                stamped_at: row.stamp.when,
+                place: row.place,
+            };
+            row.read_in_form::<T>()
+                .ok()
+                .map(|value| (RowKey::new(table.clone(), key), meta, value))
+        })
         .collect();
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     rows
+}
+
+fn rows_of<T: Serialize + for<'de> Deserialize<'de>>(
+    call: &Call<'_>,
+    table: &Name,
+    run: Id,
+) -> Vec<(RowKey, T)> {
+    rows_of_with_meta(call, table, run)
+        .into_iter()
+        .map(|(key, _, value)| (key, value))
+        .collect()
+}
+
+pub(crate) fn run_stubs_with_meta(call: &Call<'_>, run: Id) -> Vec<(RowKey, RowMeta, StubRow)> {
+    let mut stubs: Vec<(RowKey, RowMeta, StubRow)> = rows_of_with_meta(call, &kinds::STUB, run);
+    stubs.retain(|(_, _, row)| row.run == run);
+    stubs.sort_by_key(|(_, _, row)| row.record.fold);
+    stubs
 }
 
 pub(crate) fn run_rows(call: &Call<'_>, run: Id) -> RunRows {
@@ -116,7 +183,10 @@ pub(crate) fn run_rows(call: &Call<'_>, run: Id) -> RunRows {
 
 fn refused(refusal: FoldRefusal) -> Refusal {
     let word = match refusal {
-        FoldRefusal::EmptySpan { .. } | FoldRefusal::NotRunYet { .. } | FoldRefusal::AlreadyCompacted { .. } | FoldRefusal::Overlap { .. } => words::OVERLAP,
+        FoldRefusal::EmptySpan { .. }
+        | FoldRefusal::NotRunYet { .. }
+        | FoldRefusal::AlreadyCompacted { .. }
+        | FoldRefusal::Overlap { .. } => words::OVERLAP,
         FoldRefusal::LedgerFull => words::INPUT_UNREADABLE,
         FoldRefusal::PendingMark { .. } | FoldRefusal::NoSuchFold { .. } => words::NO_SUCH_FOLD,
     };
@@ -124,37 +194,110 @@ fn refused(refusal: FoldRefusal) -> Refusal {
 }
 
 /// The turns `from..=through` of the log: the sources of a span. A span past the log names a turn it does not hold.
-pub(crate) fn span_sources(turns: &[RowKey], from: u64, through: u64) -> Result<Vec<RowKey>, Refusal> {
+pub(crate) fn span_sources(
+    turns: &[RowKey],
+    from: u64,
+    through: u64,
+) -> Result<Vec<RowKey>, Refusal> {
     let (first, last) = (usize::try_from(from).ok(), usize::try_from(through).ok());
     match (first, last) {
-        (Some(first), Some(last)) if first <= last && last < turns.len() => Ok(turns[first..=last].to_vec()),
-        _ => Err(Refusal::new(words::OVERLAP, format!("t{from}–t{through} names a turn past the log's {} turns", turns.len()))),
+        (Some(first), Some(last)) if first <= last && last < turns.len() => {
+            Ok(turns[first..=last].to_vec())
+        }
+        _ => Err(Refusal::new(
+            words::OVERLAP,
+            format!(
+                "t{from}–t{through} names a turn past the log's {} turns",
+                turns.len()
+            ),
+        )),
     }
 }
 
 /// A row of the run put at `place`: the call's place for a new row, the row's own place when it is written again.
-fn put_row<T: Serialize>(call: &Call<'_>, place: Place, key: RowKey, kind: &Name, value: &T, sources: &[RowKey]) -> Result<Batch, Refusal> {
-    let draft = Draft::in_form(key, kind.clone(), place, value).map_err(|_| unreadable("a row of the run"))?;
-    call.core.memory().put_table_row(call.view, call.kind(kind), &call.writer(), draft, sources)
+fn put_row<T: Serialize>(
+    call: &Call<'_>,
+    run: Id,
+    place: Place,
+    key: RowKey,
+    kind: &Name,
+    value: &T,
+    sources: &[RowKey],
+) -> Result<Batch, Refusal> {
+    let lineage_sources = super::seat_sources::memory_sources_for_lineage(call, run, sources)?;
+    let draft = Draft::in_form(key, kind.clone(), place, value)
+        .map_err(|_| unreadable("a row of the run"))?;
+    call.core.memory().put_table_row(
+        call.view,
+        call.kind(kind),
+        &call.writer(),
+        draft,
+        &lineage_sources,
+    )
 }
 
 fn answer<T: Serialize>(value: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: output(value), batch, ..Answer::default() })
+    Ok(Answer {
+        output: output(value),
+        batch,
+        ..Answer::default()
+    })
 }
 
 /// `fold.mark`: the agent's mark of a span or a kind of its own run's log.
 pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
+    super::seat_sources::validate_turns_keys(args.run, &args.turns)?;
     let rows = run_rows(call, args.run);
     let mut ledger = rows.ledger();
-    let marked = ledger.mark(args.from, args.through, args.note, args.kind, args.step, rows.prefix_end()).map_err(refused)?;
+    let marked = ledger
+        .mark(
+            args.from,
+            args.through,
+            args.note,
+            args.kind,
+            args.step,
+            rows.prefix_end(),
+        )
+        .map_err(refused)?;
     let sources = span_sources(&args.turns, marked.from, marked.through)?;
+    if sources
+        .iter()
+        .any(|k| k.table == core_pack_api::rows::conversation::TABLE_MESSAGE)
+    {
+        let vector = super::seat_sources::inspect_vector(call, args.run, &args.turns)?;
+        if !vector.span_has_complete_talk_turns(marked.from, marked.through) {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                "a mark cannot cover half a Talk turn",
+            ));
+        }
+    }
     // The mark's note is written from its span: a SEALED turn there refuses it `fold.span_sealed` before the put.
     if ledger.marks.last().is_some_and(|mark| mark.note.is_some()) {
         super::band_of_rows(call, &sources)?;
     }
     let mark = ledger.marks.last().cloned().expect("the mark just made");
-    let batch = put_row(call, call.cx.place, new_key(kinds::PENDING, args.run, call.cx.act), &kinds::PENDING, &PendingRow { run: args.run, mark, sources: sources.clone() }, &sources)?;
-    answer(&Marked { fold: marked.fold, from: marked.from, through: marked.through }, batch)
+    let batch = put_row(
+        call,
+        args.run,
+        call.cx.place,
+        new_key(kinds::PENDING, args.run, call.cx.act),
+        &kinds::PENDING,
+        &PendingRow {
+            run: args.run,
+            mark,
+            sources: sources.clone(),
+        },
+        &sources,
+    )?;
+    answer(
+        &Marked {
+            fold: marked.fold,
+            from: marked.from,
+            through: marked.through,
+        },
+        batch,
+    )
 }
 
 /// `fold.unmark`: a pending mark taken back by Memory's delete of the pack's own row, so its lineage row goes with
@@ -162,11 +305,27 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
 pub(crate) fn unmark(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     if let Some((key, row)) = rows.mark(args.fold) {
-        let batch = call.core.memory().delete_own_kind(call.view, &call.writer(), key)?;
-        return answer(&Unmarked { fold: args.fold, from: row.mark.from, through: row.mark.through }, batch);
+        let batch = call
+            .core
+            .memory()
+            .delete_own_kind(call.view, &call.writer(), key)?;
+        return answer(
+            &Unmarked {
+                fold: args.fold,
+                from: row.mark.from,
+                through: row.mark.through,
+            },
+            batch,
+        );
     }
     if rows.stub(args.fold).is_some() {
-        return Err(Refusal::new(words::ALREADY_STARTED, format!("{} has folded; it cannot be taken back", fold_handle(args.fold))));
+        return Err(Refusal::new(
+            words::ALREADY_STARTED,
+            format!(
+                "{} has folded; it cannot be taken back",
+                fold_handle(args.fold)
+            ),
+        ));
     }
     Err(refused(FoldRefusal::NoSuchFold { fold: args.fold }))
 }
@@ -176,27 +335,85 @@ pub(crate) fn unmark(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal> 
 pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     let Some((mark_key, pending)) = rows.mark(args.fold) else {
-        return Err(refused(rows.stub(args.fold).map_or(FoldRefusal::NoSuchFold { fold: args.fold }, |_| FoldRefusal::NoSuchFold { fold: args.fold })));
+        return Err(refused(
+            rows.stub(args.fold)
+                .map_or(FoldRefusal::NoSuchFold { fold: args.fold }, |_| {
+                    FoldRefusal::NoSuchFold { fold: args.fold }
+                }),
+        ));
     };
     let Some(kind) = pending.mark.kind else {
-        return Err(Refusal::new(words::NO_SUCH_FOLD, format!("{} folds whole turns: the work fold.write writes it", fold_handle(args.fold))));
+        return Err(Refusal::new(
+            words::NO_SUCH_FOLD,
+            format!(
+                "{} folds whole turns: the work fold.write writes it",
+                fold_handle(args.fold)
+            ),
+        ));
     };
-    if args.turns.len() != 0 && span_sources(&args.turns, pending.mark.from, pending.mark.through)? != pending.sources {
-        return Err(Refusal::new(words::STALE_REQUEST, "the log's turns are not those the mark was made on"));
+    if !args.turns.is_empty() {
+        super::seat_sources::validate_turns_keys(args.run, &args.turns)?;
+        if span_sources(&args.turns, pending.mark.from, pending.mark.through)? != pending.sources {
+            return Err(Refusal::new(
+                words::STALE_REQUEST,
+                "the log's turns are not those the mark was made on",
+            ));
+        }
     }
     let span = pending.mark.from..=pending.mark.through;
     let mut outputs = Vec::with_capacity(args.outputs.len().min(MAX_LEDGER_ENTRIES));
     for turn in args.outputs {
-        if !span.contains(&turn.turn) || outputs.iter().any(|output: &FoldedOutput| output.step == turn.turn) {
-            return Err(Refusal::new(words::OVERLAP, format!("t{} is not a turn of {} once", turn.turn, fold_handle(args.fold))));
+        if !span.contains(&turn.turn)
+            || outputs
+                .iter()
+                .any(|output: &FoldedOutput| output.step == turn.turn)
+        {
+            return Err(Refusal::new(
+                words::OVERLAP,
+                format!(
+                    "t{} is not a turn of {} once",
+                    turn.turn,
+                    fold_handle(args.fold)
+                ),
+            ));
         }
-        outputs.push(FoldedOutput { step: turn.turn, handles: turn.handles, ids: turn.ids, said: Vec::new() });
+        outputs.push(FoldedOutput {
+            step: turn.turn,
+            handles: turn.handles,
+            ids: turn.ids,
+            said: Vec::new(),
+        });
     }
     let record = FoldRecord::of_kind(&pending.mark, kind, outputs);
     let key = new_key(kinds::STUB, args.run, call.cx.act);
-    let stub = StubRow { run: args.run, record, unfolds: Vec::new(), sources: pending.sources.clone(), epoch: None, ask: None };
-    let batch = call.core.memory().delete_own_kind(call.view, &call.writer(), mark_key)?.and(put_row(call, call.cx.place, key.clone(), &kinds::STUB, &stub, &pending.sources)?);
-    answer(&StubPut { fold: args.fold, key }, batch)
+    let stub = StubRow {
+        run: args.run,
+        record,
+        unfolds: Vec::new(),
+        sources: pending.sources.clone(),
+        epoch: None,
+        ask: None,
+    };
+    let batch = call
+        .core
+        .memory()
+        .delete_own_kind(call.view, &call.writer(), mark_key)?
+        .and(put_row(
+            call,
+            args.run,
+            call.cx.place,
+            key.clone(),
+            &kinds::STUB,
+            &stub,
+            &pending.sources,
+        )?);
+    answer(
+        &StubPut {
+            fold: args.fold,
+            key,
+        },
+        batch,
+    )
 }
 
 /// `fold.unfold`: records that the fold's raw turns are appended after this step. The stub stays where the model saw
@@ -205,37 +422,97 @@ pub(crate) fn unfold(call: &Call<'_>, args: UnfoldArgs) -> Result<Answer, Refusa
     let rows = run_rows(call, args.run);
     let mut ledger = rows.ledger();
     let (from, through) = ledger.unfold(args.fold, args.step).map_err(refused)?;
-    let (key, row) = rows.stub(args.fold).expect("a fold the ledger knows has its row");
+    let (key, row) = rows
+        .stub(args.fold)
+        .expect("a fold the ledger knows has its row");
     let at = args.step.saturating_add(1);
     let mut row = row.clone();
     if !row.unfolds.contains(&at) {
         row.unfolds.push(at);
     }
     let sources = row.sources.clone();
-    let place = call.view.get(key).map_or(call.cx.place, |stored| stored.place);
-    let batch = put_row(call, place, key.clone(), &kinds::STUB, &row, &sources)?;
-    answer(&Unfolded { fold: args.fold, from, through, at }, batch)
+    let place = call
+        .view
+        .get(key)
+        .map_or(call.cx.place, |stored| stored.place);
+    let batch = put_row(
+        call,
+        args.run,
+        place,
+        key.clone(),
+        &kinds::STUB,
+        &row,
+        &sources,
+    )?;
+    answer(
+        &Unfolded {
+            fold: args.fold,
+            from,
+            through,
+            at,
+        },
+        batch,
+    )
 }
 
 fn line_of_mark(row: &PendingRow) -> FoldLine {
-    FoldLine { fold: row.mark.fold, from: row.mark.from, through: row.mark.through, kind: row.mark.kind, pending: true, stub: None, epoch: None, unfolded: false }
+    FoldLine {
+        fold: row.mark.fold,
+        from: row.mark.from,
+        through: row.mark.through,
+        kind: row.mark.kind,
+        pending: true,
+        stub: None,
+        epoch: None,
+        unfolded: false,
+    }
 }
 
 /// The epoch a stub belongs to, by key and by its row's version as the call's view gives it; none if not shown.
 pub(crate) fn epoch_as_read(call: &Call<'_>, epoch: &StubEpoch) -> Option<EpochRef> {
-    call.view.get(&epoch.key).map(|stored| EpochRef { key: epoch.key.clone(), version: stored.version(), number: epoch.number, from: epoch.from, through: epoch.through })
+    call.view
+        .get(&epoch.key)
+        .filter(|stored| stored.place.is_inside(&call.cx.place) && stored.kind == kinds::EPOCH)
+        .map(|stored| EpochRef {
+            key: epoch.key.clone(),
+            version: stored.version(),
+            number: epoch.number,
+            from: epoch.from,
+            through: epoch.through,
+        })
 }
 
 fn line_of_stub(call: &Call<'_>, key: &RowKey, row: &StubRow) -> FoldLine {
     let record = &row.record;
-    let epoch = row.epoch.as_ref().and_then(|epoch| epoch_as_read(call, epoch));
-    FoldLine { fold: record.fold, from: record.from, through: record.through, kind: record.kind, pending: false, stub: Some(key.clone()), epoch, unfolded: !row.unfolds.is_empty() }
+    let epoch = row
+        .epoch
+        .as_ref()
+        .and_then(|epoch| epoch_as_read(call, epoch));
+    FoldLine {
+        fold: record.fold,
+        from: record.from,
+        through: record.through,
+        kind: record.kind,
+        pending: false,
+        stub: Some(key.clone()),
+        epoch,
+        unfolded: !row.unfolds.is_empty(),
+    }
 }
 
 /// `fold.list`: the run's folds and pending marks the caller is shown, in handle order.
 pub(crate) fn list(call: &Call<'_>, args: ListArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
-    let mut folds: Vec<FoldLine> = rows.marks.iter().map(|(_, row)| line_of_mark(row)).chain(rows.stubs.iter().map(|(key, row)| line_of_stub(call, key, row))).collect();
+    let mut folds: Vec<FoldLine> = rows
+        .marks
+        .iter()
+        .map(|(_, row)| line_of_mark(row))
+        .chain(
+            rows.stubs
+                .iter()
+                .map(|(key, row)| line_of_stub(call, key, row)),
+        )
+        .collect();
     folds.sort_by_key(|line| line.fold);
     answer(&FoldList { folds }, Batch::new())
 }
@@ -247,12 +524,34 @@ pub(crate) fn describe(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal
         let record = &row.record;
         let mut record = record.clone();
         if let Some(epoch) = &row.epoch {
-            record.summary = Id::from_stored(&epoch.key.key).and_then(|id| call.core.memory().read_document(call.view, core_pack_api::rows::memory::EntityId(id)));
+            record.summary = Id::from_stored(&epoch.key.key).and_then(|id| {
+                call.core
+                    .memory()
+                    .read_document(call.view, core_pack_api::rows::memory::EntityId(id))
+            });
         }
-        let text = record.summary.as_ref().map(|_| record.stub()).or_else(|| record.kind.map(|_| record.stub()));
-        FoldDescription { line: line_of_stub(call, key, row), note: record.note, text, handles: record.handles, ids: record.ids, sources: row.sources.clone() }
+        let text = record
+            .summary
+            .as_ref()
+            .map(|_| record.stub())
+            .or_else(|| record.kind.map(|_| record.stub()));
+        FoldDescription {
+            line: line_of_stub(call, key, row),
+            note: record.note,
+            text,
+            handles: record.handles,
+            ids: record.ids,
+            sources: row.sources.clone(),
+        }
     } else if let Some((_, row)) = rows.mark(args.fold) {
-        FoldDescription { line: line_of_mark(row), note: row.mark.note.clone(), text: None, handles: Vec::new(), ids: Vec::new(), sources: row.sources.clone() }
+        FoldDescription {
+            line: line_of_mark(row),
+            note: row.mark.note.clone(),
+            text: None,
+            handles: Vec::new(),
+            ids: Vec::new(),
+            sources: row.sources.clone(),
+        }
     } else {
         return Err(refused(FoldRefusal::NoSuchFold { fold: args.fold }));
     };
