@@ -5,6 +5,7 @@
 use super::WaitingMetadata;
 use super::policy::Mode;
 use serde_json::{Value, json};
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -92,15 +93,31 @@ pub(super) fn render(outcome: Outcome<'_>) -> Rendered {
     }
 }
 
-/// Reports a completed updater outcome to stdout or stderr and returns its exit code.
+/// Reports a completed updater outcome to stdout or stderr and returns its exit code. The outcome
+/// is over before it is told: when stdout cannot be written, the notice goes to stderr after the
+/// reason and the exit code stays as it was. Only a status fails then, for it is nothing but text.
 pub(super) fn report(outcome: Outcome<'_>) -> ExitCode {
-    let rendered = render(outcome);
+    let is_status = matches!(outcome, Outcome::Status { .. });
+    let mut rendered = render(outcome);
+    if !rendered.is_error
+        && let Err(error) = write_line(io::stdout(), &rendered.text)
+    {
+        rendered.text = format!("cannot write to stdout: {error}\n{}", rendered.text);
+        rendered.is_error = true;
+        if is_status {
+            rendered.exit = 1;
+        }
+    }
     if rendered.is_error {
-        eprintln!("{}", rendered.text);
-    } else {
-        println!("{}", rendered.text);
+        // When stderr takes nothing either, the exit code is all that is left to tell it.
+        let _ = write_line(io::stderr(), &rendered.text);
     }
     ExitCode::from(rendered.exit)
+}
+
+fn write_line(mut out: impl Write, text: &str) -> io::Result<()> {
+    writeln!(out, "{text}")?;
+    out.flush()
 }
 
 fn ok(text: String) -> Rendered {
