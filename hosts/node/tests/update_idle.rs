@@ -352,7 +352,7 @@ fn an_absent_mode_installs_the_command_then_replaces_it() {
     home.offer("1.0.0-b", &b).unwrap();
     assert_eq!(home.installed(), "marker-B");
     assert!(!home.mode_file().exists(), "the offer wrote the mode file");
-    assert_eq!(home.runs(), ["A", "B"]);
+    assert_eq!(home.runs(), ["A", "B", "B"]);
 
     // Staging that fails, from a missing or an unreadable release, leaves B usable.
     let listed = names(&home.bin());
@@ -369,7 +369,7 @@ fn an_absent_mode_installs_the_command_then_replaces_it() {
     assert_eq!(names(&home.bin()), listed, "a failed staging left a file");
     home.assert_status("automatic", None);
 
-    assert_eq!(home.runs(), ["A", "B", "B"]);
+    assert_eq!(home.runs(), ["A", "B", "B", "B"]);
     assert_eq!(home.sentinels(), sentinels);
     let after = [identity(&driver), identity(&a), identity(&b)];
     assert_eq!(
@@ -404,7 +404,7 @@ fn an_automatic_mode_installs_and_leaves_no_stale_waiting_update() {
     assert!(home.ok(&["--now"]).contains("no waiting update"));
     assert_eq!(home.installed(), "marker-C");
 
-    assert_eq!(home.runs(), ["A", "C", "C"]);
+    assert_eq!(home.runs(), ["A", "C", "C", "C"]);
     assert_eq!(read(&home.mode_file()), automatic);
     assert_eq!(home.sentinels(), sentinels);
 }
@@ -445,7 +445,7 @@ fn on_press_keeps_the_update_waiting_until_now() {
     assert!(home.ok(&["--now"]).contains("no waiting update"));
     assert_eq!(home.installed(), "marker-B");
 
-    assert_eq!(home.runs(), ["A", "B", "B"]);
+    assert_eq!(home.runs(), ["A", "B", "B", "B"]);
     assert_eq!(home.sentinels(), sentinels);
 }
 
@@ -492,7 +492,7 @@ fn a_pin_refuses_the_offer_and_the_press() {
     home.assert_status("on-press", Some("5.0.0-b"));
     assert!(home.ok(&["--now"]).contains("5.0.0-b"));
     assert_eq!(home.installed(), "marker-B");
-    assert_eq!(home.runs(), ["A", "B"]);
+    assert_eq!(home.runs(), ["A", "B", "B"]);
 }
 
 #[test]
@@ -537,7 +537,7 @@ fn a_damaged_mode_file_refuses_the_offer_and_the_press() {
         home.offer("6.0.0-c", &c).unwrap();
         assert_eq!(home.installed(), "marker-C");
         assert!(!home.waiting_command().exists(), "B still waits");
-        assert_eq!(home.runs(), ["A", "C"]);
+        assert_eq!(home.runs(), ["A", "C", "C"]);
     }
 }
 

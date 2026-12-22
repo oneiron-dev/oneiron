@@ -1,7 +1,9 @@
-//! The installation updater and update mode, factored into four submodules:
+//! The installation updater and update mode, factored into five submodules:
 //! - [`policy`]: `$HOME/.oneiron/update-mode.json`, pin/unpin, and read-only policy selection.
 //! - [`record`]: a release record, and the program file that hashes to what it names.
-//! - [`place`]: safe exclusive staging, retire-before-install placement, and waiting-slot writes.
+//! - [`place`]: safe exclusive staging, retire-before-install placement, waiting-slot writes, and
+//!   the replaced command, kept until the new one has answered and put back when it does not.
+//! - [`first_run`]: the one bounded run that a release which replaces a command must answer.
 //! - [`notice`]: rendering and reporting already-completed outcomes and paired metadata.
 //!
 //! `<program> host update` sets, pins, unpins and reports that mode, `--offer` offers a program
@@ -10,6 +12,7 @@
 //! [`offer_release`] pairs release identity, executable bytes, and supplied change metadata
 //! atomically end-to-end.
 
+mod first_run;
 mod notice;
 mod place;
 mod policy;
@@ -228,11 +231,12 @@ fn offer(program: &str, record_file: &str) -> ExitCode {
 /// Offers this idle installation `executable`, a release of `version` already selected and
 /// trusted, as the stored update mode says. Absent or `automatic`: it becomes the command
 /// `$HOME/.oneiron/bin/oneiron` (a whole copy staged in that folder and renamed over the
-/// command), and no update is left waiting. `on-press`: a user-only copy waits in
-/// `$HOME/.oneiron/update-waiting`, in place of any update that waited before, until
-/// `host update --now` installs it; it is not run. A pin, a damaged mode file and one that
-/// cannot be read refuse it and change nothing. The mode file is never written, and
-/// `executable` is only read.
+/// command), and no update is left waiting. Where it replaces a command, it is run once in its
+/// place: when that run fails or hangs, the command it replaced is put back and the error says
+/// so. `on-press`: a user-only copy waits in `$HOME/.oneiron/update-waiting`, in place of any
+/// update that waited before, until `host update --now` installs it by the same rule; it is not
+/// run before. A pin, a damaged mode file and one that cannot be read refuse it and change
+/// nothing. The mode file is never written, and `executable` is only read.
 pub fn offer_verified(version: &str, executable: &Path) -> io::Result<()> {
     let source = ReleaseSource::Path(executable.to_path_buf());
     offer_inner(version, &source, &[], false).map(|_| ())
@@ -262,8 +266,9 @@ fn offer_inner(
     let reader = place::open_source(source)?;
     match selection {
         policy::Selection::Automatic => {
-            place::install(&engine, reader)?;
+            let placed = place::install(&engine, reader)?;
             let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
+            stayed(&meta, placed)?;
             let notice = notice::render(notice::Outcome::InstalledRelease(&meta)).text;
             Ok(OfferOutcome::Installed {
                 version: meta.version,
@@ -291,8 +296,20 @@ fn press(engine: &Path) -> io::Result<Option<WaitingMetadata>> {
     let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);
     };
-    place::install_waiting(engine, meta.executable_hash.as_deref())?;
+    let placed = place::install_waiting(engine, meta.executable_hash.as_deref())?;
+    stayed(&meta, placed)?;
     Ok(Some(meta))
+}
+
+/// A release that was rolled back is an error, and its message is the notice.
+fn stayed(meta: &WaitingMetadata, placed: place::Placed) -> io::Result<()> {
+    match placed {
+        place::Placed::Installed => Ok(()),
+        place::Placed::RolledBack(why) => {
+            let outcome = notice::Outcome::RolledBack { meta, why: &why };
+            Err(io::Error::other(notice::render(outcome).text))
+        }
+    }
 }
 
 fn waiting_metadata_json(version: &str, changes: &[String], executable_hash: &str) -> String {
@@ -334,7 +351,7 @@ fn read_waiting(dir: &Path) -> io::Result<Option<WaitingMetadata>> {
         )
     })?;
     if let Some(expected) = meta.executable_hash.as_deref() {
-        let actual = place::hash_file(&command)?;
+        let actual = place::hash_file(&command, "cannot read waiting update")?;
         if actual != expected {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -428,6 +445,21 @@ mod tests {
         assert!(installed.text.contains("installed waiting update: 2.0.0-b"));
         assert!(installed.text.contains("- fix staging"));
         assert!(installed.text.contains("- pair metadata"));
+    }
+
+    #[test]
+    fn a_rolled_back_notice_is_a_failure_that_names_the_restored_engine() {
+        let meta = WaitingMetadata::new("2.0.0-b".to_string(), Vec::new(), None);
+        let why = "its first run ended with exit status: 3";
+        let rolled_back = notice::render(notice::Outcome::RolledBack { meta: &meta, why });
+        assert!(rolled_back.is_error);
+        assert_eq!(rolled_back.exit, 1);
+        assert_eq!(
+            rolled_back.text,
+            "update 2.0.0-b was rolled back: its first run ended with exit status: 3; \
+             the previous engine was restored"
+        );
+        assert!(!rolled_back.text.contains("installed"));
     }
 
     #[test]

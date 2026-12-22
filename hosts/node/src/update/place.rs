@@ -1,7 +1,9 @@
 //! Safe exclusive staging, retire-before-install placement, and waiting-slot promotion.
-//! Never executes a candidate binary; reads bytes only and refuses symlinks or non-directories.
+//! Reads a candidate's bytes only and refuses symlinks or non-directories. A release that
+//! replaces the installed command is run once it is in place, by [`first_run`]; the command it
+//! replaced is kept beside `bin` until it has answered.
 
-use super::{COMMAND, ReleaseSource, WAITING_DIR, WAITING_VERSION};
+use super::{COMMAND, ReleaseSource, WAITING_DIR, WAITING_VERSION, first_run};
 use core_base::fingerprint::FileHasher;
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -10,6 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The folder of the installed command, in the engine home.
 const BIN_DIR: &str = "bin";
+/// Beside [`BIN_DIR`]: the command that a release replaced, until that release has answered its
+/// first run.
+const PREVIOUS: &str = ".oneiron.previous";
 /// Number of distinct exclusive staging paths tried before failing on `AlreadyExists`.
 const STAGE_ATTEMPTS: usize = 128;
 
@@ -38,23 +43,32 @@ pub(super) fn open_source(source: &ReleaseSource) -> io::Result<SourceReader<'_>
     }
 }
 
+/// What became of a release that was made the installed command.
+pub(super) enum Placed {
+    /// It is the command. Where it replaced one, it has answered its first run.
+    Installed,
+    /// Its first run failed, for this reason: the command it replaced is back.
+    RolledBack(String),
+}
+
 /// Makes `source` the command `$HOME/.oneiron/bin/oneiron` and retires any waiting update before
 /// committing the rename. Symlinks or non-directories at the engine home, `bin`, or
 /// `update-waiting` are refused before modifying the installed command.
-pub(super) fn install(engine: &Path, source: impl Read) -> io::Result<()> {
+pub(super) fn install(engine: &Path, source: impl Read) -> io::Result<Placed> {
     let waiting = engine.join(WAITING_DIR);
     inspect_dir(engine)?;
     inspect_dir(&waiting)?;
     let (command, staged, _) = stage_install(engine, source)?;
-    inspect_regular_or_absent(&command, "cannot inspect installed command")?;
+    let replaces = inspect_regular_or_absent(&command, "cannot inspect installed command")?;
     clear_waiting(&waiting)?;
-    staged.rename_to(&command)
+    commit(engine, staged, &command, replaces)
 }
 
 /// `--now` installs the waiting release itself, not a newer automatic offer. Keeps the waiting
-/// files in place for retry until the staged command has replaced the old one, and verifies
-/// `expected_hash` when present against the exact bytes staged.
-pub(super) fn install_waiting(engine: &Path, expected_hash: Option<&str>) -> io::Result<()> {
+/// files in place for retry until the staged command has replaced the old one for good (one
+/// that is rolled back still waits), and verifies `expected_hash` when present against the
+/// exact bytes staged.
+pub(super) fn install_waiting(engine: &Path, expected_hash: Option<&str>) -> io::Result<Placed> {
     let dir = engine.join(WAITING_DIR);
     let waiting = dir.join(COMMAND);
     inspect_dir(engine)?;
@@ -63,12 +77,15 @@ pub(super) fn install_waiting(engine: &Path, expected_hash: Option<&str>) -> io:
     let source = open_executable(&waiting)?;
     let (command, staged, actual_hash) = stage_install(engine, source)?;
     verify_waiting_hash(&waiting, expected_hash, &actual_hash)?;
-    inspect_regular_or_absent(&command, "cannot inspect installed command")?;
+    let replaces = inspect_regular_or_absent(&command, "cannot inspect installed command")?;
     // Probe with our own temporary file: a read-only waiting folder must block installation.
     inspect_dir(&dir)?;
     drop(create_exclusive(&waiting, 0o600)?);
-    staged.rename_to(&command)?;
-    clear_waiting(&dir)
+    let placed = commit(engine, staged, &command, replaces)?;
+    if matches!(placed, Placed::Installed) {
+        clear_waiting(&dir)?;
+    }
+    Ok(placed)
 }
 
 /// Keeps `source` waiting in `$HOME/.oneiron/update-waiting` (user-only) as a user-only copy,
@@ -93,12 +110,11 @@ pub(super) fn stage_waiting(
     staged_command.rename_to(&command)
 }
 
-/// Hashes a regular file at `path` with BLAKE3 without executing it.
-pub(super) fn hash_file(path: &Path) -> io::Result<String> {
+/// Hashes a regular file at `path` with BLAKE3 without executing it; `what` begins the error.
+pub(super) fn hash_file(path: &Path, what: &str) -> io::Result<String> {
     let mut file = open_executable(path)?;
     let mut hasher = FileHasher::new();
-    io::copy(&mut file, &mut hasher)
-        .map_err(|error| at(path, "cannot read waiting update", error))?;
+    io::copy(&mut file, &mut hasher).map_err(|error| at(path, what, error))?;
     Ok(core_base::hex::encode(&hasher.finish()))
 }
 
@@ -251,6 +267,59 @@ fn stage_install(engine: &Path, source: impl Read) -> io::Result<(PathBuf, Stage
     let command = bin.join(COMMAND);
     let (staged, hash) = stage_hashed(&command, 0o755, source)?;
     Ok((command, staged, hash))
+}
+
+/// Renames `staged` over `command`. Where that `replaces` a command, the old one is kept until
+/// the new one has answered its first run, and is put back when it does not.
+fn commit(engine: &Path, staged: Staged, command: &Path, replaces: bool) -> io::Result<Placed> {
+    if !replaces {
+        staged.rename_to(command)?;
+        return Ok(Placed::Installed);
+    }
+    let previous = Previous::keep(command, engine.join(PREVIOUS))?;
+    staged.rename_to(command)?;
+    match first_run::ask(command) {
+        Ok(answered) => previous.retire(answered).map(|()| Placed::Installed),
+        Err(why) => match previous.restore() {
+            Ok(()) => Ok(Placed::RolledBack(why)),
+            Err(error) => Err(io::Error::new(error.kind(), format!("{why}; {error}"))),
+        },
+    }
+}
+
+/// The command a release replaces, kept as [`PREVIOUS`]. It is given up only for a release that
+/// has [`first_run::Answered`].
+struct Previous<'a> {
+    command: &'a Path,
+    kept: PathBuf,
+}
+
+impl<'a> Previous<'a> {
+    /// A second name for the installed file, so that the command is absent at no moment. One that
+    /// an interrupted update left is the last command that answered: it stays the one to restore.
+    fn keep(command: &'a Path, kept: PathBuf) -> io::Result<Self> {
+        if !inspect_regular_or_absent(&kept, "cannot inspect previous command")? {
+            std::fs::hard_link(command, &kept)
+                .map_err(|error| at(&kept, "cannot keep previous command", error))?;
+        }
+        Ok(Self { command, kept })
+    }
+
+    fn retire(self, _: first_run::Answered) -> io::Result<()> {
+        remove_present(&self.kept)
+    }
+
+    /// Puts the kept command back in one rename and checks that its bytes are the ones in place.
+    fn restore(self) -> io::Result<()> {
+        const WHAT: &str = "cannot restore previous command";
+        let kept = hash_file(&self.kept, WHAT)?;
+        std::fs::rename(&self.kept, self.command).map_err(|error| at(self.command, WHAT, error))?;
+        if hash_file(self.command, WHAT)? != kept {
+            let other = io::Error::other("other bytes are in its place");
+            return Err(at(self.command, WHAT, other));
+        }
+        Ok(())
+    }
 }
 
 fn make_dirs(engine: &Path, dir: &Path) -> io::Result<()> {

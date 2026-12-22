@@ -522,7 +522,7 @@ fn on_press_replacement_keeps_c_metadata_and_bytes_atomically_paired_across_fres
     assert!(!home.waiting_command().exists());
     assert!(!home.waiting_version().exists());
     home.assert_status_with_changes("on-press", None, None);
-    assert_eq!(home.runs(), ["A", "A", "A", "C"]);
+    assert_eq!(home.runs(), ["A", "A", "A", "C", "C"]);
 }
 
 #[test]
@@ -562,7 +562,7 @@ fn offer_release_from_bytes_pairs_identity_bytes_and_changes_end_to_end() {
     }
     assert_eq!(home.installed(), "marker-C");
     home.assert_status_with_changes("on-press", None, None);
-    assert_eq!(home.runs(), ["A", "A", "C"]);
+    assert_eq!(home.runs(), ["A", "A", "C", "C"]);
 }
 
 #[test]
@@ -771,7 +771,7 @@ fn automatic_offer_release_retires_stale_waiting_metadata_cleanly() {
     home.assert_status_with_changes("automatic", None, None);
     assert!(home.ok(&["--now"]).contains("no waiting update"));
     assert_eq!(home.installed(), "marker-C");
-    assert_eq!(home.runs(), ["C", "C"]);
+    assert_eq!(home.runs(), ["C", "C", "C"]);
 }
 
 #[test]
@@ -810,7 +810,7 @@ fn pin_damaged_and_unreadable_mode_refuse_both_offer_release_and_offer_verified_
         assert!(pressed.contains("6.0.0-b"), "{pressed}");
         assert!(pressed.contains("pinned-wait-B change"), "{pressed}");
         assert_eq!(home.installed(), "marker-B");
-        assert_eq!(home.runs(), ["A", "B"]);
+        assert_eq!(home.runs(), ["A", "B", "B"]);
     }
 
     // 2. Damaged `update-mode.json` refuses both offers read-only; `--unpin` repairs to automatic.
@@ -843,7 +843,7 @@ fn pin_damaged_and_unreadable_mode_refuse_both_offer_release_and_offer_verified_
         assert_eq!(home.installed(), "marker-C");
         assert!(!home.waiting_command().exists());
         assert!(!home.waiting_version().exists());
-        assert_eq!(home.runs(), ["A", "C"]);
+        assert_eq!(home.runs(), ["A", "C", "C"]);
     }
 
     // 3. Unreadable `update-mode.json` refuses both offers, `--now`, and `--unpin` read-only.

@@ -23,6 +23,11 @@ pub(super) enum Outcome<'a> {
     NoWaitingUpdate,
     InstalledRelease(&'a WaitingMetadata),
     DeferredRelease(&'a WaitingMetadata),
+    /// The release failed its first run, for the reason `why`: the engine it replaced is back.
+    RolledBack {
+        meta: &'a WaitingMetadata,
+        why: &'a str,
+    },
     Usage,
     BadUsage(&'a str),
     Failed(&'a str),
@@ -59,6 +64,11 @@ pub(super) fn render(outcome: Outcome<'_>) -> Rendered {
         Outcome::NoWaitingUpdate => ok("no waiting update is present".to_string()),
         Outcome::InstalledRelease(meta) => ok(installed_release_text(meta)),
         Outcome::DeferredRelease(meta) => ok(deferred_release_text(meta)),
+        Outcome::RolledBack { meta, why } => Rendered {
+            text: rolled_back_text(meta, why),
+            is_error: true,
+            exit: 1,
+        },
         Outcome::Usage => Rendered {
             text: concat!(
                 "usage: host update --mode automatic|on-press | --pin | --unpin\n",
@@ -150,6 +160,11 @@ fn deferred_release_text(meta: &WaitingMetadata) -> String {
     let mut text = format!("waiting update: {}", meta.version);
     append_changes(&mut text, "waiting changes:", &meta.changes);
     text
+}
+
+fn rolled_back_text(meta: &WaitingMetadata, why: &str) -> String {
+    let version = &meta.version;
+    format!("update {version} was rolled back: {why}; the previous engine was restored")
 }
 
 fn append_changes(text: &mut String, heading: &str, changes: &[String]) {

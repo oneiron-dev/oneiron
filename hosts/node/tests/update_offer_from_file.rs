@@ -240,7 +240,7 @@ fn on_press_an_update_offered_from_a_file_waits_until_now_installs_it() {
     assert!(told.contains("installed waiting update: 1.0.0-b"), "{told}");
     assert_eq!(home.installed(), "marker-B");
     home.assert_status("on-press", None);
-    assert_eq!(home.runs(), ["A", "B"]);
+    assert_eq!(home.runs(), ["A", "B", "B"]);
 }
 
 #[test]
@@ -288,7 +288,7 @@ fn an_automatic_update_offered_from_a_file_is_installed_at_once() {
     home.ok(&["--mode", "automatic"]);
     let told = home.offer_matching("C", "2.0.0-c", &["C is new"]);
     assert_eq!(told, "installed update: 2.0.0-c\nchanges:\n- C is new\n");
-    assert!(home.runs().is_empty(), "an offer ran a program");
+    assert_eq!(home.runs(), ["C"], "C has one first run");
     assert_eq!(home.installed(), "marker-C");
     home.assert_status("automatic", None);
 }
