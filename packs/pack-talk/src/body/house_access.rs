@@ -17,6 +17,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::conversation::{ConversationBody, TABLE_TURN, Within};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, View};
 
 /// Whether a room-scoped write is admitted at the act's judged place.
@@ -183,6 +184,9 @@ fn conversation_match(call: &Call<'_>, room: Id) -> ConversationMatch {
     classify_conversation_within(room, visible)
 }
 
+const VISIBLE_TURN_SCAN_INITIAL_PAGE: usize = 1;
+const VISIBLE_TURN_SCAN_MAX_PAGE: usize = 64;
+
 fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix.to_vec();
     while let Some(last) = end.pop() {
@@ -194,27 +198,65 @@ fn prefix_upper_bound(prefix: &[u8]) -> Option<Vec<u8>> {
     None
 }
 
-/// True when this act's narrowed view shows at least one turn of `room` (either one of
-/// `named_turns` in O(1), or any turn under `room`'s conversation prefix via a bounded
-/// 1-row range scan).
+fn next_key_after(key: &[u8]) -> Vec<u8> {
+    let mut next = Vec::with_capacity(key.len() + 1);
+    next.extend_from_slice(key);
+    next.push(0);
+    next
+}
+
+/// True when `view` holds at least one turn of `room` whose place covers `act_place`
+/// (`act_place.is_inside(&row.place)`, matching `Points::kept` and G50): checks `named_turns`
+/// in O(1), then advances through `TABLE_TURN` under `room`'s conversation prefix in bounded
+/// pages.
+fn view_has_visible_turn_in_room(
+    view: &dyn View,
+    act_place: Place,
+    room: Id,
+    named_turns: &[Option<Id>],
+) -> bool {
+    if named_turns.iter().flatten().any(|turn| {
+        view.get(&turn_row_key(room, *turn))
+            .is_some_and(|row| act_place.is_inside(&row.place))
+    }) {
+        return true;
+    }
+    let prefix = conversation_prefix(room);
+    let to = prefix_upper_bound(&prefix);
+    let mut cursor = prefix;
+    let mut page_size = VISIBLE_TURN_SCAN_INITIAL_PAGE;
+    loop {
+        if to.as_deref().is_some_and(|end| cursor.as_slice() >= end) {
+            return false;
+        }
+        let page = view.scan_range(&TABLE_TURN, &cursor, to.as_deref(), page_size);
+        if page.iter().any(|(_, row)| act_place.is_inside(&row.place)) {
+            return true;
+        }
+        let Some((last_key, _)) = page.last() else {
+            return false;
+        };
+        if page.len() < page_size {
+            return false;
+        }
+        let next = next_key_after(last_key);
+        if next <= cursor {
+            return false;
+        }
+        cursor = next;
+        page_size = page_size.saturating_mul(2).min(VISIBLE_TURN_SCAN_MAX_PAGE);
+    }
+}
+
+/// True when this act's narrowed view shows at least one turn of `room` at a place covering
+/// `call.cx.place` (either one of `named_turns` in O(1), or any turn under `room`'s
+/// conversation prefix via bounded range pagination).
 pub(super) fn has_visible_turn_in_room(
     call: &Call<'_>,
     room: Id,
     named_turns: &[Option<Id>],
 ) -> bool {
-    if named_turns
-        .iter()
-        .flatten()
-        .any(|turn| call.view.get(&turn_row_key(room, *turn)).is_some())
-    {
-        return true;
-    }
-    let from = conversation_prefix(room);
-    let to = prefix_upper_bound(&from);
-    !call
-        .view
-        .scan_range(&TABLE_TURN, &from, to.as_deref(), 1)
-        .is_empty()
+    view_has_visible_turn_in_room(call.view, call.cx.place, room, named_turns)
 }
 
 fn read_out_of_sight(
@@ -485,5 +527,227 @@ mod tests {
                 );
             }
         }
+
+        #[test]
+        fn next_key_after_is_exact_lexicographic_successor(
+            a in prop::collection::vec(any::<u8>(), 0..32),
+            b in prop::collection::vec(any::<u8>(), 0..32),
+        ) {
+            let succ = next_key_after(&a);
+            prop_assert!(a.as_slice() < succ.as_slice());
+            if a < b {
+                prop_assert!(succ.as_slice() <= b.as_slice());
+            }
+        }
+
+        #[test]
+        fn has_visible_turn_matches_place_filtered_oracle(
+            room_seed in any::<u64>(),
+            other_delta in 1u64..1000,
+            act_place_idx in 0u8..5,
+            room_turns in prop::collection::vec((any::<u64>(), 0u8..5), 0..90),
+            other_turns in prop::collection::vec((any::<u64>(), 0u8..5), 0..10),
+            named_idx_a in 0usize..95,
+            named_idx_b in 0usize..95,
+        ) {
+            let room = id(room_seed);
+            let other_room = id(room_seed.wrapping_add(other_delta));
+            let act_place = test_place(act_place_idx);
+            let mut rows = std::collections::BTreeMap::new();
+            for &(turn_seed, place_idx) in &room_turns {
+                let turn_id = id(turn_seed);
+                rows.insert(turn_row_key(room, turn_id), dummy_turn_row(test_place(place_idx)));
+            }
+            for &(turn_seed, place_idx) in &other_turns {
+                let turn_id = id(turn_seed);
+                rows.insert(turn_row_key(other_room, turn_id), dummy_turn_row(test_place(place_idx)));
+            }
+            let pick_named = |idx: usize| -> Option<Id> {
+                if idx < room_turns.len() {
+                    Some(id(room_turns[idx].0))
+                } else if idx == room_turns.len() {
+                    Some(id(u64::MAX))
+                } else {
+                    None
+                }
+            };
+            let named = [pick_named(named_idx_a), pick_named(named_idx_b)];
+            let prefix = conversation_prefix(room);
+            let expected = rows.iter().any(|(k, r)| {
+                k.table == TABLE_TURN
+                    && k.key.starts_with(&prefix)
+                    && act_place.is_inside(&r.place)
+            });
+            let view = MapView(rows);
+            prop_assert_eq!(
+                view_has_visible_turn_in_room(&view, act_place, room, &named),
+                expected
+            );
+        }
+    }
+
+    fn test_place(idx: u8) -> Place {
+        use core_pack_api::rows::scope::Axis;
+        let w1 = Place::whole_world(id(10_001));
+        match idx {
+            0 => w1,
+            1 => Place {
+                relationship: Axis::One(id(10_002)),
+                ..w1
+            },
+            2 => Place {
+                relationship: Axis::One(id(10_003)),
+                ..w1
+            },
+            3 => Place {
+                relationship: Axis::One(id(10_002)),
+                project: Axis::One(id(10_004)),
+                ..w1
+            },
+            _ => Place::whole_world(id(10_005)),
+        }
+    }
+
+    fn dummy_turn_row(place: Place) -> core_pack_api::rows::store::Row {
+        use core_pack_api::rows::scope::Moment;
+        use core_pack_api::rows::store::{Row, Stamp};
+        Row::new(
+            TABLE_TURN,
+            place,
+            Stamp {
+                who: id(1),
+                when: Moment(1),
+                basis: id(2),
+                machine: id(3),
+            },
+            Vec::new(),
+        )
+    }
+
+    struct MapView(
+        std::collections::BTreeMap<
+            core_pack_api::rows::store::RowKey,
+            core_pack_api::rows::store::Row,
+        >,
+    );
+
+    impl View for MapView {
+        fn get(
+            &self,
+            key: &core_pack_api::rows::store::RowKey,
+        ) -> Option<core_pack_api::rows::store::Row> {
+            self.0.get(key).cloned()
+        }
+
+        fn scan(
+            &self,
+            table: &core_pack_api::base::register::Name,
+            prefix: &[u8],
+        ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+            self.0
+                .iter()
+                .filter(|(k, _)| k.table == *table && k.key.starts_with(prefix))
+                .map(|(k, r)| (k.key.clone(), r.clone()))
+                .collect()
+        }
+
+        fn scan_range(
+            &self,
+            table: &core_pack_api::base::register::Name,
+            from: &[u8],
+            to: Option<&[u8]>,
+            limit: usize,
+        ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+            self.0
+                .iter()
+                .filter(|(k, _)| {
+                    k.table == *table
+                        && k.key.as_slice() >= from
+                        && to.is_none_or(|end| k.key.as_slice() < end)
+                })
+                .take(limit)
+                .map(|(k, r)| (k.key.clone(), r.clone()))
+                .collect()
+        }
+
+        fn seq(&self) -> u64 {
+            0
+        }
+    }
+
+    #[test]
+    fn has_visible_turn_advances_past_many_narrower_turns_across_pages() {
+        let room = id(42);
+        let root = test_place(0);
+        let narrower = test_place(1);
+        assert!(narrower.is_inside(&root) && !root.is_inside(&narrower));
+
+        let mut turns: Vec<Id> = (0u64..141).map(|n| id(100 + n)).collect();
+        turns.sort_by_key(|t| turn_row_key(room, *t).key);
+        let last = *turns.last().expect("non-empty turns");
+
+        let mut rows = std::collections::BTreeMap::new();
+        for &t in &turns[..140] {
+            rows.insert(turn_row_key(room, t), dummy_turn_row(narrower));
+        }
+        rows.insert(turn_row_key(room, last), dummy_turn_row(root));
+
+        assert!(view_has_visible_turn_in_room(
+            &MapView(rows.clone()),
+            root,
+            room,
+            &[Some(turns[0]), None],
+        ));
+        rows.remove(&turn_row_key(room, last));
+        assert!(!view_has_visible_turn_in_room(
+            &MapView(rows),
+            root,
+            room,
+            &[Some(turns[0]), None],
+        ));
+    }
+
+    #[test]
+    fn has_visible_turn_terminates_even_on_non_advancing_view() {
+        struct StuckView {
+            key: Vec<u8>,
+            row: core_pack_api::rows::store::Row,
+        }
+        impl View for StuckView {
+            fn get(
+                &self,
+                _key: &core_pack_api::rows::store::RowKey,
+            ) -> Option<core_pack_api::rows::store::Row> {
+                None
+            }
+            fn scan(
+                &self,
+                _table: &core_pack_api::base::register::Name,
+                _prefix: &[u8],
+            ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+                Vec::new()
+            }
+            fn scan_range(
+                &self,
+                _table: &core_pack_api::base::register::Name,
+                _from: &[u8],
+                _to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, core_pack_api::rows::store::Row)> {
+                vec![(self.key.clone(), self.row.clone()); limit]
+            }
+            fn seq(&self) -> u64 {
+                0
+            }
+        }
+
+        let room = id(99);
+        let root = test_place(0);
+        let narrower = test_place(1);
+        let view = StuckView {
+            key: turn_row_key(room, id(100)).key,
+            row: dummy_turn_row(narrower),
+        };
+        assert!(!view_has_visible_turn_in_room(&view, root, room, &[]));
     }
 }
