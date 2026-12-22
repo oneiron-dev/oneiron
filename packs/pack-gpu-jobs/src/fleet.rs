@@ -2,6 +2,7 @@
 //! The rows span places: inventory scopes their contents, not the row as a whole.
 
 pub mod admission;
+pub mod boxes;
 pub mod disk;
 pub mod history;
 pub mod measured;
@@ -75,6 +76,7 @@ pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
 pub(crate) fn walk(w: &mut impl core_pack_api::FormWalker) {
     pool::walk(w);
     wake::walk(w);
+    boxes::walk(w);
     history::walk(w);
     w.form::<measured::Reported>(SAMPLE_FORM);
     w.form::<(Id, u32, u32)>(INVENTORY_FORM);
@@ -103,6 +105,7 @@ pub(crate) fn declare(d: &mut Declaration) {
         .expect("order kind")
         .erased_with
         .push(wake::INTAKE);
+    boxes::declare(d);
     history::declare(d);
     d.verbs.extend([
         VerbDecl::read(INVENTORY, INVENTORY_FORM, SNAPSHOT_FORM),
@@ -663,7 +666,7 @@ fn compose_assessment(
         waive_missing_ram,
         claim.as_ref(),
     );
-    match origin {
+    let mut blocked = match origin {
         AssessOrigin::ScalarOrExpiry => {
             ordinary.extend(admission_reasons);
             ordinary
@@ -683,7 +686,10 @@ fn compose_assessment(
             )]
         }
         AssessOrigin::Fit => Vec::new(),
-    }
+    };
+    // A carrier's cooldown stands beside every other reason: what clears one of those says nothing of it.
+    blocked.extend(boxes::blockers(c, machine));
+    blocked
 }
 
 /// Placing-side composed assessment: pairs `machine`'s offer-bound verified policy

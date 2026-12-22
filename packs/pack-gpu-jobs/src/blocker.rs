@@ -48,7 +48,8 @@ pub fn clearing(word: &Name) -> Clearing {
         PRESSURE_UNKNOWN,
         FREE_MEMORY_UNKNOWN,
         DISK_UNKNOWN,
-    ]) {
+    ]) || crate::fleet::boxes::is_cooldown_word(word)
+    {
         Clearing::Standing
     } else if among(&[NO_MACHINE, NOT_THIS_MACHINE, NO_SCOPE, BOUND_MISSING, NO_TOOL, NO_DEVICE, ABOVE_CEILING]) {
         Clearing::Capability

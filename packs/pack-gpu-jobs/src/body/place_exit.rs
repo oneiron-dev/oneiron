@@ -2,6 +2,7 @@
 
 use super::orders::workload_id_at;
 use super::{Call, answer, encode, numbered, part, refuse};
+use crate::fleet::boxes::{Evidence, Said, looked_up};
 use crate::fleet::disk::{Asker, Book};
 use crate::forms::{
     AdmissionArgs, AttemptPhase, AttemptRow, Blocker, BoxRow, BoxState, LaneAdmission, LaneExpiry,
@@ -445,6 +446,33 @@ fn next_term(
     (next != old).then_some(next)
 }
 
+fn recorded_term(call: &Call, id: Id) -> Result<Option<RecordedTerm>, Refusal> {
+    let stored = call.view.get(&part(kinds::LANE_TERM, id, &[]));
+    stored
+        .map(|row| row.read_in_form::<RecordedTerm>().map_err(|_| unknown()))
+        .transpose()
+}
+
+/// The provider and the account of the rented box that `machine` is, by the provider's own word for the box's
+/// machine; of several, the box rented last. A placement on the machine proves no box.
+pub(super) fn rented_from(call: &Call, machine: Id) -> Result<Option<(Name, Id)>, Refusal> {
+    let mut last: Option<BoxRow> = None;
+    for (key, stored) in call.view.scan(&kinds::BOX, &[]) {
+        let row = stored.read_in_form::<BoxRow>().map_err(|_| unknown())?;
+        let id = Id::from_stored(&key).ok_or_else(unknown)?;
+        let observed = recorded_term(call, id)?.and_then(|recorded| recorded.machine);
+        let is_it = [row.machine, observed].contains(&Some(machine));
+        if is_it
+            && last
+                .as_ref()
+                .is_none_or(|other| other.rented_at <= row.rented_at)
+        {
+            last = Some(row);
+        }
+    }
+    Ok(last.map(|row| (row.provider, row.account)))
+}
+
 fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<(), Refusal> {
     for (key, stored) in call.view.scan(&kinds::BOX, &[]) {
         let row = stored.read_in_form::<BoxRow>().map_err(|_| unknown())?;
@@ -452,11 +480,7 @@ fn boxes(call: &Call, args: &AdmissionArgs, lane: &mut LaneAdmission) -> Result<
             continue;
         }
         let id = Id::from_stored(&key).ok_or_else(unknown)?;
-        let term = call
-            .view
-            .get(&part(kinds::LANE_TERM, id, &[]))
-            .map(|row| row.read_in_form::<RecordedTerm>().map_err(|_| unknown()))
-            .transpose()?;
+        let term = recorded_term(call, id)?;
         let observed = term.and_then(|recorded| recorded.machine);
         let placed = box_machine(call, &row)?;
         let linked = [placed, row.machine, observed].contains(&Some(args.machine));
@@ -536,6 +560,7 @@ pub(super) fn pending_box(
 
 /// Decode the original answer first. Only a complete, confirmed suffix to Up can
 /// revise this box's term. It never changes the quote, the hold or machine authority.
+/// What the provider said, or that it said nothing, is kept beside the box with its moment.
 pub(super) fn look_up(
     call: &Call,
     batch: &mut Batch,
@@ -549,17 +574,30 @@ pub(super) fn look_up(
         account: row.account,
         up_told: row.up_told,
     };
-    let PortAnswer::Answered(bytes) = call.call_of(&port, &encode(&ask), Some(&key)) else {
-        return Ok(None);
+    let answered = call.call_of(&port, &encode(&ask), Some(&key)).answered();
+    let bytes = match answered {
+        Ok(bytes) => bytes,
+        Err(refusal) => {
+            let said = Said::unanswered(Some(refusal.word));
+            *batch = looked_up(call, std::mem::take(batch), id, said)?;
+            return Ok(None);
+        }
     };
     let Ok((state, rest)) = postcard::take_from_bytes::<RentState>(&bytes) else {
+        let said = Said::unanswered(Some(words::PORT_ANSWER_UNREADABLE));
+        *batch = looked_up(call, std::mem::take(batch), id, said)?;
         return Ok(None);
     };
+    // The provider's dated evidence may stand last. Anything else after the term makes neither of them whole.
+    let term = match state {
+        RentState::Up { .. } => postcard::take_from_bytes::<(bool, LaneExpiry)>(rest).ok(),
+        _ => None,
+    };
+    let term = term.filter(|(_, last)| last.is_empty() || Evidence::read(last).is_some());
+    let said = Said::of(&state, term.as_ref().map_or(rest, |(_, last)| last));
+    *batch = looked_up(call, std::mem::take(batch), id, said)?;
     if let RentState::Up { machine, .. } = state {
-        let confirmed = match postcard::take_from_bytes::<(bool, LaneExpiry)>(rest) {
-            Ok(((true, term), [])) => Some(term),
-            _ => None,
-        };
+        let confirmed = term.and_then(|((confirmed, term), _)| confirmed.then_some(term));
         let term_key = part(kinds::LANE_TERM, id, &[]);
         let previous = call.row::<RecordedTerm>(&term_key);
         if let Some(next) = next_term(previous, confirmed, row.machine.or(machine)) {

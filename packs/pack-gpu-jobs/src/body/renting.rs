@@ -4,6 +4,8 @@
 
 use super::{Call, answer, encode, not_answered, numbered, part, refuse};
 use crate::forms::{BoxDownRow, RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputStored, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
+use crate::fleet::boxes;
+use crate::forms::PlacementRow;
 use crate::{keys, kinds, ports, purposes, quote, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -103,6 +105,14 @@ fn wanted(call: &Call, args: &RentArgs, left: bool) -> Result<Result<Wanted, Ans
     if !lines.iter().any(|value| value.as_text() == Some(line.to_hex().as_str())) {
         return Err(refuse(words::NO_ACCOUNT, format!("the Setting {} names no entry `{entry}` for this line", keys::RENT_ACCOUNTS)));
     }
+    // The carrier of an order saw a box of this account refuse a disk, or a start: what keeps work off its machine
+    // keeps a new box from being rented, for the same reason and until the same moment. A box that was made is taken.
+    let cooldown = boxes::of_account(call, &args.provider, args.account).pop();
+    if let Some(held) = cooldown.filter(|_| !left) {
+        let until = held.hold_until.0;
+        let why = format!("no box is rented under this account before the moment {until}");
+        return Err(refuse(held.refused.word(), why));
+    }
     let (terms, quoted) = match quoted(call, args, &order, left)? {
         Ok(quoted) => quoted,
         Err(waits) => return Ok(Err(waits)),
@@ -184,6 +194,20 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
     Ok(Answer { batch: Batch::new().put(call.draft(RowKey::by_id(kinds::BOX, box_id), &row)?), ..answer(&outcome) })
 }
 
+/// When attempt `n` of an order ended. `None` while it has not, or never was.
+fn ended_at(call: &Call, order: Id, n: u16) -> Option<Moment> {
+    let attempt: AttemptRow = call.row(&numbered(kinds::ATTEMPT, order, n))?;
+    let end = attempt.end?;
+    Some(Moment(attempt.started_at.0.saturating_add(end.occupied_ms)))
+}
+
+/// Until when a box is kept for the outputs of its attempt: the Setting's time from the attempt's end.
+fn kept_until(call: &Call, row: &BoxRow) -> Option<Moment> {
+    let ended = ended_at(call, row.order, row.n)?;
+    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
+    Some(Moment(ended.0.saturating_add(keep_ms)))
+}
+
 /// When a box is let go, for the verb and for the placing loop alike: the outputs of its attempt are held in the
 /// vault, or the attempt ended and the kept time has passed; its attempt never was (its order closed with no
 /// attempt of this number); or the end it was asked with has passed, whatever its attempt does then: its provider
@@ -191,8 +215,8 @@ pub(super) fn rent(call: &Call) -> Result<Answer, Refusal> {
 /// box is kept for ever, and before that end none is let go under an attempt that runs.
 pub(super) fn may_be_let_go(call: &Call, row: &BoxRow) -> bool {
     let attempt: Option<AttemptRow> = call.row(&numbered(kinds::ATTEMPT, row.order, row.n));
-    let ended_at = attempt.as_ref().filter(|attempt| attempt.end.is_some()).map(|attempt| attempt.started_at.0.saturating_add(attempt.end.as_ref().map_or(0, |end| end.occupied_ms)));
-    let kept_enough = ended_at.is_some_and(|at| call.cx.at >= Moment(at.saturating_add(call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000))));
+    let ended_at = ended_at(call, row.order, row.n);
+    let kept_enough = kept_until(call, row).is_some_and(|until| call.cx.at >= until);
     let declared = call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, row.order)).and_then(|order| call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))).map(|pinned| pinned.pin.outputs).unwrap_or_default();
     let held = ended_at.is_some() && declared.iter().all(|name| call.row::<OutputStored>(&super::orders::output_key(row.order, row.n, name)).is_some_and(|output| output.refused.is_none()));
     let never_ran = attempt.is_none() && call.row::<OpenRow>(&part(kinds::OPEN, row.order, &[])).is_none();
@@ -380,7 +404,7 @@ pub(super) fn report(call: &Call) -> Result<Answer, Refusal> {
     }
     let rows = known_boxes(call);
     let unknown_id = |resource: &str| Id::of(purposes::UNKNOWN_BOX, &[provider.as_str().as_bytes(), account.as_bytes(), resource.as_bytes()]);
-    let mut batch = Batch::new();
+    let mut batch = boxes::swept(call, &provider, account, whole, &boxes, &rows)?;
     let mut shown_now = std::collections::BTreeSet::new();
     for shown in boxes {
         match known(call, &rows, &shown.key_label) {
@@ -424,6 +448,36 @@ pub(super) fn report(call: &Call) -> Result<Answer, Refusal> {
         }
     }
     Ok(Answer { batch, ..Answer::default() })
+}
+
+/// `gpu.box.history`: what was last said of the boxes in reach, and why no work goes to one.
+pub(super) fn history(call: &Call) -> Result<Answer, Refusal> {
+    let kept = |row: &BoxRow| {
+        let stands = !matches!(row.state, BoxState::Gone | BoxState::Lost);
+        row.keep_until.or_else(|| kept_until(call, row)).filter(|_| stands)
+    };
+    boxes::history(call, kept)
+}
+
+/// What the carrier of a placed order saw refused at the machine of one of its attempts, and until when. Only the
+/// carrier the lead's ticket assigned is heard, at the ticket's place and in a call of his own: not the lead, not the
+/// Owner, not a pack. The machine is the one the attempt's placement names, and its account the one the provider's
+/// own word binds it to; the input names neither.
+pub(super) fn refusal_seen(call: &Call) -> Result<Answer, Refusal> {
+    let seen: boxes::RefusalSeen = call.args()?;
+    let why = "only the carrier an attempt was assigned to says what its machine refused";
+    let none = || refuse(words::INVALID_BINDING, why);
+    let bound = super::orders::order_binding(call, seen.order).ok_or_else(none)?;
+    let target = &bound.ticket.target;
+    let direct = !call.core.called_by_a_body() && call.cx.place == target.place;
+    if !direct || !bound.placed || super::orders::person(call)? != target.carrier {
+        return Err(none());
+    }
+    let placed = numbered(kinds::PLACEMENT, seen.order, seen.n);
+    let machine = call.row::<PlacementRow>(&placed).ok_or_else(none)?.machine;
+    let account = super::place_exit::rented_from(call, machine)?;
+    let over = ended_at(call, seen.order, seen.n);
+    boxes::hold(call, machine, account, over.unwrap_or(call.cx.at), &seen)
 }
 
 /// `gpu.unknown_box.list`: the boxes a sweep showed that no row knows, inside the place of the call.

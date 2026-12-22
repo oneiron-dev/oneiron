@@ -64,6 +64,7 @@ struct Waiting {
 /// any launch was asked of the scope. Such a refusal is not a workload failure and does
 /// not consume the finite after-retry count or strand `retry_safe = false`.
 /// So is the veto of a leased disk; the same word on a request with the scalar alone is not.
+/// And so is a carrier's cooldown that was recorded since the placement.
 fn is_measured_presend_veto(
     call: &Call,
     order: &OrderRow,
@@ -82,7 +83,9 @@ fn is_measured_presend_veto(
         && end.occupied_ms == 0
         && end.exit.is_none()
         && end.checkpoint.is_none()
-        && (crate::fleet::admission::is_admission_word(&end.cause) || of_a_leased_disk())
+        && (crate::fleet::admission::is_admission_word(&end.cause)
+            || crate::fleet::boxes::is_cooldown_word(&end.cause)
+            || of_a_leased_disk())
 }
 
 fn apply_after_pick(pick: AfterPick, end: &End, state: &mut OrderStateRow) -> Option<OrderState> {
