@@ -596,7 +596,9 @@ impl TablesBuilder {
             }
         }
         validate(decl)?;
-        let tie = decl.content_hash();
+        // One encoding and one hash of the declaration for all that asks for its pin below.
+        let pin = decl.pin();
+        let tie = pin.hash;
 
         let mut kinds = Vec::new();
         stage(&self.kinds, "kind", owner, decl.kinds.iter().map(|k| (k.name.clone(), k.clone())).collect(), &mut kinds)?;
@@ -663,7 +665,7 @@ impl TablesBuilder {
             }
         }
         put(&mut self.kinds, owner, kinds);
-        self.keepers.extend(keeps.into_iter().map(|port| (port, decl.pin())));
+        self.keepers.extend(keeps.into_iter().map(|port| (port, pin.clone())));
         put(&mut self.keys, owner, keys);
         put(&mut self.jobs, owner, jobs);
         put(&mut self.verbs, owner, verbs);
@@ -676,7 +678,7 @@ impl TablesBuilder {
             self.requests.insert(owner.clone(), decl.requests.clone());
         }
         self.owners.push(owner.clone());
-        self.pins.push(decl.pin());
+        self.pins.push(pin);
         self.taken.push(decl.clone());
 
         for v in &decl.verbs {

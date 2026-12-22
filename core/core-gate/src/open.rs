@@ -565,10 +565,13 @@ impl Gate {
         // 4. The first commit, the same in all three starts.
         if empty {
             first_commit::write(&mut gate, &core, &start, &first_person, &extra, times)?;
+            // 5. The tables again from the catalogue as it is now, handed to each notion.
+            rebuild_with(&mut gate, &core)?;
+        } else {
+            // 5. Nothing was committed since step 3 built the tables: those are handed to each notion.
+            let tables = gate.tables.clone();
+            commit::set_kinds(&mut gate, kinds_for_store(&tables))?;
         }
-
-        // 5. The tables again from the catalogue as it is now, handed to each notion.
-        rebuild_with(&mut gate, &core)?;
 
         // 6. Everything read back: the folded state, the copy, this machine and its key.
         read_back(&mut gate, times)?;
@@ -934,7 +937,25 @@ pub struct OpenReport {
     pub verbs: usize,
 }
 
+/// How the vault stands on this copy, without what its tables left out ([`Gate::standing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    pub vault: Option<VaultId>,
+    pub joined: bool,
+    pub rooted: bool,
+}
+
 impl Gate {
+    /// How the vault stands: one row read, no table built. [`Gate::open_report`] builds every table of the catalogue
+    /// again, so what is asked often (a door's `status`) asks this.
+    pub fn standing(&self) -> Standing {
+        Standing {
+            vault: core_vault::log::identity(&self.store.snapshot()).map(|i| i.vault),
+            joined: self.copy.joined,
+            rooted: self.folded.rooted,
+        }
+    }
+
     /// What the tables of the catalogue as it is now leave out, and how the vault stands.
     pub fn open_report(&self) -> Result<OpenReport, Refusal> {
         let view = self.store.snapshot();

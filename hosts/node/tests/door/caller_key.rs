@@ -129,7 +129,7 @@ fn an_agent_whose_key_the_owner_enrolled_writes_as_the_agent_from_the_seats_side
     let write = |folder: &Path| seat(&f, &["--as", folder.to_str().expect("a path"), "call", PUT_RECORD.as_str(), "--args-raw", &hex(&record), "--place", &place]);
 
     // The seats' side never lends this machine's key, and nothing reaches the Gate.
-    let before = commit(&f);
+    let before = super::text_forms::quiet_commit(&f);
     let lent = seat(&f, &["call", "people.read", "null"]);
     assert_eq!(lent.status.code(), Some(1), "{}", text(&lent.stdout));
     assert_eq!(json(&lent)["data"]["word"], "host.door_not_the_owners_side", "{}", text(&lent.stdout));

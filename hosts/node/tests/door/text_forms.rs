@@ -19,7 +19,7 @@ fn commit(f: &Folders) -> u64 {
 /// The commit number once the host is quiet: the door answers a line between two ticks of the background work (row
 /// m3-write-cost-flat-in-a-big-store), so the work a write owes can commit after its answer, later on a loaded machine.
 /// Read until the number holds still three times running, 200 ms apart (at most 30 s).
-fn quiet_commit(f: &Folders) -> u64 {
+pub(super) fn quiet_commit(f: &Folders) -> u64 {
     let (mut last, mut still) = (commit(f), 0);
     let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while still < 3 && std::time::Instant::now() < until {

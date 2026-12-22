@@ -1010,7 +1010,7 @@ pub fn build_tables(core: &Declaration, compiled: &[Declaration], catalogue: &dy
 /// 3. each of them that fits is taken, in name order, until no more fits; one that clashes or
 ///    names what nobody declares is left out with its refusal and the vault still opens (PK-5).
 pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue: &dyn View) -> Result<OpenedTables, Refusal> {
-    put_together(core, compiled)?;
+    let of_the_build = put_together(core, compiled)?;
     check_core_purposes()?;
 
     let (rows, unreadable) = core_pack::read_catalogue(catalogue);
@@ -1090,6 +1090,8 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
             None => compiled_in_use.push(c.clone()),
         }
     }
+    // With no pack in force beside the build's and none of those displaced, the tables are the build's as they stand.
+    let build_alone = pending.is_empty() && displaced.is_empty();
     let (taken, rest) = take_what_fits(core, &compiled_in_use, pending.clone());
     for (c, port, keeper) in displaced {
         let why = if taken.iter().any(|d| d.name == keeper) {
@@ -1102,7 +1104,11 @@ pub fn open_tables_from(core: &Declaration, compiled: &[Declaration], catalogue:
     left_out.extend(rest);
     let compiled = &compiled_in_use[..];
 
-    let (mut tables, more) = core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?;
+    let (mut tables, more) = if build_alone {
+        (of_the_build, Vec::new())
+    } else {
+        core_pack::open_tables_with(core, compiled, &taken, &supplied_rules())?
+    };
     left_out.extend(more);
     let in_force = with_catalogue_kinds(&tables.kinds, compiled, catalogue_kinds);
     tables.kinds = with_kept_kinds(&in_force, kept_kinds);

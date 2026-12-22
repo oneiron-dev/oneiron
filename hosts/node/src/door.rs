@@ -636,11 +636,10 @@ impl Host {
     }
 
     fn door_status(&self) -> Value {
-        // One open report: each is a walk of the vault's tables.
-        let report = self.gate.open_report().ok();
+        let standing = self.gate.standing();
         let (heap_live, heap_peak) = crate::heap::live_and_peak();
         json!({
-            "vault": report.as_ref().and_then(|r| r.vault.as_ref()).map(|v| v.0.to_hex()),
+            "vault": standing.vault.map(|v| v.0.to_hex()),
             "machine": self.gate.machine().to_hex(),
             "commit": self.gate.seq(),
             // The journal's bytes this process appended, by kind (row m3-an-act-is-small-in-the-vault): [kind, steps, bytes].
@@ -650,8 +649,8 @@ impl Host {
             "held_by_holder": self.gate.held_by_holder().into_iter().map(|(h, n, b, s)| json!([h, n, b, s])).collect::<Vec<Value>>(),
             "heap": {"live": heap_live, "peak": heap_peak},
             "first_person": self.gate.first_person().map(|p| serde_json::to_value(p).unwrap_or(Value::Null)),
-            "joined": report.as_ref().is_some_and(|r| r.joined),
-            "rooted": report.as_ref().is_some_and(|r| r.rooted),
+            "joined": standing.joined,
+            "rooted": standing.rooted,
             "packs_changed": self.gate.changed_packs().iter().map(|c| json!({
                 "pack": c.pack.as_str(),
                 "in_force": c.in_force.to_string(),
