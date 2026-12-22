@@ -498,7 +498,8 @@ fn two_runs_of_one_key_with_equal_outputs_do_not_differ_and_a_repeat_of_one_run_
     assert_eq!(result_rows(&mut vault), 2);
 }
 
-/// The second storer's call, held for the Owner's confirm (a member's store and remove are asked about), confirmed:
+/// The second storer's call, held for the Owner's confirm (his row asks before that storer's store; a remove is asked
+/// about with no row), confirmed:
 /// the receipts of the ticks that took it on and what they refused.
 fn confirmed_as(vault: &mut Vault, who: &LetIn, verb: Name, args: &impl Serialize) -> (Vec<Receipt>, Vec<core_pack_api::base::register::Refusal>) {
     let CallAnswer::Held { receipt, .. } = vault.call(Some(who.key), verb.clone(), frame(args, project()), project()) else { panic!("a member's {verb} is held for the Owner's confirm") };
@@ -516,6 +517,7 @@ fn a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_re
     let owners: StoreOutput = owner(&mut vault, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true), project());
     let storer = vault.let_in("a second storer", Some(project()));
     vault.give(Holder::person(storer.person), None, &[verbs::STORE, verbs::REMOVE], Reach::At(project()));
+    vault.always_ask_for_reversible_work_of(storer.person);
     let (_, none) = confirmed_as(&mut vault, &storer, verbs::STORE, &store_args(step(b"int main;"), b"other bytes", "run-2", "tree-2", true));
     assert!(none.is_empty(), "{none:?}");
     let theirs = ids_listed(&mut vault).into_iter().find(|r| *r != owners.result).expect("the second storer's result is listed");

@@ -124,7 +124,8 @@ fn an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused() {
     let proposed: SlateAnswer = decode(&done(vault.call_as(&agent.key, verbs::DRAFT, &DraftArgs { description: mine }, home()), &verbs::DRAFT).0);
     assert_eq!(proposed.rows, 1);
     let own = yes(&proposed, None);
-    // A member's write asks the Owner; once he confirms, the act runs and the body refuses it.
+    // By the Owner's row this write asks him; once he confirms, the act runs and the body refuses it.
+    vault.always_ask_for_reversible_work_of(agent.person);
     vault.call_as(&agent.key, verbs::ACCEPT, &own, home());
     vault.answer_the_one_open_ask();
     let (_, refusals) = vault.ticks_and_refusals(8);
@@ -283,6 +284,7 @@ fn with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_s
     // The agent holds the power to set Settings, so its refusal is for the key's mark and not for a missing power.
     let agent = vault.let_in("agent", Some(home()));
     vault.give(Holder::person(agent.person), None, &[core_gate::core_body::part_a::setting::SET], proofs_reach(vault_place()));
+    vault.always_ask_for_reversible_work_of(agent.person);
     let normal = vault.set(Some(agent.key), keys::RULINGS_MIN_ACTORS, Value::Int(3));
     assert!(matches!(normal, CallAnswer::Held { .. }), "the same agent may change a normal key, and its change asks: {normal:?}");
     let word = refused(vault.set(Some(agent.key), keys::OFFER_NEVER_ASK, Value::Bool(true))).word;

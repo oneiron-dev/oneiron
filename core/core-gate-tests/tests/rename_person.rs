@@ -144,6 +144,28 @@ fn allow_reversible_work(gate: &mut Gate, caller: Caller<'_>, ms: u64) {
     ));
 }
 
+/// The Owner's row for one person: their reversible work asks. With no row a person with no role is
+/// asked nothing for it.
+fn always_ask_for_reversible_work_of(gate: &mut Gate, person: PersonId, ms: u64) {
+    let about = Subject::Class(classes::REVERSIBLE_WORK);
+    let whom = Whom::Person(person);
+    let author = Author::PolicyHolder(gate.first_person().unwrap());
+    let mode = ModeRow {
+        id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+        about,
+        at: Reach::Vault,
+        whom,
+        mode: Mode::AlwaysAsk,
+        author,
+    };
+    owner(
+        gate,
+        checkin::WRITE_MODE_ROW,
+        &checkin::ModeChange::Put(mode),
+        ms,
+    );
+}
+
 fn invite_with(
     gate: &mut Gate,
     inviter: Caller<'_>,
@@ -1102,7 +1124,9 @@ fn rename_write_time_recheck_refuses_ended_standing() {
     name_agent_here(&mut gate, gone.id, 1_300);
     name_agent_here(&mut gate, kept.id, 1_310);
 
-    // Without Mode::NeverAsk, a Grant-less agent's rename is held for Check-in.
+    // Under the Owner's always-ask row a Grant-less agent's rename is held for Check-in.
+    always_ask_for_reversible_work_of(&mut gate, gone.id, 1_320);
+    always_ask_for_reversible_work_of(&mut gate, kept.id, 1_330);
     let CallAnswer::Held {
         held: gone_held, ..
     } = call(
@@ -1117,7 +1141,7 @@ fn rename_write_time_recheck_refuses_ended_standing() {
         1_400,
     )
     else {
-        panic!("expected rename without mode row to hold");
+        panic!("expected rename under an always-ask row to hold");
     };
     let CallAnswer::Held {
         held: kept_held, ..
@@ -1133,7 +1157,7 @@ fn rename_write_time_recheck_refuses_ended_standing() {
         1_410,
     )
     else {
-        panic!("expected second rename without mode row to hold");
+        panic!("expected second rename under an always-ask row to hold");
     };
 
     // Put `gone` out before approving both asks.

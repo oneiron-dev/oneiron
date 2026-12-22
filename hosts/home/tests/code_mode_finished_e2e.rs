@@ -413,20 +413,16 @@ impl Live {
         }
     }
 
-    /// An agent that holds no role is asked for each act of reversible work (the class of
-    /// `codemode.execute` and of the notes it writes). Its first such act, a note of its own at the
-    /// place, is held, and the Owner answers that ask "stop asking": a go, and the core's standing
-    /// row that this member's reversible work there is not asked again (the in-process tests write
-    /// the same "never ask" row).
-    fn stop_asking(&self, agent: &Agent) {
+    /// An agent that holds no role, in a vault where no mode row stands, does its own reversible
+    /// work with no ask (the class of `codemode.execute` and of the notes it writes): its first
+    /// such act, a note of its own at the place, is done at once.
+    fn writes_a_first_note_with_no_ask(&self, agent: &Agent) {
         let note = note_args("Pear", "the pear by the wall flowers early");
         let first = ["call", "notes.create", "--place", &self.place, &note];
-        let held = answer(&self.agent(agent, &first));
-        assert_eq!(
-            held["answer"], "held",
-            "an agent with no role is asked: {held}"
+        done_at_door(
+            &self.agent(agent, &first),
+            "a note of an agent with no role",
         );
-        self.answer_ask(&self.ask_of(&held), "StopAsking");
     }
 
     /// The Owner lets an agent in: invited and accepted, its machine named as this one, its own key
@@ -540,7 +536,7 @@ fn a_members_typescript_program_runs_through_the_live_door_and_its_erase_waits_f
     );
     live.code_mode(&["notes", "codemode"]);
     let agent = live.let_in_an_agent(&member_powers());
-    live.stop_asking(&agent);
+    live.writes_a_first_note_with_no_ask(&agent);
     let imports = ["notes.create", "notes.find", "notes.archive"];
     let execute = execute_args("typescript", MEMBER_TS, "pear", &imports);
     let call = ["call", "codemode.execute", "--place", &live.place, &execute];

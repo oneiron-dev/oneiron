@@ -678,8 +678,8 @@ fn a_period_is_refused_while_an_arc_in_it_is_stale_and_is_made_again_once_the_se
 
 
 /// A caller HELD FIRST (`model-routing`'s names, section 0a; the Gate's cover names its rows, landing 61): a person
-/// let in with no role and given the powers of a request calls `summary.request` directly; the call is held for its
-/// own ask. The Owner's yes covers only this pack's own verbs below it (the Gate's rule R1), so the request's call of
+/// let in with no role, given the powers of a request, whose reversible work asks by the Owner's row, calls
+/// `summary.request` directly; the call is held for its own ask. The Owner's yes covers only this pack's own verbs below it (the Gate's rule R1), so the request's call of
 /// the hub is held for ONE ask of its own. That call names the place's fill turn, so its yes carries the hub's walk,
 /// its attempt and the writer's fill below it: no third ask, the writer called once, the summary landed. (A writer
 /// whose serve is a one-way send asks for itself under any yes, a stricter class: the door of the member's held
@@ -693,6 +693,7 @@ fn a_request_held_first_asks_for_itself_and_for_the_hubs_call_and_that_yes_carri
     let mut powers = vec![verbs::REQUEST, TURN_POST, calls::TALK_READ_THREAD, calls::MEMORY_READ, calls::MODEL_GENERATE];
     powers.extend(calls::MODEL_INSIDE_GENERATE);
     vault.give(Holder::person(guest.person), None, &powers, Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(guest.person);
     let s = session("held-first");
     let posted = vault.call_as(&guest.key, TURN_POST, &TurnPosted { session: s, text: "The guest's turn.".into(), summary_reply: false, level: level::PRIVATE }, home());
     if matches!(posted, core_gate::types::CallAnswer::Held { .. }) {

@@ -392,9 +392,10 @@ fn a_read_answers_nothing_for_an_unrated_or_unshown_claim_and_a_rating_by_hand_c
     // of the other world.
     let member = vault.let_in("a member here", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[verbs::RATE_PAY], core_grant::Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(member.person);
     let read: ReadOutput = vault.done_by(Some(member.key), verbs::READ, &ReadArgs { claims: vec![here.claim.clone(), far.claim.clone()] }, home());
     assert!(read.ratings.is_empty());
-    // His call under a power by name is held for the Owner's yes; the ticks then run it, and it ends refused.
+    // By the Owner's row his call is held for the Owner's yes; the ticks then run it, and it ends refused.
     let _held = vault.call_as(&member.key, verbs::RATE_PAY, &far.claim, home());
     let refusals = vault.confirm_every_open_ask().1;
     assert!(refusals.iter().any(|r| r.word == pack_affect::words::NO_SUCH_ROW), "not shown is not gone: {refusals:?}");

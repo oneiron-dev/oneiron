@@ -2442,6 +2442,8 @@ fn open_ask_env(svc: &Service) -> (Env, LetIn) {
         ],
     )
     .0;
+    // The ask policy: the Owner's row makes this caller's work ask.
+    v.always_ask_for_reversible_work_of(ask_caller.person);
     let env = Env {
         v,
         root,

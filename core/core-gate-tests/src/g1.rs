@@ -573,6 +573,11 @@ pub(crate) fn never_asks(gate: &mut Gate, person: core_people::PersonId, class: 
     policy_row(gate, person, class, core_checkin::Mode::NeverAsk, t);
 }
 
+/// The Owner's policy row at the vault: this person's acts of the class always ask.
+pub(crate) fn always_asks(gate: &mut Gate, person: core_people::PersonId, class: Name, t: Times) {
+    policy_row(gate, person, class, core_checkin::Mode::AlwaysAsk, t);
+}
+
 /// The Owner's policy row at the vault for one holder's acts of one class. Gives the row's id.
 fn policy_row(gate: &mut Gate, person: core_people::PersonId, class: Name, mode: core_checkin::Mode, t: Times) -> core_checkin::ModeRowId {
     use core_checkin::{Author, ModeRow, Subject, Whom};
@@ -1041,8 +1046,8 @@ fn t12_an_outcome_entry_that_reaches_a_guarded_effect_is_refused_and_the_outcome
 }
 
 /// The vault of the held call: a second person, Bob, calls the outer act; its inner act is held for
-/// an ask (he holds no role, and no row covers his reversible work; his outer act, of a send's class,
-/// does not ask); the Owner gives the go and one tick resumes the inner act. The inner act's call id,
+/// an ask (the Owner's row asks before his reversible work; his outer act, of a send's class, does
+/// not ask); the Owner gives the go and one tick resumes the inner act. The inner act's call id,
 /// with what Bob's device needs to call again.
 fn inner_act_held_then_resumed(dir: &tempfile::TempDir) -> (Gate, Keystore, core_secret::KeyHandle, CallId) {
     use crate::core_body::part_b::checkin::AnswerArgs;
@@ -1061,6 +1066,7 @@ fn inner_act_held_then_resumed(dir: &tempfile::TempDir) -> (Gate, Keystore, core
     };
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
     never_asks(&mut gate, bob, core_checkin::classes::OUTBOUND_SEND, at(1_510));
+    always_asks(&mut gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_520));
 
     let CallAnswer::Held { receipt: outer, .. } = outer_as(&mut gate, &device, &key, at(2_100)) else { panic!("the outer act is kept waiting, not refused") };
     let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).collect();
@@ -1140,6 +1146,7 @@ fn g1_3_a_denied_inner_call_ends_the_outer_act_that_waited_on_it() {
     };
     done(call(&mut gate, "give second", "grant.give", &give, vault, at(1_500)));
     never_asks(&mut gate, second, core_checkin::classes::OUTBOUND_SEND, at(1_510));
+    always_asks(&mut gate, second, core_checkin::classes::REVERSIBLE_WORK, at(1_520));
     assert!(matches!(outer_as(&mut gate, &device, &key, at(2_100)), CallAnswer::Held { .. }), "the outer act waits");
     let inner = receipts(&gate).into_iter().find(|r| r.verb == WRITE && r.end == ReceiptEnd::Held).expect("the inner act is held").call;
     let (row, _) = crate::call::read_held(&gate.store.snapshot(), &judge::held_of(inner)).expect("the held inner act is a row");

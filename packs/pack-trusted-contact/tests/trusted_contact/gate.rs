@@ -109,13 +109,14 @@ fn the_contact_accepts_the_shown_version_a_new_naming_voids_it_and_the_contact_e
 
 /// TRUST-N1, today's answer: a contact who is not shown their own row (it sits at the vault's level, above the
 /// place they were let in at) is not given the relation, though the call is made at the SAME place as the naming:
-/// the contact's accept, held by the shipped policy and said yes to, ends `trust.no_such_relation`. (A call from a
+/// the contact's accept, held by a row of the Owner's and said yes to, ends `trust.no_such_relation`. (A call from a
 /// genuinely different place is not tested here.) The power to accept comes by `grant.give`, the Owner's act.
 #[test]
 fn today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it() {
     let mut vault = vault();
     let contact = vault.let_in("contact-b", Some(home()));
     vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(contact.person);
     name(&mut vault, contact.person.0);
     let owner = vault.owner_person().0;
     let words = refused_after_the_yes(&mut vault, &contact, verbs::ACCEPT, &AcceptArgs { relation: RelationRef { person: owner, contact: contact.person.0 }, version: 1, adult: true }, home());
@@ -429,15 +430,16 @@ fn an_agents_stale_name_frame_is_refused_before_any_hold_and_a_refused_held_one_
     assert_eq!(vault.ticks_and_refusals(8).1.len(), 0, "nothing of it runs again after a close and an open");
 }
 
-/// Sentence 8's held half, a write that ends DONE: the contact's accept, held on the shipped defaults (the power to
-/// accept given by `grant.give`), keeps its frame in one row of `gate.held` while its ask is open; after the
-/// Owner's yes it goes on (Live) and no row of `gate.held` stands: nothing of it is kept past its end.
+/// Sentence 8's held half, a write that ends DONE: the contact's accept, held by the Owner's row "always ask" about
+/// the contact (the power to accept given by `grant.give`), keeps its frame in one row of `gate.held` while its ask is
+/// open; after the Owner's yes it goes on (Live) and no row of `gate.held` stands: nothing of it is kept past its end.
 #[test]
 fn a_held_accept_that_ends_done_keeps_no_held_row_past_its_end() {
     let mut vault = vault();
     let level = core_vault::log::log_place();
     let (person, contact) = (vault.let_in("person-a", Some(level)), vault.let_in("contact-b", Some(level)));
     vault.give(Holder::person(contact.person), None, &[verbs::ACCEPT], Reach::At(level));
+    vault.always_ask_for_reversible_work_of(contact.person);
     let ids = RelationRef { person: person.person.0, contact: contact.person.0 };
     done_by(&mut vault, &person, verbs::NAME, &NameArgs { contact: contact.person.0, reach: None }, level);
     let CallAnswer::Held { held, .. } = vault.call_as(&contact.key, verbs::ACCEPT, &AcceptArgs { relation: ids, version: 1, adult: true }, level) else { panic!("the contact's accept is held for its ask") };

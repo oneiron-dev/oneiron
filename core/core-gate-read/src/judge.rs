@@ -35,7 +35,7 @@ use crate::view::{BodyOf, NarrowedView, Reader};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder, LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct,
-    RoleDefaults, act_classes, guards_off_in, holders_of_power, ladder, mode_in_force,
+    RoleDefaults, act_classes, guards_off_in, holders_of_power, ladder, mode_in_force, mode_in_force_by_row_or_role,
     mode_in_force_under_standing_grant, read_mode_rows,
     shipped_role_defaults, standing_row,
 };
@@ -1372,6 +1372,27 @@ pub struct WaitFacts {
     /// (`mode_in_force_under_standing_grant`), and the Owner's rows still decide. A pack's entry hearing the outcome
     /// of its own send is not judged here at all: the door never asks about it (card T12).
     pub standing_grant: bool,
+    /// By default a person's own reversible work goes with no ask (`mode_in_force`), and this act may be such work. Not
+    /// a machine's or a pack's, though Check-in is handed each as an agent with no role (gate-g3-15); and not one that
+    /// reaches an effect its pack declares guarded (the words of a search sent to a hub), which Check-in, knowing the
+    /// core's guarded effects alone, would take for ordinary work (checkin-14).
+    pub persons_default: bool,
+}
+
+impl WaitFacts {
+    /// The mode in force for this act: Check-in's one composition, started at the default that speaks for it (a pack's
+    /// under its own standing Grant, a person's, or neither). `actor` and `chain` are this call's, or the ones a
+    /// narrowed run was launched with (`run_cut`'s ceiling).
+    pub fn mode_in_force(&self, rows: &ModeRows, defaults: &RoleDefaults, actor: &core_checkin::Actor, chain: &ParentChain) -> ModeInForce {
+        let compose = if self.standing_grant {
+            mode_in_force_under_standing_grant
+        } else if self.persons_default {
+            mode_in_force
+        } else {
+            mode_in_force_by_row_or_role
+        };
+        compose(rows, defaults, &self.act, actor, chain)
+    }
 }
 
 /// The answer of Check-in.
@@ -1579,7 +1600,7 @@ fn who_may_change_key(read: &ReadState, actor: &ProvedActor, power: &Power, key:
 }
 
 /// What Check-in is handed about this act and its actor.
-// TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, which never goes unasked on a write.
+// TRIAL[gate-g3-15]: Check-in's Actor is a person; a machine or a pack acting under its own Grant is handed as an agent with no role, and `WaitFacts::persons_default` says it is none: it never goes unasked on a write by a person's default (an agent with no role does, on ordinary reversible work).
 // TRIAL[gate-g3-16]: no notion says whose data a row is about, so `own_data` is set only for an invitee's answer to their own invitation (gate-ja-8) and Grant's `judge_own_data` is never called.
 pub fn wait_facts(read: &ReadState, call: CallId, verb: &VerbDecl, input: &[u8], actor: &ProvedActor, power: &Power) -> WaitFacts {
     wait_facts_reaching(read, call, verb, input, actor, power, &BTreeSet::new(), None)
@@ -1655,7 +1676,12 @@ pub fn wait_facts_reaching(
         owner_own: if checkin_actor.is_owner { owner_own_of(&guarded) } else { None },
         statutory_request: false,
     };
-    WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false }
+    let guarded_by_its_pack = |name: &Name| {
+        let declared = read.tables.effects.get(name);
+        GuardedEffect::of_name(name).is_none() && declared.is_some_and(|effect| effect.guarded)
+    };
+    let persons_default = person.is_some() && !act.reaches.iter().any(guarded_by_its_pack);
+    WaitFacts { act, actor: checkin_actor, held, granted: BTreeSet::new(), standing_grant: false, persons_default }
 }
 
 /// The pause of an unused app's or agent's Grant (the owner's ruling on handing someone access, S19): a Grant the call
@@ -1729,8 +1755,7 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
 /// The mode in force for this act, composed along the chain: the one composition [`reads_a_model`] and
 /// [`does_it_wait_paying`] both read.
 fn mode_composed(rows: &ModeRows, defaults: &RoleDefaults, facts: &WaitFacts, power: &Power) -> ModeInForce {
-    let compose = if facts.standing_grant { mode_in_force_under_standing_grant } else { mode_in_force };
-    let mut mode = compose(rows, defaults, &facts.act, &facts.actor, &power.chain);
+    let mut mode = facts.mode_in_force(rows, defaults, &facts.actor, &power.chain);
     // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
     // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
     if power.agent == AgentReach::Proposes && !facts.act.reads_only {
@@ -2384,7 +2409,7 @@ mod tests {
         Times { recording: Moment(100), authority: Moment(100) }
     }
 
-    /// The test pack: a plain table of its own, a record kind in Memory's table, and four verbs.
+    /// The test pack: a plain table of its own, a record kind in Memory's table, and its verbs.
     fn notes() -> Declaration {
         let mut d = Declaration::new(n("notes"), Version::new(1, 0, 0));
         d.body = core_pack_api::BodyForm::Compiled;
@@ -2398,6 +2423,7 @@ mod tests {
         d.effects = vec![
             core_pack_api::EffectDecl { name: n("notes.keep"), guarded: false },
             core_pack_api::EffectDecl { name: n("notes.deliver"), guarded: false },
+            core_pack_api::EffectDecl { name: n("notes.words_out"), guarded: true },
         ];
         let write = VerbDecl::write(n("notes.write"), n("notes.text"), n("notes.done"), classes::REVERSIBLE_WORK, Undo::ByVerb { verb: n("notes.write") }, &[n("notes.keep")]);
         // Card T12: that a verb leaves the vault is worked out from the port operations it declares.
@@ -2406,7 +2432,16 @@ mod tests {
         let send = VerbDecl::write(n("notes.send"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, Undo::OneWay, &[n("notes.deliver")]).calling(n("notes.wire"), n("notes.wire.carry"));
         let within = Undo::ByVerbWithin { verb: n("notes.write"), window: core_setting::KEY_UNDO_SEND_WINDOW_MS };
         let post = VerbDecl::write(n("notes.post"), n("notes.text"), n("notes.done"), classes::OUTBOUND_SEND, within, &[n("notes.deliver")]);
-        d.verbs = vec![list, show, write, send, post];
+        // Reversible work by its class, under an effect the pack itself declares guarded.
+        let look_up = VerbDecl::write(
+            n("notes.look_up"),
+            n("notes.text"),
+            n("notes.done"),
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[n("notes.words_out")],
+        );
+        d.verbs = vec![list, show, write, send, post, look_up];
         d
     }
     /// Another pack, whose plain table the notes pack's body may not read.
@@ -2716,13 +2751,46 @@ mod tests {
         let v = vault();
         let mut p = People::new(&["ann"], &["scribe"]);
         let scribe = p.holder("scribe");
-        p.give(scribe, &[n("notes.list"), n("notes.write")], Reach::At(world("a")));
+        p.give(scribe, &[n("notes.list"), n("notes.send")], Reach::At(world("a")));
         let read = read_state(&v, &p, MachinePart::default(), true);
         let list = judged(&read, &request(&p, "scribe", "notes.list", ActInput::default())).expect("the agent may read");
         assert_eq!(list.wait, Waits::Go(GoBasis::Read));
-        // The same agent's write, with no role and no model, waits for an ask.
-        let write = judged(&read, &request(&p, "scribe", "notes.write", ActInput::default())).expect("the agent may write, after an ask");
-        assert!(matches!(write.wait, Waits::Ask { .. }), "a write of an agent with no role asks: {:?}", write.wait);
+        // The same agent's send, with no role and no model, waits for an ask.
+        let send = request(&p, "scribe", "notes.send", ActInput::default());
+        let send = judged(&read, &send).expect("the agent may send, after an ask").wait;
+        assert!(matches!(send, Waits::Ask { .. }), "a send of an agent with no role: {send:?}");
+    }
+
+    /// Row checkin-reversible-work-never-asks: an agent let in with its powers by name (no role, no mode row) is asked
+    /// nothing for reversible work, and is asked as before for work that reaches an effect its pack declares guarded.
+    /// A machine and a pack are handed to Check-in as such an agent (gate-g3-15) and are none: the same write of
+    /// theirs waits. Their ask is the Owner's at once: the agent holds the power, and the default that lets its own
+    /// work go makes it no answerer of another's ask, so no rung stands before his.
+    #[test]
+    fn an_agent_with_no_role_writes_with_no_ask_and_a_guarded_act_a_machine_or_a_pack_still_asks() {
+        let v = vault();
+        let mut p = People::new(&["ann"], &["scribe"]);
+        let scribe = p.holder("scribe");
+        p.give(scribe, &[n("notes.write"), n("notes.look_up")], Reach::At(world("a")));
+        let read = read_state(&v, &p, MachinePart::default(), true);
+        let look_up = request(&p, "scribe", "notes.look_up", ActInput::default());
+        let look_up = judged(&read, &look_up).expect("the agent holds the power").wait;
+        assert!(matches!(look_up, Waits::Ask { .. }), "its pack guards the effect: {look_up:?}");
+        let req = request(&p, "scribe", "notes.write", ActInput::default());
+        let j = judged(&read, &req).expect("the agent holds the power");
+        let go = Waits::Go(GoBasis::NeverAsk { bypassed_by: vec![] });
+        assert_eq!(j.wait, go, "and is asked nothing");
+        for actor in [ProvedActor::Machine(MachineId(id("a machine"))), ProvedActor::Pack(n("mail"))] {
+            let facts = wait_facts(&read, j.call, &j.verb, &req.input, &actor, &j.power);
+            let waits = does_it_wait(&read, &facts, &j.power, None).expect("Check-in decides");
+            let Waits::Ask { plan, ladder } = waits else {
+                panic!("the same write waits: {actor:?}")
+            };
+            let asks = (core_checkin::AskTo::Ladder, Mode::AlwaysAsk);
+            assert_eq!((plan.to, plan.mode), asks, "{actor:?}");
+            let asked: Vec<_> = ladder.rungs.iter().map(|r| r.people.clone()).collect();
+            assert_eq!(asked, vec![vec![p.person("ann")]], "the Owner alone, at once: {actor:?}");
+        }
     }
 
     /// Check-in's `OwnersOwnProof`: "The Gate takes the caller's proof only at owner grade". An
@@ -2920,7 +2988,7 @@ mod tests {
         let v = vault();
         let mut p = People::new(&["ann", "bob"], &[]);
         let bob = p.holder("bob");
-        p.give(bob, &[n("notes.write")], Reach::Vault);
+        p.give(bob, &[n("notes.send")], Reach::Vault);
         let read = read_state(&v, &p, MachinePart::default(), true);
         let payer = PersonId(id("the payer of the line"));
         // The Owner's write goes at once; with a payer to ask it waits for that payer alone.
@@ -2931,11 +2999,12 @@ mod tests {
         let Ok(Waits::Ask { plan, ladder }) = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer)) else { panic!("the act waits for the payer") };
         assert_eq!(plan.to, core_checkin::AskTo::Payer(payer));
         assert_eq!(ladder.rungs.iter().map(|r| r.people.clone()).collect::<Vec<_>>(), vec![vec![payer]], "one rung, the payer");
-        // Bob's write asks the ladder (his Grant names no role); the payer's rung comes first.
-        let req = request(&p, "bob", "notes.write", ActInput::default());
+        // Bob's send asks the ladder (his Grant names no role); the payer's rung comes first.
+        let req = request(&p, "bob", "notes.send", ActInput::default());
         let j = judged(&read, &req).expect("bob is judged");
         let facts = wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power);
-        let Ok(Waits::Ask { plan, ladder }) = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer)) else { panic!("bob's write asks") };
+        let waits = does_it_wait_paying(&read, &facts, &j.power, None, Some(payer));
+        let Ok(Waits::Ask { plan, ladder }) = waits else { panic!("bob's send asks") };
         assert_eq!(plan.to, core_checkin::AskTo::Ladder);
         assert_eq!(ladder.rungs.first().map(|r| r.people.clone()), Some(vec![payer]), "the payer's own answer is the first rung");
         assert!(ladder.rungs.len() > 1, "the ladder of the act follows: {:?}", ladder.rungs);

@@ -1516,7 +1516,7 @@ fn opening_signal_origin() {
         .expect("ask standing origin row")
         .version();
 
-    // No role preset -> Check-in defaults to AlwaysAsk for REVERSIBLE_WORK.
+    // The Owner's row -> Check-in asks before this caller's REVERSIBLE_WORK.
     let ask_caller = v_ask.let_in("AskCaller", None);
     give(
         &mut v_ask,
@@ -1524,6 +1524,7 @@ fn opening_signal_origin() {
         None,
         &[verbs::ORIGIN_MOVE, verbs::REFS, powers::READ],
     );
+    v_ask.always_ask_for_reversible_work_of(ask_caller.person);
 
     // 3a. Closed caller on present repository under ask policy.
     let held_present = call_framed(

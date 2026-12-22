@@ -667,9 +667,11 @@ fn g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write
     // The same entry reached by a person who is asked about reversible work is still held: the rule is the job's.
     let (second, device, key) = crate::g1::second_person(&mut gate);
     give(&mut gate, second, "the second person may send", &[&SEND, &of("alpha", "encode")], 2_300);
+    crate::g1::always_asks(&mut gate, second, core_checkin::classes::REVERSIBLE_WORK, at(2_350));
     let args = postcard::to_allocvec(&("alpha".to_string(), "by the second person".to_string())).expect("a test value encodes");
     let by_the_second = crate::g1::call_signed_at(&mut gate, &device, &key, "the second person sends", &SEND, ActInput { args, ..ActInput::default() }, home(), at(2_400));
-    assert!(matches!(by_the_second, CallAnswer::Held { .. }), "a person with no role is asked, outside a pack's own job: {by_the_second:?}");
+    let held = matches!(by_the_second, CallAnswer::Held { .. });
+    assert!(held, "a person whose work asks is asked, outside a pack's job: {by_the_second:?}");
 }
 
 /// The lead's mend of need G1: an outer body that runs again after its inner act was held and decided is told

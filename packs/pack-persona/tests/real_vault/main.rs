@@ -141,9 +141,8 @@ fn a_member_cannot_set_either_risky_key_and_the_owner_can() {
     let member = vault.let_in("member", Some(home()));
     vault.give(Holder::person(member.person), None, &[Name::new("setting.set")], Reach::Vault);
     let in_force = |vault: &mut Vault, key: &Name| -> Value { vault.owner::<_, ValueInForce>(READ, key, core_vault::log::log_place()).value };
-    // The member's change of a NORMAL key is not refused: it is held (a Setting's change waits for a confirm and for
-    // the member's own device to sign it, which a tick cannot ask of a device; its end is not driven here).
-    let normal = vault.set(Some(member.key), keys::SNAPSHOT_CLAIMS, Value::Int(8));
+    // The member's change of a NORMAL key, signed by the member's own device, is not refused.
+    let normal = vault.set_signed(Some(member.key), keys::SNAPSHOT_CLAIMS, Value::Int(8));
     assert!(matches!(normal, core_gate::types::CallAnswer::Held { .. } | core_gate::types::CallAnswer::Done { .. }), "the member's change of a normal key is taken up, not refused: {normal:?}");
     for key in [keys::SNAPSHOT_RESTRICTED, keys::SNAPSHOT_TOP_BAND] {
         let refusal = refused(vault.set(Some(member.key), key.clone(), Value::Bool(true)));

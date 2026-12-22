@@ -85,14 +85,15 @@ fn a_fork_the_targets_filler_refuses_is_refused_with_the_fillers_word_and_leaves
     assert_eq!(bed.rows_in(&kinds::CANDIDATE), 0);
 }
 
-/// A campaign under the asking policy a new vault starts with. Wren's fork is held there and the Owner says yes to
-/// it; he cuts the cohorts, measures and readies; then the job is fired once.
+/// A campaign under the asking policy a new vault starts with. Wren's fork is held there by the Owner's row about her
+/// work and he says yes to it; he cuts the cohorts, measures and readies; then the job is fired once.
 pub(crate) fn a_ready_candidate_the_job_was_fired_for(bed: &mut Bed) -> (CandidateRef, Id, Vec<RowKey>) {
     few_families_suffice(bed, 2);
     let campaign = bed.open();
     let fork = ForkArgs { campaign, parent: INCUMBENT, change: Some(change_row("a change")) };
     let held = held_fork_naming_the_campaign(bed, &fork);
-    assert!(matches!(held, core_gate::types::CallAnswer::Held { .. }), "a member's fork under a Grant by name asks: {held:?}");
+    let waits = matches!(held, core_gate::types::CallAnswer::Held { .. });
+    assert!(waits, "the writer's fork asks by the Owner's row: {held:?}");
     bed.vault.confirm_the_one_open_ask();
     assert_eq!((bed.vault.open_asks().len(), bed.rows_in(&kinds::CANDIDATE)), (0, 1), "one yes covered the fork and the make it is bound with: the call named the campaign's row");
     let candidate = CandidateRef { campaign, hash: made_hash(&[INCUMBENT], &fork.change) };

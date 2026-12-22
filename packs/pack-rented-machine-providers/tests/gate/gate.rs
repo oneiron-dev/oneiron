@@ -272,7 +272,7 @@ fn a_member_cannot_change_the_boot_image() {
     let mut vault = offered(true);
     let member = vault.let_in("member", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
-    let control = vault.set(Some(member.key), keys::CLASSES, Value::Map(Default::default()));
+    let control = vault.set_signed(Some(member.key), keys::CLASSES, Value::Map(Default::default()));
     assert!(!matches!(control, CallAnswer::Refused { .. }), "the same member sets the normal key: {control:?}");
     let changed = refused(vault.set(Some(member.key), keys::BOOT_IMAGE, Value::Text("projects/example-other/global/images/other".into())));
     assert_eq!(changed.word, Name::new("setting.risky_needs_owner"), "{}", changed.why);

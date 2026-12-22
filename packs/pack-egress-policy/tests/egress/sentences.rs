@@ -181,8 +181,9 @@ fn a_member_cannot_empty_the_rules_set_the_guard_off_or_narrow_its_reach_and_an_
     // A member who holds the power to set a Setting, and does change a normal key of this pack with it.
     let member = vault.vault_mut().let_in("bob", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[SET], core_grant::Reach::Vault);
+    vault.always_ask_for_reversible_work_of(member.person);
     let member = member.key;
-    // The member's power is real: a change of a normal key is admitted, and held for the Owner's yes.
+    // The member's power is real: a change of a normal key is admitted, and held for the Owner's yes by his row.
     assert!(matches!(vault.set(Some(member), keys::NAME_MAX_BYTES, Value::Int(80)), CallAnswer::Held { .. }));
     let tries = [
         (keys::RULES, Value::List(Vec::new())),

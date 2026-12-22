@@ -210,7 +210,7 @@ fn a_capture_with_a_private_mark_writes_no_clip_and_a_member_who_is_not_the_owne
     vault.give(Holder::person(mia.person), None, &[setting_verbs::SET], Reach::At(home()));
     let at_mia = SettingPlace::Person(mia.person.0);
     let normal = SlotValue { key: keys::CAPTURE, place: at_mia.clone(), value: Value::Bool(true) };
-    let set = vault.call_as(&mia.key, setting_verbs::SET, &normal, home());
+    let set = vault.call_signed(&mia.key, setting_verbs::SET, &normal, home());
     assert!(matches!(set, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "her set of a normal key of hers is applied or asked, not refused: {set:?}");
     let empty = SlotValue { key: keys::PRIVATE_MARKS, place: at_mia, value: Value::List(Vec::new()) };
     let refusal = refused(vault.call_as(&mia.key, setting_verbs::SET, &empty, home()));

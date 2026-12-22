@@ -245,8 +245,8 @@ impl Vault {
         done(self.act(&Keystore::in_memory(), Who::Owner, &grant_verbs::GIVE, encode(&give), vault_place())).1
     }
 
-    /// The Owner's mode row by which the reversible work of one holder never asks. Without it the put of a person
-    /// who holds no role is held for an ask. `owner` is the Owner's own id, as a receipt of his names it.
+    /// The Owner's mode row by which the reversible work of one holder never asks. Without it a machine's or a pack's
+    /// is held for an ask; a person's own is not. `owner` is the Owner's own id, as a receipt of his names it.
     pub fn never_asks(&mut self, owner: PersonId, holder: Id) {
         let (about, whom, author) = (
             core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK),

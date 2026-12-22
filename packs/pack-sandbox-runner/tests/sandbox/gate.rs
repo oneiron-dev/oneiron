@@ -184,7 +184,7 @@ fn the_three_risky_keys_are_changed_by_the_owner_only() {
     let mut vault = vault();
     let member = vault.let_in("a member", Some(home()));
     vault.give(Holder::person(member.person), None, &[setting_verbs::SET], Reach::Vault);
-    let normal = vault.set(Some(member.key.clone()), keys::UNPROVEN_FENCE, name("refuse"));
+    let normal = vault.set_signed(Some(member.key.clone()), keys::UNPROVEN_FENCE, name("refuse"));
     assert!(matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "the member's set of the normal key is applied or asked: {normal:?}");
     for (key, value) in [(keys::FOREIGN_FENCE, name("in_program")), (keys::NETWORK, name("direct")), (keys::UNPROVEN_FENCE_PAYMENT_KEYS, Value::Bool(true))] {
         let refusal = proofs_host::refused(vault.set(Some(member.key.clone()), key.clone(), value.clone()));

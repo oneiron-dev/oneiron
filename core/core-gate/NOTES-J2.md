@@ -11,7 +11,8 @@ copy was changed. Read: the three architecture files, NOTES-G7-TICK, -G6-CALL, -
   - `a_held_act_answered_with_a_go_is_applied_by_one_tick_and_a_second_tick_does_nothing`: start C, Bob invited and admitted
     through `people.invite` and `people.accept`, rooted by `Gate::root(Start::OwnersKey)` (start A), Bob's key enrolled by the
     Owner through `people.enrol_key`, his Grant (no role) given through `grant.give`. Bob calls `memory.put_record` through
-    `Gate::call` (proved by his key): held ("always ask": no role, no mode in force). The Owner answers through `checkin.answer`
+    `Gate::call` (proved by his key): held ("always ask": since 22 Dec 2026 by the Owner's own row about Bob's reversible work;
+    before, "no role, no mode in force" was enough). The Owner answers through `checkin.answer`
     (on the rung, not the asker). ONE tick: `effect::route_settled` first (not an intent's ask), then `call::resume_held`; the
     record lands with its receipt in one commit, the held row is gone, the ask is spent, the marker cleared. A second tick
     drains nothing and lands no act.

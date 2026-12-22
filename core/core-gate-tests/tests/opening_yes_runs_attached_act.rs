@@ -1,11 +1,11 @@
 //! End-to-end integration tests for row `opening-yes-runs-attached-act-and-once`:
 //!
-//! Proves through the real `Gate` on a fresh ONE-machine vault with an agent that has NO Check-in
-//! mode row (default: its reversible work asks):
+//! Proves through the real `Gate` on a fresh ONE-machine vault with an agent whose reversible work
+//! asks (the one Check-in mode row is the Owner's, `AlwaysAsk`; no `NeverAsk` row stands):
 //! - (a) Local pack write without signed act: `ApproveOnce` lands once, `checkin.own_ask_state`
 //!   reads `Went`, repeating the same call adds nothing; `ApproveAlways` runs the attached act
 //!   once while a subsequent new write by that agent still hits its ordinary Check-in wait (not
-//!   `StopAsking`, zero mode rows written).
+//!   `StopAsking`, no further mode row written).
 //! - (b) Signed-act targets folded under Owner access (`machine.set_name` and `people.let_back_in`):
 //!   `checkin.open_asks` offers `ApproveAlways` and `Deny` only (never `ApproveOnce`), answering
 //!   `ApproveOnce` is refused with `checkin.other_effect`, and after `ApproveAlways` on
@@ -464,6 +464,14 @@ impl Env {
     }
 
     fn never_ask(&mut self, person: PersonId) {
+        self.reversible_work_row(person, Mode::NeverAsk);
+    }
+
+    fn always_ask(&mut self, person: PersonId) {
+        self.reversible_work_row(person, Mode::AlwaysAsk);
+    }
+
+    fn reversible_work_row(&mut self, person: PersonId, mode: Mode) {
         let whom = Whom::Person(person);
         let author = Author::PolicyHolder(self.owner);
         let about = Subject::Class(REVERSIBLE_WORK);
@@ -472,7 +480,7 @@ impl Env {
             about,
             at: Reach::Vault,
             whom,
-            mode: Mode::NeverAsk,
+            mode,
             author,
         };
         self.owner_done(
@@ -690,11 +698,11 @@ fn expect_refused(ans: CallAnswer, ctx: &str) -> (Refusal, Option<Receipt>) {
     }
 }
 
-/// (a) Local pack write without signed act on a fresh one-machine vault where the agent has NO
-/// Check-in mode row (default: its reversible work asks):
+/// (a) Local pack write without signed act on a fresh one-machine vault where the agent's one
+/// Check-in mode row is the Owner's `AlwaysAsk` (its reversible work asks; no row lets it go):
 /// - `ApproveOnce` lands the attached write once, `checkin.own_ask_state` reads `Went`, repeating
 ///   the same call adds nothing;
-/// - `ApproveAlways` lands the attached write once (zero mode rows written), while a subsequent
+/// - `ApproveAlways` lands the attached write once (no further mode row), while a subsequent
 ///   new write by the same agent still hits its ordinary Check-in wait (not `StopAsking`).
 #[test]
 fn local_pack_write_approve_once_and_approve_always_with_no_mode_row() {
@@ -702,10 +710,11 @@ fn local_pack_write_approve_once_and_approve_always_with_no_mode_row() {
     let agent = env.invite("DefaultAgentA", PersonKind::Agent);
     env.give(Holder::person(agent.id), &[VERB_WRITE, powers::READ]);
     env.name_agent_here(agent.id);
+    env.always_ask(agent.id);
     assert_eq!(
         env.mode_row_count(),
-        0,
-        "agent starts with NO Check-in mode row"
+        1,
+        "the agent's one Check-in mode row makes its work ask"
     );
 
     // 1. ApproveOnce on local pack write.
@@ -775,9 +784,9 @@ fn local_pack_write_approve_once_and_approve_always_with_no_mode_row() {
         1,
         "repeating the same call executes nothing more"
     );
-    assert_eq!(env.mode_row_count(), 0);
+    assert_eq!(env.mode_row_count(), 1);
 
-    // 2. ApproveAlways on local pack write (still NO Check-in mode row).
+    // 2. ApproveAlways on local pack write (still the one `AlwaysAsk` row alone).
     let req_always = env.request_opening_req(
         "a-always-1",
         key_of(&VERB_WRITE),
@@ -823,7 +832,7 @@ fn local_pack_write_approve_once_and_approve_always_with_no_mode_row() {
     assert_eq!(m2.actor, Holder::person(agent.id));
     assert_eq!(
         env.mode_row_count(),
-        0,
+        1,
         "ApproveAlways writes NO Check-in mode row (never StopAsking)"
     );
 
@@ -887,10 +896,11 @@ fn signed_act_targets_omit_and_refuse_approve_once_and_complete_under_approve_al
         ],
     );
     env.name_agent_here(agent.id);
+    env.always_ask(agent.id);
     assert_eq!(
         env.mode_row_count(),
-        0,
-        "agent starts with NO Check-in mode row"
+        1,
+        "the agent's one Check-in mode row makes its work ask"
     );
 
     // 1. Target `machine.set_name`.
@@ -1026,8 +1036,8 @@ fn signed_act_targets_omit_and_refuse_approve_once_and_complete_under_approve_al
     assert_eq!(here_machine.name.as_deref(), Some("Renamed-One"));
     assert_eq!(
         env.mode_row_count(),
-        0,
-        "completed signed act with NO Check-in mode row"
+        1,
+        "completed signed act with NO further Check-in mode row"
     );
 
     // 2. Second signed-act target (`people.let_back_in`) verifies structural generalization.
@@ -1103,6 +1113,7 @@ fn ordinary_wait_not_settled_by_opening_answer_still_refuses_other_act() {
     let agent = env.invite("DefaultAgentC", PersonKind::Agent);
     env.give(Holder::person(agent.id), &[VERB_WRITE, VERB_WRITE_ERASE]);
     env.name_agent_here(agent.id);
+    env.always_ask(agent.id);
 
     // 1. Ladder rung 0 does NOT reach the Owner: a human power holder with NeverAsk stands on
     //    `RungKind::Holders` (rung 0) ahead of `RungKind::Owners` (rung 1).

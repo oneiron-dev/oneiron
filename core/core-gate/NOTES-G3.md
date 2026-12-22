@@ -80,7 +80,8 @@ Each id is a `TRIAL[...]` mark in the code.
   which `call.rs` must run before the commit.
 - **gate-g3-14, two `Undo` types** (Pack's and Check-in's) for one notion; mapped here.
 - **gate-g3-15, Check-in's actor is a person.** A machine or a pack acting under its own Grant is handed as an agent with no
-  role: its writes always ask.
+  role: its writes always ask. An agent that really has no role does ordinary reversible work with no ask since 22 Dec 2026;
+  `WaitFacts::persons_default` keeps that default from a machine, a pack and an act that reaches an effect its pack guards.
 - **gate-g3-16, a person's own data.** No notion says whose data a row is about, so `Act::own_data` is never set and Grant's
   `judge_own_data` is never called. It does not fit `ScopeValue` either: a `Place` has no axis for a person (setting-2).
 - **gate-g3-17, GR-8 into Check-in.** Check-in takes no value for "the agent's machine is not named for it"; such an agent's

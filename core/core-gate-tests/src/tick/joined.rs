@@ -242,9 +242,9 @@ fn tick_until_quiet(g: &mut Gate, from: u64, max: usize) -> Vec<TickReport> {
 }
 
 /// The owner and a second person, Bob, who holds `core_decls::grant::powers::WORK` at the vault's place
-/// and whose writes always ask (his Grant names no role): start C, Bob invited and admitted
+/// and whose writes always ask (the Owner's row says so): start C, Bob invited and admitted
 /// through the core's verbs, then rooted by the owner's key (`Gate::root`, start A), Bob's key
-/// enrolled by the owner, his Grant given.
+/// enrolled by the owner, his Grant and the row about him given.
 struct TwoPeople {
     g: Gate,
     bob: PersonId,
@@ -284,6 +284,10 @@ fn two_people(store: StoreAt, keystore: Keystore) -> TwoPeople {
     };
     let t = at(1_500);
     done(g.call(key_req(&g, &ann_key, "give bob", Name::new("grant.give"), frame(&give), t), t));
+    let asks = reversible_work_row(&g, invited.person, core_checkin::Mode::AlwaysAsk);
+    let t = at(1_510);
+    let verb = Name::new("checkin.write_mode_row");
+    done(g.call(key_req(&g, &ann_key, "bob always asks", verb, frame(&asks), t), t));
     TwoPeople { g, bob: invited.person, ann_key, bob_key }
 }
 
@@ -318,7 +322,7 @@ fn a_held_act_answered_with_a_go_is_applied_by_one_tick_and_a_second_tick_does_n
     tick_until_quiet(&mut g, 1_600, 4);
     let start = g.seq();
 
-    // Bob's write waits: his Grant names no role, so no mode is in force for him but "always ask".
+    // Bob's write waits: the Owner's row asks before his reversible work.
     let t = at(2_000);
     let (held_id, receipt) = held(g.call(key_req(&g, &bob_key, "bob writes", Name::new("memory.put_record"), record_frame("bob's words", b"bob 1"), t), t));
     assert_eq!(receipt.end, ReceiptEnd::Held);
@@ -464,12 +468,19 @@ fn trial_never_asks(g: &mut Gate, t: u64) {
 }
 
 fn pack_never_asks(g: &mut Gate, pack: &Name, t: u64) {
+    let row = reversible_work_row(g, PersonId(pack_holder(pack).id), core_checkin::Mode::NeverAsk);
+    let verb = Name::new("checkin.write_mode_row");
+    done(g.call(owner_req(&format!("{pack} never asks"), verb, frame(&row)), at(t)));
+}
+
+/// The Owner's policy row at the vault for one holder's reversible work.
+fn reversible_work_row(g: &Gate, holder: PersonId, mode: core_checkin::Mode) -> ModeChange {
     let ann = g.folded.people.first_person().expect("the first person");
     let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-    let whom = core_checkin::Whom::Person(PersonId(pack_holder(pack).id));
+    let whom = core_checkin::Whom::Person(holder);
     let author = core_checkin::Author::PolicyHolder(ann);
-    let row = ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
-    done(g.call(owner_req(&format!("{pack} never asks"), Name::new("checkin.write_mode_row"), frame(&ModeChange::Put(row))), at(t)));
+    let id = core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author);
+    ModeChange::Put(ModeRow { id, about, at: Reach::Vault, whom, mode, author })
 }
 
 fn trial_row(g: &Gate) -> DueRow {

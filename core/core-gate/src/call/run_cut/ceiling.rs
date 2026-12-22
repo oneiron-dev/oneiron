@@ -15,10 +15,7 @@ use crate::judge;
 use crate::types::{Origin, ReadState};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_checkin::mode::{
-    Mode, ModeRow, ModeRows, mode_in_force, mode_in_force_under_standing_grant,
-    shipped_role_defaults,
-};
+use core_checkin::mode::{Mode, ModeRow, ModeRows, shipped_role_defaults};
 use core_checkin::{GuardedEffect, guards_off_in};
 use core_decls::grant::{Holder, OwnerAccess, owner_open_key};
 use core_decls::setting::Value;
@@ -262,23 +259,7 @@ impl LaunchCeiling {
             unreadable: self.mode_unreadable,
         };
         let defaults = shipped_role_defaults();
-        let mut mode = if facts.standing_grant {
-            mode_in_force_under_standing_grant(
-                &mode_rows,
-                &defaults,
-                &facts.act,
-                &frozen_actor,
-                &frozen_chain,
-            )
-        } else {
-            mode_in_force(
-                &mode_rows,
-                &defaults,
-                &facts.act,
-                &frozen_actor,
-                &frozen_chain,
-            )
-        };
+        let mut mode = facts.mode_in_force(&mode_rows, &defaults, &frozen_actor, &frozen_chain);
         if self.agent_reach == AgentReach::Proposes {
             mode.mode = Mode::AlwaysAsk;
         }

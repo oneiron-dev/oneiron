@@ -11,7 +11,7 @@
 use core_grant::HolderPerson;
 use crate::act::{Act, Actor};
 use crate::decide::AskTo;
-use crate::mode::{Mode, ModeRows, RoleDefaults, mode_in_force};
+use crate::mode::{Mode, ModeRows, RoleDefaults, mode_in_force_by_row_or_role};
 use core_base::fingerprint::Id;
 use core_grant::{GrantPart, GrantState, Reach, RoleTable, is_owner, judge_with};
 use core_people::{PeoplePart, PersonId, PersonKind};
@@ -109,11 +109,13 @@ pub struct Ladder {
 
 /// "A holder may answer only what it could do itself without asking": the person holds the power
 /// and its own mode for the same act is NeverAsk; an Owner is where the chain ends and may answer.
+/// By a row or by its role: that a person with neither is not asked about their own reversible work
+/// makes them no answerer of another's ask, and puts no rung before the Owners'.
 pub fn may_answer(candidate: &Candidate, act: &Act, rows: &ModeRows, defaults: &RoleDefaults, chain: &ParentChain) -> bool {
     if candidate.actor.is_owner {
         return true;
     }
-    candidate.holds_power && mode_in_force(rows, defaults, act, &candidate.actor, chain).mode == Mode::NeverAsk
+    candidate.holds_power && mode_in_force_by_row_or_role(rows, defaults, act, &candidate.actor, chain).mode == Mode::NeverAsk
 }
 
 /// Builds the ladder for an ask going `to`, every rung waiting `rung_wait_ms`. Nobody in `never`

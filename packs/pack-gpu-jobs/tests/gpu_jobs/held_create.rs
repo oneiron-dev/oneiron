@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 
 /// A member's rent whose create is held for an ask of its own, with nothing sent yet: the vault, the order, the
 /// line she pays from, and the asks that were open before her rent. The Owner's own call is never held: a member
-/// rents from a line she pays herself, for an order that names it; her rent asks the Owner first, and after his yes
-/// it runs and the provider's own entry asks for the create itself.
+/// rents from a line she pays herself, for an order that names it; by his row her rent asks the Owner first, and
+/// after his yes it runs and the provider's own entry asks for the create itself.
 fn a_rent_whose_create_is_held() -> (Vault, Id, LineId, usize) {
     let (provider, provider_body) = rent_filler::provider_whose_up_asks();
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(provider.clone(), provider_body));
@@ -28,6 +28,7 @@ fn a_rent_whose_create_is_held() -> (Vault, Id, LineId, usize) {
     vault.install(&provider);
     let bea = vault.let_in("Bea", Some(home()));
     vault.give(core_pack_api::decls::grant::Holder::person(bea.person), None, &[verbs::BOX_RENT], core_grant::Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(bea.person);
     let spec = LineSpec { payer: bea.person.0, unit: Unit::new(UnitClass::Cash, UNIT_OF_PAYER), place: home(), issuer: None };
     let line: LineId = vault.owner(Name::new("line.open"), &spec, vault_place());
     let WorkloadRef { workload } = vault.owner(verbs::WORKLOAD_PIN, &pin(NETWORK_NONE), home());

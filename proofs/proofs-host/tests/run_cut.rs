@@ -2561,13 +2561,14 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
         };
 
         let (m, m_key) = fx.enroll_person(PersonKind::Human, "no-role-human");
-        // Role-less Grant -> default Check-in mode at launch is AlwaysAsk!
+        // Role-less Grant, and the Owner's row -> Check-in mode at launch is AlwaysAsk!
         fx.vault.give(
             Holder::person(m),
             None,
             &[BRIDGE_START, TARGET_WRITE_OK],
             Reach::At(fx.home),
         );
+        let asks_at_launch = fx.vault.always_ask_for_reversible_work_of(m);
 
         let cut = RunCut {
             verbs: Some(BTreeSet::from([TARGET_WRITE_OK])),
@@ -2589,7 +2590,7 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
         };
         let launch = fx.start_step(&m_key, BRIDGE_START, Some(&cut), &plan, fx.home);
         let CallAnswer::Held { held, .. } = launch else {
-            panic!("role-less human launch must be held at launch: {launch:?}");
+            panic!("a human whose reversible work asks must be held at launch: {launch:?}");
         };
         fx.vault.answer_the_ask_of(held);
         fx.vault.tick_after(1);
@@ -2602,7 +2603,8 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
                 .contains_key("after-checkin-widen")
         );
 
-        // AFTER launch: widen Check-in globally AND give roles::MEMBER!
+        // AFTER launch: widen Check-in (his row taken back, "never ask" for all) AND give roles::MEMBER!
+        fx.vault.take_back_mode_row(asks_at_launch);
         fx.vault.never_ask_for_reversible_work();
         fx.vault.give(
             Holder::person(m),

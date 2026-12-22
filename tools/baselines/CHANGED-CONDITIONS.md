@@ -589,3 +589,76 @@ another hash under them is refused at install, for a removed pack too.
   the document (given whole or not at all) is given to neither A nor B; A is still given its page's row on both
   machines and B nothing. Before, A was handed B's words under A's list. What the test proves is unchanged: the list
   that stands is the list of the write that stands, and B is given nothing of A's page. The name is kept.
+
+## Row checkin-reversible-work-never-asks: a person with no role is not asked about reversible work (22 Dec 2026)
+
+A person (a human or an agent) whose Grant carries no role with a cell now does the reversible work inside the vault
+with no ask; before, `AlwaysAsk` stood wherever no role had a cell. The tests below used a person with no role only as
+a way to get an act that asks. Each now says so itself: the Owner's own `AlwaysAsk` row about reversible work stands
+for that person. What each test proves is unchanged and every name is kept.
+
+- core-gate-tests `g1::{g1_3_a_held_inner_call_resumes_as_the_same_act,
+  g1_3_a_held_inner_call_is_the_same_act_when_its_caller_runs_again_after_the_answer,
+  g1_3_a_denied_inner_call_ends_the_outer_act_that_waited_on_it}`,
+  `g1::ports::t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read`,
+  `call::fill_tests::g1_a_fill_started_by_a_packs_own_job_answers_a_read_at_once_and_holds_a_write_for_an_ask` and the
+  five tests of `tick::joined` that let Bob in through `two_people`: the row is written before the act that waits.
+- core-gate-tests `exact_act_grants::held_basis_is_not_exchangeable`, `owner_key_upgrade` (Birch's widening accept) and
+  `rename_person::rename_write_time_recheck_refuses_ended_standing` (its two agents): the same row, before the held call.
+- core-gate-tests `opening_yes_runs_attached_act`, its three tests: the agent's work asks by the Owner's row, so the
+  count of mode rows each test pins is 1 where it was 0; it still does not grow, which is what the count is there to
+  show (an "Approve always" is a Grant and never a mode row).
+- proofs-host `run_cut::post_launch_extra_grants_session_place_cut_and_checkin_widening`: the row stands at launch and
+  is taken back before the later acts.
+- host-home `mcp_form::{facts_do_not_authorise, form_dispatch_with_tasks_extension_uses_ordinary_path}`: the harness
+  whose seat has no role writes the row for that seat, so its `tasks.create` is still answered "held".
+- pack-affect `gate::a_read_answers_nothing_for_an_unrated_or_unshown_claim_and_a_rating_by_hand_clears_only_what_it_is_shown`.
+- pack-agent-dispatch `runs::custom_named_write_seat_weaker_parent_shared_power_and_held_spawn_matrix` (Alice's row is
+  taken back before the seats run).
+- pack-booking `readers`, its six tests of a confirm, a move and a cancel that wait on the calendar's held act.
+- pack-build-cache `a_remove_takes_the_callers_own_result_and_its_row_of_ids_in_one_commit_and_refuses_another_storers`
+  and the two tests of `held_remove`.
+- pack-egress-policy `sentences`, the test of sentence 8 (a member's change of a normal key is admitted and held).
+- pack-experiment-loop, every test on `bed_asking(true)`: the writer's fork asks by the row; the pack's own work asks
+  as in a new vault, as before.
+- pack-git-bridge `owner_key_origin::opening_signal_origin`, pack-tool-connectors
+  `owner_key_tools::opening_signal_tools` and pack-work-planning `owner_key_market::opening_signal_market`: the caller
+  of the "ask policy" half.
+- pack-gpu-jobs `gate`, the two tests in which Bea changes a normal key, and the four tests of `held_create`.
+- pack-grant-slate `sentences::{an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused,
+  with_the_key_at_its_default_no_draft_proposes_never_ask_and_an_agent_cannot_switch_it}`.
+- pack-model-routing
+  `held_first_caller::{a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_two_yeses_by_one_request,
+  an_attempt_of_a_caller_held_first_made_after_a_bind_names_the_places_turn_and_its_one_yes_carries_the_fill}`.
+- pack-span-summary `gate`, the test of a request held first.
+- pack-trusted-contact `gate::{a_held_accept_that_ends_done_keeps_no_held_row_past_its_end,
+  today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it}`.
+
+In these nine a member who holds `setting.set` changes a normal key, the control beside the refusal of a risky one. The
+call was not signed, and was held for the Owner's yes before the Gate came to the signature; with no ask the Gate wants
+the signature at once (`gate.sign_this_first`), so the member's own device signs it (`set_signed`, `call_signed`). The
+refusal of the risky key, which each test is there for, is unchanged.
+
+- pack-browser-automation `gate::on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_owner_changes_that_rule`,
+  pack-clipboard `gate`, the test of sentence 8, pack-context-board
+  `owed::the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_in_a_stored_row`, pack-lens
+  `versions::a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_member_cannot_switch_the_key`,
+  pack-persona `a_member_cannot_set_either_risky_key_and_the_owner_can`, pack-rented-machine-providers
+  `gate::a_member_cannot_change_the_boot_image`, pack-sandbox-runner
+  `gate::the_three_risky_keys_are_changed_by_the_owner_only`, pack-speaker-recognition
+  `speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched_and_never_enrolled` and pack-tasks
+  `gate`, the test of its sentence 8.
+
+These assert something else now:
+
+- core-checkin `t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_still_decides`: a pack with
+  no standing Grant is still asked, read through `mode_in_force_by_row_or_role` (the composition for a holder that is
+  not a person); the plain `mode_in_force` now answers for a person.
+- core-gate-read `judge::tests::{ga_8_a_read_never_waits,
+  the_payer_of_a_pending_hold_is_asked_first_and_alone_when_the_act_itself_would_go}`: the act that asks beside the
+  read, and the act whose payer is asked first, is a send; a plain write by a person with no role no longer asks.
+- proofs-host `asked_by_packs::a_members_own_signed_set_of_a_risky_key_is_refused_until_a_grant_of_the_owners_names_it`:
+  once the Owner's Grant names the key, the member's own signed set lands with no ask and with no never-ask row; the
+  refusal before that Grant is unchanged.
+- host-home `code_mode_finished_e2e`, the test of a member's TypeScript program: the member's first note is done at
+  once, where it was held first and the never-ask row came with the answer; the program's erase still waits.

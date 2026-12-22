@@ -316,8 +316,9 @@ fn t12_a_grant_taken_back_between_the_judgement_and_the_read_stops_the_read() {
         widens: None,
     };
     done(call(&mut gate, "give bob", "grant.give", &give, vault, at(1_500)));
+    super::always_asks(&mut gate, bob, core_checkin::classes::REVERSIBLE_WORK, at(1_510));
     let args = postcard::to_allocvec(&(NO_LOGIN, false)).expect("a test value encodes");
-    // A second person's work waits for its ask: the act is judged under his Grant, and its read is not out yet.
+    // The Owner's row asks before Bob's work: the act is judged under his Grant and waits, its read not out yet.
     let CallAnswer::Held { receipt: judged, .. } = call_signed(&mut gate, &device, &key, "bob fetches", &FETCH, ActInput { args, ..ActInput::default() }, at(2_000)) else { panic!("bob's read waits for its ask") };
     assert!(!judged.under.is_empty(), "bob's act was judged under his Grant");
     assert_eq!(wire.sends(), 0);

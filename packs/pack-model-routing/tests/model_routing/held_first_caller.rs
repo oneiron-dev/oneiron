@@ -144,6 +144,7 @@ fn a_callers_verb_held_first_at_the_depth_a_pack_calls_is_served_after_two_yeses
     catalogue_at(&mut vault, &[filler], home());
     let guest = vault.let_in("guest-a", None);
     vault.give(Holder::person(guest.person), None, &[caller::ASK, verbs::GENERATE, verbs::BIND, verbs::ATTEMPT_FREE], Reach::Vault);
+    vault.always_ask_for_reversible_work_of(guest.person);
     let facet = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("model-routing.tests"), &[b"a-facet"]);
     let inside = core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(facet), ..home() };
     let turn = core_pack_api::rows::store::RowKey::new(pack_model_routing::kinds::FILL, postcard::to_allocvec(&inside).expect("plain data"));
@@ -174,6 +175,7 @@ fn an_attempt_of_a_caller_held_first_made_after_a_bind_names_the_places_turn_and
     let mut vault = vault_with(&[offered("filler-a", serves)]);
     let guest = vault.let_in("guest-a", None);
     vault.give(Holder::person(guest.person), None, &[verbs::BIND, verbs::ATTEMPT_FREE], Reach::Vault);
+    vault.always_ask_for_reversible_work_of(guest.person);
     let bound = vault.call_as(&guest.key, verbs::BIND, &OffersAsked { bind: chat().bind, kind: CallKind::Generate }, home());
     assert!(matches!(bound, CallAnswer::Held { .. }), "the bind waits for its ask: {bound:?}");
     vault.answer_the_one_open_ask();

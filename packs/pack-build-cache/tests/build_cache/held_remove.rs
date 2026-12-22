@@ -13,6 +13,7 @@ use core_pack_api::base::register::Refusal;
 fn a_storer_whose_remove_alone_goes(vault: &mut Vault) -> (LetIn, StoreOutput) {
     let storer = vault.let_in("a storer", Some(project()));
     vault.give(Holder::person(storer.person), None, &[verbs::STORE, verbs::REMOVE], Reach::At(project()));
+    vault.always_ask_for_reversible_work_of(storer.person);
     let (_, none) = confirmed_as(vault, &storer, verbs::STORE, &store_args(step(b"int main;"), OUTPUT_BYTES, "run-1", "tree-1", true));
     assert!(none.is_empty(), "{none:?}");
     let [result] = ids_listed(vault)[..] else { panic!("one result listed") };

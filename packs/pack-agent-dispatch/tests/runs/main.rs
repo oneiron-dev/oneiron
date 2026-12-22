@@ -2607,7 +2607,8 @@ fn custom_named_write_seat_weaker_parent_shared_power_and_held_spawn_matrix() {
         Reach::Vault,
     );
 
-    // 1. Before `never_ask_for_reversible_work()`: `dispatch.spawn` is held and confirms cleanly.
+    // 1. While the Owner's row asks before her reversible work: `dispatch.spawn` is held and confirms cleanly.
+    let asks = vault.always_ask_for_reversible_work_of(alice.person);
     let k_held = Id::of(Purpose::new("dispatch.runs.mtgt"), &[b"held"]);
     let c_held = child_id(&alice.person.0, &k_held);
     plans.lock().unwrap().insert(
@@ -2635,6 +2636,7 @@ fn custom_named_write_seat_weaker_parent_shared_power_and_held_spawn_matrix() {
     assert!(matches!(held_ans, CallAnswer::Held { .. }));
     vault.done_or_confirmed(held_ans, &dispatch_verbs::SPAWN);
 
+    vault.take_back_mode_row(asks);
     vault.never_ask_for_reversible_work();
     vault.tick_reports(6);
     assert!(

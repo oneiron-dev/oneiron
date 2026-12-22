@@ -233,8 +233,9 @@ fn with_the_key_at_its_default_an_ask_whose_text_asks_for_a_password_is_refused_
     // The member is given the power to set Settings at the vault, so that what stops her below is the key's risky
     // mark and nothing else: she changes a normal key of this pack, and not the risky one.
     tasks.vault.give(Holder::person(bea.id), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
-    let normal = tasks.vault.set(Some(bea.key), keys::OPEN_TO_TAKE, Value::Bool(true));
-    assert!(matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. }), "a member with the power may change a normal key (it asks the Owner first): {normal:?}");
+    let normal = tasks.vault.set_signed(Some(bea.key), keys::OPEN_TO_TAKE, Value::Bool(true));
+    let taken_up = matches!(normal, CallAnswer::Done { .. } | CallAnswer::Held { .. });
+    assert!(taken_up, "a member with the power may change a normal key: {normal:?}");
     let risky = tasks.vault.set(Some(bea.key), keys::ASK_SECRET_LABEL_GUARD, Value::Bool(false));
     let by_member = proofs_host::refused(risky);
     assert_eq!(by_member.word.as_str(), "setting.risky_needs_owner", "the refusal is the risky mark's, not a missing power: {}", by_member.why);

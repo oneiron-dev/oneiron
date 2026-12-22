@@ -62,8 +62,9 @@ pub use activity::{EraseEntry, Erased, KIND_ERASE_ENTRY, TABLE_ACTIVITY, erase_e
 pub use sudo::{FRESH_LOGIN_WINDOW_MS, KIND_SUDO, SudoRow, TABLE_SUDO, open_sudo, read_sudo, sudo_in_force, sudo_key, use_sudo};
 pub use mode::{
     Author, ChangeVerdict, Changer, KIND_MODE_ROW, Mode, ModeInForce, ModeRow, ModeRowId, ModeRows, RoleDefaults,
-    RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_in_force_under_standing_grant, mode_row_id, mode_row_key,
-    read_mode_rows, row_change_reaches, shipped_role_defaults, standing_grant_covers, standing_row, write_row,
+    RowChange, Start, Subject, TABLE_MODE_ROW, Whom, judge_row_change, mode_in_force, mode_in_force_by_row_or_role,
+    mode_in_force_under_standing_grant, mode_row_id, mode_row_key, read_mode_rows, row_change_reaches,
+    shipped_role_defaults, standing_grant_covers, standing_row, write_row,
 };
 
 use core_base::register::{Invariant, Name};

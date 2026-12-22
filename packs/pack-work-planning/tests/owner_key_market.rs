@@ -1412,7 +1412,7 @@ fn opening_signal_market() {
         "signal-ask",
     );
 
-    // No role preset -> Check-in defaults to AlwaysAsk for REVERSIBLE_WORK.
+    // The Owner's row -> Check-in asks before this caller's REVERSIBLE_WORK.
     let ask_caller = v_ask.let_in("AskCaller", None);
     let ask_ordinary = give(
         &mut v_ask,
@@ -1422,6 +1422,7 @@ fn opening_signal_market() {
         Reach::At(ask_project),
     )
     .0;
+    v_ask.always_ask_for_reversible_work_of(ask_caller.person);
 
     let before_ask_team = team_get(&mut v_ask, ask_project, ask_market.task, ask_market.team);
     let before_ask_rows = plan_rows(&mut v_ask);

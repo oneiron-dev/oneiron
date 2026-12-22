@@ -153,6 +153,8 @@ mod standing_grant_work;
 mod old_fix;
 #[path = "tests_owner_export.rs"]
 mod owner_export;
+#[path = "tests_reversible_work.rs"]
+mod reversible_work;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {
@@ -995,7 +997,8 @@ fn t13_a_packs_standing_grant_is_the_default_of_its_reversible_work_and_a_row_st
     let pack = Actor { person: person("pack1"), kind: PersonKind::Agent, role: None, is_owner: false };
     let (owner, chain, d, none) = (person("owner1"), chain_of("p1", None), shipped_role_defaults(), ModeRows::default());
     let work = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
-    assert_eq!(mode_in_force(&none, &d, &work, &pack, &chain).start, Start::NoDefault, "no standing Grant handed in: no default");
+    let start = mode_in_force_by_row_or_role(&none, &d, &work, &pack, &chain).start;
+    assert_eq!(start, Start::NoDefault, "no standing Grant handed in: no default");
     let m = mode_in_force_under_standing_grant(&none, &d, &work, &pack, &chain);
     assert_eq!((m.mode, m.start.clone()), (Mode::NeverAsk, Start::StandingGrant));
     assert_eq!(decide_for(&work, &pack, &yes(), &m, None, 1), Decision::Go(GoBasis::StandingGrant));

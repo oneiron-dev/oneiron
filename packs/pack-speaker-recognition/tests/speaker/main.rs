@@ -241,7 +241,7 @@ fn speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched
     assert_eq!(refused(vault.owner_answer(verbs::ENROLL, &theirs, place())).word, words::NO_YES, "on by default: no print without the subject's yes");
     // The member may change Settings: a normal key of the pack goes through, the risky one does not.
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[SET], core_grant::Reach::Vault);
-    let normal = vault.set(Some(member.key), keys::MATCH_KNOWN, Value::Int(700));
+    let normal = vault.set_signed(Some(member.key), keys::MATCH_KNOWN, Value::Int(700));
     let risky = vault.set(Some(member.key), keys::ENROLL_NEEDS_YES, Value::Bool(false));
     assert!(!matches!(normal, CallAnswer::Refused { .. }), "a normal key is not refused to him: {normal:?}");
     assert_eq!(refused(risky).word.as_str(), "setting.risky_needs_owner", "the risky key is the Owner's");

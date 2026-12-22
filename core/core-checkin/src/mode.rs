@@ -275,10 +275,14 @@ pub fn shipped_role_defaults() -> RoleDefaults {
 pub enum Start {
     VaultRow(Vec<ModeRowId>),
     RoleDefault,
-    /// No cell for this class and role: it counts as AlwaysAsk.
+    /// No cell for this class and role, and no default below that lets the act go: it counts as AlwaysAsk.
     NoDefault,
     /// The pack's standing Grant covers its job's reversible work: NeverAsk by default (card T13).
     StandingGrant,
+    /// A person with no cell (no role, or a role the table does not name) does ordinary reversible work of their own:
+    /// NeverAsk by default, as for every role of the shipped table. After the older variants, which keep their numbers
+    /// in a stored form.
+    ReversibleWork,
 }
 
 /// The mode in force for one act by one actor, and why.
@@ -300,9 +304,22 @@ pub struct ModeInForce {
 /// unreadable row counts as AlwaysAsk. Then the floor: a guarded effect is AlwaysAsk for every role
 /// but Owner, unless an Owner's explicit row at one project or one thread covers it.
 ///
+/// A person whose role has no cell, or who has no role (an agent let in and given its powers by name), starts at
+/// NeverAsk for ordinary reversible work inside the vault, as every role of the shipped table does, and at AlwaysAsk
+/// for everything else. It is a default like a role's: one row makes it ask.
+///
 /// The power is judged before this (CK-7) and is not read here.
 pub fn mode_in_force(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
-    compose(rows, defaults, act, actor, chain, false)
+    compose(rows, defaults, act, actor, chain, NoCell::OwnReversibleWork)
+}
+
+/// [`mode_in_force`] where only a row or a cell of the role table lets an act go, and whoever has neither starts at
+/// AlwaysAsk for everything. The default of a person's own reversible work speaks for no one else: not for a machine,
+/// nor for a pack outside its own standing Grant (the Gate hands each as an agent with no role), nor for a person who
+/// would answer the ask of another ([`crate::ladder::may_answer`]). Nor does it speak for an act that reaches an
+/// effect a pack declares guarded: Check-in knows the core's guarded effects alone (checkin-14), so the Gate says.
+pub fn mode_in_force_by_row_or_role(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
+    compose(rows, defaults, act, actor, chain, NoCell::Nothing)
 }
 
 /// [`mode_in_force`] for an act a pack does under its own standing Grant: a firing of its own job, or its entry
@@ -313,7 +330,7 @@ pub fn mode_in_force(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor:
 /// place, every narrowing row narrows it, and the floor of a guarded effect stands above it. Every other act of
 /// the pack starts at "no default", which is AlwaysAsk.
 pub fn mode_in_force_under_standing_grant(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
-    compose(rows, defaults, act, actor, chain, true)
+    compose(rows, defaults, act, actor, chain, NoCell::StandingGrant)
 }
 
 /// The work a pack's standing Grant covers with no ask: the class reversible work, or the class of an entry only
@@ -326,7 +343,24 @@ pub fn standing_grant_covers(act: &Act, actor: &Actor) -> bool {
     [classes::REVERSIBLE_WORK, classes::STANDING_GRANT_WORK].contains(&act.class) && !matches!(act.undo, Undo::OneWay | Undo::OneWayOnceSent) && act.guarded(actor.kind).is_empty()
 }
 
-fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain, standing_grant: bool) -> ModeInForce {
+/// Ordinary reversible work inside the vault: the class reversible work, reaching no guarded effect, of a verb that
+/// does not say itself that its work is one-way. The work a pack's standing Grant covers ([`standing_grant_covers`])
+/// but for the class only the core calls, which no person's call has.
+fn is_ordinary_reversible_work(act: &Act, actor: &Actor) -> bool {
+    act.class == classes::REVERSIBLE_WORK && standing_grant_covers(act, actor)
+}
+
+/// What goes with no ask where no row and no cell of the role table speaks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoCell {
+    /// A person's own ordinary reversible work ([`is_ordinary_reversible_work`]).
+    OwnReversibleWork,
+    /// What a pack's standing Grant covers ([`standing_grant_covers`]).
+    StandingGrant,
+    Nothing,
+}
+
+fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain, no_cell: NoCell) -> ModeInForce {
     let applying: Vec<&ModeRow> = rows.rows.iter().filter(|r| r.applies(act, actor, chain)).collect();
 
     let vault_rows: Vec<&ModeRow> = applying
@@ -339,7 +373,8 @@ fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, c
         None => match actor.role.as_ref().and_then(|role| defaults.get(&act.class, role)) {
             Some(m) => (m, Start::RoleDefault),
             None if actor.is_owner => (Mode::NeverAsk, Start::RoleDefault),
-            None if standing_grant && standing_grant_covers(act, actor) => (Mode::NeverAsk, Start::StandingGrant),
+            None if no_cell == NoCell::StandingGrant && standing_grant_covers(act, actor) => (Mode::NeverAsk, Start::StandingGrant),
+            None if no_cell == NoCell::OwnReversibleWork && is_ordinary_reversible_work(act, actor) => (Mode::NeverAsk, Start::ReversibleWork),
             None => (Mode::AlwaysAsk, Start::NoDefault),
         },
     };

@@ -1,7 +1,9 @@
 //! A write by the Owner for a member needs both Grants, in that order.
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_checkin::{ProofKind, Reply, classes::REVERSIBLE_WORK};
+use core_checkin::{
+    Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes::REVERSIBLE_WORK, mode_row_id,
+};
 use core_decls::grant::{Holder, roles};
 use core_gate::call::{
     ExactGrants, HandedValue, call_across_change, invitee::accept_on_own_proof, probe_grants,
@@ -9,7 +11,7 @@ use core_gate::call::{
 };
 use core_gate::commit::read_receipt;
 use core_gate::core_body::part_b::{
-    checkin::{ANSWER, AnswerArgs},
+    checkin::{ANSWER, AnswerArgs, ModeChange, WRITE_MODE_ROW},
     grant::{GIVE, TAKE_BACK},
     people::{INVITE, InviteArgs, Invited},
 };
@@ -23,6 +25,7 @@ use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
     HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
 };
+use core_people::PersonId;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_secret::{KeyHandle, Keystore};
@@ -419,7 +422,24 @@ fn basis_is_opt_in() {
     }
 }
 
-// A member without a role asks the Owner before this write.
+// The Owner's row: this member's reversible work asks him first.
+fn always_asks(gate: &mut Gate, member: Holder, ms: u64) {
+    let owner = gate.folded.people.first_person().unwrap();
+    let about = Subject::Class(REVERSIBLE_WORK);
+    let whom = Whom::Person(PersonId(member.id));
+    let author = Author::PolicyHolder(owner);
+    let row = ModeRow {
+        id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+        about,
+        at: Reach::Vault,
+        whom,
+        mode: Mode::AlwaysAsk,
+        author,
+    };
+    admin(gate, ms, WRITE_MODE_ROW, &ModeChange::Put(row));
+}
+
+// A member whose work asks waits for the Owner before this write.
 fn member_write(gate: &mut Gate, keys: &Keystore, key: &KeyHandle) -> CallAnswer {
     let call = CallId::of(&[b"member writes"]);
     let time = at(2000);
@@ -445,6 +465,7 @@ fn held_basis_is_not_exchangeable() {
         let (mut gate, probe) = installed();
         let (member, _, keys, key) = join(&mut gate, None);
         let original = give(&mut gate, member, 1400);
+        always_asks(&mut gate, member, 1500);
         let answer = member_write(&mut gate, &keys, &key);
         let CallAnswer::Held { held, receipt } = answer else {
             panic!("expected hold: {answer:?}");

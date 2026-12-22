@@ -2,7 +2,9 @@
 //! `Host::open`, `call` and `tick`.
 
 use crate::{Authority, Machine, Service, decode, done, frame_of, holds, open};
-use core_checkin::{AskId, Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom, classes, mode_row_id};
+use core_checkin::{
+    AskId, Author, Mode, ModeRow, ModeRowId, ProofKind, Reply, Subject, Whom, classes, mode_row_id,
+};
 use core_gate::core_body::part_a::memory as memory_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, SlotValue};
 use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs, ModeChange, OpenAskSeen};
@@ -459,11 +461,36 @@ impl Vault {
     }
 
     /// The Owner writes his row at the vault "reversible work never asks", for everyone, with the core's own
-    /// verb. It takes the place of the start an actor with no role has (a machine, another pack): "always ask".
+    /// verb. It takes the place of the start a machine or another pack has: "always ask". (A person's own reversible
+    /// work starts at "never ask" with no row, whatever their role.)
     pub fn never_ask_for_reversible_work(&mut self) {
-        let (about, whom, author) = (Subject::Class(classes::REVERSIBLE_WORK), Whom::Everyone, Author::PolicyHolder(self.owner_person()));
-        let row = ModeRow { id: mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: Mode::NeverAsk, author };
-        let written = self.owner_answer(checkin_verbs::WRITE_MODE_ROW, &ModeChange::Put(row), core_vault::log::log_place());
+        self.reversible_work_row(Whom::Everyone, Mode::NeverAsk);
+    }
+
+    /// The Owner writes his row at the vault "always ask before this person's reversible work": the one row that
+    /// makes a person with no role wait for an ask. Takes the person's id as `Holder::person` does, and gives the
+    /// row's id, by which he takes it back.
+    pub fn always_ask_for_reversible_work_of(&mut self, person: impl Into<Id>) -> ModeRowId {
+        self.reversible_work_row(Whom::Person(PersonId(person.into())), Mode::AlwaysAsk)
+    }
+
+    /// The Owner takes back a mode row of his.
+    pub fn take_back_mode_row(&mut self, row: ModeRowId) {
+        self.change_mode_row(&ModeChange::Clear(row));
+    }
+
+    fn reversible_work_row(&mut self, whom: Whom, mode: Mode) -> ModeRowId {
+        let about = Subject::Class(classes::REVERSIBLE_WORK);
+        let author = Author::PolicyHolder(self.owner_person());
+        let id = mode_row_id(&about, &Reach::Vault, &whom, &author);
+        let row = ModeRow { id, about, at: Reach::Vault, whom, mode, author };
+        self.change_mode_row(&ModeChange::Put(row));
+        id
+    }
+
+    fn change_mode_row(&mut self, change: &ModeChange) {
+        let verb = checkin_verbs::WRITE_MODE_ROW;
+        let written = self.owner_answer(verb, change, core_vault::log::log_place());
         self.done_or_confirmed(written, &checkin_verbs::WRITE_MODE_ROW);
     }
 

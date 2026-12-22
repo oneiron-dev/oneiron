@@ -138,8 +138,8 @@ the forms sent to other packs byte for byte, the saved workflow, the shapes, the
 
 - WHO MAY. The role presets give an admin and a member the reads and nothing else. The cut, the launch and the
   team are a project's lead's; no role of the core's names a project's lead, so the Owner's Grant names those verbs
-  (need PLAN-N3). A Grant with powers and no role is held at every write, so a lead's powers stand on the Grant
-  that carries the role of a member.
+  (need PLAN-N3). A lead's powers stand on the Grant that carries the role of a member (until 22 Dec 2026 a Grant
+  with powers and no role was held at every write; now its reversible work goes with no ask as well).
 - A TEAM is bound to its lead's slot: its id is made from the task and the proved lead. The same start again
   answers the team that stands; other terms are refused (`plan.team_terms_changed`); a lead's run named by the
   caller is refused (`plan.lead_run_not_proved`), because no act proves the run it belongs to (G76); a start

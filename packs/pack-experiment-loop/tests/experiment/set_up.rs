@@ -253,8 +253,8 @@ pub fn bed() -> Bed {
     bed_asking(false)
 }
 
-/// The same vault; with `by_default`, WITHOUT the Owner's row "reversible work never asks": the asking policy a new
-/// vault starts with.
+/// The same vault; with `by_default`, WITHOUT the Owner's row "reversible work never asks": the pack's own work asks
+/// as in a new vault, and the writer's forks ask by a row of the Owner's (a member's own work would go).
 pub fn bed_asking(by_default: bool) -> Bed {
     let (bench_declaration, bench_body) = bench();
     let build = Build::default().with_pack(pack_experiment_loop::declaration(), pack_experiment_loop::body()).with_pack(bench_declaration.clone(), bench_body).with_pack(proofs_test_client::declaration(), proofs_test_client::body()).with_pack(pack_tasks::declaration(), pack_tasks::body());
@@ -264,12 +264,15 @@ pub fn bed_asking(by_default: bool) -> Bed {
     }
     let thing = note(&mut vault, "the skill that is improved", home());
     let goal = note(&mut vault, "the goal: answer well", home());
-    // The Owner's own row: reversible work asks nobody. Without it a member's fork under a Grant by name is held.
+    // The Owner's own row: reversible work asks nobody. Without it a run of the pack's own is held.
     if !by_default {
         vault.never_ask_for_reversible_work();
     }
     let writer = vault.let_in("Wren", Some(home()));
     vault.give(Holder::person(writer.person), None, &[verbs::FORK, verbs::WEAVE, verbs::MEASURE, verbs::READY, verbs::EXPOSE, verbs::CONFIRM, verbs::CASES_AUTHOR, verbs::CASES_SEAL, verbs::PICK_RECORD], Reach::Vault);
+    if by_default {
+        vault.always_ask_for_reversible_work_of(writer.person);
+    }
     Bed { vault, thing, goal, writer }
 }
 

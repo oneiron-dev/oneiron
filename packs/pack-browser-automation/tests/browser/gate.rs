@@ -771,7 +771,7 @@ fn on_a_signed_in_origin_a_click_that_cannot_be_classed_is_no_act_and_only_the_o
     // admitted, so her refusal is for the risky mark of the key and not for a power she lacks.
     let act = Value::Name(Name::new("act"));
     vault.give(core_pack_api::decls::grant::Holder::person(let_in.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
-    let normal = vault.set(Some(member), keys::STEP_PICTURE, Value::Bool(false));
+    let normal = vault.set_signed(Some(member), keys::STEP_PICTURE, Value::Bool(false));
     assert!(!matches!(normal, CallAnswer::Refused { .. }), "her change of a normal key is admitted: {normal:?}");
     let by_a_member = refused(vault.set(Some(member), keys::SIGNED_IN_UNLISTED_EFFECT, act.clone()));
     assert_eq!(by_a_member.word.as_str(), "setting.risky_needs_owner", "a member's change of the risky key is refused for its mark: {}", by_a_member.why);

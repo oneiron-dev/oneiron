@@ -102,7 +102,7 @@ fn the_confirm_states_the_bookings_facts_in_its_own_act_and_an_owners_press_land
     assert!(after.iter().any(|(value, _)| value == "confirmed"), "the withdrawn status is kept as history: {after:?}");
 }
 
-/// A caller with the powers and no role is asked: the confirm is held, and under its yes the nested
+/// A caller with the powers whom the Owner's row asks about is held: the confirm waits, and under its yes the nested
 /// `calendar.event.put` (another pack's verb) asks again. The confirm WAITS on the held put; after the Owner's yes it
 /// is handed the put's outcome and does not solve the slot busy by its own event: the booking stands ONCE, on the
 /// event the put wrote, and its hold is taken. A no to the put of another such press leaves no event and no booking.
@@ -122,12 +122,13 @@ fn a_confirm_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_y
     // of Memory's, shown only to a reader of the place (no Grant of a page stands for a press yet: G39).
     let powers = [verbs::CONFIRM, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT, pack_calendar::verbs::EVENT_CANCEL];
     vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(front.person);
     let events = |vault: &mut Vault| scan(vault).iter().filter(|(key, row)| key.table == TABLE_ENTITY && row.kind == pack_calendar::kinds::EVENT).count();
     let bookings = |vault: &mut Vault| scan(vault).iter().filter(|(_, row)| row.kind == pack_booking::kinds::BOOKING).count();
 
     // The yes: the confirm's ask, then the ask of the put it waits on.
     let answer = vault.call_as(&front.key, verbs::CONFIRM, &confirm_ask(&page, "ada", &at_nine, nine), home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "a caller with no role is asked: {answer:?}");
+    assert!(matches!(answer, CallAnswer::Held { .. }), "this caller's work asks: {answer:?}");
     let (_, refusals) = vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "the confirm does not end refused: it waits on the held put: {refusals:?}");
     assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open, and the confirm waits on it");
@@ -171,9 +172,10 @@ fn a_move_by_a_caller_for_whom_calendars_put_asks_waits_on_it_and_after_the_yes_
     let front = vault.let_in("Front desk", None);
     let powers = [verbs::RESCHEDULE, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT];
     vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(front.person);
     let ask = pack_booking::forms::MoveAsk { booking: event, token: first.move_token.clone(), start_utc: ten, end_utc: ten + HOUR, visitor_zone: "UTC".to_owned(), start_wall: wall(ten), end_wall: wall(ten + HOUR) };
     let answer = vault.call_as(&front.key, verbs::RESCHEDULE, &ask, home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "a caller with no role is asked: {answer:?}");
+    assert!(matches!(answer, CallAnswer::Held { .. }), "this caller's work asks: {answer:?}");
     let (_, refusals) = vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "the move does not end refused: it waits on the held put: {refusals:?}");
     assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
@@ -200,7 +202,10 @@ fn a_held_confirm_said_yes_to_after_its_hold_lapsed_and_another_visitor_held_the
     let front = vault.let_in("Front desk", None);
     let powers = [verbs::CONFIRM, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT, pack_calendar::verbs::EVENT_CANCEL];
     vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
-    assert!(matches!(vault.call_as(&front.key, verbs::CONFIRM, &confirm_ask(&page, "ada", &at_nine, nine), home()), CallAnswer::Held { .. }), "a caller with no role is asked");
+    vault.always_ask_for_reversible_work_of(front.person);
+    let confirm = confirm_ask(&page, "ada", &at_nine, nine);
+    let answer = vault.call_as(&front.key, verbs::CONFIRM, &confirm, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "this caller's work asks: {answer:?}");
     let (_, refusals) = vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "the confirm waits on its held put: {refusals:?}");
     assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
@@ -227,7 +232,10 @@ fn a_held_confirm_whose_page_is_unpublished_while_the_owner_decides_leaves_no_ev
     let front = vault.let_in("Front desk", None);
     let powers = [verbs::CONFIRM, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT, pack_calendar::verbs::EVENT_CANCEL];
     vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
-    assert!(matches!(vault.call_as(&front.key, verbs::CONFIRM, &confirm_ask(&page, "ada", &at_nine, nine), home()), CallAnswer::Held { .. }), "a caller with no role is asked");
+    vault.always_ask_for_reversible_work_of(front.person);
+    let confirm = confirm_ask(&page, "ada", &at_nine, nine);
+    let answer = vault.call_as(&front.key, verbs::CONFIRM, &confirm, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "this caller's work asks: {answer:?}");
     vault.confirm_every_open_ask();
     assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
     let _: pack_booking::forms::PageStored = vault.owner(verbs::PAGE_UNPUBLISH, &pack_booking::forms::PageRef { page: page.page }, home());
@@ -255,8 +263,10 @@ fn a_move_pressed_before_the_start_and_said_yes_to_after_the_start_stands_and_th
     let front = vault.let_in("Front desk", None);
     let powers = [verbs::RESCHEDULE, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::BUSY, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_PUT];
     vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(front.person);
     let ask = pack_booking::forms::MoveAsk { booking: event, token: first.move_token.clone(), start_utc: ten, end_utc: ten + HOUR, visitor_zone: "UTC".to_owned(), start_wall: wall(ten), end_wall: wall(ten + HOUR) };
-    assert!(matches!(vault.call_as(&front.key, verbs::RESCHEDULE, &ask, home()), CallAnswer::Held { .. }), "a caller with no role is asked");
+    let answer = vault.call_as(&front.key, verbs::RESCHEDULE, &ask, home());
+    assert!(matches!(answer, CallAnswer::Held { .. }), "this caller's work asks: {answer:?}");
     let (_, refusals) = vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "the move waits on its held put: {refusals:?}");
     assert_eq!(vault.open_asks().len(), 1, "the put's own ask is open");
@@ -286,8 +296,9 @@ fn a_cancel_by_a_caller_for_whom_calendars_cancel_asks_waits_on_it_and_after_the
     let front = vault.let_in("Front desk", None);
     let powers = [verbs::CANCEL, core_pack_api::decls::grant::powers::READ, pack_calendar::verbs::READ, pack_calendar::verbs::EVENT_CANCEL];
     vault.give(Holder::person(front.person), None, &powers, Reach::At(home()));
+    vault.always_ask_for_reversible_work_of(front.person);
     let answer = vault.call_as(&front.key, verbs::CANCEL, &pack_booking::forms::CancelAsk { booking: event, token: first.cancel_token.clone() }, home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "a caller with no role is asked: {answer:?}");
+    assert!(matches!(answer, CallAnswer::Held { .. }), "this caller's work asks: {answer:?}");
     let (_, refusals) = vault.confirm_every_open_ask();
     assert!(refusals.is_empty(), "the cancel waits on calendar's held cancel: {refusals:?}");
     assert_eq!(vault.open_asks().len(), 1, "calendar's cancel's own ask is open");

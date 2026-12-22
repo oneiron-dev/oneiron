@@ -63,6 +63,11 @@ check_s: 1.32 | test_s: 1.77 | rust_lines: 5,555 (3,321 without the test files; 
 - ck13-batch | ORDER | light | The CK13 test no longer joins a stand-in held-act row and compares stamps (that held by the test's own vault, whatever Check-in's code did). It asserts on the batch `open` returns; the one commit is the Gate's test (line under "Old-fix properties").
 - t10-export-tests | ORDER | light | The Owner's export test is renamed `the_owners_own_export_goes_as_his_own_act_whatever_his_mode_rows_say` (it checks the decision's basis, not a receipt; not a baseline test), runs every mode also narrowed by a row of his, and states the built reading of the point checkin-29: an AI Owner's plain export goes the same way.
 
+## Row checkin-reversible-work-never-asks (22 Dec 2026): a person with no role
+
+- no-role-reversible | CONTRACT-GAP | heavy | An agent let in with its powers by name (no role, no mode row) was asked before every act, because a role with no cell read AlwaysAsk. `mode_in_force` starts a PERSON with no cell (an agent or a human) at NeverAsk for ordinary reversible work (`Start::ReversibleWork`): the class reversible work, of a verb that does not say its work is one-way, reaching no guarded effect. It is a default like a role's: a policy holder's row at the vault takes its place, a narrowing row narrows it. Every other act of such a person starts at AlwaysAsk as before (`tests_reversible_work.rs`).
+- no-role-whose | ORDER | medium | The default speaks for a person's own work alone. The Gate hands a machine, and a pack outside its standing Grant, as an agent with no role (gate-g3-15), and Check-in cannot see that a pack declared an effect guarded (checkin-14): for these three the Gate asks `mode_in_force_by_row_or_role`, which starts at AlwaysAsk. Who may answer the ask of another (`ladder::may_answer`) is read the same way, so a holder with no role stands on no rung before the Owner's.
+
 ## Old-fix properties
 
 Brief 18's table ("The properties your tests must hold"), one line per id: the test that holds it, or why it fell away.
@@ -219,7 +224,7 @@ acts); ARCH-0076 `#ask`, `#ask-a-person`; LIFT-MAP 10.
   by a scan of the asks.
 - **Smaller.** A Deny settles at once, also inside a window. An answer while an objection holds is refused. The Owner's "own proof"
   on a guarded act and H's "step-up for Admin" are the Gate's (a proof's strength at the call). An unknown class and a role with no
-  cell read AlwaysAsk.
+  cell read AlwaysAsk (but for a person's own ordinary reversible work: "no-role-reversible", above).
 
 ## Trial points
 

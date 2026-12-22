@@ -94,7 +94,7 @@ fn the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_
     // The member may change Settings (the Owner gives her the core's power for it): a NORMAL key of the pack goes
     // through for her, the RISKY one is refused with the word that names the mark.
     vault.give(core_pack_api::decls::grant::Holder::person(member.person), None, &[Name::new("setting.set")], core_grant::Reach::Vault);
-    let normal = vault.set(Some(member.key), keys::FOLD_ATTENTION_ROWS, Value::Int(2));
+    let normal = vault.set_signed(Some(member.key), keys::FOLD_ATTENTION_ROWS, Value::Int(2));
     assert!(!matches!(normal, CallAnswer::Refused { .. }), "a normal key is not refused to her: {normal:?}");
     let before = holding(&mut vault, key.as_str().as_bytes());
     let by_member = refused(vault.set(Some(member.key), key.clone(), Value::Bool(false)));

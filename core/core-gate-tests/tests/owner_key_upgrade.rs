@@ -1092,7 +1092,7 @@ fn check_reaches_actual_installer_give_and_revocation_while_held() {
     env.install_pack(&v1);
     let v1_grant_id = env.lantern_grants()[0].0;
 
-    // Human Birch holds grant.give + memory.write; under default Check-in mode REVERSIBLE_WORK asks
+    // Human Birch holds grant.give + memory.write; the Owner's row makes Birch's REVERSIBLE_WORK ask
     // on the Owner ladder, letting us test revocation-while-held and full resumed two-act signing.
     let birch = env.invite_person("Birch", PersonKind::Human);
     let birch_ordinary = env.give(
@@ -1102,6 +1102,7 @@ fn check_reaches_actual_installer_give_and_revocation_while_held() {
         Reach::Vault,
         GrantKind::Ordinary,
     );
+    env.set_mode(birch.id, Subject::Class(REVERSIBLE_WORK), Mode::AlwaysAsk);
 
     env.reopen_lantern(&v2);
 

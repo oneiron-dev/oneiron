@@ -106,11 +106,11 @@ fn a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_mem
     let ben = vault.let_in("Ben", Some(home()));
     let plain = file("ledger", tree(section("root", "Notes", vec![words("list", "every note")])), Vec::new(), Vec::new());
     done(propose_answer(&mut vault, Some(ben.key), home(), &plain), &verbs::PROPOSE);
-    // The Owner gives him the power to change Settings at the vault. His change of a NORMAL key of this pack is then
-    // admitted (done, or held for an ask as a member's write is): so what refuses him next is the key's mark alone.
+    // The Owner gives him the power to change Settings at the vault. His change of a NORMAL key of this pack, signed
+    // by his own device, is then admitted: so what refuses him next is the key's mark alone.
     let set = core_gate::core_body::part_a::setting::SET;
     vault.give(Holder::person(ben.person), None, &[set.clone()], Reach::Vault);
-    let normal = vault.set(Some(ben.key), keys::LIST_PAGE_MAX, Value::Int(50));
+    let normal = vault.set_signed(Some(ben.key), keys::LIST_PAGE_MAX, Value::Int(50));
     assert!(matches!(normal, core_gate::CallAnswer::Done { .. } | core_gate::CallAnswer::Held { .. }), "a member who holds setting.set is not refused a normal key: {normal:?}");
     // He cannot switch the risky key; his tree with an address is still refused.
     let risky = refused(vault.set(Some(ben.key), keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(false)));

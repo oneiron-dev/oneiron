@@ -317,6 +317,8 @@ fn with_harness(reversible_no_ask: bool, test: impl FnOnce(&Harness)) {
             &[core_pack_api::base::register::Name::new("tasks.create")],
             Reach::At(place_a),
         );
+        // The Owner's row makes this seat's work ask: a person with no role is not asked by default.
+        v.always_ask_for_reversible_work_of(person);
         s
     };
     let seat_b = enrol_seat(&mut v, &folder_b, "Checker", Some(place_b), false, place_b);
@@ -1438,9 +1440,9 @@ fn facts_do_not_authorise() {
         assert!(h.proxy.checkin_calls().is_empty());
     });
 
-    // 6. Held act / move gate priority: without `never_ask_for_reversible_work`, held acts are
-    // NEVER turned into forms, and completing a form still respects the Gate's hold without any
-    // Check-in decision call.
+    // 6. Held act / move gate priority: where the Owner's row makes the seat's work ask, held acts
+    // are NEVER turned into forms, and completing a form still respects the Gate's hold without
+    // any Check-in decision call.
     with_harness(false, |h| {
         let home = tempfile::tempdir().unwrap();
         let mut pipe = h.mcp(&h.seat_a, 8000, home.path());

@@ -299,10 +299,11 @@ fn a_machine_whose_execution_is_off_launches_nothing_and_a_members_change_of_tha
     assert!(blocked.iter().any(|reason| reason.word == words::EXECUTION_OFF && reason.key == Some(keys::MACHINE_EXECUTION)), "the reason names the Setting that would let it through: {blocked:?}");
     assert!(stored::<AttemptRow>(&mut vault, &kinds::ATTEMPT).is_empty(), "and no attempt exists");
     // Bea is a member whom the Owner lets set the vault's Settings: her change of a normal key of this pack is
-    // admitted (it waits for the Owner's yes), so her refusal below is for the risky mark of the key and not for a
-    // power she lacks.
+    // admitted (by his row it waits for his yes), so her refusal below is for the risky mark of the key and not for
+    // a power she lacks.
     let bea = vault.let_in("Bea", Some(home()));
     vault.give(Holder::person(bea.person), None, &[SET], Reach::Vault);
+    vault.always_ask_for_reversible_work_of(bea.person);
     let normal = vault.set(Some(bea.key), keys::RANK_OPTIONS_MAX, Value::Int(4));
     assert!(matches!(normal, CallAnswer::Held { .. }), "her change of a normal key is admitted and waits for the Owner's yes: {normal:?}");
     let on = Value::Name(Name::new("on"));
@@ -654,6 +655,7 @@ fn a_window_of_zero_is_read_as_two_cadences_so_an_order_is_still_placed_and_laun
     // Bea may set the vault's Settings (her change of a normal key is admitted), so the refusal is for the mark.
     let bea = vault.let_in("Bea", Some(home()));
     vault.give(Holder::person(bea.person), None, &[SET], Reach::Vault);
+    vault.always_ask_for_reversible_work_of(bea.person);
     let normal = vault.set(Some(bea.key), keys::RANK_OPTIONS_MAX, Value::Int(4));
     assert!(matches!(normal, CallAnswer::Held { .. }), "her change of a normal key is admitted and waits for the Owner's yes: {normal:?}");
     let refusal = refused(vault.set(Some(bea.key), keys::OFFER_STALE_AFTER_MS, Value::Int(1)));
