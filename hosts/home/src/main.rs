@@ -1,10 +1,13 @@
 //! The program `oneiron`: the base host's command line ([`host_node::program`]) with the packs of [`linked`] linked.
 //! `oneiron install <pack>` is the Owner's `pack.install` of one of them at the door. `oneiron --as <folder> mcp` is
 //! the door over MCP for a harness ([`host_mcp`]), each call proved by the key in that folder.
+//! `oneiron session-messages <session>` prints a stored session as one Messages history, its secrets taken out
+//! ([`session_out`]).
 
 mod inference;
 mod linked;
 mod resident_command;
+mod session_out;
 pub mod start_judgment;
 mod start_rank;
 
@@ -28,6 +31,9 @@ fn main() -> ExitCode {
         return attach(vault, wanted);
     }
     if let Some(code) = resident_command::command(&args) {
+        return code;
+    }
+    if let Some(code) = session_out::command(&args) {
         return code;
     }
     if let Some(code) = host_mcp::command(&args, || linked::linked().forms) {

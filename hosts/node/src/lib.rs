@@ -42,6 +42,7 @@ pub mod program;
 mod progress;
 pub mod runner;
 pub mod sandbox_run;
+pub mod session_redaction;
 pub mod shape;
 pub mod typecheck;
 pub mod update;
