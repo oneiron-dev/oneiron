@@ -7,7 +7,7 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{BodyForm, Declaration, FileDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, RolePreset, VerbDecl, VerbPattern, VerbSelector, Version, Words};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The default of `delivery.repeat.cooldown`: 24 hours (old `outbound_chokepoint/setting_keys.rs`).
 // CHOICE[deliv-5]: 24 hours. CHOICE[deliv-floor]: no least value of 3,600 s and no greatest: every guard is a default.

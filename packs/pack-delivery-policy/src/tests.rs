@@ -319,7 +319,7 @@ fn a_wait_about_another_person_is_given_as_a_band() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 0368ff57d32e0371124a03d333f72a0e5bbedc6eee8dfeaedad373a2381d046b");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 186347a60443f5d2e62237d9843ac4b39e3c35c6839193c03d4d41e54d1b71ed");
 }
 
 #[path = "../../declaration_pin.rs"]

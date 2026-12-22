@@ -227,7 +227,7 @@ mod hook_bench {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.2.0 b977e0df7d30302db1ce39c5a617dcaeb9499a423e004a8cab0aa18334458610");
+    declaration_pin::holds(&[crate::declaration()], "0.3.0 688f54dbe5cd7d1909a8a5c1225760bd7724a2983acea12ddeb2ceda8f4d0935");
 }
 
 #[path = "../../declaration_pin.rs"]

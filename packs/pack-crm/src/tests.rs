@@ -177,7 +177,7 @@ fn the_way_out_line_is_in_the_language_of_the_receivers_latest_observed_place_wh
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 2e2417f01aee5990c711f85f19be952dc6a42bf8b38fe8dbc1a5526fabb08e06");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 6d02199a622ef922a28d7c79025dd73aa2b75f391f253b58d4dc3d948b572f7f");
 }
 
 #[path = "../../declaration_pin.rs"]

@@ -238,7 +238,7 @@ fn the_message_box_is_the_one_named_write_a_message_and_two_of_them_are_none() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 a2eee71722999bad36324d3cfec2a9a5f819ae5dd136e2006cd6a0f48b23cd74");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 a958d0ae6ee23eebf2a74aa7554f0f3104fab6224bd0db2d7cd069e69573177c");
 }
 
 #[path = "../../declaration_pin.rs"]

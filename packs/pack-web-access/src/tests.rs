@@ -561,7 +561,7 @@ mod plain_read_on_a_bench {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.5.0 22d7821c5e01ad288bfb9b2c3b81a708f3e98a6d26d26dab350a28fa251b3573");
+    declaration_pin::holds(&[crate::declaration()], "0.6.0 44b9d662089d208f672d6e9fd20fe67d14e057b9f5f9af5f2ecab30deb43de77");
 }
 
 #[path = "../../declaration_pin.rs"]

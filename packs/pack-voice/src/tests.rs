@@ -81,7 +81,7 @@ fn the_body_reads_its_own_forms_before_an_act_is_held() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 9b3dc6b29dffcef6cd5b390d76148dc01c457c4b52ea357fb999dda2cf5038e0",
+        "0.3.0 f80f74dfe2795df3f6bdea672840d21d136a04400aeb9b3caf7e7ee2dbf97cf7",
     );
 }
 
