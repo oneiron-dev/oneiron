@@ -16,8 +16,9 @@ use crate::{PACK, declaration, keys, kinds, purposes, typescript, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Draft, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Row, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
     read_input,
@@ -131,11 +132,7 @@ pub(crate) fn qualification_key(server: Id) -> RowKey {
 
 /// The deterministic `report_hash` of a delegated attestation: binds the tag, actual actor,
 /// supporting act id and server declaration hash.
-pub(crate) fn delegated_report_hash(
-    actor: Id,
-    supporting_act: Id,
-    declaration_hash: Id,
-) -> String {
+pub(crate) fn delegated_report_hash(actor: Id, supporting_act: Id, declaration_hash: Id) -> String {
     hex(&Id::of(
         purposes::DECLARATION,
         &[
@@ -208,6 +205,47 @@ pub(crate) fn put<T: Serialize>(
             "a row does not encode in its stored form",
         )
     })
+}
+
+fn write_context(cx: &ActContext, memory: &dyn MemoryCalls) -> WriteContext {
+    WriteContext {
+        writer: memory.writer().unwrap_or(Writer {
+            id: cx.actor.id,
+            class: WriterClass::Human,
+        }),
+        at: cx.at,
+    }
+}
+
+/// Write the server and its tools together. Both the tool key and its direct source come
+/// from the same server id, never from display text or the contents of a tool reply.
+fn server_rows(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    server: Id,
+    at: Place,
+    row: &ServerRow,
+    tools: &[ToolRow],
+) -> Result<Batch, Refusal> {
+    let source = server_key(server);
+    let parent = Batch::new().put(put(source.clone(), kinds::SERVER, at, row)?);
+    let memory = core.memory();
+    let writer = write_context(cx, memory);
+    let kind = crate::declaration::table(kinds::TOOL);
+    let mut children = Batch::new();
+    for tool in tools {
+        let draft = put(tool_key(server, &tool.name), kinds::TOOL, at, tool)?;
+        children = children.and(memory.put_table_row_in_batch(
+            view,
+            &kind,
+            &writer,
+            draft,
+            std::slice::from_ref(&source),
+            &parent,
+        )?);
+    }
+    Ok(parent.and(children))
 }
 
 /// A server's row as this act may see it. The view gives a pack's own table whole, so the body cuts to the call's
@@ -499,7 +537,13 @@ impl CompiledBody for ToolsBody {
             return self.attest(cx, view, core, read(&args, "the attestation")?);
         }
         if name == &verbs::DISABLE || name == &verbs::REMOVE {
-            return self.switch_off(cx, view, read(&args, "the server")?, name == &verbs::REMOVE);
+            return self.switch_off(
+                cx,
+                view,
+                core,
+                read(&args, "the server")?,
+                name == &verbs::REMOVE,
+            );
         }
         let class = [
             ToolClass::Read,

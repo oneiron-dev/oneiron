@@ -32,6 +32,7 @@ httpdate = "1"
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
+core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-secret = { workspace = true }
 core-setting = { workspace = true }

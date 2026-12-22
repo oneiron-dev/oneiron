@@ -1,5 +1,7 @@
 //! The declaration of the tools pack: everything the core carries it by. Data only.
 
+mod source_level;
+
 use crate::bounds::ParseBounds;
 use crate::forms::events;
 use crate::{PACK, effects, form_names as form, keys, kinds, ports, purposes, verbs, words};
@@ -116,13 +118,16 @@ fn read_rows_at_the_bound_logins_destination() -> Vec<RequestShape> {
         .collect()
 }
 
+pub(super) fn table(name: Name) -> KindDecl {
+    KindDecl::new(name.clone(), name, Shape::Table)
+}
+
 /// A server's tools, events and receipt are keyed
 /// under its stored id and go with its delete and its erase; the evidence Record is written from the server's row
 /// in the batch of the Owner's attest and goes with that row's erase by its lineage (TOOLS-N8, no `goes_with`).
 // CHOICE[tables]: a server and a tool are plain tables because their state changes in place; the design says "record".
 // The receipt's table row stays: it is what the call reads for the shapes in force, and it changes in place.
 fn declared_kinds() -> Vec<KindDecl> {
-    let table = |name: Name| KindDecl::new(name.clone(), name, Shape::Table);
     let evidence = KindDecl::new(
         kinds::EVIDENCE,
         core_pack_api::rows::memory::TABLE_RECORD,
@@ -332,7 +337,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
 }
 
 /// The Setting keys. The three that guard outside text steering an agent, a secret leaving and data with no copy
-/// are RISKY; the cadence and the parsers' bounds are NORMAL.
+/// are RISKY; the source level, cadence and parsers' bounds are NORMAL.
 fn declared_keys() -> Vec<KeyDecl> {
     let owner_open = |verb: Name| {
         KeyDecl::new(
@@ -391,6 +396,7 @@ fn declared_keys() -> Vec<KeyDecl> {
             bounds,
             CompareRule::NotComparable,
         ),
+        source_level::key(),
         owner_open(verbs::ADMIT_FLAGGED),
         owner_open(verbs::ATTEST),
         owner_open(verbs::DESCRIBE),

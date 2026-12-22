@@ -426,6 +426,7 @@ fn list(
             let mut answer = discover::hold_drift(
                 cx,
                 view,
+                core,
                 server_id,
                 cx.place,
                 now.server,

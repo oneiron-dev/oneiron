@@ -1046,6 +1046,7 @@ fn sanitize_revisions(raw: Vec<String>) -> Vec<String> {
 fn commit_drift_hold(
     cx: &ActContext,
     view: &dyn View,
+    core: &dyn CoreCalls,
     auth: PollAuth,
     evidence: DriftEvidence,
 ) -> Result<Answer, Stop> {
@@ -1053,6 +1054,7 @@ fn commit_drift_hold(
     let mut answer = discover::hold_drift(
         cx,
         view,
+        core,
         server,
         cx.place,
         auth.now.server,
@@ -1146,7 +1148,7 @@ fn execute_poll(
 
         match outcome {
             ExchangeOutcome::Drift(evidence) => {
-                return commit_drift_hold(cx, view, auth, evidence);
+                return commit_drift_hold(cx, view, core, auth, evidence);
             }
             ExchangeOutcome::Ineligible(msg) => {
                 push_diag(msg.to_owned());

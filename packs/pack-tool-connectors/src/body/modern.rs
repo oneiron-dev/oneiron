@@ -626,7 +626,7 @@ pub(crate) fn refresh_july(
             Ok(DiscoverOutcome::Confirmed { capabilities_tools }) => capabilities_tools,
             Ok(DiscoverOutcome::Drift(evidence)) => {
                 return Ok(RefreshJuly::DriftHeld(hold_drift(
-                    cx, view, server, at.place, row, comp, evidence, &bounds,
+                    cx, view, core, server, at.place, row, comp, evidence, &bounds,
                 )?));
             }
             Err(err) => return Err(listing_error_to_refusal(err).into()),
@@ -635,7 +635,7 @@ pub(crate) fn refresh_july(
         JulyListOutcome::Listed(tools) => tools,
         JulyListOutcome::Drift(evidence) => {
             return Ok(RefreshJuly::DriftHeld(hold_drift(
-                cx, view, server, at.place, row, comp, evidence, &bounds,
+                cx, view, core, server, at.place, row, comp, evidence, &bounds,
             )?));
         }
     };

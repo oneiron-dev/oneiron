@@ -8,7 +8,8 @@
 use super::life::declared;
 use super::listing::{endpoint_parts, endpoint_query, with_login};
 use super::{
-    encode, hex, put, qualification_key, refuse, server_answer, server_key, tool_rows, under,
+    encode, hex, put, qualification_key, refuse, server_answer, server_key, server_rows, tool_rows,
+    under,
 };
 use crate::bounds::ParseBounds;
 use crate::declaration_drift::{DeclarationDrift, DriftKind, ResolvedDeclaration, ToolDeclaration};
@@ -16,11 +17,11 @@ use crate::forms::mcp::{DriftHold, DriftReason, McpServerRow};
 use crate::forms::{ServerRow, ServerState, ToolRow, Transport};
 use crate::http_call::mcp::{self, Operation, Reply};
 use crate::qualification_receipt::validate_protocol_revision;
-use crate::{VERSION, kinds, ports, reply_wire, verbs, words};
+use crate::{VERSION, ports, reply_wire, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Row, RowKey, View};
+use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortCall, RequestFrame};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -266,6 +267,7 @@ pub(crate) fn discover(
 pub(crate) fn hold_drift(
     cx: &ActContext,
     view: &dyn View,
+    core: &dyn CoreCalls,
     server: Id,
     at: Place,
     mut row: ServerRow,
@@ -295,15 +297,11 @@ pub(crate) fn hold_drift(
         detected_at_ms: cx.at.0,
         generation: comp.generation,
     });
-    let mut batch = Batch::new()
-        .put(put(server_key(server), kinds::SERVER, at, &row)?)
+    // Bump every tool row version so any journalled envelope fails closed.
+    let tools: Vec<ToolRow> = stored.into_iter().map(|(_, _, tool)| tool).collect();
+    let batch = server_rows(cx, view, core, server, at, &row, &tools)?
         .put(put(mcp_server_key(server), KIND_MCP_SERVER, at, &comp)?)
         .delete(qualification_key(server));
-    // Bump every tool row version so any journalled envelope fails closed.
-    for (key, row_meta, tool) in &stored {
-        batch = batch.put(put(key.clone(), kinds::TOOL, row_meta.place, tool)?);
-    }
-    let tools: Vec<ToolRow> = stored.into_iter().map(|(_, _, tool)| tool).collect();
     Ok(Answer {
         output: encode(&server_answer(server, &row, &tools)),
         batch,

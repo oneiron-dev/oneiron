@@ -9,7 +9,7 @@
 use super::listing::{declaration_hash, shape_of, with_shape};
 use super::{
     ToolsBody, delegated_report_hash, encode, put, qualification_key, read, refuse, server_answer,
-    server_key, server_row, tool_key, tool_row, tool_rows,
+    server_key, server_row, server_rows, tool_key, tool_row, tool_rows, write_context,
 };
 use crate::declaration_drift::{DeclarationDrift, ResolvedDeclaration, ToolDeclaration};
 use crate::forms::*;
@@ -22,7 +22,7 @@ use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::OwnerAccess;
-use core_pack_api::rows::memory::{NewRecord, Source, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{NewRecord, Source, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, HeldAct, InnerCall};
@@ -337,7 +337,9 @@ impl ToolsBody {
             batch, cx, view, server, cx.place, &row, cap_tools,
         )?;
         // A name is one server at one place: a server of this name stands at exactly the act's place.
-        Ok(self.answer(cx, cx.place, server, &row, tools, batch, skipped)?)
+        Ok(self.answer(
+            cx, view, core, cx.place, server, &row, tools, batch, skipped,
+        )?)
     }
 
     /// When the pack's own job lists this server again: after `tools.refresh.every_s`, for a server whose listing
@@ -425,17 +427,16 @@ impl ToolsBody {
     fn answer(
         &self,
         cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
         at: Place,
         server: Id,
         row: &ServerRow,
         tools: Vec<ToolRow>,
-        mut batch: Batch,
+        batch: Batch,
         skipped: u32,
     ) -> Result<Answer, Refusal> {
-        batch = batch.put(put(server_key(server), kinds::SERVER, at, row)?);
-        for tool in &tools {
-            batch = batch.put(put(tool_key(server, &tool.name), kinds::TOOL, at, tool)?);
-        }
+        let batch = batch.and(server_rows(cx, view, core, server, at, row, &tools)?);
         let answer = ServerAnswer {
             skipped,
             ..server_answer(server, row, &tools)
@@ -673,7 +674,7 @@ impl ToolsBody {
             // The slate that waited was drafted from the listing before this one: it admits nothing any more.
             row.slate_waiting = None;
         }
-        Ok(self.answer(cx, place, server, &row, tools, extra, skipped)?)
+        Ok(self.answer(cx, view, core, place, server, &row, tools, extra, skipped)?)
     }
 
     /// Admits what the accepted slate of this server names. Nothing of the input is believed but the two ids.
@@ -714,7 +715,17 @@ impl ToolsBody {
         } else {
             ServerState::Stamped
         };
-        Ok(self.answer(cx, at.place, args.server, &row, tools, Batch::new(), 0)?)
+        Ok(self.answer(
+            cx,
+            view,
+            core,
+            at.place,
+            args.server,
+            &row,
+            tools,
+            Batch::new(),
+            0,
+        )?)
     }
 
     /// The Owner admits a tool the screen kept out, exactly as he saw it (old pull requests 8903 and 8916): the
@@ -788,7 +799,17 @@ impl ToolsBody {
             hash: lifted.hash,
             state: lifted.state,
         });
-        let answer = self.answer(cx, at.place, args.server, &row, tools, Batch::new(), 0)?;
+        let answer = self.answer(
+            cx,
+            view,
+            core,
+            at.place,
+            args.server,
+            &row,
+            tools,
+            Batch::new(),
+            0,
+        )?;
         Ok(Answer { output, ..answer }.ending_in(words::STAGED))
     }
 
@@ -886,13 +907,7 @@ impl ToolsBody {
                 .map(|t| t.hash),
         );
         let memory = core.memory();
-        let writer = WriteContext {
-            writer: memory.writer().unwrap_or(Writer {
-                id: cx.actor.id,
-                class: WriterClass::Human,
-            }),
-            at: cx.at,
-        };
+        let writer = write_context(cx, memory);
         let source = match writer.writer.class {
             WriterClass::Human => Source::UserStated,
             WriterClass::Agent => Source::Generated,
@@ -991,6 +1006,7 @@ impl ToolsBody {
         &self,
         cx: &ActContext,
         view: &dyn View,
+        core: &dyn CoreCalls,
         args: ServerRef,
         remove: bool,
     ) -> Result<Answer, Refusal> {
@@ -1001,17 +1017,14 @@ impl ToolsBody {
             ServerState::Disabled
         };
         row.slate_waiting = None;
-        let stored = tool_rows(cx, view, args.server);
-        let mut batch =
-            Batch::new().put(put(server_key(args.server), kinds::SERVER, at.place, &row)?);
-        // A write already journalled is bound to its tool row as the call read it (`BoundEnvelope::of_row`): every
-        // tool row is put again in this batch, its version changes, and the Gate's fence refuses that write before
-        // it leaves (`gate.envelope_changed`).
-        for (key, at, tool) in &stored {
-            batch = batch.put(put(key.clone(), kinds::TOOL, at.place, tool)?);
-        }
+        // Rewriting every tool row changes its version and fences journalled writes
+        // bound to it (`gate.envelope_changed`) before they leave.
+        let tools: Vec<ToolRow> = tool_rows(cx, view, args.server)
+            .into_iter()
+            .map(|(_, _, tool)| tool)
+            .collect();
+        let batch = server_rows(cx, view, core, args.server, at.place, &row, &tools)?;
         let batch = super::modern::apply_switch_off_companion(batch, view, args.server, at.place)?;
-        let tools: Vec<ToolRow> = stored.into_iter().map(|(_, _, tool)| tool).collect();
         Ok(Answer {
             output: encode(&server_answer(args.server, &row, &tools)),
             batch,
