@@ -25,13 +25,18 @@
 //! before its item, so a log read in between holds the event alone, which
 //! takes a chained id; once the item is logged, the message keeps that id as
 //! its alias beside the item's own.
+//!
+//! [`whole`] keeps every response item, a message of its own each, and what an
+//! event says of one on the message it repeats.
 
-use std::collections::HashMap;
+use std::borrow::Borrow;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::text::{join_texts, json_record, str_field, time_field};
+use super::agent::{self, Fields, Kept, Log, Message, Places, Row, Said};
+use super::text::{join_texts, records, str_field, time_field};
 use super::{
     DELEGATING_AGENT, HistoryConversation, HistoryFile, HistoryMessage, HistoryRole, HistorySkips,
     HistoryThreadKind, UNKNOWN_SPEAKER,
@@ -102,8 +107,9 @@ struct Rollout {
     started_at_ms: Option<u64>,
     responses: Vec<Candidate>,
     events: Vec<Candidate>,
-    /// The folder the session ran in, from the file's own meta.
+    /// The folder the session ran in and its branch, from the file's own meta.
     cwd: Option<String>,
+    branch: Option<String>,
     /// Tool calls by line, to label the assistant message they belong to.
     tool_calls: Vec<(usize, String)>,
     /// The model each `turn_context` line states, by line: a reply is the latest one's before it.
@@ -181,29 +187,8 @@ fn spawned_by(payload: &Value) -> Option<&str> {
 }
 
 pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
-    let mut rollout = Rollout::default();
-    let mut first = true;
-    for (line, raw) in text.lines().enumerate() {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        let Some(value) = json_record(raw, record_bytes) else {
-            rollout.skipped.unreadable += 1;
-            continue;
-        };
-        let legacy_meta = first && value.get("type").is_none() && value.get("id").is_some();
-        first = false;
-        match (str_field(&value, "type"), value.get("payload")) {
-            (Some(kind), Some(payload)) if payload.is_object() => {
-                let at = time_field(&value, "timestamp");
-                rollout.line(kind, payload, line, at);
-            }
-            _ if legacy_meta => rollout.meta(&value, line, None),
-            _ if value.get("record_type").is_some() => rollout.skipped.other += 1,
-            _ => rollout.response_item(&value, line, None),
-        }
-    }
-    rollout.into_conversation(file)
+    let mut rollout = Rollout::read(records(text, record_bytes));
+    vec![rollout.conversation(file).conversation]
 }
 
 /// The text blocks of a content value; images are counted.
@@ -270,6 +255,30 @@ fn user_text(text: &str, skipped: &mut HistorySkips) -> Option<String> {
 }
 
 impl Rollout {
+    fn read<V: Borrow<Value>>(rows: impl Iterator<Item = (usize, Option<V>)>) -> Self {
+        let mut rollout = Self::default();
+        let mut first = true;
+        for (line, value) in rows {
+            let Some(value) = value else {
+                rollout.skipped.unreadable += 1;
+                continue;
+            };
+            let value = value.borrow();
+            let legacy_meta = first && value.get("type").is_none() && value.get("id").is_some();
+            first = false;
+            match (str_field(value, "type"), value.get("payload")) {
+                (Some(kind), Some(payload)) if payload.is_object() => {
+                    let at = time_field(value, "timestamp");
+                    rollout.line(kind, payload, line, at);
+                }
+                _ if legacy_meta => rollout.meta(value, line, None),
+                _ if value.get("record_type").is_some() => rollout.skipped.other += 1,
+                _ => rollout.response_item(value, line, None),
+            }
+        }
+        rollout
+    }
+
     fn meta(&mut self, payload: &Value, line: usize, at: Option<u64>) {
         self.skipped.other += 1;
         let id = str_field(payload, "id")
@@ -302,6 +311,8 @@ impl Rollout {
             return;
         }
         self.session = id;
+        let branch = payload.pointer("/git/branch").and_then(Value::as_str);
+        self.branch = branch.map(str::to_owned);
         self.spawned_by = spawned_by(payload).map(str::to_owned);
         self.forked_from = str_field(payload, "forked_from_id").map(str::to_owned);
         self.own_history_from = ordinal;
@@ -539,7 +550,7 @@ impl Rollout {
         kept
     }
 
-    fn into_conversation(mut self, file: &HistoryFile) -> Vec<HistoryConversation> {
+    fn conversation(&mut self, file: &HistoryFile) -> Kept {
         let session = self.session.clone().unwrap_or_else(|| file.stem.clone());
         let parent = self.spawned_by.clone().or_else(|| self.forked_from.clone());
         let kind = if parent.is_some() {
@@ -550,7 +561,8 @@ impl Rollout {
         let messages = self.messages();
         let mut conversation = HistoryConversation::new(session.clone(), kind, parent);
         conversation.started_at_ms = self.started_at_ms;
-        let mut tool_calls = self.tool_calls.into_iter().peekable();
+        let mut lines = Vec::with_capacity(messages.len());
+        let mut tool_calls = std::mem::take(&mut self.tool_calls).into_iter().peekable();
         let mut pending: Vec<String> = Vec::new();
         // An id-less message chains from the session its history began in:
         // the last meta before the first message, which a copied history
@@ -618,6 +630,7 @@ impl Rollout {
                 }
             }
             conversation.messages.push(message);
+            lines.push((line, line));
         }
         if let Some(last) = conversation
             .messages
@@ -628,9 +641,398 @@ impl Rollout {
         }
         conversation.skipped = self.skipped;
         conversation.own_started_at_ms = self.started_at_ms;
-        conversation.cwd = self.cwd;
-        vec![conversation]
+        conversation.cwd = self.cwd.take();
+        Kept { conversation, lines }
     }
+}
+
+/// The events that say a thought: a section of its summary, or its full text.
+const THOUGHTS: [&str; 2] = ["agent_reasoning", "agent_reasoning_raw_content"];
+
+/// The events that say what a call gave back. The rollout logs them beside the
+/// output item of the same `call_id`, or alone when the item was never written.
+const RETURNS: [&str; 4] = [
+    "exec_command_end",
+    "mcp_tool_call_end",
+    "patch_apply_end",
+    "dynamic_tool_call_response",
+];
+
+/// The rollout's rows whole, in its order: every response item, and an event
+/// where no item says the same. Session metas, turn contexts, token counts and
+/// compactions are no messages; the model, folder, branch and counts they state
+/// are on the messages they are of.
+pub(super) fn whole(mut rows: Vec<Row<'_>>, file: &HistoryFile) -> Log {
+    let mut rollout = Rollout::read(rows.iter().map(Row::record));
+    let (threads, mut said) = agent::said(vec![rollout.conversation(file)]);
+    // Ids begin where the words' ids do: in the session the history began in.
+    let first = said.keys().next().copied().unwrap_or(usize::MAX);
+    let mut metas = rollout.metas.iter().rev();
+    let began = metas.find(|(line, _)| *line < first).map(|(_, id)| id.clone());
+    let session = threads[0].native_id.clone();
+    let mut view = View {
+        places: Places::of(began.unwrap_or_else(|| session.clone())),
+        session: Some(session),
+        rollout,
+        twins: twins(&mut rows),
+        model: None,
+        messages: Vec::new(),
+    };
+    for row in rows {
+        let said = said.remove(&row.line);
+        view.row(row, said);
+    }
+    Log { threads, messages: view.messages }
+}
+
+/// Events by the call they are of, each under its own type.
+type Twins = HashMap<String, Vec<(String, Fields)>>;
+
+fn is_event(row: &Row<'_>) -> bool {
+    str_field(&row.value, "type") == Some("event_msg")
+}
+
+/// Moves the events that repeat an item out of the rows. Those of a call whose
+/// output item the rollout holds are given back, to go on that item. A thought's
+/// say what its item says, and are logged right before or after it.
+fn twins(rows: &mut [Row<'_>]) -> Twins {
+    for at in 0..rows.len() {
+        let texts = thought_texts(&rows[at]);
+        if texts.is_empty() {
+            continue;
+        }
+        let repeats = |row: &Row<'_>| {
+            let event = &row.value["payload"];
+            str_field(event, "type").is_some_and(|kind| THOUGHTS.contains(&kind))
+                && str_field(event, "text").is_some_and(|text| texts.contains(text.trim()))
+        };
+        let (before, after) = rows.split_at_mut(at);
+        let before = before.iter_mut().rev().take_while(|row| is_event(row));
+        let after = after.iter_mut().skip(1).take_while(|row| is_event(row));
+        for row in before.chain(after).filter(|row| repeats(row)) {
+            row.value.take();
+        }
+    }
+    let answers = |row: &Row<'_>| {
+        let item = record(row);
+        let output = !is_event(row) && str_field(item, "type")?.ends_with("_output");
+        output.then(|| str_field(item, "call_id").map(str::to_owned))?
+    };
+    let answered: HashSet<String> = rows.iter().filter_map(answers).collect();
+    let mut twins = Twins::new();
+    for row in rows.iter_mut().filter(|row| is_event(row)) {
+        let call = str_field(&row.value["payload"], "call_id").map(str::to_owned);
+        let Some(call) = call.filter(|call| answered.contains(call)) else {
+            continue;
+        };
+        let mut event = agent::inner(&mut row.fields(), "payload");
+        event.remove("call_id");
+        let kind = agent::taken(&mut event, "type").unwrap_or_default();
+        twins.entry(call).or_default().push((kind, event));
+    }
+    twins
+}
+
+/// The record a row wraps, or, in an older rollout, the bare one it is.
+fn record<'a>(row: &'a Row<'_>) -> &'a Value {
+    row.value.get("payload").unwrap_or(&row.value)
+}
+
+/// The texts of a row that is a reasoning item; none for any other.
+fn thought_texts(row: &Row<'_>) -> HashSet<String> {
+    let item = Some(record(row)).filter(|item| str_field(item, "type") == Some("reasoning"));
+    let blocks = |item: &Value| {
+        let lists = ["summary", "content"].into_iter().filter_map(|name| item.get(name));
+        let blocks = lists.filter_map(Value::as_array).flatten();
+        let texts = blocks.filter_map(|block| str_field(block, "text"));
+        texts.map(|text| text.trim().to_owned()).collect()
+    };
+    item.filter(|_| !is_event(row)).map(blocks).unwrap_or_default()
+}
+
+/// The rows of a rollout, being read into messages.
+struct View {
+    rollout: Rollout,
+    places: Places,
+    /// The rollout's session, until its own history starts: what comes before
+    /// is a copy of its parent's, ids and all.
+    session: Option<String>,
+    twins: Twins,
+    /// The model the latest turn context states.
+    model: Option<String>,
+    messages: Vec<Message>,
+}
+
+/// What a message is known by when the rollout gives it no id.
+enum Known {
+    /// The call it makes or answers.
+    Call(String),
+    /// What it is, after the last spoken message.
+    Place(String),
+}
+
+impl View {
+    fn row(&mut self, mut row: Row<'_>, said: Option<Said>) {
+        let at_ms = time_field(&row.value, "timestamp");
+        let wrapper = str_field(&row.value, "type").map(str::to_owned);
+        let wrapped = row.value.get("payload").is_some_and(Value::is_object);
+        let mut fields = row.fields();
+        let (wrapper, path, mut item) = match wrapper {
+            Some(wrapper) if wrapped => (wrapper, "/payload", agent::inner(&mut fields, "payload")),
+            _ => ("response_item".to_owned(), "", std::mem::take(&mut fields)),
+        };
+        if self.rollout.own_history_from.is_some_and(|start| row.line >= start)
+            && let Some(session) = self.session.take()
+        {
+            self.places.begin(session);
+        }
+        let branch = self.rollout.branch.clone();
+        let mut message = Message { at_ms, branch, ..Message::default() };
+        let stated = |name| item.get(name).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let (kind, id) = (stated("type"), stated("id"));
+        let known = match wrapper.as_str() {
+            "response_item" => self.item(&kind, &mut item, (row.raw, path), &mut message),
+            "event_msg" => self.event(&kind, &mut item, said.as_ref(), &mut message),
+            "turn_context" => {
+                self.model = agent::taken(&mut item, "model").or(self.model.take());
+                None
+            }
+            _ => None,
+        };
+        let Some(known) = known else {
+            return;
+        };
+        if message.role == "assistant" {
+            message.model.clone_from(&self.model);
+        }
+        if let Some(said) = said {
+            self.places.follow(&said.message);
+            message.say(said.message);
+        } else {
+            message.id = match known {
+                Known::Call(name) => self.places.of_call(&name),
+                Known::Place(name) => self.places.id(&name),
+            };
+            // An event's own id only counts within its session. An item's is the message's, and
+            // the other is the one it had while its event stood alone.
+            if wrapper == "response_item" && !id.is_empty() {
+                message.aliases.push(std::mem::replace(&mut message.id, id));
+            }
+            if message.speaker.is_none() {
+                message.leave(false, said_by(&self.rollout.threads, row.line));
+            }
+        }
+        if path.is_empty() {
+            fields = item;
+        } else {
+            agent::put_back(&mut fields, "payload", item);
+        }
+        message.stated.extend(fields);
+        self.messages.push(message);
+    }
+
+    /// Reads a response item: what went to the model or came from it.
+    fn item(
+        &mut self,
+        kind: &str,
+        item: &mut Fields,
+        (raw, path): (&str, &str),
+        message: &mut Message,
+    ) -> Option<Known> {
+        let (role, parts, known) = match kind {
+            "" => return None,
+            "message" | "agent_message" => {
+                let content = item.remove("content").unwrap_or_default();
+                let parts = agent::parts(content, raw, &format!("{path}/content"), None);
+                // Between agents: the one that wrote it speaks, never the person.
+                if kind == "agent_message" {
+                    let author = item.get("author").and_then(Value::as_str);
+                    message.speaker = Some(author.unwrap_or(UNKNOWN_SPEAKER).to_owned());
+                }
+                let role = agent::taken(item, "role");
+                let side = if kind == "message" { "system" } else { "user" };
+                let role = role.unwrap_or_else(|| side.to_owned());
+                (role.clone(), parts, Known::Place(role))
+            }
+            "reasoning" => ("assistant".to_owned(), thoughts(item), Known::Place(kind.to_owned())),
+            kind if kind.ends_with("_output") => {
+                let (part, call) = self.returned(item, message);
+                let call = call.unwrap_or_else(|| kind.to_owned());
+                ("tool".to_owned(), vec![part], Known::Call(format!("{call}/output")))
+            }
+            kind if kind.ends_with("_call") => {
+                let part = called(kind, item, raw, path);
+                let known = match part["id"].as_str() {
+                    Some(call) => Known::Call(call.to_owned()),
+                    None => Known::Place(kind.to_owned()),
+                };
+                ("assistant".to_owned(), vec![part], known)
+            }
+            // An item no rule knows went to the model or came from it all the same.
+            _ => {
+                let part = agent::other(std::mem::take(item));
+                ("system".to_owned(), vec![part], Known::Place(kind.to_owned()))
+            }
+        };
+        (message.role, message.parts) = (role, parts);
+        Some(known)
+    }
+
+    /// An output item, with what the events of its call say of it: whether it
+    /// failed, where the item does not, and the rest under their own types.
+    fn returned(&mut self, item: &mut Fields, message: &mut Message) -> (Value, Option<String>) {
+        let call = agent::taken(item, "call_id");
+        // A search of the tools states its answer in fields of its own.
+        let output = item.remove("output").unwrap_or_else(|| Value::Object(all_but_type(item)));
+        let mut is_error = failed(item).or_else(|| failed(output.as_object()?));
+        let twins = call.as_ref().and_then(|call| self.twins.remove(call));
+        for (kind, event) in twins.into_iter().flatten() {
+            is_error = is_error.or_else(|| failed(&event));
+            message.stated.insert(kind, Value::Object(event));
+        }
+        let id = call.clone().map(Value::String);
+        (agent::returned(id, output, is_error, Fields::new()), call)
+    }
+
+    /// Reads an event: a message whose item is not logged (yet), or a thought
+    /// or a return that no item holds. The counts of a reply go on it.
+    fn event(
+        &mut self,
+        kind: &str,
+        event: &mut Fields,
+        said: Option<&Said>,
+        message: &mut Message,
+    ) -> Option<Known> {
+        if let Some(said) = said {
+            message.role = match said.message.role {
+                HistoryRole::User => "user".to_owned(),
+                HistoryRole::Assistant => "assistant".to_owned(),
+            };
+            message.parts = shown(event);
+            return Some(Known::Place(message.role.clone()));
+        }
+        match kind {
+            kind if THOUGHTS.contains(&kind) => {
+                let text = agent::taken(event, "text")?;
+                let part = agent::reasoning(json!(text), Fields::new());
+                // The sections of one thought come one event each; its item will hold them all.
+                let goes_on = |last: &&mut Message| {
+                    last.stated.get("payload").is_some_and(|payload| payload["type"] == kind)
+                };
+                if let Some(last) = self.messages.last_mut().filter(goes_on) {
+                    last.parts.push(part);
+                    return None;
+                }
+                (message.role, message.parts) = ("assistant".to_owned(), vec![part]);
+                Some(Known::Place("reasoning".to_owned()))
+            }
+            kind if RETURNS.contains(&kind) => {
+                let id = event.remove("call_id");
+                let call = id.as_ref().and_then(Value::as_str).unwrap_or(kind);
+                let known = Known::Call(format!("{call}/output"));
+                let output = all_but_type(event);
+                let is_error = failed(&output);
+                let part = agent::returned(id, Value::Object(output), is_error, Fields::new());
+                (message.role, message.parts) = ("tool".to_owned(), vec![part]);
+                Some(known)
+            }
+            "token_count" => {
+                let counts = event.remove("info").filter(|counts| !counts.is_null())?;
+                let reply = self.messages.iter_mut().rfind(|message| message.role == "assistant")?;
+                reply.stated.insert("token_count".to_owned(), counts);
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A reasoning item's parts: its summary's sections, then its full text, each
+/// with the type that tells which it is. What the item holds sealed stands on
+/// the first of them, or alone on one without a text.
+fn thoughts(item: &mut Fields) -> Vec<Value> {
+    let mut parts = Vec::new();
+    for name in ["summary", "content"] {
+        let blocks = match item.remove(name) {
+            Some(Value::Array(blocks)) => blocks,
+            stated => stated.filter(|stated| !stated.is_null()).into_iter().collect(),
+        };
+        parts.extend(blocks.into_iter().map(|block| match block {
+            Value::Object(mut block) => {
+                let text = block.remove("text").unwrap_or_default();
+                agent::reasoning(text, block)
+            }
+            text => agent::reasoning(text, Fields::new()),
+        }));
+    }
+    if let Some(sealed) = item.remove("encrypted_content").filter(|sealed| !sealed.is_null()) {
+        if parts.is_empty() {
+            parts.push(agent::reasoning(Value::Null, Fields::new()));
+        }
+        parts[0]["encrypted_content"] = sealed;
+    }
+    parts
+}
+
+/// A call item's part. A function's arguments are JSON in a text, and its input
+/// is what they say; a text that is no JSON, like a custom tool's input, is the
+/// input as it stands.
+fn called(kind: &str, item: &mut Fields, raw: &str, path: &str) -> Value {
+    let id = item.remove("call_id").filter(|id| !id.is_null());
+    let id = id.or_else(|| item.get("id").cloned());
+    let name = item.remove("name").unwrap_or_else(|| json!(kind));
+    let names = ["arguments", "input", "action"];
+    let field = names.into_iter().find(|name| item.contains_key(*name)).unwrap_or("input");
+    let stated = item.remove(field).unwrap_or_default();
+    if let (Value::String(text), "arguments") = (&stated, field)
+        && let Ok(input) = serde_json::from_str(text)
+    {
+        return agent::call(id, name, input, Some(text), Fields::new());
+    }
+    let spelled = agent::spelled(raw, &format!("{path}/{field}"));
+    agent::call(id, name, stated, spelled, Fields::new())
+}
+
+/// The parts of a message only an event holds: the blocks of a completed item,
+/// or the text and the pictures of a classic one.
+fn shown(event: &mut Fields) -> Vec<Value> {
+    let mut item = agent::inner(event, "item");
+    if let Some(content) = item.remove("content") {
+        agent::put_back(event, "item", item);
+        return agent::parts(content, "", "", None);
+    }
+    agent::put_back(event, "item", item);
+    let mut parts = agent::texts(agent::taken(event, "message"));
+    for (name, field) in [("images", "image_url"), ("local_images", "path")] {
+        let Some(Value::Array(images)) = event.remove(name) else {
+            continue;
+        };
+        let image = |image| agent::image(Fields::from_iter([(field.to_owned(), image)]));
+        parts.extend(images.into_iter().map(image));
+    }
+    parts
+}
+
+/// What a record states, moved out of it; its type alone stays.
+fn all_but_type(record: &mut Fields) -> Fields {
+    let kind = record.remove("type");
+    let stated = std::mem::take(record);
+    record.extend(kind.map(|kind| ("type".to_owned(), kind)));
+    stated
+}
+
+/// Whether what a call gave back says that it failed, in one of the ways the
+/// rollout's records say it; `None` where it does not say.
+fn failed(stated: &Fields) -> Option<bool> {
+    let flag = |name: &str| stated.get(name).and_then(Value::as_bool);
+    let result = |name: &str| stated.get("result").and_then(|result| result.get(name));
+    let exit = stated.get("exit_code").and_then(Value::as_i64);
+    flag("success")
+        .map(|done| !done)
+        .or(exit.map(|code| code != 0))
+        .or(flag("is_error").or(flag("isError")))
+        .or(result("Err").map(|_| true))
+        .or(result("Ok").map(|ok| ok.as_object().and_then(failed).unwrap_or(false)))
 }
 
 /// An id for a message the rollout recorded without one: its side and the id

@@ -28,6 +28,18 @@ pub(super) fn json_record(line: &str, record_bytes: usize) -> Option<Value> {
         .filter(Value::is_object)
 }
 
+/// The lines of a session log that hold anything, each by its number with its
+/// record, or with `None` where the line is no JSON object.
+pub(super) fn records(
+    text: &str,
+    record_bytes: usize,
+) -> impl Iterator<Item = (usize, Option<Value>)> + Clone {
+    text.lines()
+        .enumerate()
+        .filter(|(_, line)| !line.trim().is_empty())
+        .map(move |(at, line)| (at, json_record(line, record_bytes)))
+}
+
 /// Hands each conversation of an export to `each`, parsed alone: the items
 /// of the document's top-level list, or of its `conversations` list. The rest
 /// of the document is skipped unbuilt, so what an export holds besides its

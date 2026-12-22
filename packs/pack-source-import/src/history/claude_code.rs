@@ -7,13 +7,16 @@
 //! its own `uuid`. Tool results come back as user lines. The host also writes
 //! user-side lines nobody typed: reminders, task notifications, slash-command
 //! wrappers, compaction summaries. Only what a person or the assistant said is
-//! kept; the rest is counted.
+//! kept; the rest is counted. [`whole`] keeps the rest too, each row a message
+//! of its own.
 
-use std::collections::VecDeque;
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::Value;
 
-use super::text::{join_texts, json_record, str_field, time_field};
+use super::agent::{self, Fields, Kept, Log, Message, Row};
+use super::text::{join_texts, records, str_field, time_field};
 use super::{
     DELEGATING_AGENT, HistoryConversation, HistoryFile, HistoryMessage, HistoryRole, HistorySkips,
     HistoryThreadKind,
@@ -38,6 +41,10 @@ struct Thread {
     conversation: HistoryConversation,
     pending_tools: Vec<String>,
     title_rank: u8,
+    /// The line being read, and those of each message kept: where it stands
+    /// and where its words are.
+    line: usize,
+    lines: Vec<(usize, usize)>,
 }
 
 impl Thread {
@@ -46,7 +53,13 @@ impl Thread {
             conversation,
             pending_tools: Vec::new(),
             title_rank: 0,
+            line: 0,
+            lines: Vec::new(),
         }
+    }
+
+    fn kept(self) -> Kept {
+        Kept { conversation: self.conversation, lines: self.lines }
     }
 
     fn skipped(&mut self) -> &mut HistorySkips {
@@ -66,6 +79,7 @@ impl Thread {
             *started = (*started).min(at);
         }
         self.conversation.messages.push(message);
+        self.lines.push((self.line, self.line));
     }
 
     /// Tool calls label the assistant message they follow, or else the next.
@@ -87,12 +101,22 @@ impl Thread {
 }
 
 pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
+    let threads = read(records(text, record_bytes), file);
+    threads.into_iter().map(|kept| kept.conversation).collect()
+}
+
+/// What the log's records say: its own thread first, then each inline
+/// sidechain's.
+fn read<V: Borrow<Value>>(
+    rows: impl Iterator<Item = (usize, Option<V>)> + Clone,
+    file: &HistoryFile,
+) -> Vec<Kept> {
     // Subagent logs sit under `<session>/subagents/`, or (older releases) as
     // `agent-<id>.jsonl` beside the sessions, naming their session in each line.
     let session = file.parent.clone().or_else(|| {
         file.stem
             .starts_with("agent-")
-            .then(|| first_session_id(text, record_bytes))
+            .then(|| first_session_id(rows.clone()))
             .flatten()
     });
     let (id, kind, parent) = match session {
@@ -108,35 +132,26 @@ pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec
     // Older logs keep a session's sidechains inline; each agent gets its own
     // conversation, in the order it first appears.
     let mut sidechains: Vec<(String, Thread)> = Vec::new();
-    let said = said_lines(text, kind, &id, record_bytes);
+    let said = said_lines(rows.clone(), kind, &id);
     let mut copied: Vec<Option<String>> = vec![None; said.len()];
     let mut queued: VecDeque<Queued> = VecDeque::new();
 
-    for (line, raw) in text.lines().enumerate() {
-        if raw.trim().is_empty() {
-            continue;
-        }
-        let Some(value) = json_record(raw, record_bytes) else {
+    for (line, value) in rows {
+        let Some(value) = value else {
             main.skipped().unreadable += 1;
             continue;
         };
-        // A subagent's own log is all sidechain; only a session's log keeps
-        // sidechains inline.
-        let inline_sidechain = kind == HistoryThreadKind::Main
-            && value.get("isSidechain").and_then(Value::as_bool) == Some(true);
-        let (thread, said_by) = if inline_sidechain {
-            let agent = str_field(&value, "agentId")
-                .unwrap_or("sidechain")
-                .to_owned();
-            let position = match sidechains.iter().position(|(key, _)| *key == agent) {
+        let value = value.borrow();
+        let (thread, said_by) = if let Some(agent) = sidechain(kind, value) {
+            let position = match sidechains.iter().position(|(key, _)| key == agent) {
                 Some(position) => position,
                 None => {
                     let conversation = HistoryConversation::new(
-                        format!("{id}/sidechain/{agent}"),
+                        sidechain_id(&id, agent),
                         HistoryThreadKind::Sidechain,
                         Some(id.clone()),
                     );
-                    sidechains.push((agent, Thread::new(conversation)));
+                    sidechains.push((agent.to_owned(), Thread::new(conversation)));
                     sidechains.len() - 1
                 }
             };
@@ -144,35 +159,36 @@ pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec
         } else {
             (&mut main, said_by)
         };
+        thread.line = line;
         // Every line names the folder Claude Code ran in; the first is where
         // the session started.
         if thread.conversation.cwd.is_none() {
-            thread.conversation.cwd = str_field(&value, "cwd").map(str::to_owned);
+            thread.conversation.cwd = str_field(value, "cwd").map(str::to_owned);
         }
-        let fallback_id = format!("{id}#L{line}");
-        match str_field(&value, "type") {
-            Some("user") => user_line(thread, &value, &fallback_id, said_by),
-            Some("assistant") => assistant_line(thread, &value, &fallback_id),
-            Some("attachment") => attachment_line(thread, &value, &fallback_id, said_by),
+        let fallback_id = line_id(&id, line);
+        match str_field(value, "type") {
+            Some("user") => user_line(thread, value, &fallback_id, said_by),
+            Some("assistant") => assistant_line(thread, value, &fallback_id),
+            Some("attachment") => attachment_line(thread, value, &fallback_id, said_by),
             Some("queue-operation") => {
                 let queue = Queue {
                     queued: &mut queued,
                     said: &said,
                     copied: &mut copied,
                 };
-                queue.line(thread, &value, line, &fallback_id, said_by);
+                queue.line(thread, value, line, &fallback_id, said_by);
             }
             Some("system") => thread.skipped().system += 1,
             Some("custom-title") => {
-                thread.title(str_field(&value, "customTitle"), 3);
+                thread.title(str_field(value, "customTitle"), 3);
                 thread.skipped().other += 1;
             }
             Some("ai-title") => {
-                thread.title(str_field(&value, "aiTitle"), 2);
+                thread.title(str_field(value, "aiTitle"), 2);
                 thread.skipped().other += 1;
             }
             Some("summary") => {
-                thread.title(str_field(&value, "summary"), 1);
+                thread.title(str_field(value, "summary"), 1);
                 thread.skipped().other += 1;
             }
             _ => thread.skipped().other += 1,
@@ -191,13 +207,27 @@ pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec
             copy.alias = Some(queue_id);
         }
     }
-    let mut out = vec![main.conversation];
-    out.extend(
-        sidechains
-            .into_iter()
-            .map(|(_, thread)| thread.conversation),
-    );
+    let mut out = vec![main.kept()];
+    out.extend(sidechains.into_iter().map(|(_, thread)| thread.kept()));
     out
+}
+
+/// The agent whose inline sidechain a line is; `None` for the log's own
+/// thread. A subagent's own log is all sidechain; only a session's log keeps
+/// sidechains inline.
+fn sidechain(kind: HistoryThreadKind, value: &Value) -> Option<&str> {
+    let inline = kind == HistoryThreadKind::Main
+        && value.get("isSidechain").and_then(Value::as_bool) == Some(true);
+    inline.then(|| str_field(value, "agentId").unwrap_or("sidechain"))
+}
+
+fn sidechain_id(id: &str, agent: &str) -> String {
+    format!("{id}/sidechain/{agent}")
+}
+
+/// The id of a line that carries none, in the log `id`.
+fn line_id(id: &str, line: usize) -> String {
+    format!("{id}#L{line}")
 }
 
 /// A prompt typed while the assistant was busy, waiting in Claude Code's queue.
@@ -210,7 +240,7 @@ struct Queued {
 }
 
 /// A message the log keeps on a line of its own, as the reader keeps it.
-struct Said {
+struct SaidLine {
     line: usize,
     role: HistoryRole,
     text: String,
@@ -221,15 +251,18 @@ struct Said {
 /// lines, queued command attachments, replies), each read the way it lands,
 /// so a queued prompt can find the copy that is its own. An inline
 /// sidechain's lines are its agent's, not the thread the queue feeds.
-fn said_lines(text: &str, kind: HistoryThreadKind, id: &str, record_bytes: usize) -> Vec<Said> {
+fn said_lines<V: Borrow<Value>>(
+    rows: impl Iterator<Item = (usize, Option<V>)>,
+    kind: HistoryThreadKind,
+    id: &str,
+) -> Vec<SaidLine> {
     let mut said = Vec::new();
-    for (line, raw) in text.lines().enumerate() {
-        let Some(value) = json_record(raw, record_bytes) else {
+    for (line, value) in rows {
+        let Some(value) = value else {
             continue;
         };
-        if kind == HistoryThreadKind::Main
-            && value.get("isSidechain").and_then(Value::as_bool) == Some(true)
-        {
+        let value = value.borrow();
+        if sidechain(kind, value).is_some() {
             continue;
         }
         let mut scratch = Thread::new(HistoryConversation::new(
@@ -237,11 +270,11 @@ fn said_lines(text: &str, kind: HistoryThreadKind, id: &str, record_bytes: usize
             HistoryThreadKind::Main,
             None,
         ));
-        let fallback_id = format!("{id}#L{line}");
-        match str_field(&value, "type") {
-            Some("user") => user_line(&mut scratch, &value, &fallback_id, None),
-            Some("assistant") => assistant_line(&mut scratch, &value, &fallback_id),
-            Some("attachment") => attachment_line(&mut scratch, &value, &fallback_id, None),
+        let fallback_id = line_id(id, line);
+        match str_field(value, "type") {
+            Some("user") => user_line(&mut scratch, value, &fallback_id, None),
+            Some("assistant") => assistant_line(&mut scratch, value, &fallback_id),
+            Some("attachment") => attachment_line(&mut scratch, value, &fallback_id, None),
             _ => {}
         }
         said.extend(
@@ -249,7 +282,7 @@ fn said_lines(text: &str, kind: HistoryThreadKind, id: &str, record_bytes: usize
                 .conversation
                 .messages
                 .into_iter()
-                .map(|message| Said {
+                .map(|message| SaidLine {
                     line,
                     role: message.role,
                     text: message.text,
@@ -272,7 +305,7 @@ fn said_lines(text: &str, kind: HistoryThreadKind, id: &str, record_bytes: usize
 /// withdrawn.
 struct Queue<'a> {
     queued: &'a mut VecDeque<Queued>,
-    said: &'a [Said],
+    said: &'a [SaidLine],
     /// The queued prompt's id, for each of `said` a hand-over took as its copy.
     copied: &'a mut [Option<String>],
 }
@@ -359,14 +392,18 @@ impl Queue<'_> {
             alias: None,
             model: None,
         });
+        // It stands where it was handed over; its words are where it was queued.
+        if let Some((_, words)) = thread.lines.last_mut() {
+            *words = queued.line;
+        }
     }
 }
 
 /// The session id the first line that names one carries.
-fn first_session_id(text: &str, record_bytes: usize) -> Option<String> {
-    text.lines()
-        .filter_map(|line| json_record(line, record_bytes))
-        .find_map(|value| str_field(&value, "sessionId").map(str::to_owned))
+fn first_session_id<V: Borrow<Value>>(
+    mut rows: impl Iterator<Item = (usize, Option<V>)>,
+) -> Option<String> {
+    rows.find_map(|(_, value)| str_field(value?.borrow(), "sessionId").map(str::to_owned))
 }
 
 /// A slash command the person typed with arguments, as they typed it. Without
@@ -431,11 +468,16 @@ fn user_text(content: Option<&Value>, skipped: &mut HistorySkips) -> String {
     }
 }
 
-fn user_line(thread: &mut Thread, value: &Value, fallback_id: &str, said_by: Option<&'static str>) {
+/// Whether a user line says of itself that the person did not type it.
+fn host_wrote(value: &Value) -> bool {
     let flagged = ["isMeta", "isCompactSummary", "isVisibleInTranscriptOnly"]
         .iter()
         .any(|flag| value.get(*flag).and_then(Value::as_bool) == Some(true));
-    if flagged || foreign_origin(value.get("origin")) {
+    flagged || foreign_origin(value.get("origin"))
+}
+
+fn user_line(thread: &mut Thread, value: &Value, fallback_id: &str, said_by: Option<&'static str>) {
+    if host_wrote(value) {
         thread.skipped().injected += 1;
         return;
     }
@@ -537,4 +579,112 @@ fn attachment_line(
     }
     kept.said_by = said_by.map(str::to_owned);
     thread.push(kept);
+}
+
+/// The log's rows whole, in its order: every line of a person's or the
+/// assistant's under its own uuid, the results, the host's notices and what it
+/// attached. Titles, modes, snapshots and the like are no messages. A prompt
+/// from the queue is the row that queued it, where it was handed over.
+pub(super) fn whole(rows: Vec<Row<'_>>, file: &HistoryFile) -> Log {
+    let (threads, mut said) = agent::said(read(rows.iter().map(Row::record), file));
+    let (mut queue, mut helpers) = (BTreeMap::new(), BTreeSet::new());
+    let mut messages = Vec::new();
+    for mut row in rows {
+        let said = said.remove(&row.line);
+        if str_field(&row.value, "type") == Some("queue-operation") {
+            queue.insert(row.line, row);
+            let Some(queued) = said.as_ref().and_then(|said| queue.remove(&said.words)) else {
+                continue;
+            };
+            row = queued;
+        }
+        let main = &threads[0];
+        let agent = sidechain(main.kind, &row.value);
+        let agent = agent.map(|agent| sidechain_id(&main.native_id, agent));
+        let thread = agent.and_then(|id| threads.iter().position(|thread| thread.native_id == id));
+        let thread = thread.unwrap_or_default();
+        let side = (threads[thread].kind != HistoryThreadKind::Main).then_some(DELEGATING_AGENT);
+        let fallback_id = line_id(&main.native_id, row.line);
+        let Some(mut message) = unsaid(row, fallback_id, side, &mut helpers) else {
+            continue;
+        };
+        message.thread = thread;
+        if let Some(said) = said {
+            message.say(said.message);
+        }
+        messages.push(message);
+    }
+    Log { threads, messages }
+}
+
+/// A row before the text reader's word on what was said on it; `None` for
+/// bookkeeping. `side` is who speaks on its thread's user side when the log
+/// says that it is not the person.
+fn unsaid(
+    mut row: Row<'_>,
+    fallback_id: String,
+    side: Option<&str>,
+    helpers: &mut BTreeSet<String>,
+) -> Option<Message> {
+    let stated = |name| str_field(&row.value, name).map(str::to_owned);
+    let kind = stated("type")?;
+    let mut message = Message {
+        id: stated("uuid").unwrap_or(fallback_id),
+        parent_id: stated("parentUuid"),
+        branch: stated("gitBranch"),
+        at_ms: time_field(&row.value, "timestamp"),
+        ..Message::default()
+    };
+    let host_wrote = host_wrote(&row.value);
+    let mut fields = row.fields();
+    let system = || "system".to_owned();
+    (message.role, message.parts) = match kind.as_str() {
+        "user" | "assistant" => {
+            let mut said = agent::inner(&mut fields, "message");
+            // No model wrote a reply that the host made up.
+            if said.get("model").is_some_and(|model| model != "<synthetic>") {
+                message.model = agent::taken(&mut said, "model");
+            }
+            let role = agent::taken(&mut said, "role").unwrap_or(kind);
+            let content = said.remove("content").unwrap_or_default();
+            agent::put_back(&mut fields, "message", said);
+            // The Messages wire leaves the flag out of a result that is no error.
+            (role, agent::parts(content, row.raw, "/message/content", Some(false)))
+        }
+        "attachment" => attached(&mut fields, row.raw),
+        "queue-operation" => {
+            let queued = agent::taken(&mut fields, "content");
+            ("user".to_owned(), agent::texts(queued))
+        }
+        "system" => (system(), agent::texts(agent::taken(&mut fields, "content"))),
+        "progress" if starts_helper(&mut fields, helpers) => (system(), Vec::new()),
+        _ => return None,
+    };
+    message.stated = fields;
+    message.leave(host_wrote, side);
+    Some(message)
+}
+
+/// What an attachment is: a prompt queued while the assistant was busy is of
+/// the user side; any other is context the host added, whole as it states it.
+fn attached(fields: &mut Fields, raw: &str) -> (String, Vec<Value>) {
+    let attachment = fields.get_mut("attachment").and_then(Value::as_object_mut);
+    let queued = |it: &&mut Fields| it.get("type").is_some_and(|kind| kind == "queued_command");
+    let Some(prompt) = attachment.filter(queued).and_then(|it| it.remove("prompt")) else {
+        return ("system".to_owned(), Vec::new());
+    };
+    ("user".to_owned(), agent::parts(prompt, raw, "/attachment/prompt", None))
+}
+
+/// Whether a progress line is the first to tie a helper to the call that
+/// started it. Such lines repeat what the helper said and did, which is its own
+/// thread's to say: the tie alone is kept.
+fn starts_helper(fields: &mut Fields, helpers: &mut BTreeSet<String>) -> bool {
+    let called = fields.get("parentToolUseID").is_some_and(Value::is_string);
+    let Some(data) = fields.get_mut("data").and_then(Value::as_object_mut) else {
+        return false;
+    };
+    data.retain(|name, _| matches!(name.as_str(), "type" | "agentId"));
+    let helper = data.get("agentId").and_then(Value::as_str);
+    called && helper.is_some_and(|helper| helpers.insert(helper.to_owned()))
 }

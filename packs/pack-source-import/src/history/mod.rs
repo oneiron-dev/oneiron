@@ -6,7 +6,11 @@
 //! assistant said, in order, with the source's own ids, parents and times. What a reader does not keep (tool calls
 //! and results, reasoning, system prompts, injected context, attachments) it counts, so nothing is dropped
 //! silently. Readers are pure: the host chooses the files and reads them, and nothing here touches a filesystem.
+//!
+//! The four coding agents' logs can also be read whole ([`HistoryFile::agent_messages`], [`AgentLogSource`]): every
+//! row that says, thinks, calls or returns something is a message of its own, with typed parts in the log's order.
 
+mod agent;
 mod chatgpt;
 mod claude;
 mod claude_code;
@@ -25,6 +29,7 @@ use serde::Serialize;
 
 use crate::ingest_error::{IngestError, IngestResult};
 
+pub use agent::AgentLogSource;
 pub use text::MAX_RECORD_BYTES;
 
 /// [`HistoryMessage::said_by`] for the user side of a subagent's or a spawned
@@ -110,8 +115,8 @@ pub struct HistoryFile {
     /// `agent-<id>`, a Codex `rollout-<time>-<id>`, a Copilot or Cursor
     /// session id (for a Copilot CLI `events.jsonl`, its session folder's).
     pub stem: String,
-    /// A Claude Code subagent log (under `<session>/subagents/`); `parent` is
-    /// then the session it ran in.
+    /// A Claude Code or Cursor subagent log (under `<session>/subagents/`);
+    /// `parent` is then the session it ran in.
     pub parent: Option<String>,
 }
 
