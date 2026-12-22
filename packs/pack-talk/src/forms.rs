@@ -785,6 +785,18 @@ impl<T: Serialize> Serialize for PageText<'_, T> {
     }
 }
 
+/// The line `talk.relay.say` writes above the words it carries.
+pub const CARRIED_WORDS: &str = "Words carried from the Owner (not signed by the Owner):";
+
+/// Whether a turn opens with that line, as far as `start`, its first message, shows it: a header
+/// cuts its text and a small `talk.message.split_at` splits it. Anyone can type the line, so it
+/// proves no word the Owner's; a turn without it is no carried word.
+pub(crate) fn opens_carried(start: Option<&str>) -> bool {
+    start.is_some_and(|text| {
+        !text.is_empty() && (text.starts_with(CARRIED_WORDS) || CARRIED_WORDS.starts_with(text))
+    })
+}
+
 /// A turn of a page's text, with its exchange when it is a framed turn and the read asked.
 #[derive(Serialize)]
 struct TurnText<'a> {
@@ -798,6 +810,7 @@ struct TurnText<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WordSource {
     pub turn: Id,
+    /// Carried in from his phone by the relay that signed the turn; else he signed it himself.
     pub relayed: bool,
 }
 
@@ -950,16 +963,24 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
             }
         };
         let page = &read.page;
-        let mut ids = page
-            .turns
-            .iter()
-            .map(|t| t.turn)
-            .chain(page.turn_headers.iter().map(|h| h.turn));
+        // Each turn shown, whole or as a header, with the start of its text as far as it is shown.
+        let whole = page.turns.iter().map(|t| {
+            let start = t.messages.first().and_then(|m| m.text.as_deref());
+            (t.turn, start)
+        });
+        let headers = page.turn_headers.iter().map(|h| {
+            let start = h.messages.first().and_then(|m| m.text.as_deref());
+            (h.turn, start)
+        });
+        let mut shown = whole.chain(headers);
         let mut seen = std::collections::BTreeSet::new();
         for source in &read.word_sources {
-            if source.relayed || !seen.insert(source.turn) || !ids.any(|id| id == source.turn) {
+            let told = shown.find(|(turn, _)| *turn == source.turn);
+            // No page tells a turn as carried that does not itself say so, the Owner's own least.
+            let fits = told.is_some_and(|(_, start)| !source.relayed || opens_carried(start));
+            if !fits || !seen.insert(source.turn) {
                 return Err(serde::de::Error::custom(
-                    "expected distinct direct word sources in page order",
+                    "expected distinct word sources in page order, relayed only where carried",
                 ));
             }
         }

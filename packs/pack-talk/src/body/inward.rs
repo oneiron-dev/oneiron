@@ -2,8 +2,8 @@
 //! the body is an address, an answer link, or a command.
 use super::{Call, carrier, done, kept, refuse, relay, relay::denied};
 use crate::forms::{
-    Addressed, End, PartArgs, PostArgs, Posted, RelayEvidence, RelayKind, RelayPressArgs,
-    RelaySayArgs, RelayTurn, RelayTurnRead, TurnMark, TurnPlacing, TurnSeen,
+    Addressed, CARRIED_WORDS, End, PartArgs, PostArgs, Posted, RelayEvidence, RelayKind,
+    RelayPressArgs, RelaySayArgs, RelayTurn, RelayTurnRead, TurnMark, TurnPlacing, TurnSeen,
 };
 use crate::kept_forms::turn_row_key;
 use crate::{kinds, words};
@@ -36,10 +36,7 @@ pub(super) fn say(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal> {
             started_session: None,
         },
         parts: vec![PartArgs {
-            text: format!(
-                "Words carried from the Owner (not signed by the Owner):\n{}",
-                args.text
-            ),
+            text: format!("{CARRIED_WORDS}\n{}", args.text),
             quote: None,
         }],
         end: End::Complete,
