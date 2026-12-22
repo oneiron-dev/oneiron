@@ -363,10 +363,15 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
 }
 
 /// A found note as the answer gives it, once it made the cut: with the version its text stands at, as a list gives
-/// it, and with its excerpt, for which its text is read.
+/// it, and with its excerpt, for which its text is read: the version and the text by ONE read of its head.
 fn as_given(act: &Act, words: &str, found: NoteFound) -> NoteFound {
-    let note = act.with_edited_and_version(found.note);
-    let text = act.text_of(note.note).unwrap_or_default();
+    let mut note = act.with_edited(found.note);
+    let head = DocumentId::head(EntityId(note.note));
+    let read = act.memory().read_at(act.view, head, None);
+    note.pin = read.as_ref().and_then(|read| read.version.pin());
+    let (version, text) = read.map(|read| (read.version, read.text)).unzip();
+    note.version = version;
+    let text = text.unwrap_or_default();
     let excerpt = excerpt_of(&note, &text, words);
     NoteFound {
         note,
