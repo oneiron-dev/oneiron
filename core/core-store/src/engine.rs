@@ -41,7 +41,17 @@ pub(crate) trait Engine: Send + Sync {
     /// Keeps `image` (the whole state, as the door encodes it) as the store's one image, and
     /// starts a fresh log after it whose first record will be `first_record`. Interrupted at any
     /// step, the store opens to the image and log before it or to the ones after it, never a mix.
-    fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal>;
+    /// Gives the bytes of the image as kept ([`ImageWritten::kept_bytes`]).
+    fn compact(&self, first_record: u64, image: &[u8]) -> Result<u64, Refusal>;
+    /// Whether each record and each image written from here on is compressed before it is sealed (the Setting
+    /// `store.compression`, which the Gate reads). An engine starts without; one that keeps no compressed form (in
+    /// memory, LMDB) goes on without, and says so in [`Engine::keeps_compressed`].
+    fn keep_compressed(&self, on: bool) {
+        let _ = on;
+    }
+    fn keeps_compressed(&self) -> bool {
+        false
+    }
     /// True when this engine writes its image apart from the cut of its log (q178): [`Engine::begin_image`] on the
     /// writer's thread, [`Engine::write_image`] and [`Engine::cut_log`] on a thread beside it. Otherwise only whole.
     fn splits_image(&self) -> bool {
@@ -99,6 +109,8 @@ pub(crate) trait Engine: Send + Sync {
 pub(crate) struct ImageWritten {
     /// Length of the plain image, before the envelope and frame.
     pub plain_bytes: u64,
+    /// Length of what was sealed for it: the compressed image, or the plain one where it was not compressed.
+    pub kept_bytes: u64,
     pub generation: u64,
     /// The BLAKE3 hash of its sealed bytes, as the fresh head names it.
     pub hash: [u8; 32],
@@ -122,6 +134,8 @@ pub(crate) struct EngineFacts {
 /// the plain bytes of every record after it, in order, numbered from `first_record`.
 pub(crate) struct Opened {
     pub image: Option<Vec<u8>>,
+    /// The bytes of that image as kept ([`ImageWritten::kept_bytes`]; 0: no image).
+    pub image_bytes: u64,
     pub first_record: u64,
     pub records: Vec<Vec<u8>>,
 }
@@ -377,7 +391,7 @@ impl Engine for MemoryEngine {
         self.log_bytes.fetch_add(plain.len() as u64, Ordering::SeqCst);
         Ok(())
     }
-    fn compact(&self, _first_record: u64, _image: &[u8]) -> Result<(), Refusal> {
+    fn compact(&self, _first_record: u64, image: &[u8]) -> Result<u64, Refusal> {
         self.seam.alive()?;
         for step in [
             CompactionStep::ImageSealed,
@@ -390,7 +404,8 @@ impl Engine for MemoryEngine {
         }
         self.log_bytes.store(0, Ordering::SeqCst);
         self.seam.reached(CompactionStep::LogInPlace)?;
-        self.seam.reached(CompactionStep::OldImageRemoved)
+        self.seam.reached(CompactionStep::OldImageRemoved)?;
+        Ok(image.len() as u64)
     }
     fn log_bytes(&self) -> u64 {
         self.log_bytes.load(Ordering::SeqCst)

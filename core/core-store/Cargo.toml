@@ -20,6 +20,9 @@ core-rows = { workspace = true }
 core-secret = { workspace = true }
 serde = { workspace = true }
 postcard = { workspace = true }
+# Records and images are compressed before they are sealed (`store.compression`): the crate and the features
+# that `host-node` already links.
+zstd = { version = "0.13", default-features = false }
 # LMDB, only with the feature `lmdb` (a C library built by `lmdb-master-sys`).
 heed = { version = "0.20.5", optional = true, default-features = false }
 

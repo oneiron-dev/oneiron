@@ -99,6 +99,9 @@ pub mod keys {
     /// The size of the Store's log above which `tick` compacts it, in bytes (`tick` used 64 MiB,
     /// `tick/upkeep.rs` `COMPACT_ABOVE_BYTES`).
     pub const COMPACTION_THRESHOLD_BYTES: Name = Name::new("store.compaction_threshold_bytes");
+    /// Whether this machine's Store compresses each record and each image before it seals them
+    /// (`WriteHandle::keep_compressed`). Off, it writes them as it did before there was compression.
+    pub const COMPRESSION: Name = Name::new("store.compression");
     /// How long a worker holds a try before another may take it over, in milliseconds of the
     /// recording clock (`tick` and `effect` used 60 s: `tick/due.rs` `LEASE_MS`, `effect/step.rs`
     /// `SEND_LEASE_MS`).
@@ -209,6 +212,8 @@ fn feed_retention_key() -> KeyDecl {
 
 /// The default threshold of compaction: 64 MiB, what `tick` used.
 pub const COMPACTION_THRESHOLD_DEFAULT_BYTES: i64 = 64 * 1024 * 1024;
+/// The Store compresses unless this machine's row says otherwise.
+pub const COMPRESSION_DEFAULT: bool = true;
 /// The default lease of a try: 60 s, what `tick` and `effect` used.
 pub const TRY_LEASE_DEFAULT_MS: i64 = 60_000;
 
@@ -229,6 +234,29 @@ pub const INVITATION_LASTS_DEFAULT_MS: i64 = 14 * 24 * 3_600_000;
 fn compaction_threshold_key() -> KeyDecl {
     let default = Value::Int(COMPACTION_THRESHOLD_DEFAULT_BYTES);
     KeyDecl::new(keys::COMPACTION_THRESHOLD_BYTES, default.clone(), default, CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Machine])
+}
+
+/// Whether the Store of one machine compresses what it keeps: a choice about that machine's own files, so its only
+/// place is the machine. It refuses no work and loses no row: a store reads both forms, whatever the value.
+fn compression_key() -> KeyDecl {
+    let (on, rule) = (Value::Bool(COMPRESSION_DEFAULT), CompareRule::NotComparable);
+    KeyDecl::new(keys::COMPRESSION, on.clone(), on, rule).at(&[PlaceKind::Machine])
+}
+
+/// [`keys::COMPRESSION`] in force at `machine`: that machine's row, else the default.
+pub(crate) fn compression_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+    machine: core_base::fingerprint::Id,
+) -> bool {
+    let at = core_setting::ReadAt {
+        machine: Some(machine),
+        ..core_setting::ReadAt::vault()
+    };
+    match core_setting::value_in_force(view, keys, &keys::COMPRESSION, &at) {
+        Ok(in_force) => in_force.value != Value::Bool(false),
+        Err(_) => COMPRESSION_DEFAULT,
+    }
 }
 
 /// A try's lease. It refuses no work: a lease that runs out lets another worker take the try over.
@@ -374,8 +402,10 @@ fn secret_part() -> NotionPart {
 fn store_part() -> NotionPart {
     let mut p = empty("store");
     p.part.kinds = core_rows::store::kinds();
-    // The Store's own keys (its three constraints, each a risky Setting), then the two of its upkeep that the tick reads.
-    p.part.keys = core_store::setting_keys().into_iter().chain([feed_retention_key(), compaction_threshold_key()]).collect();
+    // The Store's own keys (its three constraints, each a risky Setting), then the two of its upkeep that the tick
+    // reads, then the form its files are written in.
+    let upkeep = [feed_retention_key(), compaction_threshold_key(), compression_key()];
+    p.part.keys = core_store::setting_keys().into_iter().chain(upkeep).collect();
     p.part.words.error_words = core_rows::store::words();
     p.part.words.purposes = purpose_names(&store_purposes());
     p

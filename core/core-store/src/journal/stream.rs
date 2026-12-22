@@ -3,7 +3,7 @@
 
 use super::{
     Engine, FRAME_HEAD, JOURNAL_FILE, JOURNAL_TMP, JournalEngine, LENGTH_HEAD, LogHead, Refusal,
-    hold, image_piece, length_check, words,
+    compression, hold, image_piece, length_check, words,
 };
 use crate::state::State;
 use core_base::fingerprint::FileHasher;
@@ -71,13 +71,28 @@ impl Write for Sealed<'_> {
 }
 
 impl JournalEngine {
+    /// Gives the length of the plain image, the length of what was sealed for it (the two
+    /// are one where it is not compressed) and the hash of the sealed bytes.
     pub(super) fn stream_frame(
         &self,
         image: &State,
         generation: u64,
         tmp: &str,
-    ) -> io::Result<(u64, [u8; 32])> {
-        let len = image.stream_image(None)?;
+    ) -> io::Result<(u64, u64, [u8; 32])> {
+        let plain_len = image.stream_image(None)?;
+        let compress = |out: &mut dyn Write| {
+            compression::compress_into(out, plain_len, |plain| {
+                image.stream_image(Some(plain)).map(|_| ())
+            })
+        };
+        // The seal authenticates the number of its parts, so it needs the length first. An
+        // image is compressed once to count and once to write: held whole, it would cost
+        // the memory that streaming it saves.
+        let smaller = match self.keeps_compressed() {
+            true => Some(compress(&mut io::sink())?).filter(|len| *len < plain_len),
+            false => None,
+        };
+        let len = smaller.unwrap_or(plain_len);
         let mut header = [0; FRAME_HEAD];
         let mut hash = [0; 32];
         self.files
@@ -87,10 +102,15 @@ impl JournalEngine {
                     hash: FileHasher::new(),
                     len: 0,
                 };
-                self.key
-                    .seal_stream(image_piece(generation), len, &mut sealed, |plain| {
-                        image.stream_image(Some(plain)).map(|_| ())
-                    })?;
+                self.key.seal_stream(
+                    image_piece(generation),
+                    len,
+                    &mut sealed,
+                    |out| match smaller {
+                        Some(_) => compress(out).map(|_| ()),
+                        None => image.stream_image(Some(out)).map(|_| ()),
+                    },
+                )?;
                 hash = sealed.hash.finish();
                 let length = sealed.len.to_le_bytes();
                 prefix[..4].copy_from_slice(&length);
@@ -98,7 +118,7 @@ impl JournalEngine {
                 prefix[LENGTH_HEAD..].copy_from_slice(&hash);
                 Ok(())
             })?;
-        Ok((len as u64, hash))
+        Ok((plain_len as u64, len as u64, hash))
     }
 
     pub(super) fn replace_log(&self, head: LogHead, mut frame: Vec<u8>) -> Result<(), Refusal> {

@@ -43,6 +43,8 @@
 //! - [`changed_under`]`(done, prefix)`: whether the commit changed a row of a table under `prefix`.
 //! - [`relax_store`]`(gate)`: the Store's two constraints of a write, from the Settings in force (`open` calls it;
 //!   the door calls it itself after a commit that changed a row of Setting's).
+//! - [`compress_store`]`(gate, machine)`: whether the Store compresses what it writes, from the Setting in force at
+//!   this machine (`open` calls it before its first record; the door after the same commits as `relax_store`).
 //! - [`set_kinds`], [`prune_feed`], [`compact_when_larger`], [`stage_blob`]: the Store's other
 //!   writes, through the one handle.
 //! - [`Writer::new`], [`Writer::last_proof`] (`pub`): the proof of the last commit (Secret's
@@ -752,6 +754,7 @@ fn land_with_outcomes(
             let done = CommitDone { committed, receipt };
             if changed_under(&done, &SETTING) {
                 relax_store(gate);
+                compress_store(gate, gate.machine);
             }
             Ok((done, outcomes))
         }
@@ -812,6 +815,15 @@ pub(crate) fn relax_store(gate: &mut Gate) {
         token_used_twice: off(&core_store::KEY_REFUSE_A_TOKEN_USED_TWICE),
     };
     gate.writer.handle.relax(relaxed);
+}
+
+/// Hands the Store the Gate's word on the Setting `store.compression`, as it is in force at `machine` (this one):
+/// before the first record an `open` writes, and after every commit that changed a row of Setting's. The value
+/// refuses nothing: one that cannot be read reads as the default, on.
+pub(crate) fn compress_store(gate: &mut Gate, machine: Id) {
+    let view = gate.store.snapshot();
+    let on = crate::tables::compression_in_force(&view, &gate.tables.keys, machine);
+    gate.writer.handle.keep_compressed(on);
 }
 
 /// A Grant the folded state knows and holds as ended refuses the write (`gate.power_ended`). A

@@ -12,6 +12,10 @@
 //! - `oneiron.image.<generation>`: after a compaction, one frame of the whole state sealed under
 //!   the generation's own number. Generation 0 has no image.
 //!
+//! A record and an image may be compressed before they are sealed (the Setting `store.compression`):
+//! the first byte under the seal says whether one is ([`compression`]), so one journal may hold both.
+//! The head of a journal never is.
+//!
 //! At open the image the head names is read, then the journal after it. A torn or damaged LAST
 //! record is dropped and the file is cut back to the record before it; a damaged record with
 //! records after it refuses the open, so nothing that was committed before it is ever dropped
@@ -26,9 +30,12 @@ use crate::{BlobHash, words};
 use core_base::register::Refusal;
 use core_rows::time::{Step, StepHandle};
 use core_secret::FileKey;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+mod compression;
+#[cfg(test)]
+mod compression_tests;
 mod stream;
 #[cfg(test)]
 mod stream_tests;
@@ -44,6 +51,8 @@ const IMAGE_PREFIX: &str = "oneiron.image.";
 /// takes no commit number), so a folder of version 4 is refused, never read anew. Version 6: a
 /// record may be a group of commits (plain reads that waited, then the record that had to be
 /// durable), one frame and one sync; a folder of version 5 is refused with `store.format_mismatch`.
+/// Compression did not raise it: every folder of version 6 opens as it did. A build from before
+/// compression opens the folder too, and refuses the first compressed record or image as `store.damaged`.
 pub(crate) const ENGINE_FORMAT: &str = "core-store journal 6";
 /// The length (u32 LE), the first 4 bytes of the BLAKE3 hash of those 4 bytes, and the BLAKE3
 /// hash of the sealed bytes. The length has its own check, so a damaged length is never read as
@@ -119,6 +128,8 @@ pub(crate) struct JournalEngine {
     writing: Mutex<()>,
     head: Mutex<LogHead>,
     log_bytes: AtomicU64,
+    /// What is written from here on is compressed before it is sealed ([`Engine::keep_compressed`]).
+    compress: AtomicBool,
     /// While an image is written beside the writer (q178): the frames appended since its moment, which the fresh
     /// journal carries after its head.
     tail: Mutex<Option<Tail>>,
@@ -156,7 +167,7 @@ impl JournalEngine {
         }
         check_format_stamp(files.as_ref(), ENGINE_FORMAT, format_stamp, has_journal)?;
 
-        let (head, head_end, records, length, image) =
+        let (head, head_end, records, length, image, image_bytes) =
             if reads_only { read_beside_the_writer(files.as_ref(), &key)? } else { read_moment(files.as_ref(), &key, true)? };
         if !reads_only {
             remove_leftovers(files.as_ref(), head.generation)?;
@@ -169,6 +180,7 @@ impl JournalEngine {
             writing: Mutex::new(()),
             head: Mutex::new(head),
             log_bytes: AtomicU64::new(length.saturating_sub(head_end as u64)),
+            compress: AtomicBool::new(false),
             tail: Mutex::new(None),
             blobs,
             seam: Seam::new(Some(files_for_steps)),
@@ -177,7 +189,7 @@ impl JournalEngine {
         if reads_only {
             engine.seam.read_only();
         }
-        Ok((engine, Opened { image, first_record: head.first_record, records }))
+        Ok((engine, Opened { image, image_bytes, first_record: head.first_record, records }))
     }
 
     /// [`Engine::append`]; with the step profile's handle of the call the record is for, the ONE sync of the journal is
@@ -189,7 +201,8 @@ impl JournalEngine {
         steps: Option<&StepHandle>,
     ) -> Result<(), Refusal> {
         self.seam.alive()?;
-        let frame = frame_of(&self.key.seal(number, plain));
+        let kept = compression::to_seal(plain, self.keeps_compressed());
+        let frame = frame_of(&self.key.seal(number, &kept));
         self.seam.reached(CommitStep::Sealed)?;
         let _writing = hold(&self.writing);
         self.seam.alive()?;
@@ -255,20 +268,35 @@ pub(crate) fn plain_records(files: &dyn StoreFiles, key: &FileKey) -> Result<Vec
 }
 
 /// What an open reads: the head, where it ends, the plain records, the length the journal keeps,
-/// and the plain image the head names.
-type Moment = (LogHead, usize, Vec<Vec<u8>>, u64, Option<Vec<u8>>);
+/// the plain image the head names, and the bytes of that image as kept (0: no image).
+type Moment = (LogHead, usize, Vec<Vec<u8>>, u64, Option<Vec<u8>>, u64);
 
 /// The journal and the image it names. `repair` (the writer): a torn tail is cut away and a lost
 /// first head is written again.
 fn read_moment(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<Moment, Refusal> {
     let (head, head_end, records, length) = read_journal(files, key, repair)?;
-    let image = image_named(files, key, &head)?;
-    Ok((head, head_end, records, length, image))
+    let (image, image_bytes) = image_named(files, key, &head)?;
+    Ok((head, head_end, records, length, image, image_bytes))
 }
 
-/// The plain image the head names, if it names one.
-fn image_named(files: &dyn StoreFiles, key: &FileKey, head: &LogHead) -> Result<Option<Vec<u8>>, Refusal> {
-    head.image.as_ref().map(|hash| read_image(files, key, head.generation, hash)).transpose()
+/// The plain image the head names, if it names one, and its bytes as kept.
+fn image_named(
+    files: &dyn StoreFiles,
+    key: &FileKey,
+    head: &LogHead,
+) -> Result<(Option<Vec<u8>>, u64), Refusal> {
+    let Some(hash) = &head.image else {
+        return Ok((None, 0));
+    };
+    let generation = head.generation;
+    let kept = read_image(files, key, generation, hash)?;
+    let kept_bytes = kept.len() as u64;
+    let plain = compression::stored_form(kept).ok_or_else(|| {
+        damaged(format!(
+            "the image {generation} does not decompress to what it names"
+        ))
+    })?;
+    Ok((Some(plain), kept_bytes))
 }
 
 /// How often a reader beside the writer reads the journal and its image again when a compaction
@@ -284,7 +312,9 @@ fn read_beside_the_writer(files: &dyn StoreFiles, key: &FileKey) -> Result<Momen
     loop {
         let (head, head_end, records, length) = read_journal(files, key, false)?;
         match image_named(files, key, &head) {
-            Ok(image) => return Ok((head, head_end, records, length, image)),
+            Ok((image, image_bytes)) => {
+                return Ok((head, head_end, records, length, image, image_bytes));
+            }
             Err(refusal) => {
                 let switched = read_journal(files, key, false).is_ok_and(|(now, ..)| now.generation != head.generation);
                 if !switched || reads >= READS_BESIDE_A_COMPACTION {
@@ -323,9 +353,14 @@ fn read_journal(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<(
         let number = head.first_record + records.len() as u64;
         match frame_at(&bytes, at) {
             Frame::Whole { sealed, end } => {
-                let plain = key
+                let opened = key
                     .open(number, sealed)
                     .ok_or_else(|| damaged(format!("record {number} of the journal does not open under its own number")))?;
+                let plain = compression::stored_form(opened).ok_or_else(|| {
+                    damaged(format!(
+                        "record {number} of the journal does not decompress to what it names"
+                    ))
+                })?;
                 records.push(plain);
                 at = end;
             }
@@ -346,7 +381,7 @@ fn read_journal(files: &dyn StoreFiles, key: &FileKey, repair: bool) -> Result<(
 }
 
 /// Reads the image the head names: one whole frame whose sealed bytes have the hash the head
-/// holds, opened under the generation's own number.
+/// holds, opened under the generation's own number. Gives the image as kept.
 fn read_image(files: &dyn StoreFiles, key: &FileKey, generation: u64, hash: &[u8; 32]) -> Result<Vec<u8>, Refusal> {
     let Some(bytes) = files.read(&image_file(generation)).map_err(|e| io("read the image", e))? else {
         return Err(damaged(format!("the image {generation} that the journal follows is missing")));
@@ -391,6 +426,14 @@ impl Engine for JournalEngine {
         true
     }
 
+    fn keep_compressed(&self, on: bool) {
+        self.compress.store(on, Ordering::SeqCst);
+    }
+
+    fn keeps_compressed(&self) -> bool {
+        self.compress.load(Ordering::SeqCst)
+    }
+
     fn splits_image(&self) -> bool {
         true
     }
@@ -410,11 +453,11 @@ impl Engine for JournalEngine {
         let name = image_file(generation);
         let tmp = format!("{name}.tmp");
         let frame = self.stream_frame(image, generation, &tmp);
-        let (plain_bytes, hash) = self.wrote("write the image", frame)?;
+        let (plain_bytes, kept_bytes, hash) = self.wrote("write the image", frame)?;
         self.seam.alive()?;
         self.wrote("put the image in place", self.files.rename(&tmp, &name))?;
         self.wrote("flush the store's folder", self.files.flush_folder(""))?;
-        Ok(ImageWritten { plain_bytes, generation, hash, old_generation })
+        Ok(ImageWritten { plain_bytes, kept_bytes, generation, hash, old_generation })
     }
 
     fn cut_log(&self, written: ImageWritten, first_record: u64) -> Result<(), Refusal> {
@@ -432,12 +475,13 @@ impl Engine for JournalEngine {
         *hold(&self.tail) = None;
     }
 
-    fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal> {
+    fn compact(&self, first_record: u64, image: &[u8]) -> Result<u64, Refusal> {
         self.seam.alive()?;
         let _writing = hold(&self.writing);
         let old = *hold(&self.head);
         let generation = old.generation + 1;
-        let sealed = self.key.seal(image_piece(generation), image);
+        let kept = compression::to_seal(image, self.keeps_compressed());
+        let sealed = self.key.seal(image_piece(generation), &kept);
         let image_frame = frame_of(&sealed);
         let head = LogHead { generation, first_record, image: Some(core_base::fingerprint::file_hash(&sealed)) };
         let head_frame = frame_of(&self.key.seal(0, &head.plain()));
@@ -469,7 +513,8 @@ impl Engine for JournalEngine {
             self.wrote("remove the old image", self.files.remove(&image_file(old.generation)))?;
             self.wrote("flush the store's folder", self.files.flush_folder(""))?;
         }
-        self.seam.reached(CompactionStep::OldImageRemoved)
+        self.seam.reached(CompactionStep::OldImageRemoved)?;
+        Ok(kept.len() as u64)
     }
 
     fn log_bytes(&self) -> u64 {

@@ -1,0 +1,106 @@
+//! What the file key seals for a record or an image: its stored form as it is, or
+//! compressed first (the Setting `store.compression`, which the Gate reads and hands in).
+//! Sealed bytes look random, so they can only be made smaller before the seal.
+//!
+//! The first byte under the seal says which of the two it is. Every record and every
+//! image says it for itself: one journal may hold both, and a store written before there
+//! was compression opens as it always did.
+//! - [`FORM_V1`]: the stored form, byte for byte what it was before compression.
+//! - [`COMPRESSED`]: one zstd frame of the stored form, whose header names the length it
+//!   decompresses to.
+//!
+//! The frame on the disk around the seal is the same for both, so a cut or damaged one is
+//! told by the same checks (`super::frame_at`, then the key). Bytes the key opens and that
+//! do not decompress to exactly the length they name were written so by a holder of the
+//! key, not by a crash: they refuse the open, and are never cut away as a torn tail.
+
+use core_rows::form::FORM_V1;
+use std::borrow::Cow;
+use std::io::{self, BufWriter, Write};
+use zstd::stream::write::Encoder;
+
+/// The first byte of compressed bytes. The versions of the stored form count up from 1;
+/// this counts down from the top, so the two never meet.
+pub(super) const COMPRESSED: u8 = 0xff;
+const _: () = assert!(COMPRESSED != FORM_V1);
+
+/// zstd's level (`NOTES.md` has the numbers it was chosen by).
+const LEVEL: i32 = 3;
+
+/// The encoder is handed whole blocks of zstd's own size, never the few bytes at a time
+/// that the image's writer gives.
+const BLOCK: usize = 128 * 1024;
+
+/// What is sealed for the stored form `plain`: its compressed form when `compress` says so
+/// and that is the smaller of the two, else `plain` itself.
+pub(super) fn to_seal(plain: &[u8], compress: bool) -> Cow<'_, [u8]> {
+    match compress.then(|| compressed(plain)).flatten() {
+        Some(smaller) => Cow::Owned(smaller),
+        None => Cow::Borrowed(plain),
+    }
+}
+
+/// The compressed form of `plain`, or `None` when it is not smaller: it is given one byte
+/// less room than `plain` takes.
+fn compressed(plain: &[u8]) -> Option<Vec<u8>> {
+    let mut out = vec![0; plain.len().saturating_sub(1)];
+    let (first, room) = out.split_first_mut()?;
+    *first = COMPRESSED;
+    let len = zstd::bulk::compress_to_buffer(plain, room, LEVEL).ok()?;
+    out.truncate(1 + len);
+    Some(out)
+}
+
+/// The stored form in what the key opened. `None` when it says it is compressed and does
+/// not decompress to exactly the length it names. Any other first byte is left to the
+/// reader of the stored form, which refuses a version it does not know.
+pub(super) fn stored_form(opened: Vec<u8>) -> Option<Vec<u8>> {
+    let Some((&COMPRESSED, frame)) = opened.split_first() else {
+        return Some(opened);
+    };
+    let len = zstd::zstd_safe::get_frame_content_size(frame).ok()??;
+    let len = usize::try_from(len).ok()?;
+    let mut plain = Vec::new();
+    // A length no memory can hold is refused here and never aborts the process.
+    plain.try_reserve_exact(len).ok()?;
+    let mut decoder = zstd::bulk::Decompressor::new().ok()?;
+    let read = decoder.decompress_to_buffer(frame, &mut plain).ok()?;
+    (read == len).then_some(plain)
+}
+
+/// Writes the compressed form of the `plain_len` bytes that `produce` writes, and gives its
+/// length. It holds a few blocks at a time, never the whole. The same bytes always compress
+/// to the same bytes, so a call that only counts tells the length that the next one writes.
+/// A `produce` that writes another number of bytes than `plain_len` is an error.
+pub(super) fn compress_into(
+    out: &mut dyn Write,
+    plain_len: usize,
+    produce: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+) -> io::Result<usize> {
+    let mut out = Counted { out, len: 0 };
+    out.write_all(&[COMPRESSED])?;
+    let mut encoder = Encoder::new(&mut out, LEVEL)?;
+    encoder.set_pledged_src_size(Some(plain_len as u64))?;
+    let mut blocks = BufWriter::with_capacity(BLOCK, encoder);
+    produce(&mut blocks)?;
+    let encoder = blocks.into_inner().map_err(|e| e.into_error())?;
+    encoder.finish()?;
+    Ok(out.len)
+}
+
+struct Counted<'a> {
+    out: &'a mut dyn Write,
+    len: usize,
+}
+
+impl Write for Counted<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(bytes)?;
+        self.len += n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}

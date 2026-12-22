@@ -541,6 +541,7 @@ impl Gate {
         tables.line_raise_allowed = extra.line_raise_allowed;
         let verbs = build_verb_table(&tables, &crate::core_body::all(), &bodies, &view)?;
         let copy = copy_state_here(&view);
+        let machine = machine_here(&view, &copy);
         let mut gate = Gate::from_parts(
             store,
             handle,
@@ -558,6 +559,8 @@ impl Gate {
         // A number of this process (Run's journal tells this boot's tries from an earlier one's).
         gate.boot = Id::of(PURPOSE_BOOT, &[&extra.fresh.draw(b"boot")]);
         gate.fresh = extra.fresh.clone();
+        // The form the Store writes in is this machine's choice from the first record of this open on.
+        commit::compress_store(&mut gate, machine);
 
         // 4. The first commit, the same in all three starts.
         if empty {
@@ -740,14 +743,18 @@ pub(crate) fn fold_at_open(view: &dyn View, cx: &FoldContext<'_>) -> Result<Fold
     }
 }
 
+/// This machine's one name: the name of its profile or of its signing key (card T26); a copy that holds
+/// neither yet (it joins later) is named by its storage id.
+fn machine_here(view: &dyn View, copy: &core_rows::replica::CopyState) -> Id {
+    let of_key = || read_machine_key(view).map(|key| core_machine::MachineId::of_key(&key).0);
+    read_local(view).and_then(|l| l.machine).or_else(of_key).unwrap_or(copy.storage)
+}
+
 /// The folded state and this copy's facts, read back from the store as it is.
 fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let copy = copy_state_here(&view);
-    // This machine's one name: the name of its profile or of its signing key (card T26); a copy that holds
-    // neither yet (it joins later) is named by its storage id.
-    let of_key = || read_machine_key(&view).map(|key| core_machine::MachineId::of_key(&key).0);
-    let machine = read_local(&view).and_then(|l| l.machine).or_else(of_key).unwrap_or(copy.storage);
+    let machine = machine_here(&view, &copy);
     let folded = fold_at_open(&view, &FoldContext { tables: &gate.tables, times, machine, copy: &copy })?;
     gate.signing_key = signing_key_here(&gate.keystore, &folded, machine);
     gate.folded = folded;

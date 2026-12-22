@@ -71,9 +71,10 @@ pub enum OpenedAs {
 /// that is the Gate.
 pub struct WriteHandle {
     inner: Arc<Inner>,
-    /// The plain bytes of the last image this handle wrote or its store opened from (0: none yet). The tick's
-    /// compaction waits until the log after the image holds at least as many bytes as the image itself, so the
-    /// bytes a compaction writes for each byte of log stay flat however large the vault grows.
+    /// The bytes of the last image this handle wrote or its store opened from, as kept: compressed where it was
+    /// compressed (0: none yet). The tick's compaction waits until the log after the image holds at least as many
+    /// bytes as the image itself, so the bytes a compaction writes for each byte of log stay flat however large
+    /// the vault grows. The log's bytes are counted as kept too.
     image_bytes: u64,
     /// The keystore's witness key, once the Gate handed it in at open (store-15, fourth pass):
     /// every proof of a commit then carries a tag only this handle can make.
@@ -107,8 +108,8 @@ impl Drop for WriteHandle {
 static TRACE_IMAGES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Says each image write on the standard error, `store.image: <ms since 1970> <step> ...` (the host's trace, q178):
-/// `began <commit> <us the writer took to take the moment>` at its moment, `whole <generation> <bytes> <ms>` once it is on the disk, `cut <generation> <bytes
-/// of the log carried> <ms the log was held>` when the fresh log took its place.
+/// `began <commit> <us the writer took to take the moment>` at its moment, `whole <generation> <bytes as kept> <ms> <bytes before compression>` once it is
+/// on the disk, `cut <generation> <bytes of the log carried> <ms the log was held>` when the fresh log took its place.
 pub fn trace_images(on: bool) {
     TRACE_IMAGES.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -711,7 +712,7 @@ impl Store {
         }
         let next_record = opened.first_record + opened.records.len() as u64;
         let (store, mut w) = Store::over(engine, state, next_record);
-        w.image_bytes = opened.image.as_ref().map_or(0, |image| image.len() as u64);
+        w.image_bytes = opened.image_bytes;
         if writes {
             w.open_folders()?;
         }
@@ -979,6 +980,20 @@ impl WriteHandle {
         self.relaxed = Relaxed { second_reader: self.relaxed.second_reader, ..relaxed };
     }
 
+    /// Takes the Gate's word on the Setting `store.compression`: each record and each image written from here on is
+    /// compressed before it is sealed (`true`), or sealed in its stored form as it is (`false`). The Store reads no
+    /// Setting, so a handle starts with `false` until its caller hands the value in. What is on the disk stays as
+    /// it was written and reads the same either way; the next compaction writes the whole state anew. The engine
+    /// in memory and LMDB keep no compressed form ([`WriteHandle::keeps_compressed`] stays `false`).
+    pub fn keep_compressed(&mut self, on: bool) {
+        self.inner.engine.keep_compressed(on);
+    }
+
+    /// Whether what this handle writes now is compressed ([`WriteHandle::keep_compressed`]).
+    pub fn keeps_compressed(&self) -> bool {
+        self.inner.engine.keeps_compressed()
+    }
+
     /// The constraints this handle holds relaxed (for the Gate's taint line: [`Relaxed::keys`]).
     pub fn relaxed(&self) -> Relaxed {
         self.relaxed
@@ -1074,12 +1089,12 @@ impl WriteHandle {
         self.inner.write_waiting(&mut tail)?;
         let current = hold(&self.inner.state).clone();
         let log_bytes_before = self.inner.engine.log_bytes();
-        let image = timed_part(3, || {
+        let image_bytes = timed_part(3, || {
             let image = current.image();
-            self.inner.engine.compact(tail.next_record, &image).map(|()| image)
+            self.inner.engine.compact(tail.next_record, &image)
         })?;
-        self.image_bytes = image.len() as u64;
-        Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: image.len() as u64 })
+        self.image_bytes = image_bytes;
+        Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes })
     }
 
     /// Removes what the Store itself can of the old carriers ([`Store::old_carriers`]): it
@@ -1118,7 +1133,8 @@ impl WriteHandle {
         self.compact().map(Some)
     }
 
-    /// The plain bytes of the last image this handle wrote or its store opened from; 0 before the first.
+    /// The bytes of the last image this handle wrote or its store opened from, as kept ([`Compacted::image_bytes`]);
+    /// 0 before the first.
     pub fn image_bytes(&self) -> u64 {
         self.image_bytes
     }
@@ -1169,10 +1185,12 @@ impl WriteHandle {
             let done = timed_part(3, || {
                 let written = inner.engine.write_image(&current)?;
                 drop(current);
-                let image_bytes = written.plain_bytes;
+                let (image_bytes, plain_bytes) = (written.kept_bytes, written.plain_bytes);
                 let generation = written.generation;
                 let elapsed = began.elapsed().as_millis();
-                image_trace(format_args!("whole {generation} {image_bytes} {elapsed}"));
+                image_trace(format_args!(
+                    "whole {generation} {image_bytes} {elapsed} {plain_bytes}"
+                ));
                 let cut = std::time::Instant::now();
                 inner.engine.cut_log(written, first_record)?;
                 let carried = inner.engine.log_bytes();
@@ -1464,7 +1482,8 @@ pub struct Compacted {
     pub seq: u64,
     /// The bytes of the log before the compaction (the log after it is empty).
     pub log_bytes_before: u64,
-    /// The bytes of the image's plain encoding (sealing adds a few dozen).
+    /// The bytes of the image as kept: its compressed form, or its plain encoding where it was not compressed
+    /// (sealing adds a few dozen).
     pub image_bytes: u64,
 }
 

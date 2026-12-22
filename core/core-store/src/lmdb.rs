@@ -275,7 +275,9 @@ impl LmdbEngine {
             _map_lock: map_lock,
             _lock: lock,
         };
-        Ok((engine, Opened { image, first_record: head.first_record, records: plain_records }))
+        let image_bytes = image.as_ref().map_or(0, |plain| plain.len() as u64);
+        let first_record = head.first_record;
+        Ok((engine, Opened { image, image_bytes, first_record, records: plain_records }))
     }
 }
 
@@ -301,7 +303,7 @@ impl Engine for LmdbEngine {
         self.seam.reached(CommitStep::Synced)
     }
 
-    fn compact(&self, first_record: u64, image: &[u8]) -> Result<(), Refusal> {
+    fn compact(&self, first_record: u64, image: &[u8]) -> Result<u64, Refusal> {
         self.seam.alive()?;
         let old = *hold(&self.head);
         let generation = old.generation + 1;
@@ -328,7 +330,8 @@ impl Engine for LmdbEngine {
         self.log_bytes.store(0, Ordering::SeqCst);
         self.seam.reached(CompactionStep::LogInPlace)?;
         // The old image was replaced inside the same transaction: nothing is left to remove.
-        self.seam.reached(CompactionStep::OldImageRemoved)
+        self.seam.reached(CompactionStep::OldImageRemoved)?;
+        Ok(image.len() as u64)
     }
 
     fn log_bytes(&self) -> u64 {
