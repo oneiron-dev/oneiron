@@ -1788,6 +1788,7 @@ pub(crate) fn judge_flight(
     if let Some(active) = &active_cut {
         run_cut::admit_cut_after_power(read, active, f, &judged)?;
     }
+    judged.project_fork_choice(read, |view| run_cut::apply_sight(view, active_cut.as_ref()))?;
     relay::check_in_judge_flight(gate, read, f, &mut judged)?;
     if !judged.verb.is_write() {
         return Ok(judged);
@@ -3869,6 +3870,18 @@ fn grants_at_write(
     expected: Option<ExactGrants>,
 ) -> Result<(Allowed, Vec<Id>, Batch, Option<Batch>), Refusal> {
     let checked = relay::judge_again_for_commit(gate, read, f, judged, opening, used_once, batch)?;
+    // A nested call can change the selected name or the caller's sight before this
+    // batch lands. Rebuild both from the commit snapshot without asking again.
+    if judged.asks_fork_choice() {
+        let fresh = judge_flight(gate, read, f, false)?;
+        let key = &core_setting::KEY_FORK_TEMPLATE;
+        if fresh.settings.get(key) != judged.settings.get(key) {
+            return Err(Refusal::new(
+                crate::words::STALE,
+                "the fork choice changed before dispatch could commit",
+            ));
+        }
+    }
     if let Some(exact) = expected {
         let held = f.resumed.as_ref().map(|(act, _)| act.under.as_slice());
         let grants = checked.0.under.iter().filter_map(|u| u.basis.grant());

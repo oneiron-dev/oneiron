@@ -15,6 +15,7 @@ mod body;
 pub mod consult;
 mod declaration;
 pub mod facts;
+pub mod fork_choice;
 pub mod forms;
 pub mod refusal;
 pub mod revisions;
@@ -161,6 +162,8 @@ pub mod ports {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    /// Definition names, independently selected by fork kind.
+    pub const FORK_TEMPLATE: Name = Name::new("tasks.fork_template");
     /// A new task may be taken by a member without an assign. Off.
     pub const OPEN_TO_TAKE: Name = Name::new("tasks.open_to_take");
     /// The partner written at create and assign for a task a person leads: `companion`, `lead` or `none`.

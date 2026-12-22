@@ -120,6 +120,9 @@ const VALUE_ROWS_STAY: &str = "a view: in a rooted vault the signed act travels 
 const MARK_ROWS_STAY: &str = "a view: in a rooted vault the Owner's signed move of a mark travels and each machine writes this \
      row from its own fold; with no root the vault is this one machine";
 
+/// The open kind-to-name map declared by Tasks and projected for dispatch.
+pub const KEY_FORK_TEMPLATE: Name = Name::new("tasks.fork_template");
+
 /// Undo send: how long a send waits before it leaves, so that it can be taken back. One core Setting for every
 /// channel, off by default (draft.md, `PQ6`; `DEC-0006`); a verb's `Undo::ByVerbWithin` names it as its window.
 pub const KEY_UNDO_SEND_WINDOW_MS: Name = Name::new("gate.undo_send_window_ms");

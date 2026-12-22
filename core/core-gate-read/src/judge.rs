@@ -65,6 +65,7 @@ use core_rows::store::{Row, RowIndex, RowKey, View};
 use core_vault::{RootedBy, VaultPart};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod fork_choice;
 mod proposal;
 mod proposal_grant;
 mod rename;
@@ -2252,7 +2253,7 @@ pub(crate) fn judge_call(
         (Waits::Ask { plan, .. }, Some(payer)) if plan.to == core_checkin::AskTo::Ladder || plan.to == core_checkin::AskTo::Payer(payer) => Money::None,
         _ => money(read, &verb, &input, &actor, &power)?,
     };
-    Ok(Judged {
+    let mut judged = Judged {
         call: req.call,
         verb,
         owner: row.owner.clone(),
@@ -2267,7 +2268,9 @@ pub(crate) fn judge_call(
         money,
         times: read.times,
         seq: read.snapshot.seq(),
-    })
+    };
+    judged.project_fork_choice(read, |view| view)?;
+    Ok(judged)
 }
 
 /// The short judgement again, on a newer read state, just before the commit (GA-2: "The power is

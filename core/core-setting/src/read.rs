@@ -6,6 +6,8 @@
 //! walk" and 1.5 "The read"): from the rows at each place along a chain of parents handed in, and
 //! the key's own compare rule.
 
+mod member;
+
 use crate::compare::meet_many;
 use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
 use crate::key::KeyTable;
@@ -107,19 +109,29 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
 ///   counts as the strictest value (SG-2), never as "no limit".
 pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt) -> Result<InForce, Refusal> {
     let decl = keys.require(key)?;
+    let slot = |place: &SettingPlace| read_slot(view, decl, place);
+    Ok(walk(decl, at, slot, read_default(view, decl)))
+}
+
+fn walk(
+    decl: &KeyDecl,
+    at: &ReadAt,
+    slot: impl Fn(&SettingPlace) -> (SlotRead, SlotStanding),
+    default: DefaultRead,
+) -> InForce {
     let below: Vec<(Rank, SettingPlace, SlotRead, SlotStanding)> = places_along(decl, at)
         .into_iter()
         .map(|(rank, place)| {
-            let (read, standing) = read_slot(view, decl, &place);
+            let (read, standing) = slot(&place);
             (rank, place, read, standing)
         })
         .collect();
     let vault = if decl.admits(PlaceKind::Vault) {
-        read_slot(view, decl, &SettingPlace::Vault)
+        slot(&SettingPlace::Vault)
     } else {
         (SlotRead::NoRow, SlotStanding::Empty)
     };
-    Ok(resolve(decl, &below, vault, read_default(view, decl)))
+    resolve(decl, &below, vault, default)
 }
 
 /// The pure walk behind [`value_in_force`]: rows below the vault narrowest first, the vault's

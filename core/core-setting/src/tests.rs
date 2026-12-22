@@ -12,6 +12,7 @@ mod accepted_keys;
 mod body_read;
 mod deep_value;
 mod list_of_changes;
+mod member;
 mod projection_at_open;
 mod rooting_batch;
 mod row_act;

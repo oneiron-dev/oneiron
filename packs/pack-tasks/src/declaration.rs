@@ -169,6 +169,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let text = |name: Name, value: &str| KeyDecl::new(name, Value::Text(value.into()), Value::Text(value.into()), CompareRule::NotComparable);
     let menu = consult::default_menu();
     vec![
+        crate::fork_choice::key(),
         KeyDecl::new(keys::OPEN_TO_TAKE, Value::Bool(OPEN_TO_TAKE), Value::Bool(OPEN_TO_TAKE), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
         text(keys::PARTNER, PARTNER).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
         text(keys::REFUSAL, REFUSAL).at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
