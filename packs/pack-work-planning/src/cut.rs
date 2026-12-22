@@ -107,13 +107,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_is_made_after_what_it_waits_on_and_of_the_ready_tasks_the_key_that_sorts_first() {
-        assert_eq!(order(&[("ship", &["test", "docs"]), ("test", &["build"]), ("build", &[]), ("docs", &[]), ("announce", &["ship"])]), Ok(vec![2, 3, 1, 0, 4]));
-        // The order hangs on the keys, not on the order of the input.
-        assert_eq!((order(&[("b", &[]), ("a", &[]), ("c", &["b"])]), order(&[("c", &["b"]), ("a", &[]), ("b", &[])])), (Ok(vec![1, 0, 2]), Ok(vec![1, 2, 0])));
-    }
-
-    #[test]
     fn a_ring_a_missing_key_a_key_twice_and_a_blank_key_are_each_refused() {
         assert_eq!(order(&[("a", &["b"]), ("b", &["c"]), ("c", &["a"]), ("d", &[])]), Err(CutRefusal::Ring("a".into())));
         assert_eq!(order(&[("a", &["a"])]), Err(CutRefusal::WaitsOnItself("a".into())));

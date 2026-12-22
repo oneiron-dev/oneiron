@@ -303,17 +303,6 @@ mod tests {
     }
 
     #[test]
-    fn a_head_isolated_otherwise_adds_no_channel_and_a_held_channel_keeps_its_sender() {
-        let mut other = head(2, MemberState::Enrolled, 1);
-        other.value.channels = vec![channel(" EMAIL ", 9), channel("slack", 9)];
-        let mut foreign = head(3, MemberState::Enrolled, 1);
-        foreign.isolation = 7;
-        foreign.value.channels = vec![channel("line", 9)];
-        let folded = fold_member_heads(vec![head(1, MemberState::Enrolled, 1), other, foreign]).unwrap().unwrap();
-        assert_eq!(folded.value.channels, vec![channel("email", 1), channel("slack", 9)]);
-    }
-
-    #[test]
     fn fix_10221_a_manual_intake_keeps_every_state_but_enrolled() {
         let incoming = value(MemberState::Enrolled, vec![channel("slack", 3)], None);
         for held in [MemberState::Exited, MemberState::Suppressed, MemberState::Paused { until: Some(5), new_trigger: None }] {

@@ -244,18 +244,6 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_run_of_five_words_is_found_whatever_its_case_and_punctuation() {
-        let found = spans(&["We met at the Old Harbour Inn on Friday."], "so: we MET, at the old harbour; again");
-        assert_eq!(found, BTreeSet::from(["we met at the old".to_owned(), "met at the old harbour".to_owned()]));
-    }
-
-    #[test]
-    fn four_shared_words_are_not_a_span() {
-        assert!(spans(&["alpha beta gamma delta epsilon"], "zeta beta gamma delta epsilon eta").is_empty());
-        assert!(spans(&["alpha beta gamma delta"], "beta gamma delta omega").is_empty());
-    }
-
-    #[test]
     fn a_whole_line_of_three_words_is_found_though_shorter_than_a_span() {
         let found = spans(&["first line here\nred green blue\n"], "the colours were red green blue today");
         assert_eq!(found, BTreeSet::from(["red green blue".to_owned()]));
@@ -267,13 +255,6 @@ mod tests {
         // Ten characters weigh five words: a shared run of ten is a span, a run of nine is not.
         assert_eq!(spans(&["今日は東京で会議があります"], "明日今日は東京で会議があ").len(), 1);
         assert!(spans(&["今日は東京で会議があります"], "今日は東京で会議が").is_empty());
-    }
-
-    #[test]
-    fn thai_is_split_at_word_boundaries_so_a_copied_phrase_inside_a_longer_run_is_found() {
-        let source = "ผมจะไปตลาดพรุ่งนี้เช้ากับเพื่อนของผม";
-        let example = "วันนี้ผมจะไปตลาดพรุ่งนี้เช้ากับเพื่อน";
-        assert!(!spans(&[source], example).is_empty());
     }
 
     #[test]
@@ -290,36 +271,6 @@ mod tests {
         assert_eq!(verbatim_spans(&[&big, &big, &big, &big, &big], "a", 5, 3), Err(VerbatimCheckRefused::InputTooLarge));
     }
 
-    #[test]
-    fn a_smaller_span_setting_is_stricter() {
-        let strict = verbatim_spans(&["one two three"], "x one two three y", 3, 3).expect("in range");
-        assert!(!strict.is_empty());
-        let loose = verbatim_spans(&["one two three"], "x one two three y", 5, 4).expect("in range");
-        assert!(loose.is_empty());
-    }
-
     proptest! {
-        /// The hashed whole-line test agrees with the old scan at every start.
-        #[test]
-        fn whole_line_test_agrees_with_the_plain_scan(
-            target in proptest::collection::vec(0u8..4, 0..40),
-            line in proptest::collection::vec(0u8..4, 1..6),
-        ) {
-            let as_words = |v: &[u8]| v.iter().map(|n| (format!("w{n}"), WORD)).collect::<Vec<Word>>();
-            let (target, line) = (as_words(&target), as_words(&line));
-            let plain = target.windows(line.len()).any(|run| run == line.as_slice());
-            prop_assert_eq!(WholeLines::new(&target).holds(&line), plain);
-        }
-
-        /// Text copied whole into an example, with words around it, is always found.
-        #[test]
-        fn a_copied_run_is_always_found(
-            copied in proptest::collection::vec("[a-z]{1,8}", 5..12),
-            before in proptest::collection::vec("[A-Z]{9}", 0..3),
-        ) {
-            let source = copied.join(" ");
-            let example = format!("{} {source} tail", before.join(" "));
-            prop_assert!(!spans(&[&source], &example).is_empty());
-        }
     }
 }

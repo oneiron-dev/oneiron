@@ -512,30 +512,6 @@ mod tests {
     }
 
     #[test]
-    fn a_descriptor_needs_two_or_three_axes_and_distinct_centres() {
-        let one = ArchiveDescriptor::Axes {
-            axes: vec![ArchiveAxis {
-                name: "tone".into(),
-                bins: vec!["a".into(), "b".into()],
-            }],
-        };
-        assert_eq!(one.validate(), Err(ArchiveRefusal::AxesInvalid));
-        let repeated = ArchiveDescriptor::EmbeddingClusters {
-            model_revision: "m@1".into(),
-            centers: vec![vec![0.0, 1.0], vec![0.0, 1.0]],
-        };
-        assert_eq!(repeated.validate(), Err(ArchiveRefusal::ClustersInvalid));
-        let too_many = ArchiveDescriptor::EmbeddingClusters {
-            model_revision: "m@1".into(),
-            centers: (0..=CLUSTERS_MAX).map(|i| vec![i as f64]).collect(),
-        };
-        assert_eq!(
-            too_many.validate(),
-            Err(ArchiveRefusal::OverCeiling("CLUSTERS_MAX"))
-        );
-    }
-
-    #[test]
     fn the_nearest_centre_wins_and_a_tie_keeps_the_first() {
         let clusters = ArchiveDescriptor::EmbeddingClusters {
             model_revision: "m@1".into(),

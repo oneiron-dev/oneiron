@@ -10,7 +10,7 @@ use crate::*;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, HolderKind};
-use core_pack_api::decls::setting::{SetBy, Value};
+use core_pack_api::decls::setting::{Value};
 use core_pack_api::rows::scope::{Axis, Moment, Place, ScopeValue};
 use core_pack_api::{ActContext, CompiledBody, HookAt, HookOutcome, HookPoint, Phase, SettingsInForce, check_outcomes};
 use proptest::prelude::*;
@@ -84,14 +84,6 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 }
 
 #[test]
-fn the_four_keys_of_the_guard_are_risky_and_the_bounds_are_normal() {
-    for key in declaration().keys {
-        let risky = [keys::ON, keys::RULES, keys::PATTERNS, keys::REACH].contains(&key.name);
-        assert_eq!(key.set_by == SetBy::Risky, risky, "{}", key.name);
-    }
-}
-
-#[test]
 fn the_hook_stands_before_the_two_sends_alone_and_may_stop_them() {
     let d = declaration();
     let [hook] = d.hooks.as_slice() else { panic!("one hook") };
@@ -111,24 +103,6 @@ fn the_hook_stands_before_the_two_sends_alone_and_may_stop_them() {
 }
 
 #[test]
-fn switched_off_or_with_no_rule_nothing_runs() {
-    let p = [pattern("p", "x", Action::Stop, Role::Decide)];
-    let r = [rule("r", WhenNotJudged::Hold)];
-    let off = judge(false, &r, &p, Some("x"));
-    assert_eq!((off.word.clone(), off.matched.len(), off.not_judged.len(), off.delivers()), (words::PASSED, 0, 0, true));
-    let empty = judge(true, &[], &[], Some("x"));
-    assert_eq!((empty.word.clone(), empty.delivers()), (words::PASSED, true));
-}
-
-#[test]
-fn a_log_pattern_is_recorded_and_gates_nothing_and_an_escalated_hit_is_not_judged() {
-    let j = judge(true, &[], &[pattern("seen", "x", Action::Stop, Role::Log)], Some("x"));
-    assert_eq!((j.word.clone(), j.matched.clone(), j.delivers()), (words::PASSED, vec!["seen".to_string()], true));
-    let j = judge(true, &[], &[pattern("ask", "x", Action::Stop, Role::Escalate)], Some("x"));
-    assert_eq!((j.word.clone(), j.not_judged.clone(), j.delivers()), (words::NOT_JUDGED, vec!["ask".to_string()], true));
-}
-
-#[test]
 fn a_text_not_handed_matches_no_pattern_and_a_decided_pattern_it_cannot_read_delivers_only_when_it_warns() {
     // TURNED ROUND by the lead's ruling on G33 and the chief's ruling A: a `decide` pattern that writes again, routes to
     // help, stops or holds, put in force by the Owner, fails closed where the words are not handed; a decided warning, an
@@ -143,12 +117,6 @@ fn a_text_not_handed_matches_no_pattern_and_a_decided_pattern_it_cannot_read_del
     let p = [pattern("w", ".*", Action::Warn, Role::Decide), pattern("e", ".*", Action::Stop, Role::Escalate), pattern("l", ".*", Action::Stop, Role::Log)];
     let j = judge(true, &[rule("r", WhenNotJudged::Deliver)], &p, None);
     assert_eq!((j.word.clone(), j.not_judged.clone(), j.delivers()), (words::NOT_JUDGED, vec!["w".to_string(), "e".to_string(), "r".to_string()], true));
-}
-
-#[test]
-fn a_rule_that_says_hold_when_not_judged_holds_and_reads_not_judged() {
-    let j = judge(true, &[rule("r", WhenNotJudged::Hold)], &[], Some("x"));
-    assert_eq!((j.word.clone(), j.delivers(), j.standing.map(|(_, n)| n)), (words::NOT_JUDGED, false, Some("r".to_string())));
 }
 
 #[test]

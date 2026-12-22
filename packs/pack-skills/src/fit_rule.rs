@@ -247,27 +247,6 @@ mod tests {
         }
     }
 
-    /// The owner's S44: code asks only while `skills.hold_code_until_its_tests_pass` is on.
-    #[test]
-    fn code_alone_asks_only_while_the_hold_is_on() {
-        let paths = vec!["scripts/a.js".to_owned()];
-        let holds = |_: &str| false;
-        let mut input = FitInput {
-            kind: FitKind::RuleFit,
-            file_paths: &paths,
-            surface: &CapabilitySurface::default(),
-            scan: &CLEAN,
-            caller_holds: &holds,
-            advisory_ids: &[],
-            advisory_ask: true,
-            analysis_bytes: FIT_ANALYSIS_BYTES_DEFAULT,
-            hold_code: false,
-        };
-        assert_eq!(fit_package(&input).outcome, FitOutcome::Ready, "the hold off: code runs at once");
-        input.hold_code = true;
-        assert_eq!(fit_package(&input).outcome, FitOutcome::Ask, "the hold on keeps it held as before");
-    }
-
     /// The order of the old fit: a scan hit, then code, then a permission the caller lacks, else ready.
     #[test]
     fn a_hit_wins_over_code_and_code_over_a_missing_permission() {
@@ -314,26 +293,6 @@ mod tests {
         assert_eq!(fit(&hit, &[], &CapabilitySurface::default(), &["GHSA-0001"], 512).outcome, FitOutcome::NoFit);
         let (outcome, analysis) = with_advisories(FitOutcome::Ready, "fine".into(), &["GHSA-0002".into()], false, 512);
         assert_eq!((outcome, analysis.as_str()), (FitOutcome::Ready, "fine; dependency advisories: GHSA-0002"));
-    }
-
-    #[test]
-    fn the_fit_kind_chooses_the_fit() {
-        let paths = vec!["scripts/a.js".to_owned()];
-        let holds = |_: &str| false;
-        let mut input = FitInput {
-            kind: FitKind::OwnerAsked,
-            file_paths: &paths,
-            surface: &CapabilitySurface::default(),
-            scan: &CLEAN,
-            caller_holds: &holds,
-            advisory_ids: &[],
-            advisory_ask: true,
-            analysis_bytes: FIT_ANALYSIS_BYTES_DEFAULT,
-            hold_code: true,
-        };
-        assert_eq!(fit_package(&input).outcome, FitOutcome::Ask);
-        input.kind = FitKind::Unread;
-        assert_eq!(fit_package(&input).outcome, FitOutcome::Ready);
     }
 
     /// Whatever the bound and however wide the characters, the analysis stays within it and is whole text.

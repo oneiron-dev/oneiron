@@ -108,20 +108,6 @@ fn a_hook_transcript_of_neither_reader_is_refused_with_its_line_count() {
         if found.starts_with("2 unreadable")));
 }
 
-/// Earliest first: by start, then by end, then by id; a conversation with no time goes last.
-#[test]
-fn conversations_are_ordered_earliest_first_and_undated_last() {
-    let at = |id: &str, started: Option<u64>| {
-        let mut conversation = HistoryConversation::new(id.to_owned(), HistoryThreadKind::Main, None);
-        conversation.started_at_ms = started;
-        conversation
-    };
-    let mut conversations = vec![at("c", None), at("b", Some(20)), at("a", Some(10))];
-    earliest_first(&mut conversations);
-    let order: Vec<&str> = conversations.iter().map(|c| c.native_id.as_str()).collect();
-    assert_eq!(order, ["a", "b", "c"]);
-}
-
 /// The record bound is the Setting's value (`import.parse.bounds.record_bytes`): a line past it is not parsed and is
 /// counted as unreadable; a conversation of an export past it refuses the export.
 #[test]

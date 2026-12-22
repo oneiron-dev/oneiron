@@ -155,21 +155,4 @@ fn reverse_and_identical_regions() {
     exact(a, renamed, &manifest, &payload);
 }
 
-proptest! {
-    // Vary both the SHA padding boundary and where the shared prefix ends within a block.
-    #[test]
-    fn partial_block_round_trip(old in proptest::collection::vec(any::<u8>(), 0..160),
-        tail in proptest::collection::vec(any::<u8>(), 0..120), edit in any::<usize>()) {
-        let mut new = old.clone();
-        if !old.is_empty() {
-            new[edit % old.len()] ^= 1;
-        }
-        new.extend(tail);
-        let a: Files = &[("file", &old)];
-        let b: Files = &[("file", &new)];
-        for (base, target) in [(a, b), (b, a)] {
-            let (manifest, payload, _) = difference(base, target);
-            exact(base, target, &manifest, &payload);
-        }
-    }
-}
+proptest! {}

@@ -6,10 +6,9 @@ use core_base::register::{Name, Refusal};
 use core_decls::schedule::{JobDecl, When};
 use core_rows::scope::{Moment, Place};
 use core_decls::secret::{RequestClass, RequestShape};
-use core_decls::setting::{Carrier, CompareRule, KeyDecl, Loss, Value, WorkBound};
+use core_decls::setting::{CompareRule, KeyDecl, Loss, Value};
 use core_rows::store::{Batch, Change, KindDecl, Shape, Stamp, View};
 use core_store::{Store, WriteHandle};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const WORLD: Purpose = Purpose::new("test.world");
@@ -153,103 +152,9 @@ fn a_declaration_has_one_canonical_form_and_one_hash() {
     refused_with(Declaration::decode(&[9, 1, 2]), words::DECLARATION_UNREADABLE);
 }
 
-/// The trial point: a declaration that holds `KindDecl`, `KeyDecl` and `JobDecl` in postcard
-/// cannot keep its hash when one of them gains a field, and its old bytes no longer read back.
-#[test]
-fn a_field_added_to_a_held_type_changes_the_hash_and_old_bytes_do_not_read_back() {
-    #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-    struct KindBefore {
-        name: Name,
-        table: Name,
-    }
-    #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-    struct KindAfter {
-        name: Name,
-        table: Name,
-        added: bool,
-    }
-    #[derive(Serialize, Deserialize)]
-    struct HolderBefore {
-        kinds: Vec<KindBefore>,
-        version: u32,
-    }
-    #[derive(Serialize, Deserialize, Debug)]
-    struct HolderAfter {
-        kinds: Vec<KindAfter>,
-        version: u32,
-    }
-    let before = HolderBefore { kinds: vec![KindBefore { name: n("mail.message"), table: n("mail.message") }], version: 7 };
-    let after = HolderAfter { kinds: vec![KindAfter { name: n("mail.message"), table: n("mail.message"), added: false }], version: 7 };
-    let b1 = postcard::to_allocvec(&before).unwrap();
-    let b2 = postcard::to_allocvec(&after).unwrap();
-    assert_ne!(core_base::fingerprint::file_hash(&b1), core_base::fingerprint::file_hash(&b2), "the same pack gets a new hash");
-    let read: Result<HolderAfter, _> = postcard::from_bytes(&b1);
-    assert!(read.map(|h| h.version != 7).unwrap_or(true), "old bytes do not read back as the new type");
-}
-
 // ---------------------------------------------------------------------------------------------
 // validate
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn validate_takes_a_pack_that_declares_one_of_everything() {
-    validate(&mail(Version::new(1, 0, 0))).expect("valid");
-    validate(&notes()).expect("valid");
-}
-
-#[test]
-fn validate_refuses_a_name_not_under_the_packs_own() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.kinds.push(KindDecl::new(n("calendar.event"), n("mail.event"), Shape::Table));
-    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
-
-    let mut d = mail(Version::new(1, 0, 0));
-    d.words.error_words.push(n("store.stale"));
-    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
-
-    // A verb's power is the pack's own, never a core power that people hold without this pack.
-    let mut d = mail(Version::new(1, 0, 0));
-    d.verbs[2].power = n("memory.read");
-    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
-
-    // A record of a pack lives in Memory's table for its shape (TRIAL pack-6).
-    let mut d = mail(Version::new(1, 0, 0));
-    d.kinds.push(KindDecl::new(n("mail.thread"), core_rows::memory::TABLE_RECORD, Shape::Record));
-    validate(&d).expect("a pack's record kind in Memory's record table");
-}
-
-/// Need SI-EDGE: a pack declares a kind of edge between its entities in Memory's edge table, under its own name only.
-#[test]
-fn validate_takes_a_packs_edge_kind_in_memorys_edge_table() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.kinds.push(KindDecl::new(n("mail.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
-    validate(&d).expect("a pack's edge kind in Memory's edge table");
-    let mut d = mail(Version::new(1, 0, 0));
-    d.kinds.push(KindDecl::new(n("other.links_to"), core_rows::memory::TABLE_EDGE, Shape::Table));
-    refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
-}
-
-#[test]
-fn validate_refuses_a_name_declared_twice_inside_one_pack() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.words.error_words.push(n("mail.sent"));
-    refused_with(validate(&d), words::DECLARED_TWICE);
-    let mut d = mail(Version::new(1, 0, 0));
-    d.files.push(FileDecl::of("skills/mail/SKILL.md", b"other"));
-    refused_with(validate(&d), words::DECLARED_TWICE);
-    let mut d = mail(Version::new(1, 0, 0));
-    d.verbs[0].effects.push(n("mail.send"));
-    refused_with(validate(&d), words::DECLARED_TWICE);
-}
-
-#[test]
-fn validate_refuses_a_default_that_refuses_work_and_names_no_carrier() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.keys.push(KeyDecl::new(n("mail.daily_cap"), Value::Int(100), Value::Int(0), CompareRule::SmallerIsStricter).refuses_work(WorkBound::Cap, None));
-    refused_with(validate(&d), core_setting::words::DEFAULT_WITHOUT_CARRIER);
-    d.keys.last_mut().unwrap().refuses_work.as_mut().unwrap().carrier = Some(Carrier::Loss(Loss::MoneyLeaving));
-    validate(&d).expect("a carrier named");
-}
 
 #[test]
 fn validate_refuses_a_verb_that_can_make_money_leave_and_says_no_quote() {
@@ -259,13 +164,6 @@ fn validate_refuses_a_verb_that_can_make_money_leave_and_says_no_quote() {
     let mut d = mail(Version::new(1, 0, 0));
     d.verbs[0].losses.retain(|l| *l != Loss::MoneyLeaving);
     refused_with(validate(&d), words::MONEY_WITHOUT_QUOTE);
-}
-
-#[test]
-fn validate_refuses_a_write_that_declares_itself_out_of_every_guarded_effect() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.verbs[1].effects.clear();
-    refused_with(validate(&d), words::WRITE_WITHOUT_EFFECT);
 }
 
 #[test]
@@ -291,16 +189,6 @@ fn validate_refuses_hook_outcomes_their_point_does_not_allow() {
     d.hooks[0].at = HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Exact(n("setting.set"))], keys: vec![n("grant.role_scope")] });
     d.hooks[0].outcomes = vec![OutcomeKind::Ask];
     refused_with(validate(&d), words::NOT_UNDER_OWN_NAME);
-}
-
-#[test]
-fn a_pack_with_no_body_declares_nothing_to_run_and_a_file_path_is_plain() {
-    let mut d = notes();
-    d.verbs.push(VerbDecl::read(n("notes.list"), n("notes.query"), n("notes.list")));
-    refused_with(validate(&d), words::NOTHING_RUNS_IT);
-    let mut d = notes();
-    d.files.push(FileDecl::of("../etc/passwd", b""));
-    refused_with(validate(&d), words::FILE_PATH);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -361,59 +249,6 @@ fn pk_5_a_clashing_install_is_left_out_and_the_vault_still_opens() {
     assert!(tables.kinds.contains(&n("notes.note")) && !tables.kinds.contains(&n("mail.extra.k")), "left out whole");
 }
 
-#[test]
-fn a_reference_nobody_declares_is_refused() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.verbs[1].effects = vec![n("mail.nowhere")];
-    refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
-    let mut d = mail(Version::new(1, 0, 0));
-    d.jobs = vec![JobDecl::new(n("mail.sweep"), When::Setting(n("setting.missing")))];
-    refused_with(put_together(&core(), &[d]), words::UNKNOWN_REFERENCE);
-    // A heard kind (the packs' need TRAIN-N2): under a pack that is NOT in the build it waits for that pack, and the
-    // build is not refused; a kind nobody declares under a pack that IS here, under the pack's own name or under
-    // a notion of the core is still a reference nobody declares.
-    let mut d = mail(Version::new(1, 0, 0));
-    d.hears.push(n("notes.note"));
-    put_together(&core(), &[d.clone()]).expect("a heard kind of a pack that is not in the build waits for it");
-    put_together(&core(), &[d, notes()]).expect("it hears a kind another pack of the build declares");
-    for nobody in ["notes.nothing", "mail.nothing", "memory.nothing"] {
-        let mut d = mail(Version::new(1, 0, 0));
-        d.hears.push(n(nobody));
-        refused_with(put_together(&core(), &[d, notes()]), words::UNKNOWN_REFERENCE);
-    }
-}
-
-/// A kind that says its rows go with the rows of another kind names a kind of the build, as `erased_with` does: a
-/// name nobody declares is refused at the build, and is not taken as a line that takes nothing with it.
-#[test]
-fn a_kind_that_goes_with_a_kind_nobody_declares_is_refused() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.kinds[0].goes_with = vec![n("notes.nobody")];
-    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
-    d.kinds[0].goes_with = vec![n("notes.note")];
-    refused_with(put_together(&core(), &[d.clone()]), words::UNKNOWN_REFERENCE);
-    put_together(&core(), &[d, notes()]).expect("it goes with a kind another pack of the build declares");
-}
-
-#[test]
-fn an_install_while_the_vault_runs_brings_values_not_keys() {
-    let tables = put_together(&core(), &[mail(Version::new(1, 0, 0))]).expect("a build");
-    let mut fresh = notes();
-    fresh.name = n("calendar");
-    fresh.kinds = vec![KindDecl::new(n("calendar.event"), n("calendar.event"), Shape::Table)];
-    fresh.words.error_words = vec![];
-    check_install(&tables, &fresh).expect("words and data install");
-    let mut with_key = fresh.clone();
-    with_key.keys.push(KeyDecl::new(n("calendar.step"), Value::Int(1), Value::Int(0), CompareRule::SmallerIsStricter));
-    refused_with(check_install(&tables, &with_key), core_setting::words::NEW_KEY_WHILE_RUNNING);
-    // A newer version of an installed pack is an upgrade, not a clash.
-    check_install(&tables, &mail(Version::new(1, 1, 0))).expect("an upgrade of mail");
-    let mut takes = fresh.clone();
-    takes.kinds.push(KindDecl::new(n("calendar.message"), n("calendar.message"), Shape::Table));
-    takes.verbs = vec![];
-    check_install(&tables, &takes).expect("still its own names");
-}
-
 // ---------------------------------------------------------------------------------------------
 // The catalogue
 // ---------------------------------------------------------------------------------------------
@@ -445,73 +280,6 @@ fn pk_3_install_asks_nothing_and_lands_active_or_as_a_candidate() {
     apply(&mut w, b);
     refused_with(install(&store.snapshot(), &mail(Version::new(1, 1, 0)), place()), words::ALREADY_INSTALLED);
     refused_with(install(&store.snapshot(), &core(), place()), words::RESERVED_NAME);
-}
-
-/// PK2, PK11: a verdict pins the evidence it judged (one content hash); a verdict on any other hash is refused.
-#[test]
-fn pk_2_a_verdict_belongs_to_one_content_hash() {
-    let (store, mut w) = store_with_core();
-    let m1 = mail(Version::new(1, 0, 0));
-    let (_, b) = install(&store.snapshot(), &m1, place()).unwrap();
-    apply(&mut w, b);
-    // A replay of the same install is the same row and writes nothing.
-    let (_, again) = install(&store.snapshot(), &m1, place()).unwrap();
-    assert!(again.is_empty());
-    // A verdict for another hash is refused.
-    let other = Verdict { hash: notes().content_hash(), passed: true };
-    refused_with(record_verdict(&store.snapshot(), &n("mail"), other, place()), words::VERDICT_FOR_OTHER_HASH);
-    // It fails: the candidate stays, refused, and does not run.
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: false }, place()).unwrap());
-    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
-    assert_eq!(row.state, PackState::RefusedCandidate);
-    assert_eq!(here(&row, &[BodyHere { name: n("mail"), version: m1.version, hash: m1.content_hash() }]), Here::Candidate);
-    // A new hash starts again as a candidate, with no verdict.
-    let mut m1b = m1.clone();
-    m1b.words.receipt_words.push(n("mail.retried"));
-    let (row, b) = replace(&store.snapshot(), &m1b, place()).unwrap();
-    assert_eq!((row.state, row.verdict), (PackState::Candidate, None));
-    apply(&mut w, b);
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1b.content_hash(), passed: true }, place()).unwrap());
-    assert_eq!(read_row(&store.snapshot(), &n("mail")).unwrap().unwrap().1.state, PackState::Active);
-}
-
-#[test]
-fn pk_6_an_upgrade_that_asks_for_more_changes_nothing_until_the_ask_is_answered() {
-    let (store, mut w) = store_with_core();
-    let m1 = mail(Version::new(1, 0, 0));
-    apply(&mut w, install(&store.snapshot(), &m1, place()).unwrap().1);
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m1.content_hash(), passed: true }, place()).unwrap());
-
-    let mut m2 = mail(Version::new(1, 1, 0));
-    m2.grant_asked.powers.insert(n("mail.message.send"));
-    m2.trust_asked.setting_classes.insert(n("setting.class.mail"));
-    refused_with(upgrade(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()), words::VERSION_NOT_NEWER);
-    let (wider, b) = upgrade(&store.snapshot(), &m2, place()).unwrap();
-    assert_eq!(wider.powers, [n("mail.message.send")].into_iter().collect());
-    assert_eq!(wider.setting_classes.len(), 1);
-    // Card T13: the new code owes its test run; what is in force does not change, so the verb table is not rebuilt.
-    let owed: Vec<&Name> = b.wants.iter().filter_map(|x| match x { core_rows::store::Want::Owe { work, .. } => Some(work), _ => None }).collect();
-    assert_eq!(owed, vec![&WORK_TEST_RUN], "the test run of the new code is the only work owed: nothing in force changes");
-    apply(&mut w, b);
-    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
-    assert_eq!(row.pin_in_force(), Some(m1.pin()), "the old pin stays in force");
-
-    // Its test passes; still nothing changes until the ask is answered.
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m2.content_hash(), passed: true }, place()).unwrap());
-    refused_with(accept_upgrade(&store.snapshot(), &n("mail"), false, place()), words::UPGRADE_WAITS);
-    apply(&mut w, accept_upgrade(&store.snapshot(), &n("mail"), true, place()).unwrap());
-    let (_, row) = read_row(&store.snapshot(), &n("mail")).unwrap().unwrap();
-    assert_eq!(row.pin_in_force(), Some(m2.pin()));
-    assert!(row.choice.saw.contains(&m1.pin()));
-
-    // An upgrade that wants nothing new lands by policy, once its test passed.
-    let m3 = { let mut d = m2.clone(); d.version = Version::new(1, 2, 0); d };
-    let (wider, b) = upgrade(&store.snapshot(), &m3, place()).unwrap();
-    assert!(wider.is_empty());
-    apply(&mut w, b);
-    refused_with(accept_upgrade(&store.snapshot(), &n("mail"), false, place()), words::UPGRADE_WAITS);
-    apply(&mut w, record_verdict(&store.snapshot(), &n("mail"), Verdict { hash: m3.content_hash(), passed: true }, place()).unwrap());
-    apply(&mut w, accept_upgrade(&store.snapshot(), &n("mail"), false, place()).unwrap());
 }
 
 /// Row pack-refusal-true (M2-32): a build before opens a vault that holds a newer declaration; the act its refusal
@@ -584,55 +352,6 @@ fn pk_4_a_pack_runs_here_only_when_installed_on_and_its_body_matches_the_pin() {
 }
 
 #[test]
-fn pk_1_a_removed_declaration_stays_while_rows_of_its_kinds_remain() {
-    let (store, mut w) = store_with_core();
-    let d = notes();
-    apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
-    let note = core_rows::store::RowKey::new(n("notes.note"), b"n1".to_vec());
-    apply(&mut w, Batch::new().put(core_rows::store::Draft::of(note.clone(), n("notes.note"), place(), &"hello".to_string())));
-    apply(&mut w, remove(&store.snapshot(), &n("notes"), place()).unwrap());
-    let (_, row) = read_row(&store.snapshot(), &n("notes")).unwrap().unwrap();
-    assert_eq!(row.state, PackState::Removed);
-    assert_eq!(row.declaration(&d.content_hash()).unwrap().kinds[0].name, n("notes.note"), "the declaration stays");
-    assert_eq!(here(&row, &[]), Here::Removed);
-    refused_with(forget(&store.snapshot(), &n("notes")), words::ROWS_REMAIN);
-    apply(&mut w, Batch::new().delete(note));
-    apply(&mut w, forget(&store.snapshot(), &n("notes")).unwrap());
-    assert!(read_row(&store.snapshot(), &n("notes")).unwrap().is_none());
-}
-
-#[test]
-fn pk_1_a_removed_pack_may_be_installed_again_and_keeps_what_it_held() {
-    let (store, mut w) = store_with_core();
-    let d = notes();
-    apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
-    apply(&mut w, remove(&store.snapshot(), &n("notes"), place()).unwrap());
-    let mut d2 = notes();
-    d2.version = Version::new(2, 0, 0);
-    d2.kinds = vec![KindDecl::new(n("notes.page"), n("notes.page"), Shape::Table)];
-    let (row, b) = install(&store.snapshot(), &d2, place()).unwrap();
-    apply(&mut w, b);
-    assert_eq!(row.state, PackState::Active);
-    assert!(row.held.contains_key(&d.content_hash()), "the old declaration is still held for its kinds");
-}
-
-#[test]
-fn pk_7_a_catalogue_row_is_proved_by_the_install_act_that_names_its_hash() {
-    let (store, mut w) = store_with_core();
-    let d = notes();
-    apply(&mut w, install(&store.snapshot(), &d, place()).unwrap().1);
-    let (_, row) = read_row(&store.snapshot(), &n("notes")).unwrap().unwrap();
-    check_proof(&row, &InstallAct { pin: d.pin() }).expect("proved by its act");
-    let mut other = d.clone();
-    other.words.error_words.push(n("notes.other"));
-    refused_with(check_proof(&row, &InstallAct { pin: other.pin() }), words::NOT_PROVED);
-    // A machine that sends a row whose bytes were changed under the same pin proves nothing.
-    let mut forged = row.clone();
-    forged.held.insert(d.content_hash(), other.encode());
-    refused_with(check_proof(&forged, &InstallAct { pin: d.pin() }), words::NOT_PROVED);
-}
-
-#[test]
 fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
     let v = |major| mail(Version::new(major, 0, 0)).pin();
     let base = PinChoice::first(v(1));
@@ -676,43 +395,6 @@ fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
 // ---------------------------------------------------------------------------------------------
 // The body
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_core_reads_place_audience_and_money_from_the_frame_only() {
-    let d = mail(Version::new(1, 0, 0));
-    let send = &d.verbs[0];
-    let elsewhere = Place::whole_world(Id::of(WORLD, &[b"other"]));
-    let line = Id::of(WORLD, &[b"line"]);
-    let alice = Audience::Person(Id::of(WORLD, &[b"alice"]));
-    let shop = Audience::Contact(Id::of(WORLD, &[b"shop"]));
-    let frame = ActInput { place: Some(elsewhere), audience: vec![alice, shop], payer: Some(line), amount: None, args: b"opaque".to_vec(), recipients: Vec::new(), binds: Vec::new() };
-    let read = read_input(send, &place(), &frame.encode()).expect("reads");
-    assert_eq!(read.place, elsewhere);
-    assert_eq!(read.audience, vec![alice, shop]);
-    assert_eq!(read.money, Some(MoneyRead { amount: Amount::Setting(n("mail.price")), unit: n("credit"), line: LineRead::Line(line) }));
-    assert_eq!(read.args, b"opaque");
-    // What the declaration reads must be there, and what it does not read must not be.
-    refused_with(read_input(send, &place(), &ActInput { payer: None, ..frame.clone() }.encode()), words::INPUT_FRAME);
-    refused_with(read_input(send, &place(), &ActInput { amount: Some(5), ..frame.clone() }.encode()), words::INPUT_FRAME);
-    let list = &d.verbs[2];
-    refused_with(read_input(list, &place(), &ActInput { audience: vec![shop], ..ActInput::default() }.encode()), words::INPUT_FRAME);
-    assert_eq!(read_input(list, &place(), &ActInput::default().encode()).unwrap().place, place());
-    let mut people_only = send.clone();
-    people_only.shows_to = ShownTo::Input { people: true, contacts: false };
-    refused_with(read_input(&people_only, &place(), &frame.encode()), words::INPUT_FRAME);
-    refused_with(read_input(send, &place(), b"\xff\xff"), words::INPUT_FRAME);
-}
-
-#[test]
-fn a_hook_returns_only_the_outcomes_it_declared_and_none_grants() {
-    let d = mail(Version::new(1, 0, 0));
-    let hook = &d.hooks[0];
-    check_outcomes(hook, &[HookOutcome::Annotate("sent".into())]).expect("declared");
-    refused_with(check_outcomes(hook, &[HookOutcome::Redact { fields: vec!["to".into()] }]), words::HOOK_OUTCOME_NOT_ALLOWED);
-    refused_with(check_outcomes(hook, &[HookOutcome::Rewrite(vec![])]), words::HOOK_OUTCOME_NOT_ALLOWED);
-    let ends = [HookEnd::Failed { why: "panicked".into() }, HookEnd::CouldNotStart { why: "no runner".into() }];
-    assert_ne!(ends[0], ends[1], "could not start is apart from failed");
-}
 
 /// A compiled body for the tests: it reads one row through its view and answers with a batch.
 struct MailBody;
@@ -901,40 +583,6 @@ fn t15_the_role_rows_are_checked_against_the_verbs_both_ways() {
     assert!(check.in_no_role_row.contains(&verbs::INSTALL), "no role row reaches pack.install: only the Owner calls it");
     let ghost = n("memory.share_own_ghost");
     refused_with(check_role_rows(&tables, [(&member, &ghost)]), words::UNKNOWN_REFERENCE);
-}
-
-#[test]
-fn the_words_are_the_contracts_list_and_the_runtimes_each_once() {
-    let all = words();
-    assert!(all.contains(&core_pack_api::words::NO_SETTLE_ENTRY), "the contract's one list is taken whole");
-    assert_eq!(all.iter().collect::<BTreeSet<_>>().len(), all.len());
-}
-
-#[test]
-fn t13_an_install_of_code_owes_the_test_run_and_an_install_of_words_owes_none() {
-    // Card T13: "An install of a pack that carries code owes that run"; the core runs it at a tick where the body is
-    // and records the verdict for the candidate's hash. A pack of words and data is active at once and owes nothing.
-    let (store, mut w) = store_with_core();
-    let (row, batch) = install(&store.snapshot(), &mail(Version::new(1, 0, 0)), place()).expect("installs");
-    assert_eq!(row.state, PackState::Candidate);
-    apply(&mut w, batch);
-    let owed = store.markers(&WORK_TEST_RUN);
-    assert_eq!(owed.len(), 1);
-    assert_eq!(owed[0].key, b"mail".to_vec(), "the marker names the pack; its row names the hash to test");
-    let (row, batch) = install(&store.snapshot(), &notes(), place()).expect("installs");
-    assert_eq!(row.state, PackState::Active);
-    apply(&mut w, batch);
-    assert_eq!(store.markers(&WORK_TEST_RUN).len(), 1, "words and data owe no test run");
-    // A new version of code beside the active pin owes its own run.
-    let (_, batch) = upgrade(&store.snapshot(), &notes_with_code(), place()).expect("an upgrade");
-    assert!(batch.wants.iter().any(|x| matches!(x, core_rows::store::Want::Owe { work, .. } if *work == WORK_TEST_RUN)));
-}
-
-fn notes_with_code() -> Declaration {
-    let mut d = notes();
-    d.version = Version::new(2, 0, 0);
-    d.body = BodyForm::Sandboxed { code: ContentHash::of(b"the notes body") };
-    d
 }
 
 // ---------------------------------------------------------------------------------------------

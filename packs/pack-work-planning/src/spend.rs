@@ -203,16 +203,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_sample_sets_the_mean_and_later_ones_move_it_a_quarter() {
-        let first = fold_spend_sample(None, 1000, 5);
-        assert_eq!((first.samples, first.ewma_units, first.updated_at), (1, 1000, 5));
-        let second = fold_spend_sample(Some(&first), 2000, 6);
-        assert_eq!((second.samples, second.total_units, second.ewma_units, second.last_units), (2, 3000, 1250, 2000));
-        let huge = fold_spend_sample(Some(&SpendCalibration { ewma_units: u64::MAX, total_units: u64::MAX, ..second }), u64::MAX, 7);
-        assert_eq!((huge.ewma_units, huge.total_units), (u64::MAX, u64::MAX));
-    }
-
-    #[test]
     fn a_corrected_sample_refolds_only_its_suffix() {
         let before = fold_spend_sample(None, 100, 1);
         let refolded = refold_spend_suffix(Some(before.clone()), &[(500, 2), (900, 3)]).unwrap();

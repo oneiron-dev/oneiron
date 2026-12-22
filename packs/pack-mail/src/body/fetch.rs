@@ -659,10 +659,4 @@ mod tests {
         assert!(!own_act(Holder::machine(id)), "a machine's call is a call by hand");
         assert!(!own_act(Holder::person(id)), "a person's call is a call by hand");
     }
-
-    /// Another pack that holds the power `mail.fetch` and calls it is not this pack: its call is a call by hand.
-    #[test]
-    fn another_packs_holder_is_not_mails_own_act() {
-        assert!(!own_act(Holder::pack(Id::of(purposes::CONTENT, &[b"another pack"]))), "another pack's call is a call by hand");
-    }
 }

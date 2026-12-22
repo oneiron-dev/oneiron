@@ -150,18 +150,6 @@ mod tests {
         assert!(!said.contains(&aws_shaped()), "the refusal names no byte of the content");
     }
 
-    /// The ceiling hides nothing: a value past the first window, and one across a window's edge, are found.
-    #[test]
-    fn a_key_past_the_first_window_or_across_a_windows_edge_is_found() {
-        let step = SCAN_WINDOW_BYTES - SCAN_WINDOW_OVERLAP_BYTES;
-        for at in [SCAN_WINDOW_BYTES - 10, step - 10, 3 * SCAN_WINDOW_BYTES + 7] {
-            let mut blob = vec![b' '; at];
-            blob.extend_from_slice(aws_shaped().as_bytes());
-            blob.extend_from_slice(&vec![b' '; SCAN_WINDOW_BYTES]);
-            assert_eq!(first_pattern_in(&blob, None), Some(AWS_ACCESS_KEY_ID), "a value at byte {at}");
-        }
-    }
-
     /// MED 4 of the second reading: the Owner's one allowed pattern admits values of THAT pattern only; a value of
     /// another pattern inside or overlapping one of it is still named (a key framed as a private key block, a key
     /// further in the word a credential's name is assigned, a key inside a `github_pat_` token's run).

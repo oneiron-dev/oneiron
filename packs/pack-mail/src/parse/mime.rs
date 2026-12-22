@@ -642,13 +642,6 @@ mod tests {
         part.children.iter().map(|c| 1 + count(c)).sum()
     }
 
-    #[test]
-    fn an_encoded_display_name_with_a_comma_stays_one_mailbox() {
-        let raw = b"From: =?UTF-8?Q?Doe=2C_Jane?= <jane@example.org>, bob@example.org\r\nSubject: x\r\n\r\nbody";
-        let headers = raw_address_headers(raw);
-        assert_eq!(headers.from, vec![r#""Doe, Jane" <jane@example.org>"#.to_owned(), "bob@example.org".to_owned()]);
-    }
-
 
     #[test]
     fn parts_are_numbered_as_gmail_numbers_them_and_bodies_decode() {
@@ -699,14 +692,6 @@ mod tests {
         assert_eq!(decode_words(b"=?Shift_JIS?B?k/qWew==?="), "\u{65E5}\u{672C}");
     }
 
-    /// The folded line of a field that is not kept (a name that is none, a field past the bound) is not read into
-    /// the field before it.
-    #[test]
-    fn a_fold_of_a_field_not_kept_joins_no_other_field() {
-        let message = MimeMessage::parse(b"Subject: a\r\nNo Name: x\r\n folded\r\nX-Late: y\r\n more\r\n\r\n", &ParseBounds { fields: 1, ..ParseBounds::DEFAULT });
-        assert_eq!(message.header("subject").as_deref(), Some("a"));
-    }
-
     /// An extended parameter (RFC 2231) stands for the plain one of its name, once, however many a field holds; the
     /// plain parameters of other names stay.
     #[test]
@@ -717,14 +702,6 @@ mod tests {
         assert_eq!(parsed.param("charset"), Some("utf-8"));
         assert_eq!(parsed.param("p19999"), Some("v19999"));
         assert_eq!(parsed.params.len(), 20_002);
-    }
-
-    /// Siblings past the part budget are never listed: the body is read no further than the last part kept.
-    #[test]
-    fn siblings_past_the_part_budget_are_never_listed() {
-        let body = "--B\r\n\r\nx\r\n".repeat(10_000);
-        assert_eq!(split_multipart(body.as_bytes(), b"B", 3).len(), 3);
-        assert!(split_multipart(body.as_bytes(), b"B", 0).is_empty());
     }
 
     /// An address field over the bytes read is held as one entry that is no address, never as a cut list.

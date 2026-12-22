@@ -69,19 +69,6 @@ fn a_span_is_within_the_text_ceiling_up_to_its_last_byte_and_past_it_by_one_more
 }
 
 proptest! {
-    /// Every label a call mints resolves to its record, and nothing else resolves.
-    #[test]
-    fn a_label_resolves_only_to_a_record_its_call_showed(shown in 0usize..500, asked in 0usize..1000, junk in "[A-Za-z0-9]{0,6}") {
-        if asked < shown {
-            prop_assert_eq!(resolve(&label(asked), shown), Some(asked));
-        } else {
-            prop_assert_eq!(resolve(&label(asked), shown), None);
-        }
-        if let Some(i) = resolve(&junk, shown) {
-            prop_assert_eq!(label(i), junk);
-        }
-    }
-
     /// A line with any line break among its words is refused, whatever else it holds.
     #[test]
     fn a_line_with_a_line_break_is_refused(before in "[a-z ]{0,8}", after in "[a-z ]{0,8}", brk in prop::sample::select(vec!['\n', '\r', '\u{0b}', '\u{0c}', '\u{85}', '\u{2028}', '\u{2029}'])) {

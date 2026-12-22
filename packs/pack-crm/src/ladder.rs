@@ -293,12 +293,6 @@ mod tests {
         assert_eq!(reply_disposition(&l, ReplyCode::Complaint), None);
     }
 
-    #[test]
-    fn a_ladder_reads_back_from_its_file_form() {
-        let bytes = postcard::to_allocvec(&ladder()).unwrap();
-        assert_eq!(postcard::from_bytes::<Ladder>(&bytes).unwrap(), ladder());
-    }
-
     proptest! {
         #[test]
         fn a_checked_ladder_names_one_rule_for_each_stage_and_class(

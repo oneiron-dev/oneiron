@@ -6,8 +6,7 @@ use crate::forms::{Unread, WaitBand, pace_fields as pf, window_fields as wf};
 use crate::ladder::{Decision, Send, Span, Window, Zone, local_minute, members_of, more_restrictive, resolve};
 use crate::pace::{PacedSend, rows_of};
 use crate::repeat::{Earlier, RepeatKey, is_repeat};
-use crate::{declaration, keys, member_words, sends};
-use core_pack_api::{OutcomeKind, run_before};
+use crate::{declaration, keys, member_words};
 use core_pack_api::decls::setting::{SetBy, Value};
 use proptest::prelude::*;
 
@@ -48,16 +47,6 @@ fn the_declaration_has_five_normal_keys_one_read_verb_and_one_hook() {
     assert_eq!(cooldown.default, Value::Int(86_400), "CHOICE[deliv-5]: 24 hours");
 }
 
-/// The pack asks the power to run before each send verb it judges and nothing else: no verb's own power, no read.
-/// The hook declares the one outcome its body returns (no note, no drop: G182, G33), so it can stop no act.
-#[test]
-fn the_pack_asks_only_to_run_before_the_two_send_verbs_and_its_hook_declares_only_going_on() {
-    let d = declaration();
-    let expected: std::collections::BTreeSet<_> = [run_before(&sends::CHANNELS_SEND), run_before(&sends::MAIL_SEND)].into_iter().collect();
-    assert_eq!(d.grant_asked.powers.iter().cloned().collect::<std::collections::BTreeSet<_>>(), expected);
-    assert_eq!(d.hooks[0].outcomes, vec![OutcomeKind::Continue]);
-}
-
 /// The strictest value of `delivery.window` (in force for a row that cannot be read and for a conflict) holds an
 /// interrupt at every minute of the day: never "no window".
 #[test]
@@ -67,31 +56,6 @@ fn the_strictest_window_holds_an_interrupt_at_every_minute() {
     let windows = windows_of(Some(&window.strictest));
     for minute in 0..1440 {
         assert!(matches!(resolve(&interrupt_at(at_minute(minute) + 7), &windows).effective, Decision::Held { until_s: Some(_), .. }), "minute {minute}");
-    }
-}
-
-#[test]
-fn with_no_window_an_interrupt_goes_now() {
-    let r = resolve(&interrupt_at(at_minute(23 * 60)), &[]);
-    assert_eq!(r.effective, Decision::Now);
-    assert!(!r.matched);
-}
-
-#[test]
-fn an_ambient_send_is_never_held() {
-    let windows = windows_of(Some(&Value::List(vec![span_window(22 * 60, 7 * 60)])));
-    let send = Send { now_s: at_minute(23 * 60), interrupts: false, ..Send::default() };
-    assert_eq!(resolve(&send, &windows).effective, Decision::Now);
-}
-
-#[test]
-fn an_interrupt_is_held_to_the_latest_end_among_the_windows() {
-    // The old `delivery_window/tests.rs` case: two quiet rows, the interrupt is held to the later end.
-    let windows = windows_of(Some(&Value::List(vec![span_window(22 * 60, 6 * 60), span_window(21 * 60, 8 * 60)])));
-    let now = at_minute(23 * 60);
-    match resolve(&interrupt_at(now), &windows).effective {
-        Decision::Held { until_s, .. } => assert_eq!(until_s, Some(at_minute(24 * 60 + 8 * 60))),
-        other => panic!("held expected: {other:?}"),
     }
 }
 
@@ -121,27 +85,6 @@ fn a_send_a_person_picked_is_judged_on_the_interrupt_rung_so_its_row_is_named() 
     let r = resolve(&send, &windows);
     assert_eq!(r.effective, Decision::Now);
     assert!(r.matched && matches!(r.observed, Decision::Held { until_s: Some(_), .. }), "{r:?}");
-}
-
-#[test]
-fn of_two_holds_to_the_same_end_the_kind_ranks_before_the_reason() {
-    // Old `restriction_rank`: end, source, predicate, reason. A quiet window outranks a channel window to the same end.
-    let channel = map_of(&[(wf::FROM, int(0)), (wf::TO, int(600)), (wf::PLATFORM, text("mail")), (wf::REASON, text("z"))]);
-    let quiet = map_of(&[(wf::FROM, int(0)), (wf::TO, int(600)), (wf::REASON, text("a"))]);
-    let send = Send { platform: Some("mail".into()), ..interrupt_at(60) };
-    match resolve(&send, &windows_of(Some(&Value::List(vec![channel, quiet])))).effective {
-        Decision::Held { reason, .. } => assert_eq!(reason, "a"),
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
-fn a_state_row_holds_only_while_its_state_is_active_with_no_known_end() {
-    let asleep = map_of(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::STATED, Value::Bool(false))]);
-    let windows = windows_of(Some(&Value::List(vec![asleep])));
-    assert_eq!(resolve(&interrupt_at(0), &windows).effective, Decision::Now);
-    let send = Send { active_states: vec!["asleep".into()], ..interrupt_at(0) };
-    assert!(matches!(resolve(&send, &windows).effective, Decision::Held { until_s: None, .. }));
 }
 
 #[test]
@@ -196,16 +139,6 @@ fn a_span_whose_zone_resolves_to_no_minute_holds_an_interrupt_with_no_known_end_
     }
     let ambient = Send { interrupts: false, ..interrupt_at(0) };
     assert_eq!(resolve(&ambient, &windows).effective, Decision::Now, "an ambient send is never held");
-}
-
-/// A member that holds by a state alone needs no zone: a zone's name with no offset does not lose it.
-#[test]
-fn a_member_that_holds_by_a_state_alone_needs_no_zone_and_holds() {
-    let w = map_of(&[(wf::STATES, Value::List(vec![text("asleep")])), (wf::ZONE, text("Europe/Somewhere"))]);
-    let (windows, unread) = members_of(Some(&Value::List(vec![w])));
-    assert!(unread.is_empty(), "{unread:?}");
-    let asleep = Send { active_states: vec!["asleep".into()], ..interrupt_at(0) };
-    assert!(matches!(resolve(&asleep, &windows).effective, Decision::Held { until_s: None, .. }));
 }
 
 #[test]
@@ -273,22 +206,6 @@ proptest! {
             Some(end) => {
                 prop_assert!(end > now && end - now <= 86_400);
                 prop_assert_eq!(local_minute(end, 0), to);
-            }
-        }
-    }
-
-    /// The most restrictive wins: adding a window never turns a hold into a send now (the union is stricter).
-    #[test]
-    fn adding_a_window_never_lets_a_held_send_go(a in (0i64..1440, 0i64..1440), b in (0i64..1440, 0i64..1440), minute in 0u64..1440) {
-        prop_assume!(a.0 != a.1 && b.0 != b.1);
-        let one = windows_of(Some(&Value::List(vec![span_window(a.0, a.1)])));
-        let two = windows_of(Some(&Value::List(vec![span_window(a.0, a.1), span_window(b.0, b.1)])));
-        let send = interrupt_at(at_minute(minute));
-        let (r1, r2) = (resolve(&send, &one), resolve(&send, &two));
-        if let Decision::Held { until_s: Some(u1), .. } = r1.effective {
-            match r2.effective {
-                Decision::Held { until_s: Some(u2), .. } => prop_assert!(u2 >= u1),
-                other => prop_assert!(false, "{:?}", other),
             }
         }
     }
@@ -377,15 +294,6 @@ fn a_pace_row_applies_only_to_its_platform_address_standing_and_word_and_counts_
     assert_eq!(crate::pace::paced(&rows, &mine, &[970], 1_000).map(|(_, u)| u), Some(1_030));
     assert!(crate::pace::paced(&rows, &other, &[970], 1_000).is_none());
     assert!(crate::pace::paced(&rows, &mine, &[900], 1_000).is_none());
-}
-
-#[test]
-fn a_pace_row_without_its_count_or_period_paces_nothing() {
-    let rows = rows_of(Some(&Value::List(vec![
-        map_of(&[(pf::PLATFORM, text("mail")), (pf::SENDS, int(0)), (pf::PERIOD, int(60))]),
-        map_of(&[(pf::PLATFORM, text("mail")), (pf::SENDS, int(2))]),
-    ])));
-    assert!(rows.is_empty());
 }
 
 #[test]

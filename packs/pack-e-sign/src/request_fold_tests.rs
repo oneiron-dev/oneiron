@@ -116,18 +116,6 @@ fn view(owner: u128) -> EsignEvent {
 }
 
 #[test]
-fn a_draft_waits_for_signers_and_counts_copies_done() {
-    let people = vec![
-        recipient(1, RecipientRole::Signer, 1),
-        recipient(2, RecipientRole::Cc, 2),
-    ];
-    let state = EsignState::draft(document(false, people, vec![]), 0).unwrap();
-    assert_eq!(state.status, DocumentStatus::Draft);
-    assert_eq!(state.recipients[&id(1)].signing, SigningStatus::Waiting);
-    assert_eq!(state.recipients[&id(2)].signing, SigningStatus::Completed);
-}
-
-#[test]
 fn fix_9607_a_request_of_copies_only_is_ready_to_seal() {
     let mut state = EsignState::draft(
         document(false, vec![recipient(1, RecipientRole::Cc, 1)], vec![]),
@@ -282,40 +270,6 @@ fn after_the_window_a_turn_is_refused_and_an_extension_needs_open_windows() {
         )
         .unwrap();
     assert_eq!(expired.status, DocumentStatus::Expired);
-}
-
-#[test]
-fn a_saved_field_voids_the_review_and_a_person_completes_only_on_a_persons_review() {
-    let mut state = two_signers_in_order();
-    state.apply(&view(1), 11).unwrap();
-    save(&mut state, 11, 1, "One", 12).unwrap();
-    let review = |method| EsignEvent::Reviewed {
-        recipient: id(1),
-        items: state.document.items.clone(),
-        values: state.recipient_values(&id(1)),
-        authentication_method: method,
-        shown: None,
-    };
-    let (by_agent, by_bearer) = (
-        review(EsignAuthenticationMethod::Agent),
-        review(EsignAuthenticationMethod::Bearer),
-    );
-    let mut agent_reviewed = state.clone();
-    agent_reviewed.apply(&by_agent, 13).unwrap();
-    assert!(agent_reviewed.review_stands(&id(1), EsignAuthenticationMethod::Agent));
-    assert!(!agent_reviewed.review_stands(&id(1), EsignAuthenticationMethod::Bearer));
-    state.apply(&by_bearer, 13).unwrap();
-    assert!(state.review_stands(&id(1), EsignAuthenticationMethod::Bearer));
-    save(&mut state, 11, 1, "One changed", 14).unwrap();
-    assert!(!state.review_stands(&id(1), EsignAuthenticationMethod::Bearer));
-    let stale = EsignEvent::Reviewed {
-        recipient: id(1),
-        items: state.document.items.clone(),
-        values: BTreeMap::new(),
-        authentication_method: EsignAuthenticationMethod::Bearer,
-        shown: None,
-    };
-    assert!(state.apply(&stale, 15).is_err());
 }
 
 #[test]

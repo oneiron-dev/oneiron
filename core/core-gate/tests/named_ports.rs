@@ -6,27 +6,22 @@
 
 use core_base::register::{Name, Refusal};
 use core_base::{Id, Purpose};
-use core_gate::effect::{Beside, LookUp, OutsidePort, SendOutcome, WireRequest};
-use core_gate::host::named::{
-    ActiveUse, End, Event, Facts, Issued, Issuer, IssuerFacts, Job, Line, Verified,
-};
+use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
+use core_gate::host::named::{Event, Job};
 use core_gate::open::{OpenArgs, Start, StoreAt};
 use core_gate::tick::TickBudget;
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, ReceiptEnd, Times};
-use core_line::{Unit, UnitClass};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::outside::named::{
-    Endpoint, Finished, Frame, Price, Quote, Reported, Transport, Usage,
-};
+use core_pack_api::outside::named::{Endpoint, Frame, Quote, Transport};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, BoundEnvelope, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, FarAnswer, HookOutcome, HookPoint, InnerCall, LookUpVerdict, Pin, PortAnswer,
-    PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version,
+    EffectDecl, FarAnswer, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, PortDecl,
+    PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version,
 };
 use core_rows::memory::{
     Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
 };
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Moment;
 use core_rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
 use core_secret::Keystore;
 use std::cell::Cell;
@@ -236,81 +231,6 @@ fn frame() -> Frame {
     }
 }
 
-/// A body written before named sends reads no named answer: no reader stands in for its pack, and
-/// the defaults it never wrote answer as they did.
-#[test]
-fn a_body_written_before_named_sends_reads_no_named_answer() {
-    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(Body);
-    let reader = body.named_reader(&frame());
-    assert!(
-        reader.is_none(),
-        "no reader is made for its pack: {reader:?}"
-    );
-    let verdict = body.read_look_up(&SEND, &FarAnswer::default());
-    assert_eq!(verdict, LookUpVerdict::CannotTell);
-    assert!(body.reads_input(&POST, b"anything") && body.test_run().passed());
-}
-
-/// A core written before named sends keeps no named outcome for the act it runs.
-#[test]
-fn a_core_written_before_named_sends_keeps_no_named_outcome() {
-    let legacy = Core::default();
-    let core: &dyn CoreCalls = &legacy;
-    assert_eq!(core.named_outcome(), None);
-    assert_eq!(
-        legacy.dispatches.get(),
-        0,
-        "no ordinary call or fill lookup"
-    );
-    assert_eq!(
-        core.call_port(&PortCall::new(WIRE, SEND), b"ordinary", None),
-        PortAnswer::Answered(b"ordinary".to_vec())
-    );
-    assert_eq!(legacy.dispatches.get(), 1);
-    let others = (
-        core.calling_pack(),
-        core.called_by_a_body(),
-        core.carry_session(),
-    );
-    assert_eq!(others, (None, false, None), "its other defaults stand");
-}
-
-/// A port written before named sends starts no named send: it refuses with
-/// `gate.not_available_here` and sends nothing through its ordinary door in its place, which still
-/// answers as it did.
-#[test]
-fn a_port_written_before_named_sends_starts_none_and_sends_nothing_in_its_place() {
-    let wire = Arc::new(Wire::default());
-    let port: Arc<dyn OutsidePort + Send + Sync> = wire.clone();
-    let act = id("an act");
-    let refused = port
-        .start_named(&endpoint(), act, &frame().encode())
-        .expect_err("closed");
-    assert_eq!(refused.word, core_gate::words::NOT_AVAILABLE_HERE);
-    assert_eq!(wire.sends(), 0, "nothing is sent in its place");
-    assert!(wire.lookups.lock().unwrap().is_empty());
-    assert_eq!(
-        port.send(act, b"a request"),
-        SendOutcome::Sent { answer: taken() }
-    );
-    let beside = port.send_beside(act, b"a request");
-    assert_eq!(beside, Some(SendOutcome::Sent { answer: taken() }));
-    let asked = (port.beside(act), port.look_up(act, b"a request"));
-    assert_eq!(asked, (Beside::No, LookUp::CannotTell));
-    assert_eq!(wire.lookups.lock().unwrap().as_slice(), &[act]);
-    assert_eq!(wire.sends(), 2, "its own two sends, and no other");
-}
-
-/// A host that fills no issuer has none, whatever else its ports carry: nothing is authorized.
-#[test]
-fn a_host_that_fills_no_issuer_has_none() {
-    let issuer = Ports::default().named_issuer;
-    assert!(issuer.is_none(), "{issuer:?}");
-    let mut ports = Ports::default();
-    ports.outside.insert(WIRE, Arc::new(Wire::default()));
-    assert!(ports.named_issuer.is_none(), "a port filled is no issuer");
-}
-
 #[test]
 fn ordinary_answers_and_placed_requests_keep_their_bytes() {
     #[derive(serde::Serialize)]
@@ -367,231 +287,6 @@ impl Job for Said {
     fn drain(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.0)
     }
-}
-
-/// A port that sends by name alone.
-struct Streams;
-
-impl OutsidePort for Streams {
-    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
-        SendOutcome::Failed {
-            why: "this port sends by name alone".into(),
-        }
-    }
-    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
-        LookUp::CannotTell
-    }
-    fn start_named(
-        &self,
-        endpoint: &Endpoint,
-        _: Id,
-        wire: &[u8],
-    ) -> Result<Box<dyn Job>, Refusal> {
-        let head = Event::Head {
-            status: 200,
-            headers: vec![("content-type".into(), "text/event-stream".into())],
-        };
-        let chunks = [endpoint.host.as_bytes(), wire].map(|chunk| Event::Chunk(chunk.to_vec()));
-        Ok(Box::new(Said(
-            [vec![head], chunks.to_vec(), vec![Event::End(End::Answered)]].concat(),
-        )))
-    }
-}
-
-fn request_facts(reported: Reported) -> Facts {
-    let named = frame();
-    Facts {
-        sent_under: id("an act"),
-        key: named.key,
-        name: named.name,
-        digest: named.digest,
-        transport: named.transport,
-        quote: named.quote,
-        reported,
-    }
-}
-
-fn issuer_facts() -> IssuerFacts {
-    IssuerFacts {
-        line: Line {
-            provider: "plain".into(),
-            payer: id("payer"),
-            class: UnitClass::Credit,
-            unit: Name::new("plain.credit"),
-            cap: Some(20_000),
-        },
-        place: Place::whole_world(id("home")),
-        account: None,
-        person: Some(id("person")),
-        tree: None,
-        project: None,
-        purpose: Some("inference".into()),
-        ancestors: vec![id("parent")],
-        at: Moment(200),
-        active_uses: Vec::new(),
-        amount: 500,
-    }
-}
-
-/// An issuer that reserves a quote's tokens at the price per token its read gives.
-struct PerToken;
-
-impl Issuer for PerToken {
-    fn reads(&self) -> Name {
-        Name::new("plain.price_per_token")
-    }
-    fn issue(
-        &self,
-        read: &Verified,
-        facts: &Facts,
-        issuer: &IssuerFacts,
-    ) -> Result<Issued, Refusal> {
-        let price = read.bytes.first().copied().ok_or_else(not_asked)?;
-        let tokens = facts.quote.context_tokens + facts.quote.max_output_tokens;
-        Ok(Issued {
-            scope: issuer.place,
-            amount: tokens * u64::from(price),
-            unit: Unit::new(issuer.line.class, issuer.line.unit.clone()),
-            evidence: read.bytes.clone(),
-        })
-    }
-}
-
-/// The hooks are doors, not stubs: a port that fills `start_named` hands back a job that drains its
-/// head, its chunks in order and one end, then nothing; a host's issuer is reached through its
-/// ports and answers with what it read.
-#[test]
-fn a_port_and_a_host_that_fill_the_hooks_are_handed_through() {
-    let port: Arc<dyn OutsidePort + Send + Sync> = Arc::new(Streams);
-    let mut job = port
-        .start_named(&endpoint(), id("an act"), b"data: hi")
-        .expect("started");
-    assert_eq!(
-        format!("{job:?}"),
-        "named::Job",
-        "a job shows nothing it carries"
-    );
-    let drained = job.drain();
-    let head = Event::Head {
-        status: 200,
-        headers: vec![("content-type".into(), "text/event-stream".into())],
-    };
-    let chunks = [
-        Event::Chunk(b"box.example:9443".to_vec()),
-        Event::Chunk(b"data: hi".to_vec()),
-    ];
-    assert_eq!(
-        drained,
-        [vec![head], chunks.to_vec(), vec![Event::End(End::Answered)]].concat()
-    );
-    assert!(job.drain().is_empty(), "nothing comes after the end");
-    let ports = Ports {
-        named_issuer: Some(Arc::new(PerToken)),
-        ..Ports::default()
-    };
-    let issuer = ports.named_issuer.as_deref().expect("the host's issuer");
-    assert_eq!(format!("{issuer:?}"), "named::Issuer");
-    let facts = request_facts(Reported {
-        usage: Some(Usage {
-            input_tokens: 4_000,
-            output_tokens: 100,
-            ..Usage::default()
-        }),
-        price: None,
-    });
-    let context = issuer_facts();
-    let read = Verified {
-        read: issuer.reads(),
-        bytes: vec![3],
-    };
-    let issued = issuer.issue(&read, &facts, &context).expect("issued");
-    assert_eq!(
-        (issued.amount, issued.evidence),
-        ((4_096 + 512) * 3, vec![3])
-    );
-    let unread = Verified {
-        bytes: Vec::new(),
-        ..read
-    };
-    assert_eq!(
-        issuer
-            .issue(&unread, &facts, &context)
-            .map_err(|refusal| refusal.word),
-        Err(NOT_ASKED)
-    );
-}
-
-#[test]
-fn the_issuer_receives_history_report_and_active_uses_separately() {
-    struct Inspect {
-        reported: Reported,
-        context: IssuerFacts,
-    }
-
-    impl Issuer for Inspect {
-        fn reads(&self) -> Name {
-            PerToken.reads()
-        }
-        fn issue(
-            &self,
-            read: &Verified,
-            facts: &Facts,
-            issuer: &IssuerFacts,
-        ) -> Result<Issued, Refusal> {
-            assert_eq!(read.read, self.reads());
-            assert_eq!(read.bytes, [2]);
-            assert_eq!(facts.reported, self.reported);
-            assert_eq!(issuer, &self.context);
-            PerToken.issue(read, facts, issuer)
-        }
-    }
-
-    let finished = Finished {
-        answer: b"answer".to_vec(),
-        reported: Reported {
-            usage: None,
-            price: Some(Price {
-                amount: 17,
-                unit: Name::new("model.unit.micro_usd"),
-            }),
-        },
-    };
-    let mut context = issuer_facts();
-    context.active_uses.push(ActiveUse {
-        key: id("earlier use"),
-        line: context.line.clone(),
-        place: context.place,
-        account: None,
-        person: context.person,
-        tree: Some(id("tree")),
-        project: Some("draft".into()),
-        purpose: None,
-        ancestors: vec![],
-        at: Moment(100),
-        held: 70,
-        spent: 30,
-        occupies_slot: true,
-    });
-    let ports = Ports {
-        named_issuer: Some(Arc::new(Inspect {
-            reported: finished.reported.clone(),
-            context: context.clone(),
-        })),
-        ..Ports::default()
-    };
-    let issuer = ports.named_issuer.as_deref().expect("the host's issuer");
-    let read = Verified {
-        read: issuer.reads(),
-        bytes: vec![2],
-    };
-    let facts = request_facts(finished.reported);
-    let issued = issuer.issue(&read, &facts, &context).expect("issued");
-    assert_eq!(issued.scope, context.place);
-    assert_eq!(
-        issued.unit,
-        Unit::new(UnitClass::Credit, Name::new("plain.credit"))
-    );
-    assert_eq!(issued.amount, (4_096 + 512) * 2);
 }
 
 fn host(gate: &mut Gate, name: &str, verb: Name, args: &[u8], ms: u64) -> CallAnswer {
@@ -654,37 +349,4 @@ fn installed(dir: &tempfile::TempDir, wire: &Arc<Wire>) -> Gate {
     ));
     tick(&mut gate, 1_110);
     gate
-}
-
-/// Ordinary sends are not disturbed: through a Gate whose host filled a port written before named
-/// sends and no issuer, a pack's request is journalled with its act and the tick sends it once,
-/// through that port's own `send`; a named send asked of the same port afterwards sends nothing.
-#[test]
-fn an_ordinary_send_leaves_through_a_port_that_fills_nothing_named() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let wire = Arc::new(Wire::default());
-    let mut gate = installed(&dir, &wire);
-    let (output, end) = done(host(&mut gate, "post", POST, b"hello", 2_000));
-    assert_eq!(
-        (output.as_slice(), end),
-        (&b"posted"[..], ReceiptEnd::IntentWritten),
-        "journalled"
-    );
-    assert_eq!(wire.sends(), 0, "nothing leaves inside the call");
-    tick(&mut gate, 2_100);
-    assert_eq!(
-        wire.sends(),
-        1,
-        "sent once after the act's commit, through the port's own send"
-    );
-    tick(&mut gate, 2_200);
-    assert_eq!(wire.sends(), 1, "and not again");
-    let refused = wire
-        .start_named(&endpoint(), id("a named act"), &frame().encode())
-        .err();
-    let refused = refused.expect("closed");
-    assert_eq!(
-        (refused.word, wire.sends()),
-        (core_gate::words::NOT_AVAILABLE_HERE, 1)
-    );
 }

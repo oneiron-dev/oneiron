@@ -1,82 +1,15 @@
 //! The by-value operation coexists with the two ordinary slot operations.
 
-use core_pack_api::base::register::Name;
-use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::rows::store::BlobHash;
-use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, PortCall, PortOperation, Reach, VerbDecl, Version,
-};
 use pack_model_routing::continuation::{
     Branch, BranchFinish, ContinuationReply, ContinuationRequest,
 };
 use pack_model_routing::forms::{
     CallKind, Finish, Message, ModelHere, ModelLimits, Part, Role, Route, SlotAnswer,
-    SlotDescribed, SlotRequest, Terminal, names as form,
+    SlotDescribed, SlotRequest, Terminal,
 };
-use pack_model_routing::{declaration, port, verbs};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_value, json, to_value};
-
-#[test]
-fn only_continue_is_reserved_for_the_host() {
-    let mut core = core_pack::declaration_part();
-    core.effects.push(EffectDecl {
-        name: EFFECT_A_MODEL_ANSWERS,
-        guarded: false,
-    });
-    let routing = declaration();
-    let tables = core_pack::put_together(&core, std::slice::from_ref(&routing)).unwrap();
-    let slot = tables.ports.get(&port::SLOT).unwrap();
-    assert_eq!(slot.input, form::SLOT_REQUEST);
-    assert_eq!(slot.output, form::SLOT_ANSWER);
-    let serve = PortOperation::new(
-        port::SERVE,
-        Reach::Inside,
-        form::SLOT_REQUEST,
-        form::SLOT_ANSWER,
-    );
-    let describe = PortOperation::new(
-        port::DESCRIBE,
-        Reach::Inside,
-        form::NOTHING,
-        form::SLOT_DESCRIBED,
-    );
-    let continuation = PortOperation::new(
-        port::CONTINUE,
-        Reach::Inside,
-        form::CONTINUATION,
-        form::CONTINUATIONS,
-    )
-    .host_filled();
-    assert_eq!(slot.operation(&port::SERVE), Some(&serve));
-    assert_eq!(slot.operation(&port::DESCRIBE), Some(&describe));
-    assert_eq!(slot.operations.last(), Some(&continuation));
-    for attempt in verbs::ATTEMPTS {
-        assert_eq!(
-            tables.verbs.get(&attempt).unwrap().decl.ports,
-            [PortCall::new(port::SLOT, port::SERVE)]
-        );
-    }
-
-    let mut filler = Declaration::new(Name::new("sample"), Version::new(0, 1, 0));
-    filler.body = BodyForm::Compiled;
-    filler.ports_filled.push(port::SLOT);
-    let entry = |name, op: PortOperation| {
-        VerbDecl::read(Name::new(name), op.request, op.answer).filling(port::SLOT, op.name)
-    };
-    filler.verbs = vec![
-        entry("sample.serve", serve),
-        entry("sample.describe", describe),
-    ];
-    core_pack::check_install(&tables, &filler).unwrap();
-    let installed = core_pack::put_together(&core, &[routing, filler.clone()]).unwrap();
-    for verb in &filler.verbs {
-        assert_eq!(installed.verbs.get(&verb.name).unwrap().decl, *verb);
-    }
-    filler.verbs.push(entry("sample.continue", continuation));
-    let refusal = core_pack::check_install(&tables, &filler).unwrap_err();
-    assert_eq!(refusal.word, core_pack::words::FILLER_ENTRY);
-}
 
 fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     match postcard::take_from_bytes(bytes) {

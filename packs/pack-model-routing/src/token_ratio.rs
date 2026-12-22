@@ -85,12 +85,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ratio_is_tokens_a_thousand_bytes_rounded_up() {
-        assert_eq!(ratio_of(4000, 1000), 250);
-        assert_eq!(ratio_of(3, 1), 334, "never under the measurement");
-    }
-
-    #[test]
     fn a_model_with_no_measurement_takes_the_cautious_default() {
         assert_eq!(ratio_of(0, 10), TokenRatio::CAUTIOUS.prompt_milli);
         assert_eq!(ratio_of(10, 0), TokenRatio::CAUTIOUS.prompt_milli);

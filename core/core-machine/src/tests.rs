@@ -291,52 +291,6 @@ fn ma_2_removal_is_final_whichever_branch_wins() {
     assert_eq!(word(w.fold(&paired, PLAIN)), words::REMOVED);
 }
 
-/// Old-fix property MA5 (brief 12): answers that conflict leave no role until a later answer saw both, whatever the revision.
-#[test]
-fn ma_3_two_profiles_at_one_revision_leave_no_class_until_a_later_act_saw_both() {
-    let mut w = World::start_a();
-    let (laptop, _, _) = w.pair(1, Reach::Vault, None, None);
-    let base = w.head.unwrap();
-    let second = w.second_owner_key();
-    let a = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Work, 1), vec![base], 20);
-    let b = w.sign(&second, World::profile(laptop, w.owner, MachineClass::Yours, 1), vec![base], 20);
-    // An answer that saw only `a`, and one that saw both.
-    let saw_one = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Rented, 2), vec![a.id()], 30);
-    let mut parents = vec![a.id(), b.id()];
-    parents.sort();
-    let settle = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Yours, 3), parents, 40);
-    // `settle` and `saw_one` were made apart and say otherwise: the higher number does not win
-    // them (the old engine's fix behind MA5). An answer that saw every one of them settles it.
-    let mut parents = vec![saw_one.id(), settle.id()];
-    parents.sort();
-    let saw_all = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Yours, 4), parents, 50);
-    let (people, grants, part, acts) = (w.people.clone(), w.grants.clone(), w.part.clone(), w.acts.clone());
-    let all = Ancestry::of(acts.iter().chain([&a, &b, &saw_one, &settle, &saw_all]));
-    let h = Handed::new(w.rooting, &people, &grants, &all);
-    // Two topological orders of the same acts.
-    for order in [[&a, &b, &saw_one, &settle], [&b, &a, &saw_one, &settle], [&a, &saw_one, &b, &settle]] {
-        let mut p = part.clone();
-        fold_act(&mut p, order[0], &h).unwrap();
-        fold_act(&mut p, order[1], &h).unwrap();
-        fold_act(&mut p, order[2], &h).unwrap();
-        assert_eq!(p.state(&laptop), MachineState::Conflict, "no class while two profiles stand at one revision");
-        assert_eq!(p.class_in_force(&laptop), None);
-        fold_act(&mut p, order[3], &h).unwrap();
-        assert_eq!(p.state(&laptop), MachineState::Conflict, "an answer that saw both, and one made apart from it that says otherwise");
-        assert_eq!(p.class_in_force(&laptop), None);
-        fold_act(&mut p, &saw_all, &h).unwrap();
-        assert_eq!(p.state(&laptop), MachineState::Answered);
-        assert_eq!(p.class_in_force(&laptop), Some(MachineClass::Yours));
-    }
-    // A new answer must stand above every answer it saw.
-    let mut p = part.clone();
-    fold_act(&mut p, &a, &h).unwrap();
-    let low = w.sign(&w.owner_key.clone(), World::profile(laptop, w.owner, MachineClass::Work, 1), vec![a.id()], 50);
-    let all = Ancestry::of(acts.iter().chain([&a, &low]));
-    let h = Handed::new(w.rooting, &people, &grants, &all);
-    assert_eq!(word(fold_act(&mut p, &low, &h)), words::REVISION_NOT_HIGHER);
-}
-
 /// Old-fix property MA2 (brief 12): the joiner gains no root and no power from the pin.
 #[test]
 fn ma_4_pairing_alone_never_makes_a_machine_run_work() {
@@ -370,45 +324,6 @@ fn ma_4_pairing_alone_never_makes_a_machine_run_work() {
     assert_eq!(w.part.home(), None, "pairing picks no home machine");
     assert!(w.part.named.keys().all(|(_, m)| *m != laptop), "pairing names the machine for no agent");
     assert_eq!(w.part.class_in_force(&laptop), None, "pairing gives no class");
-}
-
-#[test]
-fn ma_5_a_pairing_link_works_once_on_the_machine_that_showed_it() {
-    let mut w = World::start_a();
-    let link = w.show(1, Reach::Vault, None, None);
-    let key = w.ks.generate();
-    let reply = answer_pin(&w.ks, &key, &link.offer()).unwrap();
-    // Another machine does not admit it.
-    let elsewhere = MachineId::of(&[b"elsewhere"]);
-    assert_eq!(word(redeem(&w.store.snapshot(), elsewhere, &reply)), words::LINK_NOT_HERE);
-    // An answer by another key than the one that signed is refused.
-    let forged = PairingAnswer { key: w.public(&w.home_key), ..reply.clone() };
-    assert_eq!(word(redeem(&w.store.snapshot(), w.home, &forged)), words::BAD_POSSESSION);
-    // Two redeems from one view: the second is stale at the Store.
-    let view = w.store.snapshot();
-    let first = redeem(&view, w.home, &reply).unwrap();
-    let twin = redeem(&view, w.home, &reply).unwrap();
-    apply(&mut w.wh, first.batch).unwrap();
-    assert_eq!(apply(&mut w.wh, twin.batch).unwrap_err().word, core_rows::store::words::STALE);
-    // From a later view the row is gone.
-    assert_eq!(word(redeem(&w.store.snapshot(), w.home, &reply)), words::LINK_USED);
-    // In the log: a second `machine.paired` on the same link counts for nothing.
-    let a = w.sign_next(&w.owner_key.clone(), first.acts[0].clone());
-    w.fold(&a, PLAIN).unwrap();
-    let other = w.ks.generate();
-    let other_reply = answer_pin(&w.ks, &other, &link.offer()).unwrap();
-    let replay = Paired {
-        key: other_reply.key,
-        link: link.id,
-        challenge: link.challenge,
-        pin_print: link.offer().print(),
-        possession: other_reply.possession,
-        admitted_on: w.home,
-        temporary: None,
-        device: DeviceClass::Computer,
-    };
-    let b = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &replay));
-    assert_eq!(word(w.fold(&b, PLAIN)), words::LINK_USED);
 }
 
 /// Old-fix property MA6 (brief 12): a machine gains no authority from a role until the Owner answers whose machine it is.

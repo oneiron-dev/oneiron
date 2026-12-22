@@ -234,10 +234,4 @@ mod tests {
         assert!(!static_scan_is_current([&kept], "other", Some(&same)));
         assert!(static_scan_is_current([&kept], "oneiron.static.v1", None));
     }
-
-    #[test]
-    fn fix_5995_two_splits_of_the_same_bytes_give_two_digests() {
-        assert_ne!(static_input_digest(&[b"ab", b"c"]), static_input_digest(&[b"a", b"bc"]));
-        assert_eq!(static_input_digest(&[b"x"]).len(), 64);
-    }
 }

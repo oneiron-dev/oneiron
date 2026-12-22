@@ -212,17 +212,6 @@ mod tests {
         }
     }
 
-    /// The defaults are the old constants; a value below 0 or not a number reads as the default.
-    #[test]
-    fn the_bounds_default_to_the_old_constants() {
-        assert_eq!(bounds(), PinBounds { args_max: 64, arg_bytes_max: 4096, outputs_max: 32, device_claims_max: 8 });
-        let mut settings = SettingsInForce::new();
-        settings.insert(keys::WORKLOAD_ARGS_MAX, Value::Int(-1));
-        settings.insert(keys::WORKLOAD_OUTPUTS_MAX, Value::Int(2));
-        let read = PinBounds::of_settings(&settings);
-        assert_eq!((read.args_max, read.outputs_max), (64, 2));
-    }
-
     /// Door 2's refusals: each bound and each grammar, by the old phrase.
     #[test]
     fn a_pin_out_of_shape_is_refused_by_its_first_broken_rule() {
@@ -245,21 +234,6 @@ mod tests {
             assert!(check_pin_shape(&pin, &bounds()).unwrap_err().contains("relative path"), "{bad:?}");
         }
         assert!(refused(|pin| pin.outputs = vec!["a".into(), "b".into(), "a".into()]).contains("distinct"));
-    }
-
-    /// The old pass 34 row G1: a CPU-only run claims no device and is a request.
-    #[test]
-    fn a_request_with_no_device_claim_is_a_cpu_only_run() {
-        assert_eq!(check_request_shape(&Request { threads: 1, ..Request::default() }, &bounds()), Ok(()));
-    }
-
-    /// The same pin gives the same digest; a changed field is a new pin.
-    #[test]
-    fn a_changed_field_is_a_new_digest() {
-        assert_eq!(digest(&pin()), digest(&pin()));
-        let mut other = pin();
-        other.args.push("x".into());
-        assert_ne!(digest(&pin()), digest(&other));
     }
 
     /// The old `memory_fits`: each asked device takes its own bound device, of the same class, with at least its

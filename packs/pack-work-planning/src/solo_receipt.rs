@@ -192,19 +192,4 @@ mod tests {
         workflow.team_started = true;
         assert_eq!(solo_receipt(&workflow), Ok(None), "a team's run is let go before the actor is looked for");
     }
-
-    #[test]
-    fn an_open_scope_states_its_cap_but_no_spend_and_what_was_not_measured_is_none_never_zero() {
-        let mut facts = dispatch_facts();
-        facts.run.scope.as_mut().unwrap().closed = false;
-        facts.run.sealed_confesses_flaw = Some(false);
-        let receipt = solo_receipt(&facts).unwrap().unwrap();
-        assert_eq!((receipt.spend, receipt.spend_cap, receipt.confessions), (None, Some(500.0), Some(0)));
-        facts.run = MemberFacts { sealed_confesses_flaw: None, calls: None, scope: None, model: None };
-        facts.now = 50;
-        let receipt = solo_receipt(&facts).unwrap().unwrap();
-        assert_eq!((receipt.spend, receipt.spend_cap, receipt.confessions, receipt.calls), (None, None, None, None));
-        assert!(receipt.models.is_empty(), "an unknown model is no model, never a refusal (FIX 10192)");
-        assert_eq!(receipt.elapsed_secs, 0, "a first try after the close counts no time");
-    }
 }

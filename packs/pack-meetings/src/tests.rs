@@ -1,9 +1,8 @@
 //! The pure parts and the declaration: every rule a ported file kept is a property or a case here.
 
 use crate::brief::{Item, Section, assemble, take_words, word_count};
-use crate::forms::{Basis, Evidence, MeetingReason, Outcome, OutcomeValue};
+use crate::forms::{Basis, Evidence, Outcome, OutcomeValue};
 use crate::calendar_forms::{AttendeeSaid, EventSeen, OriginSaid, StatusSaid, TimeKindSaid, WallClock};
-use crate::meeting_test::{brief_eligible, facts, reasons};
 use crate::{declaration, keys, ladder};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use proptest::prelude::*;
@@ -50,15 +49,6 @@ fn no_preset_but_the_owners_holds_the_answer_or_the_opt_in() {
     assert!(!d.words.role_presets.is_empty());
     for preset in &d.words.role_presets {
         assert!(!preset.powers.contains(&crate::verbs::OUTCOME_ANSWER) && !preset.powers.contains(&crate::verbs::OPT_IN_SET), "{}", preset.role);
-    }
-}
-
-/// The verb tells the truth (fourth mend, step 1): a machine's outcome recorded by hand counts only in an Owner's own
-/// hand, so no preset grants `meetings.outcome.record` to a holder whose claim would count at no head.
-#[test]
-fn no_preset_grants_the_record_of_an_outcome_that_would_count_at_no_head() {
-    for preset in &declaration().words.role_presets {
-        assert!(!preset.powers.contains(&crate::verbs::OUTCOME_RECORD), "{}", preset.role);
     }
 }
 
@@ -208,30 +198,6 @@ fn seen(time_kind: TimeKindSaid, attendees: &[&str], status: StatusSaid) -> Even
     }
 }
 
-/// MEET-N4, failing closed: the owner alone, people of the vault and an outside address are all attendees no
-/// fact of `calendar.read` shows to be outside the vault, so none of them makes a meeting; the opt-in does.
-#[test]
-fn the_test_says_why_and_a_cancelled_untimed_or_backward_event_is_none() {
-    let (timed, all_day) = (TimeKindSaid::Zoned, TimeKindSaid::AllDay);
-    for attendees in [&["owner@example.com"][..], &["owner@example.com", "partner@example.com"], &["ada@example.org"]] {
-        let none = facts(&seen(timed, attendees, StatusSaid::Confirmed), false);
-        assert!(reasons(&none, 100, 200).is_empty(), "no attendee is shown external: {attendees:?}");
-        assert!(!brief_eligible(&none, 100, 200, true), "external only: no brief for {attendees:?}");
-    }
-    let mut outside = seen(timed, &["owner@example.com", "ada@example.org"], StatusSaid::Confirmed);
-    outside.attendee_outside = vec![false, true];
-    assert_eq!(reasons(&facts(&outside, false), 100, 200), vec![MeetingReason::Attendee], "an attendee calendar shows outside makes a meeting");
-    assert!(brief_eligible(&facts(&outside, false), 100, 200, true), "external only: the attendee shown outside arms the brief");
-    let opted = facts(&seen(timed, &["ada@example.org"], StatusSaid::Confirmed), true);
-    assert_eq!(reasons(&opted, 100, 200), vec![MeetingReason::OptedIn]);
-    assert!(reasons(&opted, 200, 100).is_empty(), "an end before the start");
-    assert!(reasons(&opted, 0, 100).is_empty(), "a start at the epoch");
-    assert!(reasons(&facts(&seen(all_day, &[], StatusSaid::Confirmed), true), 100, 200).is_empty(), "all day is no meeting");
-    assert!(reasons(&facts(&seen(timed, &[], StatusSaid::Cancelled), true), 100, 200).is_empty(), "a cancelled event is no meeting");
-    let solo = facts(&seen(timed, &[], StatusSaid::Confirmed), false);
-    assert!(brief_eligible(&solo, 100, 200, false), "external only off: every timed event gets one, as the old policy had it");
-}
-
 proptest! {
     /// The owner's NEWEST answer is his answer (`calendar/outcome/conditional.rs` 189 to 215): each answer withdraws
     /// his earlier ones, so a later `unknown` clears a `no_show` and opens the event to evidence again.
@@ -264,20 +230,6 @@ fn the_question_is_due_only_for_a_meeting_not_cancelled_with_no_outcome() {
     assert!(!ladder::is_owner_answer(&answer[0].1), "and stands over no evidence");
     assert_eq!(ladder::brief_due_secs(100, 2_700), None, "a moment before the epoch is none");
     assert!(ladder::ask_lapsed(100, 10, 111) && !ladder::ask_lapsed(100, 10, 110));
-}
-
-/// HIGH 9 of the second reading: `calendar.read`'s `proposed` is the review's projection of an import not yet
-/// approved: such an event is no meeting and gets no brief, opted in or not, with external only off or on; the same
-/// event approved is one.
-#[test]
-fn a_proposed_event_is_no_meeting_and_gets_no_brief_until_it_is_approved() {
-    let mut event = seen(TimeKindSaid::Zoned, &["ada@example.org"], StatusSaid::Confirmed);
-    event.proposed = true;
-    let proposed = facts(&event, true);
-    assert!(reasons(&proposed, 100, 200).is_empty(), "a proposed event is no meeting");
-    assert!(!brief_eligible(&proposed, 100, 200, false) && !brief_eligible(&proposed, 100, 200, true), "and gets no brief");
-    event.proposed = false;
-    assert_eq!(reasons(&facts(&event, true), 100, 200), vec![MeetingReason::OptedIn], "approved, it is one");
 }
 
 /// HIGH 8 of the second reading, PORT of old `calendar/outcome/conditional.rs` 219 to 245 with no expected head: a

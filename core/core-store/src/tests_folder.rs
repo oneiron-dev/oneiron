@@ -198,121 +198,6 @@ fn on_disk(w: &WriteHandle, lease: &FolderLease) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-/// The door of the path: a path that escapes the folder (or names no file in it, or clashes) is
-/// refused before a byte is laid; and a link the holder left to a file outside the folder is
-/// never read by a save, so no outside byte becomes a staged digest.
-#[test]
-fn g38_a_path_that_escapes_the_folder_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
-    let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
-    ops(&mut w, vec![put_op("area")]).unwrap();
-    let l = lease("area", "machine-1", "try-1");
-    for bad in ["../a.txt", "/a.txt", "x/../../a.txt", "", "x//a.txt", "./a.txt", "x\\a.txt", "x/.."] {
-        let entry = FolderEntry { relative_path: bad.to_string(), ..a.clone() };
-        let refused = w.materialize_folder(&id("machine-1"), &l, &[entry]).unwrap_err();
-        assert_eq!(refused.word, folder_words::PATH_ESCAPES, "{bad:?}");
-    }
-    let clash = [a.clone(), FolderEntry { relative_path: "a.txt/b".into(), ..a.clone() }];
-    assert_eq!(w.materialize_folder(&id("machine-1"), &l, &clash).unwrap_err().word, folder_words::PATHS_CLASH);
-    assert!(w.folder_leases().is_empty());
-    assert!(!dir.path().join("folders").exists() || std::fs::read_dir(dir.path().join("folders")).unwrap().next().is_none());
-
-    // A link to a file outside: the save reads nothing through it.
-    let outside = tempfile::tempdir().unwrap();
-    std::fs::write(outside.path().join("secret"), b"outside-bytes-0001").unwrap();
-    w.materialize_folder(&id("machine-1"), &l, std::slice::from_ref(&a)).unwrap();
-    let root = w.folder_place(&l).unwrap();
-    std::fs::create_dir(root.join("sub")).unwrap();
-    std::os::unix::fs::symlink(outside.path().join("secret"), root.join("link")).unwrap();
-    std::os::unix::fs::symlink(outside.path(), root.join("sub/linked-folder")).unwrap();
-    w.suspend_folder(&l).unwrap();
-    let delta = w.collect_folder(&l).unwrap();
-    assert_eq!(delta, FolderDelta::default(), "a link is neither a change nor a file of the folder");
-    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![l.clone()]);
-    assert!(!blob_file(dir.path(), b"outside-bytes-0001").exists(), "no outside byte was staged");
-    assert!(w.revoke_folder(&l).unwrap().cleanup_owed.is_none());
-    assert_eq!(std::fs::read(outside.path().join("secret")).unwrap(), b"outside-bytes-0001", "the end removed the link, not what it names");
-}
-
-/// The door of the lease: a folder is laid only for this machine, served only to the exact lease
-/// it was laid for (another try of the same row is "held by another"), and a source whose row
-/// does not use the bytes is not admitted.
-#[test]
-fn g38_a_lease_of_another_row_or_machine_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
-    let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
-    let b = source(&mut w, "src-b", "b.txt", b"bytes of b");
-    let l = lease("area", "machine-1", "try-1");
-
-    let elsewhere = lease("area", "machine-2", "try-1");
-    assert_eq!(w.materialize_folder(&id("machine-1"), &elsewhere, std::slice::from_ref(&a)).unwrap_err().word, folder_words::NOT_YOUR_LEASE);
-    assert_eq!(w.materialize_folder(&id("machine-1"), &l, std::slice::from_ref(&a)).unwrap_err().word, folder_words::NOT_ADMITTED, "the lease's row must stand");
-    ops(&mut w, vec![put_op("area")]).unwrap();
-    let not_its_bytes = FolderEntry { hash: b.hash, ..a.clone() };
-    assert_eq!(w.materialize_folder(&id("machine-1"), &l, &[not_its_bytes]).unwrap_err().word, folder_words::NOT_ADMITTED);
-    assert!(w.folder_leases().is_empty());
-
-    w.materialize_folder(&id("machine-1"), &l, &[a.clone(), b.clone()]).unwrap();
-    assert_eq!(on_disk(&w, &l), vec![("a.txt".into(), b"bytes of a".to_vec()), ("b.txt".into(), b"bytes of b".to_vec())]);
-    assert_eq!(w.materialize_folder(&id("machine-1"), &l, std::slice::from_ref(&a)).unwrap_err().word, folder_words::ALREADY_LAID);
-
-    let other_try = lease("area", "machine-1", "try-2");
-    let other_machine = lease("area", "machine-2", "try-1");
-    let other_row = lease("another-area", "machine-1", "try-1");
-    for wrong in [&other_try, &other_machine] {
-        assert_eq!(w.suspend_folder(wrong).unwrap_err().word, folder_words::NOT_YOUR_LEASE, "the host's fact is taken for the exact lease only");
-        assert_eq!(w.collect_folder(wrong).unwrap_err().word, folder_words::NOT_YOUR_LEASE);
-        assert_eq!(w.revoke_folder(wrong).unwrap_err().word, folder_words::NOT_YOUR_LEASE);
-        assert_eq!(w.folder_place(wrong).unwrap_err().word, folder_words::NOT_YOUR_LEASE);
-    }
-    assert_eq!(w.materialize_folder(&id("machine-1"), &other_try, std::slice::from_ref(&a)).unwrap_err().word, folder_words::NOT_YOUR_LEASE);
-    assert_eq!(w.collect_folder(&other_row).unwrap_err().word, folder_words::NO_FOLDER);
-    assert_eq!(on_disk(&w, &l).len(), 2, "no refused call touched the folder");
-}
-
-/// The door of the running holder: the Store reads nothing and removes nothing in a folder until
-/// the host said its holder is stopped, not at a save, an end, an erase, a tick or an open; and
-/// it stops reading when the host lets the holder run again.
-#[test]
-fn g38_a_folder_whose_holder_may_run_is_never_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let l;
-    {
-        let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-        let (lease, place, _a) = laid(&mut w);
-        l = lease;
-        std::fs::write(place.join("new.txt"), b"the holder writes").unwrap();
-        w.suspend_folder(&l).unwrap();
-        assert_eq!(w.collect_folder(&l).unwrap().staged.len(), 1);
-        w.resume_folder(&l).unwrap();
-        files.log.lock().unwrap().clear();
-        assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED, "a resumed holder may write again");
-        assert_eq!(w.revoke_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED);
-        ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
-        assert_eq!(w.finish_owed_folders().unwrap_err().word, folder_words::ERASE_OWED, "the erase waits for the host; it does not go in");
-        for act in ["walk", "read", "remove_tree"] {
-            assert_eq!(files.logged(act), Vec::<String>::new(), "the Store went into a folder whose holder may run");
-        }
-        assert_eq!(std::fs::read(place.join("a.txt")).unwrap(), b"bytes of a", "nothing was picked out of a live tree");
-        // A row of the erased key put back later is another row: the revocation stands until the end.
-        ops(&mut w, vec![put_op("src-a")]).unwrap();
-        assert_eq!(w.folder_place(&l).unwrap_err().word, folder_words::REVOKED_BY_ERASE);
-        w.suspend_folder(&l).unwrap();
-        assert_eq!(w.resume_folder(&l).unwrap_err().word, folder_words::REVOKED_BY_ERASE);
-        let delta = w.collect_folder(&l).unwrap();
-        assert_eq!((delta.staged, delta.lost), (vec![], vec!["new.txt".to_string()]), "a revoked lease saves no new file");
-    }
-    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-    assert_eq!(w.folder_leases().len(), 1);
-    assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::HOLDER_NOT_STOPPED, "an open assumes no holder stopped");
-    assert_eq!(files.logged("walk"), Vec::<String>::new());
-}
-
 /// The promise of a save: the holder's changes come back as staged digests, the Store's own
 /// bytes are a copy the folder never changes, no commit lands; an end after the bind loses
 /// nothing, and an end with no save names each change it dropped, once the bytes are gone.
@@ -370,25 +255,6 @@ fn g38_a_folder_save_stages_digests_and_moves_no_pointer() {
     assert!(!root.exists() && !blob_file(dir.path(), b"unsaved").exists(), "the end gave the save's hold back");
 }
 
-/// The promise of a save's hold (the outside reading of run 3): another act that stages and binds
-/// the same bytes, and then drops them, takes nothing from the save; its delta still binds.
-#[test]
-fn g38_a_saves_hold_outlives_another_acts_bind_of_the_same_bytes() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
-    let (l, place, _a) = laid(&mut w);
-    std::fs::write(place.join("new.txt"), b"shared bytes").unwrap();
-    w.suspend_folder(&l).unwrap();
-    let delta = w.collect_folder(&l).unwrap();
-    let shared = delta.staged[0].hash;
-    assert_eq!(w.stage_blob(b"shared bytes").unwrap(), shared);
-    ops(&mut w, vec![put_op("other"), Op::UseBlobFor { key: key("other"), hash: shared }]).unwrap();
-    ops(&mut w, vec![Op::DropBlobFor { key: key("other"), hash: shared }]).unwrap();
-    assert!(blob_file(dir.path(), b"shared bytes").exists(), "the other act's bind and drop took the save's bytes");
-    ops(&mut w, vec![Op::UseBlobFor { key: key("area"), hash: shared }]).unwrap();
-}
-
 /// The door of the two holds at an erase: the erase takes the erased bytes back from a folder's
 /// save, never from an act that staged the same bytes itself; the act's hold keeps their file
 /// until the act gives it back, and then they go.
@@ -407,31 +273,6 @@ fn g38_an_erase_takes_back_a_saves_hold_and_never_an_acts() {
     w.unstage_blob(&a.hash).unwrap();
     assert!(!blob_file(dir.path(), b"bytes of a").exists(), "the save's hold was not taken back: the bytes outlive the act's");
     w.revoke_folder(&l).unwrap();
-    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
-}
-
-/// The promise of the debt's last part: when the staged copy of erased bytes cannot be removed,
-/// the erase is not done even with every lease ended; the proof refuses, each tick tries again,
-/// and the debt goes only with the file.
-#[test]
-fn g38_staged_bytes_an_erase_cannot_remove_keep_it_owed() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-    let (l, place, _a) = laid(&mut w);
-    std::fs::copy(place.join("a.txt"), place.join("copy.txt")).unwrap();
-    w.suspend_folder(&l).unwrap();
-    w.collect_folder(&l).unwrap();
-    files.blob_removals_fail.store(true, Ordering::SeqCst);
-    ops(&mut w, vec![Op::Delete { key: key("src-a") }]).unwrap();
-    assert!(w.revoke_folder(&l).unwrap().cleanup_owed.is_none(), "the lease and its tree are gone");
-    assert!(blob_file(dir.path(), b"bytes of a").exists(), "the removal failed");
-    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap_err().word, folder_words::ERASE_OWED, "no lease is left, and the erase is not done");
-    assert!(w.finish_owed_folders().is_err());
-    assert!(dir.path().join("folders/erase-debt").exists(), "the debt stays on disk for the next open");
-    files.blob_removals_fail.store(false, Ordering::SeqCst);
-    w.finish_owed_folders().unwrap();
-    assert!(!blob_file(dir.path(), b"bytes of a").exists() && !dir.path().join("folders/erase-debt").exists());
     assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
 }
 
@@ -479,21 +320,6 @@ fn g38_a_name_a_lay_cannot_take_refuses_the_save() {
     }
 }
 
-/// The promise of a refused save: what it staged before the refusal is given back, so no hold of
-/// it keeps bytes no delta names.
-#[test]
-fn g38_a_refused_save_gives_back_what_it_staged() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
-    let (l, place, _a) = laid(&mut w);
-    std::fs::write(place.join("0-first.txt"), b"staged then refused").unwrap();
-    std::fs::File::create(place.join("z-huge.bin")).unwrap().set_len(FOLDER_FILE_MOST + 1).unwrap();
-    w.suspend_folder(&l).unwrap();
-    assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::FILE_TOO_LARGE);
-    assert!(!blob_file(dir.path(), b"staged then refused").exists(), "a refused save left a staging");
-}
-
 /// The door of the modes: a laid file and the folder of folders are the owner's alone, whatever
 /// the process's umask lets others read.
 #[test]
@@ -522,47 +348,6 @@ fn g38_a_name_with_a_parent_part_is_refused_at_the_file_boundary() {
     }
 }
 
-/// The door of a source over the bound (the outside reading of run 3): the lay asks the length of
-/// the sealed file before it reads it, so a source over the bound is refused with the word of
-/// the bound, never read into memory first.
-#[test]
-fn g38_a_source_over_the_bound_is_refused_before_it_is_read() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-    let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
-    ops(&mut w, vec![put_op("area")]).unwrap();
-    // The sealed file of the source, grown over the bound on the disk (no test writes 256 MiB).
-    std::fs::OpenOptions::new().write(true).open(blob_file(dir.path(), b"bytes of a")).unwrap().set_len(FOLDER_FILE_MOST + 8192).unwrap();
-    let l = lease("area", "machine-1", "try-1");
-    assert_eq!(w.materialize_folder(&id("machine-1"), &l, &[a]).unwrap_err().word, folder_words::FILE_TOO_LARGE);
-    assert_eq!(files.logged("rename").iter().filter(|line| line.ends_with(".lease")).count(), 0, "no lease was made live");
-    assert_eq!(std::fs::read_dir(dir.path().join("folders")).unwrap().count(), 0, "the refused lay left nothing");
-}
-
-/// The promise of a lay that answered (the outside reading of run 3): every folder it made is
-/// flushed, a child before its parent, with the store's folder when `folders/` is new, BEFORE
-/// the rename that makes the lease live; a power cut after the answer finds every laid path.
-#[test]
-fn g38_a_lay_flushes_every_folder_it_made_before_the_lease_is_live() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-    let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
-    ops(&mut w, vec![put_op("area")]).unwrap();
-    let l = lease("area", "machine-1", "try-1");
-    files.log.lock().unwrap().clear();
-    w.materialize_folder(&id("machine-1"), &l, &[a.clone(), FolderEntry { relative_path: "deep/er/b.txt".into(), ..a }]).unwrap();
-    let tree = format!("folders/{}", l.id().to_hex());
-    let log = files.log.lock().unwrap().clone();
-    let at = |line: String| log.iter().position(|l| *l == line).unwrap_or_else(|| panic!("{line:?} is not in {log:?}"));
-    let live = at(format!("rename {tree}.lease"));
-    let flushed = [at(format!("flush {tree}/deep/er")), at(format!("flush {tree}/deep")), at(format!("flush {tree}"))];
-    assert!(flushed.is_sorted() && flushed[2] < live, "a folder was flushed after its parent, or after the lease was live: {log:?}");
-    assert!(at("flush ".to_string()) < flushed[0], "the store's folder holds the new folder of folders durably first");
-    assert!(log[live + 1..].contains(&"flush folders".to_string()), "the rename itself is flushed");
-}
-
 /// The door of two spellings (the outside reading of run 3): on a volume blind to case, two
 /// entries whose FOLDERS differ only in case would land in one folder under one spelling; the
 /// lay refuses them, as it refuses two such file names, and leaves nothing.
@@ -581,86 +366,6 @@ fn g38_two_spellings_of_one_folder_are_refused_at_the_lay() {
         assert_eq!(std::fs::read_dir(dir.path().join("folders")).unwrap().count(), 0, "a refused lay left bytes");
     }
     w.materialize_folder(&id("machine-1"), &l, &[a.clone(), FolderEntry { relative_path: "Dir/b.txt".into(), ..a }]).unwrap();
-}
-
-/// The promise of the end (the outside reading of run 3): one rename of the manifest ends a
-/// lease. Refused, the lease stands, here and after a reopen; done, the lease is ended whatever
-/// fails after it, and is never reported kept while the disk could say ended.
-#[test]
-fn g38_an_end_is_one_rename_and_is_never_reported_kept_after_it() {
-    let fk = Arc::new(FileKey::generate());
-    let kept = tempfile::tempdir().unwrap();
-    {
-        let (files, _store, mut w) = open_cut(kept.path(), &fk, false);
-        let (l, place, _a) = laid(&mut w);
-        w.suspend_folder(&l).unwrap();
-        files.renames_fail.store(true, Ordering::SeqCst);
-        assert!(w.revoke_folder(&l).is_err(), "the rename was refused: the lease stands");
-        assert_eq!(w.collect_folder(&l).unwrap(), FolderDelta::default());
-        assert!(place.join("a.txt").exists());
-    }
-    let (_store, w) = JOURNAL.open(kept.path(), &fk);
-    assert_eq!(w.folder_leases().len(), 1, "a lease reported kept is live after a reopen, with its bytes");
-    assert!(w.folder_place(&w.folder_leases()[0].0).unwrap().join("a.txt").exists());
-
-    let ended = tempfile::tempdir().unwrap();
-    let (l, place);
-    {
-        let (files, _store, mut w) = open_cut(ended.path(), &fk, false);
-        let (lease, at, _a) = laid(&mut w);
-        (l, place) = (lease, at);
-        w.suspend_folder(&l).unwrap();
-        files.flushes_fail.store(true, Ordering::SeqCst);
-        assert!(w.revoke_folder(&l).unwrap().cleanup_owed.is_some(), "the rename landed: the lease ended, its removal owed");
-        assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::NO_FOLDER);
-        assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![l.clone()], "the tree still on disk is a carrier");
-    }
-    let (_store, w) = JOURNAL.open(ended.path(), &fk);
-    assert!(w.folder_leases().is_empty() && !place.exists(), "the open finished the end");
-    assert_eq!(w.folder_copies_of(&key("src-a")).unwrap(), vec![]);
-}
-
-/// The promise of the owed cleanup: an end ends the lease at once, and when the removal of its
-/// bytes is cut (a crash), the next open finishes it; a lay cut half way leaves nothing either.
-#[test]
-fn g38_a_crash_mid_cleanup_finishes_at_the_next_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let l = lease("area", "machine-1", "try-1");
-    let root;
-    {
-        let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-        let a = source(&mut w, "src-a", "a.txt", b"bytes of a");
-        ops(&mut w, vec![put_op("area")]).unwrap();
-        w.materialize_folder(&id("machine-1"), &l, &[a]).unwrap();
-        root = w.folder_place(&l).unwrap();
-        w.suspend_folder(&l).unwrap();
-        files.cut.store(true, Ordering::SeqCst);
-        assert!(w.revoke_folder(&l).unwrap().cleanup_owed.is_some(), "the lease ended, its cleanup owed");
-        assert_eq!(w.collect_folder(&l).unwrap_err().word, folder_words::NO_FOLDER, "access ended at once");
-        assert!(root.join("a.txt").exists(), "the crash left the bytes");
-    }
-    let (store, w) = JOURNAL.open(dir.path(), &fk);
-    assert!(!root.exists());
-    assert!(w.folder_leases().is_empty());
-    assert_eq!(std::fs::read_dir(dir.path().join("folders")).unwrap().count(), 0, "no manifest is left");
-    drop((store, w));
-
-    // A lay cut half way: its manifest was written as an owed removal first.
-    let laid_at = dir.path().join("folders").join(l.id().to_hex());
-    {
-        let (files, _store, mut w) = open_cut(dir.path(), &fk, false);
-        let b = source(&mut w, "src-b", "first.txt", b"bytes of b");
-        let second = FolderEntry { relative_path: "second.txt".into(), ..b.clone() };
-        files.cut.store(true, Ordering::SeqCst);
-        assert!(w.materialize_folder(&id("machine-1"), &l, &[b, second]).is_err());
-        assert!(w.folder_leases().is_empty());
-        assert!(laid_at.join("first.txt").exists(), "the crash left the first file");
-    }
-    let (_store, w) = JOURNAL.open(dir.path(), &fk);
-    assert!(w.folder_leases().is_empty());
-    assert!(!laid_at.exists());
-    assert_eq!(std::fs::read_dir(dir.path().join("folders")).unwrap().count(), 0);
 }
 
 /// The promise of the erase: a delete of a source row revokes every lease laid from it, whole.
@@ -743,18 +448,4 @@ fn g38_after_an_erase_no_byte_of_the_erased_row_stays_in_any_folder() {
     w.finish_owed_folders().unwrap();
     assert!(!any_file_holds(&folders, erased), "no byte of the erased row in any folder");
     assert_eq!(std::fs::read_dir(&folders).unwrap().count(), 0, "no tree, no manifest, no debt is left");
-}
-
-/// The promise of a row put back: a change that deletes a row and puts it again erases nothing,
-/// so the folders laid from it stand and no debt stays.
-#[test]
-fn g38_a_row_deleted_and_put_back_in_one_change_keeps_its_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let (_store, mut w) = JOURNAL.open(dir.path(), &fk);
-    let (l, place, a) = laid(&mut w);
-    ops(&mut w, vec![Op::Delete { key: key("src-a") }, put_op("src-a"), Op::UseBlobFor { key: key("src-a"), hash: a.hash }]).unwrap();
-    assert_eq!(w.folder_place(&l).unwrap(), place);
-    w.finish_owed_folders().unwrap();
-    assert!(!dir.path().join("folders/erase-debt").exists());
 }

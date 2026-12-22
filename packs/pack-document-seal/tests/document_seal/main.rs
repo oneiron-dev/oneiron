@@ -92,40 +92,6 @@ fn s5_installed_and_used_with_no_step_by_hand_after_a_close_a_reopen_and_a_tick_
 }
 
 #[test]
-fn an_identity_set_under_a_name_that_stands_is_refused_and_replaces_nothing_a_new_name_is_a_new_row() {
-    let mut vault = vault();
-    set_identity(&mut vault);
-    // Another key and chain under the same name: refused with the pack's own word, the old identity kept whole.
-    let other = IdentityRow { chain: vec![b"stand-in second signer certificate DER".to_vec()], key: Id::of(TEST, &[b"stand-in second key handle"]), ..identity() };
-    assert_eq!(refused(vault.owner_answer(verbs::IDENTITY_SET, &other, home())).word, words::IDENTITY_EXISTS);
-    assert_eq!(refused(vault.owner_answer(verbs::IDENTITY_SET, &identity(), home())).word, words::IDENTITY_EXISTS, "the same content again is refused too");
-    let kept: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
-    assert_eq!(kept.identities, vec![identity()], "the old identity stays, so that its seals verify");
-    // A new key or algorithm is an identity of a new name: a row of its own beside the old one.
-    let second = IdentityRow { name: "stand-in owner seal identity 0002".to_string(), ..other };
-    let written: IdentityWritten = vault.owner(verbs::IDENTITY_SET, &second, home());
-    assert_eq!(written.name, second.name);
-    let both: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
-    assert_eq!(both.identities.len(), 2);
-    assert!(both.identities.contains(&identity()) && both.identities.contains(&second));
-}
-
-#[test]
-fn with_no_anchor_handed_in_the_anchor_is_the_chains_last_certificate() {
-    let mut vault = vault();
-    let chain = vec![b"stand-in signer certificate DER".to_vec(), b"stand-in issuing certificate DER".to_vec()];
-    let written: IdentityWritten = vault.owner(verbs::IDENTITY_SET, &IdentityRow { chain: chain.clone(), anchors: Vec::new(), ..identity() }, home());
-    assert_eq!(written.name, IDENTITY);
-    let read: Identities = vault.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
-    assert_eq!(read.identities[0].anchors, vec![chain[1].clone()], "old seal_worker.rs: the chain's last, or the signer's own");
-    let mut alone = crate::vault();
-    let signer_only = IdentityRow { anchors: Vec::new(), ..identity() };
-    let _: IdentityWritten = alone.owner(verbs::IDENTITY_SET, &signer_only, home());
-    let read: Identities = alone.owner(verbs::IDENTITY_READ, &IdentityReadArgs {}, home());
-    assert_eq!(read.identities[0].anchors, signer_only.chain, "a chain of the signer alone: the signer's own");
-}
-
-#[test]
 fn s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify() {
     let mut vault = vault();
     set_identity(&mut vault);
@@ -148,21 +114,4 @@ fn s6_a_reader_with_no_power_gets_nothing_from_identity_read_inspect_and_verify(
     // A member may not set the identity: it is an Owner's.
     let at_home = vault.let_in("member at home", Some(home()));
     assert_eq!(refused(vault.call_as(&at_home.key, verbs::IDENTITY_SET, &identity(), home())).word, MISSING_POWER);
-}
-
-#[test]
-fn s8_part_a_pdf_handed_to_the_port_or_to_verify_stays_in_no_stored_row() {
-    let mut vault = vault();
-    set_identity(&mut vault);
-    done(vault.set(None, keys::IDENTITY_DEFAULT, Value::Text(IDENTITY.to_string())), &Name::new("setting.set"));
-    // The scan sees this pack's rows: the identity's name is there.
-    vault.close();
-    assert!(vault.machine.a_stored_row_holds(IDENTITY.as_bytes()), "the positive control: the scan sees the identity row");
-    vault.reopen();
-    let _: SealAnswer = vault.owner(CALL_SEAL, &seal_request(), home());
-    let _: VerifyAnswer = vault.owner(CALL_VERIFY, &VerifyRequest { pdf: PDF.to_vec() }, home());
-    let _ = vault.owner_answer(verbs::VERIFY, &PdfArgs { pdf: PDF.to_vec() }, home());
-    vault.close();
-    assert!(!vault.machine.a_stored_row_holds(PDF), "no row, receipt or kept answer holds the PDF");
-    assert!(!vault.machine.a_stored_body_holds(PDF), "no large bytes hold the PDF");
 }

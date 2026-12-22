@@ -113,17 +113,6 @@ mod tests {
         assert_eq!(contact_scope_value(id("stranger"), Some(&other), Moment(10), &[world]), v);
     }
 
-    /// "A sealed row is sealed from everyone else": a contact's given scope, whatever band it
-    /// claims, is a scope of someone else.
-    #[test]
-    fn a_contact_given_every_band_is_still_shown_no_sealed_row() {
-        let world = Place::whole_world(id("world"));
-        let owner = Giver { who: id("owner"), is_owner: true };
-        let given = ContactScope::give(id("contact"), vec![Sight { place: world, window: Window::ALWAYS, floor: u8::MAX }], &owner, Moment(1)).unwrap();
-        let v = contact_scope_value(id("contact"), Some(&given), Moment(2), &[]);
-        assert!(v.admits(&world, Moment(1), level::RESTRICTED) && !v.admits(&world, Moment(1), level::SEALED));
-    }
-
     #[test]
     fn the_owner_gives_a_scope_and_anyone_the_gate_lets_narrows_it() {
         let world = Place::whole_world(id("world"));

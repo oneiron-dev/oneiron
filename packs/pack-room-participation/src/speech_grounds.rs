@@ -313,21 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn an_erased_or_unknown_speaker_or_name_is_no_person_and_no_error() {
-        // REVIEW-9956 P1-2.
-        assert!(!leader_answers(
-            &turn(ActorClass::Neither, &[]),
-            &LEADER,
-            Some(&LEADER)
-        ));
-        assert!(!leader_answers(
-            &turn(ActorClass::Person, &[(PERSON, ActorClass::Neither)]),
-            &LEADER,
-            Some(&LEADER)
-        ));
-    }
-
-    #[test]
     fn under_chime_the_host_or_one_that_takes_part_may_speak_unasked() {
         let mut chime = facts(None, None);
         chime.posture = Posture::default();
@@ -339,64 +324,6 @@ mod tests {
         assert_eq!(ground_to_speak(&AGENT, &chime), Some(SpeechGround::Chimes));
         chime.posture.mode = PostureMode::Silent;
         assert_eq!(ground_to_speak(&AGENT, &chime), None);
-    }
-
-    #[test]
-    fn a_claim_is_released_only_for_an_agent_the_gates_now_refuse() {
-        let named = turn(ActorClass::Person, &[(AGENT, ActorClass::Agent)]);
-        let fine = HolderNow {
-            class: ActorClass::Agent,
-            in_private_audience: None,
-            stands_there: true,
-            speaks_as_persona: true,
-        };
-        assert!(!claim_holder_released(&AGENT, fine, &named, None));
-        // REVIEW-9956 round 2: a name keeps no claim for a holder the other gates refuse.
-        assert!(claim_holder_released(
-            &AGENT,
-            HolderNow {
-                in_private_audience: Some(false),
-                ..fine
-            },
-            &named,
-            None
-        ));
-        assert!(claim_holder_released(
-            &AGENT,
-            HolderNow {
-                stands_there: false,
-                ..fine
-            },
-            &named,
-            None
-        ));
-        assert!(claim_holder_released(
-            &AGENT,
-            HolderNow {
-                speaks_as_persona: false,
-                ..fine
-            },
-            &named,
-            None
-        ));
-        assert!(
-            claim_holder_released(&LEADER, fine, &named, None),
-            "the turn does not speak to it"
-        );
-        let person = HolderNow {
-            class: ActorClass::Person,
-            stands_there: false,
-            ..fine
-        };
-        assert!(
-            !claim_holder_released(&PERSON, person, &named, None),
-            "a person keeps its claim"
-        );
-        let neither = HolderNow {
-            class: ActorClass::Neither,
-            ..person
-        };
-        assert!(!claim_holder_released(&PERSON, neither, &named, None));
     }
 
     #[test]

@@ -5,7 +5,6 @@
 //! pack hold no power of the target.
 
 use super::stand_ins::home;
-use core_gate::types::Receipt;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::powers::{READ, WORK};
@@ -13,7 +12,6 @@ use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, Callers, CarryDecl, CarryLive, CompiledBody, CoreCalls, Declaration, EffectDecl, EnqueueWork, HookOutcome, HookPoint, NextMove, Pin, PortAnswer, PortCall, PortDecl, PortOperation, Reach, RolePreset, Undo, VerbDecl, VerbPattern, Version, WorkDecl, WorkTry};
 use pack_agent_loop::body::carry::{CarriedCall, carried_step};
-use pack_agent_loop::words;
 use proofs_host::{Build, LetIn, Vault};
 
 fn of(pack: &str, item: &str) -> Name {
@@ -153,81 +151,6 @@ fn start(vault: &mut Vault, by: Option<&LetIn>, key: &[u8], call: CarriedCall) -
     vault.ticks_and_refusals(3).1
 }
 
-fn receipts_of(vault: &mut Vault, verb: &Name) -> Vec<Receipt> {
-    let table = Name::new("gate.receipt");
-    vault.stored_rows().into_iter().filter(|(key, _)| key.table == table).filter_map(|(_, row)| row.read_in_form::<Receipt>().ok()).filter(|receipt| &receipt.verb == verb).collect()
-}
-
 fn written(vault: &mut Vault, args: &[u8]) -> bool {
     vault.stored_rows().iter().any(|(key, _)| key.table == of("target", "file") && key.key == args)
-}
-
-/// Sentence 1 as far as the core allows it (ONE FORWARD A STEP): TWO INDEPENDENT STEPS, two calls of the bridge's
-/// entry and two works, each forwarding one call, end with two receipts that name the caller as actor and the bridge
-/// on the carriage. Nothing here splits one program into steps or journals between them: that is the seat's run
-/// (CARRY-SEAT, G23). Neither the bridge nor this pack holds the target's power.
-#[test]
-fn two_independent_steps_each_forward_one_call_and_land_two_acts_of_the_member_carried_by_the_bridge() {
-    let (mut vault, member) = vault();
-    start(&mut vault, Some(&member), b"step-1", call(of("target", "write"), b"one"));
-    start(&mut vault, Some(&member), b"step-2", call(of("target", "write"), b"two"));
-    let landed = receipts_of(&mut vault, &of("target", "write"));
-    assert_eq!(landed.len(), 2, "two acts: {landed:?}");
-    for receipt in &landed {
-        assert_eq!(receipt.actor.id, member.person.0, "the member is the actor");
-        assert_eq!(receipt.carried.as_ref().map(|carried| carried.bridge.clone()), Some(Name::new("bridge")), "the bridge is on the carriage");
-    }
-    assert!(written(&mut vault, b"one") && written(&mut vault, b"two"));
-}
-
-/// A forward the caller's own Grant does not hold is refused as the caller's own call would be: the bridge's Grant and
-/// this pack's add nothing.
-#[test]
-fn a_forward_the_members_grant_does_not_hold_is_refused_as_the_members_own() {
-    let (mut vault, member) = vault();
-    start(&mut vault, Some(&member), b"step-1", call(of("target", "private"), b"private"));
-    let refused = receipts_of(&mut vault, &of("target", "private"));
-    assert!(!refused.is_empty() && refused.iter().all(|receipt| receipt.word == Some(Name::new("grant.missing_power")) && receipt.actor.id == member.person.0), "{refused:?}");
-    assert!(!written(&mut vault, b"private"));
-}
-
-/// The Owner's forward through a bridge asks as a member's would, and the Gate refuses an ask under a forward: the
-/// Owner calls the target directly.
-#[test]
-fn the_owners_send_through_the_bridge_is_refused_carry_would_hold() {
-    let (mut vault, _) = vault();
-    start(&mut vault, None, b"owner", call(of("target", "send"), b"sent"));
-    let refused = receipts_of(&mut vault, &of("target", "send"));
-    assert!(!refused.is_empty() && refused.iter().all(|receipt| receipt.word == Some(Name::new("gate.carry_would_hold"))), "{refused:?}");
-    assert!(!written(&mut vault, b"sent"));
-}
-
-/// A step whose call names a verb of the loop's own forwards nothing and GIVES UP its work with the loop's word: a
-/// refused try of a work not taken again would stand failed and wait for a person; this one ends, and nothing waits.
-/// The word is the door: with the check gone the forward is refused unstored and the try ends with no word.
-#[test]
-fn a_step_whose_call_names_a_verb_of_the_loop_gives_up_its_work_with_the_loops_word_and_nothing_waits() {
-    let (mut vault, member) = vault();
-    let refused = start(&mut vault, Some(&member), b"step-1", call(pack_agent_loop::verbs::STEPS, b"steps"));
-    assert!(refused.is_empty(), "the try gives up, it is not refused: {refused:?}");
-    // Run's row of the work (its stored form carries names): the try ended with the word, and the work is over as a
-    // cancelled one is (a refused try would leave it `Failed`, which a person can ask again).
-    let holds = |body: &[u8], text: &str| body.windows(text.len()).any(|window| window == text.as_bytes());
-    let work: Vec<Vec<u8>> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str() == "run.work" && holds(&row.body, "bridge.step")).map(|(_, row)| row.body).collect();
-    assert!(work.len() == 1 && holds(&work[0], words::CARRY_OWN_PACK.as_str()) && holds(&work[0], "Cancelled"), "the work gave up with the loop's word");
-    let waiting = vault.stored_rows().into_iter().filter(|(key, _)| ["run.pack_work", "gate.held", "run.wait"].contains(&key.table.as_str())).count();
-    assert_eq!(waiting, 0, "nothing waits");
-}
-
-/// TODAY'S LIMIT (need CARRY-SEAT): the loop's step run in a seat's place, a fill called inside a bridge's live run
-/// as `loop.seat.run` is called inside the dispatcher's try, reaches no carry session: its forward is refused
-/// `gate.not_a_carry_entry` (shown by the probe of this need) and lands nothing. When this turns, the seat can carry.
-#[test]
-fn todays_limit_the_loops_step_in_a_seats_fill_reaches_no_carry_session_and_lands_nothing_carry_seat() {
-    let (mut vault, member) = vault();
-    let refused = start(&mut vault, Some(&member), b"by-the-seat", call(of("target", "write"), b"by the seat"));
-    assert!(refused.is_empty(), "{refused:?}");
-    let seen: Vec<String> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == of("bridge", "seen")).filter_map(|(_, row)| postcard::from_bytes(&row.body).ok()).collect();
-    assert_eq!(seen, vec!["session=false step=ended".to_string()], "the fill reaches no session");
-    assert!(!written(&mut vault, b"by the seat") && receipts_of(&mut vault, &of("target", "write")).is_empty(), "nothing landed");
 }

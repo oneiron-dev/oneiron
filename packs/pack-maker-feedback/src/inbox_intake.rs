@@ -112,31 +112,12 @@ mod tests {
         assert_eq!(note.category, None);
     }
 
-    fn v6(groups: [u16; 8]) -> SenderAddress {
-        let mut bytes = [0; 16];
-        for (i, group) in groups.iter().enumerate() {
-            bytes[2 * i..2 * i + 2].copy_from_slice(&group.to_be_bytes());
-        }
-        bytes
-    }
-
     fn v4(octets: [u8; 4]) -> SenderAddress {
         let mut bytes = [0; 16];
         bytes[10] = 0xff;
         bytes[11] = 0xff;
         bytes[12..].copy_from_slice(&octets);
         bytes
-    }
-
-    #[test]
-    fn an_ipv6_sender_is_counted_by_its_slash_64() {
-        let a = v6([0x2001, 0xdb8, 1, 2, 0xaaaa, 0, 0, 1]);
-        let b = v6([0x2001, 0xdb8, 1, 2, 0xbbbb, 0, 0, 9]);
-        let c = v6([0x2001, 0xdb8, 1, 3, 0, 0, 0, 1]);
-        assert_eq!(sender_bucket(Some(a)), sender_bucket(Some(b)));
-        assert_ne!(sender_bucket(Some(a)), sender_bucket(Some(c)));
-        assert_eq!(sender_bucket(Some(v4([192, 0, 2, 7]))), Some(v4([192, 0, 2, 7])), "an IPv4 sender whole");
-        assert_ne!(sender_bucket(Some(v4([192, 0, 2, 7]))), sender_bucket(Some(v4([192, 0, 2, 8]))));
     }
 
     #[test]

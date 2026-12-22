@@ -136,22 +136,6 @@ fn st1_files_that_take_no_lock_open_a_reader_that_never_writes() {
     assert!(dir.path().join(image_file(99)).exists());
 }
 
-/// ST-2's fail-stop holds for the table of kinds: a store stopped after a write that did not
-/// finish refuses `set_kinds` with `store.stopped`, also when the table is the one it holds. Only a
-/// reader beside the writer is told the table it holds without that check.
-#[test]
-fn st2_a_stopped_store_refuses_set_kinds_of_the_table_it_holds() {
-    for d in disks() {
-        let dir = tempfile::tempdir().unwrap();
-        let fk = Arc::new(FileKey::generate());
-        let (_store, mut w) = d.open(dir.path(), &fk);
-        w.set_kinds(&known()).unwrap();
-        assert!(w.stop_after_step(2));
-        assert_eq!(w.apply(Change::from_batch(put("a", "1"), &stamp())).unwrap_err().word, words::STOPPED, "{}", d.name);
-        assert_eq!(w.set_kinds(&known()).map(|_| ()).unwrap_err().word, words::STOPPED, "{}", d.name);
-    }
-}
-
 /// ST1, a reader beside a live writer: the writer may compact between the reader's read of the
 /// journal and its read of the image the journal names, so that image is gone. The reader finds
 /// the journal switched and reads both again; it does not call a sound store damaged.

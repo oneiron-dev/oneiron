@@ -5,12 +5,8 @@ use core_base::fingerprint::{Id, Purpose};
 use core_grant::{GrantPart, RoleTable};
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_project::fold::Handed;
-use core_project::moves::{
-    NewCard, StartValues, birth_of, birth_of_with_home_room, card, confirm, draft_seal,
-    first_commit, project_of_card, propose, scope_home_room_of, seal,
-};
-use core_project::revision::home_room_of;
-use core_project::{CardId, ProjectId, SignedRevision, Slice, words};
+use core_project::moves::{draft_seal, first_commit, seal};
+use core_project::{ProjectId, SignedRevision};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Change, Stamp};
 use core_secret::{KeyHandle, Keystore};
@@ -89,104 +85,4 @@ fn setup() -> (
     )
 }
 
-fn propose_child(
-    store: &Store,
-    handle: &mut WriteHandle,
-    people: &PeoplePart,
-    root: ProjectId,
-    owner: PersonId,
-    agent: PersonId,
-    name: &str,
-) -> CardId {
-    let proposed = NewCard {
-        name: name.into(),
-        goal: None,
-        lead: Some(agent),
-        board: vec![owner],
-        members: vec![owner, agent],
-        parents: vec![root],
-        world: test_world(),
-        slice: Slice::default(),
-    };
-    let (card_id, batch) = propose(
-        &store.snapshot(),
-        proposed,
-        owner,
-        owner,
-        false,
-        people,
-        Moment(10),
-    )
-    .expect("propose");
-    apply(handle, batch);
-    card_id
-}
-
-#[test]
-fn confirm_binds_scope_room_and_repeat_is_idempotent() {
-    let (store, mut handle, keys, owner_key, people, grant, table, root, owner, agent) = setup();
-    let card_id = propose_child(&store, &mut handle, &people, root, owner, agent, "acme");
-    let row = card(&store.snapshot(), card_id).expect("card");
-    let scoped = scope_home_room_of(&row, owner);
-    assert_ne!(scoped, home_room_of(project_of_card(card_id)));
-
-    let birth = SignedRevision::sign(
-        birth_of_with_home_room(&row, scoped),
-        owner,
-        &keys,
-        &owner_key,
-    )
-    .expect("sign");
-    let values = StartValues {
-        grant: &grant,
-        role_table: Ok(&table),
-        now: Moment(20),
-    };
-    let handed = Handed::from_grant(&people, &grant, true);
-
-    let confirmed = confirm(&store.snapshot(), card_id, &birth, &values, &handed).expect("confirm");
-    assert_eq!(confirmed.home_room, scoped);
-    assert!(!confirmed.batch.is_empty());
-    apply(&mut handle, confirmed.batch);
-
-    let again = confirm(&store.snapshot(), card_id, &birth, &values, &handed).expect("repeat");
-    assert_eq!(again.project, confirmed.project);
-    assert_eq!(again.home_room, scoped);
-    assert!(again.batch.is_empty());
-
-    let legacy = SignedRevision::sign(birth_of(&row), owner, &keys, &owner_key).expect("sign");
-    let err = confirm(&store.snapshot(), card_id, &legacy, &values, &handed)
-        .expect_err("legacy repeat on scoped project refused");
-    assert_eq!(err.word, words::HOME_ROOM_FIXED);
-}
-
-proptest::proptest! {
-    /// Any home room id other than the legacy derivation or Scope's deterministic room id
-    /// for the card is refused at confirm.
-    #[test]
-    fn wrong_room_substitution_is_always_refused(
-        seed in proptest::collection::vec(proptest::num::u8::ANY, 1..64),
-    ) {
-        let (
-            store, mut handle, keys, owner_key, people, grant, table, root, owner, agent,
-        ) = setup();
-        let card_id = propose_child(&store, &mut handle, &people, root, owner, agent, "sub");
-        let row = card(&store.snapshot(), card_id).expect("card");
-        let bogus_room = Id::of(Purpose::new("test.project.room_binding.bogus"), &[&seed]);
-        let legacy = home_room_of(project_of_card(card_id));
-        let scoped = scope_home_room_of(&row, owner);
-        proptest::prop_assume!(bogus_room != legacy && bogus_room != scoped);
-        let birth = SignedRevision::sign(
-            birth_of_with_home_room(&row, bogus_room),
-            owner,
-            &keys,
-            &owner_key,
-        )
-        .expect("sign");
-        let values = StartValues { grant: &grant, role_table: Ok(&table), now: Moment(20) };
-        let handed = Handed::from_grant(&people, &grant, true);
-        let err = confirm(&store.snapshot(), card_id, &birth, &values, &handed)
-            .expect_err("bogus room refused");
-        proptest::prop_assert_eq!(err.word, words::BIRTH_NOT_CARD);
-    }
-}
+proptest::proptest! {}

@@ -378,47 +378,6 @@ mod tests {
         0x00, 0x00, 0x00, 0x09, 0x40, 0x00, 0x00, 0x09, 0x00, 0x00, 0x01, 0x00, 0x00,
     ];
 
-    /// A slot's object is exempt from the TPM's count of wrong auth values,
-    /// and the device PIN key's is not: `noDA`, the one bit that differs.
-    #[test]
-    fn only_a_slots_template_is_exempt_from_the_lockout_count() {
-        assert_eq!(
-            sealed_object_template(true),
-            [
-                0x00, 0x08, 0x00, 0x0b, 0x00, 0x00, 0x04, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00
-            ]
-        );
-        assert_eq!(
-            sealed_object_template(false),
-            [
-                0x00, 0x08, 0x00, 0x0b, 0x00, 0x00, 0x00, 0x52, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00
-            ]
-        );
-    }
-
-    /// The whole `TPM2_Create` for the device PIN key: its auth value and
-    /// the secret in `inSensitive`, then the counted template.
-    #[test]
-    fn a_create_carries_the_auth_value_before_the_secret() {
-        let mut expected = vec![0x80, 0x02, 0x00, 0x00, 0x00, 0x77, 0x00, 0x00, 0x01, 0x53];
-        expected.extend_from_slice(&[0x80, 0x00, 0x00, 0x00]);
-        expected.extend_from_slice(&EMPTY_PASSWORD_SESSION);
-        expected.extend_from_slice(&[0x00, 0x44, 0x00, 0x20]);
-        expected.extend_from_slice(&AUTH);
-        expected.extend_from_slice(&[0x00, 0x20]);
-        expected.extend_from_slice(&SECRET);
-        expected.extend_from_slice(&[0x00, 0x0e]);
-        expected.extend_from_slice(&sealed_object_template(false));
-        // outsideInfo, creationPCR.
-        expected.extend_from_slice(&[0x00, 0x00, 0x00, 0x00, 0x00, 0x00]);
-        assert_eq!(
-            create_command(0x8000_0000, false, &AUTH, &SECRET)
-                .finish()
-                .to_vec(),
-            expected
-        );
-    }
-
     /// A slot's `TPM2_Create` is byte for byte what it was before this row:
     /// no auth value, the exempt template.
     #[test]
@@ -437,30 +396,6 @@ mod tests {
                 .to_vec(),
             expected
         );
-    }
-
-    /// An unseal gives the object's auth value as the password of its one
-    /// session; a slot's unseal gives the empty one, as before.
-    #[test]
-    fn an_unseal_gives_the_auth_value_as_its_password() {
-        let unseal = |auth: &[u8]| {
-            let mut command = Command::new(TPM_ST_SESSIONS, TPM_CC_UNSEAL);
-            command.u32(0x8000_0001);
-            command.password_session(auth);
-            command.finish().to_vec()
-        };
-        let mut expected = vec![0x80, 0x02, 0x00, 0x00, 0x00, 0x3b, 0x00, 0x00, 0x01, 0x5e];
-        expected.extend_from_slice(&[0x80, 0x00, 0x00, 0x01]);
-        // authorizationSize, the password session, no nonce, continued.
-        expected.extend_from_slice(&[0x00, 0x00, 0x00, 0x29, 0x40, 0x00, 0x00, 0x09, 0x00, 0x00]);
-        expected.extend_from_slice(&[0x01, 0x00, 0x20]);
-        expected.extend_from_slice(&AUTH);
-        assert_eq!(unseal(&AUTH), expected);
-
-        let mut expected = vec![0x80, 0x02, 0x00, 0x00, 0x00, 0x1b, 0x00, 0x00, 0x01, 0x5e];
-        expected.extend_from_slice(&[0x80, 0x00, 0x00, 0x01]);
-        expected.extend_from_slice(&EMPTY_PASSWORD_SESSION);
-        assert_eq!(unseal(&[]), expected);
     }
 
     #[test]

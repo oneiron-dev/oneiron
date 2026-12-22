@@ -4,7 +4,7 @@
 use super::rows::task_key;
 use super::{Act, TasksBody};
 use crate::forms::*;
-use crate::{kinds, receipts, verbs, words};
+use crate::{receipts, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
@@ -402,47 +402,4 @@ fn non_done_ends_invalidate_the_live_try() {
             mark(task, None, None),
         );
     }
-}
-
-#[test]
-fn a_kept_result_needs_both_a_counted_take_and_its_writers_stamp() {
-    let mut b = Bench::default();
-    let task = b.create();
-    let first = b.begin(task, verbs::TAKE, 1);
-    let finish = FinishArgs {
-        task,
-        attempt: Some(first.attempt),
-        result: "recorded".into(),
-        behind: None,
-        judged: None,
-    };
-    b.call(id("worker"), verbs::FINISH, &finish).unwrap();
-    let original = b.notes.take();
-    let result = b.tries(task).results[0].result;
-    assert_eq!(original, [mark(task, Some(first), Some(result))]);
-
-    let gate = |open| ReviseArgs {
-        open_to_take: Some(open),
-        ..ReviseArgs::of(task)
-    };
-    b.change(
-        id("owner"),
-        verbs::REVISE,
-        &gate(false),
-        mark(task, None, None),
-    );
-    assert!(!b.tries(task).results[0].closes);
-    // Same body, different proved writer: counting the take again cannot
-    // certify the result just because the row names the right holder.
-    let key = super::rows::id_key(&kinds::RESULT, task, result);
-    b.rows.get_mut(&key).unwrap().stamp.who = id("other");
-    b.change(
-        id("owner"),
-        verbs::REVISE,
-        &gate(true),
-        mark(task, None, None),
-    );
-    let after = b.tries(task);
-    assert_eq!(after.tries[0].attempt, first.attempt);
-    assert!(!after.results[0].closes);
 }

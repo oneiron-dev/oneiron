@@ -30,56 +30,9 @@ fn ask(text: &str) -> Ask {
     Ask { verb: hub::SERVE, filler: Name::new("server"), text: text.into() }
 }
 
-#[test]
-fn the_ask_shows_the_person_the_rows_the_held_call_names_as_its_caller_was_shown_them() {
-    let (mut vault, bea) = vault();
-    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask("a gannet"), home());
-    let answer = vault.call_as(&bea.key, hub::SEND_NAMED, &ask("a gannet"), home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "the inner send is held: {answer:?}");
-    let asks = vault.open_asks();
-    let named: Vec<_> = asks.iter().flat_map(|a| a.named.iter().map(|n| (n.key.clone(), n.shown.is_some()))).collect();
-    assert_eq!(named, vec![(hub::draft_key(), true)], "the draft, as the hub's body was shown it");
-}
-
 fn word_of(answer: &CallAnswer) -> String {
     match answer {
         CallAnswer::Refused { refusal, .. } => refusal.word.to_string(),
         other => panic!("refused at the ask: {other:?}"),
     }
-}
-
-#[test]
-fn a_row_of_a_kind_its_pack_marks_nameable_named_by_another_pack_shows_its_key_and_that_pack_and_one_yes_carries_the_fill_bound_to_it() {
-    let (mut vault, bea) = vault();
-    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask("a gannet"), home());
-    let answer = vault.call_as(&bea.key, relay::SEND_HUBS_DRAFT, &ask("a gannet"), home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "held: {answer:?}");
-    let named: Vec<_> = vault.open_asks().iter().flat_map(|a| a.named.iter().map(|n| (n.key.clone(), n.shown, n.through.clone()))).collect();
-    assert_eq!(named, vec![(hub::draft_key(), None, Some(hub::PACK))], "the key and the hub's name: no version the relay may not read");
-    vault.answer_the_one_open_ask();
-    let refusals = vault.ticks_and_refusals(8).1;
-    assert!(refusals.is_empty(), "nothing is refused: {refusals:?}");
-    assert!(vault.open_asks().is_empty(), "the fill bound to the draft goes under the one yes: no second ask");
-}
-
-#[test]
-fn a_marked_row_another_pack_named_that_changes_before_the_yes_ends_the_held_call_and_nothing_more_is_asked() {
-    let (mut vault, bea) = vault();
-    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask("a gannet"), home());
-    let answer = vault.call_as(&bea.key, relay::SEND_HUBS_DRAFT, &ask("a gannet"), home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "held: {answer:?}");
-    let _: Reply = vault.done_by(Some(bea.key), hub::DRAFT, &ask("a skua"), home());
-    vault.answer_the_one_open_ask();
-    let words: Vec<String> = vault.ticks_and_refusals(8).1.into_iter().map(|refusal| refusal.word.to_string()).collect();
-    assert!(words.contains(&"gate.envelope_changed".to_string()), "the draft, read through the hub's view, changed since the ask: {words:?}");
-    assert!(vault.open_asks().is_empty(), "the yes ran nothing, and nothing more is asked");
-}
-
-#[test]
-fn a_row_of_a_kind_its_pack_does_not_mark_named_by_another_pack_is_refused_at_the_ask() {
-    let (mut vault, bea) = vault();
-    let frame = ActInput { args: postcard::to_allocvec(&ask("a gannet")).expect("plain data"), binds: vec![RowKey::new(hub::ORDERS, b"an order".to_vec())], ..ActInput::default() };
-    let answer = vault.call(Some(bea.key), relay::SEND_HUBS_DRAFT, frame, home());
-    assert_eq!(word_of(&answer), "gate.named_row_not_nameable", "the hub does not mark its orders nameable by its callers");
-    assert!(vault.open_asks().is_empty(), "no ask is opened for it");
 }

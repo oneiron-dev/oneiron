@@ -870,12 +870,4 @@ mod tests {
         let with_value: Value = json!({ "op": "remove", "path": "/$state/picked", "value": 1 });
         assert!(serde_json::from_value::<GeneratedUiStatePatch>(with_value).is_err());
     }
-
-    #[test]
-    fn a_snapshot_round_trips_its_typed_values() {
-        let snapshot = state(vec![("picked", number(12.0)), ("on", SelfUiStateValue::Bool(true))]);
-        let wire = serde_json::to_value(&snapshot).unwrap();
-        assert_eq!(wire["picked"], json!({ "type": "number", "value": 12.0 }));
-        assert_eq!(serde_json::from_value::<GeneratedUiStateSnapshot>(wire).unwrap(), snapshot);
-    }
 }

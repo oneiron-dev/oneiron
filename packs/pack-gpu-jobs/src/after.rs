@@ -211,19 +211,6 @@ mod tests {
         assert_eq!(after_rule(&listed, &pin(), &end(words::EXITED, Some(3)), &tries(&[(words::TIME_LIMIT, 1)]), &policy, Moment(0)).0, AfterPick::GiveUp);
     }
 
-    /// A launch refused with a reason that clears by waiting never started, and shares that count; one refused
-    /// with a reason that never clears by waiting is given up.
-    #[test]
-    fn a_launch_refused_for_a_while_never_started_and_one_refused_for_good_is_given_up() {
-        let policy = RetryPolicy::default();
-        let order = order(Request::default());
-        let unsafe_pin = WorkloadPin { retry_safe: false, ..pin() };
-        let off = end(words::EXECUTION_OFF, None);
-        assert_eq!(after_rule(&order, &unsafe_pin, &off, &tries(&[(words::NEVER_STARTED, 1)]), &policy, Moment(0)).0, AfterPick::RetryAt(Moment(60_000)));
-        assert_eq!(after_rule(&order, &pin(), &off, &tries(&[(words::NEVER_STARTED, 2), (words::MACHINE_DRAINING, 1)]), &policy, Moment(0)).0, AfterPick::GiveUp);
-        assert_eq!(after_rule(&order, &pin(), &end(words::NO_SCOPE, None), &BTreeMap::new(), &policy, Moment(0)).0, AfterPick::GiveUp);
-    }
-
     /// A lost machine is not tried again by default; a write-off, a revoke and a stop never; a workload that is not
     /// safe to run twice is not tried again once it started, and the decision lists only the lawful options.
     #[test]

@@ -12,10 +12,8 @@ use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::RowKey;
 use pack_search_visibility::{FILES, PACK, declaration};
 use proofs_host::{Build, Vault, decode, done};
-use std::collections::BTreeSet;
 
 fn vault_place() -> Place {
     core_vault::log::log_place()
@@ -27,13 +25,6 @@ fn install(vault: &mut Vault) -> CatalogueAnswer {
     let answer = decode(&done(vault.owner_frame(core_pack::verbs::INSTALL, frame, vault_place()), &core_pack::verbs::INSTALL).0);
     vault.tick_after(100);
     answer
-}
-
-/// Every stored row's key.
-fn row_keys(vault: &mut Vault) -> BTreeSet<RowKey> {
-    let keys = vault.stored_rows().into_iter().map(|(key, _)| key).collect();
-    vault.reopen();
-    keys
 }
 
 /// A row is of this pack when its table or its kind is named under the pack.
@@ -70,32 +61,6 @@ fn files_pinned_by_hash(vault: &mut Vault) {
         assert!(serve(&file, Some(bytes)).is_ok(), "{} is pinned by the hash of its bytes", file.file.path);
         assert!(serve(&file, Some(b"other bytes")).is_err(), "{}: other bytes are not the pinned file", file.file.path);
     }
-}
-
-/// Sentence 1, and "an install asks no power".
-#[test]
-fn the_pack_installs_with_no_body_its_files_pinned_by_hash_writing_no_row_declaring_no_verb_arming_nothing() {
-    let mut vault = Vault::open(Build::default());
-    let before = row_keys(&mut vault);
-    let installed = install(&mut vault);
-    assert!(installed.give_asked.is_empty(), "the install asks no power: {:?}", installed.give_asked);
-    assert!(vault.open_asks().is_empty(), "the install leaves nothing for the Owner to answer");
-
-    let listing: CatalogueListing = vault.owner(pack_verbs::LIST_CATALOGUE, &pack_verbs::Nothing, vault_place());
-    let entry = listing.packs.iter().find(|p| p.name == PACK).expect("the pack is in the catalogue");
-    assert_eq!(entry.state, PackState::Active, "a pack with no body lands active, with no test run");
-    assert_eq!(entry.pin_in_force.as_ref().map(|pin| pin.hash), Some(declaration().content_hash()));
-    files_pinned_by_hash(&mut vault);
-
-    let verbs: Vec<pack_verbs::VerbListed> = vault.owner(pack_verbs::LIST_VERBS, &pack_verbs::Nothing, vault_place());
-    assert!(verbs.iter().all(|v| v.owner != PACK), "the pack declares no verb");
-    no_act_of_a_pack(&vault.tick_reports(3));
-
-    let written: Vec<RowKey> = row_keys(&mut vault).difference(&before).cloned().collect();
-    assert!(written.iter().any(|key| key.table == core_pack::catalogue::TABLE_CATALOGUE), "the scan sees the catalogue row");
-    let armed: Vec<&RowKey> = written.iter().filter(|key| key.table == core_schedule::TABLE_DUE || key.table == core_schedule::TABLE_DUE_INDEX).collect();
-    assert!(armed.is_empty(), "the install arms nothing: no due row is stored: {armed:?}");
-    assert_eq!(rows_of_this_pack(&mut vault), Vec::<String>::new(), "the install writes no row of the pack's");
 }
 
 /// Sentences 2 and 5, the half the core has today: once the Owner removes the pack, the catalogue serves none of

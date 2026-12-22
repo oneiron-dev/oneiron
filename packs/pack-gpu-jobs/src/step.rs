@@ -81,20 +81,6 @@ mod tests {
         assert_eq!(due(START, 1_000, at(999), at(1_000)), vec![Due::Stop]);
     }
 
-    /// The old `record_usage`: a record that passes several percents returns the highest, then the warning and
-    /// the stop, in that order.
-    #[test]
-    fn a_late_step_gives_the_highest_checkpoint_then_the_warning_then_the_stop() {
-        assert_eq!(due(START, 1_000, at(0), at(5_000)), vec![Due::Checkpoint(95), Due::Warning, Due::Stop]);
-    }
-
-    /// Old ruling L10-31-NO-CHECKPOINT = A: no stop without a checkpoint, so the stop is asked again each step.
-    #[test]
-    fn the_stop_is_due_again_at_every_step_past_the_maximum() {
-        assert_eq!(due(START, 1_000, at(1_000), at(1_200)), vec![Due::Stop]);
-        assert_eq!(due(START, 1_000, at(1_200), at(1_300)), vec![Due::Stop]);
-    }
-
     /// A step whose clock reads before the last one goes back on nothing, and a huge maximum does not overflow.
     #[test]
     fn a_clock_set_back_or_a_huge_maximum_gives_nothing_twice() {

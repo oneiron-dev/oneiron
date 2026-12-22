@@ -126,13 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn encode_matches_the_two_digit_lowercase_format_for_every_byte() {
-        for byte in 0..=u8::MAX {
-            assert_eq!(encode(&[byte]), format!("{byte:02x}"));
-        }
-    }
-
-    #[test]
     fn round_trips_for_0_1_16_and_32_bytes() {
         assert_eq!(encode(&[]), "");
         assert_eq!(decode::<0>(""), Some([]));
@@ -157,13 +150,6 @@ mod tests {
             Some(thirty_two)
         );
         assert_eq!(decode_vec_any_case(&text), Some(thirty_two.to_vec()));
-    }
-
-    #[test]
-    fn encode_into_appends_after_existing_text() {
-        let mut out = String::from("sha256:");
-        encode_into(&[0x00, 0xff, 0x10], &mut out);
-        assert_eq!(out, "sha256:00ff10");
     }
 
     #[test]

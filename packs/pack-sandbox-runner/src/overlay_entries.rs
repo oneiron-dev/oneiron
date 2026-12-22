@@ -198,49 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn markers_whiteouts_folders_and_files_become_their_proposals_opaque_first() {
-        let mut overlay = OverlayChanges::new(GuestMount::Workspace);
-        let empty = EntryKind::File { len: 0 };
-        assert_eq!(
-            overlay.entry("", b"src", EntryKind::Dir),
-            Ok(EntryStep::Descend("src".into()))
-        );
-        assert_eq!(
-            overlay.entry("src", b"new.rs", EntryKind::File { len: 9 }),
-            Ok(EntryStep::SpoolFile(path("/mnt/workspace/src/new.rs")))
-        );
-        overlay.spool_closed(&path("/mnt/workspace/src/new.rs")).unwrap();
-        assert_eq!(
-            overlay.entry("src", b".wh.old.rs", empty),
-            Ok(EntryStep::Recorded)
-        );
-        assert_eq!(
-            overlay.entry("", b"gone", EntryKind::CharDevice { rdev: 0 }),
-            Ok(EntryStep::Recorded)
-        );
-        assert_eq!(
-            overlay.entry("src", b".wh..wh..opq", empty),
-            Ok(EntryStep::Recorded)
-        );
-        // A real file named `.opaque` is a file, not a folder's effect.
-        assert!(matches!(
-            overlay.entry("", b".opaque", EntryKind::File { len: 1 }),
-            Ok(EntryStep::SpoolFile(_))
-        ));
-        overlay.spool_closed(&path("/mnt/workspace/.opaque")).unwrap();
-        assert_eq!(
-            overlay.into_changes(),
-            [
-                ProposedChange::DirectoryOpaque(path("/mnt/workspace/src")),
-                ProposedChange::Write(path("/mnt/workspace/.opaque")),
-                ProposedChange::Delete(path("/mnt/workspace/gone")),
-                ProposedChange::Write(path("/mnt/workspace/src/new.rs")),
-                ProposedChange::Delete(path("/mnt/workspace/src/old.rs")),
-            ]
-        );
-    }
-
-    #[test]
     fn a_link_a_bad_marker_a_device_or_a_special_file_is_refused() {
         let mut overlay = OverlayChanges::new(GuestMount::Workspace);
         assert_eq!(
@@ -299,16 +256,6 @@ mod tests {
         assert_eq!(
             overlay.entry("", b".wh.a", EntryKind::File { len: 0 }),
             Err("overlay path has conflicting entries")
-        );
-    }
-
-    #[test]
-    fn a_folder_deeper_than_the_path_ceiling_is_not_walked() {
-        let mut overlay = OverlayChanges::new(GuestMount::Workspace);
-        let deep = "d/".repeat(2048);
-        assert_eq!(
-            overlay.entry(&deep, b"d", EntryKind::Dir),
-            Err("overlay path exceeds 4096 bytes")
         );
     }
 

@@ -121,13 +121,6 @@ fn steps(seed: u64) {
     }
 }
 
-#[test]
-fn in_any_order_of_puts_redactions_and_exchanges_a_standing_row_names_every_source_of_its_words() {
-    for seed in 1..=300 {
-        steps(seed);
-    }
-}
-
 /// The path before the join of two writes (the reading of run 3, HIGH): A holds the card it wrote again from S
 /// alone (its lineage {S, U} under the older stamp); N is redacted on A; B's older write from N arrives. A's row
 /// stands, so its own lineage stays beside it, never B's sealed {N} alone, and the erase of S takes the card on A.

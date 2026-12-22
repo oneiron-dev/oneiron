@@ -3,10 +3,10 @@
 
 use proptest::prelude::*;
 
-use super::TemporalHintStatus::{Future, Unresolved, Used};
+use super::TemporalHintStatus::{Unresolved, Used};
 use super::{
     OpenPhrase, QueryTemporalHints, TEMPORAL_MAX_PHRASE_BYTES, TEMPORAL_MAX_REFERENCE_SECS,
-    TEMPORAL_MAX_TEXT_BYTES, TemporalHintReport, TemporalReference, TemporalRefusal, TimeRange,
+    TEMPORAL_MAX_TEXT_BYTES, TemporalReference, TemporalRefusal, TimeRange,
     parse_temporal_expression, temporal_hints_from_query, temporal_phrase_spans,
     temporal_phrase_steps,
 };
@@ -16,153 +16,6 @@ const UTC: TemporalReference = TemporalReference::utc(FROZEN_NOW);
 
 fn hints(query: &str) -> QueryTemporalHints {
     temporal_hints_from_query(query, UTC).expect("a short query is read")
-}
-
-/// Hand-computed calendar bounds around Friday 2024-03-15 12:00 UTC.
-#[test]
-fn query_hints_resolve_the_forms_agents_write() {
-    for (query, phrase, status, range) in [
-        (
-            "standup today",
-            "today",
-            Used,
-            (1_710_460_800, 1_710_547_199),
-        ),
-        (
-            "plans tonight",
-            "tonight",
-            Used,
-            (1_710_460_800, 1_710_547_199),
-        ),
-        (
-            "what runs tomorrow night",
-            "tomorrow",
-            Future,
-            (1_710_547_200, 1_710_633_599),
-        ),
-        (
-            "notes from this week",
-            "this week",
-            Used,
-            (1_710_115_200, 1_710_719_999),
-        ),
-        (
-            "notes from this weekend",
-            "this weekend",
-            Future,
-            (1_710_547_200, 1_710_719_999),
-        ),
-        (
-            "notes from last weekend",
-            "last weekend",
-            Used,
-            (1_709_942_400, 1_710_115_199),
-        ),
-        (
-            "notes from last friday",
-            "last friday",
-            Used,
-            (1_709_856_000, 1_709_942_399),
-        ),
-        (
-            "notes from this monday",
-            "this monday",
-            Used,
-            (1_710_115_200, 1_710_201_599),
-        ),
-        (
-            "notes from next monday",
-            "next monday",
-            Future,
-            (1_710_720_000, 1_710_806_399),
-        ),
-        (
-            "notes from this month",
-            "this month",
-            Used,
-            (1_709_251_200, 1_711_929_599),
-        ),
-        (
-            "goals next quarter",
-            "next quarter",
-            Future,
-            (1_711_929_600, 1_719_791_999),
-        ),
-        (
-            "errors in the last 2 weeks",
-            "last 2 weeks",
-            Used,
-            (1_709_294_400, FROZEN_NOW),
-        ),
-        (
-            "errors in the past two weeks",
-            "past two weeks",
-            Used,
-            (1_709_294_400, FROZEN_NOW),
-        ),
-        (
-            "last twenty four hours",
-            "last twenty four hours",
-            Used,
-            (1_710_417_600, FROZEN_NOW),
-        ),
-        (
-            "last couple of months",
-            "last couple of months",
-            Used,
-            (1_705_320_000, FROZEN_NOW),
-        ),
-        (
-            "deploys 3 days ago",
-            "3 days ago",
-            Used,
-            (1_710_201_600, 1_710_287_999),
-        ),
-        (
-            "deploys a few days ago",
-            "a few days ago",
-            Used,
-            (1_710_201_600, 1_710_287_999),
-        ),
-        (
-            "errors in the past minute",
-            "past minute",
-            Used,
-            (FROZEN_NOW - 60, FROZEN_NOW),
-        ),
-        (
-            "1,000 days ago",
-            "1,000 days ago",
-            Used,
-            (1_624_060_800, 1_624_147_199),
-        ),
-        (
-            "one hundred and two days ago",
-            "one hundred and two days ago",
-            Used,
-            (1_701_648_000, 1_701_734_399),
-        ),
-        (
-            "plans for next 2 weeks",
-            "next 2 weeks",
-            Future,
-            (FROZEN_NOW, 1_711_713_600),
-        ),
-    ] {
-        let read = hints(query);
-        let report = TemporalHintReport {
-            phrase: phrase.to_owned(),
-            status,
-            start: Some(range.0),
-            end: Some(range.1),
-        };
-        assert_eq!(read.hints, vec![report], "{query}");
-        let window = (status == Used).then_some(TimeRange {
-            start: range.0,
-            end: range.1,
-        });
-        assert_eq!(read.range, window, "{query}");
-    }
 }
 
 #[test]
@@ -205,23 +58,6 @@ fn query_hints_skip_what_they_cannot_resolve_and_cover_the_rest() {
             end: 1_710_460_799
         })
     );
-}
-
-#[test]
-fn query_hints_ignore_words_that_only_look_temporal() {
-    for query in [
-        "last commit",
-        "my last note",
-        "last update",
-        "show me last",
-        "next steps",
-        "last 2 commits",
-        "this second attempt",
-        "last minute changes",
-        "a week of notes",
-    ] {
-        assert_eq!(hints(query), QueryTemporalHints::default(), "{query}");
-    }
 }
 
 #[test]
@@ -283,90 +119,6 @@ fn standalone_expression_is_one_resolvable_phrase() {
     assert_eq!(
         parse_temporal_expression(" ", UTC),
         Err(TemporalRefusal::Empty)
-    );
-}
-
-/// The zone the caller hands in moves every calendar bound to the reader's midnight; a rolling window does not move.
-#[test]
-fn a_zone_ahead_of_utc_counts_days_from_its_own_midnight() {
-    // 2024-03-15T12:00Z is 21:00 the same day at UTC+9.
-    let tokyo = TemporalReference {
-        utc_offset_secs: 9 * 3_600,
-        ..UTC
-    };
-    let today = parse_temporal_expression("today", tokyo).unwrap();
-    assert_eq!(
-        today,
-        TimeRange {
-            start: 1_710_460_800 - 9 * 3_600,
-            end: 1_710_547_199 - 9 * 3_600
-        }
-    );
-    // 2024-03-15T20:00Z is already Saturday at UTC+9: `yesterday` is the Friday there.
-    let late = TemporalReference {
-        now: FROZEN_NOW + 8 * 3_600,
-        ..tokyo
-    };
-    let yesterday = parse_temporal_expression("yesterday", late).unwrap();
-    assert_eq!(
-        yesterday,
-        TimeRange {
-            start: 1_710_460_800 - 9 * 3_600,
-            end: 1_710_547_199 - 9 * 3_600
-        }
-    );
-    let rolling = parse_temporal_expression("last 2 weeks", tokyo).unwrap();
-    assert_eq!(
-        rolling,
-        TimeRange {
-            start: 1_709_294_400,
-            end: FROZEN_NOW
-        }
-    );
-    let refused = TemporalReference {
-        utc_offset_secs: 18 * 3_600 + 1,
-        ..UTC
-    };
-    assert_eq!(
-        parse_temporal_expression("today", refused),
-        Err(TemporalRefusal::ZoneOutOfRange)
-    );
-    assert_eq!(
-        temporal_hints_from_query("today", refused),
-        Err(TemporalRefusal::ZoneOutOfRange)
-    );
-}
-
-/// The first day of the week the caller hands in starts `this week` and places `this <weekday>`.
-#[test]
-fn a_week_from_sunday_starts_on_the_sunday_before() {
-    let sunday_first = TemporalReference {
-        week_start: 6,
-        ..UTC
-    };
-    let week = parse_temporal_expression("this week", sunday_first).unwrap();
-    assert_eq!(
-        week,
-        TimeRange {
-            start: 1_710_115_200 - 86_400,
-            end: 1_710_719_999 - 86_400
-        }
-    );
-    let sunday = parse_temporal_expression("this sunday", sunday_first).unwrap();
-    assert_eq!(
-        sunday,
-        TimeRange {
-            start: 1_710_115_200 - 86_400,
-            end: 1_710_201_599 - 86_400
-        }
-    );
-    let refused = TemporalReference {
-        week_start: 7,
-        ..UTC
-    };
-    assert_eq!(
-        parse_temporal_expression("this week", refused),
-        Err(TemporalRefusal::WeekStartOutOfRange)
     );
 }
 

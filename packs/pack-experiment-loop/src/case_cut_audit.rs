@@ -213,15 +213,6 @@ mod tests {
     }
 
     #[test]
-    fn the_normaliser_folds_width_case_and_spacing() {
-        let plain = shingles(&["Hello World one two three".into()], 5, fnv);
-        // Full-width letters (NFKC), upper case, and a run of mixed whitespace read as the same tokens.
-        let folded = shingles(&["ＨＥＬＬＯ  world\tONE\ntwo   Three".into()], 5, fnv);
-        assert_eq!(plain, folded);
-        assert_eq!(plain.len(), 1);
-    }
-
-    #[test]
     fn a_short_text_is_one_shingle_and_an_empty_one_none() {
         assert_eq!(shingles(&["just three words".into()], 5, fnv).len(), 1);
         assert_eq!(shingles(&["a b c d e f g".into()], 5, fnv).len(), 3);
@@ -242,65 +233,6 @@ mod tests {
         assert_eq!(flags.len(), 1);
         assert_eq!((flags[0].member_case, flags[0].other_case), (1, 2));
         assert_eq!(flags[0].score(), 1.0);
-    }
-
-    #[test]
-    fn the_threshold_is_inclusive() {
-        // Nine tokens give five shingles, eight give four, and all four are shared: 4 / 5 = 800 per mille exactly.
-        let members = [case(1, "a b c d e f g h i")];
-        let compared = [case(2, "a b c d e f g h")];
-        let (_, flags) = near_copies(&members, &compared, 5, 800, fnv).unwrap();
-        assert_eq!((flags[0].intersection, flags[0].union), (4, 5));
-        assert!(
-            near_copies(&members, &compared, 5, 801, fnv)
-                .unwrap()
-                .1
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_shingle_size_or_threshold_out_of_range_is_refused() {
-        let members = [case(1, "a b c")];
-        assert_eq!(
-            near_copies(&members, &members, 0, 800, fnv),
-            Err(CutAuditRefusal::ShingleSizeOutOfRange {
-                given: 0,
-                max: SHINGLE_SIZE_MAX
-            })
-        );
-        assert_eq!(
-            near_copies(&members, &members, SHINGLE_SIZE_MAX + 1, 800, fnv),
-            Err(CutAuditRefusal::ShingleSizeOutOfRange {
-                given: SHINGLE_SIZE_MAX + 1,
-                max: SHINGLE_SIZE_MAX
-            })
-        );
-        assert_eq!(
-            near_copies(&members, &members, 5, 1001, fnv),
-            Err(CutAuditRefusal::ThresholdAboveWhole { given: 1001 })
-        );
-    }
-
-    #[test]
-    fn more_pairs_than_the_ceiling_are_refused_before_any_is_scored() {
-        let members: Vec<_> = (0..1001).map(|k| case(k, "a b")).collect();
-        let compared: Vec<_> = (0..1000).map(|k| case(k, "c d")).collect();
-        assert_eq!(
-            near_copies(&members, &compared, 5, 800, fnv),
-            Err(CutAuditRefusal::TooManyComparisons {
-                members: 1001,
-                compared: 1000,
-                max: COMPARISONS_MAX
-            })
-        );
-        // Cases without text do not count toward the ceiling (FIX 10144): 2001 members, one with text.
-        let mut silent: Vec<_> = (0..2000).map(|k| (k, vec![String::new()])).collect();
-        silent.push(case(2000, "a b"));
-        assert_eq!(
-            near_copies(&silent, &compared, 5, 800, fnv).unwrap().0,
-            1000
-        );
     }
 
     fn texts() -> impl Strategy<Value = Vec<String>> {

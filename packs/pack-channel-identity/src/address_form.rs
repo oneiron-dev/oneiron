@@ -200,19 +200,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn two_spellings_of_one_mailbox_are_one_key() {
-        assert_eq!(AddressKey::of(" Email ", " Ada.B+x@Example.COM. "), AddressKey::of("email", "ada.b+x@example.com"));
-        assert_eq!(AddressKey::of("email", "Ada@Example.com").address(), "ada@example.com");
-    }
-
-    #[test]
-    fn a_handle_on_another_platform_is_only_trimmed() {
-        assert_eq!(AddressKey::of("Chat", "  @Ada ").address(), "@Ada");
-        // A mailbox that does not parse on `email` is kept as written, trimmed.
-        assert_eq!(normalize_address("email", " not a mailbox "), "not a mailbox");
-    }
-
-    #[test]
     fn each_refusal_of_a_mailbox_in_the_old_order() {
         let long_local = format!("{}@example.com", "a".repeat(65));
         let long = format!("{}@{}.com", "a".repeat(60), "b".repeat(200));

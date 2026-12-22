@@ -87,46 +87,6 @@ impl Heal {
         }
     }
 
-    /// An agent's act, asked of the Owner (Check-in's table asks for an agent's act) and answered yes through the
-    /// core's own ask: the word its receipt ends in, or its refusal's.
-    pub fn agent_act<T: Serialize>(&mut self, agent: &Person, verb: Name, args: &T) -> Option<Name> {
-        match self.answer(Some(agent), verb, args, project()) {
-            CallAnswer::Done { receipt, .. } => receipt.word,
-            CallAnswer::Refused { refusal, .. } => Some(refusal.word),
-            CallAnswer::Held { held, receipt } => {
-                self.ask_reaches_the_owner();
-                self.vault.answer_the_ask_of(held);
-                let (ends, refused) = self.vault.confirm_every_open_ask();
-                refused.last().map(|refusal| refusal.word.clone()).or_else(|| ends.into_iter().filter(|end| end.call == receipt.call).next_back().and_then(|end| end.word))
-            }
-        }
-    }
-
-    /// An agent's act run as `agent_act` runs it: the receipt it ended with (`None`: refused, or no end at hand).
-    pub fn agent_act_ended<T: Serialize>(&mut self, agent: &Person, verb: Name, args: &T) -> Option<core_gate::types::Receipt> {
-        match self.answer(Some(agent), verb, args, project()) {
-            CallAnswer::Done { receipt, .. } => Some(receipt),
-            CallAnswer::Refused { .. } => None,
-            CallAnswer::Held { held, receipt } => {
-                self.ask_reaches_the_owner();
-                self.vault.answer_the_ask_of(held);
-                let (ends, _) = self.vault.confirm_every_open_ask();
-                ends.into_iter().filter(|end| end.call == receipt.call).next_back()
-            }
-        }
-    }
-
-    /// Check-in's ladder may ask someone else first and reach the Owner after a rung's wait: a minute at a time,
-    /// at most an hour, until an ask is open to him.
-    fn ask_reaches_the_owner(&mut self) {
-        for _ in 0..60 {
-            if !self.vault.open_asks().is_empty() {
-                return;
-            }
-            self.vault.tick_after(60_000);
-        }
-    }
-
     /// A call that must be done at the project: by the Owner (`None`) or a person.
     pub fn done<T: Serialize, O: DeserializeOwned>(&mut self, who: Option<&Person>, verb: Name, args: &T) -> O {
         self.vault.done_by(who.map(|person| person.key), verb, args, project())

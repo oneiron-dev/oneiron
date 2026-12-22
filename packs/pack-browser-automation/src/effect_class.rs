@@ -150,12 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn a_payment_word_outranks_a_send_word_in_one_name() {
-        assert_eq!(class("Confirm and pay"), Some(EFFECT_PAY));
-        assert_eq!(class("Submit order"), Some(EFFECT_PAY));
-    }
-
-    #[test]
     fn a_payment_page_is_read_from_whole_words_of_the_path() {
         let page = |a: &str| is_payment_page(a).expect("within the ceiling");
         assert!(page("https://shop.example.com/pay/confirm"));

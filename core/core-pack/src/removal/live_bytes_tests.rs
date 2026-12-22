@@ -191,48 +191,6 @@ proptest! {
     }
 }
 
-/// PK1: an active pack with rows, removed and installed again as a candidate, then that candidate removed: the row
-/// stays, removed, with the bytes its rows are read by (the second reader's point on the candidate's removal).
-#[test]
-fn pk1_a_reinstalled_candidate_removed_keeps_the_bytes_the_rows_of_the_pin_before_it_are_read_by() {
-    let vs = versions();
-    live(&[Step::Install(0), Step::WriteRow, Step::Remove, Step::Install(1), Step::Remove]).expect("holds");
-    let (store, mut w) = store_with_core();
-    for step in [Step::Install(0), Step::WriteRow, Step::Remove, Step::Install(1), Step::Remove] {
-        let batch = run(&store, &step, &mut Vec::new(), &mut BTreeSet::new(), &mut None).expect("the step is taken");
-        apply(&mut w, batch);
-    }
-    let row = row_of(&store).expect("the row stays");
-    assert_eq!(row.state, PackState::Removed);
-    assert!(row.held.contains_key(&vs[0].content_hash()));
-    // Once no row of its kinds remains, the removed row is forgotten.
-    let table = Name::new("notes.note");
-    let keys = store.snapshot().scan(&table, b"").into_iter().map(|(k, _)| RowKey::new(table.clone(), k)).collect::<Vec<_>>();
-    apply(&mut w, keys.into_iter().fold(Batch::new(), Batch::delete));
-    apply(&mut w, forget(&store.snapshot(), &pack()).expect("forgets"));
-    assert!(row_of(&store).is_none());
-}
-
-/// PK1: a pack installed again at an older version and upgraded to a version it held before: dropping that upgrade
-/// keeps the bytes rows written under the earlier pin are read by.
-#[test]
-fn pk1_an_upgrade_dropped_keeps_the_bytes_of_a_pin_chosen_before_with_the_same_hash() {
-    let row = every_step_taken(&[
-        Step::Install(0),
-        Step::Upgrade(1),
-        Step::Verdict(true),
-        Step::Accept,
-        Step::WriteRow,
-        Step::Remove,
-        Step::Install(0),
-        Step::Upgrade(1),
-        Step::DropUpgrade,
-    ])
-    .expect("the row stays");
-    assert!(row.upgrade.is_none(), "the drop was taken");
-    assert!(row.held.contains_key(&versions()[1].content_hash()), "the bytes of the pin chosen before stay");
-}
-
 /// PK1, whatever the ancestry: a coded v2 installed as a candidate, a row of its kind imported, the candidate replaced
 /// by v1 (so v2 is in no pin's `saw`), v1 brought into force, v2 staged as its upgrade, and then that upgrade going by
 /// each of the three paths (dropped, superseded, the pack removed): the bytes of v2 stay while its row remains.

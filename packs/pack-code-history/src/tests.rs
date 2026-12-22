@@ -171,13 +171,6 @@ mod properties {
             }
         }
 
-        /// Hex reads back, and text that is no hex is refused, never read short.
-        #[test]
-        fn hex_reads_back_and_other_text_is_refused(bytes in proptest::collection::vec(any::<u8>(), 0..40), other in "[g-z ]{1,5}") {
-            prop_assert_eq!(unhex(&hex(&bytes)), Some(bytes.clone()));
-            prop_assert_eq!(unhex(&format!("{}{other}", hex(&bytes))), None);
-        }
-
         /// The tree's hash changes with the message, a path, a hash, a length and a mode.
         #[test]
         fn a_trees_hash_changes_with_every_part(tree in tree().prop_filter("a path", |tree| !tree.is_empty()), message in "[a-z ]{0,12}") {

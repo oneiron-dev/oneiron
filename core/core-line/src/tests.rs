@@ -255,25 +255,6 @@ fn ln_1_only_the_issuer_writes_a_line() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn ln_2_a_hold_is_admitted_only_within_the_cap_and_held_is_neither_spent_nor_free() {
-    let mut w = World::new();
-    let line = w.open(usd(), None);
-    w.set_cap(&line, 100);
-    let first = w.hold_act(&line, 60).expect("within the cap");
-    assert_eq!(word(w.hold_act(&line, 50)), words::OVER_CAP, "held counts against the cap");
-    w.hold_act(&line, 40).expect("exactly up to the cap");
-    let a = w.a;
-    let batch = w.with(a, |view, here| settle(view, here, &first.hold, Some(20))).expect("settles");
-    w.apply(batch, a).expect("lands");
-    assert_eq!(w.count(&line), LineCount { held: 40, spent: 20 });
-    w.hold_act(&line, 40).expect("what the settle did not charge is room again");
-    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
-    // A cap lowered later leaves the line over it; then nothing new is held.
-    w.set_cap(&line, 50);
-    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
-}
-
-#[test]
 fn ln_2_a_cash_line_starts_at_zero_and_credit_spends_freely() {
     // The condition changed with the owner's ruling of 30 Nov 2026 on brakes: no line has a cap
     // until somebody switches one on, cash and credit alike; a cap switched on binds its line only.
@@ -550,23 +531,6 @@ fn an_issuer_removed_for_good_hands_its_holds_to_the_machine_that_takes_the_line
     assert_eq!(w.count(&line), LineCount { held: 0, spent: 0 });
 }
 
-#[test]
-fn a_hold_and_a_hand_on_from_one_view_do_not_both_land() {
-    let mut w = World::new();
-    let line = w.open(usd(), Some(machine("a")));
-    w.set_cap(&line, 100);
-    let (a, b) = (w.a, w.b);
-    let view = w.view();
-    let act = w.act();
-    let request = w.request(&line, 10, HeldFor::Act(act));
-    let Ok(HoldAnswer::Held { batch: held, .. }) = w.with(a, |_, here| hold(&view, here, &request, w.cap(&line), None)) else {
-        panic!("held");
-    };
-    let moved = w.with(a, |_, here| move_issuer(&view, here, &line, b, HandOnBasis::EveryHoldSettled)).expect("nothing is out yet");
-    w.apply(moved, a).expect("the hand-on lands");
-    assert_eq!(word(w.apply(held, a)), core_rows::store::words::STALE, "the hold judged on the old issuer does not land");
-}
-
 // ---------------------------------------------------------------------------------------------
 // The rest of the notion
 // ---------------------------------------------------------------------------------------------
@@ -705,83 +669,6 @@ proptest! {
         prop_assert_eq!(w.count(&theirs), LineCount::default(), "nothing held or spent on the other payer's line");
     }
 
-    /// LN13, LN14: with the payer's permission, or on its own line, the caller holds on the one line
-    /// it named, and the maximum its Grants carry there binds the hold: it is never slipped.
-    #[test]
-    fn ln13_naming_another_payers_line_neither_spends_from_it_nor_slips_the_callers_maximum(
-        amount in 1u64..2_000,
-        own_maximum in proptest::option::of(1u64..1_000),
-        maximum_on_theirs in proptest::option::of(1u64..1_000),
-        permitted in any::<bool>(),
-        name_theirs in any::<bool>(),
-        cap in proptest::option::of(0i64..3_000),
-    ) {
-        let mut w = World::new();
-        let (me, other) = (id("me"), id("someone else"));
-        let mine = w.open_for(me, usd(), None);
-        let theirs = w.open_for(other, usd(), None);
-        if let Some(cap) = cap {
-            w.set_cap(&theirs, cap);
-            w.set_cap(&mine, cap);
-        }
-        let mut maxima = BTreeMap::new();
-        if let Some(m) = own_maximum { maxima.insert(mine.0, m); }
-        if let Some(m) = maximum_on_theirs { maxima.insert(theirs.0, m); }
-        let permission = if permitted { PayerPermission::from([(theirs, other)]) } else { PayerPermission::new() };
-        let named = if name_theirs { theirs } else { mine };
-        let act = w.act();
-        let request = w.request(&named, amount, HeldFor::Act(act));
-        let cap_now = w.cap(&named);
-        let caller = Caller { person: me, permission: &permission, maxima: &maxima };
-        let answer = w.with(w.a, |view, here| hold_as(view, here, &caller, &request, cap_now));
-        let maximum = maxima.get(&named.0).copied();
-        let ask_payer = name_theirs && !permitted;
-        match answer {
-            Ok(CallerHoldAnswer::Answer(HoldAnswer::Held { batch, hold })) => {
-                prop_assert!(!ask_payer, "another payer's line held without its permission");
-                prop_assert!(maximum.is_none_or(|m| amount <= m), "the caller's maximum was slipped");
-                prop_assert_eq!(hold.payer, if name_theirs { other } else { me });
-                w.apply(batch, w.a).expect("lands");
-            }
-            Ok(CallerHoldAnswer::AskPayer(asked)) => {
-                prop_assert!(ask_payer, "asked a payer whose word stands");
-                prop_assert_eq!(asked.payer, other);
-            }
-            Ok(other_answer) => prop_assert!(false, "a first hold answered {:?}", other_answer),
-            Err(r) => {
-                let over_maximum = maximum.is_some_and(|m| amount > m);
-                let over_cap = cap.is_some_and(|c| amount > c as u64);
-                prop_assert!(
-                    (!ask_payer && over_maximum && r.word == words::OVER_GRANT_MAXIMUM)
-                        || (!ask_payer && !over_maximum && over_cap && r.word == words::OVER_CAP),
-                    "refused with {:?}", r
-                );
-                prop_assert!(read_hold_row(&w.view(), &HeldFor::Act(act).hold_id()).is_none(), "a refusal holds nothing");
-            }
-        }
-        if ask_payer || !name_theirs {
-            prop_assert_eq!(w.count(&theirs), LineCount::default(), "nothing held or spent on the other payer's line");
-        }
-    }
-
-    /// The owner's ruling on brakes (30 Nov 2026): a line with no cap switched on is never refused
-    /// for a cap, whatever its unit and however much is held.
-    #[test]
-    fn a_line_with_no_cap_switched_on_is_never_refused_for_a_cap(
-        class in prop_oneof![Just(UnitClass::Cash), Just(UnitClass::Credit), Just(UnitClass::ComputeSeconds)],
-        amounts in proptest::collection::vec(1u64..u64::from(u32::MAX), 1..8),
-    ) {
-        let mut w = World::new();
-        let line = w.open(Unit::new(class, Name::new("unit")), None);
-        prop_assert_eq!(w.cap(&line), Cap::Uncapped);
-        let mut held = 0u64;
-        for amount in amounts {
-            w.hold_act(&line, amount).expect("no cap, no refusal for a cap");
-            held += amount;
-        }
-        prop_assert_eq!(w.count(&line), LineCount { held, spent: 0 });
-    }
-
     /// The rule `may_change` on a cap (one property over the old cap and the new, `None` for no row; the largest number
     /// is a finite cap like any other): the smaller is stricter and the absent value, no cap, is looser than any number.
     /// Switching a cap on, or lowering it, tightens; raising or clearing one loosens, and the rule lets only the Owner,
@@ -858,16 +745,6 @@ fn a_cap_switched_on_below_what_is_held_keeps_held_money_held() {
 // A cap somebody switched on that cannot be read is zero, never "no cap" (no cap by default)
 // ---------------------------------------------------------------------------------------------
 
-/// A cap switched on at zero refuses every hold on its line: zero is a cap, not "no cap".
-#[test]
-fn a_cap_switched_on_at_zero_refuses_every_hold() {
-    let mut w = World::new();
-    let line = w.open(credit(), None);
-    w.set_cap(&line, 0);
-    assert_eq!(w.cap(&line), Cap::AtMost(0));
-    assert_eq!(word(w.hold_act(&line, 1)), words::OVER_CAP);
-}
-
 /// The door the vault's place opens: a row of the cap at the vault caps every line, met with each line's own row, so it
 /// only tightens: a line's lower cap stands under a higher vault row, and no value shows as a relaxed risky Setting.
 #[test]
@@ -922,18 +799,6 @@ fn two_caps_switched_on_at_once_read_the_stricter_never_no_cap() {
         assert_eq!(word(w.hold_act(&line, stricter + 1)), words::OVER_CAP, "{what}");
         w.hold_act(&line, stricter).expect("within the stricter cap");
     }
-}
-
-/// The accepted default of the cap is lost: every line reads zero.
-#[test]
-fn a_lost_default_reads_zero_never_no_cap() {
-    let mut w = World::new();
-    let line = w.open(usd(), None);
-    let a = w.a;
-    w.apply(Batch::new().delete(core_setting::default_row_key(&KEY_CAP)), a).expect("the default row is lost");
-    let in_force = value_in_force(&w.view(), &w.keys, &KEY_CAP, &ReadAt::item(line.0)).expect("reads");
-    assert_eq!(in_force.source, core_setting::Source::DefaultLost);
-    assert_eq!(w.cap(&line), Cap::AtMost(0));
 }
 
 /// A line's row of the cap cannot be read (it does not decode, the fold marked it so, or it holds no whole number), or

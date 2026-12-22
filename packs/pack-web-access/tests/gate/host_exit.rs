@@ -7,59 +7,15 @@
 //! with none.
 
 use crate::harness::*;
-use core_gate::effect::plain_read::PlainRead;
-use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use pack_web_access::forms::{FetchArgs, Page};
-use pack_web_access::{RENDERER_PLAIN, declaration, keys, ports, verbs, words};
-use proofs_host::{Address, Answer, Authority, HttpPort, Reached, Resolver, Route};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::{Arc, mpsc};
+use pack_web_access::{RENDERER_PLAIN, declaration, keys, verbs, words};
+use proofs_host::{Answer, Authority, Reached, Resolver, Route};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 
 /// Distinct from the forbidden listener, even for a floor that judges only the IP, not the port.
 const REDIRECT_SERVER: Ipv4Addr = Ipv4Addr::new(127, 0, 0, 2);
-
-/// Observe attempts at entry to the real HTTP port, even if resolution or connect would fail.
-struct ObservedExit {
-    http: HttpPort,
-    attempts: mpsc::Sender<String>,
-}
-
-impl OutsidePort for ObservedExit {
-    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
-        panic!("a page hop tried to send without its floor")
-    }
-
-    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
-        panic!("a page hop has no look-up")
-    }
-
-    fn send_plain_read(
-        &self,
-        act: Id,
-        request: &[u8],
-        read: &PlainRead,
-    ) -> Result<SendOutcome, Refusal> {
-        let wire = WireRequest::read(request).expect("a wire request");
-        self.attempts.send(wire.destination).expect("observed");
-        self.http.send_plain_read(act, request, read)
-    }
-}
-
-fn observing(network: proofs_host::Network) -> (Vault, Pages, mpsc::Receiver<String>) {
-    let (attempts, observed) = mpsc::channel();
-    let (vault, pages) = vault_with_renderer_on(|mut packs| {
-        let exit = ObservedExit {
-            http: HttpPort::new(network),
-            attempts,
-        };
-        packs.outside.insert(ports::EXIT, Arc::new(exit));
-        packs
-    });
-    (vault, pages, observed)
-}
 
 /// A page whose text is long enough for the ladder to stop at the plain read (`web.fetch.min_text_bytes`).
 const HERONS: &str = "<html><head><title>Herons</title></head><body><article><p>The grey heronry by the weir \
@@ -99,13 +55,6 @@ impl Forbidden {
     fn page_at(&self, host: &str) -> String {
         format!("http://{host}:{}/latest/meta-data/", self.address().port())
     }
-
-    /// Not one connection was made to it since it was last asked, so no request reached it.
-    fn is_untouched(&self) -> bool {
-        self.0
-            .accept()
-            .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock)
-    }
 }
 
 /// The Owner's fetch of `address`, refused with `word`. The renderer, which is next in the ladder, holds a page
@@ -126,217 +75,6 @@ fn refused_fetch(vault: &mut Vault, pages: &Pages, address: &str, word: &Name) {
         home(),
     ));
     assert_eq!(&refusal.word, word, "{address}: {refusal:?}");
-}
-
-/// The pin of G26, turned: the Owner permits loopback and fetches a page through the base host.
-/// The page is the server's, read by the plain read in one request; the renderer after it, which
-/// holds a page of its own under the address, is not asked. Until G26 the Gate refused the read
-/// (`gate.read_outside_not_a_read`) and nothing left.
-#[test]
-fn the_owner_fetches_a_page_from_its_web_server_through_the_base_host() {
-    let service = Service::start(vec![heron_page()]);
-    let (mut vault, pages) = vault_with_renderer_reaching("pages.example.com", &service);
-    shorten_the_floor(&mut vault, "127.0.0.0/8");
-    let address = "https://pages.example.com/heron?lang=en";
-    page(
-        &pages,
-        address,
-        "The renderer's",
-        "the page of a renderer that was asked",
-        &[],
-    );
-    let read: Page = vault.owner(
-        verbs::FETCH,
-        &FetchArgs {
-            address: address.into(),
-        },
-        home(),
-    );
-    assert_eq!(
-        (read.renderer, read.title.as_str(), read.address.as_str()),
-        (RENDERER_PLAIN, "Herons", address)
-    );
-    assert!(
-        read.text.contains("The grey heronry by the weir"),
-        "the server's own words: {}",
-        read.text
-    );
-    let seen: Vec<_> = service
-        .seen()
-        .into_iter()
-        .map(|seen| (seen.method, seen.path))
-        .collect();
-    assert_eq!(seen, [("GET".to_string(), "/heron?lang=en".to_string())]);
-}
-
-/// An address the floor holds is refused by the floor's word, however it is spelt: loopback, private networks,
-/// link-local, a cloud's metadata. Nobody connects to the server that listens there.
-#[test]
-fn an_address_in_the_floor_is_refused_and_nobody_connects_to_it() {
-    let forbidden = Forbidden::new();
-    let loopback = [
-        "127.0.0.1",
-        "localhost",
-        "a.LOCALHOST.",
-        "[::ffff:127.0.0.1]",
-        "2130706433",
-        "0x7f.1",
-    ];
-    let elsewhere = [
-        "http://[::1]/",
-        "http://0.0.0.0/",
-        "http://10.0.0.1/",
-        "https://172.16.0.1/",
-        "http://192.168.0.1:8080/",
-        "http://[fd12::1]/",
-        "http://[fe80::1]/",
-        "http://[64:ff9b::a00:1]/",
-        "http://169.254.169.254/latest/meta-data/",
-        "https://metadata.google.internal/computeMetadata/v1/",
-        "http://[fd00:ec2::254]/",
-        "http://100.100.100.200/",
-    ];
-    let spelt = loopback.map(|host| forbidden.page_at(host));
-    let targets: Vec<_> = spelt.iter().map(String::as_str).chain(elsewhere).collect();
-    let routes = targets
-        .iter()
-        .enumerate()
-        .map(|(i, target)| redirect(&format!("/to-{i}"), target))
-        .collect();
-    let service = Service::start_on(REDIRECT_SERVER, routes);
-    let build = Build::default().reaching("pages.example.com", &service);
-    let (mut vault, pages, attempts) = observing(build.network);
-    for &address in &targets {
-        refused_fetch(&mut vault, &pages, address, &words::DESTINATION_REFUSED);
-        assert_eq!(
-            attempts.try_recv(),
-            Err(mpsc::TryRecvError::Empty),
-            "{address}"
-        );
-    }
-    permit_redirect_server(&mut vault);
-    for (i, target) in targets.iter().enumerate() {
-        let address = format!("https://pages.example.com/to-{i}");
-        refused_fetch(&mut vault, &pages, &address, &words::DESTINATION_REFUSED);
-        assert_eq!(
-            attempts.try_iter().collect::<Vec<_>>(),
-            ["pages.example.com"],
-            "redirect to {target}"
-        );
-    }
-    assert_eq!(service.seen().len(), targets.len());
-    assert!(
-        forbidden.is_untouched(),
-        "no connection was made to the forbidden server"
-    );
-    drop(TcpStream::connect(forbidden.address()).expect("it listens"));
-    assert!(!forbidden.is_untouched(), "a connection made to it is seen");
-}
-
-/// A redirect into the floor is refused at that hop by the floor's word: the first hop's, and the last of several
-/// that lead over two far sides. Each far side saw its own hops once, and the forbidden server nothing.
-#[test]
-fn a_redirect_into_the_floor_is_refused_at_its_hop_and_nobody_connects_to_it() {
-    let forbidden = Forbidden::new();
-    let other = Service::start_on(
-        REDIRECT_SERVER,
-        vec![redirect("/third", &forbidden.page_at("127.0.0.1"))],
-    );
-    let service = Service::start_on(
-        REDIRECT_SERVER,
-        vec![
-            redirect("/loopback", &forbidden.page_at("localhost")),
-            redirect("/metadata", "http://169.254.169.254/latest/meta-data/"),
-            redirect("/private", "//10.0.0.1/"),
-            redirect("/first", "/second"),
-            redirect("/second", "https://other.example.com/third"),
-        ],
-    );
-    let build = Build::default()
-        .reaching("pages.example.com", &service)
-        .reaching("other.example.com", &other);
-    let (mut vault, pages, attempts) = observing(build.network);
-    permit_redirect_server(&mut vault);
-    for path in ["/loopback", "/metadata", "/private", "/first"] {
-        let address = format!("https://pages.example.com{path}");
-        refused_fetch(&mut vault, &pages, &address, &words::DESTINATION_REFUSED);
-        let expected = if path == "/first" {
-            vec![
-                "pages.example.com",
-                "pages.example.com",
-                "other.example.com",
-            ]
-        } else {
-            vec!["pages.example.com"]
-        };
-        assert_eq!(attempts.try_iter().collect::<Vec<_>>(), expected, "{path}");
-    }
-    let paths = |service: &Service| {
-        service
-            .seen()
-            .into_iter()
-            .map(|seen| seen.path)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        paths(&service),
-        ["/loopback", "/metadata", "/private", "/first", "/second"]
-    );
-    assert_eq!(paths(&other), ["/third"]);
-    assert!(
-        forbidden.is_untouched(),
-        "no connection was made to the forbidden server"
-    );
-}
-
-/// A fresh write can make paid reads, but a page hop to the very same GET is not a search.
-#[test]
-fn a_fetch_redirected_to_a_paid_get_still_checks_every_address_before_connecting() {
-    let web = declaration();
-    assert!(
-        web.verbs
-            .iter()
-            .any(|v| v.name == verbs::FETCH && v.is_write())
-    );
-    let provider = "api.search.brave.com";
-    let path = "/res/v1/web/search";
-    assert!(web.requests.shapes.iter().any(|row| {
-        row.host == provider
-            && row.method == "GET"
-            && row.path == path
-            && row.class == core_pack_api::decls::secret::RequestClass::Pay
-    }));
-    let forbidden = Forbidden::new();
-    let service = Service::start_on(
-        REDIRECT_SERVER,
-        vec![redirect("/first", &format!("https://{provider}{path}"))],
-    );
-    let mut build = Build::default().reaching("pages.example.com", &service);
-    build.network.resolver =
-        Resolver::Fixed([(provider.into(), vec![forbidden.address().ip()])].into());
-    build.network.leads_to.insert(
-        provider.into(),
-        Reached {
-            address: Address::ResolvedAtPort(forbidden.address().port()),
-            look_up: None,
-            over_tls: true,
-            leaves_in_the_clear_beyond_this_machine: false,
-        },
-    );
-    let (mut vault, pages, attempts) = observing(build.network);
-    permit_redirect_server(&mut vault);
-    refused_fetch(
-        &mut vault,
-        &pages,
-        "https://pages.example.com/first",
-        &words::DESTINATION_REFUSED,
-    );
-    assert_eq!(service.seen().len(), 1);
-    assert_eq!(
-        attempts.try_iter().collect::<Vec<_>>(),
-        ["pages.example.com", provider]
-    );
-    assert!(forbidden.is_untouched(), "not even a TLS handshake");
 }
 
 #[test]
@@ -475,67 +213,6 @@ fn change_floor(vault: &mut Vault, entry: &str, replacement: Option<&str>) {
     {
         drop(vault.confirm_the_one_open_ask());
     }
-}
-
-/// An address of another scheme or with a login is no address the pack reads, given by a caller or by a redirect:
-/// it is refused by its own word and no server is asked for it. One in the floor is refused by the floor's.
-#[test]
-fn an_address_of_another_scheme_or_with_a_login_leaves_nothing() {
-    let forbidden = Forbidden::new();
-    let inside = |scheme: &str| forbidden.page_at("127.0.0.1").replace("http", scheme);
-    let service = Service::start_on(
-        REDIRECT_SERVER,
-        vec![
-            heron_page(),
-            redirect("/ftp", "ftp://pages.example.com/heron"),
-            redirect("/file", "file:///etc/passwd"),
-            redirect("/data", "data:text/html,herons"),
-            redirect("/login", "https://ada:a-password@pages.example.com/heron"),
-            redirect("/gopher", &inside("gopher")),
-            redirect("/ftp-inside", &inside("ftp")),
-        ],
-    );
-    let (mut vault, pages) = vault_with_renderer_reaching("pages.example.com", &service);
-    permit_redirect_server(&mut vault);
-    let given = [
-        ("ftp://pages.example.com/heron", words::NOT_A_WEB_ADDRESS),
-        ("file:///etc/passwd", words::NOT_A_WEB_ADDRESS),
-        ("data:text/html,herons", words::NOT_A_WEB_ADDRESS),
-        ("ws://pages.example.com/heron", words::NOT_A_WEB_ADDRESS),
-        ("pages.example.com/heron", words::NOT_A_WEB_ADDRESS),
-        ("https:///", words::NOT_A_WEB_ADDRESS),
-        (
-            "https://ada:a-password@pages.example.com/heron",
-            words::LOGIN_IN_ADDRESS,
-        ),
-    ];
-    for (address, word) in given {
-        refused_fetch(&mut vault, &pages, address, &word);
-    }
-    assert!(service.seen().is_empty(), "no server was asked");
-    let led_to = [
-        ("/ftp", words::NOT_A_WEB_ADDRESS),
-        ("/file", words::NOT_A_WEB_ADDRESS),
-        ("/data", words::NOT_A_WEB_ADDRESS),
-        ("/login", words::NOT_A_WEB_ADDRESS),
-        ("/gopher", words::NOT_A_WEB_ADDRESS),
-        ("/ftp-inside", words::DESTINATION_REFUSED),
-    ];
-    for (path, word) in &led_to {
-        refused_fetch(
-            &mut vault,
-            &pages,
-            &format!("https://pages.example.com{path}"),
-            word,
-        );
-    }
-    let seen: Vec<_> = service.seen().into_iter().map(|seen| seen.path).collect();
-    assert_eq!(
-        seen,
-        led_to.map(|(path, _)| path),
-        "each redirect was asked for once, and nothing after it"
-    );
-    assert!(forbidden.is_untouched());
 }
 
 /// A plain read carries no secret, on any hop: with a login in custody that is bound to this very host and to

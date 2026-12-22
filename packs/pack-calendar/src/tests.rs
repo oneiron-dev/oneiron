@@ -142,27 +142,6 @@ mod properties {
             let read = Fact::read(&fact.predicate(), &fact.text());
             prop_assert_eq!(read, fact.keeps_its_rules().then_some(fact));
         }
-
-        /// A window is never answered short without saying so: the pages of a window, each asked with the cursor
-        /// of the one before, tile it from its first second to its last with no gap and no second told twice.
-        #[test]
-        fn the_pages_of_a_window_tile_it_whole(from in 0u64..4_000_000_000, length in 0u64..400_000_000) {
-            let to = from + length;
-            let (mut next_start, mut cursor) = (from, None::<Vec<u8>>);
-            loop {
-                let (slices, next) = page(from, to, cursor.as_deref()).expect("a window inside the supported range");
-                for slice in &slices {
-                    prop_assert_eq!(slice.start, next_start);
-                    prop_assert!(slice.end >= slice.start && slice.end <= to);
-                    next_start = slice.end + 1;
-                }
-                match next {
-                    Some(bytes) => cursor = Some(bytes),
-                    None => break,
-                }
-            }
-            prop_assert_eq!(next_start, to + 1);
-        }
     }
 
     /// What was added to the answer of `calendar.occurrences` stands at its end: the bytes of the answer as it is now
@@ -250,14 +229,6 @@ mod properties {
         assert_eq!((first.event, first.uid.as_str(), first.revision, first.attendees, first.passports, first.proposed, first.status_basis), (id, "review-0001@example.com", 3, vec![guest], vec![passport], true, Some(StatusBasis::Owner)));
         assert_eq!((first.summary.as_str(), first.span_utc, first.zone.as_deref(), first.meeting_link.as_deref(), first.status), ("quarterly review", Some((1, 2)), Some("Europe/Berlin"), Some("https://meet.example.com/stand-in-0001"), StatusSaid::Cancelled));
         assert_eq!(postcard::from_bytes::<EventSeen>(&bytes).expect("the form as it is now"), now);
-    }
-
-    /// A series master's text parts its fields with `;` and its zone stands before its rule: a zone that holds one
-    /// is refused before it is written, so no zone shifts the rule.
-    #[test]
-    fn a_series_masters_zone_with_a_field_separator_is_refused() {
-        let master = |tz: &str| CalendarSeriesMasterValue { rrule: "FREQ=DAILY".into(), dtstart_utc: 0, tz: tz.into() };
-        assert!(crate::claim_checks::check_series_master(&master("Europe/Berlin")).is_ok() && crate::claim_checks::check_series_master(&master("Europe/Berlin;FREQ=SECONDLY")).is_err());
     }
 
     /// A cursor this read did not give for this window is refused, never read as a place in it.

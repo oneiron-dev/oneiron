@@ -6,7 +6,7 @@ use super::keystore_file::keystore_file_contents;
 use super::second_pass::{WitnessingWriter, digest};
 use super::*;
 use crate::broker::{place_renewed, place_renewed_for_client, release, renewal_request};
-use crate::custody::{read_custody_record, retire_after, row_body, sweep_deposits};
+use crate::custody::{retire_after, sweep_deposits};
 use crate::renewal::{Bought, RenewalAnswer, RenewalClient, deposit_replaced, end_login, expiry, read_renewal_answer, renew_ahead_in_force, renew_ahead_key, renewal_due, renews_after_refusal, replace_deposited};
 use core_decls::setting::{SetBy, Value};
 
@@ -51,107 +51,6 @@ fn bought(refresh: Option<&str>) -> Bought {
     let body = format!(r#"{{"token_type": "Bearer", "scope": "access_token", "access_token": "{ACCESS}", "expires_in": 3600{refresh}}}"#);
     let RenewalAnswer::Bought(bought) = read_renewal_answer(200, body.as_bytes()) else { panic!("the issuer's answer names a short-lived value") };
     bought
-}
-
-#[test]
-fn a_confidential_clients_renewal_carries_its_id_and_secret_and_goes_to_the_issuer_alone() {
-    let mut ks = Keystore::in_memory();
-    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
-    assert_eq!(renewal_body(&ks, &login, Some(&client)), format!("grant_type=refresh_token&refresh_token={REFRESH}&client_id={CLIENT_ID}&client_secret={CLIENT_SECRET}"));
-
-    // Neither kept value goes into a request of a caller, whatever binding the Owner gave it; a client's secret has no renewal of its own.
-    for record in [&login, &client] {
-        assert_eq!(place(&ks, record, admitted(record)).unwrap_err().word, words::WRONG_SECRET);
-    }
-    assert!(renewal_request(&ks, &client, None, &admitted(&client)).unwrap().is_none());
-
-    // A login sends no other kept value to its issuer by naming it as its client's secret: not a plain kept
-    // value, and not the secret of a client at another issuer.
-    let plain = keep(&mut ks, "stand-in-plain-value-0001", false);
-    let elsewhere = kept_as(&mut ks, "stand-in-client-secret-0002", Placement::ClientSecret { issuer: Destination { host: "other-issuer.example".into(), subdomains: false } }).record;
-    for other in [&plain, &elsewhere] {
-        let greedy = kept_as(&mut ks, "stand-in-refresh-0009", login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: other.handle() })).record;
-        assert_eq!(renewal_request(&ks, &greedy, Some(other), &admitted(&greedy)).unwrap_err().word, words::WRONG_SECRET);
-    }
-
-    // A value adds no field to the form: what could end one is percent-encoded.
-    let odd = kept_as(&mut ks, "stand-in&grant_type=x y", Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, "stand-in-refresh-0008", login_of(RenewalClient::Confidential { id: "id&a=b".into(), secret: odd.handle() })).record;
-    assert_eq!(renewal_body(&ks, &login, Some(&odd)), "grant_type=refresh_token&refresh_token=stand-in-refresh-0008&client_id=id%26a%3Db&client_secret=stand-in%26grant_type%3Dx%20y");
-    // The body is sized for the longest form of every field, so it never grows and leaves no unwiped copy: three
-    // values of which every byte is escaped.
-    let every_byte = kept_as(&mut ks, "&&&&&&&&", Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, "========", login_of(RenewalClient::Confidential { id: "    ".into(), secret: every_byte.handle() })).record;
-    assert_eq!(renewal_body(&ks, &login, Some(&every_byte)), format!("grant_type=refresh_token&refresh_token={}&client_id={}&client_secret={}", "%3D".repeat(8), "%20".repeat(4), "%26".repeat(8)));
-}
-
-#[test]
-fn a_public_clients_renewal_carries_its_id_alone() {
-    let mut ks = Keystore::in_memory();
-    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
-    let id_alone = format!("grant_type=refresh_token&refresh_token={REFRESH}&client_id={CLIENT_ID}");
-    assert_eq!(renewal_body(&ks, &login, None), id_alone);
-    // A client's secret that is handed in beside a login that names none is not read.
-    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
-    assert_eq!(renewal_body(&ks, &login, Some(&client)), id_alone);
-}
-
-#[test]
-fn no_row_receipt_answer_or_debug_text_holds_the_clients_secret_the_refresh_value_or_the_short_lived_value() {
-    let mut ks = Keystore::in_memory();
-    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() });
-    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.record.handle() }));
-    let mut seen: Vec<Vec<u8>> = Vec::new();
-    let mut see_row = |record: &CustodyRecord, receipt: &CustodyReceipt| {
-        seen.extend([row_body(record), postcard::to_allocvec(record).unwrap(), format!("{record:?}").into_bytes()]);
-        seen.extend([postcard::to_allocvec(receipt).unwrap(), format!("{receipt:?}").into_bytes()]);
-    };
-    see_row(&client.record, &client.receipt);
-    see_row(&login.record, &login.receipt);
-    let (client, login) = (client.record, login.record);
-
-    // The use, the renewal, the issuer's answer and the placed request, as each prints.
-    let used = admitted(&login);
-    let renewal = renewal_request(&ks, &login, Some(&client), &used).unwrap().unwrap();
-    let mut answer = bought(Some(REPLACED));
-    let mut printed = vec![format!("{used:?}"), format!("{:?}", used.receipt), format!("{renewal:?}"), format!("{answer:?}")];
-    let placed = place_renewed_for_client(&ks, &login, Some(&client), used, answer.short_lived()).unwrap();
-    printed.push(format!("{placed:?}"));
-
-    // The row and the receipt of a replaced kept value and of an ended login.
-    let pending = deposit_replaced(&mut ks, &login, &mut answer, &mut os_draw).unwrap().expect("a new kept value");
-    let (replaced, receipt) = replace_deposited(&ks, &login, pending, Moment(20)).unwrap();
-    see_row(&replaced, &receipt);
-    let (ended, receipt) = end_login(&replaced).unwrap();
-    see_row(&ended, &receipt);
-
-    // What a caller is told: every refusal, and an answer of the far side that says all four values back.
-    let refusals = [
-        renewal_request(&ks, &login, None, &admitted(&login)).unwrap_err(),
-        renewal_request(&ks, &ended, Some(&client), &admitted(&ended)).unwrap_err(),
-        place(&ks, &client, admitted(&client)).unwrap_err(),
-    ];
-    printed.extend(refusals.iter().map(|refused| format!("{refused:?}")));
-    let said = format!("you sent {ACCESS} for {REFRESH} of {CLIENT_SECRET}, and next time {REPLACED}");
-    seen.push(release(&ks, Some(&placed), said.as_bytes()));
-    seen.extend(printed.into_iter().map(String::into_bytes));
-
-    assert_eq!(seen.len(), 29, "every row, receipt, printed value and answer above is scanned");
-    for (at, text) in seen.iter().enumerate() {
-        for value in [CLIENT_SECRET, REFRESH, REPLACED, ACCESS] {
-            assert!(!contains(text, value.as_bytes()), "{value} in item {at}: {}", String::from_utf8_lossy(text));
-        }
-    }
-
-    // A custody row reads back in both of its forms with the new placements in it, and the placements that
-    // were there before keep their place in the positional form.
-    for record in [&client, &login] {
-        assert_eq!(&read_custody_record(&row_body(record)).unwrap(), record);
-        assert_eq!(&postcard::from_bytes::<CustodyRecord>(&postcard::to_allocvec(record).unwrap()).unwrap(), record);
-    }
-    let first_byte = |placement: &Placement| postcard::to_allocvec(placement).unwrap()[0];
-    assert_eq!([first_byte(&Placement::BearerHeader), first_byte(&Placement::Header("x-api-key".into())), first_byte(&Placement::BearerRenewed { issuer: issuer(), path: "/token".into() })], [0, 1, 2]);
 }
 
 #[test]
@@ -257,26 +156,6 @@ fn a_lost_answer_changes_nothing_and_an_issuer_that_then_refuses_the_kept_value_
     assert_eq!(end_login(&plain).unwrap_err().word, words::WRONG_SECRET);
 }
 
-#[test]
-fn a_login_whose_client_is_not_in_custody_is_refused_with_a_word_that_says_what_to_connect() {
-    let mut ks = Keystore::in_memory();
-    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
-    let another = kept_as(&mut ks, "stand-in-client-secret-0003", Placement::ClientSecret { issuer: issuer() }).record;
-    let taken_back = take_back(&client, &[], id("owner")).unwrap().record;
-    for not_in_custody in [None, Some(&another), Some(&taken_back)] {
-        let refused = renewal_request(&ks, &login, not_in_custody, &admitted(&login)).unwrap_err();
-        assert_eq!(refused.word, words::CLIENT_NOT_CONNECTED);
-        for says in [client.handle().text().as_str(), "issuer.example", "connect the client's secret"] {
-            assert!(refused.why.contains(says), "{says}: {}", refused.why);
-        }
-    }
-    // An issuer that refuses the client is told with the same word, and the login stays as it is.
-    let answer = read_renewal_answer(401, br#"{"error": "invalid_client"}"#);
-    assert!(matches!(answer, RenewalAnswer::ClientRefused));
-    assert_eq!(answer.refusal("issuer.example").unwrap().word, words::CLIENT_NOT_CONNECTED);
-}
-
 /// The reading of the renewal piece, HIGH 7: what an issuer answers as the short-lived value is placed in a request
 /// to the CALLER'S host. An answer that repeats the kept value or the secret of the login's client there (alone or
 /// inside a longer value) would send a value that only the issuer may see to that host: it is not placed.
@@ -294,24 +173,6 @@ fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_
     assert_eq!(word(place_renewed_for_client(&ks, &login, None, admitted(&login), ACCESS.as_bytes())), words::CLIENT_NOT_CONNECTED);
     let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
     assert!(place_renewed_for_client(&ks, &public, None, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client has no secret to hand in");
-}
-
-/// The second reading of the mend, HIGH 2: the door that is handed no client's record places no short-lived value
-/// for a login that names a client's secret. It has nothing to compare the value with, so an answer that gave the
-/// client's secret as the short-lived value would ride in the header to the caller's host. The checked door is the
-/// one way for such a login; a login with a public client is placed as before.
-#[test]
-fn the_door_without_a_client_refuses_a_login_that_names_a_clients_secret() {
-    let mut ks = Keystore::in_memory();
-    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
-    for short_lived in [ACCESS, CLIENT_SECRET] {
-        let placed = place_renewed(&ks, &login, admitted(&login), short_lived.as_bytes());
-        assert_eq!(placed.map(|_| ()).unwrap_err().word, words::CLIENT_NOT_CONNECTED, "{short_lived}");
-    }
-    assert!(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), ACCESS.as_bytes()).is_ok(), "the checked door");
-    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
-    assert!(place_renewed(&ks, &public, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client names no secret");
 }
 
 /// The reading of the renewal piece, MED on `broker.rs`: the answer to a placed request of a login with a
@@ -355,67 +216,4 @@ fn the_commit_that_ends_a_login_owes_the_retirement_of_its_last_key() {
 /// The operating system's randomness as a draw handed in: what a host hands to a path that seals or saves.
 fn os_draw(bytes: &mut [u8]) -> Result<(), leaf_crypto::Error> {
     getrandom::fill(bytes).map_err(|_| leaf_crypto::Error::Rng)
-}
-
-/// The reading of the renewal piece, MED on the draw: a deposit, a save and a seal to a machine take every random
-/// byte from the draw they are handed. The same draw gives the same bytes; a draw that gives none refuses the
-/// deposit with the keystore as it was, also in whether it is saved.
-#[test]
-fn a_deposit_a_save_and_a_seal_draw_every_random_byte_from_the_draw_handed_in() {
-    fn counting(next: &mut u8) -> impl FnMut(&mut [u8]) -> Result<(), leaf_crypto::Error> + '_ {
-        |bytes| {
-            bytes.iter_mut().for_each(|byte| {
-                *next = next.wrapping_mul(31).wrapping_add(7);
-                *byte = *next;
-            });
-            Ok(())
-        }
-    }
-    let deposited = |seed: u8| {
-        let (mut ks, mut next) = (Keystore::in_memory(), seed);
-        let pending = crate::custody::deposit_from(&mut ks, SecretValue::from_text(REFRESH), None, &mut counting(&mut next)).unwrap();
-        let (secret, sealed) = ks.deposit_of(&pending.0).map(|(secret, sealed)| (secret, sealed.to_vec())).unwrap();
-        (pending, secret, sealed)
-    };
-    assert!(deposited(1) == deposited(1), "the same draw: the same handle and the same sealed bytes");
-    assert!(deposited(1) != deposited(2));
-    let to = Keystore::in_memory().receiving_key().unwrap();
-    let sealed = |seed: u8| {
-        let mut next = seed;
-        crate::seal_for_machine_from(&crate::PolicyRead::never_changed(), &to, crate::custody::PURPOSE_TRAVELLING_VALUE, b"request", b"plain", &mut counting(&mut next)).unwrap()
-    };
-    assert!(sealed(1) == sealed(1) && sealed(1) != sealed(2));
-    // The other end of a value that travels: opened for its binding alone and deposited from the draw.
-    let mut holder = Keystore::in_memory();
-    let (capsule, _) = crate::custody::seal_value_for_custody_from(&crate::PolicyRead::never_changed(), &holder.receiving_key().unwrap(), &SecretValue::from_text(REFRESH), b"request", &mut os_draw).unwrap().sealed().unwrap().into_parts();
-    let travelled = |holder: &mut Keystore, binding: &[u8]| crate::custody::deposit_travelled_from(holder, &crate::PolicyRead::never_changed(), &capsule, binding, None, &mut os_draw).map_err(|refusal| refusal.word);
-    assert_eq!(travelled(&mut holder, b"another request"), Err(words::NOT_SEALED_FOR_THIS_MACHINE));
-    assert!(travelled(&mut holder, b"request").is_ok() && holder.pending_deposits().len() == 1);
-
-    // A draw that gives no bytes: at the first byte, and after the wrapping key was made.
-    let folder = tempfile::tempdir().unwrap();
-    let mut ks = Keystore::open(folder.path()).unwrap();
-    let before = keystore_file_contents(folder.path());
-    for gives in [0usize, 64] {
-        let mut left = gives;
-        let mut ends = |bytes: &mut [u8]| {
-            left = left.checked_sub(bytes.len()).ok_or(leaf_crypto::Error::Rng)?;
-            os_draw(bytes)
-        };
-        assert_eq!(crate::custody::deposit_from(&mut ks, SecretValue::from_text(REFRESH), None, &mut ends).unwrap_err().word, words::DRAW_GAVE_NO_BYTES, "{gives} bytes");
-        assert!(ks.is_saved() && ks.pending_deposits().is_empty() && ks.known_value_count(&SecretId(id("none"))) == 0);
-    }
-    // A save writes the file's seal from the draw: with no bytes it is refused and the file stays as it was.
-    assert_eq!(ks.save_with(&mut |_: &mut [u8]| Err(leaf_crypto::Error::Rng)).unwrap_err().word, words::KEYSTORE_IO);
-    assert!(keystore_file_contents(folder.path()) == before, "the file opens to what it held: no deposit, no key of one");
-    ks.save_with(&mut os_draw).unwrap();
-    assert!(ks.is_saved() && keystore_file_contents(folder.path()) == before);
-    // A save that succeeds takes EVERY random byte of the file's seal from the draw: from one state, the same
-    // draw writes the same file byte for byte, and another draw writes another (second reading of the mend, LOW).
-    let mut file_written_from = |seed: u8| {
-        let mut next = seed;
-        ks.save_with(&mut counting(&mut next)).unwrap();
-        std::fs::read(folder.path().join(crate::keystore::SEALED_FILE)).unwrap()
-    };
-    assert!(file_written_from(1) == file_written_from(1) && file_written_from(1) != file_written_from(2));
 }

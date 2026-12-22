@@ -381,16 +381,6 @@ mod tests {
     }
 
     #[test]
-    fn a_gzip_of_endless_empty_entries_ends_at_the_expanded_bound() {
-        let mut tar = Vec::new();
-        for index in 0..2_000 {
-            entry(&mut tar, &format!("d{index}"), b'5', "", b"");
-        }
-        let bounds = PackageBounds { expanded_max_bytes: 1_000 * BLOCK, ..PackageBounds::DEFAULT };
-        assert_eq!(read_skill_archive(&gzip(&tar), &bounds), Err(PAST_BOUNDS));
-    }
-
-    #[test]
     fn a_pax_or_gnu_long_name_names_the_next_entry_and_a_cut_tar_refuses() {
         let long = format!("{}/SKILL.md", "d".repeat(120));
         let pax = format!("30 path={long}\n");

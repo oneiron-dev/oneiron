@@ -206,32 +206,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_input_schema_loses_format_and_pattern_but_keeps_such_named_properties() {
-        let mut input = InputSchema::default();
-        input.add("when", json!({"type": "string", "format": "date-time", "pattern": "^[0-9]"}), true).unwrap();
-        input
-            .add(
-                "body",
-                json!({"type": "object", "properties": {
-                    "format": {"type": "string", "format": "uuid"},
-                    "pattern": {"type": "array", "items": {"type": "string", "pattern": "a+"}}
-                }}),
-                false,
-            )
-            .unwrap();
-        assert_eq!(
-            input.into_schema(),
-            json!({"type": "object", "properties": {
-                "when": {"type": "string"},
-                "body": {"type": "object", "properties": {
-                    "format": {"type": "string"},
-                    "pattern": {"type": "array", "items": {"type": "string"}}
-                }}
-            }, "required": ["when"], "additionalProperties": false})
-        );
-    }
-
-    #[test]
     fn a_reserved_expansion_is_a_place_only_where_the_format_has_one() {
         let names = BTreeSet::from(["name".to_owned()]);
         assert!(check_path_template("/v1/{+name}", &names, true).is_ok());

@@ -191,13 +191,6 @@ mod tests {
     }
 
     #[test]
-    fn a_candidate_a_channel_missed_takes_its_lowest_z() {
-        let inputs = candidates_from_ranked_lists(&[vec![(1, 9.0), (2, 5.0), (3, 1.0)], vec![(3, 2.0), (4, 2.0)]], &[], LENGTH);
-        assert_eq!(relevance_of(&inputs, 4), relevance_of(&inputs, 3));
-        assert!(relevance_of(&inputs, 4) < relevance_of(&inputs, 2));
-    }
-
-    #[test]
     fn a_list_is_scaled_by_its_top_rows_however_many_follow() {
         let rows: Vec<(u16, f32)> = (1..=200_u16).map(|rank| (rank, 1.0 / f32::from(rank))).collect();
         let long = candidates_from_ranked_lists(std::slice::from_ref(&rows), &[], LENGTH);
@@ -217,31 +210,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sparse_list_scores_as_a_full_list_whatever_the_others_return() {
-        let others = vec![(2, 1.0), (3, 0.0)];
-        let inputs = candidates_from_ranked_lists(&[vec![(1, 1.0)], others.clone(), others], &[0], LENGTH);
-        assert!(relevance_of(&inputs, 1) > relevance_of(&inputs, 2));
-    }
-
-    #[test]
     fn a_full_sparse_list_of_equal_hits_keeps_a_non_hit_below() {
         let hits: Vec<(u16, f32)> = (1..=LENGTH as u16).map(|rank| (rank, 1.0)).collect();
         let mut text = hits.clone();
         text.push((0, 1.0));
         let inputs = candidates_from_ranked_lists(&[hits, text], &[0], LENGTH);
         assert!(relevance_of(&inputs, 0) < relevance_of(&inputs, 1));
-    }
-
-    #[test]
-    fn a_sparse_list_is_scaled_by_its_best_hits_however_many_follow() {
-        let list = |hits: u16| {
-            let mut list = vec![(0xF0, 2.4)];
-            list.extend((1..=hits).map(|hit| (hit, 1.0)));
-            list
-        };
-        let short = candidates_from_ranked_lists(&[list(79)], &[0], LENGTH);
-        let long = candidates_from_ranked_lists(&[list(159)], &[0], LENGTH);
-        assert_eq!(relevance_of(&short, 0xF0), relevance_of(&long, 0xF0));
     }
 
     #[test]

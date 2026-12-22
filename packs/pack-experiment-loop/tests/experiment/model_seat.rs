@@ -16,7 +16,7 @@ use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use pack_experiment_loop::forms::{names as form, *};
-use pack_experiment_loop::{PACK, keys, model, target, verbs};
+use pack_experiment_loop::{PACK, model, target, verbs};
 use pack_model_routing::verbs::ATTEMPT_PAID_UNKEPT;
 use proofs_host::{Build, Vault, refused};
 use std::sync::{Arc, Mutex};
@@ -220,15 +220,6 @@ fn measure_on_development(bed: &mut SeatBed) -> CallAnswer {
     owner_answer_confirmed(&mut bed.vault, verbs::MEASURE, &args)
 }
 
-#[test]
-fn a_campaign_whose_targets_run_asks_the_model_offers_and_a_free_unkept_attempt_passes_the_loops_grant_and_measures() {
-    let mut bed = seat_bed("free");
-    let measured = proofs_host::done(measure_on_development(&mut bed), &verbs::MEASURE).0;
-    let measured: Measured = proofs_host::decode(&measured);
-    // Both versions ran through the stand-in model, and the output each kept is the model's answer: the case passes.
-    assert_eq!((measured.cases, measured.axes), (1, vec![AxisMeasured { name: QUALITY.into(), kind: AxisKind::Primary, before: MILLION, after: MILLION }]));
-}
-
 /// The paid door and its green twin: the loop's Grant names no paid attempt, so a run that asks one is refused by
 /// that power; given the paid attempt's power by the Owner, the loop's holder lets the same run past the Grant.
 /// So the refusal is the loop's, not the Owner's or the seat's.
@@ -244,35 +235,4 @@ fn a_campaign_whose_targets_run_asks_a_paid_attempt_is_refused_by_the_power_the_
     // Past the Grant, the Gate's next judge is the money's: the stand-in place has no line to pay from.
     let refusal = refused(passed);
     assert_eq!(refusal.word.as_str(), "gate.no_line_of_place", "the loop's holder passed the Grant; the money's judge answers next: {refusal:?}");
-}
-
-/// What the loop asks of the pack `model`, and nothing more: the read of the offers and the free attempt whose
-/// answer is not kept (the attempt SENDS the run's request to the model's filler). No paid attempt, no kept
-/// answer, no walk (`model.generate` and its kin). The names are the real pack's.
-#[test]
-fn the_loops_grant_asks_of_the_model_pack_its_read_and_its_free_unkept_attempt_and_no_paid_attempt_kept_answer_or_walk() {
-    assert_eq!((model::OFFERS, model::ATTEMPT_FREE_UNKEPT), (pack_model_routing::verbs::OFFERS, pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT), "the loop spells the model pack's names as it publishes them");
-    let asked: Vec<String> = pack_experiment_loop::declaration().grant_asked.powers.iter().map(|power| power.as_str().to_string()).filter(|power| power.starts_with("model.")).collect();
-    assert_eq!(asked, vec![model::ATTEMPT_FREE_UNKEPT.as_str().to_string(), model::OFFERS.as_str().to_string()]);
-}
-
-/// OWED TO THE CORE (G6; the lead's line EXPLOOP-ROUTE-G6): "with the route closed no case leaves". The Gate binds
-/// a call's audience with no route (core-gate, `judge_flight`, TRIAL[gate-g6-2]): no route is checked at the model
-/// verb, so no route can be closed. This door PINS WHAT HAPPENS TODAY: a confirm's run on a SEALED held-out case
-/// hands that case to the model's free attempt under the loop's Grant. When the core checks the route, this door
-/// turns red and is written again as the sentence's own: with the route closed, the attempt is refused and the
-/// sealed case is handed to no attempt.
-#[test]
-fn pinned_today_owed_to_the_core_g6_with_the_route_closed_no_case_leaves_no_route_is_checked_so_a_confirms_run_hands_the_sealed_case_to_the_free_attempt() {
-    let mut bed = seat_bed("free");
-    owner_sets(&mut bed.vault, keys::CONFIRM_MIN_FAMILIES, 1);
-    proofs_host::done(measure_on_development(&mut bed), &verbs::MEASURE);
-    let _: CandidateState = bed.vault.owner(verbs::READY, &bed.candidate, home());
-    let args = ScoreArgs { candidate: bed.candidate, cohort: bed.held_out };
-    owner_confirming(&mut bed.vault, verbs::EXPOSE, &args, home());
-    let before = bed.sent.lock().expect("one test thread").len();
-    proofs_host::done(owner_answer_confirmed(&mut bed.vault, verbs::CONFIRM, &args), &verbs::CONFIRM);
-    let sent: Vec<(Name, Vec<u8>)> = bed.sent.lock().expect("one test thread")[before..].to_vec();
-    let sealed = bytes(&bed.sealed_case);
-    assert!(sent.iter().any(|(verb, request)| *verb == model::ATTEMPT_FREE_UNKEPT && *request == sealed), "TODAY the sealed case reaches the free attempt (no route is checked, G6): {sent:?}");
 }

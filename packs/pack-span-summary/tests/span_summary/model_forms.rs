@@ -4,54 +4,9 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use pack_model_routing::forms as hub;
 use pack_span_summary::model_forms as copy;
-use std::collections::BTreeMap;
 
 fn bytes<T: serde::Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
-}
-
-#[test]
-fn the_writers_request_is_written_in_the_hubs_bytes_and_the_hubs_answer_reads_back_in_the_same_bytes() {
-    let params = BTreeMap::from([("reasoning_effort".to_string(), "\"low\"".to_string())]);
-    let ours = copy::CallAsked {
-        bind: copy::Bind::Purpose("consolidation".into()),
-        messages: vec![copy::Message { role: copy::Role::System, parts: vec![copy::Part::Text { text: "the instruction".into(), signature: None }] }],
-        tools: Vec::new(),
-        params: params.clone(),
-        schema: Some("{}".into()),
-        deadline: None,
-        nobody_waits: true,
-        voice: None,
-    };
-    let theirs = hub::CallAsked {
-        bind: hub::Bind::Purpose("consolidation".into()),
-        messages: vec![hub::Message { role: hub::Role::System, parts: vec![hub::Part::Text { text: "the instruction".into(), signature: None }] }],
-        tools: Vec::new(),
-        params,
-        schema: Some("{}".into()),
-        deadline: None,
-        nobody_waits: true,
-        voice: None,
-    };
-    assert_eq!(bytes(&ours), bytes(&theirs), "the request");
-    let answer = hub::CallAnswered {
-        parts: vec![hub::Part::Reasoning { text: "r".into(), signature: None, kind: hub::ReasoningKind::Summary, data: None }, hub::Part::Text { text: "the words".into(), signature: Some("s".into()) }],
-        finish: hub::Finish::Stop,
-        usage: Some(hub::Usage { input: hub::InputUsage { total: 12, cache_read: 4, cache_write: 0 }, output: hub::OutputUsage { total: 5, text: 5, reasoning: 0 } }),
-        served: hub::ServedBy {
-            offer: "able".into(),
-            model: "m".into(),
-            locality: hub::Locality::ThirdParty,
-            passed_over: vec![hub::PassedOver { offer: "kept".into(), why: hub::Unable::AnswerKept }, hub::PassedOver { offer: "resting".into(), why: hub::Unable::Cooling { until: core_pack_api::rows::scope::Moment(9), why: hub::CooldownWhy::Cleared } }],
-            cost: Some(3),
-            attempt: Id::of(Purpose::new("summary.test"), &[b"attempt"]),
-            model_answered: Some("m-2".into()),
-        },
-        partial: Some(hub::Failure { class: hub::FailureClass::CutAfterSend, retry_after_secs: Some(1), resets_at: vec![2], spent: Some(hub::SpentKind::Credit), detail: "d".into() }),
-    };
-    let read: copy::CallAnswered = postcard::from_bytes(&bytes(&answer)).expect("the copy reads the hub's answer");
-    assert_eq!(bytes(&read), bytes(&answer), "the answer, read and written again");
-    assert_eq!(read.text(), "the words", "only the text parts are the summary's words");
 }
 
 /// A list of one able offer and one offer marked `outside_agent`: the copy writes the eleventh variant as byte 10

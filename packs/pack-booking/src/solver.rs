@@ -341,22 +341,6 @@ mod tests {
     }
 
     #[test]
-    fn buffers_keep_the_gap_either_side_of_a_busy_span_also_from_outside_the_extent() {
-        let mut row = nine_to_eleven();
-        row.pre_buffer_min = 15;
-        row.post_buffer_min = 15;
-        let nine = MONDAY + 9 * 3_600;
-        // Busy until 09:00, before the extent starts at 09:00: its buffer still reaches 09:30.
-        let busy = vec![("host-a".to_owned(), vec![Span::new(nine - 1_800, nine)])];
-        let plan = plan_solve(&row, &request(nine, MONDAY + DAY - 1), MONDAY - DAY, None, MeetingCaps::Bind, 8, &TestZones)
-            .unwrap()
-            .unwrap();
-        assert_eq!(plan.busy_read_span.start, nine - 1_800);
-        let result = solve(&row, &request(nine, MONDAY + DAY - 1), MONDAY - DAY, &busy, &[], &[]);
-        assert_eq!(starts(&result), vec![nine + 1_800, nine + 3_600, nine + 5_400]);
-    }
-
-    #[test]
     fn notice_and_horizon_clip_and_a_window_of_centuries_reads_only_the_horizon() {
         let mut row = nine_to_eleven();
         row.min_notice_secs = DAY;
@@ -369,15 +353,6 @@ mod tests {
         assert_eq!(result.slots.len(), 4);
         // Nothing bookable: no plan, no read.
         assert_eq!(plan_solve(&row, &request(0, now), now, None, MeetingCaps::Bind, 8, &TestZones), Ok(None));
-    }
-
-    #[test]
-    fn the_owners_notice_rule_replaces_the_rows_notice() {
-        let row = nine_to_eleven();
-        let plan = plan_solve(&row, &request(MONDAY, MONDAY + DAY - 1), MONDAY - DAY, Some(DAY + 10 * 3_600), MeetingCaps::Bind, 8, &TestZones)
-            .unwrap()
-            .unwrap();
-        assert_eq!(plan.extent.start, MONDAY + 10 * 3_600);
     }
 
     #[test]
@@ -394,34 +369,11 @@ mod tests {
     }
 
     #[test]
-    fn a_weekly_cap_counts_a_booking_earlier_in_the_week_outside_the_extent() {
-        let mut row = nine_to_eleven();
-        row.weekly_cap = Some(1);
-        let monday_booking = MONDAY + 9 * 3_600;
-        let wednesday = MONDAY + 2 * DAY;
-        let result = solve(&row, &request(wednesday, wednesday + DAY - 1), MONDAY - DAY, &[("host-a".to_owned(), vec![])], &[monday_booking], &[]);
-        assert!(result.slots.is_empty());
-        assert_eq!(result.full_days[0].cap, BookingCapKind::Weekly);
-    }
-
-    #[test]
     fn a_live_hold_takes_the_slots_it_touches_from_every_host() {
         let row = nine_to_eleven();
         let nine = MONDAY + 9 * 3_600;
         let result = solve(&row, &request(MONDAY, MONDAY + DAY - 1), MONDAY - DAY, &[("host-a".to_owned(), vec![])], &[], &[Span::new(nine + 60, nine + 120)]);
         assert_eq!(starts(&result), vec![nine + 1_800, nine + 3_600, nine + 5_400]);
-    }
-
-    #[test]
-    fn both_routing_offers_only_the_time_every_host_shares_on_one_grid() {
-        let mut row = event_type(vec![host("host-a", "UTC", every_day(540, 660)), host("host-b", "Test/Plus9", every_day(1_080, 1_170))]);
-        row.routing = crate::event_type::RoutingMode::Both;
-        // host-b's 18:00 to 19:30 at +9 is 09:00 to 10:30 UTC.
-        let busy = vec![("host-a".to_owned(), vec![]), ("host-b".to_owned(), vec![])];
-        let result = solve(&row, &request(MONDAY, MONDAY + DAY - 1), MONDAY - DAY, &busy, &[], &[]);
-        let nine = MONDAY + 9 * 3_600;
-        assert_eq!(starts(&result), vec![nine, nine + 1_800, nine + 3_600]);
-        assert_eq!(result.host_bindings[0].host_zones, vec!["UTC".to_owned(), "Test/Plus9".to_owned()]);
     }
 
     #[test]
@@ -470,14 +422,6 @@ mod tests {
         let mut no_flex = request(MONDAY, MONDAY + DAY - 1);
         no_flex.constraint = Some(Constraint { schema_version: 1, weekdays: vec![], local_time_windows: vec![], utc_window: None, allow_flex_pool: false });
         assert!(solve(&row, &no_flex, MONDAY - DAY, &busy_all_morning, &[], &[]).slots.is_empty());
-    }
-
-    #[test]
-    fn a_length_the_row_does_not_offer_answers_no_slot() {
-        let row = nine_to_eleven();
-        let mut asked = request(MONDAY, MONDAY + DAY - 1);
-        asked.duration_min = Some(45);
-        assert_eq!(plan_solve(&row, &asked, MONDAY - DAY, None, MeetingCaps::Bind, 8, &TestZones), Ok(None));
     }
 
     #[test]

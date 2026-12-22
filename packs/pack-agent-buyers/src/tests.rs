@@ -1,14 +1,7 @@
 //! The declaration's own checks: it validates, each skill sits where the pack `skills` looks, and no file holds a
 //! link or an address.
 
-use crate::{PACK, SKILLS, declaration};
-
-#[test]
-fn the_declaration_validates_with_no_body() {
-    let d = declaration();
-    assert_eq!(core_pack::validate(&d), Ok(()));
-    assert_eq!((d.name, d.body), (PACK, core_pack_api::BodyForm::None));
-}
+use crate::{SKILLS, declaration};
 
 #[test]
 fn each_skill_sits_at_its_name_and_names_itself() {

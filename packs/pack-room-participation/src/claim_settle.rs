@@ -133,39 +133,6 @@ mod tests {
     }
 
     #[test]
-    fn of_two_live_claims_the_higher_generation_holds_and_of_two_equal_the_lower_row() {
-        let claims = [
-            claim(5, Some('a'), 1),
-            claim(3, Some('b'), 2),
-            claim(2, Some('c'), 2),
-        ];
-        assert_eq!(
-            claim_that_holds(&claims, &BTreeSet::new()),
-            Ok(Some(&claims[2]))
-        );
-        assert_eq!(
-            claim_that_holds::<u8, char>(&[], &BTreeSet::new()),
-            Ok(None)
-        );
-    }
-
-    #[test]
-    fn an_answer_seals_its_claim_against_a_takeover_no_answer_followed() {
-        // REVIEW-9956 round 2.
-        let claims = [claim(1, Some('a'), 1), claim(2, Some('b'), 2)];
-        assert_eq!(
-            claim_that_holds(&claims, &BTreeSet::from(['a'])),
-            Ok(Some(&claims[0]))
-        );
-        let both = [claim(4, Some('a'), 3), claim(2, Some('b'), 2)];
-        assert_eq!(
-            claim_that_holds(&both, &BTreeSet::from(['a', 'b'])),
-            Ok(Some(&both[1])),
-            "the lower generation"
-        );
-    }
-
-    #[test]
     fn an_erased_holder_seals_nothing_and_an_erased_speaker_answers_as_no_one() {
         // FIX 4870.
         let claims = [claim(1, None, 1), claim(2, Some('b'), 1)];

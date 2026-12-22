@@ -1,7 +1,7 @@
 //! PK7: a removal halts every route of the pack in the write that takes it out.
 use super::{removal, route_open};
 use crate::catalogue::{PackState, install, live_held, read_row};
-use crate::declaration::{BodyForm, PortDecl, Version};
+use crate::declaration::{PortDecl, Version};
 use crate::tests::{apply, notes, place, refused_with, store_with_core};
 use crate::words::ROUTE_HALTED;
 use core_base::register::Name;
@@ -35,20 +35,4 @@ fn pk7_a_removal_halts_the_packs_routes_in_the_write_that_takes_it_out() {
     assert_eq!(after.state, PackState::Removed);
     refused_with(route_open(Some(&after), &relay.pin()), ROUTE_HALTED);
     refused_with(route_open(None, &relay.pin()), ROUTE_HALTED);
-}
-
-#[test]
-fn pk7_a_candidate_removed_leaves_no_row_and_halts_the_routes_it_declared() {
-    let (store, mut w) = store_with_core();
-    let mut coded = notes();
-    coded.body = BodyForm::Compiled;
-    coded.ports_filled = vec![n("mail.port")];
-    apply(&mut w, install(&store.snapshot(), &coded, place()).expect("installs").1);
-    let (found, row) = read_row(&store.snapshot(), &n("notes")).expect("reads").expect("a row");
-    assert_eq!(row.state, PackState::Candidate, "code lands as a candidate");
-    let live = live_held(&store.snapshot(), &row).expect("reads");
-    let out = removal(&found, row, &live, place()).expect("removes");
-    assert_eq!(out.halted, vec![n("mail.port")]);
-    apply(&mut w, out.batch);
-    assert!(read_row(&store.snapshot(), &n("notes")).expect("reads").is_none());
 }

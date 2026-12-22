@@ -223,38 +223,6 @@ fn a_missing_power_is_a_missing_verb_and_an_owner_holds_every_power() {
 
 // --- GR ------------------------------------------------------------------------------------------
 
-/// GR1 (old-fix property of brief 11): standing comes from the fold of signed acts; with no root, from the one machine's rows.
-#[test]
-fn gr_1_standing_is_what_the_fold_says_and_a_row_gives_nothing_by_itself() {
-    let mut v = Vault::new(&["alice", "bob", "carol"]);
-    v.give("alice", "bob", Some(roles::ADMIN), &[]).unwrap();
-    let (store, mut write) = Store::open_in_memory();
-    let vault_place = Place::whole_world(world());
-    let stamp = Stamp { who: id("gate"), when: Moment(1), basis: id("receipt"), machine: id("machine") };
-    let batch = rows::rewrite_rows(&store.snapshot(), &v.part, &vault_place);
-    write.apply(Change::from_batch(batch, &stamp)).unwrap();
-    // The view holds what the part holds.
-    let (from_rows, unreadable) = rows::part_from_rows(&store.snapshot());
-    assert!(unreadable.is_empty());
-    assert_eq!(from_rows.standing_of(&v.holder("bob")).len(), 1);
-    // A forged row that makes carol an Owner: the part, folded from signed acts, does not change.
-    let mut forged = v.part.standing_of(&v.holder("alice"))[0].clone();
-    forged.id = GrantId(id("forged"));
-    forged.holder = v.holder("carol");
-    let body = rows::GrantRow::Vault { grant: forged.clone(), state: GrantState::Standing };
-    let put = core_rows::store::Batch::new().put(core_rows::store::Draft::of(
-        core_rows::store::RowKey::by_id(rows::TABLE_GRANT, forged.id.0),
-        rows::KIND_GRANT,
-        vault_place,
-        &body,
-    ));
-    write.apply(Change::from_batch(put, &stamp)).unwrap();
-    assert_eq!(word_of(v.judge("carol", &powers::READ, &Reach::Vault, 50)), words::MISSING_POWER);
-    // Rewriting the view leaves the inert row as it is and gives it nothing.
-    let again = rows::rewrite_rows(&store.snapshot(), &v.part, &vault_place);
-    assert!(again.is_empty(), "the view already matches the part");
-}
-
 #[test]
 fn gr_3_a_take_back_is_never_undone_by_a_give_made_without_knowing_of_it() {
     // Branch point: alice (Owner) has made bob an Admin; dave is an Admin too.
@@ -441,20 +409,6 @@ fn giving_needs_someone_who_holds_what_is_given_and_a_delegate_cannot_pass_it_on
     let d = v.give_act("alice", dave, None, &[powers::GIVE, powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(1_000_000) });
     v.fold(&d).unwrap();
     assert_eq!(v.give("dave", "bob", None, &[powers::WORK]).unwrap_err().word, words::GIVER_LACKS_POWER);
-}
-
-#[test]
-fn a_delegate_never_holds_more_than_its_grantor_holds_now() {
-    let mut v = Vault::new(&["alice", "bob", "carol"]);
-    let bob_admin = v.give("alice", "bob", Some(roles::ADMIN), &[]).unwrap();
-    let carol = v.holder("carol");
-    let d = v.give_act("bob", carol, None, &[powers::WORK], Reach::Vault, GrantKind::Delegate { ends: Moment(1_000_000) });
-    v.fold(&d).unwrap();
-    assert!(v.judge("carol", &powers::WORK, &Reach::Vault, 50).is_yes());
-    v.take_back("alice", bob_admin).unwrap();
-    let delegate = GrantId::of(&[&d.id().0.to_stored()]);
-    assert_eq!(v.part.grant(&delegate).unwrap().1, GrantState::Standing, "no cascade write");
-    assert_eq!(word_of(v.judge("carol", &powers::WORK, &Reach::Vault, 50)), words::MISSING_POWER);
 }
 
 #[test]

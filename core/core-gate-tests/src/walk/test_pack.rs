@@ -111,43 +111,9 @@ impl CompiledBody for PaidBody {
 // `walksend`: one verb whose effect leaves the vault through a port, for GA-5 and GA-9.
 // ---------------------------------------------------------------------------------------------
 
-pub(super) const SENDER: Name = Name::new("walksend");
 pub(super) const SEND: Name = Name::new("walksend.send");
 pub(super) const WIRE: Name = Name::new("walksend.wire");
 const SENT: Name = Name::new("walksend.sent");
-const WIRE_CARRY: Name = Name::new("walksend.wire.carry");
-
-/// The send pack's declaration: `walksend.send` asks the port `walksend.wire` to carry its text.
-pub(super) fn send_declaration() -> Declaration {
-    let mut d = Declaration::new(SENDER, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl { name: SENT, guarded: false }];
-    // The far side of this port can be asked what became of a request (card T12: the port is asked only then).
-    let carry = core_pack_api::PortOperation { look_up: true, ..core_pack_api::PortOperation::new(WIRE_CARRY, core_pack_api::Reach::EffectOutside, Name::new("walksend.text"), Name::new("walksend.answer")) };
-    d.ports_offered = vec![core_pack_api::PortDecl::new(WIRE, Name::new("walksend.text"), Name::new("walksend.answer")).with(carry)];
-    d.verbs = vec![VerbDecl::write(SEND, Name::new("walksend.text"), Name::new("walksend.nothing"), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[SENT]).calling(WIRE, WIRE_CARRY)];
-    d
-}
-
-/// The send pack's body: one request to the port, nothing written in the Store.
-pub(super) struct SendBody;
-
-impl CompiledBody for SendBody {
-    fn pin(&self) -> Pin {
-        send_declaration().pin()
-    }
-    fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if name != &SEND {
-            return Err(Refusal::new(Name::new("walksend.no_such_verb"), "not a verb of walksend"));
-        }
-        let text = text_of(input)?;
-        let _ = core.call_port(&core_pack_api::PortCall::new(WIRE, WIRE_CARRY), text.as_bytes(), None).journalled()?;
-        Ok(Answer { output: Vec::new(), batch: Batch::new(), waits_on: None, ..Answer::default() })
-    }
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
 
 /// The far side of the wire, as the host fills the port: it keeps every send (the act's id and the
 /// request it was handed) and every look-up, and answers each send with the outcome it was set to.
@@ -167,10 +133,6 @@ impl Wire {
     }
     pub(super) fn look_ups(&self) -> usize {
         self.look_ups.lock().map(|s| s.len()).unwrap_or(0)
-    }
-    /// The request of the last send, as the port was handed it.
-    pub(super) fn last_request(&self) -> Option<Vec<u8>> {
-        self.sends.lock().ok().and_then(|s| s.last().map(|(_, r)| r.clone()))
     }
 }
 
@@ -193,14 +155,3 @@ impl crate::effect::OutsidePort for Wire {
 // `walkgrant`: a pack with no code that asks for a Grant of its own, for item 10 (DESIGN.md 4.3
 // item 13: "A Grant of its own for jobs and hooks: given at install or later, shown, revocable").
 // ---------------------------------------------------------------------------------------------
-
-pub(super) const ASKER: Name = Name::new("walkgrant");
-
-/// The asking pack's declaration: one kind, no verb, no body; it asks for the read power.
-pub(super) fn asking_declaration() -> Declaration {
-    let mut d = Declaration::new(ASKER, Version::new(1, 0, 0));
-    d.body = BodyForm::None;
-    d.kinds = vec![KindDecl::new(Name::new("walkgrant.seen"), Name::new("walkgrant.seen"), Shape::Table)];
-    d.grant_asked.powers.insert(core_decls::grant::powers::READ);
-    d
-}

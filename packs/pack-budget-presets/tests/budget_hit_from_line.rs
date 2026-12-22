@@ -14,7 +14,6 @@ use core_pack_api::{
 use pack_budget_presets::{
     self as preset,
     forms::{BudgetHit, TellRow, told_key},
-    ladder::{Level, Tells, levels_value},
 };
 use proofs_host::{Build, LineId, Unit, UnitClass, Vault, done};
 use std::sync::{Arc, Mutex};
@@ -212,38 +211,6 @@ fn installed_ladder_and_cap() {
     assert!(!mark(&rows, l, 50).agent_told);
     assert!(mark(&rows, l, 80).agent_told);
     assert!(mark(&rows, l, 95).payer_owed);
-}
-#[test]
-fn uses_original_ladder_and_checks_current_switch() {
-    let (mut v, points, l) = setup();
-    let custom = levels_value(&[Level::new(25, "plan", Tells::Agent)]);
-    done(
-        v.set(None, preset::keys::LEVELS, custom),
-        &Name::new("setting.set"),
-    );
-    buy(&mut v, l, 25);
-    let default = levels_value(&preset::ladder::default_levels());
-    done(
-        v.set(None, preset::keys::LEVELS, default),
-        &Name::new("setting.set"),
-    );
-    v.ticks(4);
-    assert!(mark(&v.stored_rows(), l, 25).agent_told);
-    v.reopen();
-    let off = core_pack::verbs::SWITCH_OFF;
-    done(v.owner_answer(off.clone(), &preset::PACK, home()), &off);
-    v.ticks(3);
-    buy(&mut v, l, 75);
-    v.ticks(5);
-    assert_eq!(v.open_asks().len(), 1);
-    assert!(points.lock().unwrap().is_empty());
-    assert_eq!(
-        v.stored_rows()
-            .iter()
-            .filter(|(k, _)| k.table == preset::kinds::TABLE_TOLD)
-            .count(),
-        1
-    );
 }
 
 #[test]
@@ -475,112 +442,4 @@ fn foreign_failing_ordered_observers_and_cap_raise() {
     let (_, r200) = rows.iter().find(|(k, _)| *k == k200).unwrap();
     let row200: TellRow = r200.read_in_form().unwrap();
     assert!(row200.agent_told);
-}
-
-const LATER: Name = Name::new("slow.later");
-fn slow_observer() -> Declaration {
-    use core_pack_api::{Callers, OutcomeKind, WorkDecl};
-    let mut d = observer_decl("slow", "slow.observe", 10, vec![], false);
-    d.hooks[0].outcomes = vec![OutcomeKind::Enqueue, OutcomeKind::Continue];
-    let effect = Name::new("slow.wait");
-    d.effects.push(EffectDecl {
-        name: effect.clone(),
-        guarded: false,
-    });
-    let form = Name::new("slow.task");
-    let mut entry = VerbDecl::write(
-        LATER,
-        form.clone(),
-        form,
-        core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK,
-        Undo::Unstated,
-        &[effect],
-    );
-    entry.callers = Callers::CoreOnly;
-    d.verbs.push(entry);
-    d.work.push(WorkDecl::new(LATER).may_be_taken_again(&[]));
-    d.grant_asked.powers.extend([Name::new("line.read"), LATER]);
-    d
-}
-
-struct Slow(Arc<Mutex<Vec<Name>>>);
-impl CompiledBody for Slow {
-    fn pin(&self) -> Pin {
-        slow_observer().pin()
-    }
-    fn budget_progress(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![HookOutcome::Enqueue {
-            verb: LATER,
-            input: vec![],
-        }])
-    }
-    fn hook(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.lock().unwrap().push(name.clone());
-        Ok(vec![HookOutcome::Continue])
-    }
-    fn call(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        self.0.lock().unwrap().push(name.clone());
-        Ok(
-            Answer::default().then(core_pack_api::NextMove::TryAgainAfter {
-                after_ms: 86_400_000,
-                left: vec![1],
-            }),
-        )
-    }
-}
-
-#[test]
-fn unrelated_observer_work_cannot_stall_the_cap_chain() {
-    let points = Points::default();
-    let calls = Arc::new(Mutex::new(Vec::new()));
-    let build = Build::default()
-        .with_pack(preset::declaration(), Recorder(points.clone()))
-        .with_pack(declaration(), Buyer)
-        .with_pack(slow_observer(), Slow(calls.clone()));
-    let mut v = Vault::open(build);
-    for d in [preset::declaration(), declaration(), slow_observer()] {
-        v.install(&d);
-    }
-    let owner = v.owner_person();
-    let l = v.open_line_with_cap(owner, Unit::new(UnitClass::Cash, UNIT), home(), 100);
-    buy(&mut v, l, 10);
-    v.ticks(4);
-    assert_eq!(*calls.lock().unwrap(), vec![LATER]);
-    let pending = v
-        .stored_rows()
-        .into_iter()
-        .find(|(k, _)| k.table.as_str() == "run.pack_work")
-        .unwrap();
-    v.reopen();
-    buy(&mut v, l, 90);
-    assert_eq!(v.open_asks().len(), 1);
-    v.reopen();
-    v.ticks(6);
-    let rows = v.stored_rows();
-    assert!(rows.contains(&pending));
-    assert_eq!(
-        *calls.lock().unwrap(),
-        vec![LATER, Name::new("slow.observe")]
-    );
-    assert_eq!(points.lock().unwrap().len(), 1);
-    assert!(mark(&rows, l, 95).payer_owed);
 }

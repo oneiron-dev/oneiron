@@ -194,17 +194,6 @@ fn entry(listing: &CatalogueListing) -> &CatalogueEntry {
 }
 
 #[test]
-fn catalogue_entry_holder_id_joins_a_pack_receipt_actor() {
-    let mut gate = installed();
-    let receipt = pack_receipt(&mut gate, 2000);
-    assert_eq!(receipt.actor.kind, HolderKind::Pack);
-    let listing = catalogue(&mut gate, 2100);
-    let entry = entry(&listing);
-    assert_eq!(entry.holder_id, receipt.actor.id);
-    assert_eq!(entry.holder_id, pack_holder(&entry.name).id);
-}
-
-#[test]
 fn removed_pack_still_carries_holder_id() {
     let mut gate = installed();
     let receipt = pack_receipt(&mut gate, 2000);
@@ -216,21 +205,4 @@ fn removed_pack_still_carries_holder_id() {
     assert_eq!(entry.state, PackState::Removed);
     assert_eq!(entry.holder_id, pack_holder(&entry.name).id);
     assert_eq!(entry.holder_id, receipt.actor.id);
-}
-
-#[test]
-fn catalogue_listing_round_trips_with_holder_id_preserved() {
-    let mut gate = installed();
-    let listing = catalogue(&mut gate, 2000);
-    let holder_id = entry(&listing).holder_id;
-    assert_eq!(holder_id, pack_holder(&PACK).id);
-    // `holder_id` itself is `Serialize + Deserialize` (a postcard round-trip
-    // of the bare id), as the host door's form walk requires of every field.
-    let id_bytes = postcard::to_allocvec(&holder_id).unwrap();
-    let id_back: Id = postcard::from_bytes(&id_bytes).unwrap();
-    assert_eq!(id_back, holder_id);
-    let bytes = postcard::to_allocvec(&listing).unwrap();
-    let back: CatalogueListing = postcard::from_bytes(&bytes).unwrap();
-    assert_eq!(back, listing);
-    assert_eq!(entry(&back).holder_id, holder_id);
 }

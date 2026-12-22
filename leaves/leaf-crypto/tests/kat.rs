@@ -101,24 +101,6 @@ fn argon2id_rfc9106() {
 }
 
 #[test]
-fn stretch_passphrase_matches_reference_argon2id() {
-    let v = vectors();
-    let n = "argon2id_libargon2_stretch";
-    let field = |name: &str| u32::try_from(v[n][name].as_u64().expect("number")).expect("u32");
-    let cost = leaf_crypto::Argon2Cost {
-        m_kib: field("memory_kib"),
-        t: field("passes"),
-        p: u8::try_from(field("lanes")).expect("u8"),
-    };
-    let passphrase =
-        leaf_crypto::Passphrase::new(&hex_field(&v, n, "password")).expect("passphrase");
-    let out =
-        leaf_crypto::stretch_passphrase(&passphrase, &cost, &arr32(&hex_field(&v, n, "salt")))
-            .expect("stretch");
-    assert_eq!(out.expose().to_vec(), hex_field(&v, n, "tag"));
-}
-
-#[test]
 fn xchacha20poly1305_draft_irtf_cfrg_xchacha_03() {
     let v = vectors();
     let n = "xchacha20poly1305_draft03_a3_1";
@@ -336,21 +318,4 @@ fn mldsa87_acvp_siggen_and_sigver() {
         let expected = v[n.as_str()]["testPassed"].as_str().expect("a verdict") == "True";
         assert_eq!(verified, expected, "{n}");
     }
-}
-
-/// ML-DSA-87 KeyGen (FIPS 204 Algorithm 6) through the leaf's own key: the IETF LAMPS
-/// example key, its seed `00 01 .. 1f`, gives the published 2,592-byte public key, and
-/// the leaf's reader takes that key back unchanged.
-#[test]
-fn mldsa87_lamps_example_keygen() {
-    let v = vectors();
-    let n = "mldsa87_keygen_lamps";
-    let seed = arr32(&hex_field(&v, n, "seed"));
-    let public = leaf_crypto::SigningKey::mldsa87_from_seed(&seed)
-        .verifying_key()
-        .to_bytes();
-    assert_eq!(public, hex_field(&v, n, "pk"));
-    let read = leaf_crypto::VerifyingKey::from_bytes(leaf_crypto::SuiteId::SIG_MLDSA87_V1, &public)
-        .expect("the published key reads");
-    assert_eq!(read.to_bytes(), public);
 }

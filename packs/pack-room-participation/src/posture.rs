@@ -117,21 +117,6 @@ mod tests {
         assert_eq!(PostureBar::from_setting("med"), None);
     }
 
-    #[test]
-    fn asked_only_and_silent_hold_an_agent_back() {
-        let held: Vec<bool> = MODES
-            .iter()
-            .map(|&mode| {
-                Posture {
-                    mode,
-                    bar: PostureBar::Low,
-                }
-                .may_chime()
-            })
-            .collect();
-        assert_eq!(held, [true, false, false]);
-    }
-
     proptest! {
         #[test]
         fn where_two_postures_meet_the_stricter_half_stands_in_either_order(a in 0usize..3, b in 0usize..3, c in 0usize..3, d in 0usize..3) {

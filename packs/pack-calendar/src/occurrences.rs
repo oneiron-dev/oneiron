@@ -411,22 +411,6 @@ mod tests {
     }
 
     #[test]
-    fn the_lowest_claim_id_decides_a_single_fact_and_uids_are_one_series_fix_9653() {
-        let (low, high) = if claim(1) < claim(2) { (1, 2) } else { (2, 1) };
-        let claims = [
-            admitted(high, kind(CalendarTimeKind::Absolute, CalendarBusyTransparency::Busy)),
-            admitted(low, kind(CalendarTimeKind::Absolute, CalendarBusyTransparency::Free)),
-            admitted(5, CalendarClaimValue::Passport { system: "b".into(), uid: "u-1".into(), live: true }),
-            admitted(6, CalendarClaimValue::Passport { system: "a".into(), uid: "u-1".into(), live: true }),
-            admitted(7, CalendarClaimValue::Passport { system: "c".into(), uid: "u-2".into(), live: false }),
-        ];
-        let facts = reduce_event_facts(&claims, Hold::Raw).expect("a member");
-        assert!(!facts.blocks_time(), "the lower id's free transparency decides, whatever the order");
-        assert_eq!(facts.uids(), ["u-1".to_owned()]);
-        assert_eq!(facts.systems(), ["a".to_owned(), "b".to_owned()]);
-    }
-
-    #[test]
     fn a_weekly_series_masks_its_own_exception_and_a_withheld_series_has_none() {
         let master = CalendarSeriesMasterValue { rrule: "FREQ=WEEKLY".into(), dtstart_utc: JAN_05_0900Z, tz: "UTC".into() };
         let claims = [

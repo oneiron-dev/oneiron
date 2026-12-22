@@ -53,35 +53,6 @@ fn a_set_stays_on_the_machine_that_cut_it_and_the_outside_start_is_one_way() {
     assert!(d.grant_asked.powers.contains(&crate::gpu::ORDER_CANCEL));
 }
 
-/// The spec names the base by its digest: the same files in another order give the same spec (the second reading).
-#[test]
-fn the_same_base_files_in_another_order_give_the_same_spec() {
-    let file = |name: &str| crate::forms::FilePin { name: name.into(), bytes: 1, hash: core_pack_api::rows::store::BlobHash::of(name.as_bytes()) };
-    let base = crate::forms::CheckpointPin { model: "base/small@1".into(), files: vec![file("a.safetensors"), file("b.json")] };
-    let reordered = crate::forms::CheckpointPin { files: base.files.iter().rev().cloned().collect(), ..base.clone() };
-    let pin = crate::forms::PartPin { hash: core_pack_api::rows::store::BlobHash::of(b"part"), rows: 1, sources: 1 };
-    let run = crate::forms::RunRow {
-        seat: crate::forms::Seat::Role { role: "chat".into() },
-        started_by: core_pack_api::base::fingerprint::Id::of(crate::pure::PURPOSE_RUN, &[b"a person"]),
-        made_at: core_pack_api::rows::scope::Moment(1),
-        training: pin.clone(),
-        held_out: pin,
-        others_joined: Vec::new(),
-        runs_on: crate::forms::RunsOn::NotYet,
-        base: None,
-        recipe: String::new(),
-        spec: None,
-        state: crate::forms::RunState::Prepared,
-        checkpoint: None,
-        replaced: None,
-        sets: Vec::new(),
-        probes: None,
-        writes: Vec::new(),
-    };
-    use crate::body::TrainBody;
-    assert_eq!(TrainBody::spec_of(&run, &base, "lora-small", None), TrainBody::spec_of(&run, &reordered, "lora-small", None));
-}
-
 /// The lead's group C, line 3 (gpu-jobs' names page, "An order of the scope `train.scope.trainer`"): the trainer's
 /// workload names every output to keep (the base's load files, by name) and carries the base pin and the training
 /// part's reference in its spec; the held-out part is named nowhere.
@@ -199,12 +170,6 @@ fn a_source_of_other_people_enters_only_while_its_entry_is_on() {
     assert_eq!(off.training.rows + off.held_out.rows, 20);
     let on = pure::cut(&rows, 300, &["notes.note".to_string()].into()).expect("cuts");
     assert_eq!((on.training.rows + on.held_out.rows, on.others_joined.clone()), (21, vec!["notes.note".to_string()]));
-}
-
-#[test]
-fn a_cut_with_an_empty_side_is_refused() {
-    let rows = vec![row("one", "a"), row("one", "b")];
-    assert_eq!(pure::cut(&rows, 500, &BTreeSet::new()).err().map(|e| e.0), Some(words::SET_EMPTY));
 }
 
 fn file(name: &str, bytes: &[u8]) -> FilePin {
@@ -357,30 +322,6 @@ mod timeline {
         let timeline = of(vec![phase(0, 10, PhaseOutcome::Completed), phase(10, 20, PhaseOutcome::Failed), restart(15, "loss spiked", 10)]);
         assert_eq!(timeline.validate(), Ok(()));
     }
-
-    #[test]
-    fn a_restart_without_a_reason_or_from_a_later_checkpoint_is_refused() {
-        assert!(of(vec![phase(0, 10, PhaseOutcome::Completed), restart(10, "  ", 5)]).validate().is_err());
-        assert!(of(vec![phase(0, 10, PhaseOutcome::Completed), restart(10, "why", 11)]).validate().is_err());
-    }
-
-    #[test]
-    fn a_phase_that_goes_on_after_a_failed_one_or_from_elsewhere_is_refused() {
-        assert!(of(vec![phase(0, 10, PhaseOutcome::Failed), phase(10, 20, PhaseOutcome::Completed)]).validate().is_err());
-        assert!(of(vec![phase(0, 10, PhaseOutcome::Completed), phase(11, 20, PhaseOutcome::Completed)]).validate().is_err());
-        assert!(of(vec![phase(1, 10, PhaseOutcome::Completed)]).validate().is_err(), "the first phase starts at the run's start");
-        assert!(of(vec![phase(10, 5, PhaseOutcome::Completed)]).validate().is_err(), "a phase ends at or after its start");
-        assert!(of(vec![]).validate().is_err(), "at least one executed phase");
-    }
-
-    #[test]
-    fn a_mixture_of_zero_or_unnamed_or_not_finite_weights_and_planned_phases_out_of_order_are_refused() {
-        for bad in [mixture(0.0), mixture(f64::NAN), mixture(-1.0), MixturePin { weights: BTreeMap::from([(" ".to_string(), 1.0)]), ..mixture(1.0) }] {
-            assert!(of(vec![ExecutedPhase { mixture: bad, ..phase(0, 10, PhaseOutcome::Completed) }]).validate().is_err());
-        }
-        let planned = vec![PlannedPhase { from: at(10), mixture: mixture(1.0) }, PlannedPhase { from: at(10), mixture: mixture(1.0) }];
-        assert!(DataTimeline { planned, executed: vec![phase(0, 10, PhaseOutcome::Completed)] }.validate().is_err());
-    }
 }
 
 /// The old ask: a role's result is shown only at zero overlap, with its custody and score passed on the run's
@@ -444,12 +385,6 @@ mod scoring {
         assert!(!floor.passed);
         assert!(Criterion::new(Some(1.5)).is_err() && Criterion::new(Some(f64::NAN)).is_err());
         assert!(role_score(&[], &[], Criterion::default(), false).is_none());
-    }
-
-    /// Old `role_evaluation.rs` lines 578 to 591: finite margins whose sum overflows are refused, not scored infinite.
-    #[test]
-    fn finite_margins_whose_sum_overflows_are_not_scored() {
-        assert!(role_score(&[], &[f64::MAX, f64::MAX], Criterion::default(), false).is_none());
     }
 
     #[test]

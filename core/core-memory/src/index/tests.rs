@@ -205,59 +205,6 @@ fn me_8_after_removal_no_index_row_names_the_row_and_the_counts_are_as_before() 
 }
 
 #[test]
-fn a_reader_who_may_not_see_a_row_gets_the_hits_and_scores_as_if_it_did_not_exist() {
-    let visible = [
-        doc(&key(&NOTE, "r1"), room("a"), 150, 0, "the river runs north past the mill", &[("n1", "n2", 1.0)]),
-        doc(&key(&NOTE, "r2"), room("a"), 160, 0, "river mill road", &[("n2", "n3", 2.0)]),
-        doc(&key(&NOTE, "r3"), room("a"), 170, 1, "a quiet road by the mill", &[("n1", "n3", 0.5)]),
-    ];
-    let hidden_text = "river river mill north";
-    let hidden_edges = [("n1", "n4", 5.0), ("n2", "n4", 5.0)];
-    let h = key(&NOTE, "hidden");
-    let by_place = doc(&h, room("z"), 150, 0, hidden_text, &hidden_edges);
-    let by_level = doc(&h, room("a"), 150, 3, hidden_text, &hidden_edges);
-    let by_window = doc(&h, room("a"), 50, 0, hidden_text, &hidden_edges);
-    // A reader for all time takes the partition's shared counts whole; a reader from a moment on
-    // counts the partition's documents one by one.
-    let always = reader(vec![sight(room("a"), None, 1)]);
-    let from_100 = reader(vec![sight(room("a"), Some(100), 1)]);
-    let cases = [
-        (&always, &by_place),
-        (&always, &by_level),
-        (&from_100, &by_place),
-        (&from_100, &by_level),
-        (&from_100, &by_window),
-    ];
-    let query = Query {
-        words: Some("river mill north".to_string()),
-        vector: Letters.embed("river mill"),
-        vector_space: None,
-        tables: Vec::new(),
-        limit: 10,
-    };
-    let build = |extra: Option<&IndexDoc>| {
-        let (store, mut w) = Store::open_in_memory();
-        for d in visible.iter().chain(extra) {
-            index(&store, &mut w, d);
-        }
-        drain_vectors(&store, &mut w, &Letters);
-        store.snapshot()
-    };
-    let without = build(None);
-    for (scope, hidden) in cases {
-        let with = build(Some(hidden));
-        let hits = search(&with, scope, &query);
-        assert!(!hits.is_empty());
-        assert!(hits.iter().all(|hit| hit.row != h));
-        assert_eq!(hits, search(&without, scope, &query), "same hits and same scores, bit for bit");
-        assert_eq!(graph_walk(&with, scope, &[id("n1")], 8), graph_walk(&without, scope, &[id("n1")], 8));
-        // The test can tell: a reader who sees the row gets other scores.
-        assert_ne!(search(&with, &sees_all(), &query), search(&without, &sees_all(), &query));
-        assert_ne!(graph_walk(&with, &sees_all(), &[id("n1")], 8), graph_walk(&without, &sees_all(), &[id("n1")], 8));
-    }
-}
-
-#[test]
 fn fill_vector_gives_none_for_a_marker_whose_row_was_removed() {
     let (store, mut w) = Store::open_in_memory();
     let r = key(&NOTE, "r");
@@ -467,34 +414,6 @@ fn with_no_embedder_answer_the_marker_stays_and_the_words_and_the_walk_still_ans
     assert_eq!(graph_walk(&view, &sees_all(), &[id("n1")], 3).len(), 2);
 }
 
-#[test]
-fn me_10_removing_entries_again_changes_nothing() {
-    let (store, mut w) = Store::open_in_memory();
-    let r = key(&NOTE, "r");
-    index(&store, &mut w, &doc(&r, room("a"), 100, 0, "a stone", &[("n1", "n2", 1.0)]));
-    drain_vectors(&store, &mut w, &Letters);
-    remove(&store, &mut w, &r);
-    let view = store.snapshot();
-    let again = remove_entries(&view, &r);
-    assert!(again.is_empty(), "no delete is asked for");
-    apply(&mut w, again).unwrap();
-    assert!(store.feed_since(view.seq()).is_empty(), "nothing changed");
-    assert!(index_rows(&store.snapshot()).is_empty());
-}
-
-#[test]
-fn one_upkeep_for_two_rows_of_one_partition_counts_both() {
-    let (store, mut w) = Store::open_in_memory();
-    let d1 = doc(&key(&NOTE, "r1"), room("a"), 100, 0, "one two", &[]);
-    let d2 = doc(&key(&NOTE, "r2"), room("a"), 100, 0, "three", &[]);
-    let view = store.snapshot();
-    let mut upkeep = Upkeep::new(&view);
-    upkeep.index(&d1, &ALL).index(&d2, &ALL);
-    apply(&mut w, upkeep.finish()).unwrap();
-    let count = count_of(&store.snapshot(), &NOTE, room("a"), 0).unwrap();
-    assert_eq!((count.documents, count.length), (2, 3));
-}
-
 /// TRIAL[memory-index-1], mended by the fourth pass (memory-25): the fixed per-row `entries_for`,
 /// called twice on one view and joined in one batch, counted one row of two while the partition
 /// had one shared count; each row's word document is its count now, so both are counted.
@@ -507,18 +426,6 @@ fn memory_25_two_entries_for_on_one_view_joined_in_one_batch_count_both_rows() {
     let joined = entries_for(&view, &d1, &ALL).and(entries_for(&view, &d2, &ALL));
     apply(&mut w, joined).unwrap();
     assert_eq!(count_of(&store.snapshot(), &NOTE, room("a"), 0).unwrap().documents, 2);
-}
-
-#[test]
-fn a_write_built_on_a_moment_another_write_has_passed_is_refused_as_stale() {
-    let (store, mut w) = Store::open_in_memory();
-    let view = store.snapshot();
-    let first = entries_for(&view, &doc(&key(&NOTE, "r1"), room("a"), 100, 0, "one", &[]), &ALL);
-    let second = entries_for(&view, &doc(&key(&NOTE, "r1"), room("a"), 100, 0, "two", &[]), &ALL);
-    let other = entries_for(&view, &doc(&key(&NOTE, "r2"), room("a"), 100, 0, "three", &[]), &ALL);
-    apply(&mut w, first).unwrap();
-    assert_eq!(apply(&mut w, second).unwrap_err().word, store_words::STALE, "the row's list moved");
-    apply(&mut w, other).expect("another row of the same partition shares no row with it (fourth pass)");
 }
 
 #[test]

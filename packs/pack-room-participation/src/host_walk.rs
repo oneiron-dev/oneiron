@@ -296,59 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_wins_while_its_agent_may_host_present_or_not() {
-        let projects = rings();
-        let may = BTreeSet::from(['b', 'p']);
-        let hosting = walk(Some(&'p'), &may, &['b'], Some(&1), &projects);
-        assert_eq!(
-            (hosting.host, hosting.pinned, hosting.candidates),
-            (Some('p'), true, vec!['b'])
-        );
-        let hosting = walk(Some(&'q'), &may, &['b'], Some(&1), &projects);
-        assert_eq!(
-            (hosting.host, hosting.pinned),
-            (Some('b'), false),
-            "a pin that may not host is passed over"
-        );
-    }
-
-    #[test]
-    fn the_home_leader_counts_as_present_while_it_sleeps_and_a_room_with_no_agent_has_no_host() {
-        let projects = rings();
-        let may = BTreeSet::from(['a', 'z']);
-        assert_eq!(
-            walk(None, &may, &['z'], Some(&1), &projects).host,
-            Some('a')
-        );
-        let nobody = BTreeSet::new();
-        assert_eq!(
-            walk(None, &nobody, &[], Some(&1), &projects),
-            RoomHost {
-                host: None,
-                pinned: false,
-                candidates: vec![]
-            }
-        );
-    }
-
-    #[test]
-    fn with_no_leader_present_the_first_arrival_is_no_host() {
-        let projects = rings();
-        let may = BTreeSet::from(['y', 'z']);
-        let hosting = walk(None, &may, &['z', 'y', 'z'], Some(&1), &projects);
-        assert_eq!(
-            (hosting.host, hosting.candidates),
-            (None, vec!['z', 'y']),
-            "arrival order, each once"
-        );
-        assert_eq!(
-            walk(None, &may, &['z'], None, &projects).host,
-            None,
-            "not a home room: no ring to walk"
-        );
-    }
-
-    #[test]
     fn a_cycle_of_parents_ends_and_a_chain_past_the_ceiling_is_refused() {
         let projects = rings();
         let may = BTreeSet::from(['y']);

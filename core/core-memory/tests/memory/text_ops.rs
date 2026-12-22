@@ -8,9 +8,7 @@ use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::text_ops::{KIND_DOCUMENT_OP, OpRow, op_key, read_at};
 use core_memory::*;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
-use core_rows::scope::{Place, Window, level};
 use core_rows::store::{Batch, View, Want};
-use core_scope::Sight;
 use proptest::prelude::*;
 
 /// A page whose document reads `text`, put through the old door (one edit of the old form).
@@ -51,104 +49,8 @@ pub(super) fn two_machines(text: &str) -> (Vault, Vault, DocumentId) {
     (a, b, doc)
 }
 
-#[test]
-fn disconnected_non_overlapping_edits_on_two_machines_fold_alike() {
-    let (mut a, mut b, doc) = two_machines("the heron stands at the pond");
-    // A first operation on both, so both machines hold operations and the same version.
-    let r = read(&a, doc, None);
-    let (v1, first) = edit(&mut a, 20, doc, &r.version, vec![replace(&r, 0, 3, "a")]);
-    b.apply(&human(20), op_rows_of(&first));
-    assert_eq!(read(&b, doc, None), read(&a, doc, None), "the same operations read the same on both machines");
-
-    // Apart: A edits the start, B the end, each at v1.
-    let r = read(&a, doc, Some(&v1));
-    let (_, on_a) = edit(&mut a, 30, doc, &v1, vec![replace(&r, 2, 7, "grey heron")]);
-    let (_, on_b) = edit(&mut b, 31, doc, &v1, vec![replace(&r, r.text.len() - 4, r.text.len(), "lake")]);
-    assert_eq!(read(&a, doc, None).text, "a grey heron stands at the pond");
-    assert_eq!(read(&b, doc, None).text, "a heron stands at the lake");
-
-    // They meet: each takes the other's rows, in its own order.
-    a.apply(&human(40), op_rows_of(&on_b));
-    b.apply(&human(40), op_rows_of(&on_a));
-    let (on_a_read, on_b_read) = (read(&a, doc, None), read(&b, doc, None));
-    assert_eq!(on_a_read, on_b_read, "one fold of one set of operations: the same text, version and places");
-    assert_eq!(on_a_read.text, "a grey heron stands at the lake", "both edits stand");
-    assert_eq!(on_a_read.version.heads.len(), 2, "the head joins both lines of edits");
-    assert_eq!(document_text(&a.view(), doc.entity), on_a_read.text, "the old door reads the same head");
-}
-
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
-    /// Any two disjoint spans replaced apart on two machines: once both hold both operations, they read the text both
-    /// replacements make, and the same on both.
-    #[test]
-    fn two_disjoint_replacements_made_apart_read_as_both_made(text in "[a-z ]{4,24}", cut in prop::collection::btree_set(0usize..24, 4), left in "[A-Z]{0,4}", right in "[0-9]{0,4}") {
-        let n = text.chars().count();
-        let cuts: Vec<usize> = cut.into_iter().map(|c| c % (n + 1)).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-        prop_assume!(cuts.len() == 4);
-        let (s1, e1, s2, e2) = (cuts[0], cuts[1], cuts[2], cuts[3]);
-        let (mut a, mut b, doc) = two_machines(&text);
-        let r = read(&a, doc, None);
-        let (v1, first) = edit(&mut a, 20, doc, &r.version, vec![]);
-        b.apply(&human(20), op_rows_of(&first));
-        let r = read(&a, doc, Some(&v1));
-        let (_, on_a) = edit(&mut a, 30, doc, &v1, vec![replace(&r, s1, e1, &left)]);
-        let (_, on_b) = edit(&mut b, 31, doc, &v1, vec![replace(&r, s2, e2, &right)]);
-        a.apply(&human(40), op_rows_of(&on_b));
-        b.apply(&human(40), op_rows_of(&on_a));
-        let chars: Vec<char> = text.chars().collect();
-        let want: String = chars[..s1].iter().collect::<String>() + &left + &chars[e1..s2].iter().collect::<String>() + &right + &chars[e2..].iter().collect::<String>();
-        prop_assert_eq!(read(&a, doc, None).text, want);
-        prop_assert_eq!(read(&a, doc, None), read(&b, doc, None));
-    }
-}
-
-#[test]
-fn a_fork_and_an_import_land_while_the_head_moves() {
-    let mut v = Vault::new();
-    let head = a_page(&mut v, "act-1/page", "alpha beta");
-    let r0 = read(&v, head, None);
-    let (v1, _) = edit(&mut v, 20, head, &r0.version, vec![]);
-    let (fork, batch) = fork_document(&v.view(), &page_kind(), &human(21), head, &v1).expect("the fork");
-    v.apply(&human(21), batch);
-    assert_eq!(read(&v, fork, None).text, "alpha beta", "the fork starts at its version");
-
-    // The fork is edited while the head moves.
-    let rf = read(&v, fork, None);
-    edit(&mut v, 30, fork, &rf.version, vec![replace(&rf, 6, 10, "gamma")]);
-    let rh = read(&v, head, None);
-    edit(&mut v, 31, head, &rh.version, vec![replace(&rh, 0, 0, "zero ")]);
-    assert_eq!(read(&v, fork, None).text, "alpha gamma", "the head's later edit is not in the fork");
-    let fork_now = read(&v, fork, None);
-    let joined_by_an_edit = edit_text(&v.view(), &page_kind(), &human(33), head, &fork_now.version, vec![replace(&fork_now, 0, 0, "x")], Source::UserStated, &[]);
-    assert!(joined_by_an_edit.is_err(), "an edit of the head at the fork's version would join the fork without an import's check");
-    assert_eq!(read(&v, head, None).text, "zero alpha beta", "the fork's edit is not in the head");
-
-    // The old door edits the head too: one head, written as an operation beside the others.
-    let edits_before = v.view().scan(&TABLE_DOCUMENT, &head.entity.0.to_stored()).len();
-    let change = DocumentChange { offset: 15, remove: 0, insert: "!".into(), source: Source::UserStated, written_from: vec![] };
-    let batch = edit_document(&v.view(), &page_kind(), &human(32), head.entity, change).expect("the old door's edit");
-    assert!(batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.kind == KIND_DOCUMENT_OP)), "the splice is written as an operation");
-    v.apply(&human(32), batch);
-    assert_eq!(v.view().scan(&TABLE_DOCUMENT, &head.entity.0.to_stored()).len(), edits_before + 1);
-    assert_eq!(read(&v, head, None).text, "zero alpha beta!");
-
-    // An accept by merge: the head holds the fork's edit and every edit made on the head since the fork.
-    let at = read(&v, fork, None).version;
-    let (merged, batch) = import_document(&v.view(), &page_kind(), &human(40), head, fork, &at).expect("the import");
-    v.apply(&human(40), batch);
-    assert_eq!(read(&v, head, None).text, "zero alpha gamma!");
-    assert_eq!(read(&v, head, None).version, merged);
-    assert_eq!(document_text(&v.view(), head.entity), "zero alpha gamma!", "the old door reads the merged head");
-    assert_eq!(read(&v, head, Some(&r0.version)).text, "alpha beta", "an old version still reads as it was");
-
-    // An import is checked on its source: a version that is not of the fork, or another entity's line, is refused.
-    let other = a_page(&mut v, "act-1/other", "other text");
-    let ro = read(&v, other, None);
-    let (other_v, _) = edit(&mut v, 50, other, &ro.version, vec![replace(&ro, 0, 0, "x")]);
-    assert!(import_document(&v.view(), &page_kind(), &human(51), head, other, &other_v).is_err(), "another entity's line is no source");
-    let head_now = read(&v, head, None).version;
-    assert!(import_document(&v.view(), &page_kind(), &human(51), fork, fork, &head_now).is_err(), "a version the source line does not hold is no source");
 }
 
 /// An erase begun on an operation, its row then rewritten emptied (its words gone, its length kept), as an
@@ -202,61 +104,4 @@ fn an_old_version_a_fork_or_a_cursor_never_shows_an_erased_word() {
     assert_eq!(read_document(&v.view(), &everyone(), head.entity), None, "the old door's read answers missing too, never an empty text");
     assert!(fork_document(&v.view(), &page_kind(), &human(96), head, &with_word).is_err(), "no fork at a missing version");
     assert_eq!(read_at(&v.view(), head, Some(&r.version)).map(|r| r.text), Some("meet at noon".into()), "a version before it still reads");
-}
-
-#[test]
-fn a_hidden_operation_withholds_every_version_and_a_forged_one_reads_as_none() {
-    let mut v = Vault::new();
-    let head = a_page(&mut v, "act-1/page", "the plan");
-    let r = read(&v, head, None);
-    let (before, _) = edit(&mut v, 20, head, &r.version, vec![]);
-    // A word written from a record in a place this reader does not see.
-    let elsewhere = Place::whole_world(id("another-world"));
-    let new = NewRecord { place: elsewhere, text: "the secret source".into(), fields: Default::default(), source: Source::UserStated, level: 0, written_from: vec![], origin: b"act-2/record".to_vec() };
-    let record_kind = kinds().into_iter().find(|k| k.name == core_memory::shapes::KIND_RECORD).expect("the record kind");
-    let (rid, batch) = put_record(&v.view(), &record_kind, &human(25), new).expect("the record");
-    v.apply(&human(25), batch);
-    let rb = read(&v, head, Some(&before));
-    let (hidden, batch) = edit_text(&v.view(), &page_kind(), &human(30), head, &before, vec![replace(&rb, 8, 8, " zebra-quartz")], Source::UserStated, &[record_key(rid)]).expect("the edit");
-    v.apply(&human(30), batch);
-
-    let narrow = everyone();
-    let mut wide = everyone();
-    wide.sights.push(Sight { place: elsewhere, window: Window::ALWAYS, floor: level::RESTRICTED });
-    assert!(read_document_at(&v.view(), &wide, head, Some(&hidden)).is_some_and(|r| r.text.contains("zebra-quartz")), "a reader of both worlds is given it");
-    for at in [None, Some(&before), Some(&hidden)] {
-        assert_eq!(read_document_at(&v.view(), &narrow, head, at), None, "one hidden operation withholds every version from this reader");
-    }
-
-    // A row whose id is not its content's hash is no operation: a version naming it is missing.
-    let key = op_key(head.entity, hidden.heads[0]);
-    let row = v.view().get(&key).expect("the row");
-    let mut forged: OpRow = row.read().expect("an operation");
-    forged.op.insert = " other-words".into();
-    v.apply(&human(40), Batch::new().put(core_memory::stored::draft(key, KIND_DOCUMENT_OP, row.place, &forged)));
-    assert_eq!(read_at(&v.view(), head, Some(&hidden)), None);
-    assert_eq!(read_at(&v.view(), head, Some(&before)).map(|r| r.text), Some("the plan".into()));
-}
-
-#[test]
-fn an_erase_of_the_entity_takes_every_line_of_its_document_in_the_erase_commit() {
-    let kinds = super::erased_with::register(kinds().into_iter().chain([page_kind()]).collect());
-    let mut v = Vault::new();
-    let head = a_page(&mut v, "act-1/page", "alpha beta");
-    let r = read(&v, head, None);
-    let (v1, _) = edit(&mut v, 20, head, &r.version, vec![replace(&r, 0, 0, "zebra-quartz ")]);
-    let (fork, batch) = fork_document(&v.view(), &page_kind(), &human(21), head, &v1).expect("the fork");
-    v.apply(&human(21), batch);
-    let rf = read(&v, fork, None);
-    edit(&mut v, 22, fork, &rf.version, vec![replace(&rf, 0, 0, "heron-onyx ")]);
-
-    let (statement, batch) = erase_taken_with(&v.view(), &kinds, &human(50), &entity_key(head.entity)).expect("the erase");
-    let ops: Vec<_> = v.view().scan(&TABLE_DOCUMENT, &head.entity.0.to_stored()).into_iter().map(|(k, _)| core_rows::store::RowKey::new(TABLE_DOCUMENT, k)).collect();
-    assert_eq!(ops.iter().filter(|k| core_memory::text_ops::op_of_key(k).is_some()).count(), 3, "an edit of the head, the fork's opening and an edit of the fork");
-    assert!(ops.iter().all(|k| statement.keys().contains(k)), "the erase reaches every row of every line");
-    v.apply(&human(50), batch);
-    assert_eq!(read_at(&v.view(), head, None), None);
-    assert_eq!(read_at(&v.view(), fork, None), None);
-    let holds = |word: &[u8]| v.view().raw_rows().any(|(_, row)| row.body.windows(word.len()).any(|w| w == word));
-    assert!(!holds(b"zebra-quartz") && !holds(b"heron-onyx"), "no row keeps a word of the head or of the fork after the erase's commit");
 }

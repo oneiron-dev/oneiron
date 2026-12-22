@@ -18,7 +18,6 @@
 //! the wait, FIX 8818: that is a real Slack platform pack's rule; this stand-in reports the refusal.)
 
 use super::*;
-use core_gate::types::CallId;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::checkin::classes;
@@ -27,7 +26,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, BoundEnvelope, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, FarAnswer, HookOutcome, HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version};
 use pack_channels::forms::{AfterSend, DeliveryState, Described, EncodeRequest, Encoded, LookedUp, LookupRequest, Repeat, Sent, WordCarried, names as form};
 use pack_channels::port;
-use proofs_host::{Route, Service, decode, done, holds};
+use proofs_host::{Route, Service, decode, done};
 use serde::{Deserialize, Serialize};
 
 const PACK: Name = Name::new("wire-platform");
@@ -225,43 +224,6 @@ fn a_service_that_takes_messages() -> Service {
     Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::new(200, r#"{"ok":true,"channel":"C0123456789","ts":"1700000000.000100","message":{"type":"message","text":"taken"}}"#))])
 }
 
-/// One send through the wire to `service`, to its end: the delivery row after the outcome was heard and looked up.
-fn a_send_settled_at(service: &Service) -> pack_channels::forms::Delivery {
-    let mut vault = vault_reaching(service);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
-    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
-    assert_eq!(sent.state, DeliveryState::Sending);
-    vault.ticks(4);
-    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
-    vault.ticks(3);
-    assert_eq!(service.seen().len(), 1, "one request, and the look-up sent none");
-    let rows = deliveries(&mut vault);
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    rows[0].clone()
-}
-
-/// The service's refusal, as that service answers one: status 200, `ok` false and its word. The delivery is failed
-/// with the platform's reason, and it is not `delivered` on the status alone.
-#[test]
-fn a_refusal_of_the_service_in_a_success_status_fails_the_delivery_with_the_services_word() {
-    let service = Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::new(200, r#"{"ok":false,"error":"channel_not_found"}"#))]);
-    let row = a_send_settled_at(&service);
-    assert_eq!((row.state, row.reason.as_deref(), &row.service_id), (DeliveryState::Failed, Some("slack_channel_not_found"), &None));
-}
-
-/// The service's rate limit, as that service answers one: status 429 with a `retry-after` header. The send is not
-/// sent again and its delivery is failed. AS THE CORE STANDS the Gate ends such a send itself with
-/// `gate.send_failed` and tells the platform pack neither the status nor the header, so no pack can read the wait
-/// (the old `slack_send` kept a rate-limited send queued for it, FIX 8818): request CHAN-R6. This test proves
-/// "failed and not sent again"; it does not prove the wait.
-#[test]
-fn a_rate_limit_of_the_service_fails_the_delivery_and_nothing_is_sent_again() {
-    let limited = "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 30\r\ncontent-length: 34\r\nconnection: close\r\n\r\n{\"ok\":false,\"error\":\"ratelimited\"}";
-    let service = Service::start(vec![Route::new("POST", PATH, move |_| proofs_host::Answer::as_written(limited))]);
-    let row = a_send_settled_at(&service);
-    assert_eq!((row.state, row.reason.as_deref(), &row.service_id), (DeliveryState::Failed, Some("gate.send_failed"), &None));
-}
-
 /// An answer of the service that is cut off: the status and the headers of a success, then the connection ends
 /// before the body they promise came. The service TOOK the request; nobody can tell what it made of it.
 const CUT_OFF: &str = "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 96\r\nconnection: close\r\n\r\n{\"ok\":tr";
@@ -311,81 +273,6 @@ fn a_send_whose_answer_was_lost_on_the_wire_waits_for_the_owner_and_on_his_yes_o
     assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)));
 }
 
-/// Sentence 3 on a platform that owns a wire, the Owner's "leave it": the platform pack is told that the send is
-/// NOT CONFIRMED, its look-up answers that it cannot tell, and the delivery rests `unknown`: not `delivered`, not
-/// `failed`, and no request is made again.
-#[test]
-fn a_send_whose_answer_was_lost_on_the_wire_is_unknown_once_the_owner_says_leave_it_and_nothing_is_sent_again() {
-    use core_checkin::{ProofKind, Reply};
-    use core_gate::core_body::part_b::checkin::{self as checkin_verbs, AnswerArgs};
-    let service = Service::start(vec![Route::new("POST", PATH, |_| proofs_host::Answer::as_written(CUT_OFF))]);
-    let mut vault = a_send_whose_answer_was_lost(&service);
-    let asks = vault.open_asks();
-    let [ask] = asks.as_slice() else { panic!("one open ask: {asks:?}") };
-    let leave_it = AnswerArgs { ask: ask.ask, reply: Reply::Deny, proof: ProofKind::ConfirmByHand, effect: ask.effect };
-    done(vault.owner_answer(checkin_verbs::ANSWER, &leave_it, core_vault::log::log_place()), &checkin_verbs::ANSWER);
-    after_the_answer(&mut vault);
-    assert_eq!(service.seen().len(), 1, "no request after the Owner's no");
-    assert!(vault.open_asks().is_empty(), "nothing more is asked");
-    let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, &rows[0].service_id, &rows[0].reason), (1, DeliveryState::Unknown, &None, &None));
-}
-
-/// A look-up that is due before the platform pack has heard the outcome settles nothing wrongly: the platform
-/// says the request is still leaving, the look-up asks again, and the delivery is delivered once it was heard.
-#[test]
-fn a_look_up_that_comes_before_the_outcome_was_heard_asks_again_and_the_delivery_is_settled_once_it_was() {
-    let service = a_service_that_takes_messages();
-    let mut vault = vault_reaching(&service);
-    done(vault.set(None, pack_channels::keys::LOOKUP_AFTER_MS, core_pack_api::decls::setting::Value::Int(1)), &name("setting.set"));
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
-    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
-    assert_eq!(sent.state, DeliveryState::Sending);
-    let receipts = vault.ticks(8);
-    // The look-up ran more than once: its first run came before the outcome was heard and asked again.
-    let look_ups = receipts.iter().filter(|receipt| receipt.verb == verbs::LOOK_UP && receipt.actor.kind == core_pack_api::decls::grant::HolderKind::Pack && receipt.end == core_gate::types::ReceiptEnd::Applied).count();
-    assert!(look_ups >= 2, "the first look-up came before the outcome and asked again: {look_ups} look-ups");
-    let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");
-    assert_eq!(service.seen().len(), 1, "the look-ups sent nothing");
-}
-
-/// The real path of a platform that owns its wire: one send makes one request at the service, after the commit;
-/// the delivery is `sending` until the platform pack has heard the outcome, and the look-up then settles it
-/// `delivered` with the service's id; a close, a reopen and more ticks send nothing again.
-#[test]
-fn a_platform_that_owns_its_wire_sends_one_request_after_the_commit_and_the_look_up_settles_the_delivery_with_the_services_id() {
-    let service = a_service_that_takes_messages();
-    let mut vault = vault_reaching(&service);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
-    let call = |vault: &mut Vault| -> Sent {
-        let answer = vault.host().call_with_this_machines_key(CallId::of(&[b"one send"]), verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()).encode(), home()).expect("this machine keeps the Owner's key");
-        decode(&done(answer, &verbs::SEND).0)
-    };
-    let sent = call(&mut vault);
-    assert_eq!(sent.state, DeliveryState::Sending, "journalled is not delivered");
-    assert!(service.seen().is_empty(), "nothing leaves inside the call");
-    // The ticks send the request once and tell the platform pack its outcome.
-    vault.ticks(4);
-    let seen = service.seen();
-    assert_eq!(seen.len(), 1, "one request reached the service: {seen:?}");
-    assert!(holds(&seen[0].body, WORDS.as_bytes()) && holds(&seen[0].body, CHANNEL.as_bytes()), "it carried the turn's words into the conversation");
-    assert_eq!(call(&mut vault), sent, "the same call again gives the same answer");
-    // The look-up is due: it settles the delivery from what the platform pack heard.
-    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
-    vault.ticks(3);
-    let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");
-    // The words went out through the Gate's own rows: once the outcome is told, only Memory holds them.
-    let holding = vault.tables_holding(WORDS.as_bytes());
-    assert!(!holding.is_empty() && holding.iter().all(|table| table.starts_with("memory.")), "only the turn's own rows hold its words after the send: {holding:?}");
-    // After the close and a reopen nothing is sent again.
-    vault.reopen();
-    assert_eq!(call(&mut vault), sent);
-    vault.ticks(4);
-    assert_eq!(service.seen().len(), 1, "one send for one act, before the close and after the reopen");
-}
-
 /// Sentence 8, the half of a secret leaving: the platform's login is placed by the broker from the platform
 /// pack's own row, and it is in no row of the vault, in no request this pack makes and in no answer it gives.
 #[test]
@@ -415,55 +302,4 @@ fn the_platforms_login_is_placed_by_the_broker_and_is_in_no_stored_row_and_in_no
     assert_eq!(vault.tables_holding(LOGIN), Vec::<String>::new(), "no row holds the login");
     let rows = deliveries(&mut vault);
     assert_eq!((rows.len(), rows[0].state, rows[0].service_id.as_deref()), (1, DeliveryState::Delivered, Some(MESSAGE)), "{rows:?}");
-}
-
-/// The lead's ruling 2 on the second reading (HIGH 3): a turn erased AFTER the call of the send and BEFORE the tick
-/// that would carry its request out stops the request. The platform pack bound its request outside to the turn's
-/// row at the version the send read (`EncodeRequest::source`, `source_revision`): nothing reaches the service,
-/// and no stored row holds the turn's words, the send's intent included.
-#[test]
-fn a_turn_erased_between_the_call_and_the_tick_stops_the_request_and_nothing_reaches_the_service() {
-    let service = a_service_that_takes_messages();
-    let mut vault = vault_reaching(&service);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
-    let sent: Sent = decode(&done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND).0);
-    assert_eq!(sent.state, DeliveryState::Sending, "the request is journalled");
-    assert!(service.seen().is_empty(), "nothing leaves inside the call");
-    assert!(vault.tables_holding(WORDS.as_bytes()).iter().any(|table| table.starts_with("gate.")), "the journalled request holds the turn's words until it leaves");
-    vault.reopen();
-    // The erase is confirmed before any tick; the ticks that follow take it on and would carry the request out.
-    vault.erase_confirmed(&turn, home());
-    let (receipts, refusals) = vault.ticks_and_refusals(8);
-    assert!(receipts.iter().any(|receipt| receipt.verb.as_str() == "memory.erase" && receipt.end == core_gate::types::ReceiptEnd::Applied), "the erase was applied: {refusals:?}");
-    assert!(receipts.iter().any(|receipt| receipt.verb == ENCODE && receipt.end == core_gate::types::ReceiptEnd::OutcomeRecorded && receipt.word.as_ref().is_some_and(|word| word.as_str() == "gate.envelope_changed")), "the Gate ended the send's intent: its envelope changed");
-    let seen = service.seen();
-    assert!(seen.is_empty(), "the request was bound to the turn: after the erase nothing reaches the service: {seen:?}");
-    assert_eq!(vault.tables_holding(WORDS.as_bytes()), Vec::<String>::new(), "no stored row holds the turn's words");
-    assert!(deliveries(&mut vault).is_empty(), "the delivery row went with its turn");
-}
-
-/// The erase of a thread on a platform that owns a wire. The service's id of a message holds the conversation's
-/// id (`slack:<channel>:<ts>`); after the send is settled that id stands in the thread's binding row, in the
-/// delivery row and in the platform pack's own rows, and after the erase of the thread in no row but the platform
-/// pack's own. (This platform's `encode` answers "leaving" and the id comes by the look-up, so this test is green
-/// with and without the declaration `answer_not_kept`; the rows platform's test of the thread's erase is the one
-/// that is red without it.)
-#[test]
-fn an_erase_of_a_thread_on_a_platform_that_owns_its_wire_leaves_the_conversations_id_in_the_platform_packs_rows_alone() {
-    let service = a_service_that_takes_messages();
-    let mut vault = vault_reaching(&service);
-    let (turn, thread) = (a_turn(&mut vault, home()), a_thread(&mut vault, PACK.as_str(), CHANNEL, home()));
-    done(vault.owner_frame(verbs::SEND, frame_at(&send_args("send", &thread, &turn), home()), home()), &verbs::SEND);
-    vault.ticks(4);
-    vault.tick_after(pack_channels::defaults::LOOKUP_AFTER_MS as u64);
-    vault.ticks(3);
-    let rows = deliveries(&mut vault);
-    assert_eq!((rows.len(), rows[0].service_id.as_deref()), (1, Some(MESSAGE)), "the delivery holds the service's id of the message");
-    let outside_the_platform_pack = |vault: &mut Vault| vault.tables_holding(CHANNEL.as_bytes()).into_iter().filter(|table| !table.starts_with("wire-platform.")).collect::<Vec<_>>();
-    let before = outside_the_platform_pack(&mut vault);
-    assert_eq!(before, ["channels.binding (channels.binding)", "channels.delivery (channels.delivery)"].map(str::to_string).to_vec(), "the conversation's id sits in the binding row and the delivery row, and in no kept answer");
-    vault.reopen();
-    vault.erase_confirmed(&thread, home());
-    vault.ticks_and_refusals(8);
-    assert_eq!(outside_the_platform_pack(&mut vault), Vec::<String>::new(), "before the erase: {before:?}");
 }

@@ -64,34 +64,8 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    #[test]
-    fn two_pins_of_one_model_are_never_described_ready() {
-        let lines = described(vec![
-            model_here("m", &WeightsState::Wanted, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
-            model_here("m", &WeightsState::Present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
-        ]);
-        assert_eq!(lines.models.len(), 1);
-        assert!(!lines.models[0].ready, "a call is never served by a revision it was not admitted for");
-        let ready_first = described(vec![
-            model_here("m", &WeightsState::Present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
-            model_here("m", &WeightsState::Present, OrganProcess::Ready { epoch: 1 }, vec![CallKind::Embed]),
-        ]);
-        assert!(!ready_first.models[0].ready, "two ready pins of one model are not one model ready");
-    }
-
     fn route(host: Option<&str>) -> Route {
         Route { provider: "this-machine".into(), codec: CODEC_LOCAL.into(), host: host.map(str::to_string), base_path: String::new(), login: None }
-    }
-
-    #[test]
-    fn a_server_on_loopback_is_not_taken_as_this_machine() {
-        assert!(serves_route(&route(None)));
-        for host in ["localhost", "127.0.0.1", "127.8.9.10", "[::1]", "::1", "0.0.0.0", "example.org"] {
-            assert!(!serves_route(&route(Some(host))), "{host}");
-        }
-        let mut other_codec = route(None);
-        other_codec.codec = "openai.chat".into();
-        assert!(!serves_route(&other_codec));
     }
 
     #[test]

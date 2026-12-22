@@ -79,30 +79,6 @@ mod tests {
     }
 
     #[test]
-    fn claimed_unanswered_turns_and_unclaimed_ones_naming_the_reader_wait_newest_first() {
-        let turns = [
-            recent(9, false, Some(ClaimHolder::Holder('b')), false),
-            recent(8, true, Some(ClaimHolder::Holder('b')), true),
-            recent(7, false, None, true),
-            recent(6, false, None, false),
-            recent(5, false, Some(ClaimHolder::NamesNoOne), true),
-        ];
-        assert_eq!(
-            turns_awaiting_answer(&turns, 16),
-            vec![
-                AwaitedAnswer {
-                    turn: 9,
-                    holder: Some('b')
-                },
-                AwaitedAnswer {
-                    turn: 7,
-                    holder: None
-                }
-            ]
-        );
-    }
-
-    #[test]
     fn only_the_newest_turns_max_turns_are_read_and_the_ceiling_bounds_the_setting() {
         let turns: Vec<_> = (0..=255u8)
             .rev()

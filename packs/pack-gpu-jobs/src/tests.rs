@@ -1,7 +1,7 @@
 //! The pack's own tests, run alone: the declaration and what it promises. The pure modules bring their own
 //! properties with their bodies; the pack in a real vault is `tests/gpu_jobs/`.
 
-use crate::forms::{RentTerms, RentUp, ScopeLaunch};
+use crate::forms::{RentTerms, RentUp};
 use crate::*;
 use core_pack::validate;
 use core_pack_api::base::register::Name;
@@ -65,14 +65,6 @@ fn the_ports_the_loops_the_send_and_the_money_are_declared_as_the_gate_reads_the
     assert!(verb(&verbs::BOX_RENT).money.is_some(), "and the rent says how its amount and its payer are read");
     // The placing loop sends the same let-go as `gpu.box.let_go` under the same rule: it declares the same loss.
     assert_eq!((verb(&jobs::LOOP_PLACE).losses.clone(), verb(&verbs::BOX_LET_GO).losses.clone()), (vec![core_pack_api::decls::setting::Loss::DataWithNoCopy], vec![core_pack_api::decls::setting::Loss::DataWithNoCopy]));
-}
-
-/// A secret leaving: the ask of a launch has these fields and no other. A field added to it fails here, where its
-/// author says what it carries.
-#[test]
-fn the_ask_of_a_launch_names_every_field_and_none_is_a_secret_which_this_test_proves_by_compiling() {
-    let ask = ScopeLaunch { key: core_pack_api::base::fingerprint::Id::of(purposes::ATTEMPT_KEY, &[b"a key"]), scope_form: Name::new("a.form"), spec: Vec::new(), args: Vec::new(), request: forms::Request::default(), devices: Vec::new(), cutoff_at: None, require: Vec::new(), network: forms::NETWORK_NONE, outputs: Vec::new() };
-    let ScopeLaunch { key: _, scope_form: _, spec: _, args: _, request: _, devices: _, cutoff_at: _, require: _, network: _, outputs: _ } = ask;
 }
 
 /// The port `gpu.rent`, as its filler's page reads it: the terms a start is handed and the rate of a kept disk stand

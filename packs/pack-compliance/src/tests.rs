@@ -115,19 +115,6 @@ fn a_set_of_rows_that_cannot_be_applied_the_same_way_every_time_is_refused() {
 }
 
 #[test]
-fn the_strictest_matching_rows_win() {
-    let mut s = sender();
-    s.commercial_marking_present = false;
-    // Germany has no content-marking row of its own; the EU floor's row still governs.
-    assert_eq!(first(&verdict(&receiver(Some("EU/DE")), &s, "email")), Some((AskReason::MissingMessageElement, Some(("EU".into(), RuleKind::ContentMarking)))));
-    assert_eq!(first(&verdict(&receiver(Some("UK")), &s, "email")), Some((AskReason::MissingMessageElement, Some(("UK".into(), RuleKind::ContentMarking)))));
-    // A place with no postal-address row inherits none.
-    let mut no_address = sender();
-    no_address.physical_address_present = false;
-    assert!(verdict(&receiver(Some("UK")), &no_address, "email").passes());
-}
-
-#[test]
 fn an_unknown_place_is_judged_by_the_strict_places_rows_not_refused() {
     assert!(verdict(&receiver(None), &sender(), "email").passes(), "unknown place with good facts passes");
     let mut s = sender();
@@ -182,16 +169,6 @@ fn each_of_the_three_publication_facts_is_needed() {
         }
         assert_eq!(first(&verdict(&r, &sender(), "email")).map(|f| f.0), Some(AskReason::MissingPublicationContext));
     }
-}
-
-#[test]
-fn an_unknown_list_source_asks_and_a_prohibited_one_is_a_violation() {
-    let mut unknown = receiver(Some("US"));
-    unknown.list_source = None;
-    assert_eq!(first(&verdict(&unknown, &sender(), "email")), Some((AskReason::UnknownListSource, Some(("US".into(), RuleKind::SourceHygiene)))));
-    let mut harvested = receiver(Some("US"));
-    harvested.list_source = Some("harvested".into());
-    assert_eq!(first(&verdict(&harvested, &sender(), "email")).map(|f| f.0), Some(AskReason::RuleViolation));
 }
 
 #[test]

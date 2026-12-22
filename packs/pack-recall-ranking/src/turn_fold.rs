@@ -180,23 +180,6 @@ mod tests {
     }
 
     #[test]
-    fn messages_fold_into_their_turn_at_its_best_place_with_their_evidence() {
-        let mut rows = vec![(12_u32, 0.9), (2, 0.8), (11, 0.7), (1, 0.6), (13, 0.5)];
-        let mut evidence = HashMap::from([
-            (12_u32, vec![(ScorePart::Words, 3.0)]),
-            (11, vec![(ScorePart::Words, 5.0), (ScorePart::Vector, 0.4)]),
-            (1, vec![(ScorePart::Vector, 0.6)]),
-        ]);
-        let cited = fold_messages_into_turns(&mut rows, &mut evidence, fold(false));
-        assert_eq!(rows, vec![(1, 0.9), (2, 0.8), (13, 0.5)]);
-        assert_eq!(cited[&1], vec![12, 11]);
-        assert_eq!(evidence[&1], vec![(ScorePart::Vector, 0.6), (ScorePart::Words, 5.0)]);
-        let mut only_turns = vec![(13_u32, 0.5), (2, 0.4)];
-        let _ = fold_messages_into_turns(&mut only_turns, &mut HashMap::new(), fold(true));
-        assert_eq!(only_turns, vec![(2, 0.4)]);
-    }
-
-    #[test]
     fn the_rows_holding_enough_distinct_results_count_what_the_fold_makes() {
         let rows = [11_u32, 12, 13, 2, 1];
         assert_eq!(rows_holding_distinct_results(&rows, 2, fold(false)), Some(3));

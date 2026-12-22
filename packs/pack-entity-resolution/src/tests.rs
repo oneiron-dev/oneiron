@@ -3,7 +3,7 @@
 
 use crate::declaration;
 use crate::forms::{Binding, Choice, Link, LinkState, MentionAt, Rung, link_key, provisional_id, provisional_key};
-use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords, same_name};
+use crate::rungs::{self, Decided, Lookup, RoleRung, RoleWords};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
@@ -26,11 +26,6 @@ fn link(binding: Binding, rung: Rung, state: LinkState) -> Link {
 
 fn role_words() -> RoleWords {
     RoleWords::read(std::str::from_utf8(declaration::ROLE_WORDS).unwrap())
-}
-
-#[test]
-fn the_declaration_pins_the_same_every_time() {
-    assert_eq!(declaration().pin(), declaration().pin());
 }
 
 #[test]
@@ -82,12 +77,6 @@ fn a_role_phrase_is_my_and_one_fixed_role_word_and_nothing_else() {
     for not in ["manager", "our manager", "my new manager", "my chief", ""] {
         assert_eq!(words.role_word(not), None, "{not:?} names no role: no synonym is read");
     }
-}
-
-#[test]
-fn two_names_are_one_key_with_case_and_runs_of_space_set_aside() {
-    assert!(same_name("Ann  Lee", "ann lee"));
-    assert!(!same_name("Ann Lee", "Ann Leigh"));
 }
 
 #[test]

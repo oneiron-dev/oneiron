@@ -17,7 +17,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use pack_lens::forms::{RenderArgs, RenderWhat, Rendered};
 use pack_lens_adoption::forms::{GeneratorArgs, IntentArgs, IntentSaved, LensFile, Live, Offers, Proposed, RegenArgs, Regenerated, SelectArgs, Slot, SlotArgs, SlotWritten};
-use pack_lens_adoption::{keys, verbs};
+use pack_lens_adoption::{verbs};
 use proofs_host::{Build, LetIn, Vault, decode, done};
 use serde::Serialize;
 use serde::de::DeserializeOwned;

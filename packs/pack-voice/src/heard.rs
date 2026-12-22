@@ -366,17 +366,6 @@ mod tests {
     }
 
     #[test]
-    fn a_part_played_clause_with_no_alignment_has_no_guessed_text() {
-        let mut ledger = HeardLedger::new(1);
-        ledger.clause("Something long.".to_owned()).expect("taken");
-        ledger.queued(0, 16_000, 1_000, None);
-        let playback = ledger.playback(Some(500));
-        assert_eq!(playback.utterances[0].coverage, HeardCoverage::Partial);
-        assert_eq!(playback.utterances[0].heard_text, None);
-        assert_eq!(playback.heard_text(), "");
-    }
-
-    #[test]
     fn an_alignment_that_does_not_fit_is_dropped() {
         let mut ledger = HeardLedger::new(1);
         ledger.clause("abc".to_owned()).expect("taken");

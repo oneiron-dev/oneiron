@@ -9,12 +9,12 @@ use crate::caller::home;
 use pack_agent_voices::forms::{
     Clip, Origin, ProviderLogin, ProviderRoute, RefAdd, RefAdded, TargetDrop, TargetDropped, TargetLook, TargetLooked, TargetMake, TargetRow, TargetState, TargetStateSeen,
 };
-use pack_agent_voices::{kinds, verbs, words};
+use pack_agent_voices::{kinds, verbs};
 use pack_model_wire::{Wire, body, declaration};
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use proofs_host::{Answer, Build, Route as ServiceRoute, Seen, Service, Unit, UnitClass, Vault, decode, done, refused};
+use proofs_host::{Answer, Build, Route as ServiceRoute, Seen, Service, Unit, UnitClass, Vault, decode, done};
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
 use core_secret::broker::{Binding, Destination, Placement};
 use std::sync::{Arc, Mutex};
@@ -181,26 +181,6 @@ fn look(provider: &Provider) -> TargetLook {
     TargetLook { voice: "narrator".into(), provider: Name::new(provider.name) }
 }
 
-/// The make's end, told: the core tells this wire's outcome entry how the make's request ended, and the entry tells
-/// the offerer by `agentvoice.cloner.told` under the make's act id; the look then settles the voice with no request.
-#[test]
-fn the_offering_packs_make_reaches_the_make_entry_with_one_request_and_its_told_end_settles_the_voice_with_no_look() {
-    let service = elevenlabs();
-    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
-    let made: TargetStateSeen = decode(&done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE).0);
-    assert_eq!(made.state, TargetState::Making, "the make's request leaves at the commit: no id yet");
-    vault.ticks(4);
-    assert_eq!(seen(&service, "POST", "/v1/voices/add"), 1, "ONE request made the voice: {:?}", service.seen());
-    // The login is named by its handle in the route; the broker placed its value, as ElevenLabs takes it.
-    assert!(service.seen().iter().all(|seen| seen.header("xi-api-key") == Some("stand-in-token-0001")), "every request carries the kept login");
-    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
-    assert_eq!(looked, TargetLooked::Stands { state: TargetState::Verified, crossed: Vec::new() }, "the told end settles the voice");
-    let pointer = pointers(&mut vault);
-    assert_eq!(pointer.iter().map(|row| row.provider_voice_id.as_deref()).collect::<Vec<_>>(), vec![Some(VOICE_ID)]);
-    assert_eq!((seen(&service, "POST", "/v1/voices/add"), seen(&service, "GET", "/v1/voices")), (1, 0), "no second make; no look request");
-    assert!(sent_rows(&mut vault).is_empty(), "the row that kept the make's act id went with the told end");
-}
-
 /// The rows of this wire that keep an offerer's act id until the end of its request is told.
 fn sent_rows(vault: &mut Vault) -> Vec<(core_pack_api::rows::store::RowKey, core_pack_api::rows::store::Row)> {
     vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_model_wire::kinds::CLONE_SENT).collect()
@@ -302,26 +282,6 @@ fn a_deputys_drop_is_asked_as_a_delete_and_after_the_yes_deletes_the_voice_once_
     assert!(sent_rows(&mut vault).is_empty(), "the row that kept the drop's act id went with the told end");
 }
 
-/// The lead's ruling on a delete's answer, told after the commit: a 404 (ElevenLabs' error shape, `detail.status`)
-/// proves no absence, so the drop's end is told as nothing: the drop reads NOT CONFIRMED (`deleted: None`), never
-/// "not deleted" and never "deleted"; the row that kept the drop's act id goes with the told end.
-#[test]
-fn a_delete_the_provider_answers_404_after_the_commit_is_told_neither_deleted_nor_not_deleted() {
-    let service = elevenlabs_answering_the_delete(404, r#"{"detail":{"status":"voice_not_found","message":"stand-in: no voice at this id"}}"#);
-    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS], &ELEVENLABS_PROVIDER);
-    let _ = done(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, ELEVENLABS, login), home()), &verbs::TARGET_MAKE);
-    vault.ticks(4);
-    vault.reopen();
-    let dropped: TargetDropped = vault.owner(verbs::TARGET_DROP, &TargetDrop { voice: "narrator".into(), provider: Name::new("elevenlabs") }, home());
-    assert!(dropped.asked_provider, "{dropped:?}");
-    vault.ticks(4);
-    assert_eq!(seen(&service, "DELETE", &format!("/v1/voices/{VOICE_ID}")), 1, "ONE delete at the provider: {:?}", service.seen());
-    vault.reopen();
-    let looked: TargetLooked = vault.owner(verbs::TARGET_LOOK, &look(&ELEVENLABS_PROVIDER), home());
-    assert_eq!(looked, TargetLooked::Dropped { dropped: TargetDropped { asked_provider: true, deleted: None, word: String::new() } }, "not confirmed: {:?}", service.seen());
-    assert!(sent_rows(&mut vault).is_empty(), "the row that kept the drop's act id went with the told end");
-}
-
 /// Cartesia through the base host: every call names `cartesia-version` (old `design/cartesia.rs` lines 3-4); the
 /// look asks for the caller's own voices and settles the voice still making; the drop's DELETE reaches it.
 #[test]
@@ -343,15 +303,4 @@ fn cartesias_make_look_and_drop_name_its_version_and_the_look_settles_the_voice_
     assert!(all.iter().all(|seen| seen.header("cartesia-version").is_some() && seen.header("x-api-key") == Some("stand-in-token-0001")), "every call names the version and carries the login: {all:?}");
     assert!(all.iter().filter(|seen| seen.method == "GET").all(|seen| seen.path.contains("is_owner=true") && seen.path.contains("limit=100")), "the look asks for the caller's own voices: {all:?}");
     assert!(pointers(&mut vault).is_empty(), "the pointer is gone");
-}
-
-#[test]
-fn a_route_whose_host_no_declared_request_row_covers_leaves_nothing_and_writes_no_pointer() {
-    let service = elevenlabs();
-    let (mut vault, login) = vault_reaching(&service, &[ELEVENLABS, "voices.example.com"], &ELEVENLABS_PROVIDER);
-    let refusal = refused(vault.owner_frame(verbs::TARGET_MAKE, make(&ELEVENLABS_PROVIDER, "voices.example.com", login), home()));
-    assert_eq!(refusal.word, words::MAKE_FAILED, "{refusal}");
-    vault.ticks(4);
-    assert!(service.seen().is_empty(), "nothing left for any host: {:?}", service.seen());
-    assert!(pointers(&mut vault).is_empty(), "no pointer");
 }

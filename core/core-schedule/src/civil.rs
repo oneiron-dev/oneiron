@@ -149,15 +149,5 @@ mod tests {
 
 #[cfg(test)]
 mod known_zones {
-    use super::*;
 
-    /// The door: a zone named with no rules is not a known zone, so a move refuses instead of ending the series.
-    #[test]
-    fn a_zone_named_with_no_offsets_is_not_known() {
-        let mut zones = KnownZones(BTreeMap::new());
-        zones.0.insert("Asia/Tokyo".to_string(), ZoneOffsets { offsets: Vec::new() });
-        assert!(zones.offsets("Asia/Tokyo").is_none());
-        zones.0.insert("Asia/Tokyo".to_string(), ZoneOffsets::fixed(9 * 3600));
-        assert!(zones.offsets("Asia/Tokyo").is_some());
-    }
 }

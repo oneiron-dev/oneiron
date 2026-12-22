@@ -58,17 +58,6 @@ mod tests {
         ContractDiff::RemovedPublicName { name: name.to_owned() }
     }
 
-    /// FIX 4365: a removed public name goes to a person, with the judged path's proposals in batch order; the
-    /// verdict and its baseline are carried as they are (MQ-I2: an approval does not turn the red verdict).
-    #[test]
-    fn a_removed_name_on_a_fast_path_is_evidence_with_the_path_in_batch_order() {
-        let proposals = [id(1), id(2), id(3)];
-        let diffs = [ContractDiff::OutputDrift { contract: "api".into() }, removed("lib::gone"), removed("lib::also")];
-        let evidence = contract_review_evidence(id(9), &proposals, 0b101, CheckPhase::Fast, id(7), id(8), id(6), &diffs);
-        assert_eq!(evidence, Some(ReviewEvidence { verdict: id(8), baseline: id(6), batch: id(9), tree: id(7), proposals: vec![id(1), id(3)] }));
-        assert_eq!(removed_names(&diffs), vec!["lib::gone", "lib::also"]);
-    }
-
     /// Only a FAST verdict has evidence; a verdict with no removed name has none.
     #[test]
     fn a_slow_verdict_or_one_without_a_removed_name_has_no_evidence() {

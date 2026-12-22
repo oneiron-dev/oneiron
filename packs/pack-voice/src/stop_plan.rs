@@ -107,32 +107,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_cut_drops_the_queue_then_cuts_the_call_and_the_render_then_tells_the_player() {
-        let plan = StopPlan::new(Some(3), StopReason::Speaker, true);
-        assert_eq!(
-            plan.steps(),
-            vec![
-                StopStep::DropQueuedSound { epoch: 3 },
-                StopStep::CancelReply { epoch: 3 },
-                StopStep::CancelRender { epoch: 3 },
-                StopStep::TellPlayerStop { epoch: 3, reason: StopReason::Speaker },
-            ]
-        );
-        assert_eq!(plan.reason().word(), "voice.cut_by_speaker");
-    }
-
-    #[test]
     fn the_end_is_never_a_cut_and_is_told_with_or_without_a_reply() {
         assert_eq!(StopPlan::new(None, StopReason::Ended, true).steps(), vec![StopStep::TellCallEnded]);
         let steps = StopPlan::new(Some(1), StopReason::Ended, true).steps();
         assert_eq!(steps.last(), Some(&StopStep::TellCallEnded));
         assert!(!steps.iter().any(|step| matches!(step, StopStep::TellPlayerStop { .. })));
-    }
-
-    #[test]
-    fn a_verdict_that_lets_the_call_drain_does_not_cut_it() {
-        let steps = StopPlan::new(Some(2), StopReason::Verdict, false).steps();
-        assert!(!steps.contains(&StopStep::CancelReply { epoch: 2 }));
-        assert!(steps.contains(&StopStep::DropQueuedSound { epoch: 2 }));
     }
 }

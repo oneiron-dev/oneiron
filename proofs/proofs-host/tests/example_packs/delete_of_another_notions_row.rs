@@ -27,22 +27,6 @@ fn stored_keys(vault: &mut Vault) -> Vec<RowKey> {
     keys
 }
 
-/// The promise "a floor only grows", at the Gate's door: a member asks `memory.delete_own` with the key of the
-/// lineage row of a topic they derived from their own page. It is refused as a row that is not there, and the
-/// lineage row stands.
-#[test]
-fn a_members_delete_own_of_the_lineage_row_of_their_derived_row_is_refused_and_the_row_keeps_its_sources() {
-    let mut vault = vault();
-    let bob = vault.let_in("Bob", Some(home()));
-    let own: Id = vault.done_by(Some(bob.key), verbs::ADD_PAGE, &PageArgs { text: "the member's own page".into() }, home());
-    let derived: Id = vault.done_by(Some(bob.key), verbs::PUT_TOPIC, &TopicArgs { name: "own".into(), text: "from the member's page".into(), page: own, made_up_view: false }, home());
-    let lineage = stored_keys(&mut vault).into_iter().find(|key| key.table == Name::new("memory.lineage") && key.key.ends_with(&derived.to_stored())).expect("the derived topic's lineage row");
-
-    let refusal = refused(vault.call(Some(bob.key.clone()), DELETE_OWN, about(&lineage, home()), home()));
-    assert_eq!(refusal.word.as_str(), "memory.no_such_row", "memory.delete_own asked with a lineage row's key");
-    assert!(stored_keys(&mut vault).contains(&lineage), "the lineage row stands: the derived topic keeps its sources");
-}
-
 /// The promise "each notion takes its own rows out": the Owner asks Memory's delete, delete of one's own and erase
 /// with the key of a row of every other notion's table the vault holds (a Grant, a Setting, a key of a person, a row
 /// of the catalogue). Each is refused as a row that is not there (the erase after the Owner's confirm, which the

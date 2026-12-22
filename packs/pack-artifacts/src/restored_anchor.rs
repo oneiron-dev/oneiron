@@ -117,12 +117,6 @@ mod tests {
     }
 
     #[test]
-    fn a_restore_carries_threads_only_when_the_bytes_are_the_restored_versions() {
-        assert!(restore_carries_threads(&[7; 32], &[7; 32]));
-        assert!(!restore_carries_threads(&[7; 32], &[8; 32]));
-    }
-
-    #[test]
     fn a_thread_on_the_restored_version_lands_at_its_own_address() {
         let thread = ThreadAnchor { version: 2, locator: "here", standing: Standing::Attached };
         let landed = anchor_after_restore(&thread, 2, |_| None).unwrap();

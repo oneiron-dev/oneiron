@@ -5,8 +5,8 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use pack_notes::forms::{CreateArgs, Created, KindArgs, KindNamed, Overrides};
-use pack_notes::note_kinds::{Extraction, Level, Retention};
+use pack_notes::forms::{CreateArgs, Created, Overrides};
+use pack_notes::note_kinds::{Level};
 use pack_notes::{body, declaration, verbs};
 use proofs_host::{Build, Vault};
 
@@ -62,22 +62,8 @@ pub fn create(vault: &mut Vault, kind: &str, title: &str, text: &str, place: Pla
     created.note
 }
 
-/// The Owner writes the same note and locks it: its id.
-pub fn create_locked(vault: &mut Vault, kind: &str, title: &str, text: &str, place: Place) -> Id {
-    let args = locked(a_note(kind, title, text));
-    let created: Created = vault.owner(verbs::CREATE, &args, place);
-    created.note
-}
-
 pub fn note_key(note: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, note)
-}
-
-/// The Owner registers the kind `brief` at `place`, as NAMES.md tells a pack that plans from a brief.
-pub fn register_brief(vault: &mut Vault, place: Place) {
-    let brief = KindArgs { kind: "brief".into(), name: "Brief".into(), extraction: Extraction::AfterSeal, level: Level::Vault, retention: Retention::Durable, archive_after_days: None };
-    let named: KindNamed = vault.owner(verbs::KIND_REGISTER, &brief, place);
-    assert_eq!(named.kind, "brief");
 }
 
 /// The stored rows of one table, counted; the vault is opened again.

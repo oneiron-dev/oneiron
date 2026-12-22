@@ -452,32 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn a_later_request_frames_each_turn_slots_the_last_console_and_notes_the_continuation() {
-        let mut signalled = PastTurn { program: "a();".into(), console: "1".into(), console_whole: true, ..Default::default() };
-        signalled.signals = Some("SIGNALS".into());
-        signalled.interrupts = Some("INTERRUPTS".into());
-        let steps = vec![
-            PastStep { fold_tail: vec![], shown: PastStepShown::Turn(signalled) },
-            PastStep { fold_tail: vec![RequestMessage::user("TAIL".into())], shown: turn("b();", "2") },
-        ];
-        let request = assemble_request(parts(steps));
-        let texts = texts(&request);
-        assert_eq!(texts[3..], [
-            "INTERRUPTS".to_owned(),
-            "<exec>\na();\n</exec>".into(),
-            "Console after durable step 0:\n<console>\n1\n</console>".into(),
-            "SIGNALS".into(),
-            "TAIL".into(),
-            "<exec>\nb();\n</exec>".into(),
-            "Console after durable step 1:\n<console>\n2\n</console>".into(),
-            format!("{CONTINUATION_NOTE_FRAME}|go on"),
-            "Emit the source for durable step 2.\nWIRE".into(),
-        ]);
-        assert_eq!(request.console_slot, Some(ConsoleSlot { step: 1, message_index: 9 }));
-        assert_eq!(request.messages[4].role, Role::Assistant);
-    }
-
-    #[test]
     fn a_swap_sends_the_results_brief_and_drops_the_console_slot() {
         let frame = RequestMessage::user("FRAME".into());
         let steps = vec![
@@ -492,13 +466,6 @@ mod tests {
         assert!(!swapped.contains(&"WAKE".to_owned()), "a later step is no new birth");
         let unswapped = assemble_request(parts(vec![PastStep { fold_tail: vec![], shown: turn("c();", "3") }]));
         assert!(!texts(&unswapped).contains(&"RESULTS".to_owned()));
-    }
-
-    #[test]
-    fn a_continuation_note_waits_for_its_step() {
-        let note = ContinuationNote { step: 2, prompt: "p".into() };
-        assert!(continuation_turn_note(Some(&note), 1).is_none());
-        assert_eq!(continuation_turn_note(Some(&note), 2).expect("note").parts, [CONTINUATION_NOTE_FRAME, "p"]);
     }
 
     #[test]

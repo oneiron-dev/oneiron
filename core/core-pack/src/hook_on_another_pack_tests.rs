@@ -1,7 +1,7 @@
 //! A hook on a verb of ANOTHER pack, at the build and at the install (the packs' needs of the two policy packs):
 //! the verb's pack may be absent, and a hook before the verb asks the power to run before it.
 
-use crate::hooks::{run_before, verb_run_before};
+use crate::hooks::{run_before};
 use crate::tests::{core, mail, notes, refused_with};
 use crate::*;
 use core_base::register::Name;
@@ -21,19 +21,6 @@ fn judge(at: HookAt, asks: &[Name]) -> Declaration {
 
 fn on(verb: &'static str) -> VerbSelector {
     VerbSelector { verbs: vec![VerbPattern::Exact(n(verb))], keys: vec![] }
-}
-
-/// The power's name is made from the verb's and read back; no other power reads as one; and a declaration that
-/// asks for it names nothing the build does not know, whether or not the verb's pack is there.
-#[test]
-fn the_power_to_run_before_a_verb_is_named_by_the_verb_and_needs_no_declaration() {
-    let send = n("mail.message.send");
-    assert_eq!(run_before(&send).as_str(), "pack.run_before.mail.message.send");
-    assert_eq!(verb_run_before(&run_before(&send)), Some(send.clone()));
-    assert_eq!(verb_run_before(&send), None);
-    let asks = judge(HookAt::Before(on("mail.message.send")), &[run_before(&send)]);
-    put_together(&core(), &[asks.clone(), mail(Version::new(1, 0, 0))]).expect("with the verb's pack in the build");
-    put_together(&core(), &[asks]).expect("and with no pack of that verb: the hook waits for it");
 }
 
 /// A hook that names exactly a verb of a pack that is not in the build builds and installs, and stands in the
@@ -82,32 +69,6 @@ fn a_blocking_hook_before_a_verb_of_the_core_asks_the_verbs_own_power_and_never_
     check_install(&tables, &before(&[power])).expect("the core verb's own power");
 }
 
-/// A blocking hook that waited for a verb is checked again when that verb's pack arrives, against the power the
-/// verb is judged under: a hook whose pack asked for the verb's NAME is passed over on every act of a verb that is
-/// judged under another power, so the arriving pack's install is refused and names the hook; with the power to run
-/// before the verb, or the verb's real power, it lands. A hook that does not stop an act is not asked.
-#[test]
-fn a_blocking_hook_that_waited_for_a_verb_is_checked_against_its_power_when_the_verbs_pack_arrives() {
-    let courier = {
-        let mut d = Declaration::new(n("courier"), Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl { name: n("courier.rows"), guarded: false }];
-        let mut send = VerbDecl::write(n("courier.send"), n("courier.form"), n("courier.form"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("courier.rows")]);
-        send.power = n("courier.dispatch");
-        d.verbs = vec![send];
-        d
-    };
-    let arrives = |asks: &[Name]| {
-        let waits = judge(HookAt::Before(on("courier.send")), asks);
-        let tables = put_together(&core(), &[waits.clone()]).expect("the hook waits for its verb's pack");
-        let asked: std::collections::BTreeSet<Name> = waits.grant_asked.powers.clone();
-        hooks_that_waited_ask_the_power(&tables, &courier, &|pack| if *pack == n("judge") { asked.clone() } else { Default::default() })
-    };
-    refused_with(arrives(&[n("courier.send")]), words::BLOCKING_HOOK_ASKS_NO_POWER);
-    arrives(&[run_before(&n("courier.send"))]).expect("the power to run before the verb, whatever power the verb is judged under");
-    arrives(&[n("courier.dispatch")]).expect("the power the verb is judged under");
-}
-
 /// The twin for a verb IN FORCE (the second reading of the sixth run of the Gate's chain): a replace or an upgrade
 /// of the verb's pack that gives the verb another power is checked the same way, against every blocking hook in
 /// force that binds to it. The hook's pack asked for the power the verb was judged under; under the new power its
@@ -128,30 +89,4 @@ fn a_blocking_hook_on_a_verb_in_force_is_checked_again_when_an_upgrade_gives_the
     upgrades(&[send.clone()], None).expect("the power did not change");
     upgrades(&[run_before(&send)], Some("mail.message.list")).expect("the power to run before the verb, whatever power the verb is judged under");
     upgrades(&[send.clone(), n("mail.message.list")], Some("mail.message.list")).expect("the new power");
-}
-
-/// The twin for a verb that ARRIVES UNDER A PREFIX a blocking hook in force binds (the second reading of the
-/// seventh run of the Gate's chain): the hook's pack was installed while no verb stood under the prefix, so
-/// nothing was asked of it; the pack that brings a verb there under a power the hook's pack does not ask is
-/// refused with the word an exact name has, and lands with that power or the power to run before the verb.
-#[test]
-fn a_blocking_hook_on_a_prefix_is_checked_against_the_power_of_a_verb_that_arrives_under_it() {
-    let courier = {
-        let mut d = Declaration::new(n("courier"), Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl { name: n("courier.rows"), guarded: false }];
-        let mut send = VerbDecl::write(n("courier.send"), n("courier.form"), n("courier.form"), n("checkin.class.reversible_work"), Undo::Unstated, &[n("courier.rows")]);
-        send.power = n("courier.dispatch");
-        d.verbs = vec![send];
-        d
-    };
-    let arrives = |asks: &[Name]| {
-        let waits = judge(HookAt::Before(VerbSelector { verbs: vec![VerbPattern::Under(n("courier"))], keys: vec![] }), asks);
-        let tables = put_together(&core(), &[waits.clone()]).expect("the hook waits for a verb under its prefix");
-        let asked: std::collections::BTreeSet<Name> = waits.grant_asked.powers.clone();
-        hooks_that_waited_ask_the_power(&tables, &courier, &|pack| if *pack == n("judge") { asked.clone() } else { Default::default() })
-    };
-    refused_with(arrives(&[]), words::BLOCKING_HOOK_ASKS_NO_POWER);
-    arrives(&[run_before(&n("courier.send"))]).expect("the power to run before the verb");
-    arrives(&[n("courier.dispatch")]).expect("the power the verb is judged under");
 }

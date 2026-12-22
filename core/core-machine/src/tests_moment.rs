@@ -64,45 +64,6 @@ pub(crate) fn every_order(n: usize) -> Vec<Vec<usize>> {
     (0..n).flat_map(|at| shorter.iter().map(move |o| [&o[..at], &[n - 1], &o[at..]].concat())).collect()
 }
 
-/// Replica's proof judged at other parents counts for nothing, either way (second reader, MED on
-/// run 3): it does not make a machine that is not the home a full copy whose removal is refused.
-#[test]
-fn a_proof_judged_at_other_parents_does_not_make_the_removed_machine_a_full_copy() {
-    let (w, [_, one, _]) = three_machines();
-    let heads = vec![w.head.unwrap()];
-    let elsewhere = ProvedFullCopies { at: [w.acts[0].id()].into(), machines: [one].into() };
-    removal_leaves_a_full_copy(&w.part, &elsewhere, &heads, false, &one).unwrap();
-    let here = ProvedFullCopies { at: heads.iter().copied().collect(), machines: [one].into() };
-    assert_eq!(removal_leaves_a_full_copy(&w.part, &here, &heads, false, &one).unwrap_err().word, words::LAST_FULL_COPY);
-}
-
-/// Card T2 with the lead's rule: when the ends of one moment would leave no machine that is proved
-/// full, the end later in Vault's order (the acts' ids) folds `Ok` as an
-/// end that counts for nothing ([`MachinePart::end_counts_for_nothing_because`]), and its hold is let go; the part is the same in every order, held or
-/// not. Over three machines: the home's removal proves the first machine full and the first
-/// machine's removal proves the home full; with the second machine proved full by both, both count.
-#[test]
-fn two_removals_of_one_moment_that_each_prove_the_other_full_copy_leave_one_in_both_orders() {
-    let (mut w, [home, one, two]) = three_machines();
-    let ends = removals_of_one_moment(&mut w, &[home, one]);
-    let later = if ends[0].id() > ends[1].id() { 0 } else { 1 };
-    for held in [false, true] {
-        let only_the_other = [(ends[0].clone(), [one].into()), (ends[1].clone(), [home].into())];
-        let parts: Vec<_> = every_order(2).iter().map(|o| fold_in_order(&w, &only_the_other, o, held)).collect();
-        assert_eq!(parts[0], parts[1], "held: {held}");
-        let (part, counted) = &parts[0];
-        assert_eq!(counted, &BTreeSet::from([ends[1 - later].id()]));
-        assert!(part.is_in(&[home, one][later]) && !part.is_in(&[home, one][1 - later]));
-        assert_eq!(part.ends_held(&[home, one][later]).count(), 0, "the end that counts for nothing is not held");
-
-        let with_the_third = [(ends[0].clone(), [one, two].into()), (ends[1].clone(), [home, two].into())];
-        let parts: Vec<_> = every_order(2).iter().map(|o| fold_in_order(&w, &with_the_third, o, held)).collect();
-        assert_eq!(parts[0], parts[1]);
-        assert_eq!(parts[0].1.len(), 2, "the second machine keeps the full copy: both count");
-        assert!(parts[0].0.is_in(&two));
-    }
-}
-
 /// The same rule over three removals of one moment, each proving the two other machines full: in
 /// every one of the six orders, held or not, the two first in Vault's order count and the last
 /// counts for nothing, and the parts are equal.

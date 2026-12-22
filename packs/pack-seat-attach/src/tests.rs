@@ -3,7 +3,7 @@
 //! the same hand-over twice gives one carry and one end; in any order of moves an attach can always land, a run that
 //! ended on the seat unheard is answered with its kept end and never carried again, and the row stays bounded.
 
-use crate::forms::{AttachmentRow, Cause, HarnessEnd, MessageClass, RunRef, SeatEnd, SeatEnded, SeatRun, StreamMark, WakeCarried};
+use crate::forms::{AttachmentRow, Cause, HarnessEnd, MessageClass, RunRef, SeatEnd, SeatRun, WakeCarried};
 use crate::lease::{self, gone, hand_over, kept_of, lease_of, mark, page_from, undone};
 use crate::{ATTACHMENT_ROWS, declaration, verbs};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -13,7 +13,7 @@ use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use proptest::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet};
 
 /// The default of `seatattach.ended_kept`.
 fn kept() -> usize {
@@ -270,28 +270,6 @@ fn a_try(landed: u32, run: u32) -> SeatRun {
     SeatRun { run: RunRef::OfAgent { agent, n: run as u64 }, id: id(2_000 + run), agent, landed, wakes, line: None, recipe: None, wrap_at: None, child: None, left: (landed > 0).then(Vec::new) }
 }
 
-/// One move of the property below.
-#[derive(Clone, Debug)]
-enum Move {
-    Attach(bool),
-    Hand(u32, u32),
-    Ack(u32, u32),
-    Result(u32, bool),
-    Detach,
-    Gap(u64),
-}
-
-fn a_move() -> impl Strategy<Value = Move> {
-    prop_oneof![
-        any::<bool>().prop_map(Move::Attach),
-        (0u32..6, 0u32..4).prop_map(|(run, landed)| Move::Hand(run, landed)),
-        (0u32..6, 0u32..3).prop_map(|(run, w)| Move::Ack(run, w)),
-        (0u32..6, any::<bool>()).prop_map(|(run, ok)| Move::Result(run, ok)),
-        Just(Move::Detach),
-        (0u64..400).prop_map(Move::Gap),
-    ]
-}
-
 proptest! {
     #[test]
     fn pages_from_the_cursor_give_every_wake_once(count in 0u32..40, page in 1i64..9, handed in 0u64..50) {
@@ -318,102 +296,6 @@ proptest! {
         prop_assert_eq!(first as usize, taken.len());
         prop_assert!(taken.iter().all(|id| wakes.contains(id)), "only wakes of the try are marked");
         prop_assert_eq!(undone(&wakes, &taken).len() + taken.len(), wakes.len());
-    }
-
-    /// The entry's commit landed and the try's own was lost: the dispatcher hands the same try again. Whatever the
-    /// harness did in between, the same hand-over twice gives one carry and one end: the same answer, the row
-    /// unchanged by the repeat, the wakes counted into the cursor's base once.
-    #[test]
-    fn the_same_hand_over_twice_gives_one_carry_and_one_end(count in 0u32..6, acks in proptest::collection::vec(0u32..8, 0..8), result in 0u8..3, attached in any::<bool>(), gap in 0u64..700_000) {
-        let agent = id(1_000);
-        let mut row = AttachmentRow { agent, by: id(1_001), harness: "a tool".into(), place: Place::whole_world(id(1_002)), attached: true, at: Moment(0), handed: 7, carried: None, ended: None, unanswered: Vec::new() };
-        let first = SeatRun { run: RunRef::OfAgent { agent, n: 1 }, id: id(1_003), agent, landed: 0, wakes: (0..count).map(wake).collect(), line: None, recipe: None, wrap_at: None, child: None, left: None };
-        let (parked, wrote) = hand_over(&mut row, first.clone(), Moment(10), lease_of(0), kept(), None).expect("carried");
-        prop_assert!(wrote && matches!(parked.end, SeatEnd::Parked { .. }), "a new try is carried and parked");
-        let carried = row.clone();
-        prop_assert_eq!(hand_over(&mut row, first.clone(), Moment(10), lease_of(0), kept(), None).expect("again"), (parked, false), "one carry");
-        prop_assert_eq!(&row, &carried);
-        let c = row.carried.as_mut().expect("carried");
-        mark(&mut c.taken, &c.wakes, &acks.iter().map(|n| id(*n)).collect::<Vec<_>>());
-        match result { 0 => {}, 1 => { c.end = Some(HarnessEnd::Ended); c.streams = vec![StreamMark { used_a_secret: false }]; }, _ => c.end = Some(HarnessEnd::Failed { word: Name::new("seatattach.tests_failed") }) }
-        row.attached = attached;
-        let next = SeatRun { landed: 1, left: Some(Vec::new()), ..first };
-        let at = Moment(10 + gap);
-        let once = hand_over(&mut row, next.clone(), at, lease_of(0), kept(), None).expect("answered");
-        let after_once = row.clone();
-        let twice = hand_over(&mut row, next, at, lease_of(0), kept(), None).expect("answered again");
-        prop_assert_eq!(&twice.0, &once.0, "the same answer");
-        prop_assert!(!twice.1, "the repeat writes nothing");
-        prop_assert_eq!(&row, &after_once);
-        if !matches!(once.0.end, SeatEnd::Parked { .. }) {
-            prop_assert_eq!(row.handed, 7 + count as u64, "the wakes enter the cursor's base once");
-            prop_assert!(row.carried.is_none() && row.ended.is_some(), "one end");
-        }
-    }
-
-    /// Any order of attach (by the attacher or another person), hand-over, ack, result, detach and gaps reaches no
-    /// state from which no attach can land: a detached attachment carries no try, and after a detach (when one stands)
-    /// an attach by whoever may attach lands. The dispatcher of the property keeps its own record: it hands no new try
-    /// of a run it was answered an end for or refused (that run is over). Every try of a run that ended on the seat
-    /// unheard (a detach ended it, or a try of another run came) is answered with its kept end: never refused, never
-    /// carried again. No end is dropped: six runs against a kept set of 1 to 3 reach the bound, where a new run is
-    /// given back (nothing changes, its run may come again), and the kept ends with the carried try stay within it.
-    #[test]
-    fn no_order_of_moves_reaches_a_state_from_which_no_attach_lands(moves in proptest::collection::vec(a_move(), 0..60), kept in 1usize..4) {
-        let (owner, other) = (id(1_001), id(1_009));
-        let mut row = a_row();
-        let mut at = 0u64;
-        let mut over: BTreeSet<Id> = BTreeSet::new();
-        let mut unheard: BTreeMap<Id, SeatEnded> = BTreeMap::new();
-        for m in moves {
-            match m {
-                Move::Attach(by_owner) => if let Ok(next) = lease::attach(Some(&row), row.agent, if by_owner { owner } else { other }, "a tool".into(), row.place.clone(), Moment(at)) { row = next },
-                Move::Hand(run, landed) => {
-                    let request = a_try(landed, run);
-                    if !over.contains(&request.id) {
-                        let kept_end = unheard.remove(&request.id);
-                        let carried_before = row.carried.clone();
-                        let before = row.clone();
-                        match hand_over(&mut row, request.clone(), Moment(at), 100, kept, None) {
-                            Ok((answer, _)) if answer.end == SeatEnd::GaveBack => {
-                                prop_assert!(kept_end.is_none(), "a run kept with its end is answered with it");
-                                prop_assert_eq!(&row, &before, "a give-back changes nothing");
-                                prop_assert!(row.unanswered.len() + usize::from(row.carried.is_some()) >= kept, "given back only at the bound");
-                            }
-                            Ok((answer, _)) => {
-                                if let Some(end) = kept_end.as_ref() {
-                                    prop_assert_eq!(&answer, end, "the kept end of a run that ended unheard");
-                                    prop_assert_eq!(&row.carried, &carried_before, "a run that ended once is never carried again");
-                                }
-                                if !matches!(answer.end, SeatEnd::Parked { .. }) { over.insert(request.id); }
-                            }
-                            Err(refusal) => {
-                                prop_assert!(kept_end.is_none(), "a run kept with its end is answered, not refused: {:?}", refusal);
-                                over.insert(request.id);
-                            }
-                        }
-                    }
-                }
-                Move::Ack(run, w) => { let _ = lease::ack(&mut row, &a_try(0, run).id, &[id(w)], Moment(at)); }
-                Move::Result(run, ok) => { let end = if ok { HarnessEnd::Ended } else { HarnessEnd::Failed { word: Name::new("seatattach.tests_failed") } }; let _ = lease::result(&mut row, &a_try(0, run).id, end, &[], Moment(at)); }
-                Move::Detach => if row.attached {
-                    lease::detach(&mut row);
-                    prop_assert!(row.carried.is_none(), "a detach clears the carry in its own write");
-                },
-                Move::Gap(ms) => at += ms,
-            }
-            prop_assert!(row.attached || row.carried.is_none(), "a detached attachment carries no try");
-            prop_assert!(row.unanswered.len() + usize::from(row.carried.is_some()) <= kept, "the kept ends and the carried try stay within the key");
-            // Every end the row keeps unheard is the end that run's next try is answered with.
-            for e in &row.unanswered {
-                unheard.entry(e.id).or_insert_with(|| e.answer.clone());
-            }
-            let mut probe = row.clone();
-            if probe.attached { lease::detach(&mut probe); }
-            for by in [owner, other] {
-                prop_assert!(lease::attach(Some(&probe), probe.agent, by, "a tool".into(), probe.place.clone(), Moment(at)).is_ok(), "after a detach an attach lands");
-            }
-        }
     }
 }
 

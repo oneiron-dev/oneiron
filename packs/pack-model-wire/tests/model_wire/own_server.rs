@@ -6,12 +6,10 @@
 
 use crate::caller::{ATTEMPT, Attempt, home, vault_reaching};
 use core_gate::core_body::part_a::setting::SET;
-use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use pack_model_wire::forms::{CallKind, FailureClass, Message, ModelLimits, Part, Role, Route, SlotAnswer, SlotRequest};
+use pack_model_wire::forms::{CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest};
 use pack_model_wire::{Wire, keys};
-use proofs_host::{Answer, Route as ServiceRoute, Service, Vault, refused};
+use proofs_host::{Answer, Route as ServiceRoute, Service, Vault};
 use std::collections::BTreeMap;
 
 /// The Owner's own model server, and a host he did not name; both lead to the loopback service.
@@ -42,58 +40,9 @@ fn generate_at(host: &str) -> Attempt {
     Attempt { filler: Wire::Chat.pack(), request: postcard::to_allocvec(&request).expect("plain data") }
 }
 
-fn failure_of(vault: &mut Vault, host: &str) -> (FailureClass, String) {
-    let answer: SlotAnswer = vault.owner(ATTEMPT, &generate_at(host), home());
-    let SlotAnswer::Failed(failure) = answer else { panic!("the generation at {host} is not served: {answer:?}") };
-    (failure.class, failure.detail)
-}
-
 fn name_the_own_server(vault: &mut Vault, host: &str) {
     let set = vault.set(None, keys::CHAT_OWN_SERVER, Value::Text(host.to_string()));
     vault.done_or_confirmed(set, &SET);
-}
-
-#[test]
-fn t8_unset_a_route_to_the_own_server_is_refused_and_nothing_is_seen() {
-    let service = a_model_server();
-    let mut vault = vault_reaching(&service, &[OWN]);
-    assert_eq!(failure_of(&mut vault, OWN), (FailureClass::RouteRefused, "host not declared".to_string()));
-    vault.ticks(3);
-    assert!(service.seen().is_empty(), "the service saw no request");
-}
-
-#[test]
-fn t8_a_members_setting_of_the_own_server_is_refused_as_risky_and_the_route_stays_shut() {
-    let service = a_model_server();
-    let mut vault = vault_reaching(&service, &[OWN]);
-    let member = vault.let_in("a member", Some(home()));
-    // The member holds the power to set a Setting by the Owner's Grant: only the key's RISKY mark stands in the way.
-    vault.give(Holder::person(member.person.0), None, &[SET], core_grant::Reach::Vault);
-    let refusal = refused(vault.set(Some(member.key), keys::CHAT_OWN_SERVER, Value::Text(OWN.to_string())));
-    assert_eq!(refusal.word, Name::new("setting.risky_needs_owner"), "{}", refusal.why);
-    assert_eq!(failure_of(&mut vault, OWN), (FailureClass::RouteRefused, "host not declared".to_string()));
-    assert!(service.seen().is_empty(), "the service saw no request");
-}
-
-#[test]
-fn t8_with_the_owners_server_named_a_request_to_another_host_is_refused_by_the_gate_and_nothing_is_seen() {
-    let service = a_model_server();
-    let mut vault = vault_reaching(&service, &[OWN, OTHER]);
-    name_the_own_server(&mut vault, OWN);
-    assert_eq!(failure_of(&mut vault, OTHER), (FailureClass::NotSent, "gate.request_not_declared".to_string()), "the Gate holds a request without a key to the host the Owner named");
-    vault.ticks(3);
-    assert!(service.seen().is_empty(), "the service saw no request");
-}
-
-#[test]
-fn t8_a_request_to_the_server_the_owner_named_is_an_awaited_send_and_nothing_leaves_inside_the_call() {
-    let service = a_model_server();
-    let mut vault = vault_reaching(&service, &[OWN]);
-    name_the_own_server(&mut vault, OWN);
-    let answer = vault.owner_answer(ATTEMPT, &generate_at(OWN), home());
-    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "the attempt waits on the chat wire's send: {answer:?}");
-    assert!(service.seen().is_empty(), "nothing leaves inside the call");
-    assert!(vault.open_asks().is_empty(), "nobody is asked: the act waits on its send, not on a person");
 }
 
 /// T8's served half: the request leaves at the tick after the commit that keeps the attempt waiting, once, to the

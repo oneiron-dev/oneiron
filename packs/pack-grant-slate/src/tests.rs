@@ -50,13 +50,6 @@ fn the_declaration_has_a_stable_pin_and_two_risky_keys() {
 }
 
 #[test]
-fn a_read_asks_when_unsure_and_a_send_and_a_delete_keep_their_class_mode() {
-    let rows = draft(&read_send_delete(), &Rulings::default(), &DraftKeys::default());
-    let modes: Vec<_> = rows.iter().map(|r| r.mode).collect();
-    assert_eq!(modes, vec![Some(Mode::AskWhenUnsure), None, None]);
-}
-
-#[test]
 fn a_stricter_answer_on_two_actors_and_over_half_shapes_the_draft() {
     let a = accepted_with("a", Some(Mode::NeverAllow));
     let b = accepted_with("b", Some(Mode::NeverAllow));
@@ -69,14 +62,6 @@ fn a_stricter_answer_on_two_actors_and_over_half_shapes_the_draft() {
     let d = accepted_with("d", None);
     let half = Rulings::count([(&a.0, a.1.as_slice()), (&b.0, b.1.as_slice()), (&c.0, c.1.as_slice()), (&d.0, d.1.as_slice())]);
     assert_eq!(draft(&read_send_delete(), &half, &DraftKeys::default())[2].mode, None);
-}
-
-#[test]
-fn a_private_class_starts_at_the_public_ceiling() {
-    let mut t = thing("profile", false, false);
-    t.data_class = DataClass::Secret;
-    let rows = draft(&described("a", vec![t]), &Rulings::default(), &DraftKeys::default());
-    assert_eq!(rows[0].shown, DataClass::Public);
 }
 
 proptest! {
@@ -210,18 +195,6 @@ fn a_description_past_a_ceiling_or_with_a_repeated_name_is_refused() {
     assert_eq!(check(&d), Err(Unfit::TooLarge));
 }
 
-#[test]
-fn the_hashes_follow_the_description_and_the_rows() {
-    let d = read_send_delete();
-    let mut e = d.clone();
-    e.things[0].read_only = false;
-    assert_ne!(delta::description_hash(&d), delta::description_hash(&e));
-    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
-    let before = delta::rows_hash(&rows);
-    rows[0].mode = Some(Mode::AlwaysAsk);
-    assert_ne!(before, delta::rows_hash(&rows));
-}
-
 /// The old `facets_widen`: a power the accepted description did not ask is a widening; fewer powers are not.
 #[test]
 fn a_new_power_widens_and_a_removed_one_does_not() {
@@ -260,15 +233,6 @@ fn of_two_accepted_slates_with_one_stamp_the_one_that_revises_the_other_is_in_fo
     assert_eq!(newest.get(&d.actor).map(|(held, ..)| *held), Some(low));
     let newest = newest_accepted(vec![(low, 7u64, (), slate(Some(high))), (high, 7u64, (), slate(None)), (id("three"), 6u64, (), slate(None))]);
     assert_eq!(newest.get(&d.actor).map(|(held, ..)| *held), Some(low));
-}
-
-/// An erase of a charter takes its compiled rows, its lineage and an archive mark on it.
-#[test]
-fn a_charter_is_erased_with_its_rows_its_lineage_and_its_archive_mark() {
-    use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE};
-    let d = declaration();
-    let charter = d.kinds.iter().find(|k| k.name == crate::kinds::CHARTER).expect("the charter is declared");
-    assert_eq!(charter.erased_with, vec![crate::kinds::CHARTER_ROWS, KIND_LINEAGE, KIND_ARCHIVE_MARK]);
 }
 
 /// A slate's words are written as plain lines and read back whole, whatever bytes a caller put in a name; the

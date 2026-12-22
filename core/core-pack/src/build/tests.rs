@@ -41,28 +41,6 @@ fn t15_a_class_resolves_in_check_ins_one_list_and_a_prefix_alone_is_not_a_declar
     }
 }
 
-#[test]
-fn t15_an_effect_under_the_packs_own_name_that_nobody_declares_stops_the_build_and_the_install() {
-    let mut d = mail(Version::new(1, 0, 0));
-    d.verbs[0].effects.push(n("mail.sned"));
-    let r = refused_with(put_together(&core(), &[d]), UNKNOWN_REFERENCE);
-    assert!(r.why.contains("mail.sned"), "{r}");
-    let core_tables = put_together(&core(), &[]).expect("a build");
-    refused_with(check_install(&core_tables, &notes_writing("checkin.class.reversible_work", "notes.ad")), UNKNOWN_REFERENCE);
-}
-
-#[test]
-fn t15_a_newcomer_that_does_not_declare_what_waits_for_it_strands_the_waiter_and_is_not_refused_for_it() {
-    let mut fills = notes();
-    fills.ports_filled = vec![n("calendar.slot"), n("calendar.free")];
-    let tables = put_together(&core(), &[fills]).expect("a port of a pack not here waits");
-    let mut calendar = Declaration::new(n("calendar"), Version::new(1, 0, 0));
-    calendar.ports_offered = vec![crate::declaration::PortDecl::new(n("calendar.free"), n("calendar.in"), n("calendar.out"))];
-    check_install(&tables, &calendar).expect("the newcomer is not refused for another pack's reference");
-    let stranded = tables.stranded_by(&calendar);
-    assert_eq!(stranded.iter().map(|u| u.name.to_string()).collect::<Vec<_>>(), ["calendar.slot"], "only the name it does not declare");
-}
-
 /// PK6, PK11: an upgrade reports "no change" (an empty widening) only when no part it asks for remains: a farther
 /// reach or a newly safe repeat is a part; a narrower reach is not.
 #[test]

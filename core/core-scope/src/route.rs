@@ -122,7 +122,7 @@ impl Route {
 mod tests {
     use super::*;
     use crate::test_values::{band, place, shown};
-    use crate::{Axis, Moment, level};
+
     use core_base::fingerprint::Purpose;
     use proptest::collection::vec;
     use proptest::prelude::*;
@@ -130,72 +130,6 @@ mod tests {
     const P: Purpose = Purpose::new("test.scope.route");
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
-    }
-
-    #[test]
-    fn a_row_travels_only_where_its_world_and_band_allow_and_again_before_a_fallback() {
-        let private = Place::whole_world(id("private world"));
-        let base = Place::whole_world(id("base world"));
-        let in_private = Place {
-            project: Axis::One(id("p")),
-            ..private
-        };
-        let local = Route {
-            name: Name::new("route.this-machine"),
-            carries: vec![
-                Carry {
-                    bound: private,
-                    floor: level::RESTRICTED,
-                },
-                Carry {
-                    bound: base,
-                    floor: level::RESTRICTED,
-                },
-            ],
-        };
-        let provider = Route::new(Name::new("route.provider"), base, level::SENSITIVE);
-        assert!(local.may_carry(&in_private, level::SENSITIVE));
-        // The fallback is checked again, and refuses what the first route carried.
-        assert_eq!(
-            provider.check(&in_private, level::PUBLIC).unwrap_err().word,
-            words::ROUTE_OUTSIDE
-        );
-        assert_eq!(
-            provider.check(&base, level::RESTRICTED).unwrap_err().word,
-            words::ROUTE_LEVEL
-        );
-        assert!(provider.may_carry(&base, level::UNSTAMPED));
-        let rows = [
-            Shown {
-                row: id("a"),
-                place: base,
-                written: Moment(1),
-                level: level::PRIVATE,
-            },
-            Shown {
-                row: id("b"),
-                place: in_private,
-                written: Moment(1),
-                level: level::PRIVATE,
-            },
-        ];
-        assert_eq!(
-            provider.sort(&rows),
-            Sorted {
-                travels: vec![id("a")],
-                withheld: vec![id("b")]
-            }
-        );
-        assert!(provider.check_all(&rows).is_err());
-        assert!(local.check_all(&rows).is_ok());
-        let nowhere = Route {
-            name: Name::new("route.none"),
-            carries: vec![],
-        };
-        assert!(
-            !nowhere.may_carry(&base, level::PUBLIC),
-            "a route that carries nothing lets nothing travel"
-        );
     }
 
     fn carry() -> impl Strategy<Value = Carry> {

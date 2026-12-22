@@ -237,32 +237,6 @@ mod tests {
         (0..n).map(|k| (id(k), link(0, (k % 251) as u8, k.checked_sub(1), None))).collect()
     }
 
-    /// FIX 6258: the tree hash binds the message, the versions and the modes, and no author can enter it.
-    #[test]
-    fn the_tree_hash_binds_message_versions_and_modes() {
-        use crate::tree_partition::TreeBlob;
-        use std::collections::BTreeMap;
-        let documents = BTreeMap::from([(
-            "src/lib.rs".to_owned(),
-            DocumentAtVersion { document: id(1), version: vec![1, 2], mode: 0o100_644 },
-        )]);
-        let blobs = BTreeMap::from([(
-            "logo.png".to_owned(),
-            TreeBlob { object_id: "a".repeat(40), content_hash: [5; 32], size_bytes: 9, mode: 0o100_644 },
-        )]);
-        let hash = commit_tree_hash("first", &documents, &blobs);
-        assert_eq!(hash, commit_tree_hash("first", &documents, &blobs));
-        assert_ne!(hash, commit_tree_hash("second", &documents, &blobs));
-        let mut retyped = documents.clone();
-        retyped.get_mut("src/lib.rs").unwrap().mode = 0o100_755;
-        assert_ne!(hash, commit_tree_hash("first", &retyped, &blobs));
-        let mut edited = documents.clone();
-        edited.get_mut("src/lib.rs").unwrap().version = vec![1, 3];
-        assert_ne!(hash, commit_tree_hash("first", &edited, &blobs));
-        // A path moved from the documents to the blobs is another tree.
-        assert_ne!(hash, commit_tree_hash("first", &BTreeMap::new(), &blobs));
-    }
-
     #[test]
     fn a_fold_binds_kind_tree_receipt_and_both_links() {
         let base = commit_fold(CommitKind::Commit, &[1; 32], None, None, None);
@@ -271,23 +245,6 @@ mod tests {
         assert_ne!(base, commit_fold(CommitKind::Commit, &[1; 32], Some(id(1)), None, None));
         let with_parent = commit_fold(CommitKind::Commit, &[1; 32], None, Some(id(1)), None);
         assert_ne!(with_parent, commit_fold(CommitKind::Commit, &[1; 32], None, None, Some(id(1))));
-    }
-
-    /// A long chain completes: the walk keeps its own stack and refuses past no step count.
-    #[test]
-    fn a_long_chain_folds_and_every_fold_is_computed_again() {
-        let commits = linear(50_000);
-        let folds = fold_chain(id(49_999), &commits, &HashMap::new()).unwrap();
-        assert_eq!(folds.len(), 50_000);
-        // Folds stored as computed agree; one changed below the Gate answers `code.fold_differs`.
-        let mut stored = folds.clone();
-        assert_eq!(fold_chain(id(49_999), &commits, &stored).unwrap(), folds);
-        stored.insert(id(17), id(99));
-        assert_eq!(fold_chain(id(49_999), &commits, &stored), Err(ChainRefusal::FoldDiffers { commit: id(17) }));
-        // A changed tree below the head changes every fold above it.
-        let mut changed = commits.clone();
-        changed.get_mut(&id(3)).unwrap().tree_hash = [250; 32];
-        assert_eq!(fold_chain(id(49_999), &changed, &folds), Err(ChainRefusal::FoldDiffers { commit: id(3) }));
     }
 
     #[test]

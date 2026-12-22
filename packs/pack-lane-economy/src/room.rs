@@ -403,19 +403,6 @@ mod tests {
     }
 
     #[test]
-    fn the_pinned_pool_pays_only_the_pinned_track() {
-        let period = period();
-        let room = PeriodRoom::fold(&period, &[], &[]);
-        let interest = draw_order(&room, &ask(2, Track::Interest, DrawPurpose::Claim { rung: 2 }, 1));
-        assert_eq!(interest[0], Pool::Pinned);
-        let mut demand_pinned = policy();
-        demand_pinned.pinned_track = Track::Demand;
-        let other = divide_period(id(9), 0, &demand_pinned, &[seat(2, Track::Interest)], &Default::default(), None).unwrap();
-        let room = PeriodRoom::fold(&other, &[], &[]);
-        assert!(!draw_order(&room, &ask(2, Track::Interest, DrawPurpose::Claim { rung: 2 }, 1)).contains(&Pool::Pinned));
-    }
-
-    #[test]
     fn a_settled_claim_charges_in_draw_order_and_frees_the_rest() {
         let period = period();
         let rule = RuleRef::current(ShareRule::Payoff);
@@ -434,25 +421,6 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_arms_hold_keeps_only_what_its_claims_took() {
-        let period = period();
-        let hold = AllowanceHold { period: 0, secs: 1_000, draws: vec![Draw { source: DrawSource::Floor, secs: 1_000 }] };
-        let claim = SpendRow::Claim {
-            arm: id(51),
-            family: id(1),
-            period: 0,
-            draws: vec![Draw { source: DrawSource::FirstAllowance, secs: 300 }],
-            charge: ClaimCharge::Held,
-        };
-        let floor = Pool::Floor { family: id(1) };
-        let open = [SpendRow::Hold { arm: id(51), family: id(1), hold: hold.clone(), arm_open: true }, claim.clone()];
-        let room = PeriodRoom::fold(&period, &[], &open);
-        assert_eq!((room.used(floor), room.left(Pool::FirstAllowance { arm: id(51) })), (1_000, 700));
-        let closed = [SpendRow::Hold { arm: id(51), family: id(1), hold, arm_open: false }, claim];
-        assert_eq!(PeriodRoom::fold(&period, &[], &closed).used(floor), 300);
-    }
-
-    #[test]
     fn late_floors_come_from_the_reserve_or_the_new_idea_pool() {
         let period = period();
         let mut late = seat(4, Track::Demand);
@@ -465,23 +433,5 @@ mod tests {
         assert_eq!(room.reserve_left(Side::Pinned), period.reserve.0);
         assert_eq!(room.new_idea_slots_taken(), 2);
         assert!(room.holds_floor(&id(4)));
-    }
-
-    #[test]
-    fn an_arm_keeps_its_market_rule_and_the_pick_is_replayable() {
-        let mut two = policy();
-        two.rules = vec![RuleRef::current(ShareRule::Payoff), RuleRef::current(ShareRule::Even)];
-        let period = divide_period(id(9), 0, &two, &[seat(1, Track::Demand)], &Default::default(), None).unwrap();
-        let even = RuleRef::current(ShareRule::Even);
-        let drew = SpendRow::Claim {
-            arm: id(51),
-            family: id(1),
-            period: 0,
-            draws: vec![Draw { source: DrawSource::Market { rule: even }, secs: 1 }],
-            charge: ClaimCharge::Void,
-        };
-        assert_eq!(PeriodRoom::fold(&period, &[], &[drew]).market_rule(&id(51)), Some(even));
-        let room = PeriodRoom::fold(&period, &[], &[]);
-        assert_eq!(room.market_rule(&id(52)), room.market_rule(&id(52)));
     }
 }

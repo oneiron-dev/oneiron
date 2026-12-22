@@ -391,10 +391,6 @@ pub fn id_of(person: &LetIn) -> Id {
     Holder::person(person.person).id
 }
 
-pub fn owner_id(vault: &mut Vault) -> Id {
-    Holder::person(vault.owner_person()).id
-}
-
 /// A row that stands for a thread: a note `who` writes at home. Any row the caller is shown can be one.
 pub fn thread(vault: &mut Vault, who: Option<&LetIn>, words: &str) -> RowKey {
     let note: proofs_test_client::forms::PutOutput = vault.done_by(who.map(|who| who.key), proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: words.into() }, home());
@@ -449,12 +445,6 @@ pub fn addresses(vault: &mut Vault, who: Option<&LetIn>) -> Vec<AddressSeen> {
         ReadAnswer::Addresses(rows) => rows,
         other => panic!("addresses are answered as addresses: {other:?}"),
     }
-}
-
-/// The provider is shown one signal for an address; its own job tells the identity pack at the next tick.
-pub fn provider_saw(vault: &mut Vault, identity: Id, sort: SignalSort, n: u8) {
-    let seen = SignalArgs { identity, sort, about: RowKey::new(Name::new("tests.delivery"), vec![n]) };
-    proofs_host::done(vault.owner_answer(SAW, &seen, home()), &SAW);
 }
 
 pub fn select(thread: &RowKey, relationship: Option<Relationship>) -> SelectArgs {

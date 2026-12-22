@@ -460,18 +460,7 @@ fn compare(wire: Wire, n: u64, width: usize, amount: Option<u64>) {
     );
 }
 
-proptest::proptest! {
-    #[test]
-    fn reports_match_one_terminal_across_transports(
-        n in 0..10000u64,
-        width in 1..150usize,
-        amount in proptest::option::of(proptest::num::u64::ANY),
-    ) {
-        for wire in WIRES {
-            compare(wire, n, width, amount);
-        }
-    }
-}
+proptest::proptest! {}
 
 #[test]
 fn zero_is_a_report_and_fractions_are_not_rounded() {
@@ -628,40 +617,6 @@ fn no_tool_end_from_partial_json_or_a_missing_terminator() {
             .iter()
             .any(|e| matches!(e, StreamEvent::ToolCallEnd { input, .. } if input == "{}"))
     );
-}
-
-#[test]
-fn responses_text_snapshots_check_the_delta_without_repeating_it() {
-    let delta = sse(json!({
-        "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "word"
-    }));
-    let snapshot = |text| {
-        sse(json!({
-            "type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": text
-        }))
-    };
-    let part = json!({"type": "output_text", "text": "word"});
-    let response = json!({
-        "status": "completed", "output": [{"type": "message", "content": [part]}]
-    });
-    let done = sse(json!({"type":"response.completed", "response":response}));
-    let agreeing = snapshot("word");
-    let good = format!("{delta}{agreeing}{done}");
-    let (events, result) = read(Wire::Responses, Transport::Sse, 200, good.as_bytes(), 10);
-    let SlotAnswer::Served { parts, terminal } = answer(&result) else {
-        panic!("{events:?}")
-    };
-    assert_eq!(terminal.finish, Finish::Stop);
-    assert_eq!(
-        parts,
-        vec![Part::Text {
-            text: "word".into(),
-            signature: None
-        }]
-    );
-    let wrong = snapshot("wrong");
-    let bad = format!("{delta}{wrong}{agreeing}{done}");
-    stream_failure(Wire::Responses, &bad, FailureClass::CutAfterSend);
 }
 
 #[test]

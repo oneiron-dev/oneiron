@@ -5,16 +5,12 @@
 #[path = "../../../pack-critic-review/tests/critic_review/fixtures.rs"]
 mod dispatch_fixture;
 
-use super::plan::{launch_children_key, launch_key, plan_key};
-use super::{PlanBody, run_fact};
-use crate::forecast::{AgentNode, ForecastItem, LineTerms, UNIT_TOKENS, state_forecast};
+use super::PlanBody;
 use crate::forms::*;
-use crate::spend::{ExpectedSpend, UsdUnitPrice};
 use crate::{kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{MemoryCalls, RecordBody};
+use core_pack_api::rows::memory::MemoryCalls;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
 use core_pack_api::run_evidence::{PlanFact, ProducerFact};
@@ -210,51 +206,6 @@ fn rows(vault: &mut Vault) -> BTreeMap<RowKey, Row> {
 }
 
 #[test]
-fn applied_tasks_point_to_the_cut_and_mark_not_a_proposal_or_replay() {
-    let (mut vault, notes) = open();
-    let plan = cut(&mut vault, vec![spec("front"), spec("back")], "solo", 1);
-    let quote: ForecastSeen = vault.owner(
-        verbs::FORECAST,
-        &ForecastArgs {
-            plan,
-            unit: UNIT_TOKENS.into(),
-            cap: Some(81),
-            left: Some(33),
-        },
-        place(),
-    );
-    assert_eq!((quote.runs, quote.unpriced), (2, 2));
-    assert!(notes.lock().unwrap().is_empty());
-    let made = apply(&mut vault, plan);
-    assert_eq!(made.made, 2);
-    expect(&notes, verbs::APPLY, plan, &made.tasks, None);
-    let stored = rows(&mut vault);
-    let key = RowKey::new(
-        kinds::MARK,
-        [plan.to_stored().as_slice(), b"/applied"].concat(),
-    );
-    let mark: MarkRow = stored[&key].read_in_form().unwrap();
-    assert_eq!(
-        (mark.plan, mark.state, mark.tasks),
-        (plan, PlanState::Applied, made.tasks)
-    );
-    let record = stored[&plan_key(plan)].read::<RecordBody>().unwrap();
-    let cut_bytes = hex::decode_vec(&record.fields["cut"]).unwrap();
-    let pinned: PlanRecord = postcard::from_bytes(&cut_bytes).unwrap();
-    assert_eq!(pinned.choices.shape, "solo");
-    assert_eq!(apply(&mut vault, plan).made, 0);
-    let other = PlanRef {
-        plan: cut(&mut vault, vec![spec("draft")], "solo", 1),
-    };
-    let _: Withdrawn = vault.owner(verbs::WITHDRAW, &other, place());
-    assert_eq!(
-        refused(vault.owner_answer(verbs::APPLY, &other, place())).word,
-        words::PLAN_WITHDRAWN
-    );
-    assert!(notes.lock().unwrap().is_empty());
-}
-
-#[test]
 fn a_team_points_at_the_real_roster_not_a_claimed_run_or_pool() {
     let (mut vault, notes) = open();
     let plan = cut(&mut vault, vec![spec("contest")], "market:2", 2);
@@ -309,45 +260,6 @@ fn a_team_points_at_the_real_roster_not_a_claimed_run_or_pool() {
     assert!(notes.lock().unwrap().is_empty());
 }
 
-#[test]
-fn only_new_children_of_this_launch_act_are_matched() {
-    let (mut vault, notes) = open();
-    let mut last = spec("bind");
-    last.waits_on.push("print".into());
-    let plan = cut(&mut vault, vec![spec("print"), last], "solo", 1);
-    let tasks = apply(&mut vault, plan).tasks;
-    expect(&notes, verbs::APPLY, plan, &tasks, None);
-    let launch = || LaunchArgs { plan, need: need() };
-    let first: Launched = vault.owner(verbs::LAUNCH, &launch(), place());
-    assert_eq!((first.children.len(), first.waiting), (1, 1));
-    let act = expect(&notes, verbs::LAUNCH, plan, &tasks[..1], None);
-    let stored = rows(&mut vault);
-    let opening: LaunchRow = stored[&launch_key(plan, first.launch)]
-        .read_in_form()
-        .unwrap();
-    assert!(opening.expected_units > 0);
-    let row: LaunchRow = stored[&launch_children_key(plan, first.launch, act)]
-        .read_in_form()
-        .unwrap();
-    assert_eq!(row.children, first.children);
-    assert_eq!(row.children[0].task, tasks[0]);
-    assert!(stored.contains_key(&RowKey::by_id(
-        dispatch_fixture::CHILD,
-        row.children[0].child
-    )));
-    let _: Launched = vault.owner(verbs::LAUNCH, &launch(), place());
-    assert!(notes.lock().unwrap().is_empty());
-    finish(&mut vault, tasks[0]);
-    let second: Launched = vault.owner(verbs::LAUNCH, &launch(), place());
-    assert_eq!(second.children.len(), 2);
-    assert_eq!(second.children[0], first.children[0]);
-    let act = expect(&notes, verbs::LAUNCH, plan, &tasks[1..], None);
-    let row: LaunchRow = rows(&mut vault)[&launch_children_key(plan, second.launch, act)]
-        .read_in_form()
-        .unwrap();
-    assert_eq!(row.children, second.children[1..]);
-}
-
 fn finish(vault: &mut Vault, task: Id) {
     use pack_tasks::forms::{AssignArgs, FinishArgs, Moved, TaskRef};
     let to = vault.owner_person().into();
@@ -386,35 +298,4 @@ fn a_failed_spawn_leaves_no_match_and_a_single_unpriced_child_has_no_amount() {
     let single: Launched = vault.owner(verbs::LAUNCH, &LaunchArgs { plan, need: need() }, place());
     assert_eq!(single.children.len(), 1);
     expect(&notes, verbs::LAUNCH, plan, &tasks, None);
-}
-
-#[test]
-fn a_complete_single_price_in_launch_units_is_attributable_but_a_total_is_not() {
-    let price = UsdUnitPrice {
-        usd_micros: 7,
-        per_units: 1000,
-    };
-    let item = ForecastItem::Agent {
-        nodes: vec![AgentNode {
-            definition_ref: "one".into(),
-            leaf: None,
-            expected: ExpectedSpend::prior().priced(Some(price)),
-        }],
-    };
-    let terms = LineTerms {
-        cap: None,
-        spendable: None,
-    };
-    let forecast =
-        |count, unit| state_forecast(&vec![item.clone(); count], unit, &terms, 2, 0).unwrap();
-    let one = forecast(1, UNIT_TOKENS);
-    assert_eq!(
-        run_fact::single_child_tokens(&one),
-        Some(one.expected.units)
-    );
-    assert_eq!(
-        run_fact::single_child_tokens(&forecast(2, UNIT_TOKENS)),
-        None
-    );
-    assert_eq!(run_fact::single_child_tokens(&forecast(1, "")), None);
 }

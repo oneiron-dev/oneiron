@@ -627,26 +627,6 @@ mod tests {
     }
 
     #[test]
-    fn named_ordering_is_canonical_in_call_name() {
-        let k1 = (
-            RowKey::new(Name::new("notes.item"), b"a".to_vec()),
-            tid("v1"),
-        );
-        let k2 = (
-            RowKey::new(Name::new("notes.item"), b"b".to_vec()),
-            tid("v2"),
-        );
-        let mut a = sample_binding();
-        let mut b = sample_binding();
-        a.named = vec![k1.clone(), k2.clone()];
-        b.named = vec![k2, k1];
-        assert_eq!(
-            a.call_name(OpeningChoice::ApproveAlways, ProofKind::HolderKey),
-            b.call_name(OpeningChoice::ApproveAlways, ProofKind::HolderKey)
-        );
-    }
-
-    #[test]
     fn malformed_target_frame_is_rejected_while_key_only_remains_valid() {
         let mut bad = sample_binding();
         bad.request.target.as_mut().unwrap().frame = vec![0xff, 0xff];

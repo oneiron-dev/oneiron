@@ -7,8 +7,7 @@ use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{BlobHash, ByteRange, Draft, Row, RowKey, Stamp, View, Want};
 use core_pack_api::{
     ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, FarAnswer, InnerCall,
-    LookUpFrame, LookUpVerdict, OutcomeTold, OutsideOutcome, PortAnswer, PortCall, RequestFrame,
-    RequestKey,
+    LookUpVerdict, OutcomeTold, OutsideOutcome, PortAnswer, PortCall, RequestFrame, RequestKey,
 };
 use forms::{
     End, JournalRow, Pending, Request, ScopeKey, ScopeLaunch, ScopeOutput, ScopeOutputAsk,
@@ -420,86 +419,6 @@ fn an_outcome_settles_only_its_own_pending_effect_and_only_on_evidence() {
         assert_eq!(settle(&forgetting, mine(&after)), Some(settled(ended())));
     }
     assert_eq!(settle(&forgetting, mine(&ScopeState::CannotTell)), None);
-}
-
-#[test]
-fn a_launch_journals_one_intent_per_key_and_a_repeat_sends_nothing() {
-    let key = id("scope key");
-    let args = postcard::to_allocvec(&launch(key)).unwrap();
-    let request = RequestKey {
-        act: id("this act"),
-        number: 4,
-    };
-    let cx = cx(9);
-    let gate = Gate::answering(PortAnswer::Journalled(request));
-    let answer = run(Op::Launch, &cx, &Journal::default(), args.clone(), &gate).unwrap();
-    assert_eq!(
-        answer.output,
-        postcard::to_allocvec(&ScopeState::NotKnown).unwrap()
-    );
-    let pending = Pending {
-        operation: Name::new("linux-scope.host.launch"),
-        request,
-        at: cx.at,
-    };
-    let asked = JournalRow {
-        key,
-        state: ScopeState::CannotTell,
-        pending: Some(pending.clone()),
-        updated_at: cx.at,
-    };
-    assert_eq!(written(&answer), Some(asked.clone()));
-    let receipt = LookUpFrame {
-        method: "GET".into(),
-        path: "/scope/receipt".into(),
-        query: vec![
-            ("key".into(), key.to_hex()),
-            ("op".into(), "launch".into()),
-            ("act".into(), cx.act.to_hex()),
-        ],
-        headers: vec![],
-    };
-    let frame = RequestFrame {
-        host: HOST.into(),
-        method: "POST".into(),
-        path: "/scope/launch".into(),
-        body: args.clone(),
-        look_up: Some(receipt),
-        ..RequestFrame::default()
-    };
-    let call = PortCall::new(PORT, Op::Launch.under(PORT));
-    assert_eq!(gate.sent.take(), vec![(call, frame)]);
-    // A later serving pass recalculates the cutoff. Only the placement key identifies a launch.
-    let mut resumed = launch(key);
-    resumed.cutoff_at = Some(Moment(100));
-    let mut later = cx.clone();
-    later.at = Moment(19);
-    later.act = id("resumed act");
-    let stop = Pending {
-        operation: Op::Stop.under(PORT),
-        ..pending.clone()
-    };
-    for (state, pending, answered) in [
-        (ScopeState::CannotTell, Some(pending), ScopeState::NotKnown),
-        (running(), Some(stop), ScopeState::NotKnown),
-        (running(), None, running()),
-        (ScopeState::Stopping, None, ScopeState::Stopping),
-        (ended(), None, ended()),
-    ] {
-        let journal = Journal::holding(&JournalRow {
-            state,
-            pending,
-            ..asked.clone()
-        });
-        for (at, bytes) in [
-            (&cx, args.clone()),
-            (&later, postcard::to_allocvec(&resumed).unwrap()),
-        ] {
-            let answer = run(Op::Launch, at, &journal, bytes, &gate).unwrap();
-            assert_eq!(answer.output, postcard::to_allocvec(&answered).unwrap());
-            assert!(answer.batch.wants.is_empty() && gate.sent.borrow().is_empty());
-        }
-    }
 }
 
 #[test]

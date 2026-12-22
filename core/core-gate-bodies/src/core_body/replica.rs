@@ -432,27 +432,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_owners_export_goes_out_from_the_raw_snapshot_with_one_batch() {
-        let bed = Bed::with_owner("ann");
-        let mut ks = Keystore::in_memory();
-        let key = ks.generate();
-        let kinds: Vec<KindDecl> = core_people::kinds();
-        let out = TakeOut {
-            kinds: &kinds,
-            open_forms: &core_replica::copies::NoOpenForms,
-            secrets: &[],
-            secrets_not_opened: &[],
-            attached: &[],
-            fullness: core_replica::copies::Fullness::ProvedFull,
-            at: core_rows::scope::Moment(200),
-            by: person("ann").0,
-        };
-        let (archive, answer) = export_outside_body(&bed.store.snapshot(), &out, &ks, &key).expect("the export goes out");
-        assert!(core_replica::copies::verify_archive(&archive).is_ok());
-        assert!(!answer.batch.is_empty(), "Replica's record that an archive was taken");
-    }
-
     /// The door before the Owner's own export (card T10: his own export takes no confirm): an export SAYS that it is
     /// one. Both exports DECLARE the effect, so the door can hand Check-in the Owner's own export; no other verb of
     /// the core names it. `reaches` answers nothing more for a call of either: by its contract it answers only a

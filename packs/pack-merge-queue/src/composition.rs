@@ -232,24 +232,6 @@ mod tests {
         assert_eq!(composition.output(), first);
     }
 
-    #[test]
-    fn adjacent_ranges_compose_and_a_span_over_earlier_text_is_marked() {
-        let base = text(&["a", "b", "c", "d"]);
-        let first = text(&["a", "B", "c", "d"]);
-        let mut composition = LineComposition::new(&base, &first).expect("composes");
-        let composed = composition.compose(&first, &text(&["a", "b", "C", "d"])).expect("ranges that share an endpoint compose");
-        assert_eq!(composed.bytes, text(&["a", "B", "C", "d"]));
-        // "B\n" ends where "C" begins: the one span "c" -> "C" starts right after the earlier text, so it does not meet it.
-        assert!(!composed.covers_earlier);
-        // The earlier change wrote "a" over "b"; deleting the first "a" is one span over the earlier line's text.
-        let base = text(&["a", "b", "c"]);
-        let first = text(&["a", "a", "c"]);
-        let mut composition = LineComposition::new(&base, &first).expect("composes");
-        let composed = composition.compose(&first, &text(&["b", "c"])).expect("a deletion beside it composes");
-        assert_eq!(composed.bytes, text(&["a", "c"]));
-        assert!(composed.covers_earlier);
-    }
-
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(128))]
 

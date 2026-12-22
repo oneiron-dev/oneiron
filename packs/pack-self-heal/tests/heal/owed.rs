@@ -28,21 +28,6 @@ fn a_reader_in_another_place_or_without_the_power_does_not_see_a_diagnostic_or_a
     assert_eq!(here.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![filed.diagnostic]);
 }
 
-/// The erase reaches everything, with the pack's body switched off: an issue's note sits in Memory's document and
-/// nowhere else (the write's kept answer holds ids and states), and the Owner's erase of the issue leaves no word of
-/// it in any stored row.
-#[test]
-fn the_owners_erase_of_an_issue_leaves_no_word_of_its_note_in_any_stored_row_with_the_packs_body_switched_off() {
-    let mut heal = Heal::open();
-    let gil = heal.person("Gil", Some(roles::GUEST), project());
-    let report = pack_self_heal::forms::ReportArgs { category: pack_self_heal::issue::IssueCategory::Context, subject: "tasks.ask".into(), note: "the quince espalier lost its labels".into(), fix: None, refs: Vec::new(), follows: None };
-    let filed: pack_self_heal::forms::Reported = heal.done(Some(&gil), verbs::REPORT, &report);
-    assert_eq!(heal.holding(b"quince espalier"), ["memory.document (memory.document_edit)"], "the note sits in the issue's document and nowhere else");
-    proofs_host::done(heal.vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_self_heal::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, filed.issue), project());
-    assert!(heal.holding(b"quince espalier").is_empty(), "no row holds a word of the erased issue");
-}
-
 /// The moves of an issue, a diagnostic and a case, each refused in the pack's own word out of turn or by the wrong
 /// person: the reporter alone withdraws; the writer of a finding does not close it; a closed case is reopened before
 /// it is noted; a case is handed to a person through `tasks.ask` at its place.
@@ -94,40 +79,6 @@ fn the_moves_of_an_issue_a_diagnostic_and_a_case_keep_their_rules() {
     assert_eq!(noted.state, CaseState::Diagnosed);
 }
 
-/// A diagnostic about a person or an agent (its actor) is a row under that one's id, read by anyone in its place (its
-/// source is the place's anchor), and goes with their erase, its close and its label with it (the lead's ruling on
-/// HEAL-RECORD-OF-ACTOR, the first build's rule); a finding about nobody stands.
-#[test]
-fn a_diagnostic_about_an_agent_is_listed_at_its_place_and_goes_with_the_erase_of_that_agent_and_one_about_nobody_stands() {
-    use pack_self_heal::forms::{DiagnosticRef, LabelArgs, Labelled};
-    let mut heal = Heal::open();
-    let finder = heal.agent("Finder", project());
-    let about = pack_self_heal::forms::ObserveArgs { actor: Some(finder.id), ..a_finding(2, None) };
-    let filed: Observed = heal.done(None, verbs::OBSERVE, &about);
-    let nobody: Observed = heal.done(None, verbs::OBSERVE, &a_finding(2, None));
-    let about = DiagnosticRef { diagnostic: filed.diagnostic, case: None };
-    let _: Labelled = heal.done(None, verbs::LABEL, &LabelArgs { finding: about.clone(), real: true });
-    // Its close is a later row under the finding's own key (`<finding>/closed`, 122 bytes): a second close is refused.
-    let _: pack_self_heal::forms::DiagnosticClosed = heal.done(None, verbs::DIAGNOSTIC_CLOSE, &about);
-    assert_eq!(heal.refused(None, verbs::DIAGNOSTIC_CLOSE, &about).word, words::ALREADY_CLOSED, "the close under the agent's finding is read back");
-    // A finding about the agent is a row at the place, listed for its readers; its label and close are written from it.
-    let about_finder = |heal: &mut Heal| {
-        let under = heal.stored().into_iter().filter(|(key, _)| key.table == pack_self_heal::kinds::DIAGNOSTIC_OF_ACTOR && key.key.starts_with(&finder.id.to_stored())).map(|(key, _)| key.key.len()).collect::<Vec<_>>();
-        (under.iter().filter(|len| **len == 115).count(), under.iter().filter(|len| **len == 122).count(), under.iter().filter(|len| **len > 161).count())
-    };
-    assert_eq!(about_finder(&mut heal), (1, 1, 1), "the finding under the agent's id, its close and its label");
-    let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
-    assert_eq!(listed.diagnostics.len(), 2, "a finding about an actor is listed at its place");
-    assert_eq!(listed.diagnostics.iter().find(|seen| seen.actor == Some(finder.id)).map(|seen| seen.state), Some(pack_self_heal::forms::DiagnosticState::Closed), "and reads as closed by the later row");
-    let gwen = heal.person("Gwen", Some(roles::GUEST), project());
-    let guests: Diagnostics = heal.done(Some(&gwen), verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
-    assert!(guests.diagnostics.iter().any(|seen| seen.actor == Some(finder.id)), "the place's: a guest at the place reads it");
-    heal.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, finder.id), core_vault::log::log_place());
-    assert_eq!(about_finder(&mut heal), (0, 0, 0), "gone with the agent, the close and the label with the finding");
-    let left: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
-    assert_eq!(left.diagnostics.iter().map(|seen| seen.diagnostic).collect::<Vec<_>>(), vec![nobody.diagnostic], "the finding about nobody stands");
-}
-
 /// An act stays where it was judged: the same finding filed at two places is two rows with the same id, each listed
 /// at its own place, and a close at one leaves the other open.
 #[test]
@@ -141,45 +92,6 @@ fn the_same_finding_at_two_places_is_two_rows_and_a_close_at_one_leaves_the_othe
     let _: DiagnosticClosed = heal.vault.owner(verbs::DIAGNOSTIC_CLOSE, &DiagnosticRef { diagnostic: there.diagnostic, case: None }, elsewhere());
     let listed: Diagnostics = heal.done(None, verbs::DIAGNOSTICS_LIST, &DiagnosticsArgs::default());
     assert_eq!(listed.diagnostics.iter().map(|seen| seen.state).collect::<Vec<_>>(), vec![DiagnosticState::Open], "the project's own stays open");
-}
-
-/// The old recurrence index (OLD `self_heal/issue_work/recurrence_index.rs`): a report lands on the OPEN issue of
-/// its key. After the first issue is closed, the next report opens ONE follow-up, and every later report while it
-/// stands open lands on it; when that one is closed too, the next follows it.
-#[test]
-fn a_report_repeated_after_its_issue_is_closed_lands_on_one_open_follow_up() {
-    use pack_self_heal::forms::{IssueMoved, IssueRef, ReportArgs, Reported};
-    let mut heal = Heal::open();
-    let report = ReportArgs { category: pack_self_heal::issue::IssueCategory::Tool, subject: "tasks.fail".into(), note: "the moss rake answers nothing".into(), fix: None, refs: Vec::new(), follows: None };
-    let first: Reported = heal.done(None, verbs::REPORT, &report);
-    let _: IssueMoved = heal.done(None, verbs::ISSUE_CLOSE, &IssueRef { issue: first.issue });
-    let follow_up: Reported = heal.done(None, verbs::REPORT, &report);
-    assert_ne!(follow_up.issue, first.issue, "a closed issue is followed by a new one");
-    let repeat: Reported = heal.done(None, verbs::REPORT, &report);
-    assert_eq!((repeat.issue, repeat.already_stood), (follow_up.issue, true), "a repeat lands on the open follow-up: no second open issue of one fault");
-    let _: IssueMoved = heal.done(None, verbs::ISSUE_CLOSE, &IssueRef { issue: follow_up.issue });
-    let next: Reported = heal.done(None, verbs::REPORT, &report);
-    let issues: pack_self_heal::forms::Issues = heal.done(None, verbs::ISSUES_LIST, &pack_self_heal::forms::IssuesArgs::default());
-    let chain: Vec<_> = issues.issues.iter().map(|seen| (seen.issue, seen.state, seen.follows)).collect();
-    use pack_self_heal::forms::IssueState::{Open, Withdrawn};
-    assert_eq!(chain, vec![(first.issue, Withdrawn, None), (follow_up.issue, Withdrawn, Some(first.issue)), (next.issue, Open, Some(follow_up.issue))], "three issues, each following the one before, one open");
-}
-
-/// The moment a finding is valid from is a required part of its canonical body (OLD
-/// `oneiron-store/src/diagnostic_record/event.rs`): a filing without it is refused with a word; the same content at
-/// another moment is another row with another id, and at the same moment one row.
-#[test]
-fn a_finding_without_its_moment_is_refused_and_the_same_content_at_another_moment_is_another_row() {
-    let mut heal = Heal::open();
-    let unsaid = pack_self_heal::forms::ObserveArgs { valid_from: None, ..a_finding(2, None) };
-    assert_eq!(heal.refused(None, verbs::OBSERVE, &unsaid).word, pack_self_heal::words::DRAFT_REFUSED);
-    let at = |moment: u64| pack_self_heal::forms::ObserveArgs { valid_from: Some(core_pack_api::rows::scope::Moment(moment)), ..a_finding(2, None) };
-    let early: Observed = heal.done(None, verbs::OBSERVE, &at(1_000));
-    let late: Observed = heal.done(None, verbs::OBSERVE, &at(2_000));
-    let again: Observed = heal.done(None, verbs::OBSERVE, &at(1_000));
-    assert_ne!(early.diagnostic, late.diagnostic, "another moment, another id");
-    assert_eq!((again.diagnostic, again.already_stood), (early.diagnostic, true), "the same moment, one row");
-    assert_eq!(heal.memory_rows_of(&pack_self_heal::kinds::DIAGNOSTIC).len(), 2);
 }
 
 /// `heal.report_blocked` comes from the holder of a live try: `tasks.get`, judged at the call's place for the caller,

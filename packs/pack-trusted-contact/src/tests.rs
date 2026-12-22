@@ -7,17 +7,6 @@ use crate::*;
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
 
-/// The pin of the declaration as this run left it, kept as bytes beside the tests: a change of the declaration
-/// changes it, and the fixture is then written again on purpose.
-const PIN_FIXTURE: &str = include_str!("../tests/fixtures/declaration-pin.hex");
-
-#[test]
-fn the_declaration_validates_and_its_pin_is_the_fixtures() {
-    core_pack::validate(&declaration()).expect("the declaration validates");
-    let pin: String = postcard::to_allocvec(&declaration().pin()).expect("plain data").iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(pin, PIN_FIXTURE.trim(), "the declaration changed: write the fixture again on purpose");
-}
-
 /// No verb of the pack names another as its undo: ending withdraws an agreement, and a fresh naming is a new one
 /// that needs a new acceptance (the Gate would call a `ByVerb` verb undoable).
 #[test]

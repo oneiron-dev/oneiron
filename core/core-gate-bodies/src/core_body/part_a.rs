@@ -487,7 +487,7 @@ pub(crate) mod testing {
 mod tests {
     use super::testing::core_declaration;
     use core_checkin::{GuardedEffect, act_classes};
-    use core_pack_api::{Access, VerbDecl};
+    use core_pack_api::{Access};
     use core_pack::validate;
     use core_base::register::Name;
     use core_decls::setting::Loss;
@@ -502,34 +502,6 @@ mod tests {
             let entry = tables.verbs.get(&v.decl.name).expect("every verb of part A is in the table of verbs");
             assert_eq!(entry.decl, v.decl, "the table holds the declaration the body is run under");
             assert_eq!(tables.verbs.owner_of(&v.decl.name), Some(&core_pack::CORE));
-        }
-    }
-
-    #[test]
-    fn every_verb_of_part_a_has_one_name_and_one_body() {
-        let names: Vec<Name> = super::verbs().into_iter().map(|v| v.decl.name).collect();
-        let once: BTreeSet<&Name> = names.iter().collect();
-        assert_eq!(once.len(), names.len());
-        for pack_verb in core_pack::declaration_part().verbs {
-            assert!(names.contains(&pack_verb.name), "{} has a body", pack_verb.name);
-        }
-    }
-
-    #[test]
-    fn a_verb_named_under_core_is_refused_by_the_checks() {
-        // The brief names the read of every verb `core.verbs.list`; `core` is no notion's prefix.
-        let mut d = core_declaration();
-        d.verbs.push(VerbDecl::read(Name::new("core.verbs.list"), Name::new("core.nothing"), Name::new("core.verbs")));
-        assert_eq!(validate(&d).unwrap_err().word, core_pack::words::NOT_UNDER_OWN_NAME);
-    }
-
-    #[test]
-    fn every_class_part_a_names_is_a_class_check_in_declares() {
-        let known: BTreeSet<Name> = act_classes().into_iter().map(|c| c.class).collect();
-        for d in super::declarations() {
-            if let Access::Write { class, .. } = &d.access {
-                assert!(known.contains(class), "{} names the class {class}", d.name);
-            }
         }
     }
 

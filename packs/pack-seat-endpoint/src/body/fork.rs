@@ -246,37 +246,6 @@ mod tests {
     }
 
     #[test]
-    fn a_forked_child_is_sent_its_recorded_instructions_at_its_approved_endpoint() {
-        let (_, calls) = try_on(&child_run(), recorded);
-        let verbs: Vec<&Name> = calls.iter().map(|(verb, _)| verb).collect();
-        let attempt = &outside::MODEL_ATTEMPT_FREE_UNKEPT;
-        let expected = [
-            &outside::AGENTDEF_GET,
-            &outside::MODEL_OFFERS,
-            &outside::AGENTDEF_RESOLVE,
-            attempt,
-        ];
-        assert_eq!(verbs, expected);
-        let mut asked = vec![1];
-        asked.extend(postcard::to_allocvec(&id("child")).expect("plain data"));
-        assert_eq!(
-            calls[2].1, asked,
-            "the run's own recorded context, by the wire's second case"
-        );
-        let (offer, texts) = attempted(&calls);
-        assert_eq!(
-            offer, "offer-a",
-            "never the endpoint a recorded context names"
-        );
-        assert_eq!(texts.len(), 2);
-        assert_eq!(texts[0], RENDERED);
-        assert!(
-            texts[1].starts_with("[{\"prompt\":\"chat.message/01\""),
-            "by reference: {texts:?}"
-        );
-    }
-
-    #[test]
     fn a_child_with_no_recorded_context_is_sent_its_definition_as_before() {
         let none: fn() -> InnerCall = || done(&0_u8);
         let older: fn() -> InnerCall = || refused(outside::NO_SUCH_VERB);

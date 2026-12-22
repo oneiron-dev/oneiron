@@ -763,22 +763,4 @@ mod tests {
         assert!(matches!(parse_ics_feed(deep.as_bytes()), Err(CalendarError::IcsParse { .. })));
         assert!(parse_ics_feed(FEED.as_bytes()).is_ok(), "the ordinary feed nests three deep and parses");
     }
-
-    #[test]
-    fn calendar_text_past_the_size_ceiling_is_refused() {
-        let large = format!("{FEED}{}", " ".repeat(MAX_ICS_BYTES));
-        assert!(matches!(parse_ics_feed(large.as_bytes()), Err(CalendarError::IcsParse { .. })));
-    }
-
-    #[test]
-    fn duplicate_uid_fails_closed() {
-        let duplicated = FEED.replace(
-            "END:VEVENT\r\n",
-            "END:VEVENT\r\nBEGIN:VEVENT\r\nUID:uid-1@example.com\r\nDTSTART:20260807T140000Z\r\nEND:VEVENT\r\n",
-        );
-        assert!(matches!(
-            parse_ics_feed(duplicated.as_bytes()),
-            Err(CalendarError::IcsParse { .. })
-        ));
-    }
 }

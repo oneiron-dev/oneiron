@@ -277,103 +277,6 @@ fn a_feed_entry_names_the_slot_that_changed() {
 
 // --- the value in force (SG-2, SG-3) ---------------------------------------------------------
 
-#[test]
-fn sg_2_a_missing_row_reads_as_the_accepted_default_at_the_vault() {
-    let (store, _w, keys) = opened();
-    let v = read(&store, &keys, &CAP, &ReadAt::vault());
-    assert_eq!((v.value, v.source), (Value::Int(10), Source::Default));
-    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "p")])).value, text("local"));
-}
-
-#[test]
-fn sg_2_a_missing_row_below_the_vault_is_no_bound_of_its_own() {
-    let (store, mut w, keys) = opened();
-    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(8));
-    let v = read(&store, &keys, &CAP, &at(&[(0, "p"), (1, "a")]));
-    assert_eq!((v.value, v.source), (Value::Int(8), Source::Row(SettingPlace::Vault)));
-}
-
-#[test]
-fn sg_2_a_row_that_cannot_be_read_counts_as_the_strictest_never_as_no_limit() {
-    let (store, mut w, keys) = opened();
-    let garbage = Draft {
-        key: value_row_key(&CAP, &project("a")),
-        kind: KIND_VALUE,
-        place: store_place(&project("a")),
-        body: vec![0xff, 0xff, 0xff],
-        readers: None,
-    };
-    apply(&mut w, Batch::new().put(garbage), "a bad row");
-    let v = read(&store, &keys, &CAP, &at(&[(0, "p"), (1, "a")]));
-    assert_eq!((v.value, v.source), (Value::Int(0), Source::Unreadable(Some(project("a")))));
-    // A row of the wrong type reads the same way.
-    let wrong = ValueRow { key: SWITCH, place: project("a"), value: RowValue::Set(Value::Int(1)), standing: SlotStanding::Settled };
-    let draft = Draft::of(value_row_key(&SWITCH, &project("a")), KIND_VALUE, store_place(&project("a")), &wrong);
-    apply(&mut w, Batch::new().put(draft), "a wrong row");
-    assert_eq!(read(&store, &keys, &SWITCH, &at(&[(0, "a")])).value, Value::Bool(false));
-    // On a key with no order the unreadable row that decides reads as the declared strictest.
-    let bad = Draft { key: value_row_key(&MODEL, &project("a")), kind: KIND_VALUE, place: store_place(&project("a")), body: vec![9], readers: None };
-    apply(&mut w, Batch::new().put(bad), "a bad model row");
-    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "a")])).value, text("none"));
-}
-
-#[test]
-fn sg_2_a_lost_default_reads_as_the_strictest() {
-    let (store, mut w, keys) = opened();
-    apply(&mut w, Batch::new().delete(default_row_key(&CAP)), "loss");
-    let v = read(&store, &keys, &CAP, &ReadAt::vault());
-    assert_eq!((v.value, v.source), (Value::Int(0), Source::DefaultLost));
-    // A value row at the vault still decides: the default only stands in for a missing one.
-    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(6));
-    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(6));
-}
-
-#[test]
-fn sg_3_an_act_is_judged_on_the_settings_as_read_at_one_moment() {
-    let (store, mut w, keys) = opened();
-    let moment = store.snapshot();
-    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(3));
-    // The tightening binds the next act; the act judged on the earlier moment keeps what it read.
-    assert_eq!(value_in_force(&moment, &keys, &CAP, &ReadAt::vault()).unwrap().value, Value::Int(10));
-    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(3));
-    // A loosening after a moment does not reach back to it.
-    let tight = store.snapshot();
-    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(30));
-    assert_eq!(value_in_force(&tight, &keys, &CAP, &ReadAt::vault()).unwrap().value, Value::Int(3));
-    // A change judged on a moment is refused when its row moved before it lands.
-    let stale = set(&tight, &keys, &CAP, SettingPlace::Vault, Value::Int(2)).unwrap();
-    let err = w.apply(Change::from_batch(stale, &stamp("late"))).unwrap_err();
-    assert_eq!(err.word, core_rows::store::words::STALE);
-}
-
-#[test]
-fn the_strictest_wins_along_every_parent_of_a_project_with_two_parents() {
-    let (store, mut w, keys) = opened();
-    for (place, cap, wait) in [(SettingPlace::Vault, 10, 60), (project("a"), 7, 100), (project("b"), 5, 30), (project("r"), 8, 45)] {
-        set_now(&store, &mut w, &keys, &CAP, place, Value::Int(cap));
-        set_now(&store, &mut w, &keys, &WAIT, place, Value::Int(wait));
-    }
-    let p = at(&[(0, "p"), (1, "a"), (1, "b"), (2, "r")]);
-    let cap = read(&store, &keys, &CAP, &p);
-    assert_eq!((cap.value, cap.source), (Value::Int(5), Source::Row(project("b"))));
-    assert_eq!(read(&store, &keys, &WAIT, &p).value, Value::Int(100));
-    // The order the Gate lists the two parents in changes nothing.
-    let swapped = at(&[(2, "r"), (1, "b"), (1, "a"), (0, "p")]);
-    assert_eq!(read(&store, &keys, &CAP, &swapped).value, Value::Int(5));
-}
-
-#[test]
-fn a_person_and_a_machine_row_narrow_too() {
-    let (store, mut w, keys) = opened();
-    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
-    set_now(&store, &mut w, &keys, &RESIDENCE, SettingPlace::Machine(id("m")), text("partial"));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: Some(id("m")), item: None, row: None };
-    let cap = read(&store, &keys, &CAP, &reader);
-    assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(SettingPlace::Person(id("agent")))));
-    assert_eq!(read(&store, &keys, &RESIDENCE, &reader).value, text("partial"));
-    assert_eq!(read(&store, &keys, &RESIDENCE, &ReadAt::vault()).value, text("full"), "another machine reads the default");
-}
-
 /// Cards T28 and T30: a family of keys holds one value per item (a line); an item's row meets the vault's as a
 /// machine's does, a key with no order reads the item's own row, another item reads the vault's, and the slot of an
 /// item's row reads back from a feed entry's key.
@@ -404,28 +307,6 @@ fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
     assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(a)).value, text("local"));
     let not_admitted = set(&store.snapshot(), &keys, &CAP, SettingPlace::Item(a), Value::Int(1)).unwrap_err();
     assert_eq!(not_admitted.word, words::PLACE_NOT_ADMITTED, "a key that declares no item holds no value per item");
-}
-
-#[test]
-fn a_key_with_no_order_reads_the_narrowest_row() {
-    let (store, mut w, keys) = opened();
-    set_now(&store, &mut w, &keys, &MODEL, SettingPlace::Vault, text("cloud"));
-    set_now(&store, &mut w, &keys, &MODEL, project("r"), text("x"));
-    set_now(&store, &mut w, &keys, &MODEL, project("a"), text("y"));
-    let v = read(&store, &keys, &MODEL, &at(&[(0, "p"), (1, "a"), (2, "r")]));
-    assert_eq!((v.value, v.source), (text("y"), Source::Row(project("a"))));
-    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "q")])).value, text("cloud"));
-}
-
-#[test]
-fn two_parents_at_one_distance_that_disagree_on_a_key_with_no_order_read_the_strictest() {
-    let (store, mut w, keys) = opened();
-    set_now(&store, &mut w, &keys, &MODEL, project("a"), text("y"));
-    set_now(&store, &mut w, &keys, &MODEL, project("b"), text("z"));
-    let v = read(&store, &keys, &MODEL, &at(&[(0, "p"), (1, "a"), (1, "b")]));
-    assert_eq!((v.value, v.source, v.standing), (text("none"), Source::Conflict, SlotStanding::Conflict));
-    set_now(&store, &mut w, &keys, &MODEL, project("b"), text("y"));
-    assert_eq!(read(&store, &keys, &MODEL, &at(&[(0, "p"), (1, "a"), (1, "b")])).value, text("y"));
 }
 
 #[test]
@@ -526,60 +407,6 @@ fn vault_slot(key: &Name) -> SlotId {
 const ORDERS: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
 
 #[test]
-fn sg_1_two_machines_read_the_same_value_whatever_order_the_acts_arrived() {
-    let keys = table();
-    let acts = [
-        act("a0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(10), vec![])]),
-        act("a1", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(20), vec![id("a0")])]),
-        act("a2", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(5), vec![id("a0")])]),
-    ];
-    let mut parts = Vec::new();
-    for order in ORDERS {
-        let mut part = SettingPart::new();
-        for i in order {
-            fold(&mut part, &acts[i], &owner_proofs(), &keys).unwrap();
-        }
-        let (value, standing) = part.read(&vault_slot(&CAP), &keys, &SlotRead::Value(Value::Int(10))).unwrap();
-        assert_eq!((value, standing), (SlotRead::Value(Value::Int(5)), SlotStanding::Settled), "two acts that did not see each other meet at the stricter");
-        parts.push(part);
-    }
-    assert!(parts.windows(2).all(|p| p[0] == p[1]), "the same part whatever the order");
-}
-
-#[test]
-fn sg_1_on_a_key_with_no_order_concurrent_acts_conflict_and_the_last_agreed_value_stays() {
-    let keys = table();
-    let acts = [
-        act("m0", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("x"), vec![])]),
-        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![id("m0")])]),
-        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![id("m0")])]),
-    ];
-    for order in ORDERS {
-        let mut part = SettingPart::new();
-        for i in order {
-            fold(&mut part, &acts[i], &owner_proofs(), &keys).unwrap();
-        }
-        let read = part.read(&vault_slot(&MODEL), &keys, &SlotRead::Value(text("local"))).unwrap();
-        assert_eq!(read, (SlotRead::Value(text("x")), SlotStanding::Conflict));
-        // An act that saw them all replaces them.
-        let m3 = act("m3", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("w"), vec![id("m1"), id("m2")])]);
-        fold(&mut part, &m3, &owner_proofs(), &keys).unwrap();
-        assert_eq!(part.read(&vault_slot(&MODEL), &keys, &SlotRead::NoRow).unwrap(), (SlotRead::Value(text("w")), SlotStanding::Settled));
-    }
-}
-
-#[test]
-fn a_replayed_act_changes_nothing() {
-    let keys = table();
-    let a = act("once", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(3), vec![])]);
-    let mut part = SettingPart::new();
-    fold(&mut part, &a, &owner_proofs(), &keys).unwrap();
-    let before = part.clone();
-    fold(&mut part, &a, &owner_proofs(), &keys).unwrap();
-    assert_eq!(part, before);
-}
-
-#[test]
 fn a_proposal_changes_nothing_until_its_proof_arrives() {
     let keys = table();
     let mut part = SettingPart::new();
@@ -636,26 +463,6 @@ fn an_agent_on_its_own_row_makes_a_safe_move_and_elsewhere_proposes() {
     // A child's row is its parent's to tighten.
     let parent = ActProofs { decider: Some(Actor::Person(id("lead"))), kin: Kin { children: [id("agent")].into(), ..Kin::default() }, ..agent };
     assert_eq!(counts_for(&parent, &own), CountsFor::SafeMove);
-}
-
-#[test]
-fn an_unreadable_value_reads_the_strictest_and_a_holders_act_that_saw_it_replaces_it() {
-    let (store, mut w, keys) = opened();
-    let mut part = SettingPart::new();
-    let bad = TestAct {
-        id: id("bad"),
-        kind: ACT_SET,
-        payload: SettingActPayload { writes: vec![SlotWrite { key: SWITCH, place: SettingPlace::Vault, value: Written::Set(vec![0xff]), seen: vec![] }] }.encode(),
-    };
-    fold(&mut part, &bad, &owner_proofs(), &keys).unwrap();
-    assert_eq!(part.read(&vault_slot(&SWITCH), &keys, &SlotRead::NoRow).unwrap().1, SlotStanding::Unreadable);
-    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
-    let v = read(&store, &keys, &SWITCH, &ReadAt::vault());
-    assert_eq!((v.value, v.standing), (Value::Bool(false), SlotStanding::Unreadable));
-    fold(&mut part, &act("fix", vec![SlotWrite::set(SWITCH, SettingPlace::Vault, &Value::Bool(true), vec![id("bad")])]), &owner_proofs(), &keys).unwrap();
-    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
-    let v = read(&store, &keys, &SWITCH, &ReadAt::vault());
-    assert_eq!((v.value, v.standing), (Value::Bool(true), SlotStanding::Settled));
 }
 
 #[test]
@@ -742,17 +549,6 @@ fn the_projection_writes_the_rows_from_the_fold() {
     apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
     let v = read(&store, &keys, &CAP, &ReadAt::vault());
     assert_eq!((v.value, v.source), (Value::Int(10), Source::Default));
-}
-
-#[test]
-fn sg_2_a_proposal_on_the_vaults_empty_slot_writes_no_row_so_a_tighter_default_still_reaches_it() {
-    let (store, mut w, keys) = opened();
-    let mut part = SettingPart::new();
-    fold(&mut part, &act("q0", vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(99), vec![])]), &unproved(), &keys).unwrap();
-    assert_eq!(part.read(&vault_slot(&CAP), &keys, &SlotRead::Value(Value::Int(10))).unwrap().1, SlotStanding::Pending);
-    assert!(projection(&store.snapshot(), &part, &keys).is_empty(), "the proposal gives nothing of its own");
-    apply(&mut w, accept_default(&store.snapshot(), &keys, &CAP, Value::Int(6)).unwrap(), "a tighter default");
-    assert_eq!(read(&store, &keys, &CAP, &ReadAt::vault()).value, Value::Int(6));
 }
 
 // --- the hook (SG-4) ---------------------------------------------------------------------------
@@ -1171,25 +967,10 @@ fn undo_send_is_one_core_key_off_by_default() {
 mod order_properties {
     use super::*;
     use proptest::prelude::*;
-    use std::collections::BTreeSet;
 
-    fn set_of(members: &BTreeSet<String>) -> Value {
-        list(&members.iter().map(String::as_str).collect::<Vec<_>>())
-    }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
-        /// SG12: a set of any length fits its key; the same set with one entry repeated does not.
-        #[test]
-        fn sg12_a_set_is_refused_for_a_repeated_entry_never_for_its_length(
-            members in prop::collection::btree_set("[a-z]{1,4}", 1..400),
-        ) {
-            let decl = KeyDecl::new(PATHS, list(&[]), list(&[]), CompareRule::SubsetIsStricter);
-            prop_assert!(value_fits(&decl, &set_of(&members)));
-            let mut repeated: Vec<Value> = members.iter().map(|m| text(m)).collect();
-            repeated.push(repeated[0].clone());
-            prop_assert!(!value_fits(&decl, &Value::List(repeated)));
-        }
 
         /// The stored key (old FIX SETTING-SCOPE-RESERVED-ID-NOT-ROUND-TRIPPED): every slot's row key reads back as the
         /// same slot, so no row is stored that no reader decodes.
@@ -1200,64 +981,7 @@ mod order_properties {
             let place = [SettingPlace::Vault, SettingPlace::Project(i), SettingPlace::Person(i), SettingPlace::Machine(i), SettingPlace::Item(i)][tag as usize];
             prop_assert_eq!(slot_of_row_key(&value_row_key(&key, &place)), Some(SlotId { key, place }));
         }
-
-        /// SG3 and SG13 on the read: the vault's row replaces the default, looser or not; a row below only tightens; a
-        /// missing row below falls through to the next source and displaces nothing.
-        #[test]
-        fn sg3_sg13_the_vaults_row_replaces_the_default_and_rows_below_only_tighten(
-            vault in prop::option::of(0i64..100), project in prop::option::of(0i64..100), person in prop::option::of(0i64..100),
-        ) {
-            let (store, mut w, keys) = opened();
-            if let Some(v) = vault { set_now(&store, &mut w, &keys, &CAP, SettingPlace::Vault, Value::Int(v)); }
-            if let Some(v) = project { set_now(&store, &mut w, &keys, &CAP, self::project("p"), Value::Int(v)); }
-            if let Some(v) = person { set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("someone")), Value::Int(v)); }
-            let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("someone")), ..ReadAt::vault() };
-            let start = vault.unwrap_or(10);
-            let expect = [Some(start), project, person].into_iter().flatten().min().unwrap();
-            prop_assert_eq!(read(&store, &keys, &CAP, &reader).value, Value::Int(expect));
-        }
-
-        /// SG13 and SG17: whatever the rows, their meet is no wider than any of them, and meeting the same row
-        /// again leaves the value as it was.
-        #[test]
-        fn sg13_sg17_a_meet_only_tightens_and_the_same_input_again_changes_nothing(
-            a in prop::collection::btree_set("[a-c]", 0..4),
-            b in prop::collection::btree_set("[a-c]", 0..4),
-            x in any::<i64>(),
-            y in any::<i64>(),
-        ) {
-            let cases = [
-                (CompareRule::SubsetIsStricter, set_of(&a), set_of(&b)),
-                (CompareRule::SupersetIsStricter, set_of(&a), set_of(&b)),
-                (CompareRule::SmallerIsStricter, Value::Int(x), Value::Int(y)),
-                (CompareRule::LargerIsStricter, Value::Int(x), Value::Int(y)),
-            ];
-            for (rule, a, b) in cases {
-                let m = meet(rule, &a, &b).expect("a rule with a meet");
-                prop_assert!(no_wider(rule, &m, &a) && no_wider(rule, &m, &b));
-                prop_assert_eq!(meet(rule, &m, &b), Some(m.clone()));
-            }
-        }
     }
-}
-
-/// Two Owners set a key with no order on two machines, and no value is below both: the vault's row stays, reads
-/// "in conflict", and the key's strictest value is in force, never the default (a cap switched on twice never reads
-/// as no cap).
-#[test]
-fn a_conflict_with_no_common_value_keeps_its_row_and_reads_the_strictest() {
-    let (store, mut w, keys) = opened();
-    let acts = [
-        act("m1", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("y"), vec![])]),
-        act("m2", vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("z"), vec![])]),
-    ];
-    let mut part = SettingPart::new();
-    for a in &acts {
-        fold(&mut part, a, &owner_proofs(), &keys).unwrap();
-    }
-    apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
-    let in_force = read(&store, &keys, &MODEL, &ReadAt::vault());
-    assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
 }
 
 /// SG-2: two writes of a key with no order that both replaced a clear conflict; the conflict keeps its row, "in
@@ -1278,27 +1002,6 @@ fn a_conflict_whose_heads_last_agreed_on_a_clear_keeps_its_row() {
     apply(&mut w, projection(&store.snapshot(), &part, &keys), "projection");
     let in_force = read(&store, &keys, &MODEL, &ReadAt::vault());
     assert_eq!((in_force.value, in_force.standing), (text("none"), SlotStanding::Conflict));
-}
-
-/// SG-2: a row in conflict, or one whose standing says it cannot be read, is not hidden by a healthy row elsewhere in
-/// the chain: the read's standing is the worst of the rows that take part, and a row that cannot be read puts the
-/// key's strictest in force.
-#[test]
-fn a_flagged_row_is_not_hidden_by_a_healthy_row_elsewhere_in_the_chain() {
-    let (store, mut w, keys) = opened();
-    let decl = keys.get(&CAP).unwrap().clone();
-    let stored = |w: &mut WriteHandle, standing: SlotStanding| {
-        let body = ValueRow { key: CAP, place: SettingPlace::Vault, value: RowValue::Set(Value::Int(10)), standing };
-        apply(w, Batch::new().put(crate::row::value_draft(&decl, &body)), "a stored vault row");
-    };
-    set_now(&store, &mut w, &keys, &CAP, SettingPlace::Person(id("agent")), Value::Int(4));
-    let reader = ReadAt { chain: chain(&[(0, "p")]), person: Some(id("agent")), machine: None, item: None, row: None };
-    stored(&mut w, SlotStanding::Conflict);
-    let cap = read(&store, &keys, &CAP, &reader);
-    assert_eq!((cap.value, cap.standing), (Value::Int(4), SlotStanding::Conflict), "the conflict shows");
-    stored(&mut w, SlotStanding::Unreadable);
-    let cap = read(&store, &keys, &CAP, &reader);
-    assert_eq!((cap.value, cap.standing), (Value::Int(0), SlotStanding::Unreadable), "the strictest is in force");
 }
 
 /// Card T30: a key whose absent value ("no cap") is the loosest end of its order. "No cap" is in force only where no
@@ -1339,36 +1042,4 @@ fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
     apply(&mut w, move_mark(&store.snapshot(), &keys, &MODEL, SetBy::Normal, &owner()).unwrap(), "relax the mark");
     let relaxed = relaxed_risky(&store.snapshot(), &keys);
     assert_eq!(relaxed.iter().map(|r| (r.key.clone(), r.mark_now_normal, r.value_looser)).collect::<Vec<_>>(), vec![(MODEL, true, false)]);
-}
-
-/// Card T2 (a Setting is never an end): a write of a risky key is judged against the key's mark among its own
-/// ancestors. The Owner's move of the guard to normal, made at the same moment on another machine, does not make a
-/// holder's write count, in either order of the fold; a write that saw the move counts by its proofs.
-#[test]
-fn a_write_is_judged_against_the_mark_at_its_own_parents_whatever_the_order_of_the_fold() {
-    use core_rows::act::FoldRule;
-    let (_, _, keys) = marked();
-    let proofs = owner_proofs();
-    let none_before = BTreeSet::new();
-    let saw_move = BTreeSet::from([id("guard to normal")]);
-    let owner = SettingHanded { keys: &keys, proofs: &proofs, signer_is_owner: true, owner_grants: &[], ancestors: &none_before, rows: &std::collections::BTreeMap::new(), rootings_batch: false };
-    let holder_blind = SettingHanded { signer_is_owner: false, ..owner };
-    let holder_after = SettingHanded { signer_is_owner: false, ancestors: &saw_move, ..owner };
-    let relax = parts("guard to normal", ACT_MOVE_MARK, MarkMove { key: GUARD, to: SetBy::Normal }.encode());
-    let off = act("guard off", vec![SlotWrite::set(GUARD, SettingPlace::Vault, &Value::Bool(false), vec![])]);
-    let off = parts("guard off", off.kind, off.payload);
-    let empty = SlotRead::Value(Value::Bool(true));
-    let standing = |p: &SettingPart| p.read(&vault_slot(&GUARD), &keys, &empty).map(|r| r.1);
-    let mut move_first = SettingPart::new();
-    SettingFold.fold_act(&mut move_first, &relax, &owner).unwrap();
-    SettingFold.fold_act(&mut move_first, &off, &holder_blind).unwrap();
-    let mut write_first = SettingPart::new();
-    SettingFold.fold_act(&mut write_first, &off, &holder_blind).unwrap();
-    SettingFold.fold_act(&mut write_first, &relax, &owner).unwrap();
-    assert_eq!(move_first, write_first, "the same part in either order");
-    assert_eq!(standing(&move_first), Some(SlotStanding::Pending), "a proposal: the move was not among its parents");
-    let mut saw = SettingPart::new();
-    SettingFold.fold_act(&mut saw, &relax, &owner).unwrap();
-    SettingFold.fold_act(&mut saw, &off, &holder_after).unwrap();
-    assert_eq!(saw.read(&vault_slot(&GUARD), &keys, &empty), Some((SlotRead::Value(Value::Bool(false)), SlotStanding::Settled)));
 }

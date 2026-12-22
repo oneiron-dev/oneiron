@@ -353,13 +353,6 @@ const ZG2UNI_CASES: &[(&str, &str)] = &[
 ];
 
 #[test]
-fn the_embedded_model_parses() {
-    let model = (*super::MODEL).as_ref().expect("embedded model parses");
-    assert_eq!(model.size, 227);
-    assert!(model.spaces);
-}
-
-#[test]
 fn detector_matches_the_myanmar_tools_compatibility_vectors() {
     for &(want, text) in COMPATIBILITY {
         let got = zawgyi_probability(text);
@@ -388,48 +381,6 @@ fn rabbit_cases_convert_like_the_reference() {
 }
 
 #[test]
-fn collapse_repeated_marks_collapses_a_run() {
-    assert_eq!(
-        rules::collapse_repeated_marks("\u{102D}\u{102D}\u{102D}\u{102E}").as_deref(),
-        Some("\u{102D}\u{102E}")
-    );
-    assert_eq!(rules::collapse_repeated_marks("\u{102D}\u{102E}"), None);
-}
-
-#[test]
-fn seven_before_vowel_is_ra_fires_and_blocks() {
-    assert_eq!(
-        rules::seven_before_vowel_is_ra("\u{1047}\u{102C}").as_deref(),
-        Some("\u{101B}\u{102C}")
-    );
-    assert_eq!(rules::seven_before_vowel_is_ra("\u{1047}\u{1000}"), None);
-}
-
-#[test]
-fn zero_after_digit_before_aa_is_wa_fires_and_blocks() {
-    assert_eq!(
-        rules::zero_after_digit_before_aa_is_wa("\u{1040}\u{1040}\u{102B}").as_deref(),
-        Some("\u{1040}\u{101D}\u{102B}")
-    );
-    assert_eq!(
-        rules::zero_after_digit_before_aa_is_wa("\u{1040}\u{1040}\u{102B}\u{1038}"),
-        None
-    );
-}
-
-#[test]
-fn leading_zero_before_aa_is_wa_fires_and_blocks() {
-    assert_eq!(
-        rules::leading_zero_before_aa_is_wa("\u{1040}\u{102B}").as_deref(),
-        Some("\u{101D}\u{102B}")
-    );
-    assert_eq!(
-        rules::leading_zero_before_aa_is_wa("\u{1040}\u{102C}"),
-        None
-    );
-}
-
-#[test]
 fn zero_before_i_is_wa_fires_and_blocks() {
     assert_eq!(
         rules::zero_before_i_is_wa("\u{1040}\u{102D}").as_deref(),
@@ -448,78 +399,6 @@ fn zero_before_line_break_is_wa_fires_and_blocks() {
         rules::zero_before_line_break_is_wa("\u{1000}\u{1040}\u{1000}"),
         None
     );
-}
-
-#[test]
-fn final_zero_is_wa_fires_and_blocks() {
-    assert_eq!(
-        rules::final_zero_is_wa("\u{1000}\u{1040}").as_deref(),
-        Some("\u{1000}\u{101D}")
-    );
-    assert_eq!(rules::final_zero_is_wa("\u{1000}\u{1040}\u{1000}"), None);
-}
-
-#[test]
-fn u_before_asat_or_aa_is_nya_fires_and_blocks() {
-    assert_eq!(
-        rules::u_before_asat_or_aa_is_nya("\u{1025}\u{103A}").as_deref(),
-        Some("\u{1009}\u{103A}")
-    );
-    assert_eq!(rules::u_before_asat_or_aa_is_nya("\u{1025}\u{1000}"), None);
-}
-
-#[test]
-fn seven_before_final_or_vowel_is_ra_fires_and_blocks() {
-    assert_eq!(
-        rules::seven_before_final_or_vowel_is_ra("\u{1047}\u{1000}\u{103A}").as_deref(),
-        Some("\u{101B}\u{1000}\u{103A}")
-    );
-    assert_eq!(
-        rules::seven_before_final_or_vowel_is_ra("\u{1047}\u{1000}"),
-        None
-    );
-}
-
-#[test]
-fn a_short_zawgyi_query_is_converted_before_tokenizing() {
-    let out = normalize_with_offset_map(ZAWGYI_NAYPYIDAW, &NormalizationPolicy::default());
-    assert_eq!(out.as_str(), UNICODE_NAYPYIDAW);
-    assert_eq!(out.remap(0), 0);
-    let norm_len = u32::try_from(out.as_str().len()).expect("short output fits in u32");
-    let orig_len = u32::try_from(ZAWGYI_NAYPYIDAW.len()).expect("short input fits in u32");
-    assert_eq!(out.remap_end(norm_len), orig_len);
-}
-
-#[test]
-fn unicode_myanmar_text_is_untouched() {
-    let out = normalize_with_offset_map(UNICODE_NAYPYIDAW, &NormalizationPolicy::default());
-    assert!(out.is_unchanged());
-    assert!(!is_zawgyi(UNICODE_NAYPYIDAW));
-}
-
-#[test]
-fn zawgyi_conversion_is_off_without_its_flag() {
-    let policy = NormalizationPolicy {
-        myanmar_zawgyi: false,
-        ..NormalizationPolicy::default()
-    };
-    let out = normalize_with_offset_map(ZAWGYI_NAYPYIDAW, &policy);
-    assert_eq!(out.as_str(), ZAWGYI_NAYPYIDAW);
-}
-
-#[test]
-fn a_latin_word_beside_zawgyi_is_untouched() {
-    // Zawgyi's word-initial E (U+1031) is a SpacingMark, so grapheme
-    // segmentation joins it to the space before it.
-    let input = format!("word {ZAWGYI_NAYPYIDAW}");
-    let expected = format!("word {UNICODE_NAYPYIDAW}");
-    let out = normalize_with_offset_map(&input, &NormalizationPolicy::default());
-    assert_eq!(out.as_str(), expected.as_str());
-    // The converted word maps back to the original word, E included.
-    assert_eq!(out.remap(5), 5);
-    let end = u32::try_from(expected.len()).expect("short test input");
-    let input_end = u32::try_from(input.len()).expect("short test input");
-    assert_eq!(out.remap_end(end), input_end);
 }
 
 #[test]

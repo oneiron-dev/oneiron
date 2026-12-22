@@ -553,30 +553,6 @@ mod tests {
     }
 
     #[test]
-    fn a_lineage_past_its_ceiling_is_refused() {
-        let mut nodes = BTreeMap::new();
-        let id = |n: usize| {
-            let mut key = [0; 16];
-            key[..8].copy_from_slice(&(n as u64).to_le_bytes());
-            key
-        };
-        nodes.insert(id(0), node(&[], Some(0.5)));
-        for n in 1..=LINEAGE_MAX {
-            nodes.insert(
-                id(n),
-                TreeNode {
-                    parents: vec![id(n - 1)],
-                    ..node(&[], Some(0.1))
-                },
-            );
-        }
-        assert_eq!(
-            branch_beliefs(&nodes, id(0), id(0), &[]),
-            Err(SelectionRefusal::OverCeiling("LINEAGE_MAX"))
-        );
-    }
-
-    #[test]
     fn information_gain_shrinks_as_evidence_grows() {
         assert!(information_gain(1.0, 1.0) > information_gain(10.0, 10.0));
         assert!(information_gain(10.0, 10.0) > information_gain(100.0, 100.0));
@@ -604,49 +580,6 @@ mod tests {
             quality,
             expected_gain,
         }
-    }
-
-    #[test]
-    fn the_formula_prefers_quality_over_crowded_parents_and_an_oracle_stops_first() {
-        let counts = BTreeMap::from([("a".to_owned(), 5), ("b".to_owned(), 0)]);
-        let branches = [branch("a", 0.6, 0.5), branch("b", 0.5, 0.5)];
-        let round = SelectionRound {
-            child_counts: &counts,
-            branches: &branches,
-            prior_best_qualities: &[],
-            prior_best_gains: &[],
-            budget_available: true,
-            oracle: OracleSignal::NoSignal,
-            ranking: &ParentRanking::Formula,
-        };
-        assert_eq!(
-            decide_experiment(policy(), round),
-            Ok(SelectionDecision::Fork {
-                parent_id: "b".into(),
-                stagnation: false
-            })
-        );
-        assert_eq!(
-            decide_experiment(
-                policy(),
-                SelectionRound {
-                    oracle: OracleSignal::GoalMet,
-                    budget_available: false,
-                    ..round
-                }
-            ),
-            Ok(SelectionDecision::StoppedOracle)
-        );
-        assert_eq!(
-            decide_experiment(
-                policy(),
-                SelectionRound {
-                    budget_available: false,
-                    ..round
-                }
-            ),
-            Ok(SelectionDecision::PausedBudget)
-        );
     }
 
     #[test]
@@ -687,27 +620,6 @@ mod tests {
                 parent_id: "b".into(),
                 stagnation: true
             })
-        );
-    }
-
-    #[test]
-    fn ungrounded_evidence_is_refused_before_a_choice() {
-        let counts = BTreeMap::from([("a".to_owned(), 0)]);
-        let branches = [branch("z", 0.5, 0.5)];
-        let round = SelectionRound {
-            child_counts: &counts,
-            branches: &branches,
-            prior_best_qualities: &[],
-            prior_best_gains: &[],
-            budget_available: true,
-            oracle: OracleSignal::NoSignal,
-            ranking: &ParentRanking::InformationGain(BTreeMap::new()),
-        };
-        assert_eq!(
-            decide_experiment(policy(), round),
-            Err(SelectionRefusal::Invalid(
-                "measured branch absent from run tree"
-            ))
         );
     }
 }

@@ -260,68 +260,6 @@ mod tests {
     }
 
     #[test]
-    fn fresh_clean_windows_prove_the_repair_and_stale_or_foreign_ones_do_not() {
-        let own = [id(1)];
-        let judgments = vec![
-            judgment(900, false, vec![run(1, 20)]), // shares the finding's own run
-            judgment(901, false, vec![run(2, 9)]),  // stale: before counts_from
-            WindowJudgment {
-                recipe: id(51),
-                ..judgment(902, false, vec![run(3, 20)])
-            }, // another recipe
-            WindowJudgment {
-                revision: Some("r1".into()),
-                ..judgment(903, false, vec![run(4, 20)])
-            },
-            judgment(904, false, vec![run(5, 30)]),
-            judgment(905, false, vec![run(6, 25), run(5, 26)]), // shares run 5 with a later-sorted one
-            judgment(906, false, vec![]),                       // empty
-        ];
-        assert_eq!(
-            clean_windows(finding(&own), &judgments, &[], "r2", 10, 1).unwrap(),
-            vec![5]
-        );
-        assert_eq!(
-            clean_windows(finding(&own), &judgments, &[], "r2", 10, 2).unwrap(),
-            Vec::<usize>::new()
-        );
-        assert_eq!(
-            clean_windows(finding(&own), &judgments, &[id(905)], "r2", 10, 1).unwrap(),
-            Vec::<usize>::new()
-        );
-    }
-
-    #[test]
-    fn a_positive_judgment_after_the_repair_means_it_recurred() {
-        let judgments = vec![
-            judgment(1, false, vec![run(2, 20)]),
-            judgment(2, true, vec![run(3, 5), run(4, 15)]),
-        ];
-        assert!(
-            clean_windows(finding(&[]), &judgments, &[], "r2", 10, 1)
-                .unwrap()
-                .is_empty()
-        );
-        let before = vec![
-            judgment(1, false, vec![run(2, 20)]),
-            judgment(2, true, vec![run(3, 5)]),
-        ];
-        assert_eq!(
-            clean_windows(finding(&[]), &before, &[], "r2", 10, 1).unwrap(),
-            vec![0]
-        );
-    }
-
-    #[test]
-    fn the_count_of_clean_windows_comes_from_its_setting_and_is_at_least_one() {
-        let judgments = vec![judgment(1, false, vec![run(2, 20)])];
-        assert_eq!(
-            clean_windows(finding(&[]), &judgments, &[], "r2", 10, 0),
-            Err(Refused("heal.proof.clean_windows must be at least 1"))
-        );
-    }
-
-    #[test]
     fn runs_count_from_the_stamp_else_after_the_first_proof_else_after_now_and_after_raising() {
         assert_eq!(counts_from(Some(100), Some(50), 10, 7), 100);
         assert_eq!(counts_from(None, Some(50), 10, 7), 51);

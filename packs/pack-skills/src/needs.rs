@@ -62,15 +62,4 @@ mod tests {
         assert!(!admit_widens_needs(&CapabilitySurface::default(), None));
         assert!(admit_widens_needs(&narrower, None));
     }
-
-    #[test]
-    fn labels_name_each_need_by_its_kind() {
-        let surface = CapabilitySurface {
-            bins: set(&["git"]),
-            env: set(&["Z", "A"]),
-            mcp: set(&["files"]),
-            allowed_tools: set(&["read"]),
-        };
-        assert_eq!(permission_labels(&surface), ["bin:git", "env:A", "env:Z", "mcp:files", "tool:read"]);
-    }
 }

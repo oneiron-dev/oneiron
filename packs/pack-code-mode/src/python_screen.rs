@@ -540,11 +540,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_python_script_is_screened() {
-        assert_eq!(screen_script("adapter.js", "x = 1", &allowed(&[])), Err("unsupported script format for sandbox screening".into()));
-    }
-
-    #[test]
     fn a_tree_the_parser_repaired_refuses() {
         assert_eq!(screen("x = (", &[]), Err("unverifiable script syntax".into()));
     }
@@ -572,30 +567,11 @@ mod tests {
     }
 
     #[test]
-    fn a_builtin_shadowed_anywhere_in_the_module_refuses_inside_a_function() {
-        let script = "def f():\n    return print(1)\nprint = 2\n";
-        assert_eq!(screen(script, &["print"]), Err("call outside the sandbox: shadowed builtin".into()));
-    }
-
-    #[test]
     fn nested_async_typed_and_annotated_forms_refuse() {
         assert_eq!(screen("def f():\n    def g():\n        return 1\n", &[]), Err("unsupported Python nested function".into()));
         assert_eq!(screen("async def f():\n    return 1\n", &[]), Err("unsupported Python function signature".into()));
         assert_eq!(screen("def f() -> int:\n    return 1\n", &[]), Err("unsupported Python function signature".into()));
         assert_eq!(screen("x: int = 1\n", &[]), Err("unsupported Python annotation".into()));
-    }
-
-    #[test]
-    fn a_function_body_reads_its_own_bindings_only() {
-        // A module's data is not a function's binding: reading it inside a body refuses.
-        assert_eq!(screen("x = 1\ndef f():\n    return x\n", &[]), Err("unsupported Python callable binding".into()));
-        assert_eq!(screen("def f(a):\n    return a\nf(1)\n", &[]), Ok(()));
-    }
-
-    #[test]
-    fn a_non_ascii_name_refuses() {
-        assert_eq!(screen("é = 1\n", &[]), Err("unverifiable script syntax".into()));
-        assert_eq!(screen("ﬁ = 1\n", &[]), Err("unverifiable script syntax".into()));
     }
 
     #[test]

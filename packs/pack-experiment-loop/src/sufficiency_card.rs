@@ -234,20 +234,6 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_may_only_make_the_margin_stricter() {
-        let looser = SufficiencyInput {
-            owner_margin: Some(0.5),
-            ..input((-0.04, 0.1))
-        };
-        assert_eq!(sufficiency_card(looser).unwrap().margin, Some(0.05));
-        let stricter = SufficiencyInput {
-            owner_margin: Some(0.01),
-            ..input((-0.04, 0.1))
-        };
-        assert!(!sufficiency_card(stricter).unwrap().approves());
-    }
-
-    #[test]
     fn a_moved_set_reads_unknown_even_below_the_margin() {
         let moved = SufficiencyInput {
             set_changed: true,

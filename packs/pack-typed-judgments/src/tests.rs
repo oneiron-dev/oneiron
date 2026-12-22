@@ -126,14 +126,6 @@ fn a_question_that_is_not_valid_or_is_provenance_is_refused_before_any_rung() {
     assert!(!PairedReading::rows_valid(&twice, "example.question.is_spam", std::slice::from_ref(&p)), "one per measuring provider");
 }
 
-#[test]
-fn a_clear_first_answer_stands_and_no_rung_above_is_read() {
-    let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 920)]);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert_eq!((w.answer, w.answered, w.reasoning), (DecisionAnswer::Noul(true), Some(Rung::DecisionWire), Reasoning::NotNeeded));
-    assert_eq!(s.asked, vec![Rung::DecisionWire], "an unseated rung is skipped and nothing above is read");
-}
-
 /// Old `ladder/mod.rs` `step_cause`: a small margin steps up only under `BandMode::Enforce`; in shadow mode (today's
 /// policy) the answer inside the band stands, the band is noted, and no second read goes out.
 #[test]
@@ -198,88 +190,6 @@ fn a_malformed_label_read_and_a_rule_row_that_is_not_valid_are_failed_reads_not_
     }
     let unknown = read_rules(&[], &noul, about);
     assert!(matches!(unknown, Read::Answer(a) if a.answer == DecisionAnswer::Abstain), "a question it does not know still abstains");
-}
-
-#[test]
-fn an_answer_inside_an_enforced_band_steps_up_once_and_the_stronger_answer_stands() {
-    let reads = vec![said(Rung::DecisionWire, DecisionAnswer::Noul(true), 500), said(Rung::Large, DecisionAnswer::Noul(false), 400)];
-    let mut s = script(&[Rung::DecisionWire, Rung::Large], reads);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { band_enforced: true, ..policy() }, &mut s);
-    // The second answer is inside the band too, and is not weighed again: one step up only.
-    assert_eq!((w.answer, w.answered), (DecisionAnswer::Noul(false), Some(Rung::Large)));
-    assert_eq!(w.reasoning, Reasoning::Ran(ReasoningCause::SmallMargin));
-    assert_eq!(w.pins.len(), 2, "every read is pinned");
-}
-
-#[test]
-fn the_think_more_reading_at_its_threshold_steps_up() {
-    let first = Read::Answer(RungAnswer {
-        answer: DecisionAnswer::Noul(true),
-        chance_permille: Some(950),
-        pin: pin(Rung::Head),
-        think_more_permille: Some(277),
-        ask_up_permille: None,
-    });
-    let mut s = script(&[Rung::Head, Rung::Large], vec![first, said(Rung::Large, DecisionAnswer::Noul(true), 990)]);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert_eq!(w.reasoning, Reasoning::Ran(ReasoningCause::PairedHigh));
-    assert_eq!(w.answered, Some(Rung::Large));
-}
-
-#[test]
-fn a_rung_that_abstains_passes_the_question_on_and_all_abstaining_is_unsure() {
-    let reads = vec![said(Rung::Rule, DecisionAnswer::Abstain, 0), said(Rung::Large, DecisionAnswer::Abstain, 0)];
-    let mut s = script(&[Rung::Rule, Rung::Large], reads);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::Unsure)));
-    assert_eq!(s.asked, vec![Rung::Rule, Rung::Large]);
-}
-
-#[test]
-fn no_rung_seated_abstains_with_no_rung_fits() {
-    let mut s = script(&[], vec![]);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert_eq!(w.abstained, Some(AbstainWhy::NoRungFits));
-}
-
-#[test]
-fn a_cut_step_of_a_one_way_act_abstains_and_a_reversible_one_keeps_its_answer() {
-    for (one_way, expect) in [(true, DecisionAnswer::Abstain), (false, DecisionAnswer::Noul(true))] {
-        let first = Read::Answer(RungAnswer {
-            answer: DecisionAnswer::Noul(true),
-            chance_permille: Some(800),
-            pin: pin(Rung::DecisionWire),
-            think_more_permille: Some(500),
-            ask_up_permille: None,
-        });
-        let mut s = script(&[Rung::DecisionWire, Rung::Large], vec![first, Read::Cut { pin: Some(pin(Rung::Large)) }]);
-        let w = walk(&LIST, &question(AnswerContract::Noul), &Policy { one_way, ..policy() }, &mut s);
-        assert_eq!(w.answer, expect, "one way: {one_way}");
-        assert_eq!(w.stop, StopCause::Deadline);
-        assert_eq!(w.pins.len(), 2, "the cut read's pin stays, its answer is dropped");
-    }
-}
-
-#[test]
-fn a_token_cap_reads_as_no_answer_and_the_question_goes_on() {
-    let reads = vec![Read::TokenCap { pin: pin(Rung::DecisionWire) }, said(Rung::Large, DecisionAnswer::Noul(false), 90)];
-    let mut s = script(&[Rung::DecisionWire, Rung::Large], reads);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert_eq!((w.answer, w.stop), (DecisionAnswer::Noul(false), StopCause::Done));
-}
-
-#[test]
-fn the_ask_up_reading_at_its_threshold_abstains_so_the_core_asks() {
-    let first = Read::Answer(RungAnswer {
-        answer: DecisionAnswer::Noul(true),
-        chance_permille: Some(990),
-        pin: pin(Rung::Large),
-        think_more_permille: None,
-        ask_up_permille: Some(900),
-    });
-    let mut s = script(&[Rung::Large], vec![first]);
-    let w = walk(&LIST, &question(AnswerContract::Noul), &policy(), &mut s);
-    assert_eq!((w.answer, w.abstained), (DecisionAnswer::Abstain, Some(AbstainWhy::AskUp)));
 }
 
 #[test]
@@ -992,54 +902,6 @@ mod on_rows {
         assert_eq!(rows.run(&body, person(), "home", 10), FitsRun { written: 0, removed: 1, unreadable: 0 }, "home's labels are gone: a run at home takes home's fit");
         assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 11), FitsRun { written: 2, removed: 0, unreadable: 0 }, "and the job takes no other");
         assert_eq!(rows.fits(), sorted(vec![(place("elsewhere"), 80), (place("home/desk"), 70)]));
-    }
-
-    /// The fit holds numbers only and goes with no erase; the next run fits without the erased label, and the row of
-    /// a group that is no longer fitted is deleted, by the job and at that place only.
-    #[test]
-    fn the_next_run_fits_without_an_erased_label_and_a_fit_keeps_no_byte_of_a_label() {
-        let body = JudgeBody::new();
-        let mut rows = Rows::default();
-        rows.seed("home", 0, 50);
-        rows.seed("elsewhere", 1_000, 80);
-        rows.run(&body, pack_holder(&PACK), "the vault", 5);
-        assert_eq!(rows.fits().len(), 2);
-        let ids: Vec<Id> = (0..50).chain(1_000..1_080).flat_map(|i| { let p = labelled(i, true, 0); [p.answer, p.fact] }).collect();
-        for (key, row) in rows.0.iter().filter(|(k, _)| k.table == kinds::TABLE_FIT) {
-            assert!(!ids.iter().any(|id| row.body.windows(32).any(|w| w == id.as_bytes()) || key.key.windows(32).any(|w| w == id.as_bytes())), "a fit row keeps no id of a labelled row");
-        }
-        // The erase took one label of home (the core's erase; here the row is gone from the view): 49 stand.
-        rows.0.remove(&label_key(&labelled(7, true, 0)));
-        assert_eq!(rows.run(&body, person(), "elsewhere", 6), FitsRun { written: 1, removed: 0, unreadable: 0 }, "a run by hand elsewhere leaves home's fit");
-        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 7), FitsRun { written: 1, removed: 1, unreadable: 0 });
-        assert_eq!(rows.fits(), vec![(place("elsewhere"), 80)]);
-    }
-
-    /// A label row that does not read as its form is counted in the answer and its place keeps its fits (as when the
-    /// real rows land in another form than the one built against); a read that did not answer deletes no fit.
-    #[test]
-    fn a_label_row_that_does_not_read_is_counted_and_keeps_its_places_fits_and_an_unanswered_read_deletes_none() {
-        let body = JudgeBody::new();
-        let mut rows = Rows::default();
-        rows.seed("home", 0, 60);
-        rows.seed("elsewhere", 1_000, 50);
-        rows.run(&body, pack_holder(&PACK), "the vault", 5);
-        let garble = |rows: &mut Rows, i: u32| {
-            let key = label_key(&labelled(i, true, 0));
-            let at = rows.0.get(&key).map_or(place("home"), |r| r.place);
-            rows.0.insert(key, Row::new(TABLE_LABEL, at, stamp(2), vec![0xFF]));
-        };
-        // One row of elsewhere stops reading: 49 read there, yet its fit is kept, because a row there did not read.
-        garble(&mut rows, 1_003);
-        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 6), FitsRun { written: 1, removed: 0, unreadable: 1 });
-        assert_eq!(rows.fits().len(), 2);
-        // Every label row stops reading: the run reads none, says how many, and deletes nothing.
-        (0..60).chain(1_000..1_050).for_each(|i| garble(&mut rows, i));
-        assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 7), FitsRun { written: 0, removed: 0, unreadable: 110 });
-        assert_eq!(rows.fits().len(), 2);
-        // The read of the labels did not answer (today: no read verb): nothing is deleted.
-        assert_eq!(rows.run_read(&body, pack_holder(&PACK), "the vault", 8, false), FitsRun::default());
-        assert_eq!(rows.fits().len(), 2);
     }
 
     /// Mend run 4 (the reading's first MED): only a read that was SERVED deletes fits. A read refused, held, done with

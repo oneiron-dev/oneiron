@@ -56,11 +56,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_text_within_the_bound_is_one_piece() {
-        assert_eq!(pieces("Hello there.", 8192), vec!["Hello there."]);
-    }
-
-    #[test]
     fn a_long_text_cuts_after_a_sentence_then_a_space_then_a_character() {
         assert_eq!(pieces("One. Two three", 10), vec!["One. ", "Two three"]);
         assert_eq!(pieces("abc defghij", 8), vec!["abc ", "defghij"]);

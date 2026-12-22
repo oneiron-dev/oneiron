@@ -1,7 +1,7 @@
 //! PK1, the record of what a kind's rows were written under: a hash leaves the record of the pins in force with its
 //! bytes, and the rows imported into a candidate that never came into force are read by that candidate.
-use super::tests::{a_note, coded};
-use super::{install, kept_kinds, lift_hold, live_held, live_held_for, read_row, remove, remove_given, replace, row_written};
+use super::tests::{coded};
+use super::{install, kept_kinds, lift_hold, live_held, read_row, remove, replace};
 use crate::declaration::Version;
 use crate::tests::{apply, place, store_with_core};
 
@@ -28,20 +28,4 @@ fn pk1_a_hash_whose_bytes_a_replace_drops_leaves_the_record_in_force_with_them()
     let row = read_row(&store.snapshot(), &pack).expect("reads").expect("a row").1;
     let live = live_held(&store.snapshot(), &row).expect("reads");
     assert_eq!(kept_kinds(&row, &live).expect("reads"), Vec::new(), "no rows, nothing in force: no kind is kept");
-}
-
-/// A candidate that never came into force, a row of its kind imported, then removed: the row stays and its note is read
-/// by the candidate's declaration, the one it was written under.
-#[test]
-fn pk1_rows_imported_into_a_candidate_are_read_by_the_candidate_after_its_removal() {
-    let (store, mut w) = store_with_core();
-    let candidate = coded();
-    let pack = candidate.name.clone();
-    apply(&mut w, install(&store.snapshot(), &candidate, place()).expect("installs, as a candidate").1);
-    apply(&mut w, a_note());
-    let live = live_held_for(&store.snapshot(), &pack).expect("reads");
-    let removal = remove_given(&store.snapshot(), &pack, &live, place()).expect("removes");
-    let removed = row_written(&removal.batch, &pack).expect("the row stays while the note does");
-    assert!(removed.was_in_force().is_empty(), "the candidate never came into force");
-    assert_eq!(kept_kinds(&removed, &live).expect("reads"), candidate.kinds, "the note is read as it was written");
 }

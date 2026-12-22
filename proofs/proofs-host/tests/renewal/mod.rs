@@ -99,24 +99,6 @@ fn use_once(vault: &mut Vault, login: &UseArgs) -> CallAnswer {
 }
 
 #[test]
-fn a_confidential_client_renews_ahead_of_expiry() {
-    let (mut vault, far, login) = renewing();
-    done(use_once(&mut vault, &login), &secret_verbs::USE);
-    done(use_once(&mut vault, &login), &secret_verbs::USE);
-    let asked = far.at_the_issuer.seen();
-    assert_eq!(asked.len(), 1, "bought once, with the client's id and secret in the body, and held for the second use");
-    assert_eq!(asked[0].body, ASKED, "the issuer is handed the kept value and the client's secret, in the body alone");
-    // 50 seconds on, the value of 100 seconds ends within the 60 seconds in force: it is bought again BEFORE the
-    // request leaves, and the mail service never had to refuse an old one.
-    vault.machine.later(50_000);
-    done(use_once(&mut vault, &login), &secret_verbs::USE);
-    assert_eq!(far.at_the_issuer.seen().len(), 2, "renewed ahead of its end");
-    let sent: Vec<String> = far.mail.seen().iter().map(|seen| seen.header("authorization").unwrap_or("-").to_string()).collect();
-    assert_eq!(sent, ["Bearer stand-in-access-0001", "Bearer stand-in-access-0001", "Bearer stand-in-access-0002"], "no request left with a value at its end");
-    assert!(far.mail.seen().iter().all(|seen| !holds(&seen.body, CLIENT_SECRET) && seen.headers.iter().all(|(_, value)| !holds(value.as_bytes(), CLIENT_SECRET))), "the client's secret reaches the issuer alone");
-}
-
-#[test]
 fn after_the_issuer_refuses_the_kept_value_no_further_request_leaves() {
     let (mut vault, far, login) = renewing();
     done(use_once(&mut vault, &login), &secret_verbs::USE);

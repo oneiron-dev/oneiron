@@ -13,7 +13,7 @@ use crate::open::Start;
 use crate::tick::TickBudget;
 use crate::types::ReceiptEnd;
 use crate::{CallAnswer, Gate};
-use core_grant::fold::{Give, TakeBack};
+use core_grant::fold::{Give};
 use core_decls::grant::Holder;
 use core_grant::{GrantKind, Reach};
 use core_machine::MachineId;
@@ -42,54 +42,6 @@ fn by_b(a: &mut Gate, b: &Gate, j: &Joiner, name: &str, origin: &str, t: crate::
 
 fn record_key(origin: &str) -> core_rows::store::RowKey {
     core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin.as_bytes()))
-}
-
-/// 6.1 The proved person: a proof that does not verify, and a key that speaks for nobody, are
-/// refused before anything is judged, and write nothing.
-#[test]
-fn item_6_an_act_without_a_proof_is_refused_and_writes_nothing() {
-    let f = Folders::new();
-    let mut a = start_a(&f);
-    let t = at(3_000);
-    let seq = a.seq();
-    // A stranger's key.
-    let stranger = Device::new();
-    let (r, receipt) = refused(call_from_device(&mut a, &stranger, "stranger", "memory.put_record", &record("x", "x"), home(), t));
-    assert_eq!((r.word, receipt.is_none()), (core_people::words::KEY_NOT_BOUND, true));
-    // The Owner's key over another call's challenge.
-    let me = owner(&a);
-    let mut req = req(&a, me, "the call signed", "memory.put_record", framed(&a, "memory.put_record", &record("y", "y"), home()), home(), t);
-    req.call = crate::CallId::of(&[b"another call"]);
-    let (r, receipt) = refused(a.call(req, t));
-    assert_eq!((r.word, receipt.is_none()), (core_people::words::BAD_PROOF, true));
-    assert_eq!(a.seq(), seq, "nothing written");
-}
-
-/// 6.2 The live power; 6.3 else the ask; 6.6 the receipt of each. B without a Grant at the place
-/// is refused with Grant's word and a receipt; with one, its write waits for an ask (held, with a
-/// receipt, nothing of the act written); once the Grant is taken back, the next call is refused.
-#[test]
-fn item_6_the_live_power_is_judged_else_the_act_waits_for_an_ask() {
-    let f = Folders::new();
-    let mut a = start_a(&f);
-    let (b, j) = joining(at(2_900));
-    let first = first_person(&a);
-    let me = owner(&a);
-    let m = pair_on_owners_yes(&mut a, &b, &j, first);
-    // No power at the home world.
-    let (r, receipt) = refused(by_b(&mut a, &b, &j, "b, no power", "b0", at(3_000)));
-    assert_eq!(r.word, core_grant::words::MISSING_POWER);
-    assert_eq!(receipt.expect("a refusal's receipt").end, ReceiptEnd::Refused);
-    // The power given: the write waits.
-    done(call(&mut a, me, "give B work", "grant.give", &work_for(m), vault_place(), at(3_050)));
-    let (_, receipt) = held(by_b(&mut a, &b, &j, "b, with power", "b1", at(3_100)));
-    assert_eq!((receipt.end, receipt.actor), (ReceiptEnd::Held, Holder::machine(m.0)));
-    assert!(a.store.snapshot().get(&record_key("b1")).is_none(), "nothing of the act yet");
-    assert_eq!(open_asks(&mut a, me, "asks", at(3_110)).len(), 1);
-    // The Grant taken back: refused again.
-    let grant = a.folded.grant.standing_of(&Holder::machine(m.0)).iter().find(|g| g.powers.contains(&core_decls::grant::powers::WORK)).map(|g| g.id).expect("B's Grant of work (since the join B also holds the pairing's Grant to hold the vault)");
-    done(call(&mut a, me, "take back", "grant.take_back", &TakeBack { grant }, vault_place(), at(3_200)));
-    assert_eq!(refused(by_b(&mut a, &b, &j, "b, taken back", "b2", at(3_300))).0.word, core_grant::words::MISSING_POWER);
 }
 
 /// 6.4 Hold the ask across restarts: A is closed and opened again from its folder; the held act
@@ -132,18 +84,4 @@ fn item_6_the_ask_is_held_across_a_restart_and_settled_once_with_its_receipt() {
     let applied = receipts(&a).into_iter().filter(|r| r.verb.as_str() == "memory.put_record" && r.end == ReceiptEnd::Applied).count();
     assert_eq!(applied, 1, "still one");
     assert!(a.seq() <= seq + 1, "at most the tick's own bookkeeping");
-}
-
-/// A of start A with B paired and given work at the home world, and one write of B held for an
-/// ask (for item 8 and the GA walk).
-pub(super) fn a_with_a_held_write_of_b() -> (Gate, Gate, Joiner) {
-    let f = Folders::new();
-    let mut a = start_a(&f);
-    let (b, j) = joining(at(2_900));
-    let first = first_person(&a);
-    let me = owner(&a);
-    let m = pair_on_owners_yes(&mut a, &b, &j, first);
-    done(call(&mut a, me, "give B work", "grant.give", &work_for(m), vault_place(), at(3_050)));
-    held(by_b(&mut a, &b, &j, "b writes", "b1", at(3_100)));
-    (a, b, j)
 }

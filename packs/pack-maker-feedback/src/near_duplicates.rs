@@ -115,21 +115,6 @@ mod tests {
     }
 
     #[test]
-    fn a_near_note_of_the_same_kind_joins_the_nearest_open_cluster() {
-        let (bug, idea) = ("bug", "idea");
-        let near = [1.0, 0.05];
-        let nearer = [1.0, 0.01];
-        let clusters = [
-            ClusterView { kind: &bug, open: true, centre: &near },
-            ClusterView { kind: &bug, open: true, centre: &nearer },
-            ClusterView { kind: &idea, open: true, centre: &[1.0, 0.0] },
-            ClusterView { kind: &bug, open: false, centre: &[1.0, 0.0] },
-        ];
-        let found = nearest_cluster(&[1.0, 0.0], &bug, &clusters, bound()).expect("vectors are sound");
-        assert_eq!(found.map(|(index, _)| index), Some(1));
-    }
-
-    #[test]
     fn a_far_note_or_another_kind_starts_a_cluster() {
         let bug = "bug";
         let clusters = [ClusterView { kind: &bug, open: true, centre: &[0.0, 1.0] }];

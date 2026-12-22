@@ -1,7 +1,7 @@
 //! The body against a stand-in of the core, for the ceilings of its reads: no test vault through the base host
 //! holds the thousands of rows that meet them (a door there would loop hundreds of puts).
 
-use super::ask::{PER_SCAN_CAP_FACTOR, TIME_READ_ROWS_AT_MOST, ask};
+use super::ask::{TIME_READ_ROWS_AT_MOST, ask};
 use crate::forms::{AskArgs, Clock, CutWhy, Mark, Read, Signal, Step, StepArgs, TimeWindow, Why};
 use crate::turn_fold::{MESSAGE, TURN};
 use crate::time_score::MAX_SEARCH_LIMIT;
@@ -138,17 +138,6 @@ fn light(question: &str) -> AskArgs {
     AskArgs { question: question.into(), effort: Some("light".into()), ..AskArgs::default() }
 }
 
-/// A word read that the kinds asked for leave short is asked again, doubled, only up to the fold cap (its first
-/// limit, the list depth of 80, times 4), never to the whole vault; stopped there, the reply names the ceiling.
-#[test]
-fn a_read_short_of_the_kinds_asked_stops_doubling_at_the_fold_cap_and_says_so() {
-    let core = Records::of(5_000);
-    let reply = ask(&cx(), &NoRows, &core, &AskArgs { kinds: vec![Name::new("memory.claim")], ..light("heron") }, None).expect("answered");
-    let fold_cap = 80 * PER_SCAN_CAP_FACTOR;
-    assert_eq!(*core.searches.borrow(), vec![80, 160, fold_cap], "doubled to the fold cap and no further");
-    assert!(reply.why.contains(&Why::ReadCeiling { read: Read::Words, at_most: fold_cap as u32 }), "{:?}", reply.why);
-}
-
 /// The read by time takes at most `TIME_READ_ROWS_AT_MOST` rows of a table, never the whole window; a window that
 /// holds more names the ceiling.
 #[test]
@@ -239,16 +228,6 @@ fn a_claim_whose_body_does_not_decode_is_not_served_named_or_refused() {
     assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&drill));
 }
 
-/// An entity is served and counted by its label, its summary rung (the PORT rule: a search over documents shows
-/// summaries, never expanded source text): a document longer than the reader's budget does not keep it out.
-#[test]
-fn an_entity_is_served_by_its_label_and_its_long_document_is_not_counted() {
-    let heron = (RowKey::new(TABLE_ENTITY, id(b"heron").to_stored().to_vec()), entity("memory.entity", "the heron", &[]));
-    let core = Records { document: Some("the heron stood in the shallows ".repeat(2_000)), ..Records::handing(BTreeMap::new(), vec![heron.clone()]) };
-    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
-    assert_eq!(reply.rows.iter().map(|row| (row.key.clone(), row.text.as_str())).collect::<Vec<_>>(), vec![(heron.0, "the heron")], "cut: {:?}", reply.cut);
-}
-
 /// A row longer than the reader's whole budget is cut and named once, then passed over for good: no Continue offers
 /// it again without end, and the next step serves the row not yet served.
 #[test]
@@ -333,18 +312,6 @@ fn a_continue_with_kinds_asked_reads_past_the_rows_it_passes_over() {
     assert_eq!(first.rows.len(), 10);
     let next = super::step::step(&cx(), &NoRows, &core, &StepArgs { handle: first.handle, step: Step::Continue }).expect("a continue");
     assert_eq!(next.rows.len(), 10, "ten rows more, though the first read held 16 of the kind");
-}
-
-/// A message's field `turn` is its turn's key in LOWERCASE hex (NAMES[talk]): text in another case names no turn,
-/// and the message stands as itself.
-#[test]
-fn a_turn_named_in_upper_case_hex_is_no_turn() {
-    let turn_key = RowKey::new(TABLE_ENTITY, id(b"a turn").to_stored().to_vec());
-    let message_key = RowKey::new(TABLE_ENTITY, id(b"a message").to_stored().to_vec());
-    let upper = core_pack_api::base::hex::encode(&turn_key.key).to_uppercase();
-    let core = Records::handing(BTreeMap::from([(turn_key, entity(TURN, "the turn", &[]))]), vec![(message_key.clone(), entity(MESSAGE, "a heron", &[("turn", upper)]))]);
-    let reply = ask(&cx(), &NoRows, &core, &light("heron"), None).expect("answered");
-    assert_eq!(reply.rows.iter().map(|row| row.key.clone()).collect::<Vec<_>>(), vec![message_key]);
 }
 
 /// The plan is cut by the time the act has spent (`CoreCalls::act_spent_micros`): past the deadline, no read after

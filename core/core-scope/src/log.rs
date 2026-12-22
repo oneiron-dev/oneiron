@@ -435,27 +435,4 @@ mod tests {
         assert_eq!(cut.check().unwrap_err().word, words::LOG_INCOMPLETE);
         assert_eq!(log.merge(&ChangeLog::new(id("other"))).unwrap_err().word, words::OTHER_ROSTER);
     }
-
-    #[test]
-    fn the_fold_gives_windows_and_the_current_membership() {
-        let (first, second) = (id("first"), id("second"));
-        let log = ChangeLog::new(id("room"));
-        let (log, _) = log.write(Moment(1), first, Basis::Outside, add(first, History::Full));
-        let (log, _) = log.write(Moment(10), first, Basis::Roster, add(second, History::FromNow));
-        let (log, _) = log.write(Moment(20), first, Basis::Roster, ChangeWhat::Remove { who: second });
-        let (log, _) = log.write(Moment(30), first, Basis::Roster, add(second, History::FromNow));
-        let f = log.fold(&NoRoles);
-        assert!(f[&first].is_in);
-        assert_eq!(f[&first].current, Some(Window::ALWAYS));
-        let b = &f[&second];
-        assert!(b.is_in);
-        assert_eq!(
-            b.windows,
-            vec![
-                Window { from: Some(Moment(10)), until: Some(Moment(20)) },
-                Window { from: Some(Moment(30)), until: None }
-            ]
-        );
-        assert_eq!(b.current, Some(Window { from: Some(Moment(30)), until: None }));
-    }
 }

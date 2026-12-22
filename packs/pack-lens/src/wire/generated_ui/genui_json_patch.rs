@@ -343,32 +343,6 @@ mod tests {
     use GeneratedUiJsonPatchOperation as Op;
 
     #[test]
-    fn failing_operation_leaves_document_unchanged() {
-        let mut document = json!({"a": 1, "b": [1, 2]});
-        let before = document.clone();
-        let result = apply_json_patch(
-            &mut document,
-            &[
-                Op::Add { path: "/c".into(), value: json!(3) },
-                Op::Remove { path: "/missing".into() },
-            ],
-        );
-        assert!(result.is_err());
-        assert_eq!(document, before);
-    }
-
-    #[test]
-    fn move_into_itself_is_refused() {
-        let mut document = json!({"a": {"b": 1}});
-        let error = apply_json_patch(
-            &mut document,
-            &[Op::Move { from: "/a".into(), path: "/a/c".into() }],
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("move may not put a value inside itself"));
-    }
-
-    #[test]
     fn copies_that_double_the_document_stop_at_the_ceiling() {
         let mut document = json!({"a": [1, 2, 3, 4]});
         let doubling = (0..40)

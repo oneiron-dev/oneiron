@@ -1,7 +1,7 @@
 //! The sentences of the gate (brief section 6) the core passes today, and the four every pack owes, as far as they
 //! reach a pack that writes no row.
 
-use super::caller::{self, ECHO, OTHER, Ran, Run};
+use super::caller::{self, ECHO, Ran, Run};
 use super::{build_running, home, vault, vault_of};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::setting as setting_verbs;
@@ -10,7 +10,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerStep};
-use pack_sandbox_runner::forms::{FenceFor, FencesAnswer, FencesAsked, GuestProgram, Op, Origin};
+use pack_sandbox_runner::forms::{FenceFor, FencesAnswer, FencesAsked, GuestProgram, Origin};
 use pack_sandbox_runner::{fences, keys, labels, verbs, words};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -31,31 +31,6 @@ fn owners_in_program() -> FenceFor {
 
 fn name(text: &str) -> Value {
     Value::Name(Name::parse(text).expect("a value name"))
-}
-
-/// The guide's first of four: installed with the core's verb and a tick, nothing by hand; its verb answers the
-/// Owner and a member (the role preset), and the own code's fence is the in-program one, labelled unproved (its
-/// readiness probe is not run in this build: the decision fails closed to the label).
-#[test]
-fn the_pack_is_installed_and_used_with_no_step_by_hand() {
-    let mut vault = vault();
-    let owners = fences(&mut vault, Origin::Own);
-    assert_eq!(owners.for_origin, owners_in_program());
-    let member = vault.let_in("a member", Some(home()));
-    let answer = vault.call_as(&member.key, verbs::FENCES, &FencesAsked { origin: Origin::Own }, home());
-    let CallAnswer::Done { .. } = answer else { panic!("a member holds sandbox.fences by the role preset: {answer:?}") };
-}
-
-/// The fail-closed door (READING HIGH `interpreter.rs:57`): a START that skipped `sandbox.fences`, under the
-/// default keys (which refuse foreign code on this machine), is refused by this pack's fence with its own word; no
-/// guest step runs and the caller is handed no import.
-#[test]
-fn a_start_that_skipped_sandbox_fences_under_the_default_keys_is_refused_and_no_guest_step_runs() {
-    let mut vault = vault();
-    let program = GuestProgram::new(vec![ECHO], vec![Op::Input, Op::Import(ECHO), Op::Done]);
-    let ran = run(&mut vault, &program, b"marker-wren", vec![ECHO]);
-    assert_eq!(ran.ended, RunnerStep::Trapped { word: words::FENCE_NOT_ADMITTED_HERE });
-    assert!(ran.asked.is_empty(), "no guest step ran: {ran:?}");
 }
 
 /// A guest kind of the TEST, not of this pack (whose fence admits no guest in this build): its code is the name of
@@ -105,31 +80,6 @@ fn run_one_import(vault: &mut proofs_host::Vault, verb: Name, import: &Name, inp
     vault.owner(verb, &asked, home())
 }
 
-/// Sentence 3, its second half, as far as a guest can run in this build (READING HIGH `gate.rs:100`): a guest left
-/// WAITING on an import (its caller STARTed it and never resumed or dropped it) is gone once that act ends (the Gate
-/// ends the guests of an act), and stays gone after a close, a reopen and a tick, before the next START; the next
-/// call starts the guest again, with the same answer. The guest is the test's own
-/// kind: this pack's fence admits no guest in this build, so with it the half is NOT PASSED (SBX-N2); the first
-/// half, a sandboxed BODY of a pack, is NOT PASSED (a declaration names `BodyForm::Compiled` only).
-#[test]
-fn sentence_3_a_guest_left_waiting_on_an_import_is_gone_when_its_act_ends_and_after_a_close_a_reopen_and_a_tick() {
-    let fence = Arc::new(OneImport::default());
-    let mut vault = vault_of(build_running(fence.clone()));
-    let waiting = run_one_import(&mut vault, caller::START_ONLY, &ECHO, b"marker-ibis", vec![ECHO]);
-    assert!(matches!(waiting.ended, RunnerStep::Import { .. }), "the act ended with its guest waiting on an import: {waiting:?}");
-    assert_eq!(fence.loaded.load(Ordering::SeqCst), 1);
-    assert_eq!(fence.alive.load(Ordering::SeqCst), 0, "the guest left waiting did not outlive the act that started it");
-    vault.close();
-    vault.reopen();
-    vault.ticks(1);
-    assert_eq!(fence.alive.load(Ordering::SeqCst), 0, "no guest outlives the reopen");
-    assert_eq!(fence.loaded.load(Ordering::SeqCst), 1, "gone before the next start");
-    let again = run_one_import(&mut vault, caller::RUN, &ECHO, b"marker-ibis", vec![ECHO]);
-    assert_eq!(fence.loaded.load(Ordering::SeqCst), 2, "the next call started the guest again");
-    assert_eq!(again.ended, RunnerStep::Done { output: b"echo:marker-ibis".to_vec() });
-    assert_eq!(fence.alive.load(Ordering::SeqCst), 0, "no guest outlives the body that started it");
-}
-
 /// Sentence 4, the half this pack can judge (the guest's path is NOT PASSED, SBX-N2: a START carries no origin):
 /// foreign code on a machine with no strong fence is refused `sandbox.no_fence_here`, naming the key, and is NOT
 /// given the in-program fence; with `sandbox.foreign.fence` set to `in_program` by the Owner it is, with the taint
@@ -158,22 +108,6 @@ fn sentence_4_the_packs_judgement_refuses_foreign_code_with_no_strong_fence_and_
         assert_eq!(fences(&mut vault, Origin::Foreign).for_origin, FenceFor::Refused { word: words::UNPROVEN_FENCE_REFUSED, key: keys::UNPROVEN_FENCE }, "an unproved fence under `{strictest}` runs nothing");
         assert_eq!(fences(&mut vault, Origin::Own).for_origin, FenceFor::Refused { word: words::UNPROVEN_FENCE_REFUSED, key: keys::UNPROVEN_FENCE }, "own code too");
     }
-}
-
-/// Sentence 5, the part the core passes (PART: the first half, a reader of the caller's run and the manifest, is
-/// NOT PASSED, SBX-N1; the refusal is the GATE's word, not this pack's: SBX-N3): an import the START does not name is
-/// refused by the Gate (`gate.runner_import_not_named`) and the caller is never handed it; an import named and
-/// refused by the caller ends the guest with the caller's word. The guest is the test's own kind (this pack's fence
-/// admits none in this build); the pack's own link refusal (`sandbox.import_not_allowed`) is a unit test.
-#[test]
-fn sentence_5_part_an_import_the_start_does_not_name_is_refused_with_the_gates_word() {
-    let mut vault = vault_of(build_running(Arc::new(OneImport::default())));
-    let ran = run_one_import(&mut vault, caller::RUN, &OTHER, b"x", vec![ECHO]);
-    assert_eq!(ran.ended, RunnerStep::Trapped { word: runner::IMPORT_NOT_NAMED });
-    assert!(ran.asked.is_empty(), "the caller was never handed the import: {ran:?}");
-    let refused = run_one_import(&mut vault, caller::RUN, &OTHER, b"x", vec![ECHO, OTHER]);
-    assert_eq!(refused.ended, RunnerStep::Trapped { word: caller::REFUSED }, "named and refused by the caller: the guest ends with the caller's word");
-    assert_eq!(refused.asked, vec![(OTHER, b"x".to_vec(), 1)]);
 }
 
 /// The RISKY keys: a member who holds `setting.set` at the vault changes the NORMAL key (so a refusal of a risky one

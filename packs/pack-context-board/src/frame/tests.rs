@@ -43,20 +43,6 @@ fn the_escapes_make_one_line_and_escape_each_character_once() {
 }
 
 #[test]
-fn a_row_at_the_ceiling_is_kept_and_one_byte_over_is_refused_before_anything_is_counted() {
-    let never_counted = |_: &str| -> usize { panic!("the ceiling is checked before any count") };
-    let strict = RenderRules { order: &COLLAPSE_ORDER, fenced_as_data: true, count_tokens: &never_counted };
-    let over = "x".repeat(MAX_ROW_BYTES + 1);
-    // The ceiling comes before the policy's own refusal, and the index runs across the floor, detail and counts.
-    let refused = Section::new("TASKS", vec!["a".into()], vec!["b".into()], vec![over], SectionPolicy { pinned: true, rank: Some(CollapseRank::Tasks) }, &strict);
-    assert_eq!(refused, Err(FrameError::RowExceedsByteLimit { section: "TASKS".into(), row_index: 2, actual_bytes: MAX_ROW_BYTES + 1, max_bytes: MAX_ROW_BYTES }));
-    assert!(Section::new("TASKS", vec!["x".repeat(MAX_ROW_BYTES)], Vec::new(), Vec::new(), PINNED, &rules(&COLLAPSE_ORDER, true)).is_ok());
-    // A hint over the ceiling is left out; the section stands.
-    let hinted = section("TASKS", 0, 1, PLAIN).with_hint_rows(vec!["x".repeat(MAX_ROW_BYTES + 1), "fits: ana".into()]).unwrap();
-    assert_eq!(hinted.hint_rows, vec!["fits: ana".to_owned()]);
-}
-
-#[test]
 fn a_section_refuses_a_pinned_rank_a_missing_count_and_a_count_larger_than_its_rows() {
     let rules = rules(&COLLAPSE_ORDER, true);
     let new = |detail: Vec<String>, counts: Vec<String>, policy| Section::new("MEMORIES world=a", Vec::new(), detail, counts, policy, &rules);

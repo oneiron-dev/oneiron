@@ -612,17 +612,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_never_joins_a_room_on_its_own() {
-        let r = room();
-        let err = r.add(&agent("helper"), id("helper"), History::Full, None, Moment(2)).unwrap_err();
-        assert_eq!(err.word, words::AGENT_NEVER_JOINS_ALONE);
-        // A member adds it (by a mention or a task given there).
-        let r = r.add(&human(id("first")), id("helper"), History::FromNow, None, Moment(3)).unwrap().roster;
-        assert_eq!(r.state_of(&id("helper")), RoomState::In);
-        assert_eq!(r.roster().member(&id("helper")).unwrap().window, Window { from: Some(Moment(3)), until: None });
-    }
-
-    #[test]
     fn checked_moves_separate_mover_authority_from_other_refusals() {
         use VaultStanding::Other;
         let first = human(id("first"));

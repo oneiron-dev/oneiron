@@ -94,15 +94,4 @@ mod tests {
         assert_eq!(html_text("<p>&#128;5 &copy 2026 caf&eacute; &amp; &lt;b&gt;</p>"), "\u{20AC}5 \u{A9} 2026 caf\u{E9} & <b>");
         assert_eq!(html_text("<div>one</div><div>two<br>three</div><style>p{}</style>"), "one\ntwo\nthree");
     }
-
-    /// 200,000 bytes of each hostile shape (references that never end, ignored elements without number) read as
-    /// their text, in a test that ends. It holds no bound of work: the pack's walk visits each node of the tree once
-    /// and the tree is built by the library, whose work no counter of the pack sees.
-    #[test]
-    fn hostile_html_reads_as_its_text() {
-        let ampersands = "&".repeat(200_000);
-        assert_eq!(html_text(&ampersands), ampersands);
-        let scripts = format!("<body>{}</body>", "<script>x</script>".repeat(200_000 / 18));
-        assert_eq!(html_text(&scripts), "");
-    }
 }

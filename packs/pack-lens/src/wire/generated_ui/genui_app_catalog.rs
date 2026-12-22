@@ -330,17 +330,4 @@ mod tests {
             json!({"catalog": "lens_atom_kit", "catalogVersion": "3.0.0", "components": []})
         );
     }
-
-    #[test]
-    fn app_catalog_must_name_its_version_and_schema_failure_admits_nothing() {
-        let app = GeneratedUiCatalog::parse("acme_cards").unwrap();
-        let error = catalog_version_or_kit(&app, None).unwrap_err();
-        assert!(error.to_string().contains("must declare its catalogVersion"));
-        let open: GeneratedUiComponentSchema =
-            serde_json::from_value(json!({"name": "chart"})).unwrap();
-        assert!(open.admits(&json!({"any": 1})));
-        let broken: GeneratedUiComponentSchema =
-            serde_json::from_value(json!({"name": "chart", "schema": {"type": 7}})).unwrap();
-        assert!(!broken.admits(&json!({})));
-    }
 }

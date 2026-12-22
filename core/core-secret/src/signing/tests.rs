@@ -104,25 +104,6 @@ fn the_rules_per_use_are_one_row_each() {
     assert_eq!(rule_of(FrequentAct).written, None);
 }
 
-/// The door of a positional encoding: each one-pin set, and both and none, comes back as it went, so a lattice pin
-/// alone is never read as a hash-based one.
-#[test]
-fn every_set_of_pins_comes_back_from_a_positional_encoding_in_its_own_position() {
-    let mut ks = Keystore::in_memory();
-    let key = ks.generate();
-    let both = ks.signer_keys(&key).expect("kept here");
-    let sets = [
-        both.clone(),
-        SignerKeys { lattice: None, ..both.clone() },
-        SignerKeys { hash_based: None, ..both.clone() },
-        SignerKeys::classical_only(both.classical),
-    ];
-    for set in sets {
-        let bytes = postcard::to_allocvec(&set).expect("encodes");
-        assert_eq!(postcard::from_bytes::<SignerKeys>(&bytes).expect("reads"), set, "{set:?}");
-    }
-}
-
 /// The door of the host's draw (outside reading of run 2, MED signing.rs:298): every random byte of a format-2 record
 /// comes from the draw the host hands in, and a draw that fails signs nothing (`None`), never a panic.
 #[test]

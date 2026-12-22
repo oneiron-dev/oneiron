@@ -310,13 +310,3 @@ pub fn task(vault: &mut Vault, origin: &[u8], label: &str, brief: Option<&str>) 
     }
     entity
 }
-
-/// One try of a run woken by a fact of `task` (the cause's key starts with the task's id, as the tasks pack keys a
-/// fact), its run named by `run`.
-pub fn task_try(task: EntityId, run: &[u8]) -> SeatRun {
-    let mut key = task.id().to_stored().to_vec();
-    key.extend_from_slice(b"fact 0001");
-    let cause = Cause { kind: outside::TASKS_FACT, row: RowKey::new(outside::TASKS_FACT, key) };
-    let wake = WakeCarried { wake: Id::of(Purpose::new("loop.tests"), &[b"wake", run]), cause, class: MessageClass::FollowUp, caused_by: agent() };
-    SeatRun { run: RunRef::OfAgent { agent: agent(), n: 1 }, id: Id::of(Purpose::new("loop.tests"), &[run]), agent: agent(), landed: 0, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None }
-}

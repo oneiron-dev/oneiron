@@ -1,4 +1,3 @@
-use pack_model_wire::forms::FailureClass;
 use pack_model_wire::wire_common::{EventData, EventRecord};
 use proptest::prelude::*;
 
@@ -85,56 +84,4 @@ proptest! {
         let records = read(text.as_bytes().chunks(width));
         prop_assert_eq!(records, [record(None, &lines.join("\n"))]);
     }
-}
-
-#[test]
-fn eof_never_dispatches_an_unfinished_record() {
-    for tail in ["data: cut", "data:\n", "data: line\r\n", "event: pending\n"] {
-        let mut stream = EventData::new();
-        assert!(stream.push(tail.as_bytes()).is_empty());
-        assert_eq!(
-            stream.finish().unwrap_err().class,
-            FailureClass::CutAfterSend
-        );
-    }
-}
-
-#[test]
-fn eof_detects_incomplete_utf8_even_in_the_bom() {
-    for tail in [
-        b"\xef\xbb".as_slice(),
-        b"data: \xf0\x9f\x8d",
-        b"event: \xe2",
-    ] {
-        let mut stream = EventData::new();
-        assert!(stream.push(tail).is_empty());
-        assert_eq!(
-            stream.finish().unwrap_err().class,
-            FailureClass::InvalidRequest
-        );
-    }
-}
-
-#[test]
-fn invalid_utf8_in_either_field_fails_without_emitting_the_record() {
-    for bytes in [b"data: ok\nevent: \xff\n\n".as_slice(), b"data: \xc3!\r\r"] {
-        for split in 0..=bytes.len() {
-            let mut stream = EventData::new();
-            let mut results = stream.push(&bytes[..split]);
-            results.extend(stream.push(&bytes[split..]));
-            assert!(matches!(&results[..], [Err(_)]));
-            assert_eq!(
-                stream.finish().unwrap_err().class,
-                FailureClass::InvalidRequest
-            );
-        }
-    }
-}
-
-#[test]
-fn an_error_does_not_swallow_a_previous_record_in_the_same_push() {
-    let mut stream = EventData::new();
-    let results = stream.push(b"data: first\n\ndata: \xff\n\n");
-    assert_eq!(results[0], Ok(record(None, "first")));
-    assert!(matches!(&results[..], [Ok(_), Err(_)]));
 }

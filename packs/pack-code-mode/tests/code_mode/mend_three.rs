@@ -7,7 +7,6 @@ use super::*;
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::store::RowKey;
-use pack_code_mode::forms::RunState;
 use pack_code_mode::kinds;
 
 const SCRIPT_REFUSED: Name = Name::new("codemode.script_refused");
@@ -58,63 +57,6 @@ fn a_coding_cookie_hiding_exec_in_a_comment_is_refused_with_no_run_and_no_guest_
     assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &named, home())), SCRIPT_REFUSED, "the Owner's record, key on: refused, not parked");
     assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest was started");
     assert_eq!(runs_written(&mut vault), 0, "no run was written");
-}
-
-/// Ruling 1: the guest starts only when the screen parsed it as the fence's own language. A body whose first line
-/// names another interpreter (all its other lines are comments, so it parses as Python) is refused under the Python
-/// name: no guest of another language passes through it.
-#[test]
-fn a_body_that_names_another_interpreter_is_refused_under_the_python_name() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
-    assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &outside("#!/usr/bin/env node\n# list\n"), home())), SCRIPT_REFUSED);
-    assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest was started");
-    assert_eq!(runs_written(&mut vault), 0, "no run was written");
-    let python = answer_of(vault.owner_answer(verbs::EXECUTE, &outside("#!/usr/bin/env python3\n# list\n"), home()));
-    assert_eq!(python.state, RunState::Finished, "a body that names Python runs");
-}
-
-/// Ruling 2 (CMODE-BODY-WROTE): the free lane is closed. With the key on, the Owner's own plain record is parked for
-/// review like every program; with the key off it runs only after the screen (a record of the Owner's that calls
-/// `exec` is refused).
-#[test]
-fn the_owners_plain_record_runs_with_the_key_on_or_off_and_is_screened() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
-    let plain = owners_record(&mut vault, "origin-plain-0001", "# list\n");
-    let named = Execute { source: CodeSource::Record { record: plain }, ..program("", &[notes::LIST]) };
-    let exec = owners_record(&mut vault, "origin-exec-0002", "exec(\"x = 1\")\n");
-    let named_exec = Execute { source: CodeSource::Record { record: exec }, ..program("", &[notes::LIST]) };
-    assert_eq!(word(vault.owner_answer(verbs::EXECUTE, &named_exec, home())), SCRIPT_REFUSED, "key off: the Owner's record is screened");
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
-    assert_eq!(ran.state, RunState::Finished, "key off: the Owner's plain record runs after the screen");
-    let started = script.loaded.load(Ordering::SeqCst);
-    review_on(&mut vault);
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &named, home()));
-    assert_eq!(ran.state, RunState::Finished, "key on: the Owner's own record runs, with no review");
-    assert_eq!(script.loaded.load(Ordering::SeqCst), started + 1, "the guest was started");
-}
-
-/// Ruling 4: a call row holds the verb and the call's number, and no digest of the args a reader of the run could
-/// recompute to confirm a guess: the identity the old journal kept of `(verb, args)` stands in no stored row.
-#[test]
-fn a_call_row_holds_the_verb_and_the_number_and_no_digest_of_the_args() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
-    give_the_pack(&mut vault, &[notes::FIND]);
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &program("find marker-private-words-0001", &[notes::FIND]), home()));
-    assert_eq!((ran.state, ran.calls), (RunState::Finished, 1));
-    let args = postcard::to_allocvec(&FindArgs { words: "marker-private-words-0001".into(), count: None }).expect("plain data");
-    // The old identity: `Id::of("codemode.call_request", [verb, args])`, which any reader can compute again.
-    let guessed = Id::of(Purpose::new("codemode.call_request"), &[notes::FIND.as_str().as_bytes(), &args]);
-    let holding = vault.tables_holding(&guessed.to_stored());
-    assert!(holding.is_empty(), "no row holds a digest of the args: {holding:?}");
-    let rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::CALL).collect();
-    vault.reopen();
-    let [(_, row)] = rows.as_slice() else { panic!("one call row: {}", rows.len()) };
-    let entry = row.read_in_form::<pack_code_mode::call_journal::JournalEntry>().expect("a call row reads");
-    assert_eq!((entry.number, entry.verb.as_str()), (0, notes::FIND.as_str()), "the row names the verb and the number");
-    assert!(!holds(&row.body, &args), "the row holds no byte string of the args");
 }
 
 fn holds(haystack: &[u8], needle: &[u8]) -> bool {

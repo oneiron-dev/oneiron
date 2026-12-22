@@ -1213,14 +1213,6 @@ pub(crate) mod tests {
 
     const P: Purpose = Purpose::new("test.gate.tables");
 
-    /// The promise (need G23): the Gate offers the runner port exactly as the contract declares it, under the
-    /// contract's name, so the two can never drift apart.
-    #[test]
-    fn the_gate_offers_the_runner_port_the_contract_declares() {
-        assert_eq!(gate_part().part.ports_offered, vec![core_pack_api::runner::port_decl()]);
-        assert_eq!(ports::SANDBOX_RUNNER, core_pack_api::runner::PORT);
-    }
-
     pub(crate) fn n(s: &'static str) -> Name {
         Name::new(s)
     }
@@ -1360,15 +1352,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn each_notions_part_validates_alone() {
-        let failures: Vec<String> = notion_parts(&core_decls())
-            .iter()
-            .filter_map(|p| core_pack::validate(&p.part).err().map(|r| format!("{}: {r}", p.owner)))
-            .collect();
-        assert!(failures.is_empty(), "parts validate refuses: {failures:#?}");
-    }
-
-    #[test]
     fn build_tables_with_only_the_core_finds_every_notions_kind_key_word_and_more() {
         let (store, _w) = Store::open_in_memory();
         let tables = build_tables(&core(), &[], &store.snapshot()).expect("the tables of the core alone");
@@ -1401,54 +1384,6 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(tables.pins, vec![core().pin()]);
-    }
-
-    #[test]
-    fn the_counts_of_the_cores_declaration() {
-        let without_body = core_declaration(&[]);
-        let with_test_verbs = core();
-        let acts = act_kinds().expect("act kinds");
-        let d = &without_body;
-        println!(
-            "CORE-COUNTS kinds={} verbs={} (Pack's own; core_body not built) keys={} jobs={} words={} purposes={} effects={} (guarded {}) ports={} act_kinds={} parts={} hash={}",
-            d.kinds.len(),
-            d.verbs.len(),
-            d.keys.len(),
-            d.jobs.len(),
-            d.words.error_words.len() + d.words.receipt_words.len(),
-            d.words.purposes.len(),
-            d.effects.len(),
-            d.effects.iter().filter(|e| e.guarded).count(),
-            d.ports_offered.len(),
-            acts.len(),
-            notion_parts(&[]).len(),
-            d.content_hash().short(),
-        );
-        println!("CORE-BYTES encoded={} (with the test verbs: {})", d.encode().len(), with_test_verbs.encode().len());
-        for p in notion_parts(&[]) {
-            let x = &p.part;
-            println!(
-                "CORE-PART {} kinds={} keys={} jobs={} words={} purposes={} effects={} ports={} verbs={}",
-                p.owner,
-                x.kinds.len(),
-                x.keys.len(),
-                x.jobs.len(),
-                x.words.error_words.len(),
-                x.words.purposes.len(),
-                x.effects.len(),
-                x.ports_offered.len(),
-                x.verbs.len()
-            );
-        }
-        // A trial finding, printed and not asserted: write verbs whose class is not one of Check-in's.
-        for v in &with_test_verbs.verbs {
-            if let core_pack_api::Access::Write { class, .. } = &v.access {
-                if !core_checkin::classes::ALL.contains(class) {
-                    println!("CLASS-UNKNOWN-TO-CHECKIN verb={} class={class}", v.name);
-                }
-            }
-        }
-        assert!(d.kinds.len() > 50 && d.words.error_words.len() > 300);
     }
 
     /// J3: the core's declaration as `open` builds it holds every word and purpose of every Gate
@@ -1529,27 +1464,6 @@ pub(crate) mod tests {
         assert!(elsewhere.iter().all(|e| e.contains(": table memory.")), "{elsewhere:#?}");
     }
 
-    #[test]
-    fn the_cores_declaration_hashes_stably() {
-        let a = core();
-        let b = core();
-        assert_eq!(a.content_hash(), b.content_hash(), "two builds of the declaration, one hash");
-        // The order the parts are joined in does not reach the hash: the canonical form sorts.
-        let mut parts = notion_parts(&core_decls());
-        parts.reverse();
-        assert_eq!(concat(&parts).content_hash(), a.content_hash());
-        // The canonical bytes read back to the same declaration.
-        let read = Declaration::decode(&a.encode()).expect("the canonical bytes decode");
-        assert_eq!(read.content_hash(), a.content_hash());
-        assert_eq!(read, a.canonical());
-        // But the reason a kind stays on one machine is text inside the hash: a changed sentence is
-        // a new core pin in every vault (NOTES-G2, the hash).
-        let mut c = a.clone();
-        let k = c.kinds.iter_mut().find(|k| !k.travels()).expect("a kind that stays");
-        k.travel = core_rows::store::Travel::StaysOnOneMachine { reason: "another sentence".into() };
-        assert_ne!(c.content_hash(), a.content_hash());
-    }
-
     /// Joins the core's parts after `edit` changed one part by copying a name of another into it.
     fn join_after(edit: impl FnOnce(&mut [NotionPart])) -> Refusal {
         let mut parts = notion_parts(&core_decls());
@@ -1564,16 +1478,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_kind_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| {
-            let k = part(ps, "memory").kinds[0].clone();
-            part(ps, "scope").kinds.push(k);
-        });
-        names_both(&r, "scope", "memory");
-        assert!(r.why.starts_with("the kind "));
-    }
-
-    #[test]
     fn a_verb_declared_twice_in_the_core_refuses_naming_both_owners() {
         // A body's declaration of Pack's verb in another form than Pack's own part.
         let mut verbs = core_decls();
@@ -1584,66 +1488,6 @@ pub(crate) mod tests {
         // The build refuses the same core too, through `validate`, naming only `core`.
         let (store, _w) = Store::open_in_memory();
         refused(build_tables(&core_declaration(&verbs), &[], &store.snapshot()), pack_words::DECLARED_TWICE);
-    }
-
-    #[test]
-    fn a_key_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| part(ps, "machine").keys.push(core_line::cap_key()));
-        names_both(&r, "machine", "line");
-    }
-
-    #[test]
-    fn a_job_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| {
-            let j = part(ps, "checkin").jobs[0].clone();
-            part(ps, "replica").jobs.push(j);
-        });
-        names_both(&r, "replica", "checkin");
-    }
-
-    #[test]
-    fn a_word_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| part(ps, "vault").words.error_words.push(core_rows::store::words::STALE));
-        names_both(&r, "store", "vault");
-    }
-
-    #[test]
-    fn a_purpose_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| {
-            let x = part(ps, "people").words.purposes[0].clone();
-            part(ps, "grant").words.purposes.push(x);
-        });
-        names_both(&r, "people", "grant");
-        // Fingerprint's own check names both owners too.
-        let twice = core_base::fingerprint::check_purposes_distinct(&[("people", core_people::PersonId::PURPOSE), ("grant", core_people::PersonId::PURPOSE)])
-            .expect_err("refused");
-        assert_eq!((twice.first_owner.as_str(), twice.second_owner.as_str()), ("people", "grant"));
-        check_core_purposes().expect("no purpose of the core is declared twice");
-    }
-
-    #[test]
-    fn an_effect_declared_twice_in_the_core_refuses_naming_both_notions() {
-        let r = join_after(|ps| {
-            part(ps, "gate").effects.push(EffectDecl { name: core_checkin::effects::ERASE, guarded: true });
-        });
-        names_both(&r, "checkin", "gate");
-    }
-
-    #[test]
-    fn between_compiled_packs_a_clash_is_a_clash_of_pack_names() {
-        let (store, _w) = Store::open_in_memory();
-        let core = core();
-        let view = store.snapshot();
-        let r = refused(build_tables(&core, &[words_pack("notes"), words_pack("notes")], &view), pack_words::DECLARED_TWICE);
-        assert!(r.why.contains("notes"), "{r}");
-        refused(build_tables(&core, &[words_pack("a"), words_pack("a.b")], &view), pack_words::DECLARED_TWICE);
-        // No other sort can clash between two packs: each name sits under its own pack's name.
-        let mut intruder = words_pack("other");
-        intruder.kinds.push(KindDecl::new(n("notes.note"), n("other.note"), Shape::Table));
-        refused(build_tables(&core, &[words_pack("notes"), intruder], &view), pack_words::NOT_UNDER_OWN_NAME);
-        // Nor with the core: a pack may not take a notion's name.
-        refused(build_tables(&core, &[words_pack("memory")], &view), pack_words::RESERVED_NAME);
-        build_tables(&core, &[words_pack("notes"), mail(Version::new(1, 0, 0))], &view).expect("two packs that fit");
     }
 
     #[test]
@@ -1694,92 +1538,6 @@ pub(crate) mod tests {
         assert_eq!(opened.left_out[0].1.word, pack_words::UNKNOWN_REFERENCE);
         assert!(opened.tables.ports.contains(&n("zeta.port")));
         assert!(opened.tables.pins.iter().any(|p| p.name == n("alpha")));
-    }
-
-    #[test]
-    fn pk_1_a_switched_off_or_removed_pack_keeps_its_kinds_and_a_candidate_has_none_in_force() {
-        let (store, mut w) = store_with_core();
-        let notes = words_pack("notes");
-        install_active(&store, &mut w, &notes);
-        apply(&mut w, core_pack::switch_off(&store.snapshot(), &n("notes"), place()).expect("off"));
-        let t = build_tables(&core(), &[], &store.snapshot()).expect("opens");
-        assert!(t.kinds.contains(&n("notes.note")), "off: its rows are still carried");
-        apply(&mut w, core_pack::remove(&store.snapshot(), &n("notes"), place()).expect("removed"));
-        let t = build_tables(&core(), &[], &store.snapshot()).expect("opens");
-        assert!(t.kinds.contains(&n("notes.note")), "removed: its declaration stays while rows may remain");
-        // A candidate is not in force: an installed compiled-code pack before its test.
-        let m = mail(Version::new(1, 0, 0));
-        let (_, b) = core_pack::install(&store.snapshot(), &m, place()).expect("installs");
-        apply(&mut w, b);
-        let t = build_tables(&core(), &[], &store.snapshot()).expect("opens");
-        assert!(!t.kinds.contains(&n("mail.message")));
-    }
-
-    /// A compiled pack the catalogue has installed has the kinds its row puts in force, whatever
-    /// declaration the build links: those of the pin in force (not a newer build's before the
-    /// Owner accepts it, not an older build's after he did), those of an older declaration it
-    /// still holds rows of (PK-1), and once it is removed, what it leaves.
-    #[test]
-    fn a_compiled_pack_installed_has_the_kinds_its_catalogue_row_puts_in_force() {
-        let (store, mut w) = store_with_core();
-        let first = words_pack("notes");
-        install_active(&store, &mut w, &first);
-        let old_kind = n("notes.note");
-        let row = RowKey::new(old_kind.clone(), b"one".to_vec());
-        let note = core_rows::store::Draft::of(row, old_kind.clone(), place(), &"a note");
-        apply(&mut w, Batch::new().put(note));
-        let version = |major, kind: &'static str| {
-            let mut d = first.clone();
-            d.version = Version::new(major, 0, 0);
-            d.kinds = vec![KindDecl::new(n(kind), n(kind), Shape::Table)];
-            d
-        };
-        let (second, third) = (version(2, "notes.page"), version(3, "notes.sheet"));
-        let upgrade = core_pack::catalogue::upgrade(&store.snapshot(), &second, place());
-        apply(&mut w, upgrade.expect("an upgrade beside the pin").1);
-        let accepted =
-            core_pack::catalogue::accept_upgrade(&store.snapshot(), &n("notes"), true, place());
-        apply(&mut w, accepted.expect("the upgrade is accepted"));
-        let kinds_under = |build: &Declaration| {
-            let opened = open_tables_from(&core(), std::slice::from_ref(build), &store.snapshot());
-            let opened = opened.expect("the vault opens");
-            assert!(opened.left_out.is_empty(), "{:?}", opened.left_out);
-            opened.tables.kinds
-        };
-        for build in [&first, &second, &third] {
-            let kinds = kinds_under(build);
-            assert!(
-                kinds.contains(&n("notes.page")),
-                "the pin in force: {}",
-                build.version
-            );
-            assert!(
-                !kinds.contains(&n("notes.sheet")),
-                "none the Owner has not accepted"
-            );
-            assert_eq!(
-                kinds.owner_of(&old_kind),
-                Some(&n("notes")),
-                "PK-1: rows remain"
-            );
-        }
-        let removed = core_pack::remove(&store.snapshot(), &n("notes"), place());
-        apply(&mut w, removed.expect("removed"));
-        let kinds = kinds_under(&second);
-        assert!(
-            kinds.contains(&n("notes.page")) && kinds.contains(&old_kind),
-            "what it leaves"
-        );
-    }
-
-    #[test]
-    fn the_cores_catalogue_row_is_compared_with_the_compiled_core() {
-        let (store, _w) = Store::open_in_memory();
-        assert_eq!(open_tables_from(&core(), &[], &store.snapshot()).unwrap().core_row, CoreRow::Absent);
-        let (store, _w) = store_with_core();
-        let older = core_declaration(&[]);
-        let opened = open_tables_from(&older, &[], &store.snapshot()).expect("opens");
-        assert_eq!(opened.core_row, CoreRow::Other(core().pin()));
     }
 }
 

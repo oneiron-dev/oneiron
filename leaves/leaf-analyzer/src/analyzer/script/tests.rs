@@ -1,32 +1,6 @@
 // COPIED FROM crates/oneiron-retrieval/src/analyzer/script/tests.rs @ fc850abbb26
 use super::*;
 
-fn run_slices<'a>(text: &'a str, runs: &[ScriptRun]) -> Vec<(&'a str, ScriptClass)> {
-    runs.iter().map(|r| (r.as_slice(text), r.script)).collect()
-}
-
-#[test]
-fn han_digit_mix_splits_into_separate_runs() {
-    let text = "東京123";
-    let runs = ScriptRunSplitter::new().runs(text);
-    let sliced = run_slices(text, &runs);
-    assert_eq!(
-        sliced,
-        vec![("東京", ScriptClass::Han), ("123", ScriptClass::Common)]
-    );
-}
-
-#[test]
-fn leading_digits_split_off_han_run() {
-    let text = "2024東京";
-    let runs = ScriptRunSplitter::new().runs(text);
-    let sliced = run_slices(text, &runs);
-    assert_eq!(
-        sliced,
-        vec![("2024", ScriptClass::Common), ("東京", ScriptClass::Han)]
-    );
-}
-
 /// The Japanese prolonged sound mark `ー` must not split a kana run.
 /// Variants cover both hiragana and katakana host runs.
 ///

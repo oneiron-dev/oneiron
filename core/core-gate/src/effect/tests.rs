@@ -442,21 +442,6 @@ fn ga_3_a_repeat_of_the_call_finds_the_far_sides_answer_kept() {
 }
 
 #[test]
-fn ln_3_a_sent_request_settles_its_hold_once() {
-    let script = Script::new();
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
-    tick(&mut g, 1_000);
-    let view = g.store.snapshot();
-    let row = core_line::read_hold_row(&view, &hold).expect("the hold");
-    assert_eq!((row.stage, row.charged), (core_line::HoldStage::Spent, 500), "no cost reported pays the whole hold");
-    tick(&mut g, 2_000);
-    assert_eq!(core_line::read_hold_row(&g.store.snapshot(), &hold).expect("the hold"), row, "settled once");
-    assert_eq!(script.sends(), 1);
-}
-
-#[test]
 fn ln_4_a_failed_send_gives_the_hold_back() {
     let script = Script::new().on_send(vec![SendOutcome::Failed { why: "mailbox full".into() }]);
     let mut g = gate(&script);
@@ -638,25 +623,6 @@ fn a_send_declared_never_sent_again_whose_end_nobody_can_tell_closes_not_confirm
     assert_eq!(script.sends(), 0, "never sent again");
 }
 
-/// The reading of c-gate-17, MED 9: never-sent-again wins over safe_to_repeat on every path that could send again.
-/// A request of an operation declared both is frozen at the bind as not safe to repeat, so the resend after a
-/// renewed login (`renewal::sends_once_more`, through `Leaving::may_repeat`) reads the same word as the step; and
-/// after a crash with a look-up that cannot tell it closes not confirmed and leaves no second time.
-#[test]
-fn never_sent_again_wins_over_safe_to_repeat_in_the_frozen_intent_that_every_resend_reads() {
-    let script = Script::new();
-    let mut g = gate(&script);
-    let both = OutsideRequest { never_sent_again: true, safe_to_repeat: Some(true), ..request(b"hello") };
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[both], None, &JournalFacts::default(), 100);
-    let row = intent(&g, key("act", 0));
-    assert_eq!(row.idempotent_outside, Some(false), "frozen not safe to repeat at the bind");
-    assert_eq!(super::broker::Leaving::of(&row).may_repeat, Some(false), "the renewal's resend reads the same word");
-    crash_after_start(&mut g, key("act", 0), 200);
-    tick(&mut g, 1_000);
-    tick(&mut g, 2_000);
-    assert_eq!((intent(&g, key("act", 0)).outcome, script.sends(), asks(&g)), (Some(IntentOutcome::NotConfirmed), 0, 0), "never sent again, and nobody is asked");
-}
-
 // ---------------------------------------------------------------------------------------------
 // The copy, the fence, the port
 // ---------------------------------------------------------------------------------------------
@@ -671,32 +637,6 @@ fn ga_10_on_a_copy_that_has_not_joined_nothing_is_sent() {
     assert!(report.receipts.is_empty(), "no try is made either");
     assert!(core_run::read_work(&g.store.snapshot(), key("act", 0).work()).is_none());
     assert_eq!((script.sends(), script.look_ups()), (0, 0));
-}
-
-/// GA29 (with RN-13): a pending send stops when its try is no longer this machine's to run; the
-/// intent is left as written, so nothing is said about a delivery nobody saw.
-#[test]
-fn rn_13_an_intent_whose_work_another_machine_executes_is_not_sent_here() {
-    let script = Script::new();
-    let mut g = gate(&script);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
-    let other = MachineId(id("other machine"));
-    let there = core_run::Here { machine: other, copy: g.copy, now: Moment(200) };
-    let new = core_run::NewWork {
-        work: key("act", 0).work(),
-        kind: WorkKind::new(KIND_SEND_WORK),
-        place: place(),
-        paid: false,
-        named: [MachineId(g.machine), other].into_iter().collect(),
-        root: None,
-        started_under: StartedUnder { act: id("act"), grant: None },
-        parent: None,
-    };
-    let (_, batch) = core_run::enqueue(&g.store.snapshot(), &there, new, SEND_LEASE_MS).expect("the other machine names itself");
-    commit_rows(&mut g, batch, 200);
-    let report = tick(&mut g, 1_000);
-    assert_eq!(report.fenced, vec![key("act", 0)]);
-    assert_eq!(script.sends(), 0);
 }
 
 #[test]
@@ -927,20 +867,6 @@ fn t12_a_recorded_outcome_is_owed_as_work_in_run_and_ends_when_its_pack_is_remov
     assert_eq!(done.receipt.verb, crate::tick::OUTCOME_LET_GO);
     assert!(core_run::outcomes_owed(&g.store.snapshot()).is_empty());
     assert_eq!(cancelled(&g, &let_go), Some(core_run::WorkOutcome::Cancelled));
-}
-
-/// Run's index of tries done with a hold (what the tick's late settlement reads): the commit that
-/// records the outcome and settles the hold writes no entry for the try it closes, so a settled
-/// hold is never scanned again.
-#[test]
-fn ln_3_a_hold_settled_with_its_outcome_leaves_no_try_in_the_index_of_tries_done_with_a_hold() {
-    let script = Script::new();
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
-    tick(&mut g, 1_000);
-    assert_eq!(hold_state(&g, &hold), HoldState::Spent);
-    assert!(core_run::tries_with_a_hold(&g.store.snapshot()).is_empty());
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.

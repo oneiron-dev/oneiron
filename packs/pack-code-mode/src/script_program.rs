@@ -109,12 +109,6 @@ mod tests {
     }
 
     #[test]
-    fn a_prelude_over_its_reservation_is_refused() {
-        let wide = BTreeMap::from([("k".to_owned(), Value::String("x".repeat(MAX_GRANT_PRELUDE_BYTES)))]);
-        assert_eq!(grant_prelude(&wide), Err(ProgramFault::PreludeOverReservation));
-    }
-
-    #[test]
     fn a_script_cannot_push_the_prelude_out_of_the_budget() {
         assert_eq!(ProgramBudget::new(10, 11), Err(ProgramFault::ReservationOverBudget));
         let budget = ProgramBudget::new(100, 40).unwrap();

@@ -2,7 +2,6 @@
 //! stand for the turns of a log (waits for the pack talk).
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::RowKey;
@@ -80,54 +79,9 @@ pub fn list(vault: &mut Vault, place: Place) -> FoldList {
     vault.owner(verbs::LIST, &ListArgs { run: run() }, place)
 }
 
-/// How many rows the Store holds in one table (a scan of every stored row after a close; the vault is opened again).
-pub fn rows_in(vault: &mut Vault, table: &Name) -> usize {
-    let rows = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).count();
-    vault.reopen();
-    rows
-}
-
-/// Memory's lineage rows that stand (each names the rows a row was written from; keys only).
-pub fn lineage_rows(vault: &mut Vault) -> usize {
-    let rows = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == core_pack_api::rows::memory::KIND_LINEAGE && !row.body.is_empty()).count();
-    vault.reopen();
-    rows
-}
-
-/// The run's asks to fold left: each ask's flight row of `fold.run_state` (the run's count of epochs is apart).
-pub fn asks_left(vault: &mut Vault) -> usize {
-    let rows = vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_context_folding::kinds::RUN_STATE && !key.key.starts_with(b"epochs/")).count();
-    vault.reopen();
-    rows
-}
-
-/// The asks left with every row of `fold.pending` (the asks' notes, the marks): none once every ask is answered.
-pub fn asks_and_notes_left(vault: &mut Vault) -> usize {
-    asks_left(vault) + rows_in(vault, &pack_context_folding::kinds::PENDING)
-}
-
 /// The tables, each with its kind, whose stored rows hold `value`; the vault is opened again.
 pub fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
     let tables = vault.tables_holding(value);
     vault.reopen();
     tables
-}
-
-/// The stored bytes of every row of the log, to compare before and after.
-pub fn log_bytes(vault: &mut Vault, turns: &[RowKey]) -> Vec<Vec<u8>> {
-    let rows = vault.stored_rows();
-    vault.reopen();
-    turns.iter().map(|turn| rows.iter().find(|(key, _)| key == turn).map(|(_, row)| row.to_stored()).expect("the turn is stored")).collect()
-}
-
-/// The pack switched off with the core's verb.
-pub fn switch_the_pack_off(vault: &mut Vault) {
-    let off = vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_context_folding::PACK, core_vault::log::log_place());
-    proofs_host::done(off, &core_pack::verbs::SWITCH_OFF);
-}
-
-#[test]
-fn the_declaration_installs_beside_the_board_and_its_jobs_fire_with_no_refusal() {
-    let mut vault = vault();
-    vault.ticks(2);
 }

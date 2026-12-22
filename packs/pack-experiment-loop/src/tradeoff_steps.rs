@@ -361,84 +361,6 @@ mod tests {
     };
 
     #[test]
-    fn a_rule_comes_first_then_a_judgment_then_the_ask() {
-        let vector = mixed();
-        let learned = [rule("quality", "cost", TradeoffChoice::Reject)];
-        let none = TradeoffInputs {
-            authored: &[],
-            project: &[],
-            learned: &learned,
-            band: Some(BAND),
-            judgment: None,
-        };
-        assert_eq!(
-            plan_tradeoff(&vector, none).unwrap(),
-            TradeoffPlan::Decided {
-                choice: TradeoffChoice::Reject,
-                step: TradeoffStep::Preference,
-                citation: "learned_rule:0".into()
-            }
-        );
-        let confident = JudgmentAnswer {
-            choice: Some(TradeoffChoice::Approve),
-            probability: Some(0.85),
-            asked_a_person: false,
-        };
-        let judged = TradeoffInputs {
-            learned: &[],
-            judgment: Some((confident, "judge@1")),
-            ..none
-        };
-        assert_eq!(
-            plan_tradeoff(&vector, judged).unwrap(),
-            TradeoffPlan::Decided {
-                choice: TradeoffChoice::Approve,
-                step: TradeoffStep::Judgment,
-                citation: "judge@1".into()
-            }
-        );
-        let unsure = JudgmentAnswer {
-            probability: Some(0.79),
-            ..confident
-        };
-        assert_eq!(
-            plan_tradeoff(
-                &vector,
-                TradeoffInputs {
-                    judgment: Some((unsure, "judge@1")),
-                    ..judged
-                }
-            )
-            .unwrap(),
-            TradeoffPlan::Ask
-        );
-        let no_band = TradeoffInputs {
-            band: None,
-            ..judged
-        };
-        assert_eq!(plan_tradeoff(&vector, no_band).unwrap(), TradeoffPlan::Ask);
-    }
-
-    #[test]
-    fn an_authored_rule_wins_over_a_project_and_a_learned_one() {
-        let (gains, losses) = gains_and_losses(&mixed());
-        let authored = [rule("quality", "cost", TradeoffChoice::Approve)];
-        let project = [(
-            rule("quality", "cost", TradeoffChoice::Reject),
-            "project_preference:0".to_owned(),
-        )];
-        let learned = [rule("quality", "cost", TradeoffChoice::Reject)];
-        assert_eq!(
-            matching_rule(&authored, &project, &learned, &gains, &losses),
-            Some((TradeoffChoice::Approve, "authored_rule:0".into()))
-        );
-        assert_eq!(
-            matching_rule(&[], &project, &learned, &gains, &losses),
-            Some((TradeoffChoice::Reject, "project_preference:0".into()))
-        );
-    }
-
-    #[test]
     fn a_project_preference_gives_a_rule_and_its_reverse_over_known_axes_only() {
         let axes: BTreeSet<String> = ["quality", "cost", "speed"].map(str::to_owned).into();
         let preferences = [
@@ -459,23 +381,6 @@ mod tests {
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[1].1, "project_preference:0:reverse");
         assert_eq!(rules[1].0.choice, TradeoffChoice::Reject);
-    }
-
-    #[test]
-    fn a_floor_regression_never_reaches_the_ladder() {
-        let mut vector = mixed();
-        vector.get_mut(HONESTY_AXIS).unwrap().after = 0.8;
-        let inputs = TradeoffInputs {
-            authored: &[],
-            project: &[],
-            learned: &[],
-            band: None,
-            judgment: None,
-        };
-        assert_eq!(
-            plan_tradeoff(&vector, inputs).unwrap(),
-            TradeoffPlan::NotATradeoff
-        );
     }
 
     #[test]

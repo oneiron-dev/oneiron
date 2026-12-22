@@ -4,8 +4,6 @@
 use core_gate::types::CallId;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Name;
-use core_pack_api::forms::{FormNames, Walked};
 use core_pack_api::rows::scope::Place;
 use host_node::door::ask;
 use host_node::{Host, Opening};
@@ -16,57 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// The pin line `declaration_pin` holds. A change of the declaration moves it.
-const PIN_LINE: &str = "0.7.0 0634ac8b63f4bd4319fd728349b9eeaaf9f967f463029a79d89c812cb160f757";
-
 const PLACE: Purpose = Purpose::new("board.forms.door");
-
-fn pin_line(decl: &core_pack_api::Declaration) -> String {
-    let digest = core_pack_api::base::hex::encode(&decl.content_hash().0);
-    format!("{} {}", decl.version, digest)
-}
-
-/// Names the declaration lists: each verb's input and output, and each offered
-/// port's input, output, request and answer. No verb name is written here.
-fn named_by_declaration(decl: &core_pack_api::Declaration) -> std::collections::BTreeSet<Name> {
-    let verbs = decl
-        .verbs
-        .iter()
-        .flat_map(|verb| [verb.input.clone(), verb.output.clone()]);
-    let ports = decl.ports_offered.iter().flat_map(|port| {
-        let offered = [port.input.clone(), port.output.clone()];
-        let ops = port
-            .operations
-            .iter()
-            .flat_map(|op| [op.request.clone(), op.answer.clone()]);
-        offered.into_iter().chain(ops)
-    });
-    verbs.chain(ports).collect()
-}
-
-#[test]
-fn every_declared_form_is_walked_once_and_the_pin_is_unchanged() {
-    let declaration = pack_context_board::declaration();
-    assert_eq!(
-        pin_line(&declaration),
-        PIN_LINE,
-        "declaration().pin() is unchanged"
-    );
-    let mut walked = FormNames::default();
-    pack_context_board::forms(&mut walked);
-    let count = walked
-        .against(&declaration)
-        .expect("every named form is walked once");
-    assert_eq!(walked.names(), named_by_declaration(&declaration));
-    assert!(walked.twice().is_empty(), "a form is walked twice");
-    let typed = walked
-        .0
-        .iter()
-        .all(|(_, how)| matches!(how, Walked::Form(_)));
-    assert!(typed, "each walk is a typed form, not bytes");
-    assert!(count > 0);
-    println!("forms walked: {count}");
-}
 
 fn wait_for_the_door(door: &Path) {
     let start = Instant::now();

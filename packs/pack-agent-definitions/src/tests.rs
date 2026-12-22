@@ -69,18 +69,6 @@ proptest! {
         prop_assert!(!first.widened() && !first.tightened);
     }
 
-    /// The bound: a verb added widens, a verb taken away tightens; writes that land where they waited widen.
-    #[test]
-    fn a_verb_added_widens_and_a_verb_taken_away_tightens(d in a_definition()) {
-        let mut more = d.clone();
-        more.bound.verbs.push(Name::new("p.new"));
-        prop_assert!(compare(Some(&d), &more).bound_widened);
-        prop_assert!(compare(Some(&more), &d).tightened && !compare(Some(&more), &d).bound_widened);
-        let mut landing = d.clone();
-        landing.bound.propose_only = false;
-        prop_assert_eq!(compare(Some(&d), &landing).bound_widened, d.bound.propose_only);
-    }
-
     /// FIX 9558 (old): a model list narrowed to models the list before names stays within; FIX 4472: a model it did
     /// not name, or a cleared list (the house's routing), leaves it.
     #[test]

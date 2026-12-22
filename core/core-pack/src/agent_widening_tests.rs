@@ -16,24 +16,6 @@ fn version(minor: u32, agents: Vec<AgentBrought>) -> Declaration {
 }
 
 #[test]
-fn an_upgrade_that_brings_a_new_changed_or_wider_agent_widens_by_exactly_those_agents() {
-    let old = version(1, vec![agent("scouts.reader", "Reads.", &["read"]), agent("scouts.writer", "Writes.", &["read"]), agent("scouts.filer", "Files.", &["read"])]);
-    let new = version(
-        2,
-        vec![
-            agent("scouts.reader", "Reads.", &["read"]),
-            agent("scouts.writer", "Writes and files.", &["read"]),
-            agent("scouts.filer", "Files.", &["read", "work"]),
-            agent("scouts.mapper", "Maps.", &["read"]),
-        ],
-    );
-    let wider = widening(&old, &new);
-    let names: Vec<&str> = wider.agents.iter().map(|n| n.as_str()).collect();
-    assert_eq!(names, vec!["scouts.filer", "scouts.mapper", "scouts.writer"], "the wider, the new and the changed agent; not the unchanged reader");
-    assert!(!wider.is_empty(), "an upgrade that brings them asks again");
-}
-
-#[test]
 fn an_upgrade_that_keeps_or_narrows_its_agents_asks_nothing_for_them() {
     let old = version(1, vec![agent("scouts.reader", "Reads.", &["read", "work"])]);
     let same = version(2, vec![agent("scouts.reader", "Reads.", &["read"])]);

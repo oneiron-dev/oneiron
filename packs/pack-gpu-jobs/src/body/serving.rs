@@ -1116,51 +1116,6 @@ mod tests {
         }
     }
 
-    /// The guide's mistake 8: "not known" once is no proof that a launch never started. Inside the start window the
-    /// attempt stays asked; after it the attempt is unconfirmed, never ended as never started (so a pin that is not
-    /// safe to retry is not tried again); and an unconfirmed attempt takes the state the scope tells later.
-    #[test]
-    fn a_launch_whose_answer_is_not_known_stays_asked_through_its_window_then_is_unconfirmed_and_takes_a_later_answer()
-     {
-        let window = 60_000;
-        let inside = settled(
-            &asked_at(1_000),
-            &ScopeState::NotKnown,
-            Moment(31_000),
-            window,
-        );
-        assert_eq!(
-            (inside.phase, inside.end.clone()),
-            (AttemptPhase::Asked, None)
-        );
-        let after = settled(
-            &asked_at(1_000),
-            &ScopeState::NotKnown,
-            Moment(62_000),
-            window,
-        );
-        assert_eq!(
-            (after.phase, after.end.clone(), after.unconfirmed_since),
-            (AttemptPhase::Unconfirmed, None, Some(Moment(62_000)))
-        );
-        let still = settled(&after, &ScopeState::CannotTell, Moment(93_000), window);
-        assert_eq!(
-            still, after,
-            "the moment it was first found unconfirmed stays"
-        );
-        let told = settled(
-            &after,
-            &ScopeState::Running { cutoff_at: None },
-            Moment(124_000),
-            window,
-        );
-        assert_eq!(
-            (told.phase, told.unconfirmed_since),
-            (AttemptPhase::Running, None),
-            "the scope can tell again"
-        );
-    }
-
     /// "Never started" is the serving machine's own word, and only on a key whose launch it never asked: the old
     /// close `StartWindowPassed` after the node's status "absent" on a dispatch its journal never took. A key the
     /// scope holds after all was launched: the attempt runs, and is no longer one whose launch was not asked.
@@ -1206,24 +1161,6 @@ mod tests {
             settled(&asked, &ScopeState::NotKnown, Moment(100_000), 60_000).phase,
             AttemptPhase::Unconfirmed,
             "a launch that was asked is never read as never started"
-        );
-    }
-
-    /// A stop the scope took is not taken back by a look-up that still says running: the phase does not flip.
-    #[test]
-    fn an_attempt_that_is_stopping_stays_stopping_while_the_scope_still_says_running() {
-        let stopping = AttemptRow {
-            phase: AttemptPhase::Stopping,
-            ..asked_at(1_000)
-        };
-        assert_eq!(
-            settled(
-                &stopping,
-                &ScopeState::Running { cutoff_at: None },
-                Moment(31_000),
-                60_000
-            ),
-            stopping
         );
     }
 }

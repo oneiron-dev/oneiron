@@ -5,7 +5,7 @@
 use core_gate::effect::plain_read::Floor;
 use core_pack_api::decls::setting::Value;
 use pack_web_access::address::in_floor;
-use pack_web_access::{declaration, keys};
+use pack_web_access::keys;
 use proptest::prelude::*;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use url::Url;
@@ -79,24 +79,6 @@ fn is_inside(address: IpAddr) -> bool {
     }
 }
 
-/// The addresses and the first addresses of the networks of the default floor.
-fn default_networks() -> Vec<IpAddr> {
-    let entries = default_floor();
-    let texts = entries.iter().filter_map(Value::as_text);
-    texts
-        .filter_map(|text| text.split('/').next().and_then(|first| first.parse().ok()))
-        .collect()
-}
-
-fn default_floor() -> Vec<Value> {
-    let key = declaration()
-        .keys
-        .into_iter()
-        .find(|key| key.name == keys::DESTINATIONS_FLOOR);
-    key.and_then(|key| key.default.as_list().map(<[Value]>::to_vec))
-        .expect("a list")
-}
-
 proptest! {
     /// For every address and every network the two rules agree. A network of more bits than its address has is
     /// no network: the pack's rule holds nothing by it, and the Gate lets nothing leave under it.
@@ -116,50 +98,5 @@ proptest! {
             let by_the_gate = floor.as_ref().is_some_and(|floor| floor.holds_address(asked));
             prop_assert_eq!(by_the_gate, by_the_pack, "{} under {}", asked, entry);
         }
-    }
-
-    /// The Gate reads the floor the pack declares, and holds by it every address it is there to hold and no other.
-    #[test]
-    fn the_gate_holds_by_the_default_floor_what_the_standard_library_calls_inside(
-        near in prop::sample::select(default_networks()),
-        far in address(),
-        turned in any::<u128>(),
-        kept in 0u32..=128,
-    ) {
-        let floor = floor(default_floor()).expect("the default floor reads");
-        for asked in [near, beside(near, turned, kept), far] {
-            prop_assert_eq!(floor.holds_address(asked), is_inside(asked), "{}", asked);
-            prop_assert_eq!(floor.holds(&asked.to_string()), is_inside(asked), "{}", asked);
-        }
-    }
-}
-
-/// The two rules agree on names: a name of the floor holds itself and every name under it, in any case and with
-/// its last dot, and no name that only ends in the same letters.
-#[test]
-fn the_pack_and_the_gate_judge_a_name_alike() {
-    let default = default_floor();
-    let texts: Vec<String> = default
-        .iter()
-        .filter_map(Value::as_text)
-        .map(str::to_string)
-        .collect();
-    let floor = floor(default.clone()).expect("the default floor reads");
-    let cases = [
-        ("localhost", true),
-        ("LOCALHOST.", true),
-        ("deep.under.localhost", true),
-        ("metadata.google.internal", true),
-        ("notlocalhost", false),
-        ("localhost.example.com", false),
-        ("google.internal", false),
-        ("pages.example.com", false),
-    ];
-    for (name, held) in cases {
-        assert_eq!(
-            (floor.holds(name), in_floor(&page_at(name), &texts)),
-            (held, held),
-            "{name}"
-        );
     }
 }

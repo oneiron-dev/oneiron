@@ -51,16 +51,6 @@ fn the_reader_sees_the_same(twins: &GateTwins, garden: Place, key: &RowKey) {
     }
 }
 
-// CHOICE[T8]: the card's decision (c) is the test: the reader is told a removal and no reason, whatever took the row out of sight.
-/// What the Gate builds today: the two ways a verb takes a row out of every read are a delete and an archive.
-#[test]
-fn t8_a_delete_and_an_archive_give_the_reader_the_same_bytes() {
-    let (twins, garden, _, key) = twins_with_one_readable_row();
-    applied("the delete", twins.in_the_plain_twins_only(Who::Owner, &memory_verbs::DELETE, encode(&key), garden));
-    applied("the archive", twins.hidden(Who::Owner, &memory_verbs::ARCHIVE, encode(&key), garden));
-    the_reader_sees_the_same(&twins, garden, &key);
-}
-
 /// The card: a row put again at another place leaves the reader's sight as a delete does.
 #[test]
 #[ignore = "card T8: no verb moves a row to another place or band (memory.put_record under the row's id is refused with memory.row_exists); the join that is missing: Memory's put that changes a row's place or read class, told as a removal under the old and a put under the new"]

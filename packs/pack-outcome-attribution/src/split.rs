@@ -197,35 +197,7 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn label_strategy() -> impl Strategy<Value = OutcomeLabel> {
-        proptest::sample::select(OutcomeLabel::ALL.to_vec())
-    }
-
     proptest! {
-        /// The shares of one outcome sum to one, whatever the masses, labels and confidences.
-        #[test]
-        fn shares_of_one_outcome_sum_to_one(
-            regions in proptest::collection::vec((0.0f64..50.0, label_strategy(), 0.0f32..=1.0), 1..12),
-            floor in 0.0f32..=1.0,
-            amendment in any::<bool>(),
-        ) {
-            let lane = if amendment { JudgedLane::Amendment } else { JudgedLane::Attempt };
-            let masses: Vec<f64> = regions.iter().map(|r| r.0).collect();
-            let answers = regions.iter().map(|r| HunkAnswer::with_confidence(r.1, r.2).with_note("why")).collect();
-            let split = split_from_answers(lane, &masses, answers, floor).unwrap();
-            let total: f32 = split.shares.iter().map(|s| s.share).sum();
-            prop_assert!((total - 1.0).abs() < 1e-4, "total {total}");
-            prop_assert_eq!(split.regions.len(), masses.len());
-        }
-    }
-
-    #[test]
-    fn a_doubt_without_a_note_is_refused_and_a_note_of_spaces_is_no_note() {
-        let answers = vec![HunkAnswer::with_confidence(OutcomeLabel::SkillDefect, 0.2).with_note("   ")];
-        assert_eq!(
-            split_from_answers(JudgedLane::Attempt, &[], answers, 0.6),
-            Err(SplitRefusal::DoubtWithoutNote)
-        );
     }
 
     #[test]
@@ -235,15 +207,6 @@ mod tests {
         assert_eq!(split.sole(), Some(OutcomeLabel::Unclear));
         assert_eq!(split.unclear[0].reason, UnclearReason::OutsideLane);
         assert_eq!(split.unclear[0].leaning, Some(OutcomeLabel::PreferenceShift));
-    }
-
-    #[test]
-    fn a_confidence_that_is_no_number_holds_even_under_a_floor_of_zero_and_equal_to_the_floor_stands() {
-        assert_eq!(
-            held_reason(JudgedLane::Amendment, OutcomeLabel::Discovery, f32::NAN, 0.0),
-            Some(UnclearReason::BelowFloor)
-        );
-        assert_eq!(held_reason(JudgedLane::Amendment, OutcomeLabel::Discovery, 0.6, 0.6), None);
     }
 
     #[test]

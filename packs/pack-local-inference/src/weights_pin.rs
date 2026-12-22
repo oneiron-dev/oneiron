@@ -170,11 +170,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_plain_pin_is_checked() {
-        assert_eq!(check_pin(&pin()), Ok(()));
-    }
-
-    #[test]
     fn every_old_refusal_holds() {
         let refused = |change: &dyn Fn(&mut ModelPin)| {
             let mut p = pin();

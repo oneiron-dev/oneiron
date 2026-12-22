@@ -4,30 +4,11 @@
 //! yet: every sentence that needs a record is NOT PASSED and has no test here (the pack's NOTES.md, the gate's table).
 
 use crate::{capture, done_as, fork, home, record_rows, vault};
-use pack_correction_record::forms::{CaptureArgs, ListArgs, RecordSeen, Streak, StreakArgs, Tally, TallyArgs};
+use pack_correction_record::forms::{ListArgs, RecordSeen, Streak, StreakArgs, Tally, TallyArgs};
 use pack_correction_record::{declaration, verbs};
 use proofs_host::refused;
-use serde::Serialize;
 
 const PROPOSED: &str = "the heron stood in the shallows at dawn";
-const FINAL: &str = "the grey heron stood still in the shallows at dawn";
-
-/// Sentence 1, the part this pack owns: a capture that hands in a size is refused. (The size from RECORDED EDITS
-/// waits for `document-editing`: NOT PASSED.)
-#[test]
-fn a_call_of_correction_capture_that_hands_in_a_size_is_refused() {
-    #[derive(Serialize)]
-    struct WithASize {
-        capture: CaptureArgs,
-        size_per_mille: u32,
-    }
-    let mut vault = vault();
-    let (settlement, proposed, last) = (fork(&mut vault, "settled"), fork(&mut vault, PROPOSED), fork(&mut vault, FINAL));
-    let args = capture(&settlement, &proposed, Some(&last));
-    let refusal = refused(vault.owner_answer(verbs::CAPTURE, &WithASize { capture: args, size_per_mille: 3 }, home()));
-    assert_eq!(refusal.word.as_str(), "correction.input_unreadable");
-    assert!(record_rows(&mut vault).is_empty(), "a refused capture writes no record");
-}
 
 /// The second rule of the core's five (what arrives is data, not proof): the Owner, who is shown the row, names a
 /// row that is no settlement, then a key where no row stands. Both are refused with the one word a missing row

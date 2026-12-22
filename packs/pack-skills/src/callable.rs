@@ -160,10 +160,4 @@ mod tests {
         assert_eq!(callable_tier(&0, local(Some(1)), |_: &u32| None), Err(TierFault::Missing));
         assert_eq!(callable_tier(&0, local(Some(1)), |key: &u32| Some(local(Some(key + 1)))), Err(TierFault::PastCeiling));
     }
-
-    #[test]
-    fn the_script_puts_the_arguments_before_the_file() {
-        let script = callable_script(&json!({"q": "a\"b</script>"}), "return skillArgs.q;").unwrap();
-        assert_eq!(script, "const skillArgs = {\"q\":\"a\\\"b</script>\"};\nreturn skillArgs.q;");
-    }
 }

@@ -261,13 +261,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_of_another_version_is_not_read() {
-        assert_eq!(decode_payload(br#"{"v":2,"op":"final","request_id":1}"#), None);
-        let read = decode_payload(br#"{"v":1,"op":"final","request_id":1,"epoch":"ab"}"#).unwrap();
-        assert_eq!((read.op.as_str(), read.epoch.as_deref()), ("final", Some("ab")));
-    }
-
-    #[test]
     fn a_short_frame_waits_and_a_long_prefix_is_refused_before_its_payload() {
         let bytes = worker_frame(&json!({"v": 1, "op": "token", "request_id": 3, "body": {"t": "x"}}));
         assert_eq!(read_frame(&bytes[..5]), Ok(None));

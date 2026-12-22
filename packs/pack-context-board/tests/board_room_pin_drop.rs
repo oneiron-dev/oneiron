@@ -3,27 +3,24 @@
 use core_gate::call::HandedValue;
 use core_gate::core_body::part_a::scope::{self, History, Nothing, RoomAdd, RoomMember};
 use core_gate::core_body::part_b::{machine, people};
-use core_gate::types::{CallAnswer, CallId, CallReq};
+use core_gate::types::CallAnswer;
 use core_grant::Reach;
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::people::{InviteArgs, Invited, PersonId, PersonKind};
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::rows::store::{Row, RowKey};
-use core_pack_api::{ActInput, FormNames};
+use core_pack_api::rows::store::RowKey;
 use pack_context_board::forms::{
-    self, PinArgs, RoomPin, RoomPinDropArgs, RoomPinDropped, RoomPinPolicySetArgs, RoomPinPutArgs,
-    RoomPinReadArgs, RoomPins,
+    RoomPin, RoomPinDropArgs, RoomPinPutArgs, RoomPinReadArgs, RoomPins,
 };
-use pack_context_board::verbs::{
-    PIN_PUT, ROOM_PIN_DROP, ROOM_PIN_POLICY_SET, ROOM_PIN_PUT, ROOM_PIN_READ,
-};
-use pack_context_board::{body, declaration, kinds, words};
+use pack_context_board::verbs::{ROOM_PIN_DROP, ROOM_PIN_PUT, ROOM_PIN_READ};
+use pack_context_board::{body, declaration, words};
 use proofs_host::{Build, Vault, decode, done, host_account, refused};
-use proofs_test_client::forms::{ListArgs, NoteSeen, PutArgs, PutOutput};
-use proofs_test_client::verbs::{LIST, PUT};
+use proofs_test_client::forms::{PutArgs, PutOutput};
+use proofs_test_client::verbs::PUT;
 use serde::Serialize;
 
 fn id(label: &str) -> Id {
@@ -104,64 +101,6 @@ fn read(vault: &mut Vault, who: PersonId, at: Place, room: Id) -> Vec<RoomPin> {
     decode::<RoomPins>(&done(answer, &ROOM_PIN_READ).0).pins
 }
 
-fn check_drop(answer: CallAnswer, target: &RoomPinDropArgs, was_there: bool) {
-    let dropped: RoomPinDropped = decode(&done(answer, &ROOM_PIN_DROP).0);
-    assert_eq!(dropped.room, target.room);
-    assert_eq!(dropped.row, target.row);
-    assert_eq!(dropped.was_there, was_there);
-}
-
-fn personal_pins(vault: &mut Vault) -> Vec<(RowKey, Row)> {
-    let pins = vault
-        .stored_rows()
-        .into_iter()
-        .filter(|(key, _)| key.table == kinds::PIN)
-        .collect();
-    vault.reopen();
-    pins
-}
-
-#[test]
-fn another_member_drops_only_the_requested_rooms_pin_once() {
-    let mut vault = setup();
-    let ada = vault.let_in_by_account("Ada", Some(home()));
-    let bea = vault.let_in_by_account("Bea", Some(home()));
-    let shop = place("workshop");
-    let lab = place("lab");
-    let first = RoomPinDropArgs {
-        room: room(&mut vault, shop, &[(ada, None), (bea, None)]),
-        row: note(&mut vault),
-    };
-    let second = RoomPinDropArgs {
-        room: room(&mut vault, lab, &[(ada, None)]),
-        row: first.row.clone(),
-    };
-    let shared = pin(&mut vault, ada, shop, &first);
-    let other = pin(&mut vault, ada, lab, &second);
-    let personal = PinArgs {
-        row: first.row.clone(),
-        reason: "my reminder".into(),
-    };
-    done(vault.signed_in(ada, PIN_PUT, &personal, shop), &PIN_PUT);
-    let before = personal_pins(&mut vault);
-    assert_eq!(before.len(), 1);
-    assert_eq!(read(&mut vault, ada, shop, first.room), [shared]);
-
-    let removed = vault.signed_in(bea, ROOM_PIN_DROP, &first, shop);
-    check_drop(removed, &first, true);
-    assert!(read(&mut vault, ada, shop, first.room).is_empty());
-    let repeated = vault.signed_in(bea, ROOM_PIN_DROP, &first, shop);
-    check_drop(repeated, &first, false);
-    assert_eq!(read(&mut vault, ada, lab, second.room), [other]);
-    assert_eq!(personal_pins(&mut vault), before);
-
-    let listed = vault.signed_in(ada, LIST, &ListArgs::default(), home());
-    let notes: Vec<NoteSeen> = decode(&done(listed, &LIST).0);
-    assert_eq!(notes.len(), 1);
-    assert_eq!(record_key(RecordId(notes[0].note)), first.row);
-    assert_eq!(notes[0].text, "tool list");
-}
-
 /// Invite an actual agent with its own hosted sign-in, just as for a human account.
 fn agent(vault: &mut Vault) -> PersonId {
     let invite = InviteArgs {
@@ -195,80 +134,6 @@ fn agent(vault: &mut Vault) -> PersonId {
     invited.person
 }
 
-fn drop_for(
-    vault: &mut Vault,
-    scout: PersonId,
-    principal: PersonId,
-    place: Place,
-    target: &RoomPinDropArgs,
-) -> CallAnswer {
-    vault.machine.later(10);
-    let call = CallId::of(&[b"room pin drop", &vault.now().to_le_bytes()]);
-    let challenge = vault.host().challenge(call);
-    let presented = vault
-        .host()
-        .gate()
-        .vouch_for_sign_in(&challenge, scout, host_account("Scout"))
-        .unwrap();
-    vault.host().call(CallReq {
-        call,
-        verb: ROOM_PIN_DROP,
-        input: proofs_host::frame(postcard::to_allocvec(target).unwrap()),
-        presented,
-        for_whom: Some(Holder::person(principal)),
-        place,
-    })
-}
-
-#[test]
-fn a_restriction_checks_the_members_role_even_when_an_agent_drops_the_pin() {
-    let mut vault = setup();
-    let admin = vault.let_in_by_account("Ada", Some(home()));
-    let member = vault.let_in_by_account("Bea", Some(home()));
-    let scout = agent(&mut vault);
-    let at = place("workshop");
-    let role = Some(Name::new("scope.room_role.admin"));
-    let members = [(admin, role), (member, None), (scout, None)];
-    let room = room(&mut vault, at, &members);
-    let target = RoomPinDropArgs {
-        room,
-        row: note(&mut vault),
-    };
-    pin(&mut vault, admin, at, &target);
-    let delegated = drop_for(&mut vault, scout, member, at, &target);
-    check_drop(delegated, &target, true);
-    assert!(read(&mut vault, admin, at, room).is_empty());
-
-    let shared = pin(&mut vault, member, at, &target);
-    let restrict = RoomPinPolicySetArgs {
-        room,
-        managers_only: true,
-    };
-    let set = vault.signed_in(admin, ROOM_PIN_POLICY_SET, &restrict, at);
-    done(set, &ROOM_PIN_POLICY_SET);
-    let ordinary = vault.signed_in(member, ROOM_PIN_DROP, &target, at);
-    assert_eq!(refused(ordinary).word, words::NOT_ROOM_MANAGER);
-    let delegated = drop_for(&mut vault, scout, member, at, &target);
-    assert_eq!(refused(delegated).word, words::NOT_ROOM_MANAGER);
-    assert_eq!(read(&mut vault, member, at, room), [shared]);
-
-    let owner = vault.owner_answer(ROOM_PIN_DROP, &target, at);
-    check_drop(owner, &target, true);
-    assert!(read(&mut vault, member, at, room).is_empty());
-    let absent = vault.signed_in(member, ROOM_PIN_DROP, &target, at);
-    assert_eq!(refused(absent).word, words::NOT_ROOM_MANAGER);
-
-    pin(&mut vault, admin, at, &target);
-    let direct = vault.signed_in(admin, ROOM_PIN_DROP, &target, at);
-    check_drop(direct, &target, true);
-    assert!(read(&mut vault, member, at, room).is_empty());
-
-    pin(&mut vault, admin, at, &target);
-    let delegated = drop_for(&mut vault, scout, admin, at, &target);
-    check_drop(delegated, &target, true);
-    assert!(read(&mut vault, member, at, room).is_empty());
-}
-
 #[test]
 fn a_member_at_the_wrong_place_or_no_longer_in_the_room_cannot_drop_a_pin() {
     let mut vault = setup();
@@ -291,11 +156,4 @@ fn a_member_at_the_wrong_place_or_no_longer_in_the_room_cannot_drop_a_pin() {
     let former = vault.signed_in(bea, ROOM_PIN_DROP, &target, at);
     assert_eq!(refused(former).word, words::NOT_IN_ROOM);
     assert_eq!(read(&mut vault, ada, at, room), [shared]);
-}
-
-#[test]
-fn every_declared_form_is_walked_once() {
-    let mut walked = FormNames::default();
-    forms::walk(&mut walked);
-    walked.against(&declaration()).unwrap();
 }

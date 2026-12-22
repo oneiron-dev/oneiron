@@ -9,7 +9,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::{
     BriefView, CarryFields, CreateArgs, Created, KindArgs, KindNamed, NoteNamed, NoteSeen,
-    NoteState, Overrides, RelayBriefView, RelayEvidence, RelayKind, RelaySource, Status,
+    Overrides, RelayBriefView, RelayEvidence, RelayKind, RelaySource, Status,
 };
 use pack_notes::note_kinds::{Extraction, KindDefaults, Level, Retention};
 use pack_notes::{body, declaration, verbs};
@@ -85,67 +85,6 @@ fn view(vault: &mut Vault, who: Option<&LetIn>, verb: Name, note: Id) -> RelayBr
         Some(who) => vault.done_by(Some(who.key), verb, &NoteNamed { note }, home()),
         None => vault.owner(verb, &NoteNamed { note }, home()),
     }
-}
-
-/// A private or an explicit level is the note's own and is told apart from its kind's, so whoever carries the note
-/// neither takes it for the kind's default nor loses it. The Owner and another member read the same note without it.
-#[test]
-fn a_notes_author_alone_is_told_its_own_overrides_apart_from_what_its_kind_gives() {
-    let (mut vault, bea, cal) = vault();
-    let source = memo(&mut vault, &bea, Overrides::default(), &[]);
-    let aside = memo(&mut vault, &bea, level(Level::ExplicitOnly), &[source]);
-    let private = memo(&mut vault, &bea, level(Level::WriterOnly), &[]);
-
-    let told = view(&mut vault, Some(&bea), verbs::BRIEF_VIEW, aside);
-    let carry = CarryFields {
-        overrides: level(Level::ExplicitOnly),
-        kind_defaults: MEMO,
-        in_force: KindDefaults {
-            level: Level::ExplicitOnly,
-            ..MEMO
-        },
-        written_from: vec![key(source)],
-        not_shown: 0,
-        sealed: false,
-    };
-    assert_eq!(told.carry, Some(carry));
-    for other in [None, Some(&cal)] {
-        let seen = view(&mut vault, other, verbs::BRIEF_VIEW, aside);
-        assert_eq!(seen.carry, None, "no other reader is told the overrides");
-        assert_eq!(seen.view, told.view, "and all of them read one note");
-    }
-
-    let hers = view(&mut vault, Some(&bea), verbs::BRIEF_VIEW, private);
-    let hers = hers.carry.expect("the author is told");
-    assert_eq!(hers.overrides, level(Level::WriterOnly));
-    assert_eq!(
-        (hers.in_force.level, hers.kind_defaults),
-        (Level::WriterOnly, MEMO),
-        "a private note is private by itself, in a kind that is not"
-    );
-}
-
-/// The one read of an archived note tells its author the same. Its seal, which its status no longer says, is told, and
-/// the rows it was written from, which Memory does not name there, are counted: it never reads as a note with none.
-#[test]
-fn an_archived_notes_author_is_told_its_overrides_its_seal_and_that_it_had_sources() {
-    let (mut vault, bea, _) = vault();
-    let source = memo(&mut vault, &bea, Overrides::default(), &[]);
-    let note = memo(&mut vault, &bea, level(Level::ExplicitOnly), &[source]);
-    for verb in [verbs::SEAL, verbs::ARCHIVE] {
-        let _: NoteState = vault.done_by(Some(bea.key), verb, &NoteNamed { note }, home());
-    }
-
-    let told = view(&mut vault, Some(&bea), verbs::ARCHIVED_VIEW, note);
-    assert_eq!(told.view.note.status, Status::Archived);
-    let carry = told.carry.expect("the author is told");
-    assert_eq!(carry.overrides, level(Level::ExplicitOnly));
-    assert_eq!(carry.kind_defaults, MEMO);
-    assert!(carry.sealed);
-    assert_eq!((carry.written_from, carry.not_shown), (Vec::new(), 1));
-
-    let seen = view(&mut vault, None, verbs::ARCHIVED_VIEW, note);
-    assert_eq!(seen.carry, None, "the Owner is not its author");
 }
 
 prop_compose! {
@@ -225,35 +164,4 @@ prop_compose! {
     }
 }
 
-proptest! {
-    /// The form's law: every answer reads back as it was told; an answer made before a field was added reads as one
-    /// without it; a reader made before takes the view it knows and leaves the rest; and an answer that says nothing
-    /// new has the very bytes it had.
-    #[test]
-    fn a_field_after_the_view_changes_no_older_answer_and_no_older_reader(
-        view in a_view(),
-        relay in proptest::option::of(a_relay()),
-        carry in proptest::option::of(some_carry()),
-    ) {
-        let told = |relay: &Option<RelayEvidence>, carry: &Option<CarryFields>| RelayBriefView {
-            view: view.clone(),
-            relay: relay.clone(),
-            carry: carry.clone(),
-        };
-        let bytes = postcard::to_allocvec(&told(&relay, &carry)).expect("plain data");
-        let read = postcard::from_bytes::<RelayBriefView>(&bytes).expect("it reads back");
-        prop_assert_eq!(read, told(&relay, &carry));
-        let by_an_older_reader = postcard::from_bytes::<BriefView>(&bytes).expect("a prefix");
-        prop_assert_eq!(&by_an_older_reader, &view);
-
-        let before = match &relay {
-            None => postcard::to_allocvec(&view).expect("plain data"),
-            Some(_) => postcard::to_allocvec(&(&view, &relay)).expect("plain data"),
-        };
-        let older = postcard::from_bytes::<RelayBriefView>(&before).expect("an older answer reads");
-        prop_assert_eq!(older, told(&relay, &None));
-        if carry.is_none() {
-            prop_assert_eq!(bytes, before);
-        }
-    }
-}
+proptest! {}

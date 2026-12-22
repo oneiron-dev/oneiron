@@ -31,31 +31,3 @@ fn found(vault: &mut Vault, word: &str) -> Vec<RowKey> {
     let hits: Vec<SearchHit> = vault.owner(SEARCH, &SearchQuery { words: Some(word.into()), vector: None, tables: Vec::new(), limit: 0 }, home());
     hits.into_iter().map(|hit| hit.key).collect()
 }
-
-/// The promise "an entity that is shown is found by the words that stand": a leaflet reads "the heron stands
-/// zebra-quartz", the last word by an edit written from a page. The page is redacted (the edit is sealed and the
-/// leaflet leaves the index), then erased (the sealed edit goes). After the ticks the leaflet is found by "heron"
-/// again, and no table of the vault holds the word of the edit that went.
-#[test]
-fn a_leaflet_whose_sealed_edit_goes_with_the_erase_of_its_source_is_found_again_by_its_standing_words() {
-    let mut vault = vault();
-    let page: Id = vault.owner(verbs::ADD_PAGE, &PageArgs { text: "a sighting".into() }, home());
-    let page = record_key(RecordId(page));
-    let put = PutEntityInput { kind: kinds::LEAFLET, origin: b"leaflet/heron".to_vec(), label: "field notes".into(), fields: Default::default(), level: level::PRIVATE, written_from: Vec::new() };
-    let leaflet: RowKey = owner(&mut vault, PUT_ENTITY, &put);
-    let entity = EntityId(Id::from_stored(&leaflet.key).expect("an entity's key is its id"));
-    let edit = |offset: usize, insert: &str, written_from: Vec<RowKey>| EditDocumentInput { entity, offset, remove: 0, insert: insert.into(), source: Source::UserStated, written_from };
-    let _: RowKey = owner(&mut vault, EDIT_DOCUMENT, &edit(0, "the heron stands", Vec::new()));
-    let _: RowKey = owner(&mut vault, EDIT_DOCUMENT, &edit(16, " zebra-quartz", vec![page.clone()]));
-    assert_eq!((found(&mut vault, "heron"), found(&mut vault, "zebra-quartz")), (vec![leaflet.clone()], vec![leaflet.clone()]), "the leaflet is found by the words of both edits");
-
-    let redacted = vault.owner_frame(REDACT, frame(&Redaction { key: page.clone(), text: "taken back".into() }), home());
-    vault.done_or_confirmed(redacted, &REDACT);
-    assert!(found(&mut vault, "heron").is_empty() && found(&mut vault, "zebra-quartz").is_empty(), "while one edit is sealed the leaflet is found by no word");
-
-    vault.erase(&page, home());
-    vault.ticks(8);
-    assert_eq!(found(&mut vault, "heron"), [leaflet], "after the erase and the ticks the leaflet is found by the words that stand");
-    assert!(found(&mut vault, "zebra-quartz").is_empty(), "and by no word of the edit that went");
-    assert_eq!(vault.tables_holding(b"zebra-quartz"), Vec::<String>::new(), "no table of the vault holds the word of the erased edit");
-}

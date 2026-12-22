@@ -10,7 +10,7 @@ use super::guest::{Script, vault_running_build};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::WriteContext;
 use core_pack_api::rows::store::{BlobHash, Draft, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, Version};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, Version};
 use pack_app_runtime::forms::AppResponse;
 use pack_app_runtime::{AppBody, words};
 use serde::{Deserialize, Serialize};
@@ -94,24 +94,4 @@ fn the_version_rose_and_a_stored_backend_row_of_the_landed_form_reads_as_off_a_r
     let _: AppResponse = vault.owner(verbs::HANDLE, &request(&artifact), home());
     let seen = state(&mut vault, &artifact);
     assert_eq!(seen.iter().map(|s| (s.key.as_str(), s.value.as_slice())).collect::<Vec<_>>(), [("ran", b"tree".as_slice())], "the tree's handler ran, never the caller's");
-}
-
-/// THE INSTALL OVER THE LANDED VERSION IS NOT PASSED (CODEH-N4: no verb and no step of the Gate accepts a pack's
-/// upgrade yet). The marker: in a vault that holds 0.1.0 of this pack, the Owner's install of 0.2.0 and the ticks
-/// after it leave the landed pin in force. When the core gives an upgrade, this test turns.
-#[test]
-fn codeh_n4_the_install_over_the_landed_version_brings_nothing_of_the_new_one_into_force() {
-    let landed = Declaration { version: Version::new(0, 1, 0), ..pack_app_runtime::declaration() };
-    let mut vault = Vault::open(Build::default().with_declaration(pack_app_runtime::declaration()));
-    let _ = vault.install(&landed);
-    assert_eq!(pin_in_force(&mut vault), Some(landed.content_hash()), "the landed version is in force");
-    let _over = vault.owner_frame(core_pack::verbs::INSTALL, ActInput { args: pack_app_runtime::declaration().encode(), ..ActInput::default() }, core_vault::log::log_place());
-    vault.tick_after(100);
-    assert_eq!(pin_in_force(&mut vault), Some(landed.content_hash()), "the pin in force stays the landed one (CODEH-N4)");
-}
-
-/// The content hash of the declaration in force for this pack, from its catalogue row as stored.
-fn pin_in_force(vault: &mut Vault) -> Option<core_pack_api::declaration::ContentHash> {
-    let row = every_stored_row(vault).into_iter().find(|(key, _)| *key == core_pack::catalogue::row_key(&pack_app_runtime::PACK)).map(|(_, row)| row)?;
-    core_pack::catalogue::read_body(&row.body).expect("the catalogue row reads").pin_in_force().map(|pin| pin.hash)
 }

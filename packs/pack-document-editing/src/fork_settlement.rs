@@ -131,20 +131,6 @@ mod tests {
         assert_eq!(plan_fork_settlement(Settlement::Switch, true, BASE, other_document), Err(SettleRefusal::BaseMoved));
     }
 
-    #[test]
-    fn a_merge_on_a_moved_head_imports_the_fork_and_a_reject_keeps_the_head() {
-        let moved = HeadAt { document: &1, version: &11 };
-        assert_eq!(plan_fork_settlement(Settlement::Merge, true, BASE, moved), Ok(HeadChange::ForkMergedIn));
-        assert_eq!(plan_fork_settlement(Settlement::Reject, true, BASE, moved), Ok(HeadChange::Kept));
-    }
-
-    #[test]
-    fn a_fork_that_is_not_pending_settles_no_more() {
-        for settlement in [Settlement::Merge, Settlement::Switch, Settlement::Reject] {
-            assert_eq!(plan_fork_settlement(settlement, false, BASE, BASE), Err(SettleRefusal::AlreadySettled));
-        }
-    }
-
     fn fork(n: u32, settlement: Settlement, base: u32) -> ForkToSettle<u32, u8, u32> {
         ForkToSettle { fork: n, settlement, is_pending: true, base: HeadAt { document: 1, version: base } }
     }

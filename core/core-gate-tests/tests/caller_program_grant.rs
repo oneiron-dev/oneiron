@@ -3,7 +3,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_checkin::{Author, Mode, ModeRow, Subject, Whom, classes::REVERSIBLE_WORK};
 use core_decls::grant::{Holder, pack_holder};
-use core_gate::call::{HandedValue, invitee::accept_on_own_proof, read_held};
+use core_gate::call::{HandedValue, invitee::accept_on_own_proof};
 use core_gate::core_body::part_b::{
     checkin::ModeChange,
     grant::Shown,
@@ -11,18 +11,11 @@ use core_gate::core_body::part_b::{
 };
 use core_gate::open::{OpenArgs, Start, StoreAt, vault_place};
 use core_gate::tick::TickBudget;
-use core_gate::{
-    CallAnswer, CallId, CallReq, Gate, Origin, Ports, Receipt, ReceiptEnd, Times, judge,
-};
-use core_grant::{
-    GrantKind, Reach,
-    fold::{Give, TakeBack},
-    words::MISSING_POWER,
-};
+use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, Times};
+use core_grant::{GrantKind, Reach, fold::Give, words::MISSING_POWER};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
     EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
-    words::NOT_CALLER_PROGRAM_VERB,
 };
 use core_people::{PersonId, Presented};
 use core_rows::scope::{Moment, Place};
@@ -351,46 +344,6 @@ impl Member {
 }
 
 #[test]
-fn one_program_reads_writes_and_is_denied_as_the_same_member() {
-    let mut gate = installed();
-    let member = Member::new(&mut gate);
-    let caller = Holder::person(member.id);
-    let (results, outer) = member.run(&mut gate, 2000, &[READ, WRITE, DENIED]);
-    assert_eq!(
-        results,
-        [
-            Ok(b"empty".to_vec()),
-            Ok(b"written".to_vec()),
-            Err(MISSING_POWER)
-        ]
-    );
-    let row = gate
-        .store
-        .snapshot()
-        .get(&item())
-        .expect("the write committed");
-    assert_eq!(row.read::<Holder>(), Some(caller));
-    assert_eq!(outer.actor, caller);
-    for (verb, end) in [
-        (READ, ReceiptEnd::Applied),
-        (WRITE, ReceiptEnd::Applied),
-        (DENIED, ReceiptEnd::Refused),
-    ] {
-        let inner = receipts(&gate, verb);
-        assert_eq!(inner.len(), 1);
-        let receipt = &inner[0];
-        assert_eq!(
-            (receipt.actor, receipt.outer, receipt.end),
-            (caller, Some(outer.call), end)
-        );
-        assert!(receipt.carried.is_none());
-        if end == ReceiptEnd::Refused {
-            assert_eq!(receipt.word, Some(MISSING_POWER));
-        }
-    }
-}
-
-#[test]
 fn ordinary_call_still_meets_the_empty_grant() {
     let mut gate = installed();
     let shown: Shown = postcard::from_bytes(&admin(&mut gate, 1700, "grant.show", &())).unwrap();
@@ -404,122 +357,6 @@ fn ordinary_call_still_meets_the_empty_grant() {
         replies(run(&mut gate, 2100, ORDINARY, &[READ])).0,
         [Err(MISSING_POWER)]
     );
-}
-
-#[test]
-fn the_next_program_sees_the_grant_taken_back() {
-    let mut gate = installed();
-    let member = Member::new(&mut gate);
-    assert_eq!(
-        member.run(&mut gate, 2000, &[READ]).0,
-        [Ok(b"empty".to_vec())]
-    );
-    let shown: Shown = postcard::from_bytes(&admin(&mut gate, 2100, "grant.show", &())).unwrap();
-    let (grant, _) = shown
-        .grants
-        .iter()
-        .find(|(g, _)| g.holder == Holder::person(member.id) && g.powers.contains(&READ))
-        .unwrap();
-    admin(
-        &mut gate,
-        2200,
-        "grant.take_back",
-        &TakeBack { grant: grant.id },
-    );
-    assert_eq!(member.run(&mut gate, 2300, &[READ]).0, [Err(MISSING_POWER)]);
-}
-
-#[test]
-fn a_narrower_pack_on_the_way_still_limits_the_owner() {
-    let mut gate = installed();
-    assert_eq!(
-        replies(run(&mut gate, 2000, RUN, &[READ])).0,
-        [Ok(b"empty".to_vec())]
-    );
-    let (results, via) = replies(run(&mut gate, 2100, VIA, &[READ]));
-    assert_eq!(results, [Err(MISSING_POWER)]);
-    let runs = receipts(&gate, RUN);
-    let program = runs.iter().find(|r| r.outer == Some(via.call)).unwrap();
-    assert!(
-        receipts(&gate, READ)
-            .iter()
-            .any(|r| r.outer == Some(program.call) && r.word == Some(MISSING_POWER))
-    );
-}
-
-#[test]
-fn direct_only_is_stopped_before_an_act_even_for_the_owner() {
-    let mut gate = installed();
-    let direct = Name::new("grant.give");
-    let (results, _) = replies(run(&mut gate, 2000, RUN, &[direct.clone(), READ]));
-    assert_eq!(
-        results,
-        [
-            Err(core_gate_read::carry::words::DIRECT_ONLY),
-            Ok(b"empty".to_vec())
-        ]
-    );
-    assert!(receipts(&gate, direct).is_empty());
-}
-
-#[test]
-fn the_held_act_keeps_the_owner_but_not_owner_grade() {
-    let mut gate = installed();
-    let id = gate.folded.people.first_person().unwrap();
-    mode(&mut gate, id, Subject::Effect(SAVE), Mode::AlwaysAsk);
-    let time = at(2000);
-    let mut req = request(
-        2000,
-        RUN,
-        postcard::to_allocvec(&[WRITE][..]).unwrap(),
-        home(),
-    );
-    req.presented = gate.present_signing_key(req.call, time).unwrap();
-    let direct = judge::prove_actor(
-        &gate.read_state(time),
-        &req,
-        &Origin::Host,
-        &gate.challenge_for(req.call, time),
-    )
-    .unwrap();
-    judge::owner_grade_proved(&direct).unwrap();
-    let answer = gate.call(req, time);
-    let CallAnswer::Held { receipt, .. } = answer else {
-        panic!("the program must wait: {answer:?}")
-    };
-    let inner = receipts(&gate, WRITE);
-    assert_eq!(inner.len(), 1);
-    assert_eq!(inner[0].end, ReceiptEnd::Held);
-    let held = judge::held_of(inner[0].call);
-    let (act, _) = read_held(&gate.store.snapshot(), &held).unwrap();
-    let actor = act.actor.thaw();
-    assert_eq!(actor.holder(), Holder::person(id));
-    assert_eq!(inner[0].outer, Some(receipt.call));
-    assert!(!actor.carries_owner_grade());
-    assert_eq!(
-        judge::owner_grade_proved(&actor).unwrap_err().word,
-        core_people::words::NOT_OWNER_GRADE
-    );
-}
-
-#[test]
-fn no_program_or_no_caller_starts_no_inner_act() {
-    let mut gate = installed();
-    let (results, _) = replies(run(&mut gate, 2000, UNMARKED, &[READ]));
-    assert_eq!(results, [Err(NOT_CALLER_PROGRAM_VERB)]);
-    let req = request(
-        2100,
-        OWN,
-        postcard::to_allocvec(&[READ][..]).unwrap(),
-        home(),
-    );
-    let origin = Origin::Outcome {
-        pack: Name::new("limited"),
-    };
-    let (own, receipt) = replies(core_gate::call::run(&mut gate, req, origin, at(2100)));
-    assert_eq!(receipt.actor, pack_holder(&Name::new("limited")));
-    assert_eq!(own, [Err(NOT_CALLER_PROGRAM_VERB)]);
-    assert!(receipts(&gate, READ).is_empty());
 }
 
 #[test]

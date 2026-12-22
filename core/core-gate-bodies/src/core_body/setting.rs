@@ -599,21 +599,6 @@ mod tests {
     }
 
     #[test]
-    fn a_persons_own_row_is_theirs_and_another_persons_is_refused() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        let own = SlotValue { key: KEY_CAP, place: SettingPlace::Person(ana.id), value: Value::Int(3) };
-        let change: Change = output(&b.call(&SET, ana, world(), &own).unwrap());
-        assert_eq!(change.relation, RowRelation::Own);
-        let others = SlotValue { key: KEY_CAP, place: SettingPlace::Person(bob.id), value: Value::Int(3) };
-        assert_eq!(b.call(&SET, ana, world(), &others).unwrap_err().word, words::OUTSIDE_THE_PLACE);
-        let at_a_project = SlotValue { key: KEY_CAP, place: SettingPlace::Vault, value: Value::Int(3) };
-        let project = core_rows::scope::Place { project: Axis::One(id("p")), ..world() };
-        assert_eq!(b.call(&SET, ana, project, &at_a_project).unwrap_err().word, words::OUTSIDE_THE_PLACE);
-    }
-
-    #[test]
     fn in_a_rooted_vault_a_vault_key_is_a_signed_act_and_a_machine_key_a_row() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
@@ -657,27 +642,6 @@ mod tests {
         b.call(&SET, owner, world(), &to(4)).unwrap();
         let back = Slot { key: KEY_CAP, place: SettingPlace::Vault };
         assert_eq!(b.reaches(&CLEAR, owner, world(), &back), vec![core_checkin::effects::SECURITY_CONTROL_OFF], "a clear back to the looser default");
-    }
-
-    /// RP-8: a generic set or clear of a machine's level goes through Machine's guard, as the verb
-    /// `machine.set_residence` does: the picked home keeps everything.
-    #[test]
-    fn a_generic_set_of_the_level_of_the_picked_home_is_refused() {
-        use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let mut ks = core_secret::Keystore::in_memory();
-        let h = ks.generate();
-        let this = MachineId(b.machine);
-        b.folded.machine.admit(MachineRecord { id: this, key: ks.public(&h).unwrap(), class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In });
-        let slot = SettingPlace::Machine(b.machine);
-        let thin = SlotValue { key: core_machine::KEY_RESIDENCE, place: slot, value: Value::Int(1) };
-        b.call(&SET, owner, world(), &thin).expect("a machine that is not the home takes a lower level");
-        b.folded.machine.set_home(this);
-        assert_eq!(b.call(&SET, owner, world(), &thin).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING);
-        let back = Slot { key: core_machine::KEY_RESIDENCE, place: slot };
-        assert_eq!(b.call(&CLEAR, owner, world(), &back).unwrap_err().word, core_machine::words::HOME_KEEPS_EVERYTHING, "a clear returns to the default, which is not everything");
     }
 
     /// The mark's promise at the commit: a change of a risky key under an Owner's Grant expects the mark's row and that

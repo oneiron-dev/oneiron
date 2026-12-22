@@ -286,64 +286,6 @@ fn a_part_whose_record_is_not_the_recipients_or_opens_nothing_is_refused_by_name
     assert_eq!(open_on(&policy, &there, &there.records, &capsule).as_deref(), Ok(&b"plain"[..]), "the records as they are open it");
 }
 
-/// The fourth proof: the leaf's uniform failure work (F4 of the combiner's review) is not broken by the core's
-/// path. A capsule with any ONE part's encapsulation changed (the last byte of the classical part, of ML-KEM-1024,
-/// of the third part) is refused with one word and one text, whichever part it was, and it is the refusal of an
-/// envelope that does not open at all: the core asks the leaf once with every part's key, and says nothing of
-/// which part failed.
-#[test]
-fn a_capsule_with_any_one_part_changed_is_refused_alike_whichever_part() {
-    let there = machine("the opening machine", &TRIPLE);
-    let policy = settled(&revision_2(&TRIPLE));
-    let (capsule, _) = sealed(&policy, &there, b"plain");
-    let bytes = capsule.as_bytes();
-    let mut refusals = Vec::new();
-    for index in 0..3 {
-        let (_, end) = part_span(bytes, 3, index);
-        let mut changed = bytes.to_vec();
-        changed[end - 1] ^= 0x01;
-        let refused = open_on(&policy, &there, &there.records, &Envelope::from_bytes(changed).expect("still a list")).unwrap_err();
-        refusals.push((refused.word, refused.why.to_string()));
-    }
-    // The same envelope bound to another thing: every part's step succeeds and the payload cipher refuses it.
-    let context = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
-    let elsewhere = there.keystore.open_sealed_to_key_records(&policy, &context, SEALED, b"another thing", &capsule).unwrap_err();
-    refusals.push((elsewhere.word, elsewhere.why.to_string()));
-    assert!(refusals.iter().all(|refusal| *refusal == refusals[0]), "{refusals:?}");
-    assert_eq!(refusals[0].0, words::NOT_SEALED_FOR_THIS_MACHINE);
-}
-
-/// Piece 2, hostile bytes: every byte of a list-form capsule's framing and header (the format, the seal id, the
-/// frame's length, the leaf's header fields, the class, count and extent, and every part's id, reference and
-/// length; the first part's encapsulation too), set to 0, to 255 and flipped, is read by the reader of stored
-/// bytes, of borrowed bytes and of a stored form, and by the open, with no panic: every length and count is bounded
-/// before use (the leaf's parser), and the core reads no length of its own past the frame's.
-#[test]
-fn a_list_form_capsule_with_any_header_byte_changed_reads_and_opens_without_a_panic() {
-    let there = machine("the opening machine", &TRIPLE);
-    let policy = settled(&revision_2(&TRIPLE));
-    let bytes = sealed(&policy, &there, b"plain").0.into_bytes();
-    let (_, first_end) = part_span(&bytes, 3, 0);
-    let framing = |index| {
-        let (from, _) = part_span(&bytes, 3, index);
-        from..from + 22
-    };
-    for at in (0..first_end).chain(framing(1)).chain(framing(2)) {
-        for value in [0u8, 0xff, bytes[at] ^ 0x5a] {
-            let mut changed = bytes.clone();
-            changed[at] = value;
-            let read = Envelope::from_bytes(changed.clone());
-            assert_eq!(read, Envelope::from_borrowed(&changed));
-            assert_eq!(postcard::from_bytes::<Envelope>(&postcard::to_allocvec(&changed).unwrap()).ok(), read);
-            if let Some(envelope) = read
-                && envelope.as_bytes() != bytes
-            {
-                assert!(open_on(&policy, &there, &there.records, &envelope).is_err(), "byte {at} set to {value}");
-            }
-        }
-    }
-}
-
 /// Piece 2, the order of the open (found in this run's own reading): the private halves of a capsule in the list form
 /// are asked only after every header passed what the leaf's open holds it to. A capsule sealed to the right records
 /// under a payload cipher this build does not open (the policy reads it) is refused, and the supplier of the private

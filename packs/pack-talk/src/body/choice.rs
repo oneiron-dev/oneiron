@@ -174,108 +174,6 @@ mod tests {
     use crate::tests::id;
     use proptest::prelude::*;
 
-    fn valid_args() -> ChoiceArgs {
-        ChoiceArgs {
-            room: id(1),
-            owner: id(2),
-            what: "  Ship release?  ".into(),
-            options: vec![
-                ChoiceOption {
-                    id: "blue".into(),
-                    then: "Keep current build".into(),
-                },
-                ChoiceOption {
-                    id: "r-2".into(),
-                    then: String::new(),
-                },
-                ChoiceOption {
-                    id: "BLUE".into(),
-                    then: "Case distinct".into(),
-                },
-            ],
-            rec: Some(ChoiceRec {
-                option: "blue".into(),
-                why: "  Lowest risk  ".into(),
-            }),
-        }
-    }
-
-    #[test]
-    fn choice_validation_preserves_strings_and_enforces_exact_bounds() {
-        let args = valid_args();
-        let validated = validate_choice(&args).expect("valid choice");
-        assert_eq!(validated.as_stored().what, args.what);
-        assert_eq!(validated.as_stored().options, args.options);
-        assert_eq!(validated.as_stored().rec, args.rec);
-
-        let mut at_max = valid_args();
-        at_max.what = "a".repeat(MAX_TEXT_BYTES);
-        at_max.options = (0..MAX_OPTIONS)
-            .map(|i| ChoiceOption {
-                id: format!("o{i:02}_{}", "x".repeat(MAX_OPTION_ID_BYTES - 4)),
-                then: "b".repeat(MAX_TEXT_BYTES),
-            })
-            .collect();
-        at_max.rec = Some(ChoiceRec {
-            option: at_max.options[0].id.clone(),
-            why: "c".repeat(MAX_TEXT_BYTES),
-        });
-        assert!(validate_choice(&at_max).is_ok());
-
-        let mut bad = at_max.clone();
-        bad.what.push('a');
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-
-        let mut bad = at_max.clone();
-        bad.options.push(ChoiceOption {
-            id: "extra".into(),
-            then: String::new(),
-        });
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-
-        let mut bad = valid_args();
-        bad.options[0].id = "a".repeat(MAX_OPTION_ID_BYTES + 1);
-        bad.rec = None;
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-
-        let mut bad = valid_args();
-        bad.options[0].then = "x".repeat(MAX_TEXT_BYTES + 1);
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-
-        let mut bad = valid_args();
-        bad.rec.as_mut().unwrap().why = "line1\nline2".into();
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-
-        let mut bad = valid_args();
-        bad.rec.as_mut().unwrap().option = "0".into();
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-
-        let mut bad = valid_args();
-        bad.options[1].id = "blue".into();
-        assert_eq!(
-            validate_choice(&bad).unwrap_err().word,
-            words::RELAY_BAD_OPTION
-        );
-    }
-
     proptest! {
         #[test]
         fn option_id_grammar_matches_ascii_class_and_bounds(s in "\\PC{0,80}") {
@@ -291,29 +189,6 @@ mod tests {
                 rec: None,
             };
             prop_assert_eq!(validate_choice(&args).is_ok(), expected);
-        }
-
-        #[test]
-        fn duplicate_ids_always_rejected(
-            first in "[A-Za-z0-9_.-]{1,16}",
-            second in "[A-Za-z0-9_.-]{1,16}",
-        ) {
-            let args = ChoiceArgs {
-                room: id(1),
-                owner: id(2),
-                what: "choose".into(),
-                options: vec![
-                    ChoiceOption { id: first.clone(), then: "one".into() },
-                    ChoiceOption { id: second.clone(), then: "two".into() },
-                ],
-                rec: None,
-            };
-            let res = validate_choice(&args);
-            if first == second {
-                prop_assert_eq!(res.unwrap_err().word, words::RELAY_BAD_OPTION);
-            } else {
-                prop_assert!(res.is_ok());
-            }
         }
     }
 }

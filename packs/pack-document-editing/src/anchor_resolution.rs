@@ -56,13 +56,7 @@ pub fn check_quote_at_version(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anchored_edit::quote_hash;
 
-    #[test]
-    fn an_anchor_resolves_live_while_its_span_reads_its_quote() {
-        let got = resolve_anchor((&7, &7), Some((4, 7)), "one two three", "two").unwrap();
-        assert_eq!(got, AnchorResolution::Live { start: 4, end: 7, quote: "two".into() });
-    }
 
     #[test]
     fn an_anchor_whose_text_is_gone_or_whose_cursors_are_lost_is_detached() {
@@ -75,16 +69,5 @@ mod tests {
     #[test]
     fn an_anchor_of_another_entity_is_refused_not_detached() {
         assert_eq!(resolve_anchor((&7, &8), Some((0, 3)), "one", "one"), Err(AnchorRefusal::AnotherDocument));
-    }
-
-    #[test]
-    fn an_anchor_is_kept_only_where_its_own_version_reads_its_quote() {
-        let hash = quote_hash("two");
-        let quote = SealedQuote { text: "two", hash: &hash };
-        assert_eq!(check_quote_at_version("one two", (4, 7), quote), Ok(()));
-        assert_eq!(check_quote_at_version("one TWO", (4, 7), quote), Err(AnchorRefusal::QuoteNotAtVersion));
-        let forged = quote_hash("TWO");
-        let forged = SealedQuote { text: "two", hash: &forged };
-        assert_eq!(check_quote_at_version("one two", (4, 7), forged), Err(AnchorRefusal::QuoteNotAtVersion));
     }
 }

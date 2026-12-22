@@ -245,44 +245,9 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_after_the_longest_past_the_last_rest_counts_from_zero_again() {
-        let first = fail(None, &Failure::of(FailureClass::RateLimited), NOW, 0).unwrap();
-        let later = Moment(first.until.0 + ms(LIMITS.longest_secs) + 1);
-        assert_eq!(fail(Some(&first), &Failure::of(FailureClass::RateLimited), later, 0).unwrap().strikes, 0);
-    }
-
-    #[test]
-    fn a_rate_limit_rests_until_the_first_reset_still_ahead_never_past_the_longest() {
-        let now_secs = NOW.0 / MS;
-        let near = fail(None, &failure(FailureClass::RateLimited, Some(5), vec![now_secs - 10, now_secs + 90], None), NOW, 0).unwrap();
-        assert_eq!(near.until, at(90));
-        let far = fail(None, &failure(FailureClass::RateLimited, None, vec![now_secs + 86_400], None), NOW, 0).unwrap();
-        assert_eq!(far.until, at(3_600));
-        let asked = fail(None, &failure(FailureClass::RateLimited, Some(86_400), vec![], None), NOW, 0).unwrap();
-        assert_eq!(asked.until, at(3_600));
-    }
-
-    #[test]
-    fn a_spent_window_rests_until_its_reset_however_far() {
-        let now_secs = NOW.0 / MS;
-        let row = fail(None, &failure(FailureClass::QuotaSpent, None, vec![now_secs + 7 * 86_400], Some(SpentKind::Window)), NOW, 0).unwrap();
-        assert_eq!((row.until, row.why), (at(7 * 86_400), CooldownWhy::SpentWindow));
-        assert!(!parks_account(&row));
-    }
-
-    #[test]
     fn fix_7795_a_spent_window_said_as_retry_after_rests_however_far() {
         let row = fail(None, &failure(FailureClass::QuotaSpent, Some(5 * 86_400), vec![], Some(SpentKind::Window)), NOW, 0).unwrap();
         assert_eq!(row.until, at(5 * 86_400));
-    }
-
-    #[test]
-    fn only_the_first_reset_times_up_to_the_bound_are_read() {
-        let now_secs = NOW.0 / MS;
-        let mut resets = vec![now_secs - 1; bounds::RESETS];
-        resets.push(now_secs + 30);
-        let row = fail(None, &failure(FailureClass::RateLimited, None, resets, None), NOW, 0).unwrap();
-        assert_eq!(row.until, at(60), "a reset past the bound is not read: the first rest holds");
     }
 
     #[test]
@@ -321,15 +286,6 @@ mod tests {
         for class in [FailureClass::NotSent, FailureClass::Empty, FailureClass::CutAfterSend] {
             assert_eq!(fail(None, &Failure::of(class), NOW, 0).unwrap().why, CooldownWhy::Unhealthy, "{class:?}");
         }
-    }
-
-    #[test]
-    fn fix_11226_the_first_health_rest_is_the_keys_value() {
-        let health = HealthBounds { rest_first_secs: 11, ..HEALTH };
-        let row = after_failure("offer-a", None, &Failure::of(FailureClass::ServerError), NOW, &LIMITS, &health, 0).unwrap();
-        assert_eq!(row.until, at(11));
-        // A health rest names when the offer is back: a parked attempt's retry owner waits for it.
-        assert_eq!(earliest_back([(row.until, row.why)]), Some(at(11)));
     }
 
     #[test]

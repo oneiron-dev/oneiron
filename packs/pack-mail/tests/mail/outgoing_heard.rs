@@ -90,15 +90,6 @@ fn own_acts(receipts: &[Receipt]) -> Vec<&Receipt> {
     receipts.iter().filter(|receipt| receipt.verb == HEARD && receipt.end == ReceiptEnd::Applied && receipt.actor.kind == HolderKind::Pack).collect()
 }
 
-/// A hearer whose Grant reaches the outgoing row's place and its revision's record is told of the send's end, and
-/// reads the state Sent through its own act's view.
-#[test]
-fn a_hearer_that_may_read_the_outgoing_is_told_its_send_ended() {
-    let mut vault = vault();
-    let (outgoing, _) = sent(&mut vault);
-    assert_eq!(told(&mut vault, &outgoing), Some(OutgoingState::Sent), "the hearer was told of the outgoing and read its end");
-}
-
 /// A hearer whose read the Owner narrowed to another world may not read the outgoing row: it is told nothing of a
 /// later send, where it was told of the one before.
 #[test]

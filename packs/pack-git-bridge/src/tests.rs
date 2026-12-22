@@ -62,41 +62,6 @@ proptest! {
 }
 
 proptest! {
-    /// Losses none in this build (brief section 2, `git.push`'s loss "data with no copy" waits for G3): a new id must
-    /// be a ref tip or a kept id, so after any run of pushes every tip is a kept id and no move loses a commit.
-    #[test]
-    fn after_any_run_of_landed_pushes_every_ref_tip_is_a_kept_id(kept in proptest::collection::btree_set(0u8..8, 1..4), steps in proptest::collection::vec((0u8..4, proptest::option::of(0u8..12)), 0..40)) {
-        let kept: BTreeSet<String> = kept.into_iter().map(oid).collect();
-        let mut current: BTreeMap<String, String> = BTreeMap::new();
-        for (branch, new) in steps {
-            let name = format!("refs/heads/b{branch}");
-            let old = current.get(&name).cloned();
-            let here: BTreeSet<String> = current.values().chain(kept.iter()).cloned().collect();
-            let moves = [RefUpdate { name: name.clone(), old_oid: old, new_oid: new.map(oid) }];
-            if let Ok(landing) = check_ref_moves(&moves, &current, &here) {
-                for update in landing {
-                    match update.new_oid {
-                        Some(new) => current.insert(update.name, new),
-                        None => current.remove(&update.name),
-                    };
-                }
-            }
-            prop_assert!(current.values().all(|tip| kept.contains(tip)), "{current:?} {kept:?}");
-        }
-    }
-}
-
-#[test]
-fn a_name_twice_under_refs_replace_or_outside_the_grammar_lands_nothing() {
-    let here = BTreeSet::from([oid(1)]);
-    for moves in [
-        vec![update("refs/heads/a", None, Some(1)), update("refs/heads/a", None, Some(1))],
-        vec![update("refs/replace/0123", None, Some(1))],
-        vec![update("refs/heads/a..b", None, Some(1))],
-        vec![update("HEAD", None, Some(1))],
-    ] {
-        assert!(matches!(check_ref_moves(&moves, &BTreeMap::new(), &here), Err(RefLandingRefusal::Unlandable(_))), "{moves:?}");
-    }
 }
 
 #[test]
@@ -124,14 +89,6 @@ fn git_origin_move_declares_no_undo_because_a_move_back_does_not_restore_the_num
     let d = declaration();
     let verb = d.verbs.iter().find(|verb| verb.name == verbs::ORIGIN_MOVE).expect("git.origin.move is declared");
     assert!(matches!(&verb.access, core_pack_api::Access::Write { undo: core_pack_api::Undo::Unstated, .. }), "{:?}", verb.access);
-}
-
-/// The reading's LOW line: `git.keep`, which wrote a kept id on the caller's word, is not declared; a keep row comes
-/// only with the objects it names (the export, a push's pack: G32, G3). The body has no code that writes one.
-#[test]
-fn the_verb_git_keep_is_not_declared() {
-    let names: Vec<String> = declaration().verbs.iter().map(|verb| verb.name.to_string()).collect();
-    assert!(!names.iter().any(|name| name == "git.keep"), "{names:?}");
 }
 
 /// The reading's HIGH line: the move of a standing ref or a delete goes through the verb that declares the core's

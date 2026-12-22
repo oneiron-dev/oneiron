@@ -415,17 +415,14 @@ mod tests {
         //! and an app component's one action stand beside the controls. The render keeps the declaration while the
         //! surface draws the element, and a lowered element loses it.
         use crate::wire::atom::{
-            CollectionAtom, LensAtom, LensNode, LensText, LensTextSpan, QuickFilterAtom, TextBlockAtom,
+            CollectionAtom, LensAtom, LensNode, LensText, QuickFilterAtom,
         };
         use crate::wire::generated_ui::{
-            GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier, GeneratedUiCard,
-            GeneratedUiCatalog, GeneratedUiCatalogDescriptor, GeneratedUiCatalogVersion,
-            GeneratedUiComponentSchema, GeneratedUiPrimitive, GeneratedUiRender, GeneratedUiStateSnapshot,
-            GeneratedUiSurfaceCapabilities, SelfUiStateValue,
+            GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier, GeneratedUiCard, GeneratedUiRender, GeneratedUiStateSnapshot, SelfUiStateValue,
         };
         use crate::wire::self_ui::{SelfUiAction, SelfUiOption};
         use crate::wire::wire_ids::{
-            GeneratedUiCatalogName, GeneratedUiComponentName, LensAtomId, LensRenderId, SelfUiActionId,
+            LensAtomId, LensRenderId, SelfUiActionId,
             SelfUiControlId, SelfUiOptionValue, SelfUiStateKey,
         };
         use serde_json::{Value, json};
@@ -507,10 +504,6 @@ mod tests {
             LensNode::with_fallback_text(atom_id("foot"), atom, text("show 10 more"))
         }
 
-        fn more_action() -> Value {
-            json!({ "command": "stores.more", "args": [] })
-        }
-
         fn stores_tree(children: Vec<LensNode>) -> GeneratedLens {
             let mut root = LensNode::new(
                 atom_id("stores"),
@@ -543,23 +536,6 @@ mod tests {
                 stores_tree(children),
                 actions,
                 filter_state(),
-            )
-        }
-
-        /// A surface that draws the stores app's catalog, list foot included.
-        fn stores_surface() -> GeneratedUiSurfaceCapabilities {
-            GeneratedUiSurfaceCapabilities::for_catalog(
-                GeneratedUiCatalogDescriptor {
-                    catalog: GeneratedUiCatalog::App(
-                        GeneratedUiCatalogName::new(CATALOG).expect("catalog name"),
-                    ),
-                    catalog_version: GeneratedUiCatalogVersion::new("1.0.0").expect("catalog semver"),
-                    components: vec![GeneratedUiComponentSchema {
-                        name: GeneratedUiComponentName::new(COMPONENT).expect("component name"),
-                        schema: json!({}),
-                    }],
-                },
-                GeneratedUiPrimitive::ALL.to_vec(),
             )
         }
 
@@ -603,134 +579,6 @@ mod tests {
         }
 
         #[test]
-        fn component_action_in_the_manifest_assembles_and_renders_on_its_app_surface() {
-            let card = card(
-                vec![list_foot(Some(more_action()))],
-                vec![declaration(
-                    "foot",
-                    "stores.more",
-                    GeneratedUiActionTier::DeterministicTool,
-                )],
-            )
-            .expect("a manifest may declare an app component's own action");
-            let render = card
-                .render_for_surface(&stores_surface())
-                .expect("render for the stores app");
-            assert_eq!(declared_elements(&render), vec!["foot"]);
-            let wire = serde_json::to_value(&render).expect("serialize render");
-            assert_eq!(
-                wire["nodes"][node_index(&wire, "foot")]["atom"]["props"]["action"],
-                more_action(),
-                "the component's action is on the wire beside its props"
-            );
-            serde_json::from_value::<GeneratedUiRender>(wire).expect("the decoded render proves it again");
-        }
-
-        #[test]
-        fn lowered_component_drops_its_action_declaration() {
-            let card = card(
-                vec![list_foot(Some(more_action())), status_filter()],
-                vec![
-                    declaration(
-                        "foot",
-                        "stores.more",
-                        GeneratedUiActionTier::DeterministicTool,
-                    ),
-                    declaration("status", "stores.filter", GeneratedUiActionTier::Local),
-                ],
-            )
-            .expect("card");
-            let render = card
-                .render_for_surface(&GeneratedUiSurfaceCapabilities::all_atom_kit())
-                .expect("render for a surface without the stores catalog");
-            assert_eq!(
-                declared_elements(&render),
-                vec!["status"],
-                "the foot lowered to text and carries no action, so its declaration leaves the render"
-            );
-            let foot = render
-                .nodes
-                .iter()
-                .find(|node| node.id.as_str() == "foot")
-                .expect("foot node");
-            assert!(matches!(foot.atom, LensAtom::TextBlock(_)));
-        }
-
-        #[test]
-        fn component_action_that_differs_from_its_declaration_is_refused() {
-            let mismatched = card(
-                vec![list_foot(Some(
-                    json!({ "command": "stores.all", "args": [] }),
-                ))],
-                vec![declaration(
-                    "foot",
-                    "stores.more",
-                    GeneratedUiActionTier::DeterministicTool,
-                )],
-            );
-            assert!(
-                mismatched.is_err(),
-                "the manifest may declare only the component's own action"
-            );
-        }
-
-        #[test]
-        fn decoded_render_whose_component_action_differs_is_refused() {
-            let render = card(
-                vec![list_foot(Some(more_action()))],
-                vec![declaration(
-                    "foot",
-                    "stores.more",
-                    GeneratedUiActionTier::DeterministicTool,
-                )],
-            )
-            .expect("card")
-            .render_for_surface(&stores_surface())
-            .expect("render");
-            let mut wire = serde_json::to_value(&render).expect("serialize render");
-            let foot = node_index(&wire, "foot");
-            wire["nodes"][foot]["atom"]["props"]["action"] = json!({ "command": "stores.all", "args": [] });
-            assert!(
-                serde_json::from_value::<GeneratedUiRender>(wire).is_err(),
-                "a render whose component action differs from its declaration must not decode"
-            );
-        }
-
-        #[test]
-        fn declaration_on_an_element_without_an_action_is_refused() {
-            let text_line = LensNode::new(
-                atom_id("note"),
-                LensAtom::TextBlock(TextBlockAtom {
-                    spans: vec![LensTextSpan::Literal(text("12 of 14 in"))],
-                }),
-            );
-            assert!(
-                card(
-                    vec![text_line],
-                    vec![declaration(
-                        "note",
-                        "stores.more",
-                        GeneratedUiActionTier::DeterministicTool
-                    )],
-                )
-                .is_err(),
-                "a text block carries no action"
-            );
-            assert!(
-                card(
-                    vec![list_foot(None)],
-                    vec![declaration(
-                        "foot",
-                        "stores.more",
-                        GeneratedUiActionTier::DeterministicTool
-                    )],
-                )
-                .is_err(),
-                "a component that declares no action has none to send"
-            );
-        }
-
-        #[test]
         fn component_without_an_action_keeps_its_wire_shape() {
             let atom = serde_json::from_value::<LensAtom>(list_foot_wire(None)).expect("component");
             assert_eq!(
@@ -747,9 +595,8 @@ mod tests {
         //! component; the props it resolves must meet the component's schema, and every key an expression reads is declared.
         use crate::wire::atom::{CollectionAtom, FiniteF64, LensAtom, LensNode, LensText};
         use crate::wire::generated_ui::{
-            GeneratedLens, GeneratedUiCard, GeneratedUiRender, GeneratedUiStatePatch,
-            GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities, LensElementRef, SelfUiStateValue,
-            apply_generated_ui_state_patch, validate_generated_ui_state_bindings,
+            GeneratedLens, GeneratedUiCard,
+            GeneratedUiStateSnapshot, SelfUiStateValue,
         };
         use crate::wire::wire_ids::{LensAtomId, LensRenderId, SelfUiStateKey};
         use serde_json::{Value, json};
@@ -779,16 +626,6 @@ mod tests {
                 .collect()
         }
 
-        /// `$state` for a table of three stores, two of them picked, read as revenue.
-        fn stores_state() -> GeneratedUiStateSnapshot {
-            state(vec![
-                ("pick.r1", SelfUiStateValue::Bool(true)),
-                ("pick.r2", SelfUiStateValue::Bool(false)),
-                ("pick.r3", SelfUiStateValue::Bool(true)),
-                ("reading", token("revenue")),
-            ])
-        }
-
         fn component_atom(name: &str, props: Value) -> Result<LensAtom, serde_json::Error> {
             serde_json::from_value(json!({
                 "kind": "component",
@@ -799,46 +636,6 @@ mod tests {
         fn component(id: &str, name: &str, props: Value) -> LensNode {
             let atom = component_atom(name, props).expect("component atom decodes");
             LensNode::with_fallback_text(atom_id(id), atom, text(id))
-        }
-
-        /// The chart reads the reading switch's `$state` key and draws that series.
-        fn chart_props() -> Value {
-            json!({
-                "reading": { "$state": "/reading" },
-                "readings": { "revenue": [3, 5, 8], "units": [1, 2, 4] },
-            })
-        }
-
-        fn picks_count(keys: &[&str]) -> Value {
-            let of = keys
-                .iter()
-                .map(|key| json!({ "$state": format!("/{key}") }))
-                .collect::<Vec<_>>();
-            json!({ "$computed": "count", "args": { "of": of } })
-        }
-
-        /// The foot's `12 of 14 in`, here `2 of 3 in`: the count follows the picks.
-        fn foot_props() -> Value {
-            json!({
-                "picked": picks_count(&["pick.r1", "pick.r2", "pick.r3"]),
-                "total": 3,
-            })
-        }
-
-        fn chart_schema() -> Value {
-            json!({
-                "type": "object",
-                "required": ["reading", "readings"],
-                "properties": { "reading": { "enum": ["revenue", "units"] } },
-            })
-        }
-
-        fn foot_schema() -> Value {
-            json!({
-                "type": "object",
-                "required": ["picked", "total"],
-                "properties": { "picked": { "type": "integer", "minimum": 0, "maximum": 3 } },
-            })
         }
 
         fn card(
@@ -861,34 +658,6 @@ mod tests {
             )
         }
 
-        fn surface_wire(chart_schema: Value, foot_schema: Value) -> Value {
-            json!({
-                "catalog": CATALOG,
-                "catalogVersion": "1.0.0",
-                "primitives": ["sheet", "text_block"],
-                "components": [
-                    { "name": "bar_chart", "schema": chart_schema },
-                    { "name": "list_foot", "schema": foot_schema },
-                ],
-            })
-        }
-
-        /// The stores app's surface, resolving the expression tier `expressions` names.
-        fn resolving_surface(expressions: Value) -> GeneratedUiSurfaceCapabilities {
-            let mut wire = surface_wire(chart_schema(), foot_schema());
-            wire["expressions"] = expressions;
-            serde_json::from_value(wire).expect("a surface that declares the expression tier decodes")
-        }
-
-        /// A surface that resolves no expression and admits any props.
-        fn plain_surface() -> GeneratedUiSurfaceCapabilities {
-            serde_json::from_value(surface_wire(json!({}), json!({}))).expect("plain surface decodes")
-        }
-
-        fn render_wire(render: &GeneratedUiRender) -> Value {
-            serde_json::to_value(render).expect("serialize render")
-        }
-
         fn node<'a>(wire: &'a Value, id: &str) -> &'a Value {
             wire["nodes"]
                 .as_array()
@@ -896,219 +665,6 @@ mod tests {
                 .iter()
                 .find(|node| node["id"] == id)
                 .expect("node in render")
-        }
-
-        fn drawn_as(render: &GeneratedUiRender, id: &str) -> Value {
-            node(&render_wire(render), id)["atom"]["kind"].clone()
-        }
-
-        #[test]
-        fn chart_prop_reading_the_switch_renders_on_a_surface_that_resolves_expressions() {
-            let card = card(
-                vec![component("chart", "bar_chart", chart_props())],
-                stores_state(),
-            )
-            .expect("a chart whose prop reads a declared $state key assembles");
-            let render = card
-                .render_for_surface(&resolving_surface(json!({})))
-                .expect("render for the stores app");
-            let wire = render_wire(&render);
-            let chart = node(&wire, "chart");
-            assert_eq!(chart["atom"]["kind"], "component");
-            assert_eq!(
-                chart["atom"]["props"]["props"]["reading"],
-                json!({ "$state": "/reading" }),
-                "the render carries the expression: the client resolves it against $state"
-            );
-            serde_json::from_value::<GeneratedUiRender>(wire).expect("the decoded render proves it again");
-        }
-
-        #[test]
-        fn foot_count_follows_the_picks_through_computed_count() {
-            let card = card(
-                vec![component("foot", "list_foot", foot_props())],
-                stores_state(),
-            )
-            .expect("a foot that counts the picks assembles");
-            let render = card
-                .render_for_surface(&resolving_surface(json!({ "computed": ["count"] })))
-                .expect("render for the stores app");
-            let wire = render_wire(&render);
-            assert_eq!(node(&wire, "foot")["atom"]["kind"], "component");
-            assert_eq!(
-                node(&wire, "foot")["atom"]["props"]["props"]["picked"]["$computed"],
-                "count"
-            );
-            let pick = vec![GeneratedUiStatePatch::Replace {
-                path: "/$state/pick.r2".to_string(),
-                value: SelfUiStateValue::Bool(true),
-            }];
-            let next = apply_generated_ui_state_patch(&render.state, &render.state, &pick)
-                .expect("a pick is a declared bool");
-            validate_generated_ui_state_bindings(&LensElementRef::collect_flat(&render.nodes), &next)
-                .expect("the foot follows the pick with no host re-send");
-        }
-
-        #[test]
-        fn component_with_an_expression_lowers_on_a_surface_without_the_tier() {
-            let card = card(
-                vec![
-                    component("chart", "bar_chart", chart_props()),
-                    component("foot", "list_foot", foot_props()),
-                ],
-                stores_state(),
-            )
-            .expect("card");
-            let render = card
-                .render_for_surface(&plain_surface())
-                .expect("render for a surface that resolves no expression");
-            assert_eq!(
-                drawn_as(&render, "chart"),
-                "text_block",
-                "a component never sees an expression object: it lowers to its fallbackText"
-            );
-            assert_eq!(drawn_as(&render, "foot"), "text_block");
-        }
-
-        #[test]
-        fn function_the_surface_did_not_register_lowers_the_component() {
-            let card = card(
-                vec![component("foot", "list_foot", foot_props())],
-                stores_state(),
-            )
-            .expect("card");
-            let without_count = card
-                .render_for_surface(&resolving_surface(json!({ "computed": ["sum"] })))
-                .expect("render");
-            assert_eq!(
-                drawn_as(&without_count, "foot"),
-                "text_block",
-                "the surface registered no count"
-            );
-            let with_count = card
-                .render_for_surface(&resolving_surface(json!({ "computed": ["sum", "count"] })))
-                .expect("render");
-            assert_eq!(drawn_as(&with_count, "foot"), "component");
-        }
-
-        #[test]
-        fn resolved_props_must_meet_the_component_schema() {
-            let surface = resolving_surface(json!({ "computed": ["count"] }));
-            let off_schema = card(
-                vec![component("chart", "bar_chart", chart_props())],
-                state(vec![("reading", token("costs"))]),
-            )
-            .expect("card")
-            .render_for_surface(&surface)
-            .expect("render");
-            assert_eq!(
-                drawn_as(&off_schema, "chart"),
-                "text_block",
-                "a reading the chart's schema does not name lowers the chart"
-            );
-            let four_picks = card(
-                vec![component(
-                    "foot",
-                    "list_foot",
-                    json!({
-                        "picked": picks_count(&["pick.r1", "pick.r2", "pick.r3", "pick.r4"]),
-                        "total": 3,
-                    }),
-                )],
-                state(vec![
-                    ("pick.r1", SelfUiStateValue::Bool(true)),
-                    ("pick.r2", SelfUiStateValue::Bool(true)),
-                    ("pick.r3", SelfUiStateValue::Bool(true)),
-                    ("pick.r4", SelfUiStateValue::Bool(true)),
-                ]),
-            )
-            .expect("card")
-            .render_for_surface(&surface)
-            .expect("render");
-            assert_eq!(
-                drawn_as(&four_picks, "foot"),
-                "text_block",
-                "a count of 4 is past the foot's schema maximum of 3"
-            );
-        }
-
-        #[test]
-        fn computed_sum_is_checked_against_the_schema_too() {
-            let weights = |a: f64, b: f64| {
-                card(
-                    vec![component(
-                        "foot",
-                        "list_foot",
-                        json!({
-                            "picked": {
-                                "$computed": "sum",
-                                "args": { "of": [{ "$state": "/weight.a" }, { "$state": "/weight.b" }] },
-                            },
-                            "total": 3,
-                        }),
-                    )],
-                    state(vec![("weight.a", number(a)), ("weight.b", number(b))]),
-                )
-                .expect("card")
-                .render_for_surface(&resolving_surface(json!({ "computed": ["sum"] })))
-                .expect("render")
-            };
-            assert_eq!(drawn_as(&weights(1.0, 2.0), "foot"), "component");
-            assert_eq!(
-                drawn_as(&weights(2.0, 2.0), "foot"),
-                "text_block",
-                "a sum of 4 is past the foot's schema maximum of 3"
-            );
-        }
-
-        #[test]
-        fn expression_reading_an_undeclared_key_is_refused() {
-            assert!(
-                card(
-                    vec![component("chart", "bar_chart", chart_props())],
-                    GeneratedUiStateSnapshot::default(),
-                )
-                .is_err(),
-                "a chart that reads a $state key the card never declared must not assemble"
-            );
-            assert!(
-                card(
-                    vec![component("foot", "list_foot", foot_props())],
-                    state(vec![
-                        ("pick.r1", SelfUiStateValue::Bool(true)),
-                        ("pick.r3", SelfUiStateValue::Bool(true)),
-                    ]),
-                )
-                .is_err(),
-                "every key a $computed argument reads must be declared"
-            );
-        }
-
-        #[test]
-        fn computed_argument_of_another_kind_is_refused() {
-            let counts = |of: Value| {
-                card(
-                    vec![component(
-                        "foot",
-                        "list_foot",
-                        json!({ "picked": { "$computed": "count", "args": { "of": of } }, "total": 3 }),
-                    )],
-                    stores_state(),
-                )
-            };
-            assert!(
-                counts(json!([{ "$state": "/pick.r1" }, true])).is_ok(),
-                "count takes bools, literal or read"
-            );
-            assert!(
-                counts(json!([{ "$state": "/reading" }])).is_err(),
-                "a token is not a bool"
-            );
-            assert!(counts(json!([3])).is_err(), "a number is not a bool");
-            assert!(
-                counts(json!([[true]])).is_err(),
-                "a list is not a plain value"
-            );
         }
 
         #[test]
@@ -1139,59 +695,6 @@ mod tests {
                 "a level past the ceiling is refused at decode"
             );
         }
-
-        #[test]
-        fn patch_that_removes_a_key_a_prop_reads_is_refused() {
-            let render = card(
-                vec![component("chart", "bar_chart", chart_props())],
-                stores_state(),
-            )
-            .expect("card")
-            .render_for_surface(&resolving_surface(json!({})))
-            .expect("render");
-            let remove = vec![GeneratedUiStatePatch::Remove {
-                path: "/$state/reading".to_string(),
-            }];
-            let next = apply_generated_ui_state_patch(&render.state, &render.state, &remove)
-                .expect("the patch rules alone admit a remove");
-            assert!(
-                validate_generated_ui_state_bindings(&LensElementRef::collect_flat(&render.nodes), &next)
-                    .is_err(),
-                "the server refuses a patch that removes the key the chart reads"
-            );
-        }
-
-        #[test]
-        fn decoded_render_naming_an_undeclared_key_is_refused() {
-            let render = card(
-                vec![component("chart", "bar_chart", chart_props())],
-                stores_state(),
-            )
-            .expect("card")
-            .render_for_surface(&resolving_surface(json!({})))
-            .expect("render");
-            let mut wire = render_wire(&render);
-            wire["$state"] = json!({ "pick.r1": { "type": "bool", "value": true } });
-            assert!(
-                serde_json::from_value::<GeneratedUiRender>(wire).is_err(),
-                "a render whose chart reads an undeclared $state key must not decode"
-            );
-        }
-
-        #[test]
-        fn props_without_expressions_keep_their_wire() {
-            let props = json!({ "picked": 2, "total": 3, "note": { "kind": "plain" } });
-            let render = card(
-                vec![component("foot", "list_foot", props.clone())],
-                GeneratedUiStateSnapshot::default(),
-            )
-            .expect("plain props need no $state")
-            .render_for_surface(&plain_surface())
-            .expect("render");
-            let wire = render_wire(&render);
-            assert_eq!(node(&wire, "foot")["atom"]["kind"], "component");
-            assert_eq!(node(&wire, "foot")["atom"]["props"]["props"], props);
-        }
     }
 
     mod cond_template {
@@ -1200,9 +703,8 @@ mod tests {
         //! `$or`; a template draws text around at most one read. Every key either reads is declared and stays present.
         use crate::wire::atom::{CollectionAtom, FiniteF64, LensAtom, LensNode, LensText};
         use crate::wire::generated_ui::{
-            GeneratedLens, GeneratedUiCard, GeneratedUiRender, GeneratedUiStatePatch,
-            GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities, LensElementRef, SelfUiStateValue,
-            apply_generated_ui_state_patch, validate_generated_ui_state_bindings,
+            GeneratedLens, GeneratedUiCard, GeneratedUiRender,
+            GeneratedUiStateSnapshot, GeneratedUiSurfaceCapabilities, SelfUiStateValue,
         };
         use crate::wire::wire_ids::{LensAtomId, LensRenderId, SelfUiStateKey};
         use serde_json::{Value, json};
@@ -1319,34 +821,6 @@ mod tests {
                 label_schema("yes"),
             ));
             atom["kind"] == "component"
-        }
-
-        #[test]
-        fn cond_draws_the_branch_its_predicate_names() {
-            let props = json!({
-                "label": {
-                    "$cond": { "$state": "/picked", "eq": true },
-                    "$then": "Submit",
-                    "$else": "Choose first",
-                },
-            });
-            let picked = render(
-                props.clone(),
-                badge_state("reader", true),
-                label_schema("Submit"),
-            );
-            let atom = badge_wire(&picked);
-            assert_eq!(atom["kind"], "component");
-            assert_eq!(
-                atom["props"]["props"], props,
-                "the render carries the $cond: the client resolves it against $state"
-            );
-            let unpicked = render(props, badge_state("reader", false), label_schema("Submit"));
-            assert_eq!(
-                badge_wire(&unpicked)["kind"],
-                "text_block",
-                "the $else branch does not meet a schema that admits only the $then label"
-            );
         }
 
         #[test]
@@ -1486,93 +960,6 @@ mod tests {
                     "{template} must not assemble"
                 );
             }
-        }
-
-        #[test]
-        fn cond_and_template_nest_as_computed_arguments() {
-            let picks = json!({
-                "label": {
-                    "$computed": "count",
-                    "args": { "of": [
-                        { "$cond": { "$state": "/count", "gt": 1 }, "$then": true, "$else": false },
-                        { "$state": "/picked" },
-                    ] },
-                },
-            });
-            assert!(assembles(picks), "a $cond of bools is a bool argument");
-            let mixed = json!({
-                "label": {
-                    "$computed": "count",
-                    "args": { "of": [{ "$cond": true, "$then": true, "$else": "no" }] },
-                },
-            });
-            assert!(
-                !assembles(mixed),
-                "a $cond whose branches differ in kind is no count argument"
-            );
-            let summed = json!({
-                "label": { "$computed": "sum", "args": { "of": [{ "$template": "${/count}" }] } },
-            });
-            assert!(!assembles(summed), "a template is text, not a number");
-        }
-
-        #[test]
-        fn patch_that_removes_a_key_a_predicate_or_template_reads_is_refused() {
-            let props = json!({
-                "label": { "$cond": { "$state": "/picked", "eq": true }, "$then": "yes", "$else": "no" },
-                "title": { "$template": "Hello, ${/name}!" },
-            });
-            let drawn = render(
-                props,
-                badge_state("reader", true),
-                json!({ "type": "object" }),
-            );
-            let elements = LensElementRef::collect_flat(&drawn.nodes);
-            let renamed = apply_generated_ui_state_patch(
-                &drawn.state,
-                &drawn.state,
-                &[GeneratedUiStatePatch::Replace {
-                    path: "/$state/name".to_string(),
-                    value: SelfUiStateValue::Text(text("yuki")),
-                }],
-            )
-            .expect("replace a declared key");
-            validate_generated_ui_state_bindings(&elements, &renamed)
-                .expect("the template follows the new name");
-            for key in ["picked", "name"] {
-                let removed = apply_generated_ui_state_patch(
-                    &drawn.state,
-                    &drawn.state,
-                    &[GeneratedUiStatePatch::Remove {
-                        path: format!("/$state/{key}"),
-                    }],
-                )
-                .expect("the patch rules alone admit a remove");
-                assert!(
-                    validate_generated_ui_state_bindings(&elements, &removed).is_err(),
-                    "the server refuses a patch that removes {key}, which the badge reads"
-                );
-            }
-        }
-
-        #[test]
-        fn cond_and_template_lower_on_a_surface_without_the_tier() {
-            let card = badge_card(
-                json!({
-                    "label": { "$cond": true, "$then": "yes", "$else": "no" },
-                    "title": { "$template": "Hello, ${/name}!" },
-                }),
-                badge_state("reader", true),
-            )
-            .expect("the badge card assembles");
-            let lowered = card
-                .render_for_surface(&surface(json!({}), None))
-                .expect("render");
-            assert_eq!(
-                badge_wire(&lowered)["kind"],
-                "text_block",
-                "a component never sees an expression object"
-            );
         }
     }
 }

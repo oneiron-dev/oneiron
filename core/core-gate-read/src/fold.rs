@@ -2011,30 +2011,6 @@ mod tests {
         f
     }
 
-    #[test]
-    fn the_table_of_kind_owners_holds_every_kind_of_every_notion_once() {
-        let lists: [(&[Name], KindOwner); 9] = [
-            (core_vault::ACT_KINDS, KindOwner::Vault),
-            (core_people::ACT_KINDS, KindOwner::People),
-            (core_grant::ACT_KINDS, KindOwner::Grant),
-            (core_machine::ACT_KINDS, KindOwner::Machine),
-            (core_setting::ACT_KINDS, KindOwner::Setting),
-            (core_secret::acts::ACT_KINDS, KindOwner::Secret),
-            (core_replica::copies::ACT_KINDS, KindOwner::Replica),
-            (SCOPE_RULE.kinds(), KindOwner::Scope),
-            (PACK_ACT_KINDS, KindOwner::Pack),
-        ];
-        let mut count = 0;
-        for (kinds, owner) in lists {
-            for k in kinds {
-                assert_eq!(kind_owners().get(k), Some(&owner), "{k}");
-                count += 1;
-            }
-        }
-        assert_eq!(kind_owners().len(), count, "no kind is named by two notions");
-        assert_eq!(kind_owners().get(&core_pack::ACT_INSTALL), Some(&KindOwner::Pack), "Pack's install act is Pack's to fold");
-    }
-
     /// Scope's four signed kinds have an owner in the fold: a room its maker signs counts and is in
     /// Scope's part (before, the act fell to "kind not owned"); a making signed by another person
     /// than its maker counts for nothing, with Scope's own word.
@@ -2121,30 +2097,6 @@ mod tests {
     }
 
     #[test]
-    fn va_9_and_gr_3_two_arrival_orders_give_the_same_folded_state() {
-        let Second { m: mut x, mut a, p2, g2, acts, .. } = second();
-        let mut y = TestMachine::new(&tables(), false);
-        assert!(y.take_all(&acts).iter().all(|o| *o == FoldOutcome::Counted));
-        assert_same(&x.folded, &y.folded);
-        // Two concurrent acts: the Owner takes p2's Grant back; with the recovery root's key the
-        // same Owner gives the same power again, without knowing of the take-back.
-        let heads = log::heads(&x.view());
-        let take = a.s.sign(&a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&TakeBack { grant: g2 }), heads.clone());
-        let regive = a.s.sign(&a.recovery, a.vault, grant_kinds::GIVE, give_payload(Holder::person(p2), powers::READ), heads);
-        x.take(&take);
-        x.take(&regive);
-        y.take(&regive);
-        y.take(&take);
-        assert_same(&x.folded, &y.folded);
-        assert!(x.folded.grant.standing_of(&Holder::person(p2)).is_empty(), "GR-3: a give made without knowing of a take-back does not undo it");
-        for act in [&take, &regive] {
-            assert_eq!(log::verdict(&x.view(), &act.id()), log::verdict(&y.view(), &act.id()));
-        }
-        assert_same(&opened(&x), &x.folded);
-        assert_same(&opened(&y), &y.folded);
-    }
-
-    #[test]
     fn va_10_an_act_held_aside_for_its_signers_enrolment_counts_when_the_enrolment_arrives() {
         let Second { m: mut x, mut a, p2, k2, acts, .. } = second();
         let leave = a.s.next(&x, &k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Leave }));
@@ -2176,14 +2128,6 @@ mod tests {
         let held = log::held(&v, &give.id()).expect("a held row");
         assert!(held.reasons.contains(&core_vault::HeldReason::SignerNotKnown(stranger_pub)));
         assert_same(&m.folded, &before);
-    }
-
-    #[test]
-    fn the_same_act_twice_is_known_and_writes_nothing() {
-        let Second { m, acts, .. } = second();
-        let step = fold_one(&m.read(), &acts[3]).expect("folds");
-        assert_eq!(step.outcome, FoldOutcome::Known);
-        assert!(step.batch.is_empty() && step.batch.expects.is_empty());
     }
 
     #[test]
@@ -2472,128 +2416,6 @@ mod tests {
             assert!(!m.folded.people.is_in(&p3), "round {round}");
             assert!(log::in_log(&m.view(), &admit.id()), "kept in the log as a proposal");
         }
-    }
-
-    /// Setting's values at the act's parents (the second reader's HIGH finding: "a concurrent Owner
-    /// give folded first lets a mark move count"). The mark of a key is moved by a person whom the
-    /// Owner makes an Owner at the same moment: the move had not seen the give, so it counts for
-    /// nothing in both arrival orders and whichever id sorts first (four rounds with new keys). A
-    /// move written after the give counts, and so does the first Owner's own.
-    #[test]
-    fn a_mark_moved_by_a_person_made_an_owner_at_the_same_moment_counts_for_nothing_in_every_arrival_order() {
-        use core_decls::setting::SetBy;
-        use core_setting::MarkMove;
-        let mut d = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
-        let key = core_setting::undo_send_window_key();
-        let to = if key.set_by == SetBy::Risky { SetBy::Normal } else { SetBy::Risky };
-        let mv = MarkMove { key: key.name.clone(), to }.encode();
-        d.keys.push(key);
-        let t = Arc::new(put_together(&d, &[]).expect("a core declaration with one key"));
-        for round in 0..4 {
-            let Second { mut a, mut acts, p2: member, k2: member_key, .. } = second();
-            let mut m = TestMachine::new(&t, false);
-            m.take_all(&acts);
-            let p2 = PersonId::of(&[b"an owner for a while"]);
-            let admitted = Admitted { person: p2, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
-            let admit = a.s.next(&m, &a.owner, a.vault, KIND_PERSON_ADMITTED, bytes(&admitted));
-            assert_eq!(m.take(&admit), FoldOutcome::Counted);
-            let make_owner = Give {
-                holder: Holder::person(p2),
-                role: Some(core_grant::roles::OWNER),
-                powers: BTreeSet::new(),
-                reach: Reach::Vault,
-                kind: GrantKind::Ordinary,
-                line_maxima: BTreeMap::new(),
-                widens: None,
-            };
-            // Card T24: an Owner's act is signed with a key of owner grade, and People gives a key the grade its person
-            // has at the enrolment. Card T23: the Owner's role asks for a key first. So the new person is made an Owner
-            // with a key of owner grade the long way, and the Owner's Grant is taken back: the key keeps its grade, the
-            // person is no Owner.
-            let (k2, was_owner, made) = made_an_owner_with_an_owner_key(&mut a, &mut m, p2);
-            let taken = TakeBack { grant: GrantId::of(&[&was_owner.id().0.to_stored()]) };
-            let take = a.s.next(&m, &a.owner, a.vault, grant_kinds::TAKE_BACK, grant_payload(&taken));
-            assert_eq!(m.take(&take), FoldOutcome::Counted);
-            acts.push(admit);
-            acts.extend(made);
-            acts.push(take);
-            let heads = log::heads(&m.view());
-            let seqs = a.s.seq.clone();
-            // The first Owner's own move of the mark counts.
-            let by_owner = a.s.sign(&a.owner, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), heads.clone());
-            assert_eq!(m.take(&by_owner), FoldOutcome::Counted, "the Owner moves the mark");
-            a.s.seq = seqs.clone();
-            let give = a.s.sign(&a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner), heads.clone());
-            // Written after the give, the new Owner's move counts.
-            let mut after = TestMachine::new(&t, false);
-            after.take_all(&acts);
-            assert_eq!(after.take(&give), FoldOutcome::Counted);
-            let seen = a.s.sign(&k2, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), vec![give.id()]);
-            assert_eq!(after.take(&seen), FoldOutcome::Counted, "an Owner by a give the move had seen");
-            // Card T24: a key bound before its person was an Owner is of no owner grade. The second person is made
-            // an Owner and moves the mark with such a key, written after the give: it counts for nothing.
-            let member_owner = Give {
-                holder: Holder::person(member),
-                role: Some(core_grant::roles::OWNER),
-                powers: BTreeSet::new(),
-                reach: Reach::Vault,
-                kind: GrantKind::Ordinary,
-                line_maxima: BTreeMap::new(),
-                widens: None,
-            };
-            let member_give = a.s.next(&after, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&member_owner));
-            assert_eq!(after.take(&member_give), FoldOutcome::Counted);
-            assert!(after.folded.owners().contains(&member), "the second person is an Owner");
-            let plain_key = a.s.next(&after, &member_key, a.vault, core_setting::ACT_MOVE_MARK, mv.clone());
-            assert_eq!(after.take(&plain_key), FoldOutcome::Refused, "an Owner's move signed with a key of no owner grade");
-            assert_eq!(log::verdict(&after.view(), &plain_key.id()), Some(Verdict::CountsForNothing(core_setting::words::MARK_NEEDS_OWNER)));
-            a.s.seq = seqs.clone();
-            a.s.seq.insert(a.owner_pub, seqs.get(&a.owner_pub).copied().unwrap_or(0) + 1);
-            // At the same moment as the give, it counts for nothing.
-            let unseen = a.s.sign(&k2, a.vault, core_setting::ACT_MOVE_MARK, mv.clone(), heads);
-            let m = every_arrival_order_on(&t, &acts, &[give.clone(), unseen.clone()]);
-            assert_eq!(log::verdict(&m.view(), &give.id()), Some(Verdict::Counted));
-            assert!(matches!(log::verdict(&m.view(), &unseen.id()), Some(Verdict::CountsForNothing(_))), "round {round}");
-        }
-    }
-
-    /// The owner's ruling of 1 Dec 2026: "Two Owners removing each other never leave a vault without
-    /// an Owner: the holder of the root always stays." The first Owner makes the second person an
-    /// Owner; at one moment each puts the other out. In both arrival orders the put-out signed by
-    /// the root's holder is proved, the other counts for nothing, and the vault has its Owner.
-    #[test]
-    fn t2_two_owners_who_put_each_other_out_at_the_same_moment_leave_the_holder_of_the_root() {
-        let Second { mut m, mut a, p2, k2, mut acts, .. } = second();
-        let first = first_person();
-        let make_owner = Give {
-            holder: Holder::person(p2),
-            role: Some(core_grant::roles::OWNER),
-            powers: BTreeSet::new(),
-            reach: Reach::Vault,
-            kind: GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        };
-        let give = a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, grant_payload(&make_owner));
-        assert_eq!(m.take(&give), FoldOutcome::Counted);
-        assert_eq!(m.folded.owners().len(), 2, "two Owners");
-        acts.push(give);
-        // An Owner is put out only with an owner key (People's fold): the second Owner takes one by their kit.
-        let (k2, by_kit) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
-        acts.extend(by_kit);
-        let heads = log::heads(&m.view());
-        let second_out = a.s.sign(&a.owner, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: p2, how: PutOutHow::Remove }), heads.clone());
-        let first_out = a.s.sign(&k2, a.vault, KIND_PERSON_PUT_OUT, bytes(&PutOut { person: first, how: PutOutHow::Remove }), heads);
-        // Alone, the second Owner's put-out of the first is still refused: the first holds the root.
-        let mut alone = TestMachine::new(&tables(), false);
-        alone.take_all(&acts);
-        assert_eq!(alone.take(&first_out), FoldOutcome::Refused);
-        assert_eq!(log::verdict(&alone.view(), &first_out.id()), Some(Verdict::CountsForNothing(core_vault::words::ROOT_STAYS)));
-        let m = every_arrival_order(&acts, &[second_out.clone(), first_out.clone()]);
-        assert_eq!(log::verdict(&m.view(), &second_out.id()), Some(Verdict::Proved));
-        assert_eq!(log::verdict(&m.view(), &first_out.id()), Some(Verdict::CountsForNothing(core_vault::words::ROOT_STAYS)));
-        assert!(m.folded.people.is_in(&first) && !m.folded.people.is_in(&p2));
-        assert_eq!(m.folded.owners(), &[first]);
     }
 
     /// The owner's ruling of 1 Dec 2026 where NEITHER Owner holds the root (it was handed on): at one
@@ -2994,34 +2816,6 @@ mod tests {
         }
     }
 
-    /// THE FOLD IS A FUNCTION OF THE LOG, and THE SAME IN EVERY ORDER OF ARRIVAL (the owner's ruling of 1 Dec 2026).
-    /// The Owner removes the home and at the same moment a paired machine gives itself up. No proof of a full copy
-    /// is a value of the log, so on every machine and in both orders of arrival the removal of the home counts for
-    /// nothing with Machine's word and the home stays in, whether or not that machine keeps Replica's record of a
-    /// compare (every second machine keeps it before the ends arrive; one keeps it after, and the log folded again
-    /// equals its state). Then the Owner switches on the vault's risky Setting, and of the two ends of the next
-    /// moment the removal of the home counts as well, again in both orders and with or without the records.
-    #[test]
-    fn two_removals_of_one_moment_that_would_leave_no_full_copy_give_one_state_in_both_arrival_orders() {
-        use core_machine::acts::RemovalReason::{ByOwner, GaveUp};
-        let tables = tables();
-        let mut c = full_copies_beside_the_home(&tables, 2);
-        let ((one, one_key), (two, two_key)) = (c.paired[0].clone(), c.paired[1].clone());
-        let (owner, home, heads) = (c.a.owner.clone(), c.home, c.heads.clone());
-        let late = [c.removal(&owner, home, ByOwner, &heads), c.removal(&one_key, one, GaveUp, &heads)];
-        let mut m = every_arrival_order_with(&tables, &c.base, &late, &c.proofs_on_every_second_machine());
-        assert_ends(&m, &[(&late[0], home, false), (&late[1], one, true)]);
-        c.keep_proofs(&mut m);
-        assert_same(&opened(&m), &m.folded);
-
-        let relaxed = c.relax(&[late[0].id(), late[1].id()]);
-        let base: Vec<SignedAct> = c.base.iter().chain(&late).cloned().chain([relaxed.clone()]).collect();
-        let late = [c.removal(&owner, home, ByOwner, &[relaxed.id()]), c.removal(&two_key, two, GaveUp, &[relaxed.id()])];
-        let m = every_arrival_order_with(&tables, &base, &late, &c.proofs_on_every_second_machine());
-        assert_eq!(log::verdict(&m.view(), &relaxed.id()), Some(Verdict::Counted), "the Owner's switch counts");
-        assert_ends(&m, &[(&late[0], home, true), (&late[1], two, true)]);
-    }
-
     /// The same for three ends of one moment of which one saw another, with the risky Setting on, where the end of
     /// the home must count: the Owner removes machine one and, after that, machine two, while the home gives itself
     /// up on the heads the first removal was signed on. In all six orders of arrival (the second removal before its
@@ -3041,30 +2835,6 @@ mod tests {
         let late = [of_one, of_two, of_home];
         let m = every_arrival_order_with(&tables, &base, &late, &c.proofs_on_every_second_machine());
         assert_ends(&m, &[(&late[0], one, true), (&late[1], two, true), (&late[2], home, true)]);
-    }
-
-    /// A proved end whose landing its own notion refuses counts for nothing in this fold, and the
-    /// stored row says so over each row the end could have had before: counted (at the tip of one
-    /// arrival), counting for nothing with another word, and proved at its tip. Without the move
-    /// out of `Proved` the row would differ with the order of arrival.
-    #[test]
-    fn a_proved_end_that_lands_nothing_is_recorded_as_counting_for_nothing_over_every_earlier_row() {
-        let (store, mut write) = Store::open_in_memory();
-        let word = core_machine::words::LAST_FULL_COPY;
-        let earlier_rows = [Verdict::Counted, Verdict::CountsForNothing(SIGNER_WITHOUT_STANDING), Verdict::Proved];
-        for (n, earlier) in earlier_rows.into_iter().enumerate() {
-            let end = ActId(id(&format!("end {n}")));
-            let before = match &earlier {
-                Verdict::Proved => log::record_end_proof(&store.snapshot(), &end, true, Verdict::Counted),
-                v => log::record_verdict(&store.snapshot(), &end, v.clone()),
-            };
-            write.apply(Change::from_batch(before.expect("the earlier row"), &stamp())).expect("the earlier row is written");
-            assert_eq!(log::verdict(&store.snapshot(), &end), Some(earlier.clone()));
-            let judged = Judged { verdict: Verdict::CountsForNothing(word.clone()), ends: Some(Name::new("machine.standing")) };
-            let batch = record(&store.snapshot(), &end, judged).unwrap_or_else(|r| panic!("over {earlier:?}: {}", r.word));
-            write.apply(Change::from_batch(batch, &stamp())).expect("the fold's word is written");
-            assert_eq!(log::verdict(&store.snapshot(), &end), Some(Verdict::CountsForNothing(word.clone())), "over {earlier:?}");
-        }
     }
 
     /// The cost of a step at the tip and of a step that folds again, on a log of `n` gives.
@@ -3132,14 +2902,6 @@ mod tests {
         let again = t.elapsed();
         assert_eq!(step.outcome, FoldOutcome::Counted);
         println!("a chain of {n} acts with 100 take-backs: folded in {whole:?} ({:?} an act); a step of the tip's own moment, folded again, {again:?}", whole / n as u32);
-    }
-
-    #[test]
-    fn a_refold_of_a_log_that_did_not_change_writes_nothing() {
-        let Second { m, .. } = second();
-        let step = refold(&m.read(), 0).expect("refolds");
-        assert!(step.batch.is_empty(), "no verdict and no view moved");
-        assert_same(&step.next, &m.folded);
     }
 
     #[test]

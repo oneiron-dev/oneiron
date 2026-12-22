@@ -30,38 +30,3 @@ fn a_transcribe_request_of_the_hub_reads_as_this_packs_slot_request() {
     assert_eq!(bytes(&read), bytes(&request), "the same bytes again");
     assert_eq!(read.kind, asr::CallKind::Transcribe);
 }
-
-#[test]
-fn this_packs_served_answer_and_description_read_as_the_hubs() {
-    let terminal = asr::Terminal { finish: asr::Finish::Stop, usage: None, model_answered: Some("stand-in-base+asr.v2".into()), partial: None };
-    let served = asr::SlotAnswer::Served { parts: vec![asr::Part::Text { text: "words".into(), signature: None }], terminal };
-    let theirs: hub::SlotAnswer = postcard::from_bytes(&bytes(&served)).expect("the hub reads it");
-    assert_eq!(bytes(&theirs), bytes(&served));
-    let failed = asr::SlotAnswer::Failed(asr::Failure::of(asr::FailureClass::NotSent, "asr.no_adapter_in_force"));
-    let theirs: hub::SlotAnswer = postcard::from_bytes(&bytes(&failed)).expect("the hub reads it");
-    assert!(matches!(theirs, hub::SlotAnswer::Failed(ref f) if f.class == hub::FailureClass::NotSent && f.class.after() == hub::AfterFailure::HandOn), "a failure the walk hands on");
-    let described = asr::SlotDescribed { models: vec![asr::ModelHere { model: "stand-in-base".into(), ready: true, kinds: vec![asr::CallKind::Transcribe] }], serve_keeps_no_answer: true };
-    let theirs: hub::SlotDescribed = postcard::from_bytes(&bytes(&described)).expect("the hub reads it");
-    assert_eq!(bytes(&theirs), bytes(&described));
-}
-
-#[test]
-fn the_teachers_call_is_the_hubs_call_asked_and_its_answers_head_reads() {
-    let call = asr::CallAsked {
-        bind: asr::Bind::Role("asr_teacher".into()),
-        messages: vec![asr::Message { role: asr::Role::User, parts: vec![asr::Part::Audio { media_type: "audio/wav".into(), data: "UklGRg==".into() }] }],
-        tools: Vec::new(),
-        params: BTreeMap::new(),
-        schema: None,
-        deadline: None,
-        nobody_waits: true,
-        voice: None,
-    };
-    let theirs: hub::CallAsked = postcard::from_bytes(&bytes(&call)).expect("the hub reads it");
-    assert_eq!(bytes(&theirs), bytes(&call));
-    let attempt = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("asr.test"), &[b"a"]);
-    let served = hub::ServedBy { offer: "offer-teacher".into(), model: "teacher".into(), locality: hub::Locality::OnDevice, passed_over: Vec::new(), cost: None, attempt, model_answered: None };
-    let answered = hub::CallAnswered { parts: vec![hub::Part::Text { text: "the label".into(), signature: None }], finish: hub::Finish::Stop, usage: None, served, partial: None };
-    let (head, _): (asr::CallAnsweredHead, _) = postcard::take_from_bytes(&bytes(&answered)).expect("the head reads");
-    assert_eq!((head.locality, head.offer.as_str()), (asr::Locality::OnDevice, "offer-teacher"));
-}

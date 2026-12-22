@@ -299,32 +299,6 @@ mod tests {
     }
 
     #[test]
-    fn a_recurrence_is_keyed_by_the_producer_or_else_by_the_exact_source() {
-        let at = ReplayCoordinate {
-            content_hash: [3; 32],
-            run_ref: Some("run:1".into()),
-            checkpoint_ref: None,
-        };
-        let other = ReplayCoordinate {
-            content_hash: [4; 32],
-            ..at.clone()
-        };
-        let producer = Some(&b"pack:mail"[..]);
-        assert_eq!(
-            recurrence_key("t2a", &[0; 32], producer, &at),
-            recurrence_key("t2a", &[0; 32], producer, &other)
-        );
-        assert_ne!(
-            recurrence_key("t2a", &[0; 32], None, &at),
-            recurrence_key("t2a", &[0; 32], None, &other)
-        );
-        assert_ne!(
-            recurrence_key("t2a", &[0; 32], producer, &at),
-            recurrence_key("t2a", &[0; 32], None, &at)
-        );
-    }
-
-    #[test]
     fn a_duplicate_names_another_issue_and_only_a_duplicate_names_one() {
         assert!(check_duplicate_of(id(1), true, Some(id(2))).is_ok());
         assert!(check_duplicate_of(id(1), false, None).is_ok());

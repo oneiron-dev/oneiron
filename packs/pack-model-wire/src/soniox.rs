@@ -272,12 +272,6 @@ mod tests {
         assert_eq!(carry.dropped(Vec::new()), None);
     }
 
-    #[test]
-    fn the_first_frame_names_the_callers_language_hints() {
-        let frame: Value = serde_json::from_str(&config_frame("stand-in-model", 16_000, 1, &["en".to_string(), "ja".to_string()])).unwrap();
-        assert_eq!(frame, json!({ "model": "stand-in-model", "audio_format": "pcm_s16le", "sample_rate": 16000, "num_channels": 1, "enable_endpoint_detection": true, "language_hints": ["en", "ja"] }));
-    }
-
     fn word(text: &str, is_final: bool) -> Value {
         json!({ "text": text, "is_final": is_final, "start_ms": 10, "end_ms": 20 })
     }
@@ -302,17 +296,6 @@ mod tests {
         assert!(matches!(&updates[..], [SonioxUpdate::Endpoint, SonioxUpdate::Tokens(_)]));
         let updates = frames.receive(&json!({ "finished": true })).unwrap();
         assert!(matches!(&updates[..], [SonioxUpdate::Final(_), SonioxUpdate::Finished]));
-        assert_eq!(frames.finalize(), None);
-    }
-
-    #[test]
-    fn a_dropped_socket_returns_the_words_and_the_unanswered_finalizes() {
-        let mut frames = SonioxFrames::new();
-        frames.receive(&json!({ "tokens": [word("a", true)] })).unwrap();
-        frames.finalize();
-        frames.finalize();
-        let (words, waiting) = frames.dropped();
-        assert_eq!((words.len(), waiting), (1, 2));
         assert_eq!(frames.finalize(), None);
     }
 

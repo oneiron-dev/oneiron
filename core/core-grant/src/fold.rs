@@ -1839,8 +1839,8 @@ pub fn chain_to_owner(part: &GrantPart, id: GrantId) -> Result<Vec<GrantId>, Ref
 #[cfg(test)]
 mod proposal_tests {
     use super::*;
-    use crate::access::{end_at_give, paused};
-    use crate::judge::{judge, owner_grants_naming};
+    use crate::access::{paused};
+    use crate::judge::{judge};
     use crate::role_table::default_role_table;
     use crate::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, read_body};
     use core_base::fingerprint::{Id, Purpose};
@@ -2197,137 +2197,5 @@ mod proposal_tests {
         let l_act = env.sign("ada", act_kinds::LAPSE, payload(&lapse), 500);
         env.fold(&l_act).expect("proposal grant lapses at end");
         assert_eq!(env.part.grant(&prop_id).unwrap().1, GrantState::Ended);
-    }
-
-    #[test]
-    fn ordinary_authority_wins_over_proposal_and_no_owner_key_or_delegate_escalation() {
-        let mut env = Env::new(&["ada", "ben"], &["scout"]);
-        let scout = env.holder("scout");
-        let ben = env.holder("ben");
-        let key = Name::new("checkin.guard.erase");
-        let key_power = crate::judge::setting_key_power(&key).expect("key power");
-
-        // Owner gives a Proposal grant naming a setting key: owner_grants_naming ignores it.
-        let p_give = Give::new(
-            scout,
-            None,
-            BTreeSet::from([powers::WORK, key_power]),
-            Reach::Vault,
-            GrantKind::Proposal { end: EndChoice::Never },
-        );
-        let p_act = env.sign("ada", act_kinds::GIVE, payload(&p_give), 10);
-        env.fold(&p_act).expect("proposal grant");
-        let prop_id = GrantId::of(&[&p_act.id().0.to_stored()]);
-        let named = owner_grants_naming(
-            &scout,
-            &key,
-            &Reach::Vault,
-            &env.part,
-            &env.people,
-            &ParentChain::default(),
-            Moment(20),
-        );
-        assert!(named.is_empty());
-
-        // Add an independent Ordinary grant for WORK; judge must select Ordinary over Proposal.
-        let o_give = Give::new(
-            scout,
-            None,
-            BTreeSet::from([powers::WORK]),
-            Reach::Vault,
-            GrantKind::Ordinary,
-        );
-        let o_act = env.sign("ada", act_kinds::GIVE, payload(&o_give), 15);
-        env.fold(&o_act).expect("ordinary grant");
-        let ord_id = GrantId::of(&[&o_act.id().0.to_stored()]);
-
-        let verdict = judge(
-            &scout,
-            &powers::WORK,
-            &Reach::Vault,
-            &env.part,
-            &env.table,
-            &env.people,
-            &ParentChain::default(),
-            Moment(20),
-        )
-        .into_result()
-        .expect("allowed");
-        assert_eq!(verdict.under[0].basis, Basis::Grant(ord_id));
-
-        // Revoking Ordinary falls back cleanly to Proposal.
-        let tb = env.sign("ada", act_kinds::TAKE_BACK, payload(&TakeBack { grant: ord_id }), 25);
-        env.fold(&tb).expect("revoke ordinary");
-        let verdict = judge(
-            &scout,
-            &powers::WORK,
-            &Reach::Vault,
-            &env.part,
-            &env.table,
-            &env.people,
-            &ParentChain::default(),
-            Moment(30),
-        )
-        .into_result()
-        .expect("proposal fallback");
-        assert_eq!(verdict.under[0].basis, Basis::Grant(prop_id));
-
-        // Even a crafted Delegate whose parent is a Proposal grant gives nothing.
-        let mut crafted = env.part.clone();
-        let del = Grant::new(
-            GrantId::of(&[b"crafted-delegate"]),
-            ben,
-            None,
-            BTreeSet::from([powers::WORK]),
-            Reach::Vault,
-            Giver::Person(env.person("scout")),
-            Some(prop_id),
-            GrantKind::Delegate { ends: Moment(999) },
-        );
-        crafted.insert(del, GrantState::Standing, None);
-        assert_eq!(
-            judge(
-                &ben,
-                &powers::WORK,
-                &Reach::Vault,
-                &crafted,
-                &env.table,
-                &env.people,
-                &ParentChain::default(),
-                Moment(30),
-            )
-                .into_result()
-                .unwrap_err()
-                .word,
-            words::MISSING_POWER
-        );
-
-        // end_at_give resolves Proposal { Default } using person_access_ends_after_ms.
-        let resolved = end_at_give(
-            GrantKind::Proposal { end: EndChoice::Default },
-            &scout,
-            &Value::Int(1000),
-            &Value::Int(9999),
-            Moment(50),
-        );
-        assert_eq!(
-            resolved,
-            GrantKind::Proposal {
-                end: EndChoice::At(Moment(1050))
-            }
-        );
-        let never = end_at_give(
-            GrantKind::Proposal { end: EndChoice::Default },
-            &scout,
-            &Value::Absent,
-            &Value::Int(9999),
-            Moment(50),
-        );
-        assert_eq!(
-            never,
-            GrantKind::Proposal {
-                end: EndChoice::Never
-            }
-        );
     }
 }

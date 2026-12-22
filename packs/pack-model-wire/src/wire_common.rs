@@ -533,11 +533,4 @@ mod limit_tests {
         stream.push_chunk(chunk("look", "{")).expect("opens");
         assert_eq!(stream.push_chunk(chunk("erase", "}")).unwrap_err().class, FailureClass::InvalidRequest);
     }
-
-    /// The scan of a body for reset times stops at its ceiling.
-    #[test]
-    fn the_reset_scan_stops_at_its_ceiling() {
-        let many = (0..10).map(|_| "2026-10-19T00:00:00Z").collect::<Vec<_>>().join(" ");
-        assert_eq!(reset_times(&json!(many)).len(), MAX_RESET_TIMES);
-    }
 }

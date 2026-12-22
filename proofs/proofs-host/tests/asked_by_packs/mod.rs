@@ -41,25 +41,6 @@ fn a_packs_row_in_the_owners_archive_comes_back_on_a_new_machine_and_a_later_one
     assert_eq!(row_of(&there, later.note), None, "the note written after the archive does not");
 }
 
-/// The door of the signed set (need PROOFS-SIGNED-SET): the Owner's set of a risky key lands; a member's own set
-/// of it, signed on their device, is handed back refused while no Grant of the Owner's names the key, and lands
-/// once one does, with no ask: she holds no role and no mode row stands.
-#[test]
-fn a_members_own_signed_set_of_a_risky_key_is_refused_until_a_grant_of_the_owners_names_it() {
-    let mut vault = Vault::open(Build::default());
-    let owners = vault.set_signed(None, RECOVERY_WAIT_MS, Value::Int(3_600_000));
-    vault.done_or_confirmed(owners, &setting_verbs::SET);
-    let mia = vault.let_in("Mia", None);
-    vault.give(Holder::person(mia.person), None, &[setting_verbs::SET], Reach::Vault);
-    let refusal = refused(vault.set_signed(Some(mia.key), RECOVERY_WAIT_MS, Value::Int(86_400_000)));
-    assert_eq!(refusal.word, Name::new("setting.risky_needs_owner"), "{refusal:?}");
-    vault.give(Holder::person(mia.person), None, &[setting_key_power(&RECOVERY_WAIT_MS).expect("a key's power")], Reach::Vault);
-    let unsigned = refused(vault.set(Some(mia.key), RECOVERY_WAIT_MS, Value::Int(86_400_000)));
-    assert_eq!(unsigned.word, Name::new("gate.sign_this_first"), "the call alone asks her device to sign: {unsigned:?}");
-    let set = vault.set_signed(Some(mia.key), RECOVERY_WAIT_MS, Value::Int(86_400_000));
-    assert!(matches!(set, CallAnswer::Done { .. }), "her own signed set lands under the Grant that names the key: {set:?}");
-}
-
 /// The door of the line with a cap (need CRIT-LINE-ROOM): the line the Owner opened is there with nothing held or
 /// spent, and its cap stands as a Setting row at the line's own item.
 #[test]

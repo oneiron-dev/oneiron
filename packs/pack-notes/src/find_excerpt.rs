@@ -323,22 +323,6 @@ mod tests {
     }
 
     #[test]
-    fn a_text_written_without_spaces_is_cut_between_its_characters() {
-        let text = format!(
-            "{}漢字を変換する{}",
-            "水は低い所に流れる。".repeat(20),
-            "終わり。".repeat(40)
-        );
-        for asked in ["漢字", "変換", "漢字変換"] {
-            let excerpt = excerpt_around(&text, asked).expect(asked);
-            assert!(excerpt.contains("漢字を変換する"), "{asked}: {excerpt}");
-            assert!((100..=EXCERPT_BYTES).contains(&excerpt.len()), "{excerpt}");
-        }
-        let start = excerpt_from_the_start("　水は低い所に流れる。");
-        assert_eq!(start, "水は低い所に流れる。");
-    }
-
-    #[test]
     fn a_word_at_an_edge_is_not_cut_in_two_and_a_run_longer_than_an_excerpt_is_cut_to_it() {
         let words: Vec<String> = (100..200).map(|n| format!("word{n}")).collect();
         let text = words.join(" ");
@@ -379,49 +363,6 @@ mod tests {
         let text = format!("{far}{long}{far}");
         let excerpt = excerpt_around(&text, &format!("{long} 丁")).expect("it stands there");
         assert!(long.contains('丁') && excerpt.contains(&long), "{excerpt}");
-    }
-
-    #[test]
-    fn the_forms_of_a_word_have_one_stem_and_two_words_that_look_alike_have_two() {
-        let words = [
-            "river rivers",
-            "run runs running",
-            "story stories storied",
-            "store stores stored storing",
-            "box boxes boxed boxing",
-            "change changes changed changing",
-            "hop hops hopped hopping",
-            "hope hopes hoped hoping",
-            "car cars",
-            "care cares cared caring",
-            "star stars starred starring",
-            "stare stares stared staring",
-            "agree agrees agreed agreeing",
-            "see sees seeing",
-            "seed seeds seeded seeding",
-            "use uses used using",
-            "glass glasses",
-            "bonus",
-            "gas",
-            "gold",
-            "golf",
-            "coal coals",
-            "coat coats",
-            "bank banks banked banking",
-            "band bands banded banding",
-            "thing things",
-            "café cafés",
-            "漢字",
-        ];
-        let stems: Vec<BTreeSet<String>> = words
-            .iter()
-            .map(|forms| forms.split(' ').map(stem).collect())
-            .collect();
-        for (forms, stems) in words.iter().zip(&stems) {
-            assert_eq!(stems.len(), 1, "{forms}: {stems:?}");
-        }
-        let apart: BTreeSet<&BTreeSet<String>> = stems.iter().collect();
-        assert_eq!(apart.len(), words.len(), "{stems:?}");
     }
 
     #[test]

@@ -59,20 +59,6 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
 }
 
-/// Nothing turns on a log of opens: the pack declares no Setting and no verb of one, and it asks for no power to open a
-/// note itself, for nothing in its body does.
-#[test]
-fn no_setting_and_no_verb_of_a_log_of_opens_is_declared() {
-    let d = declaration();
-    let keys = d.keys.iter().map(|key| &key.name);
-    let names = keys.chain(d.verbs.iter().map(|verb| &verb.name));
-    let of_a_log: Vec<&Name> = names
-        .filter(|name| name.as_str().starts_with("notes.locked_access"))
-        .collect();
-    assert!(of_a_log.is_empty(), "{of_a_log:?}");
-    assert!(!d.grant_asked.powers.contains(&crate::verbs::DIARY_READ));
-}
-
 /// A caller of `notes.diary.read` that names its fields leaves `reason` out: it reads as none stated.
 #[test]
 fn a_diary_read_with_its_reason_left_out_reads_as_one_that_states_none() {

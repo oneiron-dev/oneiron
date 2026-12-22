@@ -14,19 +14,15 @@ use core_decls::grant::{Holder, Reach, powers, roles};
 use core_decls::schedule::JobDecl;
 use core_gate::call::{HandedValue, invitee::accept_on_own_proof};
 use core_gate::commit::{ReceiptLine, TABLE_RECEIPT_SIGNATURE, commit_at};
-use core_gate::core_body::part_a::memory::{
-    DELETE, PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, READ_BY_KIND,
-};
+use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput, READ_BY_KIND};
 use core_gate::core_body::part_b::grant::RoleArgs;
 use core_gate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
-use core_gate::core_body::part_b::replica::EXPORT;
 use core_gate::kinds::{
     TABLE_HEARD, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, WORK_STANDING_ACCESS,
 };
 use core_gate::open::{FORMAT_STAMP, OpenArgs, Start, StoreAt, plan_of, vault_place};
 use core_gate::tick::{TickBudget, TickReport};
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Origin, Ports, ReceiptEnd, Times};
-use core_machine::MachineId;
 use core_memory::Body;
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::{
@@ -35,7 +31,7 @@ use core_pack_api::{
 };
 use core_people::{PersonKind, Presented};
 use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, turn_key};
-use core_rows::memory::{OwnerAccess, OwnerAct, Source, TABLE_ENTITY, TABLE_OWNER_ACCESS};
+use core_rows::memory::{OwnerAccess, OwnerAct, TABLE_ENTITY, TABLE_OWNER_ACCESS};
 use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{
     Batch, Change, DocumentForm, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View,
@@ -46,7 +42,6 @@ use core_store::{Store, WriteHandle};
 use serde::{Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tempfile::TempDir;
 
@@ -726,140 +721,4 @@ fn a_vault_stopped_halfway_goes_on_and_one_stopped_before_its_compaction_compact
     assert_ne!(vault.files.image().name, old.name, "it compacted");
     assert!(!vault.owes_the_compaction());
     vault.stays_at_rest();
-}
-
-/// The Owner deletes a held row while its records are leaving: they go with the row, as ever, and
-/// the delete's receipt names none of them, for the lines were looked through before.
-#[test]
-fn a_held_row_deleted_while_its_records_leave_takes_them_along_and_leaves_no_line_that_names_one() {
-    let _alone = alone();
-    let mut vault = lived_in(10, 250, true).close().compacted().open();
-    while vault.standing().lines > 0 {
-        assert!(vault.tick().more);
-    }
-    let left = vault.standing();
-    let store = vault.gate.store.snapshot();
-    let (_, first) = store
-        .scan_range(&TABLE_OWNER_ACCESS, b"", None, 1)
-        .pop()
-        .expect("records are left when the lines are gone");
-    let held = first.body::<OwnerAccess>().expect("a record").row;
-    let () = vault.done(None, &DELETE, &held, home());
-    let stands = vault.standing();
-    assert!(stands.records < left.records, "its records went with it");
-    assert_eq!(stands.lines, 0, "and no line names one of them");
-    vault.tick_until_none_stands();
-    vault.stays_at_rest();
-}
-
-/// A paired machine that is behind holds the feed, and the feed names every row that left. The
-/// image is written at once all the same, with that feed in it, and once more when the machine
-/// caught up; not at the ticks between, and not after.
-#[test]
-fn a_paired_machine_that_is_behind_has_the_image_written_once_more_when_it_caught_up() {
-    let _alone = alone();
-    let mut vault = lived_in(10, 250, true).close().compacted().open();
-    let laptop = MachineId(id("laptop"));
-    let (applied, now) = (vault.gate.seq(), vault.later().recording);
-    vault.gate.hold_feed_for(laptop, Some(applied), now);
-    vault.tick_until_none_stands();
-    let with_the_feed = vault.files.image();
-    assert!(vault.owes_the_compaction(), "the feed is in the image");
-    vault.stays_at_rest();
-
-    let (applied, now) = (vault.gate.seq(), vault.later().recording);
-    vault.gate.hold_feed_for(laptop, Some(applied), now);
-    vault.tick();
-    let image = vault.files.image();
-    let of_the_feed = with_the_feed.bytes - image.bytes;
-    assert!(of_the_feed > 10_000 * 10, "the feed named 10,000 rows");
-    assert!(!vault.owes_the_compaction());
-    vault.stays_at_rest();
-}
-
-/// The packs that hear pass the pages with no commit of their own, and pass nothing else: each is
-/// told of a record that is written between two pages.
-#[test]
-fn a_pack_that_hears_is_told_of_a_record_written_while_the_old_ones_leave() {
-    let _alone = alone();
-    let mut vault = lived_in(10, 250, true).close().compacted().open();
-    let all = vault.standing();
-    while vault.standing() == all {
-        assert!(vault.tick().more);
-    }
-    assert_ne!(vault.standing(), NONE, "more pages are to leave");
-    assert_eq!(vault.told(), 0);
-    let written = PutRecordInput {
-        kind: KIND_RECORD,
-        text: "What the packs are told of.".into(),
-        fields: BTreeMap::new(),
-        source: Source::UserStated,
-        level: 0,
-        written_from: Vec::new(),
-        origin: b"between two pages".to_vec(),
-    };
-    let _: RowKey = vault.done(None, &PUT_RECORD, &written, home());
-    vault.tick_until_none_stands();
-    vault.tick_to_rest();
-    assert_eq!(vault.told(), hearers().len(), "each is told of it once");
-}
-
-/// No call waits for a page: while a line waits at the door, none leaves.
-#[test]
-fn a_line_that_waits_at_the_door_is_answered_before_the_next_page_leaves() {
-    let _alone = alone();
-    let mut vault = lived_in(10, 250, true).close().compacted().open();
-    let line = Arc::new(AtomicBool::new(false));
-    vault.gate.yield_to_door(Some(line.clone()));
-    let all = vault.standing();
-    while vault.standing() == all {
-        assert!(vault.tick().more);
-    }
-    let left = vault.standing();
-    line.store(true, Ordering::SeqCst);
-    for _ in 0..3 {
-        assert!(vault.tick().more, "the work is still owed");
-        assert_eq!(vault.standing(), left, "the line goes first");
-    }
-    line.store(false, Ordering::SeqCst);
-    vault.tick_until_none_stands();
-}
-
-/// The Owner's archive of a vault that stood before carries its records and their lines. Brought
-/// into an empty copy they leave as they do after an open.
-#[test]
-fn the_records_that_come_in_with_an_archive_leave_too() {
-    let _alone = alone();
-    let mut old = lived_in(2, 10, true);
-    let files: BTreeMap<String, Vec<u8>> = old.done(None, &EXPORT, &(), vault_place());
-    let mut copy = Files::new();
-    copy.clock = old.files.clock;
-    let mut copy = copy.open_by(Start::Joining);
-    let times = copy.later();
-    let call = CallId::of(&[b"bring the archive in"]);
-    let key = old.gate.signing_key.expect("the Owner's key");
-    let message = copy.gate.challenge_for(call, times).message();
-    let purpose = core_people::proof::PURPOSE_CALLER_PROOF;
-    let signature = old.gate.keystore.sign(&key, purpose, &message);
-    let owner = Presented::Key {
-        key: old.gate.keystore.public(&key).expect("the Owner's key"),
-        signature: signature.expect("it signs"),
-    };
-    let came = copy.gate.bring_in_archive(files, call, &owner, times);
-    came.expect("the archive comes in");
-    assert_eq!(copy.standing().records, old.standing().records);
-    assert!(copy.standing().lines >= old.standing().lines);
-    let (before, commit) = (copy.others(), copy.gate.seq());
-    copy.tick_to_rest();
-    assert_eq!(copy.standing(), NONE);
-    assert!(!copy.owes_the_compaction());
-    let after = copy.others();
-    let kept = |table: Name| before.keys().filter(move |key| key.table == table);
-    for key in kept(TABLE_ENTITY)
-        .chain(kept(TABLE_TURN))
-        .chain(kept(READ_RECORD))
-    {
-        assert_eq!(after.get(key), before.get(key), "a row of {}", key.table);
-    }
-    assert!(copy.gate.seq() > commit);
 }

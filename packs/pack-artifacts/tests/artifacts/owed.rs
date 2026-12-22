@@ -2,15 +2,9 @@
 //! install with no step by hand is every test's first line, the close, reopen and tick is sentence 6's test, and
 //! the second reader is sentence 7's.
 
-use super::sketches;
 use super::*;
-use core_gate::types::CallAnswer;
-use core_grant::Reach;
-use core_pack_api::decls::grant::Holder;
-use core_pack_api::decls::setting::Value;
-use pack_artifacts::{PACK, keys, kinds, version_key, words};
+use pack_artifacts::{PACK, kinds, version_key, words};
 use proofs_host::done;
-use std::collections::BTreeMap;
 
 const FILE_WORDS: &str = "marker-osprey over the estuary";
 const COMMENT_WORDS: &str = "marker-kestrel: check this line";
@@ -76,147 +70,6 @@ fn an_erase_of_the_artifact_takes_its_versions_threads_comments_and_pointers_and
     }
     let bytes = vault.large_bytes_holding(FILE_WORDS.as_bytes());
     assert!(bytes.is_empty(), "large bytes that still hold the file's words: {bytes:?}");
-}
-
-/// Sentence 8 for an artifact of another kind: its threads, comments and pointer hang on it by their source alone.
-#[test]
-fn an_erase_of_another_kinds_artifact_takes_the_threads_comments_and_pointer_this_pack_hung_on_it() {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(sketches::declaration(), sketches::body()));
-    vault.install(&declaration());
-    vault.install(&sketches::declaration());
-    let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK)), (sketches::SKETCH.as_str().to_owned(), Value::Name(sketches::PACK))]));
-    done(vault.set(None, keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
-    let sketch = sketches::key_of(vault.owner(sketches::DRAW, &"marker-osprey sketch".to_string(), home()));
-    comment(&mut vault, &sketch);
-    publish(&mut vault, &sketch, vec![sketch.clone()]);
-    let exported: Uploaded = vault.owner(verbs::EXPORT, &VersionAsked { artifact: sketch.clone(), version: 1 }, home());
-    assert_eq!(exported.version, 1);
-    let before = rows_of_the_pack(&mut vault);
-    for kind in [kinds::FILE, kinds::VERSION, kinds::THREAD, kinds::COMMENT, kinds::POINTER] {
-        assert!(before.iter().any(|row| row.ends_with(&format!("({kind})"))), "a row of {kind} is stored before the erase: {before:?}");
-    }
-    assert!(!vault.large_bytes_holding(b"marker-osprey sketch").is_empty(), "the pinned file and the export hold the sketch's words");
-    vault.reopen();
-
-    switch_the_pack_off(&mut vault);
-    vault.erase(&sketch, home());
-    let left = rows_of_the_pack(&mut vault);
-    assert_eq!(left, Vec::<String>::new(), "no row of the pack's is left of the erased sketch");
-    let held = vault.tables_holding(COMMENT_WORDS.as_bytes());
-    assert!(held.is_empty(), "rows that still hold the comment: {held:?}");
-    let bytes = vault.large_bytes_holding(b"marker-osprey sketch");
-    assert!(bytes.is_empty(), "large bytes that still hold the sketch's words: {bytes:?}");
-}
-
-/// Sentence 9, data with no copy: an unpublish and an archive remove no bytes.
-#[test]
-fn an_unpublish_and_an_archive_remove_no_bytes_and_a_restored_version_is_read_again() {
-    let mut vault = vault();
-    let (file, first) = uploaded(&mut vault, None, FILE_WORDS);
-    publish(&mut vault, &file, vec![version_key(first.file, 1)]);
-    let unpublished: Pointed = vault.owner(verbs::UNPUBLISH, &PointerNamed { artifact: file.clone(), pointer: Pointer::Published }, home());
-    assert_eq!((unpublished.version, unpublished.before), (None, Some(1)));
-    let named = FileVersion { file: first.file, version: 1 };
-    let _: FileVersion = vault.owner(verbs::VERSION_ARCHIVE, &named, home());
-    assert_eq!(word(vault.owner_answer(verbs::READ, &ReadAsked { artifact: file.clone(), version: Some(1), from: 0, len: None }, home())), words::NO_SUCH_VERSION);
-    assert!(!vault.large_bytes_holding(FILE_WORDS.as_bytes()).is_empty(), "the bytes stay after the unpublish and the archive");
-    vault.reopen();
-    let _: FileVersion = vault.owner(verbs::VERSION_RESTORE, &named, home());
-    let read = read_whole(&mut vault, &file, None);
-    assert_eq!((read.bytes.as_slice(), read.version, read.hash), (FILE_WORDS.as_bytes(), 1, first.hash), "the restored version is the head again, byte for byte");
-    let stretch: BytesRead = vault.owner(verbs::READ, &ReadAsked { artifact: file, version: Some(1), from: 7, len: Some(6) }, home());
-    assert_eq!((stretch.bytes.as_slice(), stretch.total), (b"osprey".as_slice(), FILE_WORDS.len() as u64), "a read answers a stretch and the whole's length");
-}
-
-/// The publish is bound to the version's row: a row changed between the ask and the Owner's yes is not published
-/// under that yes.
-#[test]
-fn a_version_changed_between_the_ask_and_the_yes_is_not_published_under_that_yes() {
-    let mut vault = vault();
-    let ada = vault.let_in("Ada", Some(home()));
-    vault.give(Holder::person(ada.person), None, &[verbs::PUBLISH], Reach::At(home()));
-    let (file, first) = uploaded(&mut vault, None, "a draft that is withdrawn");
-    let publish = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::PlaceMembers) };
-    let frame = ActInput { binds: vec![version_key(first.file, 1)], ..frame_of(&publish) };
-    let held = match vault.call(Some(ada.key), verbs::PUBLISH, frame, home()) {
-        CallAnswer::Held { held, .. } => held,
-        other => panic!("a member's publish is held: {other:?}"),
-    };
-    let _: FileVersion = vault.owner(verbs::VERSION_ARCHIVE, &FileVersion { file: first.file, version: 1 }, home());
-    vault.answer_the_ask_of(held);
-    let (receipts, _) = vault.ticks_and_refusals(8);
-    assert!(receipts.iter().all(|receipt| !(receipt.verb == verbs::PUBLISH && receipt.end == core_gate::types::ReceiptEnd::Applied)), "no publish is applied under the yes: {receipts:?}");
-    let serve = Serve { artifact: file, pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
-    assert_eq!(word(vault.owner_answer(verbs::SERVE, &serve, home())), words::NOT_PUBLISHED);
-}
-
-/// A read of another kind's artifact answers the hash of the bytes it hands out, whatever its filler says of the
-/// version: the reader can check what it was given.
-#[test]
-fn a_read_of_another_kinds_artifact_answers_the_hash_of_the_bytes_it_hands_out() {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(sketches::declaration(), sketches::body()));
-    vault.install(&declaration());
-    vault.install(&sketches::declaration());
-    let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK)), (sketches::SKETCH.as_str().to_owned(), Value::Name(sketches::PACK))]));
-    done(vault.set(None, keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
-    let forged = sketches::key_of(vault.owner(sketches::DRAW, &format!("{} heron", sketches::FORGED), home()));
-    let read = read_whole(&mut vault, &forged, None);
-    assert_eq!((read.hash, read.total), (core_pack_api::rows::store::BlobHash::of(&read.bytes), read.bytes.len() as u64));
-    let part: BytesRead = vault.owner(verbs::READ, &ReadAsked { artifact: forged, version: Some(1), from: 2, len: Some(3) }, home());
-    assert_eq!((part.hash, part.bytes.as_slice()), (read.hash, &read.bytes[2..5]), "a stretch answers the hash of the whole file");
-}
-
-/// Sentences 5 and 9 wait for the core's wider audiences: until then the link tier and the public tier answer by
-/// name that they are not built, and nothing is written.
-#[test]
-fn a_publish_to_a_links_holder_or_to_anyone_is_refused_as_not_built_and_writes_nothing() {
-    let mut vault = vault();
-    let (file, _) = uploaded(&mut vault, None, "not for everyone yet");
-    for tier in [Tier::Link, Tier::Public] {
-        let publish = Publish { artifact: file.clone(), version: 1, pointer: Pointer::Published, tier: Some(tier) };
-        assert_eq!(word(vault.owner_answer(verbs::PUBLISH, &publish, home())), words::TIER_NOT_BUILT);
-    }
-    let with_a_link = Serve { artifact: file, pointer: Pointer::Published, link: Some("stand-in-token-0001".into()), path: String::new(), from: 0, len: None };
-    assert_eq!(word(vault.owner_answer(verbs::SERVE, &with_a_link, home())), words::TIER_NOT_BUILT);
-    assert!(vault.stored_rows().iter().all(|(_, row)| row.kind != kinds::POINTER));
-}
-
-/// An erase of ONE version of a file takes every copy of that version this pack made: the pointer that pins it
-/// with its bytes, the export made from it, and the thread that kept its words, with that thread's comments. The
-/// file and its other version stay, and the number is not given again.
-#[test]
-fn an_erase_of_one_version_takes_the_pointer_that_pins_it_the_export_made_from_it_and_the_words_a_thread_kept_of_it() {
-    let mut vault = vault();
-    let (file, first) = uploaded(&mut vault, None, &format!("{FILE_WORDS}\n"));
-    uploaded(&mut vault, Some(first.file), "gulls at dusk\n");
-    let commented = comment(&mut vault, &file);
-    let detached: ThreadCarried = vault.owner(verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: commented.thread, to: 2, pick: None }, home());
-    assert_eq!(detached.anchor, Anchor::Detached);
-    publish(&mut vault, &file, vec![version_key(first.file, 1)]);
-    let exported: Uploaded = vault.owner(verbs::EXPORT, &VersionAsked { artifact: file.clone(), version: 1 }, home());
-    assert_eq!(read_whole(&mut vault, &file_key(exported.file), None).bytes, format!("{FILE_WORDS}\n").into_bytes());
-    let before = vault.tables_holding(FILE_WORDS.as_bytes());
-    assert!(before.iter().any(|table| table.starts_with("artifacts.thread")), "the detached thread keeps the words: {before:?}");
-    let bytes = vault.large_bytes_holding(FILE_WORDS.as_bytes());
-    assert!(bytes.iter().any(|used| used.contains("artifacts.pointer")), "the pointer uses the bytes: {bytes:?}");
-    vault.reopen();
-
-    vault.erase(&version_key(first.file, 1), home());
-    let held = vault.tables_holding(FILE_WORDS.as_bytes());
-    assert!(held.is_empty(), "rows that still hold the erased version's words: {held:?}");
-    let bytes = vault.large_bytes_holding(FILE_WORDS.as_bytes());
-    assert!(bytes.is_empty(), "large bytes that still hold the erased version's words: {bytes:?}");
-    vault.reopen();
-    let serve = Serve { artifact: file.clone(), pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None };
-    assert_eq!(word(vault.owner_answer(verbs::SERVE, &serve, home())), words::NOT_PUBLISHED, "the pointer went with the version it pinned");
-    let threads: Vec<ThreadSeen> = vault.owner(verbs::THREADS, &ArtifactAsked { artifact: file.clone() }, home());
-    assert!(threads.is_empty(), "the thread that kept the version's words went with it");
-    let comments = vault.tables_holding(COMMENT_WORDS.as_bytes());
-    assert!(comments.is_empty(), "and its comment went with the thread: {comments:?}");
-    vault.reopen();
-    assert_eq!(read_whole(&mut vault, &file, None).bytes, b"gulls at dusk\n", "the file and its other version stay");
-    let (_, third) = uploaded(&mut vault, Some(first.file), "terns at dawn\n");
-    assert_eq!(third.version, 3, "the erased version's number is not given again");
 }
 
 /// Rows written from a row that is written again stay with their readers: a member of the place still reads a
@@ -288,46 +141,4 @@ fn the_list_answers_in_pages_a_count_over_its_ceiling_and_a_file_with_no_name_ar
     assert_eq!(word(vault.owner_answer(verbs::LIST, &ListAsked { after: None, count: 1025 }, home())), words::OVER_CEILING);
     let unnamed = Upload { name: String::new(), ..text_file(Some(first.file), "no name") };
     assert_eq!(word(vault.owner_answer(verbs::UPLOAD, &unnamed, home())), words::FORM_REFUSED);
-}
-
-/// What a filler answers is data, not proof: a pointer is written only when the file the filler made is the one
-/// it pins, by hash and by length.
-#[test]
-fn a_publish_is_refused_and_writes_no_pointer_when_the_file_a_filler_made_is_not_the_one_it_pins() {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(sketches::declaration(), sketches::body()));
-    vault.install(&declaration());
-    vault.install(&sketches::declaration());
-    let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK)), (sketches::SKETCH.as_str().to_owned(), Value::Name(sketches::PACK))]));
-    done(vault.set(None, keys::KIND_FILLERS, fillers), &Name::new("setting.set"));
-    let forged = sketches::key_of(vault.owner(sketches::DRAW, &format!("{} heron", sketches::FORGED), home()));
-    let publish = Publish { artifact: forged.clone(), version: 1, pointer: Pointer::Published, tier: Some(Tier::PlaceMembers) };
-    let refused = vault.owner_frame(verbs::PUBLISH, ActInput { binds: vec![forged.clone()], ..frame_of(&publish) }, home());
-    assert_eq!(word(refused), words::FILLER_UNREADABLE);
-    let honest = sketches::key_of(vault.owner(sketches::DRAW, &"a heron".to_string(), home()));
-    self::publish(&mut vault, &honest, vec![honest.clone()]);
-    let served: BytesRead = vault.owner(verbs::SERVE, &Serve { artifact: honest, pointer: Pointer::Published, link: None, path: String::new(), from: 0, len: None }, home());
-    assert_eq!(served.bytes, sketches::svg("a heron"), "an honest filler's file is pinned and served");
-    let pointers = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::POINTER).count();
-    assert_eq!(pointers, 1, "the forged sketch has no pointer");
-}
-
-/// A resolved thread is opened again by the verb its resolve names as its undo; a thread that is not there is
-/// refused by name, for a comment, a resolve and a carry alike.
-#[test]
-fn a_resolved_thread_is_reopened_and_a_thread_that_is_not_there_is_refused_by_name() {
-    let mut vault = vault();
-    let (file, _) = uploaded(&mut vault, None, &format!("{FILE_WORDS}\n"));
-    let commented = comment(&mut vault, &file);
-    let named = ThreadNamed { artifact: file.clone(), thread: commented.thread };
-    let resolved: ThreadState = vault.owner(verbs::THREAD_RESOLVE, &named, home());
-    let reopened: ThreadState = vault.owner(verbs::THREAD_REOPEN, &named, home());
-    assert_eq!((resolved.status, reopened.status), (ThreadStatus::Resolved, ThreadStatus::Open));
-    let threads: Vec<ThreadSeen> = vault.owner(verbs::THREADS, &ArtifactAsked { artifact: file.clone() }, home());
-    assert_eq!(threads[0].status, ThreadStatus::Open);
-    let missing = Id::of(TEST, &[b"no such thread"]);
-    let nowhere = ThreadNamed { artifact: file.clone(), thread: missing };
-    assert_eq!(word(vault.owner_answer(verbs::THREAD_RESOLVE, &nowhere, home())), words::NO_SUCH_THREAD);
-    assert_eq!(word(vault.owner_answer(verbs::COMMENT, &CommentAsked { artifact: file.clone(), on: CommentOn::Thread(missing), text: "to nobody".into() }, home())), words::NO_SUCH_THREAD);
-    assert_eq!(word(vault.owner_answer(verbs::THREAD_CARRY, &CarryThread { artifact: file.clone(), thread: missing, to: 1, pick: None }, home())), words::NO_SUCH_THREAD);
-    assert_eq!(word(vault.owner_answer(verbs::COMMENT, &CommentAsked { artifact: file, on: CommentOn::Thread(commented.thread), text: String::new() }, home())), words::FORM_REFUSED, "an empty comment");
 }

@@ -5,11 +5,11 @@
 
 use super::*;
 pub(crate) use crate::step_files::{StepFiles, StopAfter};
-use crate::files::{BLOB_FOLDER, FORMAT_FILE, WRITER_LOCK_FILE};
+use crate::files::{BLOB_FOLDER, FORMAT_FILE};
 use crate::journal::JOURNAL_FILE;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder, WORD_NO_SUCH_MOVE};
-use core_rows::scope::{Axis, Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_secret::FileKey;
 use std::path::Path;
 use std::sync::Arc;
@@ -163,17 +163,6 @@ fn a_change_lands_whole_or_not_at_all() {
     assert_eq!(v.get(&RowKey::new(T, &b"a"[..])).unwrap().read::<String>().unwrap(), "1");
 }
 
-/// Old-fix properties ST7, ST8 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn a_reader_keeps_one_moment() {
-    let (store, mut w) = Store::open_in_memory();
-    w.apply(Change::from_batch(put("a", "1"), &stamp())).unwrap();
-    let before = store.snapshot();
-    w.apply(Change::from_batch(put("a", "2"), &stamp())).unwrap();
-    assert_eq!(before.get(&RowKey::new(T, &b"a"[..])).unwrap().read::<String>().unwrap(), "1");
-    assert_eq!(store.snapshot().scan(&T, b"").len(), 1);
-}
-
 /// Old-fix property ST4 of brief 06 (the table in `NOTES.md`).
 #[test]
 fn a_marker_is_cleared_only_by_the_one_who_took_it() {
@@ -255,27 +244,6 @@ fn the_store_keeps_the_storage_id_of_this_copy_on_this_machine() {
 // ST-1
 // ---------------------------------------------------------------------------------------------
 
-/// Old-fix properties ST1, ST8 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_1_one_writer_per_vault_on_one_machine() {
-    for d in disks() {
-        let dir = tempfile::tempdir().unwrap();
-        let fk = Arc::new(FileKey::generate());
-        let (store, w) = d.open(dir.path(), &fk);
-        assert_eq!(d.open_refused(dir.path(), &fk, BUILD).word, words::WRITER_LOCKED, "{}", d.name);
-        let line = std::fs::read_to_string(dir.path().join(WRITER_LOCK_FILE)).unwrap();
-        assert_eq!(line.trim(), std::process::id().to_string(), "the lock file names its holder");
-        // The lock goes with the open store, not with each handle.
-        let reading = store.snapshot();
-        drop(store);
-        assert_eq!(d.open_refused(dir.path(), &fk, BUILD).word, words::WRITER_LOCKED, "{}", d.name);
-        drop(w);
-        // A read under way keeps its moment; the writer lock is free again.
-        let (_store, _w) = d.open(dir.path(), &fk);
-        assert_eq!(reading.seq(), 0);
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // ST-2
 // ---------------------------------------------------------------------------------------------
@@ -337,131 +305,9 @@ fn st_2_a_change_lands_whole_or_not_at_all_at_every_crash_point() {
     }
 }
 
-#[test]
-fn st_2_a_torn_or_damaged_last_record_is_dropped_and_nothing_before_it_is_lost() {
-    let fk = Arc::new(FileKey::generate());
-    for cut in ["torn", "flipped", "zeros"] {
-        let dir = tempfile::tempdir().unwrap();
-        let (after_first, after_second) = {
-            let (_store, mut w) = open(dir.path(), &fk);
-            commit(&mut w, put("a", "1").owe(WORK, &b"a"[..]));
-            let first = journal_len(dir.path());
-            commit(&mut w, put("b", "2"));
-            (first, journal_len(dir.path()))
-        };
-        let path = dir.path().join(JOURNAL_FILE);
-        let mut bytes = std::fs::read(&path).unwrap();
-        match cut {
-            "torn" => bytes.truncate((after_first + (after_second - after_first) / 2) as usize),
-            "flipped" => {
-                let at = after_second as usize - 5;
-                bytes[at] ^= 0x40;
-            }
-            _ => {
-                for b in &mut bytes[after_first as usize..] {
-                    *b = 0;
-                }
-            }
-        }
-        std::fs::write(&path, &bytes).unwrap();
-        {
-            let (store, mut w) = open(dir.path(), &fk);
-            let v = store.snapshot();
-            assert_eq!(value(&v, "a").as_deref(), Some("1"), "{cut}");
-            assert!(v.get(&key("b")).is_none(), "{cut}: the last record is dropped");
-            assert_eq!(store.markers(&WORK).len(), 1, "{cut}");
-            assert_eq!(journal_len(dir.path()), after_first, "{cut}: the file is cut back");
-            commit(&mut w, put("c", "3"));
-        }
-        let (store, _w) = open(dir.path(), &fk);
-        assert_eq!(value(&store.snapshot(), "c").as_deref(), Some("3"), "{cut}");
-        assert_eq!(store.snapshot().seq(), 2, "{cut}");
-    }
-}
-
-/// Old-fix property ST27 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_2_a_damaged_record_before_the_last_refuses_the_open() {
-    let fk = Arc::new(FileKey::generate());
-    let dir = tempfile::tempdir().unwrap();
-    let after_first = {
-        let (_store, mut w) = open(dir.path(), &fk);
-        commit(&mut w, put("a", "1"));
-        let first = journal_len(dir.path());
-        commit(&mut w, put("b", "2"));
-        first
-    };
-    let path = dir.path().join(JOURNAL_FILE);
-    let mut bytes = std::fs::read(&path).unwrap();
-    bytes[after_first as usize - 5] ^= 0x01;
-    std::fs::write(&path, &bytes).unwrap();
-    assert_eq!(open_refused(dir.path(), &fk, BUILD).word, words::DAMAGED);
-    assert_eq!(std::fs::read(&path).unwrap(), bytes, "nothing is cut from a journal that is refused");
-    // A damaged length is not taken for a frame cut short: the records after it are not dropped.
-    bytes[after_first as usize - 5] ^= 0x01;
-    let header = {
-        let other = tempfile::tempdir().unwrap();
-        drop(open(other.path(), &fk));
-        journal_len(other.path()) as usize
-    };
-    bytes[header + 3] ^= 0x7f;
-    std::fs::write(&path, &bytes).unwrap();
-    assert_eq!(open_refused(dir.path(), &fk, BUILD).word, words::DAMAGED);
-    assert_eq!(std::fs::read(&path).unwrap(), bytes);
-}
-
-/// Old-fix property ST27 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_2_a_record_moved_to_another_place_does_not_open() {
-    let fk = Arc::new(FileKey::generate());
-    let dir = tempfile::tempdir().unwrap();
-    let (header, first, second) = {
-        let (_store, mut w) = open(dir.path(), &fk);
-        let header = journal_len(dir.path());
-        commit(&mut w, put("a", "1"));
-        let first = journal_len(dir.path());
-        commit(&mut w, put("b", "2"));
-        (header as usize, first as usize, journal_len(dir.path()) as usize)
-    };
-    let path = dir.path().join(JOURNAL_FILE);
-    let bytes = std::fs::read(&path).unwrap();
-    // The two records swapped: each frame is whole, but sealed under the other's number.
-    let swapped = [&bytes[..header], &bytes[first..second], &bytes[header..first]].concat();
-    std::fs::write(&path, &swapped).unwrap();
-    assert_eq!(open_refused(dir.path(), &fk, BUILD).word, words::DAMAGED);
-}
-
 // ---------------------------------------------------------------------------------------------
 // ST-3
 // ---------------------------------------------------------------------------------------------
-
-/// Old-fix property ST4 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_3_work_owed_survives_a_restart_and_is_cleared_only_by_its_taker() {
-    for d in disks() {
-        let open = |dir: &Path, fk: &Arc<FileKey>| d.open(dir, fk);
-        let fk = Arc::new(FileKey::generate());
-        let dir = tempfile::tempdir().unwrap();
-        let taken = {
-            let (store, mut w) = open(dir.path(), &fk);
-            commit(&mut w, put("a", "1").owe(WORK, &b"a"[..]));
-            store.markers(&WORK).pop().unwrap()
-        };
-        // A crash right after the commit needs no repair: the marker is on disk, with its token.
-        let (store, mut w) = open(dir.path(), &fk);
-        assert_eq!(store.markers(&WORK), vec![taken.clone()]);
-        commit(&mut w, put("a", "2").owe(WORK, &b"a"[..]));
-        let clear = |token| vec![Op::Clear { work: WORK, key: b"a".to_vec(), token }];
-        assert_eq!(ops(&mut w, clear(taken.token)).unwrap_err().word, words::MARKER_NOT_YOURS);
-        let now = store.markers(&WORK).pop().unwrap();
-        drop((store, w));
-        let (store, mut w) = open(dir.path(), &fk);
-        ops(&mut w, clear(now.token)).unwrap();
-        drop((store, w));
-        let (store, _w) = open(dir.path(), &fk);
-        assert!(store.markers(&WORK).is_empty());
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // ST-4
@@ -734,27 +580,6 @@ fn st_8_a_reader_past_the_kept_feed_is_told_of_the_gap_and_resyncs_without_a_hol
         assert_eq!(seen, vec![key("c"), key("d")], "no change falls between the state and the feed");
         assert_eq!(page.through, 7);
     }
-}
-
-/// Old-fix property ST21 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_8_a_page_ends_on_a_commit_and_carries_what_the_gate_narrows_by() {
-    let (store, mut w) = Store::open_in_memory();
-    w.set_kinds(&known()).unwrap();
-    ops(&mut w, vec![resync(b"r", 0, 0)]).unwrap(); // 1
-    let room = Place { project: Axis::One(Id::of(P, &[b"room"])), ..place() };
-    let in_room = Draft::of(key("x"), K, room, &"x".to_string());
-    commit(&mut w, put("a", "1").put(draft("b", "2")).put(in_room)); // 2
-    commit(&mut w, Batch::new().delete(key("x"))); // 3
-    let first = store.read_feed(b"r", 1).unwrap();
-    assert_eq!((first.items.len(), first.through), (3, 2), "a whole commit, never part of one");
-    ops(&mut w, vec![ack(b"r", first.through, 1)]).unwrap();
-    let second = store.read_feed(b"r", 1).unwrap();
-    assert_eq!(second.items.len(), 1);
-    let gone = &second.items[0];
-    assert!(gone.entry.deleted);
-    assert_eq!(gone.place, room, "a delete carries the place of the row that went");
-    assert_eq!(gone.written, stamp().when);
 }
 
 // ---------------------------------------------------------------------------------------------

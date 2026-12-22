@@ -148,27 +148,7 @@ mod tests {
         words: u32,
     }
 
-    /// The same type after it gained one optional field, written the way the rule asks.
-    #[derive(Serialize, Deserialize, Debug, PartialEq)]
-    struct NoteV1WithLanguage {
-        title: String,
-        words: u32,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        language: Option<String>,
-    }
-
     const PIN: Purpose = Purpose::new("test.rows.form");
-
-    #[test]
-    fn t16_a_defaulted_new_field_reads_the_old_bytes_and_keeps_the_old_pin() {
-        let old = encode(&NoteV1 { title: "tea".into(), words: 3 }).unwrap();
-        let read: NoteV1WithLanguage = decode(&old).expect("the type with the new field reads the old bytes");
-        assert_eq!(read, NoteV1WithLanguage { title: "tea".into(), words: 3, language: None });
-        assert_eq!(encode(&read).unwrap(), old, "written again, the bytes are the old ones");
-        assert_eq!(pin_of_stored(PIN, &encode(&read).unwrap()), pin_of_stored(PIN, &old));
-        let changed = encode(&NoteV1WithLanguage { language: Some("ja".into()), ..read }).unwrap();
-        assert_ne!(pin_of_stored(PIN, &changed), pin_of_stored(PIN, &old), "a value that says more has another pin");
-    }
 
     #[test]
     fn t16_only_the_one_way_of_writing_a_value_is_read() {

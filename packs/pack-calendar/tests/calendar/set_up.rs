@@ -163,17 +163,6 @@ pub fn event_of(uid: &str) -> Id {
     core_pack_api::rows::memory::EntityId::of(&[kinds::EVENT.as_str().as_bytes(), &origin]).0
 }
 
-/// True for a key of the pack's tables or of Memory's.
-pub fn is_content(key: &RowKey) -> bool {
-    key.table.as_str().starts_with("calendar.") || key.table.as_str().starts_with("memory.")
-}
-
-/// The key, the body and the version of every stored row of the pack's tables and of Memory's: a row written
-/// again with the same bytes has another version.
-pub fn stored_content(vault: &mut Vault) -> Vec<(RowKey, Vec<u8>, Id)> {
-    stored(vault).into_iter().filter(|(key, _)| is_content(key)).map(|(key, row)| (key, row.body.clone(), row.version())).collect()
-}
-
 /// The system the test's account imports under, and its calendar at the service.
 pub const TEAM: &str = "caldav:team-0001";
 
@@ -238,11 +227,4 @@ pub fn opened_with_a_synced_account() -> (Vault, Id) {
     vault.install(&filler_declaration);
     let attached: pack_calendar::forms::AccountSeen = owner(&mut vault, verbs::ACCOUNT_ATTACH, &synced_account());
     (vault, attached.account)
-}
-
-/// What the collection with sync tokens holds from now on: each event with a mark that makes its revision and its
-/// text (the same mark: the same resource, unchanged).
-pub fn synced_holds(vault: &mut Vault, events: &[(&str, &str)]) {
-    let resources = events.iter().map(|(uid, mark)| (format!("/sync/team-0001/{uid}.ics"), format!("\"etag-{mark}-of-{uid}\""), resource(uid, &format!("event {uid} as of {mark}"), "20260312T090000Z", "20260312T100000Z"))).collect();
-    let _: crate::wire_filler::Far = owner(vault, crate::wire_filler::SET, &crate::wire_filler::Far { login_refused: false, resources });
 }

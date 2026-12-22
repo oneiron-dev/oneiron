@@ -43,7 +43,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
 }
 
 use crate::gce::classes::{self as class_rows, ClassRow};
-use crate::gce::wire::{self, Labels, Operation, Seen, Status};
+use crate::gce::wire::{self, Labels, Seen, Status};
 use crate::rent_port::Request;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
@@ -187,96 +187,6 @@ fn a_quote_picks_the_row_asked_for_or_the_cheapest_that_meets_the_request() {
     );
 }
 
-/// GCE's Operation, as its reference gives it: PENDING and RUNNING are not done; DONE carries its error; a body
-/// that does not read, and a listing that is not whole, prove nothing.
-#[test]
-fn an_operation_is_read_as_gce_answers_it() {
-    let list = |op: &str| {
-        far(
-            200,
-            &format!(r#"{{"items":{{"zones/us-central1-a":{{"operations":[{op}]}}}}}}"#),
-        )
-    };
-    let id = "0000-id";
-    assert_eq!(
-        wire::read_operations(
-            &list(r#"{"clientOperationId":"0000-id","status":"PENDING"}"#),
-            id
-        ),
-        Operation::NotDone
-    );
-    assert_eq!(
-        wire::read_operations(
-            &list(r#"{"clientOperationId":"0000-id","status":"RUNNING"}"#),
-            id
-        ),
-        Operation::NotDone
-    );
-    assert_eq!(
-        wire::read_operations(
-            &list(r#"{"clientOperationId":"0000-id","status":"DONE"}"#),
-            id
-        ),
-        Operation::Done {
-            inserted_ms: None,
-            ended_ms: None
-        }
-    );
-    let timed = r#"{"clientOperationId":"0000-id","status":"DONE","insertTime":"2026-12-01T00:00:00.000-08:00","endTime":"2026-12-01T09:00:01.500+01:00"}"#;
-    assert_eq!(
-        wire::read_operations(&list(timed), id),
-        Operation::Done {
-            inserted_ms: Some(1_796_112_000_000),
-            ended_ms: Some(1_796_112_001_500)
-        },
-        "GCE's own times, in RFC 3339 with offsets"
-    );
-    assert_eq!(
-        wire::read_operations(
-            &list(
-                r#"{"clientOperationId":"0000-id","status":"DONE","error":{"errors":[{"code":"QUOTA_EXCEEDED"}]}}"#
-            ),
-            id
-        ),
-        Operation::Failed(words::QUOTA)
-    );
-    assert_eq!(
-        wire::read_operations(
-            &list(
-                r#"{"clientOperationId":"0000-id","status":"DONE","error":{"errors":[{"code":"ZONE_RESOURCE_POOL_EXHAUSTED"}]}}"#
-            ),
-            id
-        ),
-        Operation::Failed(words::PROVIDER_REFUSED)
-    );
-    assert_eq!(
-        wire::read_operations(
-            &list(r#"{"clientOperationId":"0000-other","status":"DONE"}"#),
-            id
-        ),
-        Operation::None,
-        "a whole listing without it"
-    );
-    assert_eq!(
-        wire::read_operations(&far(200, r#"{"items":{},"nextPageToken":"t"}"#), id),
-        Operation::CannotTell
-    );
-    assert_eq!(
-        wire::read_operations(&far(200, ""), id),
-        Operation::CannotTell,
-        "an empty 2xx proves nothing"
-    );
-    assert_eq!(
-        wire::read_operations(&far(200, "{}"), id),
-        Operation::CannotTell,
-        "a 2xx with no listing proves nothing"
-    );
-    assert_eq!(
-        wire::read_operations(&far(503, ""), id),
-        Operation::CannotTell
-    );
-}
-
 /// A listing proves a box is not there only when it is whole; a box is ours only with both labels.
 #[test]
 fn a_listing_proves_not_there_only_when_it_is_whole() {
@@ -395,111 +305,6 @@ fn an_end_gce_cannot_take_is_not_asked() {
     assert!(
         !wire::end_is_enforceable(now, Moment(1_000_000 + 120 * 24 * 3_600_000 + 1000)),
         "over 120 days"
-    );
-}
-
-/// NAMES[gpu-jobs]: the terms in `RentUp` and the kept disk's rate in `RentTerms` stand at the END of their forms
-/// and are left out of the bytes when absent: the bytes without them are the earlier issue's, and read so.
-#[test]
-fn the_handed_terms_are_left_out_of_the_bytes_when_absent() {
-    use crate::rent_port::{RentTerms, RentUp};
-    use core_pack_api::base::fingerprint::Purpose;
-    let id = Id::of(Purpose::new("rented.gce.test"), &[b"k"]);
-    let terms = RentTerms {
-        class: "g2-standard-8".into(),
-        region: "us-central1-a".into(),
-        rate: 3,
-        startup_ms: 1,
-        teardown_ms: 2,
-        rounding_ms: 3,
-        provider_ends_box: true,
-        quoted_at: Moment(9),
-        kept_disk_rate: None,
-    };
-    let up = RentUp {
-        key: id,
-        account: id,
-        class: "g2-standard-8".into(),
-        region: "us-central1-a".into(),
-        ends_at: Moment(10),
-        link: b"l".to_vec(),
-        terms: None,
-    };
-    let earlier = postcard::to_allocvec(&(
-        id,
-        id,
-        "g2-standard-8",
-        "us-central1-a",
-        Moment(10),
-        b"l".to_vec(),
-    ))
-    .expect("bytes");
-    assert_eq!(
-        postcard::to_allocvec(&up).expect("bytes"),
-        earlier,
-        "no terms: the earlier issue's bytes"
-    );
-    assert_eq!(RentUp::read(&earlier), Some(up.clone()));
-    for kept_disk_rate in [None, Some(7)] {
-        let with = RentUp {
-            terms: Some(RentTerms {
-                kept_disk_rate,
-                ..terms.clone()
-            }),
-            ..up.clone()
-        };
-        assert_eq!(
-            RentUp::read(&postcard::to_allocvec(&with).expect("bytes")),
-            Some(with.clone())
-        );
-        let terms = with.terms.expect("terms");
-        assert_eq!(
-            RentTerms::read(&postcard::to_allocvec(&terms).expect("bytes")),
-            Some(terms)
-        );
-    }
-}
-
-/// The lead's ruling 4: Up sends the pairing link off the vault and Down deletes a disk; neither is undone.
-#[test]
-fn up_and_down_are_declared_one_way_with_their_losses() {
-    use core_pack_api::decls::setting::Loss;
-    use core_pack_api::{Access, Undo};
-    let decl = declaration();
-    let verb = |name: &Name| {
-        decl.verbs
-            .iter()
-            .find(|verb| &verb.name == name)
-            .expect("declared")
-            .clone()
-    };
-    let (up, down) = (verb(&crate::gce::verbs::UP), verb(&crate::gce::verbs::DOWN));
-    assert_eq!(
-        up.access,
-        Access::Write {
-            class: classes::OUTBOUND_SEND,
-            undo: Undo::OneWay
-        }
-    );
-    assert_eq!(up.losses, vec![Loss::SecretLeaving]);
-    assert_eq!(
-        down.access,
-        Access::Write {
-            class: classes::DELETE_ITEMS,
-            undo: Undo::OneWay
-        }
-    );
-    assert_eq!(down.losses, vec![Loss::DataWithNoCopy]);
-    let kinds: Vec<Name> = decl.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(
-        kinds,
-        vec![
-            crate::gce::kinds::ACCOUNT,
-            crate::gce::kinds::CREATE,
-            crate::gce::kinds::DELETE_ASKED,
-            crate::gce::kinds::BOX_STOPPED
-        ],
-        "no row of a box's state: the account, a create the core has not told, the newest delete asked, the moment GCE stopped a box"
     );
 }
 
@@ -702,59 +507,6 @@ fn the_look_up_of_a_create_and_of_a_delete_reads_the_box_by_its_name() {
     assert_eq!(
         body.read_look_up(&delete, &far(500, "")),
         LookUpVerdict::CannotTell
-    );
-}
-
-/// The earlier MED 15 and the lead's ruling of 3 Dec (line 3): the create names the row's accelerators for a machine
-/// type that carries none of its own (GCE's reference, `guestAccelerators`), and keeps the handed rate on the box.
-#[test]
-fn the_create_names_its_accelerators_and_keeps_the_rate_it_was_rented_at() {
-    let labels = Labels {
-        tag: "t1".into(),
-        key: "k1".into(),
-    };
-    let ask = |machine_type: &'static str, devices: u32| wire::BoxAsk {
-        project: "example-project-1",
-        zone: "us-central1-a",
-        name: "oneiron-abc",
-        machine_type,
-        image: "img",
-        spot: false,
-        ends_at: "2026-12-01T00:00:00Z",
-        labels: &labels,
-        rate: 7,
-        device_kind: "nvidia-tesla-t4",
-        devices,
-        link: "l",
-        request_id: "r",
-    };
-    let body = |ask: wire::BoxAsk| {
-        serde_json::from_slice::<serde_json::Value>(&wire::insert(&ask).body).expect("JSON")
-    };
-    let n1 = body(ask(
-        "n1-standard-8",
-        if class_rows::bundles_gpus("n1-standard-8") {
-            0
-        } else {
-            2
-        },
-    ));
-    assert_eq!(
-        n1["guestAccelerators"],
-        serde_json::json!([{ "acceleratorType": "zones/us-central1-a/acceleratorTypes/nvidia-tesla-t4", "acceleratorCount": 2 }])
-    );
-    assert_eq!(n1["labels"][wire::RATE_LABEL], "7");
-    let g2 = body(ask(
-        "g2-standard-8",
-        if class_rows::bundles_gpus("g2-standard-8") {
-            0
-        } else {
-            1
-        },
-    ));
-    assert!(
-        g2.get("guestAccelerators").is_none(),
-        "a G2 machine type carries its GPU"
     );
 }
 

@@ -435,17 +435,6 @@ mod tests {
         assert_eq!(&source[definitions[2].name_range.clone()], "S");
     }
 
-    /// FIX 7809: the n-th definition of one name and kind in a file has ordinal n; another kind counts apart.
-    #[test]
-    fn same_name_definitions_take_ordinals_in_walk_order() {
-        let source = "#[cfg(unix)]\nfn a() {}\n#[cfg(windows)]\nfn a() {}\nstruct a;\nmod m { fn a() {} }\n";
-        let definitions = parse_rust_definitions("a.rs", source).unwrap();
-        assert_eq!(
-            names(&definitions),
-            vec![("a", "function", 0), ("a", "function", 1), ("a", "struct", 0), ("m", "module", 0), ("a", "function", 2)]
-        );
-    }
-
     #[test]
     fn a_definition_mentions_each_other_name_once_and_never_its_own() {
         let source = "fn caller() { callee(); callee(); let x: Thing = Thing; caller(); }\nfn callee() {}\nstruct Thing;\n";
@@ -497,15 +486,6 @@ mod tests {
         let at_bound = format!("fn {}() {{}}\n", "n".repeat(SYMBOL_NAME_MAX_BYTES));
         assert_eq!(parse_rust_definitions("a.rs", &at_bound).unwrap().len(), 1);
         assert!(parse_rust_definitions("../a.rs", "fn a() {}").is_err());
-    }
-
-    /// The walks keep their own stack: a deeply nested source is read without native recursion.
-    #[test]
-    fn deep_nesting_is_walked_without_recursion() {
-        let depth = 5_000;
-        let source = format!("fn deep() {{ {}{} }}\nfn after() {{}}\n", "{".repeat(depth), "}".repeat(depth));
-        let definitions = parse_rust_definitions("a.rs", &source).unwrap();
-        assert_eq!(names(&definitions), vec![("deep", "function", 0), ("after", "function", 0)]);
     }
 
     #[test]

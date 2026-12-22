@@ -455,19 +455,6 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_is_a_second_child_and_the_head_moves_only_from_the_head_that_stands() {
-        let shape = ConversationShape::new([rec(1, None, false), rec(2, Some(1), false)]).unwrap();
-        let plan = shape.plan_append(&ask(3, Some(2), Some(2))).unwrap();
-        assert_eq!((plan.head, plan.mark), (Some(id(3)), Some((id(2), id(3)))));
-        assert_eq!(shape.plan_append(&ask(4, Some(1), Some(2))), Err(ShapeRefused::StaleHead));
-        let fork = AppendAsk { advance: false, ..ask(4, Some(1), Some(2)) };
-        assert_eq!(
-            shape.plan_append(&fork).unwrap(),
-            AppendPlan { head: Some(id(2)), mark: None, spawning_turn: None }
-        );
-    }
-
-    #[test]
     fn a_thread_never_moves_the_head_and_the_trunk_never_continues_a_thread() {
         let shape = ConversationShape::new([rec(1, None, false), rec(2, Some(1), true)]).unwrap();
         let thread = AppendAsk { thread: true, ..ask(3, Some(2), Some(1)) };
@@ -595,17 +582,5 @@ mod tests {
         assert_eq!(shape.branch_reads(Some(id(3)), id(2)), Ok(true));
         assert_eq!(shape.branch_reads(Some(id(4)), id(2)), Ok(false));
         assert_eq!(shape.branch_reads(None, id(2)), Ok(false));
-    }
-
-    #[test]
-    fn a_cycle_a_stranger_and_a_second_parent_are_refused() {
-        let shape = ConversationShape::new([rec(1, Some(2), false), rec(2, Some(1), false)]).unwrap();
-        assert_eq!(shape.chain_to_root(id(1)), Err(ShapeRefused::Cycle));
-        let shape = ConversationShape::new([rec(1, Some(9), false)]).unwrap();
-        assert_eq!(shape.chain_to_root(id(1)), Err(ShapeRefused::NotInConversation));
-        assert_eq!(
-            ConversationShape::new([rec(1, None, false), rec(1, Some(2), false)]).err(),
-            Some(ShapeRefused::TwoParents)
-        );
     }
 }

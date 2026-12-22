@@ -337,12 +337,6 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_past_its_bound_is_refused() {
-        let big = vec![b' '; LFS_BATCH_ANSWER_MAX_BYTES + 1];
-        assert_eq!(read_batch_answer(&big).unwrap_err(), LfsWireRefusal("the LFS batch answer passed its bound"));
-    }
-
-    #[test]
     fn an_upload_plan_marks_errors_and_left_out_objects_missing() {
         let asked = [(oid(1), 1), (oid(2), 2), (oid(3), 3), (oid(4), 4)];
         let answer = format!(

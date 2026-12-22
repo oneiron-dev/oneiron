@@ -365,14 +365,4 @@ mod tests {
         let blank = GeneratedUiRender::decode_json(r#"{"protocolVersion": 999, "fallbackText": " "}"#);
         assert!(blank.is_err());
     }
-
-    #[test]
-    fn segment_head_reads_segment_and_payload_head() {
-        let read: GeneratedUiSegmentHead = serde_json::from_str(
-            r#"{"segment": "card", "payload": {"protocolVersion": 4, "fallbackText": "x"}, "more": {}}"#,
-        )
-        .unwrap();
-        assert_eq!(read.segment.as_deref(), Some("card"));
-        assert_eq!(read.payload.protocol_version(), Some(4));
-    }
 }

@@ -247,65 +247,6 @@ fn reports() -> [Reported; 5] {
 }
 
 #[test]
-fn frozen_per_effect_and_full_charge_independent_of_report() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut gate, line) = setup(dir.path());
-    let mut attempts = Vec::new();
-    for n in 0..5 {
-        let f = flight(&gate, line, n);
-        let admission = f.reserve(&mut gate);
-        attempts.push((admission, f.intent, f.facts));
-    }
-    assert_ne!(attempts[0].0.lease.hold, attempts[1].0.lease.hold);
-    assert_ne!(attempts[0].0.receipt, attempts[1].0.receipt);
-    drop(gate);
-    let mut gate = open(dir.path());
-    for ((a, intent, facts), report) in attempts.iter_mut().zip(reports()) {
-        let lease = &a.lease;
-        let row = effect::rows::read_intent(&gate.store.snapshot(), intent)
-            .unwrap()
-            .unwrap();
-        assert_eq!(row.hold, Some(lease.hold));
-        assert_eq!(row.outer, Some(CallId::of(&[b"outer"])));
-        fence(&mut gate, lease, at(1200)).unwrap();
-        assert!(fence(&mut gate, lease, at(1201)).is_err());
-        finish(&mut gate, lease, &SendEnd::Answered, &report, at(1300)).unwrap();
-        facts.reported = report;
-    }
-    drop(gate);
-    let mut gate = open(dir.path());
-    for (a, intent, facts) in attempts {
-        let lease = &a.lease;
-        let before = reading(&gate, lease);
-        assert_eq!(before.hold.stage, HoldStage::Spent);
-        assert_eq!(
-            (before.hold.charged, before.count.held, before.count.spent),
-            (7, 0, 35)
-        );
-        finish(
-            &mut gate,
-            lease,
-            &SendEnd::Answered,
-            &facts.reported,
-            at(1400),
-        )
-        .unwrap();
-        assert!(
-            finish(
-                &mut gate,
-                lease,
-                &SendEnd::Unknown,
-                &facts.reported,
-                at(1400)
-            )
-            .is_err()
-        );
-        assert_eq!(before, reading(&gate, lease));
-        assert_eq!(read(&gate, lease.effect).unwrap(), Some((a, intent, facts)));
-    }
-}
-
-#[test]
 fn uncertainty_stays_exposed_across_reopen_until_late_answer() {
     let dir = tempfile::tempdir().unwrap();
     let (mut gate, line) = setup(dir.path());

@@ -4,9 +4,9 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::rows::memory::{ClaimId, EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass, claim_key};
+use core_pack_api::rows::memory::{EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Window, level};
-use core_pack_api::rows::store::{Indexed, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Indexed, KindDecl, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
 
 pub const STATE: Name = Name::new("fact.state");
@@ -32,11 +32,6 @@ pub fn fact() -> (Declaration, FactBody) {
 pub struct FactBody {
     d: Declaration,
     pin: Pin,
-}
-
-/// The key of the claim `fact.state` answers.
-pub fn stated_claim((topic, claim): (Id, Id)) -> RowKey {
-    claim_key(EntityId(topic), ClaimId(claim))
 }
 
 impl CompiledBody for FactBody {

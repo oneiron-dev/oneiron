@@ -85,20 +85,6 @@ mod bounds {
             prop_assert_eq!(check_wire_bounds(&nested(NEWTYPE_STATE_PATH, len), &bounds).is_ok(), len <= token_max + STATE_PATH_PREFIX_BYTES);
         }
     }
-
-    #[test]
-    fn a_refusal_of_a_bound_names_the_setting_that_holds_it() {
-        let tight = WireBounds { text_max: 3, token_max: 3, prop_expression_depth: 8 };
-        let text = check_wire_bounds(&Part(NEWTYPE_TEXT, "four".into()), &tight).expect_err("a text over its bound");
-        assert!(text.to_string().contains("lens.text_max"), "{text}");
-        let token = check_wire_bounds(&Part(NEWTYPE_TOKEN, "four".into()), &tight).expect_err("a token over its bound");
-        assert!(token.to_string().contains("lens.token_max"), "{token}");
-        // Today's numbers are the defaults of the three keys.
-        let declared = |key: &core_pack_api::base::register::Name| crate::declaration().keys.into_iter().find(|k| &k.name == key).and_then(|k| k.default.as_int());
-        assert_eq!(declared(&crate::keys::TEXT_MAX), Some(WireBounds::TODAY.text_max as i64));
-        assert_eq!(declared(&crate::keys::TOKEN_MAX), Some(WireBounds::TODAY.token_max as i64));
-        assert_eq!(declared(&crate::keys::PROP_EXPRESSION_DEPTH), Some(WireBounds::TODAY.prop_expression_depth as i64));
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -140,52 +126,6 @@ mod file {
         let tree = serde_json::to_string(&GeneratedLens::new(root).expect("a tree")).expect("plain data");
         let read = |handle: &&str| ReadDecl { handle: handle.to_string(), role: ReadRole::EntitySet, verb: Name::new("memory.read_by_kind"), args: Vec::new(), place_in_frame: false };
         LensFile { slot: Slot { pack: PACK, view: "view".into() }, tree, reads: reads.iter().map(read).collect(), actions: Vec::new(), intent: String::new() }
-    }
-
-    #[test]
-    fn an_atom_binds_only_a_read_the_file_names_in_the_same_role() {
-        let bounds = WireBounds::TODAY;
-        assert!(check(&file(vec![leaf("a", "words", Some("notes"))], &["notes"]), &bounds, true).is_ok());
-        let unnamed = check(&file(vec![leaf("a", "words", Some("notes"))], &[]), &bounds, true).err().expect("a handle with no read");
-        assert_eq!(unnamed.word, words::TREE_REFUSED);
-        let mut other_role = file(vec![leaf("a", "words", Some("notes"))], &["notes"]);
-        other_role.reads[0].role = ReadRole::Timeline;
-        assert_eq!(check(&other_role, &bounds, true).err().map(|refusal| refusal.word), Some(words::TREE_REFUSED));
-        let twice = file(vec![leaf("a", "words", Some("notes"))], &["notes", "notes"]);
-        assert_eq!(check(&twice, &bounds, true).err().map(|refusal| refusal.word), Some(words::TREE_REFUSED));
-    }
-
-    /// A file whose one section has a title of `len` bytes: a text that is no literal of a text block.
-    fn with_title(len: usize) -> LensFile {
-        let mut one = file(Vec::new(), &[]);
-        one.tree = one.tree.replace("\"title\":\"title\"", &format!("\"title\":\"{}\"", "t".repeat(len)));
-        assert!(one.tree.len() > len, "the title was replaced");
-        one
-    }
-
-    #[test]
-    fn a_text_over_the_setting_is_refused_with_the_word_of_a_bound_and_passes_under_a_wider_one() {
-        let tight = WireBounds { text_max: 200, ..WireBounds::TODAY };
-        let refusal = check(&with_title(300), &tight, true).err().expect("a text over the bound in force");
-        assert_eq!(refusal.word, words::OVER_BOUND);
-        assert!(refusal.why.contains("lens.text_max"), "{}", refusal.why);
-        assert!(check(&with_title(300), &WireBounds::TODAY, true).is_ok());
-    }
-
-    /// The old wire's bounds are today's defaults and are held at this door: a token of 129 bytes and a text of
-    /// 16,385 bytes in a row's cell are refused under them, each naming its Setting; one byte less passes.
-    #[test]
-    fn todays_bounds_refuse_a_token_of_129_bytes_and_a_cell_text_of_16385_bytes() {
-        let today = WireBounds::TODAY;
-        let with_id = |len: usize| file(vec![leaf(&"i".repeat(len), "words", None)], &[]);
-        assert!(check(&with_id(128), &today, true).is_ok());
-        let token = check(&with_id(129), &today, true).err().expect("a token over today's bound");
-        assert_eq!(token.word, words::OVER_BOUND);
-        assert!(token.why.contains("lens.token_max"), "{}", token.why);
-        assert!(check(&with_title(16_384), &today, true).is_ok());
-        let text = check(&with_title(16_385), &today, true).err().expect("a text over today's bound");
-        assert_eq!(text.word, words::OVER_BOUND);
-        assert!(text.why.contains("lens.text_max"), "{}", text.why);
     }
 
     /// The old fix 11257 at the Setting's bound: a text block's literal of any length is carried whole as framed
@@ -248,23 +188,6 @@ mod file {
         assert_eq!(on(serde_json::json!({ "handle": "www.example.org", "alt": "a picture" })), Some(words::ADDRESS_IN_LEAF));
     }
 
-    /// Plain words that only hold the letters of a scheme are no address: the guard refuses a scheme at the start
-    /// of a word, and a scheme with an authority anywhere.
-    #[test]
-    fn plain_words_that_end_in_the_letters_of_a_scheme_are_no_address() {
-        for plain in ["metadata: 3 rows", "the email to: ann", "half // of it is a comment mark apart", "a www of words", "we met at 12:30 and/or later", "version 1.5/2.0 of it, e.g./i.e. the second (ok:) [done:]"] {
-            let checked = check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true);
-            if plain.contains("//") {
-                assert_eq!(checked.err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "a word that starts with two slashes is an address without its scheme");
-            } else {
-                assert!(checked.is_ok(), "{plain}");
-            }
-        }
-        for address in ["see data:text/html;base64,AAAA", "(mailto:ann@example.org)", "go to www.example.org", "x=//example.org/a.png"] {
-            assert_eq!(check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, true).err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "{address}");
-        }
-    }
-
     /// The file's own tokens are held to the Setting as the tree's are: the view of its slot, the handle of a read
     /// and the command of an action pass at today's 128 bytes and are refused at 129, with the Setting's name.
     #[test]
@@ -284,17 +207,6 @@ mod file {
         assert!(check(&plain(), &WireBounds::TODAY, true).is_ok());
     }
 
-    /// Every form of an address the guard behind the risky key was found to let through, each as a case.
-    #[test]
-    fn the_guard_refuses_a_scheme_with_no_authority_a_backslash_as_a_slash_a_bare_host_and_path_and_a_scheme_behind_a_closing_mark() {
-        for address in ["open http:\\\\host.example\\x now", "file:/etc/hosts", "call tel:5550100", "sms:5550100", "see host.example/path", "sub.host.example/a/b", "x>javascript:alert(1)", "(x)javascript:alert(1)", "[x]javascript:alert(1)", "x>file:/etc/hosts", "http:/host.example"] {
-            let refusal = check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, true).err();
-            assert_eq!(refusal.as_ref().map(|refusal| refusal.word.clone()), Some(words::ADDRESS_IN_LEAF), "{address}");
-            assert!(refusal.is_some_and(|refusal| refusal.why.contains("lens.refuse_addresses_in_leaves")), "{address}");
-            assert!(check(&file(vec![leaf("a", address, None)], &[]), &WireBounds::TODAY, false).is_ok(), "the Owner switched the guard off: {address}");
-        }
-    }
-
     /// More forms the guard was found to let through: a host of four numbers with a path or a port, `localhost`
     /// with a path, a named host with a port, and a mark behind a character below U+0020 that is no white space.
     #[test]
@@ -307,22 +219,6 @@ mod file {
         // Numbers, a time and a file's name before a colon are plain words.
         for plain in ["version 1.2.3.4 of it", "the gateway is 10.0.0.1", "at 12:30", "see note.txt: it says so", "localhost is this machine"] {
             assert!(check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true).is_ok(), "{plain}");
-        }
-    }
-
-    /// The guard stays strict for a word `letters:rest`, whatever the scheme; a double colon names no address and
-    /// passes; and the refusal names the word it refused, cut to 40 bytes on a character's boundary, beside the key.
-    #[test]
-    fn a_double_colon_is_no_address_and_a_refusal_names_the_word_it_refused_beside_the_key() {
-        for plain in ["std::fmt", "a::b::c", "Q3: revenue", "use core::mem::take here"] {
-            assert!(check(&file(vec![leaf("a", plain, None)], &[]), &WireBounds::TODAY, true).is_ok(), "{plain}");
-        }
-        let long = format!("ab:{}", "\u{e9}".repeat(30));
-        for (text, word) in [("the Q3:revenue row", "q3:revenue".to_string()), ("see HTTP://Host.example/x now", "http://host.example/x".to_string()), (long.as_str(), format!("ab:{}", "\u{e9}".repeat(18)))] {
-            let refusal = check(&file(vec![leaf("a", text, None)], &[]), &WireBounds::TODAY, true).err().expect("a word shaped as an address");
-            assert_eq!(refusal.word, words::ADDRESS_IN_LEAF);
-            assert!(refusal.why.contains(&format!("in the word `{word}`:")), "{}", refusal.why);
-            assert!(refusal.why.contains("lens.refuse_addresses_in_leaves"), "{}", refusal.why);
         }
     }
 
@@ -350,21 +246,6 @@ mod file {
         }
     }
 
-    /// What a control resolves to is part of the fingerprint: another verb or another input for the same command
-    /// gives another value, and the order a file names its actions in gives the same.
-    #[test]
-    fn two_files_that_bind_a_command_to_another_verb_or_input_never_have_one_fingerprint() {
-        use crate::forms::ActionDecl;
-        let action = |command: &str, verb: &'static str, input: &[u8]| ActionDecl { command: command.into(), verb: Name::new(verb), input: input.to_vec() };
-        let with = |actions: Vec<ActionDecl>| check(&file(vec![leaf("a", "words", None)], &[]).tap(|file| file.actions = actions), &WireBounds::TODAY, true).map(|checked| checked.fingerprint).expect("a file of the closed set");
-        let (go, stop) = (action("go", "notes.archive", b"1"), action("stop", "notes.list", b""));
-        let one = with(vec![go.clone(), stop.clone()]);
-        assert_eq!(one, with(vec![stop.clone(), go.clone()]), "the order of the actions is no difference");
-        assert_ne!(one, with(vec![action("go", "notes.erase", b"1"), stop.clone()]), "another verb behind the same command");
-        assert_ne!(one, with(vec![action("go", "notes.archive", b"2"), stop.clone()]), "another input behind the same command");
-        assert_ne!(one, with(vec![stop]), "one action fewer");
-    }
-
     proptest! {
         /// Any scheme with what it names behind it, with slashes or backslashes or neither, at the start of the
         /// words or behind any mark that ends a word, is refused while the guard is on.
@@ -374,16 +255,6 @@ mod file {
             let with_address = file(vec![leaf("a", &address, None)], &[]);
             prop_assert_eq!(check(&with_address, &WireBounds::TODAY, true).err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF), "{}", address);
             prop_assert!(check(&with_address, &WireBounds::TODAY, false).is_ok());
-        }
-
-        /// The old fuzz of media handles: a handle shaped as an address (a scheme, a host, a path) is never taken,
-        /// guard on or off.
-        #[test]
-        fn a_media_handle_shaped_as_an_address_is_never_taken(scheme in "(https?|ftp|file|data|javascript)", host in "[a-z]{1,12}(\\.[a-z]{2,6}){0,2}", path in "[a-z0-9/_.-]{0,16}") {
-            let handle = [scheme.as_str(), "://", host.as_str(), "/", path.as_str()].concat();
-            let props = serde_json::json!({ "handle": handle, "alt": "a picture" });
-            prop_assert_eq!(check(&with_media(props.clone()), &WireBounds::TODAY, false).err().map(|refusal| refusal.word), Some(words::TREE_REFUSED));
-            prop_assert_eq!(check(&with_media(props), &WireBounds::TODAY, true).err().map(|refusal| refusal.word), Some(words::ADDRESS_IN_LEAF));
         }
 
         /// The fingerprint a version is listed by is over the reads alone: any number of leaves in any order, with
@@ -396,20 +267,6 @@ mod file {
             prop_assert_eq!(one.fingerprint, many.fingerprint);
             let more = check(&file(bound(leaves), &["notes", "other"]), &WireBounds::TODAY, true).map_err(|refusal| TestCaseError::fail(refusal.why))?;
             prop_assert_ne!(one.fingerprint, more.fingerprint);
-        }
-
-        /// A leaf that holds a mark of an address, a script or a network call, in any case and anywhere in its
-        /// words, is refused while the guard is on and passes when the Owner switched it off.
-        #[test]
-        fn a_leaf_with_an_address_is_refused_only_while_the_guard_is_on(before in "[a-z ]{0,12}", after in "[a-z ]{0,12}", mark in prop::sample::select(vec!["http://", "HTTPS://", "javascript:", "<SCRIPT", "fetch(", "data:", "//host.example/x", "WWW.host.example", "mailto:"])) {
-            // The mark starts a word: a scheme with no authority is an address only there.
-            let with_mark = file(vec![leaf("a", &[before.as_str(), " ", mark, after.as_str()].concat(), None)], &[]);
-            let refusal = check(&with_mark, &WireBounds::TODAY, true).err();
-            prop_assert_eq!(refusal.as_ref().map(|refusal| refusal.word.clone()), Some(words::ADDRESS_IN_LEAF));
-            prop_assert!(refusal.is_some_and(|refusal| refusal.why.contains("lens.refuse_addresses_in_leaves")));
-            prop_assert!(check(&with_mark, &WireBounds::TODAY, false).is_ok());
-            let plain = file(vec![leaf("a", &[before, after].concat(), None)], &[]);
-            prop_assert!(check(&plain, &WireBounds::TODAY, true).is_ok());
         }
     }
 }

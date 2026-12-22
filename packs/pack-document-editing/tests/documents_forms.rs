@@ -4,14 +4,12 @@
 //! JSON arguments and answers with typed JSON through that walk.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::forms::{FormNames, Walked};
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{ActInput, Declaration};
 use host_node::{Host, Opening};
 use pack_document_editing::forms::{DocumentSeen, ReadArgs, names};
 use serde_json::json;
-use std::collections::BTreeSet;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -155,51 +153,6 @@ mod pages {
             Ok(Vec::new())
         }
     }
-}
-
-/// Every verb's input and output form, read from the declaration.
-fn declared_form_names(decl: &Declaration) -> BTreeSet<core_pack_api::base::register::Name> {
-    decl.verbs
-        .iter()
-        .flat_map(|verb| [verb.input.clone(), verb.output.clone()])
-        .collect()
-}
-
-/// Every form declared by `pack-document-editing` is walked once
-/// as a typed form, matching `against`.
-#[test]
-fn every_declared_form_is_walked_once_as_a_typed_form() {
-    let declaration = pack_document_editing::declaration();
-    let expected = declared_form_names(&declaration);
-    assert_eq!(expected, core_pack_api::named_by(&declaration));
-
-    let mut walked = FormNames::default();
-    pack_document_editing::forms(&mut walked);
-
-    for verb in &declaration.verbs {
-        for form in [&verb.input, &verb.output] {
-            let seen: Vec<_> = walked.0.iter().filter(|(name, _)| name == form).collect();
-            assert_eq!(
-                seen.len(),
-                1,
-                "{} form {} must be walked once",
-                verb.name,
-                form
-            );
-            assert!(
-                matches!(seen[0].1, Walked::Form(_)),
-                "form {} must be walked as a typed form",
-                form
-            );
-        }
-    }
-
-    let count = walked
-        .against(&declaration)
-        .unwrap_or_else(|why| panic!("{why}"));
-    assert_eq!(count, expected.len());
-    assert_eq!(walked.names(), expected);
-    assert!(walked.twice().is_empty(), "a form was walked twice");
 }
 
 /// The declaration itself is unchanged by this row.

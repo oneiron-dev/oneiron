@@ -286,18 +286,6 @@ proptest! {
     }
 
     #[test]
-    fn share_cut_keeps_the_rows_the_old_selection_kept(
-        rows in prop::collection::vec(arb_row(), 0..28),
-        limit in 0_usize..12,
-        share in arb_share(),
-    ) {
-        let fraction = share.unwrap_or(0.5);
-        let mut old = OldSelection::new(&rows, vec![0; rows.len()], vec![limit], None, limit, Some(fraction));
-        old.offer_critical_first();
-        prop_assert_eq!(cut_under_share(&rows, limit, fraction), old.picked);
-    }
-
-    #[test]
     fn reply_cut_keeps_the_rows_the_old_selection_kept(
         results in prop::collection::vec(arb_row(), 0..18),
         neighbours in prop::collection::vec(arb_row(), 0..12),

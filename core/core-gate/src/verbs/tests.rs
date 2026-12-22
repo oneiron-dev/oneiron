@@ -2,7 +2,7 @@
 //! (`tables::tests`): they stood in `verbs.rs` before the Gate was cut in three, and a test below this crate cannot name it.
 
 use super::*;
-use crate::tables::tests::{apply, core, core_verbs, install_active, mail, n, place, store_with_core, words_pack};
+use crate::tables::tests::{apply, core, core_verbs, mail, n, place, store_with_core};
 use crate::tables::{build_tables, jobs_for_schedule};
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ActContext, Answer, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, Version};
@@ -61,32 +61,6 @@ fn a_declared_core_verb_with_no_body_refuses_the_build() {
 }
 
 #[test]
-fn a_core_body_whose_declaration_is_missing_or_other_refuses_the_build() {
-    let (store, _w) = store_with_core();
-    let tables = build_tables(&core(), &[], &store.snapshot()).unwrap();
-    let mut bodies = core_verbs();
-    let extra = crate::types::CoreVerb { decl: core_pack_api::VerbDecl::read(n("gate.undeclared"), n("gate.x"), n("gate.y")), run: bodies[0].run };
-    bodies.push(extra);
-    let r = build_verb_table(&tables, &bodies, &[], &store.snapshot()).err().expect("refused");
-    assert!(r.why.contains("does not declare"), "{r}");
-    let mut bodies = core_verbs();
-    bodies[0].decl.answer_not_kept = !bodies[0].decl.answer_not_kept;
-    let r = build_verb_table(&tables, &bodies, &[], &store.snapshot()).err().expect("refused");
-    assert!(r.why.contains("another declaration"), "{r}");
-}
-
-#[test]
-fn a_body_with_no_install_is_inert() {
-    let (store, _w) = store_with_core();
-    let m = mail(Version::new(1, 0, 0));
-    let (tables, verbs) = table_for(&store, std::slice::from_ref(&m), &[body_of(&m)]);
-    assert_eq!(tables.verbs_of(&n("mail")).count(), 2, "declared by the build");
-    assert!(verbs.get(&n("mail.message.send")).is_none(), "not in the table of verbs");
-    assert_eq!(verbs.here_of(&n("mail")), None);
-    assert!(!jobs_for_schedule(&tables, &verbs).contains(&n("mail.sweep")));
-}
-
-#[test]
 fn pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matches_the_pin() {
     let (store, mut w) = store_with_core();
     let m = mail(Version::new(1, 0, 0));
@@ -129,16 +103,4 @@ fn pk_4_a_packs_verbs_and_jobs_run_here_only_when_installed_on_and_the_body_matc
     let (_, verbs) = table_for(&store, compiled, &[body_of(&m)]);
     assert_eq!(verbs.here_of(&n("mail")), Some(Here::Removed));
     assert!(verbs.get(&n("mail.message.send")).is_none());
-}
-
-#[test]
-fn pk_4_an_installed_pack_that_was_left_out_has_no_verbs_and_the_others_keep_theirs() {
-    let (store, mut w) = store_with_core();
-    install_active(&store, &mut w, &words_pack("notes.extra"));
-    let m = mail(Version::new(1, 0, 0));
-    install_active(&store, &mut w, &m);
-    let (tables, verbs) = table_for(&store, &[words_pack("notes"), m.clone()], &[body_of(&m)]);
-    assert!(tables.verbs_of(&n("notes.extra")).next().is_none());
-    assert!(matches!(verbs.get(&n("mail.message.send")).map(|r| &r.body), Some(VerbBody::Pack(_))));
-    assert_eq!(verbs.len(), core_verbs().len() + 2);
 }

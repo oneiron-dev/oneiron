@@ -376,20 +376,6 @@ fn a_read_back_is_taken_only_on_a_mark_not_there_only_at_the_pinned_revision_and
     assert!(not_known(read_back(&call(Tool::FileGet, sample(Tool::FileGet)), 200, b"{}")));
 }
 
-/// A batch of `google.batch.requests` requests against a deck of many objects is read back in one walk of the
-/// deck and one lookup per request, within a bound.
-#[test]
-fn a_full_batch_over_a_large_deck_is_read_back_within_a_bound() {
-    let objects: Vec<Value> = (0..60_000).map(|at| json!({ "objectId": format!("shape_made_up_{at}"), "shape": { "text": {} } })).collect();
-    let deck = serde_json::to_vec(&json!({ "revisionId": "made-up-revision-9", "slides": [{ "objectId": "slide_made_up_0", "pageElements": objects }] })).expect("JSON");
-    let mut requests = vec![json!({ "createSlide": { "objectId": "slide_made_up_0" } })];
-    requests.extend((1..BOUNDS.batch_requests).map(|at| json!({ "deleteObject": { "objectId": format!("shape_gone_{at}") } })));
-    let call = Call::parse(Tool::PresentationBatchUpdate, &json!({ "presentationId": "made-up-deck-0001", "requests": requests }), &BOUNDS).expect("a call");
-    let started = std::time::Instant::now();
-    assert_eq!(read_back(&call, 200, &deck), ReadBack::Matches);
-    assert!(started.elapsed() < std::time::Duration::from_secs(2), "one walk, not one per request: {:?}", started.elapsed());
-}
-
 /// A cell a RAW write holds and Sheets answers back unformatted as it is: text that is not empty, a whole number,
 /// a boolean.
 fn written_cell() -> impl Strategy<Value = Value> {

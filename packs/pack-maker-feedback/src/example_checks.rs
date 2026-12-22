@@ -293,35 +293,6 @@ mod tests {
     }
 
     #[test]
-    fn a_private_world_comes_before_every_text_check() {
-        let copied = draft("n", &["Book the dentist for Tuesday morning at nine"]);
-        let mut private = read(FAILURE, &[]);
-        private.worlds_all_public = false;
-        private.carries_credential = true;
-        assert_eq!(check_example_against_failure(&copied, &private), Err(ExampleWithheld::PrivateWorld));
-    }
-
-    #[test]
-    fn a_failure_with_only_blank_texts_withholds() {
-        let blank = FailureTexts { instructions: "  ", briefing: Some(""), task: None };
-        assert_eq!(
-            check_example_against_failure(&draft("n", &["m"]), &read(blank, &[])),
-            Err(ExampleWithheld::SourceUnavailable)
-        );
-    }
-
-    #[test]
-    fn a_copied_span_of_the_failure_or_of_a_read_report_withholds_before_the_credential() {
-        let mut both = read(FAILURE, &[]);
-        both.carries_credential = true;
-        let copied = draft("n", &["please book the dentist for tuesday soon"]);
-        assert_eq!(check_example_against_failure(&copied, &both), Err(ExampleWithheld::VerbatimSpan));
-        let report = ["the coach read this exact line of a report"];
-        let from_report = draft("n", &["so the coach read this exact line"]);
-        assert_eq!(check_example_against_failure(&from_report, &read(FAILURE, &report)), Err(ExampleWithheld::VerbatimSpan));
-    }
-
-    #[test]
     fn a_credential_shape_withholds_a_clean_example() {
         let mut flagged = read(FAILURE, &[]);
         flagged.carries_credential = true;

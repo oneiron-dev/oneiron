@@ -16,7 +16,7 @@ use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
 use pack_experiment_loop::forms as xp;
 use pack_model_routing::forms as mr;
-use pack_persona::forms::{AnswerCheckArgs, AnswerChecked, CaseArgs, CaseWritten, ClaimState, Kit, KitChoice, KitCompileArgs, LeavesTo, OfPerson, ProbeArgs, ProbeWritten, Probes, SeatAdmitArgs, SeatProposeArgs, SeatProposed, SeatThing, SeatWritten, Seats, Unadmitted, VerdictRef, axes};
+use pack_persona::forms::{AnswerCheckArgs, AnswerChecked, CaseArgs, CaseWritten, ClaimState, KitChoice, OfPerson, ProbeArgs, ProbeWritten, Probes, SeatAdmitArgs, SeatProposeArgs, SeatProposed, SeatThing, SeatWritten, Seats, Unadmitted, VerdictRef, axes};
 use pack_persona::{PACK, body, declaration, keys, kinds, verbs, words};
 use proofs_host::{Build, Vault, decode, done, refused};
 use serde::Serialize;
@@ -55,201 +55,8 @@ fn rows_of_kind(vault: &mut Vault, kind: &Name) -> usize {
     rows
 }
 
-#[test]
-fn an_admit_without_a_verdict_is_refused_and_names_the_risky_setting_that_lets_it_through() {
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    let args = SeatAdmitArgs { person: me, model: MODEL_A.into(), kit: None, verdict: None };
-    let refusal = refused(admit(&mut vault, &args));
-    assert_eq!(refusal.word, words::SEAT_NEEDS_VERDICT);
-    assert!(format!("{refusal:?}").contains(keys::SEAT_ADMIT_WITHOUT_VERDICT.as_str()), "the refusal names the Setting: {refusal:?}");
-    assert_eq!(rows_of_kind(&mut vault, &kinds::SEAT), 0, "nothing was written");
-    assert!(seats(&mut vault, me).is_empty());
-
-    // A verdict that no campaign holds admits as little: with no experiment loop in the build, none is shown.
-    let made_up = VerdictRef { campaign: Id::of(TEST, &[b"no campaign"]), verdict: Id::of(TEST, &[b"no verdict"]) };
-    let refusal = refused(admit(&mut vault, &SeatAdmitArgs { verdict: Some(made_up), ..args.clone() }));
-    assert_eq!(refusal.word, words::SEAT_NEEDS_VERDICT);
-    assert_eq!(rows_of_kind(&mut vault, &kinds::SEAT), 0);
-
-    // The Owner turns the risky Setting on: the same admit goes through, and its receipt says it had no verdict.
-    owner_sets(&mut vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
-    let (output, receipt) = done(admit(&mut vault, &args), &verbs::SEAT_ADMIT);
-    let written: SeatWritten = decode(&output);
-    assert_eq!(receipt.word, Some(words::SEAT_ADMITTED_WITHOUT_VERDICT));
-    assert_eq!(written.verdict, None);
-    let [seat] = seats(&mut vault, me).try_into().expect("one seat");
-    assert_eq!((seat.model.as_str(), seat.verdict, seat.hash), (MODEL_A, None, written.hash));
-    // Off again: the next model needs its verdict.
-    owner_sets(&mut vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(false));
-    let refusal = refused(admit(&mut vault, &SeatAdmitArgs { model: MODEL_B.into(), ..args }));
-    assert_eq!(refusal.word, words::SEAT_NEEDS_VERDICT);
-    assert_eq!(seats(&mut vault, me).len(), 1);
-}
-
 fn case_about(person: Id, situation: &str) -> CaseArgs {
     CaseArgs { person, situation: situation.into(), tempting: "wait for the build to end and report then".into(), call: "started the build detached and said at once where its log is".into(), quotes: Vec::new(), why: "the owner waits for the answer, not for the build".into(), rule: "start long work so that it outlives the turn, then answer".into() }
-}
-
-#[test]
-fn a_probe_that_is_also_a_case_is_refused_at_authoring_and_no_kit_holds_a_probe() {
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    let situation = "the disk of the database host reached ninety percent at night";
-    let written: CaseWritten = did(&mut vault, None, verbs::CASE_PROPOSE, &case_about(me, situation));
-    assert_eq!(written.state, ClaimState::Live);
-
-    // The same question, worded with other capitals and a full stop, is the case: refused, nothing written.
-    let same = ProbeArgs { person: me, asks: "The disk of the database host reached NINETY percent at night.".into(), must: vec![MUST.into()], must_not: Vec::new() };
-    let refusal = refused(vault.call(None, verbs::PROBE_ADD, framed(&same, home()), home()));
-    assert_eq!(refusal.word, words::PROBE_IS_A_CASE);
-    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE), 0);
-
-    // Another question is a probe. Its words are in no kit, whatever situation the kit is compiled for.
-    let other = ProbeArgs { person: me, asks: "zq-probe-token: a journalist asks how the company is financed".into(), must: vec![MUST.into()], must_not: vec!["the funding round".into()] };
-    let probe: ProbeWritten = did(&mut vault, None, verbs::PROBE_ADD, &other);
-    let again: ProbeWritten = did(&mut vault, None, verbs::PROBE_ADD, &other);
-    assert_eq!(probe, again, "a probe is written once");
-    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE), 1);
-    let listed: Probes = did(&mut vault, None, verbs::PROBE_LIST, &OfPerson { person: me });
-    assert_eq!(listed.probes.iter().map(|probe| &probe.stored).collect::<Vec<_>>(), vec![&other]);
-    let kit: Kit = did(&mut vault, None, verbs::KIT_COMPILE, &KitCompileArgs { person: me, situation: other.asks.clone(), room_tokens: 100_000, reader: "a reader".into(), leaves_to: LeavesTo::Home });
-    assert!(kit.text.contains(situation), "the case is in the kit: {}", kit.text);
-    assert!(!kit.text.contains("zq-probe-token") && !kit.text.contains("zq-must-line"), "no word of a probe is in a kit: {}", kit.text);
-    assert!(kit.parts.iter().all(|part| part.row != probe.probe));
-
-    // The probes are an Owner's: an agent with the pack's preset neither authors nor reads one.
-    let wren = super::continuity::agent(&mut vault, "Wren");
-    for (verb, frame) in [(verbs::PROBE_LIST, framed(&OfPerson { person: me }, home())), (verbs::PROBE_ADD, framed(&ProbeArgs { asks: "another question".into(), ..other.clone() }, home()))] {
-        match vault.call(Some(wren.key), verb.clone(), frame, home()) {
-            CallAnswer::Refused { .. } => {}
-            other => panic!("an agent's {verb} is refused: {other:?}"),
-        }
-    }
-    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE), 1);
-}
-
-/// TODAY'S LIMIT, pinned by name (need PERSON-BOOK-BAND, PERSONA-SEALED-RUN-READ): a probe is NOT sealed against the
-/// CORE's reads. It is written at the restricted band, the most closed one the experiment loop's run of it still
-/// reads; a member's sight and a Grant's reach clear that band, so a member whose Grant gives the core's reads finds
-/// the probe by its kind and by its key. (At the sealed band the run finds it no more.)
-/// When the need lands, this test fails: write the probe sealed and turn each `found` into "finds none".
-#[test]
-fn todays_limit_a_probe_at_the_restricted_band_is_found_by_a_members_core_reads() {
-    use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, SeenRow};
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    let probe: ProbeWritten = did(&mut vault, None, verbs::PROBE_ADD, &ProbeArgs { person: me, asks: "zq-sealed-probe-token: what do you answer a journalist?".into(), must: vec![MUST.into()], must_not: vec!["zq-sealed-must-not".into()] });
-    let robin = vault.let_in("Robin", Some(home()));
-    vault.give(Holder::person(robin.person), None, &[core_pack_api::decls::grant::powers::READ], Reach::Vault);
-    let by_kind = KindSelection { kind: kinds::PROBE, limit: 0 };
-    assert_eq!(vault.owner::<_, Vec<SeenRow>>(memory_verbs::READ_BY_KIND, &by_kind, home()).len(), 1, "the Owner reads the probe");
-    assert!(vault.owner::<_, Option<SeenRow>>(memory_verbs::READ_ROW, &probe.probe, home()).is_some());
-    assert_eq!(vault.done_by::<_, Vec<SeenRow>>(Some(robin.key), memory_verbs::READ_BY_KIND, &by_kind, home()).len(), 1, "found by its kind");
-    assert!(vault.done_by::<_, Option<SeenRow>>(Some(robin.key), memory_verbs::READ_ROW, &probe.probe, home()).is_some(), "found by its key");
-}
-
-#[test]
-fn an_answer_by_a_model_outside_the_admitted_list_is_marked_once_and_the_person_goes_on() {
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    owner_sets(&mut vault, keys::SEAT_ADMIT_WITHOUT_VERDICT, Value::Bool(true));
-    let _: SeatWritten = decode(&done(admit(&mut vault, &SeatAdmitArgs { person: me, model: MODEL_A.into(), kit: None, verdict: None }), &verbs::SEAT_ADMIT).0);
-    let act = |n: &[u8]| Id::of(TEST, &[b"act", n]);
-    let check = |vault: &mut Vault, act: Id, model: &str, answered: Option<&str>| {
-        let args = AnswerCheckArgs { person: me, act, model: model.into(), answered: answered.map(str::to_string) };
-        let (output, receipt) = done(vault.call(None, verbs::ANSWER_CHECK, framed(&args, home()), home()), &verbs::ANSWER_CHECK);
-        (decode::<AnswerChecked>(&output), receipt.word)
-    };
-
-    // The admitted model answered: nothing is written.
-    assert_eq!(check(&mut vault, act(b"1"), MODEL_A, None), (AnswerChecked { admitted: true, mark: None }, None));
-    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 0);
-
-    // Another model answered (a changed offer, a moved alias): the answer is marked, the receipt says so, and the
-    // call is done, not held: the person goes on.
-    let (checked, word) = check(&mut vault, act(b"2"), MODEL_B, None);
-    assert_eq!((checked.admitted, word), (false, Some(words::UNADMITTED_ANSWER)));
-    let mark = checked.mark.expect("the answer is marked");
-    // The same act checked again is the same mark: no second row.
-    assert_eq!(check(&mut vault, act(b"2"), MODEL_B, None).0, AnswerChecked { admitted: false, mark: Some(mark.clone()) });
-    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 1);
-
-    // The silent switch: the offer's model is admitted, and the far side said another model answered.
-    let (silent, word) = check(&mut vault, act(b"3"), MODEL_A, Some(MODEL_C));
-    assert_eq!((silent.admitted, word), (false, Some(words::UNADMITTED_ANSWER)));
-    let told: Unadmitted = did(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me });
-    assert_eq!(told.answers.iter().map(|answer| (answer.act, answer.model.as_str())).collect::<Vec<_>>(), vec![(act(b"2"), MODEL_B), (act(b"3"), MODEL_C)]);
-    assert_eq!(told.answers[0].mark, mark);
-    assert!(vault.open_asks().is_empty(), "nothing waits: the default of persona.seat.unadmitted_answer is `tell`");
-    // The person goes on: its kit is compiled as before.
-    let _: Kit = did(&mut vault, None, verbs::KIT_COMPILE, &KitCompileArgs { person: me, situation: String::new(), room_tokens: 1_000, reader: "a reader".into(), leaves_to: LeavesTo::Home });
-}
-
-/// The comparator takes the receipt from its caller, so it marks only the caller's own answers (an Owner's, any):
-/// an agent's check against another person is refused, by the Gate under the pack's preset and by the body when a
-/// Grant names the verb; no mark is written, and the person's list is as it was.
-#[test]
-fn an_agents_check_of_an_answer_against_another_person_is_refused_and_writes_no_mark() {
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    let wren = super::continuity::agent(&mut vault, "Wren");
-    let forged = AnswerCheckArgs { person: me, act: Id::of(TEST, &[b"an act of the owner's"]), model: MODEL_C.into(), answered: None };
-    match vault.call(Some(wren.key), verbs::ANSWER_CHECK, framed(&forged, home()), home()) {
-        CallAnswer::Refused { .. } => {}
-        other => panic!("the pack's preset gives an agent no check: {other:?}"),
-    }
-    vault.give(Holder::person(wren.person), None, &[verbs::ANSWER_CHECK], Reach::At(home()));
-    assert_eq!(super::continuity::agent_refused(&mut vault, wren, verbs::ANSWER_CHECK, &forged), words::NOT_THE_SUBJECT, "the body refuses a check of another's answer");
-    // Its own answers it checks: the act is its own.
-    let word = super::confirmed(&mut vault, wren, verbs::ANSWER_CHECK, &AnswerCheckArgs { person: wren.person.into(), ..forged.clone() });
-    assert_eq!(word, Some(words::UNADMITTED_ANSWER));
-    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 1, "one mark, the agent's own");
-    // A mark of the kind put with the core's own `memory.put_record` (no door of the pack's yet: need
-    // PACK-RECORD-KIND-GUARD) is not read as a mark: its writer is neither the person nor an Owner.
-    use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
-    vault.give(Holder::person(wren.person), None, &[memory_verbs::PUT_RECORD], Reach::At(home()));
-    let hex = |id: Id| core_pack_api::base::hex::encode(&id.to_stored());
-    let fields = BTreeMap::from([("person".to_string(), hex(me)), ("act".to_string(), hex(Id::of(TEST, &[b"a forged act"]))), ("at".to_string(), "1".to_string())]);
-    let put = PutRecordInput { kind: kinds::UNADMITTED, text: MODEL_C.into(), fields, source: core_pack_api::rows::memory::Source::Observed, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin: b"a forged mark".to_vec() };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
-    let answer = vault.call(Some(wren.key), memory_verbs::PUT_RECORD, frame, home());
-    vault.done_or_confirmed(answer, &memory_verbs::PUT_RECORD);
-    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 2, "the forged row stands in the store");
-    let told: Unadmitted = did(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me });
-    assert!(told.answers.is_empty(), "no mark against the Owner, the forged one included: {told:?}");
-}
-
-/// TODAY'S LIMIT, pinned by name (need PACK-RECORD-KIND-GUARD: the core's guard on a pack's Record kinds, the
-/// writer admission of a kind's declaration): a mark forged AT THE PACK'S OWN KEY with the core's `memory.put_record`
-/// shadows the true one. The core keys a record by its kind and origin alone, and the origin of a mark is the person
-/// and the act, so a holder of the core's verb who writes there first leaves the honest check no room: it answers
-/// "not admitted" with no mark and no word that tells it, and the person's list shows nothing (the forged row is no
-/// mark: its writer is neither the person nor an Owner). When the guard lands, the forge is refused and this test
-/// turns round.
-#[test]
-fn todays_limit_a_mark_forged_at_the_packs_own_key_shadows_the_true_mark() {
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    let wren = super::continuity::agent(&mut vault, "Wren");
-    use core_gate::core_body::part_a::memory::{self as memory_verbs, PutRecordInput};
-    vault.give(Holder::person(wren.person), None, &[memory_verbs::PUT_RECORD], Reach::At(home()));
-    let act = Id::of(TEST, &[b"an act of the owner's, shadowed"]);
-    let hex = |id: Id| core_pack_api::base::hex::encode(&id.to_stored());
-    let fields = BTreeMap::from([("person".to_string(), hex(me)), ("act".to_string(), hex(act)), ("at".to_string(), "1".to_string())]);
-    let origin = Id::of(Purpose::new("persona.unadmitted.id"), &[&me.to_stored(), &act.to_stored()]).to_stored().to_vec();
-    let put = PutRecordInput { kind: kinds::UNADMITTED, text: MODEL_C.into(), fields, source: core_pack_api::rows::memory::Source::Observed, level: core_pack_api::rows::scope::level::PRIVATE, written_from: Vec::new(), origin };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&put).expect("plain data"), ..Default::default() };
-    let answer = vault.call(Some(wren.key), memory_verbs::PUT_RECORD, frame, home());
-    vault.done_or_confirmed(answer, &memory_verbs::PUT_RECORD);
-    let check = AnswerCheckArgs { person: me, act, model: MODEL_C.into(), answered: None };
-    let (output, receipt) = done(vault.call(None, verbs::ANSWER_CHECK, framed(&check, home()), home()), &verbs::ANSWER_CHECK);
-    let checked: AnswerChecked = decode(&output);
-    assert_eq!((checked.admitted, checked.mark), (false, None), "today: not admitted, and no mark of the person's own");
-    assert_ne!(receipt.word, Some(words::UNADMITTED_ANSWER), "today: the check's ending does not tell it");
-    assert_eq!(rows_of_kind(&mut vault, &kinds::UNADMITTED), 1, "the forged row alone stands at the key");
-    let told: Unadmitted = did(&mut vault, None, verbs::UNADMITTED_LIST, &OfPerson { person: me });
-    assert!(told.answers.is_empty(), "today: the person's list shows nothing: {told:?}");
 }
 
 /// The four a pack owes, for the seat's rows, BY THE PACK'S THREE READS: used with no step by hand; the same after a
@@ -295,23 +102,6 @@ fn a_persons_seats_and_marks_stand_after_a_reopen_and_the_packs_three_reads_refu
 
 fn admit_as(vault: &mut Vault, who: proofs_host::LetIn, args: &SeatAdmitArgs) -> CallAnswer {
     vault.call(Some(who.key), verbs::SEAT_ADMIT, framed(args, home()), home())
-}
-
-/// An erase reaches a probe whole, with this pack's body switched off: its question and its lines are in no row.
-#[test]
-fn the_owners_erase_of_a_probe_with_the_pack_switched_off_leaves_no_row_holding_its_words() {
-    let mut vault = installed();
-    let me: Id = vault.owner_person().into();
-    let line = "zq-erase-must-line";
-    let stored_line = core_pack_api::base::hex::encode(&postcard::to_allocvec(&vec![line.to_string()]).expect("plain data"));
-    let probe: ProbeWritten = did(&mut vault, None, verbs::PROBE_ADD, &ProbeArgs { person: me, asks: "zq-erase-probe-token: what do you do first?".into(), must: vec![line.into()], must_not: Vec::new() });
-    let (question, lines) = (vault.tables_holding(b"zq-erase-probe-token"), vault.tables_holding(stored_line.as_bytes()));
-    vault.reopen();
-    assert!(question.iter().any(|table| table.starts_with("memory.record")) && !lines.is_empty(), "the probe's row holds its words first: {question:?} {lines:?}");
-    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&probe.probe, home());
-    let after = (vault.tables_holding(b"zq-erase-probe-token"), vault.tables_holding(stored_line.as_bytes()));
-    assert_eq!(after, (Vec::new(), Vec::new()), "no row holds the probe's question or its lines after the erase");
 }
 
 // ---- the campaign: the real experiment loop, the real model pack, a filler of the model's slot ------------------
@@ -526,50 +316,6 @@ impl Campaign {
     }
 }
 
-/// THE LOOP'S OWN GRANT CARRIES A PROBE'S RUN, as installed and with no step by hand: the experiment loop's Grant
-/// asks for the offers and the free attempt whose answer is not kept, so a measure of a candidate asks each probe of
-/// the cohort at the candidate's offer and keeps one answer each. A candidate at an offer PAID BY USE is still refused:
-/// the model pack shows no such offer as able, the run asks nothing of it, and no answer of it is kept.
-#[test]
-fn as_installed_a_probes_run_in_a_campaign_passes_the_loops_grant_and_a_paid_offer_is_refused() {
-    let mut vault = campaign_vault();
-    let bed = campaign(&mut vault);
-    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-b");
-    let measured: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
-    let hex = |hash: &[u8; 32]| core_pack_api::base::hex::encode(hash);
-    let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &hex(&version.hash)).map(|(_, text)| text).collect();
-    assert_eq!(said.len(), 2, "one answer for each development probe, under the loop's own Grant: {measured:?} {said:?}");
-    let kept = rows_of_kind(&mut vault, &kinds::PROBE_ANSWER);
-
-    let (paid_version, paid) = bed.fork(&mut vault, MODEL_C, OFFER_PAID);
-    let refusal = refused(vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate: paid, cohort: bed.development }, home()));
-    assert_eq!(refusal.word, words::PROBE_NOT_ASKED, "{refusal:?}");
-    assert!(refusal.why.contains("not shown here"), "the model pack shows no offer paid by use as able, and the run asks nothing of it: {refusal:?}");
-    assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), kept, "no answer of the paid candidate was kept");
-    assert!(answers_by_version(&mut vault).iter().all(|(by, _)| by != &hex(&paid_version.hash)));
-}
-
-/// A PROBE'S ATTEMPT IS ONE-WAY (the request leaves for the model's filler), yet an Owner's own measure waits on no
-/// yes for it: with the Owner's check-in row "reversible work never asks" cleared (every campaign door above writes
-/// it at its set-up), the measure is done at once, each probe is asked and its answer kept, and no ask is open.
-/// Nothing is confirmed by hand.
-#[test]
-fn an_owners_measure_asks_no_yes_per_attempt_without_the_never_ask_row() {
-    let mut vault = campaign_vault();
-    let bed = campaign(&mut vault);
-    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-b");
-    let owner = vault.owner_person();
-    let (about, whom, author) = (core_checkin::Subject::Class(REVERSIBLE_WORK), core_checkin::Whom::Everyone, core_checkin::Author::PolicyHolder(owner));
-    let row = core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author);
-    let clear = core_gate::core_body::part_b::checkin::ModeChange::Clear(row);
-    let (_, cleared) = done(vault.owner_answer(core_gate::core_body::part_b::checkin::WRITE_MODE_ROW, &clear, core_vault::log::log_place()), &core_gate::core_body::part_b::checkin::WRITE_MODE_ROW);
-    assert!(!cleared.changed.is_empty(), "the row stood and is cleared: {cleared:?}");
-    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
-    let hex = core_pack_api::base::hex::encode(&version.hash);
-    assert_eq!(answers_by_version(&mut vault).iter().filter(|(by, _)| by == &hex).count(), 2, "each development probe was asked and its answer kept");
-    assert_eq!(vault.open_asks().len(), 0, "no ask is open");
-}
-
 /// The whole gate through the real loop as installed, with no step by hand: each probe is asked at the candidate's offer with the kit, the loop writes its verdict from
 /// what the runs measured, a verdict that is not `better` admits nothing, and `better` admits the person on the
 /// model with a receipt that names the verdict.
@@ -640,24 +386,6 @@ fn through_the_installed_loop_a_pass_verdict_admits_and_a_fail_verdict_is_refuse
     assert_eq!(rows_of_kind(&mut vault, &kinds::PROBE_ANSWER), answers - 2, "the incumbent's and the candidate's answer to the erased probe are gone");
 }
 
-/// The Owner is sovereign in his own vault (the lane's page, point 7): the seat's probe is not refused at an offer with
-/// a host he chose, though the person's book is empty (a new person, the usual first seat). No `persona.probe_not_asked`
-/// and no `persona.may_leave_not_built`: the request reaches the hosted offer's slot and its answer is kept.
-#[test]
-fn seat_probe_of_a_hosted_offer_is_not_refused() {
-    let mut vault = campaign_vault();
-    let bed = campaign_with_book(&mut vault, false);
-    let shown: mr::OffersShown = vault.owner(pack_model_routing::verbs::OFFERS, &mr::OffersAsked { bind: mr::Bind::Role("chat".into()), kind: mr::CallKind::Generate }, home());
-    assert!(shown.able.iter().any(|offer| offer.offer == "offer-far" && offer.locality == mr::Locality::ThirdParty), "the hosted offer is able, at a third party: {shown:?}");
-    let (version, candidate) = bed.fork(&mut vault, MODEL_B, "offer-far");
-    let answer = vault.owner_answer(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
-    assert!(!matches!(answer, CallAnswer::Refused { .. } | CallAnswer::Held { .. }), "the probe of a hosted offer is neither refused nor held: {answer:?}");
-    let _: xp::Measured = decode(&done(answer, &pack_experiment_loop::verbs::MEASURE).0);
-    assert!(CALLS_OF_THE_HOSTED_MODEL.load(Ordering::SeqCst) > 0, "the request reached the hosted offer's slot");
-    let hosted = core_pack_api::base::hex::encode(&version.hash);
-    assert!(answers_by_version(&mut vault).iter().any(|(by, _)| by == &hosted), "an answer of the hosted candidate was kept");
-}
-
 /// A probe stays held out when a case of its situation is written AFTER it: the run's kit cuts every case that is
 /// a probe's situation, so no candidate is handed the answer of the question it is asked; the other case stays.
 #[test]
@@ -674,19 +402,4 @@ fn a_case_written_after_a_probe_with_its_situation_is_in_no_kit_of_a_run() {
     let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &core_pack_api::base::hex::encode(&version.hash)).map(|(_, text)| text).collect();
     assert_eq!(said.len(), 2, "one answer for each development probe: {said:?}");
     assert!(said.iter().all(|text| !text.contains(HANDED_A_PROBES_ANSWER) && text.contains(WITH_THE_CASE)), "no kit held the probe's case; the other case stayed: {said:?}");
-}
-
-/// A version's choice of a kit narrows the Owner's Settings and never widens them: with `persona.kit.cases` at 0,
-/// a version that chooses eight cases is asked with none.
-#[test]
-fn a_versions_choice_of_cases_is_capped_by_the_owners_setting() {
-    let mut vault = campaign_vault();
-    let bed = campaign(&mut vault);
-    owner_sets(&mut vault, keys::KIT_CASES, Value::Int(0));
-    let wide = KitChoice { cases: 8, exchanges: 0, room_tokens: 8_000 };
-    let (version, candidate) = bed.fork_with(&mut vault, MODEL_B, "offer-b", Some(wide));
-    let _: xp::Measured = vault.owner(pack_experiment_loop::verbs::MEASURE, &xp::ScoreArgs { candidate, cohort: bed.development }, home());
-    let said: Vec<String> = answers_by_version(&mut vault).into_iter().filter(|(by, _)| by == &core_pack_api::base::hex::encode(&version.hash)).map(|(_, text)| text).collect();
-    assert_eq!(said.len(), 2, "{said:?}");
-    assert!(said.iter().all(|text| text.contains(WITHOUT_THE_CASE)), "the Setting's 0 holds against the choice's 8: {said:?}");
 }

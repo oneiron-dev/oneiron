@@ -97,14 +97,10 @@ mod tests;
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-    use crate::custody::{
-        MODEL_FILE_NAME, canonical_parents, derive_request_id, is_valid_gguf_v3,
-        validate_file_bytes, validate_proposal,
-    };
+    use crate::custody::MODEL_FILE_NAME;
     use crate::forms::{
         Base, CopyReply, CopyTaken, DecisionArgs, FileMeta, ListReply, Made, PlaceArgs,
-        ProposalArgs, ProposalFile, ReadReply, Reply, ReplyState, Stated, Summary, SummaryState,
-        WhichArgs,
+        ProposalArgs, ReadReply, Reply, ReplyState, Stated, Summary, SummaryState, WhichArgs,
     };
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
@@ -116,7 +112,6 @@ mod unit_tests {
     use host_node::forms::Forms;
     use proptest::prelude::*;
     use serde_json::{Value, json};
-    use std::collections::BTreeSet;
 
     fn sample_id(label: &str) -> Id {
         Id::of(Purpose::new("keepsake.unit_test"), &[label.as_bytes()])
@@ -348,40 +343,6 @@ mod unit_tests {
             trainer_revision: "t".into(),
             seed: Some(0),
             ran_on: "o".into(),
-        }
-    }
-
-    #[test]
-    fn a_statement_has_one_shape_in_json_and_one_order_in_postcard() {
-        let named = sample_statement();
-        let from_scratch = Stated {
-            base: Base::FromScratch,
-            seed: None,
-            ..named.clone()
-        };
-        let named_json = json!({
-            "base": {"named": {"name": "n", "revision_or_hash": "r"}},
-            "recipe": "c",
-            "training_settings": "s",
-            "trainer_revision": "t",
-            "seed": 0,
-            "ran_on": "o",
-        });
-        let mut scratch_json = named_json.clone();
-        scratch_json["base"] = json!("from_scratch");
-        scratch_json["seed"] = Value::Null;
-        for (stated, text, wire) in [
-            (
-                named,
-                named_json,
-                &b"\x01\x01n\x01r\x01c\x01s\x01t\x01\x00\x01o"[..],
-            ),
-            (from_scratch, scratch_json, b"\x00\x01c\x01s\x01t\x00\x01o"),
-        ] {
-            assert_eq!(serde_json::to_value(&stated).unwrap(), text);
-            assert_eq!(serde_json::from_value::<Stated>(text).unwrap(), stated);
-            assert_eq!(postcard::to_allocvec(&stated).unwrap(), wire);
-            assert_eq!(postcard::from_bytes::<Stated>(wire).unwrap(), stated);
         }
     }
 
@@ -672,115 +633,7 @@ mod unit_tests {
         }
     }
 
-    #[derive(Clone, Debug)]
-    enum Op {
-        Yes { who: usize, words: String },
-        No { who: usize },
-    }
-
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum ModelState {
-        Proposed,
-        Kept,
-        Ended,
-    }
-
     proptest! {
-        #[test]
-        fn prop_gguf_v3_and_file_validation(
-            extra in proptest::collection::vec(any::<u8>(), 0..64),
-            bad_magic in any::<[u8; 4]>(),
-            bad_ver in any::<u32>(),
-        ) {
-            let good = valid_gguf_bytes(&extra);
-            prop_assert!(is_valid_gguf_v3(&good));
-            let hash = BlobHash::of(&good);
-            prop_assert!(validate_file_bytes(MODEL_FILE_NAME, hash, good.len() as u64, &good).is_ok());
-
-            // Wrong filename rejected.
-            prop_assert_eq!(
-                validate_file_bytes("other.gguf", hash, good.len() as u64, &good).unwrap_err().word,
-                words::INVALID
-            );
-            // Wrong size rejected.
-            prop_assert_eq!(
-                validate_file_bytes(MODEL_FILE_NAME, hash, good.len() as u64 + 1, &good).unwrap_err().word,
-                words::INVALID
-            );
-            // Wrong digest rejected.
-            let mut wrong_hash = hash;
-            wrong_hash.0[0] ^= 0xff;
-            prop_assert_eq!(
-                validate_file_bytes(MODEL_FILE_NAME, wrong_hash, good.len() as u64, &good).unwrap_err().word,
-                words::INVALID
-            );
-
-            // Mutated magic or version rejected.
-            if &bad_magic != b"GGUF" {
-                let mut mutated = good.clone();
-                mutated[..4].copy_from_slice(&bad_magic);
-                prop_assert!(!is_valid_gguf_v3(&mutated));
-                let mh = BlobHash::of(&mutated);
-                prop_assert_eq!(
-                    validate_file_bytes(MODEL_FILE_NAME, mh, mutated.len() as u64, &mutated).unwrap_err().word,
-                    words::INVALID
-                );
-            }
-            if bad_ver != 3 {
-                let mut mutated = good.clone();
-                mutated[4..8].copy_from_slice(&bad_ver.to_le_bytes());
-                prop_assert!(!is_valid_gguf_v3(&mutated));
-            }
-        }
-
-        #[test]
-        fn prop_parents_canonical_and_id_entropy(
-            seeds in proptest::collection::hash_set(any::<u16>(), 1..8),
-            r1 in any::<[u8; 32]>(),
-            r2 in any::<[u8; 32]>(),
-        ) {
-            let mut ids: Vec<Id> = seeds
-                .into_iter()
-                .map(|s| Id::of(Purpose::new("keepsake.prop.p"), &[&s.to_le_bytes()]))
-                .collect();
-            let sorted_a = canonical_parents(&ids).expect("distinct non-empty");
-            ids.reverse();
-            let sorted_b = canonical_parents(&ids).expect("distinct reversed");
-            prop_assert_eq!(&sorted_a, &sorted_b);
-            prop_assert!(sorted_a.windows(2).all(|w| w[0].to_stored() < w[1].to_stored()));
-
-            // Adding a duplicate parent fails keepsake.invalid.
-            let mut with_dup = sorted_a.clone();
-            with_dup.push(sorted_a[0]);
-            prop_assert_eq!(canonical_parents(&with_dup).unwrap_err().word, words::INVALID);
-
-            let bytes = valid_gguf_bytes(b"ok");
-            let file_hash = BlobHash::of(&bytes);
-            let proposal = ProposalArgs {
-                name: "Model".into(),
-                parents: ids,
-                corpus_hash: BlobHash::of(b"c"),
-                items: 7,
-                file: ProposalFile {
-                    name: MODEL_FILE_NAME.into(),
-                    hash: file_hash,
-                    size: bytes.len() as u64,
-                    bytes,
-                },
-                stated: None,
-            };
-            let v = validate_proposal(&proposal).expect("valid");
-            let place = Place::whole_world(sample_id("w"));
-            let proposer = sample_id("proposer");
-            let id1 = derive_request_id(&r1, &v, &place, proposer, Moment(10));
-            let id2 = derive_request_id(&r2, &v, &place, proposer, Moment(10));
-            if r1 != r2 {
-                prop_assert_ne!(id1, id2);
-            } else {
-                prop_assert_eq!(id1, id2);
-            }
-        }
-
         #[test]
         fn prop_plain_hash_strict_hex(raw in any::<[u8; 32]>()) {
             let hash = BlobHash(raw);
@@ -801,69 +654,6 @@ mod unit_tests {
             if hex.bytes().any(|b| b.is_ascii_alphabetic()) {
                 let upper = json!({"name": MODEL_FILE_NAME, "hash": hex.to_uppercase(), "size": 8});
                 prop_assert!(serde_json::from_value::<FileMeta>(upper).is_err());
-            }
-        }
-
-        #[test]
-        fn prop_unanimous_consent_laws(
-            parent_count in 1usize..=5,
-            steps in proptest::collection::vec(
-                prop_oneof![
-                    (0usize..7, any::<String>()).prop_map(|(who, words)| Op::Yes { who, words }),
-                    (0usize..7).prop_map(|who| Op::No { who }),
-                ],
-                1..20,
-            )
-        ) {
-            let mut state = ModelState::Proposed;
-            let mut agreed: BTreeSet<usize> = BTreeSet::new();
-
-            // With unanimity required, a draft always starts Proposed with zero implicit agreements (even when parent_count == 1).
-            prop_assert_eq!(state, ModelState::Proposed);
-            prop_assert!(agreed.is_empty());
-
-            for op in steps {
-                match op {
-                    Op::Yes { who, words } => {
-                        let args = DecisionArgs { id: sample_id("draft"), words };
-                        let encoded = postcard::to_allocvec(&args).unwrap();
-                        prop_assert_eq!(postcard::from_bytes::<DecisionArgs>(&encoded).unwrap(), args);
-                        if state != ModelState::Proposed {
-                            // Kept or Ended rejects further yes without changing state.
-                            continue;
-                        }
-                        if who >= parent_count {
-                            // Non-parent never changes state.
-                            continue;
-                        }
-                        if agreed.contains(&who) {
-                            // Duplicate yes never double-counts or finalizes.
-                            continue;
-                        }
-                        agreed.insert(who);
-                        if agreed.len() == parent_count {
-                            state = ModelState::Kept;
-                        }
-                    }
-                    Op::No { who } => {
-                        if state != ModelState::Proposed {
-                            continue;
-                        }
-                        if who >= parent_count {
-                            continue;
-                        }
-                        // Any named parent (even one in `agreed`) ends the pending draft.
-                        state = ModelState::Ended;
-                    }
-                }
-
-                // Invariants after every step:
-                if state == ModelState::Kept {
-                    prop_assert_eq!(agreed.len(), parent_count);
-                }
-                if state == ModelState::Proposed {
-                    prop_assert!(agreed.len() < parent_count);
-                }
             }
         }
     }

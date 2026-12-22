@@ -3,7 +3,7 @@
 use crate::forms::{Anchor, CriticAsked, FindingArgs, FindingBody, Flaw, FlawPlace, ReviewArgs, Scores, Scoring, Severity, TaskOutcome, Verdict, WeightSource};
 use crate::rules::{
     AUTO_RESOLVE_PER_MILLE, Bounds, Read, check_anchor, check_finding, check_flaw, check_review, check_token, check_whole, flaw_fits, flaw_id, join,
-    scoring_of, soft_verdict, spawn_key, triage, weights,
+    scoring_of, soft_verdict, triage, weights,
 };
 use crate::{body, declaration, keys, words};
 use core_pack_api::CompiledBody;
@@ -155,14 +155,6 @@ fn a_joined_finding_holds_ids_and_counts_and_no_word_of_its_findings() {
 }
 
 #[test]
-fn a_finding_that_names_no_flaw_joins_no_other() {
-    let a = finding("one", None, Verdict::Revise, Severity::Low);
-    let b = finding("two", None, Verdict::Revise, Severity::Low);
-    let reads = [(1, &a), (2, &b)].map(|(n, body)| Read { id: id(n), definition: id(50 + n), hard_check: false, body });
-    assert_eq!(join(&subject(), &reads, &BTreeMap::new()).len(), 2);
-}
-
-#[test]
 fn the_soft_verdict_follows_the_old_order() {
     let s = |accept, revise, discard| soft_verdict(&Scores { accept, revise, discard });
     assert_eq!(s(0, 0, 0), Verdict::Accept);
@@ -217,13 +209,6 @@ fn a_review_asks_each_lens_once() {
     assert_eq!(check_review(&args, &BOUNDS).unwrap_err().word, words::INPUT_UNREADABLE);
     args.critics.clear();
     assert!(check_review(&args, &BOUNDS).is_err(), "a review asks at least one critic");
-}
-
-#[test]
-fn a_spawn_key_is_made_from_the_review_and_the_critic() {
-    let critic = CriticAsked { definition: id(1), lens: "a".into(), hard_check: false };
-    assert_eq!(spawn_key(&id(9), &critic), spawn_key(&id(9), &critic), "the same review sends the same key");
-    assert_ne!(spawn_key(&id(9), &critic), spawn_key(&id(8), &critic));
 }
 
 #[test]

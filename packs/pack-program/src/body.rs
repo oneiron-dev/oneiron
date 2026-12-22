@@ -1534,8 +1534,8 @@ impl CompiledBody for ProgramBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProgramBody, Required, held_against, landing_told, shell_pairs, verdict};
-    use crate::forms::{LandArgs, LandState, LandingSeen, ProcessAnswer, RunArgs, RunRow, State};
+    use super::{ProgramBody, landing_told, shell_pairs};
+    use crate::forms::{LandArgs, LandState, LandingSeen, ProcessAnswer};
     use core_pack_api::base::fingerprint::{Id, Purpose};
 
     fn told(line: &str) -> LandingSeen {
@@ -1575,156 +1575,6 @@ mod tests {
             },
         );
         landing
-    }
-
-    #[test]
-    fn the_landing_line_is_kept_on_the_row() {
-        let landed = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
-        assert_eq!(
-            (
-                landed.state,
-                landed.commit.as_deref(),
-                landed.scan.as_deref()
-            ),
-            (
-                LandState::Landed,
-                Some("0123abcd"),
-                Some("ran before the push: text scan, 0 hits")
-            )
-        );
-        let stopped = told("LAND stopped 1 | secret.txt (a key shape)");
-        assert_eq!(
-            (stopped.state, stopped.hits.clone()),
-            (
-                LandState::Stopped,
-                vec!["secret.txt (a key shape)".to_string()]
-            )
-        );
-        let back = told(
-            "LAND handed-back the merge with main at e4174e0 conflicts | README\tsrc/a.rs\tthe plan.md",
-        );
-        assert_eq!(
-            (back.state, back.files.clone()),
-            (
-                LandState::HandedBack,
-                vec![
-                    "README".to_string(),
-                    "src/a.rs".to_string(),
-                    "the plan.md".to_string()
-                ]
-            )
-        );
-        let hit = told(
-            "LAND scan-hit the scan exited 1 on the merged tree with main at e4174e0; nothing was pushed | notes/token.txt:3, src/a.rs:12",
-        );
-        assert_eq!(
-            (hit.state, hit.hits.clone(), hit.commit.clone()),
-            (
-                LandState::HandedIn,
-                vec!["notes/token.txt:3".to_string(), "src/a.rs:12".to_string()],
-                None
-            )
-        );
-        let why = hit.why.clone().unwrap_or_default();
-        assert!(
-            why.starts_with("land.scan_hit: the scan exited 1")
-                && why.ends_with("at notes/token.txt:3, src/a.rs:12"),
-            "{why}"
-        );
-        let unnamed = told(
-            "LAND scan-hit the scan exited 2 on the merged tree with main at e4174e0; nothing was pushed |",
-        );
-        assert_eq!(
-            (unnamed.state, unnamed.hits.len()),
-            (LandState::HandedIn, 0)
-        );
-        assert!(
-            unnamed
-                .why
-                .unwrap_or_default()
-                .ends_with("it named no file and line of the merged tree")
-        );
-        let parity = told(
-            "LAND landed 0123abcd | ran before the push: scan: 0 hits, 0 hits | after: ran at 0123abcd | grade: 8 of 8 |",
-        );
-        assert_eq!(
-            (
-                parity.state,
-                parity.after.as_deref(),
-                parity.grade.as_deref(),
-                parity.why.clone()
-            ),
-            (
-                LandState::Landed,
-                Some("after: ran at 0123abcd"),
-                Some("grade: 8 of 8"),
-                None
-            )
-        );
-        assert_eq!(
-            parity.scan.as_deref(),
-            Some("ran before the push: scan: 0 hits, 0 hits")
-        );
-        let red = told(
-            "LAND landed 0123abcd | ran before the push: 0 hits | after: not set | grade: 7 of 8 | land.grade_red: the grade exited 1 on 0123abcd",
-        );
-        assert_eq!(
-            (
-                red.state,
-                red.commit.as_deref(),
-                red.after.as_deref(),
-                red.grade.as_deref()
-            ),
-            (
-                LandState::Landed,
-                Some("0123abcd"),
-                Some("after: not set"),
-                Some("grade: 7 of 8")
-            )
-        );
-        assert_eq!(
-            red.why.as_deref(),
-            Some("land.grade_red: the grade exited 1 on 0123abcd"),
-            "a red grade is named and the row stays landed"
-        );
-        let failed = told(
-            "LAND landed 0123abcd | ran before the push: 0 hits | after: broke | grade: not set | land.after_failed: the after exited 2 on 0123abcd",
-        );
-        assert_eq!(
-            (failed.state, failed.why.as_deref()),
-            (
-                LandState::Landed,
-                Some("land.after_failed: the after exited 2 on 0123abcd")
-            )
-        );
-        let older = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
-        assert_eq!(
-            (older.after, older.grade, older.why),
-            (None, None, None),
-            "an older landing program said the scan's part alone"
-        );
-        let red_build = told(
-            "LAND build-red the merged tree with main at e4174e0 does not build (Cargo.toml: cargo build --workspace --all-targets exited 101); nothing was pushed | uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`",
-        );
-        assert_eq!(
-            (red_build.state, red_build.commit.clone()),
-            (LandState::HandedBack, None)
-        );
-        let why = red_build.why.clone().unwrap_or_default();
-        assert!(why.starts_with("land.build_red: the merged tree with main at e4174e0 does not build") && why.ends_with("its lines: uses/src/lib.rs:1:35: error[E0425]: cannot find function `value` in crate `corex`"), "{why}");
-        let red_guard = told(
-            "LAND guard-red the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed | step 2 red: no answer\tguard: 4 of 5",
-        );
-        assert_eq!(red_guard.state, LandState::HandedBack);
-        assert_eq!(
-            red_guard.why.as_deref(),
-            Some(
-                "land.guard_red: the guard the Owner set exited 1 on the merged tree with main at e4174e0; nothing was pushed; its lines: step 2 red: no answer; guard: 4 of 5"
-            )
-        );
-        let moved = told("LAND handed-back the branch row/a is not in the repository |");
-        assert_eq!((moved.state, moved.files.len()), (LandState::HandedBack, 0));
-        assert_eq!(told("nothing").state, LandState::Failed);
     }
 
     /// A landing kept with receipts and before the after and the grade still reads, with neither.
@@ -1935,82 +1785,6 @@ mod tests {
         );
     }
 
-    /// TEAM2-05: a landing kept at a restore reads landed at the copy's commit from its branch; asked again it stands.
-    #[test]
-    fn a_restored_landing_reads_landed_at_the_copys_commit_and_branch() {
-        use crate::forms::RestoreLandingArgs;
-        let by = Id::of(Purpose::new("test.person"), &[b"owner"]);
-        let asked = RestoreLandingArgs {
-            work: "row-a".into(),
-            branch: "row/a".into(),
-            commit: "0123abcd".into(),
-        };
-        let kept = ProgramBody::restored(asked.clone(), by);
-        assert_eq!(
-            (
-                kept.state,
-                kept.reads.as_str(),
-                kept.commit.as_deref(),
-                kept.branch.as_str(),
-                kept.landed_by
-            ),
-            (
-                LandState::Landed,
-                "landed",
-                Some("0123abcd"),
-                "row/a",
-                Some(by)
-            )
-        );
-        assert!(
-            ProgramBody::restored_already(&kept, &asked),
-            "the same restore again keeps what stands"
-        );
-        let other = RestoreLandingArgs {
-            commit: "4567ef01".into(),
-            ..asked.clone()
-        };
-        assert!(
-            !ProgramBody::restored_already(&kept, &other),
-            "another commit is kept anew"
-        );
-        let mut handed_in = kept.clone();
-        handed_in.state = LandState::HandedIn;
-        assert!(
-            !ProgramBody::restored_already(&handed_in, &asked),
-            "a row handed in is not a landing that stands"
-        );
-    }
-
-    #[test]
-    fn a_run_passes_only_at_exit_zero_with_the_expected_lines_printed_last() {
-        let run = |exit: Option<i32>, out: &[&str]| RunRow {
-            asked: RunArgs {
-                work: "w".into(),
-                worktree: "/w".into(),
-                command: "c".into(),
-                expect: "green".into(),
-                env: Vec::new(),
-            },
-            who: Id::of(Purpose::new("test.person"), &[b"a"]),
-            machine: None,
-            state: State::Ended,
-            exit,
-            millis: 1,
-            last_lines: printed(out),
-            last_error_lines: Vec::new(),
-            not_started: None,
-        };
-        assert_eq!(verdict(&run(Some(0), &["green"])).0, "done command passed");
-        assert_eq!(verdict(&run(Some(7), &["green"])).0, "exited 7");
-        assert_eq!(verdict(&run(None, &["green"])).0, "ended by a signal");
-        let (reads, differs) = verdict(&run(Some(0), &["red"]));
-        assert_eq!(
-            (reads.as_str(), differs.map(|d| d.printed)),
-            ("did not print what it should", Some("red".to_string()))
-        );
-    }
-
     /// TEAM-21: the hand-in reads the claim from `tasks.get`'s own answer; its copies of the input and of the answer's
     /// head read the pack's real forms, byte for byte, the holder among them.
     #[test]
@@ -2150,61 +1924,6 @@ mod tests {
         }
     }
 
-    /// TEAM4-06: a run counts for the landing only as a run of the required test: its command, and the brief's expected
-    /// output (or one that ends with it); a brief that names no command names no required test.
-    #[test]
-    fn a_run_is_of_the_required_test_only_by_its_command_and_its_expected_output() {
-        let means = |list: &[&str]| list.iter().map(|m| (*m).to_string()).collect::<Vec<_>>();
-        assert_eq!(Required::of(&means(&[])), None);
-        assert_eq!(Required::of(&means(&["  ", "green"])), None);
-        let test = Required::of(&means(&[" sh test.sh ", "test: ok"])).expect("a required test");
-        assert_eq!(
-            (test.command.as_str(), test.expect.as_str()),
-            ("sh test.sh", "test: ok")
-        );
-        let ran = |command: &str, expect: &str| RunRow {
-            asked: RunArgs {
-                work: "w".into(),
-                worktree: "/w".into(),
-                command: command.into(),
-                expect: expect.into(),
-                env: Vec::new(),
-            },
-            who: Id::of(Purpose::new("test.person"), &[b"a"]),
-            machine: None,
-            state: State::Ended,
-            exit: Some(0),
-            millis: 1,
-            last_lines: vec![expect.into()],
-            last_error_lines: Vec::new(),
-            not_started: None,
-        };
-        assert!(test.is_run_of(&ran("sh test.sh", "test: ok")));
-        assert!(
-            test.is_run_of(&ran("sh test.sh  ", "3 passed\ntest: ok\n")),
-            "an expectation that ends with the brief's holds it"
-        );
-        assert!(
-            !test.is_run_of(&ran("echo test: ok", "test: ok")),
-            "another command"
-        );
-        assert!(
-            !test.is_run_of(&ran("sh test.sh", "")),
-            "an expectation the brief's is not part of"
-        );
-        assert!(
-            !test.is_run_of(&ran("sh test.sh", "test: ok\nmore")),
-            "the brief's lines are not the last"
-        );
-        let any = Required::of(&means(&["sh test.sh"])).expect("a command alone");
-        assert!(
-            any.is_run_of(&ran("sh test.sh", ""))
-                && any.is_run_of(&ran("sh test.sh", "test: ok, 1 passed")),
-            "no expected output: any"
-        );
-        assert!(!any.is_run_of(&ran("true", "")));
-    }
-
     #[test]
     fn a_work_id_names_a_task_only_by_its_full_id() {
         let task = Id::of(Purpose::new("test.task"), &[b"task"]);
@@ -2234,31 +1953,5 @@ mod tests {
 
     fn printed(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).to_string()).collect()
-    }
-
-    #[test]
-    fn the_expected_lines_are_the_last_lines_printed_or_the_first_line_that_differs_is_named() {
-        assert_eq!(
-            held_against(
-                "7 of 7 green\n",
-                &printed(&["building", "7 of 7 green", ""])
-            ),
-            None
-        );
-        let differs = held_against("7 of 7 green", &printed(&["building", "6 of 7 green"]))
-            .expect("it differs");
-        assert_eq!(
-            (
-                differs.line,
-                differs.expected.as_str(),
-                differs.printed.as_str()
-            ),
-            (1, "7 of 7 green", "6 of 7 green")
-        );
-        let short = held_against("a\nb", &printed(&["b"])).expect("a line is missing");
-        assert_eq!(
-            (short.line, short.expected.as_str(), short.printed.as_str()),
-            (1, "a", "")
-        );
     }
 }

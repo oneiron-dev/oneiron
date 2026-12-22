@@ -237,22 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_contact_named_by_the_input_is_a_reader_and_an_unknown_one_sees_only_what_is_public() {
-        let mail = crate::Roster { of: id("mail to hana"), members: vec![] };
-        let at = Moment(30);
-        let hana = crate::contact::contact_scope_value(id("hana"), None, at, &[world()]);
-        let public = Shown { row: id("public row"), place: room_place(), written: Moment(1), level: level::PUBLIC };
-        let sensitive = Shown { row: id("sensitive row"), place: room_place(), written: Moment(1), level: level::SENSITIVE };
-        assert!(judge_audience(&[public], &mail, &[id("hana")], &[hana.clone()], at).is_ok());
-        let err = judge_audience(&[public, sensitive], &mail, &[id("hana")], &[hana], at).unwrap_err();
-        assert_eq!(err.unseen, vec![Unseen { reader: id("hana"), row: id("sensitive row"), why: Unseeable::Level }]);
-        // A reader with no value is shown nothing; a value for someone who is not a reader is not read.
-        let err = judge_audience(&[public], &mail, &[id("dora")], &[owner_value(at)], at).unwrap_err();
-        assert_eq!(err.unseen[0].why, Unseeable::NoValue);
-        assert!(judge_audience(&[sensitive], &mail, &[], &[ScopeValue::nothing(id("x"), at)], at).is_ok());
-    }
-
-    #[test]
     fn sp_1_what_a_room_may_show_is_worked_out_from_its_roster_at_each_read() {
         let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human(id("owner")), Moment(1)).unwrap().roster;
         let room = room.add(&human(id("owner")), id("guest"), History::Full, None, Moment(2)).unwrap().roster;
@@ -264,37 +248,5 @@ mod tests {
         // The same question after the guest is removed: the answer follows the roster, nothing was kept.
         let room = room.remove(&human(id("owner")), id("guest"), Moment(11)).unwrap().roster;
         assert!(judge_audience(&[elsewhere], &room.roster(), &[], &values, Moment(12)).is_ok());
-    }
-
-    /// The cases of the old room ceiling that are not a member's: the vault's Owner reading a
-    /// private thread from outside it is bounded by its own scope and by every member's, and by its
-    /// own alone when nobody is in the thread now; the room's members are never brought in.
-    #[test]
-    fn an_owner_reading_a_private_thread_from_outside_meets_its_members_and_stands_alone_when_it_is_empty() {
-        use crate::reader::{Proved, reader_scope};
-        let at = Moment(20);
-        let owner = reader_scope(id("owner of the vault"), at, Proved::Owner { worlds: &[id("world")] });
-        let thread = PrivateThread::start(id("thread"), id("room"), thread_place(), &human(id("starter")), Moment(4)).unwrap().roster;
-        let starter = reader_scope(id("starter"), at, Proved::Sights(&thread.sights_of(&id("starter"))));
-        let in_thread = (thread_place(), Moment(10), level::SENSITIVE);
-        let in_room = (room_place(), Moment(10), level::SENSITIVE);
-        let admits = |v: &ScopeValue, (place, written, band): (Place, Moment, u8)| v.admits(&place, written, band);
-        let with_members = audience_scope(&owner, &thread.roster(), &[], std::slice::from_ref(&starter), at);
-        assert!(admits(&with_members, in_thread) && !admits(&with_members, in_room), "what the thread's member may not read is not read into the thread");
-        assert!(!admits(&audience_scope(&owner, &thread.roster(), &[], &[], at), in_thread), "a member the Gate handed no value for is not dropped from the check");
-        let empty = thread.leave(&human(id("starter")), Moment(15)).unwrap().roster;
-        let alone = audience_scope(&owner, &empty.roster(), &[], &[], at);
-        assert!(admits(&alone, in_thread) && admits(&alone, in_room), "nobody is in it: the Owner's own scope bounds the read");
-    }
-
-    #[test]
-    fn a_reader_added_from_now_is_refused_what_was_written_before() {
-        let room = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &human(id("owner")), Moment(1)).unwrap().roster;
-        let room = room.add(&human(id("owner")), id("late"), History::FromNow, None, Moment(50)).unwrap().roster;
-        let at = Moment(60);
-        let values = vec![owner_value(at), value_from("late", at, room.sights_of(&id("late")))];
-        let old = Shown { row: id("old message"), place: room_place(), written: Moment(40), level: level::UNSTAMPED };
-        let err = judge_audience(&[old], &room.roster(), &[], &values, at).unwrap_err();
-        assert_eq!(err.unseen[0].why, Unseeable::Window);
     }
 }

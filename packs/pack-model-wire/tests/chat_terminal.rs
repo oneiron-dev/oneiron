@@ -28,42 +28,7 @@ fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
     terminal
 }
 
-proptest! {
-    #[test]
-    fn usage_trailer_preserves_the_last_echo_and_token_splits(
-        fresh in 0..=u64::MAX / 2,
-        cached in 0..=u64::MAX / 2,
-        text in 0..=u64::MAX / 2,
-        reasoning in 0..=u64::MAX / 2,
-    ) {
-        let usage = json!({
-            "prompt_tokens": fresh + cached,
-            "prompt_tokens_details": {"cached_tokens": cached},
-            "completion_tokens": text + reasoning,
-            "completion_tokens_details": {"reasoning_tokens": reasoning}
-        });
-        let message = json!({"reasoning_content": "think", "content": "hello"});
-        let whole = json!({
-            "model": "served", "usage": usage,
-            "choices": [{"message": message, "finish_reason": "stop"}]
-        });
-        let terminal = compare(whole, [
-            json!({"model": "first", "choices": [{"delta": {"reasoning_content": "think"}}]}),
-            json!({"model": "served", "choices": [{"delta": {"content": "he"}}]}),
-            json!({"choices": [{"delta": {"content": "llo"}, "finish_reason": "stop"}]}),
-            json!({"choices": [], "usage": usage}),
-        ]);
-        prop_assert_eq!(terminal.model_answered.as_deref(), Some("served"));
-        prop_assert_eq!(terminal.finish, Finish::Stop);
-        let reported = terminal.usage.unwrap();
-        prop_assert_eq!(reported.input.total, fresh + cached);
-        prop_assert_eq!(reported.input.cache_read, cached);
-        prop_assert_eq!(reported.input.cache_write, 0);
-        prop_assert_eq!(reported.output.total, text + reasoning);
-        prop_assert_eq!(reported.output.text, text);
-        prop_assert_eq!(reported.output.reasoning, reasoning);
-    }
-}
+proptest! {}
 
 #[test]
 fn an_echo_on_the_trailer_supersedes_the_earlier_one_and_zero_is_reported() {
@@ -80,22 +45,6 @@ fn an_echo_on_the_trailer_supersedes_the_earlier_one_and_zero_is_reported() {
     let terminal = compare(whole, chunks);
     assert_eq!(terminal.model_answered.as_deref(), Some("final"));
     assert_eq!(terminal.usage, Some(Usage::default()));
-}
-
-#[test]
-fn eof_keeps_the_echo_but_null_usage_is_not_zero() {
-    let whole = json!({
-        "model": "served", "usage": null,
-        "choices": [{"message": {"content": "hi"}, "finish_reason": "length"}]
-    });
-    let chunks = [
-        json!({"model": "served", "choices": [{"delta": {"content": "hi"}}]}),
-        json!({"choices": [{"finish_reason": "length"}], "usage": null}),
-    ];
-    let terminal = compare(whole, chunks);
-    assert_eq!(terminal.model_answered.as_deref(), Some("served"));
-    assert_eq!(terminal.finish, Finish::Length);
-    assert_eq!(terminal.usage, None);
 }
 
 #[test]

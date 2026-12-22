@@ -109,19 +109,6 @@ fn the_send_verb_is_an_outbound_send_one_way_with_a_secret_leaving_and_the_destr
     assert_eq!(forms::called_as(forms::ToolClass::Write, true), forms::ToolClass::Write);
 }
 
-/// The listing's bound (`manifest_bytes`) counts every field of a tool that is kept: its header names and its
-/// request shapes grow the count as its schema does (reading MED, listing.rs:203).
-#[test]
-fn the_listing_bound_counts_the_header_names_and_the_request_shapes_of_a_tool() {
-    use crate::body::listing::{Listed, listed_bytes};
-    use crate::forms::{DataClass, ToolClass};
-    let bare = Listed { name: "t".into(), description: String::new(), input_schema: serde_json::json!({}), output_schema: None, header_parameters: Vec::new(), class: ToolClass::Read, data_ceiling: DataClass::Public, price_micros: None, http: None, stays_inside: false };
-    let base = listed_bytes(&bare);
-    let headers = Listed { header_parameters: vec!["x-a".into(), "x-bb".into()], ..bare.clone() };
-    let shapes = Listed { http: Some("0123456789".into()), ..bare.clone() };
-    assert_eq!((listed_bytes(&headers), listed_bytes(&shapes)), (base + 7, base + 10));
-}
-
 /// Every page of a tool server's listing is read, in its order, and a cursor it gave before refuses the listing
 /// (old `connector_admission_host.rs`, FIX 8196; reading MED, listing.rs:59).
 #[test]

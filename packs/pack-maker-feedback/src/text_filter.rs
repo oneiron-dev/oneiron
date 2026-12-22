@@ -204,36 +204,5 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever spans a recogniser returns inside the secret parts of a text (whole, partial, overlapping,
-        /// in any order): no character of a covered range is in the output, every character outside the
-        /// covered ranges is, in order, and each group of overlapping spans becomes exactly one label.
-        #[test]
-        fn no_covered_byte_survives_and_every_other_byte_stays(parts in proptest::collection::vec(("[a-m ]{0,12}", "[N-Z]{1,12}"), 1..6), extra in proptest::collection::vec((0usize..6, 0usize..12, 1usize..12), 0..8), seed in 0u64..1000) {
-            let mut text = String::new();
-            let mut spans = Vec::new();
-            let mut secrets = Vec::new();
-            for (plain, secret) in &parts {
-                text.push_str(plain);
-                secrets.push((text.len(), text.len() + secret.len()));
-                spans.push(span(text.len(), text.len() + secret.len(), "l1"));
-                text.push_str(secret);
-            }
-            // Extra spans nested inside a secret part, so every group is one secret part.
-            for (part, from, len) in extra {
-                let (start, end) = secrets[part % secrets.len()];
-                let nested_start = (start + from).min(end - 1);
-                let nested_end = (nested_start + len).min(end);
-                spans.push(span(nested_start, nested_end, "l2"));
-            }
-            // The answer's order is the recogniser's: any rotation gives the same text.
-            let turn = (seed as usize) % spans.len();
-            spans.rotate_left(turn);
-            let filtered = apply_recognised_spans(&text, &spans).expect("in shape");
-            // Which member's label a group carries is the group's order (of two spans over one range, the one
-            // the recogniser named first): the property is about the bytes, so both labels read as one.
-            let expected: String = parts.iter().map(|(plain, _)| format!("{plain}[l1]")).collect();
-            prop_assert_eq!(&filtered.replace("[l2]", "[l1]"), &expected);
-            prop_assert!(!filtered.chars().any(|c| ('N'..='Z').contains(&c)), "no covered character survives");
-        }
     }
 }

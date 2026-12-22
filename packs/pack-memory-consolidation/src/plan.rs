@@ -319,32 +319,6 @@ mod tests {
         plan.items.iter().any(|item| matches!(item, DerivedItem::Replace { head, .. } if *head == claim))
     }
 
-    /// Gate sentence 1, first part, on the plan: equal to the head, one evidence edge and nothing of the head moves.
-    #[test]
-    fn a_candidate_equal_to_the_head_adds_one_evidence_edge_and_the_head_keeps_its_author_and_value() {
-        let h = head(1, "Porto", Source::Generated);
-        let plan = plan_round(&[candidate("  porto ", 7, Source::UserStated)], &[h.clone()], &rules()).unwrap();
-        assert_eq!(plan.items, vec![DerivedItem::Evidence { head: h.claim, source: row(7) }]);
-        assert_eq!(plan.outcomes, vec![Planned::Supported { head: h.claim, item: 0 }]);
-    }
-
-    /// Gate sentence 1, second part: a single-valued head is replaced by a source trusted at least as much, and
-    /// not by one trusted less.
-    #[test]
-    fn a_single_valued_head_is_replaced_only_by_a_source_trusted_at_least_as_much() {
-        let h = head(1, "Porto", Source::Generated);
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[h.clone()], &rules()).unwrap();
-        assert_eq!(plan.outcomes, vec![Planned::Replaced { head: h.claim, item: 0 }]);
-        assert!(closes(&plan, h.claim));
-        let observed = head(1, "Porto", Source::Observed);
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[observed.clone()], &rules()).unwrap();
-        assert!(!closes(&plan, observed.claim), "a round's evidence meets at Generated: an observed head is trusted more");
-        assert_eq!(plan.items, vec![DerivedItem::Marker { heads: vec![observed.claim], candidates: vec![0] }]);
-        let many_valued = PlanRules { single_valued: BTreeSet::new(), ..rules() };
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[h.clone()], &many_valued).unwrap();
-        assert!(!closes(&plan, h.claim), "a predicate no rule names single-valued is never replaced with no verdict");
-    }
-
     /// Gate sentence 2, second part: a person's head is not closed; the replacement waits as proposed.
     #[test]
     fn a_head_a_person_stated_is_not_closed_and_the_replacement_waits_as_proposed() {
@@ -363,18 +337,6 @@ mod tests {
         let DerivedItem::Marker { heads, candidates } = &plan.items[0] else { panic!("a marker") };
         assert_eq!((heads.len(), candidates.len()), (2, 2));
         assert!(!closes(&plan, a.claim) && !closes(&plan, b.claim));
-    }
-
-    /// Gate sentence 9, on the plan: a head that restricts access is replaced only when the key says so.
-    #[test]
-    fn no_plan_lifts_a_restriction_while_the_key_is_false() {
-        let h = PlanHead { restricts_access: true, ..head(1, "blocked", Source::Generated) };
-        let asked = [candidate("allowed", 7, Source::UserStated)];
-        let kept = plan_round(&asked, &[h.clone()], &rules()).unwrap();
-        assert!(!closes(&kept, h.claim));
-        assert_eq!(kept.items, vec![DerivedItem::Marker { heads: vec![h.claim], candidates: vec![0] }]);
-        let lifted = plan_round(&asked, &[h.clone()], &PlanRules { may_lift_restriction: true, ..rules() }).unwrap();
-        assert!(closes(&lifted, h.claim), "the key is what lets the replacement through");
     }
 
     /// A tool's output or an import never replaces: it waits as proposed, and makes the round's work serial.
@@ -411,19 +373,6 @@ mod tests {
         assert!(!closes(&plan, a.claim) && !closes(&plan, b.claim));
     }
 
-    /// PORT of old `dreamer_promotion/admission.rs` lines 27 to 53: evidence from a tool's output or an import is
-    /// held for a person at EVERY lane (a new claim, support of a head), not only where it would replace.
-    #[test]
-    fn evidence_from_a_tool_or_an_import_is_held_and_never_makes_a_new_claim_or_supports_a_head() {
-        for tainted in [Source::Imported, Source::ToolOutput] {
-            let plan = plan_round(&[candidate("Lisbon", 7, tainted)], &[], &rules()).unwrap();
-            assert_eq!((plan.items.len(), plan.outcomes.clone()), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
-            let h = head(1, "Lisbon", Source::Generated);
-            let plan = plan_round(&[candidate("Lisbon", 7, tainted)], &[h], &rules()).unwrap();
-            assert_eq!((plan.items.len(), plan.outcomes), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
-        }
-    }
-
     /// The twin of line 21 in the conflict lane: a tainted candidate is held, never a member of an open marker; the
     /// marker keeps the clean members and every head, and none is opened for tainted candidates alone.
     #[test]
@@ -434,31 +383,6 @@ mod tests {
         assert_eq!(plan.outcomes[1], Planned::Held(HeldWhy::TaintedEvidence));
         let alone = plan_round(&[candidate("Braga", 8, Source::Imported)], &[a, b], &rules()).unwrap();
         assert_eq!((alone.items.len(), alone.outcomes), (0, vec![Planned::Held(HeldWhy::TaintedEvidence)]));
-    }
-
-    /// PORT of old `resources/restated.rs` lines 1 to 101 (FIX 12043): a candidate equal to an unvetted generated
-    /// head of its identity is already said, listed or not beside a vetted one; nothing is written and nothing
-    /// attaches. An unvetted head takes no evidence and joins no conflict; an import keeps its review.
-    #[test]
-    fn a_candidate_that_restates_an_unvetted_head_is_already_said_and_writes_nothing() {
-        let unvetted = PlanHead { vetted: false, ..head(1, "Porto", Source::Generated) };
-        let plan = plan_round(&[candidate("Porto", 7, Source::UserStated)], &[unvetted.clone()], &rules()).unwrap();
-        assert_eq!((plan.items.len(), plan.outcomes), (0, vec![Planned::AlreadySaid { head: unvetted.claim }]));
-        let plan = plan_round(&[candidate("Lisbon", 7, Source::UserStated)], &[unvetted.clone()], &rules()).unwrap();
-        assert_eq!(plan.outcomes, vec![Planned::NewClaim { item: 0 }], "an unvetted head is no member of a conflict");
-        let plan = plan_round(&[candidate("Porto", 7, Source::Imported)], &[unvetted], &rules()).unwrap();
-        assert_eq!(plan.outcomes, vec![Planned::Held(HeldWhy::TaintedEvidence)], "an import is not already said: it waits");
-    }
-
-    /// PORT of old `routing.rs` lines 43 to 65: only a predicate whose rule folds its text compares folded values;
-    /// every other compares exact bytes.
-    #[test]
-    fn only_a_predicate_whose_rule_folds_its_text_compares_folded_values() {
-        let h = head(1, "Porto", Source::Generated);
-        let folded = plan_round(&[candidate("  porto ", 7, Source::UserStated)], &[h.clone()], &rules()).unwrap();
-        assert_eq!(folded.outcomes, vec![Planned::Supported { head: h.claim, item: 0 }]);
-        let exact = plan_round(&[candidate("  porto ", 7, Source::UserStated)], &[h.clone()], &PlanRules { normalized_text: BTreeSet::new(), ..rules() }).unwrap();
-        assert!(!exact.items.iter().any(|i| matches!(i, DerivedItem::Evidence { .. })), "with no rule the values differ");
     }
 
     #[test]

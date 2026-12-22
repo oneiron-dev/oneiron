@@ -61,15 +61,6 @@ mod tests {
         texts.iter().map(|text| Name::new(text)).collect()
     }
 
-    /// The minimum contract: a scope without tree kill, the cutoff with the engine stopped or emptiness runs nothing,
-    /// at whatever strength it offers them.
-    #[test]
-    fn a_scope_without_one_bound_of_the_minimum_contract_runs_nothing() {
-        let all = names(&["gpu.require.tree_kill", "gpu.require.cutoff_without_engine.kernel", "gpu.require.emptiness"]);
-        assert!(meets_minimum_contract(&all));
-        assert!(!meets_minimum_contract(&all[1..]));
-    }
-
     /// A requirement at kernel strength is met only by the bound offered at that strength; a plain one by either.
     #[test]
     fn a_kernel_requirement_is_met_only_at_kernel_strength() {

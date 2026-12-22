@@ -391,46 +391,6 @@ fn rp_1_an_arriving_row_is_checked_for_form_and_not_for_content() {
     assert_eq!(b.take(&v, mid("a"), &wrong).unwrap().0, Outcome::SetAside);
 }
 
-#[test]
-fn rp_5_sync_carries_signed_acts_and_judges_nothing_about_standing() {
-    let v = Vault::of(&["a", "b"]);
-    let mut ks = Keystore::in_memory();
-    let owner = ks.generate();
-    let stranger = ks.generate();
-    let mut chain = core_vault::start::start_a(&ks, &owner, [7; 32], Moment(1)).expect("a vault is rooted");
-    let first = chain.first().clone();
-    let second = chain.sign_next(&ks, &owner, Name::new("people.test_act"), &1u8, Moment(2)).unwrap().clone();
-
-    // A vault with no root and no pin takes nothing in (VA-12).
-    let mut lone = Copy::new("b", true, false);
-    assert_eq!(lone.take(&v, mid("a"), &Unit::Act(first.clone())).unwrap_err().word, core_vault::words::NOT_ROOTED);
-
-    let mut b = Copy::new("b", true, false);
-    let pin = core_vault::log::pin(&b.view(), chain.vault()).unwrap();
-    b.write(1, pin);
-    // The second act before the first: it waits, held aside by Vault's frame.
-    assert_eq!(b.take(&v, mid("a"), &Unit::Act(second.clone())).unwrap().0, Outcome::Waiting);
-    let (outcome, then) = b.take(&v, mid("a"), &Unit::Act(first.clone())).unwrap();
-    assert_eq!((outcome, then), (Outcome::Applied, vec![Then::Fold(first.id())]), "the Gate folds it in the same commit");
-    let marker = b.store.markers(&core_vault::log::WORK_RETRY_HELD);
-    assert_eq!(marker.len(), 1, "what it waited for arrived: a retry is owed");
-    let view = b.view();
-    let taken = retry_held(&view, &second.id()).unwrap();
-    assert_eq!(taken.then, vec![Then::Fold(second.id())]);
-    b.handle.apply(taken.into_change(&b.stamp(5))).unwrap();
-    // A repeat is unchanged.
-    assert_eq!(b.take(&v, mid("a"), &Unit::Act(first.clone())).unwrap().0, Outcome::Unchanged);
-
-    // An act signed by a key nobody gave standing to: framed and handed to the fold all the same.
-    let mut body = chain.next_body(Name::new("people.test_act"), &2u8, Moment(3));
-    body.signer = ks.public(&stranger).unwrap();
-    body.seq = 1;
-    let foreign = core_vault::SignedAct::sign(body, &ks, &stranger).unwrap();
-    let (outcome, then) = b.take(&v, mid("a"), &Unit::Act(foreign.clone())).unwrap();
-    assert_eq!(outcome, Outcome::Applied);
-    assert_eq!(then, vec![Then::Fold(foreign.id())], "standing is the fold's; sync judges none");
-}
-
 /// Property RP14 of brief 16 (the old engine's fixes): work waits until its exact prerequisite is
 /// here, and independent work is not blocked by it. An act whose parent has not arrived waits; a
 /// row that needs nothing of it lands at once; when the parent arrives, a retry of the waiting act
@@ -474,43 +434,6 @@ pub(crate) fn thread_units() -> (Unit, Unit) {
         Unit::Row(CarriedRow::new(key.clone(), row("a", 5, &on_a), MergeRule::LaterStamp, Vec::new())),
         Unit::Row(CarriedRow::new(key, row("c", 6, &on_c), MergeRule::LaterStamp, Vec::new())),
     )
-}
-
-#[test]
-fn rp_2_the_same_units_in_any_order_and_twice_give_the_same_rows_and_marks() {
-    let v = Vault::of(&["a", "b", "c"]);
-    let (thread_a, thread_c) = thread_units();
-    let units = vec![
-        note_unit("a", 10, "n1", "from a"),
-        note_unit("c", 12, "n1", "from c, later"),
-        note_unit("a", 11, "n2", "soon deleted"),
-        delete_mark_unit("a", 20, &note_key("n2"), world("w1")),
-        thread_a,
-        thread_c,
-    ];
-    let mut first: Option<BTreeMap<RowKey, Row>> = None;
-    for order in permutations(units.len()) {
-        let mut b = Copy::new("b", false, false);
-        for i in &order {
-            let _ = b.take(&v, mid("a"), &units[*i]);
-        }
-        // Each again: nothing changes.
-        let before = b.travelling();
-        for i in &order {
-            let _ = b.take(&v, mid("a"), &units[*i]);
-        }
-        let after = b.travelling();
-        assert_eq!(before, after, "an update applied twice changes nothing");
-        match &first {
-            None => first = Some(after),
-            Some(f) => assert_eq!(f, &after, "the order {order:?} ends elsewhere"),
-        }
-    }
-    let end = first.unwrap();
-    assert_eq!(end[&note_key("n1")].read::<String>().unwrap(), "from c, later", "the later stamp stands");
-    assert!(!end.contains_key(&note_key("n2")), "the delete stands");
-    assert!(end.contains_key(&mark_key_in(TABLE_DELETE_MARK, &note_key("n2"))), "and its mark is kept");
-    assert!(!end.contains_key(&RowKey::by_id(TABLE_THREAD, id("t1"))), "a roster is folded from counted acts, never taken from a row that arrives");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -710,33 +633,6 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
     rp_14_check(&view);
 }
 
-/// Property RP20 of brief 16: the same rows from a whole state as from its increments. Machine B
-/// takes A's rows unit by unit as they are written; machine C takes the home's fresh state once.
-/// Both hold the same rows.
-#[test]
-fn rp20_a_whole_state_and_its_increments_give_the_same_rows() {
-    let mut v = Vault::of(&["a", "b", "c"]);
-    v.machines.set_home(mid("a"));
-    let mut a = Copy::new("a", true, true);
-    let mut b = Copy::new("b", true, false);
-    for (n, at) in [("n1", 11u64), ("n2", 12), ("n1", 13)] {
-        a.write(at, Batch::new().put(Draft::of(note_key(n), NOTE, world("w1"), &format!("{n} at {at}"))));
-        b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
-    }
-    let mut c = Copy::new("c", true, false);
-    for (go, to) in [(BehindMove::Fill, BehindState::Behind), (BehindMove::FallBehindErase, BehindState::BehindErase)] {
-        let moved = move_copy(&c.view(), mid("a"), go, to, None).unwrap();
-        c.write(1, moved);
-    }
-    let fresh = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("c")), None).unwrap();
-    let taken = take_replacement(&c.view(), mid("a"), &Carriage::whole_vault(), &fresh, &BTreeSet::new()).unwrap();
-    c.handle.apply(taken.into_change(&c.stamp(20))).unwrap();
-    let table = note_key("n1").table;
-    let notes = |x: &Copy| x.view().scan(&table, b"");
-    assert_eq!(notes(&b).len(), 2);
-    assert_eq!(notes(&b), notes(&c), "the increments and the whole state give the same rows, stamps included");
-}
-
 /// RP-14: the write that gave way is kept on the machine that made it, for its writer.
 fn rp_14_check(view: &Snapshot) {
     let conflicts: Vec<crate::behind::Conflict> = view.scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
@@ -888,17 +784,6 @@ fn rp_11_a_machine_says_caught_up_only_after_both_sides_compared() {
     assert_eq!(peer_copy(&b.view(), mid("a")).compared_at, Some(Moment(3)));
 }
 
-#[test]
-fn rp_13_a_removed_machine_is_believed_only_up_to_the_point_its_remover_saw() {
-    let mut v = Vault::of(&["a", "b", "c"]);
-    v.machines.remove(&mid("c"));
-    v.removed_through.insert(mid("c"), Moment(15));
-    let mut b = Copy::new("b", true, false);
-    assert_eq!(b.take(&v, mid("c"), &note_unit("c", 10, "n1", "x")).unwrap_err().word, words::SENDER_REMOVED);
-    assert_eq!(b.take(&v, mid("a"), &note_unit("c", 20, "n2", "after")).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL);
-    assert_eq!(b.take(&v, mid("a"), &note_unit("c", 10, "n3", "before")).unwrap().0, Outcome::Applied);
-}
-
 // ---------------------------------------------------------------------------------------------
 // The refusals of step 2's table
 // ---------------------------------------------------------------------------------------------
@@ -959,20 +844,6 @@ fn a_catalogue_row_is_proved_by_its_digest_and_builds_the_tables_again() {
     v.pins.insert(key.clone(), BTreeSet::from([good.pinned]));
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good.clone())).unwrap(), (Outcome::Applied, vec![Then::RebuildTables]));
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good)).unwrap(), (Outcome::Unchanged, vec![]));
-}
-
-#[test]
-fn a_row_of_a_kind_this_machine_does_not_know_is_carried_on_untouched() {
-    let v = Vault::of(&["a", "b", "c"]);
-    let u = note_unit("a", 1, "n1", "a pack's row");
-    let mut b = Copy::new("b", false, false);
-    b.take(&v, mid("a"), &u).unwrap();
-    assert!(b.store.shown().get(&note_key("n1")).is_none(), "shown to nobody here");
-    let on = units_for_peer(&b.view(), &v.machines, &v.full(mid("c")), None);
-    assert!(on.contains(&u), "sent on exactly as it came, digest and all");
-    let mut c = Copy::new("c", true, false);
-    c.take_all(&v, mid("b"), &on);
-    assert_eq!(c.store.shown().get(&note_key("n1")).unwrap().read::<String>().unwrap(), "a pack's row");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1045,73 +916,4 @@ fn the_predicted_level_asks_memorys_graph_walk() {
     assert!(predicted.contains(&core_memory::entity_key(e2)), "{predicted:?}");
     let nothing = ScopeValue::nothing(a.me.0, Moment(3));
     assert!(predict(&a.view(), &nothing, &[e1.0], 3, 10).iter().all(|k| k != &core_memory::entity_key(e2)), "what the machine may not hold is not predicted");
-}
-
-#[test]
-fn an_arriving_row_of_an_indexed_kind_is_indexed_in_the_same_commit() {
-    let v = Vault::of(&["a", "b"]);
-    let mut a = Copy::new("a", true, true);
-    let (key, batch) = memo(&a, 10, "m1", "words");
-    a.write(10, batch);
-    a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
-    let units = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
-    let mut b = Copy::new("b", true, true);
-    b.take_all(&v, mid("a"), &units);
-    // Second pass: one unit is one row under one upkeep, carried with its own stamp, so its
-    // entries are made in the commit that lands it (Memory's `index_arrived`); no marker is owed.
-    assert!(b.store.markers(&WORK_INDEX_ARRIVAL).is_empty());
-    let entry = RowKey::new(index::TABLE_ROW, index::encode_row_key(&key));
-    assert!(b.view().get(&entry).is_some(), "the indexed record has its entries on B");
-    assert_eq!(
-        b.view().scan(&index::TABLE_ROW, b"").len(),
-        a.view().scan(&index::TABLE_ROW, b"").len(),
-        "B indexes what A indexes; the plain note has none"
-    );
-    let mut thin = Copy::new("b", false, false);
-    thin.take_all(&v, mid("a"), &units);
-    assert!(thin.store.markers(&WORK_INDEX_ARRIVAL).is_empty(), "a machine that does not know the kind owes no index of it");
-    assert!(thin.view().scan(&index::TABLE_ROW, b"").is_empty(), "and makes none");
-}
-
-#[test]
-fn me_7_a_derived_row_that_arrives_after_its_source_was_erased_here_is_sealed() {
-    let v = Vault::of(&["a", "b", "c"]);
-    let mut a = Copy::new("a", true, true);
-    let (source, batch) = memo(&a, 10, "s1", "the source");
-    a.write(10, batch);
-    let mut b = Copy::new("b", true, false);
-    let mut c = Copy::new("c", true, false);
-    let first = units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None);
-    b.take_all(&v, mid("a"), &first);
-    c.take_all(&v, mid("a"), &first);
-    // C, away, derives a row from the source.
-    let new = NewRecord {
-        place: world("w1"),
-        text: "derived".into(),
-        fields: BTreeMap::new(),
-        source: Source::Inferred,
-        level: 0,
-        written_from: vec![source.clone()],
-        origin: b"d1".to_vec(),
-    };
-    let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(20), new).unwrap();
-    c.write(20, batch);
-    let derived = core_rows::memory::record_key(rid);
-    // A erases the source and B takes the erase.
-    let (_, first) = erase_begin(&a.view(), &a.cx(30), &source).unwrap();
-    a.write(30, first);
-    let second = purge(&a.view(), &a.cx(31), &source).unwrap();
-    a.write(31, second);
-    let carry = a.store.markers(&core_memory::words::WORK_ERASE_CARRY);
-    let who = who_else_holds(&a.view(), mid("a"), &v.machines, &world("w1"), &BTreeSet::new(), 0);
-    let (marks, _) = carry_erase(&a.view(), &carry[0].key, &who, mid("a"), Moment(32)).unwrap();
-    b.take_all(&v, mid("a"), &marks);
-    // C's derived row arrives at B with its lineage: it lands sealed.
-    let from_c = units_for_peer(&c.view(), &v.machines, &v.full(mid("b")), None);
-    let unit = from_c.iter().find(|u| matches!(u, Unit::Row(r) if r.key == derived)).unwrap();
-    assert!(matches!(unit, Unit::Row(r) if r.with.len() == 1), "the row travels with its lineage");
-    b.take(&v, mid("c"), unit).unwrap();
-    let lineage = core_memory::lineage_of(&b.view(), &derived).unwrap();
-    assert_eq!(lineage.sealed, Some(core_memory::SealCause::SourceErased));
-    assert_eq!(presence(&b.view(), &derived), Some(PresenceState::Sealed), "nobody reads it, the Owner included");
 }

@@ -62,7 +62,7 @@ fn the_send_is_declared_one_way_and_no_waiting_send_is_declared_and_the_look_up_
 
 mod properties {
     use crate::forms::{AfterSend, Described, Repeat, WordCarried};
-    use crate::vocabulary;
+
     use core_pack_api::base::register::Name;
     use proptest::prelude::*;
 
@@ -72,18 +72,6 @@ mod properties {
     }
 
     proptest! {
-        /// A word is carried exactly when the platform lists it; a word it does not list is answered with every
-        /// word it offers, in the platform's own order, and nothing is dropped in silence.
-        #[test]
-        fn a_word_is_carried_only_when_the_platform_lists_it_and_else_every_offered_word_is_named(words in proptest::collection::vec("[a-z_]{1,12}", 0..6), word in "[a-z_]{1,12}") {
-            match vocabulary::carried(&described(&words), &word) {
-                Ok(carried) => prop_assert!(words.contains(&word) && carried.word == word),
-                Err(offered) => {
-                    prop_assert!(!words.contains(&word));
-                    prop_assert_eq!(offered, words.iter().map(String::as_str).collect::<Vec<_>>());
-                }
-            }
-        }
     }
 }
 

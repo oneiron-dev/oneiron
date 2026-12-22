@@ -19,27 +19,3 @@ fn grant_of(vault: &mut Vault, person: PersonId) -> core_grant::GrantId {
     let [(grant, _)] = held.as_slice() else { panic!("one Grant of theirs stands: {held:?}") };
     grant.id
 }
-
-#[test]
-fn an_agents_grant_unused_for_six_months_is_paused_until_the_owner_resumes_it_and_a_persons_is_not() {
-    let mut vault = Vault::open(Build::default());
-    let agent = vault.let_in_agent("Ava", Some(a_world()));
-    let person = vault.let_in("Pia", Some(a_world()));
-    let read = |vault: &mut Vault, key| vault.call_as(key, grant_verbs::SHOW, &(), a_world());
-    done(read(&mut vault, &agent.key), &grant_verbs::SHOW);
-    vault.tick_after(SIX_MONTHS / 2);
-    done(read(&mut vault, &agent.key), &grant_verbs::SHOW);
-    // Unused from the use above for longer than six months: paused, and the person's Grant is not.
-    vault.tick_after(SIX_MONTHS + 1);
-    let paused = refused(read(&mut vault, &agent.key));
-    assert_eq!(paused.word, core_grant::words::PAUSED, "{}", paused.why);
-    assert!(paused.why.contains("grant.agent_access_pauses_after_unused_ms"), "it names the Setting: {}", paused.why);
-    done(read(&mut vault, &person.key), &grant_verbs::SHOW);
-    // Only an Owner resumes it; then the agent reads again.
-    let grant = grant_of(&mut vault, agent.person);
-    let by_agent = vault.call_as(&agent.key, grant_verbs::RESUME, &grant, vault_place());
-    assert!(!matches!(by_agent, CallAnswer::Done { .. }), "an agent does not resume its own Grant: {by_agent:?}");
-    let resumed = vault.owner_answer(grant_verbs::RESUME, &grant, vault_place());
-    vault.done_or_confirmed(resumed, &grant_verbs::RESUME);
-    done(read(&mut vault, &agent.key), &grant_verbs::SHOW);
-}

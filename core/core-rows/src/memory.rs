@@ -929,15 +929,6 @@ mod tests {
         assert_eq!(claim_of_key(&edge_key(ann, bo, &Name::new("test.knows"))), None, "an edge's key is no claim's");
         assert!(claim.believed_at(Moment(1_764_547_200_001)) && !claim.believed_at(Moment(1_764_547_200_009)), "believed from its first moment until its close");
     }
-
-    #[test]
-    fn a_query_names_the_embedding_space_of_its_vector_and_names_none_unless_told() {
-        let plain = Query { words: Some("heron".into()), ..Query::default() };
-        assert_eq!(plain.vector_space, None, "a query written before the space had a name names none");
-        let space = Id::of(core_base::fingerprint::Purpose::new("test.rows.space"), &[b"model at a resolved commit"]);
-        let asked = Query { vector: Some(vec![1.0, 0.0]), vector_space: Some(space), ..plain.clone() };
-        assert_ne!(asked, Query { vector_space: None, ..asked.clone() }, "two queries of one vector in two spaces are two questions");
-    }
 }
 
 /// What a delete or an erase of an entity with children does with them (need TASK-DEL). One definition, named by

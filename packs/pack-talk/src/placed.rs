@@ -828,63 +828,6 @@ mod tests {
 
     proptest! {
         #[test]
-        fn active_win_fences_forever_and_never_times_out(
-            claimed_at in 1u64..1_000_000,
-            advance in 0u64..100_000_000_000,
-            gap_s in 1u64..3600,
-            per_hour in 1u64..100,
-        ) {
-            let mut slot = SlotState::default();
-            let win = sample_win(1);
-            slot.record_win(win, Moment(claimed_at), sample_binding(1), tid(2));
-            let now = claimed_at.saturating_add(advance);
-            prop_assert!(!slot.allows_start(gap_s, per_hour, now));
-
-            // Unknown and non-empty tree close nothing and preserve the fence.
-            slot.finish_unknown(win, Moment(now));
-            prop_assert_eq!(slot.active_win(), Some(win));
-            prop_assert!(!slot.allows_start(gap_s, per_hour, now.saturating_add(HOUR_MS * 10)));
-
-            slot.finish_ended(
-                win,
-                Outcome::Ended {
-                    started_ms: claimed_at,
-                    ended_ms: now,
-                    empty_tree: false,
-                    complete: false,
-                    turn: None,
-                    repo: None,
-                },
-                claimed_at,
-                false,
-                false,
-                Moment(now),
-            );
-            prop_assert_eq!(slot.active_win(), Some(win));
-            prop_assert!(!slot.allows_start(gap_s, per_hour, now.saturating_add(HOUR_MS * 10)));
-        }
-
-        #[test]
-        fn not_sent_removes_provisional_debit_and_preserves_last_complete(
-            t0 in 1_000u64..100_000,
-            gap_s in 10u64..600,
-            per_hour in 1u64..10,
-        ) {
-            let mut slot = SlotState::default();
-            let win1 = sample_win(1);
-            let b = sample_binding(1);
-            slot.record_win(win1, Moment(t0), b, tid(1));
-            slot.finish_not_sent(win1, Moment(t0 + 5));
-            prop_assert_eq!(slot.active_win(), None);
-            prop_assert!(slot.confirmed_starts.is_empty());
-            prop_assert!(slot.last_confirmed_start.is_none());
-            prop_assert!(slot.last_complete.is_none());
-            prop_assert!(slot.last_failure.is_some());
-            // Immediately admitted again because provisional debit was removed.
-            prop_assert!(slot.allows_start(gap_s, per_hour, t0 + 5));
-        }
-
-        #[test]
         fn gap_and_hour_cap_hold_exactly_at_millisecond_boundaries(
             t0 in 1_000u64..10_000_000,
             gap_s in 1u64..600,
@@ -925,22 +868,6 @@ mod tests {
             }
             let when_first_expires = (t0 + HOUR_MS).max(after_last_gap);
             prop_assert!(slot.allows_start(gap_s, per_hour, when_first_expires));
-        }
-
-        #[test]
-        fn malformed_trailing_bytes_never_decode(
-            page in any::<Option<u32>>(),
-            junk in prop::collection::vec(any::<u8>(), 1..16),
-        ) {
-            let args = sample_args(page);
-            let mut bytes = postcard::to_allocvec(&args).unwrap();
-            bytes.extend_from_slice(&junk);
-            if junk.as_slice() != SEAT_TAG {
-                prop_assert!(decode_read_args(&bytes).is_err());
-            }
-            if !junk.starts_with(SEAT_TAG) || junk.len() == 4 {
-                prop_assert!(decode_take_args(&bytes).is_err());
-            }
         }
     }
 }

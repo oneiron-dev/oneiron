@@ -73,11 +73,6 @@ pub fn light(question: &str) -> AskArgs {
     AskArgs { question: question.into(), effort: Some("light".into()), ..AskArgs::default() }
 }
 
-/// The one reason every reply of this build names until the core reads by time on a claim's two clocks.
-pub fn no_time_read() -> pack_recall_ranking::forms::Why {
-    pack_recall_ranking::forms::Why::ReadNotMade { read: pack_recall_ranking::forms::Read::Time, need: "G11".into() }
-}
-
 /// A person (a contact of the core's own kind) put by the Owner with the core's own verb: its entity id.
 pub fn person(vault: &mut Vault, origin: &str) -> Id {
     use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput};

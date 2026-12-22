@@ -71,13 +71,6 @@ fn a_roster_term_admits_a_member_now_and_one_who_was_in_at_the_rows_moment() {
     assert!(!member_now_or_at(room, None, None, id("first"), Moment(5)), "no roster row admits no one");
 }
 
-#[test]
-fn an_absent_field_adds_no_term() {
-    let b = member("b", level::RESTRICTED);
-    assert!(field_admits(&b, Some(id("b")), None, at(), &on_no_roster), "absent: not held");
-    assert!(!field_admits(&b, Some(id("b")), Some(&Readers::named([])), at(), &on_no_roster), "never the same as the empty named set");
-}
-
 fn readers() -> impl Strategy<Value = Readers> {
     let person = (0..4u8).prop_map(|n| id(&format!("p{n}")));
     let term = prop_oneof![

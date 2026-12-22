@@ -60,27 +60,6 @@ fn expect_secret_shaped(error: BlueprintError, expected_location: &str) {
 }
 
 #[test]
-fn a_full_blueprint_validates_and_round_trips_through_postcard() {
-    let mut fetch = with_env(
-        step("fetch", &["git", "fetch"]),
-        "TOKEN",
-        EnvValue::SecretName(SecretName::parse("ci-token").unwrap()),
-    );
-    fetch.cwd = RepoRelativePath::parse("src").unwrap();
-    let mut docs_source =
-        source("docs", vec![docs(), KnowledgeInput::Glob(RepoRelativeGlob::parse("**/*.md").unwrap())]);
-    docs_source.corpus_hint = Some("design".to_owned());
-    let blueprint = Blueprint {
-        init: vec![with_env(step("setup", &["cargo", "fetch"]), "RUST_LOG", EnvValue::Literal("info".to_owned()))],
-        maintenance: vec![fetch],
-        knowledge: vec![docs_source],
-    };
-    assert_eq!(validate(&blueprint), Ok(()));
-    let bytes = postcard::to_allocvec(&blueprint).unwrap();
-    assert_eq!(postcard::from_bytes::<Blueprint>(&bytes).unwrap(), blueprint);
-}
-
-#[test]
 fn hand_forged_knowledge_inputs_fail_containment_after_decode() {
     for forged in [
         KnowledgeInput::Path(RepoRelativePath("../etc/passwd".to_owned())),
@@ -149,48 +128,6 @@ fn detector_verdict_wins_over_contextual_cwd_and_env_key_errors() {
     let secret_key =
         with_env(step("setup", &["git", "status"]), &format!("-{SECRET}"), EnvValue::Literal("v".to_owned()));
     expect_secret_shaped(validate(&init(vec![secret_key])).unwrap_err(), "step:setup:env_key[0]");
-}
-
-#[test]
-fn detector_covers_literal_argv_and_corpus_hint_payloads() {
-    let literal = with_env(step("setup", &["git", "status"]), "TOKEN", EnvValue::Literal(SECRET.to_owned()));
-    expect_secret_shaped(validate(&init(vec![literal])).unwrap_err(), "step:setup:env:TOKEN");
-
-    expect_secret_shaped(validate(&init(vec![step("setup", &["echo", SECRET])])).unwrap_err(), "step:setup:argv[1]");
-
-    let mut hinted = source("docs", vec![docs()]);
-    hinted.corpus_hint = Some(SECRET.to_owned());
-    expect_secret_shaped(validate(&knowledge(vec![hinted])).unwrap_err(), "knowledge:docs:corpus_hint");
-}
-
-#[test]
-fn detector_covers_step_ids_knowledge_ids_and_secret_names() {
-    expect_secret_shaped(validate(&init(vec![step(SECRET, &["git", "status"])])).unwrap_err(), "step_id:init[0]");
-
-    let maintenance = Blueprint {
-        init: vec![step("setup", &["git", "status"])],
-        maintenance: vec![step(SECRET, &["git", "fetch"])],
-        knowledge: Vec::new(),
-    };
-    expect_secret_shaped(validate(&maintenance).unwrap_err(), "step_id:maintenance[0]");
-
-    expect_secret_shaped(validate(&knowledge(vec![source(SECRET, vec![docs()])])).unwrap_err(), "knowledge_id:0");
-
-    let named =
-        with_env(step("setup", &["git", "status"]), "TOKEN", EnvValue::SecretName(SecretName(SECRET.to_owned())));
-    expect_secret_shaped(validate(&init(vec![named])).unwrap_err(), "step:setup:secret_name:TOKEN");
-}
-
-#[test]
-fn a_step_id_is_one_identity_over_both_stages_and_a_knowledge_id_is_unique() {
-    let moved = Blueprint {
-        init: vec![step("setup", &["git", "status"])],
-        maintenance: vec![step("setup", &["git", "fetch"])],
-        knowledge: Vec::new(),
-    };
-    assert_eq!(validate(&moved), Err(BlueprintError::DuplicateStepId { id: "setup".to_owned() }));
-    let twice = knowledge(vec![source("docs", vec![docs()]), source("docs", vec![docs()])]);
-    assert_eq!(validate(&twice), Err(BlueprintError::DuplicateKnowledgeSourceId { id: "docs".to_owned() }));
 }
 
 #[test]

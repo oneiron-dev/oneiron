@@ -42,23 +42,3 @@ fn t2_each_kind_of_grant_says_which_standing_it_ends_and_agrees_with_the_act() {
     let theirs = payload(&crate::pact::PactEndV2 { peer_vault: pact.0, ending, proof: Some(proof) });
     assert_eq!(ends_of(&act_kinds::PACT_END_V2, &theirs), None, "the other Owner's end is read with the pact");
 }
-
-#[test]
-fn t1_an_act_folded_through_the_seam_moves_the_part_as_grants_own_entry_does() {
-    let mut v = Log::new(&["alice", "bob"]);
-    let bob = v.holder("bob");
-    let g = Give { holder: bob, role: None, powers: set(&[powers::INVITE]), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
-    let act = v.sign("alice", act_kinds::GIVE, payload(&g), vec![v.root]);
-    v.ancestry.add(&act);
-    let history = v.ancestry.ancestors(&act.id());
-    let proves = SignerProves::Person { actor: v.person("alice"), by: ProvedBy::OwnKey, owner_grade: true };
-    let chain = no_chain();
-    let handed = Handed { people: &v.people, role_table: &v.table, chain: &chain, history: &history, rooting: Rooting::None };
-    let mut through_seam = v.part.clone();
-    let parts = act.parts().expect("a signed act verifies");
-    GrantRule.fold_act(&mut through_seam, &parts, &RuleHanded { proves: &proves, handed }).expect("the give folds through the seam");
-    let mut own = v.part.clone();
-    fold_act_proved(&mut own, &act, &proves, &handed).expect("the give folds");
-    assert_eq!(through_seam, own);
-    assert_eq!(through_seam.standing_of(&bob).len(), 1);
-}

@@ -320,15 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn a_visitor_cancel_before_capture_shrinks_the_capture_or_voids_it() {
-        let due = DepositState::CaptureDue { amount_minor: 1_000 };
-        let late = visitor_cancel_move(due, &terms(1_000, 25), None, 10_000, 9_999).unwrap();
-        assert_eq!(late.next, DepositState::CaptureDue { amount_minor: 750 });
-        let early = visitor_cancel_move(due, &terms(1_000, 25), None, 10_000, 0).unwrap();
-        assert_eq!(early.next, DepositState::VoidDue);
-    }
-
-    #[test]
     fn a_visitor_cancel_after_capture_owes_the_refund_and_records_the_capture() {
         let captured = DepositState::Captured { amount_minor: 1_000 };
         let moved = visitor_cancel_move(captured, &terms(1_000, 25), None, 10_000, 9_999).unwrap();

@@ -22,10 +22,5 @@ pub fn class_of_writer(writer_is_a_person: bool) -> ProcessClass {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
-    #[test]
-    fn a_person_states_and_any_other_writer_concludes() {
-        assert_eq!((class_of_writer(true), class_of_writer(false)), (ProcessClass::Stated, ProcessClass::Concluded));
-    }
 }

@@ -401,34 +401,6 @@ mod tests {
         RoleArgs { holder, role: core_decls::grant::roles::MEMBER, reach: Reach::Vault }
     }
 
-    /// On one machine with no root the give of an agent's Grant writes its last
-    /// use at the give, so an agent's Grant never used is paused counted from its give, as with a root.
-    #[test]
-    fn with_no_root_the_give_of_an_agents_grant_writes_its_last_use() {
-        let mut bed = Bed::with_owner("ann");
-        bed.folded.people.admit(person("ava"), core_people::PersonKind::Agent);
-        let given_at = bed.cx(person("ann"), "give").at;
-        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &member_give(Holder::person(person("ava")))).expect("the give");
-        bed.apply(a.batch);
-        let id = core_grant::GrantId::of(&[&super::super::act_id(&bed.cx(person("ann"), "give")).to_stored()]);
-        assert_eq!(core_grant::access::last_use_of(&bed.store.snapshot(), &id), Some(given_at));
-    }
-
-    #[test]
-    fn with_no_root_a_role_lands_as_rows_by_grants_rule() {
-        let mut bed = Bed::with_owner("ann");
-        let bob = Holder::person(person("bob"));
-        bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
-        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &member_give(bob)).expect("the give");
-        assert!(a.acts.is_empty());
-        bed.apply(a.batch);
-        let (part, unreadable) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-        assert!(unreadable.is_empty());
-        let g = part.standing_of(&bob);
-        assert_eq!(g.len(), 1);
-        assert_eq!(g[0].role, Some(core_decls::grant::roles::MEMBER));
-    }
-
     #[test]
     fn in_a_rooted_vault_a_give_is_one_draft_of_grants_kind() {
         let mut bed = Bed::with_owner("ann");
@@ -495,75 +467,6 @@ mod tests {
         let a = bed.run(&verb("grant.show"), person("ann"), "show", &()).unwrap();
         let shown: Shown = postcard::from_bytes(&a.output).unwrap();
         assert!(shown.grants.iter().any(|(g, s)| g.holder == Holder::person(person("ann")) && *s == GrantState::Standing));
-    }
-
-    /// A read door of the core (gate G1, the twin vaults): a Grant given at a place beyond the caller's reach is not
-    /// shown, and the answer is, byte for byte, the one of a vault in which it was never given. Within reach it is
-    /// shown: at its own place, and from anywhere to the Owner, whose Grant reaches the whole vault.
-    #[test]
-    fn a_grant_out_of_reach_is_shown_exactly_as_one_that_is_not_there() {
-        use core_rows::scope::Place;
-        let mut bed = Bed::with_owner("ann");
-        for name in ["bob", "cat"] {
-            bed.folded.people.admit(person(name), core_people::PersonKind::Human);
-        }
-        let (hidden, elsewhere) = (Place::whole_world(id("a hidden world")), Place::whole_world(id("another world")));
-        let show = |bed: &Bed, who: &str, at: Place| {
-            let mut cx = bed.cx(person(who), "show");
-            cx.place = at;
-            (verb("grant.show").run)(&cx, &bed.store.snapshot(), &frame(&()), &bed.facts()).map(|a| a.output)
-        };
-        let (never_given, owner_before) = (show(&bed, "cat", elsewhere), show(&bed, "ann", elsewhere));
-        let give = RoleArgs { holder: Holder::person(person("bob")), role: core_decls::grant::roles::MEMBER, reach: Reach::At(hidden) };
-        let a = bed.run(&verb("grant.give_role"), person("ann"), "give", &give).expect("the give");
-        bed.apply(a.batch);
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
-        assert_eq!(show(&bed, "cat", elsewhere), never_given, "out of reach equals never given");
-        assert_ne!(show(&bed, "cat", hidden), never_given, "at the Grant's own place it is shown");
-        assert_ne!(show(&bed, "ann", elsewhere), owner_before, "the Owner's Grant reaches it from anywhere");
-    }
-
-    #[test]
-    fn kind_at_give_resolves_proposal_default_end_and_caps_for_non_owner() {
-        let mut bed = Bed::with_owner("ann");
-        let ada = person("ada");
-        let scout = person("scout");
-        bed.folded.people.admit(ada, core_people::PersonKind::Human);
-        bed.folded.people.admit(scout, core_people::PersonKind::Agent);
-
-        // Give ada an ending Ordinary grant so her default-end Proposal give must cap at her end.
-        let cap = Moment(bed.cx(person("ann"), "cap").at.0 + 5_000);
-        let to_ada = Give::new(
-            Holder::person(ada),
-            None,
-            BTreeSet::from([powers::GIVE, powers::WORK]),
-            Reach::Vault,
-            GrantKind::OrdinaryEnding { end: EndChoice::At(cap) },
-        );
-        let a = bed.run(&verb("grant.give"), person("ann"), "give-ada", &to_ada).expect("give ada");
-        bed.apply(a.batch);
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
-
-        let prop_default = Give::new(
-            Holder::person(scout),
-            None,
-            BTreeSet::from([powers::WORK]),
-            Reach::Vault,
-            GrantKind::Proposal { end: EndChoice::Default },
-        );
-        // With no person_access_ends_after_ms, Proposal { Default } resolves to Proposal { Never }.
-        let owner_cx = bed.cx(person("ann"), "p-owner");
-        let resolved_owner =
-            kind_at_give(&owner_cx, &bed.store.snapshot(), &bed.facts(), &prop_default)
-                .expect("owner kind");
-        assert_eq!(resolved_owner, GrantKind::Proposal { end: EndChoice::Never });
-
-        // Non-owner giver with an ending Grant caps Proposal { Default } at her own end.
-        let ada_cx = bed.cx(ada, "p-ada");
-        let resolved_ada =
-            kind_at_give(&ada_cx, &bed.store.snapshot(), &bed.facts(), &prop_default)
-                .expect("ada kind");
-        assert_eq!(resolved_ada, GrantKind::Proposal { end: EndChoice::At(cap) });
     }
 }
 

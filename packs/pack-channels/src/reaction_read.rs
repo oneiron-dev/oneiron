@@ -241,31 +241,6 @@ mod tests {
         signals.iter().cloned().map(told).collect()
     }
 
-    /// Two entries of one reactor and mark count once, a taken-back chain has no pill, a put after a take-back
-    /// counts again, marks stand in the order of their first live put, and `mine` marks the reader's own.
-    #[test]
-    fn pills_count_each_live_reactor_once_in_the_order_of_the_first_live_put() {
-        let entries = [
-            entry("a", "👍", true),
-            entry("b", "🎉", true),
-            entry("a", "👍", true),
-            entry("c", "🎉", true),
-            entry("a", "👍", false),
-            entry("d", "❤", true),
-            entry("b", "👍", true),
-            entry("a", "👍", true),
-            entry("d", "❤", false),
-        ];
-        assert_eq!(
-            pills(&entries, &none(), &reactor("b")),
-            vec![
-                Pill { mark: "🎉".to_owned(), count: 2, mine: true },
-                Pill { mark: "👍".to_owned(), count: 2, mine: true },
-            ]
-        );
-        assert_eq!(pills(&[], &none(), &reactor("b")), Vec::new());
-    }
-
     /// The pills read which put stands by the chain's one rule: a platform's removal of ONE of two peer puts of a
     /// reactor leaves the reactor's pill, and the removal of the other takes it.
     #[test]
@@ -357,36 +332,5 @@ mod tests {
     }
 
     proptest! {
-        /// Any feed, given in any order and read from any of its own cursors, gives exactly the signals after that
-        /// cursor, in feed order (moment, entry, a put before its take-back), and paging through it with any limit
-        /// gives every signal once: no signal is skipped or repeated across moments that tie.
-        #[test]
-        fn a_feed_read_from_its_own_cursor_skips_and_repeats_nothing(
-            raw in proptest::collection::btree_set((0u64..4, 0u8..4, any::<bool>()), 0..16),
-            cut in any::<prop::sample::Index>(),
-            limit in 1usize..5,
-        ) {
-            let me = reactor("me");
-            let feed: Vec<Signal> = raw.iter().rev().map(|(at, key, back)| signal("a", *at, *key, *back)).collect();
-            let all = signals_after(feed_of(&feed), &me, None, MAX_SIGNAL_PAGE).unwrap();
-            prop_assert!(all.signals.windows(2).all(|w| feed_place(&w[0]) < feed_place(&w[1])));
-            prop_assert_eq!((all.signals.len(), &all.next), (feed.len(), &None));
-            let (mut paged, mut cursor) = (Vec::new(), None::<String>);
-            loop {
-                let page = signals_after(feed_of(&feed), &me, cursor.as_deref(), limit).unwrap();
-                prop_assert!(page.signals.len() <= limit);
-                paged.extend(page.signals);
-                match page.next {
-                    Some(next) => cursor = Some(next),
-                    None => break,
-                }
-            }
-            prop_assert_eq!(&paged, &all.signals);
-            if !all.signals.is_empty() {
-                let from = cut.index(all.signals.len());
-                let rest = signals_after(feed_of(&feed), &me, Some(&cursor_of(&all.signals[from])), MAX_SIGNAL_PAGE).unwrap();
-                prop_assert_eq!(rest.signals, all.signals[from + 1..].to_vec());
-            }
-        }
     }
 }

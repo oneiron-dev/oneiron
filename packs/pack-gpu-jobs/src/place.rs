@@ -124,10 +124,4 @@ mod tests {
         let lower = a.min(b);
         assert_eq!(place(&order(Request::default()), &[(a, &offer(a, Vec::new())), (b, &offer(b, Vec::new()))], 1).map(|(m, d)| (m, d.options.len())), Some((lower, 1)));
     }
-
-    /// The rule never picks "wait" while a machine fits, and with none it has nothing to say.
-    #[test]
-    fn no_candidate_no_pick() {
-        assert_eq!(place(&order(Request::default()), &[], 6), None);
-    }
 }

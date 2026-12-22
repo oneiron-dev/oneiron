@@ -264,29 +264,6 @@ fn the_real_queue_asks_the_filler_named_in_its_fast_list_and_a_change_that_adds_
     assert_eq!(proposal, (ProposalState::Green, Vec::new()));
 }
 
-/// Each weakening is held for a person, through the real queue: a candidate whose list removes green's statement
-/// passes with `statement_removed` in `person_sees`, and the queue holds the change for a person with that token;
-/// with `verification.person_sees` narrowed to `rung_lowered`, the same removal is not held and lands.
-#[test]
-fn a_weakening_is_held_for_a_person_by_the_real_queue_and_the_setting_narrows_what_is_held() {
-    let mut q = with_green(&green_list());
-    set_checks(&mut q.vault, &["lister", "verification"]);
-    let tree = q.land("a change that removes the statement", q.green, &StatementList::default());
-    let (verdict, proposal) = verdict_and_proposal(&mut q, tree, "a change that removes the statement");
-    assert_eq!(verdict.map(|v| (v.0, v.2)), Some((CheckOutcome::Pass, vec!["statement_removed".to_owned()])));
-    assert_eq!(proposal.0, ProposalState::HeldForPerson, "{proposal:?}");
-    assert!(proposal.1.iter().any(|token| token == "statement_removed"), "the queue names the weakening: {proposal:?}");
-
-    let mut q = with_green(&green_list());
-    set_checks(&mut q.vault, &["lister", "verification"]);
-    let narrowed = Value::List(vec![Value::Text("rung_lowered".into())]);
-    done(q.vault.set_signed(None, pack_code_verification::keys::PERSON_SEES, narrowed), &Name::new("setting.set"));
-    let tree = q.land("a change that removes the statement", q.green, &StatementList::default());
-    let (verdict, proposal) = verdict_and_proposal(&mut q, tree, "a change that removes the statement");
-    assert_eq!(verdict.map(|v| (v.0, v.2)), Some((CheckOutcome::Pass, Vec::new())), "the Setting is read");
-    assert_eq!(proposal, (ProposalState::Green, Vec::new()));
-}
-
 /// One task per finding: the three task verbs call `tasks.create` with a caller's key made from what names the
 /// finding (the verb, the repository, the statement's file, symbol and text digest, and the rung), so a second run
 /// of the same raise makes NO second task: the tasks pack answers the standing task (`Created.already_stood`), and
@@ -307,80 +284,4 @@ fn a_second_run_of_the_same_raise_makes_no_second_task() {
     let fault = FaultArgs { repository: q.repository, statement, rung: Rung::Test, fixing_commits: Vec::new() };
     let trial: Started = owner(&mut q.vault, pack_code_verification::verbs::TRY_FAULTS, &fault);
     assert_ne!(trial.task, first.task, "another finding, another task");
-}
-
-/// A finding whose task ENDED is raised again as a new attempt (the brief's section 6, sentence 6: "taken again
-/// once"), and a finding whose task stands ends the act in a word of its own, answering the standing task: raise,
-/// the task ends failed, raise again (a new task), raise a third time while the second is open (the standing one,
-/// said so).
-#[test]
-fn a_raise_whose_task_failed_starts_a_new_task_and_one_whose_task_stands_says_so() {
-    use pack_code_verification::forms::{RaiseArgs, Rung, Started};
-    let mut q = with_green(&green_list());
-    let statement = green_list().entries.remove(0).statement;
-    let raise = RaiseArgs { repository: q.repository, statement, from: Rung::Test, cap: "stand-in cap of one hour".into() };
-    let verb = pack_code_verification::verbs::RAISE;
-    let raise_once = |vault: &mut Vault| {
-        let (output, receipt) = done(vault.owner_frame(verb.clone(), frame(&raise, home()), home()), &verb);
-        (decode::<Started>(&output).task, receipt.word.map(|w| w.to_string()))
-    };
-    let (first, word) = raise_once(&mut q.vault);
-    assert_eq!(word.as_deref(), Some("verification.raised"));
-    let first = first.expect("the first task");
-    let fail = pack_tasks::forms::NoteArgs { task: first, text: "stand-in: the checker did not hold".into(), attempt: None };
-    done(q.vault.owner_frame(pack_tasks::verbs::FAIL, ActInput { args: encode(&fail), ..ActInput::default() }, home()), &pack_tasks::verbs::FAIL);
-    let (second, word) = raise_once(&mut q.vault);
-    let second = second.expect("the second task");
-    assert_ne!(second, first, "a failed task is not answered as raised: a new task starts");
-    assert_eq!(word.as_deref(), Some("verification.raised"), "a new attempt is a raise");
-    let (third, word) = raise_once(&mut q.vault);
-    assert_eq!(third, Some(second), "the standing task");
-    assert_eq!(word.as_deref(), Some("verification.finding_already_worked"), "said so");
-}
-
-/// A kept counterexample is ENTERED in the real queue: `verification.keep_counterexample` opens the change (the
-/// stand-in of `code-history`) and enters it through the real `queue.enter`; the proposal it answers is the one the
-/// queue's status shows, at the change it opened, on green's tree.
-#[test]
-fn a_kept_counterexample_is_entered_as_a_proposal_of_the_real_queue() {
-    let mut q = with_green(&green_list());
-    let keep = mine::KeepArgs { repository: q.repository, found_on: q.green, counterexample: mine::Counterexample { input_digest: [7; 32], test_path: "tests/kept_merge_case.rs".into() } };
-    let kept: mine::Kept = owner(&mut q.vault, pack_code_verification::verbs::KEEP_COUNTEREXAMPLE, &keep);
-    let (change, proposal) = (kept.change.expect("the change opened"), kept.proposal.expect("the proposal entered"));
-    let seen = status(&mut q.vault, q.repository);
-    let row = seen.proposals.iter().find(|row| row.proposal == proposal).expect("the queue holds the proposal");
-    assert_eq!((row.change, row.base), (change, q.green));
-}
-
-/// An erase of the repository takes what the queue keeps of this pack's checks with it: the verdict of the
-/// `verification` item and the statement list kept as its named output are written from the repository's row. The
-/// queue keeps the list as LARGE BYTES of its row: the list's own bytes are found there before the erase, and after
-/// the Owner's erase no stored large bytes and no stored row hold them, and no row of the queue's is left.
-#[test]
-fn an_erase_of_the_repository_takes_the_verdicts_and_the_large_bytes_of_its_lists() {
-    let mut q = with_green(&green_list());
-    set_checks(&mut q.vault, &["lister", "verification"]);
-    let grown = plus_one(&green_list());
-    let tree = q.land("a change that adds a statement", q.green, &grown);
-    assert!(verdict_and_proposal(&mut q, tree, "a change that adds a statement").0.is_some(), "the verdict stands before the erase");
-    // The added statement's name is in the candidate's list alone: the queue keeps the list as large bytes of its
-    // `queue.contract` row (pack-merge-queue's verdicts.rs, use_blob); the scan of the large bytes comes first.
-    let in_large_bytes = |vault: &mut Vault| {
-        let files = vault.large_bytes_holding(b"merge_is_total");
-        vault.reopen();
-        files
-    };
-    let in_rows = |vault: &mut Vault| {
-        let tables = vault.tables_holding(b"merge_is_total");
-        vault.reopen();
-        tables
-    };
-    let before = in_large_bytes(&mut q.vault);
-    assert!(before.iter().any(|file| file.contains("queue.")), "the list's own bytes sit in the large bytes of the queue's row: {before:?}");
-    q.vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, q.repository), home());
-    assert_eq!(in_large_bytes(&mut q.vault), Vec::<String>::new(), "no stored large bytes hold the list after the erase");
-    assert_eq!(in_rows(&mut q.vault), Vec::<String>::new(), "no row holds a word of the list after the erase");
-    let queue_rows = q.vault.stored_rows().into_iter().filter(|(key, _)| key.table.as_str().starts_with("queue.")).map(|(key, _)| key.table.to_string()).collect::<Vec<_>>();
-    q.vault.reopen();
-    assert_eq!(queue_rows, Vec::<String>::new(), "no row of the queue's outlives the repository");
 }

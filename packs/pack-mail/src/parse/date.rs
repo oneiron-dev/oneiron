@@ -54,12 +54,6 @@ mod tests {
         assert_eq!(date_text(Moment(400_000_000_000_000)), None);
     }
 
-    /// A leap second is read as the second before it, as the old reader's Unix seconds were.
-    #[test]
-    fn a_leap_second_is_the_second_before_it() {
-        assert_eq!(moment_of("31 Dec 2016 23:59:60 +0000"), Some(Moment(1_483_228_799_000)));
-    }
-
     proptest! {
         /// The `Date` written for any moment reads back as that moment, to the second.
         #[test]

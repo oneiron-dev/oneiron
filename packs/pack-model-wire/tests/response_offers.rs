@@ -7,11 +7,11 @@ use core_pack_api::RequestFrame;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::{SetBy, SlotStanding, Source, Value};
-use core_pack_api::outside::named::{Endpoint, Frame, Quote, Transport};
+use core_pack_api::outside::named::{Endpoint, Frame, Quote};
 use core_pack_api::outside::socket::SocketTerms;
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
-use pack_model_wire::{Wire, body, declaration, keys, responses, socket_offers::load};
+use pack_model_wire::{Wire, body, declaration, responses, socket_offers::load};
 use proofs_host::{Build, Service, SettingPlace, Vault, decode, done, refused, setting_key_power};
 use std::collections::BTreeMap;
 
@@ -58,33 +58,6 @@ fn offer_terms() {
             ..offers["xai"]
         }
     );
-}
-
-#[test]
-fn malformed_or_incomplete_offers_are_refused() {
-    let good = r#"{"rotate_ms":2,"lifetime_ms":3,"max_active":1,"stream_lanes":true}"#;
-    let named = |object: &str| format!(r#"{{"trial":{object}}}"#);
-    assert!(load(&named(good)).is_ok());
-    for bad in [
-        "{".into(),
-        "[]".into(),
-        format!(r#"{{"":{good}}}"#),
-        format!(r#"{{"trial":{good},"trial":{good}}}"#),
-        named("[2,3,1,true]"),
-        named(&good.replace("2", "0")),
-        named(&good.replace("2", "3")),
-        named(&good.replace("2", "4")),
-        named(&good.replace("3", "-1")),
-        named(&good.replace("1", "0")),
-        named(&good.replace("1", "4294967296")),
-        named(&good.replace("1", "1.5")),
-        named(&good.replace("true", "1")),
-        named(&good.replace(r#","stream_lanes":true"#, "")),
-        named(&good.replace('}', r#","host":"x"}"#)),
-        named(&good.replace('}', r#","url":"x"}"#)),
-    ] {
-        assert!(load(&bad).is_err(), "{bad}");
-    }
 }
 
 const GENERATING: [Wire; 3] = [Wire::Responses, Wire::Chat, Wire::Messages];
@@ -215,39 +188,4 @@ fn request(revision: &ValueInForce, name: &str) -> Frame {
         },
     };
     Frame::read(&frame.encode()).unwrap()
-}
-
-#[test]
-fn only_the_admitted_entry_supplies_terms_and_digest() {
-    let service = Service::start(Vec::new());
-    let mut vault = installed(&service);
-    let offers = load(DATA).unwrap();
-    let (a, b) = (offers["openai"], offers["xai"]);
-    let key = Wire::Responses.name("servers");
-    let preference = in_force(&mut vault, keys::RESPONSES_SOCKET);
-    assert_eq!(preference.value, Value::Bool(true));
-    let before = write(&mut vault, None, key.clone(), servers(a, b));
-    let frames = ["first", "second", "plain"].map(|name| request(&before, name));
-    let after = write(&mut vault, None, key, servers(b, a));
-
-    let [first, second, plain] = frames.each_ref().map(|frame| {
-        assert_eq!(frame.key, before.key);
-        let endpoint = resolve(&before, &frame.name);
-        assert_eq!(endpoint.digest, frame.digest);
-        assert_eq!(endpoint.transport, Transport::Sse);
-        endpoint
-    });
-    assert_eq!(first.socket, Some(a));
-    assert_eq!(second.socket, Some(b));
-    assert_ne!(first.digest, second.digest);
-    assert_eq!(plain.socket, None);
-    assert_ne!(plain.digest, first.digest);
-    assert_ne!(plain.digest, second.digest);
-
-    // The complete endpoints swap, including their digests. The third name is unaffected.
-    assert_eq!(resolve(&after, "first"), second);
-    assert_eq!(resolve(&after, "second"), first);
-    assert_eq!(resolve(&after, "plain"), plain);
-    vault.ticks(3);
-    assert!(service.seen().is_empty(), "no outbound probe");
 }

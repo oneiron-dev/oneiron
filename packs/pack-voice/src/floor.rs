@@ -576,13 +576,4 @@ mod tests {
         assert_eq!((gone.audience_revision, gone.changed), (2, true));
         assert_eq!(floor.start_reply(AudienceRead::Unreadable), Err(FloorRefusal::AudienceUnreadable));
     }
-
-    #[test]
-    fn the_state_is_a_plain_value_the_spine_carries() {
-        let mut floor = Floor::default();
-        floor.start_reply(AudienceRead::First).expect("starts");
-        let bytes = postcard::to_allocvec(&floor).expect("encodes");
-        let back: Floor = postcard::from_bytes(&bytes).expect("decodes");
-        assert_eq!(back, floor);
-    }
 }

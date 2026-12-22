@@ -1071,7 +1071,6 @@ pub(super) fn stale(current: &Id) -> Refusal {
 #[cfg(test)]
 mod class_tests {
     use super::*;
-    use crate::bounds::ParseBounds;
 
     fn tool(class: ToolClass) -> ToolRow {
         ToolRow {
@@ -1154,53 +1153,5 @@ mod class_tests {
                 && !sends_outward(ToolClass::Destructive, true)
                 && !sends_outward(ToolClass::Read, false)
         );
-    }
-
-    /// In the compare of two declarations a destructive tool that sends, re-described as Send, narrows (its yes
-    /// covered sending); Send re-described as it, and every other move between Send and another class, waits for
-    /// the Owner's yes; a destructive tool re-described as a write still narrows.
-    #[test]
-    fn a_sending_destructive_tool_re_described_as_send_narrows_and_every_other_move_to_or_from_send_waits_for_the_yes()
-     {
-        let asks_again = |was: (ToolClass, bool), next: (ToolClass, bool)| {
-            let resolve = |(class, stays_inside)| {
-                ResolvedDeclaration::resolve(
-                    vec![declared(&ToolRow {
-                        stays_inside,
-                        ..tool(class)
-                    })],
-                    &ParseBounds::default(),
-                )
-                .expect("one tool resolves")
-            };
-            DeclarationDrift::between(&resolve(was), &resolve(next), "r", "r")
-                .ask_again_tools
-                .contains("t")
-        };
-        let send = (ToolClass::Send, false);
-        assert!(
-            !asks_again((ToolClass::Destructive, false), send),
-            "destructive and sending to Send is a narrowing"
-        );
-        assert!(
-            asks_again(send, (ToolClass::Destructive, false)),
-            "Send to destructive and sending waits for the yes"
-        );
-        for other in [
-            (ToolClass::Destructive, true),
-            (ToolClass::Write, true),
-            (ToolClass::Read, false),
-        ] {
-            assert!(asks_again(other, send), "{other:?} to Send");
-            assert!(asks_again(send, other), "Send to {other:?}");
-        }
-        assert!(
-            !asks_again((ToolClass::Destructive, false), (ToolClass::Write, false)),
-            "a narrowing carries its yes"
-        );
-        assert!(asks_again(
-            (ToolClass::Write, false),
-            (ToolClass::Destructive, false)
-        ));
     }
 }

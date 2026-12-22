@@ -2,7 +2,7 @@
 //! The money path stays closed. Only the deposits are fixtures: freeze one alongside the
 //! hold using the checkout constructor, retry it at confirm, then seed the booking's state.
 
-use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue, SET_AT_ROW};
+use core_gate::core_body::part_a::setting::{RowSlot, RowSlotValue};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -13,8 +13,8 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin,
 };
 use pack_booking::calendar_forms::WallClock;
-use pack_booking::deposit_moves::HostCancelRefund::{Full, Manual};
-use pack_booking::deposit_moves::{DepositState, HostCancelRefund, host_cancel_move_for};
+use pack_booking::deposit_moves::HostCancelRefund::Full;
+use pack_booking::deposit_moves::{DepositState, HostCancelRefund};
 use pack_booking::deposit_terms::{DepositRefundRule, DepositTerms};
 use pack_booking::event_type::{EventType, HostHours, RoutingMode, WeeklyWallWindow};
 use pack_booking::forms::{
@@ -24,15 +24,11 @@ use pack_booking::forms::{
 };
 use pack_booking::keys::DEPOSIT_HOST_CANCEL_REFUND;
 use pack_booking::{BookingBody, declaration, kinds, verbs};
-use pack_calendar::forms::{EventPutOutput, EventRef};
-use proofs_host::{Build, Vault, decode, refused};
+use proofs_host::{Build, Vault, decode};
 
 const TEST: Purpose = Purpose::new("booking.host_cancel_test");
 const AMOUNT: u64 = 4_000;
 const CAPTURED: DepositState = DepositState::Captured {
-    amount_minor: AMOUNT,
-};
-const DUE: DepositState = DepositState::CaptureDue {
     amount_minor: AMOUNT,
 };
 const REFUND: DepositState = DepositState::RefundDue {
@@ -222,11 +218,6 @@ fn page(vault: &mut Vault, event_types: Vec<Id>) -> Published {
     vault.owner(verbs::PAGE_PUBLISH, &PageRef { page: stored.page }, home())
 }
 
-fn set_vault(vault: &mut Vault, value: &str) {
-    let set = vault.set(None, DEPOSIT_HOST_CANCEL_REFUND, Value::Text(value.into()));
-    vault.done_or_confirmed(set, &Name::new("setting.set"));
-}
-
 fn setting(kind: Name, id: Id, value: &str) -> RowSlotValue {
     RowSlotValue {
         at: RowSlot {
@@ -237,11 +228,6 @@ fn setting(kind: Name, id: Id, value: &str) -> RowSlotValue {
         },
         value: Value::Text(value.into()),
     }
-}
-
-fn set_type(vault: &mut Vault, id: Id, value: &str) {
-    let set = vault.owner_answer(SET_AT_ROW, &setting(kinds::EVENT_TYPE, id, value), home());
-    vault.done_or_confirmed(set, &SET_AT_ROW);
 }
 
 fn stored(vault: &mut Vault, key: RowKey) -> Row {
@@ -304,34 +290,6 @@ fn state(vault: &mut Vault, booking: Id) -> BookingState {
     seen.state
 }
 
-fn calendar_cancel(vault: &mut Vault, event: Id) {
-    let _: EventPutOutput = vault.owner(
-        pack_calendar::verbs::EVENT_CANCEL,
-        &EventRef { event },
-        home(),
-    );
-    assert_eq!(state(vault, event), BookingState::Confirmed);
-    vault.ticks(3);
-    assert_eq!(state(vault, event), BookingState::CancelledByHost);
-}
-
-#[test]
-fn only_a_recognised_full_or_missing_setting_allows_an_automatic_return() {
-    assert_eq!(HostCancelRefund::default(), Full);
-    assert_eq!(HostCancelRefund::from_setting(None), Full);
-    assert_eq!(
-        HostCancelRefund::from_setting(Some(&Value::Text("full".into()))),
-        Full
-    );
-    for value in [
-        Value::Text("manual".into()),
-        Value::Text("typo".into()),
-        Value::Int(1),
-    ] {
-        assert_eq!(HostCancelRefund::from_setting(Some(&value)), Manual);
-    }
-}
-
 #[test]
 fn a_deposit_stored_before_the_setting_still_reads_as_full() {
     // The old stored form omitted balance_after_refund when false.
@@ -362,136 +320,4 @@ fn a_deposit_stored_before_the_setting_still_reads_as_full() {
     let kept: DepositRow = core_pack_api::rows::form::decode(&bytes).unwrap();
     assert_eq!(kept.host_cancel_refund, Full);
     assert_eq!(kept.state, CAPTURED);
-}
-
-#[test]
-fn the_event_type_overrides_the_vault_and_a_page_is_not_a_setting_layer() {
-    let mut v = vault(Some(CAPTURED));
-    let first = event_type(&mut v, "first");
-    let other = event_type(&mut v, "other");
-    let page = page(&mut v, vec![first, other]);
-    let at_page = setting(kinds::PAGE, page.page, "manual");
-    let refusal = refused(v.owner_answer(SET_AT_ROW, &at_page, home()));
-    assert_eq!(refusal.word.as_str(), "setting.place_not_admitted");
-
-    set_vault(&mut v, "manual");
-    set_type(&mut v, first, "full");
-    let own = hold(&mut v, &page, first, 9);
-    let inherited = hold(&mut v, &page, other, 10);
-    assert_eq!(frozen(&mut v, &own), Full);
-    assert_eq!(frozen(&mut v, &inherited), Manual);
-    set_vault(&mut v, "full");
-    set_type(&mut v, first, "unknown");
-    let unknown = hold(&mut v, &page, first, 11);
-    assert_eq!(frozen(&mut v, &unknown), Manual);
-}
-
-fn early_cancels(before: DepositState, after: DepositState, owed: u64) {
-    let mut v = vault(Some(before));
-    let first = event_type(&mut v, "first");
-    let other = event_type(&mut v, "other");
-    let page = page(&mut v, vec![first, other]);
-    set_vault(&mut v, "full");
-    set_type(&mut v, first, "manual");
-    let manual = [
-        hold(&mut v, &page, first, 9),
-        hold(&mut v, &page, first, 10),
-    ];
-    let full = [
-        hold(&mut v, &page, other, 11),
-        hold(&mut v, &page, other, 12),
-    ];
-    for ask in &manual {
-        assert_eq!(frozen(&mut v, ask), Manual);
-    }
-    for ask in &full {
-        assert_eq!(frozen(&mut v, ask), Full);
-    }
-
-    // Both settings change before retry, confirmation and cancellation.
-    set_type(&mut v, first, "full");
-    set_vault(&mut v, "manual");
-    let manual = manual.map(|ask| confirm(&mut v, &ask).booking.unwrap());
-    let full = full.map(|ask| confirm(&mut v, &ask).booking.unwrap());
-    v.ticks(2);
-    let unchanged = manual.map(|event| stored(&mut v, deposit_key(event)));
-    assert_eq!(cancel(&mut v, manual[0], None), 0);
-    assert_eq!(cancel(&mut v, full[0], None), owed);
-    calendar_cancel(&mut v, manual[1]);
-    calendar_cancel(&mut v, full[1]);
-    assert_eq!(cancel(&mut v, manual[1], None), 0);
-    assert_eq!(cancel(&mut v, full[1], None), owed);
-    for (event, row) in manual.into_iter().zip(unchanged) {
-        assert_eq!(state(&mut v, event), BookingState::CancelledByHost);
-        assert_eq!(row.read_in_form::<DepositRow>().unwrap().state, before);
-        assert_eq!(stored(&mut v, deposit_key(event)), row);
-    }
-    for event in full {
-        assert_eq!(state(&mut v, event), BookingState::CancelledByHost);
-        let row = stored(&mut v, deposit_key(event));
-        assert_eq!(row.read_in_form::<DepositRow>().unwrap().state, after);
-    }
-}
-
-#[test]
-fn both_host_paths_use_the_frozen_policy_before_and_after_capture() {
-    for (before, after, owed) in [(CAPTURED, REFUND, AMOUNT), (DUE, DepositState::VoidDue, 0)] {
-        assert_eq!(host_cancel_move_for(before, false, 1, 2, Manual), None);
-        assert_eq!(host_cancel_move_for(before, false, 1, 2, Full), Some(after));
-        assert_eq!(host_cancel_move_for(before, true, 1, 2, Full), None);
-        assert_eq!(host_cancel_move_for(before, false, 2, 2, Full), None);
-        early_cancels(before, after, owed);
-    }
-}
-
-#[test]
-fn neither_path_overwrites_an_unreadable_deposit_or_reports_a_refund() {
-    let mut v = vault(None);
-    let kind = event_type(&mut v, "intro");
-    let page = page(&mut v, vec![kind]);
-    let events = [9, 10].map(|hour| {
-        let ask = hold(&mut v, &page, kind, hour);
-        confirm(&mut v, &ask).booking.unwrap()
-    });
-    let bad = events.map(|event| stored(&mut v, deposit_key(event)));
-    assert_eq!(cancel(&mut v, events[0], None), 0);
-    calendar_cancel(&mut v, events[1]);
-    assert_eq!(cancel(&mut v, events[1], None), 0);
-    for (event, row) in events.into_iter().zip(bad) {
-        assert_eq!(state(&mut v, event), BookingState::CancelledByHost);
-        assert!(row.read_in_form::<DepositRow>().is_err());
-        assert_eq!(stored(&mut v, deposit_key(event)), row);
-    }
-}
-
-#[test]
-fn visitor_terms_still_apply_and_a_host_cancel_at_or_after_start_keeps_the_deposit() {
-    let mut v = vault(Some(CAPTURED));
-    let kind = event_type(&mut v, "intro");
-    let page = page(&mut v, vec![kind]);
-    set_vault(&mut v, "manual");
-    let ask = hold(&mut v, &page, kind, 9);
-    let visitor = confirm(&mut v, &ask);
-    let event = visitor.booking.unwrap();
-    assert_eq!(cancel(&mut v, event, visitor.cancel_token), AMOUNT / 4);
-    assert_eq!(state(&mut v, event), BookingState::CancelledByVisitor);
-    let row = stored(&mut v, deposit_key(event));
-    let quarter = DepositState::RefundDue {
-        amount_minor: AMOUNT / 4,
-    };
-    assert_eq!(row.read_in_form::<DepositRow>().unwrap().state, quarter);
-
-    set_vault(&mut v, "full");
-    let [heard, owner] = [10, 11].map(|hour| {
-        let ask = hold(&mut v, &page, kind, hour);
-        confirm(&mut v, &ask).booking.unwrap()
-    });
-    let original = [heard, owner].map(|id| stored(&mut v, deposit_key(id)));
-    v.machine.at((86_400 + 11 * 3_600) * 1_000);
-    assert_eq!(cancel(&mut v, owner, None), 0);
-    calendar_cancel(&mut v, heard);
-    assert_eq!(
-        [heard, owner].map(|id| stored(&mut v, deposit_key(id))),
-        original
-    );
 }

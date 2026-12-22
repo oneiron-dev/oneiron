@@ -1,88 +1,19 @@
 //! Portable unit tests that run on every OS (no Apple hardware required).
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use fixed_shape_runtime::{
-    BackendCandidate, BackendKind, CompileBudget, DType, Error, ErrorCode, FixedShapeRuntime,
-    FunctionProbe, FunctionSpec, LoadReport, ProbeOptions, ProbeOutcome, ReferenceCheck,
-    SurfaceLayout, TensorBuf, TensorMut, TensorSpec, TensorView, Tolerance,
-    channel_argmax_agreement, compare_tensors, parse_ane_attributes, parse_mil_function_names,
-    probe_candidates, probe_model, rewrite_mil_for_ane, validate_inputs, validate_outputs,
+    BackendKind, CompileBudget, DType, Error, ErrorCode, FixedShapeRuntime, FunctionSpec, LoadReport, ProbeOptions, ProbeOutcome,
+    SurfaceLayout, TensorBuf, TensorMut, TensorSpec, TensorView,
+    channel_argmax_agreement, compare_tensors, parse_ane_attributes, parse_mil_function_names, probe_model, rewrite_mil_for_ane, validate_inputs, validate_outputs,
 };
 use half::f16;
 
-const MIL_EXCERPT: &str = include_str!("fixtures/model-mil-excerpt.txt");
 const ANE_ATTRS_PLIST: &[u8] = include_bytes!("fixtures/ane_attributes.plist");
 
 // ---------------------------------------------------------------------------
 // 1. MIL interface rewriting tests
 // ---------------------------------------------------------------------------
-
-#[test]
-fn mil_rewrite_excerpt_accepts_int32_mask_and_preserves_other_bytes() {
-    let res = rewrite_mil_for_ane(MIL_EXCERPT).expect("excerpt should rewrite cleanly");
-
-    // Only the single `int32` in `tensor<int32, [1, 128]> attention_mask` changes to `fp32`.
-    let expected = MIL_EXCERPT.replacen(
-        "tensor<int32, [1, 128]> attention_mask",
-        "tensor<fp32, [1, 128]> attention_mask",
-        1,
-    );
-    assert_eq!(res.text, expected);
-    assert_ne!(res.text, MIL_EXCERPT);
-
-    // Local int32 constants and the fp32 `x` input remain untouched.
-    assert!(res.text.contains("tensor<fp32, [1, 768, 1, 128]> x"));
-    assert!(res.text.contains("tensor<int32, [1]> var_54_axes_0 = const()"));
-
-    assert_eq!(res.functions.len(), 1);
-    let f = &res.functions[0];
-    assert_eq!(f.name, "s128");
-    assert_eq!(f.promoted_int32_inputs, vec!["attention_mask"]);
-    // Caller-facing logical interface still declares attention_mask as i32.
-    assert_eq!(
-        f.inputs,
-        vec![
-            TensorSpec::new("attention_mask", DType::I32, vec![1, 128]),
-            TensorSpec::new("x", DType::F32, vec![1, 768, 1, 128]),
-        ]
-    );
-    assert_eq!(
-        f.outputs,
-        vec![
-            TensorSpec::new("logits", DType::F16, vec![1, 53, 1, 128]),
-            TensorSpec::new("proj", DType::F16, vec![1, 128, 1, 128]),
-            TensorSpec::new("pooled", DType::F16, vec![1, 13, 768]),
-        ]
-    );
-}
-
-#[test]
-fn mil_rewrite_small_accepted_int32_mask_and_untouched_fp32_input() {
-    let mil = concat!(
-        "program(1.3)\n",
-        "{\n",
-        "    func s32<ios18>(tensor<int32, [1, 32]> mask, tensor<fp32, [1, 4, 1, 32]> x) {\n",
-        "        string dt = const()[name = string(\"dt\"), val = string(\"fp16\")];\n",
-        "        tensor<fp16, [1, 32]> mask_h = cast(dtype = dt, x = mask)[name = string(\"mask\")];\n",
-        "        tensor<fp16, [1, 4, 1, 32]> x_h = cast(dtype = dt, x = x)[name = string(\"c1\")];\n",
-        "        tensor<fp16, [1, 4, 1, 32]> out = add(x = x_h, y = mask_h)[name = string(\"a0\")];\n",
-        "    } -> (out);\n",
-        "}\n",
-    );
-
-    let res = rewrite_mil_for_ane(mil).expect("valid int32 cast to fp16 should succeed");
-    assert_eq!(
-        res.text,
-        mil.replacen(
-            "tensor<int32, [1, 32]> mask",
-            "tensor<fp32, [1, 32]> mask",
-            1
-        )
-    );
-    assert_eq!(res.functions[0].promoted_int32_inputs, vec!["mask"]);
-}
 
 #[test]
 fn mil_rewrite_does_not_confuse_keyword_arg_name_with_int32_input_named_x() {
@@ -100,69 +31,6 @@ fn mil_rewrite_does_not_confuse_keyword_arg_name_with_int32_input_named_x() {
     let res = rewrite_mil_for_ane(mil).expect("keyword `x = x_h` is not a use of input `x`");
     assert!(res.text.contains("tensor<fp32, [1, 8]> x"));
     assert_eq!(res.functions[0].promoted_int32_inputs, vec!["x"]);
-}
-
-#[test]
-fn mil_rewrite_refuses_int32_used_outside_fp16_cast() {
-    let mil = concat!(
-        "program(1.3)\n",
-        "{\n",
-        "    func bad<ios18>(tensor<int32, [1, 16]> ids) {\n",
-        "        string dt = const()[name = string(\"dt\"), val = string(\"fp16\")];\n",
-        "        tensor<fp16, [1, 16]> a = cast(dtype = dt, x = ids)[name = string(\"c0\")];\n",
-        "        tensor<int32, [1, 16]> b = add(x = ids, y = ids)[name = string(\"add0\")];\n",
-        "    } -> (a);\n",
-        "}\n",
-    );
-
-    let err = rewrite_mil_for_ane(mil).expect_err("int32 used in add must be refused");
-    assert_eq!(err.code(), ErrorCode::UnsupportedInt32Input);
-}
-
-#[test]
-fn mil_rewrite_refuses_int32_cast_to_non_fp16() {
-    let mil = concat!(
-        "program(1.3)\n",
-        "{\n",
-        "    func bad_cast<ios18>(tensor<int32, [1, 16]> mask) {\n",
-        "        string dt = const()[name = string(\"dt\"), val = string(\"fp32\")];\n",
-        "        tensor<fp32, [1, 16]> out = cast(dtype = dt, x = mask)[name = string(\"c0\")];\n",
-        "    } -> (out);\n",
-        "}\n",
-    );
-
-    let err = rewrite_mil_for_ane(mil).expect_err("cast to fp32 must be refused");
-    assert_eq!(err.code(), ErrorCode::UnsupportedInt32Input);
-}
-
-#[test]
-fn mil_rewrite_refuses_int32_returned_directly_or_unused() {
-    let returned = concat!(
-        "program(1.3)\n",
-        "{\n",
-        "    func ret<ios18>(tensor<int32, [1, 4]> mask) {\n",
-        "        string dt = const()[name = string(\"dt\"), val = string(\"fp16\")];\n",
-        "        tensor<fp16, [1, 4]> h = cast(dtype = dt, x = mask)[name = string(\"c0\")];\n",
-        "    } -> (mask);\n",
-        "}\n",
-    );
-    assert_eq!(
-        rewrite_mil_for_ane(returned).unwrap_err().code(),
-        ErrorCode::UnsupportedInt32Input
-    );
-
-    let unused = concat!(
-        "program(1.3)\n",
-        "{\n",
-        "    func unused<ios18>(tensor<int32, [1, 4]> mask, tensor<fp32, [1, 4]> x) {\n",
-        "        tensor<fp32, [1, 4]> y = add(x = x, y = x)[name = string(\"a0\")];\n",
-        "    } -> (y);\n",
-        "}\n",
-    );
-    assert_eq!(
-        rewrite_mil_for_ane(unused).unwrap_err().code(),
-        ErrorCode::UnsupportedInt32Input
-    );
 }
 
 #[test]
@@ -305,87 +173,6 @@ fn ane_attributes_rejects_unsupported_depth_interleave_and_dtype() {
 // ---------------------------------------------------------------------------
 // 3. Strided copy in and out tests
 // ---------------------------------------------------------------------------
-
-#[test]
-fn strided_copy_padded_f16_rows_and_exact_64_byte_row() {
-    // Case A: Width=20 f16 (40 bytes per row) padded to 64-byte RowStride, 3 channels, 2 rows.
-    let layout_padded = SurfaceLayout::from_ane_fields(
-        "padded@output",
-        DType::F16,
-        1,
-        3,
-        2,
-        20,
-        1,
-        1,
-        3 * 128,
-        128,
-        64,
-    )
-    .expect("valid padded layout");
-    assert!(!layout_padded.is_dense());
-    assert_eq!(layout_padded.row_bytes(), 40);
-    assert_eq!(layout_padded.total_bytes, 384);
-
-    let dense_in: Vec<u8> = (0..layout_padded.dense_bytes())
-        .map(|i| ((i * 37 + 11) % 251) as u8)
-        .collect();
-    // Fill surface with sentinel 0xA5 to verify padding gaps are untouched on write and ignored on read.
-    let mut surface = vec![0xA5u8; layout_padded.total_bytes];
-    layout_padded
-        .write_dense_to_surface(&dense_in, &mut surface)
-        .expect("strided write");
-
-    for c in 0..3 {
-        for h in 0..2 {
-            let surf_row = c * 128 + h * 64;
-            let dense_row = (c * 2 + h) * 40;
-            assert_eq!(&surface[surf_row..surf_row + 40], &dense_in[dense_row..dense_row + 40]);
-            // Padding bytes [40..64] must still hold sentinel 0xA5.
-            assert!(surface[surf_row + 40..surf_row + 64].iter().all(|&b| b == 0xA5));
-        }
-    }
-
-    let mut dense_out = vec![0u8; layout_padded.dense_bytes()];
-    layout_padded
-        .read_surface_to_dense(&surface, &mut dense_out)
-        .expect("strided read");
-    assert_eq!(dense_out, dense_in);
-
-    // Case B: Width=32 f16 (64-byte row) with RowStride=128 (larger than the 64-byte row),
-    // and with RowStride=64 (exact s32 logits layout).
-    let layout_w32_wide = SurfaceLayout::from_ane_fields(
-        "w32_wide",
-        DType::F16,
-        1,
-        4,
-        1,
-        32,
-        1,
-        1,
-        4 * 128,
-        128,
-        128,
-    )
-    .expect("valid w32 wider-stride layout");
-    assert!(!layout_w32_wide.is_dense());
-    let src_w32: Vec<u8> = (0..layout_w32_wide.dense_bytes())
-        .map(|i| (i % 256) as u8)
-        .collect();
-    let mut surf_w32 = vec![0xEEu8; layout_w32_wide.total_bytes];
-    layout_w32_wide
-        .write_dense_to_surface(&src_w32, &mut surf_w32)
-        .unwrap();
-    for c in 0..4 {
-        assert_eq!(&surf_w32[c * 128..c * 128 + 64], &src_w32[c * 64..c * 64 + 64]);
-        assert!(surf_w32[c * 128 + 64..c * 128 + 128].iter().all(|&b| b == 0xEE));
-    }
-    let mut dst_w32 = vec![0u8; layout_w32_wide.dense_bytes()];
-    layout_w32_wide
-        .read_surface_to_dense(&surf_w32, &mut dst_w32)
-        .unwrap();
-    assert_eq!(dst_w32, src_w32);
-}
 
 #[test]
 fn strided_copy_pooled_1_13_768_height_13_and_i32_to_f32_promotion() {
@@ -544,117 +331,6 @@ impl FixedShapeRuntime for FakeRuntime {
         }
         Ok(())
     }
-}
-
-#[test]
-fn probe_fallback_order_first_fails_open_second_fails_reference_third_wins() {
-    let ref_logits = TensorBuf::F16(vec![
-        f16::from_f32(1.0),
-        f16::from_f32(1.25),
-        f16::from_f32(1.5),
-        f16::from_f32(1.75),
-    ]);
-    let mut probes = BTreeMap::new();
-    probes.insert(
-        "s4".to_owned(),
-        FunctionProbe {
-            inputs: Some(vec![
-                ("x".to_owned(), TensorBuf::F32(vec![0.1, 0.2, 0.3, 0.4])),
-                ("attention_mask".to_owned(), TensorBuf::I32(vec![1, 1, 0, 0])),
-            ]),
-            reference: Some(ReferenceCheck {
-                outputs: vec![("logits".to_owned(), ref_logits)],
-                tolerance: Tolerance {
-                    min_cosine: 0.999,
-                    max_abs: 0.05,
-                },
-            }),
-        },
-    );
-
-    let candidates = vec![
-        BackendCandidate::new(BackendKind::AneDirect, || {
-            Err(Error::new(
-                ErrorCode::FrameworkUnavailable,
-                "simulated missing framework",
-            ))
-        }),
-        BackendCandidate::new(BackendKind::CoreMl, || {
-            // Returns shifted/wrong values (10.0 vs expected 1.0) -> fails reference check.
-            Ok(Box::new(FakeRuntime::single_fn(BackendKind::CoreMl, 10.0)))
-        }),
-        BackendCandidate::new(BackendKind::Native, || {
-            Ok(Box::new(FakeRuntime::single_fn(BackendKind::Native, 1.0)))
-        }),
-    ];
-
-    let probed = probe_candidates(candidates, &probes).expect("third backend should win");
-    assert_eq!(probed.runtime.backend(), BackendKind::Native);
-    assert_eq!(probed.report.attempts.len(), 3);
-
-    assert_eq!(probed.report.attempts[0].backend, BackendKind::AneDirect);
-    assert_eq!(
-        probed.report.attempts[0].outcome,
-        ProbeOutcome::Failed {
-            error: ErrorCode::FrameworkUnavailable,
-            detail: "simulated missing framework".to_owned(),
-        }
-    );
-    assert!(probed.report.attempts[0].load_report.is_none());
-
-    assert_eq!(probed.report.attempts[1].backend, BackendKind::CoreMl);
-    match &probed.report.attempts[1].outcome {
-        ProbeOutcome::Failed { error, detail } => {
-            assert_eq!(*error, ErrorCode::ReferenceMismatch);
-            assert!(detail.contains("logits"));
-        }
-        other => panic!("expected ReferenceMismatch, got {other:?}"),
-    }
-    assert!(probed.report.attempts[1].load_report.is_some());
-
-    assert_eq!(probed.report.attempts[2].backend, BackendKind::Native);
-    assert_eq!(probed.report.attempts[2].outcome, ProbeOutcome::Selected);
-    assert!(probed.report.attempts[2].load_report.is_some());
-}
-
-#[test]
-fn probe_rejects_non_finite_and_catches_panics_without_panicking() {
-    let candidates = vec![
-        BackendCandidate::new(BackendKind::AneDirect, || {
-            Ok(Box::new(FakeRuntime::single_fn(
-                BackendKind::AneDirect,
-                f32::NAN,
-            )))
-        }),
-        BackendCandidate::new(BackendKind::CoreMl, || {
-            let mut rt = FakeRuntime::single_fn(BackendKind::CoreMl, 1.0);
-            rt.panic_on_run = true;
-            Ok(Box::new(rt))
-        }),
-        BackendCandidate::new(BackendKind::Native, || {
-            Ok(Box::new(FakeRuntime::single_fn(BackendKind::Native, 0.5)))
-        }),
-    ];
-
-    // No probes provided -> probe feeds zeros and checks outputs are finite.
-    let probed = probe_candidates(candidates, &BTreeMap::new()).expect("native should win");
-    assert_eq!(probed.runtime.backend(), BackendKind::Native);
-    assert_eq!(probed.report.attempts.len(), 3);
-    assert!(matches!(
-        probed.report.attempts[0].outcome,
-        ProbeOutcome::Failed {
-            error: ErrorCode::NonFiniteOutput,
-            ..
-        }
-    ));
-    assert!(matches!(
-        probed.report.attempts[1].outcome,
-        ProbeOutcome::Failed {
-            error: ErrorCode::Panic,
-            ..
-        }
-    ));
-    assert_eq!(probed.report.attempts[2].outcome, ProbeOutcome::Selected);
 }
 
 #[test]

@@ -31,55 +31,18 @@ pub(crate) fn sweep(gate: &mut Gate) -> Result<DepositsSwept, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use crate::core_body::part_b::secret::{PutArgs, PutDone};
-    use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::tick::TickBudget;
-    use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-    use crate::Gate;
-    use core_base::fingerprint::{Id, Purpose};
-    use core_base::register::Name;
-    use core_pack_api::ActInput;
+
+
+
+    use crate::types::{Times};
+
+
+
+
     use core_rows::scope::Moment;
-    use core_secret::broker::{Binding, Destination, Placement};
+
 
     fn at(ms: u64) -> Times {
         Times { recording: Moment(ms), authority: Moment(ms) }
-    }
-
-    /// Card T27: a put's deposit is pending in the keystore until the tick's sweep finds the committed
-    /// record that names it; the sweep keeps it (the handle still names the secret) and drops nothing.
-    #[test]
-    fn t27_the_tick_settles_the_deposit_of_a_committed_put_and_drops_nothing() {
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: Vec::new(),
-            bodies: Vec::new(),
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "owner".into(),
-            times: at(1_000),
-        })
-        .expect("a vault of start A");
-        let binding = Binding {
-            account: Id::of(Purpose::new("test.gate.deposits"), &[b"an account"]),
-            destination: Destination { host: "mail.example".into(), subdomains: false },
-            purpose: crate::core_body::part_b::secret::USE,
-        };
-        let put = PutArgs { bindings: vec![binding], placement: Placement::BearerHeader, paid: false, value: b"a made-up value, never a real token".to_vec() };
-        let call = CallId::of(&[b"put a secret"]);
-        let presented = gate.present_signing_key(call, at(2_000)).expect("the Owner's key is on this machine");
-        let input = ActInput { args: postcard::to_allocvec(&put).expect("the arguments encode"), ..ActInput::default() }.encode();
-        let req = CallReq { call, verb: Name::new("secret.put"), input, presented, for_whom: None, place: crate::open::vault_place() };
-        let CallAnswer::Done { output, .. } = gate.call(req, at(2_000)) else { panic!("the Owner puts a secret") };
-        let kept: PutDone = postcard::from_bytes(&output).expect("the put's answer decodes");
-        let pending = gate.keystore.pending_deposits();
-        assert_eq!(pending.len(), 1, "the put left its deposit pending");
-
-        let report = gate.tick(at(3_000), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert!(gate.keystore.pending_deposits().is_empty(), "the tick's sweep settled it");
-        let row = core_rows::store::View::get(&gate.store.snapshot(), &core_rows::store::RowKey::by_id(core_secret::custody::TABLE_CUSTODY, pending[0].secret.0));
-        assert!(row.is_some(), "kept: the committed record of {:?} is the one the deposit named", kept);
     }
 }

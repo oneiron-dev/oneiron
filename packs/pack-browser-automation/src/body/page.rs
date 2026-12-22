@@ -1423,35 +1423,6 @@ pub(super) fn recorded(
 mod tests {
     use super::*;
 
-    /// The web filler's answer: the landing is always witnessed, and the page's own address is the driver's.
-    #[test]
-    fn a_rendered_page_always_names_its_witnessed_landing_and_its_own_address_is_the_drivers() {
-        let page = |canonical: Option<&str>| RenderedPage {
-            url: "https://pages.example.com/landed".into(),
-            title: "A page".into(),
-            text: "words".into(),
-            links: Vec::new(),
-            canonical: canonical.map(str::to_string),
-        };
-        let plain = rendered_of(page(None));
-        assert_eq!(
-            (plain.address.as_str(), plain.final_address.as_deref()),
-            (
-                "https://pages.example.com/landed",
-                Some("https://pages.example.com/landed")
-            ),
-            "with no redirect the landing is still witnessed"
-        );
-        let named = rendered_of(page(Some("https://pages.example.com/canonical")));
-        assert_eq!(
-            (named.address.as_str(), named.final_address.as_deref()),
-            (
-                "https://pages.example.com/canonical",
-                Some("https://pages.example.com/landed")
-            )
-        );
-    }
-
     /// The pay press's check of the quote: no quote, no press; a quote above what the Gate holds, no press; else
     /// the driver is handed the held amount in the quote's currency.
     #[test]

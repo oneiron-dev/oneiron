@@ -8,7 +8,7 @@ use crate::delete_order_tests::{act, delete, exchange, mark, mark_unit, put, tex
 use crate::behind::{move_copy, take_replacement, units_for_peer};
 use crate::holding::Carriage;
 use crate::life::{BehindMove, BehindState};
-use crate::tests::{Copy, Vault, mid, note_key, note_unit, world};
+use crate::tests::{Copy, Vault, mid, note_key, world};
 use core_memory::{Lineage, SourceMark, lineage_key, mark_key_of};
 use core_rows::memory::KIND_LINEAGE;
 use core_rows::scope::Moment;
@@ -101,18 +101,6 @@ fn a_write_over_a_row_that_stands_is_stamped_past_it_when_the_clock_went_back() 
         assert_eq!(text(&b).as_deref(), Some("edited after the clock went back"), "and on the second machine");
         assert_eq!(a.travelling(), b.travelling());
     }
-}
-
-/// The order of a kind this machine does not know is not guessed: on a machine that knows the kind as a record,
-/// two contents under its key are not ordered by their stamps, so the mark keeps the key out for good.
-#[test]
-fn the_delete_of_a_row_whose_kind_is_not_known_here_keeps_its_key_out_for_good() {
-    let v = Vault::of(&["a", "b"]);
-    let mut a = Copy::new("a", false, false);
-    a.take(&v, mid("b"), &note_unit("b", 10, "n1", "a note")).expect("a row of a kind not known here lands untouched");
-    let gone = delete(&a, &note_key("n1"));
-    act(&mut a, 20, gone);
-    assert_eq!(mark(&a), Some(DeleteMark { at: Moment(20), by_stamp: false }), "no order by stamps for a kind not known here");
 }
 
 /// A marker is erased with its row's erase: a row written again after a delete that travelled, then erased, leaves

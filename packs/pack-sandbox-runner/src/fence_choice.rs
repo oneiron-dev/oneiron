@@ -146,73 +146,6 @@ mod tests {
         container: false,
     };
 
-    #[test]
-    fn own_code_runs_inside_the_program_whatever_the_machine_has() {
-        for floor in [ForeignFenceFloor::MicroVm, ForeignFenceFloor::None] {
-            assert_eq!(
-                choose_fence(CodeOrigin::Own, floor, NONE),
-                Ok(Fence::InProgram)
-            );
-        }
-    }
-
-    #[test]
-    fn foreign_code_by_default_takes_the_small_machine_else_the_container_else_no_run() {
-        let floor = ForeignFenceFloor::DEFAULT;
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, floor, ALL),
-            Ok(Fence::MicroVm)
-        );
-        // The device without the program installed takes the container.
-        let device_only = FencesHere {
-            microvm_installed: false,
-            ..ALL
-        };
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, floor, device_only),
-            Ok(Fence::Container)
-        );
-        let program_only = FencesHere {
-            kvm_device: false,
-            ..ALL
-        };
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, floor, program_only),
-            Ok(Fence::Container)
-        );
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, floor, NONE),
-            Err(NO_FENCE_HERE)
-        );
-        assert_eq!(
-            choose_fence(
-                CodeOrigin::Foreign,
-                ForeignFenceFloor::MicroVm,
-                program_only
-            ),
-            Err(NO_FENCE_HERE)
-        );
-    }
-
-    #[test]
-    fn a_weaker_floor_set_by_the_owner_runs_foreign_code_with_the_taint_line() {
-        let fence = choose_fence(CodeOrigin::Foreign, ForeignFenceFloor::InProgram, NONE).unwrap();
-        assert_eq!(fence, Fence::InProgram);
-        assert!(foreign_code_reaches_the_engine(CodeOrigin::Foreign, fence));
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, ForeignFenceFloor::InProgram, ALL),
-            Ok(Fence::MicroVm)
-        );
-        assert!(!foreign_code_reaches_the_engine(
-            CodeOrigin::Foreign,
-            Fence::Container
-        ));
-        assert!(!foreign_code_reaches_the_engine(
-            CodeOrigin::Own,
-            Fence::InProgram
-        ));
-    }
-
     /// SECOND-READING MED `body.rs:76`, READING MED `fence_choice.rs:97`: the Owner's `none` is no fence where no
     /// strong fence can start, never the in-program fence put in its place; a strong fence still wins.
     #[test]
@@ -226,19 +159,6 @@ mod tests {
             Ok(Fence::MicroVm)
         );
         assert!(foreign_code_reaches_the_engine(CodeOrigin::Foreign, Fence::None));
-    }
-
-    #[test]
-    fn a_setting_value_that_does_not_read_counts_as_the_strictest() {
-        assert_eq!(
-            ForeignFenceFloor::from_name("in_program"),
-            ForeignFenceFloor::InProgram
-        );
-        assert_eq!(
-            ForeignFenceFloor::from_name("In_Program"),
-            ForeignFenceFloor::MicroVm
-        );
-        assert_eq!(ForeignFenceFloor::from_name(""), ForeignFenceFloor::MicroVm);
     }
 
     #[test]

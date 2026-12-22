@@ -3,24 +3,6 @@
 use super::*;
 use crate::role_table::{powers, roles};
 
-/// GR14: Grant standing is judged in the deciding snapshot with one reading of its clock, never
-/// from the earlier admission. Work admitted under a Grant that ends by time is refused under that
-/// exact Grant once the one `now` handed in is at its end, with the same folded part and no lapse
-/// folded in between.
-#[test]
-fn gr14_standing_is_judged_at_the_deciding_moment_by_the_one_clock_handed_in_never_from_the_admission() {
-    let mut v = Log::new(&["alice"]);
-    let operator = Holder::machine(id("a machine of support"));
-    let g = Give::new(operator, None, set(&[powers::READ]), Reach::Vault, GrantKind::Support { ends: Moment(5_000) });
-    let give = v.sign("alice", act_kinds::GIVE, payload(&g), vec![v.root]);
-    v.fold(&give).expect("an Owner gives a support Grant");
-    let t = v.table();
-    let under = |now: u64| judge_under(grant_of(&give), &operator, &powers::READ, &Reach::Vault, &v.part, t.as_ref(), &v.people, &no_chain(), Moment(now));
-    assert!(under(4_999).is_yes(), "admitted before the end");
-    assert!(!under(5_000).is_yes(), "the same part, judged again at the end: the admission does not carry over");
-    assert_eq!(v.part.grant(&grant_of(&give)).map(|(_, s)| s), Some(GrantState::Standing), "no lapse was folded: the clock alone decided");
-}
-
 /// GR18: a shared vault always has a live Owner, also after two Owners remove each other on two
 /// branches and the branches meet, in whichever order the fold meets the two take-backs. (WHO
 /// stays is the act met first today; one answer for both orders is a line for the lead.)

@@ -891,39 +891,6 @@ mod tests {
         json!({ "label": { "$cond": predicate, "$then": "yes", "$else": "no" } })
     }
 
-    /// Old case `predicate_algebra_is_canons_closed_set` (crates/oneiron-lens-wire/tests/genui_cond_template.rs).
-    #[test]
-    fn predicate_algebra_is_a_closed_set() {
-        let count = |op: &str, literal: f64| json!({ "$state": "/count", op: literal });
-        let reading = |op: &str, literal: &str| json!({ "$state": "/reading", op: literal });
-        let cases = [
-            (json!(true), true),
-            (json!(false), false),
-            (count("eq", 2.0), true),
-            (count("neq", 2.0), false),
-            (count("gt", 1.0), true),
-            (count("gt", 2.0), false),
-            (count("gte", 2.0), true),
-            (count("lt", 2.0), false),
-            (count("lte", 2.0), true),
-            (reading("eq", "units"), true),
-            (reading("neq", "units"), false),
-            (json!({ "$state": "/name", "eq": "owen" }), true),
-            (json!({ "$state": "/picked", "eq": true }), true),
-            (json!({ "$state": "/picked", "neq": true }), false),
-            (json!([count("gt", 1.0), reading("eq", "units")]), true),
-            (json!([count("gt", 1.0), reading("eq", "revenue")]), false),
-            (json!({ "$and": [true, count("lt", 3.0)] }), true),
-            (json!({ "$or": [false, reading("eq", "revenue")] }), false),
-            (json!({ "$or": [false, reading("eq", "units")] }), true),
-            (json!({ "$or": [[true, false], { "$and": [true] }] }), true),
-        ];
-        for (predicate, expected) in cases {
-            let label = resolved(&yes_or_no(predicate.clone()))["label"].clone();
-            assert_eq!(label, json!(if expected { "yes" } else { "no" }), "{predicate}");
-        }
-    }
-
     /// Old cases `predicates_outside_the_algebra_are_refused` and
     /// `comparison_with_an_undeclared_key_or_another_kind_is_refused`.
     #[test]

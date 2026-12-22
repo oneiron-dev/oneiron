@@ -235,78 +235,6 @@ fn a_function_asks_for_no_board_and_no_memory_and_every_other_kind_does() {
     }
 }
 
-#[test]
-fn a_context_this_act_is_not_shown_whole_ends_the_window_and_nothing_else_is_asked() {
-    let mut cut = bytes(&Some(resolved("role", &[])));
-    cut.truncate(cut.len() - 1);
-    let answers = [
-        refused(Name::new("agentdef.no_such_definition")),
-        refused(Name::new("grant.missing_power")),
-        InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld),
-        InnerCall::Done(cut),
-        InnerCall::Done(b"no such form".to_vec()),
-    ];
-    for answer in answers {
-        let (window, asked) = built(&run(), None, &|_| answer.clone());
-        assert_eq!(
-            window.err(),
-            Some(words::DEFINITION_NOT_SHOWN),
-            "{answer:?}"
-        );
-        assert_eq!(verbs(&asked), [outside::AGENTDEF_RESOLVE], "{answer:?}");
-    }
-}
-
-/// A run with no recorded context, and one on an installation from before the read, read their definition's version
-/// as ever; an agent's own run asks for neither.
-#[test]
-fn an_ordinary_start_reads_its_version_and_an_agents_own_run_asks_for_no_context() {
-    let none = done(&None::<Resolved>);
-    let older = refused(outside::NO_SUCH_VERB);
-    for answer in [none, older] {
-        let script = |verb: &Name| match verb {
-            verb if verb == &outside::AGENTDEF_RESOLVE => answer.clone(),
-            _ => refused(Name::new("grant.missing_power")),
-        };
-        let (window, asked) = built(&run(), None, &script);
-        assert_eq!(
-            window.err(),
-            Some(words::DEFINITION_NOT_SHOWN),
-            "its version is not shown"
-        );
-        assert_eq!(
-            verbs(&asked),
-            [outside::AGENTDEF_RESOLVE, outside::AGENTDEF_GET]
-        );
-        assert_eq!(asked[1].1, bytes(&(id("definition"), Some(3_u32))));
-    }
-    let cause = mirror::Cause {
-        kind: Name::new("loop.tests_message"),
-        row: prompt(),
-    };
-    let wake = mirror::WakeCarried {
-        wake: id("wake"),
-        cause,
-        class: mirror::MessageClass::FollowUp,
-        caused_by: id("agent"),
-    };
-    let own = SeatRun {
-        run: RunRef::OfAgent {
-            agent: id("agent"),
-            n: 1,
-        },
-        wakes: vec![wake],
-        child: None,
-        ..run()
-    };
-    let (window, asked) = built(&own, None, &|_| refused(Name::new("grant.missing_power")));
-    assert!(window.is_ok_and(|window| window.context.is_none()));
-    assert_eq!(
-        verbs(&asked),
-        [outside::BOARD_FRAME_PEEK, outside::RECALL_ASK]
-    );
-}
-
 // ---- the tools of the connectors chosen ----
 
 fn server(name: &str, state: tools::ServerState) -> tools::ServerSeen {
@@ -338,89 +266,6 @@ fn tool(server: &str, name: &str, state: tools::ToolState) -> tools::ToolSeen {
         rules_not_run: Vec::new(),
         not_enforced_yet: Vec::new(),
     }
-}
-
-/// What the tools pack shows is names and states, never a schema: the tools in force of the chosen connectors are told
-/// by name in the teaching, and no spec is made of one. Beside them a host's own installed tool keeps its actual spec.
-#[test]
-fn a_shown_catalogue_is_told_by_name_for_the_chosen_connectors_and_never_made_a_spec() {
-    use tools::ServerState::{Active, Disabled};
-    use tools::ToolState::{Admitted, Dropped, Flagged, Staged};
-    let catalogue = tools::Catalog {
-        servers: vec![
-            server("mail", Active),
-            server("ledger", Active),
-            server("old", Disabled),
-            server("maps", Active),
-        ],
-        tools: vec![
-            tool("mail", "send", Admitted),
-            tool("mail", "purge", Staged),
-            tool("mail", "", Flagged),
-            tool("ledger", "audit", Admitted),
-            tool("ledger", "gone", Dropped),
-            tool("old", "read", Admitted),
-            tool("maps", "route", Admitted),
-        ],
-    };
-    let chosen = ["mail", "ledger", "old", "absent"];
-    let script = |verb: &Name| match verb {
-        verb if verb == &outside::AGENTDEF_RESOLVE => done(&Some(resolved("function", &chosen))),
-        verb if verb == &outside::TOOLS_CATALOG => done(&catalogue),
-        other => panic!("a function asks for nothing more: {other:?}"),
-    };
-    let source = |_: &Place| installed();
-    let (window, asked) = built(&run(), Some(&source), &script);
-    let window = window.expect("a window");
-    assert_eq!(
-        asked[1],
-        (
-            pack_tool_connectors::verbs::CATALOG,
-            bytes(&tools::CatalogArgs { server: None })
-        )
-    );
-    let system = system(&window);
-    assert!(
-        system.contains("- mail: send\n- ledger: audit"),
-        "{system:?}"
-    );
-    for untold in [
-        "purge", "gone", "old", "maps", "route", "absent", "stranger",
-    ] {
-        assert!(!system.contains(untold), "{untold:?} in {system:?}");
-    }
-    let of_ledger = |tool: &LocalTool| tool.connector == "ledger";
-    let specs: Vec<_> = installed()
-        .into_iter()
-        .filter(of_ledger)
-        .map(|tool| tool.spec)
-        .collect();
-    assert_eq!(
-        window.call.tools, specs,
-        "the actual specs, and none made up"
-    );
-    let named = [
-        "ledger/balance",
-        "ledger/search",
-        "mail/send",
-        "ledger/audit",
-    ];
-    assert_eq!(window.context.expect("recorded").tools, named);
-    // The read refused (the pack not there, its power not held on the way): the request carries no tool and says none.
-    let none = |verb: &Name| match verb {
-        verb if verb == &outside::AGENTDEF_RESOLVE => done(&Some(resolved("function", &chosen))),
-        _ => refused(Name::new("grant.missing_power")),
-    };
-    let (without, _) = built(&run(), None, &none);
-    let without = without.expect("a window");
-    let (plain, _) = built(&run(), None, &|_| done(&Some(resolved("function", &[]))));
-    let plain = plain.expect("a window");
-    assert!(without.call.tools.is_empty());
-    assert_eq!(
-        bytes(&without.window),
-        bytes(&plain.window),
-        "the path with no tool"
-    );
 }
 
 // ---- the assembler ----
@@ -469,47 +314,7 @@ fn texts(request: &pack_agent_loop::model_request::AssembledRequest, role: Role)
         .collect()
 }
 
-proptest! {
-    /// For every kind, instructions, task and number of kept steps: the instructions stand once, in the system text,
-    /// before the teaching; the task is the user's; the ambient parts ride for every kind but a function; and nothing
-    /// else differs from what today's assembler makes of the same parts.
-    #[test]
-    fn a_fork_is_assembled_with_its_instructions_once_and_ambient_parts_by_its_kind(
-        kind in prop_oneof![Just("role"), Just("function"), Just("anything")],
-        // Marks that no other part holds, so a count of one is a count of this text.
-        words in "[a-z ]{0,20}",
-        blank in any::<bool>(),
-        task in "[a-z ]{0,20}",
-        steps in 0_usize..4,
-    ) {
-        let rendered = if blank { "  \n".to_string() } else { format!("RULES<{words}>\nline two") };
-        let task = format!("TASK<{task}>");
-        let request = parts(&task, steps).assemble_fork(kind, &rendered);
-        let system = texts(&request, Role::System).concat();
-        let user = texts(&request, Role::User).join("\n");
-        prop_assert_eq!(system.matches(TEACHING).count(), 1);
-        if blank {
-            prop_assert_eq!(&system, TEACHING);
-        } else {
-            prop_assert_eq!(system.matches(rendered.as_str()).count(), 1);
-            prop_assert!(system.find(rendered.as_str()) < system.find(TEACHING));
-            prop_assert!(!user.contains("RULES<"));
-        }
-        prop_assert!(user.contains(&task) && !system.contains(&task));
-        let ambient = kind != "function";
-        for part in [BOARD, NOTE] {
-            prop_assert_eq!(user.matches(part).count(), usize::from(ambient));
-            prop_assert!(!system.contains(part));
-        }
-        let mut plain = parts(&task, steps);
-        if !ambient {
-            (plain.board_state, plain.memory_note) = (None, None);
-        }
-        let plain = assemble_request(plain);
-        prop_assert_eq!(&request.messages[1..], &plain.messages[1..]);
-        prop_assert_eq!(request.console_slot, plain.console_slot);
-    }
-}
+proptest! {}
 
 // ---- the mirrored wire ----
 

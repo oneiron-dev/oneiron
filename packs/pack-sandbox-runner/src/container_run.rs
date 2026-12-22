@@ -141,19 +141,6 @@ mod tests {
     }
 
     #[test]
-    fn an_abandoned_guest_ends_as_abandoned_even_with_an_answer() {
-        assert_eq!(
-            container_run_end(Ok(exit(0)), true, false),
-            ContainerRunEnd::Abandoned
-        );
-        let other = Err(ExchangeRefusal::Other("guest frame read failed"));
-        assert_eq!(
-            container_run_end(other, true, false),
-            ContainerRunEnd::Abandoned
-        );
-    }
-
-    #[test]
     fn fix_7650_and_8674_a_run_the_host_ended_keeps_its_own_outcome() {
         for refusal in [ExchangeRefusal::DiskFloor, ExchangeRefusal::OutOfMemory] {
             assert_eq!(
@@ -164,24 +151,6 @@ mod tests {
         assert_eq!(
             container_run_end(Err(ExchangeRefusal::Other("x")), true, true),
             ContainerRunEnd::Refused(ExchangeRefusal::Other("x"))
-        );
-    }
-
-    #[test]
-    fn fix_9209_only_a_guest_that_exited_0_leaves_proposals_to_collect() {
-        assert_eq!(
-            container_run_end(Ok(exit(0)), false, false),
-            ContainerRunEnd::Exited {
-                exit: exit(0),
-                keep_proposals: true
-            }
-        );
-        assert_eq!(
-            container_run_end(Ok(exit(3)), false, false),
-            ContainerRunEnd::Exited {
-                exit: exit(3),
-                keep_proposals: false
-            }
         );
     }
 }

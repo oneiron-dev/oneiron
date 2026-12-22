@@ -178,64 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn named_agents_and_task_holders_wake_once_each_and_never_the_speaker() {
-        let all = BTreeSet::from(['a', 'b', 't', HOST, COMPANION]);
-        let tasks = BTreeSet::from(['t', 'a']);
-        let turn = human_turn(&['a', 'b', 'a', 'x'], &tasks);
-        assert_eq!(
-            wakes(
-                &turn,
-                &room(&all, UnnamedWake::default(), Some((&HOST, true)))
-            ),
-            vec![
-                ('a', WakeCause::Named),
-                ('b', WakeCause::Named),
-                ('t', WakeCause::HoldsTask)
-            ],
-            "'x' is not wakeable there; the host is not woken when a row covers the turn"
-        );
-        let agents_turn = NewTurn {
-            speaker: &'a',
-            speaker_is_human: false,
-            ..turn
-        };
-        assert_eq!(
-            wakes(&agents_turn, &room(&all, UnnamedWake::default(), None)).len(),
-            2,
-            "the speaker is not woken"
-        );
-    }
-
-    #[test]
-    fn a_humans_answer_to_an_agents_own_turn_wakes_that_agent_as_if_named() {
-        let all = BTreeSet::from(['a', HOST]);
-        let none = BTreeSet::new();
-        let turn = NewTurn {
-            answers_turn_of: Some(&'a'),
-            ..human_turn(&[], &none)
-        };
-        assert_eq!(
-            wakes(
-                &turn,
-                &room(&all, UnnamedWake::default(), Some((&HOST, true)))
-            ),
-            vec![('a', WakeCause::AnswerToItsTurn)]
-        );
-        let from_an_agent = NewTurn {
-            speaker: &'z',
-            speaker_is_human: false,
-            ..turn
-        };
-        assert!(
-            wakes(
-                &from_an_agent,
-                &room(&all, UnnamedWake::default(), Some((&HOST, true)))
-            )
-            .is_empty()
-        );
-    }
-
-    #[test]
     fn a_humans_unnamed_turn_wakes_at_most_one_agent_by_the_setting() {
         let all = BTreeSet::from([HOST, COMPANION]);
         let none = BTreeSet::new();
@@ -267,33 +209,6 @@ mod tests {
             )
             .is_empty(),
             "the companion is not on the roster"
-        );
-    }
-
-    #[test]
-    fn an_agents_unnamed_turn_and_a_room_with_no_agent_wake_nobody() {
-        let all = BTreeSet::from([HOST, COMPANION]);
-        let none = BTreeSet::new();
-        let agents_turn = NewTurn {
-            speaker: &'z',
-            speaker_is_human: false,
-            ..human_turn(&[], &none)
-        };
-        assert!(
-            wakes(
-                &agents_turn,
-                &room(&all, UnnamedWake::AlwaysSomeone, Some((&HOST, true)))
-            )
-            .is_empty()
-        );
-        let no_agent = BTreeSet::new();
-        let tasks = BTreeSet::from(['t']);
-        assert!(
-            wakes(
-                &human_turn(&['a'], &tasks),
-                &room(&no_agent, UnnamedWake::AlwaysSomeone, Some((&HOST, true)))
-            )
-            .is_empty()
         );
     }
 

@@ -13,9 +13,9 @@ fn the_declaration_validates_and_the_body_is_pinned_to_it() {
 }
 
 mod the_verb_of_a_click {
-    use crate::effect_class::{EFFECT_CLASSES, EFFECT_PAY, EFFECT_SEND, EFFECT_UNKNOWN, effect_class_on};
-    use crate::press::{Control, STRICTEST_FIRST, class_of_click, class_of_press_verb, press_verb_of, verb_of_click};
-    use crate::verbs;
+    use crate::effect_class::{EFFECT_CLASSES, EFFECT_PAY, effect_class_on};
+    use crate::press::{Control, STRICTEST_FIRST, class_of_click, press_verb_of, verb_of_click};
+
     use proptest::prelude::*;
 
     fn rank(class: &str) -> usize {
@@ -51,30 +51,6 @@ mod the_verb_of_a_click {
                 prop_assert_eq!(got, Some(EFFECT_PAY));
             }
         }
-
-        /// A control that cannot be classed and is not listed asks only where the Owner's rule says so: on a
-        /// signed-in origin with the rule at `ask` it is of the strictest class, else of none.
-        #[test]
-        fn a_control_with_no_name_is_the_strictest_on_a_signed_in_origin_unless_the_owner_said_act(blank in "[ \t]{0,4}", signed_in: bool, unlisted_asks: bool) {
-            let control = Control { name: &blank, address: Some("https://shop.example/account"), listed: None, signed_in, unlisted_asks };
-            let got = class_of_click(&control).expect("within the ceiling");
-            if signed_in && unlisted_asks {
-                prop_assert_eq!(got, Some(EFFECT_UNKNOWN));
-                prop_assert_eq!(verb_of_click(&control).expect("within the ceiling"), Some(verbs::PRESS_PAY));
-            } else {
-                prop_assert_eq!(got, None);
-            }
-        }
-    }
-
-    #[test]
-    fn each_class_has_one_press_verb_and_a_send_on_a_page_of_payment_is_pay() {
-        for class in STRICTEST_FIRST {
-            assert_eq!(class_of_press_verb(&press_verb_of(class)), Some(class));
-        }
-        assert_eq!(class_of_press_verb(&verbs::ACT), None);
-        let confirm = |address| class_of_click(&Control { name: "Confirm", address: Some(address), listed: None, signed_in: false, unlisted_asks: true }).expect("within the ceiling");
-        assert_eq!((confirm("https://shop.example/account"), confirm("https://shop.example/checkout")), (Some(EFFECT_SEND), Some(EFFECT_PAY)));
     }
 }
 

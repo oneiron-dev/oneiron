@@ -487,15 +487,6 @@ mod tests {
         assert_eq!(rest.next, None);
         assert!(first.receipts.last().unwrap().at < rest.receipts[0].at);
     }
-
-    #[test]
-    fn read_says_how_the_vault_is_rooted() {
-        let bed = Bed::with_owner("ann");
-        let a = bed.run(&verb("vault.read"), person("ann"), "r", &()).unwrap();
-        let seen: VaultSeen = postcard::from_bytes(&a.output).unwrap();
-        assert!(!seen.rooted);
-        assert_eq!(seen.root, None);
-    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

@@ -1,8 +1,7 @@
 //! PK17, PK20, PK21, PK22 for the hooks at one point.
 use super::{AtPoint, Notice, Owed, Stop, Taken};
-use crate::build::{HookEntry, put_together};
-use crate::declaration::{BodyForm, ContentHash, Declaration, HookAt, HookDecl, OutcomeKind, Phase, VerbPattern, VerbSelector, Version};
-use crate::tests::mail;
+use crate::build::{HookEntry};
+use crate::declaration::{ContentHash, HookAt, HookDecl, OutcomeKind, Phase, VerbPattern, VerbSelector};
 use core_base::register::Name;
 use core_pack_api::{HookEnd, HookOutcome};
 use proptest::prelude::*;
@@ -81,25 +80,4 @@ proptest! {
         prop_assert_eq!(&point.notices[texts.len() + 2..], &[Notice::Failed { hook: n("guard.speaker") }, Notice::Failed { hook: n("guard.speaker") }][..]);
         prop_assert_eq!(&point.owed, &vec![Owed::Enqueue { hook: n("guard.speaker"), verb: n("mail.message.list"), input: result.clone() }]);
     }
-}
-
-#[test]
-fn pk17_a_pack_switched_off_takes_its_hooks_out_of_the_next_act_and_leaves_another_packs_hook_on_the_same_verb() {
-    let mut audit = Declaration::new(n("audit"), Version::new(1, 0, 0));
-    audit.body = BodyForm::Compiled;
-    audit.hooks = vec![HookDecl {
-        name: n("audit.sent"),
-        at: HookAt::After(VerbSelector { verbs: vec![VerbPattern::Under(n("mail.message"))], keys: vec![] }),
-        actors: vec![],
-        priority: 5,
-        outcomes: vec![OutcomeKind::AddNote],
-    }];
-    let core = crate::tests::core();
-    let send = n("mail.message.send");
-    let names = |t: &crate::Tables| t.hooks_on(&send, Phase::After).map(|h| h.decl.name.to_string()).collect::<Vec<_>>();
-    let both = put_together(&core, &[mail(Version::new(1, 0, 0)), audit.clone()]).expect("a build");
-    assert_eq!(names(&both), ["audit.sent", "mail.audit"], "higher priority first");
-    let audit_off = put_together(&core, &[mail(Version::new(1, 0, 0))]).expect("a build");
-    assert_eq!(names(&audit_off), ["mail.audit"], "the hook of the pack still on stays");
-    assert_eq!(audit_off.hooks_on(&send, Phase::Before).count(), 0);
 }

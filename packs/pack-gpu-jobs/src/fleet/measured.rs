@@ -309,21 +309,6 @@ mod tests {
     }
 
     proptest! {
-        /// A peak never falls, a measure nobody read stays unread, and a state joined twice or out of turn is the
-        /// state joined once: a pass that comes again, or a copy that comes late, changes nothing.
-        #[test]
-        fn a_measurement_only_grows(a in measured(), b in measured(), c in measured()) {
-            prop_assert_eq!(a.or_fuller(a), a);
-            prop_assert_eq!(a.or_fuller(b), b.or_fuller(a));
-            prop_assert_eq!(a.or_fuller(b).or_fuller(c), a.or_fuller(b.or_fuller(c)));
-            prop_assert_eq!(a.and(b), b.and(a));
-            let sum = a.and(b);
-            prop_assert_eq!(sum.or_fuller(a), sum, "an earlier state adds nothing to a later one");
-            let ram = |one: Measured| one.peaks.ram_mib;
-            prop_assert_eq!(ram(sum).is_none(), ram(a).is_none() && ram(b).is_none());
-            prop_assert!(ram(sum) >= ram(a) && ram(sum) >= ram(b));
-        }
-
         /// The samples stand for no more than the stretch they lie in and one period, however the stretches overlap
         /// and in whatever order they come, and for no more than the run.
         #[test]

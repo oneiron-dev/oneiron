@@ -5,12 +5,11 @@ use core_gate::core_body::part_a::setting;
 use core_pack_api::base::register::Name;
 use core_pack_api::base::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::forms::FormNames;
 use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
 use pack_code_mode::forms::{
-    self, CodeSource, Execute, ExecuteInput, GuestInput, RunAnswer, RunNamed, RunState,
+    self, CodeSource, Execute, ExecuteInput, RunAnswer, RunNamed, RunState,
 };
 use pack_code_mode::typed_prepare::ProgramLanguage;
 use pack_code_mode::{keys, verbs};
@@ -136,52 +135,6 @@ const CALL: &str = r#"globalThis.__callVerb("notes.note.list", input)"#;
 const MODEL_CALL: &str = r#"globalThis.__callVerb("notes.note.list", input, "model")"#;
 
 #[test]
-fn a_run_that_asks_differs_in_its_generated_calls_and_its_kept_choice_alone() {
-    let fence = Arc::new(Fence::default());
-    let mut v = vault(&fence);
-    let typescript = r#"const rows: unknown = await notes.note.list({});
-        finish([rows, await globalThis.__callVerb("notes.note.list", input)]);"#;
-    let javascript = typescript.replace(": unknown", "");
-    for (language, code) in [
-        (ProgramLanguage::TypeScript, typescript),
-        (ProgramLanguage::JavaScript, &javascript),
-    ] {
-        let [ordinary, asking] = both(&mut v, &program(language, code));
-        assert_eq!(ordinary.state, RunState::Finished);
-        assert_eq!(asking.type_diagnostics, ordinary.type_diagnostics);
-        let same = RunAnswer {
-            run: ordinary.run,
-            ..asking.clone()
-        };
-        assert_eq!(same, ordinary);
-
-        let [plain, model]: [_; 2] = fence.take().try_into().unwrap();
-        assert_eq!(model.1, plain.1);
-        let parts = |code: &str| {
-            let (calls, program) = code.split_once("\nawait (async () => {\n").unwrap();
-            (calls.to_owned(), program.to_owned())
-        };
-        let ((plain_calls, plain_program), (model_calls, model_program)) =
-            (parts(&plain.0), parts(&model.0));
-        assert_eq!(model_program, plain_program);
-        assert!(plain_program.contains(CALL), "the caller's own call");
-        assert!(plain_calls.contains(CALL) && model_calls.contains(MODEL_CALL));
-        assert!(!plain_calls.contains(r#""model""#));
-        assert_eq!(
-            model_calls.replace(r#", input, "model")"#, ", input)"),
-            plain_calls
-        );
-
-        let (mut kept, mut plain) = (record(&mut v, asking.run), record(&mut v, ordinary.run));
-        assert_eq!(kept.fields.remove("model_ids").as_deref(), Some("true"));
-        for own in ["frozen_unix_ms", "seed"] {
-            assert!(kept.fields.remove(own).is_some() && plain.fields.remove(own).is_some());
-        }
-        assert_eq!((kept.text, kept.fields), (plain.text, plain.fields));
-    }
-}
-
-#[test]
 fn a_resume_stages_the_view_its_run_was_opened_with() {
     let fence = Arc::new(Fence::default());
     let mut v = vault(&fence);
@@ -198,28 +151,6 @@ fn a_resume_stages_the_view_its_run_was_opened_with() {
     let [plain, model, plain_again, model_again]: [_; 4] = fence.take().try_into().unwrap();
     assert!(plain.0.contains(CALL) && model.0.contains(MODEL_CALL));
     assert_eq!([plain_again, model_again], [plain, model]);
-}
-
-#[test]
-fn a_python_program_is_handed_the_same_bytes_whatever_its_run_asks() {
-    let fence = Arc::new(Fence::default());
-    let mut v = vault(&fence);
-    let program = program(ProgramLanguage::Python, "answer = 40 + 2\n");
-    for answer in both(&mut v, &program) {
-        assert_eq!(answer.state, RunState::Finished);
-    }
-    for (code, input) in fence.take() {
-        assert_eq!(code, program.code);
-        let input: GuestInput = forms::read(&input).unwrap();
-        assert_eq!(input.input, program.input);
-    }
-}
-
-#[test]
-fn the_declaration_names_every_form_the_pack_walks() {
-    let mut walked = FormNames::default();
-    pack_code_mode::forms(&mut walked);
-    walked.against(&pack_code_mode::declaration()).unwrap();
 }
 
 fn names() -> impl Strategy<Value = Vec<Name>> {

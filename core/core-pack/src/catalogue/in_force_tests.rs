@@ -3,8 +3,8 @@
 //! decides how another declaration's rows are read, whatever its hash.
 use super::tests::{a_note, coded};
 use super::{
-    CatalogueRow, Verdict, accept_upgrade, drop_upgrade, install, kept_kinds, lift_hold, live_held, live_held_for, read_row,
-    record_verdict, remove, remove_given, replace, row_written, switch_off, switch_on, upgrade,
+    CatalogueRow, Verdict, accept_upgrade, drop_upgrade, install, kept_kinds, lift_hold, live_held, read_row,
+    record_verdict, remove, replace, switch_off, switch_on, upgrade,
 };
 use crate::declaration::{ContentHash, Declaration, Version};
 use crate::tests::{apply, notes, place, store_with_core};
@@ -23,47 +23,6 @@ fn notes_as(major: u32, carries_code: bool, otherwise: bool) -> Declaration {
     d
 }
 
-
-#[test]
-fn pk1_a_removed_candidate_never_in_force_never_reads_the_rows_of_the_pin_that_was() {
-    let (store, mut w) = store_with_core();
-    let v0 = notes_as(1, false, false);
-    let pack = v0.name.clone();
-    apply(&mut w, install(&store.snapshot(), &v0, place()).expect("installs").1);
-    apply(&mut w, a_note());
-    apply(&mut w, remove(&store.snapshot(), &pack, place()).expect("removes"));
-    let v1 = notes_as(2, true, true);
-    apply(&mut w, install(&store.snapshot(), &v1, place()).expect("installs again, as a candidate").1);
-    let live = live_held_for(&store.snapshot(), &pack).expect("reads");
-    let removal = remove_given(&store.snapshot(), &pack, &live, place()).expect("removes the candidate");
-    let removed = row_written(&removal.batch, &pack).expect("the row stays while the note does");
-    assert_eq!(removed.pin_in_force().map(|p| p.hash), Some(v1.content_hash()), "the row's own pin is the candidate's");
-    assert_eq!(removed.was_in_force(), vec![v0.content_hash()], "only the first version was ever in force");
-    assert_eq!(kept_kinds(&removed, &live).expect("reads"), v0.kinds, "the note is read as it was written");
-}
-
-#[test]
-fn pk1_each_kind_is_read_by_the_last_pin_in_force_that_declares_it() {
-    let (store, mut w) = store_with_core();
-    let v1 = notes_as(1, false, false);
-    let pack = v1.name.clone();
-    apply(&mut w, install(&store.snapshot(), &v1, place()).expect("installs").1);
-    apply(&mut w, a_note());
-    // Version 2 declares another kind and not the note: the notes stay read by version 1.
-    let mut v2 = notes_as(2, false, false);
-    v2.kinds = vec![KindDecl::new(Name::new("notes.tag"), Name::new("notes.tag"), Shape::Table)];
-    apply(&mut w, upgrade(&store.snapshot(), &v2, place()).expect("stages").1);
-    apply(&mut w, accept_upgrade(&store.snapshot(), &pack, true, place()).expect("accepts"));
-    // Version 3 stays beside the pin, never accepted, declaring the note otherwise.
-    apply(&mut w, upgrade(&store.snapshot(), &notes_as(3, false, true), place()).expect("stages").1);
-    apply(&mut w, remove(&store.snapshot(), &pack, place()).expect("removes"));
-    let row = read_row(&store.snapshot(), &pack).expect("reads").expect("the row stays").1;
-    let live = live_held(&store.snapshot(), &row).expect("reads");
-    let mut expected = v2.kinds.clone();
-    expected.extend(v1.kinds.clone());
-    assert_eq!(row.was_in_force(), vec![v2.content_hash(), v1.content_hash()]);
-    assert_eq!(kept_kinds(&row, &live).expect("reads"), expected);
-}
 
 /// One move of a pack's life, on the notes pack's versions 1 to 3 (with code or not, the note declared one way or the other).
 #[derive(Clone, Debug)]

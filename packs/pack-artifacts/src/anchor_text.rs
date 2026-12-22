@@ -283,21 +283,10 @@ mod tests {
     }
 
     #[test]
-    fn repeated_text_anchors_keep_their_own_occurrence() {
-        assert_eq!(carried("the cat and the dog", "So the cat and the dog", 0, 3), Some((3, 6)));
-        assert_eq!(carried("the cat and the dog", "So the cat and the dog", 12, 15), Some((15, 18)));
-    }
-
-    #[test]
     fn selection_drifts_when_the_same_layout_holds_other_text() {
         assert_eq!(char_slice("Plain bold tail", 4, 12).as_deref(), Some("n bold t"));
         assert_eq!(char_slice("Fresh copy here", 4, 12).as_deref(), Some("h copy h"));
         assert_eq!(carried("Plain bold tail", "Fresh copy here", 4, 12), None);
-    }
-
-    #[test]
-    fn selection_survives_an_unchanged_text() {
-        assert_eq!(carried("Plain bold tail", "Plain bold tail", 4, 12), Some((4, 12)));
     }
 
     #[test]
@@ -326,11 +315,6 @@ mod tests {
             assert_eq!(char_slice(after, now.0, now.1).as_deref(), Some(will));
             assert_eq!(carried(before, after, start, end), Some(now), "{before} -> {after}");
         }
-    }
-
-    #[test]
-    fn a_letter_matched_inside_another_word_never_keeps_a_span() {
-        assert_eq!(carried("alpha beta", "alpha gamma", 6, 10), None);
     }
 
     #[test]

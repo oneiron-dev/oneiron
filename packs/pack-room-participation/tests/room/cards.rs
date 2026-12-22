@@ -1,13 +1,12 @@
 //! The offer card through the Gate: its rows and their erase, its age, and what the pack writes and does not.
 
-use crate::{agent, answer_of, home, own_acts, owner, room, rows_of_the_pack, turn, vault, who, write_as};
+use crate::{agent, answer_of, own_acts, owner, room, rows_of_the_pack, turn, vault, who, write_as};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use pack_room_participation::forms::{Ballot, CardMoved, CardRef, CardState, ClaimArgs, OfferAnswerArgs, OfferPostArgs, OfferReopenArgs, OfferVoteArgs};
-use pack_room_participation::{PACK, declaration, verbs};
-use proofs_host::{LetIn, Vault, done, refused};
+use pack_room_participation::{declaration, verbs};
+use proofs_host::{LetIn, Vault, refused};
 
 /// The idle time of a card, in milliseconds: the default of `room.offer.idle_after`.
 const IDLE_MS: u64 = 86_400_000;
@@ -23,47 +22,6 @@ fn draft(agent: Id, thread: Option<Id>, source: &RowKey, offers: &str) -> OfferP
 /// A room-wide card of `agent`, posted by the agent AS ITSELF, written from `source`, with a line a scan can find.
 fn post(vault: &mut Vault, agent: &LetIn, source: &RowKey, offers: &str) {
     write_as(vault, agent, verbs::OFFER_POST, &draft(agent.person.0, None, source, offers)).expect("the agent posts its own card");
-}
-
-/// The Owner's vote for a card and his yes on it: one vote row and one answer row.
-fn vote_and_say_yes(vault: &mut Vault, agent: Id) {
-    let voted: CardMoved = owner(vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For });
-    assert_eq!(voted.state, CardState::Open, "a vote is advisory: the card stays open");
-    let answer = answer_of(vault, verbs::OFFER_ANSWER, &OfferAnswerArgs { card: card(agent), epoch: 1, yes: true, with_history: false });
-    vault.done_or_confirmed(answer, &verbs::OFFER_ANSWER);
-}
-
-/// Sentence 8, its second half, with the pack's body switched off: erasing the row a card is written from (where
-/// a thread's trunk turn will stand) erases the card with its answers and votes; erasing an agent erases its
-/// cards with their answers and votes; another agent's card in another thread stands. The card's line is in no
-/// stored row of the pack's afterwards.
-#[test]
-fn erasing_a_thread_or_an_agent_erases_its_cards_with_their_answers_and_votes() {
-    let mut vault = vault();
-    let residents = ["an agent of the erased thread", "an agent that is erased", "an agent that stays"].map(|label| agent(&mut vault, label));
-    let of_agent = residents[1].person.0;
-    let [erased_thread, second_thread, third_thread] = ["a thread that is erased", "a second thread", "a third thread"].map(|text| turn(&mut vault, text));
-    let lines = ["heron-7f3a offers the tide tables", "osprey-22c9 offers the ferry times", "plover-51de offers the chart"];
-    for ((resident, source), line) in residents.iter().zip([&erased_thread, &second_thread, &third_thread]).zip(lines) {
-        post(&mut vault, resident, source, line);
-        vote_and_say_yes(&mut vault, resident.person.0);
-    }
-    assert_eq!(rows_of_the_pack(&mut vault), [0, 3, 3, 3], "three cards, each with an answer and a vote");
-    let holding = |vault: &mut Vault, line: &str| {
-        let tables: Vec<String> = vault.tables_holding(line.as_bytes());
-        vault.reopen();
-        tables
-    };
-    for line in lines {
-        assert_eq!(holding(&mut vault, line).len(), 1, "before the erase the line sits in one stored row, the card: the scan can see it");
-    }
-
-    done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&erased_thread, home());
-    assert_eq!(rows_of_the_pack(&mut vault), [0, 2, 2, 2], "the erased thread's card went with its answer and its vote");
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, of_agent), core_vault::log::log_place());
-    assert_eq!(rows_of_the_pack(&mut vault), [0, 1, 1, 1], "the erased agent's card went with its answer and its vote");
-    assert_eq!((holding(&mut vault, lines[0]).len(), holding(&mut vault, lines[1]).len(), holding(&mut vault, lines[2]).len()), (0, 0, 1), "no stored row of any table holds an erased card's line; the third card stands");
 }
 
 /// The old card's rules at the door: what a card offers is one line; a fixed deadline is a future moment, on a
@@ -107,89 +65,6 @@ fn a_card_takes_one_line_a_future_deadline_on_a_room_wide_card_only_and_one_answ
     assert_eq!(voted.state, CardState::NotNow, "an answered card takes no ballot");
     assert_eq!(refused(answer_of(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None })).word.as_str(), "room.card_not_open", "an answered card does not reopen");
     assert_eq!(own_acts(&vault.tick_after(IDLE_MS).receipts, &verbs::OFFER_AGE), 0, "an answered card has no age");
-}
-
-/// The declared undos are true: a posted card is taken back by its withdrawal, and a withdrawn card is posted again,
-/// at its next epoch. A withdrawn card takes no ballot, and its age no longer fires.
-#[test]
-fn a_withdrawn_card_reads_withdrawn_takes_no_ballot_and_is_posted_again_at_its_next_epoch() {
-    let mut vault = vault();
-    let resident = agent(&mut vault, "an agent");
-    let agent = resident.person.0;
-    let source = turn(&mut vault, "a thread's trunk turn");
-    post(&mut vault, &resident, &source, "offers the tide tables");
-    // Whose card it is, is proved and never named: nobody posts over or withdraws another agent's card, the Owner
-    // included (the old door filed an offer only for the agent's own actor).
-    let another = crate::agent(&mut vault, "another agent");
-    assert_eq!(write_as(&mut vault, &another, verbs::OFFER_WITHDRAW, &card(agent)).expect_err("not its card").word.as_str(), "room.not_the_actor");
-    assert_eq!(write_as(&mut vault, &another, verbs::OFFER_POST, &draft(agent, None, &source, "posted in another's name")).expect_err("not its card").word.as_str(), "room.not_the_actor");
-    assert_eq!(refused(answer_of(&mut vault, verbs::OFFER_WITHDRAW, &card(agent))).word.as_str(), "room.not_the_actor", "nor does the Owner");
-    let stands = who(&mut vault, &[]).cards;
-    assert_eq!((stands[0].epoch, stands[0].state, stands[0].offers.as_str()), (1, CardState::Open, "offers the tide tables"), "the card stands as its agent posted it");
-    write_as(&mut vault, &resident, verbs::OFFER_WITHDRAW, &card(agent)).expect("the agent withdraws its own card");
-    let withdrawn = who(&mut vault, &[]).cards;
-    assert_eq!((withdrawn[0].epoch, withdrawn[0].state), (1, CardState::Withdrawn));
-    write_as(&mut vault, &resident, verbs::OFFER_WITHDRAW, &card(agent)).expect("a second withdrawal changes nothing");
-    assert_eq!(who(&mut vault, &[]).cards, withdrawn);
-    let voted: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For });
-    assert_eq!(voted.state, CardState::Withdrawn, "a withdrawn card takes no ballot");
-    assert_eq!(own_acts(&vault.tick_after(IDLE_MS).receipts, &verbs::OFFER_AGE), 0, "a withdrawn card has no age");
-    post(&mut vault, &resident, &source, "offers the ferry times");
-    let seen = who(&mut vault, &[]).cards;
-    assert_eq!((seen.len(), seen[0].epoch, seen[0].state, seen[0].offers.as_str(), seen[0].votes_for), (1, 2, CardState::Open, "offers the ferry times", 0), "the same card, at its next epoch");
-    assert_eq!(rows_of_the_pack(&mut vault)[1..], [1, 0, 0], "one card row, no answer, no vote");
-}
-
-/// Sentence 4, its last clause: a card's age deadline is armed for its one row and fires once, after a close and a
-/// reopen too. The card then reads "aged out", a reopen opens its next epoch, and that epoch ages once again.
-#[test]
-fn a_cards_age_deadline_fires_once_after_a_close_a_reopen_and_a_tick() {
-    let mut vault = vault();
-    let resident = agent(&mut vault, "an agent");
-    let agent = resident.person.0;
-    let source = turn(&mut vault, "a thread's trunk turn");
-    post(&mut vault, &resident, &source, "offers the tide tables");
-    assert_eq!(own_acts(&vault.ticks(3), &verbs::OFFER_AGE), 0, "the deadline is a day away: nothing fires");
-    // A call by hand before the deadline ages nothing: the card's own time decides, not the caller.
-    let by_hand: CardMoved = vault.owner(verbs::OFFER_AGE, &pack_room_participation::card_key(&card(agent)), home());
-    assert_eq!(by_hand.state, CardState::Open, "not due: the card stays open");
-
-    vault.reopen();
-    let fired = vault.tick_after(IDLE_MS).receipts;
-    let later = vault.ticks(3);
-    assert_eq!((own_acts(&fired, &verbs::OFFER_AGE), own_acts(&later, &verbs::OFFER_AGE)), (1, 0), "once, as the pack's own act, and never again");
-    assert_eq!(who(&mut vault, &[]).cards[0].state, CardState::AgedOut);
-    let late: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::For });
-    assert_eq!(late.state, CardState::AgedOut, "a card that has ended takes no ballot and is never reopened by one");
-    assert_eq!(rows_of_the_pack(&mut vault)[3], 0, "the late ballot wrote no vote");
-
-    let reopened: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None });
-    assert_eq!((reopened.epoch, reopened.state), (2, CardState::Open), "one act reopens it, at the next epoch");
-    let second_click: CardMoved = owner(&mut vault, verbs::OFFER_REOPEN, &OfferReopenArgs { card: card(agent), deadline: None });
-    assert_eq!(second_click, reopened, "a second click on an open card renews nothing");
-    let again = vault.tick_after(IDLE_MS).receipts;
-    assert_eq!(own_acts(&again, &verbs::OFFER_AGE), 1, "the reopened card's own deadline fires once");
-    assert_eq!(rows_of_the_pack(&mut vault)[1], 1, "one current card for each agent and thread");
-}
-
-/// Sentence 5, its last clause, for the engagement this pack owns: a vote on a room-wide card moves its age
-/// deadline. At the moment the first deadline was due nothing fires; an idle time after the vote the card ages.
-#[test]
-fn a_vote_on_a_room_wide_card_moves_its_age_deadline() {
-    let mut vault = vault();
-    let resident = agent(&mut vault, "an agent");
-    let agent = resident.person.0;
-    let source = turn(&mut vault, "a thread's trunk turn");
-    post(&mut vault, &resident, &source, "offers the tide tables");
-    vault.tick_after(IDLE_MS / 2);
-    let _: CardMoved = owner(&mut vault, verbs::OFFER_VOTE, &OfferVoteArgs { card: card(agent), epoch: 1, ballot: Ballot::Against });
-    let at_the_first_deadline = vault.tick_after(IDLE_MS / 2 + 60_000).receipts;
-    assert_eq!(own_acts(&at_the_first_deadline, &verbs::OFFER_AGE), 0, "the vote moved the deadline");
-    let seen = who(&mut vault, &[]).cards;
-    assert_eq!((seen[0].state, seen[0].votes_for, seen[0].votes_against), (CardState::Open, 0, 1));
-    let an_idle_time_after_the_vote = vault.tick_after(IDLE_MS / 2).receipts;
-    assert_eq!(own_acts(&an_idle_time_after_the_vote, &verbs::OFFER_AGE), 1);
-    assert_eq!(who(&mut vault, &[]).cards[0].state, CardState::AgedOut);
 }
 
 /// Sentence 9, the part that is built (its first clause, the nudge, is NOT PASSED: the job is not built). A

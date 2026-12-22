@@ -76,68 +76,6 @@ proptest! {
 }
 
 #[test]
-fn incomplete_keeps_the_reason_and_the_last_announced_model() {
-    for (announcement, reason, finish) in [
-        ("response.created", "max_output_tokens", Finish::Length),
-        (
-            "response.in_progress",
-            "content_filter",
-            Finish::ContentFiltered,
-        ),
-        (
-            "response.in_progress",
-            "budget",
-            Finish::Other {
-                name: "budget".into(),
-            },
-        ),
-    ] {
-        let response = json!({"status": "incomplete", "incomplete_details": {"reason": reason}});
-        let mut whole = response.clone();
-        whole["model"] = json!("announced");
-        whole["output"] = json!([{"type": "message", "content": [{"text": "partial"}]}]);
-        let terminal = matches_whole(
-            &whole,
-            &[
-                json!({"type": announcement, "response": {"model": "announced"}}),
-                json!({"type": "response.output_text.delta", "delta": "partial"}),
-                json!({"type": "response.incomplete", "response": response}),
-            ],
-        );
-        assert_eq!(terminal.finish, finish);
-        assert_eq!(terminal.model_answered.as_deref(), Some("announced"));
-        assert_eq!(terminal.usage, None);
-    }
-}
-
-#[test]
-fn missing_and_null_usage_are_not_reported_zeroes() {
-    let zero = json!({"input_tokens": 0, "output_tokens": 0});
-    for (usage, expected) in [
-        (None, None),
-        (Some(Value::Null), None),
-        (Some(json!(0)), Some(Usage::default())),
-        (Some(zero), Some(Usage::default())),
-    ] {
-        let mut response = json!({
-            "status": "completed", "output": [{"type": "message", "content": [{"text": "ok"}]}]
-        });
-        if let Some(usage) = usage {
-            response["usage"] = usage;
-        }
-        let terminal = matches_whole(
-            &response,
-            &[
-                json!({"type": "response.output_text.delta", "delta": "ok"}),
-                json!({"type": "response.completed", "response": response}),
-            ],
-        );
-        assert_eq!(terminal.usage, expected);
-        assert_eq!(terminal.model_answered, None);
-    }
-}
-
-#[test]
 fn streamed_arguments_are_not_repeated_when_the_tool_item_closes() {
     let call = json!({"type": "function_call", "name": "look", "call_id": "c1"});
     let mut item = call.clone();

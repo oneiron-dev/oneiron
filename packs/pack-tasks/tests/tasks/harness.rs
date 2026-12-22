@@ -55,40 +55,6 @@ impl Tasks {
         Tasks { vault }
     }
 
-    /// The same vault with the fixture that fills the tracker's port.
-    pub fn open_with_a_tracker() -> Tasks {
-        use super::tracker_filler;
-        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(tracker_filler::declaration(), tracker_filler::body()));
-        vault.install(&declaration());
-        vault.install(&tracker_filler::declaration());
-        Tasks { vault }
-    }
-
-    /// The same vault with the tracker fixture and the proofs host's calling pack, which reads and calls `tasks.revise`.
-    pub fn open_with_a_tracker_and_a_caller() -> Tasks {
-        use super::tracker_filler;
-        use proofs_host::calling_pack::calling;
-        let (mut caller, calls) = calling(pack_tasks::verbs::REVISE);
-        // The calling pack asks to read too, so that its act sees the task and meets the owner's check; its body is
-        // pinned to the declaration it is installed with.
-        caller.grant_asked.powers.insert(core_pack_api::decls::grant::powers::READ);
-        let caller_body = CallingAndReading(caller.clone(), calls);
-        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(tracker_filler::declaration(), tracker_filler::body()).with_pack(caller.clone(), caller_body));
-        vault.install(&declaration());
-        vault.install(&tracker_filler::declaration());
-        vault.install(&caller);
-        Tasks { vault }
-    }
-
-    /// The same vault with the fixture that hears `tasks.report` and reads the live try with `tasks.get`.
-    pub fn open_with_a_report_hearer() -> Tasks {
-        use super::report_hearer;
-        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(report_hearer::declaration(), report_hearer::body()));
-        vault.install(&declaration());
-        vault.install(&report_hearer::declaration());
-        Tasks { vault }
-    }
-
     /// What the tracker's fixture keeps of a task, as it is stored.
     pub fn told(&mut self, task: Id) -> Option<super::tracker_filler::Told> {
         let key = super::tracker_filler::told_key(task);
@@ -152,26 +118,9 @@ impl Tasks {
         rows
     }
 
-    /// The tables whose stored rows hold these bytes in a key or a body; the vault is open again after.
-    pub fn holding(&mut self, value: &[u8]) -> Vec<String> {
-        let tables = self.vault.tables_holding(value);
-        self.vault.reopen();
-        tables
-    }
-
     /// How many rows of Setting's list of changes (`setting.change`) name this key.
     pub fn changes_naming(&mut self, key: &str) -> usize {
         self.stored().into_iter().filter(|(row_key, row)| row_key.table.as_str() == "setting.change" && (proofs_host::holds(&row.body, key.as_bytes()) || proofs_host::holds(&row_key.key, key.as_bytes()))).count()
-    }
-
-    /// How many stored rows the pack's own tables hold.
-    pub fn pack_rows(&mut self) -> usize {
-        self.stored().into_iter().filter(|(key, _)| key.table.as_str().starts_with("tasks.")).count()
-    }
-
-    /// The bodies of the stored settlement rows that hang on this ask.
-    pub fn settlement_bytes(&mut self, ask: Id) -> Vec<Vec<u8>> {
-        self.stored().into_iter().filter(|(key, _)| key.table == kinds::SETTLEMENT && key.key.starts_with(&ask.to_stored())).map(|(_, row)| row.body).collect()
     }
 
     /// The stored rows of the one settlement table that hang on this ask.
@@ -197,21 +146,4 @@ pub fn hex(id: Id) -> String {
 /// The stored rows of one of the pack's own tables that hang on this task, each read in its stored form.
 pub fn hanging<T: Serialize + DeserializeOwned>(rows: &[(RowKey, Row)], table: &Name, task: Id) -> Vec<T> {
     rows.iter().filter(|(key, _)| &key.table == table && key.key.starts_with(&task.to_stored())).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect()
-}
-
-/// The proofs host's calling pack, installed with a declaration that also asks to read: its body, pinned to it.
-pub struct CallingAndReading(core_pack_api::Declaration, proofs_host::calling_pack::CallingPack);
-
-impl core_pack_api::CompiledBody for CallingAndReading {
-    fn pin(&self) -> core_pack_api::Pin {
-        self.0.pin()
-    }
-
-    fn call(&self, name: &Name, cx: &core_pack_api::ActContext, view: &dyn core_pack_api::rows::store::View, input: &[u8], core: &dyn core_pack_api::CoreCalls) -> Result<core_pack_api::Answer, Refusal> {
-        self.1.call(name, cx, view, input, core)
-    }
-
-    fn hook(&self, hook: &Name, cx: &core_pack_api::ActContext, view: &dyn core_pack_api::rows::store::View, point: &core_pack_api::HookPoint) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
-        self.1.hook(hook, cx, view, point)
-    }
 }

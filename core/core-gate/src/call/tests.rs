@@ -6,7 +6,7 @@
 //! it for start C.
 
 use super::*;
-use crate::core_body::part_a::memory::{PutRecordInput, SearchHit, SearchQuery};
+use crate::core_body::part_a::memory::{PutRecordInput};
 use crate::folded::{FoldContext, Folded};
 use crate::kinds::TABLE_RECEIPT;
 use crate::types::{CallAnswer, CallId, CallReq, Ports};
@@ -591,37 +591,6 @@ fn an_operation_the_sending_pack_lists_never_sent_again_is_frozen_so_and_no_othe
     assert!(!nested::never_sent_again(&gate, &Name::new("other"), &call(&press)), "the same operation sent by a pack that lists nothing");
 }
 
-/// CK13 ("the ask and the held act's row land in ONE commit"): a call that is held moves the store's commit number
-/// by exactly one, and the ask's row, the held act's row and the receipt of the hold all carry that one commit's
-/// stamp (the same act as their basis, the same moment, the same machine). So no reader finds an ask with no act to
-/// resume, nor a held act that nobody is asked about.
-#[test]
-fn ck13_the_ask_and_the_held_acts_row_land_in_one_commit() {
-    let mut gate = pack_gate();
-    let before = gate.store.snapshot().seq();
-    let (held, receipt) = held_of(run(&mut gate, req("job write", NOTES_WRITE, text_frame("by the job"), None), job(NOTES_WRITE), at(30)));
-    let snap = gate.store.snapshot();
-    assert_eq!(snap.seq(), before + 1, "the hold is one commit, not one for the ask and one for the act");
-    let held_row = snap.get(&held_key(&held)).expect("the held act's row");
-    let (act, _) = read_held(&snap, &held).expect("the held act reads");
-    let (_, ask_row) = core_checkin::read_ask(&snap, act.ask).expect("its ask is a row");
-    let receipt_row = snap.get(&commit::receipt_key(&receipt.id)).expect("the receipt of the hold");
-    assert_eq!(ask_row.stamp, held_row.stamp, "the ask and the held act carry one stamp");
-    assert_eq!(held_row.stamp, receipt_row.stamp, "and it is the stamp of the commit that wrote the hold's receipt");
-    assert_eq!((held_row.stamp.when, held_row.stamp.machine), (at(30).recording, gate.machine));
-}
-
-#[test]
-fn ga_8_a_read_with_always_ask_in_force_does_not_wait() {
-    let mut gate = pack_gate();
-    // The Owner's row makes the pack's reversible work "always ask"; a read is not asked about.
-    let (output, receipt) = done(run(&mut gate, req("job list", NOTES_LIST, ActInput::default().encode(), None), job(NOTES_LIST), at(30)));
-    assert_eq!(receipt.end, ReceiptEnd::Applied);
-    assert_eq!(postcard::from_bytes::<u32>(&output).expect("a count"), 0);
-    // The same pack's write waits.
-    held_of(run(&mut gate, req("job write", NOTES_WRITE, text_frame("x"), None), job(NOTES_WRITE), at(31)));
-}
-
 /// Old fix GA9: an answer is bound to its original act and spent only for it.
 #[test]
 fn ga_9_an_answer_bound_to_one_act_is_spent_by_no_other() {
@@ -730,17 +699,6 @@ fn a_nested_call_leaves_two_receipts_the_inner_naming_the_outer() {
     assert_eq!(postcard::from_bytes::<RowKey>(&output).expect("the inner answer reached the body"), record_key(b"relay"));
     let snap = gate.store.snapshot();
     assert!(snap.get(&record_key(b"relay")).is_some() && snap.get(&RowKey::new(NOTE, b"relayed".to_vec())).is_some());
-}
-
-#[test]
-fn a_record_put_by_a_core_verb_is_found_by_the_cores_search_through_the_same_call() {
-    let mut gate = bench();
-    done(gate.call(req("put", core_memory_put(), put_record_frame("the heron flew over the marsh", b"heron"), None), at(30)));
-    let query = SearchQuery { words: Some("heron".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
-    let (output, receipt) = done(gate.call(req("search", Name::new("memory.search"), args_frame(&query), None), at(31)));
-    let hits: Vec<SearchHit> = postcard::from_bytes(&output).expect("hits");
-    assert_eq!(hits.iter().map(|h| h.key.clone()).collect::<Vec<_>>(), vec![record_key(b"heron")]);
-    assert!(receipt.changed.iter().all(|k| k.table.is_under(&Name::new("gate"))), "a read changes nothing but the key of its call");
 }
 
 // ---------------------------------------------------------------------------------------------

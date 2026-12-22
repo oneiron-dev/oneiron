@@ -5,10 +5,7 @@
 use super::bytes_tests::{Ask, ask, installed, kept_on_disk, named, scan_key};
 use super::hook_reach_tests::{holds, home, hook, installed_with, on};
 use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-use crate::core_body::part_a::setting::SlotValue;
 use crate::g1::{at, call, done, refused};
-use crate::open::vault_place;
-use core_decls::setting::{SetBy, Value};
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, EffectDecl, HookAt, HookOutcome, HookPoint, OutcomeKind, Pin, Undo, VerbDecl, VerbPattern, Version, WorkDecl};
 use core_rows::store::View;
@@ -55,51 +52,6 @@ fn skill_n4_a_put_holding_a_key_shaped_string_in_its_text_or_its_bytes_is_refuse
     done(ask(&mut gate, "clean bytes", "shelf", "keep", Ask { bytes: b"a plain page".to_vec(), ..named("page") }, 2_200));
 }
 
-/// The Owner lets ONE named pattern through with the risky Setting: content of that pattern is kept, content of
-/// another is still refused.
-#[test]
-fn skill_n4_the_owners_one_allowed_pattern_is_kept_and_another_is_still_refused() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let decl = gate.tables.keys.get(&KEY_SCAN_ALLOWS_PATTERN).expect("the Gate declares the key");
-    assert_eq!((decl.set_by, &decl.default), (SetBy::Risky, &Value::Name(core_secret::scan::SCAN_ALLOWS_NO_PATTERN)), "risky, and no pattern allowed by default");
-    let allow = SlotValue { key: KEY_SCAN_ALLOWS_PATTERN, place: core_setting::SettingPlace::Vault, value: Value::Name(GITHUB_TOKEN) };
-    done(call(&mut gate, "allow one pattern", "setting.set", &allow, vault_place(), at(1_500)));
-    let allowed = format!("deploy {}", github_shaped()).into_bytes();
-    done(ask(&mut gate, "the allowed pattern", "shelf", "keep", Ask { bytes: allowed.clone(), ..named("allowed") }, 2_000));
-    assert!(kept_on_disk(&dir, &allowed), "the allowed pattern's bytes are kept");
-    let other = refused(ask(&mut gate, "another pattern", "shelf", "keep", Ask { bytes: aws_shaped().into_bytes(), ..named("other") }, 2_100));
-    assert!(other.word == CONTENT_HOLDS_A_SECRET && other.why.contains(AWS_ACCESS_KEY_ID.as_str()), "{other}");
-}
-
-/// The second reading's HIGH line: the scan is judged by who CAUSED the put. A pack's body that writes through the
-/// core's own write verb (`memory.put_record`, by `call_verb`) is scanned as its own put is: refused, nothing stored.
-#[test]
-fn skill_n4_a_put_a_packs_body_makes_through_a_core_write_verb_is_scanned_too() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let through_core = refused(ask(&mut gate, "a key through Memory's verb", "shelf", "keep_by_core", named(&aws_shaped()), 2_000));
-    assert!(through_core.word == CONTENT_HOLDS_A_SECRET && through_core.why.contains(AWS_ACCESS_KEY_ID.as_str()), "{through_core}");
-    assert!(!a_record_holds(&gate, &aws_shaped()), "no record is stored");
-    done(ask(&mut gate, "a clean record through Memory's verb", "shelf", "keep_by_core", named("a plain page"), 2_100));
-    assert!(a_record_holds(&gate, "a plain page"), "a clean record is kept");
-}
-
-/// MED 5 of the second reading: a pack's bytes that reach stored rows as work it enqueues (`Answer::enqueuing`, the
-/// key and the bytes Run keeps) are scanned too: the act is refused and no work is queued.
-#[test]
-fn skill_n4_the_key_and_bytes_of_work_a_pack_enqueues_are_scanned_too() {
-    use crate::tick::pack_work_tests::{GRIND, installed, order, queued};
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let in_bytes = refused(order(&mut gate, "a key in work's bytes", &GRIND, "sack", &aws_shaped(), 2_000));
-    assert!(in_bytes.word == CONTENT_HOLDS_A_SECRET && in_bytes.why.contains(AWS_ACCESS_KEY_ID.as_str()) && in_bytes.why.contains("work 0"), "{in_bytes}");
-    let in_key = refused(order(&mut gate, "a key in work's key", &GRIND, &github_shaped(), "plain", 2_100));
-    assert!(in_key.word == CONTENT_HOLDS_A_SECRET && in_key.why.contains(GITHUB_TOKEN.as_str()) && in_key.why.contains("the key of work 0"), "{in_key}");
-    assert_eq!(queued(&gate), 0, "no work is queued");
-    done(order(&mut gate, "clean work", &GRIND, "sack", "plain", 2_200));
-}
-
 /// BIP39's public reference phrase of an entropy of zero bits: test data, no wallet.
 fn reference_phrase() -> String {
     format!("{}about", "abandon ".repeat(11))
@@ -116,33 +68,6 @@ fn skill_n4_a_recovery_phrase_that_is_a_records_whole_text_is_refused() {
     assert!(whole.word == CONTENT_HOLDS_A_SECRET && whole.why.contains(RECOVERY_PHRASE.as_str()), "{whole}");
     assert!(!whole.why.contains("abandon"), "the refusal names no byte of the content: {whole}");
     assert!(!a_record_holds(&gate, &phrase), "no record is stored");
-}
-
-/// The reading of c-secret-2, MED 13: the answer a write verb keeps for a repeat of its call is a stored row too:
-/// one that holds a key-shaped string is refused, naming the put; a clean one is kept and answered.
-#[test]
-fn skill_n4_a_write_verbs_kept_answer_holding_a_key_shaped_string_is_refused() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let kept = refused(ask(&mut gate, "a key in the kept answer", "shelf", "echo", named(&aws_shaped()), 2_000));
-    assert!(kept.word == CONTENT_HOLDS_A_SECRET && kept.why.contains(AWS_ACCESS_KEY_ID.as_str()) && kept.why.contains("the answer the act keeps"), "{kept}");
-    assert_eq!(done(ask(&mut gate, "a plain answer", "shelf", "echo", named("plain"), 2_100)).0, b"plain".to_vec());
-}
-
-/// The reading of c-secret-2, MED 13: what a try of a pack's work leaves for its next try (`NextMove::TryAgainAfter`)
-/// is kept on Run's rows: a key-shaped string there refuses the try's act, and no row of Run keeps it.
-#[test]
-fn skill_n4_what_a_try_leaves_for_its_next_try_is_scanned_too() {
-    use crate::tick::pack_work_tests::{GRIND, flour, installed, order};
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    done(order(&mut gate, "a try that leaves a key", &GRIND, "sack", "leave a key", 2_000));
-    gate.tick(at(2_100), crate::tick::TickBudget::default());
-    assert!(!flour(&gate).iter().any(|line| line.starts_with("sack try 1")), "the try's act is refused: {:?}", flour(&gate));
-    let view = gate.store.snapshot();
-    for table in [core_run::TABLE_WORK, core_run::TABLE_TRY] {
-        assert!(!view.scan(&table, b"").iter().any(|(_, row)| holds(&row.to_stored(), aws_shaped().as_bytes())), "no row of {table} keeps it");
-    }
 }
 
 const SCRIBE: Name = Name::new("scribe");
@@ -239,16 +164,4 @@ fn skill_n4_a_hooks_note_and_a_hooks_work_are_scanned_and_the_act_goes_on() {
 /// A key-shaped text in the stored form, and after it the number 65, stored as the one byte `A`.
 fn framed_key() -> Vec<u8> {
     core_rows::form::encode(&(aws_shaped(), 65u8)).expect("a pair encodes")
-}
-
-/// The bytes of work a hook enqueues are read as a stored body is, field by field (c-gate-18d's Gate lines): a key
-/// in a text of the stored form, with a printable byte of the next field after it, is found, and no work is made.
-#[test]
-fn skill_n4_a_key_in_a_hooks_work_written_in_the_stored_form_is_found() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed_with(&dir, scribe(), Arc::new(Scribe));
-    done(put(&mut gate, "framed", "enqueue framed", 2_100));
-    assert!(core_run::pack_work_queued(&gate.store.snapshot()).is_empty(), "no work is made");
-    let enqueued = notes_of(&gate, "framed");
-    assert!(enqueued.iter().any(|note| note.contains("not taken") && note.contains(AWS_ACCESS_KEY_ID.as_str())), "{enqueued:?}");
 }

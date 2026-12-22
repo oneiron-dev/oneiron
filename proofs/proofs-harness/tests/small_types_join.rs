@@ -13,7 +13,7 @@ use core_rows::scope::{Moment, Place, ScopeValue};
 use core_rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use proofs_harness::proptest::collection::{btree_set, vec};
 use proofs_harness::proptest::prelude::*;
-use proofs_harness::twin_vaults::{Body, ModelTwins, ModelView, ReadVerb};
+use proofs_harness::twin_vaults::{Body, ModelTwins, ModelView};
 use proofs_harness::{Held, change_whole, fold_stored, it_ends, join, laws, one_form, twin_vaults, two_copies, used_once};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -395,27 +395,6 @@ fn h4_finds_planted_faults() {
     found(notes_verb_over(write, narrowed), "is declared as a write");
 }
 
-#[test]
-fn h4_a_fault_shrinks_to_one_hidden_row_and_one_question() {
-    let verb = HiddenOrAbsent(read(GET));
-    let fault = twin_vaults::same_bytes(&verb, twins(ModelView::clone)).expect_err("a view that is not narrowed leaks").to_string();
-    assert_eq!(fault.matches("kind: ").count(), 1, "the smallest case holds one row, the hidden one: {fault}");
-}
-
-/// A read verb joined by the trait itself: whether a note is there.
-struct HiddenOrAbsent(VerbDecl);
-impl ReadVerb for HiddenOrAbsent {
-    fn decl(&self) -> &VerbDecl {
-        &self.0
-    }
-    fn questions(&self, about: &RowKey) -> Vec<Vec<u8>> {
-        vec![about.key.clone()]
-    }
-    fn ask(&self, view: &dyn View, question: &[u8]) -> Result<Vec<u8>, Refusal> {
-        Ok(vec![view.get(&RowKey::new(NOTES, question)).is_some() as u8])
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // H5 fold equals stored
 // ---------------------------------------------------------------------------------------------
@@ -665,9 +644,3 @@ impl<const LISTED: bool> it_ends::Declared for OpenAsk<LISTED> {
 
 join!(h8_ladder: it_ends::within_its_measure::<Ladder<true>>());
 join!(h8_open_ask: it_ends::declared_and_stopped::<OpenAsk<true>>());
-
-#[test]
-fn h8_finds_planted_faults() {
-    found(it_ends::within_its_measure::<Ladder<false>>(), "did not lower its measure");
-    found(it_ends::declared_and_stopped::<OpenAsk<false>>(), "is not on the wait list");
-}

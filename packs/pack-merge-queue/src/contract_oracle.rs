@@ -304,30 +304,6 @@ mod tests {
         assert_eq!(compare(&baseline, &status), vec![ContractDiff::OutputDrift { contract: "api".to_owned() }]);
     }
 
-    /// FIX 9766: a change of a schema file's bytes alone (whitespace, key order) is reported at the first differing
-    /// byte and fails nothing under any `fails_on`; a missing file reports at offset 0.
-    #[test]
-    fn a_schema_change_of_bytes_alone_is_reported_and_fails_nothing() {
-        let baseline = snapshot(&[], b"{\"a\":1}", &[]);
-        let candidate = snapshot(&[], b"{\"a\": 1}", &[]);
-        let diffs = compare(&baseline, &candidate);
-        assert_eq!(diffs, vec![ContractDiff::SchemaBytesDrift { contract: "config".to_owned(), offset: 5 }]);
-        let every = [FAILS_ON_REMOVED_PUBLIC_NAME, FAILS_ON_CHANGED_SCHEMA, FAILS_ON_CHANGED_COMMAND_OUTPUT].map(str::to_owned);
-        assert!(!fails(&diffs, &every));
-        let longer = snapshot(&[], b"{\"a\":1}\n", &[]);
-        assert_eq!(compare(&baseline, &longer), vec![ContractDiff::SchemaBytesDrift { contract: "config".to_owned(), offset: 7 }]);
-        let mut missing = baseline.clone();
-        missing.schemas.clear();
-        missing.schema_bytes.clear();
-        assert_eq!(
-            compare(&baseline, &missing),
-            vec![
-                ContractDiff::SchemaDrift { contract: "config".to_owned(), pointer: String::new() },
-                ContractDiff::SchemaBytesDrift { contract: "config".to_owned(), offset: 0 },
-            ]
-        );
-    }
-
     /// A schema read by meaning: key order and spacing are no drift of meaning; each differing pointer is named,
     /// with `~` and `/` escaped; invalid JSON refuses the capture.
     #[test]

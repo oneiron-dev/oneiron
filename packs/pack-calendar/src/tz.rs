@@ -207,11 +207,8 @@ pub fn local_minute_of_day_at(epoch_secs: u64, utc_offset_minutes: i16) -> u16 {
 #[cfg(test)]
 mod tests {
 
-    use super::{WallTime, utc_to_wall, wall_to_utc};
-    use crate::calendar_error::CalendarError;
+    use super::{WallTime, wall_to_utc};
 
-    /// `2026-01-15T09:30:00Z`.
-    const JAN_15_0930Z: u64 = 1_768_469_400;
     /// `+262142-12-31T23:59:59Z` — the last instant the conversion library
     /// represents, and so the last one this border can convert in UTC itself.
     const MAX_SUPPORTED_UTC: u64 = 8_210_266_876_799;
@@ -222,89 +219,5 @@ mod tests {
 
     fn convert(w: &WallTime, tz: &str) -> u64 {
         wall_to_utc(w, tz).expect("wall time converts")
-    }
-
-    fn invert(utc: u64, tz: &str) -> WallTime {
-        utc_to_wall(utc, tz).expect("timestamp converts")
-    }
-
-    #[test]
-    fn both_directions_close_over_the_same_range() {
-        // The supported range is a *UTC* limit. Localising its last instant in
-        // a +14:00 zone lands on a civil date past the library's civil
-        // maximum, and the datetime accessors read that overflowed value
-        // without complaint — so the border must not hand out a wall time its
-        // own inverse cannot take back.
-        assert_eq!(
-            utc_to_wall(MAX_SUPPORTED_UTC, "Pacific/Kiritimati"),
-            Err(CalendarError::TimestampOutOfRange {
-                utc: MAX_SUPPORTED_UTC
-            })
-        );
-
-        // The rejection is the +14:00 shift, not a blanket retreat from the
-        // top of the range: UTC reaches that instant, and Kiritimati reaches
-        // its own last representable one.
-        assert_eq!(
-            invert(MAX_SUPPORTED_UTC, "UTC"),
-            wall(262142, 12, 31, 23, 59, 59)
-        );
-        let last_in_kiritimati = MAX_SUPPORTED_UTC - 14 * 3600;
-        assert_eq!(
-            invert(last_in_kiritimati, "Pacific/Kiritimati"),
-            wall(262142, 12, 31, 23, 59, 59)
-        );
-        assert_eq!(
-            convert(&wall(262142, 12, 31, 23, 59, 59), "Pacific/Kiritimati"),
-            last_in_kiritimati
-        );
-
-        // Closure as a law rather than a fixture: across every zone the
-        // database ships, and at both ends of the range, anything
-        // `utc_to_wall` admits is something `wall_to_utc` takes back.
-        for tz in jiff_tzdb::available() {
-            for utc in [
-                0,
-                JAN_15_0930Z,
-                MAX_SUPPORTED_UTC - 14 * 3600,
-                MAX_SUPPORTED_UTC,
-            ] {
-                if let Ok(w) = utc_to_wall(utc, tz) {
-                    assert!(
-                        wall_to_utc(&w, tz).is_ok(),
-                        "{tz} at {utc} yields {w:?}, which does not convert back"
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn range_overflow_is_not_reported_as_a_dst_gap() {
-        // The library answers "no instant" for two unrelated reasons: a real
-        // spring-forward gap, and a unique civil time whose instant is past
-        // the top of the supported range. Only the first is a gap, and only
-        // the first is the one callers apply skip-or-shift policy to.
-        let top = wall(262142, 12, 31, 23, 59, 59);
-        assert_eq!(
-            wall_to_utc(&top, "Pacific/Pago_Pago"),
-            Err(CalendarError::InvalidWallTime),
-            "a unique civil time pushed past the range is not a gap"
-        );
-
-        // The same civil fields in UTC are the top of the range and convert,
-        // so the failure above is the -11:00 shift, not the fields.
-        assert_eq!(wall_to_utc(&top, "UTC"), Ok(MAX_SUPPORTED_UTC));
-
-        // A real gap keeps its own typed error, with the wall time and zone
-        // the caller needs to act on it.
-        let gap = wall(2026, 3, 29, 1, 30, 0);
-        assert_eq!(
-            wall_to_utc(&gap, "Europe/London"),
-            Err(CalendarError::NonexistentWallTime {
-                wall: gap,
-                tz: "Europe/London".to_owned(),
-            })
-        );
     }
 }

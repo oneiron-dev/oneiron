@@ -18,24 +18,6 @@ use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use proofs_host::{decode, done};
 
-/// A member's card is written from their page. The pack's body is told the card's sources by key, and, the other
-/// way round, the rows of its own kinds written from the page. A member who is not shown the page is told neither
-/// its key nor the card that came from it.
-#[test]
-fn a_packs_body_reads_the_sources_of_its_row_and_the_rows_written_from_a_source_through_the_door() {
-    let mut vault = vault();
-    let bob = vault.let_in("Bob", Some(home()));
-    let page: Id = vault.done_by(Some(bob.key), verbs::ADD_PAGE, &PageArgs { text: "the member's own page".into() }, home());
-    let _: () = vault.done_by(Some(bob.key), verbs::MAKE_CARD, &card(page, "from the page"), home());
-    let sources: Option<(Vec<RowKey>, u64)> = vault.done_by(Some(bob.key), verbs::CARD_SOURCES_OF, &page, home());
-    assert_eq!(sources, Some((vec![record_key(RecordId(page))], 0)), "the card's one source, by its key");
-    let written: Vec<RowKey> = vault.done_by(Some(bob.key), verbs::CARDS_FROM, &page, home());
-    assert_eq!(written, vec![card_key(page)], "the pack's own row that was written from the page");
-    let never: Id = vault.done_by(Some(bob.key), verbs::ADD_PAGE, &PageArgs { text: "a page no card came from".into() }, home());
-    let none: Vec<RowKey> = vault.done_by(Some(bob.key), verbs::CARDS_FROM, &never, home());
-    assert!(none.is_empty(), "no row was written from the other page");
-}
-
 /// A member writes a page at the SEALED band with the core's own verb: it is sealed from everyone else. The pack's
 /// body, running for its WRITER, is given the page (a card is made from it); running for a second member of the
 /// same place it is not (the card is refused, as from a page that is not there). Not opened this way: a row

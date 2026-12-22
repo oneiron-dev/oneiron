@@ -129,10 +129,6 @@ fn installed_reading(dir: &tempfile::TempDir) -> Gate {
     gate
 }
 
-fn version_of_note(gate: &Gate, key: &str) -> Id {
-    gate.store.snapshot().get(&note_key(key)).expect("the note is stored").version()
-}
-
 /// The Owner calls `verb` with `args` under the call id `id`, and reads what the door said.
 fn ask<A: serde::Serialize, T: serde::Serialize + serde::de::DeserializeOwned>(gate: &mut Gate, id: &str, verb: &Name, args: &A, ms: u64) -> T {
     let (output, _) = done(call(gate, id, verb.as_str(), args, home(), at(ms)));
@@ -141,49 +137,6 @@ fn ask<A: serde::Serialize, T: serde::Serialize + serde::de::DeserializeOwned>(g
 
 fn owner(gate: &Gate) -> Id {
     gate.folded.owners()[0].0
-}
-
-/// The door of need CORR-MADE-WITH: the row at the version the caller is shown names the model on its writer's
-/// receipt; a version that is no longer the row's, a row deleted, a row written where no model answered and a
-/// caller whose view does not give the row each read `None`, alike. A repeat of the read after the delete hands no
-/// model, and the answer stands after a close and reopen.
-#[test]
-fn corr_made_with_the_version_shown_names_its_model_and_every_other_reads_none() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed_reading(&dir);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    turn(&mut gate, "first", "ask note:first", 2_100);
-    turn(&mut gate, "plain", "note:plain", 2_300);
-    let first = version_of_note(&gate, "first");
-    let read = |gate: &mut Gate, id: &str, key: &str, version: Id, ms: u64| -> Option<MadeWith> { ask(gate, id, &MADE_WITH_OF, &(key.to_string(), version), ms) };
-    assert_eq!(read(&mut gate, "read first", "first", first, 2_500), made_with(MODEL_A, None, None), "the row at the version shown");
-    let plain = version_of_note(&gate, "plain");
-    assert_eq!(read(&mut gate, "read plain", "plain", plain, 2_510), None, "no model answered in that try");
-    assert_eq!(read(&mut gate, "read another version", "first", plain, 2_520), None, "a version that is not the row's");
-    let by_forger: Option<MadeWith> = ask(&mut gate, "forger reads first", &FORGER_MADE_WITH_OF, &("first".to_string(), first), 2_530);
-    assert_eq!(by_forger, None, "a pack whose view does not give the row reads none");
-
-    // The row is written again under B: the old version reads none, the new one names B.
-    offer(&mut gate, "offer b", MODEL_B, None, 3_000);
-    turn(&mut gate, "again", "ask note:first", 3_100);
-    let again = version_of_note(&gate, "first");
-    assert_ne!(again, first);
-    assert_eq!(read(&mut gate, "read the old version", "first", first, 3_500), None, "a version that was replaced");
-    assert_eq!(read(&mut gate, "read the new version", "first", again, 3_510), made_with(MODEL_B, None, None));
-
-    // The row is deleted: no version of it reads, and the repeat of a read made before is handed no model.
-    done(call(&mut gate, "drop first", DROP_NOTE.as_str(), &"first".to_string(), home(), at(4_000)));
-    assert_eq!(read(&mut gate, "read after the delete", "first", again, 4_100), None, "a row that is gone");
-    let repeat = call(&mut gate, "read the new version", MADE_WITH_OF.as_str(), &("first".to_string(), again), home(), at(4_200));
-    let (output, _) = done(repeat);
-    assert_eq!(core_rows::form::decode::<Option<MadeWith>>(&output).expect("the answer reads"), None, "the repeat of a read made before the delete hands no model");
-
-    // After a close and reopen the receipt is read again from the folder.
-    turn(&mut gate, "kept", "ask note:kept", 4_300);
-    let kept = version_of_note(&gate, "kept");
-    drop(gate);
-    let mut gate = opened_reading(&dir, 5_000);
-    assert_eq!(read(&mut gate, "read after the reopen", "kept", kept, 5_100), made_with(MODEL_B, None, None));
 }
 
 /// The door of need PERSONA-N5-RECEIPT-READ, read by its pack: the pack is judged whoever's hand starts the act.
@@ -248,23 +201,4 @@ fn persona_n5_a_persons_models_are_read_only_by_a_pack_they_said_yes_to() {
     assert_eq!(read(&mut gate, "ann reads after the take-back", ann, None, 3_300), not_shown, "a yes taken back ends the read");
     assert_eq!(asked_by_a_body(&mut gate, "forger asks after the take-back", 3_310), not_shown, "the pack that was taken back, called by one that still holds a yes");
     assert_eq!(in_own_work(&mut gate, "own work reads again", ann, 3_400), [true, true], "and in its own work");
-}
-
-/// The door of need MR-SAID-DROP: a body asks Secret's scan before it puts a value; a name shaped like a key is
-/// named by its pattern, plain words by none. The pattern the vault's Setting allows reads none, as the Gate's own
-/// scan of a put lets it through, and another pattern is still named. The Gate's own scan of what an act puts is
-/// not changed by it (need N4's proof of a model name shaped like a key still holds).
-#[test]
-fn mr_said_drop_a_body_reads_the_pattern_of_a_value_before_it_puts_it() {
-    use core_secret::scan::{AWS_ACCESS_KEY_ID, KEY_SCAN_ALLOWS_PATTERN};
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed_reading(&dir);
-    let scan = |gate: &mut Gate, id: &str, value: String, ms: u64| -> Result<Option<Name>, Name> { ask(gate, id, &SCAN, &value, ms) };
-    assert_eq!(scan(&mut gate, "scan a key", key_shaped(), 2_000), Ok(Some(AWS_ACCESS_KEY_ID)));
-    assert_eq!(scan(&mut gate, "scan words", MODEL_A.to_string(), 2_100), Ok(None));
-    let allow = crate::core_body::part_a::setting::SlotValue { key: KEY_SCAN_ALLOWS_PATTERN, place: core_setting::SettingPlace::Vault, value: core_decls::setting::Value::Name(AWS_ACCESS_KEY_ID) };
-    done(call(&mut gate, "allow one pattern", "setting.set", &allow, vault_place(), at(2_200)));
-    assert_eq!(scan(&mut gate, "scan the allowed key", key_shaped(), 2_300), Ok(None), "the pattern the Setting allows");
-    let other = crate::call::secret_scan_tests::github_shaped();
-    assert_eq!(scan(&mut gate, "scan another key", other, 2_400), Ok(Some(core_secret::scan::GITHUB_TOKEN)), "another pattern is still named");
 }

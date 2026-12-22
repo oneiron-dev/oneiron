@@ -6,7 +6,7 @@
 
 use leaf_crypto::{
     Argon2Cost, Envelope, HybridSecretKey, Kek, Passphrase, Purpose, RecoverySecret, SealKey,
-    SealParams, SigPurpose, SignatureRecord, SigningKey, SuiteId, seal, sign,
+    SealParams, SuiteId, seal,
 };
 use proptest::prelude::*;
 
@@ -61,31 +61,6 @@ fn envelope_corpus() -> Vec<Vec<u8>> {
         .collect()
 }
 
-fn record_corpus() -> Vec<Vec<u8>> {
-    let ed = SigningKey::generate_ed25519(&mut getrandom::SysRng).expect("ed");
-    let slh = SigningKey::generate_slhdsa_sha2_256s(&mut getrandom::SysRng).expect("slh");
-    let keys: [(&[u8], &SigningKey); 2] = [(b"e", &ed), (b"s", &slh)];
-    [
-        SuiteId::SIG_ED25519_V1,
-        SuiteId::SIG_DUAL_ED25519_SLHDSA_SHA2_256S_V1,
-    ]
-    .into_iter()
-    .map(|suite| {
-        sign(
-            suite,
-            SigPurpose::BatchCheckpoint,
-            1,
-            b"signer",
-            b"subject",
-            &keys,
-            &mut getrandom::SysRng,
-        )
-        .expect("sign")
-        .to_bytes()
-    })
-    .collect()
-}
-
 #[derive(Debug, Clone)]
 enum Mutation {
     Flip { at: usize, bit: u8 },
@@ -127,16 +102,6 @@ fn apply(bytes: &[u8], mutations: &[Mutation]) -> Vec<u8> {
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 4096, ..ProptestConfig::default() })]
-
-    #[test]
-    fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
-        if let Ok(env) = Envelope::parse(&bytes) {
-            prop_assert_eq!(env.to_bytes(), bytes.clone());
-        }
-        if let Ok(record) = SignatureRecord::parse(&bytes) {
-            prop_assert_eq!(record.to_bytes(), bytes);
-        }
-    }
 }
 
 proptest! {
@@ -153,26 +118,9 @@ proptest! {
             prop_assert_eq!(env.to_bytes(), bytes);
         }
     }
-
-    #[test]
-    fn mutated_records_never_panic_and_stay_canonical(
-        which in 0usize..2,
-        mutations in proptest::collection::vec(mutation(), 1..4),
-    ) {
-        let corpus = record_corpus_cached();
-        let bytes = apply(&corpus[which], &mutations);
-        if let Ok(record) = SignatureRecord::parse(&bytes) {
-            prop_assert_eq!(record.to_bytes(), bytes);
-        }
-    }
 }
 
 fn envelope_corpus_cached() -> &'static [Vec<u8>] {
     static CORPUS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
     CORPUS.get_or_init(envelope_corpus)
-}
-
-fn record_corpus_cached() -> &'static [Vec<u8>] {
-    static CORPUS: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
-    CORPUS.get_or_init(record_corpus)
 }

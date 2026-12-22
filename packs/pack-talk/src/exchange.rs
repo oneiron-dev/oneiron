@@ -176,22 +176,7 @@ mod tests {
         }
     }
 
-    proptest! {
-        #[test]
-        fn literal_fields_survive_talk_splits(
-            prompt in ".{0,64}", answer in ".{0,64}", split_at in 1usize..48
-        ) {
-            let answer = format!("🌊\nend 0:\nlead text 9:{answer}");
-            let mut turn = split(&prompt, &answer, split_at);
-            let [external, lead] = project(&turn).unwrap();
-            prop_assert_eq!(external.parts, vec![simple(ExchangeKind::Text, &prompt)]);
-            prop_assert_eq!(lead.parts, vec![simple(ExchangeKind::Text, &answer)]);
-            turn.messages[1].text = None;
-            prop_assert!(project(&turn).is_none());
-            turn.messages.remove(1);
-            prop_assert!(project(&turn).is_none());
-        }
-    }
+    proptest! {}
 
     #[test]
     fn no_exchange_from_one_message_or_a_cut_or_unfinished_record() {

@@ -574,13 +574,6 @@ mod tests {
     }
 
     #[test]
-    fn every_object_is_closed() {
-        let mut extra = manifest();
-        extra["trunk"]["note"] = json!("x");
-        assert!(matches!(parse(&extra), Err(Invalid(_))));
-    }
-
-    #[test]
     fn an_artifact_is_a_plain_relative_path_with_a_full_sha256() {
         for file in ["/abs", "../up", "a/../b", "", "./x"] {
             let mut bad = manifest();

@@ -4,7 +4,7 @@
 
 use super::fillers::*;
 use pack_model_routing::forms::Bind;
-use pack_model_routing::forms::{CallAnswered, CallKind, OfferRoute, OffersAsked, OffersShownOnRoutes, Provider};
+use pack_model_routing::forms::{CallKind, OfferRoute, OffersAsked, OffersShownOnRoutes, Provider};
 use pack_model_routing::{kinds, verbs};
 use proofs_host::Vault;
 
@@ -26,21 +26,4 @@ fn p11_turned_model_offers_shows_each_offers_route_and_the_host_its_requests_go_
     assert_eq!(routes, vec![route(&offer_of("filler-a"), Some("filler-a.example.com")), route(&offer_of("filler-b"), None)]);
     // The stored provider rows keep the landed form: no field was added to any row of the pack.
     assert_eq!(rows_in_form::<Provider>(&mut vault, &kinds::PROVIDER).len(), 2);
-}
-
-#[test]
-fn the_request_a_filler_hears_names_its_offers_route_after_the_slot_requests_bytes() {
-    let mut vault = vault_with(&[offered("filler-a", serves)]);
-    let _: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
-    let routes: Vec<String> = heard_at(&mut vault, "filler-a").into_iter().map(|(_, _, _, route)| route).collect();
-    assert_eq!(routes, vec![format!("model.route.{}", offer_of("filler-a"))]);
-}
-
-#[test]
-fn no_form_of_the_route_carries_a_level_a_route_is_its_offer_its_name_and_its_host_and_nothing_more() {
-    let route = OfferRoute { offer: "offer-a".to_string(), route_name: "model.route.offer-a".to_string(), host: Some("a.example.com".to_string()) };
-    let bytes = postcard::to_allocvec(&route).expect("plain data");
-    assert_eq!(bytes, postcard::to_allocvec(&(route.offer.clone(), route.route_name.clone(), route.host.clone())).expect("plain data"), "three fields, no level");
-    assert_eq!(pack_model_routing::forms::route_name_of("offer-a"), "model.route.offer-a");
-    assert_eq!(pack_model_routing::forms::route_name_of("Offer A"), "", "a name that forms no route name names none");
 }

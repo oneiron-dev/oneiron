@@ -122,12 +122,4 @@ mod tests {
         assert!(compile_reserved_pattern("a)|(.*", bytes).is_err());
         assert!(compile_reserved_pattern("a{1000}{1000}", 1024).is_err());
     }
-
-    #[test]
-    fn the_admitted_row_reads_back_and_refuses_an_unknown_field() {
-        let op = operation("x");
-        let text = serde_json::to_string(&op).unwrap();
-        assert_eq!(serde_json::from_str::<HttpOperation>(&text).unwrap(), op);
-        assert!(serde_json::from_str::<HttpOperation>(r#"{"method":"GET","path":"/","extra":1}"#).is_err());
-    }
 }

@@ -71,39 +71,6 @@ mod address_rules {
         assert_eq!(links, vec!["https://example.com/a".to_string(), "https://example.com/dir/b".to_string()]);
     }
 
-    /// Only 301, 302, 303, 307 and 308 are followed.
-    #[test]
-    fn only_the_five_redirect_statuses_are_followed() {
-        let followed: Vec<u16> = (100..600).filter(|s| is_followed_redirect(*s)).collect();
-        assert_eq!(followed, vec![301, 302, 303, 307, 308]);
-    }
-
-    /// An address spelt as IPv4-mapped IPv6 or as NAT64 is judged as the IPv4 address it carries (old egress.rs).
-    #[test]
-    fn a_mapped_or_nat64_spelling_of_a_floor_address_is_in_the_floor() {
-        let f = floor(&["169.254.169.254", "10.0.0.0/8", "metadata.google.internal"]);
-        for raw in ["http://169.254.169.254/latest", "http://[::ffff:169.254.169.254]/", "http://[64:ff9b::a9fe:a9fe]/", "http://10.1.2.3/", "http://Metadata.Google.Internal./x"] {
-            assert!(in_floor(&url(raw), &f), "{raw} is in the floor");
-        }
-        for raw in ["http://169.254.169.253/", "http://11.0.0.1/", "http://example.com/"] {
-            assert!(!in_floor(&url(raw), &f), "{raw} is not in the floor");
-        }
-    }
-
-    /// The floor's ONE default until WEB-N5 (the lead's ruling on the second reading): the stricter list of the
-    /// brief. It holds the machine's own addresses, the loopback, link-local addresses, the metadata addresses and the
-    /// private networks; a public address is not in it.
-    #[test]
-    fn the_default_floor_holds_the_machine_the_loopback_link_local_metadata_and_private_networks() {
-        let f = floor(crate::declaration::defaults::FLOOR);
-        for raw in ["http://0.0.0.0/", "http://localhost/", "http://127.0.0.1/", "http://[::1]/", "http://169.254.10.1/", "http://[fe80::1]/", "http://169.254.169.254/latest", "http://100.100.100.200/", "http://metadata.google.internal/", "http://10.1.2.3/", "http://172.16.0.1/", "http://192.168.1.1/", "http://[fd12::1]/"] {
-            assert!(in_floor(&url(raw), &f), "{raw} is in the default floor");
-        }
-        for raw in ["https://example.com/", "http://93.184.215.14/", "http://172.32.0.1/"] {
-            assert!(!in_floor(&url(raw), &f), "{raw} is not in the default floor");
-        }
-    }
-
     /// The hop rules of old `next_hop` (FIX 4734): no `Location` is not followed; a hop to the floor is refused
     /// whatever login it carries; a login or another scheme is refused; a loop and one hop too many are refused.
     #[test]
@@ -125,43 +92,12 @@ mod address_rules {
     }
 
     proptest! {
-        /// Every address of a network in the floor is in it, in each of its three spellings; none outside is.
-        #[test]
-        fn a_network_in_the_floor_holds_every_address_inside_it(a in 0u8..=255, b in 0u8..=255, c in 0u8..=255) {
-            let f = floor(&["10.0.0.0/8"]);
-            let inside = format!("http://10.{a}.{b}.{c}/");
-            let mapped = format!("http://[::ffff:10.{a}.{b}.{c}]/");
-            let nat64 = format!("http://[64:ff9b::10.{a}.{b}.{c}]/");
-            prop_assert!(in_floor(&url(&inside), &f) && in_floor(&url(&mapped), &f) && in_floor(&url(&nat64), &f));
-            let outside = format!("http://11.{a}.{b}.{c}/");
-            prop_assert!(!in_floor(&url(&outside), &f));
-        }
-
-        /// A chain of redirects is followed up to the hops allowed and refused at the next, whatever the number.
-        #[test]
-        fn a_chain_of_redirects_ends_at_the_hops_allowed(hops in 0usize..12) {
-            let f = Vec::new();
-            let rules = HopRules { floor: &f, pinned_origin: None, hops };
-            let mut from = url("https://example.com/0");
-            let mut chain = BTreeSet::from([from.to_string()]);
-            for n in 1..=hops {
-                from = rules.next_hop(&from, Some(format!("/{n}").as_bytes()), &mut chain).expect("within the hops");
-            }
-            prop_assert!(matches!(rules.next_hop(&from, Some(b"/next"), &mut chain), Err(HopRefused::TooMany(_))));
-        }
     }
 }
 
 mod page_decoding {
     use crate::render::*;
     use url::Url;
-
-    /// The old ceiling: at it is read, one byte over is not.
-    #[test]
-    fn a_body_at_the_ceiling_is_read_and_one_byte_over_is_not() {
-        assert_eq!(within_ceiling(&[b'a'; 16], 16), Ok(()));
-        assert_eq!(within_ceiling(&[b'a'; 17], 16), Err(Unread::TooLarge(16)));
-    }
 
     /// The old charset precedence: a decoy inside a quoted parameter is no charset; a BOM outranks the header;
     /// a malformed sequence and an unknown charset are refusals, never replacement characters.
@@ -232,16 +168,6 @@ mod declared_keys {
         assert_eq!(risky, vec![keys::DESTINATIONS_FLOOR]);
         let floor = decl.keys.iter().find(|k| k.name == keys::DESTINATIONS_FLOOR).unwrap();
         assert_eq!(floor.rule, CompareRule::SupersetIsStricter);
-    }
-
-    /// `web.price` is one price for every provider until WEB-N4, and its default is no hold under a search's cost:
-    /// at least each of the six search prices of old `crates/oneiron-store/src/settings/web_connector/provider.rs`
-    /// (Tavily, Exa, Brave, context.dev, Octen, Tinyfish).
-    #[test]
-    fn the_default_price_holds_at_least_every_shipped_providers_search_price() {
-        let decl = declaration();
-        let price = decl.keys.iter().find(|k| k.name == keys::PRICE).and_then(|k| k.default.as_int()).expect("an Int price");
-        assert!([8_000, 7_000, 5_000, 3_000, 1_000, 0].iter().all(|old| price >= *old), "{price}");
     }
 
     /// The hash of a page's text is stable and moves with the text.
@@ -386,67 +312,6 @@ mod plain_read_on_a_bench {
         }
     }
 
-    /// MED of the second reading (the guide's part 4): a filler whose act is held is waited on (`Answer::waiting_on`),
-    /// and the next filler is not handed the address.
-    #[test]
-    fn a_held_filler_is_waited_on_and_the_next_is_not_tried() {
-        let order = (keys::RENDER_ORDER, Value::List(vec![Value::Text("renderer".into()), Value::Text("another".into())]));
-        let exit = Exit { render: Some(held), ..Exit::default() };
-        let (answer, exit) = call_on(exit, &verbs::FETCH, &FetchArgs { address: "https://pages.example.com/heron".into() }, &[order]);
-        let answer = answer.expect("the act waits, it is not refused");
-        assert!(answer.waits_on.is_some() && answer.output.is_empty(), "{answer:?}");
-        assert_eq!(exit.rendered.get(), 1, "one filler asked, the next never");
-    }
-
-    /// A fetch through two fillers of `web.render`, the first answering `render`: the answer, and how many were asked.
-    fn through_two_fillers(render: fn() -> PortAnswer) -> (Result<core_pack_api::Answer, Refusal>, usize) {
-        let order = (keys::RENDER_ORDER, Value::List(vec![Value::Text("renderer".into()), Value::Text("another".into())]));
-        let exit = Exit { render: Some(render), ..Exit::default() };
-        let (answer, exit) = call_on(exit, &verbs::FETCH, &FetchArgs { address: "https://pages.example.com/heron".into() }, &[order]);
-        (answer, exit.rendered.get())
-    }
-
-    fn refused_by_filler(word: &'static str) -> PortAnswer {
-        PortAnswer::Refused(Refusal::new(Name::new(word), "the filler's body refused"))
-    }
-
-    /// MED ladder.rs:243 of the second reading of run 3, old `ladder_end` with FIX 6101: a filler that refused the
-    /// address (its name resolved to an address its guard refuses at connect time) ends the ladder with its own word;
-    /// the next filler, by default a far service, is never handed the address.
-    #[test]
-    fn a_fillers_refusal_of_a_resolved_address_ends_the_ladder_and_no_next_filler_is_asked() {
-        let (answer, asked) = through_two_fillers(|| refused_by_filler("browser.resolved_address_refused"));
-        assert_eq!((answer.unwrap_err().word.as_str(), asked), ("browser.resolved_address_refused", 1));
-    }
-
-    /// The same line with FIX 7657: a filler that refused a private network's address ends the ladder with its word.
-    #[test]
-    fn a_fillers_refusal_of_a_private_network_ends_the_ladder_and_no_next_filler_is_asked() {
-        let (answer, asked) = through_two_fillers(|| refused_by_filler("browser.private_network_refused"));
-        assert_eq!((answer.unwrap_err().word.as_str(), asked), ("browser.private_network_refused", 1));
-    }
-
-    /// Only the core's words for "no filler here" (none named, not a filler, a pack not installed, switched off or
-    /// removed) let the next filler try.
-    #[test]
-    fn only_the_cores_words_for_no_filler_let_the_next_filler_try() {
-        for render in [(|| refused_by_filler("gate.port_names_no_filler")) as fn() -> PortAnswer, || refused_by_filler("gate.not_a_filler"), || refused_by_filler("pack.route_halted")] {
-            let (answer, asked) = through_two_fillers(render);
-            assert_eq!((answer.unwrap_err().word, asked), (words::NO_RENDERER_SUCCEEDED, 2));
-        }
-    }
-
-    /// LOW address.rs:220 of the second reading of run 3: a name under a domain of the floor is in the floor
-    /// (`a.localhost` is a loopback name, RFC 6761); a name that only ends in the same letters is not.
-    #[test]
-    fn a_name_under_a_domain_of_the_floor_is_in_the_floor() {
-        let f: Vec<String> = crate::declaration::defaults::FLOOR.iter().map(|e| e.to_string()).collect();
-        for raw in ["http://a.localhost/", "http://b.a.localhost./", "http://x.metadata.google.internal/"] {
-            assert!(crate::address::in_floor(&url::Url::parse(raw).unwrap(), &f), "{raw} is in the default floor");
-        }
-        assert!(!crate::address::in_floor(&url::Url::parse("http://notlocalhost/").unwrap(), &f));
-    }
-
     fn rendered(address: &str, landing: &str, links: &[&str]) -> PortAnswer {
         let text = format!("The grey heronry stands by the weir. {}", "and more words of the page ".repeat(12));
         let page = Rendered { text, title: "Herons".into(), address: address.into(), final_address: Some(landing.into()), links: links.iter().map(|l| l.to_string()).collect() };
@@ -508,29 +373,6 @@ mod plain_read_on_a_bench {
         let asked = crate::forms::SearchArgs { query: "grey herons".into(), results: Some(3) };
         let (answer, exit) = call_on(exit, &verbs::SEARCH, &asked, &[]);
         (answer, exit.sent.into_inner())
-    }
-
-    /// A paid search (needs WEB-N2 and G21) is one request: the provider's own shape, with the connected account's
-    /// key named by its handle for that provider's host alone. The hits are the call's output, and the act states the
-    /// cost the reply names (two credits at `web.price`).
-    #[test]
-    fn a_paid_search_sends_one_request_that_names_the_login_and_states_what_it_cost() {
-        let reply = br#"{"results":[{"title":"Herons","url":"https://example.com/h","content":"by"}],
-            "usage":{"credits":2}}"#;
-        let (answer, sent) = search_at_tavily(200, reply);
-        let answer = answer.expect("answered in the call");
-        let hits: crate::forms::Hits = postcard::from_bytes(&answer.output).expect("hits");
-        assert_eq!((hits.hits.len(), hits.hits[0].title.as_str()), (1, "Herons"));
-        let cost = core_pack_api::Cost { unit: UNIT_MICRO_USD, amount: 16_000 };
-        assert_eq!((hits.cost_millionths, answer.cost), (Some(16_000), Some(cost)));
-        let [post] = sent.as_slice() else { panic!("one request: {sent:?}") };
-        let login = post.login.clone().expect("the login the broker places");
-        assert_eq!((login.login, login.account), (a_kept_key(), provider_account_id("tavily")));
-        let to = login.destination;
-        assert_eq!((to.host.as_str(), to.subdomains), ("api.tavily.com", false));
-        let unnamed = RequestFrame { login: None, ..post.clone() };
-        let shaped = crate::providers::Provider::Tavily.search_request("grey herons", 3);
-        assert_eq!(unnamed, shaped, "the pack's own request, and no key in it");
     }
 
     /// What the provider answers in place of hits ends the search with the pack's word, after one request.

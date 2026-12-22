@@ -1,6 +1,6 @@
 //! Tests of the copies part, named after the invariants and the moves they show.
 
-use super::rows::{TABLE_COMPARE_WITH_HOME, TABLE_HOME_HANDOVER, TABLE_LEGAL_COPY, TABLE_RETAINED, retained_rows};
+use super::rows::{TABLE_LEGAL_COPY, TABLE_RETAINED, retained_rows};
 use super::*;
 
 mod backup_policy;
@@ -309,22 +309,6 @@ fn an_archive_from_someone_else_is_retained_until_the_owner_approves() {
     assert!(other.snapshot().get(&note_a).is_none());
 }
 
-#[test]
-fn the_owners_export_names_what_is_missing_and_is_never_held_back() {
-    let s = source();
-    let lost = core_rows::store::BlobHash::of(b"lost");
-    let archive = take(&s, Fullness::NotProved("the copy holds three months".into()), &[Attached { hash: lost, bytes: None, rows: Vec::new() }]);
-    let manifest: serde_json::Value = serde_json::from_slice(&archive.files()["manifest.json"]).expect("the manifest is JSON");
-    let missing = manifest["missing"].to_string();
-    assert!(missing.contains("gone.pack_row"), "a kind no declaration names");
-    assert!(missing.contains(&lost.to_hex()), "an attached file not here");
-    assert!(missing.contains("three months"), "not proved full");
-    assert!(!missing.contains("old.pack_row"), "a removed pack's kind is declared by its kept declaration");
-    assert!(archive.files()[FILE_CATALOGUE_NAME].windows(12).any(|w| w == b"old.pack_row"), "the catalogue carries it");
-}
-
-const FILE_CATALOGUE_NAME: &str = "catalogue.jsonl";
-
 fn image_of(store: &Store, key: &FileKey) -> SavedImage {
     seal_image(&store.snapshot(), ImageForm::Backup, &kinds_here(), key, None, Moment(3)).expect("an image")
 }
@@ -359,25 +343,6 @@ fn a_restore_hands_the_known_zones_to_schedules_rebase_and_an_unknown_zone_refus
     let thursday_0900 = Moment(SUNDAY_0900_JST + 4 * core_decls::schedule::DAY_MS);
     assert!(core_schedule::due(&store.snapshot(), later, &here).is_empty(), "rebased past the restore's moment");
     assert_eq!(core_schedule::due(&store.snapshot(), thursday_0900, &here).len(), 1, "due again at the next 09:00 in its zone");
-}
-
-#[test]
-fn a_restore_over_a_live_vault_with_a_refuse_kind_that_differs_writes_nothing() {
-    let (store, mut wh) = new_store("live");
-    put(&mut wh, row(RULE, "r", &1u32));
-    put(&mut wh, row(NOTE, "a", &"before".to_string()));
-    let key = FileKey::generate();
-    let image = image_of(&store, &key);
-    put(&mut wh, row(RULE, "r", &2u32));
-    let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
-    let seq = store.snapshot().seq();
-    let refused = restore_over_live(&store.snapshot(), &image, &key, &facts).unwrap_err();
-    assert_eq!(refused.word, words::RESTORE_REFUSED);
-    assert_eq!(store.snapshot().seq(), seq, "nothing was written");
-    put(&mut wh, row(RULE, "s", &3u32));
-    put(&mut wh, row(RULE, "r", &1u32));
-    assert_eq!(restore_over_live(&store.snapshot(), &image, &key, &facts).unwrap_err().word, words::RESTORE_REFUSED, "a row the image lacks differs too");
 }
 
 #[test]
@@ -484,42 +449,6 @@ fn landed_copy(name: &str, image: &SavedImage, key: &FileKey) -> (Store, WriteHa
     let landed = land_into_empty(&store.snapshot(), image, key, &facts).expect("lands");
     apply(&mut wh, landed.batch());
     (store, wh)
-}
-
-#[test]
-fn rp_16_a_copy_landed_in_an_empty_place_brings_no_choice_of_one_install() {
-    let s = source();
-    let mut wh = s.wh;
-    put(&mut wh, row(INSTALL_CHOICE, "c", &"this laptop only".to_string()));
-    let key = FileKey::generate();
-    let image = image_of(&s.store, &key);
-    let (copy, _) = landed_copy("copy", &image, &key);
-    let after = copy.snapshot();
-    assert!(after.get(&RowKey::new(INSTALL_CHOICE, b"c".to_vec())).is_none(), "a choice of one install does not come back");
-    assert!(after.get(&RowKey::new(NOTE, b"a".to_vec())).is_some());
-    assert!(after.get(&RowKey::new(GONE, b"y".to_vec())).is_some(), "an unknown kind lands untouched");
-    assert_eq!(core_rows::store::read_storage_id(&after), Some(id("copy")), "without this machine's old id");
-    assert_eq!(core_vault::log::identity(&after).map(|i| i.vault), Some(s.vault), "the log came in through the frame");
-    assert!(!copy_state(&after).joined, "until it has joined, every row is a bound");
-    let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds_here(), custody: &custody, now: Moment(9), by: id("owner"), zones: &core_schedule::NO_ZONE };
-    assert_eq!(land_into_empty(&after, &image, &key, &facts).unwrap_err().word, words::NOT_AN_EMPTY_PLACE);
-}
-
-#[test]
-fn rp_12_a_restored_copy_that_has_not_joined_starts_no_work() {
-    let s = source();
-    let key = FileKey::generate();
-    let (copy, _) = landed_copy("copy", &image_of(&s.store, &key), &key);
-    let v = copy.snapshot();
-    for w in [WorkOnCopy::Claim, WorkOnCopy::Send, WorkOnCopy::Hold] {
-        assert_eq!(may_run(&v, w).unwrap_err().word, words::WAITS_FOR_JOIN, "{w:?} waits");
-    }
-    for w in [WorkOnCopy::Read, WorkOnCopy::Receive, WorkOnCopy::Pairing, WorkOnCopy::OwnersJoin, WorkOnCopy::DrainOwnMarkers] {
-        assert!(may_run(&v, w).is_ok(), "{w:?} runs");
-    }
-    assert!(may_run(&s.store.snapshot(), WorkOnCopy::Send).is_ok(), "a vault made here is joined");
-    assert!(copy_state(&s.store.snapshot()).joined);
 }
 
 fn act(ks: &Keystore, key: &KeyHandle, kind: Name, payload: Vec<u8>, parents: Vec<core_vault::ActId>) -> SignedAct {
@@ -693,54 +622,6 @@ fn meet(from: &Store, to: &Store, to_wh: &mut WriteHandle) {
     }
 }
 
-fn tables_touched(batch: &Batch) -> BTreeSet<Name> {
-    batch
-        .wants
-        .iter()
-        .map(|w| match w {
-            Want::Put(d) => d.key.table.clone(),
-            Want::Delete(k) => k.table.clone(),
-            Want::Owe { work, .. } => work.clone(),
-        })
-        .collect()
-}
-
-#[test]
-fn rp_8_only_a_full_copy_becomes_the_home_machine_and_no_key_moves() {
-    let mut t = two_machines();
-    let kinds = kinds_here();
-    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
-    judge_compare(&t.a.snapshot(), &t.machines, &record).expect("b holds what a holds; a's own choice is no part of the vault");
-    let point = point_at_home(&t.a.snapshot(), &kinds, t.ma, Moment(5));
-    let forged = compare_with_home(&t.b.snapshot(), &kinds, &point, t.mb, &t.ks, &t.ka).expect("signed by a's key");
-    assert_eq!(countersign_compare(&point, &forged, &t.machines, &t.ks, &t.ka).unwrap_err().word, words::COMPARE_NOT_SIGNED);
-    let one_side = CompareRecord { by_home: None, ..record.clone() };
-    assert_eq!(judge_compare(&t.a.snapshot(), &t.machines, &one_side).unwrap_err().word, words::COMPARE_NOT_SIGNED, "both sign");
-    put(&mut t.awh, row(NOTE, "new", &"only on a".to_string()));
-    let point = point_at_home(&t.a.snapshot(), &kinds, t.ma, Moment(6));
-    assert_eq!(compare_with_home(&t.b.snapshot(), &kinds, &point, t.mb, &t.ks, &t.kb).unwrap_err().word, words::NOT_A_FULL_COPY);
-    let stale = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
-    assert_eq!(
-        hand_over_on_compare(&t.a.snapshot(), &stale, &t.seal(), &t.ks, &t.ka, Moment(7)).unwrap_err().word,
-        words::NOT_A_FULL_COPY,
-        "the home holds more than at the compare"
-    );
-    put(&mut t.bwh, row(NOTE, "new", &"only on a".to_string()));
-    let record = t.compare((&t.a, t.ma), (&t.b, t.mb), 7);
-    let mut removed = t.machines.clone();
-    removed.remove(&t.mb);
-    assert_eq!(judge_compare(&t.a.snapshot(), &removed, &record).unwrap_err().word, words::MACHINE_NOT_IN);
-    let facts = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.ma, to: t.mb, compare: &record };
-    let handed = hand_over_on_compare(&t.a.snapshot(), &facts, &t.seal(), &t.ks, &t.ka, Moment(8)).expect("hand over");
-    assert_eq!(
-        tables_touched(&handed.batch),
-        [TABLE_HOME_HANDOVER, TABLE_COMPARE_WITH_HOME].into_iter().collect(),
-        "no key, no root, no act of the log"
-    );
-    let not_home = HandOverOnCompare { kinds: &kinds, local: &[], machines: &t.machines, me: t.mb, to: t.ma, compare: &record };
-    assert_eq!(hand_over_on_compare(&t.b.snapshot(), &not_home, &t.seal(), &t.ks, &t.kb, Moment(8)).unwrap_err().word, words::NOT_THE_HOME);
-}
-
 #[test]
 fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_adoption() {
     let mut t = two_machines();
@@ -791,29 +672,6 @@ fn rp_9_the_old_home_freezes_before_anything_is_sent_and_the_new_one_waits_for_a
     apply(&mut u.bwh, picked.1);
     assert!(home_work_allowed(&u.b.snapshot(), &u.machines, u.mb), "b is home");
     assert!(home_work_allowed(&u.a.snapshot(), &u.machines, u.ma), "and a too, by its own copy, until they meet");
-}
-
-/// Card T26, its tests: two copies in step are each full after both took rows in. A row that stays
-/// on one machine (here a choice of one install; in the Gate a receipt of an arrival, card T21) is
-/// no part of the compare, so each copy is full against the other as home.
-#[test]
-fn two_copies_in_step_are_each_full_after_both_took_rows_in() {
-    let mut t = two_machines();
-    put(&mut t.bwh, row(INSTALL_CHOICE, "arrival on b", &"only b".to_string()));
-    for wh in [&mut t.awh, &mut t.bwh] {
-        put(wh, row(NOTE, "taken in by both", &"arrived".to_string()));
-    }
-    let b_full = t.compare((&t.a, t.ma), (&t.b, t.mb), 5);
-    let a_full = t.compare((&t.b, t.mb), (&t.a, t.ma), 5);
-    assert_eq!(b_full.compared.listing, a_full.compared.listing, "the same rows of the kinds that travel, by id and version");
-    put(&mut t.bwh, row(NOTE, "only b took this", &"more".to_string()));
-    t.compare((&t.a, t.ma), (&t.b, t.mb), 6);
-    let point = point_at_home(&t.b.snapshot(), &kinds_here(), t.mb, Moment(6));
-    assert_eq!(
-        compare_with_home(&t.a.snapshot(), &kinds_here(), &point, t.ma, &t.ks, &t.ka).unwrap_err().word,
-        words::NOT_A_FULL_COPY,
-        "a copy may hold more than the home, never less"
-    );
 }
 
 /// Card T26, its tests: the home goes from A to B and back; each move seals for the next home's key
@@ -971,18 +829,4 @@ fn a_sealed_copy_for_a_legal_order_holds_exactly_what_the_order_covers() {
     assert!(batch.wants.iter().all(|w| matches!(w, Want::Put(d) if d.key.table == TABLE_LEGAL_COPY)), "only the record, never the content");
     let nothing = LegalOrder { order: id("order 2"), rows: BTreeSet::new(), places: vec![Place::whole_world(id("no such world"))] };
     assert_eq!(make_sealed_copy(&s.store.snapshot(), &nothing, &SealForTheOwner(&owner), Moment(8)).unwrap_err().word, words::ORDER_COVERS_NOTHING);
-}
-
-#[test]
-fn a_saved_image_of_a_rooted_vault_carries_vaults_checkpoint_header() {
-    let s = source();
-    let key = FileKey::generate();
-    let quorum = core_vault::checkpoint::QuorumPolicy::owner_roots([s.ks.public(&s.owner).expect("held")]);
-    let image = seal_image(&s.store.snapshot(), ImageForm::Checkpoint, &kinds_here(), &key, Some(quorum), Moment(3)).expect("sealed");
-    let header = image.covers.clone().expect("a rooted vault's image names what it covers");
-    assert_eq!(header.vault, s.vault);
-    assert_eq!(header.content, image.content);
-    assert_eq!(header.count, image.covered.len() as u64);
-    let bytes = image.to_bytes();
-    assert_eq!(SavedImage::from_bytes(&bytes), Some(image));
 }

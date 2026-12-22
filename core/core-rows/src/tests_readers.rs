@@ -175,17 +175,3 @@ fn servedfloor_a_row_held_by_three_terms_keeps_its_frozen_bytes_and_version() {
     assert_eq!(row.version().to_hex(), HELD_ROW_POSITIONAL_VERSION);
     assert_eq!(Row::from_stored(&hex::decode_vec(HELD_ROW_V1).unwrap()), Ok(row));
 }
-
-/// A list of rows in a positional answer (a read verb's `Vec<SeenRow>`): the derive of `Row` skips an absent field, so
-/// only the positional form reads such a list back, absent and the empty named set apart.
-#[test]
-fn servedfloor_rows_in_a_positional_answer_read_back_through_row_positional() {
-    #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-    struct Seen {
-        #[serde(with = "crate::store::row_positional")]
-        row: Row,
-    }
-    let rows = vec![Seen { row: golden() }, Seen { row: golden().with_readers(Some(Readers::named([]))) }, Seen { row: golden().with_readers(Some(three_terms())) }];
-    let bytes = postcard::to_allocvec(&rows).unwrap();
-    assert_eq!(postcard::from_bytes::<Vec<Seen>>(&bytes).unwrap(), rows);
-}

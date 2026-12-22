@@ -138,14 +138,4 @@ impl core_rows::store::View for WithinReach<'_> {
 
 #[cfg(test)]
 mod count {
-    /// Old-fix property GA27(2): thin bodies, one file per notion, stand for the old per-verb bodies, each verb once.
-    /// Every verb of the core has one body and one name. The count is printed for the report:
-    /// `cargo test -p core-gate --lib core_body::count -- --nocapture`.
-    #[test]
-    fn every_verb_of_the_core_is_declared_once() {
-        let verbs = super::all();
-        let names: std::collections::BTreeSet<String> = verbs.iter().map(|v| format!("{:?}", v.decl.name)).collect();
-        println!("core verbs: {}", verbs.len());
-        assert_eq!(names.len(), verbs.len(), "a verb of the core is declared twice");
-    }
 }

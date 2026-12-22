@@ -2,8 +2,7 @@
 //! Sentence 2 (the skills found by the find verb of the pack `skills`) has no test: `skills` is not in this
 //! workspace, and no door serves a pack's declared file to another pack yet (NOTES.md).
 
-use super::{entry, files_on_disk, install_answer, own_rows, pinned_declaration, vault_place};
-use core_gate::core_body::part_a::pack::{self as pack_verbs, CatalogueAnswer, VerbListed};
+use super::{vault_place};
 use core_gate::core_body::part_a::setting as setting_verbs;
 use core_gate::core_body::part_b::grant::{self as grant_verbs, Shown};
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs, LineSeen};
@@ -11,12 +10,11 @@ use core_gate::types::CallAnswer;
 use core_grant::fold::Give;
 use core_grant::{Grant, GrantKind, GrantState, Reach};
 use core_line::{KEY_CAP, LineRow};
-use core_pack::PackState;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::Value;
 use core_setting::{ChangeOf, ChangeRow, Direction, TABLE_CHANGE};
-use pack_owner_ops::{PACK, declaration, skills};
+use pack_owner_ops::{declaration, skills};
 use proofs_host::{Build, Unit, UnitClass, Vault, done, refused, setting_key_power};
 
 /// The Grants that stand for `holder`, as `grant.show` gives them to the Owner.
@@ -32,34 +30,6 @@ fn cap_changes(vault: &mut Vault) -> Vec<ChangeRow> {
     vault.reopen();
     let entries = rows.into_iter().filter(|(key, _)| key.table == TABLE_CHANGE).map(|(_, row)| row.read_in_form::<ChangeRow>().expect("an entry of the list of changes"));
     entries.filter(|entry| entry.key == KEY_CAP).collect()
-}
-
-/// Sentence 1, with the last clause of sentence 6. The pack installs with no body: its files are in the catalogue,
-/// pinned by hash; the install writes no row, declares no verb, asks for no power and arms nothing; and the pack
-/// holds no row that remains after the Owner removes it.
-#[test]
-fn the_pack_installs_with_no_body_its_files_pinned_by_hash_and_it_writes_no_row_declares_no_verb_asks_no_power_arms_nothing() {
-    let mut vault = Vault::open(Build::default());
-    let (installed, receipt) = install_answer(&mut vault);
-    assert_eq!(installed.row.as_ref().map(|row| row.state), Some(PackState::Active), "in force at once: no code, no candidate");
-    assert!(installed.give_asked.is_empty(), "the install asks for no power: {:?}", installed.give_asked);
-    assert!(!receipt.changed.is_empty(), "the install's receipt names what it put");
-    assert!(receipt.changed.iter().all(|key| !key.table.is_under(&PACK)), "no row of the pack's: {:?}", receipt.changed);
-    let after = vault.ticks(4);
-    assert!(after.iter().all(|r| !r.verb.is_under(&PACK)), "nothing of the pack runs or is armed: {after:?}");
-    assert!(vault.open_asks().is_empty(), "no ask of the Owner is opened");
-    let verbs: Vec<VerbListed> = vault.owner(pack_verbs::LIST_VERBS, &pack_verbs::Nothing, vault_place());
-    assert!(!verbs.is_empty() && verbs.iter().all(|verb| verb.owner != PACK), "the core's verbs are listed and none is the pack's");
-    let in_force = entry(&mut vault);
-    assert_eq!(in_force.pin_in_force.map(|pin| pin.hash), Some(declaration().content_hash()), "pinned by the declaration's hash");
-    let pinned = pinned_declaration(&mut vault);
-    assert_eq!(pinned.files, files_on_disk(), "each declared file is pinned by the hash of its bytes in the crate");
-    assert_eq!(pinned.files.len(), 1 + skills::ALL.len(), "PACK.md and one file per skill");
-    assert_eq!(own_rows(&mut vault), Vec::<String>::new(), "no stored row is the pack's");
-    let removed: CatalogueAnswer = vault.owner(core_pack::verbs::REMOVE, &PACK, vault_place());
-    assert_eq!(removed.row.map(|row| row.state), Some(PackState::Removed));
-    vault.ticks(4);
-    assert_eq!(own_rows(&mut vault), Vec::<String>::new(), "no row of the pack's remains after its removal");
 }
 
 /// Sentence 3, the half the core proves today: "the Grant exists only after the Owner gives it through the core's

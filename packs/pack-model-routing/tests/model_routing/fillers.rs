@@ -41,11 +41,6 @@ pub fn fails_with(class: FailureClass) -> SlotAnswer {
     SlotAnswer::Failed(Failure::of(class))
 }
 
-/// A reply that is no JSON, then one whose `title` is a number, and then one that fits a schema of an object with the key `title`.
-pub fn fits_its_schema_at_the_third_asking(n: u64, _: Moment) -> SlotAnswer {
-    served_text(["not json", "{\"title\": 5}"].get(n as usize).copied().unwrap_or("{\"title\": \"a title\"}"))
-}
-
 pub struct Filler {
     declaration: Declaration,
     describe: Name,
@@ -267,20 +262,6 @@ fn season_binding(bound: Vec<String>) -> Season {
     Season { name: "latest".to_string(), roles: BTreeMap::from([("chat".to_string(), bound.clone()), ("choose".to_string(), bound)]), replaced: None }
 }
 
-/// A SECOND offer of the provider of `pack`, put by the Owner at `home()`: free, of the same model and served by
-/// the same filler, so a request it is handed is counted at that filler. Its name.
-pub fn second_offer_of(vault: &mut Vault, pack: &str) -> String {
-    let name = format!("{}-second", offer_of(pack));
-    put(vault, verbs::OFFER_PUT, &Offer { name: name.clone(), model: format!("family/{pack}"), provider: pack.to_string(), wire_model: model_of(pack), kinds: vec![CallKind::Generate], paid: PaidBy::Free }, home());
-    name
-}
-
-/// The season put again at `home()`: the roles `chat` and `choose` bound to these offers, in this order.
-pub fn bind_the_roles_to(vault: &mut Vault, bound: &[String]) {
-    let changed: RowsChanged = vault.owner(verbs::SEASON_PUT, &season_binding(bound.to_vec()), home());
-    assert_eq!(changed.put, 1, "the season is put again");
-}
-
 fn put<T: Serialize>(vault: &mut Vault, verb: Name, row: &T, place: Place) {
     let changed: RowsChanged = vault.owner(verb, row, place);
     assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
@@ -300,42 +281,11 @@ pub fn chat() -> CallAsked {
     }
 }
 
-/// The frame of a call that names the fill turn of the place it is made at (`ActInput::binds`), as a caller that is
-/// held first writes it.
-pub fn naming_the_turn<T: Serialize>(args: &T, place: Place) -> ActInput {
-    ActInput { args: postcard::to_allocvec(args).expect("plain data"), binds: vec![RowKey::new(pack_model_routing::kinds::FILL, postcard::to_allocvec(&place).expect("plain data"))], ..ActInput::default() }
-}
-
 /// How many requests the filler `pack` was handed at every place, read from its stored rows after a close; the vault is opened again.
 pub fn requests_at(vault: &mut Vault, pack: &str) -> u64 {
     let count = vault.rows_of::<u64>(&table_requests(pack)).into_iter().sum();
     vault.reopen();
     count
-}
-
-/// The answer the Gate keeps under the id of the call `call` for its caller's repeat, decoded; the vault is opened
-/// again. What the caller of a call that waited reads: not a kept answer of an act inside it.
-pub fn kept_answer_of<O: DeserializeOwned>(vault: &mut Vault, call: core_gate::types::CallId) -> Option<O> {
-    let kept = vault.stored_rows().into_iter().filter_map(|(key, row)| (key.table.as_str() == "gate.call").then(|| row.read::<core_gate::commit::KeptCall>())?).find(|kept| kept.call == call);
-    vault.reopen();
-    postcard::from_bytes(&kept?.answer?).ok()
-}
-
-/// What the filler `pack` was asked, request by request: whether it carried a schema, and its parameters' names.
-pub fn asked_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>)> {
-    heard_at(vault, pack).into_iter().map(|(schema, params, _, _)| (schema, params)).collect()
-}
-
-/// Each request the filler `pack` heard: its schema's presence, its parameters' names, its voice and its route's name.
-pub fn heard_at(vault: &mut Vault, pack: &str) -> Vec<(bool, Vec<String>, Option<String>, String)> {
-    let heard = vault.rows_of::<(bool, Vec<String>, Option<String>, String)>(&table_asked(pack));
-    vault.reopen();
-    heard
-}
-
-/// The voice the filler `pack` was handed, request by request.
-pub fn voices_at(vault: &mut Vault, pack: &str) -> Vec<Option<String>> {
-    heard_at(vault, pack).into_iter().map(|(_, _, voice, _)| voice).collect()
 }
 
 /// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.

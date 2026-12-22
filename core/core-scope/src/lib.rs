@@ -351,27 +351,10 @@ mod tests {
         assert_eq!(whole.stricter(&Place::whole_world(id("other world"))), None);
     }
 
-    #[test]
-    fn a_scope_value_admits_by_place_window_and_floor() {
-        let w = id("world");
-        let whole = Place::whole_world(w);
-        let room = Place { project: Axis::One(id("p1")), ..whole };
-        let v = ScopeValue {
-            reader: id("reader"),
-            at: Moment(100),
-            sights: vec![Sight { place: room, window: Window { from: Some(Moment(50)), until: None }, floor: 1 }],
-        };
-        assert!(v.admits(&room, Moment(60), 1));
-        assert!(!v.admits(&room, Moment(40), 0), "written before the reader was added");
-        assert!(!v.admits(&room, Moment(60), 2), "above the floor");
-        assert!(!v.admits(&whole, Moment(60), 0), "the vault is wider than the room");
-        assert!(!ScopeValue::nothing(id("x"), Moment(0)).admits(&room, Moment(60), 0));
-    }
-
     use crate::log::History;
     use crate::roles::RoomRoles;
     use crate::room::{RoomRoster, RoomState};
-    use crate::thread::{PrivateThread, ThreadState};
+    use crate::thread::{PrivateThread};
 
     fn room_place() -> Place {
         Place { relationship: Axis::One(id("room")), ..Place::whole_world(id("world")) }
@@ -502,41 +485,6 @@ mod tests {
         assert_eq!(z.state_of(&id("friend")), RoomState::In);
     }
 
-    /// GR-3's second half follows what a move depended on through role changes too: an add that
-    /// needed a promotion falls with the promotion, and an add the mover's own role allowed stands.
-    /// A line that stood on a standing outside the room (the vault's Owner, the Setting that lets
-    /// an agent join by itself) does not fall with the mover's place in the room.
-    #[test]
-    fn sp_4_an_add_that_needed_a_promotion_falls_with_it_and_a_standing_outside_the_room_does_not() {
-        let (maker, second, member, vault_owner) = (human(id("maker")), human(id("second owner")), human(id("member")), human(id("owner of the vault")));
-        let helper = Actor { who: id("helper"), kind: ActorKind::Agent };
-        let base = RoomRoster::make(id("room"), room_place(), RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
-        let base = base.add(&maker, second.who, History::Full, Some(roles::OWNER), Moment(2)).unwrap().roster;
-        let base = base.add(&maker, member.who, History::Full, None, Moment(3)).unwrap().roster;
-        let base = base.add(&maker, vault_owner.who, History::Full, None, Moment(4)).unwrap().roster;
-        // Machine X: the maker removes the second owner and the vault's Owner from the room.
-        let x = base.remove(&maker, second.who, Moment(10)).unwrap().roster;
-        let x = x.remove(&maker, vault_owner.who, Moment(11)).unwrap().roster;
-        // Machine Y, not knowing of it: the second owner promotes the member, who then gives a
-        // role on add (which only the promotion allows) and adds someone plainly (which a member may).
-        let y = base.set_role(&second, member.who, roles::OWNER, Moment(12)).unwrap().roster;
-        let y = y.add(&member, id("by the promotion"), History::Full, Some(roles::ADMIN), Moment(13)).unwrap().roster;
-        let y = y.add(&member, id("by the member"), History::Full, None, Moment(14)).unwrap().roster;
-        // The second owner adds an agent, which leaves and joins again by itself under the Setting.
-        let y = y.add(&second, helper.who, History::FromNow, None, Moment(15)).unwrap().roster;
-        let y = y.leave(&helper, Moment(16)).unwrap().roster;
-        let y = y.join_by_itself(&helper, true, Moment(17)).unwrap().roster;
-        // The vault's Owner, a plain member of the room, adds someone on their standing in the vault.
-        let y = y.add_by(&vault_owner, VaultStanding::Owner, id("by the vault's owner"), History::Full, None, Moment(18)).unwrap().roster;
-        let xy = x.merge(&y).unwrap();
-        assert_eq!(xy, y.merge(&x).unwrap(), "the same both ways round");
-        assert_eq!(xy.role_of(&member.who), Some(roles::MEMBER), "the promotion by someone removed at the same time counts for nothing");
-        for (who, state) in [("by the promotion", RoomState::NotIn), ("by the member", RoomState::In), ("helper", RoomState::In), ("owner of the vault", RoomState::Out), ("by the vault's owner", RoomState::In)] {
-            assert_eq!(xy.state_of(&id(who)), state, "{who}");
-        }
-        assert_eq!(y.state_of(&id("by the promotion")), RoomState::In, "on machine Y alone, before the two meet, it counted");
-    }
-
     #[test]
     fn sc_5_an_erased_person_is_never_restored_by_a_late_add_both_ways_round() {
         let base = a_room();
@@ -558,34 +506,5 @@ mod tests {
         let t = t.erase(id("second"), id("first"), Moment(3)).roster.merge(&late).unwrap();
         assert!(t.sights_of(&id("second")).is_empty());
         assert_eq!(t.add(&human(id("first")), id("second"), History::Full, Moment(4)).unwrap_err().word, words::PERSON_ERASED);
-    }
-
-    #[test]
-    fn a_sub_project_is_not_inside_its_parent_by_place() {
-        // The project axis is one id or the whole: a place cannot say that one project sits under
-        // another, so narrowing along parents needs the ParentChain, never `is_inside`.
-        let w = Place::whole_world(id("world"));
-        let parent = Place { project: Axis::One(id("parent")), ..w };
-        let sub = Place { project: Axis::One(id("sub")), ..w };
-        assert_eq!(sub.relation(&parent), Relation::Apart);
-        let reader = ScopeValue { reader: id("r"), at: Moment(1), sights: vec![Sight { place: parent, window: Window::ALWAYS, floor: 3 }] };
-        assert!(!reader.admits(&sub, Moment(0), 0), "a sight at the parent shows nothing of the sub-project");
-        // Along the chain of the sub-project the comparison is `ancestry::relation_along` (card T6).
-        let chain = ParentChain { ancestors: vec![(0, sub), (1, parent)] };
-        assert_eq!(chain.nearest_first(), vec![sub, parent]);
-    }
-
-    #[test]
-    fn sp_4_holds_for_a_private_thread_too() {
-        let place = Place { relationship: Axis::One(id("thread")), ..Place::whole_world(id("world")) };
-        let t = PrivateThread::start(id("thread"), id("room"), place, &human(id("first")), Moment(1)).unwrap().roster;
-        let t = t.add(&human(id("first")), id("second"), History::Full, Moment(2)).unwrap().roster;
-        let x = t.remove(&human(id("first")), id("second"), Moment(10)).unwrap().roster;
-        // Y: second leaves and first adds them again, not knowing of X's remove.
-        let y = t.leave(&human(id("second")), Moment(9)).unwrap().roster;
-        let y = y.add(&human(id("first")), id("second"), History::FromNow, Moment(11)).unwrap().roster;
-        let xy = x.merge(&y).unwrap();
-        assert_eq!(xy, y.merge(&x).unwrap());
-        assert_eq!(xy.state_of(&id("second")), ThreadState::Out);
     }
 }

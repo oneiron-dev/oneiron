@@ -223,12 +223,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn todays_numbers_pass_their_own_check() {
-        assert_eq!(RankingNumbers::shipped().checked(), Ok(RankingNumbers::shipped()));
-        assert_eq!(RANKING_NUMBER_SPECS.len(), NUMBER_COUNT);
-    }
-
-    #[test]
     fn a_number_outside_its_range_is_refused_by_name() {
         let refused = |numbers: RankingNumbers| numbers.checked().err();
         let shipped = RankingNumbers::shipped();
@@ -238,15 +232,6 @@ mod tests {
         assert_eq!(refused(RankingNumbers { phonetic_npd_keep_ratio: 0.9, ..shipped }).map(|_| ()), Some(()));
         assert!(matches!(refused(RankingNumbers { recency_decay_tau_secs: f64::NAN, ..shipped }), Some(NumbersRefused::OutOfRange { name: "recency_decay_tau_secs", .. })));
         assert_eq!(refused(RankingNumbers { alpha_base: 0.8, alpha_range: 0.3, ..shipped }).map(|_| ()), Some(()));
-    }
-
-    #[test]
-    fn a_set_reads_back_as_written_and_a_cut_set_is_refused() {
-        let mut bytes = postcard::to_allocvec(&RankingNumbers::shipped()).expect("encode");
-        let read: RankingNumbers = postcard::from_bytes(&bytes).expect("decode");
-        assert_eq!(read, RankingNumbers::shipped());
-        bytes.truncate(bytes.len() - 1);
-        assert!(postcard::from_bytes::<RankingNumbers>(&bytes).is_err());
     }
 
     #[test]

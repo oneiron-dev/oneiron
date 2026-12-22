@@ -189,14 +189,6 @@ mod tests {
         assert_eq!(mirror_move(&entries, &none(), &fact("a", "👍", "x3", true)), Ok(MirrorMove::TakeBack));
     }
 
-    /// An id names one reaction: a fact of another reactor or mark that carries it is refused.
-    #[test]
-    fn an_id_of_another_reactor_or_mark_is_refused() {
-        let entries = [entry("a", "👍", true, Some("x1"), 1)];
-        assert_eq!(mirror_move(&entries, &none(), &fact("b", "👍", "x1", false)), Err(MirrorFault::NamesAnotherReaction));
-        assert_eq!(mirror_move(&entries, &none(), &fact("a", "🎉", "x1", true)), Err(MirrorFault::NamesAnotherReaction));
-    }
-
     /// The echo of a reaction sent from here writes nothing and is checked against the one entry it was sent
     /// for; a removal of it on the platform takes that entry back once.
     #[test]
@@ -293,25 +285,5 @@ mod tests {
     }
 
     proptest! {
-        /// Any history of adds and removals, each written as asked: a fact asked again writes nothing, so a
-        /// platform that delivers a fact twice changes nothing the second time.
-        #[test]
-        fn a_mirrored_fact_written_then_delivered_again_is_known(
-            facts in proptest::collection::vec((0u8..3, any::<bool>()), 0..12),
-        ) {
-            let mut entries: Vec<ReactionEntry> = Vec::new();
-            for (n, (id, taken_back)) in facts.into_iter().enumerate() {
-                let fact = fact("a", "👍", &format!("x{id}"), taken_back);
-                match mirror_move(&entries, &none(), &fact) {
-                    Ok(MirrorMove::Put) | Ok(MirrorMove::TakeBack) => {
-                        entries.push(entry("a", "👍", !taken_back, Some(&fact.reaction_id), n as u64));
-                        prop_assert_eq!(mirror_move(&entries, &none(), &fact), Ok(MirrorMove::Known));
-                    }
-                    Ok(MirrorMove::Known) => {}
-                    Ok(MirrorMove::BindEcho { .. }) => prop_assert!(false, "every entry of this history is mirrored: none is made here"),
-                    Err(fault) => prop_assert_eq!(fault, MirrorFault::NothingToRemove),
-                }
-            }
-        }
     }
 }

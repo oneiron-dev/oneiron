@@ -6,7 +6,7 @@ use core_memory::contact::KIND_CONTACT;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::scope::{Axis, Place, level};
+use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::RowKey;
 use pack_saved_query::forms::{EvaluateAnswer, EvaluateArgs, Matcher, PutAnswer, PutArgs, SweepArgs, Verdict, VerdictsArgs};
 use pack_saved_query::{body, declaration, verbs};
@@ -18,11 +18,6 @@ const TEST: Purpose = Purpose::new("savedquery.door_test");
 
 pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
-}
-
-/// One relationship of the home world: a place inside `home()`.
-pub fn nook() -> Place {
-    Place { relationship: Axis::One(Id::of(TEST, &[b"a nook"])), ..home() }
 }
 
 /// A vault with the pack installed by the core's verb and one tick: no step by hand.
@@ -132,16 +127,6 @@ pub fn replace_tier_as(vault: &mut Vault, old: &RowKey, subject: Id, value: &str
     owner_framed(vault, core_gate::core_body::part_a::memory::SUPERSEDE_CLAIM, &input)
 }
 
-/// The Owner states a claim "tier" with every part of the test's choosing: its level, its origin (another origin is
-/// another claim), its place, and the moment until which it holds (`None`: always).
-pub fn state_tier_as(vault: &mut Vault, subject: Id, value: &str, at_level: u8, origin: &str, place: Place, until: Option<u64>) -> RowKey {
-    use core_pack_api::rows::scope::{Moment, Window};
-    let holds = Window { from: None, until: until.map(Moment) };
-    let claim = core_gate::core_body::part_a::memory::StateClaimInput { level: at_level, holds, ..tier_claim(subject, value, origin) };
-    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&claim).expect("plain data"), ..ActInput::default() };
-    done_as(vault.owner_frame(core_gate::core_body::part_a::memory::STATE_CLAIM, frame, place))
-}
-
 /// The Owner deletes a person with the core's own verb (a delete, not an erase).
 pub fn delete_person(vault: &mut Vault, person: Id) {
     delete_row(vault, &entity_key(person));
@@ -189,11 +174,6 @@ pub fn sweep(vault: &mut Vault, query: Id) -> EvaluateAnswer {
 
 pub fn verdicts(vault: &mut Vault, query: Id) -> Vec<Verdict> {
     owner(vault, verbs::VERDICTS, &VerdictsArgs { query, after: None, limit: 0 })
-}
-
-/// Every stored verdict row, read after a close (the vault stays closed until `reopen`).
-pub fn verdict_rows(vault: &mut Vault) -> Vec<(RowKey, core_pack_api::rows::store::Row)> {
-    vault.stored_rows().into_iter().filter(|(key, _)| key.table == pack_saved_query::kinds::VERDICT).collect()
 }
 
 pub fn changes(vault: &mut Vault, query: Id) -> Vec<pack_saved_query::forms::Change> {

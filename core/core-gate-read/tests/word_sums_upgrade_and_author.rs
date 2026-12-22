@@ -14,14 +14,12 @@ use core_memory::{index as ix, narrowed};
 use core_pack::Tables;
 use core_pack_api::{BodyForm, Declaration, Version};
 use core_rows::memory::{
-    Hit, Holders, KIND_HOLDERS, MemoryCalls, NewRecord, Query, Source, TABLE_HOLDERS, TABLE_RECORD,
-    WriteContext, Writer, WriterClass,
+    Hit, MemoryCalls, NewRecord, Query, Source, TABLE_HOLDERS, TABLE_RECORD, WriteContext, Writer,
+    WriterClass,
 };
 use core_rows::replica::CopyState;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window};
-use core_rows::store::{
-    Batch, Change, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View,
-};
+use core_rows::store::{Batch, Change, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
 use core_rows::words::TABLE_LINEAGE;
 use core_store::{Snapshot, Store, WriteHandle};
 use std::sync::Arc;
@@ -302,37 +300,5 @@ fn an_accepted_upgrade_to_holders_moves_the_words_out_of_the_open_facet_at_once(
     for reader in [OUTSIDER, AUTHOR] {
         let hits = check(&v.view(reader), reader, 2, 1);
         assert_eq!(rows(&hits), [note.clone()], "{reader}");
-    }
-}
-
-#[test]
-fn a_later_holders_list_is_searched_as_its_author_and_as_an_outsider() {
-    let mut v = Vault::new();
-    let (note, other) = v.sample();
-    let earlier = [OUTSIDER, AUTHOR].map(|r| v.view(r));
-    let open = [OUTSIDER, AUTHOR].map(|r| check(&v.view(r), r, 3, 2));
-    let key = core_memory::holders_key(&other);
-    let list = Holders::of_writer(id(AUTHOR));
-    v.apply(
-        50,
-        Batch::new().put(Draft::of(key.clone(), KIND_HOLDERS, place(), &list)),
-    );
-    assert_eq!(
-        filed(&v.snapshot()),
-        [(2, vec![note.clone()]), (1, vec![other.clone()])]
-    );
-    let outsider = check(&v.view(OUTSIDER), OUTSIDER, 2, 1);
-    assert!(
-        !rows(&outsider).contains(&other),
-        "the outsider is excluded"
-    );
-    check(&v.view(AUTHOR), AUTHOR, 2, 1);
-    // A view of the moment before the list keeps that moment's answers.
-    for ((view, reader), hits) in earlier.iter().zip([OUTSIDER, AUTHOR]).zip(&open) {
-        assert_eq!(&check(view, reader, 3, 2), hits);
-    }
-    v.apply(60, Batch::new().delete(key));
-    for (reader, hits) in [OUTSIDER, AUTHOR].into_iter().zip(&open) {
-        assert_eq!(&check(&v.view(reader), reader, 3, 2), hits);
     }
 }

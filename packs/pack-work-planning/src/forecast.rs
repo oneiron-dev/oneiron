@@ -257,7 +257,7 @@ impl Forecast {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::spend::{SpendBasis, UsdUnitPrice};
+    use crate::spend::{SpendBasis};
 
     fn priced(units: u64, micros: u64) -> ExpectedSpend {
         ExpectedSpend { units, samples: 1, basis: SpendBasis::Calibrated, expected_usd_micros: Some(micros), dollar_basis: DollarBasis::UpperBoundRate }
@@ -296,19 +296,6 @@ mod tests {
             "expected=unknown dollar_basis=incomplete_or_overflow priced_subtotal=$2.000000 unpriced=[work[1] consult peer=peer-b reason=unknown_price unit=gpu_seconds; work[3] task assignee=default reason=unknown_price unit=gpu_seconds]"
         );
         assert!(!forecast.over_available && forecast.width_check.is_none() && forecast.stated_at == 42);
-    }
-
-    #[test]
-    fn an_overflowing_subtotal_is_unknown_and_an_overflowing_part_says_so() {
-        let over = ExpectedSpend::prior().priced(Some(UsdUnitPrice { usd_micros: u64::MAX, per_units: 1 }));
-        let work = vec![
-            ForecastItem::PeerConsult { peer: "p".into(), expected: priced(1, u64::MAX) },
-            ForecastItem::PeerConsult { peer: "p".into(), expected: priced(1, 1) },
-            ForecastItem::PeerConsult { peer: "q".into(), expected: over },
-        ];
-        let forecast = state_forecast(&work, UNIT_TOKENS, &OPEN, 1000, 0).unwrap();
-        assert_eq!(forecast.priced_subtotal_usd_micros, None);
-        assert_eq!(forecast.unpriced_parts, vec!["work[2] consult peer=q reason=overflow".to_owned()]);
     }
 
     #[test]

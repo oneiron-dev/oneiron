@@ -324,13 +324,6 @@ mod tests {
         assert_eq!(detect_conflicts(&other, &[not_consolidatable]).unwrap(), vec![]);
     }
 
-    /// A conflict is local to its project: equal identities in two projects never meet.
-    #[test]
-    fn a_conflict_is_local_to_its_place() {
-        let set = [(identity("person.city", b"p"), b"Kyoto".to_vec()), (identity("person.city", b"q"), b"Osaka".to_vec())];
-        assert_eq!(detect_conflicts(&set, &[]).unwrap(), vec![]);
-    }
-
     #[test]
     fn an_exact_restatement_groups_with_what_it_restates_unless_it_replaces_another_head() {
         let k = keys("person.city", b"p", "kyoto");

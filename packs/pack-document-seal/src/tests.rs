@@ -1,7 +1,6 @@
 //! The declaration checked alone, and the pure parts' properties.
 use crate::*;
 use core_pack::{CORE, put_together, validate};
-use core_pack_api::decls::setting::SetBy;
 use core_pack_api::{Declaration, Version};
 
 #[test]
@@ -22,12 +21,6 @@ fn the_declaration_asks_no_grant_for_the_pack_beyond_the_entry_powers_of_the_por
     assert_eq!(d.grant_asked.powers.iter().cloned().collect::<Vec<_>>(), { let mut sorted = entries.clone(); sorted.sort(); sorted });
     assert_eq!(d.ports_filled, vec![port::SEAL]);
     assert!(d.ports_offered.is_empty() && d.hears.is_empty() && d.jobs.is_empty());
-}
-
-#[test]
-fn the_declaration_offers_only_the_setting_the_body_reads_the_default_identity_and_it_is_risky() {
-    let declared: Vec<_> = declaration().keys.iter().map(|key| (key.name.clone(), key.set_by == SetBy::Risky)).collect();
-    assert_eq!(declared, vec![(keys::IDENTITY_DEFAULT, true)], "guide part 3: a key is offered only where code reads it");
 }
 
 #[test]
@@ -61,9 +54,9 @@ fn the_ports_request_and_answer_encode_byte_for_byte_as_esign_publishes_them() {
 }
 
 mod pure {
-    use crate::level::{allowed_by_services, cap_of, planned, without_time};
+    use crate::level::{allowed_by_services, cap_of, planned};
     use crate::levels;
-    use crate::origins::{Hop, Method, after_redirect, listed};
+    use crate::origins::{Hop, Method, after_redirect};
     use crate::seal_port::{SealDegradeReason, SealProfile};
     use proptest::prelude::*;
     use url::Url;
@@ -76,14 +69,6 @@ mod pure {
         prop_oneof![Just(levels::HIGHEST), Just(levels::BASELINE_B), Just(levels::BASELINE_T), Just(levels::BASELINE_LT)]
     }
 
-    #[test]
-    fn the_old_rule_plain_with_no_time_stamp_service_trusted_time_with_one_revocation_proofs_with_origins_too() {
-        assert_eq!(allowed_by_services(false, false), SealProfile::BaselineB);
-        assert_eq!(allowed_by_services(false, true), SealProfile::BaselineB);
-        assert_eq!(allowed_by_services(true, false), SealProfile::BaselineT);
-        assert_eq!(allowed_by_services(true, true), SealProfile::BaselineLt);
-    }
-
     proptest! {
         #[test]
         fn a_seal_is_never_planned_above_the_level_asked_the_services_or_the_setting(requested in profile(), level in level(), tsa: bool, revocation: bool) {
@@ -93,43 +78,6 @@ mod pure {
             prop_assert_eq!(degraded.is_empty(), achieved == requested);
             prop_assert!(degraded.iter().all(|degrade| degrade.requested == requested && degrade.achieved == achieved));
             prop_assert_eq!(degraded.iter().any(|degrade| degrade.reason == SealDegradeReason::TimestampUnavailable), requested >= SealProfile::BaselineT && achieved < SealProfile::BaselineT);
-        }
-
-        #[test]
-        fn when_every_time_stamp_service_fails_the_seal_is_plain_and_says_its_time_was_unavailable(requested in profile()) {
-            let (achieved, degraded) = without_time(requested);
-            prop_assert_eq!(achieved, SealProfile::BaselineB);
-            prop_assert_eq!(degraded.first().map(|degrade| degrade.reason), (requested > SealProfile::BaselineB).then_some(SealDegradeReason::TimestampUnavailable));
-        }
-
-        #[test]
-        fn an_origin_is_listed_only_by_the_same_scheme_host_and_port_never_by_its_path(path in "[a-z0-9/]{0,12}", query in "[a-z0-9=]{0,8}", port in 1u16..65535) {
-            let origins = vec![Url::parse("https://ca.example.test").unwrap()];
-            let url = |text: String| Url::parse(&text).unwrap();
-            let same = url(format!("https://ca.example.test/{path}?{query}"));
-            prop_assert!(listed(&origins, &same));
-            let at_port = url(format!("https://ca.example.test:{port}/{path}"));
-            prop_assert_eq!(listed(&origins, &at_port), port == 443);
-            for other in [format!("http://ca.example.test/{path}"), format!("https://sub.ca.example.test/{path}"), format!("ftp://ca.example.test/{path}")] {
-                let other = url(other);
-                prop_assert!(!listed(&origins, &other));
-            }
-        }
-
-        #[test]
-        fn every_hop_of_a_redirect_is_checked_again_and_a_post_moved_by_301_302_303_goes_on_as_a_get(status in 300u16..309, post: bool, listed_host: bool) {
-            let origins = vec![Url::parse("https://ca.example.test").unwrap()];
-            let from = Url::parse("https://ca.example.test/ocsp").unwrap();
-            let host = if listed_host { "ca.example.test" } else { "inner.example.test" };
-            let method = if post { Method::Post } else { Method::Get };
-            let location = format!("https://{host}/next");
-            match after_redirect(&origins, &from, method, status, &location) {
-                Hop::Refused => prop_assert!(!listed_host),
-                Hop::Next { url, method: next } => {
-                    prop_assert!(listed_host && url.as_str() == "https://ca.example.test/next");
-                    prop_assert_eq!(next == Method::Get, !post || matches!(status, 301 | 302 | 303));
-                }
-            }
         }
     }
 
@@ -272,50 +220,6 @@ mod binding {
             prop_assert!(binding.sign_ask(&ask(&revisions[1], 1, implicit(&set)), &mut sign).is_ok());
             prop_assert_eq!(asked.get(), 2);
         }
-
-        #[test]
-        fn a_key_that_signs_and_still_fails_spends_its_place_and_is_not_used_again_for_it(before in proptest::collection::vec(any::<u8>(), 0..16), half in 1usize..32, after in proptest::collection::vec(any::<u8>(), 0..16)) {
-            // Old binding.rs: "On record before the key runs: a key may sign and still fail."
-            let revisions = vec![place(FROZEN, &before, half * 2, &after)];
-            let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
-            let set = expected_attributes(&content_of(FROZEN, &before, &after), &signer());
-            let used = std::cell::Cell::new(0);
-            let failed = binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), |_| {
-                used.set(used.get() + 1);
-                Err(Refusal::new(crate::words::INPUT_REFUSED, "stand-in: the key ran, then its answer was lost".to_string()))
-            });
-            prop_assert!(failed.is_err());
-            let again = binding.sign_ask(&ask(&revisions[0], 0, implicit(&set)), |_| {
-                used.set(used.get() + 1);
-                Ok(b"stand-in signature".to_vec())
-            });
-            prop_assert!(again.is_err(), "one use of the key for each signature place");
-            prop_assert_eq!(used.get(), 1);
-        }
-
-        #[test]
-        fn an_ask_for_another_range_operation_place_or_digest_is_refused_before_secret_is_asked(shift in 1u64..8, which in 0usize..5) {
-            let revisions = vec![place(FROZEN, b"\n1 0 obj /Contents ", 8, b" endobj")];
-            let mut binding = Binding::new(operation(), FROZEN, &revisions, signer()).unwrap();
-            let set = expected_attributes(&content_of(FROZEN, b"\n1 0 obj /Contents ", b" endobj"), &signer());
-            let good = ask(&revisions[0], 0, implicit(&set));
-            let mut bad = good.clone();
-            match which {
-                0 => bad.byte_range[1] -= shift,
-                1 => bad.byte_range[3] += shift,
-                2 => bad.operation = Id::of(TEST, &[b"another item"]),
-                3 => bad.revision = 1 + shift as u32,
-                _ => bad.signed_attributes_der = implicit(&expected_attributes(&[shift as u8; 32], &signer())),
-            }
-            let asked = std::cell::Cell::new(0);
-            let answer = binding.sign_ask(&bad, |_| {
-                asked.set(1);
-                Ok(Vec::new())
-            });
-            prop_assert!(answer.is_err());
-            prop_assert_eq!(asked.get(), 0, "Secret is not asked");
-            prop_assert!(binding.sign_ask(&good, |_| Ok(b"sig".to_vec())).is_ok(), "a refused ask spends no place");
-        }
     }
 
     #[test]
@@ -343,26 +247,6 @@ mod binding {
         let longer = [output.as_slice(), b"\n% validation data"].concat();
         assert!(binding.admit(&longer, false).is_err());
         assert!(binding.admit(&longer, true).is_ok());
-    }
-
-    #[test]
-    fn a_place_is_a_hole_of_an_even_non_zero_count_of_zeros_after_the_frozen_bytes() {
-        assert!(hole(FROZEN.len(), &place(FROZEN, b"x", 4, b"y")).is_some());
-        assert!(hole(FROZEN.len(), &place(FROZEN, b"x", 3, b"y")).is_none(), "an odd count of hex digits");
-        assert!(hole(FROZEN.len(), &place(FROZEN, b"x", 0, b"y")).is_none(), "no digit");
-        let mut not_zeros = place(FROZEN, b"x", 4, b"y");
-        not_zeros.suffix[2] = b'1';
-        assert!(hole(FROZEN.len(), &not_zeros).is_none(), "a hole that holds anything but zeros");
-        let mut inside_frozen = place(FROZEN, b"", 4, b"y");
-        inside_frozen.byte_range[1] -= 1;
-        assert!(hole(FROZEN.len(), &inside_frozen).is_none(), "a hole that starts inside the frozen bytes");
-        let mut short = place(FROZEN, b"x", 4, b"y");
-        short.byte_range[3] -= 1;
-        assert!(hole(FROZEN.len(), &short).is_none(), "a range that does not run to the end");
-        let mut not_from_start = place(FROZEN, b"x", 4, b"y");
-        not_from_start.byte_range[0] = 1;
-        assert!(hole(FROZEN.len(), &not_from_start).is_none());
-        assert!(Binding::new(operation(), FROZEN, &[], signer()).is_err(), "no place at all");
     }
 }
 

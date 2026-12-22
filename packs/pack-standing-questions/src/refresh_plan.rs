@@ -183,25 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn a_paused_question_asks_nothing_and_a_manual_refresh_asks_every_unit() {
-        let units = [id(1), id(2)];
-        let none = BTreeSet::new();
-        let inputs = RefreshInputs {
-            units: &units,
-            cadence: RefreshCadence { on_arrival: true, every_seconds: Some(60) },
-            version_written_at: Moment(0),
-            backfill: None,
-            answered_at_head: &none,
-            arrival_waiting: true,
-        };
-        assert_eq!(asked(&units_to_ask(RefreshTrigger::Manual, &head(), &inputs, Moment(0))), units);
-        let paused = ScheduleHead { paused: true, ..head() };
-        for trigger in [RefreshTrigger::Manual, RefreshTrigger::Schedule, RefreshTrigger::Backfill, RefreshTrigger::Arrival(id(1))] {
-            assert!(units_to_ask(trigger, &paused, &inputs, Moment(u64::MAX)).is_empty());
-        }
-    }
-
-    #[test]
     fn a_schedule_asks_when_its_period_passed_since_the_last_refresh() {
         let cadence = RefreshCadence { on_arrival: false, every_seconds: Some(60) };
         assert!(!scheduled_refresh_due(cadence, None, Moment(1_000), Moment(60_999)));

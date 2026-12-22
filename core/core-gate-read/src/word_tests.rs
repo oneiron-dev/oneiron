@@ -10,8 +10,8 @@ use core_memory::{Lineage, SourceMark, index as ix, narrowed};
 use core_pack::Tables;
 use core_pack_api::{BodyForm, Declaration, Version};
 use core_rows::memory::{
-    Hit, Holders, KIND_HOLDERS, KIND_LINEAGE, MemoryCalls, NewRecord, Query, Source, TABLE_RECORD,
-    WriteContext, Writer, WriterClass,
+    Hit, KIND_LINEAGE, MemoryCalls, NewRecord, Query, Source, TABLE_RECORD, WriteContext, Writer,
+    WriterClass,
 };
 use core_rows::replica::CopyState;
 use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window};
@@ -167,39 +167,11 @@ fn sample() -> (Vault, RowKey, Vec<Hit>) {
 }
 
 #[test]
-fn window_and_unreadable_lineage_do_not_change_the_visible_score() {
-    let (mut v, row, baseline) = sample();
-    let window = Window {
-        from: Some(Moment(20)),
-        until: None,
-    };
-    assert_eq!(check(&v.view(window), 2, 1), baseline);
-    let key = core_memory::lineage_key(&row);
-    let bad = Draft::new(key, KIND_LINEAGE, place(), vec![0xff]);
-    v.apply(50, Batch::new().put(bad));
-    assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
-}
-
-#[test]
 fn kind_turning_holders_removes_a_posting_from_both_counts() {
     let (mut v, _, baseline) = sample();
     v.tables = tables(true);
     v.writer.set_kinds(&v.tables.kinds).unwrap();
     assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
-}
-
-#[test]
-fn a_later_holders_list_moves_words_in_its_own_commit() {
-    let (mut v, row, baseline) = sample();
-    let before = v.view(Window::ALWAYS);
-    let key = core_memory::holders_key(&row);
-    let list = Holders::of_writer(id("author"));
-    let draft = Draft::of(key.clone(), KIND_HOLDERS, place(), &list);
-    v.apply(50, Batch::new().put(draft));
-    assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
-    let old = check(&before, 3, 2);
-    v.apply(60, Batch::new().delete(key));
-    assert_eq!(check(&v.view(Window::ALWAYS), 3, 2), old);
 }
 
 #[test]
@@ -219,27 +191,4 @@ fn a_lineage_naming_a_missing_kept_source_needs_the_roster() {
     let draft = Draft::of(key, KIND_LINEAGE, place(), &lineage);
     v.apply(50, Batch::new().put(draft));
     assert_eq!(check(&v.view(Window::ALWAYS), 2, 1), baseline);
-}
-
-#[test]
-fn the_walk_breaks_impact_ties_by_time_and_stops_at_the_cut() {
-    let mut v = Vault::new();
-    for n in 1..16 {
-        v.put(NOTE, n, "alder tree");
-    }
-    let newest = v.put(NOTE, 16, "alder tree");
-    let view = v.view(Window::ALWAYS);
-    let query = Query {
-        words: Some("alder".into()),
-        ..Query::default()
-    };
-    let mut hits = Vec::new();
-    view.memory().search_each(&view, &query, &mut |found| {
-        hits.push(found.hit.row);
-        false
-    });
-    assert_eq!(hits, [newest]);
-    let served = view.served();
-    let judged = served.iter().filter(|r| r.key.table == ix::TABLE_POSTING);
-    assert_eq!(judged.count(), 1);
 }

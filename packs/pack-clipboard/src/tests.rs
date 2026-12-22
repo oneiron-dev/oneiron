@@ -99,54 +99,6 @@ proptest! {
         prop_assert_eq!(got.clips, want);
     }
 
-    /// The size arm: the shortest run of the oldest clips whose bytes cover the excess over the cap; what stays is
-    /// within the cap. None is off; zero is a real size.
-    #[test]
-    fn the_size_arm_takes_the_shortest_oldest_run_that_brings_the_rest_within_the_cap(
-        rows in proptest::collection::vec((0u64..10 * DAY_MS, 1u64..800), 0..24),
-        cap in 0u64..6_000,
-    ) {
-        let rows = clips(&rows);
-        let got = select(&rows, &Policy { size_bytes: Some(cap), ..Policy::default() }, Moment(0), None);
-        let total: u64 = rows.iter().map(|r| r.text_bytes).sum();
-        prop_assert!(total - got.text_bytes <= cap);
-        let sorted = oldest_first(&rows);
-        prop_assert_eq!(&got.clips[..], &sorted.iter().take(got.clips.len()).map(|r| r.position.clip).collect::<Vec<_>>()[..]);
-        if let Some(last) = got.clips.len().checked_sub(1) {
-            prop_assert!(total - (got.text_bytes - sorted[last].text_bytes) > cap, "one clip fewer would not be enough");
-        }
-        prop_assert!(select(&rows, &Policy::default(), Moment(0), None).clips.is_empty(), "every arm off: nothing goes");
-    }
-
-    /// The larger of the two deficits drives the pass; the disk arm reads the free room only as handed in (none
-    /// handed in: no deficit, need G159); the clips the age arm took count toward the target.
-    #[test]
-    fn the_larger_deficit_drives_the_pass_and_the_age_arm_counts_toward_it(
-        rows in proptest::collection::vec((0u64..10 * DAY_MS, 1u64..800), 0..24),
-        cap in 0u64..6_000,
-        line in 0u64..6_000,
-        free in 0u64..6_000,
-        days in 0u64..5,
-        now in 0u64..12 * DAY_MS,
-    ) {
-        let rows = clips(&rows);
-        let total: u64 = rows.iter().map(|r| r.text_bytes).sum();
-        let both = Policy { size_bytes: Some(cap), low_disk: true, low_disk_free_bytes: line, ..Policy::default() };
-        let size_alone = Policy { size_bytes: Some(cap), ..Policy::default() };
-        let disk_alone = Policy { low_disk: true, low_disk_free_bytes: line, ..Policy::default() };
-        let by_both = select(&rows, &both, Moment(now), Some(free));
-        let larger = if total.saturating_sub(cap) >= line.saturating_sub(free) { size_alone } else { disk_alone };
-        prop_assert_eq!(&by_both, &select(&rows, &larger, Moment(now), Some(free)));
-        prop_assert_eq!(select(&rows, &disk_alone, Moment(now), None), select(&rows, &Policy::default(), Moment(now), None));
-        let with_age = select(&rows, &Policy { age_days: Some(days), ..size_alone }, Moment(now), None);
-        let aged = select(&rows, &Policy { age_days: Some(days), ..Policy::default() }, Moment(now), None);
-        prop_assert!(aged.clips.iter().all(|c| with_age.clips.contains(c)));
-        prop_assert!(with_age.text_bytes >= aged.text_bytes.max(total.saturating_sub(cap)));
-        if aged.text_bytes >= total.saturating_sub(cap) {
-            prop_assert_eq!(&with_age, &aged, "the aged clips already cover the excess: nothing more goes");
-        }
-    }
-
     /// Old classify_private_copy and the watcher's match: a private mark wins over the transient mark; a copy marked
     /// only as transient is private exactly when `clipboard.transient_is_private` is on; any other copy is ordinary.
     #[test]

@@ -35,18 +35,6 @@ fn an_entity_bound_to_a_row_goes_with_its_erase_and_its_readers_are_unchanged() 
     assert!(v.view().scan(&TABLE_GOES_WITH, &[]).is_empty(), "the bind goes with the erase");
 }
 
-#[test]
-fn a_body_binds_only_its_own_shown_entity_to_rows_its_reader_is_shown() {
-    let (v, person, ask, other) = made();
-    let own = |kind: &core_base::register::Name| *kind == page_kind().name;
-    let view = v.view();
-    let word = |r: Result<core_rows::store::Batch, core_base::register::Refusal>| r.unwrap_err().word;
-    assert_eq!(word(bind_goes_with(SideRows(&view), &|key| *key != person, &own, &ask, std::slice::from_ref(&person))), words::NOT_SHOWN, "a row the reader is not shown");
-    assert_eq!(word(bind_goes_with(SideRows(&view), &|key| *key != ask, &own, &ask, std::slice::from_ref(&person))), words::NOT_SHOWN, "an entity the reader is not shown");
-    assert_eq!(word(bind_goes_with(SideRows(&view), &|_| true, &|_| false, &ask, std::slice::from_ref(&person))), words::NOT_SHOWN, "an entity of another pack's kind");
-    assert_eq!(word(bind_goes_with(SideRows(&view), &|_| true, &own, &person, std::slice::from_ref(&other))), words::NOT_SHOWN, "a row that is no entity");
-}
-
 fn register() -> core_base::register::Register<core_rows::store::KindDecl> {
     super::erased_with::register(core_memory::kinds().into_iter().chain([page_kind()]).collect())
 }

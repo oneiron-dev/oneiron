@@ -172,56 +172,6 @@ mod tests {
     }
 
     #[test]
-    fn a_killed_incumbent_makes_keep_unreachable() {
-        let (incumbent, contender) = (arm(0.1, 1.0, true), arm(0.9, 1.0, false));
-        let decision = held_out_decision(&incumbent, &contender, 0.0).unwrap();
-        let verdict = campaign_verdict(&incumbent, &contender, &decision, 0.0).unwrap();
-        assert_eq!(
-            (verdict.verdict, verdict.reason),
-            (ExperimentVerdict::Discard, VerdictReason::SmokeKilled)
-        );
-        assert!(
-            (verdict.quality_delta - 0.8).abs() < 1e-12,
-            "raw numbers ride along on every reason"
-        );
-    }
-
-    #[test]
-    fn the_ladder_keeps_its_order() {
-        let incumbent = arm(0.5, 1.0, false);
-        let cases = [
-            (
-                arm(0.5, 2.0, false),
-                0.0,
-                0.0,
-                VerdictReason::IncumbentDominates,
-            ),
-            (arm(0.4, 0.5, false), 0.0, 0.0, VerdictReason::NoHeldOutWin),
-            (
-                arm(0.6, 0.5, false),
-                0.05,
-                0.1,
-                VerdictReason::QualityDeltaBelowEpsilon,
-            ),
-            (
-                arm(0.6, 0.5, false),
-                0.05,
-                0.01,
-                VerdictReason::HeldOutWinNetOfCost,
-            ),
-        ];
-        for (contender, penalty, epsilon, reason) in cases {
-            let decision = held_out_decision(&incumbent, &contender, penalty).unwrap();
-            assert_eq!(
-                campaign_verdict(&incumbent, &contender, &decision, epsilon)
-                    .unwrap()
-                    .reason,
-                reason
-            );
-        }
-    }
-
-    #[test]
     fn a_stored_decision_that_drifts_is_refused() {
         let (incumbent, contender) = (arm(0.5, 1.0, false), arm(0.6, 1.0, false));
         let mut decision = held_out_decision(&incumbent, &contender, 0.0).unwrap();

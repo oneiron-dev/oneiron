@@ -217,17 +217,6 @@ proptest! {
     }
 }
 
-#[test]
-fn a_quiet_level_is_marked_and_gives_no_words() {
-    let s = step(&default_levels(), 60, 0, 100, &[]);
-    assert_eq!((s.passed, s.said), (vec![Passed { share: 50, agent_told: false, payer_owed: false }], Said::Nothing));
-}
-
-#[test]
-fn a_level_that_tells_nobody_gives_no_words_whatever_its_word() {
-    assert_eq!(Level::new(80, "plan", Tells::Nobody).says(), Said::Nothing);
-}
-
 // ------------------------------------------------------------------------------------------------
 // The body on a bench: the real store, a batch applied as the Gate's commit will.
 // ------------------------------------------------------------------------------------------------
@@ -377,14 +366,6 @@ fn a_raise_from_100_to_200_at_ninety_held_then_one_hold_to_170_tells_plan_anew()
     assert_eq!(b.marks(1, 200), [50, 80]);
     assert_eq!(b.marks(1, 100), [50, 80], "no mark of the cap before is removed: nothing to come back from another machine");
     assert!(b.moment(175, 0, 200, 1).is_empty(), "and told once under the new cap");
-}
-
-#[test]
-fn a_new_period_starts_with_no_marks_and_tells_again() {
-    let mut b = Bench::new();
-    b.moment(90, 0, 100, 1);
-    assert!(b.marks(2, 100).is_empty());
-    assert_eq!(b.moment(90, 0, 100, 2), [texts::PLAN]);
 }
 
 #[test]

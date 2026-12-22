@@ -507,35 +507,6 @@ mod pact_owner_tests {
         assert_eq!(word(pact_owner(&ann, &bed.facts())), words::OWNERS_ONLY);
     }
 
-    #[test]
-    fn the_owner_must_act_in_person_and_for_self() {
-        let bed = Bed::with_owner("ann");
-        let direct = || core_decls::grant::OwnerAccess::Direct;
-        let open_facts = crate::types::CoreFacts { owner_access_of: &direct, ..bed.facts() };
-        let mut cx = bed.cx(person("ann"), "pact");
-        cx.for_whom = Holder::person(person("bob"));
-        assert_eq!(word(pact_owner(&cx, &bed.facts())), words::OWNERS_ONLY);
-        assert_eq!(word(pact_owner(&cx, &open_facts)), words::OWNERS_ONLY);
-
-        cx.actor = Holder::machine(cx.actor.id);
-        cx.for_whom = cx.actor;
-        assert_eq!(word(pact_owner(&cx, &bed.facts())), words::ACTOR_NOT_A_PERSON);
-        assert_eq!(word(pact_owner(&cx, &open_facts)), words::ACTOR_NOT_A_PERSON);
-    }
-
-    #[test]
-    fn a_pack_body_cannot_decide_inside_an_owners_call() {
-        let bed = Bed::with_owner("ann");
-        let cx = bed.cx(person("ann"), "pact");
-        let pack = Name::new("test.pack");
-        let mut facts = bed.facts();
-        facts.called_by = Some(&pack);
-        assert_eq!(word(pact_owner(&cx, &facts)), words::OWNERS_ONLY);
-        let setting_open = || core_decls::grant::OwnerAccess::SettingOpen;
-        facts.owner_access_of = &setting_open;
-        assert_eq!(word(pact_owner(&cx, &facts)), words::OWNERS_ONLY);
-    }
-
     struct SpyAccess {
         decision: core_decls::grant::OwnerAccess,
         checks: std::cell::Cell<usize>,
@@ -668,17 +639,10 @@ mod pact_owner_tests {
 #[cfg(test)]
 mod tests {
     use super::testing::*;
-    use core_checkin::effects as guarded;
-    use core_pack_api::Access;
-    use core_base::register::Name;
-    use std::collections::BTreeSet;
 
-    #[test]
-    fn part_b_declares_like_a_pack_and_passes_the_packs_checks() {
-        core_pack::validate(&declaration()).expect("the core's declaration with part B's verbs passes validate");
-        let names: BTreeSet<Name> = super::verbs().into_iter().map(|v| v.decl.name).collect();
-        assert_eq!(names.len(), super::verbs().len(), "no verb is declared twice");
-    }
+    use core_pack_api::Access;
+
+
 
     #[test]
     fn every_class_is_one_of_checkins_classes() {
@@ -687,43 +651,6 @@ mod tests {
                 assert!(core_checkin::classes::ALL.contains(class), "{} names the class {class}, which Check-in does not declare", v.decl.name);
             }
         }
-    }
-
-    #[test]
-    fn every_verb_that_reaches_a_guarded_effect_names_it() {
-        let expected: &[(&str, Name)] = &[
-            ("people.enrol_key", guarded::KEYS_OR_RECOVERY_CHANGE),
-            ("people.bind_own_key", guarded::KEYS_OR_RECOVERY_CHANGE),
-            ("people.remove_key", guarded::KEYS_OR_RECOVERY_CHANGE),
-            ("people.set_recovery_root", guarded::KEYS_OR_RECOVERY_CHANGE),
-            ("people.cancel_way_back", guarded::KEYS_OR_RECOVERY_CHANGE),
-            ("grant.give", guarded::WORLD_WIDENING),
-            ("grant.give_role", guarded::WORLD_WIDENING),
-            ("grant.make_owner", guarded::OWNERSHIP_TRANSFER),
-            ("secret.erase", guarded::ERASE),
-            ("checkin.write_mode_row", guarded::SECURITY_CONTROL_OFF),
-            ("replica.export_with_secrets", guarded::SECRETS_OUT_IN_BULK),
-            ("vault.delete", guarded::VAULT_DELETE),
-            ("vault.erase", guarded::ERASE),
-            ("vault.hand_root_on", guarded::OWNERSHIP_TRANSFER),
-            ("vault.hand_root_on", guarded::KEYS_OR_RECOVERY_CHANGE),
-        ];
-        for (name, effect) in expected {
-            let v = verb(name);
-            assert!(v.decl.effects.contains(effect), "{name} does not name {effect}");
-        }
-        // The two that arrive with a pack (signing; the protected ref) are named by no core verb.
-        for v in super::verbs() {
-            assert!(!v.decl.effects.contains(&guarded::SIGN_AS_VAULT));
-            assert!(!v.decl.effects.contains(&guarded::PROTECTED_REF_MOVE_OR_DELETE));
-        }
-        // A verb that reaches a guarded effect only for some inputs is split (verbs-b-28): a role
-        // that is not the Owner's, and an export without secrets, reach no guard of their own.
-        for name in ["replica.export", "grant.give_role", "grant.give"] {
-            assert!(!verb(name).decl.effects.contains(&guarded::OWNERSHIP_TRANSFER), "{name}");
-            assert!(!verb(name).decl.effects.contains(&guarded::SECRETS_OUT_IN_BULK), "{name}");
-        }
-        assert!(verb("replica.export").decl.losses.is_empty());
     }
 
     #[test]

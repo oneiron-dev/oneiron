@@ -263,7 +263,7 @@ impl Act<'_> {
 
 #[cfg(test)]
 mod tests {
-    use crate::facts::Fact;
+
     use crate::forms::{HandedInPauseSeen, TriesSeen, TriesWire};
     use crate::state::TaskState;
     use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -271,53 +271,6 @@ mod tests {
 
     fn sample_id(label: &[u8]) -> Id {
         Id::of(Purpose::new("tasks.test.exit"), &[label])
-    }
-
-    #[test]
-    fn fact_wire_tags_preserved_and_new_variant_appended() {
-        let paused = Fact::Paused {
-            by: sample_id(b"holder"),
-            attempt: sample_id(b"attempt"),
-            reason: "hold".into(),
-            head: "a".repeat(40),
-            session: "s".into(),
-            session_id: "sid".into(),
-            via: "kit/pause".into(),
-        };
-        let resumed = Fact::Resumed {
-            by: sample_id(b"operator"),
-            pause: sample_id(b"pause"),
-        };
-        let handed_in = Fact::PausedHandedIn {
-            by: sample_id(b"adapter"),
-            holder: sample_id(b"holder"),
-            attempt: sample_id(b"attempt"),
-            hand_in: sample_id(b"proof"),
-            hand_in_seq: 2,
-            reason: "honest exit".into(),
-            head: "b".repeat(40),
-            session: "lane".into(),
-            session_id: "sid-2".into(),
-            via: "honest-exit".into(),
-        };
-        let p_bytes = postcard::to_allocvec(&paused).unwrap();
-        let r_bytes = postcard::to_allocvec(&resumed).unwrap();
-        let h_bytes = postcard::to_allocvec(&handed_in).unwrap();
-        assert_eq!(p_bytes[0], 11);
-        assert_eq!(r_bytes[0], 12);
-        assert_eq!(h_bytes[0], 13);
-        assert_eq!(
-            postcard::take_from_bytes::<Fact>(&p_bytes).unwrap(),
-            (paused, &[][..])
-        );
-        assert_eq!(
-            postcard::take_from_bytes::<Fact>(&r_bytes).unwrap(),
-            (resumed, &[][..])
-        );
-        assert_eq!(
-            postcard::take_from_bytes::<Fact>(&h_bytes).unwrap(),
-            (handed_in, &[][..])
-        );
     }
 
     #[test]

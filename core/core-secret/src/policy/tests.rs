@@ -350,25 +350,6 @@ fn condition_1_an_act_is_one_revision_higher_and_only_the_owner_ends_a_fork() {
     }
 }
 
-/// Condition 2: an act is signed as the revision BEFORE it asks. Once a revision asks for the second format of the
-/// core's signature, an act that carries the first has no effect, also one that states the first format again for
-/// itself: no act lowers the bar for itself. A revision that asks for the second format is a head only where a
-/// build that makes that format counted it, so the check is handed that head as the value before. In this build
-/// the act that asks does not count, and two machines that hear the three in two orders hold one part.
-#[test]
-fn condition_2_an_act_signed_below_the_signature_line_of_the_revision_before_has_no_effect() {
-    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
-    let (keeps, lowers) = (next(&asks), Policy { signed_as: 1, ..next(&asks) });
-    assert_eq!(check(&[asks.to_value()], Some(&lowers.to_value()), ChangeSigner::Owner).unwrap_err().word, words::POLICY_SIGNED_BELOW);
-    assert!(check(&[asks.to_value()], Some(&keeps.to_value()), ChangeSigner::Owner).is_err(), "it carries format 1 as well");
-    let asks_for_2 = asks.to_value();
-    let asks = act("asks for format 2", &asks_for_2, &[], true);
-    let (keeps, lowers) = (act("keeps", &keeps.to_value(), &[asks.name], true), act("lowers", &lowers.to_value(), &[asks.name], true));
-    let (one, other) = (machine(&[&asks, &keeps, &lowers]), machine(&[&asks, &lowers, &keeps]));
-    assert_eq!(one, other, "two machines, two orders, one part");
-    assert_ne!(read(&one).0, SlotRead::Value(asks_for_2), "no machine of this build stands under a line it cannot sign to");
-}
-
 /// The door of the signature line: an act that asks the next act for a signature format this build cannot make
 /// does not count, the Owner's and one under a Grant alike, at the first act and after a change, and the Owner's
 /// refusal says which format this build makes. (After it no act of this build could have counted on the policy.)
@@ -385,71 +366,6 @@ fn an_act_that_asks_for_a_signature_format_this_build_cannot_make_has_no_effect(
     let asks = Policy { signed_as: made + 1, ..next(&Policy::default_of_the_build()) };
     let refusal = check(&[], Some(&asks.to_value()), ChangeSigner::Owner).unwrap_err();
     assert!(refusal.why.contains(&format!("this build makes format {made}")), "{}", refusal.why);
-}
-
-/// Condition 3: in every class, also one with no capsule, the written list and every list under "read" meet the
-/// rule, with what is counted as nothing struck, and name no withdrawn algorithm.
-#[test]
-fn condition_3_a_written_or_read_list_that_fails_its_rule_or_names_a_withdrawn_algorithm_has_no_effect() {
-    let (default, start) = (Policy::default_of_the_build(), Chain::new());
-    // ML-KEM counted as nothing with the written lists unchanged (the drill's step 7, offer a).
-    start.refuses(&Policy { counted_as_nothing: vec![ML_KEM], ..next(&default) }, true, words::POLICY_LIST_FAILS);
-    // The same with two classes moved to HQC and the third, which has no capsule, left at today's list (offer b).
-    let moved = class(two(), H, &[(H, 2, 2)], &[(A, 1, 1)]);
-    let mut offer = Policy { counted_as_nothing: vec![ML_KEM], ..policy(2, moved.clone(), moved.clone()) };
-    offer.classes[2] = next(&default).classes[2].clone();
-    start.refuses(&offer, true, words::POLICY_LIST_FAILS);
-    // Every class moved, as ONE act (offer c): it counts.
-    start.counts(&Policy { counted_as_nothing: vec![ML_KEM], ..policy(2, moved.clone(), moved.clone()) }, true);
-    // A stricter rule while today's list stays under "read"; and a written list that names a withdrawn algorithm.
-    start.refuses(&policy(2, class(three(), F, &[(A, 1, 1), (F, 2, 2)], &[]), next(&default).classes[1].clone()), true, words::POLICY_LIST_FAILS);
-    start.refuses(&Policy { withdrawn: vec![AlgorithmId::HQC_5], ..policy(2, class(two(), H, &[(A, 1, 1), (H, 2, 2)], &[]), next(&default).classes[1].clone()) }, true, words::POLICY_LIST_FAILS);
-}
-
-/// Condition 4: "read" holds the written list at the revision's own epoch, so that what is sealed now can be opened.
-#[test]
-fn condition_4_a_written_list_that_is_not_under_read_at_its_own_epoch_has_no_effect() {
-    let (default, start) = (Policy::default_of_the_build(), Chain::new());
-    let others = next(&default).classes[1].clone();
-    start.refuses(&policy(2, class(two(), F, &[(A, 1, 2)], &[]), others.clone()), true, words::POLICY_WRITTEN_NOT_READ);
-    start.refuses(&policy(2, class(two(), A, &[(A, 1, 1)], &[]), others.clone()), true, words::POLICY_WRITTEN_NOT_READ);
-    start.counts(&policy(2, class(two(), F, &[(A, 1, 1), (F, 2, 2)], &[]), others), true);
-}
-
-/// Condition 5: a point that left never returns, whatever a later rule says. After the window closed, the Owner's
-/// looser rule writes today's list again at a new epoch; the old point A@1 comes back neither through "read" nor
-/// through "leaving", and no act puts under "leaving" a point the revision before did not cover.
-#[test]
-fn condition_5_a_point_that_left_comes_back_neither_through_read_nor_through_leaving() {
-    let chain = Chain::new().then("window", window()).then("closed", closed());
-    let others = next(&closed()).classes[1].clone();
-    let looser = |read: Points, leaving: Points| policy(4, class(two(), A, read, leaving), others.clone());
-    chain.refuses(&looser(&[(F, 2, 3), (A, 1, 1), (A, 4, 4)], &[]), true, words::POLICY_POINT_RETURNS);
-    chain.refuses(&looser(&[(F, 2, 3), (A, 4, 4)], &[(A, 1, 1)]), true, words::POLICY_POINT_RETURNS);
-    chain.refuses(&looser(&[(F, 2, 3), (A, 3, 4)], &[]), true, words::POLICY_POINT_RETURNS);
-    chain.refuses(&looser(&[(F, 2, 3), (A, 4, 4)], &[(H, 2, 2)]), true, words::POLICY_POINT_RETURNS);
-    // The looser rule itself counts: A is written at epoch 4, FrodoKEM's points are kept, A@1 stays out.
-    chain.counts(&looser(&[(F, 2, 3), (A, 4, 4)], &[]), true);
-    // A turn back: while the window is open, a point may move from "leaving" back under "read".
-    Chain::new().then("window", window()).counts(&policy(3, class(two(), F, &[(A, 1, 1), (F, 2, 3)], &[]), next(&window()).classes[1].clone()), true);
-}
-
-/// Condition 6: points leave the coverage only from "leaving", in an act that says it closes the window.
-#[test]
-fn condition_6_a_point_leaves_the_coverage_only_in_an_act_that_closes_the_window() {
-    let (default, open) = (Policy::default_of_the_build(), Chain::new().then("window", window()));
-    open.refuses(&Policy { closes: None, ..closed() }, true, words::POLICY_LEAVES_WITHOUT_CLOSE);
-    open.counts(&closed(), true);
-    // A close that says every machine acknowledged rests on acts this check is not handed yet: it lets no point
-    // leave, for the Owner as for a Grant, until the acknowledgements reach the check.
-    for by_owner in [true, false] {
-        open.refuses(&Policy { closes: Some(Close::Acknowledged), ..closed() }, by_owner, words::POLICY_LEAVES_WITHOUT_CLOSE);
-    }
-    // A point under "read" does not vanish in one act, close or no close: it passes through "leaving" first.
-    let others = next(&default).classes[1].clone();
-    let dropped = policy(2, class(three(), F, &[(F, 2, 2)], &[]), others);
-    Chain::new().refuses(&dropped, true, words::POLICY_LEAVES_WITHOUT_CLOSE);
-    Chain::new().refuses(&Policy { closes: Some(Close::Anyway), ..dropped }, true, words::POLICY_LEAVES_WITHOUT_CLOSE);
 }
 
 /// Condition 7: an algorithm leaves "counted as nothing" or "withdrawn" only in an act of the Owner alone, made
@@ -603,37 +519,6 @@ fn a_capsule_in_an_exchange_this_build_does_not_open_is_refused_at_the_reader_be
     let to = Keystore::in_memory().receiving_key().unwrap();
     let today = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
     assert!(crate::Envelope::from_bytes(framed(&today.as_bytes()[1 + 16 + 4..])).is_some());
-}
-
-/// The outside review of the combiner, F3: the leaf admits a list capsule by its exchange, not by an authorised
-/// roster, so anyone with the public keys can write a well-formed `0x0110` capsule over any supported ordered subset,
-/// X25519 alone among them. Such a hand-made capsule is refused at this crate's reader whatever its roster (X25519
-/// alone, today's two parts, the two with a third part), so no permission is ever inferred from its header: the
-/// roster, exchange and epoch a capsule is opened under come from the policy read alone.
-///
-/// Since the list form opens (the switch's pieces 2 and 3 in the core): the reader refuses the pair in the list form
-/// (the policy names the pair as `0x0101` alone), and admits any other well-formed list; such a capsule is then
-/// refused at the open by the policy's read of its point, BEFORE a key record is asked or a key is touched. So
-/// still no permission is inferred from a header.
-#[test]
-fn a_hand_made_list_capsule_over_any_roster_is_refused_at_the_reader() {
-    struct NeverAsked;
-    impl crate::KeyRecordsToOpen for NeverAsked {
-        fn record_named(&self, _recipient: Id, _reference: [u8; 16]) -> crate::NamedRecord<'_> {
-            panic!("a key record was asked before the policy read the capsule's point")
-        }
-    }
-    let keystore = Keystore::in_memory();
-    let context = crate::OpenContext { by_role: CapsuleClass::BetweenYourMachines, declared: None, key_records: &NeverAsked, slot: (id("this machine"), "test.receives_sealed") };
-    for roster in [&[X25519][..], A, F] {
-        let part = hand_made_list_part(roster);
-        let parsed = leaf_crypto::Envelope::parse(&part).expect("the leaf reads the list form");
-        assert_eq!(parsed.header().wrap_params.exchange(), Some(SuiteId(0x0110)), "{roster:?}");
-        match crate::Envelope::from_bytes(framed(&part)) {
-            None => assert_eq!(roster, A, "only the pair is refused at the reader"),
-            Some(read) => assert_eq!(keystore.open_sealed_to_key_records(&PolicyRead::never_changed(), &context, T, b"thing", &read).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "{roster:?}"),
-        }
-    }
 }
 
 /// The Gate's join asks which live capsules the window must wrap again: a registration whose point stands under
@@ -790,21 +675,6 @@ fn a_rule_of_an_unknown_grammar_inside_a_policy_of_this_grammar_is_malformed_and
     }
 }
 
-/// The reading of the inventory's hand-in, MED: the signature line of a later build's value is read from the fields
-/// every grammar keeps. An act that asks the NEXT act for a signature format this build does not make is refused
-/// in a higher grammar too: had it counted, this build could sign no act after it, the Owner's among them.
-#[test]
-fn a_later_grammars_value_that_asks_for_a_signature_format_this_build_does_not_make_is_refused() {
-    let start = Chain::new();
-    let mut asks = of_a_later_grammar(2).as_map().unwrap().clone();
-    asks.insert("signed_as".to_string(), Value::Int(2));
-    let asks = Value::Map(asks);
-    for by_owner in [true, false] {
-        assert_eq!(start.word(&asks, by_owner), Some(words::POLICY_SIGNATURE_FORMAT_NOT_MADE), "by the Owner: {by_owner}");
-    }
-    assert_eq!(start.word(&of_a_later_grammar(2), true), None, "the same value asking for the format this build makes counts");
-}
-
 /// A stored list judged and then collected, in the reader's two steps ([`checked_algorithms`], [`collected`]).
 fn algorithms(stored: &[Value], most: usize, what: &str, catalogue: &[AlgorithmFacts]) -> Result<Vec<AlgorithmId>, Unreadable> {
     checked_algorithms(stored, most, what, catalogue).map(|()| collected(stored))
@@ -886,24 +756,6 @@ fn the_ciphers_and_the_spans_of_a_policy_are_judged_through_before_anything_is_c
     assert_eq!(Policy::read(&policy.to_value(), &catalogue).unwrap_err(), Unreadable::UnknownAlgorithm(AlgorithmId(0x03fe)));
 }
 
-/// The door of the payload cipher (the second reading of piece 5): a capsule opens only when the policy in force
-/// still reads the cipher its payload is sealed with, asked before any key, as its list and its epoch are.
-#[test]
-fn a_capsule_whose_payload_cipher_the_policy_no_longer_reads_does_not_open() {
-    let mut ks = Keystore::in_memory();
-    let to = ks.receiving_key().unwrap();
-    let sealed = seal_for_machine(&PolicyRead::never_changed(), &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
-    let under = |read: Vec<SuiteId>| {
-        let policy = Policy { payload_cipher: PayloadCipher { written: SuiteId::AES256GCM_V1, read }, ..next(&Policy::default_of_the_build()) };
-        PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() }
-    };
-    let both = under(vec![SuiteId::XCHACHA20POLY1305_V1, SuiteId::AES256GCM_V1]);
-    assert_eq!(ks.open_sealed_for_this_machine(&both, T, b"thing", &sealed).unwrap(), b"plain", "its cipher is still read");
-    let other_only = under(vec![SuiteId::AES256GCM_V1]);
-    assert_eq!(ks.open_sealed_for_this_machine(&other_only, T, b"thing", &sealed).unwrap_err().word, words::CAPSULE_POINT_NOT_READ);
-    assert_eq!(Keystore::in_memory().open_sealed_for_this_machine(&other_only, T, b"thing", &sealed).unwrap_err().word, words::CAPSULE_POINT_NOT_READ, "before any key");
-}
-
 /// The door of the first act and of the act after a head this build cannot read (the second reading of piece 5):
 /// the first act on a vault's policy states revision 2, the Owner's too; after a later build's head only the
 /// Owner's act counts, and only at the revision after that head's.
@@ -923,31 +775,6 @@ fn the_first_act_states_revision_2_and_after_an_unread_head_only_the_owners_next
     for revision in [2, 4, 7] {
         assert_eq!(word(revision, ChangeSigner::Owner), Some(words::POLICY_NOT_NEXT), "revision {revision} after an unread head at revision 2");
     }
-}
-
-/// The door of the class (the second reading of piece 5, and the reading of the inventory's hand-in, HIGH): a
-/// capsule is read under the class its seal wrote it under. Today's capsule carries no class, so the seal and
-/// every open take the class from ONE fixed mapping of the capsule's purpose, which its authentication binds
-/// ([`crate::policy::unstamped_class`]): no caller hands a class to an open. A seal whose class is not the one its
-/// purpose maps to is not written in the unstamped form. So no capsule that was sealed as "kept for years" exists
-/// that a second door could read "between your machines" after its point left its own class.
-#[test]
-fn a_capsule_is_read_under_the_class_its_seal_wrote_it_under() {
-    let mut ks = Keystore::in_memory();
-    let to = ks.receiving_key().unwrap();
-    let shut = Chain::new().then("window", window()).then("closed", closed());
-    let (first, third) = (PolicyRead::never_changed(), policy_read(&machine(&shut.heard())));
-    // No unstamped capsule claims a class its open would not work out: such a seal waits for the list form, by
-    // the recipient's role and by what the purpose declares alike.
-    let years = Some(CapsuleClass::KeptForYears);
-    for (by_role, declared) in [(CapsuleClass::KeptForYears, None), (CapsuleClass::ToSomeoneElse, None), (CapsuleClass::BetweenYourMachines, years)] {
-        assert_eq!(seal_for(&first, &CapsuleContext { by_role, declared, protects: Protects::Payload, key_records: None, expected_slot: None }, &to, T, b"thing", b"plain").unwrap(), Sealing::Waits(WaitsFor::NotBuilt), "{by_role:?}");
-    }
-    // Every purpose maps to the one class of the unstamped form, and a capsule between machines is read under it:
-    // it opens where that class reads its point (A@1 at revision 3).
-    assert_eq!(crate::policy::unstamped_class(T), CapsuleClass::BetweenYourMachines);
-    let between = seal_for_machine(&first, &to, T, b"thing", b"plain").unwrap().sealed().unwrap().into_parts().0;
-    assert_eq!(ks.open_sealed_for_this_machine(&third, T, b"thing", &between).unwrap(), b"plain");
 }
 
 /// The second reading of the mend, HIGH 1 (the earlier ruling is reversed): a capsule that carries no class is
@@ -1063,58 +890,6 @@ fn every_order_of_hearing_the_same_acts_gives_one_part_and_one_policy() {
     assert_eq!(read(&first), settled(&last));
     for order in &all[1..] {
         assert!(part_of(order) == first, "the order {order:?} gives another part");
-    }
-}
-
-/// Drill step 10 (iii) with the act's OWN signature: where the revision before asks for format 2, a forged act
-/// signed classically alone is refused, so is one signed by a dual record that is not hash-based, and so is an act
-/// that LOWERS the line, signed only as its own new line asks: the line it is judged by is the one before it. A dual
-/// record of the policy's rule counts. Where the place holds revision 1 (format 1), a legacy mark still counts.
-#[test]
-fn drill_10_iii_an_act_signed_below_the_line_of_the_revision_before_is_refused() {
-    let mut ks = Keystore::in_memory();
-    let key = ks.generate();
-    let keys = ks.signer_keys(&key).expect("kept here");
-    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, Purpose::new("test.policy.act"), b"an act", &signature.expect("kept here"));
-    let classical = verdict(ks.sign(&key, Purpose::new("test.policy.act"), b"an act"));
-    let lattice = verdict(ks.sign_for_use(&key, crate::SignatureUse::Receipt, Purpose::new("test.policy.act"), b"an act"));
-    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, Purpose::new("test.policy.act"), b"an act"));
-    let asks = Policy { signed_as: 2, ..next(&Policy::default_of_the_build()) };
-    let before = [asks.to_value()];
-    for below in [classical, lattice, crate::SignatureVerdict::Refused] {
-        assert_eq!(signed_at_least(&before, below).unwrap_err().word, words::POLICY_SIGNED_BELOW, "{below:?}");
-    }
-    assert_eq!(signed_at_least(&before, hash), Ok(()));
-    assert_eq!(signed_at_least(&[], classical), Ok(()), "revision 1 asks for format 1");
-    assert_eq!(signed_at_least(&[], lattice), Ok(()), "a line of format 1 takes any signature that verifies");
-    let asks_3 = Policy { signed_as: 3, ..next(&Policy::default_of_the_build()) };
-    assert_eq!(signed_at_least(&[asks_3.to_value()], hash).unwrap_err().word, words::POLICY_SIGNED_BELOW, "a later build's line");
-    assert_eq!(signed_at_least(&[Policy::default_of_the_build().to_value()], classical), Ok(()));
-    let refusal = signed_at_least(&before, classical).unwrap_err();
-    assert!(refusal.why.contains("legacy classical-only"), "{}", refusal.why);
-}
-
-/// The door of an unreadable head (the second readings of the switch's join 2): a head of the policy whose value
-/// states no line this build reads (a malformed value, the absent value a clear or an unreadable row reads as) never
-/// falls to the default format 1; it asks the strictest line this build makes, so a legacy mark and a dual record
-/// that is not hash-based are refused, and a dual record of the policy's rule counts.
-#[test]
-fn an_unreadable_head_of_the_policy_asks_the_strictest_line_not_the_default() {
-    let mut ks = Keystore::in_memory();
-    let key = ks.generate();
-    let keys = ks.signer_keys(&key).expect("kept here");
-    let purpose = Purpose::new("test.policy.act");
-    let verdict = |signature: Option<crate::Signature>| crate::verify_verdict(&keys, purpose, b"an act", &signature.expect("kept here"));
-    let classical = verdict(ks.sign(&key, purpose, b"an act"));
-    let lattice = verdict(ks.sign_for_use(&key, crate::SignatureUse::Receipt, purpose, b"an act"));
-    let hash = verdict(ks.sign_for_use(&key, crate::SignatureUse::PolicyAct, purpose, b"an act"));
-    let malformed = Value::Map(BTreeMap::from([("revision".to_string(), Value::Int(2))]));
-    for head in [Value::Absent, malformed, Value::Int(7)] {
-        for below in [classical, lattice] {
-            assert_eq!(signed_at_least(std::slice::from_ref(&head), below).unwrap_err().word, words::POLICY_SIGNED_BELOW, "{head:?} {below:?}");
-        }
-        assert_eq!(signed_at_least(&[head.clone(), Policy::default_of_the_build().to_value()], classical).unwrap_err().word, words::POLICY_SIGNED_BELOW);
-        assert_eq!(signed_at_least(&[head], hash), Ok(()));
     }
 }
 

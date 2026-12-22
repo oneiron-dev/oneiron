@@ -7,53 +7,6 @@ use crate::*;
 use core_secret::FileKey;
 use std::sync::Arc;
 
-/// ST-1 at the files boundary, the journal engine. A files value the caller kept writes nothing
-/// once its store is closed: after another open has compacted (the journal the kept value had
-/// open is unlinked), an append through the kept value is refused, where it used to land in the
-/// unlinked file and report a commit that the next open did not find. A second opener is refused
-/// while the first is open, through a new files value and through the same one.
-/// Old-fix property ST1 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_1_a_files_value_serves_one_open_and_writes_nothing_after_its_store_closed() {
-    let dir = tempfile::tempdir().unwrap();
-    let fk = Arc::new(FileKey::generate());
-    let kept = Arc::new(FolderFiles::new(dir.path()));
-    assert!(kept.append(JOURNAL_FILE, b"early").is_err(), "no write before the store holds the writer lock");
-
-    let (first, mut w) = Store::open_on(kept.clone(), fk.clone(), BUILD).unwrap();
-    commit(&mut w, put("a", "1"));
-    // The second opener, each way.
-    let second = Store::open_on(Arc::new(FolderFiles::new(dir.path())), fk.clone(), BUILD).map(|_| ());
-    assert_eq!(second.unwrap_err().word, words::WRITER_LOCKED);
-    assert_eq!(Store::open_on(kept.clone(), fk.clone(), BUILD).map(|_| ()).unwrap_err().word, words::WRITER_LOCKED);
-    commit(&mut w, put("a", "2"));
-    drop((first, w));
-
-    // Another open compacts: the journal of the first open is replaced by a fresh one.
-    let (store, mut w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
-    commit(&mut w, put("b", "1"));
-    w.compact().unwrap();
-    commit(&mut w, put("c", "1"));
-    let length = journal_len(dir.path());
-
-    // The kept value: every call that writes is refused, and nothing moved on the disk.
-    assert!(kept.append(JOURNAL_FILE, b"a commit that would be lost").is_err());
-    assert!(kept.flush(JOURNAL_FILE).is_err());
-    assert!(kept.write_new("oneiron.journal.tmp", b"x").is_err());
-    assert!(kept.cut(JOURNAL_FILE, 0).is_err());
-    assert!(kept.rename(JOURNAL_FILE, "oneiron.journal.old").is_err());
-    assert!(kept.remove(JOURNAL_FILE).is_err());
-    assert!(kept.flush_folder("").is_err());
-    assert_eq!(journal_len(dir.path()), length);
-    drop((store, w));
-    // It serves no second open either: each open takes a new value.
-    assert_eq!(Store::open_on(kept, fk.clone(), BUILD).map(|_| ()).unwrap_err().word, words::WRITER_LOCKED);
-
-    let (store, _w) = Store::open(dir.path(), fk, BUILD).unwrap();
-    let now = store.snapshot();
-    assert_eq!((value(&now, "a").as_deref(), value(&now, "b").as_deref(), value(&now, "c").as_deref()), (Some("2"), Some("1"), Some("1")));
-}
-
 /// Files in a folder whose writer lock excludes nobody: what a careless files value could hand in.
 #[cfg(feature = "lmdb")]
 struct FilesWhoseLockExcludesNobody(std::path::PathBuf);

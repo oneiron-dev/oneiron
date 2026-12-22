@@ -101,13 +101,6 @@ pub fn provider_whose_down_asks() -> (Declaration, Provider) {
     provider_of(true, Some(true), Some(classes::DELETE_ITEMS), false)
 }
 
-/// A provider whose entry that makes a box ASKS, by the rule a provider's own create asks by: a create is a
-/// request that leaves the vault and cannot be taken back, an outbound send, one way, which asks every time unless
-/// a row of the Owner's says otherwise. A rent's call of it is held for the Owner's yes.
-pub fn provider_whose_up_asks() -> (Declaration, Provider) {
-    provider_of(true, Some(true), None, true)
-}
-
 fn provider_of(ends_box: bool, word: Option<bool>, down_asks: Option<Name>, up_asks: bool) -> (Declaration, Provider) {
     let mut d = Declaration::new(Name::new(PROVIDER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;

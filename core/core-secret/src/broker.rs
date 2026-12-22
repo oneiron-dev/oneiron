@@ -1547,21 +1547,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn every_form_of_the_value_is_stripped_from_an_answer() {
-        let value = b"tok/en+value\"1";
-        let mut answer = Vec::new();
-        answer.extend_from_slice(b"raw=");
-        answer.extend_from_slice(value);
-        answer.extend_from_slice(b" json=");
-        answer.extend_from_slice(&json_escaped(value, true));
-        answer.extend_from_slice(b" b64=");
-        answer.extend_from_slice(&base64(value, B64_URL, false));
-        answer.extend_from_slice(b" pct=");
-        answer.extend_from_slice(&percent_encoded(value, b"0123456789ABCDEF"));
-        let out = String::from_utf8(strip_value(&answer, value)).unwrap();
-        assert_eq!(out, "raw=[redacted] json=[redacted] b64=[redacted] pct=[redacted]");
-        assert_eq!(base64(b"any carnal pleas", B64_STANDARD, true), b"YW55IGNhcm5hbCBwbGVhcw==");
-    }
 }

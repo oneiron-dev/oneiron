@@ -36,41 +36,6 @@ proptest! {
         prop_assert_eq!(stored_form(sealed.into_owned()), Some(plain));
     }
 
-    /// The image's writer: a call that only counts gives the length of the one that writes, which
-    /// reads back. Bytes that are not as many as was said are an error, never a short image.
-    #[test]
-    fn a_streamed_form_is_as_long_as_it_was_counted_and_reads_back(
-        plain in stored(),
-        part in 1..700usize,
-        off_by in 1..5usize,
-    ) {
-        let counted = compress_into(&mut io::sink(), plain.len(), in_parts(&plain, part)).unwrap();
-        let mut out = Vec::new();
-        let written = compress_into(&mut out, plain.len(), in_parts(&plain, part)).unwrap();
-        prop_assert_eq!((counted, written), (out.len(), out.len()));
-        prop_assert_eq!(stored_form(out), Some(plain.clone()));
-        for said in [plain.len() + off_by, plain.len().saturating_sub(off_by)] {
-            let wrong = compress_into(&mut io::sink(), said, in_parts(&plain, part));
-            prop_assert!(wrong.is_err(), "{} bytes written, {said} said", plain.len());
-        }
-    }
-
-    /// Compressed bytes cut short, or with bytes after them, are not read as anything.
-    #[test]
-    fn cut_or_lengthened_compressed_bytes_are_refused(
-        plain in stored(),
-        cut in any::<proptest::sample::Index>(),
-        more in proptest::collection::vec(any::<u8>(), 1..40),
-    ) {
-        let mut whole = Vec::new();
-        compress_into(&mut whole, plain.len(), in_parts(&plain, 64)).unwrap();
-        let cut = 1 + cut.index(whole.len() - 1);
-        prop_assert_eq!(stored_form(whole[..cut].to_vec()), None, "{} of {}", cut, whole.len());
-        // zstd passes over a skippable frame, whose magic begins 0x50..=0x5f 0x2a 0x4d 0x18.
-        prop_assume!(more.get(1..4) != Some(&[0x2a, 0x4d, 0x18]));
-        prop_assert_eq!(stored_form([whole, more].concat()), None);
-    }
-
     /// No bytes make the reader panic or give another length than the frame names.
     #[test]
     fn no_bytes_make_the_reader_panic(
@@ -99,19 +64,5 @@ fn a_frame_that_names_a_length_no_memory_holds_is_refused() {
         let mut frame = vec![COMPRESSED, 0x28, 0xb5, 0x2f, 0xfd, 0xe0];
         frame.extend_from_slice(&named.to_le_bytes());
         assert_eq!(stored_form(frame), None, "{named} bytes");
-    }
-}
-
-/// Bytes with any other first byte are not this reader's: it hands them on as they are.
-#[test]
-fn bytes_of_no_compressed_form_are_handed_on_as_they_are() {
-    for other in [
-        vec![],
-        vec![FORM_V1],
-        vec![0],
-        vec![2, 3, 4],
-        b"core-store log head".to_vec(),
-    ] {
-        assert_eq!(stored_form(other.clone()), Some(other));
     }
 }

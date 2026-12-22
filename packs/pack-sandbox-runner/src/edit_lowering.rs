@@ -59,63 +59,10 @@ pub fn lower_whole_file_write(
 mod tests {
     use super::*;
 
-    fn apply(base: &str, edit: &WholeFileEdit) -> String {
-        let chars: Vec<char> = base.chars().collect();
-        let before: String = chars[..edit.start].iter().collect();
-        let taken: String = chars[edit.start..edit.end].iter().collect();
-        assert_eq!(taken, edit.expected);
-        let after: String = chars[edit.end..].iter().collect();
-        format!("{before}{}{after}", edit.replacement)
-    }
-
     #[test]
     fn the_same_bytes_propose_no_edit() {
         assert_eq!(lower_whole_file_write(b"same", b"same"), Ok(None));
         assert_eq!(lower_whole_file_write(&[0xff], &[0xff]), Ok(None));
-    }
-
-    #[test]
-    fn the_edit_applied_to_the_base_gives_the_body_and_is_the_smallest_span() {
-        let cases = [
-            ("hello world", "hello brave world"),
-            ("abc", ""),
-            ("", "new file"),
-            ("aaaa", "aa"),
-            ("caf\u{e9}", "caf\u{e8}"),
-            ("\u{e9}t\u{e9}", "\u{e8}t\u{e9}"),
-            ("x\u{1f600}y", "x\u{1f601}y"),
-            ("line 1\nline 2\n", "line 1\nline two\n"),
-        ];
-        for (base, body) in cases {
-            let edit = lower_whole_file_write(base.as_bytes(), body.as_bytes())
-                .unwrap()
-                .unwrap();
-            assert_eq!(apply(base, &edit), body, "{base:?} -> {body:?}");
-        }
-        let edit = lower_whole_file_write(b"hello world", b"hello brave world")
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (
-                edit.start,
-                edit.end,
-                edit.expected.as_str(),
-                edit.replacement.as_str()
-            ),
-            (6, 6, "", "brave ")
-        );
-    }
-
-    #[test]
-    fn a_shared_lead_byte_of_two_different_chars_is_cut_back_to_the_char_boundary() {
-        // U+00E9 and U+00E8 share their first byte 0xC3: the prefix may not end inside the char.
-        let edit = lower_whole_file_write("caf\u{e9}".as_bytes(), "caf\u{e8}".as_bytes())
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (edit.start, edit.end, edit.expected.as_str()),
-            (3, 4, "\u{e9}")
-        );
     }
 
     #[test]

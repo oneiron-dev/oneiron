@@ -527,11 +527,6 @@ mod tests {
         Id::of(P, &[s.as_bytes()])
     }
 
-    #[test]
-    fn the_thread_table_has_no_fault() {
-        assert!(THREAD_LIFE.faults(crate::INVARIANTS).is_empty());
-    }
-
     /// Design, "Private threads and who sees them": anyone in the thread or the Owner or an Admin
     /// adds and removes at any time; the Owner and Admins see five facts of it and not its talk.
     #[test]

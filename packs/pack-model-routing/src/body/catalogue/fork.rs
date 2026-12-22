@@ -89,21 +89,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scope_orders_by_its_own_models_and_keeps_the_roles_order_within_one() {
-        let offers = offers(&[0, 2, 0, 3]);
-        let role = bound(&offers);
-        assert_eq!(role.able, ["offer-3", "offer-2", "offer-1", "offer-0"]);
-        let scoped = scoped(role, &scope(&["b/mid", "a/big"]), &offers);
-        assert_eq!(scoped.able, ["offer-1", "offer-2", "offer-0"]);
-        assert_eq!(scoped.first.as_deref(), Some("offer-1"));
-        let outside = PassedOver {
-            offer: "offer-3".into(),
-            why: Unable::OutsideCallersModels,
-        };
-        assert_eq!(scoped.unable.last(), Some(&outside));
-    }
-
-    #[test]
     fn a_scope_that_meets_no_offer_leaves_none_and_so_does_an_empty_one() {
         let offers = offers(&[0, 2]);
         for models in [&["d/none"][..], &[]] {

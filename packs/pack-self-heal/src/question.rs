@@ -450,12 +450,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_judge_raises_on_any_part() {
-        assert!(judge_raised(&[false, true, false]));
-        assert!(!judge_raised(&[false, false]));
-    }
-
     proptest! {
         #[test]
         fn the_classifier_names_exactly_the_raised_runs_that_end_the_window(

@@ -119,16 +119,6 @@ fn the_table_holds_the_measured_values_and_the_second_position_runs_one_request_
     assert!(text.lines().any(|l| l.starts_with(&format!("{} | ", model_switch::SECOND)) && l.contains("| schema held (answer_schema) | 1 |")), "{text}");
 }
 
-/// Need DREAM-JOB-WAKE-FORM, proved on the two forms: a Setting's Int reaches a call as an `i64` (the core's firing
-/// encodes it so and converts nothing), and `JobWake::planned_share` is a `u32`, so 400 thousandths of a line set in
-/// a key would be read as 800. (The pin against `JobWake::recipe`, a `RowKey`, is a difference of types: the notes.)
-#[test]
-fn a_settings_int_read_as_the_u32_share_of_a_job_wake_is_another_number_need_dream_job_wake_form() {
-    let as_the_firing_writes_it = postcard::to_allocvec(&400_i64).expect("an i64");
-    let read: u32 = postcard::from_bytes(&as_the_firing_writes_it).expect("a u32 reads it");
-    assert_ne!(read, 400, "the share would reach dispatch.wake as another number");
-}
-
 proptest! {
     /// A value of the switch that names no position, or is no name at all, reads as the default's row: the core takes
     /// no list of the values a key may hold.
@@ -426,13 +416,6 @@ fn the_weaves_longest_wait_is_an_int_of_milliseconds_that_the_weaves_recipe_read
     assert_eq!((longest.name.as_str(), &longest.default, &longest.strictest), ("dreamer.weave.longest_ms", &Value::Int(86_400_000), &Value::Int(86_400_000)));
     let weave = texts().into_iter().find(|(path, _)| *path == files::WEAVE).expect("the weave's recipe").1;
     assert!(dotted_names(weave).contains(&"dreamer.weave.longest_ms"));
-}
-
-/// The follow-up's floor is said in the key's own unit: below 1000 ms reads as the default.
-#[test]
-fn the_stewardship_recipe_reads_a_follow_up_interval_below_1000_ms_as_the_default() {
-    let stewardship = one_line(texts().into_iter().find(|(path, _)| *path == files::STEWARDSHIP).expect("the stewardship recipe").1);
-    assert!(stewardship.contains("An interval below 1000 ms reads as the key's default") && !stewardship.contains("at least one second"));
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

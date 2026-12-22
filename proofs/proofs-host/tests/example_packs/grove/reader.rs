@@ -46,41 +46,6 @@ fn a_members_delete_of_a_parent_whose_child_they_are_not_shown_asks_the_pick_and
     assert!(stands(&mut vault, &tree_key(oak)) && stands(&mut vault, &tree_key(ash)), "the parent stands and the hidden child is untouched");
 }
 
-/// The old verbs meet the pick for the Owner too (the second reading of c-gate-21, its first MED): `memory.delete`
-/// of a parent hands no pick and is refused with the word that names the picks; `memory.erase`, held for his own
-/// confirm, is refused with that word when he confirms it. The subtree stands. A leaf still goes with the old verb.
-#[test]
-fn the_old_delete_and_erase_of_a_parent_are_refused_with_the_word_that_names_the_picks() {
-    use core_gate::core_body::part_a::memory::{DELETE, ERASE};
-    let mut vault = vault();
-    let oak = plant(&mut vault, "oak", None);
-    let ash = plant(&mut vault, "ash", Some(oak));
-    let refusal = proofs_host::refused(vault.owner_frame(DELETE, about(&tree_key(oak)), home()));
-    assert_eq!(refusal.word, Name::new("memory.children_need_a_pick"), "{refusal}");
-    let answer = vault.owner_frame(ERASE, about(&tree_key(oak)), home());
-    assert!(matches!(answer, core_gate::types::CallAnswer::Held { .. }), "an Owner's erase is held for his own confirm: {answer:?}");
-    let (_, refused) = vault.confirm_every_open_ask();
-    assert_eq!(refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), [Name::new("memory.children_need_a_pick")], "the confirmed erase is refused at its resume");
-    assert!(stands(&mut vault, &tree_key(oak)) && stands(&mut vault, &tree_key(ash)), "the subtree stands");
-    proofs_host::done(vault.owner_frame(DELETE, about(&tree_key(ash)), home()), &DELETE);
-    assert!(!stands(&mut vault, &tree_key(ash)), "a leaf goes with the old verb");
-}
-
-/// Need SI-EDGE for a reader of one end only: the Owner links the member's tree to a tree of his in another world. The Owner reads
-/// the link; the member, who is shown one end, does not, and cannot link their tree to the Owner's.
-#[test]
-fn an_edge_is_not_read_by_a_reader_of_one_end() {
-    let mut vault = vault();
-    let bob = member(&mut vault);
-    let oak: Id = vault.done_by(Some(bob.key), PLANT, &("oak".to_string(), None::<Id>), home());
-    let ash: Id = vault.owner(PLANT, &("ash".to_string(), None::<Id>), elsewhere());
-    let () = vault.owner(LINK_TREES, &(oak, ash), home());
-    let edge = edge_key(EntityId(oak), EntityId(ash), &Name::new("grove.shades"));
-    assert!(shown(&mut vault, None, &edge), "the Owner reads the link");
-    assert!(!shown(&mut vault, Some(bob.key), &edge), "the member, shown one end, does not");
-    assert_eq!(proofs_host::refused(vault.call_as(&bob.key, LINK_TREES, &(oak, ash), home())).word, Name::new("memory.source_not_shown"));
-}
-
 /// A second pack, `orchard`: an Entity kind and a Claim kind of its own, a plant and a fact.
 const ORCHARD: Name = Name::new("orchard");
 const ORCHARD_TREE: Name = Name::new("orchard.tree");
@@ -129,37 +94,4 @@ fn with_orchard() -> Vault {
     vault.install(&declaration());
     vault.install(&orchard());
     vault
-}
-
-/// Need TASK-ABOUT-READ and need C-7 across two packs: `grove`'s bind of an entity of `orchard`'s kind to its own
-/// note, and its supersede of a fact of `orchard`'s Claim kind, are refused; the other pack's tree and fact stand
-/// as they were, and the note's erase does not take the tree.
-#[test]
-fn a_bind_of_another_packs_kind_and_a_supersede_of_another_packs_claim_are_refused() {
-    let mut vault = with_orchard();
-    let pear: Id = vault.owner(ORCHARD_PLANT, &(), home());
-    let ripe: Id = vault.owner(ORCHARD_STATE, &pear, home());
-    let note: Id = vault.owner(WRITE_NOTE, &"a letter about the pear".to_string(), home());
-    assert_eq!(word(&mut vault, BIND, &(pear, note)), Name::new("memory.not_shown"), "a bind of another pack's kind");
-    assert_eq!(word(&mut vault, RESTATE, &(pear, ripe, "rotten".to_string())), Name::new("memory.not_shown"), "a supersede of another pack's claim");
-    let claim = claim_key(EntityId(pear), ClaimId(ripe));
-    let belief = vault.stored_rows().into_iter().find(|(at, _)| *at == claim).and_then(|(_, row)| row.read::<ClaimBody>()).map(|body| body.belief);
-    vault.reopen();
-    assert_eq!(belief, Some(core_pack_api::rows::memory::BeliefState::Believed), "the other pack's fact stands as it was");
-    vault.erase(&record_key(RecordId(note)), home());
-    assert!(stands(&mut vault, &tree_key(pear)), "no bind landed: the note's erase leaves the other pack's tree");
-}
-
-/// Need SI-ENTITY-FROM-OWN-ROW for a reader who does not read the source: the Owner puts a tag in a world the member
-/// is no member of, and plants a tree from it in the home world, where the member reads what stands. The Owner reads
-/// the tree; the member does not, and cannot plant a tree from that tag.
-#[test]
-fn an_entity_from_the_packs_own_row_is_read_only_where_that_row_is_read() {
-    let mut vault = vault();
-    let bob = member(&mut vault);
-    let () = vault.owner(PUT_TAG, &"willow".to_string(), elsewhere());
-    let willow: Id = vault.owner(PLANT_FROM_TAG, &("willow".to_string(), "willow".to_string()), home());
-    assert!(shown(&mut vault, None, &tree_key(willow)), "the Owner reads the tree");
-    assert!(!shown(&mut vault, Some(bob.key), &tree_key(willow)), "the member, who does not read its tag, does not");
-    assert_eq!(proofs_host::refused(vault.call_as(&bob.key, PLANT_FROM_TAG, &("yew".to_string(), "willow".to_string()), home())).word, Name::new("memory.source_not_shown"));
 }

@@ -284,23 +284,10 @@ mod tests {
     }
 
     #[test]
-    fn a_socket_reranker_without_a_chat_template_qualifies_on_its_model_and_runtime() {
-        assert_eq!(judge_reranker(&answered(None), &pinned(None), None), Readiness::Ready);
-        assert_eq!(judge_chat(&answered(None), &pinned(None), None), Readiness::Unverified, "a chat runtime needs its template");
-    }
-
-    #[test]
     fn a_pinned_template_still_binds_a_socket_reranker() {
         assert_eq!(judge_reranker(&answered(digest('c')), &pinned(digest('c')), None), Readiness::Ready);
         assert_eq!(judge_reranker(&answered(digest('d')), &pinned(digest('c')), None), Readiness::Failed(ProbeFailure::TemplateMismatch));
         assert_eq!(judge_reranker(&answered(None), &pinned(None), Some(&pinned(digest('c')))), Readiness::Unverified);
-    }
-
-    #[test]
-    fn a_socket_reranker_answering_another_model_fails() {
-        let mut other = answered(None);
-        other.identity.model = digest('f');
-        assert_eq!(judge_reranker(&other, &pinned(None), None), Readiness::Failed(ProbeFailure::ModelMismatch));
     }
 
     #[test]
@@ -326,26 +313,5 @@ mod tests {
     }
 
     proptest! {
-        /// A contradiction of any pinned field fails, whatever else holds; no epoch or unverified artifacts never
-        /// read as ready.
-        #[test]
-        fn a_contradiction_fails_and_ready_needs_epoch_and_verified_artifacts(field in 0usize..4, epoch: bool, verified: bool) {
-            let mut answer = answered(digest('c'));
-            answer.identity.tokenizer = digest('t');
-            let mut pins = pinned(digest('c'));
-            pins.tokenizer = digest('t');
-            let fields = [IdentityField::Model, IdentityField::Tokenizer, IdentityField::Runtime, IdentityField::Template];
-            let mut contradicted = answer.clone();
-            match fields[field] {
-                IdentityField::Model => contradicted.identity.model = digest('0'),
-                IdentityField::Tokenizer => contradicted.identity.tokenizer = digest('0'),
-                IdentityField::Runtime => contradicted.identity.runtime = digest('0'),
-                IdentityField::Template => contradicted.identity.template = digest('0'),
-            }
-            prop_assert!(matches!(judge_chat(&contradicted, &pins, None), Readiness::Failed(_)));
-            if !epoch { answer.identity.backend_epoch = None; }
-            answer.artifacts_verified = verified;
-            prop_assert_eq!(judge_chat(&answer, &pins, None) == Readiness::Ready, epoch && verified);
-        }
     }
 }

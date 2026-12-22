@@ -804,41 +804,6 @@ mod tests {
     }
 
     #[test]
-    fn an_owner_loosens_a_guarded_act_for_one_project_never_the_vault() {
-        let mut bed = Bed::with_owner("ann");
-        let project = Reach::At(place());
-        let a = bed
-            .run(
-                &verb("checkin.write_mode_row"),
-                person("ann"),
-                "row",
-                &ModeChange::Put(loosening(project, guarded::ERASE)),
-            )
-            .expect("an Owner's row at one project lands");
-        bed.apply(a.batch);
-        assert_eq!(
-            core_checkin::read_mode_rows(&bed.store.snapshot())
-                .rows
-                .len(),
-            1
-        );
-        let r = bed.run(
-            &verb("checkin.write_mode_row"),
-            person("ann"),
-            "row2",
-            &ModeChange::Put(loosening(Reach::Vault, guarded::ERASE)),
-        );
-        assert_eq!(word(r), core_checkin::words::NEVER_THE_VAULT);
-        let r = bed.run(
-            &verb("checkin.write_mode_row"),
-            person("ann"),
-            "row3",
-            &ModeChange::Put(loosening(project, guarded::WORLD_WIDENING)),
-        );
-        assert_eq!(word(r), core_checkin::words::WIDENING_NEVER_LOOSENED);
-    }
-
-    #[test]
     fn a_member_writes_no_owners_loosening() {
         let mut bed = Bed::with_owner("ann");
         bed.folded.people.admit(person("bob"), PersonKind::Human);

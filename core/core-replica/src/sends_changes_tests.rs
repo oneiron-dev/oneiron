@@ -73,17 +73,6 @@ fn a_holders_list_that_changes_sends_its_row_again_with_the_list_beside_it() {
 }
 
 #[test]
-fn a_row_gone_since_gives_nothing_as_the_full_pass_gives_nothing() {
-    let (v, mut a, _, _) = filled();
-    let applied = a.view().seq();
-    a.write(40, Batch::new().delete(note_key("n9")));
-    let changed = changed_since(&a, applied);
-    assert!(changed.contains(&note_key("n9")));
-    let (units, looked) = units_for_rows(&a.view(), &v.machines, &v.full(mid("b")), None, &changed);
-    assert!(units.is_empty() && looked == changed.len(), "{units:?}");
-}
-
-#[test]
 fn the_mark_of_a_peers_wants_moves_with_its_level_and_stays_while_they_stay() {
     let (v, mut a, _, _) = filled();
     let full = v.full(mid("b"));

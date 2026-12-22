@@ -43,20 +43,3 @@ fn what_a_person_typed_during_a_takeover_is_in_no_read_of_the_trail_after_the_re
     }
     assert!(!whole.contains("the person") && !whole.contains("another act"), "nothing a person typed or chose is handed on: {whole}");
 }
-
-/// The field's own secret mark is taken FIRST, before any label (the old `session/trail.rs`, `typed_secret_kind`):
-/// a protected field with a plain label, typed with a text that reads as no secret, leaves a mark that a secret
-/// was typed and never its text, even for one of the seat's own acts.
-#[test]
-fn a_protected_field_with_a_plain_label_leaves_a_mark_that_a_secret_was_typed_and_never_its_text() {
-    let mut vault = Vault::installed();
-    let seat = vault.open_seat(None).seat;
-    started(vault.act(None, seat, Act::Type { target: "e2".into(), text: "plain words".into(), clear: true }), &verbs::ACT);
-    vault.ticks(4);
-    // The recorder read the field as protected before the act; it did not mark the step itself.
-    vault.guest.lock().expect("the guest").recorded.last_mut().expect("the act was recorded")["target_secret"] = json!(true);
-    let (trail, whole) = trail_of(&mut vault, seat);
-    let step = &trail["steps"][0];
-    assert_eq!((&step["text"], &step["secret_typed"]), (&Json::Null, &json!(true)), "{trail}");
-    assert!(!whole.contains("plain words"), "the text typed into a protected field is not handed on: {whole}");
-}

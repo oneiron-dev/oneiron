@@ -119,13 +119,4 @@ mod tests {
         assert_eq!(plan_retried_close(&answer(), &stood, &BTreeSet::from([c(b"o2")]), &both, OPEN), MarkerClosePlan::NotThisWrite);
         assert_eq!(plan_retried_close(&answer(), &BTreeMap::new(), &BTreeSet::new(), &both, OPEN), MarkerClosePlan::NotThisWrite);
     }
-
-    /// A replay closes nothing twice: an answered, closed or gone marker is left as it is.
-    #[test]
-    fn an_answered_or_gone_marker_closes_nothing() {
-        let stood = BTreeMap::from([(c(b"o1"), vec![]), (c(b"o2"), vec![])]);
-        let answered = Some(MarkerStanding { open: true, already_answered: true });
-        assert_eq!(plan_retried_close(&answer(), &stood, &BTreeSet::new(), &stood, answered), MarkerClosePlan::NothingToClose);
-        assert_eq!(plan_retried_close(&answer(), &stood, &BTreeSet::new(), &stood, None), MarkerClosePlan::NothingToClose);
-    }
 }

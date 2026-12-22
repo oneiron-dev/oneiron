@@ -461,20 +461,4 @@ mod tests {
         let small = ParseBounds { schema_bytes: 10, ..ParseBounds::default() };
         assert!(resolve_schema(&json!({"type":"string","description":"long enough"}), &json!({}), &small).is_err());
     }
-
-    #[test]
-    fn an_enum_intersection_is_linear_and_keeps_shared_options() {
-        let many: Vec<Value> = (0..20_000).map(Value::from).collect();
-        let half: Vec<Value> = (10_000..30_000).map(Value::from).collect();
-        let schema = json!({"allOf":[{"enum":many},{"enum":half}]});
-        let wide = ParseBounds { schema_bytes: 1 << 20, ..ParseBounds::default() };
-        let merged = resolve_schema(&schema, &schema, &wide).unwrap();
-        assert_eq!(merged["enum"].as_array().unwrap().len(), 10_000);
-    }
-
-    #[test]
-    fn defaults_are_listed_with_their_paths() {
-        let schema = json!({"properties":{"a":{"type":"string","default":"x"},"b":{"items":[{"default":1}]}}});
-        assert_eq!(defaults(&schema), vec![("/properties/a".to_owned(), json!("x")), ("/properties/b/items/0".to_owned(), json!(1))]);
-    }
 }

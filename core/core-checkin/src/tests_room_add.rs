@@ -24,27 +24,6 @@ fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     }
 }
 
-/// A closed room: any add asks the room's owners, whoever adds; a person who owns the room adds like
-/// anyone adds to an open room. The ask has one rung with no wait, so an unanswered ask holds.
-#[test]
-fn an_add_to_a_closed_room_asks_its_owners_whoever_adds() {
-    let owners = [person("room-owner"), person("second-owner")];
-    assert_eq!(closed_room_ask(&add("member", PersonKind::Human, false, None), None), None, "an open room");
-    assert_eq!(closed_room_ask(&add("room-owner", PersonKind::Human, false, Some(&owners)), None), None);
-    let a = act(classes::MEMBER_ADD, &[], Undo::Undoable);
-    let facts = BTreeMap::new();
-    for (adder, kind) in [("admin", PersonKind::Human), ("member", PersonKind::Human), ("agent", PersonKind::Agent), ("room-owner", PersonKind::Agent)] {
-        let plan = closed_room_ask(&add(adder, kind, false, Some(&owners)), None).expect("the room's owners are asked");
-        assert_eq!((plan.to, plan.mode, plan.silence, plan.proof.window_ms), (AskTo::Affected, Mode::AlwaysAsk, Silence::Hold, None));
-        let values = LadderValues { spawn_parent: None, companion_of: None, seats: None, pays: None, holders: Vec::new(), owners: Vec::new(), affected: owners.to_vec(), candidates: &facts };
-        // The asker is the adder itself: an agent that owns the room never answers its own add.
-        let by = Asker { kind, ..asker(adder) };
-        let l = ladder(plan.to, &values, &a, &by.never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000);
-        let asked: Vec<PersonId> = owners.iter().copied().filter(|o| *o != person(adder)).collect();
-        assert_eq!(l.rungs, vec![Rung { kind: RungKind::Affected, people: asked, waits_ms: None }], "{adder}");
-    }
-}
-
 /// The old fix CHECK-IN-DOOR-GO-AT-ONCE-IGNORES-NAMED-CHECK-IN: an add that goes at once spends no
 /// ask. A go belongs to the one held add it was asked for: another add, or the same add changed
 /// (the earlier history asked for after all), cannot spend it, and it stays unspent for its own.

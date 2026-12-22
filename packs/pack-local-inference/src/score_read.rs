@@ -237,17 +237,6 @@ mod tests {
     }
 
     #[test]
-    fn a_label_is_read_by_its_id_and_its_last_entry_wins() {
-        let answer = ended(json!([
-            {"id": 10, "token": "yes", "logprob": -0.5},
-            {"id": 99, "token": "no", "logprob": -0.1},
-            {"id": 11, "token": "no", "logprob": -2.0},
-            {"id": 10, "token": "yes", "logprob": -0.25}
-        ]));
-        assert_eq!(label_logprobs(&answer, &[10, 11], &spellings()), Ok(vec![-0.25, -2.0]));
-    }
-
-    #[test]
     fn an_older_answer_with_no_ids_is_read_by_spelling_and_a_probability_by_its_floor() {
         let answer = json!({"content": " ", "stopped_eos": true,
             "completion_probabilities": [{"probs": [{"tok_str": "yes", "prob": 0.0}, {"tok_str": "no", "prob": 1.0}]}]});

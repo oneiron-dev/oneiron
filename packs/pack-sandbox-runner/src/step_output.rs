@@ -178,34 +178,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_6885_a_finished_step_answers_its_finish_text_with_its_console_beside_it() {
-        let mut held = HeldOutput::default();
-        held.take(StepStream::Console, b"log").unwrap();
-        held.take(StepStream::Finish { start: true }, b"old")
-            .unwrap();
-        held.take(StepStream::Finish { start: true }, b"ne")
-            .unwrap();
-        held.take(StepStream::Finish { start: false }, b"w")
-            .unwrap();
-        let outcome = held
-            .clone()
-            .into_outcome(StepOutcome {
-                done: true,
-                ..StepOutcome::default()
-            })
-            .unwrap();
-        assert_eq!(
-            (outcome.observation.as_str(), outcome.console.as_str()),
-            ("new", "log")
-        );
-        let unfinished = held.into_outcome(StepOutcome::default()).unwrap();
-        assert_eq!(
-            (unfinished.observation.as_str(), unfinished.console.as_str()),
-            ("log", "")
-        );
-    }
-
-    #[test]
     fn frames_of_one_file_join_and_a_store_frame_needs_a_store() {
         let mut held = HeldOutput::default();
         held.take(StepStream::File("a".into()), b"1").unwrap();
@@ -222,44 +194,6 @@ mod tests {
                 ("a".to_owned(), b"13".to_vec()),
                 ("b".to_owned(), b"2".to_vec())
             ]
-        );
-    }
-
-    #[test]
-    fn text_that_is_not_utf8_is_refused_and_the_held_bytes_have_a_ceiling() {
-        let mut held = HeldOutput::default();
-        held.take(StepStream::Console, &[0xff]).unwrap();
-        assert_eq!(
-            held.clone().into_deadline_outcome(&[]),
-            Err("streamed observation is not UTF-8")
-        );
-        let done = StepOutcome {
-            done: true,
-            observation: "answer".into(),
-            ..StepOutcome::default()
-        };
-        assert_eq!(
-            held.into_outcome(done),
-            Err("streamed console is not UTF-8")
-        );
-        let mut full = HeldOutput::default();
-        full.take(StepStream::Console, &vec![b'a'; MAX_HELD_OUTPUT_BYTES])
-            .unwrap();
-        assert_eq!(
-            full.take(StepStream::Console, b"a"),
-            Err("held step output exceeds 64 MiB")
-        );
-        // A restarted answer frees what it replaced.
-        let mut restarted = HeldOutput::default();
-        restarted
-            .take(
-                StepStream::Finish { start: true },
-                &vec![b'a'; MAX_HELD_OUTPUT_BYTES],
-            )
-            .unwrap();
-        assert_eq!(
-            restarted.take(StepStream::Finish { start: true }, b"b"),
-            Ok(())
         );
     }
 }

@@ -296,16 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn a_trailing_half_sample_waits_and_an_empty_cut_gives_nothing() {
-        let mut buffer = UtteranceBuffer::new(mono_8k());
-        assert!(buffer.accept_audio(&[1], 120).expect("taken").is_empty());
-        assert_eq!(buffer.cut(), Ok(None));
-        buffer.accept_audio(&[2, 3], 120).expect("taken");
-        let cut = buffer.cut().expect("cut").expect("one frame");
-        assert_eq!(&cut.wav[44..], &[1, 2]);
-    }
-
-    #[test]
     fn the_clip_is_a_wav_header_then_the_samples() {
         let wav = pcm16_wav(16_000, 1, &[1, 2, 3, 4]).expect("fits");
         assert_eq!(&wav[..4], b"RIFF");

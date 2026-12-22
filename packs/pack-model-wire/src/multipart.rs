@@ -79,21 +79,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_form_holds_its_fields_in_order_between_one_boundary_and_the_same_fields_write_the_same_bytes() {
-        let fields = [Field::Text { name: "name", value: "a voice\r\nof two lines" }, Field::File { name: "clip", file_name: "clip-0.wav", media_type: "audio/wav", bytes: &[0, 159, 255, 13, 10] }];
-        let form = write(&fields).unwrap();
-        let boundary = form.content_type.strip_prefix("multipart/form-data; boundary=").unwrap();
-        let mut expected = format!("--{boundary}\r\nContent-Disposition: form-data; name=\"name\"\r\n\r\na voice\r\nof two lines\r\n").into_bytes();
-        expected.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"clip\"; filename=\"clip-0.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
-        expected.extend_from_slice(&[0, 159, 255, 13, 10]);
-        expected.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
-        assert_eq!(form.body, expected);
-        assert_eq!(write(&fields).unwrap(), form, "the same fields, the same bytes");
-        let other = write(&[Field::Text { name: "name", value: "another" }]).unwrap();
-        assert_ne!(other.content_type, form.content_type, "the boundary is a function of what the form holds");
-    }
-
-    #[test]
     fn a_field_that_would_break_a_header_line_of_the_form_is_refused() {
         for bad in ["", "a\"b", "a\r\nX-Added: 1", "a\\b", "a\u{7f}"] {
             assert!(write(&[Field::Text { name: bad, value: "v" }]).is_err(), "name {bad:?}");

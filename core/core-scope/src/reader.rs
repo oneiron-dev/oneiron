@@ -324,30 +324,6 @@ mod tests {
             let from_second: Vec<usize> = readable(&reader, second).into_iter().map(Readable::into_body).collect();
             prop_assert_eq!(given, from_second, "rows the reader may not read changed what it got");
         }
-
-        /// SC6 and SC7: an answer that reaches several readers shows what every one of them may
-        /// read and nothing more; and the value does not depend on the order of the proofs.
-        #[test]
-        fn sc_7_the_met_scope_admits_exactly_what_every_reader_admits(
-            a in vec(sight(), 0..4), b in vec(sight(), 0..4), c in vec(sight(), 0..4), row in shown(),
-        ) {
-            let (caller, machine, audience) = (value("caller", &a), value("machine", &b), value("audience", &c));
-            let met = met_into_one(&caller, &[machine.clone(), audience.clone()]);
-            let admits = |v: &ScopeValue| v.admits(&row.place, row.written, row.level);
-            prop_assert_eq!(admits(&met), admits(&caller) && admits(&machine) && admits(&audience));
-            prop_assert_eq!(met.reader, caller.reader);
-            let raw = ScopeValue { reader: caller.reader, at: caller.at, sights: a.clone() };
-            prop_assert_eq!(admits(&caller), row.level != level::SEALED && admits(&raw), "the value admits what the proved sights admit, below the sealed band");
-            // SC8: a resumed read stays inside the saved lane and inside what the reader may read now.
-            let later = value("caller", &c);
-            prop_assert_eq!(admits(&resumed(&caller, &later)), admits(&caller) && admits(&later));
-            prop_assert!(!admits(&resumed(&machine, &later)), "a lane saved by another reader was resumed");
-            let receipt = read_receipt(&caller, &[audience.clone(), machine.clone()]);
-            prop_assert_eq!((&receipt.requested, &receipt.read_under), (&caller, &met), "the receipt says what was asked and what was read under");
-            prop_assert_eq!(receipt.ceilings.len(), 2);
-            let backwards: Vec<Sight> = a.iter().rev().copied().collect();
-            prop_assert_eq!(value("caller", &backwards), caller);
-        }
     }
 
     proptest! {

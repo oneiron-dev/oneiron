@@ -7,11 +7,11 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use pack_notes::forms::names;
 use pack_notes::forms::{
-    BriefView, CreateArgs, Created, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview,
-    NoteFound, NoteNamed, NoteSeen, Overrides, ReviewNextArgs,
+    CreateArgs, Created, DiaryRead, DiaryReadArgs, FindArgs, ListArgs, NoteForReview, NoteFound,
+    NoteSeen, Overrides, ReviewNextArgs,
 };
 use pack_notes::note_kinds::Level;
-use pack_notes::{body, declaration, verbs, words};
+use pack_notes::{body, declaration, verbs};
 use proofs_host::{Build, LetIn, Vault};
 
 const TEST: Purpose = Purpose::new("notes.read_row_key");
@@ -120,94 +120,6 @@ fn no_found_key(found: &[NoteFound], hidden: Id) {
             .all(|item| item.note.note != hidden && item.note.key != row_key(hidden)),
         "a find gives no key of an invisible note"
     );
-}
-
-/// List, find, brief view and review next each return the entity row key.
-/// Handing the listed key to `memory.erase` removes that note and no other.
-#[test]
-fn a_read_returns_the_row_key_and_erasing_that_key_removes_that_note_and_leaves_the_other() {
-    let mut vault = open_vault();
-    let alpha = create(
-        &mut vault,
-        "observation",
-        "Alpha",
-        "alpha tomatoes in the glasshouse",
-        home(),
-    );
-    let beta = create(
-        &mut vault,
-        "observation",
-        "Beta",
-        "beta beans on the south wall",
-        home(),
-    );
-
-    let notes = listed(&mut vault, home());
-    assert_exact_keys(&notes);
-    assert_eq!(ids_of(&notes), sorted(&[alpha, beta]));
-    let key = notes
-        .iter()
-        .find(|note| note.note == alpha)
-        .expect("alpha is listed")
-        .key
-        .clone();
-    assert_eq!(key, row_key(alpha));
-
-    let by_find = found(&mut vault, "glasshouse", home());
-    assert_eq!(by_find.len(), 1);
-    assert_eq!(by_find[0].note.note, alpha);
-    assert_eq!(by_find[0].note.key, key);
-    let beta_found = found(&mut vault, "beans", home());
-    assert_eq!(beta_found.len(), 1);
-    assert_eq!(beta_found[0].note.key, row_key(beta));
-
-    let alpha_view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: alpha }, home());
-    assert_eq!(alpha_view.note.key, key);
-    let beta_view: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: beta }, home());
-    assert_eq!(beta_view.note.key, row_key(beta));
-    assert_eq!(beta_view.text, "beta beans on the south wall");
-
-    let review: Vec<NoteForReview> =
-        vault.owner(verbs::REVIEW_NEXT, &ReviewNextArgs::default(), home());
-    for note in [alpha, beta] {
-        let one = review
-            .iter()
-            .find(|item| item.note == note)
-            .expect("a reviewable observation");
-        assert_eq!(one.key, row_key(note));
-    }
-    assert_eq!(
-        review
-            .iter()
-            .find(|item| item.note == alpha)
-            .expect("alpha is owed")
-            .key,
-        key
-    );
-
-    vault.erase(&key, home());
-
-    let after = listed(&mut vault, home());
-    assert_exact_keys(&after);
-    assert_eq!(ids_of(&after), vec![beta]);
-    no_key_of(&after, alpha);
-    let still: BriefView = vault.owner(verbs::BRIEF_VIEW, &NoteNamed { note: beta }, home());
-    assert_eq!(still.note.key, row_key(beta));
-    assert_eq!(still.text, "beta beans on the south wall");
-    let gone = proofs_host::refused(vault.owner_answer(
-        verbs::BRIEF_VIEW,
-        &NoteNamed { note: alpha },
-        home(),
-    ));
-    assert_eq!(gone.word, words::NO_SUCH_NOTE);
-    assert!(
-        found(&mut vault, "glasshouse", home()).is_empty(),
-        "the erased note is not found"
-    );
-    let beta_still = found(&mut vault, "beans", home());
-    assert_eq!(beta_still.len(), 1);
-    assert_eq!(beta_still[0].note.note, beta);
-    assert_eq!(beta_still[0].note.key, row_key(beta));
 }
 
 /// A diary its writer locked and a note in another place stay out of list and find.

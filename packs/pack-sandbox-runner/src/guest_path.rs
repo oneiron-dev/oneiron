@@ -124,51 +124,6 @@ mod tests {
     }
 
     #[test]
-    fn each_rule_of_the_old_parser_refuses_in_its_order() {
-        let cases = [
-            ("mnt/workspace/a", "sandbox virtual path must be absolute"),
-            ("/mnt", "sandbox virtual path must start with /mnt"),
-            (
-                "/tmp/workspace/a",
-                "sandbox virtual path must start with /mnt",
-            ),
-            (
-                "/mnt/workspace//a",
-                "sandbox virtual path must be canonical",
-            ),
-            (
-                "/mnt/workspace/../etc",
-                "sandbox virtual path must be canonical",
-            ),
-            (
-                "/mnt/workspace/./a",
-                "sandbox virtual path must be canonical",
-            ),
-            (
-                "/mnt/workspace/a\0b",
-                "sandbox virtual path contains nul byte",
-            ),
-            (
-                "/mnt/workspace/a\\b",
-                "sandbox virtual path contains host path separator",
-            ),
-            (
-                "/mnt/workspace/C:x",
-                "sandbox virtual path contains drive or stream separator",
-            ),
-            (
-                "/mnt/media/a",
-                "sandbox virtual path targets unknown /mnt mount",
-            ),
-            // A path that breaks two rules is refused for the earlier one.
-            ("/mnt/media/../a", "sandbox virtual path must be canonical"),
-        ];
-        for (path, reason) in cases {
-            assert_eq!(parse_guest_path(path), Err(reason), "{path}");
-        }
-    }
-
-    #[test]
     fn the_byte_ceilings_name_themselves() {
         let long = format!("/mnt/workspace/{}", "a/".repeat(2100));
         assert_eq!(

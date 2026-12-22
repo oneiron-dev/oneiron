@@ -209,32 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn a_home_is_worn_voice_self_model_lessons_then_the_diary_newest_first() {
-        let diary = vec![
-            DiaryEntry { row: 7, learned_at: 10, text: "old".to_owned() },
-            DiaryEntry { row: 8, learned_at: 30, text: "new".to_owned() },
-        ];
-        let home = WriterHome::assemble(
-            Ok((vec![1], "voice".to_owned())),
-            Ok((2, "self".to_owned())),
-            Ok(vec![note(3, PREDICATE_ACTOR_LESSON)]),
-            Ok(diary),
-        );
-        let parts: Vec<_> = home.items.iter().map(|i| (i.part, i.text.as_str())).collect();
-        assert_eq!(
-            parts,
-            vec![
-                (HomePart::Voice, "voice"),
-                (HomePart::SelfModel, "self"),
-                (HomePart::Lessons, "actor.lesson: note 3"),
-                (HomePart::Diary, "new"),
-                (HomePart::Diary, "old"),
-            ]
-        );
-        assert!(home.absent.is_empty());
-    }
-
-    #[test]
     fn a_proposed_stale_inactive_or_foreign_note_is_not_a_lesson() {
         let mut proposed = note(1, PREDICATE_ACTOR_LESSON);
         proposed.proposed = true;

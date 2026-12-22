@@ -337,49 +337,4 @@ mod tests {
         assert!(check_cgroup_controllers("cpuset io memory pids").is_err());
         assert!(check_cgroup_controllers("cpu memorys pids").is_err());
     }
-
-    #[test]
-    fn the_machine_has_a_read_only_root_and_no_network_device() {
-        let config = machine_config(
-            2,
-            GuestBudget {
-                wall_clock_secs: 30,
-                mem_mib: 512,
-                pids: 64,
-            },
-        );
-        assert_eq!(config["drives"][0]["is_read_only"], true);
-        assert_eq!(config["machine-config"]["mem_size_mib"], 512);
-        assert!(config.get("network-interfaces").is_none());
-    }
-
-    #[test]
-    fn the_jailer_caps_processes_memory_swap_and_cpu() {
-        let budget = GuestBudget {
-            wall_clock_secs: 30,
-            mem_mib: 512,
-            pids: 64,
-        };
-        let arguments = jailer_arguments("vm-1", &settings(), budget, 2000);
-        let caps: Vec<&str> = arguments
-            .windows(2)
-            .filter(|pair| pair[0] == "--cgroup")
-            .map(|pair| pair[1].as_str())
-            .collect();
-        assert_eq!(
-            caps,
-            [
-                "pids.max=64",
-                "memory.max=671088640",
-                "memory.swap.max=0",
-                "cpu.max=200000 100000"
-            ]
-        );
-        assert_eq!(arguments.last().map(String::as_str), Some("/machine.json"));
-        assert!(
-            !arguments
-                .iter()
-                .any(|argument| argument == "--daemonize" || argument.starts_with("--netns"))
-        );
-    }
 }

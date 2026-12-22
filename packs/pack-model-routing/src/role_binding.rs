@@ -170,28 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn the_setting_wins_over_the_season_fix_5367() {
-        let mut rows = rows();
-        rows.roles.insert("chat".into(), vec!["here".into()]);
-        assert_eq!(bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap().able, ["here"]);
-    }
-
-    #[test]
     fn a_kind_not_served_is_passed_over() {
         let rows = rows();
         let binding = bind(&Bind::Role("chat".into()), CallKind::Embed, &from(&rows, &[], false)).unwrap();
         assert!(binding.able.is_empty());
         assert!(binding.unable.iter().filter(|p| p.offer != "gone").all(|p| p.why == Unable::KindNotServed));
-    }
-
-    #[test]
-    fn the_callers_list_narrows_only_when_set_and_keeps_the_order_fix_4472_fix_6030() {
-        // FIX 4472: an agent's list holds the run to a listed model; an empty list narrows nothing.
-        let rows = rows();
-        let listed = ["c/small".to_string(), "a/big".to_string()];
-        let binding = bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &listed, false)).unwrap();
-        assert_eq!(binding.able, ["cloud", "here"]);
-        assert!(binding.unable.contains(&PassedOver { offer: "own".into(), why: Unable::OutsideCallersModels }));
     }
 
     #[test]

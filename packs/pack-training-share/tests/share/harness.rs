@@ -7,7 +7,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use pack_training_share::{body, declaration, keys};
-pub use proofs_host::{Build, Vault, decode, done, refused};
+pub use proofs_host::{Build, Vault};
 
 const TEST: Purpose = Purpose::new("share.gate_test");
 

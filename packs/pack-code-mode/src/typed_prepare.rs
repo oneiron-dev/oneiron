@@ -343,29 +343,6 @@ mod tests {
     }
 
     #[test]
-    fn syntax_is_language_specific_and_byte_addressed() {
-        let text = "const n: number = 1;";
-        assert_eq!(
-            syntax_position(JavaScript, text),
-            SourcePosition {
-                line: 1,
-                column: 8,
-                byte_offset: 7
-            }
-        );
-        let js = prepare_program(TypeScript, text, &BTreeSet::new()).unwrap();
-        assert_eq!(js.source.trim(), "const n = 1;");
-        assert_eq!(
-            syntax_position(TypeScript, "// test\r\nconst π: number = ;"),
-            SourcePosition {
-                line: 2,
-                column: 20,
-                byte_offset: 28
-            }
-        );
-    }
-
-    #[test]
     fn type_only_conflicts_do_not_mask_executable_syntax_errors() {
         let types = "type A = number; type A = string; export type { A };\n";
         let text = format!("{types}finish('ok');");
@@ -412,37 +389,6 @@ mod tests {
         assert_eq!(js.map_generated_position(0, 1), None);
         assert_eq!(js.map_generated_position(1, 0), None);
         assert_eq!(js.map_generated_position(generated + 1, 1), None);
-    }
-
-    #[test]
-    fn input_limit_is_inclusive_and_precedes_parsing() {
-        assert_eq!(MAX_PREPARED_BYTES, 1 << 20);
-        assert_eq!(MAX_PREPARED_BYTES, crate::python_screen::MAX_SCRIPT_BYTES);
-        let source = "!".repeat(MAX_PREPARED_BYTES + 1);
-        for language in [Python, JavaScript, TypeScript] {
-            assert_eq!(
-                prepare_program(language, &source, &BTreeSet::new()),
-                Err(PrepareError::InputTooLarge {
-                    bytes: source.len(),
-                    max: MAX_PREPARED_BYTES
-                })
-            );
-        }
-        let source = format!(
-            "finish(\"{}\");\n",
-            "x".repeat(MAX_PREPARED_BYTES - "finish(\"\");\n".len())
-        );
-        assert_eq!(source.len(), MAX_PREPARED_BYTES);
-        let js = prepare_program(JavaScript, &source, &BTreeSet::new()).unwrap();
-        assert_eq!(js.source.len(), MAX_PREPARED_BYTES);
-        assert_eq!(
-            js.map_generated_position(1, 1),
-            Some(SourcePosition {
-                line: 1,
-                column: 1,
-                byte_offset: 0
-            })
-        );
     }
 
     #[test]

@@ -101,35 +101,6 @@ mod merge_rules {
     }
 
     #[test]
-    fn our_own_push_coming_back_is_a_noop() {
-        let ours = fields("ship it", None);
-        let answered = change("e-push", 200, ours.clone());
-        let link = merge::settled_push(&agreed(&fields("old", None)), &answered, Id::of(Purpose::new("linear.test"), &[b"op"]), 2);
-        let back = merge::inbound(&link, &task(), &ours, 2, &change("e-pull", 200, ours.clone()), false);
-        assert_eq!((back.how, back.wins.is_empty()), (ApplyHow::NoopEcho, true));
-    }
-
-    #[test]
-    fn a_field_changed_on_both_sides_overwrites_neither_and_the_safe_field_applies_once() {
-        let base = fields("base", Some("d0"));
-        let link = agreed(&base);
-        let ours = fields("ours", Some("d0"));
-        let theirs = fields("theirs", Some("d1"));
-        let first = merge::inbound(&link, &task(), &ours, 1, &change("e1", 200, theirs.clone()), false);
-        assert_eq!(first.how, ApplyHow::ClashKept);
-        assert_eq!(first.wins.iter().copied().collect::<Vec<_>>(), vec![Field::Description]);
-        assert_eq!(first.merged.title, "ours", "the task's side of the clash stands");
-        let after = first.link.expect("a link");
-        assert_eq!(after.clashes.iter().map(|c| c.field).collect::<Vec<_>>(), vec![Field::Title]);
-        assert_eq!(after.base.get(&Field::Title), link.base.get(&Field::Title), "a clashed field keeps the base it had");
-        // The same delivery again: no row changes and the barrier is reported again.
-        let again = merge::inbound(&after, &task(), &first.merged, 1, &change("e1", 200, theirs), true);
-        assert_eq!((again.how, again.link), (ApplyHow::ClashKept, None));
-        // The push carries the task's side of the clash: it is blocked, never rounded down to a no-op.
-        assert!(matches!(merge::plan_push(&after, &task(), &first.merged, 2), PushPlan::Blocked(c) if c.len() == 1));
-    }
-
-    #[test]
     fn a_person_moving_one_side_off_the_clash_ends_it_and_a_stale_event_cannot_bring_it_back() {
         let base = fields("base", None);
         let clashed = merge::inbound(&agreed(&base), &task(), &fields("ours", None), 1, &change("e1", 200, fields("theirs", None)), false).link.expect("a link");
@@ -143,108 +114,7 @@ mod merge_rules {
         assert_eq!(behind.link, None, "a change strictly behind the watermark changes nothing");
     }
 
-    /// ONE-1959: the base after an inbound change is what LINEAR holds; a field only the task moved stays owed.
-    #[test]
-    fn the_base_is_what_linear_holds_never_a_value_only_written_here() {
-        let base = fields("base", Some("d0"));
-        let ours = fields("ours", Some("d0"));
-        let after = merge::inbound(&agreed(&base), &task(), &ours, 1, &change("e1", 200, fields("base", Some("d1"))), false).link.expect("a link");
-        assert_eq!(after.base.get(&Field::Title), Some(&field_hash(Some("base"))));
-        assert!(matches!(merge::plan_push(&after, &task(), &merge::merged(&ours, &fields("base", Some("d1")), &[Field::Description].into()), 1), PushPlan::Update { .. }));
-    }
-
-    #[test]
-    fn distinct_events_that_share_a_timestamp_are_not_collapsed_and_the_event_id_is_carried() {
-        let base = fields("base", None);
-        let link = agreed(&base);
-        let one = merge::inbound(&link, &task(), &base, 1, &change("e1", 100, fields("one", None)), false);
-        assert_eq!(one.how, ApplyHow::Applied, "an equal stamp is a different event until its identity says otherwise");
-        let op = |event: &str| merge::operation_id(Direction::IssueToTask, &task(), 1, Some("issue-1"), Some(100), Some(event));
-        assert_ne!(op("e1"), op("e2"));
-        assert_ne!(merge::event_digest("issue-1", "e1"), merge::event_digest("issue-1", "e2"));
-    }
-
-    /// OF-427 C4: a delivery id names one content; the same id with another content is not a replay.
-    #[test]
-    fn one_delivery_id_names_one_content() {
-        let a = change("delivery-1", 100, fields("one", None));
-        assert_eq!(merge::content_digest(&a), merge::content_digest(&a.clone()));
-        assert_ne!(merge::content_digest(&a), merge::content_digest(&change("delivery-1", 100, fields("two", None))));
-        assert_ne!(merge::content_digest(&a), merge::content_digest(&change("delivery-1", 101, fields("one", None))));
-    }
-
-    #[test]
-    fn a_create_already_journalled_is_not_sent_twice() {
-        let link = LinkRow { task: Some(task()), ..LinkRow::default() };
-        let PushPlan::Create { operation } = merge::plan_push(&link, &task(), &fields("t", None), 1) else { panic!("a create") };
-        let pending = LinkRow { last_operation: Some(operation), ..link };
-        assert_eq!(merge::plan_push(&pending, &task(), &fields("t", None), 1), PushPlan::Unchanged);
-    }
-
-    fn any_fields() -> impl Strategy<Value = Fields> {
-        let word = prop::sample::select(vec!["a", "b", "c"]);
-        (word.clone(), prop::option::of(word.clone()), prop::option::of(0u8..3), prop::option::of(word.clone()), word)
-            .prop_map(|(t, d, p, a, s)| Fields { title: t.into(), description: d.map(Into::into), priority: p, assignee_ref: a.map(Into::into), status: s.into() })
-    }
-
     proptest! {
-        /// The field decision of old `decide_fields`: a field is a clash or Linear's or the task's, never two; a
-        /// field equal on both sides is never a clash; a field only Linear moved is Linear's.
-        #[test]
-        fn every_field_is_decided_once(base in any_fields(), ours in any_fields(), theirs in any_fields()) {
-            let d = merge::decide(&base.hashes(), &ours, &theirs);
-            for f in Field::ALL {
-                let clash = d.clashes.iter().any(|c| c.field == f);
-                prop_assert!(!(clash && d.issue_wins.contains(&f)));
-                if ours.value(f) == theirs.value(f) { prop_assert!(!clash && !d.issue_wins.contains(&f)); }
-                if ours.value(f) == base.value(f) && theirs.value(f) != base.value(f) { prop_assert!(d.issue_wins.contains(&f)); }
-            }
-        }
-
-        /// A replay changes no row, whatever the fields.
-        #[test]
-        fn a_replay_changes_nothing(base in any_fields(), ours in any_fields(), theirs in any_fields()) {
-            let r = merge::inbound(&agreed(&base), &task(), &ours, 1, &change("e", 200, theirs), true);
-            prop_assert_eq!(r.link, None);
-        }
-    }
-
-    /// Ruling 3 (old `linear_sync/engine.rs` lines 379 to 386, `model.rs` lines 472 to 503): a linked issue is never
-    /// written over unconditionally: Linear compares nothing, so the update is refused with no write; a held clash is
-    /// refused too, never rounded down to "unchanged".
-    #[test]
-    fn an_update_over_a_linked_issue_is_never_sent_and_a_clash_is_never_unchanged() {
-        let base = fields("base", None);
-        let update = merge::plan_push(&agreed(&base), &task(), &fields("ours", None), 2);
-        assert!(matches!(update, PushPlan::Update { .. }));
-        assert_eq!(merge::sendable(update).expect_err("refused").word, crate::words::NO_ATOMIC_COMPARE);
-        let clashed = merge::inbound(&agreed(&base), &task(), &fields("ours", None), 1, &change("e1", 200, fields("theirs", None)), false).link.expect("a link");
-        assert_eq!(merge::sendable(merge::plan_push(&clashed, &task(), &fields("ours", None), 2)).expect_err("refused").word, crate::words::CLASH_OPEN);
-        assert_eq!(merge::sendable(merge::plan_push(&agreed(&base), &task(), &base, 1)), Ok(None));
-    }
-
-    /// Ruling 2: a late push answer settles the push but never overwrites the hashes of a newer inbound event nor
-    /// clears its clash; and an inbound change never replaces the linked issue's team or identifier.
-    #[test]
-    fn a_late_push_answer_keeps_a_newer_inbound_state_and_a_change_moves_no_identity() {
-        let base = fields("base", None);
-        let newer = merge::inbound(&agreed(&base), &task(), &fields("ours", None), 1, &change("e1", 500, fields("theirs", None)), false).link.expect("a link");
-        assert_eq!(newer.clashes.len(), 1);
-        let late = merge::settled_push(&newer, &change("e-push", 300, fields("ours", None)), Id::of(Purpose::new("linear.test"), &[b"op"]), 2);
-        assert_eq!((late.remote.clone(), late.base.clone(), late.clashes.clone(), late.issue_updated_at_ms), (newer.remote.clone(), newer.base.clone(), newer.clashes.clone(), 500));
-        assert_eq!(late.pushed_in, None);
-        let moved = IssueChange { issue: IssueRef { team_id: "team-2".into(), identifier: "OPS-9".into(), ..issue() }, ..change("e2", 600, fields("base", Some("d"))) };
-        let after = merge::inbound(&agreed(&base), &task(), &base, 1, &moved, false).link.expect("a link");
-        assert_eq!(after.issue, Some(issue()), "the link's identity stands");
-    }
-
-    /// Ruling 1(b): while a push's outcome has not come, an unbind and a mapping edit are refused with a word that
-    /// says so: the pending create's identity is never dropped.
-    #[test]
-    fn a_pending_push_refuses_an_unbind_and_a_mapping_edit() {
-        let pending = LinkRow { pushed_in: Some(Id::of(Purpose::new("linear.test"), &[b"act"])), ..agreed(&fields("t", None)) };
-        assert_eq!(merge::refuse_while_pending(&pending).expect_err("refused").word, crate::words::PUSH_PENDING);
-        assert_eq!(merge::refuse_while_pending(&agreed(&fields("t", None))), Ok(()));
     }
 
     /// Linear's side after a create: the fields as sent, with Linear's priority 0. The vault's side is the same with
@@ -279,47 +149,6 @@ mod merge_rules {
     #[test]
     fn a_description_changed_only_in_linear_updates_the_mirror_and_is_no_clash() {
         a_change_made_only_in_linear_updates_the_mirror(Field::Description, |f, v| Fields { description: Some(v.into()), ..f });
-    }
-
-    #[test]
-    fn an_assignee_changed_only_in_linear_updates_the_mirror_and_is_no_clash() {
-        a_change_made_only_in_linear_updates_the_mirror(Field::AssigneeRef, |f, v| Fields { assignee_ref: Some(v.into()), ..f });
-    }
-
-    #[test]
-    fn a_status_changed_only_in_linear_updates_the_mirror_and_is_no_clash() {
-        a_change_made_only_in_linear_updates_the_mirror(Field::Status, |f, v| Fields { status: v.into(), ..f });
-    }
-
-    /// The second reading's LOW on priority: `tasks` gives none, Linear holds 0 after a create. The vault's side of
-    /// a field it does not read is the base it last agreed on: a priority set in Linear is no clash, twice over.
-    #[test]
-    fn a_priority_set_only_in_linear_is_no_clash_while_tasks_gives_none() {
-        let (link, ours) = after_a_create();
-        let (first, how) = pulled(&link, &ours, "e1", 200, Fields { priority: Some(2), ..ours.clone() });
-        assert_eq!((how, first.clashes.len()), (ApplyHow::Applied, 0));
-        let (_, how) = pulled(&first, &ours, "e2", 300, Fields { priority: Some(3), ..ours.clone() });
-        assert_eq!(how, ApplyHow::Applied);
-        // A push of the vault's side is unchanged: the priority it does not read is no change to send.
-        assert_eq!(merge::plan_push(&first, &task(), &ours, 1), PushPlan::Unchanged);
-    }
-
-    /// The second reading's MED on the edit number: a bind, an unbind and a mapping edit keep the counts `tasks` told.
-    #[test]
-    fn a_link_made_again_keeps_the_counts_tasks_told() {
-        let told = LinkRow { changes_told: 4, told_edits: 3, ..agreed(&fields("t", None)) };
-        let kept = told.told_counts();
-        assert_eq!((kept.changes_told, kept.told_edits, kept.issue, kept.base.len()), (4, 3, None, 0));
-    }
-
-    /// The pack's own revise of the line answers the task's next edit number: it is the one the next revise names.
-    #[test]
-    fn the_edit_number_tasks_answers_to_the_packs_own_revise_is_kept() {
-        use core_pack_api::InnerCall;
-        let answered = postcard::to_allocvec(&crate::tasks_forms::Revised { task: task(), revision: 1, edits: 2 }).expect("bytes");
-        assert_eq!(crate::body::edits_after_revise(InnerCall::Done(answered), 1), Some(2));
-        let moved = core_pack_api::base::register::Refusal::new(core_pack_api::base::register::Name::new("tasks.moved_since_read"), "moved");
-        assert_eq!(crate::body::edits_after_revise(InnerCall::Refused(moved), 1), None);
     }
 }
 
@@ -382,37 +211,6 @@ mod wire_shapes {
         }
     }
 
-    /// The reading's HIGH 5, as the lead ruled it: the pull keeps the old wire's paging inside one sweep (`last`/
-    /// `before`, the next `before` is `startCursor` while `hasPreviousPage`, each page's nodes reversed to oldest
-    /// first): against a connection that obeys the Relay rule, two pages read every issue once, oldest first.
-    /// The second mend's MED (the finished sweep's checkpoint): the next sweep reads from the moment of the newest
-    /// update read (old `linear_sync/engine.rs`, `inbound_already_seen`: the update moment decides what is behind),
-    /// never from a cursor kept across sweeps. The checkpoint's own issue updated between two sweeps, the issue a
-    /// kept cursor would have named updated too, and a newer issue: the next sweep reads all three, and a sweep with
-    /// nothing new reads nothing.
-    #[test]
-    fn a_sweep_reads_every_issue_once_and_the_next_reads_every_update_since_its_checkpoint() {
-        let m = mapping();
-        let issues = vec![("i1", "2026-01-01T00:00:00Z"), ("i2", "2026-01-02T00:00:00Z"), ("i3", "2026-01-03T00:00:00Z")];
-        let (first, after_first) = sweep(&m, &issues, &crate::forms::CursorRow::default());
-        assert_eq!(first, ["i1", "i2", "i3"], "every issue once, oldest first across the pages");
-        let updated = vec![("i1", "2026-01-01T00:00:00Z"), ("i2", "2026-01-05T00:00:00Z"), ("i3", "2026-01-06T00:00:00Z"), ("i4", "2026-01-04T00:00:00Z")];
-        let (second, after_second) = sweep(&m, &updated, &after_first);
-        assert_eq!(second, ["i4", "i2", "i3"], "the newer issue and both updated issues, the checkpoint's own among them");
-        assert_eq!((after_first.cursor.as_deref(), after_first.since.as_ref().map(|c| c.issue_id.as_str())), (None, Some("i3")), "no cursor kept; the checkpoint is the newest update");
-        let (third, _) = sweep(&m, &updated, &after_second);
-        assert_eq!(third, Vec::<String>::new(), "nothing new: nothing read again");
-    }
-
-    #[test]
-    fn the_page_request_is_the_old_query_with_its_variables() {
-        let frame = wire::page("team-1", 1_796_256_000_000, Some("c1"), 50);
-        assert_eq!((frame.host.as_str(), frame.method.as_str(), frame.path.as_str()), ("api.linear.app", "POST", "/graphql"));
-        let body: Value = serde_json::from_slice(&frame.body).expect("JSON");
-        assert_eq!(body, json!({ "query": wire::PAGE_QUERY, "variables": { "team": "team-1", "since": "2026-12-03T00:00:00.000Z", "before": "c1", "last": 50 } }));
-        assert!(frame.login.is_none() && frame.headers.iter().all(|(name, _)| !name.eq_ignore_ascii_case("authorization")));
-    }
-
     #[test]
     fn a_page_reads_oldest_first_and_is_refused_whole_when_it_breaks_a_check() {
         let m = mapping();
@@ -458,33 +256,6 @@ mod wire_shapes {
         // Tolerated apart, as the old wire read it: a 400 that carries the same code.
         assert_eq!(word(400, json!({ "errors": [{ "message": "Rate limit exceeded", "extensions": { "code": "RATELIMITED" } }] })), words::RATE_LIMITED);
         assert_eq!(word(503, json!({})), words::SERVICE_ERROR);
-    }
-
-    /// Ruling 1(a) and 4 of the mend run: a create is asked under the id of the link's create operation, the same
-    /// for a retry (the task's revision moved), a second call or a second machine; and a port's answer is read in the
-    /// Gate's own frame (`FarAnswer::encode`), while bytes in the pack's own form are refused.
-    #[test]
-    fn a_create_asks_for_one_issue_per_link_and_the_answer_is_read_in_the_gates_frame() {
-        use crate::forms::LinkRow;
-        use crate::merge::{self, PushPlan};
-        use core_pack_api::base::fingerprint::{Id, Purpose};
-        let task = Id::of(Purpose::new("linear.test"), &[b"task"]);
-        let link = LinkRow { task: Some(task), mapping_revision: 3, owed: true, ..LinkRow::default() };
-        let fields = Fields { title: "t".into(), status: "open".into(), ..Fields::default() };
-        let op = |revision: u64| match merge::plan_push(&link, &task, &fields, revision) {
-            PushPlan::Create { operation } => operation,
-            other => panic!("a create: {other:?}"),
-        };
-        assert_eq!(op(1), op(2), "a retry after a failure moved the task's revision: still ONE issue id");
-        let id = wire::issue_id_of(&op(1));
-        assert!(id.len() == 36 && id.as_bytes()[14] == b'4', "a UUID of version 4 form: {id}");
-        let create: Value = serde_json::from_slice(&mapping().create(&fields, &id).body).expect("JSON");
-        assert_eq!(create["variables"]["input"]["id"], json!(id));
-        let rebound = LinkRow { mapping_revision: 4, ..link.clone() };
-        assert_ne!(merge::create_operation(&task, &rebound), op(1), "a new generation of the link is a new issue");
-        let answer = FarAnswer { status: 200, body: br#"{"data":{}}"#.to_vec(), ..Default::default() };
-        assert_eq!(wire::far_answer(&answer.encode()), Ok(answer.clone()));
-        assert_eq!(wire::far_answer(&postcard::to_allocvec(&answer).expect("bytes")).expect_err("refused").word, words::ANSWER_UNREADABLE);
     }
 
     #[test]

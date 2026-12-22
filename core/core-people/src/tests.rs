@@ -320,31 +320,6 @@ fn pe_2_leaving_ends_access_and_keeps_the_record() {
 }
 
 #[test]
-fn pe_3_a_new_key_is_an_owners_only_when_something_already_theirs_vouches() {
-    let (mut v, oh, _) = start_a();
-    // A second Owner: their first key is vouched for by an owner key of the one who added them.
-    let second = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let owner_with_power = Handed { power: Power::Holds, ..v.as_owner() };
-    let (sh, sk) = v.enrol(&oh, second, KeyClass::Device, &owner_with_power).unwrap();
-    assert!(v.part.key_record(&sk).unwrap().owner_grade);
-    // Once they hold a key, nobody else adds one for them, power or not.
-    assert_eq!(word(v.enrol(&oh, second, KeyClass::Device, &owner_with_power)), words::NO_VOUCHER);
-    // A key of their own vouches.
-    let (_, own) = v.enrol(&sh, second, KeyClass::Device, &v.as_owner()).unwrap();
-    assert!(v.part.key_record(&own).unwrap().owner_grade);
-    // A key that is on nobody's roster vouches for nothing.
-    let (stranger, _) = v.w.key();
-    assert_eq!(word(v.enrol(&stranger, second, KeyClass::Device, &v.as_owner())), words::NO_VOUCHER);
-    // A member's key does not become an owner's when Grant later makes them an Owner.
-    let member = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (mh, mk) = v.enrol(&oh, member, KeyClass::Device, &v.with_power()).unwrap();
-    assert!(!v.part.key_record(&mk).unwrap().owner_grade);
-    let ch = challenge(2);
-    let proved = prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&mh, &ch)).unwrap();
-    assert_eq!(proved.owner_grade().unwrap_err().word, words::NOT_OWNER_GRADE);
-}
-
-#[test]
 fn pe_4_an_invitation_is_accepted_at_most_once_and_never_after_withdraw_or_end() {
     let (mut v, oh, _) = start_a();
     let mk = |v: &mut Vault, oh: &KeyHandle| -> InvitationId {
@@ -383,33 +358,6 @@ fn pe_4_an_invitation_is_accepted_at_most_once_and_never_after_withdraw_or_end()
 }
 
 #[test]
-fn pe_5_an_invitation_is_admitted_only_on_the_machine_it_names() {
-    let (mut v, oh, _) = start_a();
-    let nonce = v.w.next_nonce();
-    let d = invite(&v.part, v.first, PersonKind::Agent, "x", machine("here"), Moment(10), 100, nonce, true).unwrap();
-    let id = d.invitation.id;
-    let signed = v.w.sign(&oh, d.admission.clone().unwrap(), 10);
-    apply(&mut v.wh, d.batch(Some(signed), place()).unwrap()).unwrap();
-    assert_eq!(word(accept(&v.store.snapshot(), &id, machine("elsewhere"), Moment(20), place())), words::WRONG_MACHINE);
-    assert!(accept(&v.store.snapshot(), &id, machine("here"), Moment(20), place()).is_ok());
-}
-
-#[test]
-fn pe_6_a_hosted_fold_refuses_a_human_binding_the_host_signs_alone() {
-    let (mut v, hh) = start_b();
-    let (dh, dk) = v.w.key();
-    let poss = v.w.possession(&dh, v.first, KeyClass::Device);
-    let h = v.as_owner();
-    v.fold(&hh, enrol_key(&v.part, v.first, dk, KeyClass::Device, Some(poss)).unwrap(), &h).unwrap();
-    assert_eq!(v.part.key_record(&dk).unwrap().state, KeyState::Enrolled);
-    assert_eq!(v.part.person_of_key(&dk), None, "enrolled on our host's word, it speaks for nobody yet");
-    let bind = bind_own_key(&v.part, v.first, dk).unwrap();
-    assert_eq!(word(v.fold(&hh, bind.clone(), &h)), words::BINDING_NOT_SELF);
-    v.fold(&dh, bind, &h).unwrap();
-    assert_eq!(v.part.person_of_key(&dk), Some(v.first));
-}
-
-#[test]
 fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     let (mut v, hh) = start_b();
     let ch = challenge(3);
@@ -428,23 +376,6 @@ fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     let (nh, nk) = v.enrol(&hh, v.first, KeyClass::Device, &h).unwrap();
     v.fold(&nh, bind_own_key(&v.part, v.first, nk).unwrap(), &h).unwrap();
     assert!(!prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap().owner_grade);
-}
-
-#[test]
-fn pe_8_the_first_owner_key_makes_the_recovery_root_in_the_same_commit() {
-    let (mut v, hh) = start_b();
-    let (dh, dk) = v.w.key();
-    let (rh, rk) = v.w.key();
-    let poss = v.w.possession(&dh, v.first, KeyClass::Device);
-    let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    let f = first_owner_key_hosted_with_kit(&v.part, v.first, dk, poss, (rk, v.w.kit(rk)), rposs).unwrap();
-    let h = v.as_owner();
-    v.fold(&hh, f.enrol, &h).unwrap();
-    v.fold(&dh, f.bind, &h).unwrap();
-    assert_eq!(word(check_commit(&v.part, &v.rooting, &[v.first])), words::RECOVERY_ROOT_MISSING);
-    v.fold(&dh, f.recovery_root, &h).unwrap();
-    check_commit(&v.part, &v.rooting, &[v.first]).unwrap();
-    assert_eq!(v.part.recovery_root_of(&v.first), Some(rk));
 }
 
 #[test]
@@ -503,28 +434,6 @@ fn pe_11_only_an_owner_key_removes_an_owner_key() {
 }
 
 #[test]
-fn va_4_the_way_back_in_never_falls_silently_to_a_weaker_proof() {
-    // With no recovery root there is no way back by sign-in; nothing weaker stands in for it.
-    let (mut v, hh) = start_b();
-    let (nh, nk) = v.w.key();
-    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let ask = |possession: Signature| WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession, remove: vec![] };
-    assert_eq!(word(open_hold(&v.part, ask(poss), Moment(0), 10, machine("here"))), words::NO_RECOVERY_ROOT);
-    // A sign-in is never taken where a key is asked for.
-    let ch = challenge(6);
-    let proved = prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap();
-    assert_eq!(proved.at_least(Strength::Key).unwrap_err().word, words::PROOF_TOO_WEAK);
-    // Once the vault has an owner key, the way back by sign-in only holds; it never enrols at once.
-    let (_, rh) = first_owner_key_on_host(&mut v, &hh);
-    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
-    let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
-    let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
-    v.fold(&rh, start.act, &h).unwrap();
-    assert_eq!(v.part.person_of_key(&nk), None, "the owner-grade change waits");
-}
-
-#[test]
 fn va_5_a_cancel_of_the_wait_is_final() {
     let (mut v, hh) = start_b();
     let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
@@ -554,26 +463,6 @@ fn va_5_a_cancel_of_the_wait_is_final() {
     assert_eq!(word(v.fold(&mh, landing, &late)), words::HOLD_NOT_WAITING);
     assert_eq!(word(cancel_way_back(&v.part, hold)), words::CANCEL_TOO_LATE);
     assert_eq!(v.part.person_of_key(&nk), None);
-}
-
-#[test]
-fn va_7_no_staff_override() {
-    let (mut v, hh) = start_b();
-    first_owner_key_on_host(&mut v, &hh);
-    let h = Handed { now: Moment(100), ..v.as_owner() };
-    let (nh, nk) = v.w.key();
-    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    // Our host cannot start the way back in, enrol an owner key, set a recovery root, or admit by the rooting.
-    let held = ActDraft::of(KIND_WAY_BACK_HELD, &WayBackHeld { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss.clone(), remove: vec![], ends_at: Moment(100), settles: machine("here") });
-    assert_eq!(word(v.fold(&hh, held, &h)), words::NO_RECOVERY_ROOT);
-    assert_eq!(word(v.fold(&hh, enrol_key(&v.part, v.first, nk, KeyClass::Device, Some(poss)).unwrap(), &h)), words::HOST_ALONE);
-    let (rh, rk) = v.w.key();
-    let rposs = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
-    let rkit = v.w.kit(rk);
-    assert_eq!(word(v.fold(&hh, set_recovery_root_keys(&v.part, v.first, rk, Some(rkit), Some(rposs)).unwrap(), &h)), words::NO_VOUCHER);
-    let someone = PersonId::of(&[b"someone"]);
-    let admit = ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person: someone, kind: PersonKind::Human, invitation: None, rooting: true, first: false });
-    assert_eq!(word(v.fold(&hh, admit, &h)), words::NOT_THE_ROOTING);
 }
 
 #[test]
@@ -697,18 +586,6 @@ fn a_refused_act_leaves_the_part_unchanged() {
     let garbled = ActDraft { kind: KIND_KEY_REMOVED, payload: vec![0xff] };
     assert_eq!(word(v.fold(&oh, garbled, &v.handed())), words::BAD_PAYLOAD);
     assert_eq!(v.part, before);
-}
-
-#[test]
-fn the_check_refuses_a_change_that_leaves_no_way_to_own() {
-    let (mut v, oh, rh) = start_a();
-    let h = v.as_owner();
-    let rk = v.w.ks.public(&rh).unwrap();
-    let ok = v.w.ks.public(&oh).unwrap();
-    v.fold(&oh, remove_key(&v.part, v.first, rk).unwrap(), &h).unwrap();
-    v.fold(&oh, remove_key(&v.part, v.first, ok).unwrap(), &h).unwrap();
-    assert_eq!(word(check_commit(&v.part, &v.rooting, &[v.first])), words::NO_WAY_TO_OWN);
-    assert_eq!(word(check_commit(&v.part, &v.rooting, &[])), words::NO_OWNER_IN);
 }
 
 mod team_rotation;

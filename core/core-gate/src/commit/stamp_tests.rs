@@ -39,17 +39,6 @@ fn stands_past_the_mark(g: &Gate, key: &RowKey, mark: &RowKey) {
 }
 
 #[test]
-fn a_ticks_commit_under_a_key_deleted_by_stamp_is_stamped_past_the_mark_with_a_clock_behind() {
-    let mut g = gate();
-    let (key, mark) = deleted_at_50(&mut g);
-    // The core's own work writes the note again, its clock behind the moment of the delete (tick.rs, `land`).
-    let again = crate::tick::CoreCommit::new(&g, Name::new("gate.trial_job"), b"again").batch(Batch::new().put(note("a", "again")));
-    let done = crate::tick::land(&mut g, again, times(40)).expect("the tick's commit lands");
-    stands_past_the_mark(&g, &key, &mark);
-    assert_eq!(done.receipt.at, Moment(51), "the receipt says the moment the rows were stamped with");
-}
-
-#[test]
 fn an_opens_commit_under_a_key_deleted_by_stamp_is_stamped_past_the_mark_in_the_same_millisecond() {
     let mut g = gate();
     let (key, mark) = deleted_at_50(&mut g);

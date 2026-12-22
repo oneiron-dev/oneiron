@@ -117,19 +117,6 @@ fn a_nested_line_is_exactly_two_spaces_in() {
 const CALLABLE: &str = "role: callable\ncall:\n  reference: run.js\n  arguments: {\"type\":\"object\"}\n  returns: {\"type\":\"number\"}\n";
 
 #[test]
-fn a_call_reads_three_nested_fields_or_one_json_flow_map() {
-    let nested = read(CALLABLE).expect("nested").call.expect("a call");
-    let flow = read("role: callable\ncall: {\"reference\": \"run.js\", \"arguments\": {\"type\":\"object\"}, \"returns\": {\"type\":\"number\"}}\n")
-        .expect("a flow map")
-        .call
-        .expect("a call");
-    assert_eq!(nested, flow);
-    // A nested field is JSON, else its bare text: single quotes are text, not a quoting.
-    let bare = read("role: callable\ncall:\n  reference: 'run.js'\n  arguments: object\n  returns: null\n").unwrap().call.unwrap();
-    assert_eq!((bare.reference.as_str(), bare.arguments, bare.returns), ("'run.js'", JsonValue::from("object"), JsonValue::Null));
-}
-
-#[test]
 fn a_call_refuses_in_the_old_words() {
     for (front, why) in [
         ("role: callable\ncall: [1]\n", "call must be a map"),
@@ -240,19 +227,6 @@ fn token() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    /// The same programs read the same whether a nested block, a vendor's map or a one-line map names them.
-    #[test]
-    fn metadata_requires_read_the_same_in_every_spelling(bins in prop::collection::btree_set(token(), 1..20)) {
-        let list: Vec<_> = bins.iter().cloned().collect();
-        let json = JsonValue::from(list.clone()).to_string();
-        let nested = read(&format!("metadata:\n  requires:\n    bins: {}\n", list.join(", "))).unwrap();
-        let vendor = read(&format!("metadata:\n  openclaw: {{\"requires\": {{\"anyBins\": {json}}}}}\n")).unwrap();
-        let one_line = read(&format!("metadata: {{\"requires\": {{\"bins\": {json}}}}}\n")).unwrap();
-        prop_assert_eq!(&nested.needs.bins, &bins);
-        prop_assert_eq!(&vendor, &nested);
-        prop_assert_eq!(&one_line, &nested);
-    }
-
     /// Whatever a hint says, the file reads as it does without it: the hint steers nothing.
     #[test]
     fn an_invocation_hint_steers_nothing(

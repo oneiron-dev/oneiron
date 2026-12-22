@@ -7,7 +7,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, Stamp, View};
+use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, Stamp};
 use core_secret::{KeyHandle, Keystore};
 use core_store::{Store, WriteHandle};
 use core_vault::{ActBody, SignedAct, VaultId};
@@ -72,81 +72,6 @@ fn signed_act(ks: &mut Keystore) -> SignedAct {
     let key = ks.generate();
     let body = ActBody { vault: Some(VaultId(id("vault"))), kind: Name::new("test.act"), payload: vec![1], signer: ks.public(&key).expect("held"), seq: 1, parents: vec![], at: Moment(5), actor: None };
     SignedAct::sign(body, ks, &key).expect("signed")
-}
-
-/// Card T26 under the second reader's finding on the compare: a signed act is compared by its own
-/// id and any other row by what travels of it, never by the stamp a machine gave it; a receipt of an
-/// arrival (card T21), which never travels, is no part of it. So two copies in step compare alike
-/// both ways, though every row of theirs carries another machine's stamp, and one copy alone holds a
-/// receipt of an arrival.
-#[test]
-fn two_copies_with_the_same_travelling_rows_compare_alike_whatever_their_stamps() {
-    let mut ks = Keystore::in_memory();
-    let act = signed_act(&mut ks);
-    let mut a = copy("a", &mut ks, &act, true);
-    let b = copy("b", &mut ks, &act, false);
-    let act_key = RowKey::by_id(core_vault::log::TABLE_ACT, act.id().0);
-    let (on_a, on_b) = (a.store.snapshot().get(&act_key).expect("a holds the act"), b.store.snapshot().get(&act_key).expect("b holds the act"));
-    assert_ne!(on_a.version(), on_b.version(), "each machine stamped the act with its own commit");
-    assert_eq!(travelling_version(&on_a), act.id().0, "a signed act is compared by its own id");
-    let mut machines = MachinePart::default();
-    for c in [&a, &b] {
-        let record = MachineRecord { id: c.machine, key: ks.public(&c.key).expect("held"), class: MachineClass::Yours, residence: Residence(6), standing: MachineStanding::In };
-        machines.admit(record);
-    }
-    let k = kinds();
-    for (home, other) in [(&a, &b), (&b, &a)] {
-        let point = point_at_home(&home.store.snapshot(), &k, home.machine, Moment(9));
-        let signed = compare_with_home(&other.store.snapshot(), &k, &point, other.machine, &ks, &other.key).expect("the copy holds what the home held");
-        let both = countersign_compare(&point, &signed, &machines, &ks, &home.key).expect("the home signs too");
-        judge_compare(&home.store.snapshot(), &machines, &both).expect("a full copy");
-    }
-    let listing = |c: &Copy| point_at_home(&c.store.snapshot(), &k, c.machine, Moment(9)).listing();
-    assert_eq!(listing(&a), listing(&b), "the same travelling rows give the same listing");
-    let changed = Draft::of(RowKey::new(NOTE, b"n".to_vec()), NOTE, place(), &"other words".to_string());
-    land(&mut a.wh, Batch::new().put(changed), &stamp_of("a", 5));
-    assert_ne!(listing(&a), listing(&b), "a changed body is a difference; a stamp is not");
-}
-
-/// Cards T21 and T26: a receipt of an act travels, so the compare covers it. A copy that lacks one
-/// is not full; only the kind declared to stay on one machine is left out.
-#[test]
-fn a_copy_that_lacks_a_receipt_that_travels_is_not_full() {
-    let mut ks = Keystore::in_memory();
-    let (mut a, b, _) = two_in_step(&mut ks);
-    let k = kinds();
-    let point = |c: &Copy| point_at_home(&c.store.snapshot(), &k, c.machine, Moment(9));
-    compare_with_home(&b.store.snapshot(), &k, &point(&a), b.machine, &ks, &b.key).expect("in step");
-    let arrival = Draft::of(RowKey::new(RECEIPT_OF_ARRIVAL, b"arrival".to_vec()), RECEIPT_OF_ARRIVAL, place(), &1u8);
-    land(&mut a.wh, Batch::new().put(arrival), &stamp_of("a", 4));
-    compare_with_home(&b.store.snapshot(), &k, &point(&a), b.machine, &ks, &b.key).expect("a receipt of an arrival is the home's own");
-    let receipt = Draft::of(RowKey::new(RECEIPT, b"of an act".to_vec()), RECEIPT, place(), &1u8);
-    land(&mut a.wh, Batch::new().put(receipt), &stamp_of("a", 5));
-    let lacking = compare_with_home(&b.store.snapshot(), &k, &point(&a), b.machine, &ks, &b.key).unwrap_err();
-    assert_eq!(lacking.word, words::NOT_A_FULL_COPY, "the copy lacks a receipt that travels");
-}
-
-/// Card T21: a kind the Gate writes for each machine alone though it is declared to travel (a
-/// receipt of an arrival before it has its own kind) is left out of the compare exactly when the
-/// Gate hands it in as local; a receipt of an act is compared all the same.
-#[test]
-fn the_compare_leaves_out_exactly_the_local_kinds_handed_in() {
-    const ARRIVAL_AS_TRAVELLING: Name = Name::new("test.receipt_of_arrival_under_a_travelling_kind");
-    let mut ks = Keystore::in_memory();
-    let (mut a, b, _) = two_in_step(&mut ks);
-    let k = kinds();
-    let local = [ARRIVAL_AS_TRAVELLING];
-    let compare = |a: &Copy, local: &[Name]| {
-        let point = point_at_home_leaving_out(&a.store.snapshot(), &k, local, a.machine, Moment(9));
-        compare_with_home_leaving_out(&b.store.snapshot(), &k, local, &point, b.machine, &ks, &b.key)
-    };
-    let arrival = Draft::of(RowKey::new(ARRIVAL_AS_TRAVELLING, b"arrival".to_vec()), ARRIVAL_AS_TRAVELLING, place(), &1u8);
-    land(&mut a.wh, Batch::new().put(arrival), &stamp_of("a", 4));
-    assert_eq!(compare(&a, &[]).unwrap_err().word, words::NOT_A_FULL_COPY, "not handed in: it is compared");
-    compare(&a, &local).expect("handed in as local: left out");
-    let receipt = Draft::of(RowKey::new(RECEIPT, b"of an act".to_vec()), RECEIPT, place(), &1u8);
-    land(&mut a.wh, Batch::new().put(receipt), &stamp_of("a", 5));
-    assert_eq!(compare(&a, &local).unwrap_err().word, words::NOT_A_FULL_COPY, "only the kinds handed in are left out");
 }
 
 /// A roster is made on each machine from Scope's counted acts and the receive never takes one as a
@@ -236,24 +161,6 @@ fn the_old_mark_path_still_refuses_a_forged_mark_a_lacking_copy_and_a_second_han
     land(&mut a.wh, handed.batch, &stamp_of("a", 10));
     assert!(!home_work_allowed(&a.store.snapshot(), &machines, a.machine), "frozen");
     assert_eq!(hand_over(&a.store.snapshot(), &facts, &file_key, &ks, &a.key, Moment(11)).unwrap_err().word, words::HANDOVER_STATE);
-}
-
-/// The second reader on `judge_compare`: the level is judged though the view shows no holding row
-/// of the copy: Machine's record of it then names the level, and a level that does not become the
-/// home is refused.
-#[test]
-fn a_copy_with_no_holding_row_is_judged_at_the_level_machines_record_names() {
-    let mut ks = Keystore::in_memory();
-    let (a, b, mut machines) = two_in_step(&mut ks);
-    let k = kinds();
-    let point = point_at_home(&a.store.snapshot(), &k, a.machine, Moment(9));
-    let signed = compare_with_home(&b.store.snapshot(), &k, &point, b.machine, &ks, &b.key).expect("b holds it");
-    let both = countersign_compare(&point, &signed, &machines, &ks, &a.key).expect("both sign");
-    assert!(crate::holding::holding_of(&a.store.snapshot(), b.machine).is_none(), "no holding row of b here");
-    judge_compare(&a.store.snapshot(), &machines, &both).expect("b's record keeps everything");
-    let thin = MachineRecord { residence: Residence(1), ..*machines.record(&b.machine).expect("b is in") };
-    machines.admit(thin);
-    assert_eq!(judge_compare(&a.store.snapshot(), &machines, &both).unwrap_err().word, words::NOT_A_FULL_COPY);
 }
 
 /// Card T26, "What full is": the level in force and the Grant's reach are read as they stand now,

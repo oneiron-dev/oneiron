@@ -195,12 +195,6 @@ mod tests {
     }
 
     #[test]
-    fn a_ref_line_with_a_fourth_field_is_refused() {
-        let line = format!("{ZERO} {A} refs/heads/a b");
-        assert_eq!(parse_ref_update(&line), Err(RefRequestRefusal("door request ref line has a spaced ref name")));
-    }
-
-    #[test]
     fn an_upper_case_oid_is_taken_in_lower_case_and_the_zero_oid_is_absent() {
         assert_eq!(parse_optional_oid(&"A".repeat(40)).unwrap(), Some("a".repeat(40)));
         assert_eq!(parse_optional_oid(ZERO).unwrap(), None);

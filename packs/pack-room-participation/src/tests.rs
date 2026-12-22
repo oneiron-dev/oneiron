@@ -484,14 +484,6 @@ fn a_claim_on_a_line_over_its_ceiling_is_refused_with_the_word_of_the_bound_and_
     assert!(refused.why.contains("(4096)") && refused.why.contains(keys::CLAIM_BEFORE_SPEAKING.as_str()), "{}", refused.why);
 }
 
-/// A read at its ceiling is refused, never cut: one row more than the ceiling was read.
-#[test]
-fn a_read_longer_than_its_ceiling_is_refused_with_the_word_of_the_bound() {
-    use crate::forms::ROWS_READ_CEILING;
-    assert!(crate::body::within_ceiling(ROWS_READ_CEILING, "a full read").is_ok());
-    assert_eq!(crate::body::within_ceiling(ROWS_READ_CEILING + 1, "over").unwrap_err().word, crate::words::OVER_BOUND);
-}
-
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

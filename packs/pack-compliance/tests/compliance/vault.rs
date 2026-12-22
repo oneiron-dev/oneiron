@@ -17,10 +17,6 @@ pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
 }
 
-pub fn elsewhere() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"another world"]))
-}
-
 /// The shipped rows, as a person or an agent lands them through `compliance.rules.tighten` (G93 waits).
 pub fn seed_rows() -> Vec<RuleRow> {
     seed::seed_rows().expect("the shipped seed reads")

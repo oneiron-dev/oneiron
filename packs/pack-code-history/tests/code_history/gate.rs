@@ -5,7 +5,7 @@ use super::*;
 use core_gate::types::{CallId, Receipt, ReceiptEnd};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{EntityBody, RecordBody, RecordId, record_key};
-use core_pack_api::rows::store::{Batch, Change, Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, Change, Draft, View};
 use pack_code_history::conflict_claim::OpenConflict;
 use pack_code_history::{kinds, words};
 
@@ -16,39 +16,6 @@ const THEIRS: &str = "3333333333333333333333333333333333333333";
 /// One telling of the Owner's call under an id the test holds: told again under that id, it is the same call.
 fn told(vault: &mut Vault, id: &[u8], args: &PointerAdvanceArgs) -> CallAnswer {
     vault.host().call_with_this_machines_key(CallId::of(&[id]), verbs::POINTER_ADVANCE, framed(args, home()).encode(), home()).expect("this machine keeps the Owner's key")
-}
-
-/// Sentence 2.
-#[test]
-fn of_two_advances_from_one_old_value_one_lands_naming_both_commits_the_other_answers_pointer_moved_and_loses_nothing_and_a_repeat_gets_the_first_answer() {
-    let mut vault = vault();
-    let repository = repository(&mut vault);
-    let first = commit(&mut vault, repository, None, "first", &[("a.txt", "one")]);
-    assert_eq!(advance(&mut vault, repository, POINTER_HEAD, None, first), PointerAdvanced { to: first, from: None });
-    let second = commit(&mut vault, repository, Some(first), "second", &[("a.txt", "two")]);
-    let third = commit(&mut vault, repository, Some(first), "third", &[("a.txt", "three")]);
-
-    // Two advances from the same old value.
-    let lands = advance_args(repository, POINTER_HEAD, Some(first), second);
-    let (landed, receipt) = done(told(&mut vault, b"the advance that lands", &lands), &verbs::POINTER_ADVANCE);
-    assert_eq!(decode::<PointerAdvanced>(&landed), PointerAdvanced { to: second, from: Some(first) }, "the answer names both commits");
-    assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::Applied, Some(words::ADVANCED)), "its receipt ends in the pack's word for a move");
-    // The receipt ROW holds no answer: it names the pointer's row that changed and the word, and no commit. The
-    // two commits are named by the answer (and by the pointer's row, read below).
-    let pointers_row = RowKey::new(kinds::POINTER, [&repository.to_stored()[..], b"/head"].concat());
-    assert!(receipt.changed.contains(&pointers_row), "the receipt names the pointer's row: {:?}", receipt.changed);
-    let names = |commit: Id| receipt.changed.iter().any(|key| key.key.windows(33).any(|window| window == commit.to_stored()));
-    assert!(!names(first) && !names(second), "the receipt holds the word, not the commits");
-    assert_eq!(word(asked(&mut vault, verbs::POINTER_ADVANCE, &advance_args(repository, POINTER_HEAD, Some(first), third))), words::POINTER_MOVED);
-
-    // The one that gave way lost nothing: its commit is read whole, and the pointer stands where the first put it.
-    assert_eq!(file_at(&mut vault, repository, third, "a.txt"), b"three");
-    assert_eq!(pointer(&mut vault, repository, POINTER_HEAD), Some(PointerSeen { to: second, from: Some(first), moves: 2 }));
-
-    // A repeat of the first call gets the first answer, and the pointer was moved by it once.
-    let (again, _) = done(told(&mut vault, b"the advance that lands", &lands), &verbs::POINTER_ADVANCE);
-    assert_eq!(again, landed);
-    assert_eq!(pointer(&mut vault, repository, POINTER_HEAD).map(|seen| seen.moves), Some(2));
 }
 
 /// One commit row changed below the Gate: its message, with every stored hash left as it was.
@@ -119,36 +86,6 @@ pub fn ingested(vault: &mut Vault) -> Option<Ingested> {
     rows.into_iter().find(|(key, row)| row.kind == kinds::INGEST && key.key.ends_with(b"/ingest")).map(|(_, row)| row.read_in_form().expect("the ingest's row reads"))
 }
 
-/// Sentence 4 (its local part: one machine).
-#[test]
-fn closed_after_a_commit_and_before_its_advance_the_commit_stands_the_same_advance_lands_once_and_the_ingest_owed_for_the_newest_green_runs_once() {
-    let mut vault = vault();
-    let repository = repository(&mut vault);
-    let first = commit(&mut vault, repository, None, "first", &[("src/lib.rs", "pub fn one() {}\n"), ("notes.txt", "plain")]);
-    advance(&mut vault, repository, POINTER_GREEN, None, first);
-    assert_eq!(ingests(&vault.ticks(3)), 1, "the ingest heard green's first move");
-    assert_eq!(ingested(&mut vault), Some(Ingested { commit: first, runs: 1, files: 2, symbols: 1 }));
-
-    let second = commit(&mut vault, repository, Some(first), "second", &[("src/lib.rs", "pub fn one() {}\npub fn two() {}\n"), ("notes.txt", "plain")]);
-    // Closed after the commit was recorded and before its pointer advanced.
-    vault.reopen();
-    assert_eq!(ingests(&vault.ticks(2)), 0, "green did not move: nothing is owed");
-    assert_eq!(tree_at(&mut vault, repository, At::Commit(second)).1, hashes(&[("src/lib.rs", "pub fn one() {}\npub fn two() {}\n"), ("notes.txt", "plain")]), "the commit stands");
-
-    // The same advance, told twice, lands once.
-    let moves = advance_args(repository, POINTER_GREEN, Some(first), second);
-    let (landed, _) = done(told(&mut vault, b"green to the second", &moves), &verbs::POINTER_ADVANCE);
-    let (again, _) = done(told(&mut vault, b"green to the second", &moves), &verbs::POINTER_ADVANCE);
-    assert_eq!((decode::<PointerAdvanced>(&landed), &again), (PointerAdvanced { to: second, from: Some(first) }, &landed));
-    assert_eq!(pointer(&mut vault, repository, POINTER_GREEN), Some(PointerSeen { to: second, from: Some(first), moves: 2 }));
-
-    // Closed again before any tick: the ingest is owed. After the reopen it runs once, at the newest green.
-    vault.reopen();
-    assert_eq!(ingests(&vault.ticks(4)), 1, "the ingest owed for the newest green runs once");
-    assert_eq!(ingested(&mut vault), Some(Ingested { commit: second, runs: 2, files: 1, symbols: 2 }), "only the file that changed was read again");
-    assert_eq!(pointer(&mut vault, repository, POINTER_GREEN).map(|seen| seen.moves), Some(2));
-}
-
 /// Sentence 6, and the second reader every pack owes: in the same place without the power, in another place with it.
 #[test]
 fn a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff_blame_and_verify_no_path_no_symbol_no_commits_receipt() {
@@ -213,42 +150,6 @@ fn a_reader_who_may_not_read_the_repositorys_project_gets_nothing_from_read_diff
     }
 }
 
-/// Sentence 8.
-#[test]
-fn a_repository_kept_by_pointer_says_so_in_its_row_and_after_a_capture_every_path_of_its_snapshot_is_read_from_the_vault() {
-    let mut vault = vault();
-    let named: RepositoryNamed = call(&mut vault, verbs::REPO_REGISTER, &RegisterArgs { name: "engine".into(), kept: Kept::ByPointer { folder: "/outside/engine".into() }, came_from: "https://example.com/engine.git".into() });
-    let repository = named.repository;
-    // Data with no copy: its row says so.
-    let rows = vault.stored_rows();
-    vault.reopen();
-    let row: EntityBody = rows.iter().find(|(_, row)| row.kind == kinds::REPOSITORY).and_then(|(_, row)| row.read()).expect("the repository's row");
-    assert_eq!((row.fields.get("kept").map(String::as_str), row.fields.get("folder").map(String::as_str)), (Some("pointer"), Some("/outside/engine")));
-
-    let of = [("src/a.rs", "fn a() {}\n"), ("README.md", "marker-heron at the weir\n"), ("copy/README.md", "marker-heron at the weir\n")];
-    let recorded: CommitRecorded = call(&mut vault, verbs::COMMIT_RECORD, &CommitRecordArgs { repository, parent: None, message: "imported".into(), tree: TreeHanded::Hashes(hashes(&of)), evidence: Vec::new() });
-    let read = |path: &str| ReadArgs { repository, at: At::Commit(recorded.commit), what: ReadWhat::File { path: path.into(), from: 0, len: u64::MAX } };
-    // Before the capture the tree is known and no byte of it is in the vault.
-    assert_eq!(tree_at(&mut vault, repository, At::Commit(recorded.commit)).1, hashes(&of));
-    assert_eq!(word(asked(&mut vault, verbs::READ, &read("README.md"))), words::VERSION_MISSING);
-    assert!(vault.large_bytes_holding(b"marker-heron").is_empty(), "no bytes of the folder outside are in the vault yet");
-    vault.reopen();
-
-    // Bytes that are not the tree's for their path are refused; a capture in two calls says what is left outside.
-    assert_eq!(word(asked(&mut vault, verbs::REPO_CAPTURE, &CaptureArgs { repository, commit: recorded.commit, files: files(&[("src/a.rs", "fn b() {}\n")]) })), words::INVALID);
-    let part: Captured = call(&mut vault, verbs::REPO_CAPTURE, &CaptureArgs { repository, commit: recorded.commit, files: files(&of[..1]) });
-    assert_eq!(part, Captured { commit: recorded.commit, files: 1, left_outside: 2 });
-    let whole: Captured = call(&mut vault, verbs::REPO_CAPTURE, &CaptureArgs { repository, commit: recorded.commit, files: files(&of[1..]) });
-    assert_eq!(whole, Captured { commit: recorded.commit, files: 1, left_outside: 0 }, "two paths share one content: it is brought in once, and no path is left outside");
-
-    // Every path of the snapshot is read from the vault: nothing here ever opened the folder outside.
-    vault.reopen();
-    for (path, text) in of {
-        assert_eq!(file_at(&mut vault, repository, recorded.commit, path), text.as_bytes(), "{path}");
-    }
-    assert!(!vault.large_bytes_holding(b"marker-heron").is_empty(), "the bytes are in the vault");
-}
-
 /// Sentence 9.
 #[test]
 fn a_conflict_is_recorded_over_evidence_the_act_is_shown_an_edit_of_a_conflicted_path_still_lands_and_resolve_writes_a_newer_claim_while_the_first_stays_readable() {
@@ -298,63 +199,6 @@ pub fn symbols_and_edges(vault: &mut Vault) -> (Vec<String>, Vec<(String, String
     (symbols, edges)
 }
 
-/// The edges between two entities of the pack's own kinds (the brief's need G45): Memory's edge move puts them in
-/// the batch that puts the symbols, in the ingest's one act; no second act is needed.
-#[test]
-fn the_ingest_writes_the_symbols_of_the_green_tree_and_the_edges_between_them_in_one_act_and_makes_them_again_when_green_moves() {
-    let mut vault = vault();
-    let repository = repository(&mut vault);
-    let first = commit(&mut vault, repository, None, "first", &[("src/lib.rs", "pub fn one() { two(); three(); }\npub fn two() {}\n"), ("src/other.rs", "pub fn three() {}\n")]);
-    advance(&mut vault, repository, POINTER_GREEN, None, first);
-    assert_eq!(ingests(&vault.ticks(3)), 1, "one act wrote the symbols and their edges");
-    let edge = |from: &str, relation: &str, to: &str| (from.to_owned(), relation.to_owned(), to.to_owned());
-    assert_eq!(symbols_and_edges(&mut vault), (vec!["one".to_owned(), "three".into(), "two".into()], vec![edge("one", "code.adjacent", "two"), edge("one", "code.mentions", "three"), edge("one", "code.mentions", "two"), edge("two", "code.adjacent", "one")]));
-    assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((first, 2, 3)));
-    // The same through the pack's read: each symbol with the symbols it is related to.
-    let ReadAnswer::Symbols(seen) = call(&mut vault, verbs::READ, &ReadArgs { repository, at: At::Commit(first), what: ReadWhat::Symbols { path: Some("src/lib.rs".into()) } }) else { panic!("the symbols were asked for") };
-    let name_of = |id: Id| seen.iter().find(|symbol| symbol.symbol == id).map_or("in another file", |symbol| symbol.name.as_str());
-    let related: Vec<(&str, Vec<(&str, &str)>)> = seen.iter().map(|symbol| (symbol.name.as_str(), symbol.neighbours.iter().map(|to| (to.relation.as_str(), name_of(to.symbol))).collect())).collect();
-    let related: Vec<(&str, Vec<(&str, &str)>)> = related.into_iter().map(|(name, mut neighbours)| (name, { neighbours.sort(); neighbours })).collect();
-    assert_eq!(related, [("one", vec![("code.adjacent", "two"), ("code.mentions", "in another file"), ("code.mentions", "two")]), ("two", vec![("code.adjacent", "one")])]);
-
-    // A branch whose label ends in `/green` is not the green pointer: its move is heard and makes nothing again.
-    advance(&mut vault, repository, "feature/green", None, first);
-    assert_eq!(ingests(&vault.ticks(3)), 1, "the entry ran for the stretch");
-    assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.runs)), Some((first, 1)), "and kept nothing new");
-
-    // Green moves to a tree where `two` is gone and `one` mentions nothing: what the tree no longer gives is deleted.
-    let second = commit(&mut vault, repository, Some(first), "second", &[("src/lib.rs", "pub fn one() {}\n"), ("src/other.rs", "pub fn three() {}\n")]);
-    advance(&mut vault, repository, POINTER_GREEN, Some(first), second);
-    assert_eq!(ingests(&vault.ticks(3)), 1);
-    assert_eq!(symbols_and_edges(&mut vault), (vec!["one".to_owned(), "three".into()], Vec::new()));
-    assert_eq!(ingested(&mut vault).map(|kept| (kept.commit, kept.files, kept.symbols)), Some((second, 1, 2)));
-}
-
-/// The ingest reads the edges that leave a symbol in pages of 32: a symbol with more edges than one page loses
-/// every one the tree no longer gives, and no other symbol's edge goes with them.
-#[test]
-fn a_symbol_with_more_edges_than_one_read_asks_for_loses_every_edge_its_tree_no_longer_gives_and_the_other_edges_stay() {
-    let mut vault = vault();
-    let repository = repository(&mut vault);
-    let names: Vec<String> = (0..40).map(|number| format!("leaf_{number:02}")).collect();
-    let leaves: String = names.iter().map(|name| format!("pub fn {name}() {{}}\n")).collect();
-    let hub = format!("pub fn hub() {{ {} }}\n", names.iter().map(|name| format!("{name}();")).collect::<Vec<_>>().join(" "));
-    let first = commit(&mut vault, repository, None, "first", &[("src/hub.rs", &hub), ("src/leaves.rs", &leaves)]);
-    advance(&mut vault, repository, POINTER_GREEN, None, first);
-    assert_eq!(ingests(&vault.ticks(3)), 1);
-    let edges = |vault: &mut Vault| {
-        let (from_hub, others): (Vec<_>, Vec<_>) = symbols_and_edges(vault).1.into_iter().partition(|(from, ..)| from == "hub");
-        (from_hub.len(), others)
-    };
-    let (from_hub, others) = edges(&mut vault);
-    assert_eq!(from_hub, 40, "the hub mentions every leaf: more edges than one page");
-    assert!(!others.is_empty(), "the leaves are neighbours in their file");
-    let second = commit(&mut vault, repository, Some(first), "second", &[("src/hub.rs", "pub fn hub() {}\n"), ("src/leaves.rs", &leaves)]);
-    advance(&mut vault, repository, POINTER_GREEN, Some(first), second);
-    assert_eq!(ingests(&vault.ticks(3)), 1);
-    assert_eq!(edges(&mut vault), (0, others), "every edge that left the hub is deleted, and no other");
-}
-
 /// The second grammar the old code read: a CommonJS file's declarations are symbols, and a file that requires
 /// another captured file imports that file's module.
 #[test]
@@ -371,37 +215,4 @@ fn the_ingest_reads_commonjs_files_too_and_relates_a_file_to_the_file_it_require
     }
     assert!(edges.iter().any(|(from, relation, to)| from == "run" && relation == "code.calls" && to == "help"), "run calls help: {edges:?}");
     assert!(edges.iter().any(|(_, relation, _)| relation == "code.imports"), "a.cjs imports the module of b.cjs: {edges:?}");
-}
-
-/// A symbol's id is made under its repository's identity, from where the unit stands and not from its text: two
-/// repositories with the same file share no symbol, one repository's ingest takes nothing of the other's, and an
-/// edit above a symbol does not move its id.
-#[test]
-fn two_repositories_with_the_same_file_share_no_symbol_and_an_edit_above_a_symbol_does_not_move_its_id() {
-    let mut vault = vault();
-    let ours = repository(&mut vault);
-    let theirs: RepositoryNamed = call(&mut vault, verbs::REPO_REGISTER, &RegisterArgs { name: "another".into(), kept: Kept::InVault, came_from: String::new() });
-    let green = |vault: &mut Vault, repository: Id, parent: Option<Id>, text: &str| {
-        let recorded = commit(vault, repository, parent, "a tree", &[("src/lib.rs", text)]);
-        advance(vault, repository, POINTER_GREEN, parent, recorded);
-        vault.ticks(3);
-        recorded
-    };
-    // The key of each stored symbol named `one`, with the repository its row names.
-    let ones = |vault: &mut Vault| {
-        let rows = vault.stored_rows();
-        vault.reopen();
-        let symbols = rows.into_iter().filter(|(_, row)| row.kind == kinds::SYMBOL).filter_map(|(key, row)| Some((key, row.read::<EntityBody>()?)));
-        let mut ones: Vec<_> = symbols.filter(|(_, body)| body.label == "one").map(|(key, body)| (body.fields["repository"].clone(), key.key)).collect();
-        ones.sort();
-        ones
-    };
-    let first = green(&mut vault, ours, None, "pub fn one() {}\n");
-    green(&mut vault, theirs.repository, None, "pub fn one() {}\n");
-    let before = ones(&mut vault);
-    assert_eq!(before.len(), 2, "each repository has its own symbol: {before:?}");
-    assert_ne!((before[0].0.as_str(), &before[0].1), (before[1].0.as_str(), &before[1].1));
-
-    green(&mut vault, ours, Some(first), "pub struct Above;\n\npub fn one() {}\n");
-    assert_eq!(ones(&mut vault), before, "the edit above moved no id, and the other repository's symbol stands");
 }

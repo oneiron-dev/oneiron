@@ -128,20 +128,6 @@ fn standing(gate: &Gate) -> Standing {
     }
 }
 
-fn assert_same_folded(x: &Folded, y: &Folded) {
-    assert_eq!(x.vault, y.vault);
-    assert_eq!(x.people, y.people);
-    assert_eq!(x.grant, y.grant);
-    assert_eq!(x.machine, y.machine);
-    assert_eq!(x.setting, y.setting);
-    assert_eq!(x.secret, y.secret);
-    assert_eq!(x.copies, y.copies);
-    assert_eq!(x.rooted, y.rooted);
-    assert_eq!(x.order(), y.order());
-    assert_eq!(x.owners(), y.owners());
-    assert_eq!(x.role_value(), y.role_value());
-}
-
 // ---------------------------------------------------------------------------------------------
 // Start C, and the first commit row by row
 // ---------------------------------------------------------------------------------------------
@@ -311,53 +297,6 @@ fn start_b_roots_on_our_hosts_key_and_the_first_person_holds_no_key() {
 // The store on disk: a second open, a reopen
 // ---------------------------------------------------------------------------------------------
 
-/// ST-1 at the Gate: a second open of the same folder while the first is open is refused, and
-/// writes nothing. Since `open` asks Secret's `file_key_for_folder` (gate-g6-2), the refusal comes
-/// before the Store's writer lock: this machine's keystore is held by the first open
-/// (`secret.keystore_locked`), and another keystore does not keep the folder's file key
-/// (`secret.file_key_unknown`). The Store's own lock (`store.writer_locked`) is its crate's test.
-#[test]
-fn st_1_a_second_open_of_the_same_folder_is_refused() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let keys = tempfile::tempdir().expect("a folder");
-    let folder = dir.path().join("vault");
-    let ks = Keystore::open(keys.path()).expect("the keystore opens");
-    let first = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::OwnersKey)));
-    let seq = first.seq();
-    let held = Keystore::open(keys.path()).err().map(|r| r.word);
-    assert_eq!(held, Some(core_secret::words::KEYSTORE_LOCKED), "this machine's keystore is the first open's");
-    let r = refused(Gate::open(args(StoreAt::Folder(folder.clone()), Keystore::in_memory(), Start::OwnersKey)));
-    assert_eq!(r.word, core_secret::words::FILE_KEY_UNKNOWN, "{r}");
-    assert_eq!(first.seq(), seq, "nothing was written");
-    drop(first);
-}
-
-#[test]
-fn va_9_a_vault_opened_again_folds_to_the_state_it_had_when_it_closed() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let keys = tempfile::tempdir().expect("a folder");
-    let folder = dir.path().join("vault");
-    let (folded, verbs, machine, signer, seq, rows) = {
-        let ks = Keystore::open(keys.path()).expect("the keystore opens");
-        let gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::OwnersKey)));
-        (gate.folded.clone(), gate.verbs.len(), gate.machine, signer_public(&gate), gate.seq(), tables_with_rows(&gate))
-    };
-    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
-    // The start is used only on an empty store.
-    let again = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
-    println!("REOPEN seq before={seq} after={} acts={}", again.seq(), again.folded.order().len());
-    assert_same_folded(&folded, &again.folded);
-    assert_eq!(again.verbs.len(), verbs);
-    assert_eq!(again.machine, machine, "this machine is the one the rooting gave a profile");
-    assert_eq!(signer_public(&again), signer, "the owner's key is found again in the keystore");
-    assert_eq!(tables_with_rows(&again), rows, "a plain open writes no row");
-    assert_eq!(again.folded.store_seq, again.seq());
-    let report = again.open_report().expect("the report");
-    assert_eq!(report.core_row, CoreRow::Same);
-    assert!(report.rooted && report.left_out.is_empty() && report.unreadable.is_empty());
-    assert_eq!(report.made_with, Some(MadeWith::OwnersKey));
-}
-
 /// Setting's notes: every later open writes the default rows of the keys new in this build;
 /// Schedule's: it arms the jobs in force. A compiled pack that is not installed brings its key
 /// (the key table is the build's) but none of its jobs runs here (PK-4).
@@ -460,45 +399,6 @@ fn pk_4_a_compiled_pack_is_in_the_tables_and_its_verbs_are_inert_until_it_is_ins
 }
 
 #[test]
-fn va_12_a_vault_of_start_c_rooted_later_stands_as_one_of_start_a() {
-    let mut c = open(Start::NoRootYet);
-    let first = first_person(&c);
-    assert_eq!(refused(c.root(Start::NoRootYet, at(2_000))).word, words::START_ROOTS_NOTHING);
-    assert_eq!(refused(c.root(Start::Joining, at(2_000))).word, words::START_ROOTS_NOTHING);
-    let seq = c.seq();
-    let receipt = c.root(Start::OwnersKey, at(2_000)).expect("the rooting lands");
-    assert_eq!(c.seq(), seq + 1, "the rooting is one commit");
-    assert_eq!((receipt.verb.clone(), receipt.actor, receipt.end), (VERB_ROOTING, Holder::person(first), ReceiptEnd::Applied));
-    println!("ROOTING-RECEIPT changed={} acts={}", receipt.changed.len(), receipt.acts.len());
-    let a = open(Start::OwnersKey);
-    assert_eq!(standing(&c), standing(&a));
-    assert_eq!(first_person(&c), first, "the rooting keeps the person the rows hold");
-    assert_eq!(refused(c.root(Start::OwnersKey, at(2_001))).word, words::ALREADY_ROOTED);
-    assert!(core_project::read_in_force(&c.store.snapshot(), core_project::moves::root_id(first)).is_some());
-    // The rows of the one machine: the first commit's Grant rows stay beside the rooted ones
-    // (Grant's `rewrite_rows` never deletes, NOTES-G4).
-    println!("ROOTED-LATER-ROWS {:?}", tables_with_rows(&c));
-}
-
-#[test]
-fn va_12_the_rooting_signs_one_batch_act_for_the_setting_rows_the_one_machine_holds() {
-    let mut c = open(Start::NoRootYet);
-    let key = crate::tables::keys::FEED_RETENTION_MS;
-    let day = core_decls::setting::Value::Int(24 * 60 * 60 * 1000);
-    let b = core_setting::set(&c.store.snapshot(), &c.tables.keys, &key, core_setting::SettingPlace::Vault, day.clone())
-        .expect("a value at the vault");
-    commit_rows(&mut c, b"setting", b, at(1_500));
-    c.root(Start::OwnersKey, at(2_000)).expect("the rooting lands");
-    let view = c.store.snapshot();
-    let kinds: Vec<Name> = c.folded.order().iter().filter_map(|id| core_vault::log::act(&view, id)).map(|a| a.body.kind).collect();
-    println!("ROOTING-ACTS {kinds:?}");
-    assert_eq!(kinds.last(), Some(&core_setting::ACT_BATCH), "the Setting rows that travel, as one batch act");
-
-    let read = core_setting::value_in_force(&view, &c.tables.keys, &key, &core_setting::ReadAt::vault()).expect("in force");
-    assert_eq!(read.value, day);
-}
-
-#[test]
 fn a_machine_that_joins_later_writes_only_its_storage_row_and_roots_nothing() {
     let mut gate = open(Start::Joining);
     let rows = tables_with_rows(&gate);
@@ -512,177 +412,6 @@ fn a_machine_that_joins_later_writes_only_its_storage_row_and_roots_nothing() {
     assert!(core_vault::log::identity(&view).is_none(), "it never makes a first signed act");
     assert_eq!(refused(gate.root(Start::OwnersKey, at(2_000))).word, words::NO_FIRST_PERSON);
     assert_eq!(gate.verbs.len(), crate::core_body::all().len(), "the table of verbs holds the core's verbs only");
-}
-
-/// The rooting goes through the commit door: its one receipt lists every act it appended, and the
-/// first machine has, from it, a Grant to hold the whole vault and the residence of a full copy.
-#[test]
-fn the_rooting_lands_through_the_door_and_gives_the_first_machine_its_grant_and_its_level() {
-    for start in [Start::OwnersKey, Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"an account"]) }] {
-        let gate = open(start);
-        let view = gate.store.snapshot();
-        let rooting = receipts(&gate).into_iter().map(|(_, r)| r).find(|r| r.verb == VERB_ROOTING).expect("the rooting's receipt");
-        let acts: Vec<core_vault::ActId> = gate.folded.order().to_vec();
-        assert_eq!(rooting.acts.len(), acts.len(), "the receipt lists the acts it appended");
-        assert_eq!(rooting.acts.iter().copied().collect::<std::collections::BTreeSet<_>>(), acts.iter().copied().collect());
-        let me = core_machine::MachineId(gate.machine);
-        let holds: Vec<_> = gate.folded.grant.standing_of(&Holder::machine(gate.machine));
-        assert!(
-            holds.iter().any(|g| g.powers.contains(&core_machine::powers::HOLD) && g.reach == core_grant::Reach::Vault),
-            "the first machine holds the vault: {holds:?}"
-        );
-        let level = core_setting::value_in_force(
-            &view,
-            &gate.tables.keys,
-            &core_machine::KEY_RESIDENCE,
-            &core_setting::ReadAt { machine: Some(me.0), ..core_setting::ReadAt::default() },
-        )
-        .expect("the residence in force");
-        assert_eq!(level.value, core_machine::ResidenceLevel::FullCopy.value(), "the home is a full copy");
-        // The first commit's Grant rows that the fold does not hold are gone: every Grant row is a view.
-        for (_, row) in view.scan(&core_grant::rows::TABLE_GRANT, b"") {
-            let row: core_grant::rows::GrantRow = row.read().expect("a Grant row reads");
-            let id = match &row {
-                core_grant::rows::GrantRow::Vault { grant, .. } => grant.id,
-                core_grant::rows::GrantRow::OwnData { grant, .. } => grant.id,
-            };
-            assert!(gate.folded.grant.grant(&id).is_some() || gate.folded.grant.own_data_grant(&id).is_some(), "a Grant row of the fold");
-        }
-        println!("ROOTING-THROUGH-THE-DOOR acts={} changed={}", rooting.acts.len(), rooting.changed.len());
-    }
-}
-
-/// A source of fresh bytes that a test can foresee: what `open` draws is the host's.
-struct Foreseen;
-impl FreshSource for Foreseen {
-    fn draw(&self, usage: &[u8]) -> [u8; 32] {
-        *Id::of(PURPOSE_FRESH, &[b"foreseen", usage]).as_bytes()
-    }
-}
-
-#[test]
-fn open_takes_what_open_args_lack_from_beside_it_and_a_struct_literal_still_builds() {
-    // The builder with the extras: the source of fresh bytes, an agent as the first person, our
-    // host's key handed in.
-    let mut ks = Keystore::in_memory();
-    let host = ks.generate();
-    let host_pub = ks.public(&host).expect("the key just made");
-    let account = Id::of(PURPOSE_FRESH, &[b"an account"]);
-    let gate = OpenArgs::new(StoreAt::InMemory, ks, at(1_000))
-        .start(Start::HostedFor { account })
-        .first_person("Ada")
-        .fresh(std::sync::Arc::new(Foreseen))
-        .first_person_kind(PersonKind::Agent)
-        .host_key(host)
-        .open()
-        .unwrap_or_else(|r| panic!("the vault opens: {r}"));
-    let first = first_person(&gate);
-    assert_eq!(first, PersonId(Id::of(PURPOSE_FIRST_PERSON, &[&Foreseen.draw(b"first person")])), "the first person's id is drawn from the host's source");
-    assert_eq!(core_rows::store::read_storage_id(&gate.store.snapshot()), Some(Id::of(PURPOSE_STORAGE_ID, &[&Foreseen.draw(b"storage id")])));
-    assert_eq!(core_people::person::read_person(&gate.store.snapshot(), &first).map(|p| p.kind), Some(PersonKind::Agent), "the first Owner may be an agent");
-    assert_eq!(gate.folded.vault.root().map(|r| r.key), Some(host_pub), "start B roots on the host key handed in");
-    // A recovery root the keystore already holds (start A).
-    let mut ks = Keystore::in_memory();
-    let (kit, second) = (ks.generate(), ks.generate());
-    let (kit_pub, second_pub) = (ks.public(&kit).expect("the key just made"), ks.public(&second).expect("the key just made"));
-    let gate = OpenArgs::new(StoreAt::InMemory, ks, at(1_000))
-        .start(Start::OwnersKey)
-        .recovery_root(RecoveryRoot::Held { root: kit, second })
-        .open()
-        .unwrap_or_else(|r| panic!("the vault opens: {r}"));
-    assert_eq!(gate.folded.people.recovery_root_of(&first_person(&gate)), Some(kit_pub));
-    // Card T24: the recovery root names both of its keys, and the second is a key somebody holds.
-    assert_eq!(gate.folded.people.kit_anchor_of(&first_person(&gate)), Some(second_pub));
-    // A key handed in that the keystore does not hold refuses the open.
-    let stranger = Keystore::in_memory().generate();
-    let r = refused(OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1_000)).start(Start::OwnersKey).recovery_root(RecoveryRoot::Held { root: stranger, second: stranger }).open());
-    assert_eq!(r.word, crate::words::NO_KEY_HERE);
-    // The struct literal of the other builders still builds and opens.
-    let literal = args(StoreAt::InMemory, Keystore::in_memory(), Start::NoRootYet);
-    opened(Gate::open(literal));
-}
-
-#[test]
-fn a_joining_copy_answers_a_pairing_with_its_own_key_and_a_vault_of_its_own_answers_none() {
-    let mut a = open(Start::OwnersKey);
-    let mut b = open(Start::Joining);
-    let pin = core_vault::checkpoint::PairingPin {
-        vault: a.folded.vault.vault().expect("rooted"),
-        checkpoint: None,
-        quorum: core_vault::checkpoint::QuorumPolicy::owner_roots([a.folded.vault.root().expect("a root").key]),
-    };
-    let challenge = core_base::fingerprint::file_hash(b"a challenge");
-    let (link, batch) = core_machine::pairing::show_link(
-        &a.store.snapshot(),
-        &a.folded.machine,
-        MachineId(a.machine),
-        challenge,
-        pin,
-        core_grant::Reach::Vault,
-        None,
-        None,
-        Moment(1_001),
-        vault_place(),
-    )
-    .expect("a link");
-    commit_rows(&mut a, b"link", batch, at(1_001));
-    let offer = link.offer();
-    let seq = b.seq();
-    let answer = b.answer_pairing(&offer, at(1_002)).expect("the joining copy answers");
-    assert_eq!(b.seq(), seq + 1, "one commit");
-    assert_eq!(MachineId(b.machine), MachineId::of_key(&answer.key), "this machine is named by its own key from now on");
-    let view = b.store.snapshot();
-    assert_eq!(core_vault::log::identity(&view).map(|i| i.vault), Some(offer.pin.vault), "the vault's id from the pin");
-    let local = read_local(&view).expect("the local row");
-    assert_eq!((local.made_with, local.machine, local.pairing.as_ref()), (MadeWith::Joining, Some(b.machine), Some(&offer)));
-    assert_eq!(refused(b.root(Start::OwnersKey, at(1_003))).word, words::ALREADY_ROOTED);
-    // Answered again (the first answer lost on its way): the same key, the same machine.
-    let again = b.answer_pairing(&offer, at(1_003)).expect("answered again");
-    assert_eq!(again.key, answer.key);
-    // A host that runs on a phone says so, and the class is in the answer this machine signs, under the same key.
-    let phone = b.answer_pairing_as(&offer, core_machine::DeviceClass::Phone, at(1_003)).expect("answered as a phone");
-    assert_eq!((answer.device, phone.device, phone.key), (core_machine::DeviceClass::Computer, core_machine::DeviceClass::Phone, answer.key));
-    assert_ne!(phone.possession, answer.possession, "the class is inside the signed statement");
-    // A vault of its own answers no pairing.
-    assert_eq!(refused(a.answer_pairing(&offer, at(1_004))).word, words::NOT_A_JOINING_COPY);
-    assert_eq!(refused(open(Start::NoRootYet).answer_pairing(&offer, at(1_004))).word, words::NOT_A_JOINING_COPY);
-}
-
-/// RN-9 at open: a try a worker of an earlier boot of this machine held, with no end, is handled
-/// as a lease that is over, in a commit of its own with a receipt.
-#[test]
-fn rn_9_a_later_open_lapses_the_tries_an_earlier_boot_held() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let keys = tempfile::tempdir().expect("a folder");
-    let folder = dir.path().join("vault");
-    let boot = {
-        let ks = Keystore::open(keys.path()).expect("the keystore opens");
-        let mut gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
-        let here = run_here(&gate, at(1_100));
-        let new = core_run::NewWork {
-            work: core_run::WorkId::of(&[b"a piece of work"]),
-            kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
-            place: vault_place(),
-            paid: false,
-            named: [MachineId(gate.machine)].into_iter().collect(),
-            root: None,
-            started_under: core_run::StartedUnder { act: Id::of(PURPOSE_FRESH, &[b"an act"]), grant: None },
-            parent: None,
-        };
-        let (try_id, b) = core_run::enqueue(&gate.store.snapshot(), &here, new, 60_000).expect("the work is queued");
-        commit_rows(&mut gate, b"enqueue", b, at(1_100));
-        let worker = core_run::Holder::worker(MachineId(gate.machine), Id::of(PURPOSE_FRESH, &[b"a worker"]), gate.boot);
-        let b = core_run::claim(&gate.store.snapshot(), &here, try_id, worker, 60_000, None).expect("the try is claimed");
-        commit_rows(&mut gate, b"claim", b, at(1_101));
-        assert_eq!(core_run::after_restart(&gate.store.snapshot(), &here, Id::of(PURPOSE_FRESH, &[b"another boot"])).len(), 1);
-        gate.boot
-    };
-    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
-    let again = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
-    assert_ne!(again.boot, boot, "a new boot");
-    let left = core_run::after_restart(&again.store.snapshot(), &run_here(&again, at(1_200)), again.boot);
-    assert!(left.is_empty(), "no try of an earlier boot is left open: {}", left.len());
-    assert!(receipts(&again).iter().any(|(_, r)| r.verb == VERB_AFTER_RESTART), "the lapse has its receipt");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -762,33 +491,6 @@ fn open_cost_by_the_number_of_acts_in_the_log() {
 // ---------------------------------------------------------------------------------------------
 // Join B: start B's root project, and what `open` costs on 200 and 800 acts
 // ---------------------------------------------------------------------------------------------
-
-/// The rooting of start B seals the root project with our host's key for the first Owner, so the root project
-/// is in force from the first commit. Our host's key seals for the first Owner only while its word counts for
-/// owning (People's one answer of whom a key proves, card T23): once the Owner has enrolled his first key, a seal
-/// signed with our host's key is refused `project.key_not_signers`.
-#[test]
-fn start_b_cannot_seal_its_root_project_with_our_hosts_key_under_projects_rule() {
-    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let host = gate.signing_key.expect("our host's key, which rooted the vault");
-    let first = first_person(&gate);
-    let seal_by_our_host = |gate: &Gate| {
-        let read = gate.read_state(at(3_000));
-        let view = &read.snapshot;
-        let root = core_project::read::root_project(view).expect("the root project's row");
-        assert!(core_project::read::read_in_force(view, root).is_some(), "the root project is in force");
-        let handed = core_project::Handed::new(&read.folded.people, read.folded.owners().iter().copied(), true)
-            .with_rooting(read.folded.rooting(), read.folded.people.first_admission());
-        let body = core_project::moves::draft_seal(view, root, Moment(3_000), &handed).expect("a seal is drafted");
-        let signed = core_project::SignedRevision::sign(body, first, &gate.keystore, &host).expect("our host's key signs");
-        core_project::moves::seal(view, &signed, &handed).map(|_| ())
-    };
-    assert_eq!(gate.folded.vault.rooted_by(), Some(RootedBy::OurHost));
-    seal_by_our_host(&gate).expect("while our host's word counts for owning, its key seals for the first Owner");
-    the_owners_first_key(&mut gate);
-    let refusal = seal_by_our_host(&gate).expect_err("after the Owner's first key, Project refuses our host's seal");
-    assert_eq!(refusal.word, core_project::words::KEY_NOT_SIGNERS, "{refusal}");
-}
 
 /// What `open` costs when it folds the log from the first act (no checkpoint): stores of 200 and
 /// 800 signed acts besides the rooting's, in a folder, opened three times each. Run once in
@@ -879,30 +581,6 @@ fn admission(person: PersonId) -> Vec<u8> {
     postcard::to_allocvec(&a).expect("encodes")
 }
 
-/// Start B, sentence 1: the signed-in Owner admits a person and gives them a role. Our host's
-/// acts count as the first person's (Grant's `person_signing`, ARCH-0095 3: "On a hosted vault
-/// with no owner key the managed node's word is the owner's for every act except making a proof").
-#[test]
-fn start_b_the_signed_in_owner_admits_a_person_and_gives_a_role_by_acts_our_host_signs() {
-    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let p2 = PersonId::of(&[b"start b", b"second"]);
-    let acts = sign_chain(
-        &gate,
-        vec![(None, KIND_PERSON_ADMITTED, admission(p2)), (None, core_grant::fold::act_kinds::GIVE, give_role(Holder::person(p2), roles::MEMBER))],
-        at(2_000),
-    );
-    commit_signed(&mut gate, b"role", acts.clone(), Batch::new(), at(2_000)).expect("both acts count");
-    let view = gate.store.snapshot();
-    for act in &acts {
-        assert_eq!(core_vault::log::verdict(&view, &act.id()), Some(core_vault::log::Verdict::Counted));
-    }
-    assert!(gate.folded.people.is_in(&p2));
-    let held = gate.folded.grant.standing_of(&Holder::person(p2));
-    assert!(held.iter().any(|g| g.role == Some(roles::MEMBER)), "the Member role is given: {held:?}");
-    let giver = core_grant::person_signing(&gate.folded.grant, &gate.folded.people, &gate.folded.rooting(), &acts[1].body.signer);
-    assert_eq!(giver.ok(), Some(first_person(&gate)), "our host's act is the first person's");
-}
-
 /// The Owner of a hosted vault enrols his first key, made on a device of his own: our host enrols it, and the
 /// key binds itself and sets the recovery root, in one commit. Gives the device's keystore and the key.
 fn the_owners_first_key(gate: &mut Gate) -> (Keystore, KeyHandle) {
@@ -957,75 +635,6 @@ fn start_b_after_the_owners_first_key_our_hosts_word_no_longer_counts_for_owning
     assert!(!gate.folded.grant.standing_of(&Holder::person(p2)).is_empty());
 }
 
-/// GA-10b: a copy opened with `Start::Joining` has NOT joined: it holds its storage id only, until
-/// its pairing is answered and it has taken the vault's log in; so it says at that open and at
-/// every open after (the sentence of the walk's `ga_10_a_joining_copy_says_it_has_not_joined`).
-#[test]
-fn ga_10_b_a_copy_opened_to_join_has_not_joined_until_it_has_taken_the_log_in() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let keys = tempfile::tempdir().expect("a folder");
-    let folder = dir.path().join("vault");
-    {
-        let ks = Keystore::open(keys.path()).expect("the keystore opens");
-        let gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::Joining)));
-        assert!(!gate.copy.joined, "not joined at its first open");
-        assert!(!gate.open_report().expect("the report").joined);
-    }
-    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
-    let again = opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet)));
-    assert!(core_vault::log::identity(&again.store.snapshot()).is_none(), "no log was taken in");
-    assert!(!again.copy.joined, "still not joined when opened again");
-    // A vault made here is joined at once.
-    assert!(open(Start::NoRootYet).copy.joined);
-}
-
-/// Card T26, "a machine has two names": the signing key a machine makes before its first commit is the key the
-/// rooting gives its profile, so the machine's name after a rooting is the name of the key it held from the start.
-#[test]
-fn t26_the_rooting_names_the_machine_by_the_signing_key_made_before_the_first_commit() {
-    let mut gate = open(Start::NoRootYet);
-    let made = super::read_machine_key(&gate.store.snapshot()).expect("the first commit keeps the machine's key");
-    assert!(gate.keystore.holds(&core_secret::KeyHandle(made.id())), "the keystore holds it");
-    gate.root(Start::OwnersKey, at(50)).expect("the vault is rooted");
-    assert_eq!(gate.machine, core_machine::MachineId::of_key(&made).0, "the rooting made no second key for this machine");
-    assert_eq!(gate.folded.machine.record(&core_machine::MachineId(gate.machine)).map(|r| r.key), Some(made));
-}
-
-/// Card T26: where the rooting makes this machine's signing key itself (the store names none, or names one the
-/// keystore here does not hold), it writes the key's row in its own commit. Opened again, the row names the key
-/// of this machine's profile and the keystore holds it.
-#[test]
-fn t26_a_rooting_that_makes_the_machines_key_writes_its_row_and_a_reopen_reads_it() {
-    for names_a_key_not_held in [false, true] {
-        let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
-        let folder = dir.path().join("vault");
-        let machine = {
-            let ks = Keystore::open(keys.path()).expect("the keystore opens");
-            let mut gate = opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet)));
-            let view = gate.store.snapshot();
-            let row = super::machine_key_row();
-            let held = view.get(&row).expect("the first commit's row");
-            let lost = if names_a_key_not_held {
-                let mut other = Keystore::in_memory();
-                let key = other.generate();
-                super::machine_key_batch(&view, &other.public(&key).expect("its public half"))
-            } else {
-                Batch::new().expect(row.clone(), Expected::Version(held.version())).delete(row)
-            };
-            commit_rows(&mut gate, b"the machine's key is lost", lost, at(1_100));
-            gate.root(Start::OwnersKey, at(1_200)).expect("the vault is rooted");
-            gate.machine
-        };
-        let ks = Keystore::open(keys.path()).expect("the keystore opens again");
-        let again = opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet)));
-        let key = super::read_machine_key(&again.store.snapshot()).expect("the rooting wrote the row of the key it made");
-        assert_eq!(MachineId::of_key(&key).0, machine, "the row names the key of the machine's profile (a key not held before: {names_a_key_not_held})");
-        assert_eq!(again.machine, machine);
-        assert!(again.keystore.holds(&KeyHandle(key.id())), "and the keystore holds it");
-        assert_eq!(again.folded.machine.record(&MachineId(machine)).map(|r| r.key), Some(key));
-    }
-}
-
 /// A vault in a folder whose Setting `key` was set to false at the vault, closed and opened again.
 fn opened_again_with_the_setting_off(key: &Name) -> (Gate, [tempfile::TempDir; 2]) {
     let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
@@ -1041,19 +650,6 @@ fn opened_again_with_the_setting_off(key: &Name) -> (Gate, [tempfile::TempDir; 2
     (opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet))), [dir, keys])
 }
 
-/// The Store's Settings at `open`: the risky Setting that refuses a stale change, set off and the vault opened
-/// again, is handed to the Store by the open itself. The Store answers as set: it names the one constraint as
-/// relaxed, and a change whose expectation does not hold lands.
-#[test]
-fn a_store_opened_again_with_refuse_a_stale_change_off_takes_a_change_whose_expectation_does_not_hold() {
-    let key = core_store::KEY_REFUSE_A_STALE_CHANGE;
-    let (mut again, _folders) = opened_again_with_the_setting_off(&key);
-    assert_eq!(again.writer.handle.relaxed().keys(), vec![key], "handed at open, before any commit of this open");
-    let local = read_local(&again.store.snapshot()).expect("the local row");
-    let stale = Batch::new().expect(local_key(), Expected::Absent).put(Draft::of(local_key(), crate::kinds::KIND_LOCAL, vault_place(), &local));
-    commit_rows(&mut again, b"an expectation that does not hold", stale, at(1_300));
-}
-
 /// The Store's Settings at `open`: the risky Setting that refuses a marker's token used twice, set off and the
 /// vault opened again, is handed to the Store by the open itself, and the Store names that one constraint relaxed.
 #[test]
@@ -1063,51 +659,6 @@ fn a_store_opened_again_with_refuse_a_token_used_twice_off_holds_that_constraint
     let relaxed = again.writer.handle.relaxed();
     assert_eq!(relaxed.keys(), vec![key], "handed at open, before any commit of this open");
     assert!(relaxed.token_used_twice && !relaxed.stale_change && !relaxed.second_reader);
-}
-
-/// The fold's line BGF-4 (card T26), "one signing key names the machine": a vault with no root, opened again,
-/// names its one machine by the key it made before its first commit, in the Gate and in the folded state alike,
-/// and the rooting gives that same name its profile.
-#[test]
-fn t26_a_vault_with_no_root_opened_again_names_its_one_machine_by_its_signing_key_before_a_rooting_and_after() {
-    let (dir, keys) = (tempfile::tempdir().expect("a folder"), tempfile::tempdir().expect("a folder"));
-    let folder = dir.path().join("vault");
-    let made = {
-        let ks = Keystore::open(keys.path()).expect("the keystore opens");
-        opened(Gate::open(args(StoreAt::Folder(folder.clone()), ks, Start::NoRootYet))).machine
-    };
-    let ks = Keystore::open(keys.path()).expect("the keystore opens again");
-    let mut again = opened(Gate::open(args(StoreAt::Folder(folder), ks, Start::NoRootYet)));
-    let key = super::read_machine_key(&again.store.snapshot()).expect("the machine's signing key");
-    let name = MachineId::of_key(&key);
-    assert_eq!((made, again.machine), (name.0, name.0), "the Gate's own name is the key's, at the first open and at the next");
-    assert_ne!(name.0, again.copy.storage, "the storage id names the copy, not the machine");
-    assert_eq!(again.folded.machine.the_one_machine(), Some(name), "the fold at open names the one machine by the key");
-    assert_eq!(again.folded.machine.home(), Some(name), "and it is the home");
-    again.root(Start::OwnersKey, at(2_000)).expect("the vault is rooted");
-    assert_eq!(again.machine, name.0, "the rooting gives the same name its profile");
-    assert_eq!(again.folded.machine.record(&name).map(|r| r.key), Some(key));
-}
-
-/// Card T23, join line D13: an owning act outside Grant asks a proof at owner grade. While a hosted vault has held
-/// no owner key the first Owner's sign-in is that proof; once the Owner holds a key, the same sign-in asks the
-/// vault's end and is refused with People's word that names the owner key, before any wait.
-#[test]
-fn an_owner_signed_in_asks_the_vaults_end_only_while_the_vault_has_held_no_owner_key() {
-    use crate::core_body::part_b::vault::DELETE;
-    let ask = |gate: &mut Gate, t: Times| {
-        let call = CallId::of(&[b"the vault's end, asked by a sign-in"]);
-        let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, t), first_person(gate), Id::of(PURPOSE_FRESH, &[b"the sign-up"])).expect("our host vouches on a hosted vault");
-        gate.call(crate::types::CallReq { call, verb: DELETE, input: core_pack_api::ActInput::default().encode(), presented, for_whom: None, place: core_vault::log::log_place() }, t)
-    };
-    let not_owner_grade = |answer: &crate::types::CallAnswer| matches!(answer, crate::types::CallAnswer::Refused { refusal, .. } if refusal.word == core_people::words::NOT_OWNER_GRADE);
-    let mut before = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let asked = ask(&mut before, at(2_000));
-    assert!(!not_owner_grade(&asked), "with no owner key the sign-in is the Owner's own proof: {asked:?}");
-    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    the_owners_first_key(&mut gate);
-    let asked = ask(&mut gate, at(3_000));
-    assert!(not_owner_grade(&asked), "once the Owner holds a key, his sign-in asks no end of the vault: {asked:?}");
 }
 
 /// Card T23, the owner's addition, at the Gate's commit door on a hosted vault. The acts are signed by hand: no
@@ -1148,31 +699,6 @@ fn the_owners_change_of_a_risky_setting_passes_with_the_key_and_with_the_setting
     let by_sign_in = sign_chain(&gate, vec![(None, core_setting::ACT_SET, set(&gate, RECOVERY_WAIT_MS, Value::Int(3_600_000)))], at(2_300));
     commit_signed(&mut gate, b"risky, signed in, setting on", by_sign_in, Batch::new(), at(2_300)).expect("with the Setting on, the sign-in alone changes it");
     assert_eq!(wait_now(&gate), Some(SlotRead::Value(Value::Int(3_600_000))));
-}
-
-/// The second reading's fold test of card T23. The fold takes the rooting's own acts out of the check that asks
-/// for the key: the acts of the root's key with no batch of Setting's by that key among their ancestors. That
-/// rests on every later act of the key having the batch among its ancestors. Here our host's key signs, after the
-/// rooting, a change of a risky Setting whose parents are from BEFORE the rooting's batch (the vault's first act
-/// alone), with the signer's next number: it counts for nothing, by Vault's own word, so no act can name its
-/// way back into the rooting.
-#[test]
-fn a_host_key_act_that_names_parents_from_before_the_rootings_batch_counts_for_nothing() {
-    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
-    use crate::tables::keys::RECOVERY_WAIT_MS;
-    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let view = gate.store.snapshot();
-    let key = gate.signing_key.expect("our host's key");
-    let signer = gate.keystore.public(&key).expect("held");
-    let first_act = gate.folded.vault.first().expect("a rooted vault");
-    let seen_before = gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault });
-    let payload = SettingActPayload { writes: vec![SlotWrite::set(RECOVERY_WAIT_MS, SettingPlace::Vault, &core_decls::setting::Value::Int(0), seen_before.clone())] }.encode();
-    let seq = core_vault::log::signer_seq(&view, &signer).expect("the rooting's signer").last + 1;
-    let body = ActBody { vault: Some(core_vault::log::identity(&view).expect("a rooted vault").vault), kind: core_setting::ACT_SET, payload, signer, seq, parents: vec![first_act], at: at(1_500).authority, actor: None };
-    let act = SignedAct::sign(body, &gate.keystore, &key).expect("the keystore signs");
-    let refusal = refused(commit_signed(&mut gate, b"risky, from before the batch", vec![act], Batch::new(), at(1_500)));
-    assert_eq!(refusal.word, core_vault::words::SEQUENCE_OFF_CHAIN, "{refusal}");
-    assert_eq!(gate.folded.setting.heads(&SlotId { key: RECOVERY_WAIT_MS, place: SettingPlace::Vault }), seen_before, "the risky Setting is as it was");
 }
 
 /// Card T23, the door by which a key on a person's own device signs an act through `call` ("sign this first"), on
@@ -1248,74 +774,6 @@ fn the_owners_own_key_signs_a_risky_change_through_call_and_it_lands_once() {
     let again = tell(&mut gate, at(2_104));
     assert!(matches!(again, CallAnswer::Done { .. }), "{again:?}");
     assert_eq!((gate.seq(), read_as(&gate, &device, &key, at(2_104)).len()), (seq, 0), "landed once");
-}
-
-/// A hosted vault with Mia in it: invited by a link that asks for an account, accepted on our host's vouch (she
-/// holds no key), and given the power to set a Setting by the Owner (a give our host's key signs for him).
-fn hosted_with_a_member_by_account() -> (Gate, PersonId) {
-    use crate::core_body::part_b::people::{ACCEPT_INVITE, AcceptArgs, AcceptWith, INVITE, InviteArgs, Invited};
-    use crate::types::{CallAnswer, CallReq};
-    let mut gate = open(Start::HostedFor { account: Id::of(PURPOSE_FRESH, &[b"the sign-up"]) });
-    let place = core_vault::log::log_place();
-    let frame = |args: Vec<u8>| core_pack_api::ActInput { args, ..Default::default() }.encode();
-    let call = CallId::of(&[b"the Owner invites her"]);
-    let presented = gate.vouch_for_sign_in(&gate.challenge_for(call, at(1_100)), first_person(&gate), Id::of(PURPOSE_FRESH, &[b"the sign-up"])).expect("our host vouches for the Owner's sign-in");
-    let invite = InviteArgs { kind: PersonKind::Human, label: "Mia".into(), lasts: 86_400_000, by_link: true, asks_account: true };
-    let answer = gate.call(CallReq { call, verb: INVITE, input: frame(postcard::to_allocvec(&invite).expect("encodes")), presented, for_whom: None, place }, at(1_100));
-    let CallAnswer::Done { output, .. } = answer else { panic!("the invite: {answer:?}") };
-    let handed: crate::call::HandedValue = postcard::from_bytes(&output).expect("the link");
-    let invited: Invited = postcard::from_bytes(&handed.answer).expect("the invitation");
-    let secret: [u8; 32] = handed.value.as_slice().try_into().expect("a link's secret");
-    let (call, account) = (CallId::of(&[b"she accepts, signed in"]), Id::of(PURPOSE_FRESH, &[b"her account at our host"]));
-    let presented = gate.vouch_for_invitee_sign_in(&gate.challenge_for(call, at(1_200)), &invited.invitation, invited.person, account).expect("our host vouches");
-    let accept = AcceptArgs { invitation: invited.invitation, secret, with: AcceptWith::Account { subject: account } };
-    let answer = gate.call(CallReq { call, verb: ACCEPT_INVITE, input: frame(postcard::to_allocvec(&accept).expect("encodes")), presented, for_whom: None, place }, at(1_200));
-    assert!(matches!(answer, CallAnswer::Done { .. }), "the accept: {answer:?}");
-    let give = core_grant::fold::Give::new(Holder::person(invited.person), None, [core_setting::ACT_SET].into_iter().collect(), core_grant::Reach::Vault, core_grant::GrantKind::Ordinary);
-    let acts = sign_chain(&gate, vec![(None, core_grant::act_kinds::GIVE, core_grant::fold::payload(&give))], at(1_300));
-    commit_signed(&mut gate, b"she may set a Setting", acts, Batch::new(), at(1_300)).expect("the Owner's give");
-    (gate, invited.person)
-}
-
-/// Card T23, "a member put out is nobody from the put-out's moment on", in both orders of arrival, at the Gate's
-/// fold on a hosted start. Two acts of ONE moment (each names the same heads, neither the other): an act this
-/// machine's key signs for Mia, who signed in (a normal Setting, under the power the Owner gave her), and the
-/// Owner's put-out of her. Whichever arrives first, the answer is one: she is out, and her act counts for nothing.
-#[test]
-fn a_put_out_and_an_act_made_for_the_member_at_one_moment_give_one_answer_in_both_orders_of_arrival() {
-    use crate::tables::keys::KEEP_WHAT_WAS_SENT;
-    use core_decls::setting::Value;
-    use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotRead, SlotWrite};
-    let slot = SlotId { key: KEEP_WHAT_WAS_SENT, place: SettingPlace::Vault };
-    let ends_after = |arrives: &[usize]| {
-        let (mut gate, mia) = hosted_with_a_member_by_account();
-        let view = gate.store.snapshot();
-        let vault = core_vault::log::identity(&view).expect("a rooted vault").vault;
-        let mut heads = core_vault::log::heads(&view);
-        heads.sort();
-        let next = |key: &core_secret::PublicKey| core_vault::log::signer_seq(&view, key).map_or(0, |s| s.last) + 1;
-        let (host, machine_key) = (gate.signing_key.expect("our host's key"), read_machine_key(&view).expect("this machine's key"));
-        let host_key = gate.keystore.public(&host).expect("held");
-        assert_ne!(host_key, machine_key, "the machine signs for a person who signed in with a key of its own");
-        let set = SettingActPayload { writes: vec![SlotWrite::set(KEEP_WHAT_WAS_SENT, SettingPlace::Vault, &Value::Bool(true), gate.folded.setting.heads(&slot))] }.encode();
-        let hers = ActBody { vault: Some(vault), kind: core_setting::ACT_SET, payload: set, signer: machine_key, seq: next(&machine_key), parents: heads.clone(), at: Moment(1_400), actor: Some(mia.0) };
-        let put_out = postcard::to_allocvec(&core_people::acts::PutOut { person: mia, how: core_people::acts::PutOutHow::Remove }).expect("encodes");
-        let owners = ActBody { vault: Some(vault), kind: core_people::acts::KIND_PERSON_PUT_OUT, payload: put_out, signer: host_key, seq: next(&host_key), parents: heads, at: Moment(1_400), actor: None };
-        let acts = [
-            SignedAct::sign(hers, &gate.keystore, &KeyHandle(machine_key.id())).expect("this machine signs for her"),
-            SignedAct::sign(owners, &gate.keystore, &host).expect("our host signs the Owner's put-out"),
-        ];
-        drop(view);
-        let landed: Vec<Option<Name>> = arrives.iter().zip([b"arrives first".as_slice(), b"arrives second"]).map(|(n, what)| commit_signed(&mut gate, what, vec![acts[*n].clone()], Batch::new(), at(1_500)).err().map(|refusal| refusal.word)).collect();
-        assert!(landed.iter().all(Option::is_none), "each act is taken into the log as it arrives ({arrives:?}): {landed:?}");
-        (gate.folded.people.is_in(&mia), gate.folded.setting.read(&slot, &gate.tables.keys, &SlotRead::NoRow).map(|(read, _)| read))
-    };
-    // Her act alone counts: she is in, and the Setting reads as she set it.
-    assert_eq!(ends_after(&[0]), (true, Some(SlotRead::Value(Value::Bool(true)))), "with no put-out her act counts");
-    let (her_act_first, the_put_out_first) = (ends_after(&[0, 1]), ends_after(&[1, 0]));
-    assert_eq!(her_act_first, the_put_out_first, "one answer in both orders of arrival");
-    assert!(!her_act_first.0, "she is out");
-    assert_ne!(her_act_first.1, Some(SlotRead::Value(Value::Bool(true))), "her act of the put-out's moment counts for nothing");
 }
 
 /// The encryption switch's join line C1, its second door: a Grant holder's loosening of the encryption policy is

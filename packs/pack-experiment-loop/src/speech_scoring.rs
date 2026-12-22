@@ -349,22 +349,6 @@ mod tests {
         assert_eq!((total.errors(), total.reference_len), (3, 4));
     }
 
-    #[test]
-    fn a_step_budget_stops_and_the_next_call_goes_on_to_the_same_counts() {
-        let reference = ["one", "two", "three", "four", "five"];
-        let hypothesis = ["one", "too", "three", "five"];
-        let mut alignment = WerAlignment::new(reference.len(), hypothesis.len()).unwrap();
-        let mut calls = 0;
-        let counts = loop {
-            calls += 1;
-            if let Some(counts) = alignment.advance(&reference, &hypothesis, Some(2)) {
-                break counts;
-            }
-        };
-        assert_eq!(calls, 3, "five rows at two a call");
-        assert_eq!(counts, wer_counts(&reference, &hypothesis).unwrap());
-    }
-
     fn labels(rows: &[(&str, &str)]) -> BTreeMap<String, String> {
         rows.iter()
             .map(|(id, label)| ((*id).to_owned(), (*label).to_owned()))

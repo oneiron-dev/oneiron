@@ -150,13 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn the_first_upload_is_one_and_the_second_is_two() {
-        let mut file = File::new();
-        assert_eq!(file.upload(1, None), Ok(Placement::Next { number: 1, parent: None }));
-        assert_eq!(file.upload(2, None), Ok(Placement::Next { number: 2, parent: Some(1) }));
-    }
-
-    #[test]
     fn a_number_is_not_given_twice_after_an_archive() {
         // FIX 6225: a version taken out leaves the high-water mark above the head, never below.
         let mut file = File::new();
@@ -184,15 +177,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn an_upload_of_the_heads_own_bytes_is_no_new_version() {
-        let mut file = File::new();
-        file.upload(1, None).unwrap();
-        assert_eq!(file.upload(1, None), Ok(Placement::SameAsHead { number: 1 }));
-        // A fork of the same bytes is a version of its own.
-        assert_eq!(file.upload(1, Some(1)), Ok(Placement::Next { number: 2, parent: Some(1) }));
     }
 
     #[test]

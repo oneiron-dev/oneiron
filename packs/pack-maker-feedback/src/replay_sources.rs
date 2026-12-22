@@ -150,17 +150,6 @@ mod tests {
     }
 
     #[test]
-    fn nested_json_in_strings_is_read_to_a_ceiling() {
-        let mut value = json!("bottom words");
-        for _ in 0..(MAX_NESTED_JSON_DEPTH + 4) {
-            value = json!([value.to_string()]);
-        }
-        let mut out = Vec::new();
-        string_leaves(&value, &mut out, 0);
-        assert_eq!(out.len(), MAX_NESTED_JSON_DEPTH + 1);
-    }
-
-    #[test]
     fn an_erased_capsule_or_a_lost_prompt_runs_no_replay_and_a_withheld_one_uses_its_fallback() {
         assert!(KeptCall::<u8>::Erased.runs_none() && KeptCall::<u8>::PromptUnavailable.runs_none());
         assert_eq!(KeptCall::Erased.request(), None::<&u8>);

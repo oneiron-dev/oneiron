@@ -36,10 +36,6 @@ pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
 }
 
-pub fn elsewhere() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"another world"]))
-}
-
 pub fn a_key(what: &str) -> Id {
     Id::of(TEST, &[what.as_bytes()])
 }

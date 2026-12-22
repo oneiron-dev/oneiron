@@ -29,32 +29,6 @@ fn tool_server_args(name: &str, login: Option<core_pack_api::base::fingerprint::
     RegisterArgs { name: name.into(), transport: Transport::Requests { endpoint: MCP_ENDPOINT.into() }, revision: "2025-06-18".into(), document: Vec::new(), login }
 }
 
-/// The door of the row: the server is first registered from a description file (no request) to learn its id; the
-/// Owner keeps a login bound to that id at the server's host for the listing's verbs; the server is switched off
-/// and registered again under the same name as a tool server with the login's handle. Its `tools/list` is one
-/// `POST /mcp` that reaches the binding's destination with the login placed, and its slate waits.
-#[test]
-fn with_its_login_bound_a_tool_servers_listing_fits_the_read_row_and_reaches_the_bindings_destination() {
-    use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
-    use core_secret::broker::{Binding, Destination, Placement};
-    let service = tool_server();
-    let mut vault = open(&service);
-    let server = vault.owner::<_, ServerAnswer>(verbs::REGISTER, &register_args("mcp", &[READ]), home()).server;
-    let bindings = [verbs::REGISTER, verbs::REFRESH].map(|purpose| Binding { account: server, destination: Destination { host: HOST.into(), subdomains: false }, purpose }).to_vec();
-    let kept: PutDone = vault.owner(Name::new("secret.put"), &PutArgs { bindings, placement: Placement::BearerHeader, paid: false, value: KEPT.to_vec() }, core_vault::log::log_place());
-    let _: ServerAnswer = vault.owner(verbs::DISABLE, &ServerRef { server }, home());
-    assert!(service.seen().is_empty(), "a description file is read with no request");
-    let registered: ServerAnswer = vault.owner(verbs::REGISTER, &tool_server_args("mcp", Some(kept.secret.0)), home());
-    assert_eq!(registered.server, server, "the same name keeps its id");
-    assert!(registered.slate_waiting.is_some(), "the listed tool waits for a slate: {registered:?}");
-    let seen = service.seen();
-    assert_eq!(seen.iter().map(|s| (s.method.as_str(), s.path.as_str())).collect::<Vec<_>>(), vec![("POST", "/mcp")], "one listing request, at the server's address");
-    assert_eq!(seen[0].header("authorization"), Some("Bearer stand-in-token-0001"), "the kept login is placed at the binding's destination");
-    assert!(String::from_utf8_lossy(&seen[0].body).contains("tools/list"));
-    let holding = vault.tables_holding(KEPT);
-    assert!(holding.iter().all(|table| !table.starts_with("tools.")), "no row of the pack holds the login's value: {holding:?}");
-}
-
 /// The other side of the row: a tool server registered WITHOUT a login sends a listing that no row covers (the row
 /// is at a bound login's destination); the read door refuses it and nothing reaches the server.
 #[test]

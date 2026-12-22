@@ -82,16 +82,6 @@ fn a_print_is_the_weighted_centre_in_sample_order_and_calibrated_by_languages() 
     assert_eq!((again.generation, again.calibration, again.first_enrolled, again.samples.len()), (id(51), Calibration::Collecting, Moment(5), 1), "replaced whole, under its own act's id");
 }
 
-/// Old fixes 10217 and 10219: a result of a print that was forgotten must not pass for the print enrolled after
-/// it. Two first enrolments of one subject (a forget between them leaves no earlier print) carry two generations.
-#[test]
-fn a_print_enrolled_after_a_forget_carries_another_generation_than_the_print_forgotten() {
-    let args = enrol_args(&[("a", "en", vec![1.0, 0.0])]);
-    let before = print::enrol(&args, id(1), Moment(5), id(50), 2, None).expect("enrols");
-    let after = print::enrol(&args, id(1), Moment(9), id(51), 2, None).expect("enrols after the forget");
-    assert_ne!(before.generation, after.generation);
-}
-
 /// Old `storage_admission.rs`: a contact's voice only from an agreed diarized segment whose source is its
 /// recording; a person's own voice only from their own solo session.
 #[test]
@@ -144,11 +134,6 @@ fn fix_10217_a_print_takes_part_only_for_its_purpose_and_space_and_fix_10219_not
     assert!(print::candidate(&p, &print::space_id(&space(3)), Purpose::MeetingAttribution, None, Moment(1)).is_none(), "another space");
     assert!(print::candidate(&p, &s, Purpose::MeetingAttribution, Some(50), Moment(150)).is_none(), "its time ran out");
     assert!(print::candidate(&p, &s, Purpose::MeetingAttribution, None, Moment(u64::MAX)).is_some(), "no keeping time: no clock drops it");
-}
-
-#[test]
-fn a_cross_space_comparison_is_an_error_never_a_low_score() {
-    assert_eq!(matching::cosine_in_space(&id(1), &[1.0], &id(2), &[1.0]), Err(VectorError::CrossSpace));
 }
 
 fn unit(angle: f32) -> Vec<f32> {

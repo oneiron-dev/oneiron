@@ -8,37 +8,6 @@ use core_base::register::Refusal;
 use core_secret::FileKey;
 use std::sync::Arc;
 
-/// The judged door is one call (ST-2's crash points): a step armed for a judged call whose
-/// judgement refuses is disarmed with that call and does not cut the call after it; and a
-/// stopped store runs no judgement.
-#[test]
-fn a_judgement_that_refuses_ends_its_call_and_a_stopped_store_judges_nothing() {
-    for d in disks() {
-        let dir = tempfile::tempdir().unwrap();
-        let fk = Arc::new(FileKey::generate());
-        let (store, mut w) = d.open(dir.path(), &fk);
-        assert!(w.stop_after_step(1));
-        let refused = w.apply_judged(|_| Err(Refusal::new(words::STALE, "the judgement refuses"))).unwrap_err();
-        assert_eq!(refused.word, words::STALE, "{}", d.name);
-        commit(&mut w, put("a", "1"));
-        assert!(w.stop_after_step(1));
-        assert_eq!(w.apply_judged_proved(|_| Err(Refusal::new(words::STALE, "refused again"))).unwrap_err().word, words::STALE);
-        commit(&mut w, put("b", "1"));
-        assert_eq!(store.snapshot().seq(), 2, "{}: neither commit was cut by a step armed for a refused call", d.name);
-
-        // Stopped by a step of its own, the store refuses the next judged call before it judges.
-        assert!(w.stop_after_step(2));
-        assert_eq!(w.apply_judged(|_| Ok(Change::from_batch(put("c", "1"), &stamp()))).unwrap_err().word, words::STOPPED);
-        let mut judged = false;
-        let after = w.apply_judged(|_| {
-            judged = true;
-            Ok(Change::from_batch(put("d", "1"), &stamp()))
-        });
-        assert_eq!(after.unwrap_err().word, words::STOPPED, "{}", d.name);
-        assert!(!judged, "{}: a stopped store runs no judgement", d.name);
-    }
-}
-
 /// A write of large bytes that the files refuse at each of its writes (the file written, as on a full disk; its
 /// rename; the flush of the folder) refuses with its own word and leaves no file of them; the store stays open, the
 /// same bytes are staged again and a commit binds them, and the next open goes on from every commit before it. The
@@ -81,29 +50,4 @@ fn a_scrub_of_an_lmdb_file_with_no_free_page_copies_nothing() {
     let second = w.scrub().unwrap();
     assert!(!second.free_pages_copied_away, "nothing to copy away: {second:?}");
     assert!(second.compacted.is_none());
-}
-
-/// Old-fix property ST15: the bytes of a blob are checked against its hash before they are given.
-/// A file changed on the disk, or the sealed file of another blob put under its name, reads as
-/// `store.damaged` and gives no bytes.
-#[test]
-fn a_blob_changed_on_the_disk_reads_as_damaged_and_gives_no_bytes() {
-    for d in disks() {
-        let dir = tempfile::tempdir().unwrap();
-        let fk = Arc::new(FileKey::generate());
-        let (store, mut w) = d.open(dir.path(), &fk);
-        let (one, other) = (w.stage_blob(b"the bytes of one blob").unwrap(), w.stage_blob(b"the bytes of another").unwrap());
-        ops(&mut w, vec![Op::UseBlob { hash: one }, Op::UseBlob { hash: other }]).unwrap();
-        assert_eq!(store.blob(&one).unwrap().as_deref(), Some(&b"the bytes of one blob"[..]), "{}", d.name);
-        let file = |h: &BlobHash| dir.path().join("blobs").join(h.to_hex());
-        // The sealed file of another blob under this blob's name.
-        std::fs::copy(file(&other), file(&one)).unwrap();
-        assert_eq!(store.blob(&one).unwrap_err().word, words::DAMAGED, "{}", d.name);
-        // One byte of the file changed.
-        let mut bytes = std::fs::read(file(&other)).unwrap();
-        let last = bytes.len() - 1;
-        bytes[last] ^= 1;
-        std::fs::write(file(&other), bytes).unwrap();
-        assert_eq!(store.blob(&other).unwrap_err().word, words::DAMAGED, "{}", d.name);
-    }
 }

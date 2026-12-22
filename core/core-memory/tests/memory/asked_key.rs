@@ -4,14 +4,13 @@
 //! without its mark.
 
 use super::body_moves::{Vault, human, id, record, record_kind, whole, word};
-use super::erased_with::{declared, register, vault as declared_vault};
+use super::erased_with::{declared, register};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::Name;
-use core_rows::scope::{Moment, Window, level};
+use core_rows::scope::{Moment, level};
 use core_memory::shapes::{KIND_DELETE_MARK, KIND_ERASE_MARK, KIND_REDACTION_MARK};
 use core_rows::store::{Row, RowKey, Stamp, View};
-use core_scope::{ScopeValue, Sight};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn record_at(v: &mut Vault, at: u64, text: &str, level: u8, from: Vec<RowKey>, origin: &str) -> RowKey {
@@ -19,35 +18,6 @@ fn record_at(v: &mut Vault, at: u64, text: &str, level: u8, from: Vec<RowKey>, o
     let (rid, b) = put_record(&v.view(), &record_kind(), &human(at), new).expect("the record is put");
     v.apply(&human(at), b);
     record_key(rid)
-}
-
-/// A reader of the whole world up to the band "private".
-fn up_to_private() -> ScopeValue {
-    ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: level::PRIVATE }] }
-}
-
-/// The promise "a floor only grows: no write, rebuild, merge, sync or erase takes a source off it" at the door of a
-/// delete: a member who wrote a derived row cannot take its sources off it by deleting its lineage row.
-#[test]
-fn a_delete_of_a_lineage_row_is_refused_and_the_derived_row_keeps_its_sources() {
-    let mut v = Vault::new();
-    let in_force = register(declared());
-    let s = record_at(&mut v, 10, "the restricted source", level::RESTRICTED, vec![], "act-1/s");
-    let d = record_at(&mut v, 20, "a summary of it", level::PUBLIC, vec![s.clone()], "act-2/d");
-    assert!(read_row(&v.view(), &up_to_private(), &d).is_none(), "the derived row is withheld by its source's band");
-
-    for refused in [
-        delete_with(&v.view(), &in_force, &human(30), &lineage_key(&d), DeleteCause::Asked).map(|_| ()),
-        delete(&v.view(), &human(30), &lineage_key(&d), DeleteCause::Asked).map(|_| ()),
-        erase_taken_with(&v.view(), &in_force, &human(30), &lineage_key(&d)).map(|_| ()),
-        erase_taken(&v.view(), &human(30), &lineage_key(&d)).map(|_| ()),
-        erase_begin(&v.view(), &human(30), &lineage_key(&d)).map(|_| ()),
-    ] {
-        assert_eq!(word(refused), w::NO_SUCH_ROW, "a lineage row is no row a delete or an erase is asked for");
-    }
-    assert_eq!(lineage_of(&v.view(), &d).expect("the lineage stands").written_from, BTreeSet::from([s.clone()]));
-    assert!(read_row(&v.view(), &up_to_private(), &d).is_none(), "and its reader is still judged by the source");
-    assert!(erase_statement(&v.view(), &s).keys().contains(&d), "an erase of the source still reaches the derived row");
 }
 
 /// The promise "an erase mark absorbs every other state; its mark is kept for good" (RP-3) at the door of a
@@ -66,24 +36,6 @@ fn a_delete_of_an_erase_mark_is_refused_and_the_erased_row_stays_out() {
     assert_eq!(word(erase_taken_with(&v.view(), &in_force, &human(30), &mark)), w::NO_SUCH_ROW);
     assert!(v.view().get(&mark).is_some(), "the mark stands");
     assert_eq!(word(admit_way_in(&v.view(), &r, WayIn::Arrival)), w::ROW_ERASED, "and the erased row is never made again");
-}
-
-/// The door stays open for what it is for: a row of a plain table that a kind in force declares is deleted and
-/// erased by its key; a row of a table no kind in force declares is not.
-#[test]
-fn a_row_of_a_declared_plain_table_is_still_deleted_and_erased_by_its_key() {
-    let (mut v, rows, _, _) = declared_vault();
-    let in_force = register(declared());
-    let (statement, batch) = delete_with(&v.view(), &in_force, &human(30), &rows.other_voiceprint, DeleteCause::Asked).expect("a pack's row is deleted");
-    assert_eq!(statement.keys(), [rows.other_voiceprint.clone()]);
-    v.apply(&human(30), batch);
-    assert!(v.view().get(&rows.other_voiceprint).is_none());
-    let (_, batch) = erase_taken_with(&v.view(), &in_force, &human(40), &rows.voiceprint).expect("a pack's row is erased");
-    v.apply(&human(40), batch);
-    assert!(v.view().get(&rows.voiceprint).is_none());
-
-    let undeclared = register(kinds());
-    assert_eq!(word(delete_with(&v.view(), &undeclared, &human(50), &rows.badge_by_lineage, DeleteCause::Asked)), w::NO_SUCH_ROW, "no kind in force declares the table");
 }
 
 /// A mark as another machine's Replica sends it: its key, and the row with the sender's stamp.

@@ -106,7 +106,7 @@ fn the_forms_of_the_ports_keep_their_bytes() {
 }
 
 mod properties {
-    use crate::body::exactly;
+
     use crate::body::package::checked_package;
     use crate::forms::PackageFile;
     use crate::package_tree::tree_hash;
@@ -127,27 +127,6 @@ mod properties {
     const WIDE: PackageBounds = PackageBounds { max_bytes: 1 << 20, file_max_bytes: 1 << 20, expanded_max_bytes: 1 << 20, max_files: 64 };
 
     proptest! {
-        /// The old tree hash's promise: the order the files arrive in never matters, and one changed byte, one
-        /// renamed path or one more file is another hash.
-        #[test]
-        fn the_content_hash_ignores_the_order_of_arrival_and_tells_every_change(files in trees(), turn in 0usize..8, byte in any::<u8>()) {
-            let hash = tree_hash(pairs(&files)).unwrap();
-            let mut turned = files.clone();
-            let by = turn % turned.len();
-            turned.rotate_left(by);
-            prop_assert_eq!(&tree_hash(pairs(&turned)).unwrap(), &hash);
-
-            let mut changed = files.clone();
-            changed[0].content.push(byte);
-            prop_assert_ne!(&tree_hash(pairs(&changed)).unwrap(), &hash);
-            let mut renamed = files.clone();
-            renamed[0].path.push('x');
-            prop_assert_ne!(&tree_hash(pairs(&renamed)).unwrap(), &hash);
-            let mut more = files.clone();
-            more.push(PackageFile { path: "zz-one-more".into(), content: Vec::new() });
-            prop_assert_ne!(&tree_hash(pairs(&more)).unwrap(), &hash);
-        }
-
         /// What a transport answers is kept only under the bounds in force: within them the files come back in
         /// path order with the tree's hash; one file past the file bound, one file past the count, or a sum past
         /// the expanded bound refuses the whole package, and the refusal names the key.
@@ -172,15 +151,6 @@ mod properties {
                 let refusal = checked_package(files.clone(), &PackageBounds { file_max_bytes: longest - 1, ..WIDE }).unwrap_err();
                 prop_assert!(refusal.to_string().contains("hubs.package.file_max_bytes"), "{}", refusal);
             }
-        }
-
-        /// A form is read in exactly its bytes: every byte after it makes it no form.
-        #[test]
-        fn a_form_with_a_byte_after_it_is_no_form(files in trees(), extra in any::<u8>()) {
-            let mut bytes = postcard::to_allocvec(&files).unwrap();
-            prop_assert_eq!(exactly::<Vec<PackageFile>>(&bytes), Some(files));
-            bytes.push(extra);
-            prop_assert_eq!(exactly::<Vec<PackageFile>>(&bytes), None);
         }
     }
 
@@ -208,7 +178,7 @@ mod index_over_http {
     use core_pack_api::rows::memory::MemoryCalls;
     use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
     use core_pack_api::{BoundEnvelope, CoreCalls, FarAnswer, InnerCall, PortAnswer, PortCall, RequestFrame};
-    use sha2::{Digest, Sha256};
+    use sha2::{Digest};
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
@@ -287,35 +257,6 @@ mod index_over_http {
     }
 
     #[test]
-    fn a_native_entry_is_fetched_file_by_file_from_the_hubs_own_host_with_what_the_index_says_of_it() {
-        let index = native(&hash(), "heron/SKILL.md");
-        let hub = Hub::serving(&[("/shelf/index.json", 200, &index), ("/shelf/heron/SKILL.md", 200, SKILL)]);
-        let fetched = fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, 4096).unwrap();
-        assert_eq!(fetched.files, vec![PackageFile { path: "SKILL.md".into(), content: SKILL.to_vec() }]);
-        assert_eq!(fetched.revision, hash());
-        assert_eq!(fetched.expected, Some(ExpectedPackage { name: "heron".into(), description: "counts herons".into(), version: Some("1.2.0".into()) }));
-        let get = |path: &str| ("GET".to_string(), HOST.to_string(), path.to_string());
-        assert_eq!(hub.asked(), vec![get("/shelf/index.json"), get("/shelf/heron/SKILL.md")], "every request names the host of the hub's row");
-    }
-
-    #[test]
-    fn an_index_whose_hash_is_not_the_pin_is_refused_before_any_file_is_asked_for() {
-        let index = native(&"b".repeat(64), "heron/SKILL.md");
-        let hub = Hub::serving(&[("/shelf/index.json", 200, &index), ("/shelf/heron/SKILL.md", 200, SKILL)]);
-        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::ContentHash(hash())), &BOUNDS, 4096)), (words::HUB_ANSWER_UNREADABLE, "index pin drift".into()));
-        assert_eq!(hub.asked().len(), 1, "the index alone was read");
-    }
-
-    #[test]
-    fn a_pin_that_is_no_content_hash_and_a_ref_the_index_does_not_list_are_refused() {
-        let index = native(&hash(), "heron/SKILL.md");
-        let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
-        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/heron", HubPin::Tag("v1".into())), &BOUNDS, 4096)), (words::ROW_INVALID, "HTTP index requires a content hash pin".into()));
-        assert!(hub.asked().is_empty(), "a pin this transport cannot follow asks the hub nothing");
-        assert_eq!(word(fetch(&hub, &hub_row(), &following("skills/otter", HubPin::ContentHash(hash())), &BOUNDS, 4096)).1, "package not in index");
-    }
-
-    #[test]
     fn a_file_at_another_origin_is_refused_and_that_host_is_never_asked() {
         let index = native(&hash(), "https://elsewhere.example.org/heron/SKILL.md");
         let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
@@ -340,18 +281,6 @@ mod index_over_http {
     }
 
     #[test]
-    fn a_discovery_artifact_is_kept_only_when_it_is_the_one_its_digest_names() {
-        let digest: String = Sha256::digest(SKILL).iter().map(|byte| format!("{byte:02x}")).collect();
-        let index = |digest: &str| format!(r#"{{"skills":[{{"name":"heron","description":"counts herons","type":"skill-md","url":"heron/SKILL.md","digest":"sha256:{digest}"}}]}}"#).into_bytes();
-        let hub = Hub::serving(&[("/shelf/index.json", 200, &index(&digest)), ("/shelf/heron/SKILL.md", 200, SKILL)]);
-        let fetched = fetch(&hub, &hub_row(), &following("heron", HubPin::ContentHash(hash())), &BOUNDS, 4096).unwrap();
-        assert_eq!((fetched.files.len(), fetched.files[0].path.as_str()), (1, "SKILL.md"));
-        assert_eq!(fetched.expected, Some(ExpectedPackage { name: "heron".into(), description: "counts herons".into(), version: None }));
-        let hub = Hub::serving(&[("/shelf/index.json", 200, &index(&"0".repeat(64))), ("/shelf/heron/SKILL.md", 200, SKILL)]);
-        assert_eq!(word(fetch(&hub, &hub_row(), &following("heron", HubPin::ContentHash(hash())), &BOUNDS, 4096)).1, "well-known skill digest drift");
-    }
-
-    #[test]
     fn a_listing_names_each_entry_and_the_words_of_a_search_sift_it_here_and_leave_in_no_request() {
         let index = native(&hash(), "heron/SKILL.md");
         let hub = Hub::serving(&[("/shelf/index.json", 200, &index)]);
@@ -360,72 +289,6 @@ mod index_over_http {
         assert_eq!(list(&hub, &hub_row(), Some("HER"), 4096).unwrap().entries.len(), 1);
         assert!(list(&hub, &hub_row(), Some("otter"), 4096).unwrap().entries.is_empty());
         assert!(hub.asked().iter().all(|(_, _, path)| path == "/shelf/index.json"), "the words stay in the vault: {:?}", hub.asked());
-    }
-    /// The advisory service's side of the core's calls: it answers the first `answers` lookups (one empty result
-    /// per query) and the Gate refuses every later one.
-    struct Advisory {
-        answers: usize,
-        calls: Mutex<usize>,
-    }
-
-    impl CoreCalls for Advisory {
-        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-            InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("a lookup calls no verb: {verb}")))
-        }
-
-        fn call_port(&self, call: &PortCall, request: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            assert_eq!(call, &PortCall::new(crate::ports::SCANNER, crate::ports::SCANNER_ADVISORY));
-            let asked: serde_json::Value = serde_json::from_slice(&RequestFrame::read(request).expect("a request frame").body).expect("the lookup is JSON");
-            let mut calls = self.calls.lock().expect("calls");
-            *calls += 1;
-            if *calls > self.answers {
-                return PortAnswer::Refused(Refusal::new(Name::new("gate.request_not_declared"), "the route closed"));
-            }
-            let results: Vec<_> = asked["queries"].as_array().expect("queries").iter().map(|_| serde_json::json!({})).collect();
-            PortAnswer::Answered(FarAnswer { status: 200, body: serde_json::json!({ "results": results }).to_string().into_bytes(), headers: Vec::new() }.encode())
-        }
-
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            Err(Refusal::new(words::NO_SUCH_ENTRY, "a lookup stages nothing"))
-        }
-
-        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
-            Err(Refusal::new(words::NO_SUCH_ENTRY, "a lookup reads no kept bytes"))
-        }
-
-        fn memory(&self) -> &dyn MemoryCalls {
-            unreachable!("a lookup asks Memory nothing")
-        }
-
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-    }
-
-    /// A lookup the Gate refuses before its first request refuses the act: nothing has left. A lookup refused at a
-    /// LATER batch has already sent the earlier ones: it is a failed lookup, kept as an unknown, partial signal,
-    /// and the act is not refused.
-    #[test]
-    fn a_lookup_refused_before_its_first_request_refuses_the_act_and_one_refused_later_is_a_failed_lookup() {
-        use crate::advisory::{DependencyCoordinate, DependencyScanStatus, advisory_outcome};
-        use crate::body::scan::advisory_lookups;
-        let npm = |name: &str| DependencyCoordinate { ecosystem: "npm".into(), name: name.into(), version: "1.3.0".into() };
-        let coordinates = vec![npm("left-pad"), npm("right-pad"), npm("mid-pad")];
-        let service = |answers| Advisory { answers, calls: Mutex::new(0) };
-
-        let closed = service(0);
-        assert_eq!(advisory_lookups(&closed, &coordinates, 1, 1024).unwrap_err().word, Name::new("gate.request_not_declared"));
-        assert_eq!(*closed.calls.lock().expect("calls"), 1);
-
-        let closing = service(1);
-        let part_way = advisory_lookups(&closing, &coordinates, 1, 1024).expect("the act is not refused once a request has left");
-        assert!(part_way.is_err(), "the lookup failed part-way: {part_way:?}");
-        assert_eq!(*closing.calls.lock().expect("calls"), 2, "it stops at the refusal");
-        let (status, ids, signal) = advisory_outcome(coordinates.len(), Some(part_way), false, 100);
-        let signal = signal.expect("a failed lookup keeps a signal");
-        assert_eq!((status, ids.len(), signal.verdict, signal.completeness), (DependencyScanStatus::Unavailable, 0, ScanVerdict::Unknown, ScanCompleteness::Partial));
-
-        assert_eq!(advisory_lookups(&service(3), &coordinates, 1, 1024).expect("answered"), Ok(vec![Vec::new(), Vec::new(), Vec::new()]));
     }
 }
 

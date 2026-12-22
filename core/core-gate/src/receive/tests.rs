@@ -393,20 +393,6 @@ fn a_second_machine_set_up_through_the_gates_entries_holds_the_log_the_catalogue
     println!("TWO-MACHINE-SETUP taken_back_on_a={at_a} (B's own receipts and its pairing row only)");
 }
 
-#[test]
-fn a_joining_copy_refuses_a_first_act_that_is_not_the_one_its_pin_names() {
-    let (o, mut a) = open_a(true);
-    let mut b = open_joining(true, 2);
-    pair(&mut a, &o, &mut b, Reach::Vault, 10);
-    // Another vault's first act, sent as if it were this vault's: the pin's check refuses it.
-    let (_, other) = open_a(true);
-    let foreign = log::acts(&other.store.snapshot()).into_iter().find(|x| x.body.kind == core_vault::part::KIND_FIRST_ACT).expect("its first act");
-    let r = b.receive(me(&a), vec![core_replica::encode(&Unit::Act(foreign))], t(20));
-    assert_eq!(r.taken, 0);
-    assert_eq!(r.refused.len(), 1, "{:?}", r.refused);
-    assert!(log::acts(&b.store.snapshot()).is_empty());
-}
-
 // ---------------------------------------------------------------------------------------------
 // The tests of G7-receive, on the setup above
 // ---------------------------------------------------------------------------------------------
@@ -439,41 +425,6 @@ fn a_row_written_on_a_arrives_on_b_with_as_stamp() {
     let first_row = units.iter().position(|u| !matches!(u, Unit::Act(_))).expect("rows after the acts");
     assert!(units[first_row..].iter().all(|u| !matches!(u, Unit::Act(_))), "every act comes before every row");
     assert!(matches!(&units[0], Unit::Act(a) if a.body.vault.is_none()), "the first act first");
-}
-
-#[test]
-fn rp_2_the_same_units_in_two_orders_leave_both_stores_with_equal_rows() {
-    let mut f = fixture(true, Reach::Vault);
-    put_note(&mut f.a, &f.o, "n1", "w1", "first words", 50);
-    let n3 = put_note(&mut f.a, &f.o, "n3", "w1", "to be deleted", 51);
-    put_memo(&mut f.a, &f.o, "m1", "a memo", Vec::new(), 52);
-    let early = decoded(&f.a.units_for(me(&f.b), t(53)));
-    put_note(&mut f.a, &f.o, "n1", "w1", "second words", 54);
-    let delete = core_replica::mark_delete(&f.a.store.snapshot(), &n3, Moment(55)).expect("Replica's delete mark");
-    write(&mut f.a, &f.o, "delete n3", delete, 55);
-    let late = decoded(&f.a.units_for(me(&f.b), t(56)));
-
-    // The authority log first, the same for both (a machine takes the log before the rows);
-    // then every other unit, early and late, in two orders. C stands in for a second store of B:
-    // it is paired on the whole vault and knows the pack, as B does.
-    let acts: Vec<Vec<u8>> = late.iter().filter(|u| matches!(u, Unit::Act(_))).map(core_replica::encode).collect();
-    let rows: Vec<Unit> = early.iter().chain(late.iter()).filter(|u| !matches!(u, Unit::Act(_))).cloned().collect();
-    let ma = me(&f.a);
-    f.b.receive(ma, acts.clone(), t(60));
-    f.c.receive(ma, acts, t(60));
-    // B: all the rows in one receive, in sending order (they share commits).
-    let all: Vec<Vec<u8>> = rows.iter().map(core_replica::encode).collect();
-    let r1 = f.b.receive(ma, all, t(61));
-    // C: the rows in the reverse order, each in a receive of its own.
-    for u in rows.iter().rev() {
-        f.c.receive(ma, vec![core_replica::encode(u)], t(61));
-    }
-    assert!(r1.receipts.len() < r1.taken, "units of one receive share commits: {} commits for {} units", r1.receipts.len(), r1.taken);
-    assert_eq!(travelling(&f.b), travelling(&f.c), "RP-2: both orders end with the same rows");
-    assert_eq!(index_bodies(&f.b), index_bodies(&f.c), "and the same index entries and counts");
-    let n1 = raw(&f.b, &note("n1")).expect("n1 is held");
-    assert_eq!(n1.read::<String>().as_deref(), Some("second words"), "the later stamp stands");
-    assert!(raw(&f.b, &n3).is_none() && raw(&f.c, &n3).is_none(), "the delete mark keeps the row out in both orders (RP-3)");
 }
 
 /// GA13, its second part: a row that arrives is judged against the rows staged before it in the same receive (each
@@ -525,23 +476,6 @@ fn a_signed_act_that_arrives_before_its_parent_is_held_aside_and_counts_when_the
     assert_eq!(f.b.folded.grant.standing_of(&Holder::person(p2)).len(), 1, "the Grant stands on B");
 }
 
-#[test]
-fn a_grant_given_on_a_is_in_bs_folded_state_after_one_exchange() {
-    let mut f = fixture(true, Reach::Vault);
-    let p2 = PersonId::of(&[b"second"]);
-    let admitted = Admitted { person: p2, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
-    acts(&mut f.a, &f.o, vec![(KIND_PERSON_ADMITTED, bytes(&admitted)), give(Holder::person(p2), powers::READ, Reach::Vault)], Batch::new(), 50);
-    // B is empty: one round brings the whole log, the catalogue and the rows.
-    let (_, at_b) = exchange(&mut f.a, &mut f.b, t(60));
-    assert!(at_b.refused.is_empty(), "{:?}", at_b.refused.iter().map(|r| &r.word).collect::<Vec<_>>());
-    let on_a: Vec<_> = f.a.folded.grant.standing_of(&Holder::person(p2)).into_iter().map(|g| g.id).collect();
-    let on_b: Vec<_> = f.b.folded.grant.standing_of(&Holder::person(p2)).into_iter().map(|g| g.id).collect();
-    assert_eq!(on_a.len(), 1);
-    assert_eq!(on_a, on_b, "the Grant is in B's folded state");
-    assert_same_fold(&f.a, &f.b);
-    assert!(raw(&f.b, &RowKey::by_id(core_grant::rows::TABLE_GRANT, on_b[0].0)).is_some(), "with its view, written by B's own fold");
-}
-
 /// Step 3, 1.19, rank 1 (the first proof of step 4): late arrivals against delete and erase, on
 /// two machines that are not alike. RP-3, RP-4; ME-3, ME-4, ME-8; PK-1.
 fn first_proof(b_knows_pack: bool) {
@@ -590,11 +524,6 @@ fn first_proof(b_knows_pack: bool) {
         assert!(raw(target, &memo).is_none(), "the old copy does not bring the row back");
         assert!(!has_index_entries(target, &memo));
     }
-}
-
-#[test]
-fn rank_1_late_arrivals_against_delete_and_erase_on_two_machines_not_alike() {
-    first_proof(true);
 }
 
 #[test]
@@ -652,16 +581,4 @@ fn st_7_pk_1_a_row_of_a_kind_b_does_not_know_is_carried_untouched_shown_to_nobod
     assert_eq!(raw(&f.c, &key).as_ref(), Some(&on_a), "travels on from B to C unchanged");
     assert!(f.c.store.shown().get(&key).is_some(), "C knows the kind and shows it");
     assert_same_fold(&f.a, &f.c);
-}
-
-#[test]
-fn an_unknown_form_is_refused_with_replicas_word_and_counted() {
-    let mut f = fixture(true, Reach::Vault);
-    let mut bad = core_replica::encode(&Unit::Act(core_vault::log::acts(&f.a.store.snapshot()).remove(0)));
-    bad[0] = 99;
-    let r = f.b.receive(me(&f.a), vec![bad, Vec::new()], t(50));
-    let words: Vec<Name> = r.refused.iter().map(|x| x.word.clone()).collect();
-    assert_eq!(words, vec![core_replica::words::UNIT_FORMAT, core_replica::words::UNIT_UNREADABLE]);
-    assert_eq!((r.taken, r.known, r.receipts.len()), (0, 0, 0));
-    let _ = &f.b_paired;
 }

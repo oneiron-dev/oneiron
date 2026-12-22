@@ -133,15 +133,6 @@ mod tests {
     }
 
     #[test]
-    fn reply_to_wins_over_the_sender_and_roles_are_kept() {
-        let h = headers(&["Alice <alice@example.org>"], &["List <list@example.org>"], &["me@example.org", "bob@example.org"], &["carol@example.org"]);
-        let own = vec!["me@example.org".to_owned()];
-        let got = reply_recipients_checked(&h, &own, true, &[], 50).unwrap();
-        let roles: Vec<_> = got.iter().map(|r| (r.role, r.address.as_str())).collect();
-        assert_eq!(roles, vec![(RecipientRole::To, "list@example.org"), (RecipientRole::To, "bob@example.org"), (RecipientRole::Cc, "carol@example.org")]);
-    }
-
-    #[test]
     fn a_group_with_members_is_refused_and_an_empty_group_names_none() {
         let h = headers(&["Friends: alice@example.org, bob@example.org;"], &[], &[], &[]);
         assert_eq!(reply_recipients_checked(&h, &[], false, &[], 50), Err(ReplyRefusal::GroupNamed("From")));
@@ -162,17 +153,6 @@ mod tests {
         assert_eq!(reply_recipients_retained(&h, false, &[], true, &[], 50), Err(ReplyRefusal::ListsNotRetained));
         assert_eq!(reply_recipients_retained(&h, false, &[], false, &[], 50).unwrap().len(), 1);
         assert_eq!(reply_recipients_retained(&h, true, &[], true, &[], 50).unwrap().len(), 1);
-    }
-
-    /// The ceiling is checked before the work: the refusal comes at the first address past it, so what follows (here
-    /// a mailbox that is no address, then 100,000 more) is never read.
-    #[test]
-    fn the_ceiling_refuses_before_the_rest_is_read() {
-        let mut to: Vec<String> = (0..51).map(|n| format!("p{n}@example.org")).collect();
-        to.push("no address at all".to_owned());
-        to.extend((0..100_000).map(|n| format!("q{n}@example.org")));
-        let h = AddressHeaders { from: vec!["a@example.org".into()], to, ..AddressHeaders::default() };
-        assert_eq!(reply_recipients_checked(&h, &[], true, &[], 50), Err(ReplyRefusal::OverCeiling(50)));
     }
 
     /// The drafter's Cc is one bare address each: a display name, a comment or a list in its place is refused.

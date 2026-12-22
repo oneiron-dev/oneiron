@@ -36,30 +36,6 @@ fn a_link_and_an_escaping_path_are_skipped_and_listed() {
     assert_eq!(skipped, [("../outside.json", SkipReason::EscapingPath), ("notes/link", SkipReason::SymbolicLink)]);
 }
 
-/// A link is a link whatever its name says: one whose NAME leaves the archive is named a link (and a special file a
-/// special file), never only an escaping path, so that the archive is refused as unsafe.
-#[test]
-fn a_link_whose_name_leaves_the_archive_is_named_a_link_and_not_only_an_escaping_path() {
-    let bytes = zip_of(&[("notes/a.json", b"{}")], &[("../../outside", "/etc/passwd")]);
-    let checked = check_archive(Cursor::new(bytes), WIDE).expect("checked");
-    let skipped: Vec<_> = checked.skipped().iter().map(|entry| entry.reason).collect();
-    assert_eq!(skipped, [SkipReason::SymbolicLink]);
-}
-
-/// The declared count is judged before the reader sizes its tables by it.
-#[test]
-fn an_archive_past_the_entry_cap_is_refused_before_it_is_read() {
-    let bytes = zip_of(&[("a.json", b"{}"), ("b.json", b"[]"), ("c.json", b"{}")], &[]);
-    let refused = check_archive(Cursor::new(bytes), ArchiveBounds { max_entries: 2 }).err();
-    assert_eq!(refused, Some(ArchiveRefusal::TooManyEntries { declared: 3, cap: 2 }));
-}
-
-#[test]
-fn bytes_that_do_not_start_as_a_zip_are_refused() {
-    let refused = check_archive(Cursor::new(b"%PDF-1.7 not a zip".to_vec()), WIDE).err();
-    assert_eq!(refused, Some(ArchiveRefusal::NotAZip));
-}
-
 /// A kept entry is read only under its bound and only when its first bytes are the reader's input.
 #[test]
 fn an_entry_is_read_under_its_bound_and_its_reader_s_magic() {

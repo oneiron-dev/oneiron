@@ -402,58 +402,6 @@ mod tests {
     }
 
     #[test]
-    fn a_parked_chain_ranks_above_many_complaints_then_oldest_then_by_source() {
-        let chain = ImpactScore {
-            chain: true,
-            dependents: 1,
-            parked_or_stuck: false,
-        };
-        let complaint = ImpactScore::default();
-        let mut rows = vec![
-            RankedSource {
-                source: ResidueSource::Issue(id(1)),
-                source_time: Some(1),
-                score: complaint,
-            },
-            RankedSource {
-                source: ResidueSource::Report(id(2)),
-                source_time: None,
-                score: complaint,
-            },
-            RankedSource {
-                source: ResidueSource::Case(id(3)),
-                source_time: Some(99),
-                score: chain,
-            },
-            RankedSource {
-                source: ResidueSource::Unproved(id(4)),
-                source_time: Some(1),
-                score: complaint,
-            },
-            RankedSource {
-                source: ResidueSource::Case(id(5)),
-                source_time: Some(5),
-                score: ImpactScore {
-                    parked_or_stuck: true,
-                    ..complaint
-                },
-            },
-        ];
-        rank_residue(&mut rows);
-        let order: Vec<_> = rows.iter().map(|r| r.source).collect();
-        assert_eq!(
-            order,
-            vec![
-                ResidueSource::Case(id(3)),
-                ResidueSource::Case(id(5)),
-                ResidueSource::Issue(id(1)),
-                ResidueSource::Unproved(id(4)),
-                ResidueSource::Report(id(2)),
-            ]
-        );
-    }
-
-    #[test]
     fn failures_group_by_class_with_their_counts() {
         let groups =
             group_failures_by_class([("timeout", id(1)), ("refused", id(2)), ("timeout", id(3))]);

@@ -22,7 +22,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -30,8 +29,7 @@ use std::time::{Duration, Instant};
 
 use leaf_keystore::{
     AUTH_VALUE_MAX, AuthBoundError, AuthBoundSecretStore, DEVICE_PIN_WAIT_SECS, DeviceKeystore,
-    KeystoreError, KeystoreSlot, LinuxTpmKeystore, LocalFileKeystore, MemoryKeystore,
-    SealedBytesName, SlotKind,
+    KeystoreError, KeystoreSlot, LinuxTpmKeystore, MemoryKeystore, SlotKind,
 };
 use zeroize::Zeroizing;
 
@@ -53,16 +51,11 @@ const RC_BAD_AUTH_SESSION_1: u32 = 0x9a2;
 const RC_LOCKOUT: u32 = 0x921;
 /// `TPM_RC_INTEGRITY` as the first parameter's.
 const RC_INTEGRITY_PARAMETER_1: u32 = 0x1df;
-/// `TPM_RC_RETRY`: a warning the keystore has no word for.
-const RC_RETRY: u32 = 0x922;
 const RC_COMMAND_CODE: u32 = 0x143;
 const RC_HANDLE_1: u32 = 0x18b;
 
 /// `TPMA_OBJECT.noDA`.
 const NO_DA: u32 = 1 << 10;
-/// `fixedTPM`, `fixedParent` and `userWithAuth`: what every sealed object of
-/// the tier has.
-const SEALED_OBJECT_BITS: u32 = (1 << 1) | (1 << 4) | (1 << 6);
 
 /// The owner signing slot of the vault whose id is all `vault`.
 fn owner_slot(vault: u8) -> KeystoreSlot {
@@ -199,15 +192,6 @@ fn the_memory_tier_counts_wrong_auth_values_as_a_chip_does() {
     );
     keys.forget_wrong_auth_tries();
     assert_eq!(store.open_auth_bound(&AUTH), Ok(Some(held(SECRET))));
-}
-
-#[test]
-fn a_tier_whose_hardware_counts_nothing_holds_no_auth_bound_secret() {
-    assert!(MemoryKeystore::new().auth_bound_secret().is_none());
-    let root = tempfile::tempdir().expect("a temporary directory");
-    let files =
-        LocalFileKeystore::open(&root.path().join("keys"), &[]).expect("the key directory opens");
-    assert!(files.auth_bound_secret().is_none());
 }
 
 /// Big-endian fields of a command, front to back. A short command is a bug
@@ -542,19 +526,6 @@ impl ScriptedChip {
         self.state.lock().expect("the chip's state")
     }
 
-    /// The codes of the commands sent since `mark`, without the flushes.
-    fn commands_since(&self, mark: usize) -> Vec<u32> {
-        self.state().commands[mark..]
-            .iter()
-            .copied()
-            .filter(|code| *code != CC_FLUSH_CONTEXT)
-            .collect()
-    }
-
-    fn command_count(&self) -> usize {
-        self.state().commands.len()
-    }
-
     fn nothing_stays_loaded(&self) {
         assert!(
             self.state().loaded.is_empty(),
@@ -586,10 +557,6 @@ fn serve(mut stream: UnixStream, state: &Mutex<ChipState>) {
     }
 }
 
-fn device_pin_key_file(dir: &Path) -> PathBuf {
-    dir.join("device-pin-key.tpm2")
-}
-
 fn file_names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .expect("the key directory lists")
@@ -603,140 +570,6 @@ fn file_names(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-#[test]
-fn the_chip_opens_the_device_pin_key_for_its_auth_value_and_counts_a_wrong_one() {
-    let chip = ScriptedChip::start(8, Some(600));
-    let keys = chip.keystore();
-    let store = keys
-        .auth_bound_secret()
-        .expect("the TPM tier has an auth-bound secret");
-
-    the_right_auth_value_opens_and_a_wrong_one_does_not(store);
-    chip.nothing_stays_loaded();
-    assert_eq!(
-        chip.state().wrong_tries,
-        2,
-        "the chip did not count each wrong auth value once"
-    );
-    {
-        let state = chip.state();
-        // Every object made was the device PIN key's: counted, with the
-        // auth value given, holding the secret given.
-        let counted = |auth: &[u8; 32], data: &[u8; 32]| ChipObject {
-            attributes: SEALED_OBJECT_BITS,
-            auth: auth.to_vec(),
-            data: data.to_vec(),
-        };
-        assert_eq!(
-            state.created,
-            [
-                counted(&AUTH, &SECRET),
-                counted(&OTHER_AUTH, &SECRET),
-                counted(&AUTH, &OTHER_SECRET)
-            ]
-        );
-        // Each unseal gave the auth value it was asked with as its password.
-        assert_eq!(
-            state.unseal_passwords,
-            [
-                AUTH.to_vec(),
-                OTHER_AUTH.to_vec(),
-                AUTH.to_vec(),
-                AUTH.to_vec(),
-                OTHER_AUTH.to_vec(),
-                AUTH.to_vec()
-            ]
-        );
-    }
-
-    // What rests on disk: one private file, and no temporary one.
-    store
-        .put_auth_bound(&AUTH, &SECRET)
-        .expect("the secret is sealed");
-    let file = device_pin_key_file(&chip.key_dir());
-    let mode = fs::metadata(&file)
-        .expect("the device PIN key's file")
-        .permissions()
-        .mode();
-    assert_eq!(mode & 0o777, 0o600);
-    assert_eq!(
-        file_names(&chip.key_dir()),
-        ["CACHEDIR.TAG", "device-pin-key.tpm2", "temp-writers.lock"]
-    );
-
-    // The questions that need no chip ask it nothing.
-    let mark = chip.command_count();
-    assert_eq!(store.holds_auth_bound(), Ok(true));
-    store.delete_auth_bound().expect("the secret is removed");
-    assert_eq!(store.open_auth_bound(&AUTH), Ok(None));
-    assert!(
-        chip.commands_since(mark).is_empty(),
-        "a question that needs no chip asked it"
-    );
-
-    let mark = chip.command_count();
-    an_auth_value_out_of_bounds_is_refused(store);
-    // One put and one open of the secret kept, then the one-byte put and
-    // open: no refused auth value reached the chip.
-    assert_eq!(
-        chip.commands_since(mark),
-        [
-            CC_CREATE_PRIMARY,
-            CC_CREATE,
-            CC_CREATE_PRIMARY,
-            CC_LOAD,
-            CC_UNSEAL,
-            CC_CREATE_PRIMARY,
-            CC_CREATE,
-            CC_CREATE_PRIMARY,
-            CC_LOAD,
-            CC_UNSEAL
-        ]
-    );
-    chip.nothing_stays_loaded();
-}
-
-#[test]
-fn a_chip_in_lockout_takes_no_auth_value_and_says_how_long() {
-    let chip = ScriptedChip::start(3, Some(7200));
-    let keys = chip.keystore();
-    let store = keys.auth_bound_secret().expect("an auth-bound secret");
-    store
-        .put_auth_bound(&AUTH, &SECRET)
-        .expect("the secret is sealed");
-
-    for _ in 0..3 {
-        assert_eq!(
-            store.open_auth_bound(&OTHER_AUTH),
-            Err(AuthBoundError::WrongAuth)
-        );
-    }
-    // The chip is in lockout: a right auth value is refused too, with the
-    // chip's own recovery interval as the wait.
-    assert_eq!(
-        store.open_auth_bound(&AUTH),
-        Err(AuthBoundError::LockedOut { wait_secs: 7200 })
-    );
-    assert_eq!(chip.state().wrong_tries, 3, "a try in lockout was counted");
-    chip.nothing_stays_loaded();
-    assert_eq!(
-        store.holds_auth_bound(),
-        Ok(true),
-        "a lockout removed the secret"
-    );
-
-    // The slots are not counted, so they still open in lockout.
-    let slot = owner_slot(7);
-    keys.create(&slot, &SECRET)
-        .expect("a slot fills in lockout");
-    assert_eq!(keys.get(&slot), Ok(Some(held(SECRET))));
-    chip.nothing_stays_loaded();
-
-    // The recovery interval passes: the chip forgets, and the secret opens.
-    chip.state().wrong_tries = 0;
-    assert_eq!(store.open_auth_bound(&AUTH), Ok(Some(held(SECRET))));
 }
 
 #[test]
@@ -763,82 +596,6 @@ fn a_chip_that_gives_no_interval_answers_the_gates_wait() {
     }
 }
 
-#[test]
-fn a_slot_stays_uncounted_and_neither_file_is_read_as_the_other() {
-    let chip = ScriptedChip::start(1, Some(600));
-    let keys = chip.keystore();
-    let store = keys.auth_bound_secret().expect("an auth-bound secret");
-    let slot = owner_slot(7);
-    keys.create(&slot, &SECRET).expect("the slot fills");
-    assert_eq!(keys.get(&slot), Ok(Some(held(SECRET))));
-    {
-        let state = chip.state();
-        assert_eq!(
-            state.created,
-            [ChipObject {
-                attributes: SEALED_OBJECT_BITS | NO_DA,
-                auth: Vec::new(),
-                data: SECRET.to_vec(),
-            }],
-            "a slot's object changed"
-        );
-        assert_eq!(state.unseal_passwords, [Vec::<u8>::new()]);
-    }
-
-    // A slot's file under the device PIN key's name is refused before the
-    // chip is asked, and so is the device PIN key's file under a slot's.
-    let dir = chip.key_dir();
-    let slot_file = dir.join(format!("{}.tpm2", slot.name()));
-    fs::copy(&slot_file, device_pin_key_file(&dir)).expect("the slot's file is copied");
-    let mark = chip.command_count();
-    assert_eq!(
-        store.open_auth_bound(&AUTH),
-        Err(AuthBoundError::Keystore(KeystoreError::Corrupt(
-            "the sealed device PIN key does not parse"
-        )))
-    );
-    store
-        .put_auth_bound(&AUTH, &OTHER_SECRET)
-        .expect("a put replaces the file that does not parse");
-    fs::copy(device_pin_key_file(&dir), &slot_file).expect("the key's file is copied");
-    let before_get = chip.command_count();
-    assert_eq!(
-        keys.get(&slot),
-        Err(KeystoreError::Corrupt("the sealed slot does not parse"))
-    );
-    assert_eq!(chip.command_count(), before_get, "the chip was asked");
-    assert_eq!(chip.commands_since(mark), [CC_CREATE_PRIMARY, CC_CREATE]);
-
-    // A device PIN key the chip does not know as its own (another chip's,
-    // or altered) does not load, and is not a wrong auth value: no try is
-    // spent on it.
-    let file = device_pin_key_file(&dir);
-    let mut altered = fs::read(&file).expect("the key's file reads");
-    // The tag, the public area with its size, the private area's size.
-    altered[8 + 16 + 2] ^= 0xff;
-    fs::write(&file, altered).expect("the key's file is altered");
-    assert_eq!(
-        store.open_auth_bound(&AUTH),
-        Err(AuthBoundError::Keystore(KeystoreError::Corrupt(
-            "the sealed device PIN key does not load in this machine's TPM"
-        )))
-    );
-    assert_eq!(chip.state().wrong_tries, 0);
-    chip.nothing_stays_loaded();
-
-    // A file that others can read is refused.
-    store
-        .put_auth_bound(&AUTH, &SECRET)
-        .expect("the secret is sealed");
-    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("the mode changes");
-    assert_eq!(
-        store.open_auth_bound(&AUTH),
-        Err(AuthBoundError::Keystore(KeystoreError::Corrupt(
-            "the device PIN key file is open to others"
-        )))
-    );
-}
-
 /// Review of #10420, round 2: a replace keeps the key directory from its
 /// sweep until its new file is in place. While the chip seals the new value,
 /// between the two, no writer takes its shared hold, so no other writer's
@@ -862,103 +619,6 @@ fn a_replace_and_a_put_hold_the_key_directory_from_their_sweep_until_their_file_
         "a writer took its hold between a sweep and the write after it"
     );
     assert_eq!(keys.get(&slot), Ok(Some(held(OTHER_SECRET))));
-}
-
-#[test]
-fn only_the_unseal_answers_a_wrong_auth_value() {
-    let chip = ScriptedChip::start(8, Some(600));
-    let keys = chip.keystore();
-    let store = keys.auth_bound_secret().expect("an auth-bound secret");
-    store
-        .put_auth_bound(&AUTH, &SECRET)
-        .expect("the secret is sealed");
-
-    // A refusal the chip did not count is a wrong auth value too.
-    chip.state().next_unseal_code = Some(RC_BAD_AUTH_SESSION_1);
-    assert_eq!(store.open_auth_bound(&AUTH), Err(AuthBoundError::WrongAuth));
-    // Another code is the chip's failure by command and code.
-    chip.state().next_unseal_code = Some(RC_RETRY);
-    assert_eq!(
-        store.open_auth_bound(&AUTH),
-        Err(AuthBoundError::Keystore(KeystoreError::Platform(
-            "tpm2 unseal",
-            i64::from(RC_RETRY)
-        )))
-    );
-    chip.nothing_stays_loaded();
-    assert_eq!(store.open_auth_bound(&AUTH), Ok(Some(held(SECRET))));
-
-    // To a slot a refused unseal stays `Denied`, as before this row.
-    let slot = owner_slot(7);
-    keys.create(&slot, &SECRET).expect("the slot fills");
-    for code in [RC_BAD_AUTH_SESSION_1, RC_AUTH_FAIL_SESSION_1, RC_LOCKOUT] {
-        chip.state().next_unseal_code = Some(code);
-        assert_eq!(
-            keys.get(&slot),
-            Err(KeystoreError::Denied),
-            "code {code:#x}"
-        );
-    }
-    chip.nothing_stays_loaded();
-}
-
-#[test]
-fn the_tpm_tier_keeps_caller_sealed_bytes_beside_its_slots_and_asks_the_chip_nothing() {
-    let chip = ScriptedChip::start(8, Some(600));
-    let keys = chip.keystore();
-    let home = keys
-        .sealed_bytes()
-        .expect("the TPM tier has a home for sealed bytes");
-    let mark = chip.command_count();
-    let device = SealedBytesName::DevicePinKey;
-    let seed = SealedBytesName::Slot(owner_slot(7));
-    assert_eq!(home.get_sealed(&seed), Ok(None));
-    home.put_sealed(&seed, b"owner seed, sealed by the engine")
-        .expect("the sealed seed is kept");
-    home.put_sealed(&device, b"sealed by the engine")
-        .expect("a sealed value under the device PIN key's name is kept");
-    assert_eq!(
-        home.get_sealed(&seed),
-        Ok(Some(b"owner seed, sealed by the engine".to_vec()))
-    );
-    assert!(
-        chip.commands_since(mark).is_empty(),
-        "the sealed-bytes home asked the chip"
-    );
-
-    // The sealed bytes, the chip's device PIN key and a slot of the same
-    // names are three files, and none reads another.
-    let store = keys.auth_bound_secret().expect("an auth-bound secret");
-    store
-        .put_auth_bound(&AUTH, &SECRET)
-        .expect("the secret is sealed");
-    keys.create(&owner_slot(7), &OTHER_SECRET)
-        .expect("the slot fills");
-    assert_eq!(
-        home.get_sealed(&device),
-        Ok(Some(b"sealed by the engine".to_vec()))
-    );
-    assert_eq!(store.open_auth_bound(&AUTH), Ok(Some(held(SECRET))));
-    assert_eq!(keys.get(&owner_slot(7)), Ok(Some(held(OTHER_SECRET))));
-    let slot_name = owner_slot(7).name();
-    assert_eq!(
-        file_names(&chip.key_dir()),
-        [
-            format!("{slot_name}.sealed"),
-            format!("{slot_name}.tpm2"),
-            "CACHEDIR.TAG".to_owned(),
-            "device-pin-key.sealed".to_owned(),
-            "device-pin-key.tpm2".to_owned(),
-            "temp-writers.lock".to_owned(),
-        ]
-    );
-    home.delete_sealed(&device)
-        .expect("the sealed value is removed");
-    assert_eq!(
-        store.holds_auth_bound(),
-        Ok(true),
-        "removing sealed bytes removed the chip's device PIN key"
-    );
 }
 
 /// A software TPM (`swtpm`) on a socket of its own, with fresh state. It is

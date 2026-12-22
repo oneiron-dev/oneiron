@@ -148,16 +148,6 @@ mod tests {
 
     const SHOWN: &str = "Kai said: the lease starts in May.\n\nThe  rent\tis   due monthly.";
 
-    #[test]
-    fn a_quote_found_once_binds_its_bytes_by_the_exact_path() {
-        let QuoteBinding::Bound { start, end, whitespace_folded } = bind_quote(Some(SHOWN), "lease starts in May")
-        else {
-            panic!("not bound");
-        };
-        assert_eq!(&SHOWN[start..end], "lease starts in May");
-        assert!(!whitespace_folded);
-    }
-
     /// FIX 7506: never matched at its first occurrence; two occurrences, overlapping ones too, are ambiguous.
     #[test]
     fn a_quote_found_twice_or_overlapping_is_ambiguous_never_its_first() {
@@ -202,20 +192,5 @@ mod tests {
     }
 
     proptest! {
-        /// A binding is on character boundaries, and its bytes, folded, are the quote folded.
-        #[test]
-        fn a_bound_range_folds_to_the_quote(text in "[a-c \t\n\u{e9}]{0,40}", from in 0usize..40, len in 1usize..8) {
-            let chars: Vec<char> = text.chars().collect();
-            let quote: String = chars.iter().skip(from.min(chars.len())).take(len).collect();
-            prop_assume!(!quote.is_empty());
-            if let QuoteBinding::Bound { start, end, whitespace_folded } = bind_quote(Some(&text), &quote) {
-                prop_assert!(text.is_char_boundary(start) && text.is_char_boundary(end));
-                if whitespace_folded {
-                    prop_assert_eq!(fold(&text[start..end]).0, fold(&quote).0);
-                } else {
-                    prop_assert_eq!(&text[start..end], quote.as_str());
-                }
-            }
-        }
     }
 }

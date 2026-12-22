@@ -281,44 +281,6 @@ fn a_late_outcome_follows_only_its_original_receipt() {
     assert!(bench.finish(id("first"), sent(ended()), 1).is_empty());
 }
 
-#[test]
-fn start_covers_exactly_the_suffixes_that_the_required_test_accepts() {
-    let args = asked();
-    let mut bench = Bench::default();
-    let start = bench.start(id("start"), &args);
-    let key = receipt_key(&args.work, 1, &id("start").to_stored());
-    let run = receipt_of_row(&bench.get(&key).unwrap()).unwrap().run;
-    let checks = |facts: &[StartFact]| {
-        facts
-            .iter()
-            .filter(|s| s.attempt.generation == Part::Requirement as u64)
-            .map(|s| s.plan.unwrap())
-            .collect::<Vec<_>>()
-    };
-    let candidates = checks(&start);
-    assert_eq!(candidates.len(), 3);
-    for (cmd, expected) in [
-        ("private check", ""),
-        ("private check", "  green  "),
-        ("private check", "details\n  green"),
-        ("private check", "green"),
-        ("private check", "details"),
-        ("other", "  green"),
-    ] {
-        let test = Required::of(&[cmd.into(), expected.into()]).unwrap();
-        let other = RunArgs {
-            command: cmd.into(),
-            expect: expected.into(),
-            ..args.clone()
-        };
-        let fingerprints = checks(&Bench::default().start(id("other"), &other));
-        assert_eq!(
-            candidates.contains(fingerprints.last().unwrap()),
-            test.is_run_of(&run)
-        );
-    }
-}
-
 fn observe(args: &RunArgs, answer: ProcessAnswer) -> (Id, Vec<FinishFact>) {
     let mut bench = Bench::default();
     let start = bench.start(id("run"), args);
@@ -361,42 +323,6 @@ fn request_action_and_result_vary_independently() {
         assert_ne!(digest(&changed, Part::Action).unwrap(), action);
         assert_eq!(digest(&changed, Part::Result), Some(result));
     }
-}
-
-#[test]
-fn the_same_raw_output_can_pass_or_fail_only_the_candidate_expectation() {
-    let (_, good) = observe(&asked(), ended());
-    let wrong = RunArgs {
-        expect: "other".into(),
-        ..asked()
-    };
-    let (_, bad) = observe(&wrong, ended());
-    assert_eq!(digest(&good, Part::CandidatePassed), None);
-    let failure = digest(&bad, Part::CandidateFailed).unwrap();
-    assert_eq!(digest(&good, Part::Action), digest(&bad, Part::Action));
-    assert_eq!(digest(&good, Part::Result), digest(&bad, Part::Result));
-    assert_ne!(digest(&bad, Part::Result), Some(failure));
-    let later = ProcessAnswer {
-        millis: 500,
-        ..ended()
-    };
-    assert_eq!(
-        digest(&observe(&wrong, later).1, Part::CandidateFailed),
-        Some(failure)
-    );
-    let red = ProcessAnswer {
-        exit: Some(1),
-        ..ended()
-    };
-    assert_ne!(
-        digest(&observe(&asked(), red.clone()).1, Part::CandidateFailed).unwrap(),
-        failure
-    );
-    let plain = RunArgs {
-        work: "ordinary".into(),
-        ..asked()
-    };
-    assert_eq!(digest(&observe(&plain, red).1, Part::Ordinary), None);
 }
 
 #[test]

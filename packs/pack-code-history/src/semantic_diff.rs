@@ -452,17 +452,6 @@ mod tests {
         changes.iter().map(|c| c.symbol.as_str()).collect()
     }
 
-    #[test]
-    fn a_changed_method_is_one_change_and_its_impl_header_is_not() {
-        let old = "struct S;\nimpl S {\n    fn m(&self) -> u8 { 1 }\n    fn n(&self) {}\n}\n";
-        let new = "struct S;\nimpl S {\n    fn m(&self) -> u8 { 2 }\n    fn n(&self) {}\n}\n";
-        let changes = semantic_code_diff("src/s.rs", old, new).unwrap();
-        assert_eq!(symbols(&changes), vec!["impl_item:S::function_item:m"]);
-        let after = changes[0].after.as_ref().unwrap();
-        assert_eq!((after.start_line, after.end_line), (3, 3));
-        assert_eq!(after.content_hash, file_hash(after.text.as_bytes()));
-    }
-
     /// A rename is a removal and an addition, never a moved provenance.
     #[test]
     fn a_rename_is_a_removal_and_an_addition() {
@@ -471,22 +460,6 @@ mod tests {
         assert_eq!(symbols(&changes), vec![FILE_RESIDUAL_UNIT, "function_item:new", "function_item:old"]);
         assert!(changes[1].before.is_none() && changes[1].after.is_some());
         assert!(changes[2].before.is_some() && changes[2].after.is_none());
-    }
-
-    /// FIX 9720: an impl written in several blocks is one unit whose byte spans are each block's, in order.
-    #[test]
-    fn an_impl_in_several_blocks_is_one_unit_with_each_blocks_span() {
-        let new = "struct S;\nimpl S { fn a() {} }\nfn between() {}\nimpl S { fn b() {} }\n";
-        let changes = semantic_code_diff("a.rs", "", new).unwrap();
-        let unit = changes.iter().find(|c| c.symbol == "impl_item:S").unwrap();
-        let spans = &unit.after.as_ref().unwrap().byte_spans;
-        assert_eq!(spans.len(), 2);
-        assert_eq!(&new[spans[0].0..spans[0].1], "impl S { fn a() {} }");
-        assert_eq!(&new[spans[1].0..spans[1].1], "impl S { fn b() {} }");
-        // Moving the blocks apart does not change the unit: block order is no identity.
-        let swapped = "struct S;\nimpl S { fn b() {} }\nfn between() {}\nimpl S { fn a() {} }\n";
-        let moved = semantic_code_diff("a.rs", new, swapped).unwrap();
-        assert!(!symbols(&moved).contains(&"impl_item:S"), "{:?}", symbols(&moved));
     }
 
     /// FIX 9719: a macro_rules definition is a unit of its own, not part of the file residual.

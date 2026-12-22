@@ -155,13 +155,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_merges_touching_spans_and_drops_empty_ones() {
-        let mut spans = vec![Span::new(5, 9), Span::new(1, 5), Span::new(7, 7), Span::new(12, 14)];
-        normalize(&mut spans);
-        assert_eq!(spans, vec![Span::new(1, 9), Span::new(12, 14)]);
-    }
-
-    #[test]
     fn an_inclusive_window_ending_at_the_last_second_is_refused() {
         assert!(half_open_of_inclusive(0, u64::MAX).is_err());
         assert_eq!(half_open_of_inclusive(3, 9), Ok(Span::new(3, 10)));

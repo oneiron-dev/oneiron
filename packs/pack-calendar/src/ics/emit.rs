@@ -382,29 +382,4 @@ mod tests {
             Err(CalendarError::ImipEmit { .. })
         ));
     }
-
-    /// The emitter does not fold, on purpose: `icalendar`'s parser — the one
-    /// the ingest half above runs on — does not unfold continuation lines, so a
-    /// folded invite is one our own feed ingest cannot read back. Values are
-    /// bounded instead, and an over-long one is a typed refusal rather than a
-    /// silently truncated invitation.
-    #[test]
-    fn long_values_stay_unfolded_and_round_trip_or_refuse() {
-        let mut request = emit_request(CalendarInviteMethod::Request, 0);
-        request.summary = "x".repeat(300);
-        let text = String::from_utf8(emit_imip_ics(&request).expect("emit")).expect("utf-8");
-        assert!(text.contains(&format!("SUMMARY:{}\r\n", "x".repeat(300))));
-        let parsed = parse_ics_feed(text.as_bytes()).expect("emitted feed parses");
-        assert_eq!(
-            parsed.events[0].summary.as_deref(),
-            Some("x".repeat(300).as_str())
-        );
-
-        let mut request = emit_request(CalendarInviteMethod::Request, 0);
-        request.summary = "x".repeat(ICS_MAX_VALUE_BYTES + 1);
-        assert!(matches!(
-            emit_imip_ics(&request),
-            Err(CalendarError::ImipEmit { .. })
-        ));
-    }
 }

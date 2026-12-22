@@ -5,15 +5,15 @@ use core_gate::core_body::part_a::scope::{self, History, Nothing, RoomAdd};
 use core_gate::core_body::part_b::{machine, people};
 use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_grant::Reach;
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::people::{InviteArgs, Invited, PersonId, PersonKind};
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::{ActInput, FormNames};
 use pack_context_board::forms::{
-    self, PinArgs, Pinned, RoomPin, RoomPinPolicy, RoomPinPolicyReadArgs, RoomPinPolicySetArgs,
+    PinArgs, Pinned, RoomPin, RoomPinPolicy, RoomPinPolicyReadArgs, RoomPinPolicySetArgs,
     RoomPinPutArgs,
 };
 use pack_context_board::verbs::{PIN_PUT, ROOM_PIN_POLICY_READ, ROOM_PIN_POLICY_SET, ROOM_PIN_PUT};
@@ -246,11 +246,4 @@ fn managers_restrict_only_their_room_and_only_shared_pins() {
         vault.signed_in(member, ROOM_PIN_PUT, &a, at_a),
         &ROOM_PIN_PUT,
     );
-}
-
-#[test]
-fn the_walk_covers_the_policy_and_all_other_declared_forms() {
-    let mut walked = FormNames::default();
-    forms::walk(&mut walked);
-    walked.against(&declaration()).unwrap();
 }

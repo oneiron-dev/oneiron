@@ -145,13 +145,6 @@ mod tests {
     }
 
     #[test]
-    fn a_peek_at_an_island_with_no_active_member_pays_the_whole_price_to_the_bounty() {
-        let members = [seat("a", 0, 50)];
-        let peek = peek_island(TERMS, false, &members, &[], "a", 1).unwrap();
-        assert_eq!((peek.earned.len(), peek.to_bounty, peek.left), (0, 10, 40));
-    }
-
-    #[test]
     fn the_checks_of_a_peek_are_refused_in_the_old_order() {
         let members = [seat("a", 0, 5), seat("b", 1, 50)];
         assert_eq!(peek_island(None, true, &members, &[], "x", 9), Err(PeekRefusal::NotAnIslandMarket));

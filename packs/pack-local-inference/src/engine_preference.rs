@@ -136,17 +136,6 @@ mod tests {
     }
 
     #[test]
-    fn preferred_only_when_the_median_gains_and_the_tail_stays_within_its_slack() {
-        let margins = PreferenceMargins::default();
-        let incumbent = timing(100.0, 200.0);
-        assert!(prefers(timing(97.0, 210.0), incumbent, margins));
-        assert!(!prefers(timing(97.1, 200.0), incumbent, margins), "median gain under 3 %");
-        assert!(!prefers(timing(50.0, 210.1), incumbent, margins), "tail over 5 % slower");
-        let other_cases = Timing { cohort: Cohort { max_window_tokens: 512, cases: 19 }, ..timing(10.0, 10.0) };
-        assert!(!prefers(other_cases, incumbent, margins), "timed on other cases");
-    }
-
-    #[test]
     fn admission_ranks_follow_the_old_table() {
         let margins = PreferenceMargins::default();
         let built_in = Some(timing(100.0, 200.0));

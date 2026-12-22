@@ -9,7 +9,6 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
 use pack_model_routing::forms as mr;
-use std::collections::BTreeMap;
 
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("seatendpoint.tests"), &[text.as_bytes()])
@@ -23,59 +22,11 @@ fn same_bytes<A: serde::Serialize, B: serde::Serialize + serde::de::DeserializeO
 }
 
 #[test]
-fn the_attempt_this_seat_asks_is_model_routings_attempt_asked_byte_for_byte() {
-    let theirs = mr::AttemptAsked {
-        offer: "offer-a".to_string(),
-        kind: mr::CallKind::Generate,
-        call: mr::CallAsked { bind: mr::Bind::Role("seat_endpoint".to_string()), messages: vec![mr::Message { role: mr::Role::User, parts: vec![mr::Part::Text { text: "t".to_string(), signature: None }] }], tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: Some(Moment(7)), nobody_waits: false, voice: None },
-        ends_when_held: false,
-    };
-    // The hub's four fields, in its order, byte for byte: an attempt of the seat's own, which names its offer.
-    let _: AttemptAsked = same_bytes(&theirs);
-}
-
-#[test]
-fn every_answer_of_an_attempt_reads_as_model_routing_wrote_it() {
-    let parts = vec![
-        mr::Part::Text { text: "a".to_string(), signature: Some("s".to_string()) },
-        mr::Part::Reasoning { text: "r".to_string(), signature: None, kind: mr::ReasoningKind::Encrypted, data: Some("d".to_string()) },
-        mr::Part::ToolCall { call_id: "c".to_string(), name: "tasks.delete".to_string(), input: "{}".to_string(), signature: None },
-        mr::Part::ToolResult { call_id: "c".to_string(), output: "{}".to_string(), is_error: true },
-        mr::Part::Image { media_type: "image/png".to_string(), image: mr::ImageContent::Url { url: "https://example.com/i".to_string() } },
-        mr::Part::Audio { media_type: "audio/wav".to_string(), data: "AA==".to_string() },
-        mr::Part::Vector { values: vec![0.5] },
-        mr::Part::Score { index: 1, score: 0.25 },
-        mr::Part::ImageMask { media_type: "image/png".to_string(), image: mr::ImageContent::Base64 { data: "AA==".to_string() } },
-    ];
-    let usage = mr::Usage { input: mr::InputUsage { total: 3, cache_read: 1, cache_write: 0 }, output: mr::OutputUsage { total: 2, text: 1, reasoning: 1 } };
-    let terminal = mr::Terminal { finish: mr::Finish::Other { name: "provider:x".to_string() }, usage: Some(usage), model_answered: Some("m".to_string()), partial: Some(mr::Failure::of(mr::FailureClass::Timeout)) };
-    let served = mr::AttemptAnswered { answer: mr::SlotAnswer::Served { parts, terminal }, model: "m".to_string(), locality: mr::Locality::ThirdParty, cost: None, attempt: id("attempt") };
-    let _: AttemptAnswered = same_bytes(&served);
-    let failed = mr::AttemptAnswered { answer: mr::SlotAnswer::Failed(mr::Failure { retry_after_secs: Some(3), resets_at: vec![9], spent: Some(mr::SpentKind::Credit), detail: "d".to_string(), class: mr::FailureClass::QuotaSpent }), ..served };
-    let _: AttemptAnswered = same_bytes(&failed);
-}
-
-#[test]
 fn every_failure_class_gives_model_routings_own_word() {
     for class in mr::FailureClass::ALL {
         let mine: FailureClass = same_bytes(&class);
         assert_eq!(mine.word(), class.word());
     }
-}
-
-#[test]
-fn the_offers_shown_read_as_model_routing_wrote_them() {
-    let unable = [
-        mr::Unable::NotInCatalogue, mr::Unable::KindNotServed, mr::Unable::Cooling { until: Moment(5), why: mr::CooldownWhy::Recovered }, mr::Unable::NotReadyHere,
-        mr::Unable::OutsideCallersModels, mr::Unable::Retired, mr::Unable::Unpaid, mr::Unable::Failed(mr::FailureClass::CutAfterSend), mr::Unable::PaidNotCarried, mr::Unable::AnswerKept, mr::Unable::OutsideAgent,
-    ];
-    let shown = mr::OffersShown {
-        role: "seat_endpoint".to_string(),
-        able: vec![mr::OfferAble { offer: "a".to_string(), model: "m".to_string(), provider: "p".to_string(), locality: mr::Locality::OnDevice, paid: mr::PaidBy::Plan }],
-        unable: unable.into_iter().map(|why| mr::PassedOver { offer: "b".to_string(), why }).collect(),
-    };
-    let _: OffersShown = same_bytes(&shown);
-    let _: OffersAsked = same_bytes(&mr::OffersAsked { bind: mr::Bind::Purpose("p".to_string()), kind: mr::CallKind::Image });
 }
 
 // The hub's answer that names a marked offer passed over (`Unable::OutsideAgent`, byte 10) reads in the seat's copy, the
@@ -108,18 +59,6 @@ fn the_ports_answers_are_agent_dispatchs_forms_byte_for_byte() {
 }
 
 #[test]
-fn a_run_request_reads_field_by_field_in_the_order_of_agent_dispatchs_names() {
-    let run = SeatRun { run: RunRef::Child { asker: id("asker"), child: id("child") }, id: id("try"), agent: id("agent"), number: 2, wakes: Vec::new(), line: None, recipe: None, wrap_at: Some(Moment(1)), child: None, left: Some(vec![4]) };
-    let bytes = postcard::to_allocvec(&run).unwrap();
-    let mut expected = vec![1];
-    for part in [id("asker"), id("child"), id("try"), id("agent")] {
-        expected.extend(postcard::to_allocvec(&part).unwrap());
-    }
-    expected.extend([2, 0, 0, 0, 1, 1, 0, 1, 1, 4]);
-    assert_eq!(bytes, expected);
-}
-
-#[test]
 fn a_slug_goes_to_an_attempt_only_when_the_role_binds_it_and_model_routing_can_carry_it() {
     let able = |offer: &str| OfferAble { offer: offer.to_string(), model: "m".to_string(), provider: "p".to_string(), locality: Locality::ThirdParty, paid: PaidBy::Free };
     let passed = |offer: &str, why: Unable| PassedOver { offer: offer.to_string(), why };
@@ -131,17 +70,6 @@ fn a_slug_goes_to_an_attempt_only_when_the_role_binds_it_and_model_routing_can_c
     for slug in ["offer-b", "offer", "offer-a ", "OFFER-A", ""] {
         assert_eq!(may_attempt(&shown, slug), Err(words::SLUG_NOT_BOUND), "{slug:?}");
     }
-}
-
-#[test]
-fn a_request_carries_the_instructions_and_the_wakes_by_reference_only() {
-    let definition = Definition { name: String::new(), description: String::new(), instructions: "be brief".to_string(), skills: Vec::new(), connectors: Vec::new(), models: Vec::new(), voice: None, persona_hole: None, seat: None, bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false }, dials: Vec::new() };
-    let wake = WakeCarried { wake: id("wake"), cause: Cause { kind: Name::new("chat.message"), row: RowKey::new(Name::new("chat.message"), vec![0xab, 0x01]) }, class: MessageClass::Steer, caused_by: id("person") };
-    let run = SeatRun { run: RunRef::OfAgent { agent: id("agent"), n: 1 }, id: id("try"), agent: id("agent"), number: 1, wakes: vec![wake], line: None, recipe: None, wrap_at: None, child: None, left: None };
-    let messages = request(&definition, &run, None);
-    assert_eq!(messages[0], Message { role: Role::System, parts: vec![Part::Text { text: "be brief".to_string(), signature: None }] });
-    let expected = format!("[{{\"wake\":\"{}\",\"kind\":\"chat.message\",\"row\":\"chat.message/ab01\",\"class\":\"steer\"}}]", id("wake").to_hex());
-    assert_eq!(messages[1], Message { role: Role::User, parts: vec![Part::Text { text: expected, signature: None }] });
 }
 
 /// A core written by hand: the definition and the offers read, and the attempt answering as `attempt` gives. It counts

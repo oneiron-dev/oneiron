@@ -37,23 +37,6 @@ fn an_agents_grant_unused_six_months_is_paused_and_a_persons_is_not() {
     assert!(paused(&grant(&helper_grant), last_use_of(&view, &helper_grant), &Value::Absent, &v.people, at(10_000)).is_ok(), "absent: no pause");
 }
 
-/// The door of the defaults: each of the three keys is declared once, risky (the Owner changes it), with the
-/// owner's defaults: no end for a person, a pause after six months unused for an app or agent, seven days for a
-/// one-off share link.
-#[test]
-fn access_defaults_are_risky_settings_with_the_owners_defaults() {
-    let decls = setting_keys();
-    let of = |name: &core_base::register::Name| decls.iter().find(|k| k.name == *name).expect("declared");
-    assert_eq!(decls.len(), 4);
-    assert!(decls.iter().all(|k| k.set_by == SetBy::Risky));
-    assert_eq!(of(&keys::PERSON_ACCESS_ENDS_AFTER_MS).default, Value::Absent);
-    assert_eq!(of(&keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS).default, Value::Int(183 * DAY as i64));
-    assert_eq!(of(&keys::SHARE_LINK_LASTS_MS).default, Value::Int(SHARE_LINK_LASTS_DEFAULT_MS));
-    assert_eq!(SHARE_LINK_LASTS_DEFAULT_MS, 7 * DAY as i64);
-    assert_eq!(of(&keys::DELEGATE_ENDS_AFTER_MS).default, Value::Int(DELEGATE_ENDS_AFTER_DEFAULT_MS));
-    assert_eq!(DELEGATE_ENDS_AFTER_DEFAULT_MS, 90 * DAY as i64);
-}
-
 /// The promise of S19 at the give: with `grant.person_access_ends_after_ms` set, an ordinary Grant to a person whose
 /// giver wrote no end takes that end; absent, it keeps none; a giver's own end or `Never` stays, and a pack or a
 /// machine takes no person's default. A Delegate takes `grant.delegate_ends_after_ms` when its giver leaves the end

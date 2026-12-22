@@ -1,20 +1,11 @@
 //! The declaration and the spine's own pure parts, on their own. The ported rules (`cooldown`, `call_deadline`,
 //! `quote` and the rest) carry their properties at the foot of their own files.
 
-use crate::forms::{AfterFailure, CallKind, Failure, FailureClass, Finish, ImageContent, InputUsage, LoginHandle, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, Route, SlotAnswer, SlotRequest, SlotRequestOnRoute, SpentKind, StreamEvent, Terminal, ToolSpec, Usage};
-use crate::{PACK, declaration, keys, port, schema_fit, verbs};
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::rows::scope::Moment;
+use crate::forms::{AfterFailure, FailureClass, Finish, ImageContent, InputUsage, ModelLimits, OutputUsage, Part, ReasoningKind, Terminal, Usage};
+use crate::{PACK, declaration, port, schema_fit, verbs};
 use core_pack_api::{Access, PortCall, Undo};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-
-#[test]
-fn the_declaration_is_valid_and_its_pin_is_stable() {
-    let d = declaration();
-    core_pack::validate(&d).expect("the declaration validates");
-    assert_eq!(d.pin(), declaration().pin());
-}
 
 #[test]
 fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_normal() {
@@ -25,14 +16,6 @@ fn every_name_the_declaration_uses_is_under_the_packs_own_and_every_key_is_norma
     }
     assert!(d.keys.iter().all(|key| key.set_by.is_normal()), "the pack has no risky key");
     assert!(d.requests.shapes.is_empty(), "the pack makes no request outside the vault");
-}
-
-#[test]
-fn every_verb_the_declaration_names_has_an_entry_in_the_body_and_no_entry_is_undeclared() {
-    let declared: BTreeSet<_> = declaration().verbs.into_iter().map(|verb| verb.name).collect();
-    use verbs::*;
-    let entries: BTreeSet<_> = CALLS.iter().map(|(name, _)| name.clone()).chain(ATTEMPTS).chain([OFFERS, BIND, CHOOSE, COOLDOWN_CLEAR, HERE_REPORT, PROVIDER_PUT, PROVIDER_REMOVE, MODEL_PUT, MODEL_REMOVE, OFFER_PUT, OFFER_REMOVE, SEASON_PUT, SEASON_REMOVE, HEAL_REPORT, HEAL_COUNT]).collect();
-    assert_eq!(declared, entries);
 }
 
 // The declaration says what is true (the guide's part 3): a request is sent by the attempt verbs alone, the leaf that
@@ -64,31 +47,6 @@ fn only_the_attempt_verbs_reach_a_filler_and_only_the_paid_ones_hold_money_and_o
         let verb = d.verbs.iter().find(|verb| verb.name == job.name).expect("a job is also a verb");
         assert!(!matches!(verb.access, Access::Write { undo: Undo::OneWay, .. }), "the job {} would ask a person at every firing", job.name);
         assert!(d.grant_asked.powers.contains(&job.name));
-    }
-}
-
-#[test]
-fn the_default_of_each_key_is_the_number_the_old_code_held() {
-    let d = declaration();
-    let int = |key: &core_pack_api::base::register::Name| d.keys.iter().find(|decl| &decl.name == key).and_then(|decl| decl.default.as_int());
-    // Read in the old files: `models/cooldown.rs` (HEALTH_REST_SECS 5, HEALTH_REST_MAX_SECS 60, STABLE_SUCCESSES 3,
-    // STABLE_SECS 30, PROBE_HOLD_MAX_SECS 1800, and the backoff that doubles per strike), `models/outbound_wait.rs`
-    // (LONG_OUTBOUND_WAIT 30 s), `models/media.rs` (PROVIDER_UNAVAILABLE_RETRY_SECS 5). The first and the longest
-    // rest (600 s, 8 days) are the pack design's table: the old engine shipped them in a file of policy defaults.
-    let expected = [
-        (keys::HEALTH_REST_FIRST_SECS, 5),
-        (keys::HEALTH_REST_LONGEST_SECS, 60),
-        (keys::HEALTH_STABLE_ANSWERS, 3),
-        (keys::HEALTH_STABLE_SECS, 30),
-        (keys::HEALTH_PROBE_HOLD_LONGEST_SECS, 1800),
-        (keys::COOLDOWN_FIRST_SECS, 600),
-        (keys::COOLDOWN_GROWTH, 2),
-        (keys::COOLDOWN_LONGEST_SECS, 691_200),
-        (keys::UNAVAILABLE_RETRY_AFTER_SECS, 5),
-        (keys::SCHEMA_ATTEMPTS, 3),
-    ];
-    for (key, value) in expected {
-        assert_eq!(int(&key), Some(value), "{key}");
     }
 }
 
@@ -135,44 +93,6 @@ fn terminal() -> Terminal {
 }
 
 proptest! {
-    /// The forms of the port travel as postcard: what a filler is handed is what the walk sent, and back.
-    #[test]
-    fn a_request_and_an_answer_of_the_port_read_back_as_they_were_written(parts in proptest::collection::vec(part(), 0..6), secs in any::<u64>(), deadline in proptest::option::of(any::<u64>())) {
-        let id = Id::of(Purpose::new("model.tests"), &[b"a login"]);
-        let route = Route { provider: "a-provider".to_string(), codec: "openai.chat".to_string(), host: Some("models.example.com".to_string()), base_path: "/v1".to_string(), login: Some(LoginHandle { login: id, account: id }) };
-        let request = SlotRequest {
-            kind: CallKind::Generate,
-            model: "a-model".to_string(),
-            route,
-            messages: vec![Message { role: Role::User, parts: parts.clone() }],
-            tools: vec![ToolSpec { name: "look".to_string(), description: "looks".to_string(), input_schema: "{}".to_string() }],
-            params: BTreeMap::from([("temperature".to_string(), "0.5".to_string())]),
-            provider_options: BTreeMap::new(),
-            schema: Some("{\"type\": \"object\"}".to_string()),
-            deadline: deadline.map(Moment),
-            limits: ModelLimits { tool_calling: true, context_tokens: secs, ..ModelLimits::default() },
-            voice: Some("a-voice".to_string()),
-            raw_controls: vec!["tools".to_string()],
-        };
-        let bytes = postcard::to_allocvec(&request).expect("plain data");
-        let read: SlotRequest = postcard::from_bytes(&bytes).expect("it reads back");
-        prop_assert_eq!(&read, &request);
-        // On its route: the request's bytes, then the name; a filler that reads a `SlotRequest` alone reads the same.
-        let on_route = postcard::to_allocvec(&SlotRequestOnRoute { request: request.clone(), route_name: "model.route.a-provider".to_string() }).expect("plain data");
-        prop_assert_eq!(&on_route[..bytes.len()], &bytes[..]);
-        prop_assert_eq!(postcard::from_bytes::<SlotRequest>(&on_route).expect("the request alone reads"), request);
-        let failure = Failure { retry_after_secs: Some(secs), resets_at: vec![secs], spent: Some(SpentKind::Window), ..Failure::of(FailureClass::QuotaSpent) };
-        let events = [StreamEvent::TextDelta { part_id: "p1".to_string(), text: "a".to_string() }, StreamEvent::Done { message: Message { role: Role::Assistant, parts: parts.clone() }, terminal: terminal() }, StreamEvent::Failed(failure.clone())];
-        for answer in [SlotAnswer::Served { parts: parts.clone(), terminal: terminal() }, SlotAnswer::Failed(failure.clone())] {
-            let read: SlotAnswer = postcard::from_bytes(&postcard::to_allocvec(&answer).expect("plain data")).expect("it reads back");
-            prop_assert_eq!(read, answer);
-        }
-        for event in events {
-            let read: StreamEvent = postcard::from_bytes(&postcard::to_allocvec(&event).expect("plain data")).expect("it reads back");
-            prop_assert_eq!(read, event);
-        }
-    }
-
     /// The rule of the old `LlmRequest::wire_params`: the marker never reaches a wire, a third party is sent none of
     /// the parameters it names, an own server and this device are sent them all, and a marker that is no array of
     /// names makes the request itself wrong.

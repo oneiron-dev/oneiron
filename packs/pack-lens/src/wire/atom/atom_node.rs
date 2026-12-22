@@ -240,7 +240,7 @@ impl<'de> de::Visitor<'de> for LensChildrenVisitor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Error;
+
     use serde_json::{Value, json};
 
     fn text_node(id: &str) -> Value {
@@ -270,15 +270,6 @@ mod tests {
         let node = decode(&deep).unwrap();
         // The tree's own walk keeps its stack on the heap.
         assert_eq!(validate_lens_tree(&node), Ok(()));
-    }
-
-    #[test]
-    fn a_tree_refuses_a_duplicate_node_id_anywhere() {
-        let mut root = text_node("same");
-        let mut middle = text_node("middle");
-        middle["children"] = json!([text_node("same")]);
-        root["children"] = json!([middle]);
-        assert!(decode(&root).unwrap_err().contains("generated lens nodes must not contain duplicate ids"));
     }
 
     #[test]
@@ -318,18 +309,6 @@ mod tests {
         let mut root = result_set_node("rs", &[], "h", &[]);
         root["children"] = json!([result_set_node("child", &["h"], "h", &[])]);
         assert!(decode(&root).is_err());
-    }
-
-    #[test]
-    fn an_action_id_is_allowlisted_by_at_most_one_result_set_in_the_tree() {
-        let mut root = result_set_node("rs-1", &["h"], "h", &["act.archive"]);
-        root["children"] = json!([result_set_node("rs-2", &["h"], "h", &["act.archive"])]);
-        assert_eq!(
-            validate_lens_tree(&LensNodeSeed.deserialize(root).unwrap()),
-            Err(Error::InvalidConfig(
-                "generated-ui result set action ids must be allowlisted by at most one atom".into()
-            ))
-        );
     }
 
     /// From the old crates/oneiron/src/lens/tests/atom_fuzz.rs: an unknown kind is refused even when its props

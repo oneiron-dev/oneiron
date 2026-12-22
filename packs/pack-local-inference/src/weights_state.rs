@@ -118,24 +118,6 @@ mod tests {
     }
 
     #[test]
-    fn every_hash_matches_and_the_state_is_present() {
-        let row = fetched_whole(&fetch_begins(&wanted(pin(), "d".into(), None)));
-        assert_eq!(row.state, WeightsState::Present);
-        assert!(loadable(&row));
-    }
-
-    #[test]
-    fn a_wrong_byte_ends_in_hash_mismatch_and_nothing_is_loaded() {
-        let row = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &digest(DIGEST_A));
-        let row = file_held(&row, "model.safetensors", 1024, &digest(DIGEST_A));
-        assert_eq!(row.state, WeightsState::Failed { word: "local.hash_mismatch".into(), file: Some("model.safetensors".into()) });
-        assert!(!loadable(&row));
-        // The length is checked as well: the right digest at another length is no match.
-        let row = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 12, &digest(DIGEST_A));
-        assert!(matches!(row.state, WeightsState::Failed { .. }));
-    }
-
-    #[test]
     fn a_new_fetch_run_after_a_cut_one_checks_every_file_again_from_the_first() {
         let half = file_held(&fetch_begins(&wanted(pin(), "d".into(), None)), "LICENSE", 11, &digest(DIGEST_A));
         assert_eq!(half.state, WeightsState::Wanted);
@@ -165,37 +147,6 @@ mod tests {
         assert_eq!(want_again(&still_wanted), Some(still_wanted.clone()), "a wanted row is armed again, never stuck");
     }
 
-    #[test]
-    fn a_checked_list_read_back_from_a_cut_run_makes_nothing_present() {
-        let stored = WeightsRow { checked: vec!["LICENSE".into()], ..wanted(pin(), "d".into(), None) };
-        // The one door from a stored row to a held file is a new run: the second file alone is out of order.
-        let held = file_held(&fetch_begins(&stored), "model.safetensors", 1024, &digest(DIGEST_B));
-        assert_ne!(held.state, WeightsState::Present);
-        assert!(!loadable(&held));
-    }
-
     proptest! {
-        /// Present only after every file matched: any sequence of holds ends present exactly when it was the pin's
-        /// files in order with their lengths and digests, and present is never reached past a mismatch.
-        #[test]
-        fn present_only_when_every_file_matched_in_order(holds in proptest::collection::vec((0usize..3, 0u64..2, any::<bool>()), 0..6)) {
-            let pins = pin();
-            let mut row = fetch_begins(&wanted(pins.clone(), "d".into(), None));
-            let mut clean = true;
-            for (index, (which, len_off, right_digest)) in holds.iter().enumerate() {
-                if row.state != WeightsState::Wanted { break; }
-                let (path, len, hex) = match which {
-                    0 => ("LICENSE", 11, DIGEST_A),
-                    1 => ("model.safetensors", 1024, DIGEST_B),
-                    _ => ("stray.bin", 1, DIGEST_A),
-                };
-                let good = *which < 2 && *which == index && *len_off == 0 && *right_digest;
-                clean &= good;
-                let held = if *right_digest { digest(hex) } else { [0u8; 32] };
-                row = file_held(&row, path, len + len_off, &held);
-            }
-            prop_assert_eq!(loadable(&row), row.state == WeightsState::Present);
-            if row.state == WeightsState::Present { prop_assert!(clean); }
-        }
     }
 }

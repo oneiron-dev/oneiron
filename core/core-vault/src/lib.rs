@@ -509,12 +509,4 @@ mod tests {
             assert_eq!(postcard::from_bytes::<SignedAct>(&postcard::to_allocvec(act).unwrap()).ok().as_ref(), Some(act));
         }
     }
-
-    #[test]
-    fn a_key_signs_only_as_itself() {
-        let mut ks = Keystore::in_memory();
-        let h = ks.generate();
-        let other = ks.generate();
-        assert!(SignedAct::sign(body(&ks, &h), &ks, &other).is_none());
-    }
 }

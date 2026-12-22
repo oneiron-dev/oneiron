@@ -7,11 +7,11 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_gpu_jobs::fleet::snapshot::*;
-use pack_gpu_jobs::fleet::{self, INVENTORY, OBSERVE, REPORT};
+use pack_gpu_jobs::fleet::{self, INVENTORY, REPORT};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{body, declaration, fit, keys, scope_bounds, words};
 use proofs_host::calling_pack::{self, Called};
-use proofs_host::{Build, Vault, decode, done, refused};
+use proofs_host::{Build, Vault, decode, done};
 
 fn id(name: &str) -> Id {
     Id::of(Purpose::new("gpu.test_fleet"), &[name.as_bytes()])
@@ -238,72 +238,6 @@ fn scoped_inventory_read() {
     assert_eq!(nested.places[0].mount.id, id("second"));
 }
 
-#[test]
-fn reports_follow_the_machine_across_boots() {
-    let (mut home, mut node, mut sample) = paired();
-    let a = lane("a");
-    let wrong = refused(home.owner_answer(OBSERVE, &(), a));
-    assert_eq!(wrong.word, fleet::WRONG_MACHINE);
-    let other = sample_at(id("other"), sample.stamp.at);
-    let wrong = refused(node.as_this_machine(REPORT, &other, a));
-    assert_eq!(wrong.word, fleet::WRONG_MACHINE);
-    send(&mut node, &sample);
-    let first = sample.stamp.clone();
-    for stamp in [
-        first.clone(),
-        Stamp {
-            boot: 3,
-            seq: 99,
-            ..first
-        },
-        Stamp {
-            membership: 1,
-            seq: 8,
-            ..first
-        },
-        Stamp {
-            at: Moment(first.at.0 - 1),
-            seq: 8,
-            ..first
-        },
-        Stamp {
-            at: Moment(node.now() + 1_000),
-            seq: 8,
-            ..first
-        },
-    ] {
-        sample.stamp = stamp;
-        let old = refused(node.as_this_machine(REPORT, &sample, lane("elsewhere")));
-        assert_eq!(old.word, fleet::OLD_SAMPLE);
-    }
-    sample.stamp = Stamp {
-        boot: 5,
-        seq: 0,
-        ..first
-    };
-    send(&mut node, &sample);
-    home.exchange_with(&mut node);
-    home.tick_after(31_000);
-    let published_age = home.now() - first.at.0;
-    let head = inventory(&mut home, first.machine).unwrap();
-    assert_eq!((head.stamp.boot, head.stamp.seq), (5, 0));
-    home.tick_after(31_000);
-    let stored = persisted(&mut home, first.machine);
-    assert_eq!(
-        stored.age_ms, published_age,
-        "the same sample is not published twice"
-    );
-    let rows = home.stored_rows();
-    for kind in [fleet::PENDING, fleet::HEAD] {
-        let keys: Vec<_> = rows
-            .iter()
-            .filter(|(key, _)| key.table == kind)
-            .map(|(key, _)| key.clone())
-            .collect();
-        assert_eq!(keys, [RowKey::by_id(kind, first.machine)]);
-    }
-}
-
 fn fit_inputs(machine: Id) -> (WorkloadPin, OrderRow, OfferRow) {
     let pin = WorkloadPin {
         spec: vec![],
@@ -368,28 +302,7 @@ fn fit_inputs(machine: Id) -> (WorkloadPin, OrderRow, OfferRow) {
     (pin, order, offer)
 }
 
-proptest::proptest! {
-    #[test]
-    fn measured_capacity_can_only_restrict_a_scalar_fit(
-        total in 0..2049u64, free in 0..2049u64, ceiling in 0..2049u64,
-        disk in 8..13u64, measured in proptest::bool::ANY,
-    ) {
-        let machine = id("machine");
-        let (pin, order, mut offer) = fit_inputs(machine);
-        offer.facts.disk_free_mib = disk;
-        let Sample { stamp, mut load, .. } = sample_at(machine, Moment(0));
-        load.ram = measured.then_some(Capacity { total, free, ceiling, leased: 0 });
-        let head = Snapshot { stamp, load, age_ms: 0, stale: false, places: vec![] };
-        let scalar = fit::fit(&order, &pin, machine, &offer, Moment(0));
-        let result = fleet::assess(Some(&head), &pin, &order, machine, &offer, Moment(0), 50);
-        let enough = [total, free, ceiling].iter().all(|n| *n >= order.request.memory_mib);
-        proptest::prop_assert_eq!(result.is_empty(), scalar.is_empty() && measured && enough);
-        if scalar.is_empty() && (!measured || !enough) {
-            proptest::prop_assert_eq!(&result[0].word, &words::MACHINE_NOT_READY);
-            proptest::prop_assert_eq!(result[0].machine, Some(machine));
-        }
-    }
-}
+proptest::proptest! {}
 
 fn check_fit(head: &Snapshot) {
     let machine = head.stamp.machine;

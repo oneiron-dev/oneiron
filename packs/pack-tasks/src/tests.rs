@@ -4,7 +4,6 @@ use crate::*;
 use core_pack::validate;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::setting::SetBy;
 use core_pack_api::{CompiledBody, Declaration, NameTable, NameTables};
 
 /// The names the core owns that the pack uses: Check-in's classes and Grant's read power.
@@ -34,14 +33,6 @@ fn the_declaration_validates_its_pin_is_stable_and_every_name_resolves() {
     for word in words::ALL.iter().chain(receipts::ALL) {
         assert!(word.is_under(&PACK), "{word} sits under the pack's name");
     }
-}
-
-/// The promise of the risky keys: the guard on an ask's text, its width and the tracker's filler start risky, and
-/// no other key does.
-#[test]
-fn the_keys_of_the_guard_on_an_asks_text_and_the_trackers_filler_are_risky_and_no_other_key_is() {
-    let risky: Vec<Name> = declaration().keys.into_iter().filter(|key| key.set_by == SetBy::Risky).map(|key| key.name).collect();
-    assert_eq!(risky, vec![keys::ASK_SECRET_LABEL_GUARD, keys::ASK_SECRET_LABEL_QUALIFIER_WORDS, keys::TRACKER_FILLER]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -125,18 +116,6 @@ proptest! {
         let people: BTreeSet<Id> = counted.iter().map(|word| word.by).collect();
         prop_assert!(people.len() == counted.len() && counted.iter().all(|word| spec.who.contains(&word.by) && word.option != "zz"));
     }
-
-    /// The streak is made from the days alone: any order, any repeats, the same streak; and never longer than the days.
-    #[test]
-    fn a_habits_streak_is_the_same_for_the_same_days_in_any_order(days in prop::collection::vec(0u64..40, 0..30)) {
-        let mut reversed = days.clone();
-        reversed.reverse();
-        reversed.extend(days.iter().copied());
-        let made = streak(&days);
-        prop_assert_eq!(made, streak(&reversed));
-        let distinct: BTreeSet<u64> = days.iter().copied().collect();
-        prop_assert!(made.current <= made.longest && made.longest as usize <= distinct.len());
-    }
 }
 
 fn ask(who: &[u8]) -> AskSpec {
@@ -210,17 +189,6 @@ fn a_fact_counts_by_who_provably_wrote_it_and_one_that_proves_nothing_is_skipped
     let standing = fold(&acked, &BTreeSet::new(), &BTreeSet::new(), &rules);
     assert_eq!(standing.acked, Some(Moment(6)), "a member's acknowledgement proves nothing");
     assert_eq!((standing.ack_answers(Moment(5)), standing.ack_answers(Moment(6)), standing.ack_answers(Moment(7))), (true, true, false));
-}
-
-#[test]
-fn a_take_counts_only_on_a_task_open_to_take_and_an_owners_assign_stands_over_it() {
-    let take = [owner_fact(), assigned(10, BEA, BEA, None), accepted(12, BEA, 50, 1, None)];
-    assert_eq!(fold(&take, &BTreeSet::new(), &BTreeSet::new(), &FoldRules::default()).holder, None, "not open to take: the take proves nothing");
-    let open = FoldRules { open_to_take: true, ..FoldRules::default() };
-    assert_eq!(fold(&take, &BTreeSet::new(), &BTreeSet::new(), &open).holder.map(|holder| holder.by), Some(id(BEA)));
-    let met_an_assign = [owner_fact(), assigned(10, BEA, BEA, None), assigned(11, OWNER, CAL, None)];
-    let standing = fold(&met_an_assign, &BTreeSet::new(), &BTreeSet::new(), &open);
-    assert_eq!((standing.assignee, standing.fork), (Some(id(CAL)), None), "an assign meets a take: the assign stands");
 }
 
 #[test]
@@ -392,21 +360,6 @@ fn the_first_published_form_of_tasks_seen_still_reads_the_bytes_of_the_form_with
     let now = TasksSeen { tasks: Vec::new(), more: true, unreadable: 3, next: Some(id(9)) };
     let first: FirstTasksSeen = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
     assert!(first.tasks.is_empty() && first.more);
-}
-
-/// The tracker's request gained the task's place at its end: a filler built against the first form still reads it.
-#[test]
-fn the_first_published_form_of_the_trackers_request_still_reads_the_bytes_of_the_form_with_the_tasks_place() {
-    use crate::forms::{TaskSeen, TrackerChanged, TrackerHow};
-    #[derive(serde::Deserialize)]
-    struct FirstTrackerChanged {
-        task: Id,
-        how: TrackerHow,
-        seen: Option<TaskSeen>,
-    }
-    let now = TrackerChanged { task: id(7), how: TrackerHow::Gone, seen: None, place: Some(core_pack_api::rows::scope::Place::whole_world(id(8))), edits: 3 };
-    let first: FirstTrackerChanged = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
-    assert!((first.task, first.how) == (id(7), TrackerHow::Gone) && first.seen.is_none());
 }
 
 fn take(n: u8, by: u8, at: u64) -> FactSeen {

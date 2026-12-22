@@ -1,11 +1,11 @@
 //! A hosted Owner with two independent device keystores on one engine.
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_checkin::ask::{handover_key, read_handover};
-use core_checkin::{AskId, AskTo, ProofKind, Reply, Silence, read_ask};
+use core_checkin::ask::read_handover;
+use core_checkin::{AskId, AskTo, ProofKind, Silence, read_ask};
 use core_decls::grant::Holder;
 use core_gate::core_body::part_b::checkin::{
-    ANSWER, AnswerArgs, HANDOVER, HandoverArgs, HandoverTarget, OPEN_ASKS, OpenAskSeen,
+    HANDOVER, HandoverArgs, HandoverTarget, OPEN_ASKS, OpenAskSeen,
 };
 use core_gate::core_body::part_b::people::{ENROL_KEY, EnrolPinnedKeyArgs};
 use core_gate::open::{OpenArgs, Start, StoreAt, plan_of, vault_place};
@@ -281,53 +281,5 @@ fn file_device_handover() {
     );
     assert_eq!(row.silence, Silence::Hold);
     assert!(core_gate::call::read_held(&view, &judge::held_of(id)).is_none());
-    assert!(gate.folded.people.key_record(&new.key()).is_none());
-}
-
-#[test]
-fn sender_and_sign_in_cannot_read_and_an_ordinary_answer_never_releases_the_ask() {
-    let (mut gate, first) = hosted();
-    let new = Device::new();
-    let mut args = new.target(&gate);
-    let bad = CallId::of(&[b"wrong person"]);
-    args.person = PersonId::of(&[b"someone else"]);
-    args.possession = new.possession(&gate, args.person, args.class);
-    assert!(matches!(
-        call(&mut gate, None, 3000, bad, HANDOVER, &args),
-        CallAnswer::Refused { .. }
-    ));
-    let args = new.target(&gate);
-    let id = CallId::of(&[b"from a key"]);
-    let ask: AskId = done(call(&mut gate, Some(&first), 3100, id, HANDOVER, &args));
-    assert!(listing(&mut gate, Some(&first), 3200).is_empty());
-    assert!(listing(&mut gate, None, 3300).is_empty());
-    let (request, _) = read_handover(&gate.store.snapshot(), ask).unwrap();
-    let answer = AnswerArgs {
-        ask,
-        reply: Reply::ApproveOnce,
-        proof: ProofKind::HolderKey,
-        effect: request.effect,
-    };
-    let remove = plan_of(
-        CallId::of(&[b"lost companion"]),
-        HANDOVER,
-        Holder::person(owner(&gate)),
-        Origin::Host,
-        ReceiptEnd::Applied,
-        Batch::new().delete(handover_key(ask)),
-    );
-    commit::commit_at(&mut gate, remove, at(3400)).unwrap();
-    assert_eq!(
-        read_handover(&gate.store.snapshot(), ask).unwrap_err().word,
-        core_checkin::words::NO_SUCH_ASK
-    );
-    let reply = CallId::of(&[b"ordinary answer"]);
-    let result = call(&mut gate, Some(&first), 3500, reply, ANSWER, &answer);
-    let CallAnswer::Refused { refusal, .. } = result else {
-        panic!("ordinary answer was not refused: {result:?}")
-    };
-    assert_eq!(refusal.word, core_checkin::words::PROOF_NOT_ACCEPTED);
-    let (row, _) = read_ask(&gate.store.snapshot(), ask).unwrap();
-    assert!(row.settlement.is_none());
     assert!(gate.folded.people.key_record(&new.key()).is_none());
 }

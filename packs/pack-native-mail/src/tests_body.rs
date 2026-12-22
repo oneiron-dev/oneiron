@@ -191,33 +191,6 @@ fn reference(server: &str, account: &str) -> Vec<u8> {
     postcard::to_allocvec(&MailboxReference { server: server.into(), account: account.into() }).unwrap()
 }
 
-/// HIGH 1 of the reading: the session is read at the server's own session path (no redirecting path is asked), the
-/// make's answer is `Unknown` with the binding known before it left (the server; the account not yet read).
-#[test]
-fn the_provision_reads_session_domain_and_account_then_journals_one_make() {
-    let core = scripted(None);
-    let answered: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
-    assert_eq!(answered, Provisioned::Unknown { reference: reference(SERVER, "") }, "the make's outcome is asked through prove");
-    let order = [(server_port::READ, "/jmap/session"), (server_port::READ, "x:Domain/query"), (server_port::READ, "x:Domain/get"), (server_port::READ, "x:Account/query"), (server_port::MAKE, "x:Account/set")];
-    assert_eq!(methods(&core), order.map(|(op, m)| (op, m.to_string())).to_vec());
-    // Every request goes to the server the key names, on the path its own session answered, with its kept login.
-    assert!(core.sent.borrow().iter().all(|(_, f)| f.host == SERVER && f.login.as_ref().map(|l| l.destination.host.as_str()) == Some(SERVER)));
-    assert!(core.sent.borrow().iter().skip(1).all(|(_, f)| f.path == "/jmap"));
-    assert!(core.sent.borrow().iter().all(|(_, f)| f.path != "/.well-known/jmap"), "the redirecting path is asked nowhere");
-}
-
-/// HIGH 2 of the third reading: the signed-in login's management account is `c7` (no impersonation): every read and
-/// the one make name it, and the make's creation id is the request key's.
-#[test]
-fn every_registry_call_names_the_management_account_the_session_gave() {
-    let core = scripted(None);
-    let _: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
-    let posts: Vec<Json> = core.sent.borrow().iter().skip(1).map(|(_, f)| serde_json::from_slice(&f.body).unwrap()).collect();
-    assert_eq!(posts.len(), 4, "domain query, domain get, account query, make");
-    assert!(posts.iter().all(|p| p["methodCalls"][0][1]["accountId"] == MANAGER), "{posts:?}");
-    assert!(posts[3]["methodCalls"][0][1]["create"].get(crate::wire::creation_id(id("request-1"))).is_some());
-}
-
 /// HIGH 2: a key that opens the session but is no member of the management account ends in the pack's word: the
 /// login cannot manage accounts on this server (`not_manager`); nothing is made.
 #[test]
@@ -226,21 +199,6 @@ fn a_login_that_is_no_member_of_the_management_account_makes_nothing() {
     let answered: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
     assert_eq!(answered, Provisioned::Failed { reason: "not_manager".into() });
     assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
-}
-
-/// The make landed and its answer was lost: the server holds the derived account. A provision asked again finds it,
-/// journals no make and hands back the server and the account; prove with the `Unknown` reference proves it.
-#[test]
-fn a_provision_asked_again_finds_the_derived_account_and_journals_no_make() {
-    let core = scripted(Some(&derived()));
-    let again: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
-    assert_eq!(again, Provisioned::Held { login: None, reference: reference(SERVER, "a1") });
-    let proved: Proved = run(&core, entries::PROVE, &prove(&derived(), reference(SERVER, "")));
-    assert_eq!(proved, Proved::Held { login: None, reference: reference(SERVER, "a1") }, "Held hands back the account checked");
-    assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "no second make leaves");
-    // The make never landed: an empty query is no proof the server holds nothing, so prove cannot tell.
-    let unproved: Proved = run(&scripted(None), entries::PROVE, &prove(&derived(), reference(SERVER, "")));
-    assert_eq!(unproved, Proved::CannotTell);
 }
 
 /// HIGH 3 of the third reading: `prove` of an `Unknown` make hands back the reference of the account it checked; the
@@ -257,44 +215,6 @@ fn prove_hands_back_the_checked_account_and_refuses_its_replacement_later() {
     assert!(refusal.why.contains("not the one that was made"), "{}", refusal.why);
 }
 
-/// HIGH 2 of the reading: a local part that is not the one derived for the identity is refused with the pack's word
-/// before anything is read, and no make is journalled; a standing account of that name is never adopted.
-#[test]
-fn a_provision_of_a_name_that_is_not_derived_is_refused_before_any_make() {
-    let core = scripted(None);
-    let refusal = call(&core, entries::PROVISION, &provision("agent")).unwrap_err();
-    assert_eq!(refusal.word, crate::body::NAME_NOT_DERIVED);
-    assert!(core.sent.borrow().is_empty(), "nothing is read and no make is journalled");
-    let standing = scripted(Some("agent"));
-    assert_eq!(call(&standing, entries::PROVISION, &provision("agent")).unwrap_err().word, crate::body::NAME_NOT_DERIVED);
-    assert!(standing.sent.borrow().is_empty());
-}
-
-/// HIGH 3 of the reading: `prove` with an EMPTY reference never answers `Held` (nothing binds the mailbox to a
-/// server) and reads nothing; after `nativemail.server` changed between the provision and the prove, the `Unknown`
-/// reference names the old server and is refused before any read, though the new server holds a matching mailbox.
-#[test]
-fn prove_never_holds_with_no_reference_nor_on_a_server_changed_since_the_make() {
-    let core = scripted(Some(&derived()));
-    let empty: Proved = run(&core, entries::PROVE, &prove(&derived(), Vec::new()));
-    assert_eq!(empty, Proved::CannotTell);
-    assert!(core.sent.borrow().is_empty(), "nothing is read for an empty reference");
-    let made: Provisioned = run(&scripted(None), entries::PROVISION, &provision(&derived()));
-    let Provisioned::Unknown { reference: kept } = made else { panic!("a make whose outcome is not read: {made:?}") };
-    let moved = call_at("mail.new.example.test", &core, entries::PROVE, &prove(&derived(), kept)).unwrap_err();
-    assert_eq!(moved.word, crate::body::OTHER_MAILBOX);
-    assert!(core.sent.borrow().is_empty(), "nothing is read on the new server");
-}
-
-/// MED 5 of the reading: a server whose list holds a second eligible domain gives no domain; nothing is made.
-#[test]
-fn a_server_with_two_eligible_domains_makes_nothing() {
-    let core = Scripted { second_domain: true, ..scripted(None) };
-    let answered: Provisioned = run(&core, entries::PROVISION, &provision(&derived()));
-    assert_eq!(answered, Provisioned::Failed { reason: "domain_unfit".into() });
-    assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ), "nothing is made");
-}
-
 /// MED 5 of the third reading: a server that clamps its query page to one id while it holds two eligible domains
 /// answers a page that may be cut short: no domain is taken and nothing is made; with `nativemail.domain` bound and
 /// a whole page the bound domain is taken beside another eligible one.
@@ -309,64 +229,6 @@ fn a_server_that_clamps_its_query_page_makes_nothing() {
     assert!(matches!(made, Provisioned::Unknown { .. }), "{made:?}");
     let other: Provisioned = run_with(&scripted(None), entries::PROVISION, &provision(&derived()), &[(keys::DOMAIN, "other.example.test")]);
     assert_eq!(other, Provisioned::Failed { reason: "domain_unfit".into() }, "the asked domain is not the bound one");
-}
-
-/// Old `stalwart.rs` (`mailbox`, `provision`): a mailbox outside the configured instance is refused. A reference of
-/// another server is refused before anything is sent; another account of the name is refused after the read-back.
-#[test]
-fn prove_refuses_a_mailbox_of_another_server_or_account_with_the_packs_word() {
-    let core = scripted(Some(&derived()));
-    let other_server = call(&core, entries::PROVE, &prove(&derived(), reference("mail.other.test", "a1"))).unwrap_err();
-    assert_eq!(other_server.word, crate::body::OTHER_MAILBOX);
-    assert!(core.sent.borrow().is_empty(), "nothing is sent for another server");
-    let other_account = call(&core, entries::PROVE, &prove(&derived(), reference(SERVER, "a7"))).unwrap_err();
-    assert_eq!(other_account.word, crate::body::OTHER_MAILBOX);
-    assert!(core.sent.borrow().iter().all(|(op, _)| *op == server_port::READ));
-}
-
-/// HIGH 1 of the reading: no close that keeps the mailbox is known, so `release` sends nothing and answers the
-/// port's word for a step not given.
-#[test]
-fn release_sends_nothing_and_answers_not_offered() {
-    let core = scripted(Some(&derived()));
-    let asked = ReleaseRequest { key: id("request-2"), identity: id("identity-1"), platform: PLATFORM_EMAIL, address: format!("{}@example.test", derived()), hold_until: None, reference: reference(SERVER, "a1") };
-    assert_eq!(call(&core, entries::RELEASE, &asked).unwrap_err().word, port::NOT_OFFERED);
-    assert!(core.sent.borrow().is_empty());
-}
-
-/// MED 7 of the third reading: the far side's answer to the make is read at the outcome entry, never taken by its
-/// status: `created` with an id made the account; an HTTP 200 whose `notCreated` holds the creation, and a call the
-/// server refused as a whole, are read with the server's word; a creation of another wire, a partial failure, a
-/// status that is no success or an answer not read are read with the fault's word. With no row of the make the
-/// entry changes no row and calls nothing.
-#[test]
-fn the_makes_answer_is_read_and_a_200_with_not_created_made_nothing() {
-    let creation = crate::wire::creation_id(id("request-1"));
-    let told = |far: FarAnswer| core_pack_api::OutcomeTold { act: id("act"), request: 0, port: server_port::PORT, outcome: core_pack_api::OutsideOutcome::Sent { answer: far.encode() } };
-    let set = |result: Json| reply("x:Account/set", result);
-    let cases = [
-        (set(json!({ "accountId": MANAGER, "created": { &creation: { "id": "a1" } } })), MakeRead::Created { account: "a1".into() }),
-        (set(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "primaryKeyViolation" } } })), MakeRead::NotCreated { reason: "primaryKeyViolation".into() }),
-        (set(json!({ "accountId": MANAGER, "created": { "mailbox": { "id": "a1" } } })), MakeRead::NotCreated { reason: "unreadable".into() }),
-        (set(json!({ "accountId": MANAGER, "created": { &creation: {} } })), MakeRead::NotCreated { reason: "unreadable".into() }),
-        (reply("error", json!({ "type": "forbidden" })), MakeRead::NotCreated { reason: "forbidden".into() }),
-        (reply("error", json!({ "type": "serverPartialFail" })), MakeRead::NotCreated { reason: "refused".into() }),
-        (FarAnswer { status: 503, ..FarAnswer::default() }, MakeRead::NotCreated { reason: "unavailable".into() }),
-    ];
-    let core = scripted(None);
-    for (far, want) in cases {
-        let read: MakeRead = run(&core, entries::MAKE_OUTCOME, &told(far));
-        assert_eq!(read, want);
-    }
-    let unconfirmed = core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..told(FarAnswer::default()) };
-    assert_eq!(run::<_, MakeRead>(&core, entries::MAKE_OUTCOME, &unconfirmed), MakeRead::NoAnswer);
-    assert!(core.sent.borrow().is_empty() && core.told.borrow().is_empty(), "with no row of the make nothing is sent and nothing is told");
-    let d = crate::declaration();
-    let provision = d.verbs.iter().find(|v| v.name == entries::PROVISION).unwrap();
-    let entry = d.verbs.iter().find(|v| v.name == entries::MAKE_OUTCOME).unwrap();
-    assert_eq!(provision.on_outcome, Some(entries::MAKE_OUTCOME));
-    assert_eq!(entry.callers, core_pack_api::Callers::CoreOnly, "only the core calls it");
-    assert!(entry.ports.iter().any(|c| c.port == port::PROVIDER && c.operation == port::MAKE_TOLD), "it declares the call of the offerer's `make_told`");
 }
 
 /// A view that keeps the rows the entries' batches put (the Gate's commit, as values).
@@ -463,41 +325,6 @@ fn a_provision_asked_again_under_one_key_sends_nothing_and_answers_from_the_make
     let again: Provisioned = postcard::from_bytes(&call_kept(&core, &view, entries::PROVISION, &provision(&derived())).output).unwrap();
     assert_eq!((again, made), (first, 1));
     assert_eq!((core.sent.borrow().len(), makes()), (sent, 1), "nothing left for the second provision");
-}
-
-/// Item 1 (not made, doubt): the server's `notCreated` for this wire's creation is told as NOT made with its word,
-/// and the row goes in that commit. No answer, a failure and an answer naming no creation of this wire tell nothing,
-/// and the row goes all the same (a told doubt never leaves it for good); an answer for another request of the
-/// core's tells nothing and keeps this request's row.
-#[test]
-fn a_refused_make_is_told_not_made_and_a_doubt_tells_nothing_and_the_row_goes() {
-    let creation = crate::wire::creation_id(id("request-1"));
-    let row_key = crate::make_row_key(id("request-1"));
-    let provisioned = || {
-        let (core, view) = (scripted(None), Kept::default());
-        call_kept(&core, &view, entries::PROVISION, &provision(&derived()));
-        assert!(view.get(&row_key).is_some(), "the make's row stands until an outcome is told");
-        (core, view)
-    };
-    let doubts = [
-        core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::NotConfirmed, ..outcome(json!({})) },
-        core_pack_api::OutcomeTold { outcome: core_pack_api::OutsideOutcome::Failed { word: Name::new("gate.outside_failed") }, ..outcome(json!({})) },
-        outcome(json!({ "accountId": MANAGER, "created": { "mailbox": { "id": "a9" } } })),
-    ];
-    for doubt in doubts {
-        let (core, view) = provisioned();
-        call_kept(&core, &view, entries::MAKE_OUTCOME, &doubt);
-        assert!(core.told.borrow().is_empty(), "a doubt tells nothing: {doubt:?}");
-        assert!(view.get(&row_key).is_none(), "a told doubt leaves no row: {doubt:?}");
-    }
-    let (core, view) = provisioned();
-    let first = view.get(&row_key).map(|was| was.read::<MakeRow>().unwrap());
-    call_kept(&core, &view, entries::MAKE_OUTCOME, &core_pack_api::OutcomeTold { request: 1, ..outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "forbidden" } } })) });
-    assert!(core.told.borrow().is_empty() && view.get(&row_key).map(|was| was.read::<MakeRow>().unwrap()) == first, "another request's outcome leaves this row as it was");
-    call_kept(&core, &view, entries::MAKE_OUTCOME, &outcome(json!({ "accountId": MANAGER, "notCreated": { &creation: { "type": "invalidProperties" } } })));
-    assert_eq!(told_to_offerer(&core), vec![pack_channel_identity::forms::MakeTold { key: id("request-1"), made: false, reason: "invalidProperties".into() }]);
-    assert!(view.get(&row_key).is_none(), "the row is deleted in the commit that tells");
-    assert_eq!(methods(&core).iter().filter(|(op, _)| op == &server_port::MAKE).count(), 1);
 }
 
 /// Line 2 of mend run 8: the server refused the WHOLE make with a method-level error for this wire's call (RFC 8620

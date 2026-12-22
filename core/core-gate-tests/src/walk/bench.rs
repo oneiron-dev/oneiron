@@ -9,7 +9,7 @@
 //! a host would hold in its recovery box (see `NOTES-JOIN-A.md`).
 
 use crate::kinds::TABLE_RECEIPT;
-use crate::open::{OpenArgs, OpenRequest, Start, StoreAt};
+use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::{CallAnswer, CallId, CallReq, Ports, Receipt, Times};
 use crate::{Gate, HeldId};
 use core_base::fingerprint::{Id, Purpose};
@@ -108,13 +108,6 @@ pub(super) fn open_with(f: &Folders, start: Start, t: Times, with: impl FnOnce(&
     let mut a = args(StoreAt::Folder(f.store()), ks, start, t);
     with(&mut a);
     Gate::open(a)
-}
-
-/// `open` with the values `OpenArgs` lacks (`OpenRequest`: the first person's kind, a host key, a
-/// recovery root), changed by `with`.
-pub(super) fn open_request_in(f: &Folders, start: Start, t: Times, with: impl FnOnce(OpenRequest) -> OpenRequest) -> Result<Gate, Refusal> {
-    let ks = Keystore::open(&f.keys())?;
-    Gate::open_request(with(OpenRequest::from(args(StoreAt::Folder(f.store()), ks, start, t))))
 }
 
 /// A vault of start A, made in a folder.
@@ -245,17 +238,6 @@ pub(super) fn call_signed<T: Serialize>(gate: &mut Gate, keys: &Keystore, key: &
     let input = framed(gate, verb, form, place);
     let r = CallReq { call, verb: Name::parse(verb).expect("a verb name"), input, presented, for_whom: None, place };
     gate.call(r, t)
-}
-
-/// The frames the Gate asked `device` to sign for the call `name`, read as that device's own: its key proves the
-/// readout over the challenge of the call at `t` (the readout is the asking seat's alone).
-pub(super) fn frames_for_device(gate: &Gate, device: &Device, name: &str, t: Times) -> Vec<core_vault::ActBody> {
-    let call = CallId::of(&[name.as_bytes()]);
-    let presented = Presented::Key {
-        key: device.keys.public(&device.key).expect("the device's key"),
-        signature: device.keys.sign(&device.key, core_people::proof::PURPOSE_CALLER_PROOF, &gate.challenge_for(call, t).message()).expect("the device's key signs"),
-    };
-    gate.acts_to_sign(call, &presented, t)
 }
 
 /// What an answer is, read in one word (a trait: the answer's type is the Gate's).

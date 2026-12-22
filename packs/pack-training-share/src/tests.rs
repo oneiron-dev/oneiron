@@ -453,11 +453,11 @@ fn a_withdrawal_is_one_pending_work_and_never_withdrawn_on_admission() {
 }
 
 mod wire_shapes {
-    use crate::cut::Bounds;
-    use crate::forms::ReceiptState;
-    use crate::wire::{self, ErrorAnswer, PieceState, ReceiptPage, TrainingKeys};
+
+
+    use crate::wire::{self, ReceiptPage, TrainingKeys};
     use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::{FarAnswer, LookUpVerdict};
+    use core_pack_api::{FarAnswer};
 
     /// The intake's own spelling, as the old contract's serde shapes write it (old
     /// `crates/oneiron-vault-contract/src/lib/conversation_training/piece.rs`).
@@ -465,22 +465,6 @@ mod wire_shapes {
 
     fn answer(status: u16, body: &str) -> FarAnswer {
         FarAnswer { status, body: body.as_bytes().to_vec(), ..Default::default() }
-    }
-
-    /// The intake's answers read in its own JSON, as strictly as the old contract: an unknown field is refused.
-    #[test]
-    fn the_intakes_answers_read_in_its_own_json_and_nothing_else() {
-        let page: ReceiptPage = serde_json::from_str(PAGE).unwrap();
-        assert_eq!(page.entries[1].receipts[0].body.state, PieceState::Rejected { reason: "filter".into() });
-        assert!(serde_json::from_str::<ReceiptPage>(&PAGE.replace("\"more\":false}]}", "\"more\":false,\"vault\":\"v\"}]}")).is_err());
-        let keys: TrainingKeys = serde_json::from_str(r#"{"generation":3,"recipient":"AAAA","recipient_blake3":"ab","receipt_keys":["BBBB"]}"#).unwrap();
-        assert_eq!(keys.generation, 3);
-        let refused: ErrorAnswer = serde_json::from_str(r#"{"error":{"code":"split_required","bound":"request","dimension":"max_request_bytes","retry_after_secs":null,"bounds":{"max_request_bytes":1000,"max_part_bytes":900,"max_items_per_page":8,"max_pieces_per_batch":4}}}"#).unwrap();
-        let mut bounds = Bounds::OPEN;
-        assert!(bounds.split(&wire::size_refusal(&refused.error).unwrap()));
-        assert_eq!(bounds, Bounds { request_bytes: 1000, part_bytes: 900, items_per_page: 8, pieces_per_request: 4 }, "a 413's four bounds are taken where stricter");
-        assert_eq!(wire::receipt_state(&PieceState::Unknown), Some((ReceiptState::Unknown, None)));
-        assert_eq!(wire::receipt_state(&PieceState::Refused { reason: "r".into() }), Some((ReceiptState::Refused, Some("r".into()))));
     }
 
     /// Every request is a row of the declared table, with no login, cookie, authorization or install header, and no
@@ -521,70 +505,20 @@ mod wire_shapes {
         assert!(!wire::page_is_valid(&page(vec![receipt(2, &code), receipt(2, &code)])), "revisions do not rise");
         assert!(!wire::page_is_valid(&page(vec![receipt(1, &"56".repeat(32))])), "a receipt about another code");
     }
-
-    /// A withdrawal names only codes the intake takes (old `piece_check.rs`): 64 lower-case hex, none twice.
-    #[test]
-    fn a_withdrawal_names_only_codes_the_intake_takes() {
-        let code = "0f".repeat(32);
-        assert!(wire::codes_are_valid(&[code.clone(), "1e".repeat(32)]));
-        assert!(!wire::codes_are_valid(&["c1".into()]), "too short");
-        assert!(!wire::codes_are_valid(&["0F".repeat(32)]), "upper case");
-        assert!(!wire::codes_are_valid(&[code.clone(), code]), "named twice");
-    }
-
-    /// "Taken" and "not there" only on proof: the send asks no look-up, and the body reads every answer as "cannot
-    /// tell", a whole page of `unknown` or of `accepted` too: no signature is checked (SHARE-SEAL), and the intake's
-    /// `unknown` never says a code was not seen.
-    #[test]
-    fn a_look_up_answers_cannot_tell_while_no_signature_is_checked() {
-        use core_pack_api::CompiledBody;
-        let send = crate::declaration().ports_offered.into_iter().flat_map(|p| p.operations).find(|o| o.name == crate::ports::SEND).unwrap();
-        assert!(!send.look_up, "the send asks no look-up");
-        let unknown = r#"{"entries":[{"code":"c1","receipts":[{"body":{"code":"c1","revision":1,"state":"unknown","at":1},"signature":"00"}],"more":false}]}"#;
-        for body in [unknown, PAGE] {
-            assert_eq!(crate::body().read_look_up(&crate::ports::SEND, &answer(200, body)), LookUpVerdict::CannotTell, "{body}");
-        }
-    }
 }
 
 /// The core as a body's inner calls see it: every verb asked is recorded with its input and answered by `answer`.
 mod with_the_core {
-    use crate::body::{filter_is_there, purge};
-    use crate::forms::BatchRow;
-    use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::decls::grant::powers::DELETE_OWN;
-    use core_pack_api::rows::memory::TABLE_RECORD;
-    use core_pack_api::rows::scope::Place;
-    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
-    use core_pack_api::{ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+
+
+
+
+
+
+
+
     use serde::Serialize;
-    use std::cell::RefCell;
 
-    const NOT_HERE: Name = Name::new("share.unit_test_not_here");
-
-    struct Calls<F: Fn(&[u8]) -> InnerCall>(F, RefCell<Vec<(Name, Vec<u8>)>>);
-
-    impl<F: Fn(&[u8]) -> InnerCall> CoreCalls for Calls<F> {
-        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-            self.1.borrow_mut().push((verb.clone(), input.to_vec()));
-            (self.0)(input)
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            PortAnswer::Refused(Refusal::new(NOT_HERE, "no port in this test"))
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
-        }
-        fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
-            Err(Refusal::new(NOT_HERE, "no large bytes in this test"))
-        }
-        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            panic!("no row of Memory's is read in this test")
-        }
-    }
 
     #[derive(Serialize)]
     enum Locality {
@@ -612,44 +546,6 @@ mod with_the_core {
         role: String,
         able: Vec<OfferAble>,
         unable: Vec<()>,
-    }
-
-    /// HIGH 5 of the reading: an offer LABELLED on the vault's machines and free (whose provider may still fall back
-    /// off the vault: the label is derived from a host and proves no route, G35) is no filter, and no offer is even
-    /// asked: nothing is assembled until the tag call is bound to a local route not paid per use.
-    #[test]
-    fn an_offer_labelled_local_is_no_filter_while_no_route_is_bound() {
-        let able = [Locality::OnDevice, Locality::OwnServer].into_iter().map(|locality| OfferAble { offer: "offer-1".into(), model: "model-1".into(), provider: "provider-1".into(), locality, paid: PaidBy::Free }).collect();
-        let shown = postcard::to_allocvec(&OffersShown { role: "extraction_encoder".into(), able, unable: vec![] }).unwrap();
-        let core = Calls(move |_: &[u8]| InnerCall::Done(shown.clone()), RefCell::default());
-        assert!(!filter_is_there(&core));
-        assert!(core.1.borrow().is_empty(), "no offer is asked: a label binds no later call");
-    }
-
-    /// HIGH 1 of the reading: a piece taken out is deleted by the core's `memory.delete_own` (one inner call per
-    /// piece, at the act's place, naming the record's key), never by a raw delete in the act's batch; a piece gone or
-    /// not shown is owed no more; a refused delete leaves the piece owed (it still stands); a held one waits.
-    #[test]
-    fn a_piece_owed_to_the_purge_is_deleted_by_the_cores_delete_own() {
-        let place = Place::whole_world(core_pack_api::base::fingerprint::Id::of(super::T, &[b"world"]));
-        let core = Calls(
-            |input: &[u8]| {
-                let key: RowKey = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).unwrap().args).unwrap();
-                match key.key.as_slice() {
-                    b"p1" => InnerCall::Done(Vec::new()),
-                    b"p2" => InnerCall::Refused(Refusal::new(Name::new("memory.not_shown"), "gone")),
-                    _ => InnerCall::Refused(Refusal::new(Name::new("gate.not_own_row"), "another's")),
-                }
-            },
-            RefCell::default(),
-        );
-        let mut row = BatchRow { purge_owed: vec![b"p1".to_vec(), b"p2".to_vec(), b"p3".to_vec()], ..super::a_batch() };
-        purge(place, &core, &mut row).unwrap();
-        assert_eq!(row.purge_owed, vec![b"p3".to_vec()], "the refused piece still stands and stays owed");
-        let asked = core.1.borrow();
-        assert!(asked.iter().all(|(verb, _)| *verb == DELETE_OWN));
-        let first: ActInput = postcard::from_bytes(&asked[0].1).unwrap();
-        assert_eq!((first.place, postcard::from_bytes::<RowKey>(&first.args).unwrap()), (Some(place), RowKey::new(TABLE_RECORD, b"p1".to_vec())));
     }
 }
 

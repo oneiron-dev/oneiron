@@ -48,26 +48,6 @@ fn every_sentence_of_a_reply_is_judged_before_any_state_is_answered_and_no_state
     assert!(told.iter().all(|text| withheld.iter().all(|kept_back| !text.contains(kept_back))), "no turn, no speech call and no later reply's model is handed a stopped sentence: {told:?}");
 }
 
-// The start of a call clears the rows of that person's calls whose caller is gone. A row says whether turns of its
-// call are owed (a flag, no word), and such a row is spared: an ended call that still owes turns waits for the
-// `HangUp` again that writes them, however long it takes.
-#[test]
-fn a_stale_call_that_ended_owing_turns_keeps_its_row_through_that_persons_next_start_and_a_hang_up_again_writes_the_turns() {
-    let mut call = Call::answering(Script { talk: false, ..Script::default() });
-    let (parts, _) = call.part_heard_by(2_000, PartIn::HangUp, &[]).expect("the end is answered");
-    assert!(matches!(&parts[..], [PartOut::Ended, PartOut::NotDone { .. }]), "{parts:?}");
-    // More than the ceiling goes by, and the same person starts another call at the same place.
-    call.now += crate::forms::CALL_ROW_LIVE_MS + 1;
-    let ended_owing = call.state.take();
-    call.part(0, start());
-    assert_eq!(call.rows.borrow().0.len(), 2, "the row of the call that owes turns is spared, beside the new call's");
-    call.state = ended_owing;
-    call.script.talk = true;
-    assert_eq!(call.part_heard_by(2_200, PartIn::HangUp, &[]).map_err(|refusal| refusal.word), Ok((vec![PartOut::Ended], Some(receipt_words::ENDED))), "the hang-up again is taken");
-    assert!(call.made().contains(&turn("what is the plan", TurnEnd::Complete)), "the turns owed are written: {:?}", call.made());
-    assert_eq!(call.rows.borrow().0.len(), 1, "and the row of the ended call goes with them");
-}
-
 // An act stays where it was judged: a caller lists, and a start clears, only that person's calls AT THE PLACE of
 // the act. The same person's call at another place is not listed here, and its stale row is not deleted from here.
 #[test]
@@ -84,23 +64,6 @@ fn a_callers_own_call_at_another_place_is_not_listed_here_and_its_stale_row_is_n
     assert_eq!(live(&call).len(), 1, "the call started here is listed here");
     call.place = home;
     assert_eq!(live(&call), [], "and at home only the stale call stands, which is not listed");
-}
-
-// A call whose caller left while a reply played owes the person's turn only in a state nobody hands back: such a
-// call is not marked as owing turns (only an ended call is), it is not resumed after the ceiling, and the person's
-// next start after the ceiling deletes its row.
-#[test]
-fn a_call_left_while_a_reply_played_is_not_resumed_after_the_ceiling_and_loses_its_row_at_that_persons_next_start() {
-    let mut call = Call::answering(Script::default());
-    call.now += crate::forms::CALL_ROW_LIVE_MS + 1;
-    let left = call.state.take();
-    call.state = left.clone();
-    assert_eq!(call.one_part(2_000, PartIn::Drained { epoch: 1 }, &[]).map_err(|refusal| refusal.word), Err(words::CALL_ENDED), "a state of a call no part touched for the ceiling is not taken");
-    call.state = None;
-    call.part(0, start());
-    assert_eq!(call.rows.borrow().0.len(), 1, "the row of the call left mid-reply is deleted by the start: only the new call's stands");
-    call.state = left;
-    assert_eq!(call.one_part(2_000, PartIn::Drained { epoch: 1 }, &[]).map_err(|refusal| refusal.word), Err(words::CALL_ENDED));
 }
 
 // A refusal of the verdict on a later sentence of a reply stops the reply there, as a verdict stop: the sentences

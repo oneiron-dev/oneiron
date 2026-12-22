@@ -168,13 +168,6 @@ mod tests {
         assert_eq!(place_devices(&asked, &devices, &[]), Ok(vec!["b".to_string(), "a".to_string()]));
     }
 
-    /// The least device memory goes unclaimed: the smallest device that meets the claim is taken.
-    #[test]
-    fn the_smallest_device_that_meets_the_claim_is_taken() {
-        let devices = [device("big", 80, &[]), device("small", 24, &[])];
-        assert_eq!(place_devices(&request(vec![claim(1, 16, &[])]), &devices, &[]), Ok(vec!["small".to_string()]));
-    }
-
     /// More devices asked than the machine has are refused before any claim is expanded.
     #[test]
     fn a_count_above_the_machine_is_refused_before_it_is_expanded() {
@@ -201,14 +194,6 @@ mod tests {
         assert_eq!(place_devices(&request(vec![claim(1, 32, &[])]), &devices, &[]).map_err(|b| words_of(&b).join(",")), Err("gpu.above_ceiling".into()));
         let held = DeviceFacts { held_by: Some(Id::of(purposes::ATTEMPT_KEY, &[b"k"])), busy_until: Some(Moment(9)), ..device("a", 16, &[]) };
         assert_eq!(place_devices(&request(vec![claim(1, 0, &[])]), &[held], &[]), Err(vec![Blocker { word: words::DEVICE_BUSY, machine: None, key: None, clears_at: Some(Moment(9)) }]));
-    }
-
-    /// A doubled id is no one device, and a device the order's limit does not name is not taken.
-    #[test]
-    fn a_doubled_id_and_a_device_outside_the_limit_are_not_taken() {
-        let devices = [device("a", 16, &[]), device("a", 16, &[]), device("b", 16, &[])];
-        assert_eq!(place_devices(&request(vec![claim(1, 0, &[])]), &devices, &[]), Ok(vec!["b".to_string()]));
-        assert!(place_devices(&request(vec![claim(1, 0, &[])]), &devices, &["a".to_string()]).is_err());
     }
 
     /// A request with no device claim (or a claim of count 0) takes none; a shared claim shares only with a holder

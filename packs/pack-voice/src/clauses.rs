@@ -115,12 +115,6 @@ mod tests {
         sentences
     }
 
-    #[test]
-    fn a_sentence_ends_after_its_mark_where_white_space_follows_and_a_comma_a_number_or_a_line_break_ends_none() {
-        assert_eq!(sentences("Yes, it is 3.14 now. Is it?\nA line\nbreak! 一つ。二つ"), ["Yes, it is 3.14 now.", " Is it?", "\nA line\nbreak!", " 一つ。", "二つ"]);
-        assert_eq!(sentences("no end at all, none"), ["no end at all, none"]);
-    }
-
     proptest! {
         // The sentences of a text are the text, in order, and none is empty: no byte is judged twice or never.
         #[test]

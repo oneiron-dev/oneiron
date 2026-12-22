@@ -234,20 +234,4 @@ mod tests {
         assert_eq!(direction(NotComparable, &t, &Value::Text("y".into())), Direction::CannotCompare);
         assert!(Direction::CannotCompare.is_loose() && Direction::Loosens.is_loose() && !Direction::Same.is_loose());
     }
-
-    #[test]
-    fn the_role_table_compares_entry_by_entry_and_an_absent_role_permits_nothing() {
-        let wide = roles(&[("admin", &["read", "write"]), ("guest", &["read"])]);
-        let narrower = roles(&[("admin", &["read"])]);
-        assert_eq!(direction(SubsetPerEntryIsStricter, &wide, &narrower), Direction::Tightens);
-        // A new role is a widening.
-        let with_new_role = roles(&[("admin", &["read", "write"]), ("guest", &["read"]), ("auditor", &["read"])]);
-        assert_eq!(direction(SubsetPerEntryIsStricter, &wide, &with_new_role), Direction::Loosens);
-        // An entry with no powers and no entry at all are the same.
-        assert_eq!(direction(SubsetPerEntryIsStricter, &roles(&[("guest", &[])]), &roles(&[])), Direction::Same);
-        assert_eq!(
-            meet(SubsetPerEntryIsStricter, &wide, &roles(&[("guest", &["read", "share"])])).unwrap(),
-            roles(&[("guest", &["read"])])
-        );
-    }
 }

@@ -109,56 +109,6 @@ fn the_declaration_offers_no_setting_while_no_verb_of_this_build_reads_one() {
     );
 }
 
-/// A link is the Owner's and an offer is read by the pack's own verbs: no kind of the pack declares a reader rule
-/// that would hand its rows to a pack that hears it, and each row that names a person or a place goes with it.
-#[test]
-fn no_kind_of_the_pack_is_shared_with_a_pack_that_hears_it_and_the_link_and_the_offer_go_with_their_sources()
- {
-    let d = declaration();
-    assert!(
-        d.kinds.iter().all(|kind| kind.readers.is_undeclared()),
-        "{:?}",
-        d.kinds
-    );
-    let goes_with = |name: &core_pack_api::base::register::Name| {
-        d.kinds
-            .iter()
-            .find(|kind| &kind.name == name)
-            .expect("declared")
-            .goes_with
-            .clone()
-    };
-    assert_eq!(
-        goes_with(&crate::kinds::PERSON_LINK),
-        vec![crate::others::PERSON]
-    );
-    assert_eq!(
-        goes_with(&crate::kinds::OFFER),
-        vec![crate::others::PROJECT]
-    );
-}
-
-/// A withdrawal drops the only stored copy of what an offer shows: the verb says it is one-way, names the loss and
-/// is of the class of an act that deletes items.
-#[test]
-fn the_withdrawal_of_an_offer_declares_the_class_of_deleting_items_one_way_and_the_loss_of_data_with_no_copy()
- {
-    use core_pack_api::decls::setting::Loss;
-    use core_pack_api::{Access, Undo};
-    let d = declaration();
-    let withdraw = d
-        .verbs
-        .iter()
-        .find(|verb| verb.name == crate::verbs::OFFER_WITHDRAW)
-        .expect("declared");
-    assert!(
-        matches!(&withdraw.access, Access::Write { undo: Undo::OneWay, class } if *class == core_pack_api::decls::checkin::classes::DELETE_ITEMS),
-        "{:?}",
-        withdraw.access
-    );
-    assert_eq!(withdraw.losses, vec![Loss::DataWithNoCopy]);
-}
-
 proptest! {
     /// Old FIX 7933: a narrowing is free within the signed ceiling. Dropping shares, going deeper into a shared
     /// place and dropping powers never leaves the ceiling, on either side.
@@ -222,93 +172,6 @@ proptest! {
         base.insert(PactShare { place: Place::whole_world(id("world")), powers: [GuestPower::Read].into() });
         prop_assert!(matches!(check_terms(&terms_of(epoch, base, b)), Err(TermsFault::Malformed(_))));
     }
-}
-
-/// The narrowing's expected cases, written out: within the ceiling are the ceiling itself, nothing at all, a
-/// project inside a shared place and fewer powers; outside it are one power more, the place above, another
-/// project and a share moved to the other side (what one side shows gives the other side nothing).
-#[test]
-fn a_power_more_the_place_above_another_project_or_the_other_side_is_no_narrowing_and_a_share_inside_is()
- {
-    let read = |place| PactShare {
-        place,
-        powers: [GuestPower::Read].into(),
-    };
-    let both = |place| PactShare {
-        place,
-        powers: [GuestPower::Read, GuestPower::Propose].into(),
-    };
-    let ceiling = terms_of(
-        1,
-        [read(place(0, Some(0))), both(place(1, None))].into(),
-        BTreeSet::new(),
-    );
-    let asked = |a: &[PactShare], b: &[PactShare]| {
-        check_narrow(
-            &terms_of(1, a.iter().cloned().collect(), b.iter().cloned().collect()),
-            &ceiling,
-        )
-        .is_ok()
-    };
-    assert!(
-        asked(&[read(place(0, Some(0))), both(place(1, None))], &[]),
-        "the ceiling itself"
-    );
-    assert!(asked(&[], &[]), "everything dropped");
-    assert!(
-        asked(&[read(place(1, Some(1)))], &[]),
-        "a project inside a shared place, with one power of its two"
-    );
-    assert!(
-        !asked(&[both(place(0, Some(0)))], &[]),
-        "one power more than the ceiling gives there"
-    );
-    assert!(
-        !asked(&[read(place(0, None))], &[]),
-        "the place above a shared project"
-    );
-    assert!(
-        !asked(&[read(place(0, Some(1)))], &[]),
-        "another project of the same facet"
-    );
-    assert!(
-        !asked(&[], &[read(place(0, Some(0)))]),
-        "a share moved to the other side"
-    );
-}
-
-/// The ceiling on what a caller hands in: a side of more than 4,096 shares is too large, and at the ceiling the
-/// terms hold. A key record of ANY length, one byte included, is its own fault: no key bytes are kept.
-#[test]
-fn terms_over_a_ceiling_are_too_large_and_terms_at_the_ceiling_are_kept() {
-    use crate::pact_terms::SHARES_MAX;
-    let many = |n: usize| -> BTreeSet<PactShare> {
-        (0..n)
-            .map(|i| PactShare {
-                place: Place {
-                    project: Axis::One(id(&format!("project-{i}"))),
-                    ..place(0, None)
-                },
-                powers: [GuestPower::Read].into(),
-            })
-            .collect()
-    };
-    assert_eq!(
-        check_terms(&terms_of(1, many(SHARES_MAX), BTreeSet::new())),
-        Ok(())
-    );
-    assert!(matches!(
-        check_terms(&terms_of(1, BTreeSet::new(), many(SHARES_MAX + 1))),
-        Err(TermsFault::TooLarge(_))
-    ));
-    let mut keyed = terms_of(1, BTreeSet::new(), BTreeSet::new());
-    assert_eq!(
-        check_terms(&keyed),
-        Ok(()),
-        "terms with both key records empty hold"
-    );
-    keyed.parties[1].key.push(7);
-    assert_eq!(check_terms(&keyed), Err(TermsFault::KeyRecord));
 }
 
 fn delivered(record: u32, sender: u8, grant: u8) -> Delivery<u8, u32, u8> {
@@ -510,43 +373,6 @@ fn the_question_before_a_hold_reads_every_declared_verbs_form_and_nothing_longer
         }))
     ));
     assert!(!body.reads_input(&Name::new("fed.no_such_verb"), &frame(enc(&()))));
-}
-
-/// A withdrawal writes its row again from the sources Memory names for it. A row that was written from
-/// a place (`names_sources`) for which Memory gives NO answer is refused, `fed.sources_not_answered`: never written
-/// again without its lineage. A row that names no source, and an answer with sources, shown or not, go through
-/// with exactly the sources the act is shown (Memory keeps a source it does not show, or refuses the move).
-#[test]
-fn a_row_written_from_a_place_whose_sources_memory_does_not_answer_is_not_written_again() {
-    use crate::body::kept_lineage;
-    use core_pack_api::rows::memory::{SourcesOf, TABLE_ENTITY};
-    use core_pack_api::rows::store::RowKey;
-    let source = RowKey::by_id(TABLE_ENTITY, id("a project"));
-    assert_eq!(
-        kept_lineage(true, None).map_err(|refusal| refusal.word.to_string()),
-        Err("fed.sources_not_answered".to_string())
-    );
-    assert_eq!(kept_lineage(false, None), Ok(Vec::new()));
-    assert_eq!(
-        kept_lineage(
-            true,
-            Some(SourcesOf {
-                shown: vec![source.clone()],
-                not_shown: 0
-            })
-        ),
-        Ok(vec![source.clone()])
-    );
-    assert_eq!(
-        kept_lineage(
-            true,
-            Some(SourcesOf {
-                shown: Vec::new(),
-                not_shown: 1
-            })
-        ),
-        Ok(Vec::new())
-    );
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

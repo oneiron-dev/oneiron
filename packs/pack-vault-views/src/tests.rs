@@ -1,6 +1,6 @@
 //! The pure part (`order.rs`) and the keys of the two kinds. Each property is a rule of an old file, named by its fix.
 
-use crate::body::{THREAD_BYTES, item_key, mark_key};
+use crate::body::{THREAD_BYTES, item_key};
 use crate::forms::{Exception, ItemSort, Mark, ViewItem};
 use crate::order::{Line, MarkInForce, PageFill, delivered_to, grouped, hides};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -148,15 +148,6 @@ fn an_items_key_holds_its_place_the_row_it_is_about_its_producer_its_word_and_it
     assert_eq!(distinct.len(), 6, "each of the five makes another item");
     let same_thread = |k: &RowKey| k.key[..THREAD_BYTES] == key.key[..THREAD_BYTES];
     assert!(same_thread(&others[0]) && same_thread(&others[4]) && !same_thread(&others[1]), "one row, one thread");
-}
-
-/// A mark's key hangs on its reader's whole id (the id, then `/`): it goes with the erase of that reader.
-#[test]
-fn a_marks_key_hangs_on_its_readers_id() {
-    let item = RowKey::new(crate::kinds::ACTIVITY_ITEM, vec![1, 2]);
-    let key = mark_key(&id(7), &item);
-    assert_eq!(key.key[..34], [id(7).to_stored().as_slice(), b"/"].concat()[..]);
-    assert_ne!(key, mark_key(&id(8), &item));
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

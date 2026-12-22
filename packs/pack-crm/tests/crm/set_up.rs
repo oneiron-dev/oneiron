@@ -2,7 +2,7 @@
 //! own verb, one mail account connected at the loopback service, a contact with an address and the facts
 //! `compliance.judge` reads, a ladder, and a campaign with a program of one reviewed step.
 
-use crate::mail::{self, ADDRESS, KEPT, Mailbox, home};
+use crate::mail::{self, KEPT, Mailbox, home};
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput, STATE_CLAIM, StateClaimInput};
 use core_memory::contact::KIND_CONTACT;
@@ -170,33 +170,9 @@ impl Crm {
         self.stored().into_iter().filter(|(key, row)| key.table == TABLE_CLAIM && &row.kind == kind && row.read::<ClaimBody>().is_some_and(|claim| claim.approval == ApprovalState::Proposed)).filter_map(|(key, _)| claim_of_key(&key)).collect()
     }
 
-    /// The Owner accepts the one claim of `kind` that waits about `person`.
-    pub fn accept_the_one_waiting(&mut self, kind: &Name, person: EntityId) {
-        let waiting: Vec<_> = self.waiting(kind).into_iter().filter(|(subject, _)| *subject == person).collect();
-        assert_eq!(waiting.len(), 1, "one claim of {kind} waits about that person: {waiting:?}");
-        let _: Claimed = self.owner(verbs::PROPOSAL_ACCEPT, &ProposalRef { person, claim: waiting[0].1 });
-    }
-
     /// The stored claims of one of the pack's kinds, after a close; the vault is opened again.
     pub fn stored_claims(&mut self, kind: &Name) -> usize {
         self.stored().into_iter().filter(|(key, row)| key.table == core_pack_api::rows::memory::TABLE_CLAIM && &row.kind == kind).count()
-    }
-
-    /// Answers every open ask with a yes, tick by tick, until none is open: the class of each ask, in order. Before
-    /// each yes nothing new has left (the count at the far side is what it was).
-    pub fn answer_every_ask(&mut self) -> Vec<Name> {
-        let mut classes = Vec::new();
-        for _ in 0..6 {
-            let asks = self.vault.open_asks();
-            if asks.is_empty() {
-                break;
-            }
-            classes.extend(asks.iter().map(|ask| ask.class.clone()));
-            let (_, refused) = self.vault.confirm_every_open_ask();
-            assert!(refused.is_empty(), "{refused:?}");
-            self.vault.ticks(6);
-        }
-        classes
     }
 
     /// The messages the far side took for sending.
@@ -239,5 +215,3 @@ pub fn to(address: &str) -> Vec<Recipient> {
 pub fn elsewhere() -> Place {
     mail::elsewhere()
 }
-
-pub const OWN_ADDRESS: &str = ADDRESS;

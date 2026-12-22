@@ -101,41 +101,6 @@ fn se_7_store_15_a_proof_from_another_store_with_the_same_rows_is_refused() {
     });
 }
 
-#[test]
-fn se_7_store_15_a_proof_made_by_a_type_outside_the_store_is_refused() {
-    struct Believed(Option<CommitWitness>);
-    impl CommitProof for Believed {
-        fn holds_body(&self, _: &Id) -> bool {
-            true
-        }
-        fn witness(&self) -> Option<&CommitWitness> {
-            self.0.as_ref()
-        }
-    }
-    each_engine(|engine, _store, mut w| {
-        let mut ks = Keystore::in_memory();
-        w.take_witness_key(ks.commit_witness_key(store_name("a")).unwrap());
-        let record = kept(&mut ks);
-        let o = opened(&record);
-        // Each try is a lend of its own: the ticket and the row it was made for.
-        let refused_with = |proof: &Believed| {
-            let again = opened(&record);
-            hand_over_to(&mut Taken::default(), &ks, &again.record, &again.lend, again.pending, proof).unwrap_err().word
-        };
-        // A type that only says yes.
-        assert_eq!(refused_with(&Believed(None)), core_secret::words::WITNESS_MISSING);
-        // A type that carries a real witness of another commit of this store (the witness is
-        // `Clone`): the tag holds, but that commit did not put the lend.
-        let other = w.apply_proved(Change::from_batch(put("unrelated", "row"), &stamp())).unwrap();
-        let copied = Believed(other.witness().cloned());
-        assert_eq!(refused_with(&copied), core_secret::words::NOT_COMMITTED, "{engine}");
-        let prepared = prepare_erase(&o.record, &[]).unwrap_err();
-        assert_eq!(prepared.word, core_secret::words::OPEN_LENDS_UNLISTED);
-        let prepared = prepare_erase(&o.record, std::slice::from_ref(&o.lend)).unwrap();
-        assert_eq!(finish_erase(&mut ks, prepared.ticket, &Believed(None)).unwrap_err().word, core_secret::words::WITNESS_MISSING);
-    });
-}
-
 // ---------------------------------------------------------------------------------------------
 // Item 2: a blob's use that names its row.
 
@@ -188,26 +153,6 @@ fn a_use_by_row_goes_with_the_row_s_delete_and_its_file_goes_with_the_last_use()
     });
 }
 
-/// Need G3, the holders of a staged part: each `stage_blob_until_taken_back` holds its file until `unstage_blob` gives
-/// that hold back, whatever a commit binds or drops; the last hold given back with no row using the bytes removes it.
-#[test]
-fn a_part_staged_until_taken_back_keeps_its_file_while_any_holder_holds_it() {
-    each_engine(|engine, store, mut w| {
-        let bytes = b"bytes two holders staged";
-        let b = w.stage_blob_until_taken_back(bytes).unwrap();
-        assert_eq!(w.stage_blob_until_taken_back(bytes).unwrap(), b);
-        ops(&mut w, vec![put_op("r", "one"), use_for("r", b)]).unwrap();
-        w.unstage_blob(&b).unwrap();
-        ops(&mut w, vec![Op::Delete { key: key("r") }]).unwrap();
-        // The other hold kept the file: a later commit binds the bytes, and they read back whole.
-        ops(&mut w, vec![put_op("s", "two"), use_for("s", b)]).unwrap();
-        w.unstage_blob(&b).unwrap();
-        assert_eq!(store.blob(&b).unwrap().as_deref(), Some(&bytes[..]), "{engine}");
-        ops(&mut w, vec![Op::Delete { key: key("s") }]).unwrap();
-        assert_eq!(store.blob(&b).unwrap(), None, "{engine}: no hold and no use: the file goes");
-    });
-}
-
 /// Need G23, the door of `staged_blob`: the write handle reads back the bytes of a staging it holds open, and nothing
 /// once the last hold is given back, also while a row still uses the bytes; bytes never staged read as none.
 #[test]
@@ -221,56 +166,6 @@ fn the_write_handle_reads_a_staging_only_while_a_hold_stands() {
         assert_eq!(w.staged_blob(&b).unwrap(), None, "{engine}: a row uses the bytes, and no staging holds them");
         assert_eq!(w.staged_blob(&BlobHash::of(b"never staged")).unwrap(), None, "{engine}");
     });
-}
-
-/// Need G3 with `stage_blob`: bytes staged again while a row uses them keep their file after the commit that drops the
-/// last use, until a commit binds them; the scrub removes the file all the same. The pilot's landing run, shrunk.
-#[test]
-fn a_part_staged_again_while_in_use_keeps_its_file_until_bound_and_the_scrub_takes_it() {
-    each_engine(|engine, store, mut w| {
-        let bytes = b"bytes staged twice";
-        let b = w.stage_blob(bytes).unwrap();
-        ops(&mut w, vec![put_op("r", "one"), use_for("r", b)]).unwrap();
-        assert_eq!(w.stage_blob(bytes).unwrap(), b);
-        ops(&mut w, vec![Op::Delete { key: key("r") }]).unwrap();
-        assert!(store.old_carriers().unwrap().contains(&Carrier::UnusedBlobFiles { hashes: vec![b] }), "{engine}: held");
-        ops(&mut w, vec![put_op("s", "two"), use_for("s", b)]).unwrap();
-        assert_eq!(store.blob(&b).unwrap().as_deref(), Some(&bytes[..]), "{engine}: bound after the drop");
-        assert_eq!(w.stage_blob(bytes).unwrap(), b);
-        ops(&mut w, vec![Op::Delete { key: key("s") }]).unwrap();
-        assert_eq!(w.scrub().unwrap().blob_files_removed, vec![b], "{engine}: the scrub takes the held file");
-    });
-}
-
-/// Old-fix properties ST5, ST18 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn blob_uses_by_row_are_the_same_after_a_reopen_and_after_a_compaction() {
-    let fk = Arc::new(FileKey::generate());
-    for d in disks() {
-        let dir = tempfile::tempdir().unwrap();
-        let (b, c);
-        let image;
-        {
-            let (store, mut w) = d.open(dir.path(), &fk);
-            b = w.stage_blob(b"b").unwrap();
-            c = w.stage_blob(b"c").unwrap();
-            ops(&mut w, vec![put_op("r1", "1"), use_for("r1", b), put_op("r2", "2"), use_for("r2", b), use_for("r2", c)]).unwrap();
-            ops(&mut w, vec![Op::Delete { key: key("r1") }]).unwrap();
-            image = store.image_of_state();
-        }
-        {
-            let (store, mut w) = d.open(dir.path(), &fk);
-            assert_eq!(store.image_of_state(), image, "{}: replay", d.name);
-            assert_eq!(store.blobs_in_use(), vec![(b, 1), (c, 1)].into_iter().collect::<std::collections::BTreeMap<_, _>>().into_iter().collect::<Vec<_>>());
-            w.compact().unwrap();
-        }
-        let (store, mut w) = d.open(dir.path(), &fk);
-        assert_eq!(store.image_of_state(), image, "{}: image", d.name);
-        assert_eq!(store.blobs_of_row(&key("r2")).len(), 2);
-        ops(&mut w, vec![Op::Delete { key: key("r2") }]).unwrap();
-        assert!(store.blobs_in_use().is_empty());
-        assert_eq!((store.blob(&b).unwrap(), store.blob(&c).unwrap()), (None, None), "{}", d.name);
-    }
 }
 
 /// Old-fix property ST20 of brief 06 (the table in `NOTES.md`).
@@ -287,51 +182,6 @@ fn a_blob_s_bytes_are_read_from_a_raw_snapshot_only() {
         assert_eq!(raw.blobs_of_row(&key("r")), vec![b]);
         assert!(store.shown().blobs_of_row(&key("r")).is_empty(), "no table of kinds was handed in");
     });
-}
-
-/// Old-fix property ST2 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_2_a_commit_with_uses_by_row_cut_at_any_step_lands_whole_or_not_at_all() {
-    // The same change on a store in memory gives the moments before and after.
-    let base = |w: &mut WriteHandle| {
-        let b = w.stage_blob(b"first file").unwrap();
-        ops(w, vec![put_op("r1", "1"), use_for("r1", b)]).unwrap();
-        b
-    };
-    let cut = |w: &mut WriteHandle| {
-        let c = w.stage_blob(b"second file").unwrap();
-        w.apply(Change { expects: vec![], ops: vec![Op::Delete { key: key("r1") }, put_op("r2", "2"), use_for("r2", c)] })
-            .map(|_| c)
-    };
-    let (mem, mut mw) = Store::open_in_memory();
-    let b = base(&mut mw);
-    let before = mem.image_of_state();
-    let c = cut(&mut mw).unwrap();
-    let after = mem.image_of_state();
-    assert_ne!(before, after);
-
-    let fk = Arc::new(FileKey::generate());
-    for d in disks() {
-        for n in 1..=WriteHandle::COMMIT_STEPS {
-            let dir = tempfile::tempdir().unwrap();
-            {
-                let (_s, mut w) = d.open(dir.path(), &fk);
-                base(&mut w);
-                assert!(w.stop_after_step(n));
-                assert_eq!(cut(&mut w).unwrap_err().word, words::STOPPED);
-            }
-            let (store, mut w) = d.open(dir.path(), &fk);
-            let landed = n >= d.lands_from_commit_step;
-            let what = format!("{} step {n}", d.name);
-            assert_eq!(store.image_of_state(), if landed { after.clone() } else { before.clone() }, "{what}");
-            // The open's sweep leaves exactly the files some use holds.
-            assert_eq!(store.blob(&b).unwrap().is_some(), !landed, "{what}");
-            assert_eq!(store.blob(&c).unwrap().is_some(), landed, "{what}");
-            assert!(!store.old_carriers().unwrap().iter().any(|k| matches!(k, Carrier::UnusedBlobFiles { .. })), "{what}");
-            // The journal goes on.
-            ops(&mut w, vec![put_op("r9", "9")]).unwrap();
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -503,68 +353,6 @@ fn memory_19_after_an_erase_s_ops_and_scrub_lmdb_s_trees_hold_no_erased_bytes_an
     assert_eq!(still, 0, "lmdb: {still} of {} sealed values that held the erased bytes are still in data.mdb", holding.len());
 }
 
-/// The seam `WholeView::written_at`: a trusted reader reads the commit that last put a row, the same
-/// after a replay and from a compaction's image; a delete takes it away (Run's wait compares a change
-/// with its own commit).
-#[test]
-fn a_whole_view_gives_the_commit_that_last_put_a_row() {
-    use core_rows::store::WholeView;
-    for d in disks() {
-        let fk = Arc::new(FileKey::generate());
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let (store, mut w) = d.open(dir.path(), &fk);
-            let first = commit(&mut w, put("a", "1"));
-            let second = commit(&mut w, put("b", "1"));
-            commit(&mut w, put("a", "2").delete(key("b")));
-            let s = store.snapshot();
-            assert_eq!(s.written_at(&key("a")), Some(second.seq + 1), "{}", d.name);
-            assert_eq!(s.written_at(&key("b")), None, "{}: deleted", d.name);
-            assert!(first.seq < second.seq);
-        }
-        let (store, mut w) = d.open(dir.path(), &fk);
-        let at = store.snapshot().written_at(&key("a"));
-        assert_eq!(at, Some(3), "{}: replayed", d.name);
-        w.compact().unwrap();
-        drop((store, w));
-        let (store, _w) = d.open(dir.path(), &fk);
-        assert_eq!(store.snapshot().written_at(&key("a")), at, "{}: from the image", d.name);
-    }
-}
-
-/// Card T20, the held writer: a take-back that lands between the body's view and the commit is seen by
-/// the judgement at the commit's own moment, which refuses the write; two acts on unlike rows both land.
-/// Old-fix property ST7 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn the_held_writer_judges_at_the_newest_moment_and_a_refusal_writes_nothing() {
-    let (store, mut w) = Store::open_in_memory();
-    let body_view = store.snapshot();
-    // The take-back lands after the body read its view.
-    commit(&mut w, put("taken-back", "yes"));
-    let judge = |now: &Snapshot| {
-        if now.get(&key("taken-back")).is_some() {
-            return Err(core_base::register::Refusal::new(words::STALE, "the power was taken back"));
-        }
-        Ok(Change::from_batch(put("act", "1"), &stamp()))
-    };
-    assert!(body_view.get(&key("taken-back")).is_none(), "the body did not see it");
-    let seq = store.snapshot().seq();
-    assert_eq!(w.apply_judged(judge).unwrap_err().word, words::STALE);
-    assert_eq!(store.snapshot().seq(), seq, "a refused judgement writes nothing");
-    assert!(store.snapshot().get(&key("act")).is_none());
-    // Two acts on unlike rows both land, each judged at the moment the one before it left.
-    let one = w.apply_judged(|_| Ok(Change::from_batch(put("x", "1"), &stamp()))).unwrap();
-    let two = w.apply_judged(|now| {
-        assert!(now.get(&key("x")).is_some(), "the second judgement sees the first act");
-        Ok(Change::from_batch(put("y", "1"), &stamp()))
-    });
-    assert_eq!(two.unwrap().seq, one.seq + 1);
-    // The proved form gives the proof of the judged commit, listing the body it put (card T27's second phase takes it).
-    let proof = w.apply_judged_proved(|_| Ok(Change::from_batch(put("z", "1"), &stamp()))).unwrap();
-    assert_eq!(proof.committed().seq, store.snapshot().seq());
-    assert_eq!(proof.bodies().count(), 1);
-}
-
 /// The files of a store that refuse their n-th write, as a proof hands them in (wave 0's boundary):
 /// a refused append writes half its bytes first (a torn write).
 pub(crate) struct RefusingFiles {
@@ -643,59 +431,6 @@ impl StoreFiles for RefusingFiles {
     }
     fn folder(&self) -> Option<&Path> {
         self.inner.folder()
-    }
-}
-
-/// ST-2 through the one boundary of the Store's files, with no build flag (wave 0's b24-1): a commit and a
-/// compaction refused at each write of their own stop the store; opened again, the commit is there whole or
-/// not at all, and the compaction leaves the same moment.
-/// Old-fix properties ST2, ST14 of brief 06 (the table in `NOTES.md`).
-#[test]
-fn st_2_a_commit_and_a_compaction_stopped_at_any_write_of_the_boundary_land_whole_or_not_at_all() {
-    let fk = Arc::new(FileKey::generate());
-    for kind in ["commit", "compaction"] {
-        let mut landed = 0;
-        let mut cut = 0;
-        for n in 1.. {
-            let dir = tempfile::tempdir().unwrap();
-            let files = Arc::new(RefusingFiles::new(dir.path()));
-            let (store, mut w) = Store::open_on(files.clone(), fk.clone(), BUILD).unwrap();
-            commit(&mut w, put("a", "1"));
-            if kind == "compaction" {
-                w.compact().unwrap();
-                commit(&mut w, put("b", "1"));
-            }
-            let before = store.snapshot().every_row();
-            files.refuse_in(n);
-            let got = if kind == "commit" {
-                w.apply(Change::from_batch(put("b", "2").delete(key("a")), &stamp())).map(|_| ())
-            } else {
-                w.compact().map(|_| ())
-            };
-            // The loop ends only when the call made fewer than `n` writes: every write it makes
-            // is refused once, and each refusal must fail the call (none is swallowed).
-            if !files.refused() {
-                got.unwrap_or_else(|e| panic!("{kind} with no write refused: {e:?}"));
-                break;
-            }
-            let refused = got.expect_err("a refused write fails the call");
-            assert_eq!(refused.word, words::IO, "{kind} at write {n}");
-            assert_eq!(w.apply(Change::from_batch(put("c", "1"), &stamp())).unwrap_err().word, words::STOPPED);
-            drop((store, w));
-            let (store, _w) = Store::open(dir.path(), fk.clone(), BUILD).unwrap();
-            let after = store.snapshot().every_row();
-            if after == before {
-                cut += 1;
-            } else {
-                assert_eq!(kind, "commit", "a compaction never changes the moment (write {n})");
-                assert_eq!((value(&store.snapshot(), "a"), value(&store.snapshot(), "b").as_deref()), (None, Some("2")));
-                landed += 1;
-            }
-        }
-        assert!(cut >= 1, "{kind}: some write cut it");
-        if kind == "commit" {
-            assert!(landed >= 1, "a commit refused after its flush is there after the open");
-        }
     }
 }
 

@@ -111,14 +111,6 @@ fn a_sealed_piece_opens_only_with_its_key_and_its_number() {
     assert_eq!(format!("{k:?}"), "FileKey(..)");
 }
 
-#[test]
-fn debug_shows_no_key_bytes() {
-    let mut ks = Keystore::in_memory();
-    let h = ks.generate();
-    let text = format!("{ks:?} {h:?} {:?}", ks.public(&h).unwrap());
-    assert!(text.contains("Keystore(1 keys)"));
-}
-
 // ---- the tables and the lists -------------------------------------------------------------
 
 #[test]

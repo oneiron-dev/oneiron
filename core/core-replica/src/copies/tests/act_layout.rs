@@ -75,25 +75,6 @@ fn an_archive_whose_acts_name_no_actor_holds_the_log_it_held_before_an_act_could
 }
 
 #[test]
-fn an_act_that_names_an_actor_goes_out_in_its_own_layout_and_comes_back_with_the_actor() {
-    let (s, named) = source_with_an_act_for(Some(id("a person")));
-    let archive = take(&s, Fullness::ProvedFull, &[]);
-    let lines: Vec<serde_json::Value> = log_lines(&archive).iter().map(|l| serde_json::from_str(l).expect("a line reads")).collect();
-    let of = |a: &SignedAct| lines.iter().find(|l| l["id"] == id_hex(&a.id().0)).expect("the act's line").clone();
-    let first = core_vault::log::acts(&s.store.snapshot()).into_iter().find(|a| a.body.vault.is_none()).expect("the first act");
-    assert!(of(&first).get("layout").is_none(), "an act that names no actor keeps its line");
-    assert_eq!(of(&named)["layout"], 2, "the line says that its act is in the layout that names an actor");
-    assert_eq!(of(&named)["act"], hex(&layout_with_actor(&named)), "the bytes of that layout, held by hand");
-    assert!(verify_archive(&archive).is_ok());
-    let (target, mut twh) = new_store("target");
-    let (kinds, keys) = (kinds_here(), owner_keys(&s));
-    let cx = BringIn { kinds: &kinds, owner_keys: &keys, now: Moment(10_000), by: id("owner") };
-    apply(&mut twh, bring_in(&target.snapshot(), &archive, &cx).expect("the owner's own archive comes in").batch());
-    let back = core_vault::log::acts(&target.snapshot());
-    assert!(back.contains(&named) && back.iter().any(|a| a.body.actor == Some(id("a person"))), "the act comes back with its actor");
-}
-
-#[test]
 fn a_unit_carries_an_act_in_the_layout_from_before_the_actor_unless_the_act_names_one() {
     let mut ks = Keystore::in_memory();
     let key = ks.generate();

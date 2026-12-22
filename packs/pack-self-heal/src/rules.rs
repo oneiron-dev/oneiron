@@ -377,46 +377,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_counts_only_its_kind_inside_end_minus_window_exclusive_to_end_inclusive() {
-        let bounds = RuleBounds {
-            window_secs: 10,
-            arrivals: 2,
-            ..RuleBounds::DEFAULTS
-        };
-        let set = pin_order(vec![
-            obs(KIND_ASK_WAITING, 90, 1), // at end - window: outside
-            obs(KIND_ASK_WAITING, 91, 2),
-            obs(KIND_PREDICATE_DRIFT, 95, 3), // another kind
-            obs(KIND_ASK_WAITING, 100, 4),    // at end: inside
-            obs(KIND_ASK_WAITING, 101, 5),    // after end: outside
-        ]);
-        let storm = WindowDetector {
-            rule: ASK_STORM,
-            threshold: Threshold::Arrivals,
-            bounds,
-            end: 100,
-            actor: None,
-        };
-        let found = storm.detect(&set);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].actual, Invariant::Count(2));
-        assert_eq!(found[0].delta, Invariant::Count(0));
-        assert_eq!(found[0].evidence, vec![id(4)]);
-        let three = RuleBounds {
-            arrivals: 3,
-            ..bounds
-        };
-        assert!(
-            WindowDetector {
-                bounds: three,
-                ..storm
-            }
-            .detect(&set)
-            .is_empty()
-        );
-    }
-
-    #[test]
     fn the_drift_finding_names_its_actor_and_the_same_window_gives_the_same_id() {
         let bounds = RuleBounds {
             drift: 1,

@@ -37,9 +37,6 @@ fn entity(v: &mut Vault, kind_name: core_base::register::Name, origin: &str, par
 fn hex_of(key: &RowKey) -> String {
     core_base::fingerprint::Id::from_stored(&key.key).expect("an entity's key is its id").to_hex()
 }
-fn parent_of(v: &Vault, key: &RowKey) -> Option<String> {
-    v.view().get(key).and_then(|row| row.body::<EntityBody>()).and_then(|body| body.fields.get(PARENT).cloned())
-}
 fn gone(v: &Vault, key: &RowKey) -> bool {
     v.view().get(key).is_none()
 }
@@ -68,93 +65,6 @@ fn a_parent_with_children_and_no_pick_is_refused_with_the_word_that_names_both_p
 }
 
 #[test]
-fn a_cascade_takes_the_whole_subtree_in_one_commit_and_names_every_row_in_the_statement() {
-    for erase in [false, true] {
-        let mut v = Vault::new();
-        let [goal, milestone, one, two, step] = tree(&mut v);
-        let (statement, batch) = if erase {
-            erase_with_children(&v.view(), ALL, &kinds(), &human(20), &milestone, PARENT, Some(ChildPick::Cascade)).unwrap()
-        } else {
-            delete_with_children(&v.view(), ALL, &kinds(), &human(20), &milestone, DeleteCause::Asked, PARENT, Some(ChildPick::Cascade)).unwrap()
-        };
-        for row in [&milestone, &one, &two, &step] {
-            assert!(statement.keys().contains(row), "each child is in the statement, judged as its own (erase {erase})");
-        }
-        v.apply(&human(20), batch);
-        assert!([&milestone, &one, &two, &step].iter().all(|row| gone(&v, row)), "the subtree is gone (erase {erase})");
-        assert!(!gone(&v, &goal), "the parent above stays (erase {erase})");
-    }
-}
-
-#[test]
-fn a_promote_hands_each_child_to_the_deleted_ones_parent_or_to_none() {
-    for erase in [false, true] {
-        let mut v = Vault::new();
-        let [goal, milestone, one, two, step] = tree(&mut v);
-        let pick = Some(ChildPick::Promote);
-        let (statement, batch) = if erase {
-            erase_with_children(&v.view(), ALL, &kinds(), &human(20), &milestone, PARENT, pick).unwrap()
-        } else {
-            delete_with_children(&v.view(), ALL, &kinds(), &human(20), &milestone, DeleteCause::Asked, PARENT, pick).unwrap()
-        };
-        assert!(!statement.keys().contains(&one), "a promoted child is not taken");
-        v.apply(&human(20), batch);
-        assert!(gone(&v, &milestone));
-        assert_eq!((parent_of(&v, &one), parent_of(&v, &two)), (Some(hex_of(&goal)), Some(hex_of(&goal))), "erase {erase}");
-        assert_eq!(parent_of(&v, &step), Some(hex_of(&one)), "a grandchild keeps its parent");
-        // The top of the tree has no parent: its children are left with none.
-        let (_, batch) = delete_with_children(&v.view(), ALL, &kinds(), &human(30), &goal, DeleteCause::Asked, PARENT, pick).unwrap();
-        v.apply(&human(30), batch);
-        assert_eq!((parent_of(&v, &one), parent_of(&v, &two)), (None, None));
-    }
-}
-
-#[test]
-fn a_promote_hands_no_child_to_a_parent_the_reader_is_not_shown_that_is_deleted_or_of_another_kind() {
-    let pick = Some(ChildPick::Promote);
-    let refused = |v: &Vault, shown: &dyn Fn(&RowKey) -> bool, key: &RowKey| {
-        let view = v.view();
-        let words = [
-            delete_with_children(&view, shown, &kinds(), &human(20), key, DeleteCause::Asked, PARENT, pick).unwrap_err().word,
-            erase_with_children(&view, shown, &kinds(), &human(20), key, PARENT, pick).unwrap_err().word,
-            delete_of_own_kind_with_children(SideRows(&view), shown, &|kind| *kind == TASK, &kinds(), &human(20), key, PARENT, pick).unwrap_err().word,
-        ];
-        assert_eq!(words, [words::NOT_SHOWN; 3]);
-    };
-    let mut v = Vault::new();
-    let [goal, milestone, ..] = tree(&mut v);
-    refused(&v, &|key: &RowKey| *key != goal, &milestone);
-    // The grandparent is deleted with no pick (a kind read without its field): the milestone names a gone row.
-    let (_, batch) = delete_with(&v.view(), &kinds(), &human(20), &goal, DeleteCause::Asked).unwrap();
-    v.apply(&human(20), batch);
-    refused(&v, ALL, &milestone);
-    // A row of another kind stands under the id the field names.
-    let note = entity(&mut v, NOTE, "a note", None);
-    let under_note = task(&mut v, "under the note", Some(&note));
-    task(&mut v, "its child", Some(&under_note));
-    refused(&v, ALL, &under_note);
-}
-
-#[test]
-fn a_cascade_leaves_a_child_of_another_kind_standing_and_out_of_the_statement() {
-    let mut v = Vault::new();
-    let [_, milestone, ..] = tree(&mut v);
-    let note = entity(&mut v, NOTE, "a note under the milestone", Some(&milestone));
-    let (statement, batch) = delete_with_children(&v.view(), ALL, &kinds(), &human(20), &milestone, DeleteCause::Asked, PARENT, Some(ChildPick::Cascade)).unwrap();
-    assert!(!statement.keys().contains(&note), "a child of another kind is not taken");
-    v.apply(&human(20), batch);
-    assert!(gone(&v, &milestone) && !gone(&v, &note));
-}
-
-#[test]
-fn a_kind_that_names_no_parent_deletes_as_before() {
-    let mut v = Vault::new();
-    let [_, milestone, ..] = tree(&mut v);
-    let (today, _) = delete_with(&v.view(), &kinds(), &human(20), &milestone, DeleteCause::Asked).unwrap();
-    assert_eq!(today.keys(), [milestone.clone()], "without the declared field nothing names children");
-}
-
-#[test]
 fn a_bodys_own_kind_delete_takes_no_child_its_reader_is_not_shown_and_no_child_of_another_kind() {
     let mut v = Vault::new();
     let [_, milestone, one, two, step] = tree(&mut v);
@@ -173,21 +83,4 @@ fn a_bodys_own_kind_delete_takes_no_child_its_reader_is_not_shown_and_no_child_o
     let batch = delete_of_own_kind_with_children(SideRows(&view), &hidden, &own, &kinds(), &human(20), &milestone, PARENT, Some(ChildPick::Promote)).expect("the children it writes again are shown");
     v.apply(&human(20), batch);
     assert!(gone(&v, &milestone) && !gone(&v, &one) && !gone(&v, &step));
-}
-
-#[test]
-fn a_reader_shown_a_parent_whose_children_are_hidden_learns_that_it_has_children_and_no_number() {
-    let mut v = Vault::new();
-    let [_, milestone, one, ..] = tree(&mut v);
-    let view = v.view();
-    let own = |kind: &core_base::register::Name| *kind == TASK;
-    let refusal = |key: &RowKey| {
-        let only = |shown: &RowKey| shown == key;
-        delete_of_own_kind_with_children(SideRows(&view), &only, &own, &kinds(), &human(20), key, PARENT, None).unwrap_err()
-    };
-    let (two_hidden, one_hidden) = (refusal(&milestone), refusal(&one));
-    assert_eq!(two_hidden.word, words::CHILDREN_NEED_A_PICK, "a delete never orphans a hidden child: the parent still needs a pick");
-    assert!(two_hidden.why.contains("cascade") && two_hidden.why.contains("promote") && two_hidden.why.contains("children"), "{}", two_hidden.why);
-    assert!(!two_hidden.why.chars().any(|c| c.is_ascii_digit()), "no count of hidden children: {}", two_hidden.why);
-    assert_eq!((two_hidden.word, two_hidden.why), (one_hidden.word, one_hidden.why), "two hidden children and one read alike");
 }

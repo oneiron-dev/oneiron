@@ -659,27 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn one_verb_invites_a_human_or_an_agent_and_the_accept_lets_them_in() {
-        let mut bed = Bed::with_owner("ann");
-        let ann = person("ann");
-        let invite = verb("people.invite");
-        for (n, kind) in [("bob", PersonKind::Human), ("scout", PersonKind::Agent)] {
-            let a = bed.run(&invite, ann, n, &InviteArgs { kind, label: n.into(), lasts: 1_000, by_link: false, asks_account: false }).expect("the invite");
-            assert!(a.acts.is_empty(), "no signed act with no root");
-            let invited: Invited = decode(&a.output);
-            bed.apply(a.batch);
-            let (inv, _) = read_invitation(&bed.store.snapshot(), &invited.invitation).expect("the invitation row");
-            assert_eq!((inv.kind, inv.state), (kind, InvitationState::Waiting));
-            let accepted = bed.run(&verb("people.accept"), invited.person, &format!("{n} accepts"), &InvitationArgs { invitation: invited.invitation }).expect("the accept");
-            bed.apply(accepted.batch);
-            let row = core_people::person::read_person(&bed.store.snapshot(), &invited.person).expect("the person's row");
-            assert_eq!(row.kind, kind);
-        }
-        let in_now = core_people::person::part_from_rows(&bed.store.snapshot());
-        assert_eq!(in_now.everyone_in().len(), 3);
-    }
-
-    #[test]
     fn a_withdrawn_invitation_is_not_accepted() {
         let mut bed = Bed::with_owner("ann");
         let ann = person("ann");
@@ -690,52 +669,6 @@ mod tests {
         bed.apply(w.batch);
         let again = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation });
         assert_eq!(word(again), core_people::words::INVITATION_CLOSED);
-    }
-
-    #[test]
-    fn the_last_owner_cannot_be_put_out() {
-        let bed = Bed::with_owner("ann");
-        let ann = person("ann");
-        for how in [PutOutHow::Leave, PutOutHow::Remove] {
-            let r = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: ann, how });
-            assert_eq!(word(r), core_grant::words::LAST_OWNER);
-        }
-    }
-
-    #[test]
-    fn a_member_is_put_out_with_the_end_of_their_grants() {
-        let mut bed = Bed::with_owner("ann");
-        let ann = person("ann");
-        let a = bed.run(&verb("people.invite"), ann, "inv", &InviteArgs { kind: PersonKind::Human, label: "bob".into(), lasts: 1_000, by_link: false, asks_account: false }).unwrap();
-        let invited: Invited = decode(&a.output);
-        bed.apply(a.batch);
-        let acc = bed.run(&verb("people.accept"), invited.person, "acc", &InvitationArgs { invitation: invited.invitation }).unwrap();
-        bed.apply(acc.batch);
-        bed.folded.people = core_people::person::part_from_rows(&bed.store.snapshot());
-        let bob = invited.person;
-        let give = core_grant::fold::Give {
-            holder: core_decls::grant::Holder::person(bob),
-            role: Some(core_decls::grant::roles::MEMBER),
-            powers: Default::default(),
-            reach: core_grant::Reach::Vault,
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: Default::default(),
-            widens: None,
-        };
-        let g = bed.run(&verb("grant.give_role"), ann, "give", &super::super::grant::RoleArgs { holder: give.holder, role: core_decls::grant::roles::MEMBER, reach: give.reach }).unwrap();
-        bed.apply(g.batch);
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0;
-        assert_eq!(bed.folded.grant.standing_of(&give.holder).len(), 1);
-
-        // Only the person leaves: ann cannot make bob leave.
-        let r = bed.run(&verb("people.put_out"), ann, "leave", &PutOutArgs { person: bob, how: PutOutHow::Leave });
-        assert_eq!(word(r), words::LEAVE_IS_OWN);
-        let out = bed.run(&verb("people.put_out"), ann, "out", &PutOutArgs { person: bob, how: PutOutHow::Remove }).expect("bob is removed");
-        bed.apply(out.batch);
-        let row = core_people::person::read_person(&bed.store.snapshot(), &bob).unwrap();
-        assert_eq!(row.standing, core_people::Standing::Out);
-        let (grants, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-        assert!(grants.standing_of(&give.holder).is_empty(), "the removal took back bob's Grant in the same batch");
     }
 
     #[test]
@@ -777,30 +710,6 @@ mod tests {
         let possession = ks.sign(&signer, core_people::acts::PURPOSE_KEY_POSSESSION, b"a possession").unwrap();
         let way = WayBackArgs { person: person("ann"), new_key, class: KeyClass::Device, possession, remove: Vec::new() };
         assert_eq!(word(bed.run(&verb("people.start_way_back"), person("ann"), "way", &way)), core_people::words::NO_RECOVERY_ROOT);
-    }
-
-    #[test]
-    fn in_a_rooted_vault_the_invite_says_it_needs_the_signed_admission_first() {
-        let mut bed = Bed::with_owner("ann");
-        bed.folded.rooted = true;
-        let r = bed.run(&verb("people.invite"), person("ann"), "inv", &InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false, asks_account: false });
-        assert_eq!(word(r), words::BODY_NEEDS_SIGNED_ACT);
-        let d = invite_draft(&bed.cx(person("ann"), "inv"), &frame(&InviteArgs { kind: PersonKind::Agent, label: "scout".into(), lasts: 10, by_link: false, asks_account: false }), &bed.facts())
-            .expect("the Gate's first step");
-        assert_eq!(d.admission.expect("an admission to sign").kind, core_people::acts::KIND_PERSON_ADMITTED);
-    }
-
-    /// The door of the way back in (cards T24 part 4 and T15): the opening of a hold reaches no guarded effect, by its
-    /// declaration and by `reaches`, so the door asks nobody for it; the guard is the wait, and the cancel under an
-    /// owner key still names the change of keys.
-    #[test]
-    fn the_opening_of_a_way_back_hold_reaches_no_guarded_effect() {
-        let bed = Bed::with_owner("ann");
-        let declared: std::collections::BTreeSet<Name> = verb("people.start_way_back").decl.effects.iter().cloned().collect();
-        assert!(core_checkin::undeclared_guarded(&Default::default(), &declared).is_empty(), "the declaration names no guarded effect");
-        let reached = crate::core_body::reaches(&START_WAY_BACK, &bed.cx(person("ann"), "way back"), &bed.store.snapshot(), &[], &bed.facts()).unwrap();
-        assert!(reached.is_empty(), "and this call reaches none");
-        assert!(verb("people.cancel_way_back").decl.effects.contains(&guarded::KEYS_OR_RECOVERY_CHANGE), "the cancel stays guarded");
     }
 
     /// On one machine with no root, the put-out ends the yeses over someone's

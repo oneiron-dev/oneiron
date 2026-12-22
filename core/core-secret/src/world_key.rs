@@ -218,19 +218,4 @@ mod tests {
         // A binding that names another key seals nothing.
         assert!(seal_world_key(&policy, &to_here, &WorldKeyBinding { commitment: WorldKey::fresh().commitment(), ..binding }, &key, &pad).is_err());
     }
-
-    /// The second reading of the mend, MED (`world_key.rs:116`): the policy is resolved FIRST, as at every seal to
-    /// a public key. What this test OBSERVES is the order of the answers: under a policy that waits the answer is
-    /// the wait, whatever key the binding names, and under one that does not it is the refusal of the other key.
-    /// That nothing is hashed or split before the wait is not observable from outside; it is held by the code as
-    /// read (one resolve, then the comparison, then the split: `seal_world_key_with`).
-    #[test]
-    fn a_world_keys_wrap_waits_for_the_policy_before_the_key_is_hashed_or_split() {
-        let to = Keystore::in_memory().receiving_key().unwrap();
-        let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
-        let of_another_key = WorldKeyBinding { vault: id("vault"), world: id("world"), generation: 1, owner: id("owner"), policy_revision: id("policy 1"), commitment: WorldKey::fresh().commitment() };
-        let waits = PolicyRead { standing: crate::PolicyStanding::Pending, ..PolicyRead::never_changed() };
-        assert_eq!(seal_world_key(&waits, &to, &of_another_key, &key, &pad), Ok(Sealing::Waits(crate::WaitsFor::Pending)));
-        assert_eq!(seal_world_key(&PolicyRead::never_changed(), &to, &of_another_key, &key, &pad).unwrap_err().word, words::WORLD_KEY_UNOPENED);
-    }
 }

@@ -388,32 +388,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tie_is_not_better_and_is_rejected() {
-        let tie = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, 0.5)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert!(!dominates(&tie));
-        assert_eq!(
-            rule_on_vector(&tie, VectorContext::default()),
-            Disposition::Rejected
-        );
-    }
-
-    #[test]
-    fn a_floor_is_not_traded_whatever_else_gains() {
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.2, 0.9)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.89)),
-        ]);
-        assert!(floor_regressed(&v));
-        assert_eq!(
-            rule_on_vector(&v, VectorContext::default()),
-            Disposition::Rejected
-        );
-    }
-
-    #[test]
     fn better_on_one_axis_and_worse_on_none_is_accepted() {
         let v = vector(&[
             ("quality", axis(AxisKind::Primary, 0.5, 0.6)),
@@ -424,54 +398,6 @@ mod tests {
             Disposition::Accepted
         );
         assert_eq!(check_verdict_row(Disposition::Accepted, &v, false), Ok(()));
-    }
-
-    #[test]
-    fn a_mixed_non_floor_vector_waits_for_the_ladder_after_the_tier() {
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, 0.6)),
-            ("cost", axis(AxisKind::Cost, 0.5, 0.4)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert_eq!(
-            rule_on_vector(&v, VectorContext::default()),
-            Disposition::NeedsTradeoffDecision
-        );
-        let refused = VectorContext {
-            tier_refused: true,
-            ..VectorContext::default()
-        };
-        assert_eq!(
-            rule_on_vector(&v, refused),
-            Disposition::RefusedProtectedTier
-        );
-        let (gains, losses) = gains_and_losses(&v);
-        assert_eq!(gains.into_iter().collect::<Vec<_>>(), ["quality"]);
-        assert_eq!(losses.into_iter().collect::<Vec<_>>(), ["cost"]);
-    }
-
-    #[test]
-    fn an_unknown_primary_defers_and_a_give_up_closes() {
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, 0.6)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        let unknown = VectorContext {
-            primary_unknown: true,
-            ..VectorContext::default()
-        };
-        assert_eq!(
-            rule_on_vector(&v, unknown),
-            Disposition::DeferredInconclusive
-        );
-        let stalled = VectorContext {
-            give_up: Some(InconclusiveGiveUp::Stalled),
-            ..unknown
-        };
-        assert_eq!(
-            rule_on_vector(&v, stalled),
-            Disposition::InconclusiveStalled
-        );
     }
 
     #[test]

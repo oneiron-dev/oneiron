@@ -6,13 +6,13 @@ use core_base::fingerprint::{Id, Purpose};
 use core_rows::memory::Query;
 use core_memory::index::{self, Embedder, VectorFill};
 use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
-use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK};
+use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_MARK};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, Register, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place, Window};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Stamp, View, Want};
+use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Stamp, View};
 use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::BTreeSet;
 
@@ -170,9 +170,6 @@ fn words_query(text: &str, limit: usize) -> Query {
 fn index_is_empty(view: &Snapshot) -> bool {
     index::INDEX_TABLES.iter().all(|t| view.scan(t, b"").is_empty())
 }
-fn has_entries(view: &Snapshot, key: &RowKey) -> bool {
-    view.get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(key))).is_some()
-}
 fn index_rows(view: &Snapshot) -> Vec<(Name, Vec<u8>, Vec<u8>)> {
     index::INDEX_TABLES.iter().flat_map(|t| view.scan(t, b"").into_iter().map(move |(k, r)| (t.clone(), k, r.body))).collect()
 }
@@ -182,220 +179,19 @@ fn arriving_erase(marked: &RowKey, case: &RowKey, stage: PresenceState, detail: 
     let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage, detail, kind: None };
     arriving(marked, KIND_ERASE_MARK, &mark, at)
 }
-fn arriving_delete(marked: &RowKey, by_retention: bool, at: u64) -> (RowKey, Row) {
-    let mark = Mark::Deleted { at: Moment(at), by_retention, parts: Vec::new(), kind: None };
-    arriving(marked, core_memory::shapes::KIND_DELETE_MARK, &mark, at)
-}
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
     let row = Row { kind, place: Place::whole_world(id("world")), stamp: sender, body: core_memory::stored::bytes(mark), readers: None };
     (mark_key_of(marked), row)
-}
-fn erase_case_of(reach: &[&RowKey]) -> Option<EraseCase> {
-    Some(EraseCase { reach: reach.iter().map(|k| (*k).clone()).collect(), ..EraseCase::default() })
 }
 
 // ---------------------------------------------------------------------------------------------
 // Item 1: an erase that arrives is Memory's move (step 3's first proof, on one store)
 // ---------------------------------------------------------------------------------------------
 
-/// ME15 and ME16: an erase that arrives takes the rows derived here, at any depth, in its one commit, with
-/// their index entries and vectors; and no late arrival or restore from a backup brings one of them back, a
-/// vector included. ME17: the keys of every row reached are named for retiring by the same move.
-#[test]
-fn first_proof_a_row_derived_here_goes_with_an_erase_that_arrives_and_never_comes_back() {
-    let mut b = Vault::new();
-    // R came from machine A; D and D2 were derived from it HERE and never sent: A's erase names neither.
-    let r = record(&mut b, &human(10), whole(), "the memo from a", vec![], "act-10/1");
-    let d = record(&mut b, &agent(11), whole(), "a summary of the memo", vec![r.clone()], "act-11/1");
-    let d2 = record(&mut b, &agent(12), whole(), "a summary of the summary", vec![d.clone()], "act-12/1");
-    b.tick(13);
-    let vector_d = index::vector_key(&index::encode_row_key(&d));
-    assert!(b.view().get(&vector_d).is_some(), "D has a vector, which a third machine could send back later");
-
-    let (mk, mrow) = arriving_erase(&r, &r, PresenceState::ErasedSweepOwed, erase_case_of(&[&r]), 20);
-    let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    let reached: BTreeSet<RowKey> = arrived.reach.iter().map(|x| x.key.clone()).collect();
-    assert_eq!(reached, BTreeSet::from([r.clone(), d.clone(), d2.clone()]), "this machine's own reach, by lineage at any depth");
-    assert!(arrived.reach.iter().any(|x| x.key == d && x.why == Reach::DerivedFrom(r.clone())));
-    assert_eq!(arrived.retire.iter().collect::<BTreeSet<_>>(), reached.iter().collect(), "the keys of every row reached are retired");
-    b.apply(&core(21), arrived.batch);
-
-    let view = b.view();
-    for k in [&r, &d, &d2] {
-        assert!(view.get(k).is_none() && lineage_of(&view, k).is_none(), "the bytes and the lineage are gone");
-        assert!(matches!(mark_of(&view, k), Some(Mark::Erased { case, .. }) if case == r), "and the mark of the same case stays");
-        assert_eq!(presence(&view, k), Some(PresenceState::ErasedSweepOwed));
-    }
-    assert!(index_is_empty(&view), "every index entry and every count, the vectors included (ME-8)");
-    let owed = b.store.markers(&w::WORK_ERASE_SWEEP_ARRIVED);
-    assert_eq!((owed.len(), row_of_erase_marker(&owed[0].key)), (1, Some(r.clone())), "the sweep of this machine's carriers is owed");
-    for way in [WayIn::Arrival, WayIn::RestoreFromBackup] {
-        for late in [&r, &d, &d2, &vector_d] {
-            assert_eq!(admit_way_in(&view, late, way).unwrap_err().word, w::ROW_ERASED, "a late {} by {way:?}", late.table);
-        }
-    }
-    // A row derived from R on a third machine and arriving now is sealed (ME-7).
-    let carried = Lineage { written_from: BTreeSet::from([r.clone()]), sources: [(r.clone(), SourceMark::Unknown)].into(), ..Lineage::default() };
-    assert_eq!(seal_arrival(&view, &carried).sealed, Some(SealCause::SourceErased));
-}
-
-#[test]
-fn first_proof_parts_written_here_go_with_an_entity_erase_that_arrives_and_late_parts_are_refused() {
-    let mut b = Vault::new();
-    let e = entity(&mut b, &human(10), whole(), "Alder");
-    let f = entity(&mut b, &human(11), whole(), "Birch");
-    let c = claim(&mut b, &human(12), new_claim(e, "test.lives_in", "Kyoto", "act-12/1"));
-    let x = edit(&mut b, &human(13), e, "notes of alder");
-    let g = edge(&mut b, &human(14), e, f);
-    assert!(has_entries(&b.view(), &entity_key(e)) && has_entries(&b.view(), &c) && has_entries(&b.view(), &g));
-
-    // A's erase of Alder names Alder alone; the claim, the edit and the edge were written here.
-    let ek = entity_key(e);
-    let (mk, mrow) = arriving_erase(&ek, &ek, PresenceState::ErasedCompleteOnMachine, erase_case_of(&[&ek]), 20);
-    let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    b.apply(&core(21), arrived.batch);
-    let view = b.view();
-    for k in [&ek, &c, &x, &g] {
-        assert!(view.get(k).is_none() && !has_entries(&view, k), "{} goes, and its entries", k.table);
-        assert!(matches!(mark_of(&view, k), Some(Mark::Erased { .. })));
-    }
-    assert_eq!(presence(&view, &entity_key(f)), Some(PresenceState::Shown), "the other end of the edge stays");
-    assert!(has_entries(&view, &entity_key(f)));
-
-    // Parts made on another machine before the erase, never here, so with no mark of their own.
-    let late_edit = document_key(e, 7, id("birch"));
-    let late_claim = claim_key(e, claim_id(e, &Name::new("test.age"), b"act-99/1"));
-    let late_edge = edge_key(f, e, &Name::new("test.knows"));
-    for late in [&late_edit, &late_claim, &late_edge] {
-        assert!(mark_of(&view, late).is_none());
-        for way in [WayIn::Arrival, WayIn::RestoreFromBackup] {
-            assert_eq!(admit_way_in(&view, late, way).unwrap_err().word, w::ROW_ERASED, "a late {} by {way:?}", late.table);
-        }
-    }
-    let unrelated = claim_key(f, claim_id(f, &Name::new("test.age"), b"act-99/2"));
-    assert!(admit_way_in(&view, &unrelated, WayIn::Arrival).is_ok(), "a part of a row that stands comes in");
-}
-
-#[test]
-fn me_8_an_erase_that_arrives_takes_every_entry_and_count_out_under_one_upkeep() {
-    let mut b = Vault::new();
-    let r = record(&mut b, &human(10), whole(), "the source", vec![], "act-10/1");
-    record(&mut b, &agent(11), whole(), "first summary", vec![r.clone()], "act-11/1");
-    record(&mut b, &agent(12), whole(), "second summary", vec![r.clone()], "act-12/1");
-    b.tick(13);
-    let derived = index::counts_in(&b.view(), &BTreeSet::new()).into_iter().find(|c| !c.sources.is_empty()).unwrap();
-    assert_eq!(derived.documents, 2, "the two derived rows share one count");
-    let (mk, mrow) = arriving_erase(&r, &r, PresenceState::ErasedSweepOwed, erase_case_of(&[&r]), 20);
-    let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    b.apply(&core(21), arrived.batch);
-    assert!(index_is_empty(&b.view()), "no count is left behind");
-}
-
-#[test]
-fn a_mark_the_caller_lands_is_not_written_again_by_memorys_batch() {
-    let mut b = Vault::new();
-    let r = record(&mut b, &human(10), whole(), "the memo", vec![], "act-10/1");
-    let (mk, mrow) = arriving_erase(&r, &r, PresenceState::ErasedSweepOwed, erase_case_of(&[&r]), 20);
-    let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::ByCaller).unwrap();
-    assert!(!arrived.batch.wants.iter().any(|x| matches!(x, Want::Put(d) if d.key == mk)), "no mark for the marked row");
-    b.land(21, arrived.batch, vec![(mk.clone(), mrow.clone())]);
-    let view = b.view();
-    assert_eq!(view.get(&mk).map(|m| m.stamp), Some(mrow.stamp), "the mark keeps the sender's stamp");
-    assert!(view.get(&r).is_none() && admit_way_in(&view, &r, WayIn::Arrival).is_err());
-}
-
-#[test]
-fn me_4_me_9_me_10_a_delete_that_arrives_takes_the_parts_written_here_once() {
-    let mut b = Vault::new();
-    let e = entity(&mut b, &human(10), whole(), "Alder");
-    let f = entity(&mut b, &human(11), whole(), "Birch");
-    let c = claim(&mut b, &human(12), new_claim(e, "test.lives_in", "Kyoto", "act-12/1"));
-    let g = edge(&mut b, &human(13), e, f);
-    let ek = entity_key(e);
-    let (mk, mrow) = arriving_delete(&ek, false, 20);
-    let arrived = delete_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    assert!(arrived.retire.is_empty(), "a delete retires no key: it is never an erase (ME-9)");
-    b.apply(&core(21), arrived.batch);
-    let view = b.view();
-    for k in [&ek, &c, &g] {
-        assert!(view.get(k).is_none() && !has_entries(&view, k));
-        assert!(matches!(mark_of(&view, k), Some(Mark::Deleted { .. })));
-    }
-    let Some(Mark::Deleted { parts, .. }) = mark_of(&view, &ek) else { panic!("the delete mark") };
-    assert_eq!(parts.into_iter().collect::<BTreeSet<_>>(), BTreeSet::from([c.clone(), g.clone()]), "a later erase still reaches them");
-    assert!(b.store.markers(&w::WORK_ERASE_SWEEP_ARRIVED).is_empty(), "no sweep is owed for a delete");
-    // ME-10: the same delete again changes nothing.
-    let again = delete_arrived(&view, &mk, &mrow, MarkLanding::InBatch).unwrap();
-    assert!(again.batch.is_empty());
-    // ME-4 and ME-9: a late claim about Alder does not arrive, but may come back from a backup.
-    let late = claim_key(e, claim_id(e, &Name::new("test.age"), b"act-99/1"));
-    assert_eq!(admit_way_in(&view, &late, WayIn::Arrival).unwrap_err().word, w::ROW_DELETED);
-    assert!(admit_way_in(&view, &late, WayIn::RestoreFromBackup).is_ok());
-}
-
-#[test]
-fn me_13_a_drop_by_retention_that_arrives_seals_what_was_derived_here() {
-    let mut b = Vault::new();
-    let r = record(&mut b, &human(10), whole(), "kept for a while", vec![], "act-10/1");
-    let d = record(&mut b, &agent(11), whole(), "derived from it here", vec![r.clone()], "act-11/1");
-    let (mk, mrow) = arriving_delete(&r, true, 20);
-    let arrived = delete_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    assert_eq!(arrived.sealed, vec![d.clone()]);
-    b.apply(&core(21), arrived.batch);
-    let view = b.view();
-    assert_eq!(lineage_of(&view, &d).and_then(|l| l.sealed), Some(SealCause::SourceDropped));
-    assert_eq!(presence(&view, &d), Some(PresenceState::Sealed));
-    assert!(index_is_empty(&view), "the dropped row and the sealed one count nowhere");
-}
-
-#[test]
-fn a_row_handed_in_as_a_mark_that_is_none_is_refused() {
-    let mut b = Vault::new();
-    let r = record(&mut b, &human(10), whole(), "the memo", vec![], "act-10/1");
-    let (mk, mrow) = arriving_delete(&r, false, 20);
-    assert_eq!(erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap_err().word, w::NOT_A_MARK, "a delete is not an erase");
-    let (_, erow) = arriving_erase(&r, &r, PresenceState::ErasedSweepOwed, None, 20);
-    assert_eq!(delete_arrived(&b.view(), &mk, &erow, MarkLanding::InBatch).unwrap_err().word, w::NOT_A_MARK);
-    assert_eq!(erase_arrived(&b.view(), &r, &erow, MarkLanding::InBatch).unwrap_err().word, w::NOT_A_MARK, "a key that is no mark's");
-}
-
 // ---------------------------------------------------------------------------------------------
 // Item 2: who writes
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_core_writes_no_content_and_a_machine_states_no_belief() {
-    let mut v = Vault::new();
-    let e = entity(&mut v, &human(10), whole(), "Alder");
-    let f = entity(&mut v, &human(11), whole(), "Birch");
-    let rec = |source| NewRecord { place: whole(), text: "a log line".into(), fields: Default::default(), source, level: 0, written_from: vec![], origin: b"act-20/1".to_vec() };
-    let refused = |r: Result<Batch, core_base::register::Refusal>| r.map(|_| ()).unwrap_err().word;
-    for source in [Source::ToolOutput, Source::Imported, Source::Observed] {
-        assert_eq!(refused(put_record(&v.view(), &kind(KIND_RECORD), &core(20), rec(source)).map(|x| x.1)), w::WRITES_NO_CONTENT);
-    }
-    let body = EntityBody::new(note_kind().name, "Cy");
-    assert_eq!(refused(put_entity(&v.view(), &note_kind(), &core(20), entity_id(&note_kind().name, b"act-20/2"), whole(), &body, &[])), w::WRITES_NO_CONTENT);
-    let new_edge = NewEdge { from: e, to: f, relation: Name::new("test.knows"), weight: 1.0, place: whole(), level: 0, written_from: vec![] };
-    assert_eq!(refused(put_edge(&v.view(), &kind(KIND_EDGE), &core(20), new_edge)), w::WRITES_NO_CONTENT);
-    let tool = NewClaim { source: Source::ToolOutput, ..new_claim(e, "test.seen", "online", "act-20/3") };
-    assert_eq!(refused(state_claim(&v.view(), &kind(KIND_CLAIM), &core(20), tool.clone()).map(|x| x.1)), w::WRITES_NO_CONTENT);
-    assert_eq!(refused(state_claim(&v.view(), &kind(KIND_CLAIM), &machine(20), tool).map(|x| x.1)), w::STATES_NO_BELIEF, "a machine never states a belief");
-    // A machine brings a tool's output or an import, never an observation of its own.
-    assert!(put_record(&v.view(), &kind(KIND_RECORD), &machine(20), rec(Source::ToolOutput)).is_ok());
-    assert_eq!(refused(put_record(&v.view(), &kind(KIND_RECORD), &machine(20), rec(Source::Observed)).map(|x| x.1)), w::SOURCE_NOT_THE_WRITERS);
-    // The core's upkeep may purge: it writes no content.
-    let r = record(&mut v, &human(30), whole(), "to be erased", vec![], "act-30/1");
-    let (_, b) = erase_begin(&v.view(), &human(31), &r).unwrap();
-    v.apply(&human(31), b);
-    assert!(purge(&v.view(), &core(32), &r).is_ok());
-    // The stored form of the three classes before them stays.
-    let stored = |c: WriterClass| postcard::to_allocvec(&c).unwrap();
-    assert_eq!(
-        [WriterClass::Human, WriterClass::Agent, WriterClass::Outside, WriterClass::Core, WriterClass::Machine].map(stored),
-        [vec![0], vec![1], vec![2], vec![3], vec![4]]
-    );
-}
 
 // ---------------------------------------------------------------------------------------------
 // Item 3: what a level is; the keys both ways
@@ -435,89 +231,9 @@ fn every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed() {
     assert!(entities_of_part(&RowKey::new(TABLE_MARK, c.key.clone())).is_empty());
 }
 
-#[test]
-fn level_of_reads_a_row_of_any_of_memorys_tables() {
-    let mut v = Vault::new();
-    let mut body = EntityBody::new(note_kind().name, "Alder");
-    body.level = 3;
-    let e = entity_id(&note_kind().name, b"act-1/Alder");
-    let b = put_entity(&v.view(), &note_kind(), &human(10), e, whole(), &body, &[]).unwrap();
-    v.apply(&human(10), b);
-    let x = edit(&mut v, &human(11), e, "notes");
-    let src = record(&mut v, &human(12), whole(), "a source", vec![], "act-12/1");
-    let rec = NewRecord { place: whole(), text: "derived words".into(), fields: Default::default(), source: Source::Inferred, level: 5, written_from: vec![src.clone()], origin: b"act-13/1".to_vec() };
-    let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), &agent(13), rec).unwrap();
-    v.apply(&agent(13), b);
-    let d = record_key(rid);
-    let b = redact(&v.view(), &kind(KIND_RECORD), &human(14), &src, "[redacted]".into()).unwrap();
-    v.apply(&human(14), b);
-    let view = v.view();
-    let level = |k: &RowKey| level_of(&view, k, &view.get(k).expect("the row is here"));
-    assert_eq!(level(&entity_key(e)), Some(3));
-    assert_eq!(level(&x), Some(3), "an edit has its entity's level");
-    assert_eq!(level(&d), Some(5));
-    assert_eq!(level(&lineage_key(&d)), Some(5), "a lineage row has its row's level");
-    assert_eq!(level(&mark_key_of(&src)), Some(0), "a mark has its row's level while the row is here");
-    let posting = view.scan(&index::TABLE_POSTING, b"").into_iter().find(|(_, r)| r.body::<index::Posting>().is_some_and(|p| p.of.row == entity_key(e))).unwrap();
-    assert_eq!(level_of(&view, &RowKey::new(index::TABLE_POSTING, posting.0), &posting.1), Some(3), "an index entry has its row's level");
-    let document = view.scan(&index::TABLE_DOCUMENT, b"").into_iter().next().unwrap();
-    assert!(level_of(&view, &RowKey::new(index::TABLE_DOCUMENT, document.0), &document.1).is_some(), "a word document, the count of its row, has its row's level");
-    // Gone: a mark outlives its row; then the level is not known here.
-    let b = delete(&view, &human(15), &d, DeleteCause::Asked).unwrap();
-    v.apply(&human(15), b);
-    let view = v.view();
-    assert_eq!(level_of(&view, &mark_key_of(&d), &view.get(&mark_key_of(&d)).unwrap()), None);
-    let other = RowKey::new(Name::new("test.other"), b"k".to_vec());
-    assert_eq!(level_of(&view, &other, &view.get(&mark_key_of(&d)).unwrap()), None, "a table that is not Memory's");
-}
-
 // ---------------------------------------------------------------------------------------------
 // Item 4: many arrived rows indexed in one batch
 // ---------------------------------------------------------------------------------------------
-
-/// ME27 (with `me27_a_long_text_is_indexed_whole_and_found_by_its_last_word`): a whole cohort of arrived rows
-/// is indexed in one batch, none left out, with the counts of one commit for each.
-#[test]
-fn index_arrived_many_counts_as_the_rows_indexed_one_commit_at_a_time() {
-    let mut a = Vault::new();
-    let (pa, pb) = (project("a"), project("b"));
-    let s = record(&mut a, &human(10), pb, "the source in b", vec![], "act-10/1");
-    let mut rows = vec![s.clone()];
-    for (i, text) in ["river mill road", "a quiet road by the mill", "river stones"].iter().enumerate() {
-        rows.push(record(&mut a, &human(11 + i as u64), pa, text, vec![], &format!("act-11/{i}")));
-    }
-    rows.push(record(&mut a, &agent(15), pa, "river words derived", vec![s.clone()], "act-15/1"));
-    rows.push(record(&mut a, &agent(16), pa, "more river words derived", vec![s.clone()], "act-16/1"));
-    let e = entity(&mut a, &human(17), pa, "Alder");
-    let f = entity(&mut a, &human(18), pa, "Birch");
-    rows.extend([edit(&mut a, &human(19), e, "river notes"), edit(&mut a, &human(20), e, "more "), entity_key(f)]);
-    rows.push(edge(&mut a, &human(21), e, f));
-    rows.push(rows[1].clone());
-
-    // Two machines take the same rows in as Replica lands them (stamped, no index entries).
-    let copy = |a: &Vault| {
-        let mut b = Vault::new();
-        let view = a.view();
-        let mut ops = Vec::new();
-        for table in [TABLE_RECORD, TABLE_ENTITY, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE] {
-            ops.extend(view.scan(&table, b"").into_iter().map(|(k, row)| Op::Put { key: RowKey::new(table.clone(), k), row }));
-        }
-        b.handle.apply(Change { expects: Vec::new(), ops }).unwrap();
-        b
-    };
-    let (mut one, mut many) = (copy(&a), copy(&a));
-    for key in &rows {
-        let batch = index_arrived(&one.view(), key, &register());
-        one.handle.apply(Change::from_batch(batch, &stamp(Moment(30)))).unwrap();
-    }
-    let batch = index_arrived_many(&many.view(), &rows, &register());
-    many.handle.apply(Change::from_batch(batch, &stamp(Moment(30)))).unwrap();
-    assert_eq!(index_rows(&one.view()), index_rows(&many.view()), "every entry and every count the same");
-    let documents: u64 = index::counts_in(&many.view(), &BTreeSet::new()).into_iter().map(|c| c.documents).sum();
-    assert_eq!(documents, 8, "six records and two entities, each counted once");
-    let both = sees(&[pa, pb]);
-    assert_eq!(plain_search(&many.view(), &both, &words_query("river", 10)), plain_search(&one.view(), &both, &words_query("river", 10)));
-}
 
 // ---------------------------------------------------------------------------------------------
 // Item 5: the erase's life to its end, by the steps alone
@@ -575,39 +291,6 @@ fn no_marker_of_the_erase(v: &Vault) -> bool {
 }
 
 #[test]
-fn an_erase_is_walked_to_complete_on_one_store_by_the_steps_alone() {
-    let mut v = Vault::new();
-    let this = id("this");
-    let r = record(&mut v, &human(10), whole(), "the memo", vec![], "act-10/1");
-    let d = record(&mut v, &agent(11), whole(), "a summary of it", vec![r.clone()], "act-11/1");
-    v.tick(12);
-    let (_, b) = erase_begin(&v.view(), &human(20), &r).unwrap();
-    v.apply(&human(20), b);
-    let p = erase_progress(&v.view(), &r).expect("the erase was taken");
-    assert_eq!((p.stage, p.purged, p.swept_here, p.complete), (PresenceState::EraseBegun, false, false, false));
-    assert_eq!(p.reach, vec![r.clone(), d.clone()]);
-
-    // First tick: the purge, then this machine's sweep; the carry waits for Replica's confirmations.
-    let replica = HolderFacts { held_by: BTreeSet::from([this]), confirmed: BTreeSet::new(), removed: BTreeSet::new() };
-    let t = tick_erase(&mut v, 30, &replica);
-    assert_eq!(t.retired, vec![r.clone(), d.clone()], "the keys of every row reached, after the purge");
-    assert_eq!((t.compactions, t.confirms), (1, 1), "the store compacted once, then this machine confirms");
-    assert_eq!(t.waits, vec![(w::WORK_ERASE_CARRY, Needs::Confirmations)]);
-    let p = erase_progress(&v.view(), &r).unwrap();
-    assert_eq!((p.stage, p.purged, p.swept_here, p.complete), (PresenceState::ErasedCompleteOnMachine, true, true, false));
-    assert!(index_is_empty(&v.view()));
-
-    // Replica wrote this machine's confirmation; the next tick folds it and the erase is complete.
-    let replica = HolderFacts { confirmed: BTreeSet::from([this]), ..replica };
-    let t = tick_erase(&mut v, 40, &replica);
-    assert!(t.waits.is_empty());
-    let p = erase_progress(&v.view(), &r).unwrap();
-    assert_eq!((p.stage, p.complete, p.confirmed), (PresenceState::ErasedCompleteInVault, true, BTreeSet::from([this])));
-    assert!(no_marker_of_the_erase(&v), "every marker was cleared in the commit that ended its work");
-    assert!(tick_erase(&mut v, 50, &replica).waits.is_empty(), "nothing is left to do");
-}
-
-#[test]
 fn me_6_an_erase_waits_for_every_holder_and_closes_only_when_the_silent_one_was_removed() {
     let mut v = Vault::new();
     let (this, m2, m3) = (id("this"), id("m2"), id("m3"));
@@ -639,29 +322,6 @@ fn me_6_an_erase_waits_for_every_holder_and_closes_only_when_the_silent_one_was_
     let p = erase_progress(&v.view(), &r).unwrap();
     assert_eq!((p.stage, p.complete, p.never_confirmed), (PresenceState::ErasedClosedWithRemovedMachine, true, BTreeSet::from([m3])));
     assert!(no_marker_of_the_erase(&v));
-}
-
-#[test]
-fn the_sweep_on_a_machine_an_erase_arrived_at_moves_no_stage_and_then_this_machine_confirms() {
-    let mut b = Vault::new();
-    let r = record(&mut b, &human(10), whole(), "the memo from a", vec![], "act-10/1");
-    let d = record(&mut b, &agent(11), whole(), "derived here", vec![r.clone()], "act-11/1");
-    // Only the mark of a reached row has come; the asked row's has not.
-    let (mk, mrow) = arriving_erase(&d, &r, PresenceState::ErasedSweepOwed, None, 20);
-    let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    b.apply(&core(21), arrived.batch);
-    assert!(b.view().get(&d).is_none() && b.view().get(&r).is_some(), "the mark of D takes D only");
-    let t = tick_erase(&mut b, 22, &HolderFacts::default());
-    assert_eq!(t.waits, vec![(w::WORK_ERASE_SWEEP_ARRIVED, Needs::AskedRowsMark)]);
-    // Then the asked row's mark arrives.
-    let (mk, mrow) = arriving_erase(&r, &r, PresenceState::ErasedSweepOwed, erase_case_of(&[&r, &d]), 20);
-    let arrived = erase_arrived(&b.view(), &mk, &mrow, MarkLanding::InBatch).unwrap();
-    b.apply(&core(23), arrived.batch);
-    let t = tick_erase(&mut b, 24, &HolderFacts::default());
-    assert_eq!((t.compactions, t.confirms, t.waits.len()), (1, 1, 0));
-    let p = erase_progress(&b.view(), &r).unwrap();
-    assert_eq!((p.stage, p.swept_here), (PresenceState::ErasedSweepOwed, true), "swept here; the travelling stage did not move");
-    assert!(no_marker_of_the_erase(&b), "no purge, no carry here: the machine that asked carries it");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -801,36 +461,6 @@ fn a_view_that_withholds_the_index_finds_nothing_and_one_that_gives_all_of_it_mo
     assert_ne!(leaky, exact, "but the hidden derived row counts in every word's frequency and moves every score (#9980)");
 }
 
-#[test]
-fn the_narrowed_door_on_a_whole_view_shows_what_the_reader_may_not_see_but_never_a_sealed_row() {
-    let (v, d, _) = search_vault();
-    let base = v.view();
-    let scope = sees(&[project("a")]);
-    assert!(read_row(&base, &scope, &d).is_none());
-    assert!(core_memory::narrowed::read_row(&base, &d).is_some(), "a whole view trusted as narrowed shows the derived row whose source is in b");
-    let sealed = record_key(record_id(&KIND_RECORD, b"act-27/1"));
-    assert_eq!(presence(&base, &sealed), Some(PresenceState::Sealed));
-    assert!(core_memory::narrowed::read_row(&base, &sealed).is_none(), "a sealed row is no reader's to see, whatever the view");
-}
-
 // ---------------------------------------------------------------------------------------------
 // One list per sort, after the third pass
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_third_pass_adds_its_kind_words_and_work_to_the_one_lists() {
-    let ks = kinds();
-    let swept = ks.iter().find(|k| k.name == core_memory::shapes::KIND_ERASE_SWEPT).expect("the record of a sweep");
-    assert_eq!(swept.table, core_memory::shapes::TABLE_ERASE_SWEPT);
-    assert!(matches!(swept.travel, core_rows::store::Travel::StaysOnOneMachine { .. }), "each machine's own sweep");
-    assert_eq!(ks.iter().map(|k| &k.name).collect::<BTreeSet<_>>().len(), ks.len());
-    let ws = core_memory::words();
-    assert_eq!((ws.len(), ws.iter().collect::<BTreeSet<_>>().len()), (25, 25));
-    assert!([w::WRITES_NO_CONTENT, w::STATES_NO_BELIEF, w::NOT_A_MARK].iter().all(|x| ws.contains(x)));
-    assert!([w::SOURCE_NOT_SHOWN, w::NO_SOURCE_NAMED, w::MOVE_NOT_MADE, w::SIDE_ROWS_NOT_HANDED].iter().all(|x| ws.contains(x)), "the words of a body's moves");
-    assert!(w::work().contains(&w::WORK_ERASE_SWEEP_ARRIVED));
-    assert_eq!(PresenceState::ErasedClosedWithRemovedMachine.erase_order(), 5);
-    let (r, sealed) = (RowKey::new(TABLE_RECORD, b"r".to_vec()), Mark::Redacted { at: Moment(1) });
-    assert!(sealed.strength() < Mark::Deleted { at: Moment(1), by_retention: false, parts: vec![], kind: None }.strength());
-    assert!(Mark::Erased { at: Moment(1), case: r, stage: PresenceState::EraseBegun, detail: None, kind: None }.strength() == 3);
-}

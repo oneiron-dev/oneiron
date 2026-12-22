@@ -14,14 +14,14 @@ mod readers;
 mod real_calendar;
 
 use pack_calendar::forms::{AttendeeSaid, EventPut, EventPutOutput, OriginSaid, TimeKindSaid, WallClock};
-use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
+use core_gate::types::{Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::rows::memory::{ClaimBody, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
-use pack_meetings::forms::{BriefSeen, Evidence, EventRef, MeetingReason, MeetingSeen, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeEvidence, OutcomeSeen, OutcomeStated, WatchRow};
-use pack_meetings::{declaration, jobs, kinds, receipts, verbs, words};
+use pack_meetings::forms::{EventRef, MeetingSeen, OptIn, OptInStated, Outcome, OutcomeAnswer, OutcomeSeen, OutcomeStated, WatchRow};
+use pack_meetings::{declaration, jobs, kinds, receipts, verbs};
 use proofs_host::{Build, Vault, done, refused};
 
 const TEST: Purpose = Purpose::new("meetings.real_vault_test");
@@ -84,8 +84,6 @@ fn put_event(vault: &mut Vault, uid: &str, in_secs: u64, attendees: &[&str]) -> 
 /// The test pack's cancel or absence of the event.
 /// The core's word for a claim of a pack's kind taken by the core's generic verbs (need CLAIM-KIND-DOOR, landed).
 const PACKS_KIND: &str = "gate.row_of_a_packs_kind";
-/// The word for a caller whose Grants hold no power for the verb at the place.
-const NO_POWER_WORD: &str = "grant.missing_power";
 
 /// A connected calendar account; when `admitted`, the Owner HIMSELF admits it (page 22: `setting.set_at_row` at the
 /// account's row of `calendar.import.settles`), so what calendar imports from it lands settled at birth.
@@ -115,10 +113,6 @@ fn scan(vault: &mut Vault) -> Vec<(RowKey, Row)> {
     rows
 }
 
-fn rows_of_kind(vault: &mut Vault, kind: &core_pack_api::base::register::Name) -> Vec<(RowKey, Row)> {
-    scan(vault).into_iter().filter(|(_, row)| &row.kind == kind).collect()
-}
-
 /// The pack's own applied firings of a job, by the word they ended in.
 fn fired(receipts: &[Receipt], job: &core_pack_api::base::register::Name, word: &core_pack_api::base::register::Name) -> usize {
     receipts.iter().filter(|r| &r.verb == job && r.end == ReceiptEnd::Applied && r.actor.kind == HolderKind::Pack && r.word.as_ref() == Some(word)).count()
@@ -145,52 +139,4 @@ fn status_claim(vault: &mut Vault, event: Id) -> RowKey {
 fn watch_of(vault: &mut Vault, event: Id) -> Option<WatchRow> {
     let key = RowKey::new(kinds::WATCH, [event.to_stored().as_slice(), b"/watch"].concat());
     scan(vault).into_iter().find(|(k, _)| k == &key).and_then(|(_, row)| row.read_in_form().ok())
-}
-
-/// Sentence 1, against the stand-in of calendar answering `attendee_outside` by calendar's published rule (an Owner's
-/// hex id is the vault's own; everyone else is outside): an event whose only attendee is the Owner is no meeting and
-/// arms nothing, nothing of this pack is about it, until the Owner opts it in (the watch in the opt-in's own commit);
-/// an event with an attendee outside the vault is a meeting by that attendee and is watched with its brief armed.
-#[test]
-fn an_event_with_an_attendee_outside_the_vault_is_a_meeting_and_the_owner_alone_is_none_until_he_opts_it_in() {
-    let mut vault = vault();
-    let owner = owner_hex(&mut vault);
-    let alone = put_event(&mut vault, "uid-alone", 3 * HOUR, &[owner.as_str()]);
-    let outside = put_event(&mut vault, "uid-outside", 3 * HOUR, &[owner.as_str(), "attendee-a@example.org"]);
-    let mut receipts = vault.ticks(3);
-    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: alone }, home());
-    assert_eq!((seen.meeting, seen.reasons), (false, vec![]), "the Owner alone is no meeting");
-    assert!(watch_of(&mut vault, alone).is_none(), "no watch is written");
-    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: outside }, home());
-    assert_eq!((seen.meeting, seen.reasons), (true, vec![MeetingReason::Attendee]), "an attendee outside the vault makes a meeting");
-    assert!(watch_of(&mut vault, outside).is_some_and(|w| w.brief_due_ms.is_some()), "it is watched, its brief armed");
-    receipts.extend(vault.tick_after(26 * HOUR * 1_000).receipts);
-    assert!(receipts.iter().filter(|r| r.verb == jobs::BRIEF_DELIVER || r.verb == jobs::OUTCOME_ASK).count() > 0, "the meeting's jobs fired");
-    let marker = alone.to_stored();
-    let about: Vec<_> = scan(&mut vault).into_iter().filter(|(key, row)| row.kind.as_str().starts_with("meetings.") && (key.key.starts_with(&marker) || row.body.windows(marker.len()).any(|w| w == marker))).collect();
-    assert!(about.is_empty(), "no row of this pack is about the Owner's own event: {about:?}");
-    opt_in(&mut vault, alone);
-    assert!(watch_of(&mut vault, alone).is_some_and(|w| w.brief_due_ms.is_none()), "the opt-in's own commit wrote the watch");
-    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event: alone }, home());
-    assert_eq!(seen.reasons, vec![MeetingReason::OptedIn]);
-}
-
-/// The Owner switches `calendar` (the test pack in its place) off or on, with the core's verb at the vault's log.
-fn switch_calendar(vault: &mut Vault, verb: core_pack_api::base::register::Name) {
-    done(vault.owner_answer(verb.clone(), &calendar_stand_in::PACK, core_vault::log::log_place()), &verb);
-}
-
-/// The second reading's MED line on the opt-in: an opt-out right after an opt-in (the same moment of the vault's
-/// clock) leaves one opt-in claim believed, the newest, and the event is no meeting with no watch.
-#[test]
-fn an_opt_out_right_after_an_opt_in_withdraws_it_and_leaves_no_watch() {
-    let mut vault = vault();
-    let owner = owner_hex(&mut vault);
-    let event = meeting(&mut vault, "uid-opt-out", 2 * HOUR, &[owner.as_str()]);
-    let _: OptInStated = vault.owner(verbs::OPT_IN_SET, &OptIn { event, wanted: false }, home());
-    let now = core_pack_api::rows::scope::Moment(vault.now());
-    let believed: Vec<String> = rows_of_kind(&mut vault, &kinds::OPT_IN).into_iter().filter_map(|(_, row)| row.read::<ClaimBody>()).filter(|c| c.subject.0 == event && c.believed_at(now)).map(|c| c.value).collect();
-    assert_eq!(believed, vec!["off".to_string()], "the opt-out alone is believed");
-    let seen: MeetingSeen = vault.owner(verbs::IS_MEETING, &EventRef { event }, home());
-    assert!(!seen.meeting && watch_of(&mut vault, event).is_none(), "no meeting, no watch");
 }

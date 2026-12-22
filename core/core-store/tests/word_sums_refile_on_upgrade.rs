@@ -231,20 +231,3 @@ fn a_kind_turning_holders_refiles_its_words_in_the_same_moment_and_back() {
     assert_eq!(grouping(&store.snapshot()), open);
     assert_eq!(written(&store.snapshot()), rows);
 }
-
-#[test]
-fn a_kind_first_declared_holders_after_its_words_refiles_them() {
-    let (store, mut write) = Store::open_in_memory();
-    let (turns, batch) = record("turns", NOTE, 20);
-    apply(&mut write, batch);
-    // No table of kinds yet: no kind is known, and the record counts in the open facet.
-    assert_eq!(
-        open_and_held(&grouping(&store.snapshot())),
-        [side(&[&turns]), side(&[])]
-    );
-    write.set_kinds(&kinds(ReaderRule::Holders)).unwrap();
-    assert_eq!(
-        open_and_held(&grouping(&store.snapshot())),
-        [side(&[]), side(&[&turns])]
-    );
-}

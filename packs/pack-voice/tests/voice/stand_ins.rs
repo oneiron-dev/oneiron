@@ -20,7 +20,6 @@ use pack_model_routing::forms::{CacheWindows, CallKind, Failure, FailureClass, F
 use pack_model_routing::{port, verbs as hub};
 use pack_voice::called::{TurnEnd, TurnPost, TurnPosted, VoiceGiven};
 use proofs_host::{Build, Vault};
-use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -208,11 +207,6 @@ pub fn vault() -> Vault {
     vault_with(false)
 }
 
-/// The same vault, with a filler whose entry asks a person first.
-pub fn vault_whose_filler_asks_first() -> Vault {
-    vault_of(false, true)
-}
-
 /// The same vault; with `egress`, the pack `egress-policy` is installed beside them. The stand-in for `talk` is
 /// in every vault: a call keeps its turns by default, and with keeping off it does not hear at all.
 pub fn vault_with(egress: bool) -> Vault {
@@ -291,10 +285,6 @@ fn vault_built(egress: bool, filler_asks_first: bool, voices: bool) -> Vault {
     vault
 }
 
-/// The two providers of the door of a voice named with its provider, both served by the one filler, and the
-/// filler's names for the models of their offers.
-pub const PROVIDER_P: &str = "provider-p";
-pub const PROVIDER_Q: &str = "provider-q";
 pub const WIRE_Q1: &str = "wire-q1";
 pub const WIRE_P1: &str = "wire-p1";
 pub const WIRE_Q2: &str = "wire-q2";
@@ -302,27 +292,6 @@ pub const WIRE_Q2: &str = "wire-q2";
 pub const WIRE_P_FAILS: &str = "wire-p-fails";
 /// The provider's own id of the agent's voice at P, as the stand-in for `agent-voices` hands it out.
 pub const VOICE_OF_P: &str = "voice-p-0001";
-
-/// The vault of `vault()`, with the stand-in for `agent-voices`, the providers P and Q, and their offers `q1` (paid
-/// by use), `p1`, `q2` and `p-fails`; the role for speaking lists the offers named in `speak`, in that order.
-pub fn vault_of_two_providers(speak: &[&str]) -> Vault {
-    let mut vault = vault_built(false, false, true);
-    let mut changed = Vec::new();
-    for provider in [PROVIDER_P, PROVIDER_Q] {
-        let row = Provider { name: provider.to_string(), filler: Name::new(FILLER), locality: Locality::ThirdParty, host: Some(format!("{provider}.example.com")), base_path: "/v1".to_string(), login: None, codecs: [(CallKind::Speak, "local".to_string())].into_iter().collect(), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
-        changed.push(vault.owner::<_, RowsChanged>(hub::PROVIDER_PUT, &row, home()));
-    }
-    for (offer, provider, wire, paid) in [("q1", PROVIDER_Q, WIRE_Q1, PaidBy::Use), ("p1", PROVIDER_P, WIRE_P1, PaidBy::Free), ("q2", PROVIDER_Q, WIRE_Q2, PaidBy::Free), ("p-fails", PROVIDER_P, WIRE_P_FAILS, PaidBy::Free)] {
-        let row = Offer { name: offer.to_string(), model: "family/speech-filler".to_string(), provider: provider.to_string(), wire_model: wire.to_string(), kinds: vec![CallKind::Speak], paid };
-        changed.push(vault.owner(hub::OFFER_PUT, &row, home()));
-    }
-    let mut roles = ["asr", "voice"].into_iter().map(|role| (role.to_string(), vec![OFFER.to_string()])).collect::<BTreeMap<_, _>>();
-    roles.insert("tts_deferred".to_string(), speak.iter().map(|offer| offer.to_string()).collect());
-    changed.push(vault.owner(hub::SEASON_PUT, &Season { name: "latest".to_string(), roles, replaced: None }, home()));
-    assert!(changed.iter().all(|changed| changed.put == 1), "{changed:?}");
-    let _: RowsChanged = vault.owner(hub::HERE_REPORT, &(), home());
-    vault
-}
 
 /// A stand-in for the pack `agent-voices` (named as one): its `agentvoice.voice_for` binds every voice asked for
 /// to `VOICE_OF_P`, a voice made at the provider.
@@ -357,13 +326,6 @@ pub fn asked(vault: &mut Vault) -> Vec<Asked> {
     let asked = vault.rows_of::<Asked>(&table_asked());
     vault.reopen();
     asked
-}
-
-/// The rows of one table that were written in the stored form by name, after a close; the vault is opened again.
-pub fn rows_in_form<T: Serialize + DeserializeOwned>(vault: &mut Vault, table: &Name) -> Vec<T> {
-    let rows = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).filter_map(|(_, row)| row.read_in_form::<T>().ok()).collect();
-    vault.reopen();
-    rows
 }
 
 /// Another world of the same vault.

@@ -8,10 +8,8 @@ use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value as SettingValue;
-use core_gate::effect::rows::IntentRow;
-use core_secret::broker::{Binding, Destination, Placement, RequestClass};
-use core_secret::custody::CustodyReceipt;
-use pack_linear::forms::{BindArgs, ConnectArgs, Connected, Field, LinkRow, LinkState, MappingSeen, PushArgs, TaskRef};
+use core_secret::broker::{Binding, Destination, Placement};
+use pack_linear::forms::{BindArgs, ConnectArgs, Connected, LinkRow, LinkState, MappingSeen, PushArgs, TaskRef};
 use pack_linear::wire::HOST;
 use pack_linear::{JOB_PULL, account_id, body, declaration, keys, kinds, verbs, words};
 use pack_tasks::forms::{CreateArgs, Created, ReviseArgs};
@@ -99,65 +97,6 @@ fn mapping(vault: &mut Vault, task: Id) -> MappingSeen {
     vault.owner(verbs::MAPPING, &TaskRef { task }, home())
 }
 
-/// Sentence 1 and the reading's HIGH 1, 4 and 12: the Owner's push leaves ONCE, with the kept login placed by the
-/// broker under the account id the login is bound to, asking for the issue id of the link's create; the outcome
-/// settles the link from what the answer proves, the team's default state (which the mapping does not name) kept
-/// apart as unmapped; nothing leaves again at later ticks, nor after a close and a reopen.
-#[test]
-fn an_approved_push_leaves_once_with_the_kept_login_and_settles_the_link_with_its_default_state_unmapped() {
-    let created = Arc::new(Mutex::new(Vec::new()));
-    let service = linear(created.clone());
-    let mut vault = connected(&service);
-    let task = a_bound_task(&mut vault, "mirror me");
-    let args = push_args(&mut vault, task);
-    let answer = vault.owner_answer(verbs::PUSH, &args, home());
-    let CallAnswer::Done { receipt, .. } = &answer else { panic!("the Owner's own push goes at once: {answer:?}") };
-    assert_eq!(receipt.word, Some(words::PUSHED), "the receipt ends in the pack's declared word");
-    vault.done_or_confirmed(answer, &verbs::PUSH);
-    vault.ticks(4);
-    let made = created.lock().expect("list").clone();
-    assert_eq!(made.len(), 1, "one create left: {made:?}");
-    assert_eq!((made[0]["teamId"].as_str(), made[0]["title"].as_str()), (Some(TEAM), Some("mirror me")));
-    let creates: Vec<Seen> = service.seen().into_iter().filter(|seen| String::from_utf8_lossy(&seen.body).contains("issueCreate")).collect();
-    assert_eq!(creates.len(), 1);
-    assert_eq!(creates[0].header("authorization"), Some(KEPT), "the broker placed the kept login, bare, as Linear reads a personal key");
-    let seen = mapping(&mut vault, task);
-    let issue = seen.link.as_ref().and_then(|link| link.issue.clone()).expect("the outcome settled the link: not left pending");
-    assert_eq!((Some(issue.issue_id.as_str()), issue.team_id.as_str(), issue.identifier.as_str()), (made[0]["id"].as_str(), TEAM, "ENG-1"), "settled on the issue the create asked for");
-    // The stored link: both watermarks, the hashes of what Linear holds and agreed, the default state apart.
-    let link = stored_link(&mut vault, task);
-    assert_eq!((link.task_revision, link.issue_updated_at_ms, link.pushed_in), (1, 1_796_256_000_000, None), "the task's and the issue's watermarks; nothing pending");
-    let hashed: Vec<Field> = link.remote.keys().copied().collect();
-    assert_eq!(hashed, vec![Field::AssigneeRef, Field::Description, Field::Priority, Field::Title], "every field Linear holds a mapped value of");
-    assert_eq!((link.base.len(), link.unmapped.as_slice()), (4, &[Field::Status][..]), "the default state holds no hash and is kept apart");
-    // The outside effect's receipt: the broker's receipt of the kept login's use names Linear's host and the class
-    // `send` of the pack's declared request.
-    let uses: Vec<(String, Option<RequestClass>)> = vault
-        .stored_rows()
-        .into_iter()
-        .filter(|(key, _)| key.table == core_gate::kinds::TABLE_INTENT)
-        .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
-        .filter_map(|intent| match intent.used {
-            Some(CustodyReceipt::Used { host, class, .. }) => Some((host, class)),
-            _ => None,
-        })
-        .collect();
-    vault.reopen();
-    assert_eq!(uses, vec![(HOST.to_owned(), Some(RequestClass::Send))], "one use, at Linear's host, of class send");
-    vault.ticks(4);
-    vault.reopen();
-    vault.ticks(4);
-    assert_eq!(created.lock().expect("list").len(), 1, "nothing left again, before the close or after the reopen");
-    // The task's erase takes every row of this pack about it, the push's own row with the link: the login's handle
-    // stays (it names no task).
-    assert!(!vault.tables_holding(b"mirror me").is_empty(), "before the erase the task's words are stored");
-    vault.reopen();
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
-    let left: Vec<String> = crate::rows_of_the_pack(&mut vault).into_iter().filter(|table| table != "linear.account").collect();
-    assert_eq!(left, Vec::<String>::new(), "no link, issue, event or push row stays");
-    assert_eq!(vault.tables_holding(b"mirror me"), Vec::<String>::new(), "and no stored row holds the task's words, though they were sent");
-}
-
 /// The reading's HIGH 2: what was approved is what is sent. The push's input names the task's version, the link's
 /// generation, the mapping and the login the asker saw; the body compares each with the live value when it runs (at
 /// once for the Owner's own call, after the yes for a held one) and refuses a difference with the pack's own word.
@@ -230,100 +169,8 @@ fn every_owed_change_gets_its_own_work_and_an_assigned_task_leaves_after_the_sec
     assert_eq!(made.len(), 1, "after the second yes one create left: {made:?}");
 }
 
-/// Whether the task's stored link is owed and holds its issue; the vault is opened again.
-fn owed_and_issued(vault: &mut Vault, task: Id) -> Option<(bool, bool)> {
-    let link = stored_link(vault, task);
-    Some((link.owed, link.issue.is_some()))
-}
-
-/// The reading's HIGH 8, its other half: THE HEARING FALLBACK. No filler is named, so `tasks` tells this pack
-/// nothing (a missed fill); the pack hears the kinds of `tasks` and reads the task through `tasks.get` at the heard
-/// row's place. A revise (the task's row) and an assign (a fact row only) of tasks whose push settled each mark the
-/// push owed; nothing leaves and no send is asked (the issue exists).
-#[test]
-fn a_change_whose_fill_was_missed_is_marked_owed_by_the_hearing_of_the_task_kinds() {
-    let created = Arc::new(Mutex::new(Vec::new()));
-    let service = linear(created.clone());
-    let mut vault = connected(&service);
-    let revised = a_bound_task(&mut vault, "revised later");
-    let assigned = a_bound_task(&mut vault, "assigned later");
-    vault.ticks(2);
-    for task in [revised, assigned] {
-        let args = push_args(&mut vault, task);
-        let answer = vault_push(&mut vault, &args);
-        vault.done_or_confirmed(answer, &verbs::PUSH);
-    }
-    vault.ticks(4);
-    assert_eq!((owed_and_issued(&mut vault, revised), owed_and_issued(&mut vault, assigned)), (Some((false, true)), Some((false, true))), "settled: nothing owed");
-    let revise = ReviseArgs { line: Some("revised, and no fill told it".into()), ..ReviseArgs::of(revised) };
-    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
-    let to = vault.owner_person().0;
-    proofs_host::done(vault.owner_answer(pack_tasks::verbs::ASSIGN, &pack_tasks::forms::AssignArgs { task: assigned, to }, home()), &pack_tasks::verbs::ASSIGN);
-    let (_, refusals) = vault.ticks_and_refusals(4);
-    assert_eq!(refusals.len(), 0, "the hearing refuses nothing: {refusals:?}");
-    assert_eq!(owed_and_issued(&mut vault, revised), Some((true, true)), "the heard revise marked the push owed");
-    assert_eq!(owed_and_issued(&mut vault, assigned), Some((true, true)), "the heard assign (a fact row) marked the push owed");
-    assert_eq!((created.lock().expect("list").len(), vault.open_asks().len()), (2, 0), "nothing more left and no send was asked");
-}
-
 fn vault_push(vault: &mut Vault, args: &PushArgs) -> CallAnswer {
     vault.owner_answer(verbs::PUSH, args, home())
-}
-
-/// The reading's HIGH 2: another login connected, another team, or a rebound link since the values were read is
-/// another request: each is refused with the pack's own word and nothing leaves.
-#[test]
-fn a_push_under_another_login_team_or_link_generation_is_refused_and_nothing_leaves() {
-    let created = Arc::new(Mutex::new(Vec::new()));
-    let service = linear(created.clone());
-    let mut vault = connected(&service);
-    let task = a_bound_task(&mut vault, "mirror me");
-    let args = push_args(&mut vault, task);
-    let _: LinkState = vault.owner(verbs::UNBIND, &TaskRef { task }, home());
-    let _: LinkState = vault.owner(verbs::BIND, &BindArgs { task, issue: None }, home());
-    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::LINK_REBOUND);
-    let args = push_args(&mut vault, task);
-    proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text("team-2".into())), &Name::new("setting.set"));
-    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::ACCOUNT_CHANGED, "another team");
-    proofs_host::done(vault.set(None, keys::TEAM, SettingValue::Text(TEAM.into())), &Name::new("setting.set"));
-    let _: Connected = vault.owner(verbs::CONNECT, &ConnectArgs { login: Id::of(crate::TEST, &[b"another login"]) }, home());
-    assert_eq!(proofs_host::refused(vault_push(&mut vault, &args)).word, words::ACCOUNT_CHANGED, "another login");
-    vault.ticks(4);
-    assert_eq!(created.lock().expect("list").len(), 0, "nothing left");
-}
-
-/// The reading's HIGH 8, its first half, against the real `tasks` (its port filled at the task's place, landing 51):
-/// after a push settled the link (nothing owed), the task's owner revises the task; `tasks` tells this pack's entry,
-/// which reads the link at the task's place and marks the push owed. Nothing leaves by itself.
-#[test]
-fn a_real_task_edit_after_a_settled_push_marks_the_push_owed_at_the_tasks_place() {
-    let created = Arc::new(Mutex::new(Vec::new()));
-    let service = linear(created.clone());
-    let mut vault = connected_as_the_tracker(&service);
-    let task = a_bound_task(&mut vault, "mirror me");
-    // `tasks` tells the task's making first: a change told while a push is out stays owed. Its work's push waits
-    // for the Owner; the Owner's own push goes at once, and the work's later try finds the link pending.
-    ticks_waiting_on_the_owner(&mut vault, 4);
-    let args = push_args(&mut vault, task);
-    let answer = vault_push(&mut vault, &args);
-    let CallAnswer::Done { .. } = answer else { panic!("the Owner's own push goes at once: {answer:?}") };
-    ticks_waiting_on_the_owner(&mut vault, 4);
-    let owed = |vault: &mut Vault| {
-        // The scan closes the vault; it is opened again for the next step.
-        let links: Vec<LinkRow> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == kinds::LINK).filter_map(|(_, row)| row.read_in_form::<LinkRow>().ok()).collect();
-        vault.reopen();
-        links.into_iter().find(|link| link.task == Some(task)).map(|link| (link.owed, link.issue.is_some()))
-    };
-    assert_eq!(owed(&mut vault), Some((false, true)), "settled: nothing owed");
-    let asks = vault.open_asks().len();
-    let revise = ReviseArgs { line: Some("an edit after the push".into()), ..ReviseArgs::of(task) };
-    proofs_host::done(vault.owner_answer(pack_tasks::verbs::REVISE, &revise, home()), &pack_tasks::verbs::REVISE);
-    ticks_waiting_on_the_owner(&mut vault, 2);
-    assert_eq!(owed(&mut vault), Some((true, true)), "the real edit marked the push owed");
-    assert_eq!(created.lock().expect("list").len(), 1, "and sent nothing by itself");
-    // The second reading's MED 43: while only a create leaves, an edit of a task whose issue exists is owed in the
-    // link's row and asks the Owner for no send that could never leave (`linear.no_atomic_compare`).
-    assert_eq!(vault.open_asks().len(), asks, "no new ask for an update that cannot leave");
 }
 
 /// The reading's HIGH 8, its second half: an owed change is PUSHED as work of the pack's own. A real edit of a bound

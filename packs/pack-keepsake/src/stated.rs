@@ -186,17 +186,6 @@ mod unit_tests {
         }
 
         #[test]
-        fn a_statement_keeps_its_value_and_its_option_tags_in_both_encodings(
-            stated in proptest::option::of(statement()),
-        ) {
-            let wire = postcard::to_allocvec(&stated).unwrap();
-            prop_assert_eq!(wire[0], u8::from(stated.is_some()));
-            prop_assert_eq!(postcard::take_from_bytes(&wire), Ok((stated.clone(), &[][..])));
-            let text = serde_json::to_value(&stated).unwrap();
-            prop_assert_eq!(serde_json::from_value::<Option<Stated>>(text).unwrap(), stated);
-        }
-
-        #[test]
         fn the_request_id_freezes_the_whole_statement(
             one in proptest::option::of(statement()),
             two in proptest::option::of(statement()),

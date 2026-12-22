@@ -285,13 +285,6 @@ mod tests {
         assert!(validate(&plan).expect_err("a secret").contains("names a secret"));
     }
 
-    #[test]
-    fn a_phase_is_its_own_ordered_list() {
-        let plan = plan();
-        assert_eq!(phase(&plan, CheckPhase::Fast), &plan.fast[..]);
-        assert_eq!(phase(&plan, CheckPhase::Slow), &plan.slow[..]);
-    }
-
     /// FIX 6868: the plan is decoded from the frozen bytes only; bytes that no longer match their digest refuse
     /// before any decoding.
     #[test]

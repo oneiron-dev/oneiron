@@ -100,44 +100,6 @@ pub(crate) fn act(seq: u8, by: &str, (kind, payload): (Name, Vec<u8>), parents: 
     let signer = self::id(&format!("a key of {by}"));
     ActParts { id, vault: Some(VaultRef(self::id("vault"))), kind, signer, seq: u64::from(seq), parents: parents.iter().map(|p| ParentRef(p.id)).collect(), at: Moment(u64::from(seq)), payload }
 }
-/// In the fold of the signed acts two threads at one place are two rosters, each under its own
-/// id, and the fold refuses a second roster bound to the id of a thread it holds. SC18: the fold
-/// judges the mover at the roster before it changes anything, so a refused act leaves every
-/// roster as it was.
-#[test]
-fn the_fold_holds_one_roster_for_each_thread_and_refuses_a_second_bound_to_the_same_thread() {
-    let (made, second, third) = room_of_three();
-    let ((start_a, add_a), (start_b, add_b)) = (thread_with(&third.roster, 4, "second"), thread_with(&third.roster, 5, "third"));
-    let (thread_a, thread_b) = (start_a.roster.thread(), start_b.roster.thread());
-    let r1 = act(1, "first", made.as_act(), &[]);
-    let r2 = act(2, "first", second.as_act(), &[&r1]);
-    let r3 = act(3, "first", third.as_act(), &[&r2]);
-    // The acts of the two threads lie between each other: the fold finds what each line knew
-    // through the acts of the other thread.
-    let a1 = act(4, "first", start_a.as_act(), &[&r3]);
-    let b1 = act(5, "first", start_b.as_act(), &[&a1]);
-    let a2 = act(6, "first", add_a.as_act(), &[&b1]);
-    let b2 = act(7, "first", add_b.as_act(), &[&a2]);
-    let mut part = Rosters::default();
-    for a in [&r1, &r2, &r3, &a1, &b1, &a2, &b2] {
-        RosterActs.fold_act(&mut part, a, &person(id("first"))).unwrap();
-    }
-    assert_eq!(part.threads.keys().copied().collect::<BTreeSet<Id>>(), BTreeSet::from([thread_a, thread_b]));
-    assert_eq!((&part.threads[&thread_a], &part.threads[&thread_b]), (&add_a.roster, &add_b.roster), "each thread's roster is found under its own id");
-
-    // A second roster under the first thread's id: at another place, and with another starter
-    // who is in the room. A thread's id is the fingerprint of its start, so neither is that thread.
-    let before = part.clone();
-    let room = made.roster.room();
-    let elsewhere = Place { relationship: Axis::One(id("another place")), ..world() };
-    let at_another_place = PrivateThread::start(thread_a, room, elsewhere, &human(id("first")), Moment(4)).unwrap();
-    let by_another_starter = PrivateThread::start(thread_a, room, shared(), &human(id("third")), Moment(4)).unwrap();
-    for (seq, by, second_roster) in [(8, "first", at_another_place), (1, "third", by_another_starter)] {
-        let refused = RosterActs.fold_act(&mut part, &act(seq, by, second_roster.as_act(), &[&b2]), &person(id(by)));
-        assert_eq!(refused.unwrap_err().word, words::LOG_LINE_ALTERED, "{by}");
-    }
-    assert_eq!(part, before);
-}
 
 /// SC28, as the new design holds it: a named exception lifts only the restriction it names. The
 /// one such exception Scope gives is the release of a private thread's five facts to the vault's

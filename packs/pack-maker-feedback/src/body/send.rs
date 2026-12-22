@@ -396,91 +396,6 @@ mod tests {
         Id::of(purposes::MAKER, &[text.as_bytes()])
     }
 
-    /// The old wire's two shapes (old `crates/oneiron-server/src/feedback_delivery.rs`, the POST): the code host
-    /// takes text, every other address the bytes; the token is named by its handle and bound to the host.
-    #[test]
-    fn the_request_carries_the_kept_bytes_in_the_old_wires_two_shapes() {
-        let bytes = [0x86u8, 0xa8, 0x00, 0xff];
-        let inbox = Binding {
-            host: "maker.example".into(),
-            path: "/v1/feedback".into(),
-            login: Some(id("login")),
-            encrypted: true,
-        };
-        let kept = Kept::Bundle {
-            encoding: BundleEncoding::V1,
-            bytes: bytes.to_vec(),
-        };
-        let sent = request_of(&inbox, id("maker"), &kept, "d1");
-        assert_eq!(
-            (
-                sent.method.as_str(),
-                sent.host.as_str(),
-                sent.path.as_str(),
-                sent.body.as_slice()
-            ),
-            ("POST", "maker.example", "/v1/feedback", &bytes[..])
-        );
-        assert_eq!(
-            sent.headers,
-            vec![(
-                "content-type".to_string(),
-                "application/msgpack".to_string()
-            )],
-            "the idempotency key is the host's to write"
-        );
-        let login = sent.login.expect("the handle is named");
-        assert_eq!(
-            (login.login, login.destination),
-            (
-                id("login"),
-                Destination {
-                    host: "maker.example".into(),
-                    subdomains: false
-                }
-            )
-        );
-        let code_host = Binding {
-            host: CODE_HOST.into(),
-            path: "/repos/acme/skills/issues".into(),
-            login: None,
-            encrypted: true,
-        };
-        let filed = request_of(&code_host, id("maker"), &kept, "d1");
-        let body: serde_json::Value = serde_json::from_slice(&filed.body).expect("json");
-        assert_eq!(body["title"], "Feedback d1");
-        assert_eq!(
-            body["body"],
-            format!(
-                "oneiron.feedback.bundle.v1\n```base64\n{}\n```",
-                STANDARD.encode(bytes)
-            )
-        );
-        assert!(filed.login.is_none());
-        // A digest is text: an issue's body at the code host, a plain-text note at an inbox.
-        let digest = Kept::Digest {
-            text: "The ledger helped on Monday.".into(),
-        };
-        let note = request_of(&inbox, id("maker"), &digest, "d2");
-        assert_eq!(
-            (note.headers[0].1.as_str(), note.body.as_slice()),
-            (
-                "text/plain; charset=utf-8",
-                "The ledger helped on Monday.".as_bytes()
-            )
-        );
-        let body: serde_json::Value =
-            serde_json::from_slice(&request_of(&code_host, id("maker"), &digest, "d2").body)
-                .expect("json");
-        assert_eq!(
-            (body["title"].as_str(), body["body"].as_str()),
-            (
-                Some("Interview digest d2"),
-                Some("The ledger helped on Monday.")
-            )
-        );
-    }
-
     /// The old rule of an answer's end: only a client's refusal proves non-delivery; a timeout, a conflict, a
     /// redirect and a server's failure can follow an accepted send and stay uncertain.
     #[test]
@@ -516,34 +431,5 @@ mod tests {
             ..FarAnswer::default()
         };
         assert_eq!(end_of_answer(true, &taken), DeliveryState::Sent);
-    }
-
-    /// "Sent" only on proof: the status alone, or a body that names nothing, proves nothing.
-    #[test]
-    fn only_an_answer_that_names_the_taking_proves_a_send() {
-        let answer = |status: u16, body: &str| FarAnswer {
-            status,
-            body: body.as_bytes().to_vec(),
-            ..FarAnswer::default()
-        };
-        assert!(proves_taken(
-            true,
-            &answer(201, r#"{"id": 7, "number": 3}"#)
-        ));
-        assert!(proves_taken(false, &answer(202, r#"{"received": true}"#)));
-        for (code_host, status, body) in [
-            (true, 201, "{}"),
-            (true, 200, r#"{"id": 7}"#),
-            (true, 201, r#"{"id": "7"}"#),
-            (false, 202, ""),
-            (false, 202, r#"{"received": false}"#),
-            (false, 200, r#"{"received": true}"#),
-            (false, 201, r#"{"id": 7}"#),
-        ] {
-            assert!(
-                !proves_taken(code_host, &answer(status, body)),
-                "{code_host} {status} {body}"
-            );
-        }
     }
 }

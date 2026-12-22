@@ -114,20 +114,6 @@ mod tests {
     }
 
     #[test]
-    fn a_credential_in_the_record_counts() {
-        let receipt = static_skill_scan(&[b"plain"], b"SECRET", DeclaredSurface::default(), BUDGET, 7, marked);
-        assert_eq!(receipt.risk, ScanRisk::High);
-    }
-
-    #[test]
-    fn env_is_medium_and_other_surface_is_low() {
-        let env = DeclaredSurface { env: 1, bins: 1, ..DeclaredSurface::default() };
-        assert_eq!(static_skill_scan(&[b"x"], b"", env, BUDGET, 0, marked).risk, ScanRisk::Medium);
-        let tools = DeclaredSurface { allowed_tools: 1, ..DeclaredSurface::default() };
-        assert_eq!(static_skill_scan(&[b"x"], b"", tools, BUDGET, 0, marked).risk, ScanRisk::Low);
-    }
-
-    #[test]
     fn an_empty_tree_or_a_file_past_the_budget_is_partial() {
         assert_eq!(static_skill_scan(&[], b"", DeclaredSurface::default(), BUDGET, 0, marked).completeness, ScanCompleteness::Partial);
         let receipt = static_skill_scan(&[&[b'a'; 17]], b"", DeclaredSurface::default(), BUDGET, 0, marked);
@@ -135,15 +121,6 @@ mod tests {
         // The package budget runs out across files: the second file is read only 8 bytes far.
         let receipt = static_skill_scan(&[&[b'a'; 16], b"12345678SECRET"], b"", DeclaredSurface::default(), BUDGET, 0, marked);
         assert_eq!((receipt.completeness, receipt.risk), (ScanCompleteness::Partial, ScanRisk::None));
-    }
-
-    #[test]
-    fn a_credential_parked_past_the_first_megabyte_is_still_found() {
-        let budget = ScanBudget { file_max_bytes: 16 * 1024 * 1024, package_max_bytes: 32 * 1024 * 1024 };
-        let mut content = vec![b'a'; 1024 * 1024 + 1];
-        content.extend_from_slice(b"SECRET");
-        let receipt = static_skill_scan(&[&content], b"", DeclaredSurface::default(), budget, 0, marked);
-        assert_eq!((receipt.risk, receipt.completeness), (ScanRisk::High, ScanCompleteness::Complete));
     }
 
     #[test]

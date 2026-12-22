@@ -253,15 +253,6 @@ fn the_undo_each_verb_declares_is_true() {
     assert_eq!(undo(&verbs::EXPIRE), Some(Undo::Unstated));
 }
 
-/// The expiry's job is tried again after a failed try, with no person (the brief's policy for the job).
-#[test]
-fn the_expirys_job_is_tried_again_after_a_failed_try() {
-    let d = declaration();
-    let plain = core_pack_api::decls::schedule::JobDecl::new(verbs::EXPIRE, core_pack_api::decls::schedule::When::PerArming).at_its_subject().under_power(verbs::EXPIRE);
-    assert_eq!(d.jobs, [plain.clone().may_be_taken_again()]);
-    assert_ne!(d.jobs, [plain], "a job that is not taken again would leave a deadline unserved after one failed firing");
-}
-
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

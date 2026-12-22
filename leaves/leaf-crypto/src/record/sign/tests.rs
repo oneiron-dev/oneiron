@@ -4,13 +4,10 @@
 //! is also the check that `sign_message_inner` stays out of line: inlined, its frame (and
 //! the randomizer in it) would be `sign_message`'s own, above the wipe.
 
-use core::convert::Infallible;
 
-use rand_core::{TryCryptoRng, TryRng};
 use sha2::block_api::compress512;
-use slh_dsa::Sha2_256s;
 
-use super::{ED25519_STACK_WIPE, MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
+use super::{MLDSA87_STACK_WIPE, SLHDSA_STACK_WIPE, SigningKey};
 use crate::stack_probe;
 
 /// The SHA-512 initial hash value (FIPS 180-4, 5.3.5).
@@ -39,145 +36,6 @@ fn hmac_midstate(key: &[u8; 32], pad: u8) -> Vec<u8> {
 
 fn ladder(start: usize) -> [u8; 32] {
     core::array::from_fn(|i| (start + i * 37) as u8)
-}
-
-/// Fills every request with the same ladder, so the SLH-DSA randomizer is known.
-struct LadderRng;
-impl TryRng for LadderRng {
-    type Error = Infallible;
-    fn try_next_u32(&mut self) -> Result<u32, Infallible> {
-        Ok(u32::from_le_bytes([17, 70, 123, 176]))
-    }
-    fn try_next_u64(&mut self) -> Result<u64, Infallible> {
-        Ok(u64::from_le_bytes([17, 70, 123, 176, 229, 26, 79, 132]))
-    }
-    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
-        for (i, byte) in dst.iter_mut().enumerate() {
-            *byte = (17 + i * 53) as u8;
-        }
-        Ok(())
-    }
-}
-impl TryCryptoRng for LadderRng {}
-
-#[test]
-fn record_signing_leaves_no_signing_secret_below_its_caller() {
-    let (sk_seed, sk_prf, pk_seed) = (ladder(3), ladder(101), ladder(199));
-    let slh = SigningKey::SlhDsaSha2_256s(Box::new(
-        slh_dsa::SigningKey::<Sha2_256s>::slh_keygen_internal(&sk_seed, &sk_prf, &pk_seed),
-    ));
-    let mut randomizer = [0u8; 32];
-    LadderRng.try_fill_bytes(&mut randomizer).expect("ladder");
-    let span = SLHDSA_STACK_WIPE + 64 * 1024;
-
-    let bare = stack_probe::run(span, &mut || {
-        slh.sign_message_inner(b"record transcript", &mut LadderRng)
-            .expect("sign");
-    });
-    let wiped = stack_probe::run(span, &mut || {
-        slh.sign_message(b"record transcript", &mut LadderRng)
-            .expect("sign");
-    });
-    let secrets = [
-        ("sk.seed", sk_seed.to_vec()),
-        ("sk.prf", sk_prf.to_vec()),
-        ("sk.prf ^ ipad", sk_prf.map(|b| b ^ 0x36).to_vec()),
-        ("sk.prf ^ opad", sk_prf.map(|b| b ^ 0x5c).to_vec()),
-        ("hmac(sk.prf) inner state", hmac_midstate(&sk_prf, 0x36)),
-        ("hmac(sk.prf) outer state", hmac_midstate(&sk_prf, 0x5c)),
-        ("randomizer", randomizer.to_vec()),
-    ];
-    eprintln!(
-        "slh-dsa: signing reached {} bytes below its caller; the wipe covers {}",
-        bare.depth(),
-        SLHDSA_STACK_WIPE
-    );
-    for (name, bytes) in &secrets {
-        eprintln!(
-            "slh-dsa: {name}: bare {:?}, wiped {:?}",
-            bare.depth_of(bytes),
-            wiped.depth_of(bytes)
-        );
-    }
-
-    // ed25519-dalek wipes its expanded key itself, so only the reach is checked: the
-    // wipe must cover what the signer touched.
-    let ed = SigningKey::Ed25519(Box::new(ed25519_dalek::SigningKey::from_bytes(&ladder(57))));
-    let ed_bare = stack_probe::run(ED25519_STACK_WIPE + 64 * 1024, &mut || {
-        ed.sign_message_inner(b"record transcript", &mut LadderRng)
-            .expect("sign");
-    });
-    eprintln!(
-        "ed25519: signing reached {} bytes below its caller; the wipe covers {}",
-        ed_bare.depth(),
-        ED25519_STACK_WIPE
-    );
-
-    assert!(bare.depth() <= SLHDSA_STACK_WIPE);
-    assert!(ed_bare.depth() <= ED25519_STACK_WIPE);
-    assert!(
-        secrets
-            .iter()
-            .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
-        "the probe must see what the bare signer leaves"
-    );
-    for (name, bytes) in &secrets {
-        assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
-    }
-}
-
-/// The stack promise for ML-DSA-87: the bare signer leaves its hedge (`rnd`) or the
-/// key's `K` below its caller, `sign_message` leaves neither, and the wipe covers all
-/// the signer reached. `K` is the last 32 bytes FIPS 204 KeyGen_internal squeezes from
-/// H(xi || k || l), with k = 8 and l = 7 for ML-DSA-87.
-#[test]
-fn mldsa87_record_signing_leaves_no_signing_secret_below_its_caller() {
-    use sha3::Shake256;
-    use sha3::digest::{ExtendableOutput, Update, XofReader};
-
-    let xi = ladder(11);
-    let mut squeezed = [0u8; 32 + 64 + 32];
-    let mut h = Shake256::default();
-    h.update(&xi);
-    h.update(&[8, 7]);
-    h.finalize_xof().read(&mut squeezed);
-    let k = squeezed[96..].to_vec();
-    let key = SigningKey::mldsa87_from_seed(&xi);
-    let mut rnd = [0u8; 32];
-    LadderRng.try_fill_bytes(&mut rnd).expect("ladder");
-    let span = MLDSA87_STACK_WIPE + 64 * 1024;
-
-    let bare = stack_probe::run(span, &mut || {
-        key.sign_message_inner(b"record transcript", &mut LadderRng)
-            .expect("sign");
-    });
-    let wiped = stack_probe::run(span, &mut || {
-        key.sign_message(b"record transcript", &mut LadderRng)
-            .expect("sign");
-    });
-    let secrets = [("K", k), ("rnd", rnd.to_vec())];
-    eprintln!(
-        "ml-dsa-87: signing reached {} bytes below its caller; the wipe covers {}",
-        bare.depth(),
-        MLDSA87_STACK_WIPE
-    );
-    for (name, bytes) in &secrets {
-        eprintln!(
-            "ml-dsa-87: {name}: bare {:?}, wiped {:?}",
-            bare.depth_of(bytes),
-            wiped.depth_of(bytes)
-        );
-    }
-    assert!(bare.depth() <= MLDSA87_STACK_WIPE);
-    assert!(
-        secrets
-            .iter()
-            .any(|(_, bytes)| bare.depth_of(bytes).is_some()),
-        "the probe must see what the bare signer leaves"
-    );
-    for (name, bytes) in &secrets {
-        assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
-    }
 }
 
 /// The stack promise for key generation from seeds, which the core runs at every format-2

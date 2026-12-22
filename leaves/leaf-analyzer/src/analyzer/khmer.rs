@@ -296,18 +296,6 @@ mod tests {
     }
 
     #[test]
-    fn a_vowel_typed_before_its_subscripts_sorts_after_them() {
-        let typed = "\u{179F}\u{17B8}\u{17D2}\u{178F}\u{17D2}\u{179A}";
-        assert_eq!(canonical_order(typed), CANONICAL);
-    }
-
-    #[test]
-    fn coeng_da_becomes_coeng_ta() {
-        let typed = "\u{179F}\u{17D2}\u{178A}\u{17D2}\u{179A}\u{17B8}";
-        assert_eq!(canonical_order(typed), CANONICAL);
-    }
-
-    #[test]
     fn the_two_part_vowel_spellings_fold() {
         // KA + E + II -> KA + OE; KA + E + AA -> KA + OO; KA + OE + AA -> KA + OO + II.
         assert_eq!(

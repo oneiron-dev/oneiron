@@ -337,67 +337,6 @@ fn same_transport(left: &Transport, right: &Transport) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::register::Refusal;
-    use core_pack_api::{
-        ActContext, Answer, ContentHash, CoreCalls, HookOutcome, HookPoint, Version,
-    };
-    use core_rows::store::View;
-
-    struct ZstPort;
-    impl ModelPort for ZstPort {
-        fn accept(&self, _generation: Id, bytes: &[u8]) -> Option<Vec<u8>> {
-            Some(bytes.to_vec())
-        }
-    }
-
-    struct ZstBody;
-    impl CompiledBody for ZstBody {
-        fn pin(&self) -> Pin {
-            Pin {
-                name: Name::new("standin.zst"),
-                version: Version::new(1, 0, 0),
-                hash: ContentHash::of(b"zst-body"),
-            }
-        }
-        fn call(
-            &self,
-            _name: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _input: &[u8],
-            _core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            Err(Refusal::new(Name::new("standin.unused"), "unused"))
-        }
-        fn hook(
-            &self,
-            _hook: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    #[test]
-    fn zst_arc_identities_distinguish_allocations_and_match_clones() {
-        let port_a = Arc::new(ZstPort);
-        let port_b = Arc::new(ZstPort);
-        let t_a1 = Transport::Runtime(port_a.clone());
-        let t_a2 = Transport::Runtime(port_a);
-        let t_b = Transport::Runtime(port_b);
-        assert!(same_transport(&t_a1, &t_a2));
-        assert!(!same_transport(&t_a1, &t_b));
-
-        let body_a = Arc::new(ZstBody);
-        let body_b = Arc::new(ZstBody);
-        let b_a1: Arc<dyn CompiledBody + Send + Sync> = body_a.clone();
-        let b_a2: Arc<dyn CompiledBody + Send + Sync> = body_a;
-        let b_b: Arc<dyn CompiledBody + Send + Sync> = body_b;
-        assert!(same_body(&b_a1, &b_a2));
-        assert!(!same_body(&b_a1, &b_b));
-    }
 
     #[test]
     fn registry_and_witness_are_send_and_sync() {

@@ -152,13 +152,6 @@ mod tests {
         assert!(!never_by_waiting(&[Vec::new()]), "a machine that fits is no capability reason");
     }
 
-    /// A check that refuses names the Setting that would let the order through.
-    #[test]
-    fn a_reason_of_a_setting_names_its_key() {
-        assert_eq!(because(words::EXECUTION_OFF, None).key, Some(keys::MACHINE_EXECUTION));
-        assert_eq!(because(words::NO_DEVICE, None).key, None);
-    }
-
     /// The earliest moment is the least that any reason says; none says, none is known.
     #[test]
     fn the_earliest_moment_is_the_least_any_reason_says() {

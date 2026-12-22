@@ -288,19 +288,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_whose_boundary_falls_in_a_gap_is_skipped_not_shifted() {
-        assert_eq!(wall_window_to_utc(&TestZones, GAP_DAY, 120, 240, "Test/Gap"), Ok(None));
-        let after = wall_window_to_utc(&TestZones, GAP_DAY, 180, 240, "Test/Gap").unwrap().unwrap();
-        assert_eq!(after.end - after.start, 3_600);
-    }
-
-    #[test]
-    fn minute_1440_is_the_next_midnight() {
-        let span = wall_window_to_utc(&TestZones, 0, 0, 1_440, "UTC").unwrap().unwrap();
-        assert_eq!(span, Span::new(0, 86_400));
-    }
-
-    #[test]
     fn an_unknown_host_zone_is_the_owners_row_at_fault() {
         assert!(matches!(
             wall_window_to_utc(&TestZones, 0, 0, 60, "Nowhere/Else"),

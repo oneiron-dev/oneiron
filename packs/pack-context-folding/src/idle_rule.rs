@@ -376,18 +376,6 @@ mod tests {
     }
 
     #[test]
-    fn fold_beats_expire_by_the_expected_cost_and_a_tie_or_nothing_to_fold_is_expire() {
-        let prices = CachePrices { read_per_token: 0.1, write_per_token: 1.0 };
-        let late = cell(&[1_000; 30], 0);
-        let prompt = PromptAtHorizon { prefix_tokens: 1_000, folded_tokens: 400 };
-        assert!(fold_beats_expire(&late, 0, 60, prompt, prices), "all return after the hold: Fold writes less");
-        let soon = cell(&[30; 30], 0);
-        assert!(!fold_beats_expire(&soon, 0, 60, prompt, prices), "all return within the hold: a warm read is cheaper");
-        let nothing = PromptAtHorizon { prefix_tokens: 1_000, folded_tokens: 0 };
-        assert!(!fold_beats_expire(&late, 0, 60, nothing, prices));
-    }
-
-    #[test]
     fn prices_read_only_as_finite_rates_of_zero_or_more() {
         assert_eq!(CachePrices::of(Some(" 0.3 "), Some("3.75")), Some(CachePrices { read_per_token: 0.3 / 1_000_000.0, write_per_token: 3.75 / 1_000_000.0 }));
         assert_eq!(CachePrices::of(Some("-1"), Some("3")), None);

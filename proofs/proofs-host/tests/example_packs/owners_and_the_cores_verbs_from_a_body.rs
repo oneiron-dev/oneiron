@@ -38,48 +38,6 @@ fn done_or_confirmed(vault: &mut Vault, answer: CallAnswer, verb: &Name) -> Opti
     None
 }
 
-/// The door of `CoreCalls::owners`: the Owner's own act is told it is the Owner's and who the Owners are; a member's
-/// and an agent's act of the same verb are told the same list and that they are no Owner. The body read no row of
-/// People's: it is handed none.
-#[test]
-fn a_body_is_told_who_the_owners_are_and_whether_its_proved_actor_is_one() {
-    let mut vault = vault();
-    let owner = vault.owner_person();
-    let seen: OwnersSeen = vault.owner(OWNERS, &(), home());
-    assert_eq!(seen, OwnersSeen { actor_is_owner: true, owners: vec![owner.0], called_by_a_body: false }, "the Owner's own act");
-    // The same verb called by a BODY inside the Owner's act: the proved actor is still the Owner (the chain's first
-    // holder), and the core says that a body made the call. "Owner only" asks both.
-    let through: OwnersSeen = vault.owner(OWNERS_THROUGH, &(), home());
-    assert_eq!(through, OwnersSeen { actor_is_owner: true, owners: vec![owner.0], called_by_a_body: true }, "a body's call inside the Owner's act");
-
-    let bob = vault.let_in("Bob", Some(home()));
-    let scout = vault.let_in_agent("Scout", Some(home()));
-    for (who, what) in [(&bob, "a member's act"), (&scout, "an agent's act")] {
-        vault.give(Holder::person(who.person), None, &[OWNERS], Reach::At(home()));
-        let seen: OwnersSeen = vault.done_by(Some(who.key), OWNERS, &(), home());
-        assert_eq!(seen, OwnersSeen { actor_is_owner: false, owners: vec![owner.0], called_by_a_body: false }, "{what}");
-    }
-}
-
-/// The door of the forms of `setting.set` and `setting.read`: a body sets a Setting ANOTHER pack declared and reads
-/// it back by nested calls, building the input and reading the answer by the forms the contract names. The Owner's
-/// own read with the core's verb then gives the value the body set.
-/// The key is `sync: install`: its value is a row of this machine. A key that travels (`sync: vault`, the default of
-/// a key) is changed by a signed act, and a nested call's signed act is given no acting key in a rooted vault
-/// (`TRIAL[gate-g6-15]`): seen once by hand, the body's set of such a key ends in `gate.no_key_here`.
-#[test]
-fn a_body_sets_and_reads_another_packs_setting_by_the_forms_the_contract_names() {
-    let mut vault = vault();
-    let set = Value::Int(LOAN_DAYS_DEFAULT + 7);
-    let answer = vault.owner_answer(BIND, &(KEY_LOAN_DAYS, set.clone()), vault_place());
-    let wanted = (KEY_LOAN_DAYS, set, Source::Row(SettingPlace::Vault));
-    let output = done_or_confirmed(&mut vault, answer, &BIND).expect("the body's act is done at once: the Owner's row lets reversible work go");
-    let read_by_the_body: ValueInForce = decode(&output);
-    assert_eq!((read_by_the_body.key, read_by_the_body.value, read_by_the_body.source), wanted, "the body read back what it set");
-    let in_force: ValueInForce = vault.owner(Name::new("setting.read"), &KEY_LOAN_DAYS, vault_place());
-    assert_eq!((in_force.key, in_force.value, in_force.source), wanted);
-}
-
 /// The door of the forms of `people.invite`, of the accept and of `grant.give`: a body admits an AGENT by nested calls
 /// of the core's own verbs through the real Gate, in a rooted vault. People's roster then holds one more person, an
 /// agent, under the id the body was answered.

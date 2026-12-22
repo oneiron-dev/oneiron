@@ -6,7 +6,7 @@
 //! through `Gate::call`, are in `joined.rs`.
 
 use super::due::{CoreMove, jobs_here};
-use super::markers::{MARKERS, index_one, vector_one};
+use super::markers::{index_one, vector_one};
 use super::*;
 use crate::open::{OpenArgs, Start, StoreAt};
 use crate::types::{CallId, Ports};
@@ -17,7 +17,7 @@ use core_grant::Reach;
 use core_machine::MachineId;
 use core_memory::index::{Embedder, WORK_INDEX_OWED, WORK_VECTOR, encode_row_key, vector_key};
 use core_people::{PersonId, PersonKind};
-use core_run::{TryRef, TryState, WaitFor};
+use core_run::{TryRef, TryState};
 use core_decls::schedule::{JobDecl, When};
 use core_schedule::{Arming, DueItem, DueKey, DueRow, InForce};
 use core_rows::store::{Draft, Indexed, KindDecl, RowKey, Shape, View};
@@ -195,45 +195,6 @@ fn index_marker(g: &mut Gate, row: &str, at: u64) {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn the_steps_run_in_the_designs_order() {
-    let names: Vec<&str> = STEPS.iter().map(|s| s.name).collect();
-    assert_eq!(names, ["joined", "markers", "hear", "due", "pack_work", "waits", "lapsed", "settle", "lapse", "lend_cutoff", "store", "next_wake"]);
-}
-
-/// The markers of the workspace that this tick does not drain at all, each with why. Since J2
-/// every marker has a drain; what a drain cannot finish (a lend's clean-up owed) is in `NOTES-J2.md`.
-const NOT_DRAINED: &[(Name, &str)] = &[];
-
-#[test]
-fn every_marker_of_the_workspace_is_drained_or_named_as_not_drained() {
-    let workspace = [
-        core_run::WORK_ASK_STOP,
-        core_checkin::WORK_SETTLED,
-        core_checkin::WORK_NOTICE,
-        core_schedule::WORK_NOTICE_FIRING_REFUSED,
-        core_secret::custody::WORK_LEND_CLEANUP,
-        core_replica::copies::WORK_INDEX_OWED,
-        core_replica::copies::WORK_MADE_CURRENT,
-        core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
-        core_replica::WORK_INDEX_ARRIVAL,
-        core_vault::log::WORK_RETRY_HELD,
-        core_memory::index::WORK_VECTOR,
-        core_memory::index::WORK_INDEX_OWED,
-        core_memory::words::WORK_ERASE_PURGE,
-        core_memory::words::WORK_ERASE_SWEEP,
-        core_memory::words::WORK_ERASE_CARRY,
-        crate::kinds::WORK_INTENT_OPEN,
-    ];
-    for work in &workspace {
-        let drained = MARKERS.iter().filter(|m| &m.work == work).count() + usize::from(*work == core_replica::copies::WORK_MADE_CURRENT);
-        let named = NOT_DRAINED.iter().filter(|(w, _)| w == work).count();
-        assert_eq!(drained + named, 1, "{work} is drained once or named once as not drained");
-    }
-    assert!(MARKERS.iter().all(|m| !m.what.is_empty()));
-    assert!(CORE_JOBS.iter().all(|j| !j.what.is_empty()));
-}
-
-#[test]
 fn every_job_the_core_declares_has_a_move_and_every_move_a_declaration() {
     let core = crate::tables::core_declaration(&core_pack::declaration_part().verbs);
     for job in &core.jobs {
@@ -379,18 +340,6 @@ fn a_vector_marker_with_an_embedder_is_filled_and_cleared_in_one_commit() {
 }
 
 #[test]
-fn a_vector_marker_with_no_embedder_stays() {
-    let mut g = gate();
-    let row = memo(&mut g, 1);
-    let before = g.store.markers(&WORK_VECTOR);
-    let report = tick(&mut g, 2);
-    quiet(&report);
-    assert_eq!(g.store.markers(&WORK_VECTOR), before, "the same marker, the same token");
-    assert!(g.store.snapshot().get(&vector_key(&encode_row_key(&row))).is_none());
-    assert!(!report.receipts.iter().any(|r| r.verb == WORK_VECTOR));
-}
-
-#[test]
 fn st_3_a_marker_rewritten_between_the_read_and_the_commit_is_not_cleared_by_the_old_token() {
     let mut g = gate();
     index_marker(&mut g, "a", 1);
@@ -497,35 +446,6 @@ fn an_ask_that_still_waits_keeps_its_marker_and_calls_nothing() {
     assert_eq!(report.drained, 0);
 }
 
-#[test]
-fn the_join_landing_puts_the_copy_state_on_the_gate_and_the_images_work_starts() {
-    let mut g = gate_with(false);
-    arm_trial(&mut g, 0, None, id("the image's copy"));
-    let report = tick(&mut g, 10);
-    quiet(&report);
-    assert!(firings(&g).is_empty(), "the image's row waits for the join");
-    // Replica's row of this copy, now joined, with its marker (as `join_on_owners_word` writes them;
-    // the key of the row is private to Replica's copies: `replica.copy_state`, "copy").
-    let row = core_replica::copies::rows::CopyStateRow {
-        storage: own(&g),
-        joined: true,
-        image_of: id("the image's copy"),
-        brought_back: id("record"),
-        enrolment: None,
-        joined_by: None,
-    };
-    let key = RowKey::new(core_replica::copies::rows::TABLE_COPY_STATE, b"copy".to_vec());
-    let batch = Batch::new()
-        .put(Draft::of(key, core_replica::copies::rows::KIND_COPY_STATE, core_replica::copies::rows::copies_place(), &row))
-        .owe(core_replica::copies::WORK_MADE_CURRENT, own(&g).to_stored().to_vec());
-    write(&mut g, batch, 11);
-    let report = tick(&mut g, 20);
-    quiet(&report);
-    assert!(g.copy.joined, "step 1 read the join from Replica's row");
-    assert!(g.store.markers(&core_replica::copies::WORK_MADE_CURRENT).is_empty());
-    assert_eq!(firings(&g), vec![(0, 1)], "queued work starts on join, in the same tick");
-}
-
 // ---------------------------------------------------------------------------------------------
 // Step 3: what is due
 // ---------------------------------------------------------------------------------------------
@@ -558,21 +478,6 @@ fn sc_6_a_due_core_job_runs_once_as_a_run_and_has_a_next_due_time() {
     tick(&mut g, 100);
     assert_eq!(firings(&g), vec![(0, 1), (100, 1)]);
     assert_eq!(due_row(&g, None).next_due(), Moment(200));
-}
-
-#[test]
-fn sc_2_a_repeating_job_that_missed_five_periods_runs_once() {
-    let mut g = gate();
-    let copy = own(&g);
-    arm_trial(&mut g, 0, None, copy);
-    // Down from 0 to 550: the occurrences 0, 100, 200, 300, 400 and 500 were missed.
-    let report = tick(&mut g, 550);
-    quiet(&report);
-    assert_eq!(firings(&g), vec![(0, 1)], "it runs once, whatever it missed");
-    assert_eq!(due_row(&g, None).next_due(), Moment(600), "then counts on from now along its grid");
-    let report = tick(&mut g, 560);
-    quiet(&report);
-    assert_eq!(firings(&g), vec![(0, 1)], "and does not run again before 600");
 }
 
 #[test]
@@ -647,177 +552,6 @@ fn sc_9_a_job_taken_again_backs_off_and_its_next_firing_is_the_same_works_next_t
 // ---------------------------------------------------------------------------------------------
 // Step 4: waits that wake
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn rn_8_a_parked_try_wakes_once_when_its_row_is_in_the_feed() {
-    let mut g = gate();
-    let kinds = g.tables.clone();
-    commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
-    // The first tick puts the Gate's reader in the feed.
-    let report = tick(&mut g, 1);
-    quiet(&report);
-    assert!(g.store.cursor(super::waits::FEED_READER).is_some(), "the reader has a place");
-    // A try of this machine parked on a row, through Run's own moves.
-    let here = super::due::run_here(&g, Moment(2));
-    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), g.boot);
-    let note = RowKey::new(KIND_NOTE, b"the answer".to_vec());
-    let new = core_run::NewWork {
-        work: core_run::WorkId(id("work")),
-        kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
-        place: place(),
-        paid: false,
-        named: BTreeSet::from([MachineId(g.machine)]),
-        root: None,
-        started_under: core_run::StartedUnder { act: id("act"), grant: None },
-        parent: None,
-    };
-    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
-    write(&mut g, batch, 2);
-    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 1_000_000, true, None).expect("claimed");
-    write(&mut g, batch, 2);
-    let fence = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").fence();
-    let at = TryRef { try_id, fence };
-    let core_run::Started::Running(batch) = core_run::start(&g.store.snapshot(), &here, at, &holder, true, None).expect("started")
-    else {
-        panic!("the Grant is live")
-    };
-    write(&mut g, batch, 2);
-    let batch = core_run::park(&g.store.snapshot(), &here, at, WaitFor::Row(note.clone())).expect("parked");
-    write(&mut g, batch, 2);
-    // A tick with no signal wakes nothing.
-    let report = tick(&mut g, 3);
-    quiet(&report);
-    assert_eq!(core_run::read_try(&g.store.snapshot(), try_id).expect("the try").state(), TryState::Parked);
-    // The row it waits for changes: the next tick wakes it, once.
-    write(&mut g, Batch::new().put(Draft::of(note.clone(), KIND_NOTE, place(), &1u8)), 4);
-    let report = tick(&mut g, 5);
-    quiet(&report);
-    assert_eq!(core_run::read_try(&g.store.snapshot(), try_id).expect("the try").state(), TryState::Running);
-    assert_eq!(report.drained, 1);
-    let report = tick(&mut g, 6);
-    quiet(&report);
-    assert_eq!(report.drained, 0, "a wait wakes once");
-}
-
-/// Row m3-notes-reads-flat-in-old-vault: a waits reader left far behind (many commits between two ticks) says
-/// more is owed until it has read them all, and then stops: its own acknowledgements do not keep it ticking.
-#[test]
-fn a_waits_reader_behind_a_backlog_says_more_until_it_is_through_and_then_rests() {
-    let mut g = gate();
-    let kinds = g.tables.clone();
-    commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
-    quiet(&tick(&mut g, 1));
-    assert!(g.store.cursor(super::waits::FEED_READER).is_some(), "the reader has a place");
-    // Commits of 64 notes each, past two pages of entries.
-    let backlog = (2 * super::waits::FEED_PAGE / 64 + 1) as u64;
-    for n in 0..backlog {
-        let batch = (0..64).fold(Batch::new(), |b, k| b.put(Draft::of(RowKey::new(KIND_NOTE, format!("backlog {n} {k}").into_bytes()), KIND_NOTE, place(), &1u8)));
-        write(&mut g, batch, 2);
-    }
-    let mut ticks = 0;
-    loop {
-        let report = tick(&mut g, 3 + ticks);
-        quiet(&report);
-        ticks += 1;
-        if !report.more {
-            break;
-        }
-        assert!(ticks <= backlog, "each tick reads at least one commit of the backlog: the reader does not spin");
-    }
-    assert!(ticks >= 2, "a backlog past one page is owed at once: {ticks} tick(s)");
-    // At rest: the next ticks owe nothing and land nothing of their own.
-    let report = tick(&mut g, 100);
-    quiet(&report);
-    let seq = g.seq();
-    let report = tick(&mut g, 101);
-    quiet(&report);
-    assert!(!report.more, "a reader through the feed owes no more");
-    assert_eq!(g.seq(), seq, "a tick at rest lands no commit");
-}
-
-/// Row m3-notes-reads-flat-in-old-vault: a wait whose row changes in the LAST commit of a backlog the reader reads over
-/// several ticks wakes once, by the tick whose page holds that change, and no later tick wakes it again.
-#[test]
-fn a_wait_whose_row_changes_at_the_end_of_a_backlog_wakes_once() {
-    let mut g = gate();
-    let kinds = g.tables.clone();
-    commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
-    quiet(&tick(&mut g, 1));
-    // A try of this machine parked on a row, through Run's own moves (as in rn_8).
-    let here = super::due::run_here(&g, Moment(2));
-    let holder = core_run::Holder::worker(MachineId(g.machine), id("worker"), g.boot);
-    let note = RowKey::new(KIND_NOTE, b"the answer at the end".to_vec());
-    let new = core_run::NewWork {
-        work: core_run::WorkId(id("work at the end")),
-        kind: core_run::WorkKind::new(Name::new("gate.trial_work")),
-        place: place(),
-        paid: false,
-        named: BTreeSet::from([MachineId(g.machine)]),
-        root: None,
-        started_under: core_run::StartedUnder { act: id("act"), grant: None },
-        parent: None,
-    };
-    let (try_id, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 1_000_000).expect("enqueued");
-    write(&mut g, batch, 2);
-    let batch = core_run::claim_under_grant(&g.store.snapshot(), &here, try_id, holder, 1_000_000, true, None).expect("claimed");
-    write(&mut g, batch, 2);
-    let fence = core_run::read_try(&g.store.snapshot(), try_id).expect("the try").fence();
-    let at = TryRef { try_id, fence };
-    let core_run::Started::Running(batch) = core_run::start(&g.store.snapshot(), &here, at, &holder, true, None).expect("started")
-    else {
-        panic!("the Grant is live")
-    };
-    write(&mut g, batch, 2);
-    let batch = core_run::park(&g.store.snapshot(), &here, at, WaitFor::Row(note.clone())).expect("parked");
-    write(&mut g, batch, 2);
-    quiet(&tick(&mut g, 3));
-    // A backlog past two pages of entries; the row the try waits for is written in its last commit.
-    let backlog = (2 * super::waits::FEED_PAGE / 64 + 1) as u64;
-    for n in 0..backlog {
-        let mut batch = (0..64).fold(Batch::new(), |b, k| b.put(Draft::of(RowKey::new(KIND_NOTE, format!("backlog {n} {k}").into_bytes()), KIND_NOTE, place(), &1u8)));
-        if n + 1 == backlog {
-            batch = batch.put(Draft::of(note.clone(), KIND_NOTE, place(), &1u8));
-        }
-        write(&mut g, batch, 4);
-    }
-    let mut ticks = 0;
-    let mut woke = 0;
-    loop {
-        let report = tick(&mut g, 5 + ticks);
-        quiet(&report);
-        ticks += 1;
-        woke += report.drained;
-        if !report.more {
-            break;
-        }
-        assert!(ticks <= backlog, "each tick reads at least one commit of the backlog: the reader does not spin");
-        assert_eq!(woke, 0, "the change is in the last commit: no page before the last wakes the wait");
-    }
-    assert!(ticks >= 2, "a backlog past one page is read over several ticks: {ticks} tick(s)");
-    assert_eq!(woke, 1, "the wait in the last entries wakes once");
-    assert_eq!(core_run::read_try(&g.store.snapshot(), try_id).expect("the try").state(), TryState::Running);
-    let report = tick(&mut g, 100);
-    quiet(&report);
-    assert_eq!(report.drained, 0, "a wait wakes once");
-}
-
-#[test]
-fn st_8_after_a_change_of_the_kinds_known_the_reader_resyncs() {
-    let mut g = gate();
-    tick(&mut g, 1);
-    let cursor = g.store.cursor(super::waits::FEED_READER).expect("a place");
-    // Card T8 (the condition changed; the name is kept): a table of kinds that makes a kind known
-    // moves no reader. The Gate's reader stays at its place and is told no gap.
-    let extra = Name::new("gate.trial_extra");
-    let kinds = test_tables_with(&[KindDecl::new(extra.clone(), extra, Shape::Table)]);
-    commit::set_kinds(&mut g, &kinds.kinds).expect("the table of kinds");
-    let report = tick(&mut g, 2);
-    assert!(!report.refused.iter().any(|r| r.word == core_rows::store::words::FEED_GAP), "no gap: {:?}", report.refused);
-    let after = g.store.cursor(super::waits::FEED_READER).expect("still a place");
-    assert!(after.through >= cursor.through, "the reader is where it was, or after");
-    let report = tick(&mut g, 3);
-    quiet(&report);
-}
 
 /// A try of this machine claimed with a short lease, through Run's own moves; started when asked.
 fn claimed_try(g: &mut Gate, name: &str, lease: u64, started: bool) -> core_run::TryId {

@@ -3,7 +3,7 @@
 //! `tests/voice/`.
 
 use crate::called::{AskArgs, Bind, CallAnswered, CallAsked, CallKind, Finish, JudgeArgs, Locality, Mark, OfferAble, OffersAsked, OffersShown, PaidBy, Part, Reply, Role, ServedBy, TurnEnd, TurnPost, TurnPosted, Verdict, VoiceFor, VoiceGiven, names};
-use crate::forms::{CallStart, PartIn, PartOut, Said, SayAsked, SessionPart, SessionParts, VoiceWanted};
+use crate::forms::{CallStart, PartIn, PartOut, SayAsked, SessionPart, SessionParts, VoiceWanted};
 use crate::{body, declaration, keys, receipt_words, verbs, words};
 use base64::Engine;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -15,13 +15,12 @@ use core_pack_api::rows::store::{Batch, Expected, Row, RowKey, Stamp, View, Want
 use core_pack_api::{ActContext, ActInput, Answer, Audience, CompiledBody, CoreCalls, HeldAct, InnerCall, SettingsInForce};
 use proptest::prelude::*;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap};
 
 const RATE: u32 = 16_000;
 /// The script's sound: ten milliseconds for each byte of the text spoken.
 const SAMPLES_A_BYTE: usize = 160;
 const FIRST: &str = "The first sentence is here.";
-const SECOND: &str = " The second one follows it.";
 
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("voice.bench"), &[text.as_bytes()])

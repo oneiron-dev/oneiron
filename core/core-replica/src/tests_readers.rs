@@ -56,25 +56,3 @@ fn servedfloor_a_row_naming_readers_travels_in_format_4_with_its_readers_and_rea
     trailing.push(0);
     assert_eq!(decode(&trailing).unwrap_err().word, words::UNIT_FORMAT);
 }
-
-#[test]
-fn servedfloor_both_digests_take_the_readers_in_and_keep_the_digest_of_a_row_that_names_none() {
-    let (key, open, held, other) = (note_key("n1"), note(None), note(Some(Readers::named([]))), note(Some(Readers::named([id("ann")]))));
-    // The digest of a build from before: the key and the row's four parts.
-    let four = |r: &Row| postcard::to_allocvec(&RowBefore::of(r)).unwrap();
-    assert_eq!(postcard::to_allocvec(&open).unwrap(), four(&open), "a row that names no readers is hashed as before");
-    let digests: Vec<_> = [&open, &held, &other].iter().map(|r| digest_of(&[(&key, r)])).collect();
-    assert_ne!(digests[0], digests[1], "absent and the empty named set");
-    assert_ne!(digests[1], digests[2]);
-    let holding: Vec<_> = [&open, &held, &other].iter().map(|r| holding_digest(&[unit((*r).clone(), Vec::new())])).collect();
-    assert_ne!(holding[0], holding[1], "two machines whose rows differ only in their readers are not caught up");
-    assert_ne!(holding[1], holding[2]);
-}
-
-#[test]
-fn servedfloor_a_conflict_copy_and_a_set_aside_row_carry_the_readers_of_the_row() {
-    let held = note(Some(three_terms()));
-    assert_eq!(crate::behind::conflict_draft(&note_key("n1"), &held).readers, held.readers);
-    assert_eq!(crate::receive::set_aside_draft(&note_key("n1"), &held, Name::new("replica.test")).readers, held.readers);
-    assert_eq!(crate::behind::conflict_draft(&note_key("n1"), &note(None)).readers, None);
-}

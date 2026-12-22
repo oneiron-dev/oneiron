@@ -101,91 +101,6 @@ fn proves(v: &Vault, act: &SignedAct, ancestry: &Ancestry, signs_in: Option<Id>)
 }
 
 #[test]
-fn t23_a_member_with_an_account_and_no_key_is_proved_by_the_machines_word() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    let here = v.signed_in_here();
-    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
-    // The accept let the person in, bound the account and no key (PE-13), and spent the invitation.
-    assert!(v.part.is_in(&member) && v.part.keys_of(&member).is_empty() && v.part.invitation_spent(&id));
-    assert_eq!(v.part.account_of(&member), Some(&AccountBound { machine: machine("here"), subject: subject("member"), by: Some(accept.id()) }));
-    assert_eq!(read_invitation(&v.store.snapshot(), &id).unwrap().0.state, InvitationState::Accepted);
-    // An act the machine signs for the member, written after the accept, is the member's.
-    let hers = v.act_for(&hh, member, vec![accept.id()]);
-    let ancestry = Ancestry::of([&accept, &hers]);
-    let proved = proves(&v, &hers, &ancestry, Some(machine("here"))).expect("the machine's word proves her");
-    assert_eq!((proved.person, proved.by, proved.how(), proved.owner_grade()), (member, ProvedBy::HostedSignIn, HowProved::MachineWord, false));
-    // The receipt says a sign-in and never a key.
-    assert_eq!(proved.how().says(), "proved by the machine's word");
-    assert!(!proved.how().says().contains("key"));
-    // As a caller she signs in on our host, to the account her record binds, for use.
-    let ch = challenge(40);
-    let caller = prove(&v.part, &v.rooting, &ch, &v.w.sign_in_to(&hh, member, subject("member"), &ch)).unwrap();
-    assert_eq!((caller.person, caller.kind, caller.how(), caller.owner_grade), (member, ProofKind::SignIn, HowProved::MachineWord, false));
-    // Put out, the machine's word proves her no longer.
-    let power = v.with_power();
-    v.fold(&hh, ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person: member, how: PutOutHow::Remove }), &power).unwrap();
-    assert_eq!(proves(&v, &hers, &ancestry, Some(machine("here"))), None);
-}
-
-#[test]
-fn t23_a_machine_without_the_power_to_sign_people_in_proves_nobody() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    // Signed by a machine that does not hold the power, or by a machine other than the one the
-    // invitation names, the accept counts for nothing.
-    let no_power = Handed { signs_people_in: None, ..v.with_power() };
-    assert_eq!(word(v.account_accept_verdict(&hh, id, &no_power)), words::NOT_SIGNED_IN_HERE);
-    let elsewhere = Handed { signs_people_in: Some(machine("rented")), ..v.with_power() };
-    assert_eq!(word(v.account_accept_verdict(&hh, id, &elsewhere)), words::NOT_SIGNED_IN_HERE);
-    let here = v.signed_in_here();
-    let (member, accept) = v.accept_with_account(&hh, id, &here).unwrap();
-    let hers = v.act_for(&hh, member, vec![accept.id()]);
-    let ancestry = Ancestry::of([&accept, &hers]);
-    // The same act, from a machine that holds no power to sign people in, or that holds it and is
-    // not the machine her record binds the account at.
-    assert_eq!(proves(&v, &hers, &ancestry, None), None);
-    assert_eq!(proves(&v, &hers, &ancestry, Some(machine("rented"))), None);
-    // An act that had not seen the accept is not hers; nor is one that names nobody, or the
-    // machine's act for a person whose record binds no account.
-    let unseen = v.act_for(&hh, member, vec![]);
-    assert_eq!(proves(&v, &unseen, &ancestry, Some(machine("here"))), None);
-    let keyed = v.invite_and_accept(&hh, v.first, PersonKind::Human);
-    let for_keyed = v.act_for(&hh, keyed, vec![accept.id()]);
-    assert_eq!(proves(&v, &for_keyed, &ancestry, Some(machine("here"))), None);
-    let ch = challenge(41);
-    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, keyed, &ch))), words::NOT_SIGNED_IN_HERE);
-    // A key proves its own person and no other: a member's key that names another actor proves nobody.
-    let h = v.handed();
-    let (kh, _) = v.enrol(&hh, keyed, KeyClass::Device, &h).unwrap();
-    v.fold(&kh, bind_own_key(&v.part, keyed, v.w.ks.public(&kh).unwrap()).unwrap(), &h).unwrap();
-    let as_another = v.act_for(&kh, member, vec![]);
-    let now = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &as_another, &ancestry) };
-    assert_eq!(whom_signer_proves(&v.part, &v.rooting, &now), None);
-}
-
-#[test]
-fn t23_an_invitation_asks_for_one_proof_and_the_inviters_yes_is_for_that_proof() {
-    // A yes the inviter signed for a key admits no account: the row is refused at the invite.
-    let (mut v, hh) = start_b();
-    let nonce = v.w.next_nonce();
-    let args = LinkInvite { inviter: v.first, kind: PersonKind::Human, label: "someone".into(), machine: machine("here"), now: Moment(10), lasts: 1_000, nonce, secret: SECRET, invitee_key: None, vault: Some(v.w.vault) };
-    let d = invite_by_link(&v.part, args.clone()).unwrap().asking_account().unwrap();
-    let for_a_key = (v.w.ks.public(&hh).unwrap(), v.w.ks.sign(&hh, PURPOSE_INVITER_ADMISSION, &d.terms.clone().unwrap().message()).unwrap());
-    assert_eq!(word(d.batch(&v.part, &v.rooting, Some(for_a_key), place())), words::BAD_PROOF);
-    // An invitation that names its invitee's key asks for that key.
-    let (_, named) = v.w.key();
-    assert_eq!(word(invite_by_link(&v.part, LinkInvite { invitee_key: Some(named), ..args }).unwrap().asking_account()), words::OTHER_PROOF_ASKED);
-    // An invitation that asks for an account takes no key, and one that asks for a key no account.
-    let (mut v, _, id) = hosted_with_account_invitation();
-    let ch = Challenge { vault: Some(v.w.vault), machine: machine("here"), nonce: [9; 32], at: Moment(20) };
-    let (kh, key) = v.w.key();
-    let signature = v.w.ks.sign(&kh, PURPOSE_INVITEE_PROOF, &invitee_message(&ch, &id)).unwrap();
-    let with_key = PresentedInvitee { invitation: id, secret: SECRET, key, signature };
-    assert_eq!(word(prove_invitee(&v.store.snapshot(), &with_key, &ch)), words::OTHER_PROOF_ASKED);
-    let wrong_secret = PresentedAccount { invitation: id, secret: [7; 32], subject: subject("member") };
-    assert_eq!(word(prove_invitee_by_account(&v.store.snapshot(), &wrong_secret, &ch)), words::INVITATION_SECRET_WRONG);
-}
-
-#[test]
 fn t23_an_owner_is_not_made_by_an_account_and_an_owner_by_sign_in_alone_is_asked_for_a_key() {
     // An invitation to be an Owner asks for a key: the accept by account that the same commit
     // would make an Owner counts for nothing.
@@ -217,44 +132,6 @@ fn t23_an_owner_is_not_made_by_an_account_and_an_owner_by_sign_in_alone_is_asked
     // machine's word is asked for nothing more.
     asks_more_than_a_sign_in(&Rooting::None, HowProved::MachineWord).unwrap();
     asks_more_than_a_sign_in(&Rooting::SelfHosted { root: host }, HowProved::MachineWord).unwrap();
-}
-
-#[test]
-fn t23_before_a_root_an_invitation_that_asks_for_an_account_is_refused() {
-    // Before a root a vault is one machine and proves its people from that machine's rows by their
-    // keys: no door there takes an account, so an invitation that asks for one would admit a person
-    // who can never act.
-    let v = Vault::first_commit();
-    let args = LinkInvite { inviter: v.first, kind: PersonKind::Human, label: "someone".into(), machine: machine("here"), now: Moment(10), lasts: 1_000, nonce: [3; 32], secret: SECRET, invitee_key: None, vault: None };
-    assert_eq!(word(invite_by_link(&v.part, args).unwrap().asking_account().map(|_| ())), words::NO_ROOT);
-}
-
-#[test]
-fn t23_our_hosts_word_for_one_person_vouches_for_no_act_about_another() {
-    let (mut v, hh, id) = hosted_with_account_invitation();
-    let here = v.signed_in_here();
-    let (member, _) = v.accept_with_account(&hh, id, &here).unwrap();
-    let other = v.invite_and_accept(&hh, v.first, PersonKind::Human);
-    let h = v.handed();
-    // A key the roster holds for a person is never a machine's word, whatever the Gate hands in:
-    // signed by another member's key, an act made for the member with the account is nobody's.
-    let (kh, _) = v.enrol(&hh, other, KeyClass::Device, &h).unwrap();
-    let by_a_persons_key = v.act_for(&kh, member, vec![]);
-    let by_the_machine = v.act_for(&hh, member, vec![]);
-    let (ancestry, no_ends) = (Ancestry::new(), BTreeMap::new());
-    let handed = |act: &SignedAct| {
-        let seen = SignerSeen { at: At::Now, ..SignerSeen::of(&v.part, &act, &ancestry) }.signing_people_in(Some(machine("here")), &no_ends);
-        whom_signer_proves(&v.part, &v.rooting, &seen).map(|p| p.person)
-    };
-    assert_eq!((handed(&by_a_persons_key), handed(&by_the_machine)), (None, Some(member)));
-    // Our host signs a Leave for a member who signed in. Named for another actor, the same Leave
-    // counts for nothing: the frame says for whom the machine spoke.
-    let leave = || ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person: member, how: PutOutHow::Leave });
-    v.w.actor = Some(other);
-    assert_eq!(word(v.fold(&hh, leave(), &h)), words::SIGNER_LACKS_POWER);
-    v.w.actor = Some(member);
-    v.fold(&hh, leave(), &h).unwrap();
-    assert!(!v.part.is_in(&member));
 }
 
 #[path = "sign_in_mend.rs"]

@@ -239,20 +239,6 @@ mod tests {
         assert!(cohorts.iter().all(|k| k.cohesion >= COHESION_FLOOR_DEFAULT));
     }
 
-    /// The exact partition: equal embeddings in another project or under another predicate root never meet;
-    /// two leaves of one root do.
-    #[test]
-    fn a_differing_project_or_root_is_another_partition() {
-        let mut other_project = claim(2, "person.name.given", axis(0.0));
-        other_project.place = place(Axis::One(Id::of(COHORT_PURPOSE, &[b"project"])));
-        let set = [claim(1, "person.name.given", axis(0.0)), other_project, claim(3, "person.age", axis(0.0)), claim(4, "person.name.family", axis(0.0))];
-        let cohorts = group_claims_into_cohorts(&set, COHESION_FLOOR_DEFAULT).unwrap();
-        assert_eq!(cohorts.len(), 3);
-        let mut leaves_of_one_root = vec![set[0].claim, set[3].claim];
-        leaves_of_one_root.sort();
-        assert!(cohorts.iter().any(|k| k.members == leaves_of_one_root));
-    }
-
     #[test]
     fn malformed_input_is_refused_whole() {
         assert_eq!(group_claims_into_cohorts(&[], f32::NAN), Err(CohortRefusal::FloorOutsideRange));

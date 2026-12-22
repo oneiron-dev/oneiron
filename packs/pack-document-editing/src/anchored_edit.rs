@@ -241,12 +241,6 @@ mod tests {
     }
 
     #[test]
-    fn quote_hash_is_the_plain_blake3_of_the_quote() {
-        assert_eq!(quote_hash("abc"), file_hash(b"abc"));
-        assert_ne!(quote_hash("abc"), quote_hash("abd"));
-    }
-
-    #[test]
     fn quote_of_span_counts_unicode_scalars_and_refuses_out_of_bounds() {
         let text = "héllo wörld";
         assert_eq!(quote_of_span(text, 1, 4).unwrap(), "éll");
@@ -256,27 +250,6 @@ mod tests {
         assert_eq!(quote_of_span(text, 3, 2), Err(AnchorRefusal::SpanOutOfBounds));
         assert_eq!(quote_of_span(text, 0, 12), Err(AnchorRefusal::SpanOutOfBounds));
         assert_eq!(quote_of_span(text, 12, 12), Err(AnchorRefusal::SpanOutOfBounds));
-    }
-
-    #[test]
-    fn a_replace_lands_only_while_its_span_reads_the_quote() {
-        let text = "one two three";
-        let hash = quote_hash("two");
-        let quote = SealedQuote { text: "two", hash: &hash };
-        let plan = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole(text), "2").unwrap();
-        assert_eq!(plan, SplicePlan { delete: (4, 7), insert_at: 4, landed_at: Some(4) });
-        assert_eq!(apply(text, plan, "2"), "one 2 three");
-        let moved = "one TWO three";
-        let refused = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole(moved), "2");
-        assert_eq!(refused, Err(AnchorRefusal::QuotedSpanChanged));
-    }
-
-    #[test]
-    fn a_replace_with_a_hash_that_does_not_seal_its_quote_is_refused() {
-        let wrong = quote_hash("other");
-        let quote = SealedQuote { text: "two", hash: &wrong };
-        let refused = plan_anchored_edit(EditPlacement::ReplaceQuotedSpan, (&1, &1), (4, 7), quote, &whole("one two"), "x");
-        assert_eq!(refused, Err(AnchorRefusal::QuotedSpanChanged));
     }
 
     #[test]

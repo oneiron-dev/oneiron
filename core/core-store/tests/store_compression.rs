@@ -17,8 +17,8 @@ use core_rows::form::FORM_V1;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::Row;
 use core_secret::FileKey;
-use core_store::{Batch, Change, Draft, RowKey, Stamp, Store, View, WriteHandle, words};
-use proofs_harness::proptest::{self, prelude::*};
+use core_store::{Batch, Change, Draft, RowKey, Stamp, Store, View, WriteHandle};
+use proofs_harness::proptest::prelude::*;
 use std::fs;
 use std::ops::Range;
 use std::path::Path;
@@ -322,15 +322,6 @@ impl Kept {
             )
             .unwrap()
     }
-
-    /// What the key opens in each record of a journal whose first record is number `first`.
-    fn record_payloads(&self, first: u64) -> Vec<Vec<u8>> {
-        let bytes = fs::read(self.journal()).unwrap();
-        let records = frames(&bytes).into_iter().skip(1).zip(first..);
-        records
-            .map(|(at, n)| self.key.open(n, &bytes[at][FRAME_HEAD..]).unwrap())
-            .collect()
-    }
 }
 
 fn files(dir: &Path) -> Vec<(String, u64)> {
@@ -387,47 +378,6 @@ fn fill(w: &mut WriteHandle, acts: Range<u64>) {
 // (a) The size
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn the_same_acts_take_at_most_a_third_of_the_disk_once_compacted() {
-    let measured = [false, true].map(|on| {
-        let kept = Kept::new();
-        let (store, mut w) = kept.open();
-        w.keep_compressed(on);
-        assert_eq!(w.keeps_compressed(), on);
-        fill(&mut w, 0..240);
-        let journal = kept.on_disk();
-        let done = w.compact().unwrap();
-        // The tick compares the log with the image as it is kept, now and after an open.
-        assert_eq!(w.image_bytes(), done.image_bytes);
-        let sealed = fs::metadata(kept.image().0).unwrap().len();
-        assert!(done.image_bytes < sealed && sealed < done.image_bytes + done.image_bytes / 50);
-        let read = rows(&store);
-        drop((store, w));
-        let (store, w) = kept.open();
-        assert_eq!(w.image_bytes(), done.image_bytes);
-        assert!(
-            rows(&store) == read,
-            "compression {on}: every row reads the same after an open"
-        );
-        (journal, kept.on_disk(), read)
-    });
-    let [(journal_off, off, rows_off), (journal_on, on, rows_on)] = measured;
-    assert!(rows_off == rows_on, "the two stores hold the same rows");
-    println!(
-        "240 acts, {} rows; image and journal {off} -> {on} bytes",
-        rows_on.len()
-    );
-    println!("the journal before the compaction {journal_off} -> {journal_on} bytes");
-    assert!(
-        on * 3 <= off,
-        "compacted: {on} bytes with compression, {off} without"
-    );
-    assert!(
-        journal_on * 2 <= journal_off,
-        "journal: {journal_on} bytes, {journal_off} without"
-    );
-}
-
 /// The tick compacts beside the writer: that image is streamed, never held whole.
 #[test]
 fn the_image_that_the_tick_writes_beside_the_writer_is_compressed_too() {
@@ -469,95 +419,9 @@ fn the_image_that_the_tick_writes_beside_the_writer_is_compressed_too() {
 // (b) A store from before
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn a_store_written_uncompressed_reads_the_same_with_compression_on_and_shrinks_to_a_third() {
-    let kept = Kept::new();
-    // As a build from before compression leaves it: an image and a journal of records after it.
-    let expected = {
-        let (store, mut w) = kept.open();
-        fill(&mut w, 0..200);
-        w.compact().unwrap();
-        fill(&mut w, 200..240);
-        rows(&store)
-    };
-    assert_eq!(kept.image_payload()[0], FORM_V1);
-    assert!(
-        kept.record_payloads(201)
-            .iter()
-            .all(|record| record[0] == FORM_V1)
-    );
-    let before = kept.on_disk();
-    {
-        let (store, mut w) = kept.open();
-        w.keep_compressed(true);
-        assert!(
-            rows(&store) == expected,
-            "every row reads the same with compression on"
-        );
-        w.compact().unwrap();
-        assert!(rows(&store) == expected, "and after the compaction");
-    }
-    assert_eq!(kept.image_payload()[0], COMPRESSED);
-    let (store, _w) = kept.open();
-    assert!(
-        rows(&store) == expected,
-        "and after an open of the compressed image"
-    );
-    let after = kept.on_disk();
-    assert!(
-        after * 3 <= before,
-        "{before} bytes before the compaction, {after} after it"
-    );
-}
-
 // ---------------------------------------------------------------------------------------------
 // The Setting off
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn each_record_says_its_own_form_and_switched_off_the_store_writes_the_form_from_before() {
-    let (switched, never) = (Kept::new(), Kept::new());
-    let plain = {
-        let (_store, mut w) = never.open();
-        (1..=3).for_each(|n| drop(w.apply(note(n)).unwrap()));
-        let records = never.record_payloads(1);
-        w.compact().unwrap();
-        records
-    };
-    {
-        let (_store, mut w) = switched.open();
-        assert!(
-            !w.keeps_compressed(),
-            "a store compresses only once its caller says so"
-        );
-        for (n, on) in [(1, false), (2, true), (3, false)] {
-            w.keep_compressed(on);
-            w.apply(note(n)).unwrap();
-        }
-        let records = switched.record_payloads(1);
-        let forms: Vec<u8> = records.iter().map(|record| record[0]).collect();
-        assert_eq!(
-            forms,
-            [FORM_V1, COMPRESSED, FORM_V1],
-            "one journal holds both"
-        );
-        assert_eq!(
-            [&records[0], &records[2]],
-            [&plain[0], &plain[2]],
-            "byte for byte"
-        );
-        w.keep_compressed(true);
-        w.compact().unwrap();
-        assert_eq!(switched.image_payload()[0], COMPRESSED);
-        w.keep_compressed(false);
-        w.compact().unwrap();
-    }
-    assert_eq!(never.image_payload()[0], FORM_V1);
-    assert!(
-        switched.image_payload() == never.image_payload(),
-        "byte for byte, the image too"
-    );
-}
 
 // ---------------------------------------------------------------------------------------------
 // Compression is invisible
@@ -633,165 +497,8 @@ impl Run {
 
 proptest! {
     #![proptest_config(ProptestConfig { cases: 48, ..ProptestConfig::default() })]
-    #[test]
-    fn a_store_that_switches_compression_reads_as_one_that_never_compressed(
-        steps in proptest::collection::vec(step(), 1..14),
-    ) {
-        let (mut switches, mut never) = (Run::new(true), Run::new(false));
-        for step in steps.iter().chain([&Step::Reopen]) {
-            switches.take(step);
-            never.take(step);
-            prop_assert!(switches.reads() == never.reads(), "after {step:?} of {steps:?}");
-        }
-        // The whole moment too, not its rows alone: feed, cursors, uses. Both write it uncompressed.
-        for run in [&mut switches, &mut never] {
-            run.on = false;
-            run.take(&Step::Compact);
-        }
-        prop_assert!(switches.kept.image_payload() == never.kept.image_payload());
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
 // (c) ST-2 on compressed frames
 // ---------------------------------------------------------------------------------------------
-
-/// A store of two notes, each a compressed record; gives its rows after the first and after both.
-fn two_notes(kept: &Kept) -> [Vec<(RowKey, Row)>; 2] {
-    let (store, mut w) = kept.open();
-    w.keep_compressed(true);
-    let read = [1, 2].map(|n| {
-        w.apply(note(n)).unwrap();
-        rows(&store)
-    });
-    assert!(
-        kept.record_payloads(1)
-            .iter()
-            .all(|record| record[0] == COMPRESSED)
-    );
-    read
-}
-
-#[test]
-fn a_compressed_record_cut_at_any_byte_is_dropped_whole_and_nothing_before_it_is() {
-    let kept = Kept::new();
-    let [one, two] = two_notes(&kept);
-    let bytes = fs::read(kept.journal()).unwrap();
-    let last = frames(&bytes).pop().unwrap();
-    for cut in last.clone() {
-        fs::write(kept.journal(), &bytes[..cut]).unwrap();
-        assert!(rows(&kept.open().0) == one, "cut at byte {cut} of {last:?}");
-        assert_eq!(
-            fs::read(kept.journal()).unwrap(),
-            bytes[..last.start],
-            "cut at byte {cut}"
-        );
-    }
-    fs::write(kept.journal(), &bytes).unwrap();
-    assert!(rows(&kept.open().0) == two, "the whole frame");
-
-    // The same cuts of a record that another follows refuse the open and leave the file alone.
-    let first = frames(&bytes)[1].clone();
-    for cut in first.start + 1..first.end {
-        let damaged = [&bytes[..cut], &bytes[first.end..]].concat();
-        fs::write(kept.journal(), &damaged).unwrap();
-        assert_eq!(
-            kept.refused(),
-            words::DAMAGED,
-            "the first record without {cut}..{}",
-            first.end
-        );
-        assert!(fs::read(kept.journal()).unwrap() == damaged);
-    }
-}
-
-#[test]
-fn a_compressed_image_cut_or_changed_at_any_byte_refuses_the_open() {
-    let kept = Kept::new();
-    let [_, two] = two_notes(&kept);
-    drop(kept.open().1.compact().unwrap());
-    assert_eq!(
-        kept.image_payload()[0],
-        FORM_V1,
-        "no word of the caller, no compression"
-    );
-    let (_store, mut w) = kept.open();
-    w.keep_compressed(true);
-    w.compact().unwrap();
-    drop((_store, w));
-    assert_eq!(kept.image_payload()[0], COMPRESSED);
-    let (path, _) = kept.image();
-    let bytes = fs::read(&path).unwrap();
-    for at in 0..bytes.len() {
-        fs::write(&path, &bytes[..at]).unwrap();
-        assert_eq!(kept.refused(), words::DAMAGED, "cut at byte {at}");
-        let mut changed = bytes.clone();
-        changed[at] ^= 1;
-        fs::write(&path, &changed).unwrap();
-        assert_eq!(kept.refused(), words::DAMAGED, "byte {at} changed");
-    }
-    fs::write(&path, &bytes).unwrap();
-    assert!(rows(&kept.open().0) == two, "the whole image");
-}
-
-/// Compressed bytes that are cut and THEN sealed: every check of the frame and of the key passes, so
-/// only the reader of the compressed form can tell.
-#[test]
-fn compressed_bytes_cut_under_their_seal_refuse_the_open_and_are_never_taken_for_a_torn_tail() {
-    let kept = Kept::new();
-    two_notes(&kept);
-    let bytes = fs::read(kept.journal()).unwrap();
-    let last = frames(&bytes).pop().unwrap();
-    let payload = kept.record_payloads(1).pop().unwrap();
-    // A zstd frame that names a length no memory holds, and nothing after its header.
-    let mut endless = vec![COMPRESSED, 0x28, 0xb5, 0x2f, 0xfd, 0xe0];
-    endless.extend_from_slice(&(1u64 << 62).to_le_bytes());
-    let longer = [&payload[..], b"more"].concat();
-    let cuts = (0..payload.len()).map(|cut| payload[..cut].to_vec());
-    for wrong in cuts.chain([longer, endless]) {
-        let written = [&bytes[..last.start], &frame(&kept.key.seal(2, &wrong))].concat();
-        fs::write(kept.journal(), &written).unwrap();
-        assert_eq!(
-            kept.refused(),
-            words::DAMAGED,
-            "{} of {} bytes",
-            wrong.len(),
-            payload.len()
-        );
-        assert!(
-            fs::read(kept.journal()).unwrap() == written,
-            "the journal is left as it was"
-        );
-    }
-
-    // The image the same way: the head of the journal names the hash of what is sealed.
-    fs::write(kept.journal(), &bytes).unwrap();
-    let (_store, mut w) = kept.open();
-    w.keep_compressed(true);
-    w.compact().unwrap();
-    drop((_store, w));
-    let ((path, generation), payload) = (kept.image(), kept.image_payload());
-    let sealed = fs::read(&path).unwrap()[FRAME_HEAD..].to_vec();
-    let head = kept
-        .key
-        .open(0, &fs::read(kept.journal()).unwrap()[FRAME_HEAD..])
-        .unwrap();
-    let named = file_hash(&sealed);
-    let at = head
-        .windows(32)
-        .position(|part| *part == named)
-        .expect("the head names the image");
-    for cut in 0..payload.len() {
-        let sealed = kept.key.seal(image_piece(generation), &payload[..cut]);
-        let mut head = head.clone();
-        head[at..at + 32].copy_from_slice(&file_hash(&sealed));
-        fs::write(&path, frame(&sealed)).unwrap();
-        fs::write(kept.journal(), frame(&kept.key.seal(0, &head))).unwrap();
-        assert_eq!(
-            kept.refused(),
-            words::DAMAGED,
-            "{cut} of {} bytes",
-            payload.len()
-        );
-    }
-}

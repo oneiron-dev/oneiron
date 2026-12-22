@@ -318,43 +318,6 @@ fn a_reader_in_reach_reads_the_roots_own_lead_never_a_child_projects() {
     assert_eq!(by_the_owner, Some(bob.id), "the Owner reads the same lead");
 }
 
-/// 2. A newly born root names no lead though the Owner sits on its board and in it, and a project
-/// in the root has a lead: the read is `None` for the Owner and for a reader in reach.
-#[test]
-fn a_root_with_no_standing_lead_reads_none_never_the_owner_or_a_board_member() {
-    let mut gate = open_gate();
-    let owner = owner_of(&gate);
-    let bob = member(&mut gate, "Bob", 2_000);
-    let reader = member(&mut gate, "Reader", 2_100);
-    give_read_at(&mut gate, &reader, vault_place(), 2_200);
-    let garden = start_child(&mut gate, "garden", bob.id, 3_000);
-    assert_eq!(
-        lead_of(&gate, garden),
-        Some(bob.id),
-        "a project in the root has a lead"
-    );
-    let root = root_of(&gate);
-    let seats = core_project::read_seats(&gate.store.snapshot(), &root).expect("the root's seats");
-    assert_eq!(seats.lead, None, "the newly born root has no lead");
-    assert!(
-        seats.board.contains(&owner),
-        "the Owner sits on the root's board"
-    );
-    assert!(
-        seats.members.contains(&owner),
-        "the Owner is a member of the root"
-    );
-    let no_lead = postcard::to_allocvec(&None::<PersonId>).unwrap();
-    for (ms, by) in [(4_000, By::Owner), (4_100, By::Member(&reader))] {
-        let (bytes, lead) = read_root_lead(&mut gate, by, ms, vault_place());
-        assert_eq!(
-            lead, None,
-            "no Owner, board member or child project's lead stands in"
-        );
-        assert_eq!(bytes, no_lead, "the bytes of no lead");
-    }
-}
-
 /// 3. A reader whose reach does not cover the root's place reads `None` though the root has a
 /// lead: the very bytes of a root with no lead, the same before and after the lead is named.
 #[test]

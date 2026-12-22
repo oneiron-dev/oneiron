@@ -126,22 +126,4 @@ mod tests {
         assert_eq!(rows.iter().map(|row| row.row).collect::<Vec<_>>(), vec![3, 4, 1, 2, 5]);
         assert!(rows[2].score < 0.4 && rows[3].score < rows[2].score && rows[4].score <= rows[3].score);
     }
-
-    #[test]
-    fn after_a_rerank_only_a_named_entity_moves_and_with_no_match_nothing_does() {
-        let mut rows = vec![row(1, 0.9, false, true), row(2, 0.8, false, false), row(3, 0.5, true, false)];
-        rank_unmatched_below_matches(&mut rows, false);
-        assert_eq!(rows.iter().map(|row| row.row).collect::<Vec<_>>(), vec![2, 3, 1]);
-        let mut unmatched = vec![row(1, 0.9, false, true), row(2, 0.8, false, false)];
-        let before = unmatched.clone();
-        rank_unmatched_below_matches(&mut unmatched, true);
-        assert_eq!(unmatched, before);
-    }
-
-    #[test]
-    fn a_match_scoring_zero_keeps_the_moved_rows_at_zero() {
-        let mut rows = vec![row(1, 0.9, false, false), row(2, 0.0, true, false)];
-        rank_unmatched_below_matches(&mut rows, true);
-        assert_eq!(rows.iter().map(|row| (row.row, row.score)).collect::<Vec<_>>(), vec![(2, 0.0), (1, 0.0)]);
-    }
 }

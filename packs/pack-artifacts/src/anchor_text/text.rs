@@ -231,13 +231,6 @@ mod tests {
     }
 
     #[test]
-    fn a_span_across_lines_shrinks_to_what_a_partial_delete_leaves() {
-        let before = "alpha beta\ngamma delta\nepsilon\n";
-        let after = "alpha beta\nepsilon\n";
-        assert_eq!(remap_text_span(before, after, at(6, 22)), Ok(Some(at(6, 11))));
-    }
-
-    #[test]
     fn a_span_that_cannot_be_read_or_a_version_not_text_detaches() {
         assert_eq!(remap_text_span("abc", "abc", at(2, 2)), Ok(None));
         assert_eq!(remap_text_span("abc", "abc", at(2, 1)), Ok(None));

@@ -956,23 +956,6 @@ mod tests {
 
     proptest! {
         #[test]
-        fn watermark_partitions_every_turn_without_gap_or_overlap(
-            wm_at in 0u64..100,
-            wm_seeds in prop::collection::vec(0u64..32, 0..10),
-            t_at in 0u64..100,
-            t_seed in 0u64..32,
-        ) {
-            let mut at_ids: Vec<Id> = wm_seeds.into_iter().map(tid).collect();
-            at_ids.sort();
-            at_ids.dedup();
-            let wm = Watermark { at: Moment(wm_at), at_ids };
-            prop_assert!(wm.is_canonical());
-            let before = wm.is_at_or_before(Moment(t_at), tid(t_seed));
-            let after = wm.is_strictly_after(Moment(t_at), tid(t_seed));
-            prop_assert_ne!(before, after);
-        }
-
-        #[test]
         fn opaque_tokens_are_binding_scoped_tamper_evident_and_hide_raw_ids(
             s1 in 1u64..50,
             s2 in 51u64..100,

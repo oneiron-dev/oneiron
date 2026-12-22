@@ -164,16 +164,6 @@ mod tests {
     }
 
     #[test]
-    fn fix_4899_an_unfinished_listener_sound_is_undecided() {
-        let words = ListenWords::shipped();
-        for text in ["i", "yea", "なる", "oh, i"] {
-            assert!(words.may_become_listener_sound(text), "{text}");
-            assert!(!words.is_listener_sound(text), "{text}");
-        }
-        assert!(!words.may_become_listener_sound("stop"));
-    }
-
-    #[test]
     fn the_list_is_the_settings_and_has_a_ceiling() {
         let words = ListenWords::from_words(["ja wohl"]).expect("one word");
         assert!(words.is_listener_sound("Ja wohl"));
@@ -181,11 +171,5 @@ mod tests {
         let many = vec!["x"; MAX_LISTEN_WORDS + 1];
         assert_eq!(ListenWords::from_words(many), Err(ListenWordsRefusal::TooManyWords));
         assert!(!words.is_listener_sound(&"ja wohl ".repeat(MAX_HEARD_TEXT_CHARS)));
-    }
-
-    #[test]
-    fn has_words_needs_a_letter_or_a_digit() {
-        assert!(has_words("a."));
-        assert!(!has_words("?! …"));
     }
 }

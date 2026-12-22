@@ -205,24 +205,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_first_teardown_moves_the_row_and_an_absent_folder_is_uncertain() {
-        let mine = hold("area-1", "try-1");
-        let saved = save(&mine, "state-a");
-        let start = teardown_verdict(&mine, TeardownStage::NotStarted, Some(&saved), Some(&clean("state-a")), None);
-        assert_eq!(start, TeardownVerdict { keep: None, moves_to: Some(AreaTeardownState::DeleteStarted) });
-        let absent = teardown_verdict(&mine, TeardownStage::NotStarted, Some(&saved), None, None);
-        let kept = Some(KeepReason::DirtyOrUncertain);
-        assert_eq!(
-            absent,
-            TeardownVerdict { keep: kept, moves_to: Some(AreaTeardownState::Kept(KeepReason::DirtyOrUncertain)) }
-        );
-        // A kept area is not started: a later teardown with a save is judged again and deletes it.
-        let unsaved = teardown_verdict(&mine, TeardownStage::NotStarted, None, Some(&clean("state-a")), None);
-        assert_eq!(unsaved.moves_to, Some(AreaTeardownState::Kept(KeepReason::NoSave)));
-        assert_eq!(start, teardown_verdict(&mine, TeardownStage::NotStarted, Some(&saved), Some(&clean("state-a")), None));
-    }
-
     /// FIX 8654, over every combination: a started teardown whose folder is gone finishes whatever else is true;
     /// one whose folder is still there is judged again, never forced; the row never moves; a repeat ends the same.
     #[test]

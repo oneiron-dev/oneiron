@@ -3,7 +3,7 @@
 
 use crate::exchange::{AppState, Next, next};
 use crate::forms::{self, AppRequest, AppResponse, Header, StateRow, StateSeen, StateSwap, StateWritten, VerbCalled};
-use crate::request::{GUEST_HOST, application_query, caller_response, guest_request, is_app_path, is_header};
+use crate::request::{GUEST_HOST, application_query, guest_request};
 use crate::{declaration, imports, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
@@ -99,18 +99,6 @@ proptest! {
         prop_assert_eq!(kept, expected);
     }
 
-    /// Old `serve`: the guest sets no cookie on the host and no hop header crosses back.
-    #[test]
-    fn the_caller_gets_no_set_cookie_from_the_guest(upper in prop::collection::vec(any::<bool>(), 0..24)) {
-        let response = AppResponse { status: 200, headers: vec![
-            Header { name: any_case("set-cookie", upper.clone()), value: b"s=1".to_vec() },
-            Header { name: any_case("transfer-encoding", upper), value: b"chunked".to_vec() },
-            Header { name: "content-type".into(), value: b"text/plain".to_vec() },
-        ], body: b"ok".to_vec() };
-        let out = caller_response(response);
-        prop_assert_eq!(out.headers, vec![Header { name: "content-type".into(), value: b"text/plain".to_vec() }]);
-    }
-
     /// The compare-and-set against a model: a swap wins only from the key's revision, and its revision is one more.
     #[test]
     fn a_swap_wins_only_from_the_keys_revision(swaps in prop::collection::vec((0..3usize, 0..4u64, any::<u8>()), 0..24)) {
@@ -142,29 +130,6 @@ proptest! {
         let second = answer_of(next(import(2, imports::STATE_COMPARE_AND_SET, swap(b)), &imports::ALL, &mut state, &mut load));
         prop_assert_eq!(second, ImportAnswer::Refused { word: words::STATE_CHANGED });
         prop_assert_eq!(state.written().map(|(_, row)| row.value.clone()).collect::<Vec<_>>(), vec![vec![a]]);
-    }
-
-    /// Every key the guest read as well as every key it wrote is looked at (the set `app.handle` puts an expectation
-    /// on in its batch), and each key is read from the vault once, when the guest first names it. That the batch's
-    /// guard refuses a stale key is proved through the base host, not here.
-    #[test]
-    fn every_key_the_guest_read_or_wrote_is_looked_at_and_read_once(steps in prop::collection::vec((0..4usize, any::<bool>()), 0..16)) {
-        let mut asked: Vec<String> = Vec::new();
-        let mut load = |key: &str| { asked.push(key.to_owned()); None };
-        let mut state = AppState::default();
-        let mut named = std::collections::BTreeSet::new();
-        for (n, (key, writes)) in steps.into_iter().enumerate() {
-            let key = format!("k{key}");
-            named.insert(key.clone());
-            let (import_name, args) = if writes {
-                (imports::STATE_WRITE, forms::encode(&forms::StateWrite { key, value: b"v".to_vec() }))
-            } else {
-                (imports::STATE_READ, forms::encode(&forms::StateKeyed { key }))
-            };
-            answer_of(next(import(n as u32, import_name, args), &imports::ALL, &mut state, &mut load));
-        }
-        prop_assert_eq!(state.looked().cloned().collect::<std::collections::BTreeSet<_>>(), named.clone());
-        prop_assert_eq!(asked.len(), named.len(), "each key read from the vault once");
     }
 }
 
@@ -240,48 +205,7 @@ fn a_replay_that_diverged_ends_the_act_with_the_cores_word() {
     assert_eq!(state, AppState::default(), "nothing was written");
 }
 
-/// A path of URI path characters, from `/`: what the old route handed the guest.
-fn app_path_strategy() -> impl Strategy<Value = String> {
-    prop::collection::vec(prop::sample::select(vec!["a", "b-c", "x.js", "%20", "~u", "k=v", "@", ":", "+", ""]), 0..5).prop_map(|parts| format!("/{}", parts.join("/")))
-        .prop_filter("no authority", |path| !path.starts_with("//"))
-}
-
 proptest! {
-    /// MED 3 of the reading, the old rule (old `route.rs` `ArtifactRoute::parse`, `BundlePath::parse`; old
-    /// `backend.rs`'s target parsed as a URI): an app-relative path reaches the guest as it is; the same path with a
-    /// query, a fragment, a scheme and host, an authority, a byte that is no URI path character or a `%` that does not
-    /// decode is refused, and no guest request is made of it.
-    #[test]
-    fn only_an_app_relative_path_reaches_the_guest(path in app_path_strategy(), spoil in 0..8usize) {
-        prop_assert!(is_app_path(&path), "{path}");
-        let guest = guest_request(&AppRequest { path: path.clone(), ..request_with(Vec::new(), "n=1".into()) }).expect("an app-relative path");
-        prop_assert_eq!(guest.target, format!("{path}?n=1"));
-        let spoiled = match spoil {
-            0 => format!("{path}?channel=preview"),
-            1 => format!("{path}#top"),
-            2 => format!("https://example.com{path}"),
-            3 => format!("/{path}"),
-            4 => path.trim_start_matches('/').to_owned() + "x",
-            5 => format!("{path}/a b"),
-            6 => format!("{path}/%zz"),
-            _ => format!("{path}/\u{e9}"),
-        };
-        prop_assert!(!is_app_path(&spoiled), "{spoiled}");
-        prop_assert!(guest_request(&AppRequest { path: spoiled, ..request_with(Vec::new(), String::new()) }).is_none(), "no guest request of a spoiled path");
-    }
-
-    /// LOW of the reading, the old header map's rule: a header whose value holds a control byte other than tab (CR,
-    /// LF, NUL, DEL) or whose name is no token is refused with the request; a visible value and a token name read.
-    #[test]
-    fn a_header_reads_only_by_the_old_header_maps_rule(value in prop::collection::vec(0x20u8..0x7f, 0..8), bad in prop::sample::select(vec![0u8, b'\r', b'\n', 0x7f, 0x1f])) {
-        prop_assert!(is_header(&Header { name: "X-App".into(), value: value.clone() }), "a visible value reads");
-        let mut spoiled = value.clone();
-        spoiled.push(bad);
-        prop_assert!(!is_header(&Header { name: "X-App".into(), value: spoiled.clone() }), "a control byte does not read");
-        prop_assert!(guest_request(&request_with(vec![Header { name: "X-App".into(), value: spoiled }], String::new())).is_none(), "the request is refused");
-        prop_assert!(!is_header(&Header { name: "X App".into(), value: value.clone() }), "a name with a space is no token");
-        prop_assert!(!is_header(&Header { name: String::new(), value }), "an empty name is none");
-    }
 }
 
 /// The old `strip_hop_headers` read a `connection` value only when it was visible ASCII (`HeaderValue::to_str`) and

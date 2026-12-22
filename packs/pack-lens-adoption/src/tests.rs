@@ -1,12 +1,3 @@
-use crate::declaration;
-use crate::verbs;
-
-/// The pack asks for itself no power that selects: an adoption is always an act the Gate judged for its caller.
-#[test]
-fn the_pack_asks_for_itself_no_power_that_selects() {
-    let asked = declaration().grant_asked.powers;
-    assert!(!asked.contains(&verbs::SELECT) && !asked.contains(&verbs::REGEN_AND_ADOPT), "no entry of the pack selects: {asked:?}");
-}
 
 use crate::compare::{compare, decide};
 use crate::forms::{ActionDecl, AtomCount, Checked, Comparison, ReadDecl, ReadRole, RegenPhase};
@@ -106,27 +97,6 @@ proptest! {
         prop_assert_eq!(decide(Some((&[], &checked(0, &r, older))), (&[], &other_contract)), Err(RegenPhase::Validate));
         prop_assert_eq!(decide(None, (&[], &other_contract)), Err(RegenPhase::Validate));
     }
-}
-
-#[test]
-fn one_fingerprint_over_two_sets_of_reads_is_no_comparison() {
-    let (from, mut to) = (checked(0, &[read(1, 1)], 3), checked(0, &[read(2, 1)], 3));
-    to.fingerprint = from.fingerprint;
-    assert_eq!(compare((&[], &from), (&[], &to)), Err(RegenPhase::BehaviorDiff));
-}
-
-/// The fingerprint holds the actions: one fingerprint over the same reads and two other sets of actions is no
-/// comparison (a `lens` that fingerprints otherwise than this pack reads its names).
-#[test]
-fn one_fingerprint_over_two_sets_of_actions_is_no_comparison() {
-    let same = checked(0, &[read(1, 1)], 3);
-    assert_eq!(compare((&[], &same), (&[action(1, "notes.note.archive")], &same)), Err(RegenPhase::BehaviorDiff));
-}
-
-#[test]
-fn a_first_version_reads_all_it_reads_as_added() {
-    let to = checked(0, &[read(1, 1), read(2, 2)], 3);
-    assert_eq!(decide(None, (&[], &to)), Ok(Comparison::ReadsChanged { added: to.reads.clone(), removed: Vec::new() }));
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

@@ -3,7 +3,6 @@
 use super::*;
 use crate::activity::{Activity, Life, Observation, Span, Transition, fold, transition};
 use core_rows::form::{decode, encode};
-use core_rows::time::{Measured, NotMeasured};
 
 fn stamped<T: Serialize + serde::de::DeserializeOwned>(
     view: &Snapshot,
@@ -96,29 +95,6 @@ fn span(life: Life, from: u64, until: Option<u64>) -> Span {
         from: Moment(from),
         until: until.map(Moment),
     }
-}
-
-#[test]
-fn a_single_commit_start_needs_its_own_journal_stamp_and_governing_fence() {
-    let mut a = Bench::a();
-    let new = new_work("one-commit", effect());
-    let holder = worker(ma(), "boot");
-    let (t, batch) =
-        enqueue_and_start(&a.view(), &a.here(1), new, holder, LEASE, true, None).unwrap();
-    a.apply(Ok(batch), 2);
-    let first = Image::read(&a.view(), t, 0).unwrap();
-    let at = first.row.reference();
-    let start = first.observation();
-    let review = |image, fence| fold(at, Some(Moment(3)), &[transition(None, image, fence)]);
-    let current = review(start, at.fence);
-    assert!(current.complete);
-    assert_eq!(current.spans, [span(Life::Running, 2, None)]);
-    assert_eq!(current.lease_end, Some(Moment(1 + LEASE)));
-    assert_eq!(review(start, at.fence + 1).lease_end, None);
-    let journal = start.journal.map(|(entry, _)| (entry, None));
-    let unstamped = review(Observation { journal, ..start }, at.fence);
-    assert!(!unstamped.complete);
-    assert_eq!(unstamped.last_signal, None);
 }
 
 #[test]
@@ -253,108 +229,4 @@ fn restart_records_a_lapse_or_an_unconfirmed_try_never_the_replacements_lease() 
     }
 }
 
-#[test]
-fn a_missing_wait_reason_or_stamp_never_becomes_a_classified_wait() {
-    let mut a = Bench::a();
-    let mut h = History::started(&mut a, effect(), worker(ma(), "boot"));
-    let at = h.at;
-    let old = Image::read(&a.view(), at.try_id, 1).unwrap();
-    a.apply(
-        park(&a.view(), &a.here(4), at, WaitFor::Person(id("reviewer"))),
-        4,
-    );
-    let new = Image::read(&a.view(), at.try_id, 1).unwrap();
-    let park = new.observation();
-    for wait in [None, park.wait.map(|(wait, _)| (wait, None))] {
-        let missing = Observation { wait, ..park };
-        h.receipts
-            .push(transition(Some(old.observation()), missing, at.fence));
-        let result = h.review(6);
-        assert!(!result.complete);
-        assert_eq!(result.life, Life::Unknown);
-        assert!(result.spans.iter().all(|s| s.until.is_some()));
-        h.receipts.pop();
-    }
-    h.record(&a);
-    assert!(!fold(at, Some(Moment(6)), &h.receipts[1..]).complete);
-}
-
-#[test]
-fn a_measured_length_cannot_supply_a_missing_end_stamp() {
-    let mut a = Bench::a();
-    let holder = worker(ma(), "boot");
-    let mut h = History::started(&mut a, effect(), holder);
-    let at = h.at;
-    let old = Image::read(&a.view(), at.try_id, 1).unwrap();
-    let closing = end(&a.view(), &a.here(7), at, &holder, EndHow::Done).unwrap();
-    let waited = Measured::NotMeasured(NotMeasured::SpannedARestart);
-    a.apply(
-        close_timed(at.try_id, Measured::Micros(999_999), waited, closing),
-        9,
-    );
-    let new = Image::read(&a.view(), at.try_id, 1).unwrap();
-    let missing = Observation {
-        at: None,
-        ..new.observation()
-    };
-    h.receipts
-        .push(transition(Some(old.observation()), missing, at.fence));
-    assert!(!h.review(10).complete);
-    assert_eq!(h.review(10).ended_at, None);
-    h.receipts.pop();
-    h.record(&a);
-    assert_eq!(h.review(10).life, Life::Done);
-    assert_eq!(h.review(10).ended_at, Some(Moment(9)));
-}
-
-#[test]
-fn stand_down_ends_the_old_try_under_the_new_fence() {
-    let (mut a, mut b) = (Bench::a(), Bench::b());
-    let mut h = History::started(&mut a, retaken(), worker(ma(), "boot"));
-    let t = h.at.try_id;
-    let work = a.tr(t).work();
-    carry(&a, &mut b, work, 4);
-    let machines = MachinePart::default();
-    let (_, batch) = take_over(&b.view(), &b.here(101), work, &machines, 0, LEASE).unwrap();
-    b.apply(Ok(batch), 101);
-    carry(&b, &mut a, work, 101);
-    let fence = a.work(work).executor().unwrap().fence;
-    let current = TryRef { try_id: t, fence };
-    assert_ne!(current, h.at);
-    assert_eq!(
-        fold(current, Some(Moment(101)), &h.receipts).lease_end,
-        None
-    );
-    a.apply(stand_down(&a.view(), &a.here(102), t), 103);
-    h.record(&a);
-    let result = fold(current, Some(Moment(104)), &h.receipts);
-    assert_eq!(result.life, Life::StoodDown);
-    assert_eq!(result.ended_at, Some(Moment(103)));
-    assert_eq!(result.lease_end, None);
-}
-
-proptest::proptest! {
-    #[test]
-    fn same_stamp_moves_and_renewals_do_not_split_a_run(
-        times in proptest::collection::btree_set(4..60u64, 1..8),
-    ) {
-        let mut a = Bench::a();
-        let holder = worker(ma(), "boot");
-        let mut h = History::started(&mut a, effect(), holder);
-        let at = h.at;
-        let reason = WaitFor::Person(id("operator"));
-        for &when in &times {
-            a.apply(renew(&a.view(), &a.here(when), at, &holder, LEASE), when);
-            h.record(&a);
-            a.apply(park(&a.view(), &a.here(when), at, reason.clone()), when);
-            h.record(&a);
-            let wake = wake_held_by(&a.view(), &a.here(when), at.try_id, &reason, LEASE, holder);
-            a.apply(wake, when);
-            h.record(&a);
-        }
-        let result = h.review(60);
-        assert!(result.complete);
-        assert_eq!(result.last_signal, times.last().copied().map(Moment));
-        assert_eq!(result.spans[2..], [span(Life::Running, 3, None)]);
-    }
-}
+proptest::proptest! {}

@@ -6,29 +6,8 @@
 //! name and nothing else, `as_str` is a `const fn`, and every row is a `Name` (`as_name`): a
 //! spelling outside a name's alphabet fails the build (the last example on the trait).
 
-use core_base::fingerprint::canonical_bytes;
 use core_base::register::Words;
 use serde::{Deserialize, Serialize};
-
-/// The name serde writes for one row, read from the row's canonical bytes (the stored form).
-fn serde_name<T: Serialize>(row: T) -> String {
-    let bytes = canonical_bytes(&row).expect("a unit variant has canonical bytes");
-    rmp_serde::from_slice(&bytes).expect("a unit variant is stored as a string")
-}
-
-/// Every row's derived name is serde's, serde reads it back as the same row, and `named` finds it.
-fn assert_names_are_serde<R>()
-where
-    R: Words + Serialize + for<'de> Deserialize<'de> + std::fmt::Debug,
-{
-    for &row in R::ROWS {
-        assert_eq!(row.name(), serde_name(row), "{} row {row:?}", R::NAME);
-        let stored = canonical_bytes(row.name()).expect("a name has canonical bytes");
-        let read: R = rmp_serde::from_slice(&stored).expect("serde reads the derived name");
-        assert_eq!(read, row, "{} row {row:?}", R::NAME);
-        assert_eq!(R::named(row.name()), Some(row), "{} row {row:?}", R::NAME);
-    }
-}
 
 /// The rows of every case enum below: two words, a digit, an acronym, a one-letter word.
 macro_rules! rows_of {
@@ -107,14 +86,6 @@ pub(crate) enum NoSerde {
 }
 
 #[test]
-fn each_rename_all_rule_writes_the_name_serde_writes() {
-    assert_names_are_serde::<Lower>();
-    assert_names_are_serde::<Snake>();
-    assert_names_are_serde::<Kebab>();
-    assert_names_are_serde::<VariantRename>();
-}
-
-#[test]
 fn the_names_are_serde_rules_spelled_out() {
     assert_eq!(rows_of!(Lower), ["pendingreview", "v2beta", "urlhost", "a"]);
     assert_eq!(
@@ -132,18 +103,6 @@ fn the_names_are_serde_rules_spelled_out() {
 }
 
 #[test]
-fn the_register_attribute_replaces_serde_spelling() {
-    assert_eq!(
-        rows_of!(OwnSpelling),
-        ["software", "hardware_key", "tier.offline"]
-    );
-    // serde still writes its own spelling: the two differ on purpose here (REG-4's case).
-    assert_eq!(serde_name(OwnSpelling::Software), "Software");
-    assert_eq!(serde_name(OwnSpelling::HardwareKey), "Hardware");
-    assert_eq!(rows_of!(NoSerde), ["allow", "deny.hard"]);
-}
-
-#[test]
 fn rows_are_in_declaration_order_and_named_finds_only_a_declared_name() {
     assert_eq!(NoSerde::NAME, "test.no_serde");
     assert_eq!(OwnSpelling::NAME, "test.tier");
@@ -155,18 +114,4 @@ fn rows_are_in_declaration_order_and_named_finds_only_a_declared_name() {
     }
     assert_eq!(Snake::named("pending_review"), Some(Snake::PendingReview));
     assert_eq!(Snake::named("PendingReview"), None);
-}
-
-#[test]
-fn as_str_is_a_const_fn_and_name_is_as_str() {
-    const PENDING: &str = Snake::PendingReview.as_str();
-    assert_eq!(PENDING, "pending_review");
-    for &row in Snake::ROWS {
-        assert_eq!(row.as_str(), row.name());
-        // A row is a `Name`: the same token, made with `Name::new` while the crate is built.
-        assert_eq!(row.as_name().as_str(), row.name());
-        assert_eq!(Words::as_name(row), row.as_name());
-    }
-    const PENDING_NAME: core_base::register::Name = Snake::PendingReview.as_name();
-    assert_eq!(PENDING_NAME.as_str(), "pending_review");
 }

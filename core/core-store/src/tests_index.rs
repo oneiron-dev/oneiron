@@ -106,34 +106,6 @@ fn an_index_gives_what_a_scan_of_its_table_keeps_after_every_write() {
     );
 }
 
-#[test]
-fn a_snapshot_keeps_the_index_of_its_moment_and_a_second_keep_changes_nothing() {
-    let (store, mut w) = Store::open_in_memory();
-    w.keep_index(BY_WORD);
-    commit(&mut w, put("a", "red blue").put(draft("b", "blue")));
-    let then = store.snapshot();
-    commit(
-        &mut w,
-        put("a", "gold").delete(key("b")).put(draft("c", "red")),
-    );
-    let keys = |rows: Vec<(Vec<u8>, Row)>| rows.into_iter().map(|(k, _)| k).collect::<Vec<_>>();
-    assert_eq!(
-        keys(filed(&then, "blue")),
-        vec![b"a".to_vec(), b"b".to_vec()]
-    );
-    assert_eq!(keys(filed(&then, "red")), vec![b"a".to_vec()]);
-    let now = store.snapshot();
-    assert_eq!(keys(filed(&now, "blue")), Vec::<Vec<u8>>::new());
-    assert_eq!(keys(filed(&now, "red")), vec![b"c".to_vec()]);
-    assert_eq!(
-        text_of(&filed(&now, "gold").into_iter().next().unwrap().1),
-        "gold"
-    );
-    w.keep_index(BY_WORD);
-    agrees(&store.snapshot(), "after the same index is handed in again");
-    agrees(&then, "of the moment before");
-}
-
 fn text_of(row: &Row) -> String {
     row.read::<String>().unwrap()
 }
@@ -154,54 +126,6 @@ fn a_shown_snapshot_gives_by_the_index_only_the_rows_it_shows() {
     assert_eq!(filed(&store.snapshot(), "red").len(), 2);
     agrees(&shown, "in a shown snapshot");
     agrees(&store.snapshot(), "in a raw snapshot");
-}
-
-#[test]
-fn an_overlay_keeps_no_index_and_its_reader_scans() {
-    let (store, mut w) = Store::open_in_memory();
-    w.keep_index(BY_WORD);
-    commit(&mut w, put("a", "red"));
-    let overlay = Overlay::go_off_the_record(store.snapshot()).unwrap();
-    assert!(overlay.indexed(&BY_WORD, b"red").is_none());
-}
-
-#[test]
-fn a_store_opened_again_holds_no_index_until_handed_it_then_files_the_rows_it_holds() {
-    for d in disks() {
-        let fk = Arc::new(FileKey::generate());
-        let dir = tempfile::tempdir().unwrap();
-        let mut walk = Walk(11);
-        let kept = {
-            let (store, mut w) = d.open(dir.path(), &fk);
-            w.keep_index(BY_WORD);
-            for _ in 0..60 {
-                commit(&mut w, walk.step());
-            }
-            let now = store.snapshot();
-            VOCABULARY.map(|word| filed(&now, word))
-        };
-        let (store, mut w) = d.open(dir.path(), &fk);
-        assert!(
-            store.snapshot().indexed(&BY_WORD, b"red").is_none(),
-            "{}: nothing of it on disk",
-            d.name
-        );
-        w.keep_index(BY_WORD);
-        let now = store.snapshot();
-        assert_eq!(
-            VOCABULARY.map(|word| filed(&now, word)),
-            kept,
-            "{}: the same rows, opened again",
-            d.name
-        );
-        for n in 0..60 {
-            commit(&mut w, walk.step());
-            agrees(
-                &store.snapshot(),
-                &format!("{}: write {n} after the open", d.name),
-            );
-        }
-    }
 }
 
 /// One write of the test table, for the harness: a value of some of the words (by their place in

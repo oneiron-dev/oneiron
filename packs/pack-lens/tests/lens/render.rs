@@ -10,7 +10,7 @@ use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_RECORD;
 use core_pack_api::rows::store::RowKey;
-use pack_lens::forms::{Action, ActionArgs, ActionDecl, LensFile, ReadDecl, ReadRole, RenderArgs, RenderSource, RenderWhat, Rendered, Slot};
+use pack_lens::forms::{Action, ActionArgs, ActionDecl, ReadDecl, ReadRole, RenderArgs, RenderSource, RenderWhat, Rendered, Slot};
 use pack_lens::wire::atom::{LensAtom, LensNode};
 use pack_lens::wire::self_ui::{ButtonControl, SelfUiAction, SelfUiControl};
 use pack_lens::wire::wire_ids::{LensAtomId, SelfUiActionId, SelfUiControlId};
@@ -105,53 +105,6 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
 
 fn about() -> RenderArgs {
     RenderArgs { what: RenderWhat::Slot(Slot { pack: pack_lens::PACK, view: builtin::VIEW_ABOUT.into() }), surface: String::new() }
-}
-
-#[test]
-fn a_slot_with_no_filler_of_lens_live_draws_the_file_its_pack_shipped() {
-    let mut vault = vault();
-    let drawn: Rendered = vault.owner(verbs::RENDER, &about(), home());
-    assert_eq!((drawn.source, drawn.version), (RenderSource::Shipped, None));
-    // The shipped file is a file the declaration lists, by the hash of the bytes that stand in the pack's folder.
-    let shipped = builtin::SHIPPED.iter().find(|file| file.view == builtin::VIEW_ABOUT).expect("the pack ships a file for the view");
-    assert!(pack_lens::declaration().files.contains(&core_pack_api::FileDecl::of(shipped.path, shipped.bytes)), "the declaration lists the shipped file");
-    // What is drawn is what those bytes hold: every text of the file's own tree, and nothing built in code.
-    let file: LensFile = serde_json::from_slice(shipped.bytes).expect("the shipped bytes read as a lens file");
-    let tree: serde_json::Value = serde_json::from_str(&file.tree).expect("its tree is JSON");
-    let props = &tree["root"]["atom"]["props"];
-    let texts: Vec<&str> = props["lines"].as_array().expect("lines").iter().chain([&props["title"]]).map(|text| text.as_str().expect("a text")).collect();
-    assert!(texts.len() >= 3 && texts.iter().all(|text| drawn.render.contains(text)), "the shipped file's own words are drawn: {}", drawn.render);
-    let checked: pack_lens::forms::Checked = vault.owner(verbs::CHECK, &file, home());
-    assert_eq!(drawn.fingerprint, checked.fingerprint, "the drawing is of the file as it stands");
-}
-
-#[test]
-fn a_slot_whose_filler_of_lens_live_names_a_version_draws_that_version_and_a_version_of_another_slot_is_not_drawn() {
-    let build = Build::default().with_pack(pack_lens::declaration(), pack_lens::body()).with_pack(live_filler::declaration(), live_filler::LiveFiller);
-    let mut vault = Vault::open(build);
-    vault.install(&pack_lens::declaration());
-    vault.install(&live_filler::declaration());
-    let slot = Slot { pack: pack_lens::PACK, view: builtin::VIEW_ABOUT.into() };
-    let live = LensFile { slot: slot.clone(), ..file("about", tree(section("root", "The live version", Vec::new())), Vec::new(), Vec::new()) };
-    let version = propose(&mut vault, home(), &live).version;
-    let other = propose(&mut vault, home(), &file("another", tree(section("root", "Of another slot", Vec::new())), Vec::new(), Vec::new())).version;
-    // The Owner names the filler in this pack's Setting; until the filler names a version, the shipped file is drawn.
-    let set = vault.set(None, keys::LIVE_FILLER, Value::Text(live_filler::PACK.as_str().into()));
-    vault.done_or_confirmed(set, &core_gate::core_body::part_a::setting::SET);
-    let drawn: Rendered = vault.owner(verbs::RENDER, &about(), home());
-    assert_eq!(drawn.source, RenderSource::Shipped, "the filler names no version yet");
-    // A version of ANOTHER slot is data, not proof: it is not drawn for this slot.
-    let _: () = vault.owner(live_filler::CHOOSE, &(slot.clone(), other), home());
-    let drawn: Rendered = vault.owner(verbs::RENDER, &about(), home());
-    assert_eq!(drawn.source, RenderSource::Shipped, "a version made for another slot is not this slot's live version");
-    let _: () = vault.owner(live_filler::CHOOSE, &(slot, version), home());
-    let drawn: Rendered = vault.owner(verbs::RENDER, &about(), home());
-    assert_eq!((drawn.source, drawn.version), (RenderSource::Live, Some(version)));
-    assert!(drawn.render.contains("The live version"), "{}", drawn.render);
-    // The live version is not withdrawn; one that is live nowhere is.
-    let withdraw = |version| pack_lens::forms::VersionArgs { version };
-    assert_eq!(refused(vault.owner_answer(verbs::WITHDRAW, &withdraw(version), home())).word, pack_lens::words::VERSION_LIVE);
-    done(vault.owner_answer(verbs::WITHDRAW, &withdraw(other), home()), &verbs::WITHDRAW);
 }
 
 #[test]

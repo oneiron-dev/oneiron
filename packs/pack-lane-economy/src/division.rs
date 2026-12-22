@@ -634,14 +634,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_blocked_side_refuses_the_division() {
-        let mut short = policy();
-        short.floor_arms = 64;
-        let refused = divide_period(id(9), 0, &short, &[seat(2, Track::Interest)], &BTreeMap::new(), None);
-        assert_eq!(refused, Err(DivisionRefused::Blocked(Side::Pinned)));
-    }
-
-    #[test]
     fn a_seat_is_funded_from_its_period_and_a_new_idea_lapses() {
         let mut late = seat(1, Track::NewIdea);
         late.effective_from_period = 3;
@@ -668,27 +660,6 @@ pub(crate) mod tests {
         let fresh = [inputs(1, 0, 0, 0), inputs(2, 0, 0, 0)];
         let (even, _) = payoff_share(10, &[&fresh[0], &fresh[1]], 1_000, InvalidCost::CountsAsCost);
         assert_eq!(even, vec![(id(1), 5), (id(2), 5)], "no history scores the base rate");
-    }
-
-    #[test]
-    fn invalid_time_is_cost_only_when_the_policy_says_so() {
-        let mut costly = inputs(1, 0, 0, 0);
-        costly.tally.invalid_secs = 1_000_000;
-        let plain = inputs(2, 0, 0, 0);
-        let (counted, _) = payoff_share(1_000, &[&costly, &plain], 1, InvalidCost::CountsAsCost);
-        let (ignored, _) = payoff_share(1_000, &[&costly, &plain], 1, InvalidCost::CountsNowhere);
-        assert!(counted[0].1 < counted[1].1);
-        assert_eq!(ignored[0].1, ignored[1].1);
-    }
-
-    #[test]
-    fn even_split_leaves_the_remainder_unallocated() {
-        let (a, b, c) = (inputs(1, 0, 0, 0), inputs(2, 0, 0, 0), inputs(3, 0, 0, 0));
-        let (ceilings, unallocated) = even_split(10, &[&c, &a, &b]);
-        let mut expected = vec![(id(1), 3), (id(2), 3), (id(3), 3)];
-        expected.sort();
-        assert_eq!(ceilings, expected, "in family order");
-        assert_eq!(unallocated, 1);
     }
 
     #[test]

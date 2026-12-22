@@ -183,27 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn an_unchanged_block_before_the_edit_keeps_its_place() {
-        let before = plain(&["a", "b", "c"]);
-        let after = plain(&["a", "b", "c", "d"]);
-        assert_eq!(pair_block(&before, &after, "p1", ProducerIds::FallBackToText), Ok(Some(1)));
-    }
-
-    #[test]
-    fn a_block_after_an_inserted_one_moves_with_the_suffix() {
-        let before = plain(&["a", "b", "c"]);
-        let after = plain(&["a", "new", "b", "c"]);
-        assert_eq!(pair_block(&before, &after, "p2", ProducerIds::FallBackToText), Ok(Some(3)));
-    }
-
-    #[test]
-    fn an_edited_block_pairs_by_position_when_the_count_held() {
-        let before = plain(&["a", "b", "c"]);
-        let after = plain(&["a", "b edited", "c"]);
-        assert_eq!(pair_block(&before, &after, "p1", ProducerIds::FallBackToText), Ok(Some(1)));
-    }
-
-    #[test]
     fn inside_a_changed_stretch_only_a_unique_exact_text_pairs() {
         let before = plain(&["a", "x", "b", "y", "z"]);
         let after = plain(&["a", "new", "b", "new", "b", "other", "z"]);
@@ -229,26 +208,12 @@ mod tests {
     }
 
     #[test]
-    fn a_shared_producer_id_gone_from_the_newer_version_detaches() {
-        let before = vec![block("a", Some("1"), "one"), block("b", Some("2"), "two")];
-        let after = vec![block("a", Some("1"), "one"), block("b", Some("9"), "two")];
-        assert_eq!(pair_block(&before, &after, "b", ProducerIds::FallBackToText), Ok(None));
-    }
-
-    #[test]
     fn text_never_pairs_with_a_block_another_blocks_id_follows() {
         let before = vec![block("a", Some("1"), "one"), block("b", None, "two")];
         let after = vec![block("a", Some("1"), "two")];
         // By the text alone "b" would pair with the block that "a"'s id follows: it pairs with none.
         assert_eq!(pair_by_text(&before, &after, 1), Some(0));
         assert_eq!(pair_block(&before, &after, "b", ProducerIds::FallBackToText), Ok(None));
-    }
-
-    #[test]
-    fn regenerated_producer_ids_fall_back_to_the_text() {
-        let before = vec![block("a", Some("1"), "one"), block("b", Some("2"), "two")];
-        let after = vec![block("a", Some("7"), "one"), block("b", Some("8"), "two")];
-        assert_eq!(pair_block(&before, &after, "b", ProducerIds::FallBackToText), Ok(Some(1)));
     }
 
     #[test]

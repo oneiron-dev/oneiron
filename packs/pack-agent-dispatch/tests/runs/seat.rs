@@ -5,13 +5,13 @@ use core_gate::kinds::TABLE_RECEIPT;
 use core_gate::types::{CallAnswer, Receipt};
 use core_machine::MachineId;
 use core_machine::acts::AgentNamed;
+use core_pack_api::Declaration;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{ActInput, Declaration};
 use pack_agent_definitions::forms::{AdmitArgs, Admitted, Bound, Definition, SaveArgs, Saved};
 use pack_agent_definitions::verbs as agentdef_verbs;
 use pack_agent_dispatch::forms::{SpawnArgs, Spawned};
@@ -285,26 +285,6 @@ pub fn start_child(
     };
     let (bytes, _) = done(ans, &dispatch_verbs::SPAWN);
     postcard::from_bytes(&bytes).expect("Spawned decodes")
-}
-
-/// Calls `dispatch.spawn` as Owner with an explicit `RunCut` outer frame and returns the raw
-/// `CallAnswer`.
-pub fn call_owner_spawn_with_cut(
-    vault: &mut Vault,
-    tag: &str,
-    args: &SpawnArgs,
-    cut: &core_pack_api::carry::RunCut,
-    place: Place,
-) -> CallAnswer {
-    let entry = ActInput {
-        args: postcard::to_allocvec(args).expect("encodes"),
-        ..ActInput::default()
-    };
-    let call = core_gate::types::CallId::of(&[b"dispatch.runs.cut", tag.as_bytes()]);
-    vault
-        .host()
-        .call_with_this_machines_key(call, dispatch_verbs::SPAWN, cut.frame(&entry), place)
-        .expect("machine key signs")
 }
 
 /// Reads all stored receipts for `verb` directly from `TABLE_RECEIPT`.

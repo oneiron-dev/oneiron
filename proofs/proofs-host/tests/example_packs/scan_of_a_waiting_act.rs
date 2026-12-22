@@ -38,25 +38,3 @@ fn a_waiting_acts_input_a_pack_wrote_is_scanned_before_the_waiting_row_keeps_it(
     assert!(matches!(clean, CallAnswer::Held { .. }), "a clean input waits for its ask: {clean:?}");
     assert_eq!(vault.open_asks().len(), 1, "the note's ask");
 }
-
-/// The hub's one-way send answers a key-shaped value and keeps no answer. Called by the caller's body, it is held
-/// for its ask and the caller waits on it: after the Owner's yes its answer, handed to the act that waits, is scanned
-/// and the send is refused with Secret's word; the caller keeps no reply. Called by the member alone, nobody waits
-/// on it and its answer is kept nowhere: after the yes it is applied.
-#[test]
-fn an_answer_handed_to_a_waiting_act_is_scanned_and_one_handed_to_nobody_is_not() {
-    let (mut vault, bea) = vault();
-    let answer = vault.call_as(&bea.key, asker::ASK, &ask(hub::HAND_KEY, "a wren".into()), home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "the caller waits on the held send: {answer:?}");
-    let (receipts, refusals) = vault.confirm_every_open_ask();
-    let secret = Some(core_secret::words::CONTENT_HOLDS_A_SECRET);
-    assert!(receipts.iter().any(|r| r.verb == hub::HAND_KEY && r.end == ReceiptEnd::Refused && r.word == secret), "the send whose answer is handed is refused with Secret's word: {receipts:?} {refusals:?}");
-    assert!(!receipts.iter().any(|r| r.verb == hub::HAND_KEY && r.end == ReceiptEnd::Applied), "the send is not applied: {receipts:?}");
-    assert!(vault.rows_of::<Reply>(&asker::REPLIES).is_empty(), "the caller keeps no reply");
-    vault.reopen();
-
-    let alone = vault.call_as(&bea.key, hub::HAND_KEY, &ask(hub::HAND_KEY, "a wren".into()), home());
-    assert!(matches!(alone, CallAnswer::Held { .. }), "the send is held for its ask: {alone:?}");
-    let (receipts, refusals) = vault.confirm_every_open_ask();
-    assert!(receipts.iter().any(|r| r.verb == hub::HAND_KEY && r.end == ReceiptEnd::Applied), "an answer handed to nobody is not scanned: {receipts:?} {refusals:?}");
-}

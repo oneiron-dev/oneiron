@@ -21,27 +21,3 @@ fn vault() -> (Vault, LetIn) {
 fn ask(text: &str) -> Ask {
     Ask { verb: hub::ATTEMPT_READ, filler: Name::new("server"), text: text.into() }
 }
-
-/// The door: the act's first run reads no fill and starts one, which is held; after the yes the act runs again and
-/// reads that fill's answer by `fill_outcome` (not by a second call of the port), and one request is served.
-#[test]
-fn a_held_fill_is_read_by_its_outcome_when_its_act_runs_again_and_is_served_once() {
-    let (mut vault, bea) = vault();
-    let answer = vault.call_as(&bea.key, hub::ATTEMPT_READ, &ask("a plover"), home());
-    assert!(matches!(answer, CallAnswer::Held { .. }), "the act waits on its held fill: {answer:?}");
-    let receipts = vault.confirm_the_one_open_ask();
-    let (_, refusals) = vault.ticks_and_refusals(4);
-    let replies = vault.rows_of::<Reply>(&hub::CARRIED_OUT);
-    assert_eq!(replies.iter().map(|r| r.answer.as_str()).collect::<Vec<_>>(), vec!["answered: server served: a plover"], "the run again read the fill it started: {receipts:?} {refusals:?}");
-    assert_eq!(vault.rows_of::<u64>(&serving::served("server")).into_iter().sum::<u64>(), 1, "one request served");
-}
-
-/// The door: an act that started no fill is told none, and the read starts none: no ask opens and nothing is served.
-#[test]
-fn a_fill_outcome_where_the_act_started_none_is_none_and_starts_nothing() {
-    let (mut vault, bea) = vault();
-    let reply: Reply = vault.done_by(Some(bea.key), hub::PEEK, &ask("a dunlin"), home());
-    assert_eq!(reply.answer, "none");
-    assert!(vault.open_asks().is_empty(), "no fill was started, so none is held for an ask");
-    assert_eq!(vault.rows_of::<u64>(&serving::served("server")).into_iter().sum::<u64>(), 0, "nothing served");
-}

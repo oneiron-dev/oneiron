@@ -47,7 +47,6 @@ pub const BENCH_TAUGHT: Name = Name::new("bench.taught");
 pub const BENCH_RAN: Name = Name::new("bench.ran");
 /// A row the fixture wrote from another: a source with a lineage.
 pub const BENCH_DERIVED: Name = Name::new("bench.derived");
-pub const BENCH_DERIVE: Name = Name::new("bench.derive");
 /// The value of an axis for one version, as a test taught it.
 pub const BENCH_AXIS: Name = Name::new("bench.axis");
 const BENCH_ROWS: Name = Name::new("bench.rows");
@@ -301,13 +300,6 @@ pub fn owner_confirming<T: Serialize>(vault: &mut Vault, verb: Name, args: &T, p
     }
 }
 
-/// Wren's fork under the asking policy a new vault starts with: her call NAMES the campaign's row, the row the
-/// fork's make is bound to (`ActInput::binds`), so the Owner's one yes covers the fork and its make.
-pub fn held_fork_naming_the_campaign(bed: &mut Bed, fork: &ForkArgs) -> CallAnswer {
-    let frame = ActInput { args: bytes(fork), binds: vec![RowKey::by_id(pack_experiment_loop::kinds::CAMPAIGN, fork.campaign)], ..ActInput::default() };
-    bed.vault.call(Some(bed.writer.key), verbs::FORK, frame, home())
-}
-
 pub fn quality() -> Vec<GoalAxis> {
     vec![GoalAxis { name: QUALITY.into(), kind: AxisKind::Primary, from: AxisFrom::Cases }]
 }
@@ -428,12 +420,6 @@ impl Bed {
         reads
     }
 
-    /// A record the fixture writes FROM `source`: a row whose lineage names it.
-    pub fn derived_from(&mut self, source: &RowKey, text: &str) -> RowKey {
-        let id: Id = self.vault.owner(BENCH_DERIVE, &(source.clone(), text.to_string()), home());
-        record_key(RecordId(id))
-    }
-
     /// How many rows the Store holds in one table (a scan of every stored row; the vault is opened again).
     pub fn rows_in(&mut self, table: &Name) -> usize {
         let rows = self.vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).count();
@@ -466,22 +452,6 @@ pub fn change_row(change: &str) -> RowKey {
 /// The label of a case: the digest of the stored bytes of the output that passes it.
 pub fn label_of(case: &RowKey) -> VersionHash {
     digest_of(&passing_output(case))
-}
-
-/// The Owner switches the experiment loop off, or on again, with the core's own verb: off, its body runs no more
-/// and its rows stay.
-pub fn switch_the_loop(vault: &mut Vault, on: bool) {
-    let verb = if on { core_pack::verbs::SWITCH_ON } else { core_pack::verbs::SWITCH_OFF };
-    let switched = vault.owner_answer(verb.clone(), &pack_experiment_loop::PACK, core_vault::log::log_place());
-    proofs_host::done(switched, &verb);
-}
-
-/// The tables of the pack whose stored rows hold `value` in a body or a key; the vault is opened again.
-pub fn tables_of_the_pack_holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
-    // Each is told as `table (kind)`; the pack's kinds sit in tables of the same name.
-    let tables = vault.tables_holding(value).into_iter().filter(|table| table.starts_with("experiment.")).map(|table| table.split(' ').next().unwrap_or_default().to_string()).collect();
-    vault.reopen();
-    tables
 }
 
 /// One hour: the default cadence of the pack's job.

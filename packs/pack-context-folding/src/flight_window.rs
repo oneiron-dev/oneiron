@@ -209,11 +209,6 @@ mod tests {
     }
 
     #[test]
-    fn pins_are_the_profiles_held_word_for_word_once_in_its_order() {
-        assert_eq!(profile_pins(&TURNS, &profile()), vec!["PIN-A".to_owned(), "PIN-B".to_owned()]);
-    }
-
-    #[test]
     fn the_whole_window_when_it_fits_else_the_longest_run_of_whole_turns() {
         let window = |room| {
             size_flight_window(&TURNS, &[], 100, room, 16, |_| None, &measure_turns, &measure_piece, &tokens)

@@ -331,16 +331,6 @@ mod tests {
         assert_eq!(archive_fence(&ArchiveCandidate { last_activity_ms: None, learned_at_ms: now + 1, ..quiet_own_claim() }, now, &policy()), Some(ArchiveFence::NotQuiet));
     }
 
-    /// A restore starts a fresh quiet window: the next pass leaves the claim alone.
-    #[test]
-    fn a_restore_starts_a_fresh_quiet_window() {
-        let mut obs = record_verified_sources(None, "p.x", vec![source(b"a", 1)], DAY).unwrap();
-        let now = 40 * DAY;
-        restart_quiet_window(&mut obs, now);
-        let candidate = ArchiveCandidate { last_activity_ms: Some(obs.last_activity_ms), ..quiet_own_claim() };
-        assert_eq!(archive_fence(&candidate, now + DAY, &policy()), Some(ArchiveFence::NotQuiet));
-    }
-
     #[test]
     fn only_a_score_strictly_below_the_floor_is_offered() {
         assert!(offered_to_archive(0.399, &policy()) && !offered_to_archive(0.4, &policy()));

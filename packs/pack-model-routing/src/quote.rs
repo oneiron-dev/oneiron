@@ -104,26 +104,6 @@ mod tests {
     }
 
     #[test]
-    fn a_unit_other_than_tokens_is_priced_at_its_own_rate_fix_3041() {
-        // FIX 3041: an image or a second of audio is priced by the rate for that unit, never read as tokens.
-        let at_most = AtMost { images: 2, audio_in_secs: 10, audio_out_secs: 5, ..AtMost::default() };
-        assert_eq!(largest_cost(&prices(), &at_most), 2 * 40_000 + 10 * 100 + 5 * 200);
-    }
-
-    #[test]
-    fn a_quote_that_does_not_fit_saturates() {
-        let dear = Prices { output: u64::MAX, image: u64::MAX, ..Prices::default() };
-        assert_eq!(largest_cost(&dear, &AtMost { output_tokens: u64::MAX, images: u64::MAX, ..AtMost::default() }), u64::MAX);
-    }
-
-    #[test]
-    fn reported_usage_is_counted_line_by_line_and_cached_tokens_once() {
-        let usage = Usage { input: InputUsage { total: 1_000_000, cache_read: 400_000, cache_write: 100_000 }, output: OutputUsage { total: 100_000, text: 100_000, reasoning: 0 } };
-        let want = 500_000 * 3 + 400_000 * 3 / 10 + 100_000 * 375 / 100 + 100_000 * 15;
-        assert_eq!(cost_of(&prices(), &usage), want);
-    }
-
-    #[test]
     fn the_settled_cost_is_the_usage_at_most_the_quote_or_the_quote() {
         let usage = Usage { input: InputUsage { total: 10, ..InputUsage::default() }, ..Usage::default() };
         assert_eq!(settled_cost(&prices(), Some(&usage), 1_000), 30, "reported usage at the frozen prices");

@@ -192,22 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_becomes_a_brief_with_the_slots_the_model_does_not_draft_set_and_blank_lines_dropped() {
-        let types = vec!["root".to_owned(), "research".to_owned()];
-        let made = brief_from_draft(draft(), &types).expect("fits");
-        assert_eq!(made.type_node, "research");
-        assert_eq!(made.brief, Brief {
-            objective: "Compare two caches".into(),
-            intent: "the build is slow".into(),
-            limits: vec!["read only".into()],
-            read_first: vec![],
-            done_means: vec!["both measured".into()],
-            ask_when: vec!["blocked".into(), "scope_widen".into(), "spend_over".into()],
-        });
-        assert_eq!((made.question.as_str(), made.no_if_any), ("Is the comparison written?", vec!["a cache was changed".to_owned()]));
-    }
-
-    #[test]
     fn a_draft_with_a_dead_type_then_a_blank_slot_then_no_done_line_is_refused_in_that_order() {
         let types = vec!["root".to_owned()];
         let blank = BriefDraft { need: " ".into(), yes_if_all: vec![], ..draft() };

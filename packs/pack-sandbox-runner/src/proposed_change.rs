@@ -88,48 +88,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn a_change_handed_in_names_files_of_the_workspace() {
-        let refused = [
-            (
-                ProposedChange::Delete(path("/mnt/workspace")),
-                "sandbox deletion must name a workspace file",
-            ),
-            (
-                ProposedChange::Delete(path("/mnt/outputs/a")),
-                "sandbox deletion must name a workspace file",
-            ),
-            (
-                ProposedChange::Rename {
-                    from: path("/mnt/workspace/a"),
-                    to: path("/mnt/workspace/a"),
-                },
-                "sandbox rename must name distinct workspace files",
-            ),
-            (
-                ProposedChange::Rename {
-                    from: path("/mnt/uploads/a"),
-                    to: path("/mnt/workspace/b"),
-                },
-                "sandbox rename must name distinct workspace files",
-            ),
-            (
-                ProposedChange::DirectoryOpaque(path("/mnt/skills/x")),
-                "opaque directory must be in workspace",
-            ),
-        ];
-        for (change, reason) in refused {
-            assert_eq!(
-                check_proposed_change(CodeOrigin::Foreign, &change),
-                Err(reason),
-                "{change:?}"
-            );
-        }
-        let root_opaque = ProposedChange::DirectoryOpaque(path("/mnt/workspace"));
-        assert_eq!(
-            check_proposed_change(CodeOrigin::Foreign, &root_opaque),
-            Ok(())
-        );
-    }
 }

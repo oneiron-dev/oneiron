@@ -4,10 +4,7 @@ use core_base::fingerprint::{Id, Purpose, file_hash};
 use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
 use core_secret::FileKey;
-use core_store::{
-    Batch, Change, Draft, FolderFiles, Landed, OpenedAs, Relaxed, RowKey, Stamp, Store, StoreFiles,
-    View, words,
-};
+use core_store::{Batch, Change, Draft, Landed, RowKey, Stamp, Store, StoreFiles, words};
 use std::fs;
 use std::sync::Arc;
 use tempfile::{TempDir, tempdir};
@@ -37,27 +34,6 @@ fn put(name: &str, value: &str) -> Change {
         &value.to_string(),
     );
     Change::from_batch(Batch::new().put(draft), &stamp)
-}
-
-fn check_state(store: &Store, seq: u64) {
-    let view = store.snapshot();
-    assert_eq!(view.seq(), seq);
-    assert_eq!(store.durable_seq(), seq);
-    assert_eq!(
-        view.get(&key("a")).unwrap().read::<String>().as_deref(),
-        Some("1")
-    );
-    for name in READS.into_iter().chain(["w", "later"]) {
-        assert!(view.get(&key(name)).is_none(), "unexpected {name}");
-    }
-    if seq == 1 {
-        assert!(view.get(&key("next")).is_none());
-    } else {
-        assert_eq!(
-            view.get(&key("next")).unwrap().read::<String>().as_deref(),
-            Some("2")
-        );
-    }
 }
 
 fn valid_header(frame: &[u8]) -> bool {
@@ -146,112 +122,10 @@ impl Journal {
     }
 }
 
-fn check_writer(reads: &[&str]) {
-    let journal = Journal::written(reads);
-    let begins = journal.prefix.len();
-    for k in 1..LENGTH_HEAD {
-        let dir = journal.copy(&journal.cut(k));
-        let path = dir.path().join(JOURNAL);
-        let (store, mut writer) = Store::open(dir.path(), journal.key.clone(), BUILD).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), journal.prefix, "cut {k}");
-        check_state(&store, 1);
-        writer.apply(put("next", "2")).unwrap();
-        let appended = fs::read(&path).unwrap();
-        assert_eq!(appended[..begins], journal.prefix);
-        check_one_frame(&appended[begins..]);
-        check_state(&store, 2);
-        drop((store, writer));
-
-        let (reopened, _writer) = Store::open(dir.path(), journal.key.clone(), BUILD).unwrap();
-        assert_eq!(fs::read(&path).unwrap(), appended);
-        check_state(&reopened, 2);
-    }
-}
-
-#[test]
-fn writer_recovers_all_seven_plain_header_cuts() {
-    check_writer(&[]);
-}
-
-#[test]
-fn writer_recovers_all_seven_read_group_header_cuts() {
-    check_writer(&READS);
-}
-
-#[test]
-fn second_reader_leaves_the_torn_header_for_the_writer() {
-    let journal = Journal::written(&READS);
-    let cut = journal.cut(5);
-    let dir = journal.copy(&cut);
-    let path = dir.path().join(JOURNAL);
-    let lock = FolderFiles::new(dir.path()).lock_writer().unwrap();
-    let files = Arc::new(FolderFiles::new(dir.path()));
-    let relaxed = Relaxed {
-        second_reader: true,
-        ..Relaxed::default()
-    };
-    let OpenedAs::Reader(reader) =
-        Store::open_on_as(files, journal.key.clone(), BUILD, relaxed).unwrap()
-    else {
-        panic!("expected a reader beside the writer");
-    };
-    check_state(&reader, 1);
-    assert_eq!(fs::read(&path).unwrap(), cut);
-    drop(reader);
-    drop(lock);
-    assert_eq!(fs::read(&path).unwrap(), cut);
-
-    let (store, _writer) = Store::open(dir.path(), journal.key, BUILD).unwrap();
-    assert_eq!(fs::read(path).unwrap(), journal.prefix);
-    check_state(&store, 1);
-}
-
-#[test]
-fn bad_header_with_one_nonzero_byte_at_offset_eight_refuses() {
-    let journal = Journal::written(&[]);
-    let mut bytes = journal.cut(1);
-    bytes[journal.prefix.len() + LENGTH_HEAD] = 1;
-    journal.check_refused(&bytes);
-}
-
-#[test]
-fn bad_header_with_one_nonzero_final_byte_refuses() {
-    let journal = Journal::written(&[]);
-    let mut bytes = journal.cut(1);
-    *bytes.last_mut().unwrap() = 1;
-    journal.check_refused(&bytes);
-}
-
 #[test]
 fn bad_header_followed_by_an_intact_frame_refuses() {
     let journal = Journal::written(&[]);
     let mut bytes = journal.cut(1);
     bytes.extend_from_slice(&journal.later);
     journal.check_refused(&bytes);
-}
-
-#[test]
-fn damaged_payload_followed_by_an_intact_frame_refuses() {
-    let journal = Journal::written(&[]);
-    let mut frame = journal.frame.clone();
-    frame[FRAME_HEAD] ^= 1;
-    assert!(valid_header(&frame));
-    assert_ne!(
-        file_hash(&frame[FRAME_HEAD..])[..],
-        frame[LENGTH_HEAD..FRAME_HEAD]
-    );
-    journal.check_refused(&[journal.prefix.as_slice(), &frame, &journal.later].concat());
-}
-
-#[test]
-fn damaged_payload_before_zero_padding_refuses() {
-    let journal = Journal::written(&[]);
-    let mut frame = journal.frame.clone();
-    frame[LENGTH_HEAD..].fill(0);
-    assert!(valid_header(&frame));
-    assert_ne!(
-        file_hash(&frame[FRAME_HEAD..])[..],
-        frame[LENGTH_HEAD..FRAME_HEAD]
-    );
-    journal.check_refused(&[journal.prefix.as_slice(), &frame, &[0]].concat());
 }

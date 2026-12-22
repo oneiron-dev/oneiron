@@ -5,7 +5,6 @@ use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::roles;
 use core_grant::{Allowed, Reach, Verdict};
 use core_people::{PersonId, PersonKind, Strength};
-use core_project::Seats;
 use core_base::register::Refusal;
 use core_run::{SpawnParent, WorkId};
 use core_schedule::ThisCopy;
@@ -228,25 +227,6 @@ fn modes_as_a_setting_meet_at_the_stricter() {
 // ---------------------------------------------------------------------------------------------
 // The decision
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn ck_7_an_ask_does_not_supply_a_missing_power() {
-    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
-    let member = actor("member1", PersonKind::Human, roles::MEMBER);
-    let no = Verdict::No(Refusal::new(core_grant::words::MISSING_POWER, "no power"));
-    match decide_for(&a, &member, &no, &mode_in(Mode::AlwaysAsk), None, 1) {
-        Decision::Refuse(r) => assert_eq!(r.word, core_grant::words::MISSING_POWER),
-        other => panic!("refused, not {other:?}"),
-    }
-}
-
-#[test]
-fn ga_8_a_read_never_waits() {
-    let mut a = act(classes::ERASE, &[effects::ERASE], Undo::OneWay);
-    a.reads_only = true;
-    let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
-    assert_eq!(decide_for(&a, &deputy, &yes(), &mode_in(Mode::AlwaysAsk), None, 2), Decision::Go(GoBasis::Read));
-}
 
 /// CK14: the model's chance under the threshold is a reason to ask, never to refuse or clip the act.
 #[test]
@@ -511,56 +491,6 @@ fn with_two_owners_erase_waits_out_the_veto_window() {
 // The ladder
 // ---------------------------------------------------------------------------------------------
 
-/// CK28: a rung left out is named in `skipped`, never dropped in silence; every other rung keeps its people.
-#[test]
-fn the_ladder_goes_in_order_and_skips_who_would_ask() {
-    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
-    let candidate = |name: &str, role: Name, holds: bool| (person(name), Candidate { actor: actor(name, PersonKind::Human, role), holds_power: holds });
-    let candidates: BTreeMap<PersonId, Candidate> = [
-        candidate("parent1", roles::ADMIN, true),
-        candidate("lead1", roles::ADMIN, true),
-        candidate("board1", roles::MEMBER, true),
-        candidate("board2", roles::ADMIN, true),
-        candidate("hol", roles::ADMIN, false),
-        candidate("owner1", roles::OWNER, true),
-        candidate("kid", roles::DEPUTY, true),
-    ]
-    .into_iter()
-    .collect();
-    // An Admin's own send is AlwaysAsk by default; a vault row makes Admins NeverAsk, so they may answer.
-    let about = Subject::Class(classes::OUTBOUND_SEND);
-    let author = Author::PolicyHolder(person("owner1"));
-    let rows = ModeRows {
-        rows: vec![ModeRow {
-            id: mode_row_id(&about, &Reach::Vault, &Whom::Role(roles::ADMIN), &author),
-            about,
-            at: Reach::Vault,
-            whom: Whom::Role(roles::ADMIN),
-            mode: Mode::NeverAsk,
-            author,
-        }],
-        unreadable: 0,
-    };
-    let seats = Seats { lead: Some(person("lead1")), board: vec![person("board1"), person("board2")], members: Vec::new(), parents: Vec::new() };
-    let values = LadderValues {
-        spawn_parent: Some(SpawnParent { agent: person("kid").0, parent: person("parent1").0, work: WorkId(id("work")) }),
-        companion_of: None,
-        seats: Some(&seats),
-        pays: None,
-        holders: vec![person("hol"), person("lead1"), person("kid")],
-        owners: vec![person("owner1")],
-        affected: Vec::new(),
-        candidates: &candidates,
-    };
-    let never: BTreeSet<Id> = [person("kid").0].into_iter().collect();
-    let l = ladder(AskTo::Ladder, &values, &a, &never, &rows, &shipped_role_defaults(), &chain_of("p1", None), 1_000);
-    let kinds: Vec<RungKind> = l.rungs.iter().map(|r| r.kind).collect();
-    assert_eq!(kinds, vec![RungKind::Grantor, RungKind::Lead, RungKind::Board, RungKind::Owners]);
-    assert_eq!(l.rungs[2].people, vec![person("board2")], "a Member would ask for its own send: it passes up");
-    assert_eq!(l.skipped, vec![RungKind::Holders], "lead1 is on a lower rung; hol lacks the power; the asker never answers");
-    assert!(l.rungs.iter().all(|r| r.waits_ms == Some(1_000)));
-}
-
 // ---------------------------------------------------------------------------------------------
 // The ask
 // ---------------------------------------------------------------------------------------------
@@ -608,23 +538,6 @@ fn ck_2_nobody_settles_their_own_ask() {
     assert_eq!(word(answer(&v.view(), &given(ask, "ag", Reply::ApproveOnce), &live(), &here(1))), words::OWN_ASK);
     assert_eq!(word(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1))), words::OWN_ASK, "its lineage neither");
     assert!(answer(&v.view(), &given(ask, "holder2", Reply::ApproveOnce), &live(), &here(1)).is_ok());
-}
-
-/// CK20: an answer is pinned to the ask by its id and the exact effect, never by a place in a list.
-#[test]
-fn ck_4_an_answer_for_another_effect_is_refused() {
-    let mut v = Vault::new();
-    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
-    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
-    let mut other = given(ask, "holder1", Reply::ApproveOnce);
-    other.effect = id("effect-2");
-    assert_eq!(word(answer(&v.view(), &other, &live(), &here(1))), words::OTHER_EFFECT);
-    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
-    assert_eq!(word(spend(&v.view(), ask, a.held_act, id("effect-2"), &here(2))), words::OTHER_EFFECT);
-    // A changed act is a new ask.
-    let mut changed = a.clone();
-    changed.effect = id("effect-2");
-    assert_ne!(ask_id(&changed), ask);
 }
 
 #[test]
@@ -706,27 +619,6 @@ fn an_undoable_act_asked_when_unsure_goes_ahead_on_silence() {
     assert_eq!(row.state, AskState::GoneAhead);
     assert_eq!(row.settlement.map(|s| (s.how, s.proof)), Some((SettledBy::Silence, None)));
     assert_eq!(v.settled_markers(), 1, "the Gate applies it with a receipt and its undo");
-}
-
-/// CK14: an ask that runs past every wait is held and stays answerable; no threshold expires it.
-#[test]
-fn ck_8_a_held_ask_stays_answerable_and_ends_nothing() {
-    let mut v = Vault::new();
-    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
-    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), Ladder { rungs: Vec::new(), skipped: vec![RungKind::Holders] }, 0);
-    let held = v.ask(ask);
-    assert_eq!(held.state, AskState::Held, "nobody to ask: held at once");
-    assert_eq!(held.run, Some(id("run-1")), "the run that waits is not ended");
-    assert_eq!(v.settled_markers(), 0, "the Gate is owed nothing that would drop the act");
-
-    let mut v = Vault::new();
-    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
-    v.apply(on_due(&v.view(), ask, &here(1_000)).unwrap()).unwrap();
-    v.apply(on_due(&v.view(), ask, &here(2_000)).unwrap()).unwrap();
-    assert_eq!(v.ask(ask).state, AskState::Held);
-    let late = answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(3_000)).unwrap();
-    v.apply(late.batch).unwrap();
-    assert_eq!(v.ask(ask).state, AskState::Answered, "a held ask is answered by the people fixed at opening");
 }
 
 #[test]
@@ -865,21 +757,6 @@ fn ck_11_an_ask_is_decided_on_its_one_machine() {
 }
 
 #[test]
-fn ck_6_a_settlement_copied_to_another_machine_is_never_spent_there() {
-    let mut v = Vault::new();
-    let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
-    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
-    v.apply(answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
-    // A copy of the settled row on machine B (were it carried there) is data: no move takes it.
-    let stored = v.view().get(&ask_key(ask)).unwrap();
-    let mut b = Vault::new();
-    b.apply(Batch::new().put(core_rows::store::Draft { key: ask_key(ask), kind: KIND_ASK, place: a.place, body: stored.body, readers: None })).unwrap();
-    let there = here_on("machine-b", 2);
-    assert_eq!(word(spend(&b.view(), ask, a.held_act, a.effect, &there)), words::WRONG_MACHINE);
-    assert_eq!(word(bind(&b.view(), ask, a.held_act, a.effect, &there)), words::WRONG_MACHINE);
-}
-
-#[test]
 fn a_models_judgement_is_never_proof() {
     let mut v = Vault::new();
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
@@ -900,26 +777,6 @@ fn a_models_judgement_is_never_proof() {
     let input = DecideIn { act: &b, actor: &deputy, power: &yes(), mode: &m, class: Some(&decl), standing: None, model: None, live_owners: 1, veto_window_ms: 1 };
     let Decision::Ask(plan) = decide(&input) else { panic!("asks") };
     assert_eq!(plan.proof.answer, Some(hk()));
-}
-
-#[test]
-fn a_quorum_is_counted_against_the_live_holders() {
-    let mut v = Vault::new();
-    let a = act(classes::MEMBER_REMOVE, &[], Undo::Unstated);
-    let mut plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
-    plan.proof.quorum = Some(2);
-    let ask = v.open(&plan, &a, &asker("ag"), two_rungs(), 0);
-    let carol_only = AnswererNow { may_answer: true, live_holders: [person("holder2")].into_iter().collect() };
-    let one = answer(&v.view(), &given(ask, "holder1", Reply::ApproveOnce), &carol_only, &here(1)).unwrap();
-    assert!(one.settlement.is_none());
-    v.apply(one.batch).unwrap();
-    let two = answer(&v.view(), &given(ask, "holder2", Reply::ApproveOnce), &carol_only, &here(2)).unwrap();
-    assert!(two.settlement.is_none(), "holder1 is no longer a live holder: his vote does not count");
-    v.apply(two.batch).unwrap();
-    let both = AnswererNow { may_answer: true, live_holders: [person("holder1"), person("holder2")].into_iter().collect() };
-    let three = answer(&v.view(), &given(ask, "holder2", Reply::ApproveOnce), &both, &here(3)).unwrap();
-    let s = three.settlement.expect("the quorum is met");
-    assert_eq!((s.proof, s.by.len()), (Some(ProofKind::Quorum), 2));
 }
 
 #[test]

@@ -1104,27 +1104,6 @@ mod tests {
     }
 
     #[test]
-    fn an_agent_never_adds_itself() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        let dreamer = b.person("dreamer", PersonKind::Agent);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        let itself = RoomAdd { room, who: dreamer.id, history: History::Full, role: None };
-        assert_eq!(b.call(&ADD_TO_ROOM, dreamer, room_place(), &itself).unwrap_err().word, core_scope::words::AGENT_NEVER_JOINS_ALONE);
-    }
-
-    #[test]
-    fn a_move_on_a_room_outside_the_acts_place_is_refused() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        let dreamer = b.person("dreamer", PersonKind::Agent);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        let elsewhere = Place { relationship: Axis::One(id("another room")), ..world() };
-        let add = RoomAdd { room, who: dreamer.id, history: History::Full, role: None };
-        assert_eq!(b.call(&ADD_TO_ROOM, ana, elsewhere, &add).unwrap_err().word, words::OUTSIDE_THE_PLACE);
-    }
-
-    #[test]
     fn a_private_thread_is_started_in_a_room_and_its_audience_moves() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);

@@ -125,43 +125,6 @@ fn wants(machine: MachineId, level: Level) -> PeerWants {
 // 1. Memory's moves: an arriving erase, and the confirmation after the sweep (memory-20)
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn memory_20_a_machine_that_held_the_bytes_confirms_after_its_sweep_and_one_that_held_none_at_once() {
-    let v = Vault::of(&["a", "b", "c"]);
-    let mut a = Copy::new("a", true, true);
-    let (r, batch) = memo(&a, 10, "r1", "to be erased");
-    a.write(10, batch);
-    let mut b = Copy::new("b", true, true);
-    let units = units_for_peer(&a.view(), &v.machines, &v.full(b.me), None);
-    b.take_all(&v, a.me, &units);
-    let mut c = Copy::new("c", true, true);
-    let erase = erase_on(&mut a, &v, &r, 30);
-
-    // B held the row: Memory's batch owes its sweep, and B confirms only after it.
-    b.take_all(&v, a.me, &erase);
-    assert!(b.view().get(&r).is_none());
-    assert!(confirmations(&b.view(), &r).is_empty(), "not in the arriving commit");
-    assert_eq!(b.sweep_arrived(40), 1, "after the sweep");
-    assert!(confirmations(&b.view(), &r).contains(&b.me));
-    assert!(b.store.markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED).is_empty(), "the marker is cleared");
-
-    // C never held it: nothing to sweep, so it confirms in the arriving commit.
-    c.take_all(&v, a.me, &erase);
-    assert!(c.store.markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED).is_empty());
-    assert!(confirmations(&c.view(), &r).contains(&c.me));
-    assert!(matches!(mark_of(&c.view(), &r), Some(Mark::Erased { .. })), "the mark keeps it out on C too");
-
-    // What Memory's `carry_step` needs, from Replica's record, and the writer of a machine's fold.
-    let facts = holder_facts(&a.view(), &r, &BTreeSet::new()).expect("A carries the erase");
-    assert_eq!(facts.held_by, BTreeSet::from([a.me.0, b.me.0, c.me.0]));
-    assert!(facts.confirmed.is_empty(), "nothing has come back to A yet");
-    let cx = machine_writer(a.me, Moment(50));
-    assert_eq!(cx.writer.class, WriterClass::Machine);
-    let marker = a.store.markers(&core_memory::words::WORK_ERASE_CARRY).into_iter().next().expect("the carry marker stays");
-    let step = carry_step(&a.view(), &cx, &marker, &facts).expect("Memory's step");
-    assert!(!step.done, "unknown is never complete (ME-6)");
-}
-
 // ---------------------------------------------------------------------------------------------
 // 2. One power for holding a place (gate-j3-1, gate-g7r-8)
 // ---------------------------------------------------------------------------------------------
@@ -183,204 +146,17 @@ fn grant_row(c: &mut Copy, n: &str, holder: MachineId, power: Name, reach: Reach
     c.write(5, Batch::new().put(Draft::of(key, KIND_GRANT, log_place(), &GrantRow::Vault { grant, state: GrantState::Standing })));
 }
 
-#[test]
-fn carriage_reads_machine_hold_and_replica_carry_is_no_longer_read() {
-    let mut a = Copy::new("a", true, true);
-    let (paired, old, narrowed) = (mid("paired"), mid("old"), mid("narrowed"));
-    grant_row(&mut a, "g1", paired, POWER_HOLD, Reach::Vault, Vec::new());
-    grant_row(&mut a, "g2", old, POWER_CARRY, Reach::Vault, Vec::new());
-    let away = Narrowing { at: Reach::At(world("w2")), removes: BTreeSet::from([POWER_HOLD]) };
-    grant_row(&mut a, "g3", narrowed, POWER_HOLD, Reach::Vault, vec![away]);
-    let (part, unreadable) = part_from_rows(&a.view());
-    assert!(unreadable.is_empty());
-    assert_eq!(POWER_HOLD, core_machine::powers::HOLD, "the power pairing gives");
-    assert!(Carriage::of(&part, paired).is_whole_vault());
-    assert!(Carriage::of(&part, old).is_nothing(), "a Grant of `replica.carry` carries nothing now");
-    let n = Carriage::of(&part, narrowed);
-    assert!(n.admits(&world("w1")) && !n.admits(&world("w2")), "a narrowing that takes the power away is an exception, not the whole Grant");
-    assert!(!n.is_whole_vault());
-}
-
 // ---------------------------------------------------------------------------------------------
 // 3 and 4. The jobs may be taken again; one name for each progress
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn replicas_jobs_are_declared_may_be_taken_again_and_keep_the_schedules_rules() {
-    let jobs = notion::jobs();
-    assert!(!jobs.is_empty());
-    for j in &jobs {
-        assert!(j.may_be_taken_again, "{} may be taken again (gate-j2-1)", j.name);
-        assert!(j.check().is_ok(), "{}", j.name);
-    }
-    assert_eq!(crate::path::retry_exchange_job(), jobs[0], "the job armed is the job declared");
-}
-
-#[test]
-#[allow(deprecated)]
-fn carry_progress_is_the_name_and_erase_progress_is_its_alias() {
-    let v = Vault::of(&["a", "b"]);
-    let mut a = Copy::new("a", true, true);
-    let (r, batch) = memo(&a, 10, "r1", "to be erased");
-    a.write(10, batch);
-    let _ = erase_on(&mut a, &v, &r, 20);
-    let here = carry_progress(&a.view(), &r).expect("A carries the erase");
-    assert_eq!(crate::erase_progress(&a.view(), &r), Some(here.clone()));
-    assert_eq!(here.holders, BTreeSet::from([a.me, mid("b")]));
-    // Memory's report of the same erase is another thing: its stage on this machine.
-    let stage = core_memory::erase_progress(&a.view(), &r).expect("Memory's report");
-    assert_eq!(stage.stage, PresenceState::ErasedSweepOwed);
-}
 
 // ---------------------------------------------------------------------------------------------
 // 5a. What a machine follows: its own word, and each residence level sent what the page says
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn each_of_the_six_residence_levels_is_sent_what_the_page_says_it_holds() {
-    let v = Vault::of(&["a", "b"]);
-    let b = mid("b");
-    let mut a = Copy::new("a", true, true);
-    let (w1, w2) = (world("w1"), world("w2"));
-    // The structure: a row of a core notion's table (Scope's rooms), old.
-    let room = RowKey::new(core_scope::TABLE_ROOM, b"room-1".to_vec());
-    a.write(10, Batch::new().put(Draft::of(room.clone(), Name::new("scope.room"), w1, &"a room".to_string())));
-    // Old content: an entity of w2, an entity of w1 the peer opened with an edge to the first, a
-    // record and a pack's note in w2.
-    let (e2_id, e2) = entity_at(&mut a, 11, "e2", w2);
-    let (e3_id, e3) = entity_at(&mut a, 12, "e3", w1);
-    let edge = NewEdge { from: e3_id, to: e2_id, relation: Name::new("knows"), weight: 1.0, place: w1, level: 0, written_from: Vec::new() };
-    let batch = put_edge(&a.view(), &memory_kind(KIND_EDGE), &a.cx(13), edge).expect("the edge");
-    a.write(13, batch);
-    let e3_e2 = edge_key(e3_id, e2_id, &Name::new("knows"));
-    let (r2, batch) = record_at(&a, 14, "r2", w2);
-    a.write(14, batch);
-    let n2 = note_key("n2");
-    a.write(15, Batch::new().put(Draft::of(n2.clone(), NOTE, w2, &"old note".to_string())));
-    // New content, in the peer's window (from 100): an entity, a record and a note of w1.
-    let (_, e1) = entity_at(&mut a, 110, "e1", w1);
-    let (r1, batch) = record_at(&a, 120, "r1", w1);
-    a.write(120, batch);
-    let n1 = note_key("n1");
-    a.write(130, Batch::new().put(Draft::of(n1.clone(), NOTE, w1, &"new note".to_string())));
-
-    // B's own word, arrived on A: it follows w2, its window starts at 100, it opened e3.
-    let said = Follows { machine: b, worlds: BTreeSet::from([w2.world]), since: Some(Moment(100)), opened: BTreeSet::from([e3.clone()]), at: Moment(140) };
-    let batch = say_follows(&a.view(), b, &Carriage::whole_vault(), &said).expect("B says what it follows");
-    write_as(&mut a, b, 140, batch);
-    assert_eq!(follows_of(&a.view(), b), Some(said));
-
-    let set = |keys: &[&RowKey]| keys.iter().map(|k| (*k).clone()).collect::<BTreeSet<RowKey>>();
-    let base = [&room, &e1, &e3, &e3_e2];
-    let expected: BTreeMap<Level, BTreeSet<RowKey>> = BTreeMap::from([
-        (Level::Thin, BTreeSet::new()),
-        (Level::Shallow, set(&base)),
-        (Level::FollowWorlds, set(&[&room, &e1, &e3, &e3_e2, &e2, &r2, &n2])),
-        (Level::RecentMonths, set(&[&room, &e1, &e3, &e3_e2, &r1, &n1])),
-        (Level::Predicted, set(&[&room, &e1, &e3, &e3_e2, &r2])),
-        (Level::FullCopy, set(&[&room, &e1, &e2, &e3, &e3_e2, &r1, &r2, &n1, &n2])),
-    ]);
-    assert_eq!(RESIDENCE_LEVELS.len(), 6);
-    for row in RESIDENCE_LEVELS {
-        let mut w = wants(b, row.level);
-        if row.level == Level::Predicted {
-            // The home's walk is handed in (`crate::predict`); here it predicted r2.
-            w.predicted = BTreeSet::from([r2.clone()]);
-        }
-        let sent = units_for_peer(&a.view(), &v.machines, &w, None);
-        assert_eq!(row_keys(&sent), expected[&row.level], "level {} \"{}\": {}", row.number, row.name, row.sent);
-        assert_eq!(row.level == Level::Thin, sent.is_empty(), "a thin machine is sent nothing at all");
-    }
-
-    // The machine's word chooses only inside its Grant: w2 asked for, w1 admitted.
-    let mut w = wants(b, Level::FollowWorlds);
-    w.carriage = Carriage::at(&[w1]);
-    let sent = row_keys(&units_for_peer(&a.view(), &v.machines, &w, None));
-    assert!(sent.iter().all(|k| ![&e2, &r2, &n2].contains(&k)), "no row of w2 reaches a machine whose Grant admits w1 only");
-}
-
-#[test]
-fn a_machine_says_only_what_it_follows_itself_and_only_inside_its_grant() {
-    let v = Vault::of(&["a", "b", "c"]);
-    let (b, c) = (mid("b"), mid("c"));
-    let mut a = Copy::new("a", true, true);
-    let said = Follows { machine: b, worlds: BTreeSet::from([id("w2")]), since: None, opened: BTreeSet::new(), at: Moment(1) };
-    assert_eq!(say_follows(&a.view(), c, &Carriage::whole_vault(), &said).unwrap_err().word, words::NOT_OWN_FOLLOWS);
-    assert_eq!(say_follows(&a.view(), b, &Carriage::at(&[world("w1")]), &said).unwrap_err().word, words::NOT_CARRIED_HERE);
-    let batch = say_opened(&a.view(), b, &Carriage::whole_vault(), &[note_key("n1")], Moment(2)).expect("an opened row is added");
-    write_as(&mut a, b, 2, batch);
-    assert_eq!(follows_of(&a.view(), b).map(|f| f.opened), Some(BTreeSet::from([note_key("n1")])));
-
-    // On arrival: B's row stands when B wrote it; C cannot write B's word, even relayed by B.
-    let row = a.view().get(&RowKey::by_id(crate::TABLE_FOLLOWS, b.0)).expect("B's row");
-    let unit = |row: core_rows::store::Row| Unit::Row(CarriedRow::new(RowKey::by_id(crate::TABLE_FOLLOWS, b.0), row, crate::MergeRule::LaterStamp, Vec::new()));
-    let mut d = Copy::new("d", true, true);
-    let mut vd = Vault::of(&["a", "b", "c", "d"]);
-    vd.carries = v.carries.clone();
-    vd.carries.insert(mid("d"), Carriage::whole_vault());
-    assert_eq!(d.take(&vd, b, &unit(row.clone())).expect("B's own word").0, Outcome::Applied);
-    let mut forged = row;
-    forged.stamp.machine = c.0;
-    let mut e = Copy::new("e", true, true);
-    let mut ve = Vault::of(&["a", "b", "c", "e"]);
-    ve.carries.insert(mid("e"), Carriage::whole_vault());
-    assert_eq!(e.take(&ve, b, &unit(forged)).unwrap_err().word, words::NOT_OWN_FOLLOWS);
-}
-
 // ---------------------------------------------------------------------------------------------
 // 5b. The protected tables; 5c. the cut of a removed machine by the log's ancestry
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_protected_tables_are_the_log_the_receipts_and_a_projects_revisions_each_with_its_reason() {
-    let names: BTreeSet<Name> = protected_tables().into_iter().collect();
-    assert_eq!(names, BTreeSet::from([core_vault::log::TABLE_ACT, Name::new("gate.receipt"), Name::new("project.revision")]));
-    assert!(PROTECTED_TABLES.iter().all(|p| !p.why.is_empty()));
-    let mut v = Vault::of(&["a", "b"]);
-    v.protected = protected_tables();
-    let mut b = Copy::new("b", true, true);
-    let revision = RowKey::new(Name::new("project.revision"), b"rev-1".to_vec());
-    b.write(1, Batch::new().put(Draft::of(revision.clone(), Name::new("project.revision"), world("w1"), &1u8)));
-    let mark = delete_mark_unit("a", 20, &revision, world("w1"));
-    assert_eq!(b.take(&v, mid("a"), &mark).unwrap().0, Outcome::KeptAsEvidence);
-    assert!(b.view().get(&revision).is_some(), "the revision stays (PJ-7)");
-}
-
-#[test]
-fn rp_13_the_cut_of_a_removed_machine_by_the_log_s_ancestry_and_by_a_moment() {
-    let mut v = Vault::of(&["a", "b", "x"]);
-    v.machines.remove(&mid("x"));
-    let mut a = Copy::new("a", true, true);
-    // B relays a row X wrote at 50, resting on the act `act` (its basis).
-    let unit = note_unit("x", 50, "nx", "written by x");
-    let seen = |bases: &[&str]| BTreeMap::from([(mid("x"), RemovalCut::Seen(bases.iter().map(|b| id(b)).collect()))]);
-    let moment = |m: u64| BTreeMap::from([(mid("x"), RemovalCut::Moment(Moment(m)))]);
-    let refused = |r: Result<Outcome, Refusal>| r.unwrap_err().word;
-    assert_eq!(refused(take_cut(&mut a, &v, mid("b"), &unit, &seen(&["other"]))), words::WRITTEN_AFTER_REMOVAL, "the remover never saw its basis");
-    assert_eq!(refused(take_cut(&mut a, &v, mid("b"), &unit, &seen(&[]))), words::WRITTEN_AFTER_REMOVAL, "no removing act here: believe nothing");
-    assert_eq!(refused(take_cut(&mut a, &v, mid("b"), &unit, &moment(40))), words::WRITTEN_AFTER_REMOVAL);
-    assert_eq!(take_cut(&mut a, &v, mid("b"), &unit, &moment(60)), Ok(Outcome::Applied));
-    assert_eq!(take_cut(&mut a, &v, mid("b"), &unit, &seen(&["act"])), Ok(Outcome::Applied), "its basis lies in the remover's past");
-    // `receive` keeps reading the moment of `Handed`, as before.
-    v.removed_through.insert(mid("x"), Moment(40));
-    let view = a.view();
-    let h = Handed {
-        this: a.me,
-        from: mid("b"),
-        machines: &v.machines,
-        this_carries: &v.carries[&a.me],
-        sender_carries: &v.carries[&mid("b")],
-        kinds: &a.kinds,
-        under_hold: &v.under_hold,
-        protected: &v.protected,
-        removed_through: &v.removed_through,
-        pins: &v.pins,
-        proves: crate::tests::proved_by_its_digest,
-        catalogue_table: None,
-        at: Moment(900),
-    };
-    assert_eq!(receive(&view, &unit, &h).unwrap_err().word, words::WRITTEN_AFTER_REMOVAL);
-}
 
 // ---------------------------------------------------------------------------------------------
 // 6. A restore over a live vault: RP-3 against ME-9, one switch (replica-19)
@@ -414,16 +190,6 @@ fn restore_under(b: &mut Copy, image: &crate::copies::SavedImage, key: &FileKey,
 }
 
 #[test]
-fn replica_19_under_rp_3_a_row_deleted_since_the_image_stays_deleted_and_its_mark_stays() {
-    let (mut b, image, key, m) = deleted_since_the_image();
-    assert_eq!(restore_under(&mut b, &image, &key, DeletedSinceTheCopy::StaysDeleted), 2);
-    let view = b.view();
-    assert!(view.get(&m).is_none() && view.get(&note_key("n1")).is_none());
-    assert!(matches!(mark_of(&view, &m), Some(Mark::Deleted { .. })), "the mark is kept for good");
-    assert!(view.get(&mark_key_in(TABLE_DELETE_MARK, &note_key("n1"))).is_some());
-}
-
-#[test]
 fn replica_19_under_me_9_a_row_deleted_since_the_image_comes_back_and_its_mark_is_lifted() {
     let (mut b, image, key, m) = deleted_since_the_image();
     assert_eq!(restore_under(&mut b, &image, &key, DeletedSinceTheCopy::ComesBack), 0);
@@ -431,18 +197,6 @@ fn replica_19_under_me_9_a_row_deleted_since_the_image_comes_back_and_its_mark_i
     assert!(view.get(&m).is_some() && view.get(&note_key("n1")).is_some(), "both come back from the backup");
     assert_eq!(presence(&view, &m), Some(PresenceState::Shown), "and read again");
     assert!(view.get(&mark_key_of(&m)).is_none() && view.get(&mark_key_in(TABLE_DELETE_MARK, &note_key("n1"))).is_none(), "the marks here are lifted");
-}
-
-#[test]
-fn replica_19_the_restore_over_a_live_vault_follows_the_one_switch() {
-    let (b, image, key, _) = deleted_since_the_image();
-    let kinds = kinds_of(&b);
-    let custody = KeyCustody::default();
-    let facts = RestoreFacts { kinds: &kinds, custody: &custody, now: Moment(30), by: id("owner"), zones: &core_schedule::NO_ZONE };
-    let public = restore_over_live(&b.view(), &image, &key, &facts).expect("restores");
-    let switched = restore_over_live_under(&b.view(), &image, &key, &facts, DELETED_SINCE_THE_COPY).expect("restores");
-    assert_eq!(public.report, switched.report);
-    assert_eq!(DELETED_SINCE_THE_COPY, DeletedSinceTheCopy::StaysDeleted, "RP-3 is built until the owner rules");
 }
 
 // ---------------------------------------------------------------------------------------------

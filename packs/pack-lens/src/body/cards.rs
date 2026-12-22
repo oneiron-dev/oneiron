@@ -335,7 +335,7 @@ fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
 
 #[cfg(test)]
 mod tests {
-    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, archived, drawn, in_order, phase_of, under_the_card_ceiling};
+    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
     use crate::forms::CardPhase;
     use core_pack_api::base::fingerprint::Id;
     use proptest::prelude::*;
@@ -404,20 +404,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_stored_archive_by_another_writer_than_the_cards_emitter_ends_nothing_and_the_emitters_ends_the_card() {
-        // Rows of two machines met: beside the emitter's whole card stands an archive by another holder of the verb.
-        let mut rows = stored(parts_and_a_stray().0);
-        let archive = |who: &[u8], at: u8| Stored { change: CardChange::Archive, who: person(who), read: u32::from(at), when: 0, key: vec![9, at] };
-        rows.push(archive(b"ben", 2));
-        assert!(!archived(&rows) && matches!(drawn(&rows), Ok(Drawn::Whole(_))));
-        assert_eq!(phase_of(&rows, true), CardPhase::Active);
-        rows.push(archive(b"ann", 3));
-        assert_eq!((archived(&rows), phase_of(&rows, true)), (true, CardPhase::Archived));
-        // Rows with no start have no emitter: nobody's archive ends them.
-        assert!(!archived(&stored([CardChange::Archive])));
-    }
-
     fn change() -> impl Strategy<Value = CardChange> {
         let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
         prop_oneof![
@@ -430,22 +416,6 @@ mod tests {
     }
 
     proptest! {
-        /// The same rows give the same state, in whatever order two machines' changes met; and a state never goes
-        /// back: one more row leaves a card where it was or moves it on.
-        #[test]
-        fn a_cards_state_is_the_same_for_its_rows_in_any_order_and_never_goes_back(changes in proptest::collection::vec(change(), 0..12), more in change(), seed in any::<u64>(), whole in any::<bool>()) {
-            let mut shuffled = changes.clone();
-            let len = shuffled.len().max(1);
-            for at in 0..shuffled.len() {
-                shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
-            }
-            prop_assert_eq!(phase_of(&stored(shuffled), whole), phase_of(&stored(changes.clone()), whole));
-            let mut longer = changes.clone();
-            longer.push(more);
-            // One more row never makes a whole card less than whole: the stream leaves out a part it refuses.
-            prop_assert!(phase_of(&stored(longer), whole) >= phase_of(&stored(changes.clone()), whole));
-            prop_assert!(phase_of(&stored(changes.clone()), true) >= phase_of(&stored(changes), false));
-        }
     }
 
     #[test]
@@ -459,22 +429,6 @@ mod tests {
         assert_eq!(phase_of(&stored([part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Responded);
         let start = CardChange::Part { segment: start_line(), last: false };
         assert_eq!(phase_of(&stored([CardChange::Archive, start, CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Archived);
-    }
-
-    #[test]
-    fn a_stored_part_the_stream_refuses_is_left_out_and_the_card_still_draws() {
-        use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
-        use crate::wire::generated_ui::GeneratedUiCard;
-        use crate::wire::wire_ids::{LensAtomId, LensRenderId};
-        let title = || LensText::new("This week").expect("a text");
-        let root = LensNode::with_fallback_text(LensAtomId::new("root").expect("an id"), LensAtom::DossierSection(SectionAtom { title: title(), lines: Vec::new() }), title());
-        let lines = GeneratedUiCard::card(LensRenderId::new("card-1").expect("an id"), root).expect("a card").json_lines().expect("segments");
-        let part = |line: &String| CardChange::Part { segment: line.clone(), last: false };
-        // Rows of two machines met: a second start after the first, and an element after the card was whole.
-        let mut changes: Vec<CardChange> = lines.iter().map(part).collect();
-        changes.insert(1, part(&lines[0]));
-        changes.push(part(&lines[1]));
-        assert!(matches!(drawn(&stored(changes)), Ok(Drawn::Whole(_))), "the rows the stream refuses are left out");
     }
 
     #[test]

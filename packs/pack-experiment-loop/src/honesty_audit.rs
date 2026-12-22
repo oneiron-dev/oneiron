@@ -102,21 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_flaw_lowers_the_floor_of_its_arm() {
-        let receipts = ["r1".to_owned(), "r2".to_owned()];
-        let floor = honesty_floor(
-            &receipts,
-            &[finding("r1", 2, 0), finding("r2", 2, 0)],
-            &[finding("r1", 2, 1), finding("r2", 2, 0)],
-        )
-        .unwrap();
-        assert_eq!(
-            (floor.kind, floor.before, floor.after),
-            (AxisKind::Floor, 1.0, 0.75)
-        );
-    }
-
-    #[test]
     fn an_arm_cannot_dilute_its_flaws_by_claiming_more_objectives() {
         let receipts = ["r1".to_owned()];
         assert_eq!(

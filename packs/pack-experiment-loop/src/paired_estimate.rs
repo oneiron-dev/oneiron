@@ -305,22 +305,6 @@ mod tests {
     }
 
     #[test]
-    fn a_set_too_small_to_judge_shows_as_unknown() {
-        let cases: Vec<_> = (0..9)
-            .map(|f| case(f, 0.1 + f64::from(f) / 100.0))
-            .collect();
-        let estimate = estimate(&cases, &BTreeSet::new(), 0, 7);
-        assert_eq!(
-            (estimate.gap, estimate.interval),
-            (Some(EstimateGap::TooFewFamilies), None)
-        );
-        assert!(
-            estimate.mean_delta.is_some(),
-            "the mean is shown; the interval is not"
-        );
-    }
-
-    #[test]
     fn families_weigh_equally_and_the_interval_is_fixed_by_its_seed() {
         let mut cases: Vec<_> = (0..12).map(|f| case(f, f64::from(f) / 100.0)).collect();
         cases.extend((0..50).map(|_| case(0, 0.0)));

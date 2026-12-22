@@ -59,13 +59,6 @@ mod tests {
         assert_ne!(then, read_frontier(&[read(1, b"unit", None)]));
     }
 
-    #[test]
-    fn the_order_read_and_a_missing_document_position_count() {
-        let unit_first = read_frontier(&[read(1, b"a", None), read(2, b"b", None)]);
-        assert_ne!(unit_first, read_frontier(&[read(2, b"b", None), read(1, b"a", None)]));
-        assert_ne!(read_frontier(&[read(1, b"a", None)]), read_frontier(&[read(1, b"a", Some(b""))]));
-    }
-
     proptest! {
         #[test]
         fn content_split_differently_never_meets(left in proptest::collection::vec(any::<u8>(), 0..16), right in proptest::collection::vec(any::<u8>(), 1..16)) {

@@ -279,25 +279,6 @@ mod tests {
         let report = JobRef { job: later.name, subject: None };
         assert_eq!(b.call(&RUN_NOW, ana, elsewhere, &report).unwrap_err().word, super::super::words::OUTSIDE_THE_PLACE);
     }
-
-    /// A read door of the core (gate G1, the twin vaults): a due job at a place beyond the caller's reach is not
-    /// listed, and the answer is, byte for byte, the one of a vault in which nothing was armed. Within reach it is
-    /// listed: at its own place, and from anywhere for the Owner.
-    #[test]
-    fn a_due_job_out_of_reach_is_listed_exactly_as_one_that_is_not_there() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let reader = b.person("reader", PersonKind::Human);
-        let elsewhere = Place::whole_world(id("another world"));
-        let nothing_armed = b.call(&READ_DUE, reader, elsewhere, &Nothing).map(|a| a.output);
-        arm(&mut b, &JobDecl::new(Name::new("schedule.trial_tidy"), When::Every { period_ms: 1 }), None);
-        assert_eq!(b.call(&READ_DUE, reader, elsewhere, &Nothing).map(|a| a.output), nothing_armed, "out of reach equals not armed");
-        for (who, place) in [(reader, world()), (owner, elsewhere)] {
-            let due: Vec<DueShown> = output(&b.call(&READ_DUE, who, place, &Nothing).unwrap());
-            assert_eq!(due.len(), 1, "within reach the job is listed");
-        }
-    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

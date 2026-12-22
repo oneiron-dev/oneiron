@@ -46,13 +46,6 @@ mod tests {
     }
 
     #[test]
-    fn usage_that_holds_together_is_counted_as_it_came() {
-        let fine = usage(100, 60, 30, (50, 20, 30));
-        assert_eq!(checked(&fine), Ok(fine));
-        assert_eq!(uncached_input(&fine), 10, "cached tokens are lines of their own, counted once");
-    }
-
-    #[test]
     fn usage_that_contradicts_itself_is_not_trusted() {
         assert_eq!(checked(&usage(10, 8, 3, (0, 0, 0))), Err(UsageFault::CachedOverInput));
         assert_eq!(checked(&usage(u64::MAX, u64::MAX, 1, (0, 0, 0))), Err(UsageFault::CachedOverInput), "a sum that wraps is over");

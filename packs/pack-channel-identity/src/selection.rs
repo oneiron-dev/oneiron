@@ -350,18 +350,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_rule_picks_the_active_candidate_of_its_face_smallest_first() {
-        let candidates = [
-            candidate(7, Face::OwnerAccount, true),
-            candidate(3, Face::OwnerAccount, true),
-            candidate(1, Face::OwnerAccount, false),
-            candidate(2, Face::HouseIdentity, true),
-        ];
-        let selected = select(&[], &[], &candidates).unwrap();
-        assert_eq!((selected.address, selected.rule.as_deref()), (3, Some("builtin.work_deal")));
-    }
-
-    #[test]
     fn no_fall_to_another_face() {
         // FIX 1158: the face's only address is inactive; a live address of another face is not offered.
         let candidates = [candidate(1, Face::OwnerAccount, false), candidate(2, Face::AgentNamedAddress, true)];

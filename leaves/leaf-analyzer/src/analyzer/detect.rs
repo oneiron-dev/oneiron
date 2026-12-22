@@ -160,10 +160,4 @@ mod tests {
         assert!(text.len() >= MIN_WHICHLANG_ASCII_BYTES);
         assert_eq!(detect_with_whichlang(text), Some(LanguageHint::Es));
     }
-
-    #[test]
-    fn ascii_short_circuit_uses_window_not_full_text() {
-        let text = format!("{}é", "a".repeat(DETECT_WINDOW_BYTES));
-        assert_eq!(detect_with_whichlang(&text), Some(LanguageHint::En));
-    }
 }

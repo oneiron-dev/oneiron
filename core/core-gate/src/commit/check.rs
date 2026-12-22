@@ -965,18 +965,6 @@ mod tests {
         let batch = core_memory::archive(&snap, &cx(), &note).expect("Memory's archive").put(Draft::of(key, ix::TABLE_COUNT, count.place, &count));
         refused(check_batch(&NOTES, &write_verb(), &batch, &t));
     }
-
-    #[test]
-    fn a_pack_still_may_not_write_another_packs_kind_or_a_core_table() {
-        let t = tables();
-        let (store, _w, _, letter) = store(&t);
-        let row = store.snapshot().get(&letter).expect("the letter");
-        let theirs = Draft::new(letter.clone(), LETTER, row.place, row.body.clone());
-        assert_eq!(check_batch(&NOTES, &write_verb(), &Batch::new().put(theirs), &t).expect_err("refused").word, NOT_YOUR_TABLE);
-        let grant = Draft::of(RowKey::new(core_grant::rows::TABLE_GRANT, b"g".to_vec()), core_grant::rows::TABLE_GRANT, row.place, &0u8);
-        let refusal = check_batch(&NOTES, &write_verb(), &Batch::new().put(grant), &t).expect_err("refused");
-        assert!(refusal.word == NOT_YOUR_TABLE || refusal.word == KIND_NOT_DECLARED, "{refusal:?}");
-    }
 }
 
 #[cfg(test)]

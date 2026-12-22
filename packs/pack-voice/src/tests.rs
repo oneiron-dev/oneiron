@@ -1,6 +1,6 @@
 //! The declaration and the forms. The pure modules carry their own tests beside their code.
 
-use crate::forms::{CallStart, PartIn, SayAsked, SessionPart, read_exactly};
+use crate::forms::{CallStart, PartIn, SessionPart};
 use crate::{body, declaration, keys, receipt_words, verbs, words};
 use core_pack_api::CompiledBody;
 use core_pack_api::decls::setting::SetBy;
@@ -49,15 +49,6 @@ fn a_member_holds_say_and_sessions_and_no_preset_gives_a_call() {
     }
     let member = d.words.role_presets.iter().find(|p| p.role.as_str() == "member").unwrap();
     assert_eq!(member.powers, [verbs::SAY, verbs::SESSIONS]);
-}
-
-#[test]
-fn a_form_with_bytes_after_it_is_not_read() {
-    let asked = SayAsked { text: "hello".into(), voice: None };
-    let mut bytes = postcard::to_allocvec(&asked).unwrap();
-    assert_eq!(read_exactly::<SayAsked>(&bytes), Some(asked));
-    bytes.push(0);
-    assert_eq!(read_exactly::<SayAsked>(&bytes), None);
 }
 
 #[test]

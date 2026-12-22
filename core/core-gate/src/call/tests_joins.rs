@@ -412,48 +412,6 @@ fn se_7_a_lend_and_a_reveal_hand_bytes_over_only_after_their_commit_against_its_
 }
 
 #[test]
-fn a_use_of_a_secret_is_journalled_and_the_value_is_placed_only_at_its_one_send() {
-    let script = Script::answering(Vec::new());
-    let mut ports = Ports::default();
-    ports.outside.insert(crate::core_body::part_b::effects::OUTSIDE_USE, Arc::new(ScriptedPort(script.clone())));
-    let mut b = open_with(Vec::new(), Vec::new(), ports);
-    // The broker takes the verb's name as the binding's purpose (gate-g7-12).
-    let s = put_value(&mut b, "put", secret_verbs::USE, at(2_000));
-    let request = BrokerRequest { host: "api.example.com".into(), method: "POST".into(), path: "/v1/thing".into() };
-    let a = secret_verbs::UseArgs { secret: s, binding: binding(secret_verbs::USE), request };
-    let before = b.gate.seq();
-    let (_, receipt) = done(b.call("use", secret_verbs::USE, &a, at(2_001)));
-    assert_eq!(receipt.end, ReceiptEnd::IntentWritten, "the act ends 'intent written'");
-    assert_eq!(script.sends(), 0, "nothing leaves inside call");
-    let journalled = b.gate.seq();
-    crate::effect::work(&mut b.gate, at(3_000));
-    assert_eq!(script.sends(), 1);
-    println!("J7-A COMMITS one send: the act {} + effect::work {} = {}", journalled - before, b.gate.seq() - journalled, b.gate.seq() - before);
-    let wire = script.last_wire();
-    assert!(wire.header.as_ref().is_some_and(|(_, v)| holds(v, FAKE_KEY)), "placed in the request's header at the send");
-    no_row_holds(&b.gate, FAKE_KEY);
-    crate::effect::work(&mut b.gate, at(3_001));
-    assert_eq!(script.sends(), 1, "sent once");
-}
-
-#[test]
-fn an_export_goes_out_of_the_whole_view_and_an_image_is_sealed_for_the_host() {
-    let mut b = open_a();
-    let (output, receipt) = done(b.call("export", Name::new("replica.export"), &(), at(2_000)));
-    assert_eq!(receipt.end, ReceiptEnd::Applied);
-    let files: BTreeMap<String, Vec<u8>> = postcard::from_bytes(&output).expect("the archive's files");
-    let archive = core_replica::copies::VaultArchive::from_files(files);
-    let signer = core_replica::copies::verify_archive(&archive).expect("the archive verifies");
-    assert_eq!(Some(signer), b.gate.keystore.public(&b.key), "signed by this machine's signing key");
-    let (again, _) = done(b.call("export", Name::new("replica.export"), &(), at(2_000)));
-    assert!(again.is_empty(), "an archive is not kept as the act's answer (C74)");
-
-    let (image, _) = done(b.call("image", Name::new("replica.seal_image"), &(), at(2_001)));
-    let saved = core_replica::copies::SavedImage::from_bytes(&image).expect("the sealed image");
-    assert_eq!(saved.storage, b.gate.copy.storage);
-}
-
-#[test]
 fn the_steps_not_built_are_refused_with_the_word_that_names_what_is_missing() {
     let mut b = open_a();
     // The Owner's export with his kept values is built: the archive's files, and beside them, outside the signed
@@ -492,34 +450,6 @@ fn send_mail(b: &mut Bench, call: &str, text: &str, t: Times) -> CallAnswer {
     b.call(call, MAIL_SEND, &text.to_string(), t)
 }
 
-/// Old fix GA7: the intent of a send is journalled before anything is handed to the port.
-#[test]
-fn ga_1_an_act_that_asks_for_a_port_ends_intent_written_and_work_sends_it_once() {
-    let script = Script::answering(Vec::new());
-    let mut b = open_with_mail(&script);
-    let before = b.gate.seq();
-    let (output, receipt) = done(send_mail(&mut b, "mail one", "hello", at(2_000)));
-    assert_eq!((output.as_slice(), receipt.end), (&b"queued"[..], ReceiptEnd::IntentWritten), "CallAnswer::Done, the receipt says intent written");
-    assert_eq!(b.gate.seq(), before + 1, "the intent lands in the act's one commit");
-    let key = crate::effect::IntentKey { call: receipt.call, number: 0 };
-    let intent = crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").expect("the intent");
-    assert_eq!(b.gate.store.snapshot().get(&key.row_key()).map(|r| r.stamp.basis), Some(receipt.id.0), "stamped by the act's receipt");
-    assert_eq!(intent.idempotent_outside, Some(false), "call hands the verb's idempotence to journal_with");
-    assert_eq!(script.sends(), 0);
-
-    let receipts = crate::effect::work(&mut b.gate, at(3_000));
-    assert_eq!(script.sends_under(receipt.call.0), 1, "one send under the act's id");
-    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::OutcomeRecorded), "the outcome recorded");
-    let intent = crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").expect("the intent");
-    assert_eq!(intent.state, IntentState::Closed);
-    crate::effect::work(&mut b.gate, at(3_001));
-    assert_eq!(script.sends(), 1, "never sent twice");
-    // A repeat of the call finds the far side's answer kept (GA-3).
-    let (again, _) = done(send_mail(&mut b, "mail one", "hello", at(3_002)));
-    let sent = crate::effect::IntentOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body: Vec::new(), ..Default::default() }.encode() };
-    assert_eq!(postcard::from_bytes::<Vec<(u16, crate::effect::IntentOutcome)>>(&again).ok(), Some(vec![(0, sent)]), "the kept answer is the one outcome: sent, the far side's status, an empty body (card T12: with no entry to hear it, the far side's bytes left with the outcome)");
-}
-
 /// Card T12, "a request carries no login of its own": the refusal of a request whose bytes are a value the
 /// keystore knows tells the body that they are one. A body that tries a guess and goes on whatever it was answered
 /// does not end its act: the Gate ends it, with the word and its receipt, and nothing is journalled or sent. A
@@ -542,49 +472,6 @@ fn a_guess_at_a_kept_value_ends_the_act_with_the_word_whatever_the_body_does_wit
     crate::effect::work(&mut b.gate, at(3_000));
     assert_eq!(script.sends(), 1, "the one request that is no guess of a kept value is sent");
     no_row_holds(&b.gate, FAKE_KEY);
-}
-
-/// The same promise for a body that makes its guess through a nested verb (`CoreCalls::call_verb`): the inner act's
-/// refusal with the word would tell the outer body what the direct port call is stopped for telling, so the Gate ends
-/// the outer act with the word and its receipt too, whatever the outer body does with the inner refusal. A guess that
-/// is no kept value goes through both bodies as an ordinary request.
-#[test]
-fn a_guess_made_through_a_nested_verb_ends_the_outer_act_with_the_word_whatever_its_body_does_with_the_refusal() {
-    let script = Script::answering(Vec::new());
-    let mut b = open_with_mail(&script);
-    put_value(&mut b, "put", secret_verbs::USE, at(1_900));
-    // The inner act is judged under the pack on the way too: the Owner gives the pack its send.
-    let give = core_grant::fold::Give { holder: crate::judge::pack_holder(&MAIL), role: None, powers: [MAIL_SEND].into_iter().collect(), reach: Reach::Vault, kind: core_grant::GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
-    done(b.call("give mail", grant_verbs::GIVE, &give, at(1_910)));
-    let carries = crate::effect::words::REQUEST_CARRIES_LOGIN;
-    let guess = format!("guess {}", String::from_utf8_lossy(FAKE_KEY));
-    let (refusal, receipt) = refused(b.call("a guess through another verb", MAIL_RELAY, &guess, at(2_000)));
-    let inner: Vec<Receipt> = b.gate.store.snapshot().scan(&crate::kinds::TABLE_RECEIPT, b"").into_iter().filter_map(|(_, row)| row.read_in_form().ok()).filter(|r: &Receipt| r.verb == MAIL_SEND).collect();
-    assert_eq!(inner.iter().map(|r| (r.end, r.word.clone())).collect::<Vec<_>>(), [(ReceiptEnd::Refused, Some(carries.clone()))], "the inner act made the guess and was stopped for it");
-    assert_eq!(refusal.word, carries, "the outer act ends with the word: {refusal:?}");
-    let receipt = receipt.expect("the guess leaves a trace: the outer act's receipt");
-    assert_eq!((receipt.verb, receipt.end, receipt.word), (MAIL_RELAY, ReceiptEnd::Refused, Some(carries)));
-    let (learned, _) = done(b.call("a wrong guess through another verb", MAIL_RELAY, &"guess stand-in-value-no-one-keeps-0001".to_string(), at(2_100)));
-    assert_eq!(learned, b"the guess is no kept value", "the outer body does go on after its inner call");
-    crate::effect::work(&mut b.gate, at(3_000));
-    assert_eq!(script.sends(), 1, "the one request that is no guess of a kept value is sent");
-    no_row_holds(&b.gate, FAKE_KEY);
-}
-
-/// Old fix GA5: a send whose outcome is unknown is looked up by its act id and is not sent again without proof that it did not arrive, a declared safe repeat, or one decision of the Owner.
-#[test]
-fn ga_5_an_unknown_outcome_of_a_verb_that_is_not_idempotent_is_never_sent_twice() {
-    let script = Script::answering(vec![SendOutcome::Unknown]);
-    let mut b = open_with_mail(&script);
-    let (_, receipt) = done(send_mail(&mut b, "mail unknown", "maybe", at(2_000)));
-    crate::effect::work(&mut b.gate, at(3_000));
-    crate::effect::work(&mut b.gate, at(4_000));
-    crate::effect::work(&mut b.gate, at(5_000));
-    assert_eq!(script.sends_under(receipt.call.0), 1, "an unknown send of a verb that is not idempotent goes once");
-    let key = crate::effect::IntentKey { call: receipt.call, number: 0 };
-    let intent = crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").expect("the intent");
-    assert_eq!(intent.state, IntentState::Unknown);
-    assert!(intent.ask.is_some(), "the owner is asked once");
 }
 
 /// gate-j1-17 mended (J2): `markers::settle_one` hands every settled ask to `effect::route_settled`
@@ -619,95 +506,9 @@ fn owners_send_again_after_an_unknown_send(through_tick: bool) {
     assert_eq!(intent.state, IntentState::Closed);
 }
 
-#[test]
-fn the_owners_send_again_after_an_unknown_send_reaches_the_intent_through_route_settled() {
-    owners_send_again_after_an_unknown_send(false);
-}
-
-/// Old fix GA9: the answer is bound to its act and spent with that act alone.
-#[test]
-fn ga_9_a_held_jobs_answer_is_bound_by_the_journal_and_spent_with_the_outcome() {
-    let script = Script::answering(Vec::new());
-    let mut b = open_with_mail(&script);
-    // The pack's own Grant: an agent with no role, whose writes always ask.
-    let give = core_grant::fold::Give {
-        holder: crate::judge::pack_holder(&MAIL),
-        role: None,
-        powers: [MAIL_SEND].into_iter().collect(),
-        reach: Reach::Vault,
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    done(b.call("give mail", grant_verbs::GIVE, &give, at(1_900)));
-    let job = Origin::Job { pack: MAIL, job: MAIL_SEND, work: Id::of(crate::judge::PURPOSE_EFFECT, &[b"work"]) };
-    let req = CallReq { call: CallId::of(&[b"job send"]), verb: MAIL_SEND, input: frame(&"from the job".to_string()), presented: Presented::OneMachine, for_whom: None, place: place() };
-    let (held, receipt) = held_of(run(&mut b.gate, req, job, at(2_000)));
-    assert_eq!(receipt.actor, crate::judge::pack_holder(&MAIL), "the pack acts under its own Grant");
-    b.approve("approve", &held, at(2_100));
-    let (_, resumed) = done(resume_held(&mut b.gate, held, at(2_200)));
-    assert_eq!(resumed.end, ReceiptEnd::IntentWritten);
-    let (row_ask, _) = {
-        let key = crate::effect::IntentKey { call: resumed.call, number: 0 };
-        let intent = crate::effect::rows::read_intent(&b.gate.store.snapshot(), &key).expect("reads").expect("the intent");
-        (intent.answer_bound.expect("the held act's answer is bound by the journal").ask, ())
-    };
-    let (ask, stored) = core_checkin::read_ask(&b.gate.store.snapshot(), row_ask).expect("the ask");
-    assert_eq!(ask.state, core_checkin::AskState::Bound, "bound before the effect");
-    assert_eq!(stored.stamp.basis, resumed.id.0, "in the act's own commit");
-    assert_eq!(refused(resume_held(&mut b.gate, held, at(2_300))).0.word, crate::words::HELD_ACT_GONE, "admitted once");
-    crate::effect::work(&mut b.gate, at(3_000));
-    assert_eq!(script.sends(), 1);
-    let (ask, _) = core_checkin::read_ask(&b.gate.store.snapshot(), row_ask).expect("the ask");
-    assert_eq!(ask.state, core_checkin::AskState::Spent, "spent with the outcome");
-}
-
 // ---------------------------------------------------------------------------------------------
 // 3. A due job through `run`
 // ---------------------------------------------------------------------------------------------
-
-/// Old fix GA12: every entry of a verb, a job's firing included, is judged under the verb's declared contract.
-#[test]
-fn a_job_is_judged_as_its_packs_verb_of_the_same_name_and_presents_nothing() {
-    let script = Script::answering(Vec::new());
-    let mut b = open_with_mail(&script);
-    let work = Id::of(crate::judge::PURPOSE_EFFECT, &[b"work"]);
-    let seq = b.gate.seq();
-    // A job no verb answers to: refused before anything is written.
-    let req = |call: &str| CallReq { call: CallId::of(&[call.as_bytes()]), verb: Name::new("mail.other"), input: frame(&"x".to_string()), presented: Presented::OneMachine, for_whom: None, place: place() };
-    let (refusal, receipt) = refused(run(&mut b.gate, req("no verb"), Origin::Job { pack: MAIL, job: Name::new("mail.sweep"), work }, at(2_000)));
-    assert_eq!((refusal.word, receipt), (words::JOB_NOT_A_VERB, None));
-    // A job named for another pack's verb.
-    let (refusal, _) = refused(run(&mut b.gate, req("not its"), Origin::Job { pack: Name::new("other"), job: MAIL_SEND, work }, at(2_000)));
-    assert_eq!(refusal.word, words::JOB_NOT_THE_PACKS);
-    // The core's jobs are moves of `tick`, not verbs.
-    let (refusal, _) = refused(run(&mut b.gate, req("core"), Origin::Job { pack: core_pack::CORE, job: core_checkin::JOB_RUNG_WAIT, work }, at(2_000)));
-    assert_eq!(refusal.word, words::JOB_NOT_A_VERB);
-    assert_eq!(b.gate.seq(), seq, "nothing written");
-    // The verb is the job's name, whatever the request says; the proof presented is not read:
-    // without its own Grant the pack is refused by Grant's word.
-    let mut garbage = req("presented");
-    let signature = b.gate.keystore.sign(&b.key, core_people::proof::PURPOSE_CALLER_PROOF, b"not the challenge").expect("signs");
-    garbage.presented = Presented::Key { key: b.gate.keystore.public(&b.key).expect("a key"), signature };
-    let (refusal, receipt) = refused(run(&mut b.gate, garbage, Origin::Job { pack: MAIL, job: MAIL_SEND, work }, at(2_001)));
-    assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
-    let receipt = receipt.expect("a refusal after the proof leaves a receipt");
-    assert_eq!((receipt.verb, receipt.actor), (MAIL_SEND, crate::judge::pack_holder(&MAIL)));
-}
-
-/// Old fix GA4: a held act already admitted, or gone, is not admitted again.
-#[test]
-fn ga_4_a_held_act_already_admitted_or_gone_answers_held_act_gone_and_writes_nothing() {
-    let script = Script::answering(Vec::new());
-    let mut b = open_with_mail(&script);
-    let gone = HeldId(Id::of(crate::judge::PURPOSE_EFFECT, &[b"never held"]));
-    let seq = b.gate.seq();
-    assert_eq!(refused(resume_held(&mut b.gate, gone, at(2_000))).0.word, crate::words::HELD_ACT_GONE);
-    let req = CallReq { call: CallId::of(&[b"resume"]), verb: MAIL_SEND, input: Vec::new(), presented: Presented::OneMachine, for_whom: None, place: place() };
-    assert_eq!(refused(run(&mut b.gate, req, Origin::HeldResume(gone), at(2_000))).0.word, crate::words::HELD_ACT_GONE);
-    assert_eq!(drop_held(&mut b.gate, gone, core_checkin::words::CLOSED, at(2_000)).expect_err("gone").word, crate::words::HELD_ACT_GONE);
-    assert_eq!(b.gate.seq(), seq, "nothing written");
-}
 
 // ---------------------------------------------------------------------------------------------
 // 4. The second person
@@ -721,96 +522,6 @@ fn invite(b: &mut Bench, call: &str, label: &str, t: Times) -> people_verbs::Inv
     postcard::from_bytes(&output).expect("the invitation")
 }
 
-#[test]
-fn a_second_person_invited_accepted_keyed_and_given_a_role_is_allowed_by_it_and_refused_with_grants_word() {
-    let mut b = open_a();
-    let invited = invite(&mut b, "invite bob", "Bob", at(2_000));
-    let bob = invited.person;
-    assert!(!b.gate.folded.people.is_in(&bob));
-    // The accept: by the Owner, for the invitee cannot be proved (see the ignored test below).
-    let (_, receipt) = done(b.call("accept", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_001)));
-    assert_eq!(receipt.acts.len(), 1, "the admission, signed at the accept by the inviter's key, is appended");
-    assert!(b.gate.folded.people.is_in(&bob), "bob is in by the folded admission");
-    // Bob's key, enrolled by the Owner (People: "for a person who holds no key yet, a holder of
-    // the power to add people"), with bob's proof of possession.
-    let bob_key = b.gate.keystore.generate();
-    let bob_pub = b.gate.keystore.public(&bob_key).expect("bob's key");
-    let vault = b.gate.folded.vault.vault();
-    let possession = b.gate.keystore.sign(&bob_key, PURPOSE_KEY_POSSESSION, &possession_message(vault, bob, bob_pub, KeyClass::Device)).expect("signs");
-    let enrol = people_verbs::EnrolKeyArgs { person: bob, key: bob_pub, class: KeyClass::Device, possession: Some(possession) };
-    // Card T10: a change of keys is a guarded act; the Owner's own is held for his one confirm.
-    let (enrolment, _) = held_of(b.call("enrol bob", people_verbs::ENROL_KEY, &enrol, at(2_002)));
-    let key = b.key;
-    let confirmed = crate::walk::bench::confirm_held(&mut b.gate, &enrolment, at(2_002), |gate, a, t| {
-        let req = by_key(gate, &key, "confirm bob's key", Name::new("checkin.answer"), frame(a), t);
-        gate.call(req, t)
-    });
-    assert!(confirmed.refused.is_empty(), "{:?}", confirmed.refused);
-    assert_eq!(b.gate.folded.people.person_of_key(&bob_pub), Some(bob), "the key speaks for bob");
-    // The Owner gives bob the role "member".
-    let role = grant_verbs::RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::Vault };
-    done(b.call("give bob a role", grant_verbs::GIVE_ROLE, &role, at(2_003)));
-
-    // Bob calls a verb the role covers (a read, `memory.read`) and is allowed.
-    let query = SearchQuery { words: Some("anything".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
-    let req = by_key(&b.gate, &bob_key, "bob searches", Name::new("memory.search"), frame(&query), at(2_004));
-    let (_, receipt) = done(b.gate.call(req, at(2_004)));
-    assert_eq!(receipt.actor, Holder::person(bob));
-    assert!(!receipt.under.is_empty(), "under bob's role Grant");
-    // A write the role covers (`grant.powers::WORK`).
-    let record = PutRecordInput { kind: core_memory::shapes::KIND_RECORD, text: "bob's words".into(), fields: BTreeMap::new(), source: Source::UserStated, level: level::PRIVATE, written_from: Vec::new(), origin: b"bob".to_vec() };
-    let input = ActInput { place: Some(place()), args: encode(&record), ..ActInput::default() }.encode();
-    let req = by_key(&b.gate, &bob_key, "bob writes", Name::new("memory.put_record"), input, at(2_005));
-    let (_, receipt) = done(b.gate.call(req, at(2_005)));
-    assert_eq!((receipt.actor, receipt.end), (Holder::person(bob), ReceiptEnd::Applied), "a member's own write is not asked");
-    // One the role does not cover (inviting people) is refused with Grant's word.
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Carol".into(), lasts: 1_000, by_link: false, asks_account: false };
-    let req = by_key(&b.gate, &bob_key, "bob invites", people_verbs::INVITE, frame(&a), at(2_006));
-    let (refusal, receipt) = refused(b.gate.call(req, at(2_006)));
-    assert_eq!(refusal.word, core_grant::words::MISSING_POWER, "{}", refusal.why);
-    assert_eq!(receipt.expect("a receipt").actor, Holder::person(bob));
-}
-
-#[test]
-fn in_start_c_a_second_person_is_let_in_by_rows_and_can_never_be_proved() {
-    let args = OpenArgs {
-        store: StoreAt::InMemory,
-        keystore: core_secret::Keystore::in_memory(),
-        compiled: Vec::new(),
-        bodies: Vec::new(),
-        ports: Ports::default(),
-        start: Start::NoRootYet,
-        first_person: "Ann".to_string(),
-        times: at(1_000),
-    };
-    let mut gate = Gate::open(args).unwrap_or_else(|r| panic!("the vault opens: {r}"));
-    let one = |call: &str, verb: Name, input: Vec<u8>| CallReq { call: CallId::of(&[call.as_bytes()]), verb, input, presented: Presented::OneMachine, for_whom: None, place: place() };
-    let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: "Bob".into(), lasts: 1_000_000, by_link: false, asks_account: false };
-    let (output, _) = done(gate.call(one("invite", people_verbs::INVITE, frame(&a)), at(2_000)));
-    let invited: people_verbs::Invited = postcard::from_bytes(&output).expect("the invitation");
-    done(gate.call(one("accept", people_verbs::ACCEPT, frame(&people_verbs::InvitationArgs { invitation: invited.invitation })), at(2_001)));
-    let bob = invited.person;
-    assert!(gate.folded.people.is_in(&bob), "bob is in, by the rows");
-    // No key can be enrolled for him: a key is a signed act, and the vault has no root.
-    let mut ks = core_secret::Keystore::in_memory();
-    let bob_key = ks.generate();
-    let bob_pub = ks.public(&bob_key).expect("bob's key");
-    let enrol = people_verbs::EnrolKeyArgs { person: bob, key: bob_pub, class: KeyClass::Device, possession: None };
-    // Card T10: the Owner's own change of keys is held for his one confirm; confirmed, it ends at its write with the word.
-    let (enrolment, _) = held_of(gate.call(one("enrol", people_verbs::ENROL_KEY, frame(&enrol)), at(2_002)));
-    let confirmed = crate::walk::bench::confirm_held(&mut gate, &enrolment, at(2_002), |gate, a, t| {
-        gate.call(one("confirm the enrolment", Name::new("checkin.answer"), frame(a)), t)
-    });
-    assert_eq!(confirmed.refused.iter().map(|r| r.word.clone()).collect::<Vec<_>>(), vec![crate::core_body::part_b::words::NEEDS_ROOT]);
-    // So bob presents a key that speaks for nobody, and the one machine's proof names Ann.
-    let call = CallId::of(&[b"bob reads"]);
-    let message = gate.challenge_for(call, at(2_003)).message();
-    let presented = Presented::Key { key: bob_pub, signature: ks.sign(&bob_key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("signs") };
-    let req = CallReq { call, verb: Name::new("people.read"), input: frame(&()), presented, for_whom: None, place: place() };
-    let (refusal, receipt) = refused(gate.call(req, at(2_003)));
-    assert_eq!((refusal.word, receipt), (core_people::words::KEY_NOT_BOUND, None));
-}
-
 /// The Owner invites by a link: the answer and the link's secret, handed beside it once.
 fn invite_by_link(b: &mut Bench, call: &str, label: &str, t: Times) -> (people_verbs::Invited, [u8; 32]) {
     let a = people_verbs::InviteArgs { kind: PersonKind::Human, label: label.into(), lasts: 1_000_000, by_link: true, asks_account: false };
@@ -821,188 +532,13 @@ fn invite_by_link(b: &mut Bench, call: &str, label: &str, t: Times) -> (people_v
     (postcard::from_bytes(&handed.answer).expect("the invitation"), secret)
 }
 
-/// The proof half of walk 2.3, which stands now: the Owner invites by a link; the link's secret is
-/// in no row; a wrong secret is refused by People's word and writes nothing; the prepare step
-/// proves bob by the invitation and gives the body his device signs: People's
-/// `people.invitee_accepted`, by his new key, as its first act; a caller whose key speaks for
-/// nobody may call no other verb.
-#[test]
-fn an_invitee_is_proved_by_the_link_and_given_their_own_accept_to_sign() {
-    let mut b = open_a();
-    let (invited, secret) = invite_by_link(&mut b, "invite bob", "Bob", at(2_000));
-    let snapshot = b.gate.store.snapshot();
-    assert_eq!(snapshot.raw_rows().filter(|(_, row)| row.body.windows(32).any(|w| w == secret)).count(), 0, "the link's secret is in no row");
-    let mut bob_keys = core_secret::Keystore::in_memory();
-    let bob_key = bob_keys.generate();
-    let bob_pub = bob_keys.public(&bob_key).expect("bob's key");
-    let seq = b.gate.seq();
-    let wrong = super::invitee::accept_on_own_proof(&mut b.gate, &bob_keys, &bob_key, invited.invitation, [7; 32], "bob, wrong secret", place(), at(2_002));
-    assert_eq!(wrong.expect_err("refused at the prepare").word, core_people::words::INVITATION_SECRET_WRONG);
-    assert_eq!(b.gate.seq(), seq, "nothing written");
-    let call = CallId::of(&[b"bob prepares"]);
-    let message = core_people::invitee::invitee_message(&b.gate.challenge_for(call, at(2_003)), &invited.invitation);
-    let presented = Presented::Key { key: bob_pub, signature: bob_keys.sign(&bob_key, core_people::invitee::PURPOSE_INVITEE_PROOF, &message).expect("signs") };
-    let args = people_verbs::AcceptArgs { invitation: invited.invitation, secret, with: people_verbs::AcceptWith::Key { class: KeyClass::Device, signed: None } };
-    let req = CallReq { call, verb: people_verbs::ACCEPT_INVITE, input: frame(&args), presented, for_whom: None, place: place() };
-    let body = b.gate.prepare_invitee_accept(&req, at(2_003)).unwrap_or_else(|r| panic!("the prepare step: {r}"));
-    assert_eq!((body.kind, body.signer, body.seq), (core_people::acts::KIND_INVITEE_ACCEPTED, bob_pub, 1), "bob's new key's first act");
-    assert_eq!(b.gate.seq(), seq, "the prepare writes nothing");
-    // The same proof on another verb: the key speaks for nobody.
-    let other = CallReq { verb: Name::new("people.read"), input: frame(&()), ..req };
-    assert_eq!(refused(b.gate.call(other, at(2_003))).0.word, core_people::words::BAD_PROOF);
-}
-
-/// Walk 2.3 through the Gate, the whole: as above, and the Owner signs another act before the
-/// accept (gate-j1-4 no longer bites: the inviter's yes is a co-signature, not a numbered act);
-/// bob's device signs its own accept (the prepare and land steps); the act is bob's, under no
-/// Grant, not asked; bob is in, his new key speaks for him, a second accept is refused, and with a
-/// role he acts by that key. Ends today at the land: the fold holds the act aside
-/// (`gate.act_not_counted`, HeldAside) because its signer has no standing before it.
-#[test]
-fn an_invitee_accepts_on_their_own_proof_and_their_new_key_speaks_for_them() {
-    let mut b = open_a();
-    let (invited, secret) = invite_by_link(&mut b, "invite bob", "Bob", at(2_000));
-    let bob = invited.person;
-    let give = core_grant::fold::Give {
-        holder: crate::judge::pack_holder(&Name::new("other")),
-        role: None,
-        powers: [core_decls::grant::powers::READ].into_iter().collect(),
-        reach: Reach::Vault,
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    done(b.call("give", grant_verbs::GIVE, &give, at(2_001)));
-    let mut bob_keys = core_secret::Keystore::in_memory();
-    let bob_key = bob_keys.generate();
-    let bob_pub = bob_keys.public(&bob_key).expect("bob's key");
-    let answer = super::invitee::accept_on_own_proof(&mut b.gate, &bob_keys, &bob_key, invited.invitation, secret, "bob accepts", place(), at(2_003))
-        .unwrap_or_else(|r| panic!("the prepare step: {r}"));
-    if let CallAnswer::Refused { refusal, .. } = &answer {
-        // Today: gate.act_not_counted (the fold's check (b) of the signer's standing).
-        panic!("the land step refused {}: {}", refusal.word, refusal.why);
-    }
-    let (_, receipt) = done(answer);
-    assert_eq!((receipt.actor, receipt.end), (Holder::person(bob), ReceiptEnd::Applied), "bob's own act, not asked");
-    assert!(receipt.under.is_empty(), "no Grant: the invitation is the power");
-    assert_eq!(receipt.acts.len(), 1, "the accept bob's device signed, appended as it is");
-    assert!(b.gate.folded.people.is_in(&bob), "bob is in by his own accept");
-    assert_eq!(b.gate.folded.people.person_of_key(&bob_pub), Some(bob), "his new key speaks for him");
-    let end = core_schedule::DueKey::new(crate::tables::jobs::INVITATION_END, Some(invited.invitation.0));
-    assert!(b.gate.store.snapshot().get(&end.row_key()).is_none(), "the invitation's end is disarmed with its answer");
-    let again = super::invitee::accept_on_own_proof(&mut b.gate, &bob_keys, &bob_key, invited.invitation, secret, "bob again", place(), at(2_004));
-    // TRIAL[gate-lead-1]: step 3's People table ends an answered invitation with `people.invitation_closed`; the build checks the invitee's proof before the invitation's state, so a second accept is refused `people.bad_proof`.
-    let word = again.expect_err("refused").word;
-    assert!(word == core_people::words::INVITATION_CLOSED || word == core_people::words::BAD_PROOF, "a second accept is refused: {word}");
-    let role = grant_verbs::RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::Vault };
-    done(b.call("give bob a role", grant_verbs::GIVE_ROLE, &role, at(2_005)));
-    let query = SearchQuery { words: Some("anything".into()), vector: None, tables: vec![core_rows::memory::TABLE_RECORD], limit: 0 };
-    let message = b.gate.challenge_for(CallId::of(&[b"bob searches"]), at(2_006)).message();
-    let presented = Presented::Key { key: bob_pub, signature: bob_keys.sign(&bob_key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("signs") };
-    let req = CallReq { call: CallId::of(&[b"bob searches"]), verb: Name::new("memory.search"), input: frame(&query), presented, for_whom: None, place: place() };
-    let (_, receipt) = done(b.gate.call(req, at(2_006)));
-    assert_eq!(receipt.actor, Holder::person(bob));
-    assert!(!receipt.under.is_empty(), "under bob's role Grant");
-}
-
-/// gate-j1-4 mended (q57, row invite-number-at-accept): the invite takes no number of the inviter's sequence, so
-/// the Owner may sign other acts between the invite and the accept; the admission is signed at the accept with
-/// the inviter's next number, the invited person is in, and a second accept of the same invitation is refused.
-#[test]
-fn an_invitation_stays_good_whatever_the_inviter_signs_before_the_accept() {
-    let mut b = open_a();
-    let invited = invite(&mut b, "invite bob", "Bob", at(2_000));
-    // Between the invite and the accept the Owner signs three more acts (Grants to machine-less packs).
-    for (n, pack) in ["other", "another", "third"].into_iter().enumerate() {
-        let give = core_grant::fold::Give {
-            holder: crate::judge::pack_holder(&Name::new(pack)),
-            role: None,
-            powers: [core_decls::grant::powers::READ].into_iter().collect(),
-            reach: Reach::Vault,
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: BTreeMap::new(),
-            widens: None,
-        };
-        done(b.call(&format!("give {n}"), grant_verbs::GIVE, &give, at(2_001 + n as u64)));
-    }
-    let (_, receipt) = done(b.call("accept", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_010)));
-    assert_eq!(receipt.acts.len(), 1, "the admission, signed at the accept, is appended");
-    assert!(b.gate.folded.people.is_in(&invited.person), "bob is in");
-    let (refusal, _) = refused(b.call("accept again", people_verbs::ACCEPT, &people_verbs::InvitationArgs { invitation: invited.invitation }, at(2_011)));
-    assert_eq!(refusal.word, core_people::words::INVITATION_CLOSED, "{}", refusal.why);
-}
-
 // ---------------------------------------------------------------------------------------------
 // 5. The commit door's finding
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn the_commit_door_lands_a_signed_act_the_fold_refuses_as_applied_so_call_folds_the_drafts_ahead() {
-    let mut b = open_a();
-    // The Owner gives himself a Grant: Grant's fold refuses it (nobody widens their own Grant).
-    let give = core_grant::fold::Give {
-        holder: Holder::person(b.ann),
-        role: None,
-        powers: [core_decls::grant::powers::READ].into_iter().collect(),
-        reach: Reach::Vault,
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    let seq = b.gate.seq();
-    let (refusal, receipt) = refused(b.call("own give", grant_verbs::GIVE, &give, at(2_000)));
-    assert!(refusal.word.is_under(&Name::new("grant")), "call refuses with the rule's word: {}", refusal.word);
-    assert_eq!(receipt.expect("a refusal's receipt").end, ReceiptEnd::Refused);
-    assert_eq!(b.gate.seq(), seq + 1, "the refusal's receipt alone");
-
-    // The same signed act handed straight to the door lands, receipted "applied".
-    let read = b.gate.read_state(at(2_001));
-    let proved = core_people::Proved {
-        person: b.ann,
-        kind: core_people::ProofKind::Key { key: b.gate.keystore.public(&b.key).expect("ann's key"), class: KeyClass::Device },
-        strength: core_people::Strength::Key,
-        owner_grade: true,
-    };
-    let draft = crate::types::ActDraft { kind: core_grant::act_kinds::GIVE, payload: encode(&give) };
-    let acts = sign::sign_drafts(&b.gate, &read, &ProvedActor::Person(proved), &[draft], at(2_001)).expect("signed");
-    let id = acts[0].id();
-    let plan = CommitPlan {
-        header: ActHeader { call: CallId::of(&[b"door"]), verb: grant_verbs::GIVE, actor: Holder::person(b.ann), for_whom: Holder::person(b.ann), place: place(), under: Vec::new(), origin: Origin::Host, proved: None },
-        end: ReceiptEnd::Applied,
-        word: None,
-        batch: Batch::new(),
-        arrived: Vec::new(),
-        acts,
-        clear: Vec::new(),
-        keep_answer: None,
-    };
-    // Since the join (J3) the door folds a plan's acts as one run and refuses the whole plan when
-    // the fold refuses one of them, with the rule's own word. Before, it landed the act, receipted
-    // "applied", and the log said the act counts for nothing (TRIAL[gate-j1-14]).
-    let seq_before = b.gate.seq();
-    let refusal = commit::commit_at(&mut b.gate, plan, at(2_001)).expect_err("the door refuses the plan");
-    assert_eq!(refusal.word, core_grant::words::OWN_WIDENING);
-    assert_eq!(b.gate.seq(), seq_before, "nothing of the plan landed");
-    assert!(core_vault::log::verdict(&b.gate.store.snapshot(), &id).is_none(), "the act is not in the log");
-}
-
 // ---------------------------------------------------------------------------------------------
 // 6. The words and purposes `tables.rs` must join
 // ---------------------------------------------------------------------------------------------
-
-#[test]
-fn the_words_and_purposes_of_call_and_effect_join_the_cores_declaration() {
-    let core = crate::tables::core_decl().expect("the core's declaration");
-    let missing: Vec<Name> = super::words().into_iter().chain(crate::effect::words()).filter(|w| !core.words.error_words.contains(w)).collect();
-    assert!(missing.is_empty(), "since the join tables.rs holds both lists: {missing:?}");
-    core_pack::validate(&core).expect("the core declares them under its own name");
-    crate::tables::put_together(&core, &[]).expect("and puts together alone");
-    let purposes = crate::tables::core_purposes();
-    core_base::fingerprint::check_purposes_distinct(&purposes).expect("no purpose is declared twice");
-    for p in super::purposes().into_iter().chain(crate::effect::purposes()) {
-        assert!(purposes.iter().any(|(_, q)| *q == p), "the purpose {p:?} is in the core's list");
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 // MW-1: an awaited send

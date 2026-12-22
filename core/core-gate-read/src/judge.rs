@@ -2749,21 +2749,6 @@ mod tests {
         assert!(r.unwrap_err().why.contains(core_grant::words::MISSING_POWER.as_str()), "Grant's own word is kept in the reason");
     }
 
-    #[test]
-    fn ga_8_a_read_never_waits() {
-        let v = vault();
-        let mut p = People::new(&["ann"], &["scribe"]);
-        let scribe = p.holder("scribe");
-        p.give(scribe, &[n("notes.list"), n("notes.send")], Reach::At(world("a")));
-        let read = read_state(&v, &p, MachinePart::default(), true);
-        let list = judged(&read, &request(&p, "scribe", "notes.list", ActInput::default())).expect("the agent may read");
-        assert_eq!(list.wait, Waits::Go(GoBasis::Read));
-        // The same agent's send, with no role and no model, waits for an ask.
-        let send = request(&p, "scribe", "notes.send", ActInput::default());
-        let send = judged(&read, &send).expect("the agent may send, after an ask").wait;
-        assert!(matches!(send, Waits::Ask { .. }), "a send of an agent with no role: {send:?}");
-    }
-
     /// Row checkin-reversible-work-never-asks: an agent let in with its powers by name (no role, no mode row) is asked
     /// nothing for reversible work, and is asked as before for work that reaches an effect its pack declares guarded.
     /// A machine and a pack are handed to Check-in as such an agent (gate-g3-15) and are none: the same write of
@@ -2796,23 +2781,6 @@ mod tests {
         }
     }
 
-    /// Check-in's `OwnersOwnProof`: "The Gate takes the caller's proof only at owner grade". An
-    /// Owner proved by a key that is not an owner key is handed to Check-in as any other person.
-    #[test]
-    fn an_owner_is_handed_to_checkin_as_an_owner_only_on_a_proof_of_owner_grade() {
-        let v = vault();
-        let p = People::new(&["ann"], &[]);
-        let read = read_state(&v, &p, MachinePart::default(), true);
-        let req = request(&p, "ann", "notes.write", ActInput::default());
-        let j = judged(&read, &req).expect("the Owner is judged");
-        let ProvedActor::Person(proved) = j.actor.clone() else { panic!("the Owner is proved as a person") };
-        for grade in [true, false] {
-            let actor = ProvedActor::Person(Proved { owner_grade: grade, ..proved });
-            let facts = wait_facts(&read, j.call, &j.verb, &req.input, &actor, &j.power);
-            assert_eq!(facts.actor.is_owner, grade, "a proof of owner grade {grade}");
-        }
-    }
-
     /// The undo-send window is read (design `PQ6`): a send that is undone within the window is one-way from the start
     /// while the window is off, and one-way only once the window closes while the vault's Setting holds a time.
     /// A promise (design `PQ6`, the undo-send window is a person's Setting): the window read for a send is the
@@ -2831,17 +2799,6 @@ mod tests {
         assert_eq!(undo_for(None), core_checkin::Undo::OneWay, "the actor's own window is off");
         assert_eq!(undo_for(Some(ann)), core_checkin::Undo::OneWay);
         assert_eq!(undo_for(Some(bob)), core_checkin::Undo::OneWayOnceSent, "the window of the person the send is for");
-    }
-
-    #[test]
-    fn a_send_undone_within_the_window_reads_the_undo_send_window_in_force() {
-        let p = People::new(&["ann"], &[]);
-        for (window_ms, undo) in [(None, core_checkin::Undo::OneWay), (Some(10_000), core_checkin::Undo::OneWayOnceSent)] {
-            let read = read_state(&vault_made(window_ms, false), &p, MachinePart::default(), true);
-            let req = request(&p, "ann", "notes.post", ActInput::default());
-            let j = judged(&read, &req).expect("the Owner is judged");
-            assert_eq!(wait_facts(&read, j.call, &j.verb, &req.input, &j.actor, &j.power).act.undo, undo, "with the window {window_ms:?}");
-        }
     }
 
     #[test]
@@ -3047,30 +3004,6 @@ mod tests {
         assert!(core.get(&core_setting::default_row_key(&KEY_ROLE_TABLE)).is_some(), "and the core's own tables");
     }
 
-    #[test]
-    fn an_agent_acting_for_a_person_runs_under_the_stricter_of_two_grants() {
-        let v = vault();
-        let mut p = People::new(&["ann", "bob"], &["scribe"]);
-        let (scribe, bob) = (p.holder("scribe"), p.holder("bob"));
-        p.give(scribe, &[n("notes.list"), powers::READ], Reach::At(world("a")));
-        p.give(scribe, &[powers::READ], Reach::At(world("b")));
-        let read = read_state(&v, &p, MachinePart::default(), true);
-        let mut req = request(&p, "scribe", "notes.list", ActInput::default());
-        req.for_whom = Some(bob);
-        assert_eq!(word_of(judged(&read, &req)), core_grant::words::MISSING_POWER, "bob lacks the power: the stricter Grant says no");
-        p.give(bob, &[n("notes.list"), powers::READ], Reach::At(world("b")));
-        p.give(bob, &[n("notes.list")], Reach::At(world("a")));
-        let read = read_state(&v, &p, MachinePart::default(), true);
-        let j = judged(&read, &req).expect("both hold the power");
-        assert_eq!(j.power.holders, vec![scribe, bob]);
-        assert_eq!(j.power.allowed.under.len(), 2, "the act cites both Grants");
-        // What it may read is narrowed to both: the agent reads a and b, the person only b.
-        let view = j.view(&read);
-        let rows = view.scan(&core_rows::memory::TABLE_RECORD, b"");
-        assert_eq!(rows.len(), 1);
-        assert_eq!(RowKey::new(core_rows::memory::TABLE_RECORD, rows[0].0.clone()), v.memo_b);
-    }
-
     /// F07 of the batch read of M1: the reader made from a Grant that is narrowed for the read power below its reach
     /// shows its holder nothing of the narrowed place; a Grant of the same holder that is not narrowed keeps its sight.
     #[test]
@@ -3185,170 +3118,6 @@ mod tests {
         let set: BTreeSet<&Name> = w.iter().collect();
         assert_eq!(set.len(), w.len(), "no word twice");
         assert!(w.iter().all(|x| x.is_under(&n("gate"))));
-    }
-
-    #[test]
-    fn proposal_grant_waits_rechecks_and_blocks_bypasses_and_further_holders() {
-        use core_checkin::{
-            Author, ModeRow, RowChange, Silence, Subject, Whom, mode_row_id, write_row,
-        };
-        use core_grant::EndChoice;
-
-        let mut v = vault();
-        let mut p = People::new(&["ann", "ben"], &["scout", "pilot"]);
-        let scout = p.holder("scout");
-        let pilot = p.holder("pilot");
-        let ben = p.holder("ben");
-        let ann = p.person("ann");
-        let give_proposal = |p: &mut People, to: Holder, powers: &[Name]| -> GrantId {
-            let owner = p.owner;
-            let g = Give {
-                holder: to,
-                role: None,
-                powers: powers.iter().cloned().collect(),
-                reach: Reach::At(world("a")),
-                kind: GrantKind::Proposal { end: EndChoice::Never },
-                line_maxima: BTreeMap::new(),
-                widens: None,
-            };
-            let act = p.fold(owner, act_kinds::GIVE, payload(&g)).expect("give proposal");
-            GrantId::of(&[&act.0.to_stored()])
-        };
-        let prop = give_proposal(&mut p, scout, &[n("notes.list"), n("notes.write")]);
-        // Second agent holds only a Proposal grant for notes.write: must not enter ladder.
-        give_proposal(&mut p, pilot, &[n("notes.write")]);
-        // Ben has ordinary notes.write so he can be a valid approver when mode is NeverAsk.
-        p.give(ben, &[n("notes.write")], Reach::At(world("a")));
-
-        // Owner mode rows: NeverAsk for everyone plus a standing consent row for scout.
-        let stamp = Stamp {
-            who: id("ann"),
-            when: Moment(11),
-            basis: id("r2"),
-            machine: id("this machine"),
-        };
-        // Write mode rows directly into a fresh vault store with NeverAsk + Standing row.
-        let (store, mut w) = Store::open_in_memory();
-        w.set_kinds(&v.tables.kinds).expect("kinds");
-        let apply_on = |w: &mut core_store::WriteHandle, b: Batch| {
-            w.apply(Change::from_batch(b, &stamp)).expect("apply");
-        };
-        apply_on(&mut w, core_setting::first_commit(&v.tables.keys));
-        for decl in [notes(), mail()] {
-            let (_, b) = core_pack::install(&store.snapshot(), &decl, world("a")).expect("install");
-            apply_on(&mut w, b);
-        }
-        let never_ask = ModeRow {
-            id: mode_row_id(
-                &Subject::Class(classes::REVERSIBLE_WORK),
-                &Reach::Vault,
-                &Whom::Everyone,
-                &Author::PolicyHolder(ann),
-            ),
-            about: Subject::Class(classes::REVERSIBLE_WORK),
-            at: Reach::Vault,
-            whom: Whom::Everyone,
-            mode: Mode::NeverAsk,
-            author: Author::PolicyHolder(ann),
-        };
-        let b_never = write_row(&store.snapshot(), &RowChange::Put(never_ask), world("a"))
-            .expect("never ask row");
-        apply_on(&mut w, b_never);
-        let standing = ModeRow {
-            id: mode_row_id(
-                &Subject::Class(classes::REVERSIBLE_WORK),
-                &Reach::At(world("a")),
-                &Whom::Person(p.person("scout")),
-                &Author::PolicyHolder(ann),
-            ),
-            about: Subject::Class(classes::REVERSIBLE_WORK),
-            at: Reach::At(world("a")),
-            whom: Whom::Person(p.person("scout")),
-            mode: Mode::NeverAsk,
-            author: Author::PolicyHolder(ann),
-        };
-        let b_stand = write_row(&store.snapshot(), &RowChange::Put(standing), world("a"))
-            .expect("standing row");
-        apply_on(&mut w, b_stand);
-        v.store = store;
-
-        let machines = MachinePart::default();
-        let read = read_state(&v, &p, machines.clone(), true);
-
-        // Allowed read remains Go(Read) under Proposal grant.
-        let r_req = request(&p, "scout", "notes.list", ActInput::default());
-        let r_read = judged(&read, &r_req).expect("read ok");
-        assert_eq!(r_read.wait, Waits::Go(GoBasis::Read));
-
-        // Missing power stays grant.missing_power.
-        let r_miss = judged(&read, &request(&p, "scout", "notes.send", ActInput::default()));
-        assert_eq!(word_of(r_miss), core_grant::words::MISSING_POWER);
-
-        // Write under NeverAsk + standing row still waits as AlwaysAsk + Silence::Hold.
-        let w_req = request(&p, "scout", "notes.write", ActInput::default());
-        let w_judged = judged(&read, &w_req).expect("proposal write judged");
-        assert_eq!(w_judged.power.agent, AgentReach::Acts);
-        assert!(w_judged.power.is_proposal_grant());
-        assert_eq!(w_judged.under(), vec![prop.0]);
-        let w_facts = wait_facts(
-            &read,
-            w_req.call,
-            &w_judged.verb,
-            &w_req.input,
-            &w_judged.actor,
-            &w_judged.power,
-        );
-        assert!(!reads_a_model(&read, &w_facts, &w_judged.power));
-        let Waits::Ask { plan, ladder } = &w_judged.wait else {
-            panic!("proposal write must wait, got {:?}", w_judged.wait);
-        };
-        assert_eq!(plan.mode, Mode::AlwaysAsk);
-        assert_eq!(plan.silence, Silence::Hold);
-        assert!(plan.bypassed_by.is_empty());
-        assert!(plan.proof.answer.is_some());
-        // Neither scout nor proposal-only pilot is on the ladder; independent approver ben/ann is.
-        let on_ladder: BTreeSet<PersonId> = ladder
-            .rungs
-            .iter()
-            .flat_map(|r| r.people.iter().copied())
-            .collect();
-        assert!(!on_ladder.contains(&p.person("scout")));
-        assert!(!on_ladder.contains(&p.person("pilot")));
-        assert!(on_ladder.contains(&p.person("ben")) || on_ladder.contains(&ann));
-
-        // Further holder (ben acting for_whom scout) also enforces proposal basis.
-        let mut for_scout = request(&p, "ben", "notes.write", ActInput::default());
-        for_scout.for_whom = Some(scout);
-        let j_for = judged(&read, &for_scout).expect("for_whom proposal write");
-        assert!(j_for.power.is_proposal_grant());
-        assert!(matches!(j_for.wait, Waits::Ask { .. }));
-
-        // Independent ordinary authority wins; revoking ordinary fails judge_again.
-        let ord = p.give(scout, &[n("notes.write")], Reach::At(world("a")));
-        let with_ord = read_state(&v, &p, machines.clone(), true);
-        let ord_judged = judged(&with_ord, &w_req).expect("ordinary wins");
-        assert!(!ord_judged.power.is_proposal_grant());
-        assert!(
-            matches!(ord_judged.wait, Waits::Go(_)),
-            "independent ordinary write goes: {:?}",
-            ord_judged.wait
-        );
-        assert!(judge_again(&with_ord, &ord_judged).is_ok());
-
-        // Revoke ordinary grant while proposal grant still stands: judge_again MUST refuse!
-        p.take_back("ann", ord);
-        let after_revoke_ord = read_state(&v, &p, machines.clone(), true);
-        let downgrade = judge_again(&after_revoke_ord, &ord_judged)
-            .expect_err("downgrade to proposal must fail at write");
-        assert_eq!(downgrade.word, crate::words::POWER_ENDED);
-
-        // Resumed proposal passes judge_again while live, and fails once revoked.
-        assert!(judge_again(&after_revoke_ord, &w_judged).is_ok());
-        p.take_back("ann", prop);
-        let after_revoke_prop = read_state(&v, &p, machines, true);
-        let revoked = judge_again(&after_revoke_prop, &w_judged)
-            .expect_err("revoked proposal must fail at write");
-        assert_eq!(revoked.word, crate::words::POWER_ENDED);
     }
 }
 

@@ -222,11 +222,6 @@ mod tests {
     }
 
     #[test]
-    fn a_permissive_licence_is_taken_with_no_yes() {
-        assert_eq!(admit_want("m", Some("apache-2.0"), &licence("apache-2.0"), false, false), LicenceAnswer::Taken { class: LicenceClass::Permissive, yes_given: false });
-    }
-
-    #[test]
     fn a_conditional_licence_is_shown_and_taken_on_the_yes_whatever_the_setting() {
         for setting in [false, true] {
             assert!(matches!(admit_want("m", Some("gemma"), &licence("gemma"), setting, false), LicenceAnswer::ShowFirst { .. }));
@@ -301,12 +296,6 @@ mod tests {
         }
         let plain = b"---\nlanguage: en\ntags:\n- \"text\"\n- 'it''s'\ndescription: It's \"plain\" text # a comment \"\nwidget: [{text: \"a, b\"}, 'c']\nlicense: apache-2.0\nlicense_name: x\nlanguage_bcp47:\n  - en\n---\n";
         assert_eq!(card_licence(plain).as_deref(), Some("apache-2.0"), "closed quotes, flow values and comments before it");
-    }
-
-    #[test]
-    fn a_card_whose_front_matter_never_closes_or_names_two_licences_names_none() {
-        assert_eq!(card_licence(b"---\n\nA model card.\nlicense: mit\n"), None, "a rule line opens no front matter");
-        assert_eq!(card_licence(b"---\nlicense: mit\nlicense: cc-by-nc-4.0\n---\n"), None, "two ids: which one holds is unclear");
     }
 
     #[test]

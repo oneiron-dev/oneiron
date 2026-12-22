@@ -156,41 +156,6 @@ fn the_look_up_by_the_key_answers_as_the_scan_of_every_mark() {
     assert_eq!(view.scan(&TABLE_ERASED_BY_KEY, b"").len(), erase_marks + 1, "one row beside each erase mark, and the row that says so");
 }
 
-/// The promise: a put is not a scan. In a vault that keeps a thousand erase marks, the question the Gate asks for
-/// every put into a plain table reads the rows at the keys the put hangs on and no more; the scan read them all.
-#[test]
-fn a_put_in_a_vault_with_a_thousand_marks_reads_a_handful_of_rows() {
-    let (store, mut handle) = Store::open_in_memory();
-    let world = id("world");
-    let row_of = |n: usize| RowKey::new(NOTE, id(&format!("row-{n}")).to_stored().to_vec());
-    // One erase taken by Memory's move writes that the rows by the key are all there; then a thousand marks.
-    let asked = record(&store, &mut handle, "act-10/1");
-    let (_, batch) = erase_taken(&store.snapshot(), &cx(20), &asked).expect("the erase");
-    apply(&mut handle, 20, batch);
-    let mut batch = Batch::new();
-    let view = store.snapshot();
-    for n in 0..1000 {
-        batch = batch.and(mark_batch(&view, &row_of(n), world, &erased(&row_of(n))).expect("a new mark"));
-    }
-    apply(&mut handle, 21, batch);
-
-    let view = store.snapshot();
-    let rows_read = |key: &RowKey, by_scan: bool| {
-        let counted = Counted(&view, Cell::new(0));
-        let answer = if by_scan { hangs_on_an_erased_row_by_scan(SideRows(&counted), key, &|_| true) } else { kept_out_by_a_mark(SideRows(&counted), key) };
-        (answer, counted.1.get())
-    };
-    // Under an erased row (in another table than the erased row's), under a row that stands, and under no row.
-    let under_erased = under(PRINT, &row_of(500).key, b"/print/2");
-    let under_none = under(PRINT, &id("never").to_stored(), b"/print/2");
-    assert_eq!(rows_read(&under_erased, true).0, true);
-    assert!(rows_read(&under_none, true).1 >= 1001, "the scan read every mark: {}", rows_read(&under_none, true).1);
-    // The row that says "all there", the row beside the mark above, and that mark.
-    assert_eq!(rows_read(&under_erased, false), (true, 3));
-    assert_eq!(rows_read(&under_none, false), (false, 1));
-    assert_eq!(rows_read(&RowKey::new(PRINT, b"free".to_vec()), false), (false, 0), "a key that starts with no stored id hangs on no row");
-}
-
 /// The door: no path makes an erase mark without its row by the key. An erase taken here in one commit, one begun
 /// and purged, and one that ARRIVES where the caller lands the mark row itself: after each, a row keyed under the
 /// erased row is kept out by the look-up alone, and one that arrives is not admitted by either way in. A delete

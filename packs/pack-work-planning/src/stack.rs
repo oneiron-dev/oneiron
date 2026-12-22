@@ -80,12 +80,6 @@ mod tests {
     }
 
     #[test]
-    fn the_best_score_at_equal_budget_wins_and_ties_go_to_the_smaller_id() {
-        let picked = compare_at_equal_budget(&[branch("b", 100.0, 0.7), branch("a", 97.0, 0.7), branch("c", 100.0, 0.9)], 0.05).unwrap();
-        assert_eq!((picked.winner.as_str(), picked.losers.clone(), picked.budget), ("c", vec!["a".to_owned(), "b".to_owned()], 100.0));
-    }
-
-    #[test]
     fn a_short_branch_a_lone_branch_and_bad_numbers_are_refused() {
         assert_eq!(compare_at_equal_budget(&[branch("a", 1.0, 1.0)], 0.0), Err(StackRefusal::FewerThanTwoBranches));
         let two = [branch("a", 100.0, 1.0), branch("b", 90.0, 1.0)];

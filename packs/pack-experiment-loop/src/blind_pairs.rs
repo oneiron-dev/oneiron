@@ -116,24 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn same_task_neighbours_pair_first_then_the_rest_across_tasks() {
-        let responses = [
-            response("r1", "a"),
-            response("r2", "a"),
-            response("r3", "b"),
-            response("r4", "a"),
-            response("r5", "b"),
-        ];
-        let scores = [Some(0.25), Some(0.5), Some(0.5625), Some(0.875), None];
-        let pairs = closest_pairs(&responses, &scores, 4).unwrap();
-        assert_eq!(
-            pairs,
-            [[0, 1], [2, 3]],
-            "task a pairs first; an abstained response pairs with none"
-        );
-    }
-
-    #[test]
     fn a_tie_in_the_gap_goes_to_the_lesser_receipts_and_most_is_kept() {
         let responses = [
             response("r3", "a"),

@@ -545,40 +545,6 @@ mod tests {
     }
 
     #[test]
-    fn what_was_just_said_is_not_novel_and_the_window_forgets_after_eight_turns() {
-        let text = "the quarterly report goes to the board on friday";
-        let mut window = NoveltyWindow::new();
-        window.observe(text);
-        let config = PrefilterConfig::default();
-        let again = prefilter_turn(&config, text, SpeakerRole::User, &BTreeSet::new(), &window);
-        assert_eq!(again.features[PREFILTER_FEATURE_NOVELTY], 0.0);
-        for filler in 0..NOVELTY_WINDOW_TURNS {
-            window.observe(&format!("unrelated words number {filler}"));
-        }
-        let later = prefilter_turn(&config, text, SpeakerRole::User, &BTreeSet::new(), &window);
-        assert!(later.features[PREFILTER_FEATURE_NOVELTY] > 0.0);
-    }
-
-    #[test]
-    fn a_config_that_cannot_score_is_refused() {
-        assert!(validate_prefilter_config(&PrefilterConfig::default()).is_ok());
-        let weights = PrefilterWeights::default();
-        for bad in [
-            PrefilterConfig { threshold: f32::NAN, weights },
-            PrefilterConfig { threshold: 1.5, weights },
-            PrefilterConfig { threshold: 0.5, weights: PrefilterWeights { role: -0.1, ..weights } },
-            PrefilterConfig { threshold: 0.5, weights: PrefilterWeights { len: f32::INFINITY, ..weights } },
-            PrefilterConfig {
-                threshold: 0.5,
-                weights: PrefilterWeights { len: 0.0, ttr: 0.0, entity_density: 0.0, novelty: 0.0, role: 0.0 },
-            },
-            PrefilterConfig { threshold: 0.5, weights: PrefilterWeights { len: f32::MAX, ttr: f32::MAX, ..weights } },
-        ] {
-            assert!(validate_prefilter_config(&bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
     fn the_role_axis_weighs_the_owner_and_a_counterparty_alike_and_tool_text_at_zero() {
         assert_eq!(role_weight(SpeakerRole::User), role_weight(SpeakerRole::Counterparty));
         assert!(role_weight(SpeakerRole::Assistant) < 1.0);

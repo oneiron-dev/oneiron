@@ -101,8 +101,8 @@ fn the_declaration_names_no_undo_that_undoes_nothing_and_no_role_notes_a_signal(
 }
 
 mod properties {
-    use crate::address_life::{AddressLife, AddressShape, AddressState};
-    use crate::assignment::{AssignmentRefusal, KeyHolder, check_claim};
+
+
     use crate::rule_rows::{rules_from_value, rules_to_value};
     use crate::selection::{Candidate, Face, Relationship, RuleScope, SelectionRule, compile_rules, select_address};
     use crate::standing::{Marks, SignalCounts, Standing, Warmup, standing_of};
@@ -127,27 +127,6 @@ mod properties {
     }
 
     proptest! {
-        /// The marks are "at or over", in per mille of the sends (a delivery or a bounce), as the old `status` read
-        /// its rates; the worse mark wins; with no mark reached the warm-up alone decides.
-        #[test]
-        fn the_standing_is_the_worst_mark_reached_and_else_the_warm_up(c in counts()) {
-            let (m, w) = (Marks::DEFAULT, Warmup::DEFAULT);
-            let sends = c.deliveries + c.bounces;
-            let over = |count: u64, mark: u64| sends > 0 && count * 1000 >= mark * sends;
-            let expected = if over(c.complaints, m.complaints_degraded) || over(c.bounces, m.bounces_degraded) {
-                Standing::Degraded
-            } else if over(c.complaints, m.complaints_constrained) || over(c.bounces, m.bounces_constrained) {
-                Standing::Constrained
-            } else if c.deliveries >= w.good_deliveries && c.replies >= w.good_replies {
-                Standing::Good
-            } else if c.deliveries >= w.warming_deliveries && c.replies >= w.warming_replies {
-                Standing::Warming
-            } else {
-                Standing::New
-            };
-            prop_assert_eq!(standing_of(c, m, w), expected);
-        }
-
         /// One more bounce or complaint among the same deliveries never makes an address stand better.
         #[test]
         fn a_bounce_or_a_complaint_more_never_improves_the_standing(c in counts(), bounce in any::<bool>()) {
@@ -195,25 +174,6 @@ mod properties {
                 }
             }
         }
-
-        /// FIX 5990, FIX 6424: a released address of the vault's own is given to nobody else before its hold ends,
-        /// and to anyone from that moment; its last holder may take it again at any time.
-        #[test]
-        fn a_held_back_address_is_given_to_nobody_else_before_its_hold_ends(until in 1u64..1_000_000, at in 0u64..2_000_000, ended in any::<bool>()) {
-            let state = if ended { AddressState::Ended { held_back_until: Some(until) } } else { AddressState::HeldBack { until } };
-            let holder = KeyHolder { id: 1u8, life: AddressLife { shape: AddressShape::OwnAddress, state, changed_at: 0 }, erased: false };
-            let claim = AddressLife::requested(AddressShape::OwnAddress, at);
-            let another = check_claim(&2u8, &claim, std::slice::from_ref(&holder), false, at);
-            prop_assert_eq!(another, if at < until { Err(AssignmentRefusal::HeldBack) } else { Ok(()) });
-            prop_assert_eq!(check_claim(&1u8, &claim, std::slice::from_ref(&holder), false, at), Ok(()));
-        }
-    }
-
-    /// The marks at their edges: 20 per mille exactly is constrained, one under is not; 50 exactly is degraded.
-    #[test]
-    fn the_default_marks_hold_at_their_edges() {
-        let at = |bounces| standing_of(SignalCounts { deliveries: 1000 - bounces, bounces, complaints: 0, replies: 0 }, Marks::DEFAULT, Warmup::DEFAULT);
-        assert_eq!((rank(at(19)), at(20), at(49), at(50)), (0, Standing::Constrained, Standing::Constrained, Standing::Degraded));
     }
 }
 

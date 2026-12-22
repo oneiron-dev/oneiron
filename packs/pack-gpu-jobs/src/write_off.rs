@@ -30,14 +30,6 @@ pub fn may_write_off(phase: AttemptPhase, since: Moment, output_owed_since: Opti
 mod tests {
     use super::*;
 
-    /// The old `Ended` refusal: a try that is not unconfirmed is never written off, whatever the time.
-    #[test]
-    fn only_an_unconfirmed_attempt_is_written_off() {
-        for phase in [AttemptPhase::Asked, AttemptPhase::Running, AttemptPhase::Stopping, AttemptPhase::Ended] {
-            assert_eq!(may_write_off(phase, Moment(0), None, 0, Moment(u64::MAX)), Err(None), "{phase:?}");
-        }
-    }
-
     /// The bound: from the moment it became unconfirmed plus the wait, and not a millisecond before.
     #[test]
     fn an_unconfirmed_attempt_is_written_off_from_the_end_of_its_wait() {

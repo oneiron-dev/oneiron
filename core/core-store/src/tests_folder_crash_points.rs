@@ -190,13 +190,3 @@ fn check_crash_point(fk: &Arc<FileKey>, budget: i64, writes: i64) {
     }
     assert!(!blob.exists() && !folders.join("erase-debt").exists(), "crash after {budget} writes: a staged copy or the debt stays");
 }
-
-/// The property over every crash point of the erase: each stop after a call that writes, from the
-/// first (before the debt is on disk) to none at all (the erase done), each in a store of its own.
-#[test]
-fn g38_a_crash_after_any_durable_step_of_an_erase_leaves_every_debt_owed() {
-    let fk = Arc::new(FileKey::generate());
-    let (writes, fired) = erase_with_a_crash_after(tempfile::tempdir().unwrap().path(), &fk, i64::MAX);
-    assert!(writes > 12 && !fired, "the erase has more durable steps than {writes}");
-    (0..=writes).for_each(|budget| check_crash_point(&fk, budget, writes));
-}

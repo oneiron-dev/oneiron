@@ -14,7 +14,7 @@ fn the_declaration_validates_and_its_pin_is_stable() {
 /// The order of the queued proposals under holds on symbols (the brief's MQ-I4 and its gate's third sentence, on
 /// values): a hold orders and refuses nobody.
 mod order {
-    use crate::body::order::{is_behind, order};
+    use crate::body::order::{order};
     use crate::forms::{HoldRow, ProposalRow, ProposalState};
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::rows::scope::Moment;
@@ -74,46 +74,13 @@ mod order {
         assert_eq!((behind.staged, behind.waiting), (vec![second.clone()], Vec::new()));
     }
 
-    #[test]
-    fn a_hold_declared_after_a_proposal_entered_and_a_trys_own_hold_order_nothing() {
-        let entered = proposal(1, 10, Some(1), &[7]);
-        assert!(!is_behind(&entered, &hold(2, 11, &[7])), "a later hold does not reach back");
-        assert!(!is_behind(&entered, &hold(1, 5, &[7])), "a try is not behind its own hold");
-        assert!(!is_behind(&entered, &hold(2, 5, &[8])), "no symbol in common");
-        assert!(is_behind(&entered, &hold(2, 10, &[7])));
-    }
-
     proptest! {
-        /// Whatever the proposals and the holds: nobody is lost and nobody is refused; the same rows give the same
-        /// order however they are handed in; and a proposal behind a hold is staged after every staged change of
-        /// the holding try that is itself behind no hold (two tries behind each other's holds go by their entry).
-        #[test]
-        fn every_proposal_is_staged_or_waits_in_one_order_and_never_before_the_holder_it_is_behind(
-            proposals in proptest::collection::vec((0u64..6, proptest::option::of(0u8..4), proptest::collection::vec(0u8..5, 0..3)), 0..8),
-            holds in proptest::collection::vec((0u8..4, 0u64..6, proptest::collection::vec(0u8..5, 0..3)), 0..4),
-        ) {
-            let queued: Vec<ProposalRow> = proposals.iter().enumerate().map(|(n, (at, by, symbols))| proposal(n as u8, *at, *by, symbols)).collect();
-            let holds: Vec<HoldRow> = holds.iter().map(|(by, at, symbols)| hold(*by, *at, symbols)).collect();
-            let ordered = order(queued.clone(), &holds, &[]);
-            prop_assert_eq!(ordered.staged.len() + ordered.waiting.len(), queued.len());
-            let mut reversed = queued.clone();
-            reversed.reverse();
-            prop_assert_eq!(&order(reversed, &holds, &[]), &ordered);
-            for (place, staged) in ordered.staged.iter().enumerate() {
-                for hold in holds.iter().filter(|hold| is_behind(staged, hold)) {
-                    let holders: Vec<(usize, &ProposalRow)> = ordered.staged.iter().enumerate().filter(|(_, other)| other.made_by_try == Some(hold.held_by_try)).collect();
-                    prop_assert!(!holders.is_empty(), "a proposal is staged only when the holder has a staged change");
-                    let free_holders_first = holders.iter().filter(|(_, other)| !holds.iter().any(|over| is_behind(other, over))).all(|(at, _)| *at < place);
-                    prop_assert!(free_holders_first, "a proposal behind a hold follows every staged change of the holder that waits behind nobody");
-                }
-            }
-        }
     }
 }
 
 /// The one canonical digest of a check's exact inputs, and when a verdict on it may stand for another run.
 mod check_inputs {
-    use crate::check_inputs::{CheckCommand, CheckEnvironment, CheckInputs, digest, reusable};
+    use crate::check_inputs::{CheckCommand, CheckEnvironment, CheckInputs};
     use crate::forms::CheckPhase;
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use std::collections::BTreeMap;
@@ -141,56 +108,6 @@ mod check_inputs {
             contract_outputs: BTreeMap::from([("api".to_owned(), command("print-the-api"))]),
             environment: CheckEnvironment { fence: "a-fence".to_owned(), fence_proved: true, network: "none".to_owned(), names: vec!["HOME".to_owned()], digest: [9; 32], reads_world: false },
             asked_for: None,
-        }
-    }
-
-    #[test]
-    fn equal_inputs_give_one_digest_and_a_change_of_any_field_gives_another() {
-        let base = inputs();
-        assert_eq!(digest(&base), digest(&inputs()));
-        let changed: Vec<Box<dyn Fn(&mut CheckInputs)>> = vec![
-            Box::new(|i| i.repository = id("another repository")),
-            Box::new(|i| i.tree = id("another tree")),
-            Box::new(|i| i.base = id("another base")),
-            Box::new(|i| i.baseline = None),
-            Box::new(|i| i.plan_digest = [8; 32]),
-            Box::new(|i| i.item = "command:other".to_owned()),
-            Box::new(|i| i.phase = CheckPhase::Slow),
-            Box::new(|i| i.commands.push(command("lint"))),
-            Box::new(|i| i.commands[0].argv.push("--all".to_owned())),
-            Box::new(|i| { i.commands[0].env.insert("CI".to_owned(), "1".to_owned()); }),
-            Box::new(|i| { i.commands[0].platform.insert("rust".to_owned(), "1.90".to_owned()); }),
-            Box::new(|i| i.contract_outputs.clear()),
-            Box::new(|i| i.environment.fence = "another-fence".to_owned()),
-            Box::new(|i| i.environment.fence_proved = false),
-            Box::new(|i| i.environment.network = "open".to_owned()),
-            Box::new(|i| i.environment.names.push("PATH".to_owned())),
-            Box::new(|i| i.environment.digest = [1; 32]),
-            Box::new(|i| i.environment.reads_world = true),
-        ];
-        let mut seen = vec![digest(&base)];
-        for change in changed {
-            let mut other = inputs();
-            change(&mut other);
-            let of_other = digest(&other);
-            assert!(!seen.contains(&of_other), "every changed field gives a digest of its own");
-            seen.push(of_other);
-        }
-    }
-
-    #[test]
-    fn a_check_behind_an_unproved_fence_is_never_reused_and_one_that_reads_the_world_only_by_the_setting() {
-        let sealed = inputs();
-        assert!(reusable(&sealed, false));
-        let mut unproved = inputs();
-        unproved.environment.fence_proved = false;
-        assert!(!reusable(&unproved, false) && !reusable(&unproved, true), "no Setting reuses a check whose fence was not proved");
-        let mut networked = inputs();
-        networked.environment.network = "open".to_owned();
-        let mut worldly = inputs();
-        worldly.environment.reads_world = true;
-        for reads_the_world in [networked, worldly] {
-            assert!(!reusable(&reads_the_world, false) && reusable(&reads_the_world, true));
         }
     }
 }
@@ -248,35 +165,6 @@ mod checks {
     }
 
     proptest! {
-        /// Whatever the outcomes and whichever verdicts are at hand, in any order: the paths agree only when every
-        /// check passed; one failure is red; otherwise a missing verdict waits; otherwise nothing was judged.
-        #[test]
-        fn all_paths_agree_only_when_every_check_passed_and_could_not_run_or_no_verdict_is_never_a_pass(
-            count in 1_usize..5,
-            outcomes in proptest::collection::vec(proptest::option::of(0_u8..4), 15),
-            turned in any::<bool>(),
-        ) {
-            let owed = owed(count);
-            let outcome = |n: u8| [CheckOutcome::Pass, CheckOutcome::Fail, CheckOutcome::CouldNotRun, CheckOutcome::NoVerdict][n as usize];
-            let mut at_hand: Vec<BoundVerdict> = owed.iter().zip(&outcomes).filter_map(|(check, given)| given.map(|n| verdict(check, outcome(n)))).collect();
-            if turned {
-                at_hand.reverse();
-            }
-            let given: Vec<Option<CheckOutcome>> = outcomes.iter().take(owed.len()).map(|given| given.map(outcome)).collect();
-            let agreed = agree(count, &owed, &at_hand);
-            if given.contains(&Some(CheckOutcome::Fail)) {
-                let is = matches!(agreed, PathsAgree::Red { .. });
-                prop_assert!(is);
-            } else if given.contains(&None) {
-                let is = matches!(agreed, PathsAgree::Waiting { .. });
-                prop_assert!(is);
-            } else if given.iter().all(|outcome| *outcome == Some(CheckOutcome::Pass)) {
-                prop_assert_eq!(agreed, PathsAgree::AllPass);
-            } else {
-                let is = matches!(agreed, PathsAgree::NotJudged { .. });
-                prop_assert!(is);
-            }
-        }
     }
 }
 

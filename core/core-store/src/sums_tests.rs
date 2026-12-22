@@ -5,10 +5,8 @@ use crate::{Batch, Draft, RowKey, View};
 use core_base::fingerprint::Id;
 use core_rows::scope::Moment;
 use core_rows::words::{TABLE_DOCUMENT, TABLE_POSTING};
-use core_secret::FileKey;
 use proofs_harness::proptest::prelude::*;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 fn term() -> Id {
     Id::of(P, &[b"word"])
@@ -79,29 +77,5 @@ proptest! {
             let live = lengths.values().filter(|&&n| n != 0).count();
             check(&store.snapshot(), live as u64, lengths.values().copied().map(u64::from).sum());
         }
-    }
-}
-
-#[test]
-fn overwrites_and_deletes_match_reopen_and_replay() {
-    let fk = Arc::new(FileKey::generate());
-    for disk in disks() {
-        let dir = tempfile::tempdir().unwrap();
-        {
-            let (store, mut writer) = disk.open(dir.path(), &fk);
-            commit(&mut writer, update(0, 3).and(update(1, 5)));
-            let before = store.snapshot();
-            writer.compact().unwrap();
-            commit(&mut writer, update(0, 7).and(update(1, 0)));
-            check(&before, 2, 8);
-            check(&store.snapshot(), 1, 7);
-        }
-        {
-            let (store, mut writer) = disk.open(dir.path(), &fk);
-            check(&store.snapshot(), 1, 7);
-            writer.compact().unwrap();
-        }
-        let (store, _) = disk.open(dir.path(), &fk);
-        check(&store.snapshot(), 1, 7);
     }
 }

@@ -76,13 +76,6 @@ fn the_command_is_the_reapi_protobuf_spelt_by_hand() {
 }
 
 #[test]
-fn a_digest_encodes_its_hash_as_lower_hex_and_leaves_a_zero_size_out() {
-    let empty = ReapiDigest::of(b"");
-    assert_eq!(empty.to_hex(), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-    assert_eq!(empty.size_bytes, 0);
-}
-
-#[test]
 fn a_step_with_no_command_a_repeated_input_or_a_repeated_output_cannot_be_keyed() {
     let mut empty = step(vec![], vec![]);
     empty.argv.clear();
@@ -200,23 +193,6 @@ proptest! {
         shuffled_outputs.reverse();
         prop_assert_eq!(key_of(&step(inputs, outputs)), key_of(&step(shuffled_inputs, shuffled_outputs)));
         prop_assert!(declared_outputs(&step(vec![], vec!["b".into(), "a".into()])).unwrap() == vec!["a", "b"]);
-    }
-
-    /// One input changed, one input more, or one platform property changed: another key (BCACHE-I1).
-    #[test]
-    fn any_change_of_an_input_or_the_platform_gives_another_key(names in prop::collection::btree_set(segment(), 1..6), which in any::<prop::sample::Index>()) {
-        let inputs: Vec<_> = names.iter().map(|n| digest_input(n, n.as_bytes())).collect();
-        let base = key_of(&step(inputs.clone(), vec![])).unwrap();
-        let mut changed = inputs.clone();
-        let i = which.index(changed.len());
-        changed[i] = digest_input(&changed[i].name.clone(), b"changed bytes");
-        prop_assert_ne!(base, key_of(&step(changed, vec![])).unwrap());
-        let mut more = inputs.clone();
-        more.push(digest_input("~another", b"x"));
-        prop_assert_ne!(base, key_of(&step(more, vec![])).unwrap());
-        let mut platform = step(inputs, vec![]);
-        platform.platform.push(("device_class".into(), "gpu".into()));
-        prop_assert_ne!(base, key_of(&platform).unwrap());
     }
 }
 

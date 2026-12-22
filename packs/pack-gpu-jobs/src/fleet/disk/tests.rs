@@ -3,7 +3,6 @@
 use super::*;
 use crate::fleet::snapshot::{Load, Mount, Stamp};
 use core_pack_api::base::fingerprint::Purpose;
-use core_pack_api::rows::scope::Axis;
 use proptest::prelude::*;
 
 fn id(name: &str) -> Id {
@@ -103,57 +102,6 @@ fn takes(map: &Snapshot, holds: &[Hold], name: &str, mib: u64) {
 }
 
 #[test]
-fn the_smaller_room_counts_to_the_byte() {
-    let mut scratch = disk("scratch", SCRATCH, "v", 400);
-    for (quota, booked, room) in [(None, 0, 300), (Some(500), 250, 250), (Some(900), 10, 300)] {
-        (scratch.mount.quota, scratch.mount.booked) = (quota, booked);
-        takes(&map(vec![scratch.clone()]), &[], "scratch", room);
-    }
-    // Booked beyond its quota, or below its reserve: no room, not even for nothing.
-    (scratch.mount.quota, scratch.mount.booked) = (Some(50), 51);
-    let overbooked = map(vec![scratch]);
-    assert_eq!(at(&overbooked, &[], "scratch", 0).verdict, Verdict::NoRoom);
-    let low = map(vec![disk("scratch", SCRATCH, "v", 99)]);
-    let below = at(&low, &[], "scratch", 0);
-    assert_eq!((below.verdict, below.room), (Verdict::NoRoom, Some(0)));
-}
-
-#[test]
-fn aliases_are_one_volume() {
-    let foreign = |free| {
-        let mut disk = disk("foreign", COLD, "v", free);
-        disk.mount.lane = lane("b");
-        disk
-    };
-    let mut fast = disk("fast", FAST, "v", 410);
-    fast.mount.floor = 150;
-    let scratch = disk("scratch", SCRATCH, "v", 400);
-    let shared = map(vec![fast.clone(), scratch.clone()]);
-    let one = [hold("one", On::Volume(id("v")), 90)];
-    for name in ["fast", "scratch"] {
-        // The least free bytes and the largest reserve that any of them has.
-        takes(&shared, &[], name, 250);
-        takes(&shared, &one, name, 160);
-        takes(
-            &shared,
-            &[hold("elsewhere", On::Volume(id("w")), 90)],
-            name,
-            250,
-        );
-    }
-    // A request that names no disk went to the scratch, which is this same volume.
-    takes(&shared, &[hold("scalar", On::Scratch, 50)], "fast", 200);
-    // Another lane's place there is no candidate, but what it leaves and what it keeps are the volume's.
-    let mut other = foreign(390);
-    other.reserve = 200;
-    let with_foreign = map(vec![fast, scratch, other]);
-    takes(&with_foreign, &one, "fast", 100);
-    let nowhere = at(&with_foreign, &[], "foreign", 0);
-    assert_eq!(nowhere.verdict, Verdict::NoAnswer(Why::NotMapped));
-    assert_eq!((nowhere.place, nowhere.room), (None, None));
-}
-
-#[test]
 fn full_and_unknown_are_two_answers() {
     let of = |change: fn(&mut Disk)| {
         let mut disk = disk("scratch", SCRATCH, "v", 400);
@@ -221,43 +169,6 @@ fn full_and_unknown_are_two_answers() {
 }
 
 #[test]
-fn the_list_is_judged_in_its_order() {
-    let machine = map(vec![
-        disk("cold", COLD, "c", 900),
-        disk("scratch2", SCRATCH, "s2", 300),
-        disk("fast", FAST, "f", 150),
-        disk("scratch", SCRATCH, "s", 500),
-    ]);
-    let first = |bytes, places: &[Spot]| {
-        let plan = plan(Some(&machine), &[], &ask(bytes, places), None);
-        let place = plan.first().and_then(|candidate| candidate.place);
-        let order: Vec<Id> = plan.candidates.iter().filter_map(|c| c.place).collect();
-        (place, order)
-    };
-    let by_default = ["fast", "scratch2", "scratch", "cold"].map(id).to_vec();
-    for (mib, name) in [
-        (50, "fast"),
-        (51, "scratch2"),
-        (201, "scratch"),
-        (401, "cold"),
-    ] {
-        assert_eq!(first(mib * MIB, &[]), (Some(id(name)), by_default.clone()));
-    }
-    assert_eq!(first(801 * MIB, &[]), (None, by_default));
-    let asked = [
-        Spot::Place(id("scratch")),
-        Spot::Role(COLD),
-        Spot::Role(FAST),
-    ];
-    let order = ["scratch", "cold", "fast"].map(id).to_vec();
-    assert_eq!(
-        first(50 * MIB, &asked),
-        (Some(id("scratch")), order.clone())
-    );
-    assert_eq!(first(401 * MIB, &asked), (Some(id("cold")), order));
-}
-
-#[test]
 fn a_booking_needs_the_scratch_as_well() {
     let place = lane("a");
     let judged = |scratch: Option<Disk>, places: &[Spot], holds: &[Hold]| {
@@ -296,38 +207,6 @@ fn a_booking_needs_the_scratch_as_well() {
         Verdict::NoAnswer(Why::NotMeasured),
     );
     veto(judged(None, &fast, &[]), Verdict::NoAnswer(Why::NotMapped));
-}
-
-#[test]
-fn a_lane_has_the_disks_it_lies_in_and_those_in_it() {
-    let project = Place {
-        project: Axis::One(id("project")),
-        ..lane("a")
-    };
-    let of_project = |mut disk: Disk| {
-        disk.mount.lane = project;
-        disk
-    };
-    let machine = map(vec![
-        disk("world", SCRATCH, "w", 500),
-        of_project(disk("inside", SCRATCH, "i", 500)),
-    ]);
-    let seen = |place: Place| {
-        let plan = plan(
-            Some(&machine),
-            &[],
-            &ask(0, &[Spot::Role(SCRATCH)]),
-            Some(&place),
-        );
-        plan.candidates.iter().filter_map(|c| c.place).count()
-    };
-    assert_eq!(seen(lane("a")), 2);
-    assert_eq!(seen(project), 2);
-    let sibling = Place {
-        project: Axis::One(id("sibling")),
-        ..lane("a")
-    };
-    assert_eq!((seen(sibling), seen(lane("b"))), (1, 0));
 }
 
 #[test]

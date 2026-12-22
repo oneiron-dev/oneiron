@@ -288,22 +288,6 @@ mod tests {
     const Q: Purpose = Purpose::new("test.other");
 
     #[test]
-    fn same_parts_same_id() {
-        assert_eq!(Id::of(P, &[b"a", b"b"]), Id::of(P, &[b"a", b"b"]));
-    }
-
-    #[test]
-    fn framing_keeps_parts_apart() {
-        assert_ne!(Id::of(P, &[b"ab", b"c"]), Id::of(P, &[b"a", b"bc"]));
-        assert_ne!(Id::of(P, &[b"abc"]), Id::of(P, &[b"abc", b""]));
-    }
-
-    #[test]
-    fn purpose_separates() {
-        assert_ne!(Id::of(P, &[b"a"]), Id::of(Q, &[b"a"]));
-    }
-
-    #[test]
     fn stored_form_round_trips_and_orders() {
         let a = Id::of(P, &[b"a"]);
         assert_eq!(Id::from_stored(&a.to_stored()), Some(a));

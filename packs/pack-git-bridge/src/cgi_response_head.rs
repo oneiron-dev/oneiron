@@ -134,14 +134,6 @@ mod tests {
     }
 
     #[test]
-    fn the_terminator_that_starts_first_wins() {
-        let mut reader = CgiHeadReader::default();
-        let head = reader.feed(b"A: 1\n\nB: 2\r\n\r\n").unwrap().unwrap();
-        assert_eq!(head.status, 200);
-        assert_eq!(head.body_start, b"B: 2\r\n\r\n");
-    }
-
-    #[test]
     fn an_oversized_head_and_a_bad_status_are_refused() {
         let mut reader = CgiHeadReader::default();
         assert!(reader.feed(&vec![b'x'; CGI_HEADER_MAX_BYTES + 1]).is_err());

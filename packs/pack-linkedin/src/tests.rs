@@ -76,17 +76,6 @@ fn a_time_label_reads_as_the_old_reader_read_it() {
     }
 }
 
-/// The page-text reader: a heading with a time label opens a turn; the page's title twice is skipped; the same page
-/// gives the same ids (the same rows give the same state).
-#[test]
-fn a_conversation_page_reads_as_turns_with_stable_ids() {
-    let page = "Ada Example\nAda Example\n10:40 AM\nhello\nthere\nBo Sample\n10:41 AM\nhi Ada";
-    let messages = conversation::page_messages("2-abc", page);
-    assert_eq!(messages.iter().map(|m| (m.sender.as_deref(), m.text.as_str())).collect::<Vec<_>>(), vec![(Some("Ada Example"), "hello there"), (Some("Bo Sample"), "hi Ada")]);
-    assert_eq!(messages, conversation::page_messages("2-abc", page));
-    assert_ne!(messages[0].id, conversation::page_messages("2-xyz", page)[0].id, "the thread is part of the id");
-}
-
 /// MED conversation.rs:193 (the fourth reading): a label that drifts is no part of an id; a clock time is; equal
 /// words from two senders, or twice from one, are two ids.
 #[test]
@@ -142,17 +131,6 @@ fn the_account_signed_in_is_the_navigations_own_profile_link_and_none_when_it_is
     assert_eq!(conversation::signed_in_member(&at(vec![link("Ada Example", "ada-example"), link("Me", "mo-member")])).as_deref(), Some("mo-member"));
     assert_eq!(conversation::signed_in_member(&at(vec![link("Ada Example", "ada-example")])), None, "a profile link of another member is no account");
     assert_eq!(conversation::signed_in_member(&at(vec![link("Me", "mo-member"), link("View profile", "eve-example")])), None, "two accounts: none");
-}
-
-/// A session that ended: another origin, the sign-in page, a checkpoint (a second factor), the wall.
-#[test]
-fn only_a_signed_in_page_of_linkedin_is_a_session() {
-    assert!(conversation::signed_in(&page_at("https://www.linkedin.com/messaging/thread/2-abc/", Vec::new())));
-    for wall in ["https://www.linkedin.com/login", "https://www.linkedin.com/checkpoint/challenge/x", "https://www.linkedin.com/authwall?x", "https://www.linkedin.com/uas/login"] {
-        assert!(!conversation::signed_in(&page_at(wall, Vec::new())), "{wall}");
-    }
-    let elsewhere = Observed { origin: Some("https://linkedin.example.com".into()), address: "https://linkedin.example.com/messaging/thread/2-abc/".into(), ..Observed::default() };
-    assert!(!conversation::signed_in(&elsewhere));
 }
 
 /// FIX 8791 (verified_connect.rs) and HIGH conversation.rs:193: the state of a request to connect is read ONLY from

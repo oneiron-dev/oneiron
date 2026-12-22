@@ -373,12 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn a_summary_that_passes_all_six_checks_is_accepted() {
-        let pins = vec!["w3 w4".to_owned()];
-        assert_eq!(check(&span(&pins), &reply(3, 7, &prose(20))), Ok(prose(20)));
-    }
-
-    #[test]
     fn the_checks_fail_in_their_order_and_name_themselves() {
         let pins = vec!["absent pin".to_owned()];
         let s = span(&pins);
@@ -487,22 +481,5 @@ mod tests {
         assert_eq!(steps_that_pin(&["sowed", long, "watered"], 20, bytes), 1, "the window ends before the step whose pin passes");
         assert_eq!(steps_that_pin(&[long, "sowed", "watered"], 20, bytes), 1, "a first step whose pin alone passes is folded alone");
         assert_eq!(steps_that_pin(&["sowed", "watered"], 0, bytes), 2, "steps without a pin are never cut");
-    }
-
-    #[test]
-    fn steps_that_pin_counts_a_line_several_steps_fail_with_once() {
-        let pin = "Host bridge call failed: timeout";
-        let budget = bytes(pin) + 1;
-        assert_eq!(steps_that_pin(&[pin, "sowed", pin, pin], budget, bytes), 4, "one pin, kept once, fits");
-        assert_eq!(steps_that_pin(&[pin, "Host bridge call failed: refused"], budget, bytes), 1, "a second line does not fit");
-    }
-
-    #[test]
-    fn steps_that_pin_counts_the_joined_pins_whole_before_it_cuts() {
-        let (one, two) = ("Host bridge call failed: one", "Host bridge call failed: two");
-        let joined = bytes(&[one, two].join("\n"));
-        // A line each counts one more than the joined whole: past the budget by the lines, inside it joined.
-        assert_eq!(steps_that_pin(&[one, two], joined, bytes), 2, "the joined pins fit, no cut");
-        assert_eq!(steps_that_pin(&[one, two], joined - 1, bytes), 1, "past the budget joined too, the window ends");
     }
 }

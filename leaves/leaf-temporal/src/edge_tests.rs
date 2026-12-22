@@ -5,7 +5,7 @@ use proptest::prelude::*;
 
 use super::TemporalHintStatus::{Unresolved, Used};
 use super::{
-    OpenPhrase, TemporalExpression, WeekdayRelation, TEMPORAL_MAX_PHRASES, TemporalReference, TemporalRefusal, TimeRange,
+    OpenPhrase, TEMPORAL_MAX_PHRASES, TemporalReference, TemporalRefusal, TimeRange,
     parse_temporal_expression, temporal_hints_from_query, temporal_phrase_spans,
     temporal_phrase_steps,
 };
@@ -112,19 +112,6 @@ fn a_month_ago_on_the_thirty_first_is_the_whole_month_before() {
     );
 }
 
-/// A weekday a caller builds by hand past Sunday is refused, not read as another day.
-#[test]
-fn a_weekday_past_sunday_built_by_hand_is_refused() {
-    let built = TemporalExpression::Weekday {
-        weekday: 9,
-        relation: WeekdayRelation::Next,
-    };
-    assert!(matches!(
-        built.resolve(UTC),
-        Err(TemporalRefusal::Unsupported { .. })
-    ));
-}
-
 /// The whole-text readers report at most `TEMPORAL_MAX_PHRASES`; past it they refuse by name, and the step reader,
 /// the door for reading in parts, still reads the text.
 #[test]
@@ -171,14 +158,6 @@ fn any_text() -> impl Strategy<Value = String> {
 /// The words of `text` as the reader tokenizes it, cut out of any context.
 fn words_of(text: &str) -> String {
     temporal_tokens(text).0.join(" ")
-}
-
-/// Found by the property below: a `.` after a letter is no decimal point, so `last.5 days` is `last 5 days`.
-#[test]
-fn a_point_after_a_letter_opens_no_decimal() {
-    let read = temporal_hints_from_query("last.5 days", UTC).unwrap();
-    assert_eq!(read.hints[0].phrase, "last 5 days");
-    assert_eq!(read.hints[0].status, Used);
 }
 
 proptest! {

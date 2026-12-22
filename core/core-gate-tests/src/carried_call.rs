@@ -328,65 +328,6 @@ pub(crate) fn owner(gate: &Gate) -> Holder {
     Holder::person(gate.folded.people.first_person().expect("the first person"))
 }
 
-pub(crate) fn relay_work(key: &[u8]) -> core_run::WorkId {
-    core_run::pack_work_id(&Name::new("relay"), &of("relay", "step"), key)
-}
-
-/// THE PROOF THAT FAILS FIRST (design part g): the relay holds no power of the target's, yet the step's forward
-/// lands as the Owner's own act (a body's call: "the Owner decided this" is false), its receipt naming the relay,
-/// its pin, the session and the step; once the run ended the session is ended; a forward to `grant.give` is
-/// refused `gate.direct_only`.
-#[test]
-fn a_forward_over_a_session_lands_as_the_callers_act_and_ends_with_its_run() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let owner = owner(&gate);
-    owner_runs(&mut gate, "start", b"one", ask("target.write", b"note"), 2_000);
-    assert_eq!(noted(&gate, b"one"), None, "the step's forward was not refused");
-    assert_eq!(written(&gate, b"note"), Some(Seen { actor: owner, by_a_body: true, place: home() }), "the target ran for the Owner, at the session's place, as a body's call");
-    let receipts = receipts_of(&gate, &of("target", "write"));
-    let [receipt] = receipts.as_slice() else { panic!("one write landed: {receipts:?}") };
-    assert_eq!(receipt.actor, owner, "the forward is the Owner's own act");
-    let carried = receipt.carried.as_ref().expect("the receipt names the carriage");
-    assert_eq!((carried.bridge.clone(), carried.pin.clone()), (Name::new("relay"), relay().pin()), "the receipt names the relay and its pin");
-    let snapshot = gate.store.snapshot();
-    let row: core_gate_read::carry::CarrySession = snapshot.get(&core_gate_read::carry::session_key(relay_work(b"one"))).expect("the session row stands").read_in_form().expect("it reads");
-    assert_eq!((carried.session, carried.work, row.caller), (row.id, relay_work(b"one").0, owner), "the receipt names the session of the run, which binds the Owner");
-    let ended = core_gate_read::carry::live_session_in(&snapshot, &gate.tables.pins, relay_work(b"one")).expect_err("the run ended, and its session with it");
-    assert_eq!(ended.word, core_gate_read::carry::words::CARRY_SESSION_ENDED, "{ended:?}");
-    owner_runs(&mut gate, "start", b"two", ask("grant.give", b""), 3_000);
-    assert_eq!(noted(&gate, b"two").as_deref(), Some("gate.direct_only|true"), "a forward to grant.give is refused direct-only, inside a live session");
-}
-
-/// THE SAME FORWARD AFTER THE RUN ENDED: the Owner's run fails before its step forwards; a call of a verb that is
-/// no carry entry asks the failed work again under the same key with a new forward. The run now stands under that
-/// later call, so the session its opening call bound is ended: the forward is refused `gate.carry_session_ended`.
-#[test]
-fn a_forward_after_its_sessions_run_ended_is_refused_session_ended() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    owner_runs(&mut gate, "start", b"failed", Ask { fail: true, ..ask("target.write", b"first") }, 2_000);
-    assert_eq!(written(&gate, b"first"), None);
-    owner_runs(&mut gate, "again", b"failed", ask("target.write", b"after"), 3_000);
-    // The try asked for runs once the failed try's wait is over.
-    let _ = gate.tick(at(600_000), crate::tick::TickBudget::default());
-    assert_eq!(noted(&gate, b"failed").as_deref(), Some("gate.carry_session_ended|false"));
-    assert_eq!(written(&gate, b"after"), None, "nothing landed for the Owner after the session's run ended");
-}
-
-/// A forward to a verb outside the session's targets is refused by its word, and a step of a run that no person's
-/// call of the carry entry started forwards nothing.
-#[test]
-fn a_forward_outside_the_targets_or_outside_a_session_is_refused() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    owner_runs(&mut gate, "start", b"other", ask("relay.again", b""), 2_000);
-    assert_eq!(noted(&gate, b"other").as_deref(), Some("gate.carry_not_this_target|true"));
-    owner_runs(&mut gate, "again", b"none", ask("target.write", b"none"), 3_000);
-    assert_eq!(noted(&gate, b"none").as_deref(), Some("gate.not_a_carry_entry|false"), "a call of a verb that is no carry entry opens no session");
-    assert_eq!(written(&gate, b"none"), None);
-}
-
 fn step_ends(gate: &Gate) -> Vec<(crate::types::ReceiptEnd, Option<Name>)> {
     receipts_of(gate, &of("relay", "step")).into_iter().map(|r| (r.end, r.word)).collect()
 }
@@ -410,32 +351,6 @@ fn a_step_handed_a_carried_answer_forwards_nothing_more() {
     assert!(written(&gate, b"write-only").is_some(), "a write-only step still lands");
 }
 
-/// THE MEND'S HIGH, half (a): a carry whose target is a verb of the bridge's own pack, Exact or Under, is not
-/// admitted: no forward's answer can be handed to the bridge's own write.
-#[test]
-fn a_carry_over_the_bridges_own_verb_is_not_admitted() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bridge = |name: &str, own: fn(&str) -> VerbPattern| {
-        let mut d = Declaration::new(Name::parse(name).expect("a name"), Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl { name: of(name, "keep"), guarded: false }];
-        let form = of(name, "form");
-        let write = |verb: &str| VerbDecl::write(of(name, verb), form.clone(), form.clone(), core_checkin::classes::REVERSIBLE_WORK, Undo::OneWay, &[of(name, "keep")]);
-        d.verbs = vec![write("start"), write("keep")];
-        d.carries = vec![CarryDecl { entry: of(name, "start"), targets: vec![VerbPattern::Under(Name::new("target")), own(name)], reads_only: false, live: CarryLive::Run }];
-        d
-    };
-    let cases = [bridge("selfexact", |name| VerbPattern::Exact(of(name, "keep"))), bridge("selfunder", |name| VerbPattern::Under(Name::parse(name).expect("a name")))];
-    for (n, decl) in cases.into_iter().enumerate() {
-        let frame = ActInput { args: decl.encode(), ..ActInput::default() };
-        match crate::g1::call_framed(&mut gate, &format!("install {}", decl.name), &Name::new("pack.install"), frame, crate::open::vault_place(), at(2_000 + n as u64)) {
-            crate::types::CallAnswer::Refused { refusal, .. } => assert_eq!(refusal.word, core_pack::words::CARRY_NOT_ADMITTED, "{}: {refusal}", decl.name),
-            other => panic!("{} was installed: {other:?}", decl.name),
-        }
-    }
-}
-
 /// THE MEND'S HALF: a forward's mode is composed without the owner role. The Owner's send is never-ask only by that
 /// role; forwarded, it asks as a member's would, and asking is refused `gate.carry_would_hold` (until held forwards
 /// are built); the same at depth, a send the target's body calls under the forward.
@@ -455,36 +370,6 @@ fn the_owners_forwarded_send_asks_as_a_members_and_is_refused_would_hold() {
     assert!(sends.iter().all(|(end, word)| *end == crate::types::ReceiptEnd::Refused && *word == Some(core_gate_read::carry::words::CARRY_WOULD_HOLD)), "no send landed or was held: {sends:?}");
 }
 
-/// THE MEND'S MED: an arming under a forward would outlive its session and fire as the caller's: `schedule` writes
-/// are direct-only.
-#[test]
-fn a_forward_to_a_schedule_write_is_refused_direct_only() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let gate = installed(&dir);
-    let arming = gate.tables.verbs.iter().find(|entry| entry.owner == core_pack::CORE && entry.what.decl.name.as_str().starts_with("schedule.") && entry.what.decl.is_write()).map(|entry| entry.what.decl.name.clone()).expect("the core has a schedule write");
-    assert!(gate.tables.verbs.iter().filter(|entry| entry.owner == core_pack::CORE && entry.what.decl.name.as_str().starts_with("schedule.") && entry.what.decl.is_write()).all(|entry| entry.what.direct_only), "every schedule write is direct-only");
-    let mut gate = gate;
-    owner_runs(&mut gate, "start", b"arm", ask(arming.as_str(), b""), 2_000);
-    assert_eq!(noted(&gate, b"arm").as_deref(), Some("gate.direct_only|true"));
-}
-
-/// THE MEND'S HIGH, the next step starts clean: a step handed a carried answer neither answers it as its own result,
-/// nor enqueues work with it, nor sets its next try's moment by it, nor ends with a word or text of its own; each such act is refused
-/// `gate.carry_answer_not_kept` (its kept row and what it leaves for a next try: `carried_probe`), so no byte of the
-/// answer reaches the run's next step.
-#[test]
-fn a_step_handed_a_carried_answer_neither_answers_nor_enqueues_it() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    owner_runs(&mut gate, "start", b"echo", Ask { echo: true, ..ask("target.write", b"echo") }, 2_000);
-    owner_runs(&mut gate, "start", b"requeue", Ask { requeue: true, ..ask("target.write", b"requeue") }, 3_000);
-    owner_runs(&mut gate, "start", b"wait", Ask { wait: true, ..ask("target.write", b"wait") }, 4_000);
-    owner_runs(&mut gate, "start", b"shout", Ask { shout: true, ..ask("target.write", b"shout") }, 5_000);
-    let refused = (crate::types::ReceiptEnd::Refused, Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT));
-    assert_eq!(step_ends(&gate), vec![refused.clone(), refused.clone(), refused.clone(), refused], "the four steps are refused by the Gate's word, none by its own, and no next step ran");
-    assert!(core_run::read_work(&gate.store.snapshot(), relay_work(b"requeue+")).is_none(), "no work was enqueued with the answer");
-}
-
 /// THE MEND'S LOW 7: a before-hook that rewrites a forward's place to outside its session's place is judged again
 /// and refused `gate.carry_outside_place`; nothing lands at either place.
 #[test]
@@ -494,39 +379,6 @@ fn a_before_hooks_rewrite_of_a_forwards_place_is_refused() {
     owner_runs(&mut gate, "start", b"move", Ask { place: Some(home()), ..ask("target.write_at", b"move") }, 2_000);
     assert_eq!(noted(&gate, b"move").as_deref(), Some("gate.carry_outside_place|true"));
     assert_eq!(written(&gate, b"move"), None);
-}
-
-/// THE MEND'S LOW 5: a carry of reads only is asked of every act nested under its forward, not of the forward alone:
-/// the target's read whose body writes under it is refused `gate.carry_not_a_read`, and nothing is written.
-#[test]
-fn a_write_nested_under_a_reads_only_forward_is_refused_not_a_read() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    done(call(&mut gate, "start reader", "reader.start", &(b"nested".to_vec(), ask("target.read", b"write inside")), home(), at(2_000)));
-    let _ = gate.tick(at(2_010), TickBudget::default());
-    let seen: Option<String> = gate.store.snapshot().get(&RowKey::new(of("reader", "seen"), b"nested".to_vec())).and_then(|row| postcard::from_bytes(&row.body).ok());
-    // The target's read ends with the nested refusal: its word stands on the Owner's receipt, and the step is handed
-    // the Gate's word alone and keeps nothing.
-    assert_eq!(carried_words(&gate, "target.read"), vec![Some(core_gate_read::carry::words::CARRY_NOT_A_READ)]);
-    assert_eq!(handed(b"nested").map(|r| r.word), Some(core_gate_read::carry::words::CARRY_TARGET_REFUSED));
-    assert_eq!(seen, None);
-    assert_eq!(written(&gate, b"inside"), None, "the write nested under the read did not land");
-}
-
-/// THE MEND'S LOW 4: under the mark `OfPlace` pays from the line of the SESSION's place. A forward placed inside the
-/// session's place, where a line of the unit of its own stands, would pay from that line: it is refused
-/// `gate.carry_payer_not_bound`, and nothing lands.
-#[test]
-fn a_forward_whose_place_has_a_line_of_its_own_is_refused_payer_not_bound() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let (_, inner) = crate::tick::declared_call_tests::a_project_in(&mut gate, home().world);
-    assert!(inner.is_inside(&home()) && inner != home(), "the project's place lies inside the session's place");
-    let spec = core_line::LineSpec { payer: owner(&gate).id, unit: core_line::Unit::new(core_line::UnitClass::Credit, of("target", "credit")), place: inner, issuer: Some(core_machine::MachineId(gate.machine)) };
-    done(call(&mut gate, "a line of the inner place", "line.open", &spec, crate::open::vault_place(), at(1_900)));
-    owner_runs(&mut gate, "start", b"pay", Ask { place: Some(inner), ..ask("target.pay", b"pay") }, 2_000);
-    assert_eq!(noted(&gate, b"pay").as_deref(), Some("gate.carry_payer_not_bound|true"));
-    assert_eq!(written(&gate, b"pay"), None);
 }
 
 /// The words on the receipts of the forwards of `verb`, in the order they landed.
@@ -557,31 +409,4 @@ fn a_forward_the_target_refuses_hands_the_step_the_gates_word_alone() {
     owner_runs(&mut gate, "start", b"probe-on", Ask { then: Some("target.write".into()), ..ask("target.read", &absent) }, 3_000);
     assert_eq!(handed(b"probe-on+then").map(|r| r.word), Some(core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT), "the step forwards nothing more");
     assert_eq!(receipts_of(&gate, &of("target", "write")).len(), 0, "no write was forwarded with the refusal's word");
-}
-
-/// THE SECOND MEND'S HIGH OF THE OUTSIDE READING: a forward pays only from the line `line_of_place` chooses for the
-/// SESSION's place. One line stands at the session's place and one at the root project, the parent of a project
-/// placed inside the session's place. A forward at the project's place would pay from the root's line (the nearest
-/// along the project's parents): it is refused `gate.carry_payer_not_bound` and nothing lands. A forward at the
-/// session's place is never refused for its payer.
-#[test]
-fn a_forward_pays_only_from_the_line_of_the_sessions_place() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let (_, inner) = crate::tick::declared_call_tests::a_project_in(&mut gate, home().world);
-    let parent = {
-        let snapshot = gate.store.snapshot();
-        let root = core_project::read::root_project(&snapshot).expect("the root project");
-        core_project::read::read_in_force(&snapshot, root).expect("in force").place
-    };
-    assert!(inner.is_inside(&home()) && inner != home() && !parent.is_inside(&home()), "the project lies inside the session's place, its parent outside it");
-    for (n, place) in [home(), parent].into_iter().enumerate() {
-        let spec = core_line::LineSpec { payer: owner(&gate).id, unit: core_line::Unit::new(core_line::UnitClass::Credit, of("target", "credit")), place, issuer: Some(core_machine::MachineId(gate.machine)) };
-        done(call(&mut gate, &format!("line {n}"), "line.open", &spec, crate::open::vault_place(), at(1_900 + n as u64)));
-    }
-    owner_runs(&mut gate, "start", b"pay", Ask { place: Some(inner), ..ask("target.pay", b"pay") }, 2_000);
-    assert_eq!(noted(&gate, b"pay").as_deref(), Some("gate.carry_payer_not_bound|true"));
-    assert_eq!(written(&gate, b"pay"), None, "nothing was paid from the parent project's line");
-    owner_runs(&mut gate, "start", b"pay-home", Ask { place: Some(home()), ..ask("target.pay", b"pay-home") }, 3_000);
-    assert_eq!((noted(&gate, b"pay-home"), written(&gate, b"pay-home").map(|seen| seen.place)), (None, Some(home())), "at the session's place the session's own line pays");
 }

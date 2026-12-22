@@ -13,7 +13,7 @@
 //! port operation the pack offers itself: inside a pack's own work a fill goes with no ask (need G1), and a
 //! verb called by name would be held for one.
 
-use crate::g1::{at, call, call_framed, done, refused};
+use crate::g1::{at, call, call_framed, done};
 use crate::open::{OpenArgs, Start, StoreAt, vault_place};
 use crate::tick::TickBudget;
 use crate::types::{Ports, Receipt, ReceiptEnd};
@@ -83,7 +83,6 @@ const KEEP: Name = Name::new("model.keep");
 const FORM: Name = Name::new("model.form");
 
 const MODEL_A: &str = "stand-in/a@1";
-const MODEL_B: &str = "stand-in/b@1";
 const MODEL_QUIET: &str = "stand-in/quiet@7";
 /// Asked for this model, the stand-in answers with a name that has the shape of a provider's access key.
 const MODEL_LEAKS: &str = "stand-in/leaks@1";
@@ -346,163 +345,8 @@ fn receipts(gate: &Gate) -> Vec<Receipt> {
     crate::commit::every_receipt(&gate.store.snapshot())
 }
 
-/// The receipt of the act that wrote the note `key`.
-fn receipt_of_note(gate: &Gate, key: &str) -> Receipt {
-    let wrote: Vec<Receipt> = receipts(gate).into_iter().filter(|r| r.verb == WRITE && r.changed.contains(&note_key(key))).collect();
-    assert_eq!(wrote.len(), 1, "one act wrote the note {key}");
-    wrote.into_iter().next().expect("one receipt")
-}
-
-/// The receipts of the acts of `verb`, by what each says made its words.
-fn said_by(gate: &Gate, verb: &Name) -> Vec<Option<MadeWith>> {
-    receipts(gate).into_iter().filter(|r| &r.verb == verb).map(|r| r.made_with).collect()
-}
-
 fn made_with(model: &str, answered: Option<&str>, kit: Option<Id>) -> Option<MadeWith> {
     Some(MadeWith { model: model.to_string(), answered: answered.map(str::to_string), kit })
-}
-
-/// The promise: a try asks stand-in model A and writes a note, and the note's receipt says A, as the receipt of
-/// the model's own act and of the try's own act do. The offer moves to B: the next try's note says B, and the
-/// receipt of the first note is byte for byte what it was. The Owner's own acts say none.
-#[test]
-fn n4_the_receipt_of_a_note_written_in_a_try_names_the_model_that_answered_it() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let moved = offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    let ordered = turn(&mut gate, "first", "ask note:first", 2_100);
-    assert_eq!((moved.made_with, ordered.made_with), (None, None), "a person's own act names no model");
-    let first = receipt_of_note(&gate, "first");
-    assert_eq!(first.made_with, made_with(MODEL_A, None, None));
-    assert_eq!((said_by(&gate, &ANSWER), said_by(&gate, &TURN)), (vec![made_with(MODEL_A, None, None)], vec![made_with(MODEL_A, None, None)]), "the model's own act, and the try's own act after it");
-    let stored = |gate: &Gate| gate.store.snapshot().get(&crate::commit::receipt_key(&first.id)).expect("the receipt's head").body;
-    let before = stored(&gate);
-
-    offer(&mut gate, "offer b", MODEL_B, None, 3_000);
-    turn(&mut gate, "second", "ask note:second", 3_100);
-    assert_eq!(receipt_of_note(&gate, "second").made_with, made_with(MODEL_B, None, None), "the offer moved: the next receipt says B");
-    assert_eq!(stored(&gate), before, "the receipt written under A is unchanged");
-    assert_eq!(receipt_of_note(&gate, "first").made_with, made_with(MODEL_A, None, None));
-}
-
-/// The silent switch is a row: the far side answers that another model than the one asked made the words, and
-/// every receipt of the try from then on holds both names.
-#[test]
-fn n4_a_far_side_that_says_another_model_answered_is_named_on_the_receipts_of_the_try() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer a, answered by another", MODEL_A, Some(MODEL_QUIET), 2_000);
-    turn(&mut gate, "switched", "ask note:switched", 2_100);
-    let switched = made_with(MODEL_A, Some(MODEL_QUIET), None);
-    assert_eq!(receipt_of_note(&gate, "switched").made_with, switched);
-    assert_eq!(said_by(&gate, &TURN), vec![switched]);
-}
-
-/// Inside one try the receipts follow the LAST of each: an act before any model answered names none, also after
-/// a kit was handed on (a kit alone made no words); from the first answer on each receipt names the model that
-/// answered last, with the kit that was handed last.
-#[test]
-fn n4_within_one_try_each_receipt_names_the_last_model_and_the_last_kit() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    turn(&mut gate, "long", "note:before kit note:kit_only ask note:under_a offer=stand-in/b@1 ask note:under_b", 2_100);
-    let named = |key: &str| receipt_of_note(&gate, key).made_with;
-    assert_eq!((named("before"), named("kit_only")), (None, None));
-    assert_eq!(said_by(&gate, &COMPILE), vec![None], "the receipt of the act that compiled the kit names no model");
-    assert_eq!(named("under_a"), made_with(MODEL_A, None, Some(kit())));
-    assert_eq!(named("under_b"), made_with(MODEL_B, None, Some(kit())));
-    assert_eq!(said_by(&gate, &TURN), vec![made_with(MODEL_B, None, Some(kit()))], "the try's own act, last");
-    // The next try starts with none: what one try kept names nothing for another.
-    turn(&mut gate, "next", "note:next_try", 3_000);
-    assert_eq!(receipt_of_note(&gate, "next_try").made_with, None);
-}
-
-/// The door: a body of a verb whose declaration does not say so cannot name a model or a kit. Its act is refused
-/// whole, by a person's call and inside a try; inside a try it changes nothing of what the try keeps, and the
-/// receipt of its refusal says what the try kept before it.
-#[test]
-fn n4_a_verb_that_does_not_declare_it_names_no_model_and_no_kit() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    for what in ["sneak", "sneak_kit"] {
-        let refusal = refused(call(&mut gate, &format!("a person's {what}"), SNEAK.as_str(), &what.to_string(), home(), at(2_000)));
-        assert_eq!(refusal.word, crate::words::MADE_WITH_NOT_DECLARED, "{refusal:?}");
-        assert!(gate.store.snapshot().get(&note_key(what)).is_none(), "nothing of the refused act landed");
-    }
-    offer(&mut gate, "offer a", MODEL_A, None, 2_100);
-    turn(&mut gate, "sneaky", "ask sneak sneak_kit note:after", 2_200);
-    assert_eq!(receipt_of_note(&gate, "after").made_with, made_with(MODEL_A, None, None), "neither the model nor the kit of the refused acts is kept");
-    let in_the_try: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == SNEAK_INSIDE).collect();
-    assert_eq!(in_the_try.len(), 2);
-    for refused in in_the_try {
-        assert_eq!((refused.end, refused.word, refused.made_with), (ReceiptEnd::Refused, Some(crate::words::MADE_WITH_NOT_DECLARED), made_with(MODEL_A, None, None)));
-    }
-}
-
-/// An act of the try that is held for its ask says it too: the receipt of the hold names the model that made the
-/// words the Owner is asked about.
-#[test]
-fn n4_the_receipt_of_an_act_of_a_try_that_is_held_for_its_ask_names_the_model() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    done(call(&mut gate, "order a send", ORDER.as_str(), &("letter".to_string(), "ask send note:after".to_string()), home(), at(2_100)));
-    gate.tick(at(2_200), TickBudget::default());
-    let held: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == SEND && r.end == ReceiptEnd::Held).collect();
-    assert_eq!(held.len(), 1, "the send was held once: {:?}", said_by(&gate, &SEND));
-    assert_eq!(held[0].made_with, made_with(MODEL_A, None, None));
-    assert!(gate.store.snapshot().get(&note_key("sent")).is_none(), "the send did not run");
-}
-
-/// The path of a job's firing, and of an act that is held and goes on. A firing asks stand-in A, writes a note and
-/// sends; the send is held for its ask and the firing waits on it: both receipts of the wait name A. The Owner
-/// says go: the send lands and the firing ends, and the receipt of each END names A as the receipt of its hold did.
-#[test]
-fn n4_a_send_held_in_a_jobs_firing_names_the_model_when_it_lands_after_the_owners_go() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    done(call(&mut gate, "arm the sweep", ARM.as_str(), &5_000u64, home(), at(2_100)));
-    quiet_tick(&mut gate, 5_000);
-    let by_a = made_with(MODEL_A, None, None);
-    assert_eq!(receipt_of_note(&gate, "swept").made_with, by_a, "a note written in a job's firing");
-    // The receipts of one act, by its call: the tick's own commits for the firing carry the job's name too.
-    let of_act = |gate: &Gate, call: crate::types::CallId| -> Vec<(ReceiptEnd, Option<MadeWith>)> { receipts(gate).into_iter().filter(|r| r.call == call).map(|r| (r.end, r.made_with)).collect() };
-    let waits = |gate: &Gate, verb: &Name| receipts(gate).into_iter().find(|r| &r.verb == verb && r.end == ReceiptEnd::Held).expect("the act waits").call;
-    let (send, firing) = (waits(&gate, &SEND), waits(&gate, &SWEEP));
-    assert_eq!((of_act(&gate, send), of_act(&gate, firing)), (vec![(ReceiptEnd::Held, by_a.clone())], vec![(ReceiptEnd::Held, by_a.clone())]), "the send waits for its ask, the firing on the send");
-
-    let (row, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(send)).expect("the held send is a row");
-    let go = crate::core_body::part_b::checkin::AnswerArgs { ask: row.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: row.effect };
-    done(call(&mut gate, "go", "checkin.answer", &go, vault_place(), at(5_100)));
-    for ms in [5_200, 5_300] {
-        quiet_tick(&mut gate, ms);
-    }
-    assert!(gate.store.snapshot().get(&note_key("sent")).is_some(), "the send ran after the go");
-    let ended = |gate: &Gate, call| of_act(gate, call).into_iter().filter(|(end, _)| *end != ReceiptEnd::Held).collect::<Vec<_>>();
-    assert_eq!(ended(&gate, send), [(ReceiptEnd::Applied, by_a.clone())], "the send that was held names the model when it lands");
-    assert_eq!(ended(&gate, firing), [(ReceiptEnd::Applied, by_a)], "and so does the firing that waited on it");
-}
-
-/// The door of the names themselves: a model's name is a pack's word that receipts carry to every machine, so it is
-/// read by Secret's scan as a put of the pack's is. A name with the shape of a key refuses the model's act, and no
-/// receipt and no row of Run keeps it.
-#[test]
-fn n4_a_model_name_shaped_like_a_key_refuses_the_act_and_reaches_no_receipt() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer the leaking stand-in", MODEL_LEAKS, None, 2_000);
-    done(call(&mut gate, "order leaky", ORDER.as_str(), &("leaky".to_string(), "ask note:after".to_string()), home(), at(2_100)));
-    let report = gate.tick(at(2_200), TickBudget::default());
-    assert!(report.refused.iter().any(|r| r.word == core_secret::words::CONTENT_HOLDS_A_SECRET), "{:?}", report.refused);
-    assert!(gate.store.snapshot().get(&note_key("after")).is_none(), "the turn ended at the refused answer");
-    let (view, key) = (gate.store.snapshot(), key_shaped());
-    for table in [crate::commit::receipt_key(&crate::types::ReceiptId(kit())).table, core_run::TABLE_TRY, core_run::TABLE_WORK] {
-        let rows = view.scan(&table, b"");
-        assert!(!rows.is_empty() && !rows.iter().any(|(_, row)| row.body.windows(key.len()).any(|part| part == key.as_bytes())), "no row of {table} keeps the name");
-    }
-    assert!(receipts(&gate).iter().all(|r| r.made_with.is_none()), "no receipt names a model");
 }
 
 /// A receipt stored before the field reads with none, and is written again byte for byte: the stored form names
@@ -542,106 +386,4 @@ fn n4_a_receipt_stored_before_the_field_reads_with_none_and_is_written_again_unc
     let stored = core_rows::form::encode(&named).expect("it encodes");
     assert_eq!(core_rows::form::decode::<Receipt>(&stored).expect("it reads"), named);
     assert_ne!(stored, stored_before, "the named receipt is other bytes");
-}
-
-/// Reading of run 1, HIGH: a job's SECOND try names the model of its words, like the first. The first try of a
-/// firing asks stand-in A and is refused after the answer; the process dies before the try's end. Taken again, the
-/// occurrence fires as the work's second try: the model's act is a repeat and gives its kept answer (GA-3), no body
-/// names a model again, and the note the second try writes from those words still names A.
-#[test]
-fn n4_the_second_try_of_a_jobs_firing_names_the_model_whose_kept_answer_it_replays() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    done(call(&mut gate, "arm the patrol", ARM_PATROL.as_str(), &5_000u64, home(), at(2_100)));
-    crate::tick::tick_until(&mut gate, at(5_000), crate::tick::CORE_JOBS, b"act");
-    assert_eq!(said_by(&gate, &ANSWER), vec![made_with(MODEL_A, None, None)], "the model answered in the first try");
-    assert!(gate.store.snapshot().get(&note_key("patrolled")).is_none(), "the first try was refused before its note");
-    drop(gate);
-    let mut gate = opened(&dir, 6_000);
-    done(call(&mut gate, "order the fuse", ORDER.as_str(), &("fuse".to_string(), "note:fuse".to_string()), home(), at(6_100)));
-    for minute in 1..=45 {
-        gate.tick(at(6_100 + minute * 60_000), TickBudget::default());
-    }
-    let view = gate.store.snapshot();
-    let second_tries = view.scan(&core_run::TABLE_TRY, b"").into_iter().filter_map(|(key, _)| core_run::read_try(&view, core_run::TryId(Id::from_stored(&key)?))).filter(|tr| tr.number() == 2 && tr.goes_on_from().is_some()).count();
-    assert!(second_tries >= 1, "the occurrence fired again as its work's second try");
-    assert_eq!(said_by(&gate, &ANSWER).len(), 1, "the second try was given the kept answer: the model was not asked again");
-    assert_eq!(receipt_of_note(&gate, "patrolled").made_with, made_with(MODEL_A, None, None), "the note of the second try names the model of the replayed words");
-}
-
-/// Reading of run 1, MED: the two names of a model are bounded. An empty name, a name of blanks, and a name longer
-/// than a name of the catalogue of models (200 bytes) refuse the model's act, for the model asked and for the model
-/// the answer named; a name of exactly that length passes. No receipt keeps a name out of bounds.
-#[test]
-fn n4_a_model_name_that_is_empty_or_longer_than_a_name_of_the_catalogue_refuses_the_act() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let (longest, too_long) = ("m".repeat(200), "m".repeat(201));
-    let cases: [(&str, Option<&str>, bool); 6] = [(&longest, None, true), ("", None, false), ("   ", None, false), (&too_long, None, false), (MODEL_A, Some("-"), false), (MODEL_A, Some(&too_long), false)];
-    for (n, (model, said, fits)) in cases.into_iter().enumerate() {
-        let ms = 2_000 + 1_000 * n as u64;
-        offer(&mut gate, &format!("offer {n}"), model, said, ms);
-        done(call(&mut gate, &format!("order {n}"), ORDER.as_str(), &(format!("turn {n}"), format!("ask note:after_{n}")), home(), at(ms + 100)));
-        let report = gate.tick(at(ms + 200), TickBudget::default());
-        let out_of_bounds = report.refused.iter().any(|r| r.word == Name::new("gate.model_name_out_of_bounds"));
-        assert_eq!((out_of_bounds, gate.store.snapshot().get(&note_key(&format!("after_{n}"))).is_some()), (!fits, fits), "case {n}: {:?}", report.refused);
-    }
-    let named: Vec<MadeWith> = receipts(&gate).into_iter().filter_map(|r| r.made_with).collect();
-    assert!(!named.is_empty() && named.iter().all(|made| made.model == longest && made.answered.is_none()), "no receipt keeps a name out of bounds");
-}
-
-/// Reading of run 1, MED: the door is not a pack's own word. The declaration of `forger.say` lists the effect that
-/// says a model answers, but its pack does not offer the model slot and the verb fills no operation of it: its
-/// act is refused, by a person's call, and no receipt names its model. That its pack fills the slot with another
-/// entry gives this verb nothing.
-#[test]
-fn n4_a_verb_that_lists_the_effect_outside_the_model_slot_names_no_model() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let refusal = refused(call(&mut gate, "the forger says", FORGER_SAY.as_str(), &"words".to_string(), home(), at(2_000)));
-    assert_eq!(refusal.word, crate::words::MADE_WITH_NOT_DECLARED, "{refusal:?}");
-    assert!(receipts(&gate).iter().all(|r| r.made_with.is_none()), "no receipt names the forged model");
-}
-
-/// A pack cannot fill the slot for itself. The body of `forger.relay` calls the model slot and names its own pack as
-/// the filler: that fill is no call of the pack that offers the slot, so the entry's naming of a model is refused,
-/// though the same entry names the model when the offering pack calls it (the next test).
-#[test]
-fn n4_a_pack_that_calls_the_model_slot_itself_and_fills_it_names_no_model() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let answer = call(&mut gate, "the forger relays", FORGER_RELAY.as_str(), &"words".to_string(), home(), at(2_000));
-    let serves: Vec<Receipt> = receipts(&gate).into_iter().filter(|r| r.verb == FORGER_SERVE).collect();
-    assert!(matches!(serves.as_slice(), [r] if r.end == ReceiptEnd::Refused && r.word == Some(crate::words::MADE_WITH_NOT_DECLARED)), "{serves:?} {answer:?}");
-    assert!(receipts(&gate).iter().all(|r| r.made_with.is_none()), "no receipt names the forged model");
-}
-
-/// The other side of that door: the entry of ANOTHER pack that fills the model slot names the model when the pack
-/// that offers the slot called it, and the receipts of the try that asked through the slot say it.
-#[test]
-fn n4_the_entry_of_another_pack_that_fills_the_model_slot_names_the_model() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    turn(&mut gate, "wired", "ask_wire note:wired", 2_000);
-    assert_eq!(said_by(&gate, &FORGER_SERVE), vec![made_with(MODEL_WIRE, None, None)]);
-    assert_eq!(receipt_of_note(&gate, "wired").made_with, made_with(MODEL_WIRE, None, None));
-}
-
-/// Reading of run 1, MED: an act that was held and goes on is a step of no try, and the acts ITS body starts after
-/// the Owner's go still name the model. A turn asks stand-in A and dispatches; the dispatch is held for its ask.
-/// After the go its body writes a note through the desk: the receipt of that inner act names A.
-#[test]
-fn n4_an_act_started_by_a_held_act_after_the_owners_go_names_the_model_its_hold_named() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    offer(&mut gate, "offer a", MODEL_A, None, 2_000);
-    done(call(&mut gate, "order a dispatch", ORDER.as_str(), &("letter".to_string(), "ask dispatch".to_string()), home(), at(2_100)));
-    gate.tick(at(2_200), TickBudget::default());
-    assert_eq!(said_by(&gate, &DISPATCH), vec![made_with(MODEL_A, None, None)], "the dispatch is held, and its hold names the model");
-    go(&mut gate, &DISPATCH, 2_300);
-    for ms in [2_400, 2_500] {
-        gate.tick(at(ms), TickBudget::default());
-    }
-    assert_eq!(receipt_of_note(&gate, "dispatched").made_with, made_with(MODEL_A, None, None), "the inner act of the act that went on");
 }

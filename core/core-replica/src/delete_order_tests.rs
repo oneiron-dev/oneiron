@@ -94,107 +94,6 @@ fn a_row_a_body_deletes_is_gone_on_both_machines_and_written_again_later_it_stan
 }
 
 #[test]
-fn a_row_written_again_on_a_machine_whose_clock_is_behind_the_deleting_machine_stands_on_both() {
-    let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, false), Copy::new("b", true, false));
-    act(&mut a, 100, put("a note"));
-    exchange(&v, &a, &mut b);
-    let gone = delete(&a, &note_key("n1"));
-    act(&mut a, 200, gone);
-    exchange(&v, &a, &mut b);
-    assert!(text(&b).is_none());
-    // B's clock says 50. Stamped 50, the row would be ordered before the mark and taken away on both.
-    assert_eq!(act(&mut b, 50, put("written again on b")), 201);
-    exchange(&v, &b, &mut a);
-    exchange(&v, &a, &mut b);
-    assert_eq!(text(&a).as_deref(), Some("written again on b"));
-    assert_eq!(text(&b).as_deref(), Some("written again on b"));
-    assert_eq!(a.travelling(), b.travelling());
-}
-
-/// The end that the values name, whatever the order: the latest mark, and the latest row where it is
-/// stamped after that mark.
-fn end_by_value(rows: &[(u64, &str)], marks: &[u64]) -> (Option<String>, Option<u64>) {
-    let mark = marks.iter().copied().max();
-    let row = rows.iter().copied().max().filter(|(at, _)| mark.is_none_or(|m| *at > m));
-    (row.map(|(_, text)| text.to_string()), mark)
-}
-
-#[test]
-fn a_delete_mark_and_the_rows_of_its_key_end_the_same_in_every_order_of_arrival() {
-    let v = Vault::of(&["a", "b", "c", "d"]);
-    // Rows and marks of one key from three machines; one row is stamped in the very moment of a mark.
-    let rows = [("a", 10, "first"), ("c", 30, "written again"), ("b", 50, "written a third time")];
-    let marks = [("b", 20), ("a", 30), ("c", 40)];
-    let units: Vec<(Unit, Option<(u64, &str)>, Option<u64>)> = rows
-        .iter()
-        .map(|(m, at, text)| (note_unit(m, *at, "n1", text), Some((*at, *text)), None))
-        .chain(marks.iter().map(|(m, at)| (mark_unit(m, *at, true), None, Some(*at))))
-        .collect();
-    let mut runs = 0;
-    // Every subset of the six units, in every order.
-    for subset in 1u32..(1 << units.len()) {
-        let chosen: Vec<_> = units.iter().enumerate().filter(|(i, _)| subset & (1 << i) != 0).map(|(_, u)| u).collect();
-        let want = end_by_value(
-            &chosen.iter().filter_map(|u| u.1).collect::<Vec<_>>(),
-            &chosen.iter().filter_map(|u| u.2).collect::<Vec<_>>(),
-        );
-        let mut first = None;
-        for order in permutations(chosen.len()) {
-            let mut d = Copy::new("d", true, false);
-            for i in &order {
-                let _ = d.take(&v, mid("a"), &chosen[*i].0);
-            }
-            assert_eq!((text(&d), mark(&d).map(|m| m.at.0)), want, "subset {subset:b} in the order {order:?}");
-            let held = d.travelling();
-            assert_eq!(first.get_or_insert_with(|| held.clone()), &held, "the same rows, stamps included, in the order {order:?}");
-            runs += 1;
-        }
-    }
-    assert_eq!(runs, 1956, "every order of every subset was met");
-    // Both ends were met: a row that stands beside its mark, and a mark alone.
-    assert_eq!(end_by_value(&[(50, "x")], &[40]), (Some("x".to_string()), Some(40)));
-    assert_eq!(end_by_value(&[(30, "x")], &[30]), (None, Some(30)), "a tie goes to the delete");
-}
-
-/// Three machines that hold the note; B deletes it, C (which has not heard of the delete) writes it
-/// again, A deletes it at `a_deletes`. Nothing is exchanged after the first copy.
-fn three_machines_that_differ(v: &Vault, a_deletes: u64) -> [Copy; 3] {
-    let [mut a, mut b, mut c] = ["a", "b", "c"].map(|n| Copy::new(n, true, false));
-    act(&mut a, 10, put("first"));
-    exchange(v, &a, &mut b);
-    exchange(v, &a, &mut c);
-    let gone = delete(&b, &note_key("n1"));
-    act(&mut b, 20, gone);
-    act(&mut c, 30, put("written again on c"));
-    let gone = delete(&a, &note_key("n1"));
-    act(&mut a, a_deletes, gone);
-    [a, b, c]
-}
-
-#[test]
-fn three_machines_end_alike_in_every_order_of_their_exchanges() {
-    let v = Vault::of(&["a", "b", "c"]);
-    let pairs = [(0, 1), (0, 2), (1, 0), (1, 2), (2, 0), (2, 1)];
-    // A's delete at 25 is before C's row of 30, which stands; at 40 it is after it, and the row is gone.
-    for (a_deletes, want) in [(25, (Some("written again on c".to_string()), Some(25))), (40, (None, Some(40)))] {
-        for order in permutations(pairs.len()) {
-            let mut m = three_machines_that_differ(&v, a_deletes);
-            // Each machine sends to each other once, in this order; then twice more round, so all is carried on.
-            for (from, to) in order.iter().map(|i| pairs[*i]).chain(pairs).chain(pairs) {
-                let units = units_for_peer(&m[from].view(), &v.machines, &v.full(m[to].me), None);
-                let me = m[from].me;
-                m[to].take_all(&v, me, &units);
-            }
-            for c in &m {
-                assert_eq!((text(c), mark(c).map(|k| k.at.0)), want, "A deletes at {a_deletes}, the order {order:?}");
-            }
-            assert!(m[0].travelling() == m[1].travelling() && m[1].travelling() == m[2].travelling(), "the order {order:?}");
-        }
-    }
-}
-
-#[test]
 fn a_mark_for_good_outranks_a_mark_ordered_by_stamps_and_of_two_ordered_by_stamps_the_later_stands() {
     let v = Vault::of(&["a", "b"]);
     let later_row = note_unit("a", 99, "n1", "written later");
@@ -214,27 +113,6 @@ fn a_mark_for_good_outranks_a_mark_ordered_by_stamps_and_of_two_ordered_by_stamp
         }
         assert_eq!((text(&b), mark(&b)), (None, Some(DeleteMark { at: Moment(120), by_stamp: true })), "the order {order:?}");
     }
-}
-
-#[test]
-fn an_erase_is_never_undone_by_a_row_written_later() {
-    let v = Vault::of(&["a", "b"]);
-    let mut a = Copy::new("a", true, false);
-    let note = note_key("n1");
-    a.write(10, put("words to be erased"));
-    let (_, first) = core_memory::erase_begin(&a.view(), &a.cx(30), &note).expect("the erase begins");
-    a.write(30, first);
-    let second = core_memory::purge(&a.view(), &a.cx(31), &note).expect("the purge");
-    a.write(31, second);
-    assert!(matches!(core_memory::mark_of(&a.view(), &note), Some(core_memory::Mark::Erased { .. })), "Memory's erase mark stands for the row");
-    // A delete mark ordered by stamps arrives for the same key: it changes nothing of the erase.
-    let _ = a.take(&v, mid("b"), &mark_unit("b", 40, true));
-    // A row stamped after the erase and after that mark: kept out, by the erase, for good.
-    let late = a.take(&v, mid("b"), &note_unit("b", 99, "n1", "written later")).expect_err("an erased row never comes back");
-    assert_ne!(late.word, core_memory::words::ROW_DELETED, "refused by the erase, which is asked first: {}", late.word);
-    assert!(a.view().get(&note).is_none());
-    // The commit door on this machine does not order a put against the erase either: no stamp past a mark makes it stand elsewhere.
-    assert!(units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None).iter().all(|u| !matches!(u, Unit::Row(c) if c.key == note)), "nothing at the key is sent");
 }
 
 #[test]

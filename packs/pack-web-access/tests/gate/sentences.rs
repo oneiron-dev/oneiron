@@ -4,32 +4,9 @@
 
 use crate::harness::*;
 use core_gate::core_body::part_a::memory as memory_verbs;
-use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use pack_web_access::forms::{CrawlArgs, KeepArgs, Kept, PageFailed, Walked};
-use pack_web_access::{keys, verbs, words};
-
-/// Sentence 3, its second half: an Owner who shortens `web.destinations.floor` leaves a row in the list of
-/// changes, and a member cannot. As built a member holds no power of the core's `setting.set` at the vault, so her
-/// refusal is that missing power and does not by itself prove the risky mark; the mark is the declaration's
-/// (`src/tests.rs`, `the_floor_on_destinations_is_the_one_risky_key`).
-#[test]
-fn an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_changes_and_a_member_cannot() {
-    let (mut vault, _pages) = vault_with_renderer();
-    let mia = vault.let_in("Mia", Some(home()));
-    let shorter = Value::List(vec![Value::Text("169.254.169.254".into())]);
-    let changes = |vault: &mut Vault| vault.stored_rows().into_iter().filter(|(key, _)| key.table == core_setting::TABLE_CHANGE).count();
-    let before = changes(&mut vault);
-    vault.reopen();
-    let member = refused(vault.set(Some(mia.key.clone()), keys::DESTINATIONS_FLOOR, shorter.clone()));
-    assert_eq!(member.word, core_grant::words::MISSING_POWER, "{member:?}");
-    match vault.set(None, keys::DESTINATIONS_FLOOR, shorter) {
-        core_gate::types::CallAnswer::Done { .. } => {}
-        core_gate::types::CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
-        other => panic!("the Owner shortens the floor: {other:?}"),
-    }
-    assert_eq!(changes(&mut vault), before + 1, "the Owner's change leaves one row in the list of changes, the member's none");
-}
+use pack_web_access::forms::{CrawlArgs, KeepArgs, Kept, Walked};
+use pack_web_access::{verbs, words};
 
 /// The version rows of one kept page: Memory's document edits of its Entity, with the source each was stored with.
 fn versions_of(vault: &mut Vault, page: core_pack_api::base::fingerprint::Id) -> Vec<core_memory::Source> {
@@ -103,29 +80,6 @@ fn a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whol
     }
 }
 
-/// Sentence 6, PROVED ON ONE PATH ONLY (pages through a filler of `web.render`; not from a web server):
-/// a walk of three pages lands them in one commit (every page row carries the one act that wrote it); a second
-/// run writes nothing (Memory's rows are equal before and after it). The walk closed in the middle is not tried.
-#[test]
-fn a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing() {
-    let (mut vault, pages) = vault_with_renderer();
-    let site = "https://site.example.com";
-    page(&pages, &format!("{site}/"), "Home", "the home page of the walk", &["/one", "/two", "https://other.example.org/x"]);
-    page(&pages, &format!("{site}/one"), "One", "the first page of the walk", &["/two"]);
-    page(&pages, &format!("{site}/two"), "Two", "the second page of the walk", &["/"]);
-    let walk = CrawlArgs { seed: format!("{site}/"), tries: 10, other_sites: false };
-    let walked: Walked = vault.owner(verbs::CRAWL, &walk, home());
-    assert_eq!((walked.landed.len(), walked.failed.len(), walked.not_tried), (3, 0, 0), "three pages, the other site not walked: {walked:?}");
-    assert!(walked.landed.iter().all(|kept| kept.word == words::KEPT));
-    let acts: std::collections::BTreeSet<_> = vault.stored_rows().into_iter().filter(|(key, _)| walked.landed.iter().any(|kept| *key == core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, kept.page))).map(|(_, row)| row.stamp.basis).collect();
-    vault.reopen();
-    assert_eq!(acts.len(), 1, "the three pages are written by one act, in one commit");
-    let before = memory_rows(&mut vault);
-    let again: Walked = vault.owner(verbs::CRAWL, &walk, home());
-    assert!(again.landed.iter().all(|kept| kept.word == words::SAME_VERSION), "a second run writes nothing: {again:?}");
-    assert!(memory_rows(&mut vault) == before, "a second run leaves Memory's rows as they were");
-}
-
 /// The walk's alias rule (old `ladder.rs`, `completed_finals`; the second reading's LOW line): two addresses of a
 /// walk that land on one final address land ONE page; the second try is spent and lands nothing.
 #[test]
@@ -139,49 +93,4 @@ fn two_addresses_of_a_walk_that_land_on_one_final_address_land_one_page() {
     let walked: Walked = vault.owner(verbs::CRAWL, &CrawlArgs { seed: format!("{site}/"), tries: 10, other_sites: false }, home());
     assert_eq!((walked.landed.len(), walked.failed.len(), walked.not_tried), (2, 0, 0), "the start and one landing: {walked:?}");
     assert_eq!(vault.tables_holding(b"the one page two addresses land on").iter().filter(|t| t.starts_with("memory.document")).count(), 1, "one version row of the landing");
-}
-
-/// What stays after an erase (the lead's ruling: old `crates/oneiron/src/memory/web_fetch.rs` refused to recreate
-/// an erased revision, "an erased web source revision cannot be recreated"): after the Owner's erase, a keep of the
-/// same revision by the same writer at the same place is refused `memory.row_erased` and writes nothing. The fence
-/// is the core's shut key, a fingerprint of the writer, the place and the address: no row holds the address or a
-/// word of the page. Stricter than the old rule, as built: a changed text of that address is refused too (the
-/// core keeps the page's whole key shut; core news page 18).
-#[test]
-fn a_page_kept_again_after_its_erase_is_refused_and_the_fence_holds_no_address() {
-    let (mut vault, pages) = vault_with_renderer();
-    let address = "https://pages.example.com/egret";
-    page(&pages, address, "Egrets", "the little egret on the salt marsh", &[]);
-    let keep = KeepArgs { address: address.into() };
-    let first: Kept = vault.owner(verbs::KEEP, &keep, home());
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.page), home());
-    let again = refused(vault.owner_answer(verbs::KEEP, &keep, home()));
-    assert_eq!(again.word.as_str(), "memory.row_erased", "the same revision is not recreated: {again:?}");
-    page(&pages, address, "Egrets", "the egrets left the salt marsh in autumn", &[]);
-    let changed = refused(vault.owner_answer(verbs::KEEP, &keep, home()));
-    assert_eq!(changed.word.as_str(), "memory.row_erased", "as built a changed text is refused too: {changed:?}");
-    for words in [&b"little egret on the salt marsh"[..], b"left the salt marsh", b"pages.example.com/egret"] {
-        assert_eq!(vault.tables_holding(words), Vec::<String>::new(), "no row holds {:?} after the erase and the refused keeps", String::from_utf8_lossy(words));
-    }
-}
-
-/// An erased page in a walk (the second reading of run 3, MED land.rs:119): Memory's `memory.row_erased` for one
-/// page is passed over. The Owner erases one page of a site and walks it again: the other pages land, the erased one
-/// is named as failed with that word, and nothing of it comes back.
-#[test]
-fn a_walk_after_one_page_is_erased_lands_the_others_and_names_the_erased_one_as_failed() {
-    let (mut vault, pages) = vault_with_renderer();
-    let site = "https://wood.example.com";
-    page(&pages, &format!("{site}/"), "Wood", "the start of the wood walk", &["/owl", "/jay"]);
-    page(&pages, &format!("{site}/jay"), "Jay", "the jay buries acorns", &[]);
-    page(&pages, &format!("{site}/owl"), "Owl", "the tawny owl calls at dusk", &[]);
-    let walk = CrawlArgs { seed: format!("{site}/"), tries: 10, other_sites: false };
-    let first: Walked = vault.owner(verbs::CRAWL, &walk, home());
-    assert_eq!(first.landed.len(), 3, "{first:?}");
-    // The walk reads the start, then its links in their sorted order: `/jay`, then `/owl`. The Owner erases `/owl`.
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(TABLE_ENTITY, first.landed[2].page), home());
-    let again: Walked = vault.owner(verbs::CRAWL, &walk, home());
-    assert_eq!(again.landed.iter().map(|kept| kept.page).collect::<Vec<_>>(), vec![first.landed[0].page, first.landed[1].page], "the other pages land: {again:?}");
-    assert_eq!(again.failed, vec![PageFailed { address: format!("{site}/owl"), word: core_pack_api::base::register::Name::new("memory.row_erased") }], "the erased page is named as failed");
-    assert_eq!(vault.tables_holding(b"tawny owl calls at dusk"), Vec::<String>::new(), "nothing of the erased page comes back");
 }

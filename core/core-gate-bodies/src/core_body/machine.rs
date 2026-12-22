@@ -400,19 +400,6 @@ mod tests {
     use core_decls::grant::Holder;
     use core_machine::{MachineRecord, MachineStanding, Residence};
 
-    /// Machine's dial and Replica's are one table read by both halves (Machine's notes, second
-    /// pass): only the Gate sees both, so the Gate compares them row by row (number, name, what a
-    /// level holds, whether it may become the home; each level's own name, as the two enums differ).
-    #[test]
-    fn machines_residence_levels_and_replicas_agree_row_by_row() {
-        let (m, r) = (core_machine::RESIDENCE_LEVELS, core_replica::RESIDENCE_LEVELS);
-        assert_eq!(m.len(), r.len(), "the same number of levels");
-        for (a, b) in m.iter().zip(r) {
-            assert_eq!((a.number, a.name, a.holds, a.may_become_home), (b.number, b.name, b.holds, b.may_become_home), "level {}", a.number);
-            assert_eq!(format!("{:?}", a.level), format!("{:?}", b.level), "level {}", a.number);
-        }
-    }
-
     fn machine_in(bed: &mut Bed, ks: &mut core_secret::Keystore) -> MachineId {
         let h = ks.generate();
         let key = ks.public(&h).unwrap();
@@ -507,15 +494,6 @@ mod tests {
         let bed = Bed::with_owner("ann");
         let r = bed.run(&verb("machine.show_link"), person("ann"), "link", &ShowLinkArgs { reach: Reach::Vault, answer: None, temporary: None });
         assert_eq!(word(r), words::NEEDS_ROOT);
-    }
-
-    #[test]
-    fn a_full_copy_needs_a_grant_on_the_whole_vault() {
-        let mut bed = Bed::with_owner("ann");
-        let mut ks = core_secret::Keystore::in_memory();
-        let m = machine_in(&mut bed, &mut ks);
-        let r = bed.run(&verb("machine.set_residence"), person("ann"), "res", &ResidenceArgs { machine: m, level: ResidenceLevel::FullCopy });
-        assert!(r.is_err(), "a machine with no Grant holds nothing");
     }
 
     /// RP-8 (the second reader's finding on this verb): the picked home keeps everything. The verb

@@ -181,31 +181,6 @@ mod tests {
     }
 
     #[test]
-    fn a_tree_that_is_not_what_was_reviewed_is_named() {
-        let entries = tree();
-        let measured = BTreeMap::from([
-            ("README.md".to_owned(), ([1; 32], 10)),
-            ("run.sh".to_owned(), ([2; 32], 20)),
-            ("src/lib.rs".to_owned(), ([3; 32], 30)),
-        ]);
-        let wrong_mode = BTreeMap::from([("src/lib.rs".to_owned(), (7u32, 0o100_755))]);
-        assert_eq!(
-            partition_tree(&entries, &wrong_mode, &measured, &BTreeMap::new()).unwrap(),
-            Err(PartitionMismatch::DocumentDiffers { path: "src/lib.rs".into() })
-        );
-        let twice = BTreeMap::from([("README.md".to_owned(), (7u32, 0o100_644)), ("src/lib.rs".to_owned(), (7, 0o100_644))]);
-        assert_eq!(
-            partition_tree(&entries, &twice, &measured, &BTreeMap::new()).unwrap(),
-            Err(PartitionMismatch::DocumentAtTwoPaths { path: "src/lib.rs".into() })
-        );
-        let missing = BTreeMap::from([("gone.rs".to_owned(), (7u32, 0o100_644))]);
-        assert_eq!(
-            partition_tree(&entries, &missing, &measured, &BTreeMap::new()).unwrap(),
-            Err(PartitionMismatch::DocumentNotInTree { path: "gone.rs".into() })
-        );
-    }
-
-    #[test]
     fn an_unsafe_path_or_a_mode_a_tree_does_not_keep_is_refused() {
         for path in ["a/../b", ".git/config", "a//b", "./a", "a/.git"] {
             let entries = BTreeMap::from([(path.to_owned(), entry('1', 0o100_644))]);

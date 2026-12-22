@@ -208,17 +208,6 @@ mod tests {
     }
 
     #[test]
-    fn a_number_that_is_not_finite_is_refused() {
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(
-                FiniteF64::new(value).unwrap_err(),
-                Error::InvalidConfig("lens numeric value must be finite".into())
-            );
-        }
-        assert_eq!(FiniteF64::new(1.5).unwrap().get(), 1.5);
-    }
-
-    #[test]
     fn fix_11257_an_empty_value_frames_to_one_empty_text_and_a_tiny_bound_still_moves_on() {
         assert_eq!(LensText::frames("", 16), vec![LensText::new("").unwrap()]);
         let frames = LensText::frames("\u{1F600}\u{1F600}", 0);

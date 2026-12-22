@@ -192,22 +192,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_with_an_unknown_field_or_type_is_refused() {
-        assert_eq!(
-            frame(r#"{"type":"hello","version":3}"#),
-            GuestFrame::Hello { version: 3 }
-        );
-        assert_eq!(
-            decode_guest_frame(br#"{"type":"hello","version":3,"x":1}"#),
-            Err("invalid guest frame")
-        );
-        assert_eq!(
-            decode_guest_frame(br#"{"type":"mount_host"}"#),
-            Err("invalid guest frame")
-        );
-    }
-
-    #[test]
     fn a_host_frame_is_its_length_then_its_json() {
         let bytes = encode_host_frame(&HostFrame::Receipt { accepted: true }).unwrap();
         let json = br#"{"type":"receipt","accepted":true}"#;

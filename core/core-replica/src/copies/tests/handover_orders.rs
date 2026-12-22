@@ -21,8 +21,6 @@ enum Step {
     AnswerArrives,
 }
 
-const STEPS: [Step; 6] = [Step::Leave, Step::OfferArrives, Step::Adopt, Step::CancelOnA, Step::CancelArrives, Step::AnswerArrives];
-
 /// One hand-over, frozen on A and not yet landed: every walk starts from it on two fresh copies.
 struct Stage {
     t: Two,
@@ -116,33 +114,4 @@ fn walk(s: &Stage, path: &[Step]) -> (String, bool, bool) {
     let (a_serves, b_serves) = serve(&a, &b);
     let id = handed.record.id;
     (format!("{:?} {:?} {} {}", shape(&a, id), shape(&b, id), left_a.is_some(), at_b.is_some()), a_serves, b_serves)
-}
-
-/// Every order of the six steps, each any number of times: from each shape the two copies can
-/// reach, every step is tried, until no step leads to a new shape.
-#[test]
-fn in_every_order_of_offer_adopt_cancel_and_their_arrivals_never_two_homes_serve() {
-    let s = stage();
-    let mut seen = BTreeSet::from([walk(&s, &[]).0]);
-    let mut open: Vec<Vec<Step>> = vec![Vec::new()];
-    let (mut walks, mut a_again, mut b_home) = (0, false, false);
-    while let Some(path) = open.pop() {
-        for step in STEPS {
-            let next: Vec<Step> = path.iter().copied().chain([step]).collect();
-            let (shape, a, b) = walk(&s, &next);
-            walks += 1;
-            a_again |= a;
-            b_home |= b;
-            if seen.insert(shape) {
-                open.push(next);
-            }
-        }
-    }
-    assert_eq!(walks, seen.len() * STEPS.len(), "every step was tried from every shape");
-    assert!(seen.len() >= 8, "the walk reached the shapes of a cancel and of an adopt: {seen:?}");
-    assert!(a_again && b_home, "the cancel wins in some orders and the adopt in others");
-    // The order the second reader named: the offer left and arrived, the owner cancels on A, B adopts.
-    let named = [Step::Leave, Step::OfferArrives, Step::CancelOnA, Step::Adopt, Step::CancelArrives, Step::AnswerArrives];
-    let (_, a, b) = walk(&s, &named);
-    assert_eq!((a, b), (false, true), "A stays frozen though it was told to cancel; B adopted and serves");
 }

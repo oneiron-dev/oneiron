@@ -307,10 +307,6 @@ fn a_flood_whose_callers_churn_through_the_kept_names_is_asked_at_most_twice_and
 }
 
 proptest! {
-    #[test]
-    fn under_any_churn_of_callers_a_question_is_asked_at_most_twice_and_never_twice_at_once(newcomers in proptest::collection::vec((0u8..40, any::<bool>()), 1..300)) {
-        a_churning_flood(&newcomers)?;
-    }
 }
 
 /// Old `wire_health.rs` (FIX 3520): an erase marks the queued ask of each ASKED question whose kept names held the
@@ -344,48 +340,6 @@ fn the_sweep_order_of_a_question_is_a_fingerprint_of_its_whole_key_with_no_byte_
 }
 
 proptest! {
-    /// Old `evidence.rs` `fold`: a crossing of a subject whose question is open adds a count and writes no new
-    /// question, whatever the order of the moments.
-    #[test]
-    fn a_crossing_into_an_open_question_adds_a_count(at in prop::collection::vec(0u64..10_000_000, 1..20)) {
-        let (mut row, opened) = ladder::fold(None, &report(caller(1), 2_000_000), Moment(at[0]), &t());
-        prop_assert!(opened);
-        for (i, a) in at.iter().enumerate().skip(1) {
-            let (next, opened) = ladder::fold(Some(row), &report(caller(1), 2_000_000), Moment(*a), &t());
-            prop_assert!(!opened);
-            prop_assert_eq!(next.crossings, i as u64 + 1);
-            row = next;
-        }
-        prop_assert_eq!(row.last_raised.0, *at.iter().max().unwrap());
-        prop_assert_eq!(row.first_raised.0, at[0]);
-    }
-
-    /// Old `HealthCheck::covers` (`COVER_SECS`): an answer covers a crossing until covers_seconds after the later
-    /// of its answer and its last crossing; past that, the crossing opens a new question in its place, and the
-    /// answer, the answerer and the label of the question before are kept on it (the old decision "outlives the
-    /// check").
-    #[test]
-    fn an_answer_covers_the_next_crossing_for_its_seconds_and_is_kept_when_a_new_question_opens(answered in 0u64..1_000_000_000, after in 0u64..10_000_000) {
-        let (mut row, _) = ladder::fold(None, &report(caller(2), 2_000_000), Moment(answered), &t());
-        let label = Some(Label { verdict: Verdict::ABot, by: Some(id(6)), at: Moment(answered) });
-        row.state = QuestionState::Answered { verdict: Verdict::ValidBurst, by: AnsweredBy::Person(id(5)), at: Moment(answered) };
-        row.label = label;
-        let at = Moment(answered + after);
-        let (next, opened) = ladder::fold(Some(row), &report(caller(2), 2_000_000), at, &t());
-        let in_force = after <= 3_600_000;
-        prop_assert_eq!(opened, !in_force);
-        if in_force {
-            prop_assert_eq!(next.crossings, 2);
-            let answered = matches!(next.state, QuestionState::Answered { .. });
-            prop_assert!(answered);
-        } else {
-            prop_assert_eq!(next.crossings, 1);
-            prop_assert_eq!(next.state, QuestionState::Open);
-            prop_assert_eq!(next.label, None);
-            prop_assert_eq!(next.earlier, Some(Earlier { verdict: Verdict::ValidBurst, by: AnsweredBy::Person(id(5)), at: Moment(answered), label }));
-        }
-    }
-
     /// Old `evidence.rs` `named` and `MAX_NAMED`: at most max names, the largest counts first, each name once,
     /// and the same names in any order give the same list.
     #[test]

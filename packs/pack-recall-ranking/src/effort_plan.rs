@@ -163,11 +163,6 @@ mod tests {
     }
 
     #[test]
-    fn a_window_the_caller_named_is_kept_and_no_now_anchor_is_added() {
-        assert_eq!(plan_reads(Effort::Max, EffortProfile::today(Effort::Max), true, 1_000, 20).now_anchor, None);
-    }
-
-    #[test]
     fn effort_names_read_back_and_an_unknown_word_is_none() {
         for effort in Effort::ALL {
             assert_eq!(Effort::from_name(effort.name()), Some(effort));

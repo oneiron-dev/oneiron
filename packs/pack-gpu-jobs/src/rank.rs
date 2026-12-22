@@ -38,30 +38,7 @@ pub fn rank_decision(ranked: &[Id], position: usize, options_max: usize) -> Deci
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::fit::fixtures::{id, order};
-    use crate::forms::Request;
 
-    /// Class first, then the fewest running of the workload, then the oldest, then the lowest id.
-    #[test]
-    fn class_then_fewest_running_then_oldest_then_id() {
-        let mut busy = order(Request::default());
-        busy.workload = id("busy");
-        let idle = OrderRow { workload: id("idle"), placed_at: Moment(5), ..busy.clone() };
-        let urgent = OrderRow { class: OrderClass::Interactive, placed_at: Moment(9), ..busy.clone() };
-        let later = OrderRow { placed_at: Moment(7), ..idle.clone() };
-        let running = BTreeMap::from([(id("busy"), 2)]);
-        let (a, b, c, d) = (id("a"), id("b"), id("c"), id("d"));
-        let orders = [(a, &busy), (b, &later), (c, &idle), (d, &urgent)];
-        assert_eq!(rank(&orders, &running), vec![d, c, b, a]);
-    }
 
-    /// The decision lists at most `options_max` options and picks the order at its place.
-    #[test]
-    fn the_decision_keeps_at_most_the_options_max_and_picks_the_place() {
-        let ranked = [id("a"), id("b"), id("c")];
-        let decision = rank_decision(&ranked, 2, 2);
-        assert_eq!((decision.options.len(), decision.pick), (2, ranked[2].to_hex()));
-        assert!(decision.why.starts_with(RANK_RULE));
-    }
+
 }

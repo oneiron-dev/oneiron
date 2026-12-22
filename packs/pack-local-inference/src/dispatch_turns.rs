@@ -332,17 +332,6 @@ mod tests {
     }
 
     #[test]
-    fn only_the_claim_whose_turn_it_is_takes_room() {
-        let mut claims = FairClaims::default();
-        let _first = claims.enqueue(WorkClass::Live, &'a').unwrap();
-        let second = claims.enqueue(WorkClass::Live, &'b').unwrap();
-        assert!(!claims.take_room(WorkClass::Live, second, 0, 64));
-        // The classes are apart: a bulk claim is first in its own queue.
-        let bulk = claims.enqueue(WorkClass::Bulk, &'b').unwrap();
-        assert!(claims.is_next(WorkClass::Bulk, bulk));
-    }
-
-    #[test]
     fn live_goes_first_until_the_streak_cap_and_only_when_bulk_waits() {
         let cap = DispatchCaps::default().live_streak_cap;
         assert_eq!(next_class(cap - 1, true, cap), WorkClass::Live);

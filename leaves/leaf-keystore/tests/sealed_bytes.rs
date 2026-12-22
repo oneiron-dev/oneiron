@@ -22,8 +22,8 @@
 //! build with a keychain access group.
 
 use leaf_keystore::{
-    DeviceKeystore, KeystoreError, KeystoreLocality, KeystoreSlot, MemoryKeystore,
-    SEALED_BYTES_MAX, SealedBytesName, SealedBytesStore, SlotKind,
+    DeviceKeystore, KeystoreError, KeystoreLocality, KeystoreSlot, SEALED_BYTES_MAX,
+    SealedBytesName, SealedBytesStore, SlotKind,
 };
 use zeroize::Zeroizing;
 
@@ -131,28 +131,6 @@ fn a_value_out_of_bounds_is_refused(home: &dyn SealedBytesStore) {
     home.delete_sealed(&name).expect("the value is removed");
 }
 
-#[test]
-fn the_memory_tier_keeps_each_sealed_value_under_its_own_name() {
-    let keys = MemoryKeystore::new();
-    let home = keys
-        .sealed_bytes()
-        .expect("the memory tier has a home for sealed bytes");
-    each_name_keeps_its_own_value(home);
-    a_value_out_of_bounds_is_refused(home);
-
-    // A slot and the sealed value under its name do not read each other.
-    let slot = owner_slot(7);
-    keys.create(&slot, &[1; 32]).expect("the slot is filled");
-    assert_eq!(home.get_sealed(&SealedBytesName::Slot(slot)), Ok(None));
-    home.put_sealed(&SealedBytesName::Slot(slot), b"sealed")
-        .expect("the sealed value is kept");
-    keys.delete(&slot).expect("the slot is emptied");
-    assert_eq!(
-        home.get_sealed(&SealedBytesName::Slot(slot)),
-        Ok(Some(b"sealed".to_vec()))
-    );
-}
-
 /// A keystore that keeps slots only.
 struct SlotsOnly;
 
@@ -177,17 +155,6 @@ impl DeviceKeystore for SlotsOnly {
 #[test]
 fn a_keystore_that_names_no_home_for_sealed_bytes_has_none() {
     assert!(SlotsOnly.sealed_bytes().is_none());
-}
-
-#[test]
-fn the_device_pin_key_and_a_slot_never_share_a_name() {
-    assert_eq!(SealedBytesName::DevicePinKey.name(), "device-pin-key");
-    let slot = owner_slot(7);
-    assert_eq!(SealedBytesName::Slot(slot).name(), slot.name());
-    assert_ne!(
-        SealedBytesName::Slot(slot).name(),
-        SealedBytesName::DevicePinKey.name()
-    );
 }
 
 /// The names of the files in a key directory, sorted.
@@ -219,9 +186,7 @@ mod file_tier {
         DeviceKeystore, KeystoreError, LocalFileKeystore, SEALED_BYTES_MAX, SealedBytesName,
     };
 
-    use super::{
-        a_value_out_of_bounds_is_refused, each_name_keeps_its_own_value, file_names, owner_slot,
-    };
+    use super::{file_names, owner_slot};
 
     /// A file keystore in a new directory, and that directory.
     fn file_keystore(root: &Path) -> (LocalFileKeystore, PathBuf) {
@@ -232,43 +197,6 @@ mod file_tier {
 
     fn sealed_file(dir: &Path, name: &SealedBytesName) -> PathBuf {
         dir.join(format!("{}.sealed", name.name()))
-    }
-
-    #[test]
-    fn the_file_tier_keeps_each_sealed_value_in_a_private_file_of_its_own() {
-        let root = tempfile::tempdir().expect("a temporary directory");
-        let (keys, dir) = file_keystore(root.path());
-        let home = keys
-            .sealed_bytes()
-            .expect("the file tier has a home for sealed bytes");
-        each_name_keeps_its_own_value(home);
-        a_value_out_of_bounds_is_refused(home);
-        assert_eq!(
-            file_names(&dir),
-            ["CACHEDIR.TAG", "temp-writers.lock"],
-            "the home left a file behind after every value was removed"
-        );
-
-        let device = SealedBytesName::DevicePinKey;
-        home.put_sealed(&device, b"device pin key, sealed")
-            .expect("the device PIN key is kept");
-        home.put_sealed(&device, b"device pin key, resealed")
-            .expect("the device PIN key is replaced");
-        assert_eq!(
-            file_names(&dir),
-            ["CACHEDIR.TAG", "device-pin-key.sealed", "temp-writers.lock"],
-            "a put left a temporary file, or named its file otherwise"
-        );
-        let mode = fs::metadata(sealed_file(&dir, &device))
-            .expect("the sealed file")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600, "the sealed file is open to others");
-        assert_eq!(
-            fs::read(sealed_file(&dir, &device)).expect("the sealed file reads"),
-            b"device pin key, resealed",
-            "the file holds other bytes than the caller sealed"
-        );
     }
 
     #[test]

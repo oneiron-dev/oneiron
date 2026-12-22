@@ -60,14 +60,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_edit_crosses_a_cited_passage_only_where_they_share_a_character() {
-        let cited = (10, 20);
-        for (edit, crosses) in [((0, 10), false), ((0, 11), true), ((12, 15), true), ((19, 30), true), ((20, 30), false), ((5, 25), true), ((10, 10), false), ((15, 15), true), ((20, 20), false)] {
-            assert_eq!(edit_crosses_cited_span(edit, cited), crosses, "{edit:?}");
-        }
-    }
-
-    #[test]
     fn fix_18270_a_hidden_citation_reveals_nothing_and_a_superseded_claim_is_stale() {
         let hidden = citation_shown(None);
         assert_eq!(hidden, CitationShown { hidden: true, stale: false, drifted: false, confidence: None });

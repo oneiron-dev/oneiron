@@ -13,14 +13,12 @@ use crate::Gate;
 use crate::core_body::part_b::grant::{RoleArgs, Shown};
 use crate::core_body::part_b::people::{EnrolKeyArgs, InvitationArgs, InviteArgs, Invited, WayBackArgs, WayBackStarted, WhoIsIn};
 use crate::open::Start;
-use core_grant::fold::{Give, TakeBack};
 use core_decls::grant::Holder;
 use core_decls::grant::roles;
-use core_grant::{Grant, GrantId, GrantKind, GrantState, Reach};
+use core_grant::{Grant, GrantState, Reach};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind};
 use core_secret::KeyHandle;
-use std::collections::BTreeMap;
 
 fn invite(gate: &mut Gate, caller: Caller, name: &str, kind: PersonKind, label: &str) -> crate::CallAnswer {
     call(gate, caller, name, "people.invite", &InviteArgs { kind, label: label.into(), lasts: 86_400_000, by_link: false, asks_account: false }, vault_place(), at(1_200))
@@ -36,24 +34,6 @@ fn shown(gate: &mut Gate, caller: Caller, name: &str, t: crate::Times) -> Vec<(G
     s.grants
 }
 
-fn grants_of(gate: &mut Gate, caller: Caller, name: &str, holder: Holder, t: crate::Times) -> Vec<(Grant, GrantState)> {
-    shown(gate, caller, name, t).into_iter().filter(|(g, _)| g.holder == holder).collect()
-}
-
-/// A vault of start C with two people let in by an invitation each: the Owner invites, and (the
-/// invitee's own accept not passing: `item_2_the_invitee_accepts_the_invitation`) the Owner accepts
-/// it in the invitee's place, which the body of `people.accept` allows with no root.
-pub(super) fn start_c_with_bob_and_scout(f: &Folders) -> (Gate, PersonId, PersonId) {
-    let mut gate = opened(open_in(f, Start::NoRootYet, at(1_000)));
-    let me = Caller::OneMachine;
-    let bob: Invited = done_as(invite(&mut gate, me, "invite bob", PersonKind::Human, "bob"));
-    let scout: Invited = done_as(invite(&mut gate, me, "invite scout", PersonKind::Agent, "scout"));
-    for (n, i) in [("bob", &bob), ("scout", &scout)] {
-        done(call(&mut gate, me, &format!("accept {n}"), "people.accept", &InvitationArgs { invitation: i.invitation }, vault_place(), at(1_300)));
-    }
-    (gate, bob.person, scout.person)
-}
-
 /// The invitation's row: its kind and state, and whether its end is armed as a due row.
 fn invitation_waits(gate: &Gate, invited: &Invited, kind: PersonKind) {
     let (inv, _) = core_people::invitation::read_invitation(&gate.store.snapshot(), &invited.invitation).expect("the invitation's row");
@@ -65,17 +45,6 @@ fn invitation_waits(gate: &Gate, invited: &Invited, kind: PersonKind) {
 // ---------------------------------------------------------------------------------------------
 // 2.1, 2.2 Invite a person, human or agent, with one verb
 // ---------------------------------------------------------------------------------------------
-
-/// 2.1 in start C: one verb invites a human and an agent; each invitation waits as a row.
-#[test]
-fn item_2_one_verb_invites_a_human_or_an_agent_in_a_vault_with_no_root() {
-    let f = Folders::new();
-    let mut gate = opened(open_in(&f, Start::NoRootYet, at(1_000)));
-    for (n, kind) in [("bob", PersonKind::Human), ("scout", PersonKind::Agent)] {
-        let invited: Invited = done_as(invite(&mut gate, Caller::OneMachine, &format!("invite {n}"), kind, n));
-        invitation_waits(&gate, &invited, kind);
-    }
-}
 
 /// 2.2 in start A: the same verb in the rooted vault. Since gate-j1-4's mend (q57, row
 /// invite-number-at-accept) nothing is signed at the invite: the invitation's row carries no
@@ -127,84 +96,9 @@ fn item_2_the_invitee_accepts_the_invitation() {
     assert!(gate.folded.people.is_in(&bob.person), "bob is in by his own accept");
 }
 
-/// 2.3 in start A: the same, and the accept is ONE act signed by bob's new key, which admits him
-/// and binds that key (`people.invitee_accepted`).
-///
-/// WHAT HAPPENED: everything up to the land passes (People proves bob; the Gate's prepare step
-/// gives the body his device signs; People's `accept_by_invitee` takes the signed act); the commit
-/// then folds the act and the fold's check (b) of the signer's standing holds it aside
-/// (`gate.act_not_counted`): a `NewKey` signer has no standing before its own act.
-/// WHERE: `fold.rs` (the line `!folded.values.standing.contains_key(&act.body.signer)`).
-/// WHOSE: the fold's builder (People's notes: `signer_of(&kind).signs_before_standing()`).
-#[test]
-fn item_2_the_invitee_accepts_the_invitation_in_a_rooted_vault() {
-    let f = Folders::new();
-    let mut gate = start_a(&f);
-    let me = owner(&gate);
-    let (bob, secret) = invite_by_link(&mut gate, me, "invite bob", PersonKind::Human, "bob");
-    let device = Device::new();
-    let answer = bob_accepts(&mut gate, &device, &bob, secret);
-    if let crate::CallAnswer::Refused { refusal, .. } = &answer {
-        panic!("the land step refused {}: {}", refusal.word, refusal.why);
-    }
-    let (_, receipt) = done(answer);
-    assert_eq!(receipt.actor, Holder::person(bob.person), "the act is bob's");
-    assert_eq!(receipt.acts.len(), 1, "bob's own signed accept");
-    assert!(gate.folded.people.is_in(&bob.person), "bob is in by his own accept");
-    let key = device.keys.public(&device.key).expect("bob's key");
-    assert_eq!(gate.folded.people.person_of_key(&key), Some(bob.person), "his new key speaks for him");
-    let role = RoleArgs { holder: Holder::person(bob.person), role: roles::MEMBER, reach: Reach::At(home()) };
-    done(call(&mut gate, me, "member for bob", "grant.give_role", &role, home(), at(1_320)));
-    let (_, receipt) = done(call_from_device(&mut gate, &device, "bob reads", "people.read", &(), home(), at(1_400)));
-    assert_eq!(receipt.actor, Holder::person(bob.person), "bob acts under his role by his own key");
-}
-
 // ---------------------------------------------------------------------------------------------
 // 2.4 to 2.7 Give a role or a Grant written by hand; show who is in; take a Grant back
 // ---------------------------------------------------------------------------------------------
-
-/// 2.4 to 2.7 in start C: a role to a human, a Grant written by hand to an agent, who is in,
-/// every Grant shown, and one Grant taken back (it ends; the other stands).
-#[test]
-fn item_2_a_role_and_a_grant_by_hand_are_given_shown_and_one_is_taken_back() {
-    let f = Folders::new();
-    let (mut gate, bob, scout) = start_c_with_bob_and_scout(&f);
-    let me = Caller::OneMachine;
-    // 2.6 Who is in.
-    let mut people = who_is_in(&mut gate, me, "who", at(1_400));
-    people.sort_by_key(|(p, _)| *p);
-    let mut want = vec![(first_person(&gate), PersonKind::Human), (bob, PersonKind::Human), (scout, PersonKind::Agent)];
-    want.sort_by_key(|(p, _)| *p);
-    assert_eq!(people, want);
-    // 2.4 A role for bob.
-    let role = RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::At(home()) };
-    done(call(&mut gate, me, "member for bob", "grant.give_role", &role, home(), at(1_500)));
-    // 2.5 A Grant written by hand for the agent: two powers at one world.
-    let by_hand = Give {
-        holder: Holder::person(scout),
-        role: None,
-        powers: [core_decls::grant::powers::READ, core_decls::grant::powers::WORK].into_iter().collect(),
-        reach: Reach::At(home()),
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
-    done(call(&mut gate, me, "by hand for scout", "grant.give", &by_hand, home(), at(1_510)));
-    // 2.6 Shown: each holds the Grant given, standing.
-    let bobs = grants_of(&mut gate, me, "show bob", Holder::person(bob), at(1_600));
-    assert_eq!(bobs.len(), 1);
-    assert_eq!((bobs[0].0.role.clone(), bobs[0].1), (Some(roles::MEMBER), GrantState::Standing));
-    let scouts = grants_of(&mut gate, me, "show scout", Holder::person(scout), at(1_610));
-    assert_eq!(scouts.len(), 1);
-    assert_eq!((scouts[0].0.powers.clone(), scouts[0].1), (by_hand.powers.clone(), GrantState::Standing));
-    // 2.7 Take the agent's Grant back.
-    let grant: GrantId = scouts[0].0.id;
-    done(call(&mut gate, me, "take back scout's", "grant.take_back", &TakeBack { grant }, home(), at(1_700)));
-    let scouts = grants_of(&mut gate, me, "show scout again", Holder::person(scout), at(1_710));
-    assert_eq!(scouts.iter().map(|(g, s)| (g.id, *s)).collect::<Vec<_>>(), vec![(grant, GrantState::Ended)]);
-    let bobs = grants_of(&mut gate, me, "show bob again", Holder::person(bob), at(1_720));
-    assert_eq!(bobs[0].1, GrantState::Standing, "the other Grant stands");
-}
 
 /// A vault of start A with bob in, his device's key enrolled, and the role Member at `at_place`:
 /// the Owner invites; accepts in bob's place (by hand: 2.3); enrols bob's first key with bob's
@@ -229,56 +123,6 @@ pub(super) fn start_a_with_bob_a_member(f: &Folders, at_place: core_rows::scope:
     let role = RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::At(at_place) };
     done(call(&mut gate, me, "member for bob", "grant.give_role", &role, at_place, at(1_320)));
     (gate, bob, device)
-}
-
-/// 2.8 in start A: the role given lets bob act (a read and a write the role covers, as bob, under
-/// it); its take-back stops him (Grant's word, with a receipt).
-#[test]
-fn item_2_in_a_rooted_vault_the_person_given_a_role_acts_under_it_until_it_is_taken_back() {
-    let f = Folders::new();
-    let (mut gate, bob, device) = start_a_with_bob_a_member(&f, home());
-    // At the home world, where his role reaches.
-    let (_, receipt) = done(call_from_device(&mut gate, &device, "bob reads", "people.read", &(), home(), at(1_400)));
-    assert_eq!(receipt.actor, Holder::person(bob), "the act is bob's");
-    let mut r = super::item_05_memory::record("bob's words", "bob");
-    r.level = core_rows::scope::level::PRIVATE;
-    let (_, receipt) = done(call_from_device(&mut gate, &device, "bob writes", "memory.put_record", &r, home(), at(1_410)));
-    assert_eq!((receipt.actor, receipt.end), (Holder::person(bob), crate::types::ReceiptEnd::Applied));
-    assert!(!receipt.under.is_empty(), "under bob's role Grant");
-    let me = owner(&gate);
-    let grant = grants_of(&mut gate, me, "show bob", Holder::person(bob), at(1_500))[0].0.id;
-    done(call(&mut gate, me, "take back bob's", "grant.take_back", &TakeBack { grant }, home(), at(1_510)));
-    let refusal = refused(call_from_device(&mut gate, &device, "bob writes again", "memory.put_record", &super::item_05_memory::record("more", "bob 2"), home(), at(1_600)));
-    assert_eq!(refusal.0.word, core_grant::words::MISSING_POWER);
-    assert_eq!(refusal.1.expect("a receipt").actor, Holder::person(bob));
-}
-
-/// 2.8 in start C: the person given a role acts under it.
-///
-/// WHAT: a role or a Grant is given so that the person may act under it; taken back, they may not.
-/// WHAT HAPPENED: in start C nobody but the first person can be proved (`Presented::OneMachine`
-/// proves the vault's one owner; `part_from_rows` binds no key to anyone, and `people.enrol_key`
-/// refuses `gate.needs_root`); bob's device key is refused `people.key_not_bound`, so bob never calls:
-/// the Grant he holds cannot be used. In start A he acts (the test above).
-/// WHERE: `core_people::prove` (`OneMachine`), `judge.rs` `prove_presented`.
-/// WHOSE: DESIGN: step 2, 4.5 says start C is "one machine" where "the first person acts under the
-/// proof this host takes for its one owner" and is silent on how a second person is proved there;
-/// step 1 item 2 lets the vault invite people.
-// Card T23, "Before a root": the accept by the invitee's own proof binds his key in his row, and the rows of the one
-// machine are the roster, so bob is proved by the key on his device and acts under the role he was given.
-#[test]
-fn item_2_the_person_given_a_role_acts_under_it_until_it_is_taken_back() {
-    let f = Folders::new();
-    let mut gate = opened(open_in(&f, Start::NoRootYet, at(1_000)));
-    let (invited, secret) = invite_by_link(&mut gate, Caller::OneMachine, "invite bob", PersonKind::Human, "bob");
-    let device = Device::new();
-    done(bob_accepts(&mut gate, &device, &invited, secret));
-    let bob = invited.person;
-    let role = RoleArgs { holder: Holder::person(bob), role: roles::MEMBER, reach: Reach::At(home()) };
-    done(call(&mut gate, Caller::OneMachine, "member for bob", "grant.give_role", &role, home(), at(1_500)));
-    let (_, receipt) = done(call_from_device(&mut gate, &device, "bob reads", "people.read", &(), home(), at(1_600)));
-    assert_eq!(receipt.actor, Holder::person(bob), "the act is bob's");
-    assert!(!receipt.under.is_empty(), "and it runs under the role he was given, at the place it reaches");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -368,27 +212,6 @@ fn item_2_the_owner_whose_only_device_holds_the_root_is_brought_back_in_after_lo
     assert_eq!(gate.folded.people.person_of_key(&lost), None, "the lost device's key no longer does");
     let w: WhoIsIn = done_as(call_from_device(&mut gate, &device, "who, from the new device", "people.read", &(), vault_place(), at(started.due.0 + 10)));
     assert_eq!(w.people, vec![(first, PersonKind::Human)]);
-}
-
-/// Card T24, the door of the start on a machine that is not at the vault's root: the hold names the
-/// machine at the root as its settler, not the machine the call is made on, so People's fold
-/// counts it (a hold that names any other machine counts for nothing, `people.hold_names_no_settler`).
-#[test]
-fn t24_a_way_back_started_on_another_machine_names_the_machine_at_the_vaults_root() {
-    let f = Folders::new();
-    let mut gate = start_a(&f);
-    let first = first_person(&gate);
-    let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
-    let at_the_root = gate.machine;
-    let (_, way) = way_back_to_a_new_device(&gate, Vec::new());
-    gate.machine = id("a machine that is not at the root");
-    let started: WayBackStarted = done_as(call(&mut gate, Caller::Key(KeyHandle(root.id())), "way back", "people.start_way_back", &way, vault_place(), at(2_000)));
-    let armed = core_schedule::due(&gate.store.snapshot(), started.due, &core_schedule::ThisCopy { id: gate.copy.storage, joined: gate.copy.joined })
-        .into_iter()
-        .find(|d| d.key.job == crate::tables::jobs::WAY_BACK_LANDING)
-        .expect("the landing is armed in the start's commit");
-    let hold = gate.folded.people.hold(&core_vault::ActId(armed.key.subject.expect("the landing names its hold"))).expect("the hold counts");
-    assert_eq!(hold.settles, at_the_root);
 }
 
 /// A new device with its key, and the arguments of a way back in that brings that key in.

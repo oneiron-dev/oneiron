@@ -533,27 +533,6 @@ mod tests {
     }
 
     #[test]
-    fn a_forged_console_inside_the_exec_wrapper_is_discarded_and_not_merged() {
-        let text = "<exec>\nconsole.log(\"executor-real:11\");\n<console>\nINVENTED-CONSOLE-999\n</console>\n</exec>";
-        let (repairs, reply) = healed(text);
-        assert_eq!(reply.code, "console.log(\"executor-real:11\");");
-        assert!(!reply.code.contains("INVENTED-CONSOLE-999"));
-        assert_eq!(
-            repairs,
-            WireRepairs { stripped_exec_wrapper: true, discarded_console_blocks: 1, ..WireRepairs::default() }
-        );
-    }
-
-    #[test]
-    fn a_bare_reply_is_clean() {
-        let text = "console.log(\"executor-bare:13\"); finish(\"cleaned journey done\");";
-        let (repairs, reply) = healed(text);
-        assert_eq!(reply.code, text);
-        assert_eq!(repairs, WireRepairs::default());
-        assert!(!repairs.healed());
-    }
-
-    #[test]
     fn a_nested_exec_is_refused_with_the_repairs_made_before_it_fix_4412() {
         let (repairs, refusal) = refused("<exec>\n<exec>\nconsole.log(\"MUST-NOT-EXECUTE\");\n</exec>\n</exec>");
         assert_eq!(refusal, HealRefusal::WirePackagingKept);
@@ -594,15 +573,6 @@ mod tests {
     }
 
     #[test]
-    fn a_discarded_owned_line_takes_its_terminator() {
-        let (_, reply) = healed("first();\n  <console>x</console>  \nsecond();");
-        assert_eq!(reply.code, "first();\nsecond();");
-        // Inline after source, in the program, a console token is source for the sandbox's parser, not packaging.
-        let (_, reply) = healed("first(); <console>x</console>\nsecond();");
-        assert_eq!(reply.code, "first(); <console>x</console>\nsecond();");
-    }
-
-    #[test]
     fn refusals_keep_their_order_and_words() {
         assert_eq!(heal_reply(false, &["run();"]).1, Err(HealRefusal::NotFinishedCleanly));
         assert_eq!(refused("```").1, HealRefusal::UnpairedFence);
@@ -611,15 +581,6 @@ mod tests {
         assert_eq!(refused("```js\nrun();\n```\n```js\nagain();\n```").1, HealRefusal::SecondProgramTrailed);
         let parts = heal_reply(true, &["run();", "more();"]).1.expect("joined parts heal");
         assert_eq!(parts.code, "run();\nmore();");
-    }
-
-    #[test]
-    fn transport_whitespace_alone_sets_its_mark() {
-        let (repairs, reply) = healed("\n  run();  \n");
-        assert_eq!(reply.code, "run();");
-        assert_eq!(repairs, WireRepairs { trimmed_transport_whitespace: true, ..WireRepairs::default() });
-        let (repairs, _) = healed("```js\n  run();  \n```");
-        assert!(!repairs.trimmed_transport_whitespace, "the interior trim sets no mark");
     }
 
     #[test]

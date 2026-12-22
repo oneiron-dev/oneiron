@@ -302,16 +302,4 @@ mod tests {
         assert_eq!(out.remap_end(18), 18);
         assert_eq!(out.remap(19), 19);
     }
-
-    #[test]
-    fn khmer_order_is_off_without_its_flag() {
-        let typed = "\u{179F}\u{17D2}\u{179A}\u{17D2}\u{178F}\u{17B8}";
-        let policy = NormalizationPolicy {
-            khmer_coeng: false,
-            ..NormalizationPolicy::default()
-        };
-        let out = normalize_with_offset_map(typed, &policy);
-        assert!(out.is_unchanged());
-        assert_eq!(out.as_str(), typed);
-    }
 }

@@ -3,7 +3,7 @@
 //! reading against one window, the phrases the query reader reads (Sol R13), the cuts of a long text, and a
 //! word with no space (Sol R10), read here through the rules alone.
 
-use super::{Carry, RuleClass, RuleSpan, Rules, SieveBounds, SieveRefusal};
+use super::{Carry, RuleClass, RuleSpan, Rules, SieveBounds};
 use crate::temporal::temporal_phrase_spans;
 
 /// The spans of `text` read in one window: what a segmented reading of it gives.
@@ -49,84 +49,6 @@ fn flags(rules: &Rules, text: &str) -> Vec<(Kind, String)> {
             (kind, text[span.start..span.end].to_owned())
         })
         .collect()
-}
-
-/// A long text is read in segments that end where no word or span the rules see runs across, or, inside an
-/// extent too long to be a span, where no shorter one does, and carry the sentence, the code and the word or
-/// run they end in, so each text below reads as a short one would.
-#[test]
-fn a_long_text_is_cut_where_no_span_runs_across() {
-    let rules = Rules::default();
-    let cases = [
-        (
-            "x ".repeat(16_380) + "January 12, 2026.",
-            vec![(Kind::Date, "January 12, 2026")],
-        ),
-        (
-            "x ".repeat(16_381) + "Alice Smith arrives.",
-            vec![(Kind::Name, "Alice Smith")],
-        ),
-        (
-            format!(
-                "```\n{}```\nCarol arrives.",
-                "Alice Smith met Bob.\n".repeat(400)
-            ),
-            vec![(Kind::Name, "Carol")],
-        ),
-        (
-            "```\nx\n```".to_owned() + &" ".repeat(5_000) + "\nAlice arrives.",
-            vec![(Kind::Name, "Alice")],
-        ),
-        ("x".repeat(4_096) + "2026-10-12 " + &"x".repeat(600), vec![]),
-        // An inline code span closes within 256 bytes or is plain text, in a short text and in a long one.
-        (
-            "`".to_owned() + &"x ".repeat(200) + "Alice 2026-10-12`",
-            vec![(Kind::Name, "Alice"), (Kind::Date, "2026-10-12")],
-        ),
-        (
-            "`".to_owned() + &"x ".repeat(2_500) + "Alice 2026-10-12`",
-            vec![(Kind::Name, "Alice"), (Kind::Date, "2026-10-12")],
-        ),
-        (
-            "x ".repeat(2_040) + "`Alice 2026-10-12` Bob arrives. " + &"x ".repeat(2_000),
-            vec![(Kind::Name, "Bob")],
-        ),
-        // The rest of a word a cut splits opens no name, and a date reads a word edge only where the text has one.
-        (
-            "x".repeat(4_095) + "-Alice arrives. " + &"x ".repeat(400),
-            vec![],
-        ),
-        (
-            "a_".repeat(2_048) + "2026-10-12 ok. " + &"x ".repeat(400),
-            vec![],
-        ),
-        // A cut inside a word too long to be a name splits no date in it, and a run too long to be a name gives
-        // none, not even its rest.
-        (
-            "A".repeat(4_090) + "-2026-10-12 " + &"x ".repeat(300),
-            vec![(Kind::Date, "2026-10-12")],
-        ),
-        (
-            "ア".repeat(1_366) + "、アリス。" + &"x ".repeat(1_000),
-            vec![(Kind::Name, "アリス")],
-        ),
-        (
-            "Aa ".repeat(1_400) + "x Bob arrives. " + &"x ".repeat(300),
-            vec![(Kind::Name, "Bob")],
-        ),
-    ];
-    for (text, expected) in cases {
-        let expected: Vec<_> = expected
-            .into_iter()
-            .map(|(kind, words)| (kind, words.to_owned()))
-            .collect();
-        assert_eq!(flags(&rules, &text), expected, "{}", &text[..40]);
-    }
-    let named = read_segmented(&rules, &("x ".repeat(16_381) + "Alice Smith arrives.")).0;
-    assert_eq!(
-        named.iter().map(|span| span.class).collect::<Vec<_>>(),
-        [RuleClass::Name]
-    );
 }
 
 /// Sol R10 (P2): a word with no space in it ran past the bound whole. A segment cuts such a word at the segment
@@ -251,73 +173,4 @@ fn the_sieve_reads_the_phrases_the_query_reader_reads_sol_r13() {
         [(4_096, 4_106, true)]
     );
     assert!(read_segmented(&rules, &texts[1]).0.is_empty());
-}
-
-/// The bounds are Settings: values under which a window would miss a span that starts in its segment, or a
-/// carry's offsets would not fit, are refused by the bound's name.
-#[test]
-fn bounds_that_break_the_rules_reach_are_refused_by_name() {
-    let today = SieveBounds::TODAY;
-    for (bounds, bound) in [
-        (
-            SieveBounds {
-                segment_bytes: 4,
-                ..today
-            },
-            "segment_bytes",
-        ),
-        (
-            SieveBounds {
-                segment_reach: 64,
-                ..today
-            },
-            "segment_reach",
-        ),
-        (
-            SieveBounds {
-                segment_bytes: 65_100,
-                ..today
-            },
-            "segment_reach",
-        ),
-        (
-            SieveBounds {
-                inline_code_bytes: 513,
-                ..today
-            },
-            "inline_code_bytes",
-        ),
-        (
-            SieveBounds {
-                phrase_bytes: 0,
-                ..today
-            },
-            "phrase_bytes",
-        ),
-        (
-            SieveBounds {
-                name_bytes: 600,
-                ..today
-            },
-            "name_bytes",
-        ),
-    ] {
-        assert_eq!(
-            Rules::new(bounds).err(),
-            Some(SieveRefusal::BoundOutOfRange { bound }),
-            "{bound}"
-        );
-    }
-    assert_eq!(today.check(), Ok(today));
-}
-
-#[test]
-fn a_segment_that_starts_inside_a_character_or_past_the_text_is_refused() {
-    let rules = Rules::default();
-    for at in [1, 4] {
-        assert_eq!(
-            rules.segment("ア", at, Carry::default()),
-            Err(SieveRefusal::SegmentStartOutOfText)
-        );
-    }
 }

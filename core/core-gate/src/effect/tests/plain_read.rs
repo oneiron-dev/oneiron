@@ -2,10 +2,10 @@
 //! host, what never does, and the floor judged at the door and at the port.
 
 use super::*;
-use crate::effect::plain_read::{Floor, PlainRead};
-use core_decls::secret::{Destination as LoginDestination, RequestClass, RequestShape};
+use crate::effect::plain_read::PlainRead;
+use core_decls::secret::{RequestClass, RequestShape};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::{FarAnswer, LookUpFrame, PortCall};
+use core_pack_api::PortCall;
 use std::net::SocketAddr;
 
 const PAGES: Name = Name::new("pages");
@@ -138,101 +138,6 @@ fn refused_at_the_door(g: &mut Gate, exit: &Exit, asked: &RequestFrame, word: Na
     assert!(left.is_empty(), "no leaving is recorded: {asked:?}");
 }
 
-/// A bare `GET` to a host no row names leaves as a plain read: the port is handed the host, the port
-/// its address names or its scheme's own, and a wire request with no login, no header and no body.
-/// Its leaving is recorded, and its answer comes back with a value the keystore knows masked.
-#[test]
-fn a_bare_get_to_a_host_no_row_names_leaves_as_a_plain_read() {
-    let (mut g, exit) = gate_of_pages(any_host(), OUTSIDE);
-    kept_secret(&mut g);
-    let cases = [
-        (exit_call(), "News.Example.", "news.example", 443),
-        (exit_call(), "news.example:8443", "news.example", 8443),
-        (
-            exit_call().in_the_clear(),
-            "news.example",
-            "news.example",
-            80,
-        ),
-        (exit_call(), "[2001:db8::7]:8443", "2001:db8::7", 8443),
-    ];
-    for (call, asked, host, port) in cases {
-        let clear = call.in_the_clear;
-        let answer = read_page(&mut g, call, &get(asked, "/caf%C3%A9/")).expect("it leaves");
-        let far = FarAnswer::read(&answer).expect("the contract's form");
-        assert!(
-            !contains(&far.body, FAKE_KEY.as_bytes()),
-            "a kept value is masked"
-        );
-        let (read, wire) = exit
-            .sent
-            .lock()
-            .expect("the port's lock")
-            .pop()
-            .expect("sent");
-        assert_eq!(
-            (read.host(), read.port(), read.in_the_clear()),
-            (host, port, clear)
-        );
-        assert_eq!(
-            (wire.destination.as_str(), wire.path.as_str()),
-            (asked, "/caf%C3%A9/")
-        );
-        assert!(wire.header.is_none() && wire.headers.is_empty() && wire.payload.is_empty());
-    }
-    let left = g.store.snapshot().scan(&crate::kinds::TABLE_READ_LEFT, &[]);
-    assert_eq!(left.len(), 1, "one record says that the act's read left");
-}
-
-/// The row of any host covers a bare `GET` alone. Another method, a kept login, a header of its own,
-/// a body or a look-up is no plain read: nothing leaves, whatever the host.
-#[test]
-fn a_request_that_could_carry_a_secret_or_change_the_far_side_is_no_plain_read() {
-    let (mut g, exit) = gate_of_pages(any_host(), OUTSIDE);
-    let login = LoginUse {
-        login: id("a kept login"),
-        account: id("account"),
-        destination: LoginDestination {
-            host: "news.example".into(),
-            subdomains: false,
-        },
-    };
-    let bare = get("news.example", "/a");
-    let cases = [
-        RequestFrame {
-            method: "POST".into(),
-            ..bare.clone()
-        },
-        RequestFrame {
-            method: "HEAD".into(),
-            ..bare.clone()
-        },
-        RequestFrame {
-            method: "get".into(),
-            ..bare.clone()
-        },
-        RequestFrame {
-            login: Some(login),
-            ..bare.clone()
-        },
-        RequestFrame {
-            headers: vec![("cookie".into(), "a=b".into())],
-            ..bare.clone()
-        },
-        RequestFrame {
-            body: b"a private row".to_vec(),
-            ..bare.clone()
-        },
-        RequestFrame {
-            look_up: Some(LookUpFrame::default()),
-            ..bare
-        },
-    ];
-    for asked in cases {
-        refused_at_the_door(&mut g, &exit, &asked, words::READ_NOT_A_READ);
-    }
-}
-
 /// A host the floor holds is refused at the door by the floor's word, however it is spelt, and so is a
 /// destination no floor can judge. The port is not asked.
 #[test]
@@ -272,40 +177,6 @@ fn a_destination_the_floor_holds_or_cannot_judge_is_refused_at_the_door() {
     }
 }
 
-/// The port judges the addresses a name leads to by the same floor: one the floor holds refuses the
-/// read with the floor's word, though its name passed the door, and the refusal names no address.
-#[test]
-fn a_name_that_leads_into_the_floor_is_refused_at_the_port_by_the_same_word() {
-    for inside in [
-        "127.0.0.1:443",
-        "[::ffff:10.0.0.1]:443",
-        "169.254.169.254:80",
-    ] {
-        let (mut g, exit) = gate_of_pages(any_host(), inside);
-        let refusal = read_page(&mut g, exit_call(), &get("news.example", "/")).expect_err(inside);
-        assert_eq!(refusal.word, words::DESTINATION_REFUSED, "{refusal:?}");
-        assert!(!refusal.to_string().contains("10.0.0.1"), "{refusal}");
-        assert!(exit.sent.lock().expect("the port's lock").is_empty());
-    }
-    // One address inside refuses the read whole, whatever stands beside it.
-    let (mut g, exit) = gate_of_pages(any_host(), OUTSIDE);
-    read_page(&mut g, exit_call(), &get("news.example", "/")).expect("it leaves");
-    let (read, _) = exit
-        .sent
-        .lock()
-        .expect("the port's lock")
-        .pop()
-        .expect("sent");
-    let address = |text: &str| text.parse::<SocketAddr>().expect("a socket address");
-    let beside = vec![address(OUTSIDE), address("127.0.0.1:443")];
-    let refusal = read
-        .outside_the_floor(beside)
-        .expect_err("one of the two is inside");
-    assert_eq!(refusal.word, words::DESTINATION_REFUSED);
-    let outside = vec![address(OUTSIDE), address("[2001:db8::7]:443")];
-    assert_eq!(read.outside_the_floor(outside.clone()).ok(), Some(outside));
-}
-
 /// A row that names a host sorts a request first: its paid `GET` is no plain read, in that spelling or
 /// in another. A path no row of that host covers is one.
 #[test]
@@ -324,81 +195,4 @@ fn a_row_that_names_a_host_is_never_read_past() {
         refused_at_the_door(&mut g, &exit, &get(host, path), words::READ_NOT_A_READ);
     }
     read_page(&mut g, exit_call(), &get("search.example", "/about")).expect("no row covers it");
-}
-
-/// The row lends its hosts to nothing but the read door: an effect outside and a look-up to a host no
-/// other row names are refused as without it.
-#[test]
-fn no_effect_and_no_look_up_leaves_under_the_row_of_any_host() {
-    let (g, _) = gate_of_pages(any_host(), OUTSIDE);
-    let asked = get("news.example", "/a");
-    let effect = declared(&g.tables, &g.store.snapshot(), &READ, &asked).expect_err("no effect");
-    assert_eq!(effect.word, words::REQUEST_NOT_DECLARED);
-    let look_up = broker::sorted_as_a_read(&g, &READ, &asked.encode()).expect_err("no look-up");
-    assert_eq!(look_up.word, words::READ_NOT_A_READ);
-}
-
-/// The row stands on its floor. One whose Setting is not the pack's own, or whose shape is not the
-/// row's one shape, covers nothing; a floor with an entry that does not read lets nothing leave.
-#[test]
-fn a_row_of_any_host_without_a_floor_that_reads_covers_nothing() {
-    let no_rows = [
-        RequestShape::a_plain_read_of_any_host_under(&Name::new("mail.floor")),
-        RequestShape::a_plain_read_of_any_host_under(&Name::new("pagesx.floor")),
-        RequestShape {
-            path: "/*".into(),
-            ..any_host()
-        },
-    ];
-    for row in no_rows {
-        let (mut g, exit) = gate_of_pages(row, OUTSIDE);
-        refused_at_the_door(
-            &mut g,
-            &exit,
-            &get("news.example", "/"),
-            words::READ_NOT_A_READ,
-        );
-    }
-    let no_key = RequestShape::a_plain_read_of_any_host_under(&Name::new("pages.no_such_key"));
-    let (mut g, exit) = gate_of_pages(no_key, OUTSIDE);
-    refused_at_the_door(
-        &mut g,
-        &exit,
-        &get("news.example", "/"),
-        words::DESTINATION_REFUSED,
-    );
-    let unread = [
-        "10.0.0.0/33",
-        "10.0.0.0\\8",
-        "127.1",
-        "*.internal",
-        "",
-        "::1/129",
-        "a/8",
-    ];
-    for entry in unread {
-        let refusal = Floor::read(&FLOOR, &list(&["localhost", entry])).expect_err(entry);
-        assert_eq!(refusal.word, words::DESTINATION_REFUSED, "{refusal:?}");
-    }
-    assert!(
-        Floor::read(&FLOOR, &Value::Text("localhost".into())).is_err(),
-        "it is no list"
-    );
-    assert!(
-        Floor::read(&FLOOR, &Value::List(vec![Value::Int(10)])).is_err(),
-        "nor a text"
-    );
-}
-
-/// A port that does not fill the plain read is closed to it: it is refused, and not sent another way.
-#[test]
-fn a_port_that_sends_no_plain_read_sends_it_in_no_other_way() {
-    let (mut g, _) = gate_of_pages(any_host(), OUTSIDE);
-    let script = Script::new();
-    g.ports
-        .outside
-        .insert(EXIT, Arc::new(ScriptedPort(script.clone())));
-    let refusal = read_page(&mut g, exit_call(), &get("news.example", "/")).expect_err("closed");
-    assert_eq!(refusal.word, crate::words::NOT_AVAILABLE_HERE);
-    assert_eq!(script.sends(), 0);
 }

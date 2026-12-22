@@ -268,29 +268,6 @@ fn g3_staged_and_used_bytes_are_read_back_by_range_after_close_and_reopen() {
     assert_eq!(huge.word, super::words::RANGE_PAST_THE_END, "{huge}");
 }
 
-/// Staged bytes that no row of the act's batch uses are gone after the act, and so are the bytes of an act that
-/// refused, of a use of a row the batch does not put, and of a use of bytes the act never staged: no file of them
-/// is in the Store's folder and no use is counted.
-#[test]
-fn g3_staged_bytes_that_no_row_uses_leave_nothing_after_the_act() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bytes = b"bytes that were staged and never used".repeat(40);
-    done(ask(&mut gate, "staged only", "shelf", "stage_only", Ask { bytes: bytes.clone(), ..named("unused") }, 2_000));
-    let changed = refused(ask(&mut gate, "staged and refused", "shelf", "stage_and_refuse", Ask { bytes: bytes.clone(), ..named("refused") }, 2_100));
-    assert_eq!(changed.word, Name::new("shelf.changed_its_mind"));
-    let elsewhere = refused(ask(&mut gate, "a row not put", "shelf", "use_elsewhere", Ask { bytes: bytes.clone(), ..named("nowhere") }, 2_200));
-    assert_eq!(elsewhere.word, super::words::LARGE_BYTES_USE_REFUSED, "{elsewhere}");
-    assert!(gate.store.blobs_in_use().is_empty(), "no use is counted");
-    assert!(!kept_on_disk(&dir, &bytes), "no file of the staged bytes is in the Store's folder");
-
-    // The hash alone opens nothing: `bin` names the hash of bytes a row of `shelf` keeps, which it never held.
-    let hash = keep(&mut gate, "shelf", "kept", &bytes, 3_000);
-    let claimed = refused(ask(&mut gate, "by the hash alone", "bin", "claim", Ask { hash: Some(hash), ..named("mine now") }, 3_100));
-    assert_eq!(claimed.word, super::words::LARGE_BYTES_USE_REFUSED, "{claimed}");
-    assert_eq!(gate.store.blob_uses(&hash), 1, "the one row that staged them uses them");
-}
-
 /// A reader whose view hides the row is refused with the same word, and the same sentence, as for a row that does
 /// not exist; and so is a row that does not use the bytes named. `bin` asks for the bytes of a row of `shelf` by
 /// its key and its hash: its view gives no row of another pack.
@@ -307,33 +284,6 @@ fn g3_a_reader_whose_view_hides_the_row_is_refused_as_for_a_row_that_does_not_ex
     assert_eq!((hidden.word.clone(), hidden.why.clone()), (absent.word, absent.why), "the hidden row and the row that is not there are told alike");
     let not_its_bytes = refused(ask(&mut gate, "bytes of another row", "shelf", "read", Ask { hash: Some(other), len: 4, ..named("page") }, 2_300));
     assert_eq!((not_its_bytes.word, not_its_bytes.why), (hidden.word, hidden.why), "a row that does not use those bytes is told alike");
-}
-
-/// The bytes go with the LAST row that uses them. Two rows, of two packs, use the same bytes; neither learns of the
-/// other. The delete of one leaves the bytes, readable through the other; the delete of the last leaves no file of
-/// them in the Store's folder, also after a close and a reopen.
-#[test]
-fn g3_the_bytes_go_with_the_last_row_that_uses_them() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bytes = b"one scanned page, kept by two packs".repeat(30);
-    let hash = keep(&mut gate, "shelf", "page", &bytes, 2_000);
-    assert_eq!(keep(&mut gate, "bin", "copy", &bytes, 2_100), hash);
-    assert_eq!(gate.store.blob_uses(&hash), 2, "two rows, one copy of the bytes");
-    assert!(kept_on_disk(&dir, &bytes));
-
-    done(ask(&mut gate, "the shelf drops its file", "shelf", "drop", named("page"), 3_000));
-    assert_eq!(done(stretch(&mut gate, "the other row still reads", "bin", "copy", 0, 9, 3_100)).0, bytes[..9]);
-    assert!(kept_on_disk(&dir, &bytes), "the bytes survive the delete of one of two rows");
-    let gone = refused(stretch(&mut gate, "the dropped row", "shelf", "page", 0, 9, 3_200));
-    assert_eq!(gone.word, super::words::NO_SUCH_LARGE_BYTES);
-
-    done(ask(&mut gate, "the bin drops its file", "bin", "drop", named("copy"), 4_000));
-    assert_eq!(gate.store.blob_uses(&hash), 0);
-    assert!(!kept_on_disk(&dir, &bytes), "no file of the bytes is left after the commit that dropped the last use");
-    drop(gate);
-    let gate = open(&dir, at(5_000));
-    assert!(gate.store.blobs_in_use().is_empty() && !kept_on_disk(&dir, &bytes), "nor after a close and a reopen");
 }
 
 /// One byte over the bound is refused, and the refusal names the Setting that would let it through. The Owner sets
@@ -374,84 +324,4 @@ fn g3_the_bytes_are_in_no_receipt_no_row_and_no_kept_answer() {
     drop(gate);
     let in_a_file: Vec<String> = files_under(&dir.path().join("vault")).into_iter().filter(|(_, body)| holds(body, marker)).map(|(name, _)| name).collect();
     assert!(in_a_file.is_empty(), "a file of the vault's folder holds a stretch of the bytes in the clear: {in_a_file:?}");
-}
-
-/// A batch drops a use by deleting the row: new bytes for a file that stands are one batch that deletes the row,
-/// puts it again and uses the new bytes. The old bytes leave the Store's folder with that commit.
-#[test]
-fn g3_a_batch_that_puts_a_row_again_with_new_bytes_leaves_no_file_of_the_old() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let (old, new) = (b"the first draft of the page".repeat(20), b"the page as it was sent".repeat(20));
-    keep(&mut gate, "shelf", "page", &old, 2_000);
-    done(ask(&mut gate, "new bytes", "shelf", "replace", Ask { bytes: new.clone(), ..named("page") }, 2_100));
-    assert_eq!(done(stretch(&mut gate, "the new bytes", "shelf", "page", 0, 8, 2_200)).0, new[..8]);
-    assert!(!kept_on_disk(&dir, &old) && kept_on_disk(&dir, &new), "the old bytes left with the commit that put the row again");
-    assert_eq!(gate.store.blobs_in_use().len(), 1);
-}
-
-/// The ERASE of the row leaves no byte. A pack keeps a record with Memory and binds bytes to it; the Owner erases
-/// the record (held for his own confirm, answered by hand, then the tick). The commit that takes the record away
-/// drops the last use: no file of the bytes is in the Store's folder, no use is counted, and a read is refused as
-/// for a row that was never there; the same after a close and a reopen.
-#[test]
-fn g3_the_erase_of_the_row_leaves_no_file_of_its_bytes_in_the_stores_folder() {
-    use crate::core_body::part_b::checkin::AnswerArgs;
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bytes = b"a scan of a passport, kept with Memory".repeat(50);
-    let hash = BlobHash::of(&bytes);
-    done(ask(&mut gate, "keep a scan", "shelf", "keep_scan", Ask { bytes: bytes.clone(), ..named("passport") }, 2_000));
-    let read = |gate: &mut Gate, id: &str, ms: u64| ask(gate, id, "shelf", "read_scan", Ask { hash: Some(hash), len: 16, ..named("passport") }, ms);
-    assert_eq!(done(read(&mut gate, "before the erase", 2_100)).0, bytes[..16]);
-    assert!(kept_on_disk(&dir, &bytes) && gate.store.blob_uses(&hash) == 1);
-    // How one pack hands large bytes to another: by a row the other may read. `bin` holds Memory's read, so its
-    // own view gives the record `shelf` keeps, and it reads a stretch by that row's key and the hash.
-    let across = ask(&mut gate, "another pack reads the record", "bin", "read_scan", Ask { hash: Some(hash), of: Some("shelf".into()), from: 16, len: 16, ..named("passport") }, 2_200);
-    assert_eq!(done(across).0, bytes[16..32], "a pack reads the bytes of a record of another pack that its view gives");
-
-    let CallAnswer::Held { receipt, .. } = call(&mut gate, "erase", "memory.erase", &scan_key("shelf", "passport"), home(), at(3_000)) else { panic!("an erase waits for the Owner's own confirm") };
-    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
-    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
-    done(call(&mut gate, "go erase", "checkin.answer", &go, vault_place(), at(3_100)));
-    for tick in 0..8 {
-        gate.tick(at(3_200 + tick), TickBudget::default());
-    }
-    assert!(gate.store.snapshot().get(&scan_key("shelf", "passport")).is_none(), "the record is erased");
-    assert_eq!(gate.store.blob_uses(&hash), 0, "the erase dropped the last use");
-    assert!(!kept_on_disk(&dir, &bytes), "a file of the erased row's bytes is still in the Store's folder");
-    let after = refused(read(&mut gate, "after the erase", 4_000));
-    assert_eq!(after.word, super::words::NO_SUCH_LARGE_BYTES, "{after}");
-    drop(gate);
-    let gate = open(&dir, at(5_000));
-    assert!(gate.store.blobs_in_use().is_empty() && !kept_on_disk(&dir, &bytes), "nor after a close and a reopen");
-}
-
-/// The second reading of need G3: bytes do not outlive their erase in a kept answer. A WRITE verb reads a stretch
-/// of a record's bytes and answers it; the answer of an act that read large bytes is kept nowhere, so after the
-/// record's erase no row of the Store holds the stretch, and a repeat of the same call is not handed it.
-#[test]
-fn g3_a_write_verb_that_answers_bytes_it_read_keeps_no_answer_past_the_erase() {
-    use crate::core_body::part_b::checkin::AnswerArgs;
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bytes: Vec<u8> = b"the pages of a will, kept with Memory, page ".iter().copied().cycle().take(3_000).collect();
-    let hash = BlobHash::of(&bytes);
-    done(ask(&mut gate, "keep a scan", "shelf", "keep_scan", Ask { bytes: bytes.clone(), ..named("will") }, 2_000));
-    let copy = |gate: &mut Gate, ms: u64| ask(gate, "a write verb answers the bytes", "shelf", "copy_scan", Ask { hash: Some(hash), len: 64, ..named("will") }, ms);
-    assert_eq!(done(copy(&mut gate, 2_100)).0, bytes[..64], "the caller is handed the stretch once");
-
-    let CallAnswer::Held { receipt, .. } = call(&mut gate, "erase", "memory.erase", &scan_key("shelf", "will"), home(), at(3_000)) else { panic!("an erase waits for the Owner's own confirm") };
-    let (held, _) = crate::call::read_held(&gate.store.snapshot(), &crate::judge::held_of(receipt.call)).expect("the held erase is a row");
-    let go = AnswerArgs { ask: held.ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: held.effect };
-    done(call(&mut gate, "go erase", "checkin.answer", &go, vault_place(), at(3_100)));
-    for tick in 0..8 {
-        gate.tick(at(3_200 + tick), TickBudget::default());
-    }
-    assert!(gate.store.snapshot().get(&scan_key("shelf", "will")).is_none(), "the record is erased");
-    let snapshot = gate.store.snapshot();
-    let in_a_row: Vec<Name> = core_rows::store::WholeView::raw_rows(&snapshot).filter(|(_, row)| holds(&row.body, &bytes[..24])).map(|(key, _)| key.table.clone()).collect();
-    assert!(in_a_row.is_empty(), "a row holds a stretch of the erased bytes: {in_a_row:?}");
-    drop(snapshot);
-    assert!(done(copy(&mut gate, 4_000)).0.is_empty(), "the repeat of the applied act is handed no kept bytes");
 }

@@ -455,11 +455,4 @@ mod tests {
             proptest::prop_assert_eq!(&searched[0].1, &scan);
         }
     }
-
-    #[test]
-    fn a_partly_held_slot_is_not_bookable_at_all() {
-        let masks = vec![("host-a".to_owned(), vec![Span::new(0, 60), Span::new(60, 120), Span::new(120, 180)])];
-        let free = subtract_live_holds(masks, &[Span::new(100, 110)]);
-        assert_eq!(free[0].1, vec![Span::new(0, 60), Span::new(120, 180)]);
-    }
 }

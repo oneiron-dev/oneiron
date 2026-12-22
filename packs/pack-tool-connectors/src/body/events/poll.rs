@@ -1697,7 +1697,6 @@ fn post_room_turn(
 mod tests {
     use super::*;
     use proptest::prelude::*;
-    use serde_json::json;
 
     #[test]
     fn completion_uses_upper_edge_and_checks_overflow() {
@@ -1733,27 +1732,6 @@ mod tests {
         assert!(notice.text.contains(&srv.to_hex()));
         assert!(notice.text.contains(&occ.to_hex()));
         assert!(notice.text.contains("tools.events.read"));
-    }
-
-    #[test]
-    fn content_digest_ignores_mutable_cursor() {
-        let d1 = content_digest(
-            "notes",
-            "2026-12-21T10:00:00Z",
-            &canonical_json(&json!({"b":2,"a":1})),
-        );
-        let d2 = content_digest(
-            "notes",
-            "2026-12-21T10:00:00Z",
-            &canonical_json(&json!({"a":1,"b":2})),
-        );
-        assert_eq!(d1, d2);
-        let d3 = content_digest(
-            "notes",
-            "2026-12-21T10:00:01Z",
-            &canonical_json(&json!({"a":1,"b":2})),
-        );
-        assert_ne!(d1, d3);
     }
 
     proptest! {

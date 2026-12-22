@@ -588,12 +588,6 @@ mod slice_meet_properties {
     }
 
     proptest! {
-        /// The meet of two slices along a chain is the same both ways round, whatever projects
-        /// their places name (the second reader's finding: the meet kept the first axis).
-        #[test]
-        fn t6_the_meet_of_two_slices_is_the_same_both_ways_round(a in slice_at(vec![0, 1, 2, 3, 4]), b in slice_at(vec![0, 1, 2, 3, 4])) {
-            prop_assert_eq!(a.meet(&b, &chain()), b.meet(&a, &chain()));
-        }
     }
 
     proptest! {

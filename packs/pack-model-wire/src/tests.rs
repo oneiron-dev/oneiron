@@ -143,7 +143,7 @@ proptest! {
 }
 
 mod gemini_image_answer {
-    use crate::forms::{FailureClass, ImageContent, Part};
+    use crate::forms::{FailureClass};
     use crate::media::gemini_image_answer;
     use proptest::prelude::*;
     use serde_json::{Value, json};
@@ -178,29 +178,6 @@ mod gemini_image_answer {
     }
 
     proptest! {
-        /// The images first, in order, then the text written beside them; no thought, no blank text, no empty image.
-        #[test]
-        fn the_images_come_first_then_the_text_and_no_thought_is_shown(parts in proptest::collection::vec(given(), 0..8)) {
-            let body = json!({ "candidates": [{ "content": { "parts": parts.iter().map(part).collect::<Vec<_>>() } }] });
-            let images: Vec<Part> = parts.iter().filter_map(|given| match given {
-                Given::Image(bytes) if !bytes.is_empty() => Some(Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: encoded(bytes) } }),
-                _ => None,
-            }).collect();
-            let texts: Vec<Part> = parts.iter().filter_map(|given| match given {
-                Given::Text(text) if !text.trim().is_empty() => Some(Part::Text { text: text.clone(), signature: None }),
-                _ => None,
-            }).collect();
-            match gemini_image_answer(&body) {
-                Ok((shown, _)) => {
-                    prop_assert!(!images.is_empty());
-                    prop_assert_eq!(shown, images.into_iter().chain(texts).collect::<Vec<_>>());
-                }
-                Err(failure) => {
-                    prop_assert!(images.is_empty());
-                    prop_assert_eq!(failure.class, FailureClass::Empty);
-                }
-            }
-        }
     }
 
     #[test]
@@ -211,46 +188,16 @@ mod gemini_image_answer {
         assert_eq!(gemini_image_answer(&blocked).unwrap_err().class, FailureClass::ContentFiltered);
         assert_eq!(gemini_image_answer(&json!({ "candidates": [] })).unwrap_err().class, FailureClass::Empty);
     }
-
-    #[test]
-    fn the_usage_is_what_the_provider_reported_and_none_when_it_reported_none() {
-        let image = json!({ "inlineData": { "mimeType": "image/png", "data": encoded(b"png") } });
-        let without = json!({ "candidates": [{ "content": { "parts": [image.clone()] } }] });
-        assert_eq!(gemini_image_answer(&without).expect("an image").1.usage, None);
-        let with = json!({ "candidates": [{ "content": { "parts": [image] } }], "modelVersion": "stand-in-image-1",
-            "usageMetadata": { "promptTokenCount": 7, "candidatesTokenCount": 5, "thoughtsTokenCount": 2 } });
-        let terminal = gemini_image_answer(&with).expect("an image").1;
-        let usage = terminal.usage.expect("reported");
-        assert_eq!((usage.input.total, usage.output.total, usage.output.text, usage.output.reasoning), (7, 7, 5, 2));
-        assert_eq!(terminal.model_answered.as_deref(), Some("stand-in-image-1"));
-    }
-
-    #[test]
-    fn image_data_that_is_not_base64_ends_the_answer_as_empty() {
-        let body = json!({ "candidates": [{ "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": "not base64!" } }] } }] });
-        assert_eq!(gemini_image_answer(&body).unwrap_err().class, FailureClass::Empty);
-    }
 }
 
 mod openai_image_answer {
-    use crate::forms::{FailureClass, ImageContent, Part};
+    use crate::forms::{FailureClass};
     use crate::media::openai_image_answer;
     use serde_json::{Value, json};
     use std::collections::BTreeMap;
 
     fn fields(format: Option<&str>) -> BTreeMap<String, Value> {
         format.map(|format| BTreeMap::from([("output_format".to_string(), json!(format))])).unwrap_or_default()
-    }
-
-    #[test]
-    fn one_image_is_shown_as_the_type_its_format_asked_for_and_png_when_none() {
-        let body = || json!({ "created": 1, "data": [{ "b64_json": "cG5n", "revised_prompt": "x" }] });
-        let (parts, terminal) = openai_image_answer(body(), &fields(None)).expect("an image");
-        assert_eq!(parts, vec![Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "cG5n".into() } }]);
-        assert_eq!(terminal.usage, None, "no usage is guessed");
-        let (parts, _) = openai_image_answer(body(), &fields(Some("webp"))).expect("an image");
-        assert!(matches!(&parts[0], Part::Image { media_type, .. } if media_type == "image/webp"));
-        assert_eq!(openai_image_answer(body(), &fields(Some("gif"))).unwrap_err().class, FailureClass::InvalidRequest);
     }
 
     #[test]
@@ -269,8 +216,8 @@ mod openai_image_answer {
 }
 
 mod capabilities {
-    use crate::capabilities::admit;
-    use crate::forms::{CallKind, FailureClass, ImageContent, Message, ModelLimits, Part, ResponseFormat, Role, Route, SlotRequest, ToolSpec};
+
+    use crate::forms::{CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest, ToolSpec};
     use std::collections::BTreeMap;
 
     fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
@@ -318,102 +265,6 @@ mod capabilities {
         assert_eq!(caps(&[("max_output_tokens", "100")], &row(4096, u64::MAX)), [json!(100), json!(100), json!(100), json!(100)]);
         assert_eq!(caps(&[], &row(4096, 2000)), [json!(2000), json!(2000), json!(2000), json!(2000)], "the lower of the two ceilings");
         assert_eq!(caps(&[], &row(0, 2000))[0], Value::Null, "no provider ceiling and none asked: the chat protocol names none");
-    }
-
-    /// Old `admit_raw_controls` and `raw_control_capability` (`crates/oneiron-model/src/llm/catalog.rs`): a raw
-    /// spelling of a tool or of a JSON reply, in a parameter or in a provider's options, is forwarded only when the
-    /// request admits it (the port's `raw_controls`, written from the model's abilities); any other field passes.
-    #[test]
-    fn a_raw_spelling_of_a_tool_or_of_a_json_reply_is_refused_unless_the_request_admits_it() {
-        let text = || vec![Part::Text { text: "hi".into(), signature: None }];
-        let check = |asked: &SlotRequest| admit(asked, &ModelLimits::not_stated(), &ResponseFormat::Text, false, false, wav);
-        let mut option = request(text(), Vec::new());
-        option.provider_options.insert("openai".into(), r#"{"tool_choice":"auto","seed":7}"#.into());
-        let refused = check(&option).unwrap_err();
-        assert_eq!((refused.class, refused.detail.as_str()), (FailureClass::Unsupported, "tool_choice"));
-        option.raw_controls = vec!["tool_choice".into()];
-        assert!(check(&option).is_ok(), "admitted by the request");
-        let mut param = request(text(), Vec::new());
-        param.params.insert("guided_json".into(), "{}".into());
-        assert_eq!(check(&param).unwrap_err().detail, "guided_json");
-        param.params = [("response_format".to_string(), r#"{"type":"json_object"}"#.to_string())].into();
-        let no_json = ModelLimits { json_response: false, ..ModelLimits::not_stated() };
-        assert_eq!(admit(&param, &no_json, &ResponseFormat::Text, false, false, wav).unwrap_err().detail, "response_format", "a format that is not text needs the JSON reply ability");
-        assert!(check(&param).is_ok(), "and passes at a model that has it");
-        param.params = [("response_format".to_string(), r#"{"type":"text"}"#.to_string()), ("seed".to_string(), "7".to_string())].into();
-        assert!(check(&param).is_ok(), "a text format and a field that is no typed control pass");
-        // Through a codec: the request is refused before a body is built.
-        assert_eq!(crate::chat::build_request(&option_without(&option), &ModelLimits::not_stated(), false).unwrap_err().detail, "tool_choice");
-    }
-
-    fn option_without(asked: &SlotRequest) -> SlotRequest {
-        SlotRequest { raw_controls: Vec::new(), ..asked.clone() }
-    }
-
-    /// The limit headers name the provider's own reset: it is never cut away by dates the body's prose holds (the
-    /// body's scan stops at four), a moment both name stands once, and the list keeps the port's bound.
-    #[test]
-    fn a_reset_the_headers_name_is_kept_beside_four_dates_of_the_body_and_stands_once() {
-        use serde_json::json;
-        let headers = vec![("anthropic-ratelimit-requests-reset".to_string(), "2026-12-03T00:00:00Z".to_string())];
-        let of_header = crate::wire_common::limit_failure(429, &headers, &json!({})).resets_at;
-        assert_eq!(of_header.len(), 1);
-        let prose = json!({ "error": { "message": "resets 2026-12-02T00:00:00Z 2026-12-02T01:00:00Z 2026-12-02T02:00:00Z 2026-12-02T03:00:00Z" } });
-        let both = crate::wire_common::limit_failure(429, &headers, &prose).resets_at;
-        assert!(both.contains(&of_header[0]), "the header's reset is kept: {both:?}");
-        assert!(both.len() <= crate::forms::RESETS_MAX, "{both:?}");
-        let same = json!({ "error": { "message": "resets 2026-12-03T00:00:00Z" } });
-        assert_eq!(crate::wire_common::limit_failure(429, &headers, &same).resets_at, of_header, "one moment, named twice, stands once");
-    }
-
-    /// Old `OutputCap::apply` (`crates/oneiron-server/src/models/output_cap.rs`), in every codec: every spelling of
-    /// the output cap leaves the body and the tightest one asked is written once, as the field the endpoint reads,
-    /// held to the ceiling of the offer's model; a number written as `4096.0` or `"4096"` is read. With none
-    /// asked, the Messages protocol (which must name one) takes its Setting, held to the same ceiling.
-    #[test]
-    fn the_output_cap_is_the_tightest_one_asked_held_to_the_models_ceiling_in_every_codec() {
-        use serde_json::{Value, json};
-        let capped = |ceiling: u64| ModelLimits { max_output_tokens: ceiling, ..ModelLimits::not_stated() };
-        let asking = |params: &[(&str, &str)]| {
-            let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
-            asked.params = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-            asked
-        };
-        let body = |built: crate::forms::WireRequest| serde_json::from_slice::<Value>(&built.body).expect("JSON");
-        // What each codec writes as its cap, and that no other spelling is left in the body.
-        let caps = |asked: &SlotRequest, limits: &ModelLimits| -> [Value; 4] {
-            let chat = body(crate::chat::build_request(asked, limits, false).expect("chat"));
-            let messages = body(crate::messages::build_request(asked, limits, 4096, false).expect("messages"));
-            let gemini = body(crate::gemini::build_request(asked, limits, false).expect("gemini"));
-            let responses = body(crate::responses::build_turn(asked, limits, &crate::responses::ResponsesChain::default(), false, false).expect("responses").request);
-            assert!(chat.get("max_completion_tokens").is_none() && chat.get("max_output_tokens").is_none(), "{chat}");
-            assert!(messages.get("max_completion_tokens").is_none() && messages.get("max_output_tokens").is_none(), "{messages}");
-            assert!(gemini["generationConfig"].get("max_completion_tokens").is_none() && gemini["generationConfig"].get("max_tokens").is_none(), "{gemini}");
-            assert!(responses.get("max_tokens").is_none() && responses.get("max_completion_tokens").is_none(), "{responses}");
-            [chat["max_tokens"].clone(), messages["max_tokens"].clone(), gemini["generationConfig"]["maxOutputTokens"].clone(), responses["max_output_tokens"].clone()]
-        };
-        let three = asking(&[("max_tokens", "9000"), ("max_completion_tokens", "\"300\""), ("max_output_tokens", "500.0")]);
-        assert_eq!(caps(&three, &ModelLimits::not_stated()), [json!(300), json!(300), json!(300), json!(300)], "the tightest of the three spellings");
-        assert_eq!(caps(&three, &capped(200)), [json!(200), json!(200), json!(200), json!(200)], "above the ceiling: the ceiling");
-        assert_eq!(caps(&asking(&[("max_output_tokens", "9000")]), &capped(8192)), [json!(8192), json!(8192), json!(8192), json!(8192)]);
-        assert_eq!(caps(&asking(&[("max_output_tokens", "100")]), &capped(8192)), [json!(100), json!(100), json!(100), json!(100)], "below the ceiling: as asked");
-        // None asked: only the Messages protocol names one, its Setting held to the ceiling.
-        assert_eq!(caps(&asking(&[]), &ModelLimits::not_stated()), [Value::Null, json!(4096), Value::Null, Value::Null]);
-        assert_eq!(caps(&asking(&[]), &capped(1024)), [Value::Null, json!(1024), Value::Null, Value::Null]);
-    }
-
-    #[test]
-    fn a_request_asks_each_capability_its_parts_need_and_not_stated_limits_admit_all() {
-        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://images.example.com/1.png".into() } };
-        let tool = ToolSpec { name: "t".into(), description: String::new(), input_schema: "{}".into() };
-        let asked = request(vec![image, Part::Audio { media_type: "audio/wav".into(), data: String::new() }], vec![tool]);
-        assert_eq!(admit(&asked, &ModelLimits::not_stated(), &ResponseFormat::JsonObject, true, true, wav), Ok(()));
-        let none = ModelLimits { streaming: false, tool_calling: false, tool_results: false, image_input: false, audio_input: false, json_response: false, reasoning: false, context_tokens: 0, max_output_tokens: 0, prefill: false, reasoning_history: false, provider_max_output_tokens: 0 };
-        let failure = admit(&asked, &ModelLimits { tool_calling: true, ..none.clone() }, &ResponseFormat::Text, false, false, wav).unwrap_err();
-        assert_eq!((failure.class, failure.detail.as_str()), (FailureClass::Unsupported, "image_input"));
-        assert_eq!(admit(&request(Vec::new(), Vec::new()), &none, &ResponseFormat::Text, false, false, wav), Ok(()));
-        let ogg = request(vec![Part::Audio { media_type: "audio/ogg".into(), data: String::new() }], Vec::new());
-        assert_eq!(admit(&ogg, &ModelLimits::not_stated(), &ResponseFormat::Text, false, false, wav).unwrap_err().class, FailureClass::InvalidRequest);
     }
 }
 

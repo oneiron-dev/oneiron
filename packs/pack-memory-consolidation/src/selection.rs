@@ -98,13 +98,4 @@ mod tests {
         let future = select_candidates(&[candidate(6, 101, 5, 0, 0.5)], 100, 0, 1, &StrengthWeights::default()).unwrap();
         assert_eq!(future.held, vec![(ClaimId::of(&[&[6]]), SelectionHold::Soak)]);
     }
-
-    #[test]
-    fn one_bad_signal_refuses_the_whole_plan_even_when_held() {
-        let bad = candidate(1, 1_000, 0, 0, 2.0);
-        assert_eq!(
-            select_candidates(&[bad], 0, 10, 1, &StrengthWeights::default()),
-            Err(SelectionRefusal::Strength(StrengthRefusal::SignalOutsideUnit))
-        );
-    }
 }

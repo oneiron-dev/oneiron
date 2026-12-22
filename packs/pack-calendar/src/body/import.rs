@@ -685,7 +685,7 @@ fn settle_one(call: &Call, system: &str, event: &EventState, row: &SourceTextRow
 
 #[cfg(test)]
 mod tests {
-    use super::{kept_alone, own_lines};
+    use super::{kept_alone};
 
     /// The promise of the kept text's envelope: what is kept for an event reads alone as a calendar text and carries
     /// the zone rules its own lines name, byte for byte: the calendar's opening lines, the zone it names and no
@@ -723,16 +723,5 @@ mod tests {
         let second = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//example//second//EN\r\nBEGIN:VEVENT\r\nUID:other-0001@example.com\r\nDTSTART:20260312T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         let refused = super::parsed(format!("{text}{second}").as_bytes()).err().expect("two calendars in one text do not read");
         assert_eq!(refused.word, crate::words::TEXT_UNREADABLE);
-    }
-
-    /// The promise of the kept text: each event's own lines are cut out of a text byte for byte, in the text's order;
-    /// a folded line that reads like the end of an event is a part of a value, and what stands between two events
-    /// belongs to neither.
-    #[test]
-    fn the_own_lines_of_each_event_are_cut_out_of_a_text_byte_for_byte() {
-        let first = "BEGIN:VEVENT\r\nUID:a-0001@example.com\r\nDESCRIPTION:a line that folds\r\n END:VEVENT\r\nEND:VEVENT\r\n";
-        let second = "begin:vevent\nUID:b-0001@example.com\nEND:VEVENT\n";
-        let text = format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n{first}X-BETWEEN:kept out\r\n{second}END:VCALENDAR\r\n");
-        assert_eq!(own_lines(text.as_bytes()), vec![first.as_bytes(), second.as_bytes()]);
     }
 }

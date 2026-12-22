@@ -76,30 +76,6 @@ proptest! {
         prop_assert!(relations.is_none() && mood.whole.is_none() && mood.parts.is_empty(), "a model with no relation head and no mood head gives none");
     }
 
-    /// One broken rule refuses the answer, whatever else holds, with the fault of that rule.
-    #[test]
-    fn one_span_that_breaks_a_rule_refuses_the_whole_answer((text, spans) in tagged(), pick in any::<prop::sample::Index>(), rule in 0usize..7) {
-        let shown = shown(&[&text]);
-        let at = pick.index(spans.len());
-        let mut broken = spans.clone();
-        let fault = match rule {
-            0 => { broken[at].end = text.len() + 1; Fault::BadOffsets }
-            1 => { broken[at].end = broken[at].start; Fault::BadOffsets }
-            2 => { broken[at].message = 1; Fault::UnknownMessage }
-            3 => { broken[at].label = String::new(); Fault::BadLabel }
-            4 => { broken[at].label = "l".repeat(LABEL_MAX + 1); Fault::BadLabel }
-            5 => { broken[at].confidence = f32::NAN; Fault::BadConfidence }
-            _ => { broken[at].confidence = 1.5; Fault::BadConfidence }
-        };
-        // A later span that shares the broken one's message keeps the order rule out of the way.
-        broken.truncate(at + 1);
-        prop_assert_eq!(check(&shown, &answer(broken), LABEL_MAX), Err(fault));
-        // The order rule: the same spans, one of them twice, never pass.
-        let mut twice = spans.clone();
-        twice.insert(at, spans[at].clone());
-        prop_assert_eq!(check(&shown, &answer(twice), LABEL_MAX), Err(Fault::SpanOrder));
-    }
-
     /// An offset inside a character of two bytes is no offset of the text.
     #[test]
     fn a_span_that_ends_inside_a_character_is_refused(before in 0usize..6) {

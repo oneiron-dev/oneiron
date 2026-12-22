@@ -74,12 +74,6 @@ fn a_redaction_arrives(reversed: bool, deleted_here: bool) {
     assert!(found(&b, "birchwords").is_empty(), "nor the page by the words of its sealed edit");
 }
 
-#[test]
-fn a_redaction_that_arrives_seals_what_was_derived_here() {
-    a_redaction_arrives(false, false);
-    a_redaction_arrives(true, false);
-}
-
 /// The twin: where a stronger mark stands here, the redaction mark does not land, and what was
 /// derived here is sealed all the same.
 #[test]

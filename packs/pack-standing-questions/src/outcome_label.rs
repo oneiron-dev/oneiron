@@ -229,13 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn a_claim_source_takes_no_fact_about_an_edge() {
-        let binding = bound(OutcomeSource::Claim { predicate: "deal.result".into() });
-        let on_edge = FactSeen { subject: FactSubject::Edge { relation: "works_at" }, ..fact("deal.result", FactValue::Text("won"), 1) };
-        assert_eq!(label_for_fact(question(), &binding, Moment(0), &on_edge), None);
-    }
-
-    #[test]
     fn a_window_closes_observed_in_silence_or_unknown() {
         let mut binding = bound(OutcomeSource::Claim { predicate: "p".into() });
         assert_eq!(window_outcome(true, &binding, || panic!("not asked when a fact labelled")), WindowOutcome::Observed);

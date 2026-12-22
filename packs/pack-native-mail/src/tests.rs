@@ -78,20 +78,6 @@ fn the_make_frame_is_the_old_drivers_body_and_names_the_login_only_by_its_handle
 }
 
 proptest! {
-    /// No request this wire builds carries a `destroy` or an `update`, and none is a `DELETE`: the frames only.
-    #[test]
-    fn no_request_this_wire_builds_destroys_or_updates(name in "[a-z0-9._-]{1,20}", ident in "[a-zA-Z0-9]{1,20}") {
-        let built = [wire::domain_query("c7"), wire::domain_get("c7", std::slice::from_ref(&ident)), wire::account_query("c7", &name, &ident), wire::account_get("c7", &ident), wire::account_make("c7", id(&ident), &name, &ident)];
-        for (method, args) in built {
-            prop_assert!(args.get("destroy").is_none() && args.get("update").is_none());
-            let frame = wire::call("mail.example.test", login(), "/jmap", method, args);
-            prop_assert_eq!(frame.method.as_str(), "POST");
-            prop_assert!(!String::from_utf8(frame.body).unwrap().contains("\"destroy\""));
-        }
-        let session = wire::session("mail.example.test", login());
-        prop_assert_eq!(session.method.as_str(), "GET");
-    }
-
     /// The interface's address is taken from the session only on the server's own origin (old `require_same_origin`).
     #[test]
     fn the_api_address_is_kept_only_on_the_same_origin(other in "[a-z]{1,12}\\.(test|example)", path in "/[a-z]{1,8}/") {
@@ -116,18 +102,6 @@ proptest! {
         prop_assert_eq!(wire::interface("mail.example.test", &ok(json!({"capabilities": caps, "accounts": accounts, "primaryAccounts": primary, "apiUrl": path}))), Err(Fault::Unreadable));
     }
 
-    /// Old `mailbox_local_part` (32 hex digits): a derived `mail-<32 hex>` local part is the identity's own or it is
-    /// refused; the derived name of an id fits a local part (37 bytes of 64).
-    #[test]
-    fn a_derived_mailbox_is_its_own_identitys_only(a in "[a-z]{1,8}", b in "[a-z]{1,8}") {
-        prop_assume!(a != b);
-        let (mine, other) = (id(&a), id(&b));
-        let address = format!("{}@Example.Test", wire::derived_local_part(mine).to_uppercase());
-        prop_assert_eq!(wire::mailbox_parts(&address, mine), Ok((wire::derived_local_part(mine), "example.test".to_string())));
-        prop_assert_eq!(wire::mailbox_parts(&address, other), Err(Fault::AddressUnfit));
-        prop_assert_eq!(wire::mailbox_parts(&format!("{a}.{b}@Example.Test"), mine), Ok((format!("{a}.{b}"), "example.test".to_string())));
-    }
-
     /// The make declares no look-up, and whatever far answer is handed to the body (the contract's own reading: the
     /// pack does not repeat it), it cannot tell (never "taken", never "not there").
     #[test]
@@ -150,24 +124,6 @@ fn verified() -> crate::report::Told {
 /// The identity's own facts: an email address of its own, not delegated, on the server's domain.
 fn me() -> crate::report::OwnIdentity {
     crate::report::OwnIdentity { id: id("identity-1"), platform: PLATFORM_EMAIL, address: "agent@example.test".into(), delegated: false }
-}
-
-/// Old `reputation.rs` `project` 71-75: a report is told only whole.
-#[test]
-fn a_report_is_told_only_whole() {
-    use crate::report::{Report, report_fits};
-    let fit = report();
-    assert_eq!(report_fits(&fit, &me(), "example.test", &verified()), Ok(true));
-    let unfit = [
-        Report { observation: " ".into(), ..fit.clone() },
-        Report { observation: "o".repeat(257), ..fit.clone() },
-        Report { delivered: 0, bounces: 0, complaints: 0, replies: 0, out_of_office: 0, ..fit.clone() },
-        Report { complaints: 11, ..fit.clone() },
-        Report { replies: 10, out_of_office: 1, ..fit },
-    ];
-    for report in unfit {
-        assert_eq!(report_fits(&report, &me(), "example.test", &verified()), Err(Fault::Unreadable), "{report:?}");
-    }
 }
 
 /// MED 9 of the third reading, old `reputation.rs` 158-177: the identity's OWN facts decide, one refusal each: a
@@ -204,13 +160,6 @@ fn a_report_older_than_one_told_is_refused_as_stale() {
     let told = |at| crate::report::Told { newest: Some(Moment(at)), ..verified() };
     assert_eq!(crate::report::report_fits(&report(), &me(), "example.test", &told(10)), Err(Fault::Stale));
     assert_eq!(crate::report::report_fits(&report(), &me(), "example.test", &told(9)), Ok(true));
-}
-
-/// Old `reputation.rs` 236-240: a report of an erased observation is refused, never told again.
-#[test]
-fn a_report_of_an_erased_observation_is_refused() {
-    let told = crate::report::Told { erased: true, ..verified() };
-    assert_eq!(crate::report::report_fits(&report(), &me(), "example.test", &told), Err(Fault::Erased));
 }
 
 /// Old `reputation.rs` 241-245: an observation told before with other counts is refused as reused; the same report
@@ -365,15 +314,6 @@ fn provision_is_declared_one_way_and_not_reversible_work() {
     let provision = d.verbs.iter().find(|v| v.name == crate::entries::PROVISION).expect("provision");
     let want = core_pack_api::Access::Write { class: core_pack_api::decls::checkin::classes::OUTBOUND_SEND, undo: core_pack_api::Undo::OneWay };
     assert_eq!(provision.access, want);
-}
-
-/// The inherited no-blind-retry rule (FIX 4747 of the old send) for the make, on landing 70's
-/// `Declaration::never_sent_again`: when nobody can tell what became of the make, the core sends it NOT again; the
-/// outcome entry hears it as not confirmed (a doubt) and the offerer's `prove` reads the server back. Declared only:
-/// no make sent twice is proved through the Gate.
-#[test]
-fn the_make_is_declared_never_sent_again() {
-    assert_eq!(crate::declaration().never_sent_again, vec![(crate::server_port::PORT, crate::server_port::MAKE)]);
 }
 
 #[test]

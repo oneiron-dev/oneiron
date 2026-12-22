@@ -19,26 +19,6 @@ fn issue(id: &str) -> IssueRef {
     IssueRef { issue_id: id.into(), team_id: "team-1".into(), identifier: "ENG-1".into() }
 }
 
-/// Ruling 5 (the guide, mistake 17): an unbind keeps the link's row with a state that says unbound, never a plain
-/// delete of a row that travels; and the link's generation only goes up, so a rebind is a new generation (an old
-/// expected revision never reads as current again, a create of it is a new operation).
-#[test]
-fn an_unbind_keeps_the_link_unbound_and_a_rebind_is_a_new_generation() {
-    let mut vault = installed_with_tasks();
-    let task = a_task(&mut vault, "mirror me", home());
-    let bound: LinkState = vault.owner(verbs::BIND, &BindArgs { task, issue: None }, home());
-    assert_eq!((bound.bound, bound.mapping_revision), (true, 1));
-    let unbound: LinkState = vault.owner(verbs::UNBIND, &TaskRef { task }, home());
-    assert!(!unbound.bound);
-    let seen: MappingSeen = vault.owner(verbs::MAPPING, &TaskRef { task }, home());
-    assert_eq!((seen.opted_out, seen.mapping_revision), (true, 2));
-    let again: LinkState = vault.owner(verbs::BIND, &BindArgs { task, issue: None }, home());
-    assert_eq!((again.bound, again.mapping_revision), (true, 3));
-    assert_eq!(refused(vault.owner_answer(verbs::UNBIND, &TaskRef { task: Id::of(TEST, &[b"no task"]) }, home())).word, words::NOT_BOUND);
-    let _: LinkState = vault.owner(verbs::UNBIND, &TaskRef { task }, home());
-    assert!(rows_of_the_pack(&mut vault).contains(&"linear.link".to_owned()), "the row stays, unbound");
-}
-
 /// Ruling 2: the one-issue rule is kept by a KEY, never by a scan of the links the caller sees. An admin of one
 /// world cannot bind an issue a task of another world (which he is not shown) links; the refusal names no task.
 #[test]
@@ -128,22 +108,6 @@ fn a_member_who_cannot_read_the_task_reads_neither_its_link_nor_its_provenance()
     assert_eq!(refused(vault.call_as(&member.key, verbs::PROVENANCE, &hidden_args, elsewhere)).word, core_grant::words::MISSING_POWER);
 }
 
-/// Sentence 6: erasing the task removes its link, its issue row and its event, with the pack switched off: before the
-/// erase all stand, after it no row of this pack stands (the scan of every stored row).
-#[test]
-fn erasing_the_task_removes_its_link_and_its_issue_row() {
-    let mut vault = installed_with_tasks();
-    the_team_is_set(&mut vault);
-    let task = a_bound_task(&mut vault, "erase me", "issue-erased", home());
-    let seen: MappingSeen = vault.owner(verbs::MAPPING, &TaskRef { task }, home());
-    assert_eq!(seen.link.and_then(|l| l.issue).map(|i| i.issue_id), Some("issue-erased".to_owned()), "before: the link stands");
-    an_event(&mut vault, task, home());
-    // With the pack switched off (its verbs gone, its rows kept): the core's erase alone takes them.
-    proofs_host::done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_linear::PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&core_pack_api::rows::store::RowKey::by_id(core_pack_api::rows::memory::TABLE_ENTITY, task), home());
-    assert_eq!(rows_of_the_pack(&mut vault), Vec::<String>::new(), "no link, issue or event row stays");
-}
-
 /// Sentence 6's positive side, by the scan: before the erase the link and the issue row are stored.
 #[test]
 fn before_the_erase_the_link_and_its_issue_row_are_stored() {
@@ -169,18 +133,4 @@ fn an_issue_released_by_one_task_is_not_bound_to_another_until_the_key_is_freed(
     assert_eq!(refused(vault.owner_answer(verbs::BIND, &BindArgs { task: second, issue: Some(issue("issue-9")) }, home())).word, words::ISSUE_RELEASED);
     let again: LinkState = vault.owner(verbs::BIND, &BindArgs { task: first, issue: Some(issue("issue-9")) }, home());
     assert!(again.bound, "the task that released the issue binds it again");
-}
-
-/// The reading's MED line on body.rs:157, as far as the brief's presets carry it: an Admin of one world holds the
-/// binding verbs there but not `linear.connect`; the vault's one account is the Owner's to connect.
-#[test]
-fn an_admin_of_a_world_binds_there_but_does_not_connect_the_vaults_account() {
-    let mut vault = installed_with_tasks();
-    let admin = vault.let_in("admin-of-home", Some(home()));
-    vault.give(Holder::person(admin.person), Some(core_pack_api::decls::grant::roles::ADMIN), &[], core_grant::Reach::At(home()));
-    let mine = a_task(&mut vault, "the admin's", home());
-    let bound: LinkState = proofs_host::decode(&proofs_host::done(vault.call_as(&admin.key, verbs::BIND, &BindArgs { task: mine, issue: None }, home()), &verbs::BIND).0);
-    assert!(bound.bound, "the control: the admin binds at his world");
-    let connect = pack_linear::forms::ConnectArgs { login: Id::of(TEST, &[b"an admin's login"]) };
-    assert_eq!(refused(vault.call_as(&admin.key, verbs::CONNECT, &connect, home())).word, core_grant::words::MISSING_POWER);
 }

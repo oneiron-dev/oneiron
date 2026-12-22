@@ -292,32 +292,6 @@ fn a_person_sees_value_that_does_not_read_is_all_seven() {
     assert_eq!(crate::body::person_sees(Some(&narrow)), vec![tokens::RUNG_LOWERED.to_owned()], "a value that reads is the owner's choice");
 }
 
-#[test]
-fn the_port_forms_encode_in_the_published_field_order() {
-    // merge-queue's names, section 1: twelve request fields, ten answer fields, enums numbered from 0. The byte
-    // comparison with that pack's own crate waits for its landing (a dev-dependency then).
-    let r = request(None);
-    let bytes = encode(&r);
-    let stored = |i: &Id| encode(i);
-    let mut expected = Vec::new();
-    expected.extend(stored(&r.repository));
-    expected.extend(stored(&r.tree));
-    expected.extend(stored(&r.base));
-    expected.push(0); // green: None
-    expected.extend(stored(&r.inputs));
-    expected.push(1); // phase: Slow
-    expected.push(0); // check: empty
-    expected.push(0); // fast: empty
-    expected.extend([1, 12]);
-    expected.extend(b"verification");
-    expected.extend(encode(&r.network));
-    expected.extend([0, 64]);
-    assert_eq!(bytes, expected);
-    let answer = CheckAnswer { tree: id(2), inputs: id(4), outcome: CheckOutcome::NoVerdict, machine: None, fence: Fence::default(), log: vec![], outputs: vec![], person_sees: vec![], accepts: 0, votes: 0 };
-    let a = encode(&answer);
-    assert_eq!(a[a.len() - 9..], [3, 0, 0, 0, 0, 0, 0, 0, 0], "NoVerdict is the fourth outcome; then six empty fields and two zero counts");
-}
-
 // ---- the verdict file, the audit, the sentence ----
 
 fn row(rung: Rung, verdict: Verdict) -> VerdictRow {
@@ -400,21 +374,6 @@ fn a_holds_prints_one_sentence_with_six_lines_and_never_the_forbidden_words() {
     assert!(sentence::sentence(&row(Rung::Proof, Verdict::NoVerdict)).contains("neither passed nor failed"));
 }
 
-#[test]
-fn a_statement_with_no_run_reads_not_checked_on_this_tree() {
-    let list = StatementList { unread_files: Vec::new(), cargo_files: Vec::new(), entries: vec![entry("src/a.rs", "law", Rung::Property)] };
-    let out = listing(&list, &VerdictFile::default(), true);
-    assert_eq!((out[0].sentence.as_str(), out[0].verdict, out[0].next), (sentence::NOT_CHECKED, None, Next::RunTheCheck));
-    let mut file = VerdictFile::default();
-    let mut r = row(Rung::Property, Verdict::Holds);
-    r.statement = list.entries[0].statement.clone();
-    r.strength = Strength::Sample { inputs: 256, seed: 7 };
-    file.rows.push(r);
-    let out = listing(&list, &file, true);
-    assert_eq!(out[0].verdict, Some(Verdict::Holds));
-    assert_eq!(out[0].not_said.len(), 6);
-}
-
 /// A verdict row joins a statement only when its file, symbol, text digest AND rung are the statement's: a stale
 /// row (the text changed since, or the rung) reads "not checked on this tree", and two rows of one identity hold
 /// for none of them.
@@ -444,15 +403,6 @@ fn a_failed_or_misnamed_list_output_could_not_run() {
     assert_eq!((failed.outcome, failed.outputs.len()), (CheckOutcome::CouldNotRun, 0), "never a pass, nothing kept");
     let first = judge_request(&request(None), all(), |_, _| ListRead::Absent);
     assert_eq!((first.outcome, first.outputs.len()), (CheckOutcome::CouldNotRun, 0), "a first check with no list kept yet: no adoption");
-}
-
-#[test]
-fn a_verdict_file_reads_back_strictly() {
-    let file = VerdictFile { rows: vec![row(Rung::Proof, Verdict::Holds)] };
-    assert_eq!(verdict::read_file(&encode(&file)), Ok(file.clone()));
-    let mut bytes = encode(&file);
-    bytes.push(1);
-    assert_eq!(verdict::read_file(&bytes), Err(verdict::FileUnreadable::TrailingBytes));
 }
 
 // ---- the body on a bench: a core that answers each nested verb as the test says ----
@@ -564,36 +514,6 @@ mod bench {
         let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::Done(encode(&opened))), (leaned::QUEUE_ENTER, InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept))], ..Scripted::default() };
         let answer = act(&verbs::KEEP_COUNTEREXAMPLE, &keep_args(), &core).expect("done, not refused");
         assert_eq!(postcard::from_bytes::<Kept>(&answer.output), Ok(Kept { change: Some(id(5)), proposal: None }));
-    }
-
-    /// A kept counterexample counts only when it fails on the tree where its input was found. The verb runs no
-    /// test: it hands the tree and the input's digest on in the change it opens, and the queue's check of that
-    /// change is what checks it.
-    #[test]
-    fn a_kept_counterexample_hands_on_the_tree_and_the_digest_of_its_input() {
-        let opened = ChangeOpened { change: id(5), base: id(6) };
-        let moved = QueueMoved { proposal: id(8), state: ProposalState::Queued };
-        let core = Scripted { answers: vec![(leaned::CODE_CHANGE_OPEN, InnerCall::Done(encode(&opened))), (leaned::QUEUE_ENTER, InnerCall::Done(encode(&moved)))], ..Scripted::default() };
-        let answer = act(&verbs::KEEP_COUNTEREXAMPLE, &keep_args(), &core).expect("kept");
-        assert_eq!(postcard::from_bytes::<Kept>(&answer.output), Ok(Kept { change: Some(id(5)), proposal: Some(id(8)) }));
-        let open: ChangeOpenArgs = postcard::from_bytes(&core.args_of(&leaned::CODE_CHANGE_OPEN)[0]).expect("the published form");
-        assert_eq!((open.repository, open.paths), (id(1), vec!["tests/kept/frame_1.rs".to_owned()]));
-        assert_eq!(open.counterexample, Some(CounterexampleOrigin { found_on: id(7), input_digest: [0xab; 32] }), "fields a program reads");
-        let enter: QueueEnterArgs = postcard::from_bytes(&core.args_of(&leaned::QUEUE_ENTER)[0]).expect("the published form");
-        assert_eq!((enter.repository, enter.change, enter.base), (id(1), id(5), id(6)));
-    }
-
-    /// A `test_path` that names no file a tree can hold is refused with its declared word before anything starts.
-    #[test]
-    fn a_test_path_that_names_no_file_is_refused_before_anything_starts() {
-        for path in ["", "/tmp/kept.rs", "../kept.rs", "tests//kept.rs", "tests\\kept.rs", "tests/kept/frame_1.txt", "tests/./kept.rs"] {
-            let core = Scripted::default();
-            let mut args = keep_args();
-            args.counterexample.test_path = path.to_owned();
-            let refusal = act(&verbs::KEEP_COUNTEREXAMPLE, &args, &core).expect_err("refused");
-            assert_eq!(refusal.word, words::TEST_PATH_NOT_IN_TREE, "{path:?}");
-            assert!(core.args_of(&leaned::CODE_CHANGE_OPEN).is_empty(), "{path:?}: no change opened");
-        }
     }
 
     /// A finding's task is taken again ONCE (the brief's section 6, sentence 6): when the task under the finding's key

@@ -10,7 +10,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use pack_hubs::forms::*;
-use pack_hubs::{ADVISORY_HOST, PACK, body, declaration, verbs};
+use pack_hubs::{ADVISORY_HOST, body, declaration, verbs};
 use proofs_host::{Answer, Build, Route, Service, done};
 use std::ops::{Deref, DerefMut};
 
@@ -56,14 +56,6 @@ pub fn definition_files(instructions: &str) -> Vec<PackageFile> {
         bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false },
         dials: Vec::new(),
     };
-    vec![PackageFile { path: "definition.bin".into(), content: postcard::to_allocvec(&definition).expect("plain data") }]
-}
-
-/// A definition that may use more than [`definition_files`]'s: its bound names a verb, where that one names none.
-pub fn wider_definition_files(instructions: &str) -> Vec<PackageFile> {
-    use pack_agent_definitions::forms::Definition;
-    let mut definition: Definition = postcard::from_bytes(&definition_files(instructions)[0].content).expect("the definition");
-    definition.bound.verbs = vec![Name::new("notes.put")];
     vec![PackageFile { path: "definition.bin".into(), content: postcard::to_allocvec(&definition).expect("plain data") }]
 }
 
@@ -162,17 +154,6 @@ impl Vault {
         (hub, hash)
     }
 
-    /// The same, and the Owner switches the taken definition ON by the taker's own verb: a version in use.
-    pub fn definition_active(&mut self, ref_string: &str) -> (Id, String) {
-        use pack_agent_definitions::forms::SwitchArgs;
-        let (hub, hash) = self.definition_in_use(ref_string);
-        let definition = self.definitions().remove(0).newest.definition;
-        let on = self.owner_answer(pack_agent_definitions::verbs::SET_ON, &SwitchArgs { definition }, home());
-        self.done_or_confirmed(on, &pack_agent_definitions::verbs::SET_ON);
-        assert!(self.definitions()[0].on, "the definition that was taken is in use");
-        (hub, hash)
-    }
-
     /// The definitions that stand in the taker's rows, as the Owner lists them.
     pub fn definitions(&mut self) -> Vec<pack_agent_definitions::forms::DefinitionListed> {
         self.owner(pack_agent_definitions::verbs::LIST, &pack_agent_definitions::forms::ListArgs { words: None, with_retired: false }, home())
@@ -197,11 +178,6 @@ impl Vault {
         self.owner_frame(verbs::TAKE, frame, place)
     }
 
-    /// `hubs.drop` of the package fetched from `hub` at `ref_string`.
-    pub fn drop_from(&mut self, hub: Id, ref_string: &str, content_hash: &str) -> PackageDone {
-        self.owner(verbs::DROP, &package_of(hub, ref_string, content_hash), home())
-    }
-
     /// How many stored rows a table of the pack holds, after a close; the vault is opened again.
     pub fn stored_in(&mut self, table: &Name) -> usize {
         let rows = self.stored_rows().into_iter().filter(|(key, _)| &key.table == table).count();
@@ -209,26 +185,11 @@ impl Vault {
         rows
     }
 
-    /// The keys of the stored rows of one table of the pack, after a close; the vault is opened again.
-    pub fn keys_in(&mut self, table: &Name) -> Vec<core_pack_api::rows::store::RowKey> {
-        let keys = self.stored_rows().into_iter().map(|(key, _)| key).filter(|key| &key.table == table).collect();
-        self.reopen();
-        keys
-    }
-
     /// The tables whose stored rows hold `value`, after a close; the vault is opened again.
     pub fn holding(&mut self, value: &str) -> Vec<String> {
         let tables = self.tables_holding(value.as_bytes());
         self.reopen();
         tables
-    }
-
-    pub fn switch_the_pack_on(&mut self) {
-        done(self.owner_answer(core_pack::verbs::SWITCH_ON, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_ON);
-    }
-
-    pub fn switch_the_pack_off(&mut self) {
-        done(self.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
     }
 }
 
