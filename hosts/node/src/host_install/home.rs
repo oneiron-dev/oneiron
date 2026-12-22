@@ -28,6 +28,9 @@ const LAUNCH_AGENTS: &str = "Library/LaunchAgents";
 /// The folders in HOME that macOS keeps for synced files: iCloud Drive, and every other provider
 /// (Dropbox, Google Drive, OneDrive).
 const SYNCED: [&str; 2] = ["Library/Mobile Documents", "Library/CloudStorage"];
+/// iCloud Drive in HOME. With "Desktop & Documents Folders" on, it syncs those two folders of HOME
+/// as well: each stays where it is, and a link of its name in here leads to it.
+const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Request<'a> {
@@ -170,7 +173,7 @@ impl Home {
             "{what} {named} is HOME itself"
         );
         ensure!(
-            !SYNCED.iter().any(|root| inside.starts_with(root)),
+            !SYNCED.iter().any(|root| inside.starts_with(root)) && !self.icloud_syncs(&real)?,
             "{what} {named} is in a synced folder"
         );
         let standing = real.ancestors().find(|folder| folder.exists());
@@ -180,6 +183,33 @@ impl Home {
             "{what} {named} is not on the disk of HOME"
         );
         Ok(self.spelled.join(inside))
+    }
+
+    /// True when `real` is in the Desktop or the Documents folder of HOME, and iCloud Drive syncs
+    /// that folder where it stands.
+    fn icloud_syncs(&self, real: &Path) -> Result<bool> {
+        let drive = self.real.join(ICLOUD_DRIVE);
+        let resolve = |path: &Path| shells::resolve_in_home(&self.real, path, "folder").ok();
+        for name in ["Desktop", "Documents"] {
+            let own = resolve(&self.real.join(name));
+            if !own.as_ref().is_some_and(|own| real.starts_with(own)) {
+                continue;
+            }
+            let entry = drive.join(name);
+            // A link is read, not followed: the folder it leads to may not be made yet.
+            let leads = match fs::read_link(&entry) {
+                Ok(link) => drive.join(link),
+                // Nobody can tell where it leads, so the place may be a synced one.
+                Err(error) if error.kind() == ErrorKind::PermissionDenied => {
+                    return Err(error).with_context(|| format!("cannot read {}", entry.display()));
+                }
+                Err(_) => entry,
+            };
+            if resolve(&leads) == own {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 

@@ -515,6 +515,53 @@ fn every_place_is_local_and_inside_home() {
 }
 
 #[test]
+fn refuses_icloud_synced_desktop_and_documents_folders() {
+    let user = User::new();
+    let drive = user.at("Library/Mobile Documents/com~apple~CloudDocs");
+    fs::create_dir_all(&drive).unwrap();
+    for name in ["Documents", "Desktop"] {
+        fs::create_dir(user.at(name)).unwrap();
+        symlink(user.at(name), drive.join(name)).unwrap();
+    }
+    for places in [
+        &["--path", "Documents/work"][..],
+        &["--path", "Desktop/work"],
+        &["--to", "Documents/eng", "--path", "vault"],
+        &["--path", "Documents"],
+    ] {
+        user.refuses(places, 1);
+    }
+    // The link leads to the folder also while that is not made.
+    fs::remove_dir(user.at("Desktop")).unwrap();
+    user.refuses(&["--path", "Desktop/work"], 1);
+    // A link that may not be read is no leave to go on.
+    let allow = |mode| fs::set_permissions(&drive, Permissions::from_mode(mode)).unwrap();
+    allow(0);
+    let out = user.init(&["--path", "Documents/work"]).output().unwrap();
+    allow(0o700);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(names(&user.at("Documents")).is_empty());
+    // The places that nobody names are as good as before.
+    done(&mut user.init(&[]));
+
+    // With no such link, the Documents folder is one like any other.
+    let entry = drive.join("Documents");
+    let makes = |vault: &str| {
+        done(&mut user.init(&["--path", vault]));
+        assert!(user.at(vault).join("keys").is_dir());
+    };
+    fs::remove_file(&entry).unwrap();
+    makes("Documents/no-entry");
+    symlink(user.at("other"), &entry).unwrap();
+    makes("Documents/broken-link");
+    fs::create_dir(user.at("other")).unwrap();
+    makes("Documents/link-elsewhere");
+    fs::remove_file(&entry).unwrap();
+    fs::create_dir(&entry).unwrap();
+    makes("Documents/folder-of-the-drive");
+}
+
+#[test]
 fn a_preview_changes_no_startup_file_and_installs_all_the_rest() {
     let user = User::of_fish();
     let rc = user.at(".zshrc");
