@@ -45,6 +45,10 @@
 //! - `<program> host update --mode automatic|on-press | --pin | --unpin`: sets the update mode
 //!   kept in `$HOME/.oneiron/update-mode.json` ([`crate::update`]); `--status [--json]` reads it
 //!   and `--now` reports a waiting update when one is present.
+//! - `<program> host update --offer <program file> --record <release record>`: offers that file as an update when it
+//!   hashes to what the record names, and installs it or keeps it waiting as the update mode says. The record is
+//!   JSON: `version`, `changes` (may be left out), and `executable_hash` (BLAKE3) or `sha256`. A file that does not
+//!   match changes nothing.
 //! - `<program> key new <folder> [--person <id>]`: makes a caller's own key in a sealed keystore in that folder and
 //!   prints its public half; with `--person`, the arguments of `people.enrol_key` that bind it to that person in
 //!   the vault behind the door (`args_raw`, for `call people.enrol_key --args-raw`).
@@ -100,7 +104,12 @@ pub struct Linked {
 impl Linked {
     /// One more pack, with its body and its forms (the pack's `forms`): the door reads its verbs' arguments as JSON
     /// text through them.
-    pub fn pack(mut self, declaration: Declaration, body: impl CompiledBody + Send + Sync + 'static, forms: WalkForms) -> Linked {
+    pub fn pack(
+        mut self,
+        declaration: Declaration,
+        body: impl CompiledBody + Send + Sync + 'static,
+        forms: WalkForms,
+    ) -> Linked {
         self.compiled.push(declaration);
         self.bodies.push(Arc::new(body));
         self.forms.push(forms);
@@ -126,18 +135,45 @@ pub const LARGEST_ANSWER: usize = 1 << 20;
 /// `reach` is a server of the Owner's own, under the name the vault's rows give it, at a fixed address and in the
 /// clear (beyond this machine too when the address is not this machine's loopback). `reach` wins over a declared
 /// host of the same name.
-pub fn network_of(compiled: &[Declaration], reach: &[(String, SocketAddr)], deadline: Duration, largest_answer: usize) -> Network {
+pub fn network_of(
+    compiled: &[Declaration],
+    reach: &[(String, SocketAddr)],
+    deadline: Duration,
+    largest_answer: usize,
+) -> Network {
     let declared = compiled
         .iter()
         .flat_map(|d| &d.requests.shapes)
         .filter(|shape| !shape.host.starts_with('@') && shape.host != "linux-scope.host")
         .map(|shape| {
-        (shape.host.clone(), Reached { address: Address::ResolvedAtPort(443), look_up: None, over_tls: true, leaves_in_the_clear_beyond_this_machine: false })
-    });
+            (
+                shape.host.clone(),
+                Reached {
+                    address: Address::ResolvedAtPort(443),
+                    look_up: None,
+                    over_tls: true,
+                    leaves_in_the_clear_beyond_this_machine: false,
+                },
+            )
+        });
     let own = reach.iter().map(|(name, address)| {
-        (name.clone(), Reached { address: Address::Fixed(*address), look_up: None, over_tls: false, leaves_in_the_clear_beyond_this_machine: !address.ip().is_loopback() })
+        (
+            name.clone(),
+            Reached {
+                address: Address::Fixed(*address),
+                look_up: None,
+                over_tls: false,
+                leaves_in_the_clear_beyond_this_machine: !address.ip().is_loopback(),
+            },
+        )
     });
-    Network { leads_to: declared.chain(own).collect(), deadline, largest_answer, more_trusted_roots: Vec::new(), resolver: Resolver::OfThisMachine }
+    Network {
+        leads_to: declared.chain(own).collect(),
+        deadline,
+        largest_answer,
+        more_trusted_roots: Vec::new(),
+        resolver: Resolver::OfThisMachine,
+    }
 }
 
 /// A host program: its name, its linked packs, and its port configurator.
@@ -212,7 +248,9 @@ pub fn main_with_ports(
         ["sandbox-run", rest @ ..] => crate::sandbox_run::main(rest),
         ["sandbox-guest", run] => crate::sandbox_run::guest(run, false),
         ["sandbox-guest", run, "--sh"] => crate::sandbox_run::guest(run, true),
-        [data, keys, turns] if *data != "form-schema" && turns.parse::<u32>().is_ok() => program.turns_of(data, keys, turns.parse().unwrap_or(0)),
+        [data, keys, turns] if *data != "form-schema" && turns.parse::<u32>().is_ok() => {
+            program.turns_of(data, keys, turns.parse().unwrap_or(0))
+        }
         _ => program.usage(),
     }
 }
@@ -224,7 +262,9 @@ pub fn fenced_runner() -> Option<Box<dyn core_gate::types::LocalRunner>> {
 }
 
 /// Code mode with the host's text forms for JavaScript imports and answers.
-pub fn fenced_runner_with_forms(forms: Arc<Forms>) -> Option<Box<dyn core_gate::types::LocalRunner>> {
+pub fn fenced_runner_with_forms(
+    forms: Arc<Forms>,
+) -> Option<Box<dyn core_gate::types::LocalRunner>> {
     fenced_runner_admitting(forms).0
 }
 
@@ -236,9 +276,10 @@ fn fenced_runner_admitting(
     use crate::runner::{BoundedRunner, InProgramFence, Runner, RunnerBudget};
     use core_pack_api::runner::{FENCE_IN_PROGRAM, FENCE_JS_IN_PROGRAM};
 
-    let mut fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![
-        (FENCE_JS_IN_PROGRAM, Arc::new(crate::fenced_js::FencedJavaScript(forms))),
-    ];
+    let mut fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![(
+        FENCE_JS_IN_PROGRAM,
+        Arc::new(crate::fenced_js::FencedJavaScript(forms)),
+    )];
     let runs = std::env::temp_dir().join("oneiron-code-runs");
     let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable());
     let admitted = python.is_some();
@@ -285,19 +326,34 @@ impl Program {
         eprintln!("usage: {p} host init --to <dest-dir> [--from <release-file>]");
         eprintln!("usage: {p} host update --mode automatic|on-press | --pin | --unpin");
         eprintln!("usage: {p} host update --status [--json] | --now");
+        eprintln!("usage: {p} host update --offer <program file> --record <release record>");
         ExitCode::from(2)
     }
 
     /// The base host on this machine, with the packs this program links and the network their request tables name.
     fn opening(&self, data: &str, keys: &str) -> Opening {
-        let Linked { compiled, bodies, forms } = (self.linked)();
+        let Linked {
+            compiled,
+            bodies,
+            forms,
+        } = (self.linked)();
         let network = network_of(&compiled, &[], DEADLINE, LARGEST_ANSWER);
-        let mut opening = Opening { compiled, bodies, forms, network, ..Opening::on_this_machine(data.into(), keys.into()) };
+        let mut opening = Opening {
+            compiled,
+            bodies,
+            forms,
+            network,
+            ..Opening::on_this_machine(data.into(), keys.into())
+        };
         // A program may run for minutes and may ask this machine's own door: its port sends beside the host's loop.
         // A seat's program reaches neither of the vault's folders (`ProcessPort`, row seat-sandbox), and is carried
         // no key folder but its own (the host keeps `speakers` current: row carriage-carries-own-key-only).
-        let port = ProcessPort::of_vault(data, keys, &[], &[]).with_speakers(opening.speakers.clone());
-        opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));
+        let port =
+            ProcessPort::of_vault(data, keys, &[], &[]).with_speakers(opening.speakers.clone());
+        opening
+            .ports
+            .outside
+            .insert(Name::new("program.process"), Arc::new(port));
         opening.beside.push(Name::new("program.process"));
         (self.configure_ports)(&mut opening.ports);
         opening
@@ -321,23 +377,45 @@ impl Program {
             }
         }
         let joining = matches!(start, Start::Joining);
-        let full = std::fs::read_dir(data).map(|mut entries| entries.next().is_some()).unwrap_or(false);
+        let full = std::fs::read_dir(data)
+            .map(|mut entries| entries.next().is_some())
+            .unwrap_or(false);
         if full {
-            eprintln!("host.not_empty: the folder {data} already holds a vault; `{} run {data} {keys}` opens it", self.name);
+            eprintln!(
+                "host.not_empty: the folder {data} already holds a vault; `{} run {data} {keys}` opens it",
+                self.name
+            );
             return ExitCode::from(1);
         }
-        let mut host = match open(Opening { first_person, start, recovery_kit: kits.iter().map(PathBuf::from).collect(), ..self.opening(data, keys) }) {
+        let mut host = match open(Opening {
+            first_person,
+            start,
+            recovery_kit: kits.iter().map(PathBuf::from).collect(),
+            ..self.opening(data, keys)
+        }) {
             Ok(host) => host,
             Err(code) => return code,
         };
         if joining {
             // The machine's own key, and so its id, is made when it answers a pairing: `pair answer` names it.
-            println!("made a copy to join a vault, commit {}; its machine is named by `pair answer`", host.gate().seq());
+            println!(
+                "made a copy to join a vault, commit {}; its machine is named by `pair answer`",
+                host.gate().seq()
+            );
             host.close();
             return ExitCode::SUCCESS;
         }
-        let vault = host.gate().open_report().ok().and_then(|report| report.vault).map_or_else(|| "-".to_string(), |v| v.0.to_hex());
-        println!("made vault {vault} on machine {}, commit {}", host.gate().machine().to_hex(), host.gate().seq());
+        let vault = host
+            .gate()
+            .open_report()
+            .ok()
+            .and_then(|report| report.vault)
+            .map_or_else(|| "-".to_string(), |v| v.0.to_hex());
+        println!(
+            "made vault {vault} on machine {}, commit {}",
+            host.gate().machine().to_hex(),
+            host.gate().seq()
+        );
         hand_kit(&mut host, &kits);
         host.close();
         ExitCode::SUCCESS
@@ -367,21 +445,39 @@ impl Program {
                 ("--code-fence", "none") => code_fence = false,
                 ("--hide", folder) => hidden.push(folder.to_string()),
                 ("--reach", named) => {
-                    let Some((name, at)) = named.split_once('=') else { return bad(&format!("--reach takes <name>=<host:port>: {named}")) };
-                    let Some(address) = at.to_socket_addrs().ok().and_then(|mut found| found.next()) else { return bad(&format!("--reach names no address (host:port): {at}")) };
+                    let Some((name, at)) = named.split_once('=') else {
+                        return bad(&format!("--reach takes <name>=<host:port>: {named}"));
+                    };
+                    let Some(address) =
+                        at.to_socket_addrs().ok().and_then(|mut found| found.next())
+                    else {
+                        return bad(&format!("--reach names no address (host:port): {at}"));
+                    };
                     reach.push((name.to_string(), address));
                 }
                 ("--deadline-secs", secs) => match secs.parse() {
                     Ok(secs) => deadline = Duration::from_secs(secs),
-                    Err(_) => return bad(&format!("--deadline-secs takes a number of seconds: {secs}")),
+                    Err(_) => {
+                        return bad(&format!(
+                            "--deadline-secs takes a number of seconds: {secs}"
+                        ));
+                    }
                 },
                 ("--largest-answer", bytes) => match bytes.parse() {
                     Ok(bytes) => largest_answer = bytes,
-                    Err(_) => return bad(&format!("--largest-answer takes a number of bytes: {bytes}")),
+                    Err(_) => {
+                        return bad(&format!(
+                            "--largest-answer takes a number of bytes: {bytes}"
+                        ));
+                    }
                 },
                 ("--peer", peer) => {
-                    let Some((machine, at)) = peer.split_once('=') else { return bad(&format!("--peer takes <machine>=<door>: {peer}")) };
-                    let Some(machine) = machine_of(machine) else { return bad(&format!("--peer names no machine id: {machine}")) };
+                    let Some((machine, at)) = peer.split_once('=') else {
+                        return bad(&format!("--peer takes <machine>=<door>: {peer}"));
+                    };
+                    let Some(machine) = machine_of(machine) else {
+                        return bad(&format!("--peer names no machine id: {machine}"));
+                    };
                     path.peer(machine, at);
                     peers.push(machine);
                 }
@@ -415,13 +511,19 @@ impl Program {
         }
         switch_step_profile(&mut opening.ports);
         let kept: Vec<&str> = seats.into_iter().collect();
-        let port = ProcessPort::of_vault(data, keys, &hidden, &kept).with_speakers(opening.speakers.clone());
-        opening.ports.outside.insert(Name::new("program.process"), Arc::new(port));
+        let port = ProcessPort::of_vault(data, keys, &hidden, &kept)
+            .with_speakers(opening.speakers.clone());
+        opening
+            .ports
+            .outside
+            .insert(Name::new("program.process"), Arc::new(port));
         let network = network_of(&opening.compiled, &reach, deadline, largest_answer);
         for (name, reached) in &network.leads_to {
             match reached.address {
                 Address::Fixed(address) => println!("reaches {name} at {address}, in the clear"),
-                Address::ResolvedAtPort(port) => println!("reaches {name}, resolved at port {port}, over TLS"),
+                Address::ResolvedAtPort(port) => {
+                    println!("reaches {name}, resolved at port {port}, over TLS")
+                }
             }
         }
         let configure = |ports: &mut core_gate::Ports, forms| {
@@ -438,7 +540,11 @@ impl Program {
                 runner_line(ports.runner.is_some(), python)
             );
         };
-        let opening = Opening { path: SharedPath::new(path.clone()), network, ..opening };
+        let opening = Opening {
+            path: SharedPath::new(path.clone()),
+            network,
+            ..opening
+        };
         let mut host = match Host::open_with_forms(opening, mode, configure) {
             Ok(host) => host,
             Err(refusal) => return open_error(refusal),
@@ -451,7 +557,11 @@ impl Program {
             host.meet(machine);
         }
         let at = door::door_in(&PathBuf::from(keys));
-        println!("serving at {} (export {DOOR_VAR}={})", at.display(), at.display());
+        println!(
+            "serving at {} (export {DOOR_VAR}={})",
+            at.display(),
+            at.display()
+        );
         if let Some(seats) = seats {
             println!("the seats' side at {seats}");
         }
@@ -465,7 +575,9 @@ impl Program {
     /// The Owner's `pack.install` of the linked pack `pack`, through the door: its arguments are the declaration's
     /// canonical bytes, as the door's `linked` gives them.
     fn install(&self, pack: &str) -> ExitCode {
-        let Some(at) = door::found_door() else { return no_door() };
+        let Some(at) = door::found_door() else {
+            return no_door();
+        };
         let linked = match door::ask(&at, "linked", &json!({})) {
             Ok(answer) => answer,
             Err(e) => {
@@ -473,10 +585,25 @@ impl Program {
                 return ExitCode::from(1);
             }
         };
-        let packs = linked.pointer("/result/packs").and_then(Value::as_array).cloned().unwrap_or_default();
-        let Some(declaration) = packs.iter().find(|p| p["name"] == pack).and_then(|p| p["declaration_raw"].as_str()) else {
+        let packs = linked
+            .pointer("/result/packs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let Some(declaration) = packs
+            .iter()
+            .find(|p| p["name"] == pack)
+            .and_then(|p| p["declaration_raw"].as_str())
+        else {
             let names: Vec<&str> = packs.iter().filter_map(|p| p["name"].as_str()).collect();
-            eprintln!("host.not_linked: this host links no pack {pack} (it links: {})", if names.is_empty() { "none".to_string() } else { names.join(", ") });
+            eprintln!(
+                "host.not_linked: this host links no pack {pack} (it links: {})",
+                if names.is_empty() {
+                    "none".to_string()
+                } else {
+                    names.join(", ")
+                }
+            );
             return ExitCode::from(1);
         };
         let params = json!({"verb": core_pack::verbs::INSTALL.as_str(), "args_raw": declaration});
@@ -487,7 +614,9 @@ impl Program {
     /// this program links in place of the one in force in the vault. Its arguments are the linked declaration's
     /// canonical bytes, as the door's `linked` gives them. With `--as`, the call is proved by the key in that folder.
     fn accept_upgrade(&self, as_folder: Option<&str>, pack: &str) -> ExitCode {
-        let Some(at) = door::found_door() else { return no_door() };
+        let Some(at) = door::found_door() else {
+            return no_door();
+        };
         let linked = match door::ask(&at, "linked", &json!({})) {
             Ok(answer) => answer,
             Err(e) => {
@@ -495,12 +624,24 @@ impl Program {
                 return ExitCode::from(1);
             }
         };
-        let packs = linked.pointer("/result/packs").and_then(Value::as_array).cloned().unwrap_or_default();
-        let Some(declaration) = packs.iter().find(|p| p["name"] == pack).and_then(|p| p["declaration_raw"].as_str()) else {
+        let packs = linked
+            .pointer("/result/packs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let Some(declaration) = packs
+            .iter()
+            .find(|p| p["name"] == pack)
+            .and_then(|p| p["declaration_raw"].as_str())
+        else {
             eprintln!("host.not_linked: this host links no pack {pack}");
             return ExitCode::from(1);
         };
-        call(as_folder, core_pack::verbs::ACCEPT_UPGRADE.as_str(), &["--args-raw", declaration])
+        call(
+            as_folder,
+            core_pack::verbs::ACCEPT_UPGRADE.as_str(),
+            &["--args-raw", declaration],
+        )
     }
 
     fn turns_of(&self, data: &str, keys: &str, turns: u32) -> ExitCode {
@@ -526,12 +667,16 @@ impl Program {
 /// (`written`); with none named its text is printed here, once, on the standard error (the standard output keeps
 /// the command's own line): this program keeps it in no file.
 fn hand_kit(host: &mut Host, written: &[&str]) {
-    let Some(kit) = host.take_recovery_kit() else { return };
+    let Some(kit) = host.take_recovery_kit() else {
+        return;
+    };
     for at in written {
         eprintln!("recovery kit written to {at}");
     }
     if written.is_empty() {
-        eprintln!("recovery kit of this vault, printed once and kept in no file by this program (the way back in when this machine's keys are lost; `make <data> <keys> --recovery-kit <file>` writes it to a file instead):");
+        eprintln!(
+            "recovery kit of this vault, printed once and kept in no file by this program (the way back in when this machine's keys are lost; `make <data> <keys> --recovery-kit <file>` writes it to a file instead):"
+        );
         eprint!("{}", kit.as_str());
     }
 }
@@ -540,7 +685,9 @@ fn hand_kit(host: &mut Host, written: &[&str]) {
 /// observer over the host's steady clock (`core_gate::Ports::observe_steps`); off, none.
 fn switch_step_profile(ports: &mut core_gate::Ports) {
     if std::env::var_os(door::STEP_PROFILE_VAR).is_some() {
-        ports.steady.get_or_insert_with(|| Arc::new(crate::outside::SteadyStd::started_now()));
+        ports
+            .steady
+            .get_or_insert_with(|| Arc::new(crate::outside::SteadyStd::started_now()));
         ports.observe_steps();
     }
 }
@@ -572,7 +719,9 @@ fn open_error(refusal: core_base::register::Refusal) -> ExitCode {
 
 /// A machine as its id is printed (66 hex characters).
 fn machine_of(text: &str) -> Option<MachineId> {
-    core_base::hex::decode_vec_any_case(text).and_then(|bytes| Id::from_stored(&bytes)).map(MachineId)
+    core_base::hex::decode_vec_any_case(text)
+        .and_then(|bytes| Id::from_stored(&bytes))
+        .map(MachineId)
 }
 
 /// `confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...]`: a seat's session (its harness and all
@@ -588,14 +737,24 @@ fn confine(rest: &[&str]) -> ExitCode {
             (Some(&"--hide"), Some(folder)) => hidden.push(*folder),
             (Some(&"--keep"), Some(path)) => kept.push(*path),
             (Some(&"--"), Some(program)) => break *program,
-            _ => return bad("usage: confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...]"),
+            _ => {
+                return bad(
+                    "usage: confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...]",
+                );
+            }
         }
         words.next();
     };
     words.next();
     let args: Vec<&str> = words.copied().collect();
-    let e = crate::outside::Confine::new(&hidden, &kept).command(program, &args, None).exec();
-    eprintln!("host.not_confined: {} was not started confined by {}: {e}", program, crate::outside::confine::BWRAP);
+    let e = crate::outside::Confine::new(&hidden, &kept)
+        .command(program, &args, None)
+        .exec();
+    eprintln!(
+        "host.not_confined: {} was not started confined by {}: {e}",
+        program,
+        crate::outside::confine::BWRAP
+    );
     ExitCode::from(1)
 }
 
@@ -605,13 +764,18 @@ fn key_new(folder: &str, person: Option<&str>) -> ExitCode {
     let enrol = match person {
         None => None,
         Some(person) => {
-            let Ok(person) = serde_json::from_value::<core_people::PersonId>(json!(person)) else { return bad(&format!("the person is no id: {person}")) };
+            let Ok(person) = serde_json::from_value::<core_people::PersonId>(json!(person)) else {
+                return bad(&format!("the person is no id: {person}"));
+            };
             let Some(at) = door::found_door() else {
                 eprintln!("host.no_door: the vault's id is read at the door; set {DOOR_VAR} to it");
                 return ExitCode::from(2);
             };
             let vault = match door::ask(&at, "status", &json!({})) {
-                Ok(answer) => answer.pointer("/result/vault").cloned().unwrap_or(Value::Null),
+                Ok(answer) => answer
+                    .pointer("/result/vault")
+                    .cloned()
+                    .unwrap_or(Value::Null),
                 Err(e) => {
                     eprintln!("host.door: {e}");
                     return ExitCode::from(4);
@@ -635,7 +799,9 @@ fn key_new(folder: &str, person: Option<&str>) -> ExitCode {
     if let Some((vault, person)) = enrol {
         let args = key.enrol_args(vault, person);
         made["enrol_key"] = serde_json::to_value(&args).unwrap_or(Value::Null);
-        made["args_raw"] = json!(core_base::hex::encode(&postcard::to_allocvec(&args).expect("plain data")));
+        made["args_raw"] = json!(core_base::hex::encode(
+            &postcard::to_allocvec(&args).expect("plain data")
+        ));
     }
     println!("{made}");
     ExitCode::SUCCESS
@@ -648,8 +814,12 @@ fn pair_answer() -> ExitCode {
     }
     let text = text.trim();
     let params = match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(answer)) if answer.contains_key("output_raw") => json!({"offer_raw": answer["output_raw"]}),
-        Ok(Value::Object(answer)) if answer.contains_key("output") => json!({"offer": answer["output"]}),
+        Ok(Value::Object(answer)) if answer.contains_key("output_raw") => {
+            json!({"offer_raw": answer["output_raw"]})
+        }
+        Ok(Value::Object(answer)) if answer.contains_key("output") => {
+            json!({"offer": answer["output"]})
+        }
         Ok(Value::String(hex)) => json!({"offer_raw": hex}),
         Ok(offer) => json!({"offer": offer}),
         Err(_) => json!({"offer_raw": text}),
@@ -664,10 +834,17 @@ fn open_sealed() -> ExitCode {
         return bad(&format!("the standard input does not read: {e}"));
     }
     match serde_json::from_str::<Value>(text.trim()) {
-        Ok(Value::Object(sealed)) if sealed.contains_key("row") && sealed.contains_key("sealed") => {
-            through_door("open_sealed_row", json!({"row": sealed["row"], "sealed": sealed["sealed"]}))
+        Ok(Value::Object(sealed))
+            if sealed.contains_key("row") && sealed.contains_key("sealed") =>
+        {
+            through_door(
+                "open_sealed_row",
+                json!({"row": sealed["row"], "sealed": sealed["sealed"]}),
+            )
         }
-        _ => bad("the standard input is not what `seal` printed (an object with `row` and `sealed`)"),
+        _ => {
+            bad("the standard input is not what `seal` printed (an object with `row` and `sealed`)")
+        }
     }
 }
 
@@ -680,7 +857,11 @@ enum By<'a> {
 /// `call`, by the key folder `--as` names, else the one `ONEIRON_AS` names (docs/ops/attach.md: the two are
 /// alternatives, as for the hooks and the MCP server); with neither, the call is carried unproved.
 fn call(as_folder: Option<&str>, verb: &str, rest: &[&str]) -> ExitCode {
-    let folder = as_folder.map(str::to_string).or_else(|| std::env::var(crate::hook::AS_VAR).ok().filter(|f| !f.trim().is_empty()));
+    let folder = as_folder.map(str::to_string).or_else(|| {
+        std::env::var(crate::hook::AS_VAR)
+            .ok()
+            .filter(|f| !f.trim().is_empty())
+    });
     call_by(folder.as_deref().map(By::Folder), verb, rest)
 }
 
@@ -704,7 +885,9 @@ fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
                 Err(e) => return bad(&format!("the place is no JSON: {e}")),
             },
             ("--stdin", Some(field)) => stdin_field = Some(field),
-            ("--args-raw" | "--raw", Some(hex)) => drop(params.insert("args_raw".into(), json!(hex))),
+            ("--args-raw" | "--raw", Some(hex)) => {
+                drop(params.insert("args_raw".into(), json!(hex)))
+            }
             ("--call", Some(name)) => drop(params.insert("call".into(), json!(name))),
             (text, _) if args.is_none() && !text.starts_with("--") => {
                 if let Err(e) = serde_json::from_str::<&serde_json::value::RawValue>(text) {
@@ -769,12 +952,19 @@ fn call_by(by: Option<By<'_>>, verb: &str, rest: &[&str]) -> ExitCode {
             match door::call_as(&at, &key, &request) {
                 Ok((answer, signed)) => {
                     if signed > 0 {
-                        eprintln!("host.door: signed {signed} act(s) the Gate asked of this key first, and told the call again");
+                        eprintln!(
+                            "host.door: signed {signed} act(s) the Gate asked of this key first, and told the call again"
+                        );
                     }
                     // In a harness session, the note the call wrote is noted as that session's (`hook end` books it
                     // to that session's turn alone).
                     if let By::Folder(folder) = by {
-                        crate::hook::note_session_write(std::path::Path::new(folder), verb, written.as_deref(), &answer);
+                        crate::hook::note_session_write(
+                            std::path::Path::new(folder),
+                            verb,
+                            written.as_deref(),
+                            &answer,
+                        );
                     }
                     printed(&answer)
                 }
@@ -834,14 +1024,22 @@ fn args_of_stdin() -> Result<String, ExitCode> {
 /// object. Only the object's own closing brace is moved: a nested object that ends it keeps its own.
 fn with_field(args: Option<&str>, field: &str, text: &str) -> Option<String> {
     let added = format!("{}:{}", json!(field), json!(text));
-    let Some(args) = args else { return Some(format!("{{{added}}}")) };
+    let Some(args) = args else {
+        return Some(format!("{{{added}}}"));
+    };
     let fields = serde_json::from_str::<Map<String, Value>>(args).ok()?;
     let body = args.trim_end().strip_suffix('}')?;
-    Some(if fields.is_empty() { format!("{{{added}}}") } else { format!("{body},{added}}}") })
+    Some(if fields.is_empty() {
+        format!("{{{added}}}")
+    } else {
+        format!("{body},{added}}}")
+    })
 }
 
 fn no_door() -> ExitCode {
-    eprintln!("host.no_door: set {DOOR_VAR} to the socket that `run <data> <keys>` serves (<keys>/door)");
+    eprintln!(
+        "host.no_door: set {DOOR_VAR} to the socket that `run <data> <keys>` serves (<keys>/door)"
+    );
     ExitCode::from(2)
 }
 
@@ -855,7 +1053,9 @@ fn through_door(method: &str, params: Value) -> ExitCode {
 }
 
 fn through_door_raw(method: &str, params_text: &str) -> ExitCode {
-    let Some(at) = door::found_door() else { return no_door() };
+    let Some(at) = door::found_door() else {
+        return no_door();
+    };
     match door::ask_raw(&at, method, params_text) {
         Ok(answer) => printed(&answer),
         Err(e) => {
@@ -875,7 +1075,10 @@ fn printed(answer: &Value) -> ExitCode {
         let error = answer.get("error").cloned().unwrap_or(Value::Null);
         println!("{error}");
         let word = error.pointer("/data/word").and_then(Value::as_str);
-        let message = error.get("message").and_then(Value::as_str).unwrap_or("the door gave no answer");
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("the door gave no answer");
         match word {
             Some(_) => eprintln!("{message}"),
             None => eprintln!("host.door: {message}"),
@@ -883,7 +1086,6 @@ fn printed(answer: &Value) -> ExitCode {
         ExitCode::from(1)
     }
 }
-
 
 fn emit_detached_error(err: crate::detached::Error) -> ExitCode {
     println!("{}", serde_json::to_string(&err).expect("plain error"));
@@ -919,9 +1121,7 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
                 i += 2;
             }
             _ => {
-                return bad(
-                    "usage: --as <folder> job authorize --place <place-json> --args-stdin",
-                );
+                return bad("usage: --as <folder> job authorize --place <place-json> --args-stdin");
             }
         }
     }
@@ -1046,9 +1246,9 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
     };
     match res.get("status").and_then(Value::as_str) {
         Some("existing") => {
-            let Ok(stored_ticket) =
-                serde_json::from_value::<JobTicket>(res.get("ticket").cloned().unwrap_or(Value::Null))
-            else {
+            let Ok(stored_ticket) = serde_json::from_value::<JobTicket>(
+                res.get("ticket").cloned().unwrap_or(Value::Null),
+            ) else {
                 return emit_detached_error(DetachedError::NoAnswer);
             };
             if !dispatch_matches_ticket(&dispatch, &stored_ticket) {
@@ -1072,14 +1272,22 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
                 let bytes = decode_hex(field)?;
                 Id::from_stored(&bytes)
             };
-            let (Some(at_ms), Some(person), Some(rule_revision), Some(roles_bytes), Some(shown_bytes), Some(offers_bytes)) = (
+            let (
+                Some(at_ms),
+                Some(person),
+                Some(rule_revision),
+                Some(roles_bytes),
+                Some(shown_bytes),
+                Some(offers_bytes),
+            ) = (
                 res.get("at").and_then(Value::as_u64),
                 decode_id("person"),
                 decode_id("rule_revision"),
                 decode_hex("roles_raw"),
                 decode_hex("shown_raw"),
                 decode_hex("offers_raw"),
-            ) else {
+            )
+            else {
                 return emit_detached_error(DetachedError::NoAnswer);
             };
             let Ok((roles, [])) = postcard::take_from_bytes::<SettingValue>(&roles_bytes) else {
@@ -1157,7 +1365,9 @@ fn job_authorize(as_folder: Option<&str>, rest: &[&str]) -> ExitCode {
                 }
                 fn offers(&self, asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
                     match &asked.bind {
-                        pack_model_routing::forms::Bind::Role(r) if *r == self.shown.offers.role => {
+                        pack_model_routing::forms::Bind::Role(r)
+                            if *r == self.shown.offers.role =>
+                        {
                             Ok(self.shown.clone())
                         }
                         _ => Err(PlanRefusal::NoAnswer),

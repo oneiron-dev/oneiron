@@ -62,7 +62,8 @@ pub(super) fn render(outcome: Outcome<'_>) -> Rendered {
         Outcome::Usage => Rendered {
             text: concat!(
                 "usage: host update --mode automatic|on-press | --pin | --unpin\n",
-                "usage: host update --status [--json] | --now"
+                "usage: host update --status [--json] | --now\n",
+                "usage: host update --offer <program file> --record <release record>"
             )
             .to_string(),
             is_error: true,

@@ -1,16 +1,19 @@
-//! The installation updater and update mode, factored into three submodules:
+//! The installation updater and update mode, factored into four submodules:
 //! - [`policy`]: `$HOME/.oneiron/update-mode.json`, pin/unpin, and read-only policy selection.
+//! - [`record`]: a release record, and the program file that hashes to what it names.
 //! - [`place`]: safe exclusive staging, retire-before-install placement, and waiting-slot writes.
 //! - [`notice`]: rendering and reporting already-completed outcomes and paired metadata.
 //!
-//! `<program> host update` sets, pins, unpins and reports that mode, and `--now` installs a
-//! waiting release. [`offer_verified`] preserves the legacy idle byte-only contract, and
+//! `<program> host update` sets, pins, unpins and reports that mode, `--offer` offers a program
+//! file that its release record names, and `--now` installs a waiting release.
+//! [`offer_verified`] preserves the legacy idle byte-only contract, and
 //! [`offer_release`] pairs release identity, executable bytes, and supplied change metadata
 //! atomically end-to-end.
 
 mod notice;
 mod place;
 mod policy;
+mod record;
 
 use serde_json::{Map, Value, json};
 use std::io;
@@ -128,6 +131,9 @@ pub fn main(args: &[&str]) -> ExitCode {
         ["--status", "--json"] => status(true),
         ["--json", "--status"] => status(true),
         ["--now"] => now(),
+        ["--offer", program, "--record", record] | ["--record", record, "--offer", program] => {
+            offer(program, record)
+        }
         _ => notice::report(notice::Outcome::Usage),
     }
 }
@@ -190,6 +196,31 @@ fn now() -> ExitCode {
     match press(&engine) {
         Ok(Some(meta)) => notice::report(notice::Outcome::InstalledWaiting(&meta)),
         Ok(None) => notice::report(notice::Outcome::NoWaitingUpdate),
+        Err(error) => notice::report(notice::Outcome::Failed(&error.to_string())),
+    }
+}
+
+/// Offers the program file `program` as the stored update mode says, when it hashes to what the
+/// release record file `record_file` names, and reports what came of it. A file that does not is
+/// refused before anything in the engine home is touched.
+fn offer(program: &str, record_file: &str) -> ExitCode {
+    let release = match record::verified(Path::new(program), Path::new(record_file)) {
+        Ok(release) => release,
+        Err(message) => return notice::report(notice::Outcome::Failed(&message)),
+    };
+    match offer_release(&release) {
+        Ok(OfferOutcome::Installed {
+            version, changes, ..
+        }) => {
+            let meta = WaitingMetadata::new(version, changes, None);
+            notice::report(notice::Outcome::InstalledRelease(&meta))
+        }
+        Ok(OfferOutcome::Waiting {
+            version, changes, ..
+        }) => {
+            let meta = WaitingMetadata::new(version, changes, None);
+            notice::report(notice::Outcome::DeferredRelease(&meta))
+        }
         Err(error) => notice::report(notice::Outcome::Failed(&error.to_string())),
     }
 }
