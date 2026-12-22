@@ -3,7 +3,7 @@
 
 use proptest::prelude::*;
 
-use super::TemporalHintStatus::Unresolved;
+use super::TemporalHintStatus::{Unresolved, Used};
 use super::{
     OpenPhrase, QueryTemporalHints, TEMPORAL_MAX_PHRASE_BYTES, TEMPORAL_MAX_REFERENCE_SECS,
     TEMPORAL_MAX_TEXT_BYTES, TemporalReference, TemporalRefusal, TimeRange,
@@ -33,6 +33,48 @@ fn query_hints_ignore_words_that_only_look_temporal() {
     ] {
         assert_eq!(hints(query), QueryTemporalHints::default(), "{query}");
     }
+}
+
+#[test]
+fn query_hints_skip_what_they_cannot_resolve_and_cover_the_rest() {
+    for (query, phrase) in [
+        ("notes from the last several weeks", "last several weeks"),
+        ("the agreement from half a year ago", "half a year ago"),
+        (
+            "the agreement from half of a year ago",
+            "half of a year ago",
+        ),
+        ("the deployment from 0.5 days ago", "0.5 days ago"),
+        ("the deployment from .5 days ago", ".5 days ago"),
+    ] {
+        let read = hints(query);
+        assert_eq!(read.range, None, "{query}");
+        assert_eq!(read.hints.len(), 1, "{query}");
+        assert_eq!(read.hints[0].phrase, phrase);
+        assert_eq!(read.hints[0].status, Unresolved);
+    }
+    let read = hints("recent notes from yesterday");
+    let phrases: Vec<_> = read
+        .hints
+        .iter()
+        .map(|hint| (hint.phrase.as_str(), hint.status))
+        .collect();
+    assert_eq!(phrases, [("recent", Used), ("yesterday", Used)]);
+    assert_eq!(
+        read.range,
+        Some(TimeRange {
+            start: 1_709_899_200,
+            end: FROZEN_NOW
+        })
+    );
+    let read = hints("rollout tomorrow, decided yesterday");
+    assert_eq!(
+        read.range,
+        Some(TimeRange {
+            start: 1_710_374_400,
+            end: 1_710_460_799
+        })
+    );
 }
 
 #[test]
@@ -112,6 +154,22 @@ fn a_phrase_or_a_text_over_its_ceiling_is_refused_by_name() {
     assert_eq!(
         temporal_phrase_spans(&text),
         Err(TemporalRefusal::TextTooLong)
+    );
+}
+
+/// A count of number words as long as the ceiling allows reads in one pass: it clamps and never restarts inside.
+#[test]
+fn a_long_run_of_number_words_reads_once_and_clamps() {
+    let text = format!(
+        "{}days ago",
+        "one hundred and one ".repeat(TEMPORAL_MAX_TEXT_BYTES / 24)
+    );
+    let read = temporal_hints_from_query(&text, UTC).unwrap();
+    let clamped = parse_temporal_expression("ten thousand days ago", UTC).unwrap();
+    assert_eq!(read.hints.len(), 1);
+    assert_eq!(
+        (read.hints[0].status, read.hints[0].start, read.hints[0].end),
+        (Used, Some(clamped.start), Some(clamped.end))
     );
 }
 

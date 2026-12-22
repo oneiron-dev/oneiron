@@ -10,11 +10,11 @@ UTC, the first day of the week. It reads no clock, no file and no row, and names
 - The old reader: `crates/oneiron-contracts/src/temporal.rs` (lines 1 to 1002, its cases 1033 to 1323). It is a
   token grammar, not regular expressions: no regex crate is named.
 - The body is the port that `packs/pack-claim-extraction` made of it (its `PORTED.md`, "The second pre-port
-  (CE-PRE-4)"), moved here file for file (`lib.rs` was that port's `temporal/mod.rs`) with the same public names, so
-  that pack's own run replaces its `src/temporal/` with this crate. Every case of the old file is kept, by name, in
-  `src/tests.rs` (the port added `_f30` to one name: `direct_resolve_refuses_an_out_of_range_reference_time_f30`).
+  (CE-PRE-4)"), moved here file for file (`lib.rs` was that port's `temporal/mod.rs`) with the same public names. That
+  pack's own copy is gone: it reads this crate. What the test cut left of the old file's cases, in either copy, is in
+  `src/tests.rs`, by name (the port added `_f30` to one: `direct_resolve_refuses_an_out_of_range_reference_time_f30`).
 - Layer `values`, not `leaf`: the order check lets a pack name `core-pack-api` only, and lets a crate of values
-  (`core-pack-api` is one) name values only. A pack reaches this crate when `core-pack-api` re-exports it.
+  (`core-pack-api` is one) name values only. A pack reaches this crate as `core_pack_api::temporal`.
 
 ## What differs from the old reader
 

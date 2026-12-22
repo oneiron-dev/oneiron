@@ -15,13 +15,13 @@
 //! name. So a segment's window sees whole every span that starts in the segment, and each rule reads on in the
 //! next segment from where it stood: a text reads the same, span for span, in one segment or many.
 
+use core_pack_api::temporal::{OpenPhrase, temporal_phrase_steps};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::sieve_words::{
     CodeRange, Opening, capitalized_runs, code_ranges, in_sentence_at, katakana_runs, words,
 };
-use crate::temporal::{OpenPhrase, temporal_phrase_steps};
 
 /// Which rule flagged a span. Each class has its own confidence on the sieve's policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

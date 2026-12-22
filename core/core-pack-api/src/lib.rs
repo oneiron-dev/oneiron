@@ -16,6 +16,8 @@
 //!   crate: ids and names, the place, rows, `Batch`, `View`, Memory's record values, and the declared forms of
 //!   Setting, Schedule, Secret and Grant. A pack's closed list of words derives `base::register::Words` and
 //!   says where the derive finds it: `#[words(crate = "core_pack_api::base")]`.
+//! - [`temporal`]: the workspace's one reader of time phrases (`last 2 weeks`, `3 days ago`), named again for the
+//!   same reason.
 //!
 //! No crate that holds rules is below this one: a change of logic in a notion or in the Gate does not check a
 //! pack again. A body never writes, never checks a permission and never asks on its own.
@@ -41,6 +43,9 @@ pub use core_rows::document;
 /// Need G48: the declared layout of a document (`layout::{DocumentLayout, ContainerId, LayoutOp, LayoutChange, LayoutRead}`),
 /// declared by `rows::store::KindDecl::document_layout`.
 pub use core_rows::layout;
+/// The workspace's one reader of time phrases: a phrase and the moment to read it against are handed in, an inclusive
+/// range of Unix seconds or a named refusal comes out. It reads no clock.
+pub use leaf_temporal as temporal;
 
 pub use agents::{
     ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, AdmitAgentArgs, AdmitOfActArgs, AgentBrought,

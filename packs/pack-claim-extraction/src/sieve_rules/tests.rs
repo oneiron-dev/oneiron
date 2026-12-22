@@ -4,7 +4,7 @@
 //! word with no space (Sol R10), read here through the rules alone.
 
 use super::{Carry, RuleClass, RuleSpan, Rules, SieveBounds};
-use crate::temporal::temporal_phrase_spans;
+use core_pack_api::temporal::temporal_phrase_spans;
 
 /// The spans of `text` read in one window: what a segmented reading of it gives.
 fn read_whole(rules: &Rules, text: &str) -> Vec<RuleSpan> {

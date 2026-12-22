@@ -21,7 +21,6 @@ pub mod sieve_rules;
 pub mod tag_forms;
 mod sieve_words;
 mod talk;
-pub mod temporal;
 pub mod turn_projection;
 
 #[cfg(test)]
@@ -65,7 +64,8 @@ pub mod verbs {
     pub const CANDIDATES: Name = Name::new("extract.candidates");
     /// The cheap score of one text alone.
     pub const SCREEN: Name = Name::new("extract.screen");
-    /// The reading of one temporal phrase against a reference (the workspace's one temporal phrase reader).
+    /// The reading of one temporal phrase against a reference, by the workspace's one reader
+    /// (`core_pack_api::temporal`).
     pub const PHRASE_READ: Name = Name::new("extract.phrase.read");
     /// The work list, best first.
     pub const OWED_PAGE: Name = Name::new("extract.owed.page");
@@ -171,7 +171,8 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("extract.input_unreadable");
     /// A ceiling in code was met (named in the sentence).
     pub const OVER_CEILING: Name = Name::new("extract.over_ceiling");
-    /// A temporal phrase's reference is out of range (the moment, the zone, the first day of the week).
+    /// A temporal phrase's reference is out of range (the moment, the zone, the first day of the week), or the phrase
+    /// read against it lies wholly before 1970.
     pub const REFERENCE_OUT_OF_RANGE: Name = Name::new("extract.reference_out_of_range");
     /// The body was called with a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("extract.no_such_entry");

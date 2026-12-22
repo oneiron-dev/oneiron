@@ -74,10 +74,10 @@ the spine shows (any `Ord + Clone` value).
   fingerprint of the text (`summary_fingerprint`, `MessageSpan::hash_into`: the core's fingerprint) are the spine's;
   the pins are kept in a map by id, so a range's slices find their pin without a scan of the child set.
 
-## The second pre-port (CE-PRE-4: this pack owns the temporal phrase reader)
+## The second pre-port (CE-PRE-4: the temporal phrase reader, now `leaves/leaf-temporal`)
 
-- `temporal` (PORT, 995 lines of code in `temporal/`: `mod.rs`, `grammar.rs`, `calendar.rs`, `steps.rs`; cases in
-  `temporal/tests.rs`) | `crates/oneiron-contracts/src/temporal.rs` 1 to 1002 and its cases 1033 to 1323 |
+- `temporal` (PORT, MOVED to the crate `leaves/leaf-temporal`; this pack holds no copy and reads it as
+  `core_pack_api::temporal`) | `crates/oneiron-contracts/src/temporal.rs` 1 to 1002 and its cases 1033 to 1323 |
   `TemporalExpression::parse(&str) -> Result<TemporalExpression, TemporalRefusal>`,
   `TemporalExpression::resolve(self, TemporalReference) -> Result<TimeRange, TemporalRefusal>`,
   `parse_temporal_expression(&str, TemporalReference) -> Result<TimeRange, TemporalRefusal>`,
@@ -91,15 +91,17 @@ the spine shows (any `Ord + Clone` value).
   gives the old ranges exactly. Ceilings, each refused by name: a phrase over 256 bytes (`PhraseTooLong`), a query
   or running text over 1 MiB (`TextTooLong`; every loop of the reader runs over the text's tokens a constant number
   of times, so this bounds each), a zone over 18 hours (`ZoneOutOfRange`), a first day past 6
-  (`WeekStartOutOfRange`); a moment past 9999-12-31 stays `ReferenceOutOfRange` (F30). | not kept: the old reader
+  (`WeekStartOutOfRange`); a moment past 9999-12-31 stays `ReferenceOutOfRange` (F30). The move brought the leaf's
+  three: a range wholly before 1970 (`BeforeEpoch`), a weekday past Sunday built by hand (`Unsupported`), more than
+  4,096 phrases in one reading (`TooManyPhrases`); `body/reads.rs` says what each is answered. | not kept: the old reader
   never failed on a long query; now it refuses one over 1 MiB. The old ranges were UTC with weeks from Monday;
   `this week` and `this <weekday>` now start at the handed-in first day, and every calendar bound at the zone's
   midnight (`last 2 weeks` and the other rolling windows do not move). `the weekend` stays the Saturday and Sunday of
   the week counted from Monday, whatever the first day. `last month` and `last year` are counted by the same month
   arithmetic as `this month` (the old file had a second copy with an `assert!` and two `expect`s, which could not
   fire below year 9999; the port has no panic path). The old `#[non_exhaustive]`, the core registry's `Register`
-  derive and `schemars` are not brought: the forms are this pack's, and other packs reach the reader through a
-  verb of this pack (the spine names it). `TemporalExpressionParseError` is `TemporalRefusal`.
+  derive and `schemars` are not brought. Another pack reaches the reader as `core_pack_api::temporal`, or through
+  this pack's verb `extract.phrase.read`. `TemporalExpressionParseError` is `TemporalRefusal`.
 - `sieve_words` (PORT, 313, crate-private) | `crates/oneiron/src/dreamer_wake/sieve/words.rs` 1 to 317 |
   `in_sentence_at(&str, bool) -> bool`, `code_ranges(&str, Carry, bool, usize) -> (Vec<CodeRange>, Vec<(usize,
   usize, bool)>)`, `words(&str, bool) -> Vec<Word>`, `capitalized_runs(&str, &[Word], Opening) -> Vec<RuleSpan>`,

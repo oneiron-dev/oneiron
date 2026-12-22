@@ -1,6 +1,6 @@
 [package]
 name = "core-pack-api"
-description = "What a pack is built against: the declaration, the frame, the body traits, and the values they are made of. The only crate of the core a pack names. Leans on core-base, core-rows, core-decls."
+description = "What a pack is built against: the declaration, the frame, the body traits, and the values they are made of. The only crate of the core a pack names. Leans on core-base, core-rows, core-decls and leaf-temporal."
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
@@ -13,6 +13,8 @@ row = 4
 core-base = { workspace = true }
 core-decls = { workspace = true }
 core-rows = { workspace = true }
+# The one reader of time phrases, which a pack reaches through this crate; of layer `values`, as this crate is.
+leaf-temporal = { path = "../../leaves/leaf-temporal" }
 serde = { workspace = true }
 postcard = { workspace = true }
 

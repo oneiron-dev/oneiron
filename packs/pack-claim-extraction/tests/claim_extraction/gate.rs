@@ -222,3 +222,23 @@ fn extract_phrase_read_answers_a_phrases_range_against_the_reference_handed_in()
     let refusal = refused(vault.owner_answer(verbs::PHRASE_READ, &PhraseAsked { phrase: "yesterday".into(), now: Some(now), utc_offset_secs: 19 * 3600, week_start: 0 }, home()));
     assert_eq!(refusal.word, pack_claim_extraction::words::REFERENCE_OUT_OF_RANGE);
 }
+
+/// `60 years ago` read in 2024 lies wholly before 1970: refused, and the sentence says why. The reader before this one
+/// answered the one second 0 to 0, as if it were a range.
+#[test]
+fn a_phrase_wholly_before_1970_is_refused_and_not_answered_as_the_epoch() {
+    let mut vault = vault();
+    // 2024-03-15T12:00:00Z.
+    let asked = PhraseAsked {
+        phrase: "60 years ago".into(),
+        now: Some(1_710_504_000),
+        utc_offset_secs: 0,
+        week_start: 0,
+    };
+    let refusal = refused(vault.owner_answer(verbs::PHRASE_READ, &asked, home()));
+    assert_eq!(
+        refusal.word,
+        pack_claim_extraction::words::REFERENCE_OUT_OF_RANGE
+    );
+    assert!(refusal.why.contains("1970"), "{refusal:?}");
+}

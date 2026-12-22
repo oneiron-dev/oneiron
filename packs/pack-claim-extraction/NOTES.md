@@ -173,3 +173,6 @@ and `OwedRow.checked_at`; the owed row's key ends in a fingerprint of the scored
 (`TurnOf`); `extract.owed.done` checks each text's fingerprint; `extract.hint.drop` takes a hint of a claim in any
 state. The FOURTH mend run changed (13c96656; NAMES line in `LEAD.md`, the page WHOLE in the job folder): the stored
 `OwedRow.checked_at` is no longer written (kept so that a row which holds it still reads canonically); a new kind `extract.recheck_at` (form `RecheckAt { after: Vec<u8> }`), the pack's own.
+Row one-reader-of-time-phrases changed: `extract.phrase.read` reads through `leaf-temporal` (`core_pack_api::temporal`;
+the pack's own copy is gone), and a phrase wholly before 1970 (`60 years ago`) is refused
+`extract.reference_out_of_range`, where it was answered the one second 0 to 0.

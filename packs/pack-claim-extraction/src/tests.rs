@@ -1,13 +1,17 @@
 //! The declaration and the pure rules the body adds (the ported modules carry their own cases).
 
 use crate::body::owed::{RECHECK_AT_MOST, owed_key, recheck_window, state_of};
-use crate::body::reads::per_mille;
-use crate::forms::{OwedRow, OwedState, SourceAt, Speaker};
-use crate::{body, declaration, keys, kinds, verbs};
+use crate::body::reads::{per_mille, phrase_refused};
+use crate::forms::{OwedRow, OwedState, PhraseRead, SourceAt, Speaker};
+use crate::{body, declaration, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+use core_pack_api::temporal::{
+    TEMPORAL_MAX_PHRASES, TemporalExpression, TemporalReference, WeekdayRelation,
+    temporal_phrase_spans,
+};
 use proptest::prelude::*;
 
 #[test]
@@ -67,6 +71,34 @@ fn every_speakers_word_reads_back_as_that_speaker() {
         assert_eq!(Speaker::from_word(s.word()), Some(s));
     }
     assert_eq!(Speaker::from_word("Person"), None, "a word is read as written");
+}
+
+/// A weekday past Sunday, which only an expression built by hand holds, is answered as no phrase, not as another day.
+#[test]
+fn a_weekday_past_sunday_is_answered_unsupported_not_as_another_day() {
+    let built = TemporalExpression::Weekday {
+        weekday: 7,
+        relation: WeekdayRelation::Next,
+    };
+    let refusal = built
+        .resolve(TemporalReference::utc(1_710_504_000))
+        .expect_err("no such day");
+    assert_eq!(
+        phrase_refused(refusal),
+        Ok(PhraseRead::Unsupported {
+            expression: "weekday 7".into()
+        })
+    );
+}
+
+/// A text of one phrase more than a reading of a whole text reports is refused, and the sentence names the ceiling.
+#[test]
+fn a_text_of_more_phrases_than_a_reading_reports_is_refused_over_its_ceiling() {
+    let over = "today ".repeat(TEMPORAL_MAX_PHRASES + 1);
+    let refusal = temporal_phrase_spans(&over).expect_err("one phrase too many");
+    let refused = phrase_refused(refusal).expect_err("a refusal, not an answer");
+    assert_eq!(refused.word, words::OVER_CEILING);
+    assert!(refused.why.contains("4096"), "{refused:?}");
 }
 
 proptest! {

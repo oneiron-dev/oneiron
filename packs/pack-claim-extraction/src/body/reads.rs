@@ -4,10 +4,12 @@
 use super::{ExtractBody, done};
 use crate::forms::{PhraseAsked, PhraseRead, ScreenAsked, Screened, Speaker};
 use crate::screen_score::{NoveltyWindow, PrefilterConfig, PrefilterWeights, SpeakerRole, prefilter_turn, validate_prefilter_config};
-use crate::temporal::{TemporalExpression, TemporalReference, TemporalRefusal};
 use crate::{keys, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
+use core_pack_api::temporal::{
+    TEMPORAL_MAX_PHRASES, TemporalExpression, TemporalReference, TemporalRefusal,
+};
 use core_pack_api::{ActContext, Answer};
 use std::collections::BTreeSet;
 
@@ -82,15 +84,37 @@ impl ExtractBody {
         let reference = TemporalReference { now: asked.now.unwrap_or(cx.at.0 / 1000), utc_offset_secs: asked.utc_offset_secs, week_start: asked.week_start };
         let read = match TemporalExpression::parse(&asked.phrase).and_then(|e| e.resolve(reference)) {
             Ok(range) => PhraseRead::Range { start: range.start, end: range.end },
-            Err(TemporalRefusal::Empty) => PhraseRead::Empty,
-            Err(TemporalRefusal::Unsupported { expression }) => PhraseRead::Unsupported { expression },
-            Err(TemporalRefusal::PhraseTooLong | TemporalRefusal::TextTooLong) => {
-                return Err(Refusal::new(words::OVER_CEILING, "a temporal phrase is at most 256 bytes"));
-            }
-            Err(r @ (TemporalRefusal::ReferenceOutOfRange | TemporalRefusal::ZoneOutOfRange | TemporalRefusal::WeekStartOutOfRange)) => {
-                return Err(Refusal::new(words::REFERENCE_OUT_OF_RANGE, format!("the reference is out of range: {r:?}")));
-            }
+            Err(refusal) => phrase_refused(refusal)?,
         };
         Ok(done(&read))
+    }
+}
+
+/// What `extract.phrase.read` says of each refusal of the reader: an answer where the text is no phrase it resolves,
+/// else a refusal by the pack's own word. Every refusal stands here by name, so a new one does not compile until it
+/// has its answer. No phrase handed to the verb is a weekday past Sunday or too many phrases: the first comes of an
+/// expression built by hand, the second of a whole text read at once (the sieve reads its text in steps).
+pub(crate) fn phrase_refused(refusal: TemporalRefusal) -> Result<PhraseRead, Refusal> {
+    match refusal {
+        TemporalRefusal::Empty => Ok(PhraseRead::Empty),
+        TemporalRefusal::Unsupported { expression } => Ok(PhraseRead::Unsupported { expression }),
+        TemporalRefusal::PhraseTooLong | TemporalRefusal::TextTooLong => Err(Refusal::new(
+            words::OVER_CEILING,
+            "a temporal phrase is at most 256 bytes",
+        )),
+        TemporalRefusal::TooManyPhrases => Err(Refusal::new(
+            words::OVER_CEILING,
+            format!("a text read at once holds at most {TEMPORAL_MAX_PHRASES} temporal phrases"),
+        )),
+        TemporalRefusal::BeforeEpoch => Err(Refusal::new(
+            words::REFERENCE_OUT_OF_RANGE,
+            "the phrase names a time wholly before 1970, which a range of Unix seconds cannot hold",
+        )),
+        TemporalRefusal::ReferenceOutOfRange
+        | TemporalRefusal::ZoneOutOfRange
+        | TemporalRefusal::WeekStartOutOfRange => Err(Refusal::new(
+            words::REFERENCE_OUT_OF_RANGE,
+            format!("the reference is out of range: {refusal:?}"),
+        )),
     }
 }

@@ -916,6 +916,7 @@ dependencies = [
  "core-base",
  "core-decls",
  "core-rows",
+ "leaf-temporal",
  "postcard",
  "serde",
  "serde_json",
