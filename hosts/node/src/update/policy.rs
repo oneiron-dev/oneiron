@@ -1,5 +1,6 @@
 //! Update policy: reading, writing, pinning, unpinning, and selecting whether an update may
-//! install immediately, wait for `--now`, or must be refused read-only.
+//! install immediately, wait for `--now`, or must be refused read-only. A pin holds until
+//! `--unpin`: no other command ends it or moves it to another version.
 
 use super::place;
 use serde_json::{Map, Value, json};
@@ -7,6 +8,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 pub(super) const MODE_FILE: &str = "update-mode.json";
+/// The version of this program: the installed version, and the one that `--pin` holds.
+const INSTALLED_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Prior {
@@ -69,6 +72,13 @@ pub(super) enum Selection {
     OnPress,
 }
 
+/// The mode that `--unpin` stored and, where that ended a pin, the version the pin held: `None`
+/// where the mode was not pinned, and where damaged bytes were replaced.
+pub(super) struct Unpinned {
+    pub(super) mode: Mode,
+    pub(super) held: Option<String>,
+}
+
 pub(super) enum ModeError {
     BadUsage(String),
     Failed(String),
@@ -106,13 +116,33 @@ fn mode_path() -> Result<PathBuf, String> {
 pub(super) fn select(engine: &Path) -> Result<Selection, String> {
     match read_stored(&engine.join(MODE_FILE)) {
         Stored::Absent => Ok(Selection::Automatic),
-        Stored::Valid(Mode::Pinned { version, .. }) => {
-            Err(format!("update is pinned to version {version}"))
-        }
+        Stored::Valid(Mode::Pinned { version, .. }) => Err(pin_refusal(&version)),
         Stored::Valid(Mode::Automatic) => Ok(Selection::Automatic),
         Stored::Valid(Mode::OnPress) => Ok(Selection::OnPress),
         Stored::Damaged(message) | Stored::ReadError(message) => Err(message),
     }
+}
+
+/// Names the pin that refuses and, where the installed version is not the one it holds, says so.
+fn pin_refusal(held: &str) -> String {
+    match check_installed(held) {
+        Ok(()) => format!("update is pinned to version {held}"),
+        Err(cause) => format!("update is pinned to version {held}, but {cause}"),
+    }
+}
+
+/// [`pin_refusal`] for a command that would replace the pin itself.
+fn unpin_first(held: &str) -> String {
+    let refusal = pin_refusal(held);
+    format!("{refusal}; `host update --unpin` ends the pin")
+}
+
+/// Refuses an installed version that is not `held`, the one that a pin holds, and names it.
+pub(super) fn check_installed(held: &str) -> Result<(), String> {
+    if held == INSTALLED_VERSION {
+        return Ok(());
+    }
+    Err(format!("version {INSTALLED_VERSION} is installed"))
 }
 
 /// Reads the stored mode for `--status`. Refuses a dangling engine link, damaged bytes, or
@@ -131,6 +161,8 @@ pub(super) fn read_for_status(engine: &Path) -> Result<(PathBuf, Mode), String> 
     Ok((path, mode))
 }
 
+/// Stores the mode `value`. Refuses while a pin holds, and where the mode file cannot be read: it
+/// may hold one. Damaged bytes are replaced.
 pub(super) fn set_mode(value: &str) -> Result<Mode, ModeError> {
     let mode = match value {
         "automatic" => Mode::Automatic,
@@ -138,18 +170,29 @@ pub(super) fn set_mode(value: &str) -> Result<Mode, ModeError> {
         _ => return Err(ModeError::BadUsage(format!("unknown update mode: {value}"))),
     };
     let path = mode_path().map_err(ModeError::Failed)?;
+    match read_stored(&path) {
+        Stored::Valid(Mode::Pinned { version, .. }) => {
+            return Err(ModeError::Failed(unpin_first(&version)));
+        }
+        Stored::ReadError(message) => return Err(ModeError::Failed(message)),
+        Stored::Absent | Stored::Valid(_) | Stored::Damaged(_) => {}
+    }
     write_mode(&path, &mode, ensure_mode_dir).map_err(ModeError::Failed)?;
     Ok(mode)
 }
 
+/// Pins the installed version. Refuses to move a pin that holds another one.
 pub(super) fn pin() -> Result<String, String> {
     let path = mode_path()?;
     let before = match read_stored(&path) {
         Stored::Absent => Prior::Automatic,
+        Stored::Valid(Mode::Pinned { version, .. }) if version != INSTALLED_VERSION => {
+            return Err(unpin_first(&version));
+        }
         Stored::Valid(mode) => mode.prior(),
         Stored::Damaged(message) | Stored::ReadError(message) => return Err(message),
     };
-    let version = env!("CARGO_PKG_VERSION").to_string();
+    let version = INSTALLED_VERSION.to_string();
     let mode = Mode::Pinned {
         version: version.clone(),
         before,
@@ -158,17 +201,18 @@ pub(super) fn pin() -> Result<String, String> {
     Ok(version)
 }
 
-pub(super) fn unpin() -> Result<Mode, String> {
-    let path = mode_path()?;
-    let mode = match read_stored(&path) {
-        Stored::Absent => Mode::Automatic,
-        Stored::Valid(Mode::Pinned { before, .. }) => before.mode(),
-        Stored::Valid(mode) => mode,
-        Stored::Damaged(_) => Mode::Automatic,
+/// Ends a pin, whatever version it holds: the mode from before it is stored again. Writes any other
+/// mode as it was, and `automatic` over damaged bytes.
+pub(super) fn unpin(engine: &Path) -> Result<Unpinned, String> {
+    let path = engine.join(MODE_FILE);
+    let (mode, held) = match read_stored(&path) {
+        Stored::Absent | Stored::Damaged(_) => (Mode::Automatic, None),
+        Stored::Valid(Mode::Pinned { version, before }) => (before.mode(), Some(version)),
+        Stored::Valid(mode) => (mode, None),
         Stored::ReadError(message) => return Err(message),
     };
     write_mode(&path, &mode, place::ensure_dir)?;
-    Ok(mode)
+    Ok(Unpinned { mode, held })
 }
 
 fn read_stored(path: &Path) -> Stored {

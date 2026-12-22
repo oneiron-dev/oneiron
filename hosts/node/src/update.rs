@@ -8,7 +8,9 @@
 //! - [`notice`]: rendering and reporting already-completed outcomes and paired metadata.
 //!
 //! `<program> host update` sets, pins, unpins and reports that mode, `--offer` offers a program
-//! file that its release record names, and `--now` installs a waiting release.
+//! file that its release record names, and `--now` installs a waiting release. A pin holds the
+//! installed version until `--unpin`. Then the mode from before the pin is back, and a release that
+//! waited through the pin goes by that mode.
 //! [`offer_verified`] preserves the legacy idle byte-only contract, and
 //! [`offer_release`] pairs release identity, executable bytes, and supplied change metadata
 //! atomically end-to-end.
@@ -163,10 +165,29 @@ fn pin() -> ExitCode {
 }
 
 fn unpin() -> ExitCode {
-    match policy::unpin() {
-        Ok(mode) => notice::report(notice::Outcome::Unpinned(&mode)),
-        Err(message) => notice::report(notice::Outcome::Failed(&message)),
-    }
+    policy::engine_home()
+        .and_then(|engine| end_pin(&engine))
+        .unwrap_or_else(|message| notice::report(notice::Outcome::Failed(&message)))
+}
+
+/// Brings back the mode from before the pin and reports it, then hands on what waited through the
+/// pin and reports that. Where no pin ended, what waits is left alone.
+fn end_pin(engine: &Path) -> Result<ExitCode, String> {
+    let unpinned = policy::unpin(engine)?;
+    let told = notice::report(notice::Outcome::Unpinned(&unpinned.mode));
+    let Some(held) = unpinned.held else {
+        return Ok(told);
+    };
+    let handed = hand_on_waiting(engine, &held).map_err(|error| error.to_string())?;
+    Ok(match handed {
+        None => told,
+        Some((policy::Selection::Automatic, meta)) => {
+            notice::report(notice::Outcome::InstalledWaiting(&meta))
+        }
+        Some((policy::Selection::OnPress, meta)) => {
+            notice::report(notice::Outcome::DeferredRelease(&meta))
+        }
+    })
 }
 
 fn status(as_json: bool) -> ExitCode {
@@ -246,7 +267,8 @@ pub fn offer_verified(version: &str, executable: &Path) -> io::Result<()> {
 
 /// Offers this idle installation a [`VerifiedRelease`], keeping its release identity, executable
 /// bytes, and supplied change metadata atomically paired through `automatic` placement, deferred
-/// `on-press` waiting state, waiting replacement, and `host update --now`.
+/// `on-press` waiting state, waiting replacement, and `host update --now`. A pin refuses it and
+/// keeps nothing of it: the host still holds the release, and offers it again after `--unpin`.
 pub fn offer_release(release: &VerifiedRelease) -> io::Result<OfferOutcome> {
     offer_inner(&release.version, &release.source, &release.changes, true)
 }
@@ -305,9 +327,37 @@ fn press(engine: &Path) -> io::Result<Option<WaitingMetadata>> {
     let Some(meta) = read_waiting(&dir)? else {
         return Ok(None);
     };
-    let placed = place::install_waiting(engine, meta.executable_hash.as_deref())?;
-    stayed(&meta, placed)?;
+    install_waiting(engine, &meta)?;
     Ok(Some(meta))
+}
+
+fn install_waiting(engine: &Path, meta: &WaitingMetadata) -> io::Result<()> {
+    let placed = place::install_waiting(engine, meta.executable_hash.as_deref())?;
+    stayed(meta, placed)
+}
+
+/// The release that waited through a pin to version `held`, and the mode it now goes by:
+/// `automatic` installs it and `on-press` keeps it waiting for `--now`. Where the installed version
+/// is not the one the pin held, `automatic` refuses it, and it waits on.
+fn hand_on_waiting(
+    engine: &Path,
+    held: &str,
+) -> io::Result<Option<(policy::Selection, WaitingMetadata)>> {
+    let selection = policy::select(engine).map_err(io::Error::other)?;
+    let Some(meta) = read_waiting(&engine.join(WAITING_DIR))? else {
+        return Ok(None);
+    };
+    if selection == policy::Selection::Automatic {
+        policy::check_installed(held).map_err(|cause| {
+            let version = &meta.version;
+            io::Error::other(format!(
+                "waiting update {version} was held back: the pin held version {held}, but {cause}; \
+                 `host update --now` installs it"
+            ))
+        })?;
+        install_waiting(engine, &meta)?;
+    }
+    Ok(Some((selection, meta)))
 }
 
 /// A release that was rolled back is an error, and its message is the notice.
