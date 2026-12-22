@@ -531,6 +531,7 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
     let seen = NoteSeen { pin: version.as_ref().and_then(|version| version.pin()), version: version.clone(), ..act.with_edited(note.seen(status)) };
     read(&crate::forms::RelayBriefView {
         relay: super::relay::evidence(act, seen.note),
+        carry: super::carry_fields::for_author(act, &note),
         view: BriefView {
             note: seen,
             text,

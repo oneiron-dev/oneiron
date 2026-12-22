@@ -229,7 +229,10 @@ notes-b6 | CHOICE | light | The monthly review's cadence is 30 days (a period), 
 note's own overrides); `notes.create` (a brief is the registered kind `brief`), `notes.edit` (a note's whole text), `notes.find`, `notes.list`,
 `notes.brief.view` (the read of any LIVE note's text; an archived note answers `notes.archived` and is read with `notes.archived.view`, a recorded read), `notes.cite`, `notes.uncite`, `notes.seal`, `notes.archive`,
 `notes.restore`, `notes.kind.register`; for the Dreamer `notes.review.next` and `notes.review.record` (in no role
-preset: the calling pack asks for both in its own Grant). The entries that fill `board.section` and `artifacts.kind`
+preset: the calling pack asks for both in its own Grant). Both views tell the note's own author, and no other
+reader, `carry`: its own overrides apart from what its kind gives, the values in force, its seal and the rows it was
+written from (of an archived note: how many), so that whoever carries it to another place guesses no default and opens
+no private exception (`kits/resident/rehome_notes.py`; `tests/carry_fields.rs`). The entries that fill `board.section` and `artifacts.kind`
 are named by the pack name `notes` (the board's `BuildArgs::filler`; the artifacts pack's key `artifacts.kind.fillers`,
 entry `"notes.note": notes`).
 

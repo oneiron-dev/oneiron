@@ -203,8 +203,13 @@ impl Act<'_> {
     /// The defaults in force for one note: its kind's (with the Settings at the kind's row), then its own overrides.
     /// A note of a kind that is no longer in force keeps the defaults of a kind nobody registered.
     pub fn defaults_of(&self, note: &Note) -> KindDefaults {
-        let kind = self.kind_in_force(note.kind()).unwrap_or_else(crate::note_kinds::unregistered_kind_defaults);
-        note_defaults(kind, &note.overrides())
+        note_defaults(self.kind_defaults_of(note), &note.overrides())
+    }
+
+    /// What the note's kind gives it before its own overrides.
+    pub fn kind_defaults_of(&self, note: &Note) -> KindDefaults {
+        self.kind_in_force(note.kind())
+            .unwrap_or_else(crate::note_kinds::unregistered_kind_defaults)
     }
 
     /// Whether a note is put for its writer alone: its level in force is `writer_only`.

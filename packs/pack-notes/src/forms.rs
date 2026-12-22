@@ -6,7 +6,7 @@
 //! `core_pack_api::rows::scope::Moment`, `Source` `core_pack_api::rows::memory::Source`, and a place in a note's
 //! text is the core's: `core_pack_api::document::{TextCursor, Version}`.
 
-use crate::note_kinds::{Extraction, Level, NoteOverrides, Retention};
+use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::document::{OpId, TextCursor, Version};
 use core_pack_api::rows::memory::Source;
@@ -79,6 +79,17 @@ pub struct Overrides {
 impl From<Overrides> for NoteOverrides {
     fn from(o: Overrides) -> NoteOverrides {
         NoteOverrides { extraction: o.extraction, level: o.level, retention: o.retention, archive_after_days: o.archive_after_days }
+    }
+}
+
+impl From<NoteOverrides> for Overrides {
+    fn from(o: NoteOverrides) -> Overrides {
+        Overrides {
+            extraction: o.extraction,
+            level: o.level,
+            retention: o.retention,
+            archive_after_days: o.archive_after_days,
+        }
     }
 }
 
@@ -337,6 +348,24 @@ pub struct BriefView {
     pub citations: Vec<CitationView>,
 }
 
+/// What the two views tell a note's own author beside it, and no other reader: enough to carry the note to another
+/// place as it is. A private override is told apart from what the kind gives, so nobody has to guess a default.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarryFields {
+    /// The note's own overrides, as at its birth.
+    pub overrides: Overrides,
+    /// What its kind gives here, with the Settings applied; of a kind no longer in force, what its notes keep.
+    pub kind_defaults: KindDefaults,
+    /// The values in force for the note.
+    pub in_force: KindDefaults,
+    /// The rows it was written from that its author is shown: a reader who is not shown one is not given the note.
+    pub written_from: Vec<RowKey>,
+    /// How many more it was written from: not shown to its author now, or gone.
+    pub not_shown: u32,
+    /// Whether it is sealed. An archived note's status does not say.
+    pub sealed: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelaySource {
     pub route: String,
@@ -402,11 +431,14 @@ pub struct RelayEvidence {
     pub source: RelaySource,
 }
 
-/// BriefView is the unchanged postcard prefix. Only the JSON note gains a field.
+/// BriefView is the unchanged postcard prefix; `relay`, then `carry`, follow it only where one stands, so an older
+/// answer reads as one with neither. In JSON the note gains `relay` and the view `carry`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayBriefView {
     pub view: BriefView,
     pub relay: Option<RelayEvidence>,
+    /// For the note's own author alone.
+    pub carry: Option<CarryFields>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -423,14 +455,17 @@ struct Brief<N> {
     text: String,
     version: Option<Version>,
     citations: Vec<CitationView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carry: Option<CarryFields>,
 }
 
 impl Serialize for RelayBriefView {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         if !to.is_human_readable() {
-            return match &self.relay {
-                None => self.view.serialize(to),
-                Some(_) => (&self.view, &self.relay).serialize(to),
+            return match (&self.relay, &self.carry) {
+                (None, None) => self.view.serialize(to),
+                (Some(_), None) => (&self.view, &self.relay).serialize(to),
+                (relay, Some(_)) => (&self.view, relay, &self.carry).serialize(to),
             };
         }
         let note = AttributedNote {
@@ -438,11 +473,15 @@ impl Serialize for RelayBriefView {
             relay: self.relay.clone(),
         };
         use serde::ser::SerializeStruct;
-        let mut brief = to.serialize_struct("BriefView", 4)?;
+        let fields = 4 + usize::from(self.carry.is_some());
+        let mut brief = to.serialize_struct("BriefView", fields)?;
         brief.serialize_field("note", &note)?;
         brief.serialize_field("text", &self.view.text)?;
         brief.serialize_field("version", &self.view.version)?;
         brief.serialize_field("citations", &self.view.citations)?;
+        if self.carry.is_some() {
+            brief.serialize_field("carry", &self.carry)?;
+        }
         brief.end()
     }
 }
@@ -453,17 +492,20 @@ impl<'de> Deserialize<'de> for RelayBriefView {
             #[derive(Deserialize)]
             struct Wire {
                 view: BriefView,
-                #[serde(default, deserialize_with = "read_relay")]
+                #[serde(default, deserialize_with = "read_tail")]
                 relay: Option<RelayEvidence>,
+                #[serde(default, deserialize_with = "read_tail")]
+                carry: Option<CarryFields>,
             }
-            let Wire { view, relay } = Wire::deserialize(from)?;
-            return Ok(Self { view, relay });
+            let Wire { view, relay, carry } = Wire::deserialize(from)?;
+            return Ok(Self { view, relay, carry });
         }
         let Brief {
             note,
             text,
             version,
             citations,
+            carry,
         } = Brief::<AttributedNote>::deserialize(from)?;
         let AttributedNote { note, relay } = note;
         Ok(Self {
@@ -474,22 +516,23 @@ impl<'de> Deserialize<'de> for RelayBriefView {
                 citations,
             },
             relay,
+            carry,
         })
     }
 }
 
 // Postcard's slice reader has no size hint for a one-field tuple only at EOF.
-fn read_relay<'de, D: serde::Deserializer<'de>>(
+fn read_tail<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     from: D,
-) -> Result<Option<RelayEvidence>, D::Error> {
+) -> Result<Option<T>, D::Error> {
     if from.is_human_readable() {
         return Option::deserialize(from);
     }
-    struct Tail;
-    impl<'de> serde::de::Visitor<'de> for Tail {
-        type Value = Option<RelayEvidence>;
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Tail<T> {
+        type Value = Option<T>;
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("note attribution")
+            f.write_str("a field after the view")
         }
         fn visit_seq<A: serde::de::SeqAccess<'de>>(
             self,
@@ -499,10 +542,10 @@ fn read_relay<'de, D: serde::Deserializer<'de>>(
                 return Ok(None);
             }
             seq.next_element()?
-                .ok_or_else(|| serde::de::Error::missing_field("relay"))
+                .ok_or_else(|| serde::de::Error::missing_field("a field after the view"))
         }
     }
-    from.deserialize_tuple(1, Tail)
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
 /// `notes.diary.read`: a private note of another, read with a stated reason in one line.
