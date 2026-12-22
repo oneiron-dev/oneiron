@@ -48,7 +48,7 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
         MAP_TOOL => Ok(pages.budgeted(asked, server.start_map(), None, false)),
         HELP_TOOL => server
-            .help(replies.full, &call)
+            .help(replies, &call)
             .map(|said| pages.budgeted(asked, said, None, false))
             .map_err(Refusal::of),
         _ => invoke_tool(server, &pages, request, &call),
@@ -68,7 +68,11 @@ fn invoke_tool(
         decision,
         call,
         |effective| tasks::prepare(server, request, effective),
-        |effective| server.call_tool(effective).map_err(Refusal::of),
+        |effective| {
+            server
+                .call_tool(pages.replies, effective)
+                .map_err(Refusal::of)
+        },
         |ready, result| tasks::wrap(server, ready, result),
         |result| delivered(server, pages, request.id, result),
     )

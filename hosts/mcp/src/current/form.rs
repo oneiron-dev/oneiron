@@ -18,7 +18,9 @@ use super::{
     CAPABILITIES_KEY, Refusal, Replies, Request, Server, framed, framed_error, hash_part,
     path_bytes,
 };
-use crate::{CallArguments, CallParams, LIST_VERBS, args_text, kind, names_of, sent_width};
+use crate::{
+    CallArguments, CallParams, LIST_VERBS, VIEW_FIELD, args_text, kind, names_of, sent_width,
+};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
@@ -313,6 +315,8 @@ struct ParsedCall {
     effective_place: Option<Value>,
     raw_call: Option<Value>,
     call_key: Option<String>,
+    /// The view the completed call's reply has, as this call names it. It is not of the effect the state binds.
+    view: Option<Value>,
 }
 
 fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
@@ -322,7 +326,7 @@ fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
     };
     if top
         .keys()
-        .any(|key| !matches!(key.as_str(), "args" | "place" | "call"))
+        .any(|key| !matches!(key.as_str(), "args" | "place" | "call" | VIEW_FIELD))
     {
         return None;
     }
@@ -362,6 +366,7 @@ fn parse_call(server: &Server, call: &CallParams) -> Option<ParsedCall> {
         effective_place,
         raw_call: parsed.call,
         call_key,
+        view: parsed.view,
     })
 }
 
@@ -555,6 +560,9 @@ fn apply_answers(
     }
     if let Some(call_id) = &parsed.raw_call {
         envelope.insert("call".into(), call_id.clone());
+    }
+    if let Some(view) = &parsed.view {
+        envelope.insert(VIEW_FIELD.into(), view.clone());
     }
     let raw = RawValue::from_string(Value::Object(envelope).to_string())
         .map_err(|e| Refusal::Internal(format!("failed to serialize completed call: {e}")))?;
@@ -1051,6 +1059,46 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir1);
         let _ = std::fs::remove_dir_all(&dir2);
+    }
+
+    /// Row mcp-shows-vault-ids-for-models: a call that names its reply's view is offered the form as one that names
+    /// none, under the same state, and the call that the answers complete names that view.
+    #[test]
+    fn a_completed_call_has_the_view_its_caller_named() {
+        let server = fake_server(None, None);
+        let parsed = |view: Option<&str>| {
+            let brief = json!({"objective": "obj-1", "intent": ""});
+            let mut arguments = json!({"args": {"role": "Task", "brief": brief}});
+            if let Some(view) = view {
+                arguments[VIEW_FIELD] = json!(view);
+            }
+            let call = CallParams {
+                name: TASKS_CREATE_TOOL.into(),
+                arguments: Some(RawValue::from_string(arguments.to_string()).unwrap()),
+            };
+            parse_call(&server, &call).expect("a call that may be offered the form")
+        };
+        let (bare, viewed) = (parsed(None), parsed(Some("model")));
+        let form = inspect_with_schema(
+            TASKS_CREATE_VERB.into(),
+            "tasks.form.create_args".into(),
+            true,
+            fake_schema(),
+            &viewed.args_map,
+        )
+        .unwrap();
+        let state = |parsed| request_state(&server, TASKS_CREATE_TOOL, parsed, &form);
+        assert_eq!(state(&bare), state(&viewed));
+
+        let line = format!("01{}", "a0".repeat(32));
+        let answers = Map::from_iter([("line".into(), json!(line)), ("watch".into(), json!(true))]);
+        let completed = |parsed| {
+            let call = apply_answers(parsed, &form, &answers).ok().unwrap();
+            serde_json::from_str::<Value>(call.arguments.unwrap().get()).unwrap()
+        };
+        assert_eq!(completed(&viewed)[VIEW_FIELD], "model");
+        assert_eq!(completed(&viewed)["args"], completed(&bare)["args"]);
+        assert!(completed(&bare).get(VIEW_FIELD).is_none());
     }
 
     #[test]

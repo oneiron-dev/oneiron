@@ -1,8 +1,9 @@
 //! The Gate lists every verb in force, including those this caller cannot use. Decide
 //! whether Code Mode is installed before looking at grants. Never infer it from a call.
 use super::{
-    CALL_SAYS, CallParams, Failed, Forms, Server, arguments_text, fields_named, granted,
-    input_schema, kind_of, not_here_says, refused_result, takes_nothing, tools_of,
+    CALL_SAYS, CallParams, Failed, Forms, Replies, Server, VIEW_FIELD, View, arguments_text,
+    fields_named, granted, input_schema, kind_of, not_here_says, refused_result, takes_nothing,
+    tools_of,
 };
 use host_node::code_mode_guide;
 use serde::Deserialize;
@@ -107,6 +108,7 @@ fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
     let fields = &mut schema["properties"];
     fields["place"] = json!({"type":"object", "description":"the place (default: the server's)"});
     fields["call"] = json!({"type":"string", "description": CALL_SAYS});
+    fields[VIEW_FIELD] = View::schema();
     let purpose = if tool == "resume" {
         rename_run(&mut schema);
         "Resume a run by run_ref (the run id from the earlier answer). Its output is text, or a \
@@ -154,6 +156,7 @@ pub(super) fn arguments(server: &Server, tool: &str, raw: String) -> Result<Stri
         serde_json::from_str(&raw).map_err(|e| (-32602, e.to_string()))?;
     let place = fields.remove("place");
     let call = fields.remove("call");
+    let view = fields.remove(VIEW_FIELD);
     let mut args = own_fields(fields);
     // An input given as text is its bytes.
     if let Some(Value::String(text)) = args.get("input") {
@@ -171,7 +174,7 @@ pub(super) fn arguments(server: &Server, tool: &str, raw: String) -> Result<Stri
     {
         fill(server, fields)?;
     }
-    Ok(json!({"args":args, "place":place, "call":call}).to_string())
+    Ok(json!({"args":args, "place":place, "call":call, VIEW_FIELD:view}).to_string())
 }
 
 /// A tool's fields as given directly, or in `args` as an ordinary verb's are: an object, or a text
@@ -440,7 +443,7 @@ impl Server {
             super::ordinary_tools()
         } else {
             "The vault's door. Code Mode tools take their input fields directly, with optional \
-             place and call. Calls use your key and remain subject to the Gate."
+             place, call and view. Calls use your key and remain subject to the Gate."
                 .into()
         };
         if seat.0.contains_key("talk.turn.post") && seat.0.contains_key("notes.create") {
@@ -485,11 +488,12 @@ impl Server {
 
     /// The server's own tool [`HELP_TOOL`]: a view of the seat's verbs as the Gate gives them now.
     /// Where the list holds no such tool, the name is as any other.
-    pub(super) fn help(&self, full: bool, call: &CallParams) -> Result<Value, Failed> {
+    pub(super) fn help(&self, replies: &Replies, call: &CallParams) -> Result<Value, Failed> {
+        let full = replies.full;
         let list = self.verbs()?;
         let seat = Granted::of(&list);
         if !offers_help(&seat, full) {
-            return self.call_tool(call);
+            return self.call_tool(replies, call);
         }
         let said = Asked::read(call).and_then(|asked| match asked {
             Asked::Default => Ok(self.guided_view(&seat, full)),

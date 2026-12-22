@@ -39,6 +39,11 @@
 //! byte for byte (a part ends on a character's edge), and the line of each part is within the budget. The cursors are this process's own and name the eight newest
 //! long replies; an older cursor is refused with the word to call the tool again. A reply within the budget is unchanged.
 //!
+//! THE MODEL VIEW (row mcp-shows-vault-ids-for-models): with `--reply-view model` (else `ONEIRON_REPLY_VIEW`) a tool's
+//! reply shows the vault's short IDs where the door gives them, in its text, its structured copy and its parts alike,
+//! and so does the start at the door; a call that names a `view` beside its args has that one. The view is `whole`
+//! where nothing says otherwise: a reply holds full IDs, and the door is asked nothing more (`model_reply`).
+//!
 //! THE START AT THE DOOR (row m3-start-at-the-door-with-no-hook): a harness with no start hook (prime-agent has none)
 //! gives its seat no start: no charter, no carried words, no asks. So the server started from the command line gives
 //! the start itself when no hook gave it in this session ([`host_node::hook::start_given`]: the key folder's mark of a
@@ -73,11 +78,15 @@
 mod board;
 mod current;
 pub mod http;
+mod model_reply;
 mod projection;
 
 use host_door_client::{self as door, OwnKey};
 use host_node::forms::{Forms, WalkForms};
-use host_node::hook::{AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, SESSION_VAR, START_MAP};
+use host_node::hook::{
+    AS_VAR, DOOR_SESSION, MAP_TOOL, PLACE_VAR, REPLY_VIEW_VAR, SESSION_VAR, START_MAP,
+};
+use model_reply::{VIEW_FIELD, View};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -115,7 +124,7 @@ pub const START_WORD: &str = "--start-at-door";
 const FULL_WORD: &str = "--full";
 
 /// `<program> [--as <folder>] mcp [--full] [--start-at-door] [--place <json>] [--door <path>]
-/// [--reply-budget <bytes>]`, when the command line is that; `None` for any
+/// [--reply-budget <bytes>] [--reply-view model|whole]`, when the command line is that; `None` for any
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
 /// place is the one a tool call takes when it names none (also `ONEIRON_PLACE`); the door is `ONEIRON_DOOR` unless
@@ -137,6 +146,9 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     let mut budget = std::env::var(BUDGET_VAR)
         .ok()
         .filter(|b| !b.trim().is_empty());
+    let mut view = std::env::var(REPLY_VIEW_VAR)
+        .ok()
+        .and_then(|word| View::named(&word));
     let at_initialize = rest.contains(&START_WORD);
     let full = rest.contains(&FULL_WORD);
     let rest: Vec<&str> = rest
@@ -149,11 +161,13 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
             ["--place", text] => place = Some((*text).to_string()),
             ["--door", path] => at = Some(PathBuf::from(path)),
             ["--reply-budget", bytes] => budget = Some((*bytes).to_string()),
+            ["--reply-view", word] if View::named(word).is_some() => view = View::named(word),
             _ => {
                 eprintln!(
                     "usage: [--as <key folder>] mcp [{FULL_WORD}] [{START_WORD}] [--place <json>] \
-                     [--door <path>] [--reply-budget <bytes>] (the door is {} unless --door names \
-                     it. The budget is {BUDGET_VAR}, else {DEFAULT_BUDGET}. 0 turns it off)",
+                     [--door <path>] [--reply-budget <bytes>] [--reply-view model|whole] (the door \
+                     is {} unless --door names it. The budget is {BUDGET_VAR}, else \
+                     {DEFAULT_BUDGET}. 0 turns it off. The view is {REPLY_VIEW_VAR}, else whole)",
                     door::DOOR_VAR,
                 );
                 return Some(ExitCode::from(2));
@@ -204,6 +218,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     let stdin = io::stdin();
     let mut replies = Replies::new(budget).giving_start(at_initialize);
     replies.full = full;
+    replies.view = view.unwrap_or_default();
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
     end_door_start();
     match served {
@@ -294,6 +309,8 @@ pub struct Replies {
     start: RefCell<DoorStart>,
     at_initialize: bool,
     full: bool,
+    /// The view of a reply whose call names none.
+    view: View,
 }
 
 struct Held {
@@ -344,6 +361,7 @@ impl Replies {
             start: RefCell::new(DoorStart::Off),
             at_initialize: false,
             full: false,
+            view: View::default(),
         }
     }
 
@@ -755,6 +773,8 @@ struct CallArguments {
     place: Option<Box<RawValue>>,
     /// The caller's own name for the call (row hole-write-retry-once): see [`CALL_FIELD`].
     call: Option<Value>,
+    /// The view of this reply alone: see [`VIEW_FIELD`].
+    view: Option<Value>,
 }
 
 /// The field of a tool's arguments that names the call (row hole-write-retry-once; M2-12 of the batch read of M2;
@@ -906,10 +926,10 @@ impl Server {
                     Ok(replies.budgeted_with(&id, self.start_map(), None))
                 }
                 Ok(call) if call.name == projection::HELP_TOOL => self
-                    .help(replies.full, &call)
+                    .help(replies, &call)
                     .map(|result| replies.budgeted(&id, result)),
                 Ok(call) => self
-                    .call_tool(&call)
+                    .call_tool(replies, &call)
                     .map(|result| self.tool_reply(replies, &id, result)),
                 Err(why) => Err((-32602, why)),
             },
@@ -983,7 +1003,7 @@ impl Server {
             *replies.start.borrow_mut() = DoorStart::Done;
             return None;
         }
-        let shown = self.start_shown(&replies.door_session(), true);
+        let shown = self.start_shown(replies, true);
         *replies.start.borrow_mut() = DoorStart::Owed(shown.clone());
         Some(shown)
     }
@@ -1013,8 +1033,9 @@ impl Server {
     fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
         let owed = match effective_door_start(replies) {
             DoorStart::Off | DoorStart::Done => return None,
-            DoorStart::Unasked => (!self.hook_gave_start())
-                .then(|| (self.start_shown(&replies.door_session(), false), false)),
+            DoorStart::Unasked => {
+                (!self.hook_gave_start()).then(|| (self.start_shown(replies, false), false))
+            }
             DoorStart::Owed(shown) => (!self.hook_gave_start()).then_some((shown, true)),
         };
         *replies.start.borrow_mut() = DoorStart::Done;
@@ -1039,28 +1060,17 @@ impl Server {
         })
     }
 
-    /// The start as the door gives it: `hook start` run by this program as this server's seat (its key folder, door,
-    /// place; the room and the table as the harness set them), under `session`, no words; its first [`START_SHOWN`]
+    /// The start as the door gives it: [`Self::hook_start`] run by this program; its first [`START_SHOWN`]
     /// characters after one line that says how many of how many. A start that could not run says so in that line.
-    fn start_shown(&self, session: &str, twice: bool) -> String {
+    fn start_shown(&self, replies: &Replies, twice: bool) -> String {
+        let session = &replies.door_session();
         let mut run = match std::env::current_exe() {
-            Ok(program) => Command::new(program),
+            Ok(program) => self.hook_start(program, replies),
             Err(e) => {
                 return format!(
                     "{DOOR_START}: no hook gave this session its start, and the door could not give it: this program is not found ({e})"
                 );
             }
-        };
-        run.args(["hook", "start", "--query", "", "--session", session])
-            .env(door::DOOR_VAR, &self.door)
-            .env_remove(SESSION_VAR);
-        match self.local_folder() {
-            Some(folder) => run.env(AS_VAR, folder),
-            None => run.env_remove(AS_VAR),
-        };
-        match &self.place {
-            Some(place) => run.env(PLACE_VAR, place),
-            None => run.env_remove(PLACE_VAR),
         };
         let mut open = DOOR_OPEN.lock().unwrap_or_else(|e| e.into_inner());
         let said = match run
@@ -1109,6 +1119,26 @@ impl Server {
             };
         }
         door_start_text(&start, twice)
+    }
+
+    /// The `hook start` of `program` as this server's seat (its key folder, door, place; the room and the table as
+    /// the harness set them), under the door's own session, no words, in the view the session's replies have.
+    fn hook_start(&self, program: PathBuf, replies: &Replies) -> Command {
+        let mut run = Command::new(program);
+        run.args(["hook", "start", "--query", "", "--session"])
+            .arg(replies.door_session())
+            .env(door::DOOR_VAR, &self.door)
+            .env(REPLY_VIEW_VAR, replies.view.word())
+            .env_remove(SESSION_VAR);
+        match self.local_folder() {
+            Some(folder) => run.env(AS_VAR, folder),
+            None => run.env_remove(AS_VAR),
+        };
+        match &self.place {
+            Some(place) => run.env(PLACE_VAR, place),
+            None => run.env_remove(PLACE_VAR),
+        };
+        run
     }
 
     /// The whole map the key's newest long start left in the key folder, as [`map_tool`] prints it; a refusal that says
@@ -1198,7 +1228,7 @@ impl Server {
         Ok(tools.into_values().collect())
     }
 
-    fn call_tool(&self, call: &CallParams) -> Result<Value, Failed> {
+    fn call_tool(&self, replies: &Replies, call: &CallParams) -> Result<Value, Failed> {
         let mut listed = None;
         let target = projection::target(&call.name).unwrap_or(&call.name);
         let verb = if target.contains('.') {
@@ -1258,18 +1288,22 @@ impl Server {
         {
             request.push_str(&format!(",\"place\":{place}"));
         }
+        let view = replies.view.of_call(arguments.view.as_ref());
+        request.push_str(view.asked());
         if let Some(args) = arguments.args.as_deref() {
             request.push_str(&format!(",\"args\":{}", args_text(args.get())));
         }
         request.push('}');
         let mut result = match self.ask(&request) {
-            Ok(mut answer) => {
+            Ok(answer) => {
                 // In a harness session, the note the call wrote is noted as that session's, the path `call` takes; a
                 // server started from the kit's config (no session) notes it under its harness's open turn.
                 if let Some(folder) = self.local_folder() {
                     let written = arguments.args.as_deref().map(|args| args_text(args.get()));
                     host_node::hook::note_server_write(folder, &verb, written.as_deref(), &answer);
                 }
+                // The text, the structured copy and the parts are all made of the one output shown from here on.
+                let mut answer = view.shown(answer);
                 projection::text_output(&call.name, &mut answer);
                 tool_result(answer)
             }
@@ -1435,7 +1469,7 @@ fn arguments_text(raw: &str) -> String {
 }
 
 /// The surface's own top-level keys in `tools/call` arguments.
-const SURFACE_KEYS: [&str; 3] = ["args", "place", CALL_FIELD];
+const SURFACE_KEYS: [&str; 4] = ["args", "place", CALL_FIELD, VIEW_FIELD];
 
 /// Strip any untrusted top-level `"as"` field from tool arguments so it is never
 /// folded into verb arguments; only the server seat key signs door calls.
@@ -1450,9 +1484,9 @@ fn strip_untrusted_as(raw: String) -> String {
 }
 
 /// Parse `tools/call` arguments after text unwrapping, untrusted-`as` stripping and projection.
-/// Any JSON object containing none of [`SURFACE_KEYS`] (`args`, `place`, `call`) is taken directly
-/// as the verb's `args` input at the server's default place with no `call` idempotency name;
-/// an object containing any surface key parses as [`CallArguments`] unchanged.
+/// Any JSON object containing none of [`SURFACE_KEYS`] (`args`, `place`, `call`, `view`) is taken directly
+/// as the verb's `args` input at the server's default place with no `call` idempotency name, in the
+/// session's view; an object containing any surface key parses as [`CallArguments`] unchanged.
 fn parse_call_arguments(tool: &str, text: String) -> Result<CallArguments, Failed> {
     let bad = |e: serde_json::Error| (-32602, format!("the arguments of {tool} do not read: {e}"));
     let value: Value = serde_json::from_str(&text).map_err(bad)?;
@@ -1463,6 +1497,7 @@ fn parse_call_arguments(tool: &str, text: String) -> Result<CallArguments, Faile
             args: Some(RawValue::from_string(text).map_err(bad)?),
             place: None,
             call: None,
+            view: None,
         });
     }
     serde_json::from_str(&text).map_err(bad)
@@ -1856,6 +1891,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
                 "args": args,
                 "place": {"type": "object", "description": "the place the call is made at, as the door's `id` prints it (default: the server's)"},
                 CALL_FIELD: {"type": "string", "description": CALL_SAYS},
+                VIEW_FIELD: View::schema(),
             },
         });
         if !nothing {
@@ -2386,6 +2422,22 @@ mod tests {
             short["structuredContent"]["output"]
         );
         assert_eq!(first["structuredContent"]["answer"], "done");
+    }
+
+    /// Row mcp-shows-vault-ids-for-models: the start at the door is told the view of its session's replies, whatever
+    /// this server's own environment says (its command line wins over that).
+    #[test]
+    fn the_start_at_the_door_is_told_the_sessions_view() {
+        for view in [View::Whole, View::Model] {
+            let mut replies = Replies::new(0);
+            replies.view = view;
+            let start = server().hook_start("oneiron".into(), &replies);
+            let told = start
+                .get_envs()
+                .find(|(name, _)| *name == REPLY_VIEW_VAR)
+                .and_then(|(_, word)| word?.to_str());
+            assert_eq!(told, Some(view.word()));
+        }
     }
 
     /// Row hole-reply-budget-with-the-door-start: a first reply over the budget with the start comes in parts whose
