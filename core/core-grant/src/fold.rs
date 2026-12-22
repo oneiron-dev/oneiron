@@ -1661,7 +1661,11 @@ fn role_power_change(
         ));
     }
     let giver = Holder::person(by);
+    let mut auth_grants: BTreeSet<GrantId> = BTreeSet::new();
     let parent = if let Some(owner_grant) = owner_grant_of(by, &auth, people) {
+        if p.member {
+            auth_grants.insert(owner_grant);
+        }
         Some(owner_grant)
     } else {
         let (assign_basis, _) = holds(
@@ -1677,7 +1681,10 @@ fn role_power_change(
         )
         .map_err(lacks(&powers::ASSIGN_ROLE))?;
         if p.member {
-            holds(
+            if let Some(g) = assign_basis.grant() {
+                auth_grants.insert(g);
+            }
+            let (power_basis, _) = holds(
                 &giver,
                 &cell.power,
                 &cell.reach,
@@ -1689,6 +1696,9 @@ fn role_power_change(
                 true,
             )
             .map_err(lacks(&cell.power))?;
+            if let Some(g) = power_basis.grant() {
+                auth_grants.insert(g);
+            }
         } else {
             holds(
                 &giver,
@@ -1711,6 +1721,11 @@ fn role_power_change(
         assign_basis.grant()
     };
     drop(auth);
+    let voided_by = if p.member {
+        unseen_take_backs_on(part, &auth_grants, d)?
+    } else {
+        BTreeSet::new()
+    };
     let hist = part.role_powers.entry(cell).or_default();
     match d.act_id {
         Some(act_id) => {
@@ -1730,6 +1745,8 @@ fn role_power_change(
                     parent,
                     observed_basis: p.observed_basis,
                     seen_cell_acts,
+                    auth_grants,
+                    voided_by,
                 },
             );
         }
@@ -1741,10 +1758,71 @@ fn role_power_change(
                 parent,
                 observed_basis: Vec::new(),
                 seen_cell_acts: BTreeSet::new(),
+                auth_grants,
+                voided_by: BTreeSet::new(),
             });
         }
     }
     Ok(())
+}
+
+/// GR-3 / Card T2: concurrent unseen take-backs on any authorizing Grant of a
+/// `RolePowerChange { member: true }`. A lapse (`RanOut`) is not a take-back.
+fn unseen_take_backs_on(
+    part: &GrantPart,
+    auth_grants: &BTreeSet<GrantId>,
+    d: &Decided,
+) -> Result<BTreeSet<ActId>, Refusal> {
+    let is_tb = |c: &EndCause| {
+        matches!(
+            c,
+            EndCause::TakenBack | EndCause::GivenUp | EndCause::ReachedByEnd
+        )
+    };
+    let mut voided = BTreeSet::new();
+    for gid in auth_grants {
+        let Some(e) = part.grants.get(gid).filter(|e| e.state == GrantState::Ended) else {
+            continue;
+        };
+        let unseen: Vec<ActId> = e
+            .ends
+            .iter()
+            .filter(|(act, cause)| is_tb(cause) && !d.history.knows(act))
+            .map(|(act, _)| *act)
+            .collect();
+        if !unseen.is_empty() {
+            voided.extend(unseen);
+        } else if e.ends.is_empty()
+            && e.cause.as_ref().is_some_and(is_tb)
+            && e.ended_by.is_some_and(|end| !d.history.knows(&end))
+        {
+            return Err(refuse(
+                words::CONCURRENT_TAKE_BACK,
+                "this role power change stands on a Grant taken back by an unseen end",
+            ));
+        }
+    }
+    Ok(voided)
+}
+
+/// GR-3 / Card T2: voids any concurrent `RolePowerChange { member: true }` whose authorizing Grant
+/// is in `ended_grants` and which `take_act` had not seen.
+fn void_reached_role_powers(
+    part: &mut GrantPart,
+    ended_grants: &BTreeSet<GrantId>,
+    take_act: ActId,
+    d: &Decided,
+) {
+    for hist in part.role_powers.values_mut() {
+        for (rpc_act, rec) in &mut hist.entries {
+            if rec.member
+                && !d.history.knows(rpc_act)
+                && rec.auth_grants.iter().any(|g| ended_grants.contains(g))
+            {
+                rec.voided_by.insert(take_act);
+            }
+        }
+    }
 }
 
 fn take_back(
@@ -1817,7 +1895,7 @@ fn take_back(
         part.legacy_take_backs.insert(p.grant, record);
         return Ok(());
     }
-    if part.legacy_take_backs.contains_key(&p.grant) {
+    if auth.legacy_take_backs.contains_key(&p.grant) {
         return Ok(());
     }
     let target = auth.grants.get(&p.grant).map(|e| e.grant.clone()).ok_or_else(|| refuse(words::UNKNOWN_GRANT, "no such Grant"))?;
@@ -1845,6 +1923,7 @@ fn take_back(
         History::Ancestors(known) => reached_by(part, p.grant, |y| known.contains(y), |_| false),
         History::Linear => [p.grant].into(),
     };
+    let mut ended_grants: BTreeSet<GrantId> = BTreeSet::new();
     for id in reached {
         // A Grant whose give the take-back had seen and that a widening it had not seen replaced:
         // the widening counts for nothing and the Grant as the take-back knew it stays, as in the
@@ -1867,8 +1946,12 @@ fn take_back(
         if meets {
             end_grant(part, id, d.act_id, if id == p.grant { cause } else { EndCause::ReachedByEnd })?;
         }
+        if part.grants.get(&id).is_some_and(|e| e.state == GrantState::Ended) {
+            ended_grants.insert(id);
+        }
     }
     if let Some(act) = d.act_id {
+        void_reached_role_powers(part, &ended_grants, act, d);
         // In the order of the acts' ids, so the part is the same in whichever order they were met.
         let held = part.take_backs.entry(holder).or_default();
         if let Err(at) = held.binary_search(&(act, p.grant)) {

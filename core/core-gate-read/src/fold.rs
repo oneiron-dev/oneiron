@@ -669,9 +669,15 @@ fn fold_acts(
         // give first): Grant's part says so (`EndCause::ReachedByEnd`), and the give counts for nothing
         // with the word it has when the order meets the end first.
         for (id, judged) in rest.iter_mut() {
-            let give = judged.verdict == Verdict::Counted && act_of(id)?.body.kind == grant_kinds::GIVE;
+            let kind = &act_of(id)?.body.kind;
+            let give = judged.verdict == Verdict::Counted && *kind == grant_kinds::GIVE;
             // TRIAL[join-grant-of-give]: the id of the Grant a give makes is Grant's rule (the fingerprint of the act's id); until Grant names it (`grant_of_give(&ActId) -> GrantId`) it is written out here.
             if give && f.grant.end_of(&GrantId::of(&[&id.0.to_stored()])).is_some_and(|e| e.cause == core_grant::EndCause::ReachedByEnd) {
+                judged.verdict = Verdict::CountsForNothing(core_grant::words::CONCURRENT_TAKE_BACK);
+            } else if judged.verdict == Verdict::Counted
+                && *kind == grant_kinds::ROLE_POWER_CHANGE
+                && f.grant.is_role_power_change_voided(id)
+            {
                 judged.verdict = Verdict::CountsForNothing(core_grant::words::CONCURRENT_TAKE_BACK);
             }
         }
@@ -1166,36 +1172,39 @@ pub(crate) fn signer_act_power_opened_at(
             role_presets: None,
         };
         return match f.act_power_at_without_role_defaults(&query) {
-            core_grant::ActPowerJudgement::Allowed(allowed) => match allowed.primary() {
-                Some(core_grant::ActPowerSource::Owner { .. }) => {
-                    core_decls::grant::OwnerAccess::Direct
+            core_grant::ActPowerJudgement::Allowed(allowed) if !allowed.proposal_only => {
+                match allowed.primary() {
+                    Some(core_grant::ActPowerSource::Owner { .. }) => {
+                        core_decls::grant::OwnerAccess::Direct
+                    }
+                    Some(core_grant::ActPowerSource::Explicit {
+                        grant,
+                        giver: core_grant::Giver::Person(giver),
+                        ..
+                    })
+                    | Some(core_grant::ActPowerSource::Role {
+                        membership_grant: grant,
+                        giver: core_grant::Giver::Person(giver),
+                        ..
+                    })
+                    | Some(core_grant::ActPowerSource::LegacyVaultOpening {
+                        grant,
+                        giver: core_grant::Giver::Person(giver),
+                        ..
+                    }) => core_decls::grant::OwnerAccess::Named {
+                        grant: *grant,
+                        giver: *giver,
+                    },
+                    Some(core_grant::ActPowerSource::LegacyVaultOpening { .. })
+                    | Some(core_grant::ActPowerSource::Role { .. })
+                    | Some(core_grant::ActPowerSource::Explicit { .. }) => {
+                        core_decls::grant::OwnerAccess::SettingOpen
+                    }
+                    None => core_decls::grant::OwnerAccess::Closed,
                 }
-                Some(core_grant::ActPowerSource::Explicit {
-                    grant,
-                    giver: core_grant::Giver::Person(giver),
-                    ..
-                })
-                | Some(core_grant::ActPowerSource::Role {
-                    membership_grant: grant,
-                    giver: core_grant::Giver::Person(giver),
-                    ..
-                })
-                | Some(core_grant::ActPowerSource::LegacyVaultOpening {
-                    grant,
-                    giver: core_grant::Giver::Person(giver),
-                    ..
-                }) => core_decls::grant::OwnerAccess::Named {
-                    grant: *grant,
-                    giver: *giver,
-                },
-                Some(core_grant::ActPowerSource::LegacyVaultOpening { .. })
-                | Some(core_grant::ActPowerSource::Role { .. })
-                | Some(core_grant::ActPowerSource::Explicit { .. }) => {
-                    core_decls::grant::OwnerAccess::SettingOpen
-                }
-                None => core_decls::grant::OwnerAccess::Closed,
-            },
-            core_grant::ActPowerJudgement::Missing(_) => core_decls::grant::OwnerAccess::Closed,
+            }
+            core_grant::ActPowerJudgement::Allowed(_)
+            | core_grant::ActPowerJudgement::Missing(_) => core_decls::grant::OwnerAccess::Closed,
         };
     }
     signer_owner_access_at_chain(f, cx, act, verb, reach, &chain)
@@ -1323,6 +1332,12 @@ fn fold_grant(f: &mut Folded, proved_at: Option<&Folded>, view: &dyn View, cx: &
     let grant_before = owner_given.map(|_| f.grant.clone());
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
     let mut next_grant = f.grant.clone();
+    if let Some(at) = proved_at
+        && *k == grant_kinds::TAKE_BACK
+        && let Some(t) = act.read::<core_grant::fold::TakeBack>()
+    {
+        next_grant.ensure_legacy_opening_from(&at.grant, &t.grant);
+    }
     {
         let s: &Folded = proved_at.unwrap_or(f);
         let pact_opening = || {

@@ -65,10 +65,25 @@ impl GrantPart {
             .filter_map(|(cell, hist)| hist.as_known(known).map(|h| (cell, h)))
             .collect();
         out.legacy_take_backs.retain(|_, rec| {
+            if !rec
+                .snapshot
+                .source_ids
+                .iter()
+                .all(|sid| known.contains(&ActId(*sid)))
+            {
+                return false;
+            }
             rec.ends.retain(|act, _| known.contains(act));
             rec.ended_by = rec.ends.first_key_value().map(|(a, _)| *a);
             rec.cause = rec.ends.first_key_value().map(|(_, c)| *c);
             !rec.ends.is_empty()
+        });
+        out.legacy_openings.retain(|_, entry| {
+            entry
+                .grant
+                .source_ids
+                .iter()
+                .all(|sid| known.contains(&ActId(*sid)))
         });
         for (id, entry) in &mut out.legacy_openings {
             if entry.grant.state == GrantState::Ended && !entry.ends.is_empty() {

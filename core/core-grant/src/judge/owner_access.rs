@@ -257,6 +257,7 @@ fn named_grant_at(
     candidates(input.grants, &holder, at_parents)
         .into_iter()
         .filter_map(|g| version_of(input.grants, &g.id, at_parents))
+        .filter(|g| !g.kind.is_proposal())
         .filter(|g| {
             grant_matches_power_and_reach(
                 g,

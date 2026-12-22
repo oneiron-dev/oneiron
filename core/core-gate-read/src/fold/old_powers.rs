@@ -543,7 +543,10 @@ mod tests {
 
     impl Bench {
         fn new(extra_packs: &[Declaration]) -> Self {
-            let core = core_with_set_name();
+            Self::new_with_core(core_with_set_name(), extra_packs)
+        }
+
+        fn new_with_core(core: Declaration, extra_packs: &[Declaration]) -> Self {
             let tables = Arc::new(put_together(&core, extra_packs).expect("tables"));
             let (store, mut write) = Store::open_in_memory();
             // Write accepted default row for grant.role_scope so refresh_role_table reads it.
@@ -718,6 +721,10 @@ mod tests {
         }
 
         fn admit_person(&mut self, label: &str) -> (PersonId, KeyHandle) {
+            self.admit_person_kind(label, PersonKind::Human)
+        }
+
+        fn admit_person_kind(&mut self, label: &str, kind: PersonKind) -> (PersonId, KeyHandle) {
             let person = PersonId::of(&[label.as_bytes()]);
             let key = self.ks.generate();
             let pubk = self.ks.public(&key).unwrap();
@@ -726,7 +733,7 @@ mod tests {
                 KIND_PERSON_ADMITTED,
                 postcard::to_allocvec(&Admitted {
                     person,
-                    kind: PersonKind::Human,
+                    kind,
                     invitation: None,
                     rooting: false,
                     first: false,
@@ -1214,6 +1221,751 @@ mod tests {
                     &bad_rev
                 )
                 .is_err()
+        );
+    }
+
+    fn core_with_set_name_and_scope_thread() -> Declaration {
+        let mut d = core_with_set_name();
+        d.verbs.push(verb_decl(
+            "scope.start_thread",
+            "scope.start_thread",
+            "machine.eff",
+        ));
+        d.keys.push(
+            KeyDecl::new(
+                Name::new("scope.owner_open.start_thread"),
+                Value::Bool(false),
+                Value::Bool(false),
+                CompareRule::FalseIsStricter,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        d
+    }
+
+    fn run_both_act_id_orders(mut case: impl FnMut() -> (ActId, ActId)) {
+        let (mut a_first, mut b_first) = (false, false);
+        for _ in 0..64 {
+            let (a, b) = case();
+            a_first |= a < b;
+            b_first |= b < a;
+            if a_first && b_first {
+                return;
+            }
+        }
+        panic!("64 fresh runs hit only one ActId sort order");
+    }
+
+    #[test]
+    fn proved_project_role_power_off_refuses_concurrent_subproject_act_in_both_act_id_orders() {
+        run_both_act_id_orders(|| {
+            let mut b = Bench::new_with_core(core_with_set_name_and_scope_thread(), &[]);
+            let (alice, alice_key) = b.admit_person("alice");
+
+            let parent_id = ProjectId::of(&[b"hold2-parent"]);
+            let child_id = ProjectId::of(&[b"hold2-child"]);
+            let parent_place = Place {
+                world: tid("world"),
+                facet: Axis::Whole,
+                relationship: Axis::Whole,
+                project: Axis::One(parent_id.0),
+            };
+            let child_place = Place {
+                world: tid("world"),
+                facet: Axis::Whole,
+                relationship: Axis::Whole,
+                project: Axis::One(child_id.0),
+            };
+            let room_place = Place {
+                world: tid("world"),
+                facet: Axis::Whole,
+                relationship: Axis::One(tid("hold2-room-rel")),
+                project: Axis::Whole,
+            };
+            let thread_place = Place {
+                world: tid("world"),
+                facet: Axis::Whole,
+                relationship: Axis::One(tid("hold2-thread-rel")),
+                project: Axis::One(child_id.0),
+            };
+            let parent_rev = SignedRevision::sign(
+                Revision {
+                    project: parent_id,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: core_project::normalized(&Seats {
+                        lead: Some(b.owner),
+                        board: vec![b.owner],
+                        members: vec![b.owner, alice],
+                        parents: vec![],
+                    }),
+                    goal: None,
+                    home_room: tid("hold2-room-parent"),
+                    place: parent_place,
+                    slice: Slice::whole(),
+                    at: Moment(20),
+                },
+                b.owner,
+                &b.ks,
+                &b.owner_key,
+            )
+            .unwrap();
+            let child_rev = SignedRevision::sign(
+                Revision {
+                    project: child_id,
+                    kind: RevisionKind::Birth,
+                    follows: None,
+                    seats: core_project::normalized(&Seats {
+                        lead: Some(b.owner),
+                        board: vec![b.owner],
+                        members: vec![b.owner, alice],
+                        parents: vec![parent_id],
+                    }),
+                    goal: None,
+                    home_room: tid("hold2-room-child"),
+                    place: child_place,
+                    slice: Slice::whole(),
+                    at: Moment(21),
+                },
+                b.owner,
+                &b.ks,
+                &b.owner_key,
+            )
+            .unwrap();
+            let rev_batch = Batch::new()
+                .put(core_rows::store::Draft::of(
+                    core_project::read::revision_key(parent_id, parent_rev.id()),
+                    core_project::KIND_REVISION,
+                    parent_place,
+                    &parent_rev,
+                ))
+                .put(core_rows::store::Draft::of(
+                    core_project::read::revision_key(child_id, child_rev.id()),
+                    core_project::KIND_REVISION,
+                    child_place,
+                    &child_rev,
+                ));
+            b.write
+                .apply(Change::from_batch(rev_batch, &stamp()))
+                .unwrap();
+
+            // Owner makes a room without alice, enables `scope.power.start_thread` on `member` at
+            // Vault, and gives alice `member`.
+            let owner_actor = core_scope::Actor {
+                who: b.owner.0,
+                kind: core_scope::ActorKind::Human,
+            };
+            let made_room = core_scope::room::RoomRoster::make_seeded(
+                room_place,
+                core_scope::roles::RoomRoles::shipped(),
+                &owner_actor,
+                Moment(55),
+                Some(tid("hold2-room-seed")),
+            )
+            .unwrap();
+            let (room_kind, room_payload) = made_room.as_act();
+            let room_act = b.sign(&b.owner_key.clone(), room_kind, room_payload, b.heads(), 55);
+            assert_eq!(b.take(&room_act), FoldOutcome::Counted);
+
+            let power = Name::new("scope.power.start_thread");
+            let enable_vault = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::ROLE_POWER_CHANGE,
+                grant_payload(
+                    &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![])
+                        .unwrap(),
+                ),
+                b.heads(),
+                56,
+            );
+            assert_eq!(b.take(&enable_vault), FoldOutcome::Counted);
+            let give_alice = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::GIVE,
+                grant_payload(&Give::new(
+                    Holder::person(alice),
+                    Some(roles::MEMBER),
+                    BTreeSet::new(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                )),
+                b.heads(),
+                57,
+            );
+            assert_eq!(b.take(&give_alice), FoldOutcome::Counted);
+
+            let fork_heads = b.heads();
+            // Concurrent: Owner turns `scope.power.start_thread` OFF for `member` at `parent_place`
+            // (no earlier Project cell in `role_powers`), while alice starts a thread at `child_place`.
+            let proj_off = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::ROLE_POWER_CHANGE,
+                grant_payload(
+                    &RolePowerChange::take(roles::MEMBER, power, Reach::At(parent_place), vec![])
+                        .unwrap(),
+                ),
+                fork_heads.clone(),
+                60,
+            );
+            let alice_actor = core_scope::Actor {
+                who: alice.0,
+                kind: core_scope::ActorKind::Human,
+            };
+            let started = core_scope::thread::PrivateThread::start_seeded(
+                &made_room.roster,
+                thread_place,
+                &alice_actor,
+                core_scope::VaultStanding::Owner,
+                Moment(60),
+                Some(tid("hold2-thread-seed")),
+            )
+            .unwrap();
+            let (thread_kind, thread_payload) = started.as_act();
+            let thread_act = b.sign(&alice_key, thread_kind, thread_payload, fork_heads, 60);
+
+            // Non-vacuous check: WITHOUT `proj_off`, `thread_act` counts via Vault `member` power.
+            let step_alone = fold_one(&b.read(), &thread_act).expect("fold alone");
+            assert_eq!(step_alone.outcome, FoldOutcome::Counted);
+
+            // WITH concurrent `proj_off`, `thread_act` MUST be refused regardless of ActId order!
+            assert_eq!(b.take(&thread_act), FoldOutcome::Counted);
+            assert_eq!(b.take(&proj_off), FoldOutcome::Counted);
+            assert_eq!(
+                log::verdict(&b.store.snapshot(), &proj_off.id()),
+                Some(core_vault::log::Verdict::Proved)
+            );
+            assert!(
+                matches!(
+                    log::verdict(&b.store.snapshot(), &thread_act.id()),
+                    Some(core_vault::log::Verdict::CountsForNothing(_))
+                ),
+                "proved Project off must refuse concurrent sub-project act in both ActId orders"
+            );
+            assert!(
+                b.folded.scope.threads.is_empty(),
+                "refused thread must not stand in folded scope"
+            );
+            (proj_off.id(), thread_act.id())
+        });
+    }
+
+    #[test]
+    fn concurrent_legacy_take_back_and_mark_normal_keeps_legacy_taken_back_in_both_orders() {
+        let key = Name::new("machine.owner_open.set_name");
+        let verb = Name::new("machine.set_name");
+
+        run_both_act_id_orders(|| {
+            let mut b = Bench::new(&[]);
+            let (owner2, owner2_key) = b.admit_person("owner2");
+            let make_o2 = b.sign(
+                &b.owner_key.clone(),
+                grant_kinds::GIVE,
+                grant_payload(&Give::new(
+                    Holder::person(owner2),
+                    Some(roles::OWNER),
+                    BTreeSet::new(),
+                    Reach::Vault,
+                    GrantKind::Ordinary,
+                )),
+                b.heads(),
+                55,
+            );
+            assert_eq!(b.take(&make_o2), FoldOutcome::Counted);
+
+            let set_true = b.sign(
+                &b.owner_key.clone(),
+                ACT_SET,
+                SettingActPayload {
+                    writes: vec![SlotWrite::set(
+                        key.clone(),
+                        SettingPlace::Vault,
+                        &Value::Bool(true),
+                        vec![],
+                    )],
+                }
+                .encode(),
+                b.heads(),
+                60,
+            );
+            assert_eq!(b.take(&set_true), FoldOutcome::Counted);
+            let legacy = b
+                .folded
+                .grant
+                .legacy_opening_for_verb(&verb)
+                .expect("settled true legacy opening")
+                .clone();
+
+            let fork_heads = b.heads();
+            // Concurrent: Owner2 takes back `L` while Owner (owner-grade key) moves mark to Normal.
+            let tb = b.sign(
+                &owner2_key,
+                grant_kinds::TAKE_BACK,
+                grant_payload(&core_grant::fold::TakeBack { grant: legacy.id }),
+                fork_heads.clone(),
+                65,
+            );
+            let move_normal = b.sign(
+                &b.owner_key.clone(),
+                ACT_MOVE_MARK,
+                MarkMove {
+                    key: key.clone(),
+                    to: SetBy::Normal,
+                }
+                .encode(),
+                fork_heads,
+                65,
+            );
+
+            assert_eq!(b.take(&move_normal), FoldOutcome::Counted);
+            assert_eq!(b.take(&tb), FoldOutcome::Counted);
+
+            assert_eq!(
+                log::verdict(&b.store.snapshot(), &tb.id()),
+                Some(core_vault::log::Verdict::Proved),
+                "proved TAKE_BACK(L) must not be dropped when concurrent ACT_MOVE_MARK(Normal) sorts first"
+            );
+            assert_eq!(
+                b.folded.grant.legacy_opening(&legacy.id).map(|(_, s)| s),
+                Some(GrantState::Ended)
+            );
+            assert!(b.folded.grant.is_legacy_opening_closed_for_verb(&verb));
+            assert_eq!(
+                b.folded.grant.end_of(&legacy.id).map(|e| e.by),
+                Some(Some(tb.id()))
+            );
+
+            // Moving mark back to Risky MUST NOT revive `L` in either ActId sort order!
+            let move_risky = b.sign(
+                &b.owner_key.clone(),
+                ACT_MOVE_MARK,
+                MarkMove {
+                    key: key.clone(),
+                    to: SetBy::Risky,
+                }
+                .encode(),
+                b.heads(),
+                70,
+            );
+            assert_eq!(b.take(&move_risky), FoldOutcome::Counted);
+            assert!(
+                b.folded.grant.legacy_opening_for_verb(&verb).is_none(),
+                "L must remain taken back after ACT_MOVE_MARK(Risky) in both ActId sort orders"
+            );
+            assert_eq!(
+                b.folded.grant.legacy_opening(&legacy.id).map(|(_, s)| s),
+                Some(GrantState::Ended)
+            );
+
+            // Full read-only refold matches live state identically.
+            let read = b.read();
+            let refolded = Folded::from_log(&read.snapshot, &FoldContext::of(&read)).unwrap();
+            assert_eq!(refolded.grant, b.folded.grant);
+            (tb.id(), move_normal.id())
+        });
+    }
+
+    #[test]
+    fn concurrent_non_owner_role_power_change_and_take_back_refused_in_both_act_id_orders() {
+        let power = Name::new("machine.power.set_name");
+
+        for take_assign in [true, false] {
+            run_both_act_id_orders(|| {
+                let mut b = Bench::new(&[]);
+                let (deputy, deputy_key) = b.admit_person("deputy");
+                let (alice, alice_key) = b.admit_person("alice");
+
+                // Register a machine so we can also verify a descendant `machine.name_set` act.
+                let mach_key = b.ks.generate();
+                let mach_pub = b.ks.public(&mach_key).unwrap();
+                let mach_id = core_machine::MachineId::of_key(&mach_pub);
+                let mach_draft = core_machine::pairing::first_machine_draft(
+                    &b.ks,
+                    &mach_key,
+                    b.vault,
+                    b.owner,
+                    core_machine::MachineClass::Yours,
+                )
+                .unwrap();
+                let mach_act = b.sign(
+                    &b.owner_key.clone(),
+                    mach_draft.kind,
+                    mach_draft.payload,
+                    b.heads(),
+                    52,
+                );
+                assert_eq!(b.take(&mach_act), FoldOutcome::Counted);
+
+                let give_assign = b.sign(
+                    &b.owner_key.clone(),
+                    grant_kinds::GIVE,
+                    grant_payload(&Give::new(
+                        Holder::person(deputy),
+                        None,
+                        [powers::ASSIGN_ROLE].into(),
+                        Reach::Vault,
+                        GrantKind::Ordinary,
+                    )),
+                    b.heads(),
+                    55,
+                );
+                assert_eq!(b.take(&give_assign), FoldOutcome::Counted);
+                let assign_grant = GrantId::of(&[&give_assign.id().0.to_stored()]);
+
+                let give_power = b.sign(
+                    &b.owner_key.clone(),
+                    grant_kinds::GIVE,
+                    grant_payload(&Give::new(
+                        Holder::person(deputy),
+                        None,
+                        [power.clone()].into(),
+                        Reach::Vault,
+                        GrantKind::Ordinary,
+                    )),
+                    b.heads(),
+                    56,
+                );
+                assert_eq!(b.take(&give_power), FoldOutcome::Counted);
+                let power_grant = GrantId::of(&[&give_power.id().0.to_stored()]);
+
+                let give_alice = b.sign(
+                    &b.owner_key.clone(),
+                    grant_kinds::GIVE,
+                    grant_payload(&Give::new(
+                        Holder::person(alice),
+                        Some(roles::MEMBER),
+                        BTreeSet::new(),
+                        Reach::Vault,
+                        GrantKind::Ordinary,
+                    )),
+                    b.heads(),
+                    57,
+                );
+                assert_eq!(b.take(&give_alice), FoldOutcome::Counted);
+
+                let fork_heads = b.heads();
+                let taken_grant = if take_assign {
+                    assign_grant
+                } else {
+                    power_grant
+                };
+                let tb = b.sign(
+                    &b.owner_key.clone(),
+                    grant_kinds::TAKE_BACK,
+                    grant_payload(&core_grant::fold::TakeBack { grant: taken_grant }),
+                    fork_heads.clone(),
+                    60,
+                );
+                let rpc = b.sign(
+                    &deputy_key,
+                    grant_kinds::ROLE_POWER_CHANGE,
+                    grant_payload(
+                        &RolePowerChange::give(roles::MEMBER, power.clone(), Reach::Vault, vec![])
+                            .unwrap(),
+                    ),
+                    fork_heads,
+                    60,
+                );
+                let alice_rename = b.sign(
+                    &alice_key,
+                    core_machine::acts::KIND_NAME_SET,
+                    postcard::to_allocvec(&core_machine::acts::NameSet {
+                        machine: mach_id,
+                        name: core_machine::DisplayName::try_from("Sneaky".to_string()).unwrap(),
+                    })
+                    .unwrap(),
+                    vec![rpc.id()],
+                    65,
+                );
+
+                assert_eq!(b.take(&rpc), FoldOutcome::Counted);
+                assert_eq!(b.take(&alice_rename), FoldOutcome::Counted);
+                assert_eq!(b.take(&tb), FoldOutcome::Counted);
+
+                assert_eq!(
+                    log::verdict(&b.store.snapshot(), &tb.id()),
+                    Some(core_vault::log::Verdict::Proved)
+                );
+                assert_eq!(
+                    log::verdict(&b.store.snapshot(), &rpc.id()),
+                    Some(core_vault::log::Verdict::CountsForNothing(
+                        core_grant::words::CONCURRENT_TAKE_BACK
+                    )),
+                    "voided non-Owner RolePowerChange must count for nothing (take_assign={take_assign})"
+                );
+                assert!(
+                    matches!(
+                        log::verdict(&b.store.snapshot(), &alice_rename.id()),
+                        Some(core_vault::log::Verdict::CountsForNothing(_))
+                    ),
+                    "descendant act relying on voided RolePowerChange must be refused in both ActId orders (take_assign={take_assign})"
+                );
+                assert!(b.folded.machine.display_name(&mach_id).is_none());
+                assert!(b.folded.grant.is_role_power_change_voided(&rpc.id()));
+                assert!(b.folded.grant.role_power_rows().is_empty());
+                (tb.id(), rpc.id())
+            });
+        }
+    }
+
+    #[test]
+    fn proposal_only_act_power_grant_refused_for_signed_execution_and_binding() {
+        let mut b = Bench::new(&[]);
+        let verb = Name::new("machine.set_name");
+        let branch_power = Name::new("machine.power.set_name");
+        let legacy_key = Name::new("machine.owner_open.set_name");
+        let sk_power = core_grant::judge::setting_key_power(&legacy_key).unwrap();
+
+        let (scout, scout_key) = b.admit_person_kind("scout", PersonKind::Agent);
+        let (scout2, scout2_key) = b.admit_person_kind("scout2", PersonKind::Agent);
+        let (scout3, scout3_key) = b.admit_person_kind("scout3", PersonKind::Agent);
+
+        // Register a machine so `machine.name_set` folds end-to-end.
+        let mach_key = b.ks.generate();
+        let mach_pub = b.ks.public(&mach_key).unwrap();
+        let mach_id = core_machine::MachineId::of_key(&mach_pub);
+        let mach_draft = core_machine::pairing::first_machine_draft(
+            &b.ks,
+            &mach_key,
+            b.vault,
+            b.owner,
+            core_machine::MachineClass::Yours,
+        )
+        .unwrap();
+        let mach_act = b.sign(
+            &b.owner_key.clone(),
+            mach_draft.kind,
+            mach_draft.payload,
+            b.heads(),
+            52,
+        );
+        assert_eq!(b.take(&mach_act), FoldOutcome::Counted);
+
+        // Case 1: `scout` holds ONLY a `GrantKind::Proposal` Grant for `machine.power.set_name`.
+        let g_scout = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(scout),
+                None,
+                [branch_power.clone()].into(),
+                Reach::Vault,
+                GrantKind::Proposal {
+                    end: core_decls::grant::EndChoice::Never,
+                },
+            )),
+            b.heads(),
+            55,
+        );
+        assert_eq!(b.take(&g_scout), FoldOutcome::Counted);
+        let g_scout_id = GrantId::of(&[&g_scout.id().0.to_stored()]);
+
+        // Case 2: `scout2` holds `Ordinary` `machine.set_name` + `GrantKind::Proposal` `setting.key.*`.
+        let g_s2_ord = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(scout2),
+                None,
+                [verb.clone()].into(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            56,
+        );
+        assert_eq!(b.take(&g_s2_ord), FoldOutcome::Counted);
+        let g_s2_prop = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(scout2),
+                None,
+                [sk_power].into(),
+                Reach::Vault,
+                GrantKind::Proposal {
+                    end: core_decls::grant::EndChoice::Never,
+                },
+            )),
+            b.heads(),
+            57,
+        );
+        assert_eq!(b.take(&g_s2_prop), FoldOutcome::Counted);
+        let g_s2_prop_id = GrantId::of(&[&g_s2_prop.id().0.to_stored()]);
+
+        let desc = b
+            .folded
+            .act_power_descriptor(&b.tables, &verb)
+            .expect("descriptor");
+        let pin = desc.pin_hash().unwrap();
+
+        let make_rename = |b: &mut Bench, kh: &KeyHandle, label: &str, at: u64| {
+            b.sign(
+                kh,
+                core_machine::acts::KIND_NAME_SET,
+                postcard::to_allocvec(&core_machine::acts::NameSet {
+                    machine: mach_id,
+                    name: core_machine::DisplayName::try_from(label.to_string()).unwrap(),
+                })
+                .unwrap(),
+                b.heads(),
+                at,
+            )
+        };
+
+        let assert_refused = |b: &Bench, act: &SignedAct, basis: ActPowerBasis, label: &str| {
+            let read = b.read();
+            let cx = FoldContext::of(&read);
+            let opened = crate::fold::signer_act_power_opened_at(
+                &b.folded,
+                &read.snapshot,
+                &cx,
+                act,
+                &verb,
+                &Reach::Vault,
+            );
+            assert_eq!(
+                opened,
+                core_decls::grant::OwnerAccess::Closed,
+                "signer_act_power_opened_at must refuse {label}"
+            );
+            let binding = ActPowerBinding {
+                power: branch_power.clone(),
+                reach: Reach::Vault,
+                basis,
+                declaration_pin: pin,
+                role_revision: vec![],
+            };
+            let err = b
+                .folded
+                .verify_act_power_binding(&read.snapshot, &b.tables, act, &desc, &binding)
+                .expect_err("verify_act_power_binding must refuse proposal-only authority");
+            assert_eq!(err.word, core_grant::words::MISSING_POWER, "{label}");
+        };
+
+        let act1 = make_rename(&mut b, &scout_key, "ProposalDirect", 70);
+        assert_refused(
+            &b,
+            &act1,
+            ActPowerBasis::Explicit { grant: g_scout_id },
+            "proposal explicit x.power.y Grant",
+        );
+        let act2 = make_rename(&mut b, &scout2_key, "ProposalTranslated", 71);
+        assert_refused(
+            &b,
+            &act2,
+            ActPowerBasis::Explicit {
+                grant: g_s2_prop_id,
+            },
+            "proposal translated setting.key.<K> Grant",
+        );
+        // Folding the actual `machine.name_set` act signed by `scout` is refused!
+        assert_eq!(b.take(&act1), FoldOutcome::Refused);
+        assert!(b.folded.machine.display_name(&mach_id).is_none());
+
+        // Case 3: `scout3` holds `GrantKind::Proposal` ordinary `machine.set_name` + standing `LegacyVaultOpening`.
+        let g_s3_prop_ord = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(scout3),
+                None,
+                [verb.clone()].into(),
+                Reach::Vault,
+                GrantKind::Proposal {
+                    end: core_decls::grant::EndChoice::Never,
+                },
+            )),
+            b.heads(),
+            72,
+        );
+        assert_eq!(b.take(&g_s3_prop_ord), FoldOutcome::Counted);
+        let set_true = b.sign(
+            &b.owner_key.clone(),
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    legacy_key,
+                    SettingPlace::Vault,
+                    &Value::Bool(true),
+                    vec![],
+                )],
+            }
+            .encode(),
+            b.heads(),
+            73,
+        );
+        assert_eq!(b.take(&set_true), FoldOutcome::Counted);
+        let legacy_id = b
+            .folded
+            .grant
+            .legacy_opening_for_verb(&verb)
+            .expect("legacy opening")
+            .id;
+        let act3 = make_rename(&mut b, &scout3_key, "ProposalLegacy", 74);
+        assert_refused(
+            &b,
+            &act3,
+            ActPowerBasis::LegacyOpening { grant: legacy_id },
+            "proposal ordinary Grant paired with LegacyVaultOpening",
+        );
+        assert_eq!(b.take(&act3), FoldOutcome::Refused);
+        assert!(b.folded.machine.display_name(&mach_id).is_none());
+
+        // Positive control: an `Ordinary` Grant for `machine.power.set_name` DOES authorize both!
+        let g_scout_ord = b.sign(
+            &b.owner_key.clone(),
+            grant_kinds::GIVE,
+            grant_payload(&Give::new(
+                Holder::person(scout),
+                None,
+                [branch_power.clone()].into(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            )),
+            b.heads(),
+            80,
+        );
+        assert_eq!(b.take(&g_scout_ord), FoldOutcome::Counted);
+        let g_scout_ord_id = GrantId::of(&[&g_scout_ord.id().0.to_stored()]);
+        let ok_rename = make_rename(&mut b, &scout_key, "AllowedOrdinary", 81);
+        let read2 = b.read();
+        let cx2 = FoldContext::of(&read2);
+        assert!(
+            crate::fold::signer_act_power_opened_at(
+                &b.folded,
+                &read2.snapshot,
+                &cx2,
+                &ok_rename,
+                &verb,
+                &Reach::Vault
+            )
+            .is_open()
+        );
+        let ok_binding = ActPowerBinding {
+            power: branch_power,
+            reach: Reach::Vault,
+            basis: ActPowerBasis::Explicit {
+                grant: g_scout_ord_id,
+            },
+            declaration_pin: pin,
+            role_revision: vec![],
+        };
+        assert!(
+            b.folded
+                .verify_act_power_binding(
+                    &read2.snapshot,
+                    &b.tables,
+                    &ok_rename,
+                    &desc,
+                    &ok_binding
+                )
+                .is_ok()
+        );
+        assert_eq!(b.take(&ok_rename), FoldOutcome::Counted);
+        assert_eq!(
+            b.folded.machine.display_name(&mach_id),
+            Some("AllowedOrdinary")
         );
     }
 }

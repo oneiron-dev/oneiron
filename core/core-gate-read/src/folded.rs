@@ -500,6 +500,12 @@ impl Folded {
             role_presets: None,
         };
         let allowed = self.act_power_at(&query).into_result()?;
+        if allowed.proposal_only {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "a proposal-only Grant does not authorize full signed execution",
+            ));
+        }
         let basis_matches = match &binding.basis {
             core_grant::ActPowerBasis::Owner { grant } => {
                 binding.role_revision.is_empty()
