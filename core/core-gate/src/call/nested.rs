@@ -125,6 +125,8 @@ pub(crate) struct PortFacts<'g> {
     pub owners: Box<dyn Fn() -> Vec<core_base::fingerprint::Id> + 'g>,
     /// The Owner's yes this act ran under, or was covered by: an act its body starts may go under it (ruling R1).
     pub cover: Option<super::held::Cover>,
+    /// The act's own hold on a line, committed before its body runs: a paid read of the body goes on it (need WEB-N2).
+    pub hold: Option<core_line::HoldId>,
 }
 
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
@@ -226,6 +228,8 @@ pub(crate) struct GateCalls<'g> {
     staged_sum: Cell<u64>,
     /// True once this body read large bytes, or an inner act of it did: the act then keeps no answer.
     read_bytes: Cell<bool>,
+    /// True once this body was handed the answer of the act's paid read (need WEB-N2): the act then keeps its own.
+    paid_read: Cell<bool>,
     /// Needs HEALTH-RANDOM and ESIGN-LINK: the seed of this act's random bytes (`Flight::random_seed`) and the
     /// number of the next draw.
     random: ([u8; 32], Cell<u32>),
@@ -318,6 +322,7 @@ impl<'g> GateCalls<'g> {
             staged: RefCell::new(Staged::new()),
             staged_sum: Cell::new(0),
             read_bytes: Cell::new(false),
+            paid_read: Cell::new(false),
             random: ([0; 32], Cell::new(0)),
             started,
             calling: None,
@@ -442,6 +447,11 @@ impl<'g> GateCalls<'g> {
             )),
             false => Ok(()),
         }
+    }
+
+    /// Need WEB-N2: this body was handed the answer of the act's paid read (`paid_read`).
+    pub(crate) fn made_a_paid_read(&self) -> bool {
+        self.paid_read.get()
     }
 
     pub(crate) fn used_the_seed(&self) -> bool {
@@ -2775,16 +2785,23 @@ impl GateCalls<'_> {
                 .map(|route| Carried::of(route, &(self.header.shown)())),
             never_sent_again(&gate, &self.pack, call),
         );
-        crate::effect::read_outside(
+        let read = self.read_so_far(&gate);
+        let of_the_act = crate::effect::OfItsAct {
+            carried: carried.as_ref(),
+            hold: self.header.hold,
+            read: &read,
+        };
+        let read = crate::effect::read_outside_of_act(
             &mut gate,
             &self.header.act,
-            carried.as_ref(),
+            of_the_act,
             call,
             number,
             request,
             marked,
             self.times,
-        )
-        .map(PortAnswer::Answered)
+        )?;
+        self.paid_read.set(self.paid_read.get() || read.paid);
+        Ok(PortAnswer::Answered(read.answer))
     }
 }

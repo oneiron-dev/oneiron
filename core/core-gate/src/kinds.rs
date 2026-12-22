@@ -72,6 +72,10 @@ pub const KIND_INTENT: Name = Name::new("gate.intent");
 /// That a read outside left, by the act's id and the read's number (card T12): no content, never an order to send.
 pub const TABLE_READ_LEFT: Name = Name::new("gate.read_left");
 pub const KIND_READ_LEFT: Name = Name::new("gate.read_left");
+/// The one paid read an act made (need WEB-N2), keyed by the act alone: written before the read leaves, then holding
+/// its first answer until the act lands, so that the act run again is handed that answer and pays nothing twice.
+pub const TABLE_PAID_READ: Name = Name::new("gate.paid_read");
+pub const KIND_PAID_READ: Name = Name::new("gate.paid_read");
 /// The seed of an act's random bytes, kept when the act ended refused after its body drew them (needs HEALTH-RANDOM
 /// and ESIGN-LINK): a call again under the same id draws the same bytes; keyed by the call.
 pub const TABLE_ACT_SEED: Name = Name::new("gate.act_seed");
@@ -142,6 +146,8 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_HEARD, TABLE_HEARD, Shape::Table),
         KindDecl::new(KIND_READ_LEFT, TABLE_READ_LEFT, Shape::Table)
             .stays_on_one_machine("that a read left is a record of the machine it left from; nothing sends from it (card T12)"),
+        KindDecl::new(KIND_PAID_READ, TABLE_PAID_READ, Shape::Table)
+            .stays_on_one_machine("a call again under its id reaches the machine its paid read left from, which keeps the read's first answer"),
         KindDecl::new(KIND_ACT_SEED, TABLE_ACT_SEED, Shape::Table)
             .stays_on_one_machine("a call again under its id reaches the machine that keeps its answer (GA-3), and the seed with it"),
         KindDecl::new(KIND_LOCAL, TABLE_LOCAL, Shape::Table)

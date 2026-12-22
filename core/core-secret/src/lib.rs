@@ -334,7 +334,8 @@ pub mod words {
     pub const BINDING_NOT_ON_RECORD: Name = Name::new("secret.binding_not_on_record");
     /// The request goes to a host the binding does not name.
     pub const WRONG_DESTINATION: Name = Name::new("secret.wrong_destination");
-    /// A paid use or lend names no hold on a line (LN-4).
+    /// A paid use or lend names no hold on a line (LN-4). The one paid use that needs none is a paid read no line
+    /// covers (`broker::admit_uncovered_paid_read`).
     pub const PAID_WITHOUT_HOLD: Name = Name::new("secret.paid_without_hold");
     /// A lend names neither a further Grant nor an Owner's yes.
     pub const LEND_WITHOUT_BASIS: Name = Name::new("secret.lend_without_basis");

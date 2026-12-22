@@ -863,6 +863,7 @@ pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedV
         made: Default::default(),
         ends_in: None,
         named: Default::default(),
+        paid: Default::default(),
         floor: view.served_floor(),
         owner_access: None,
     }

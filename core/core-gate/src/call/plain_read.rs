@@ -40,11 +40,11 @@ pub(super) fn commit_act(
     times: Times,
     f: &Flight,
     judged: &Judged,
-    made_with: Option<core_rows::act::MadeWith>,
+    said: commit::Said,
     plain: bool,
 ) -> Result<CommitDone, Refusal> {
     if plain {
-        return commit::commit_plain_read_at(gate, plan, times, made_with);
+        return commit::commit_plain_read_at(gate, plan, times, said);
     }
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
     commit::commit_made_with_at(
@@ -52,6 +52,6 @@ pub(super) fn commit_act(
         plan,
         times,
         (!read_only || f.went_on_before()).then_some(f.request),
-        made_with,
+        said,
     )
 }

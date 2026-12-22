@@ -167,6 +167,7 @@ impl Bed {
             proved: None,
             made_with: None,
             carried: None,
+            cost: None,
         };
         let head = Draft::in_form(
             RowKey::by_id(TABLE_RECEIPT, receipt.id.0),

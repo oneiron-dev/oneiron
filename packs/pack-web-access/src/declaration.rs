@@ -41,11 +41,17 @@ pub fn declaration() -> Declaration {
 }
 
 /// The port every request leaves through. The base host fills it. One hop of a page is a read outside: it changes
-/// nothing at the far side and is safe to send again. A search is an EFFECT outside, not safe to send again: the
-/// provider charges each request (the lead's ruling on the second reading; brief section 2, `web.search.settle`).
+/// nothing at the far side and is safe to send again. A search is a PAID read outside: its rows are of the class
+/// `Pay` ([`requests`]), so the Gate sends it once for its act, answers it in the call and hands the act run again
+/// the first answer (need WEB-N2): the provider charges each request.
 fn exit_port() -> PortDecl {
     let page = PortOperation::new(ports::EXIT_PAGE, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
-    let search = PortOperation::new(ports::EXIT_SEARCH, Reach::EffectOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    let search = PortOperation::new(
+        ports::EXIT_SEARCH,
+        Reach::ReadOutside,
+        form::REQUEST_FRAME,
+        form::FAR_ANSWER,
+    );
     PortDecl::new(ports::EXIT, form::REQUEST_FRAME, form::FAR_ANSWER).with(page).with(search)
 }
 
@@ -68,12 +74,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
     // row. They are declared writes of reversible work, the brief's `CHOICE[read-leaves]` until G78: the sentence-4
     // test shows that the Gate does not stop or ask a read whose request carries a private row's text. Their answers
     // are a page's words, its title and address, or a search's hits: the rare writes that must answer content, so
-    // the Gate keeps neither answer for a repeat (the guide, part 3; a kept answer is a row no erase reaches).
+    // the Gate keeps neither answer for a repeat (the guide, part 3; a kept answer is a row no erase reaches). The
+    // one exception is the Gate's own: an act that made a paid read keeps its answer, since a repeat must not pay.
     let look = |name: Name, input: Name, output: Name, effect: Name| VerbDecl { losses: leaves.clone(), answer_not_kept: true, ..VerbDecl::write(name, input, output, REVERSIBLE_WORK, Undo::Unstated, &[effect]) };
     let fetch = look(verbs::FETCH, form::FETCH_ARGS, form::PAGE, EFFECT_PAGE_REQUEST).calling(ports::EXIT, ports::EXIT_PAGE).calling(ports::RENDER, ports::RENDER_RENDER);
-    // No money is asked for a request that does not leave to a paid provider (the lead's ruling): today a search is
-    // answered only by a filler of `web.source` inside the vault, and a shipped provider is sent nothing (WEB-N2).
-    // A quote read from the filler's own `describe` is WEB-N6; until then the quote is nothing.
+    // A search quotes no money, though one at Tavily or Exa costs some. A quote asks for a hold on the line of the
+    // act's place and refuses the act where no line stands, and it would ask one for a filler's search too, which
+    // costs nothing here (the lead's ruling). A paid search no line covers is sent and recorded: its receipt states
+    // the cost, and the provider's own plan stops it at its credits. A hold only where a line stands is WEB-N7.
     let search = look(verbs::SEARCH, form::SEARCH_ARGS, form::HITS, EFFECT_SEARCH_REQUEST).calling(ports::EXIT, ports::EXIT_SEARCH).calling(ports::SOURCE, ports::SOURCE_QUERY);
     // A keep and a walk land pages. A landed page is taken back by Memory's archive or erase, which a pack cannot
     // name as an undo (as mail's landed message): the undo is not stated.

@@ -2,7 +2,8 @@
 //! search provider, and gets one form of result whichever renderer or provider made it.
 //!
 //! The one decision it hides: what a page read from the web is in the vault. A look ([`verbs::FETCH`],
-//! [`verbs::SEARCH`]) is an answer kept nowhere and leaves no page row. A page that is kept ([`verbs::KEEP`], [`verbs::CRAWL`]) lands
+//! [`verbs::SEARCH`]) is an answer and leaves no page row (a PAID search's answer is kept with its call, so that a
+//! repeat is handed it and pays nothing). A page that is kept ([`verbs::KEEP`], [`verbs::CRAWL`]) lands
 //! as an Entity of Memory's with the page's text as its document, by version: the same text writes nothing, a new
 //! text is a new version. It is imported evidence (source `Imported`), not belief.
 //!
@@ -50,10 +51,11 @@ pub mod verbs {
     /// One page read through the ladder of renderers, answered in the call as six fields. Leaves no row. Declared
     /// a write of reversible work that leaves (the brief's `CHOICE[read-leaves]`, until G78).
     pub const FETCH: Name = Name::new("web.fetch");
-    /// One question to the search provider `web.search.provider` names. Leaves no row. Paid. Declared a write of
-    /// reversible work that leaves (`CHOICE[read-leaves]`, until G78). At a shipped provider it does NOT work yet:
-    /// refused `web.paid_search_not_sent` and nothing leaves, until the core hands a paid request's answer back
-    /// inside the act (WEB-N2). A filler of `web.source` named in `web.search.provider` still answers.
+    /// One question to the search provider `web.search.provider` names, its hits answered in the call. Declared a
+    /// write of reversible work that leaves (`CHOICE[read-leaves]`, until G78). At Tavily and Exa it is PAID: one
+    /// request leaves for the act, the act run again is handed the first answer, and the receipt states the cost
+    /// (needs WEB-N2 and G21). At the four other shipped providers it is refused `web.paid_search_not_sent` and
+    /// nothing leaves. A filler of `web.source` named in `web.search.provider` answers inside the vault.
     pub const SEARCH: Name = Name::new("web.search");
     /// One page fetched and landed as a version of a `web.page`; the same text writes nothing.
     pub const KEEP: Name = Name::new("web.keep");
@@ -72,8 +74,9 @@ pub mod ports {
     pub const EXIT: Name = Name::new("web.exit");
     /// One hop of the plain read of a page: a GET, no login, no redirect followed by the host. A read outside.
     pub const EXIT_PAGE: Name = Name::new("web.exit.page");
-    /// One question to a search provider, with the provider's key placed by the broker. An EFFECT outside, not safe
-    /// to send again: a repeat is a second charge. No body sends it until WEB-N2.
+    /// One question to a search provider, with the provider's key placed by the broker. A PAID read outside (its row
+    /// is of the class `Pay`): it is answered in the call and leaves once for its act, since a repeat is a second
+    /// charge (need WEB-N2).
     pub const EXIT_SEARCH: Name = Name::new("web.exit.search");
 
     /// A renderer of a page, filled by another pack (a browser for a page that needs scripts, an outside renderer).
@@ -98,7 +101,8 @@ pub mod keys {
     pub const DESTINATIONS_FLOOR: Name = Name::new("web.destinations.floor");
     /// The search provider: a shipped one by its name, or a pack that fills `web.source`.
     pub const SEARCH_PROVIDER: Name = Name::new("web.search.provider");
-    /// Each provider's price, in millionths of a dollar: the quote held before a search.
+    /// Each provider's price, in millionths of a dollar ([`crate::UNIT_MICRO_USD`]): what a credit of a provider counts, and
+    /// what a search costs whose answer states no cost.
     pub const PRICE: Name = Name::new("web.price");
     /// How many results a search asks for when its caller names no number.
     pub const SEARCH_RESULTS: Name = Name::new("web.search.results");
@@ -180,8 +184,8 @@ pub mod words {
     pub const ANSWER_UNREADABLE: Name = Name::new("web.answer_unreadable");
     /// No account of the provider in force is connected at the call's place: `web.provider.connect` first.
     pub const NOT_CONNECTED: Name = Name::new("web.not_connected");
-    /// A search at a shipped (paid) provider: the core hands no paid request's answer back inside the act yet (need
-    /// WEB-N2), so nothing was sent and nothing was charged.
+    /// A search at a shipped provider whose answer does not state what the search cost (Brave, context.dev, Tinyfish,
+    /// Octen): nothing was sent and nothing was charged.
     pub const PAID_SEARCH_NOT_SENT: Name = Name::new("web.paid_search_not_sent");
     pub const ERROR_WORDS: &[Name] = &[
         INPUT_UNREADABLE, NO_SUCH_ENTRY, NO_PROVIDER, DESTINATION_REFUSED, NOT_A_WEB_ADDRESS, LOGIN_IN_ADDRESS, OTHER_SITE,
@@ -193,8 +197,11 @@ pub mod words {
 /// The name of the pack's own read in `web.render.order`, and of its renderer in a page's six fields.
 pub const RENDERER_PLAIN: Name = Name::new("plain");
 
-/// The id of a shipped provider's account, as a kept key's binding names it: the fingerprint of the provider's name.
-/// Named by no body until WEB-N2 (a paid search sent); a key's binding in custody names it meanwhile.
+/// The unit of a search's cost and of `web.price`: millionths of a dollar. The receipt of a search names it.
+pub const UNIT_MICRO_USD: Name = Name::new("web.unit.micro_usd");
+
+/// The id of a shipped provider's account, as a kept key's binding names it, and a search's request: the fingerprint
+/// of the provider's name.
 pub fn provider_account_id(provider: &str) -> core_pack_api::base::fingerprint::Id {
     core_pack_api::base::fingerprint::Id::of(purposes::ACCOUNT, &[provider.as_bytes()])
 }

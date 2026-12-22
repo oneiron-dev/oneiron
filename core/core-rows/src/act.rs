@@ -58,6 +58,17 @@ pub struct MadeWith {
     pub kit: Option<Id>,
 }
 
+/// What an act paid a far side (needs WEB-N2 and G21), as the far side stated it or as its price says. A body states
+/// it with its answer (`core_pack_api::Answer::cost`), and the Gate alone writes it on the act's receipt
+/// (`Receipt::cost`) and settles the act's hold at it. It is a name and a number: never a word of a request, of an
+/// answer or of a key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cost {
+    /// The unit the amount is in, by its declared name, as the unit of a line is.
+    pub unit: Name,
+    pub amount: u64,
+}
+
 /// The one form of a notion's fold rule: the notion's folded part and the next act of one of its kinds go in with
 /// the values the Gate hands down, and the part is moved on or the act is refused. The rule reads no Store, signs
 /// nothing and starts nothing (rules 2 and 3); the Gate folds the acts in order and keeps what comes of it.

@@ -66,6 +66,7 @@ pub mod nested;
 pub(crate) mod nested;
 pub(crate) mod opening;
 pub(crate) mod owner_access;
+mod paid;
 mod plain_read;
 #[cfg(test)]
 mod read_rows_tests;
@@ -1886,6 +1887,7 @@ fn keeps_nothing(answer: &core_pack_api::Answer) -> bool {
         && answer.work_about.is_empty()
         && answer.served_by_model.is_none()
         && answer.handed_kit.is_none()
+        && answer.cost.is_none()
         && ends
 }
 
@@ -2890,6 +2892,8 @@ pub(crate) struct BodyOut {
     ends_in: Option<Name>,
     /// Need N4: the model and the kit a pack's body named with its answer (`Answer::served_by_model`, `Answer::handed_kit`).
     named: made_with::Named,
+    /// Needs WEB-N2 and G21: whether the body was handed a paid read's answer, and the cost it stated (`Answer::cost`).
+    paid: paid::Paid,
     /// The served floor (decision D4): the meet of the readers fields of every row the body's view served, at the
     /// serve, and of every inner act's floor. Absent when nothing held was served.
     floor: Option<core_rows::readers::Readers>,
@@ -3084,6 +3088,7 @@ fn run_body_with_input(
                 made: Default::default(),
                 ends_in: None,
                 named: Default::default(),
+                paid: Default::default(),
                 floor: view.served_floor(),
                 owner_access: if owner_bound.once().is_some() {
                     None
@@ -3169,6 +3174,7 @@ fn run_body_with_input(
                             .clone()
                             .filter(|_| f.from_outer.covered.get())
                     }),
+                hold: f.hold,
             };
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
@@ -3244,6 +3250,7 @@ fn run_body_with_input(
             let answered = matches!(&answer, Ok(answered) if answered.waits_on.is_none());
             calls.end_guests(answered && exact_grants.is_ok());
             let carried_answer = calls.read_a_carried_answer();
+            let paid_read = calls.made_a_paid_read();
             let owner_used = calls.owner_access_used();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let exact_grants = exact_grants?;
@@ -3363,6 +3370,10 @@ fn run_body_with_input(
                 named: made_with::Named {
                     model: answer.served_by_model,
                     kit: answer.handed_kit,
+                },
+                paid: paid::Paid {
+                    read: paid_read,
+                    cost: answer.cost,
                 },
                 floor,
                 owner_access: if owner_bound.once().is_some() {
@@ -4035,6 +4046,10 @@ fn write(
         Ok(named) => named,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
+    // Need G21: a cost is stated only by an act that paid something.
+    if let Err(r) = out.paid.checked(&judged.verb.name, f.hold) {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
 
     let grants_used = last_uses(&read, &under, times);
     // Need G81: the due rows the body arms and disarms, judged on this same state and written with its batch.
@@ -4148,7 +4163,8 @@ fn write(
     // the row the bytes went with frees their file and no kept answer.
     // Need G34, until the second run serves kept answers through the forward door after the session check
     // (DESIGN-READING line 9): a forward, and every act under one, keeps no answer.
-    let keeps = !read_only && !judged.verb.answer_not_kept && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. })
+    // Need WEB-N2: an act that made a paid read keeps its answer whatever its verb says of its answers (`Paid::keeps`).
+    let keeps = !read_only && out.paid.keeps(&judged.verb, &output, allowed_pattern.as_ref()) && !out.read_bytes && !matches!(out.after, hands::After::ForHost(_) | hands::After::OfferLeaves(_)) && !matches!(f.origin, Origin::Nested { carried: Some(_), .. })
         // The served floor, until run 3 stamps a kept answer (decision D6): an act served a held row lands and keeps no
         // answer, as an act that read large bytes keeps none; a repeat of its call is told the answer is not kept.
         && floor.is_none()
@@ -4257,6 +4273,9 @@ fn write(
         .and(measured);
     // c-gate-16b's MED 13: the seed an earlier refusal kept for this call is spent with the act that lands.
     batch = batch.and(seed_spent(&read.snapshot, &f.call));
+    // Need WEB-N2: the act lands, so its own kept answer is what a repeat is given, and the first answer of its paid
+    // read leaves the Gate's row of it.
+    batch = batch.and(crate::effect::paid_read_landed(&read.snapshot, &f.call));
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -4291,7 +4310,7 @@ fn write(
     }
     // LN-3, GA-7: a paid act whose effect lands inside the Store is confirmed by this very commit,
     // so its hold is settled in it (Line: "settle in the commit of the outcome"); an effect that
-    // leaves has its hold settled with the outcome the journal records.
+    // leaves has its hold settled with the outcome the journal records. Need G21: at the cost the body stated.
     if out.outside.is_empty()
         && gate.metered.is_none()
         && let Some(hold) = &f.hold
@@ -4300,7 +4319,7 @@ fn write(
             machine: MachineId(gate.machine),
             machines: &read.folded.machine,
         };
-        match core_line::settle(&read.snapshot, &here, hold, None) {
+        match core_line::settle(&read.snapshot, &here, hold, out.paid.charge(&judged.money)) {
             Ok(b) => batch = batch.and(b),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
         }
@@ -4464,7 +4483,11 @@ fn write(
     // end removes them (`go_on`), and a stop before that leaves files no row uses, which the Store's next open removes.
     // A read that did not go on from a hold has no key of a call; a plain read's commit may wait for the disk.
     let plain = plain_read::is_plain_read(f, judged, &plan, &after, !used.is_empty());
-    let committed = plain_read::commit_act(gate, plan.clone(), times, f, judged, made_with, plain);
+    let said = commit::Said {
+        made_with,
+        cost: out.paid.cost,
+    };
+    let committed = plain_read::commit_act(gate, plan.clone(), times, f, judged, said, plain);
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);
@@ -4810,12 +4833,17 @@ fn drop_waiting(
 }
 
 /// The hold of a refused act, given back in the refusal's commit (the effect is known not to have
-/// happened). A hold that cannot be given back stays held; Line's `tick` settles it late.
+/// happened). A hold that cannot be given back stays held; Line's `tick` settles it late. So does the hold of an act
+/// whose paid read may have been paid (need WEB-N2; LN-5): the act run again is handed the read's first answer and
+/// settles its hold at the true cost.
 fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
     let Some(hold) = f.hold.filter(|_| gate.metered.is_none()) else {
         return Batch::new();
     };
     let read = gate.read_state(times);
+    if crate::effect::may_have_paid(&read.snapshot, &f.call) {
+        return Batch::new();
+    }
     let here = ThisMachine {
         machine: MachineId(gate.machine),
         machines: &read.folded.machine,
@@ -4834,7 +4862,7 @@ fn land_refusal(
 ) -> Result<Receipt, Refusal> {
     let made = made_with::kept(&gate.store.snapshot(), f);
     let request = f.resumed.is_none().then_some(f.request);
-    commit::commit_made_with_at(gate, plan, times, request, made).map(|done| done.receipt)
+    commit::commit_made_with_at(gate, plan, times, request, made.into()).map(|done| done.receipt)
 }
 
 /// After the commit landed: with no root, the folded state is made again from the rows (they ARE

@@ -115,6 +115,7 @@ impl Bed {
             proved: None,
             made_with: None,
             carried: None,
+            cost: None,
         };
         let key = RowKey::by_id(TABLE_RECEIPT, receipt.id.0);
         let head = Draft::in_form(key, TABLE_RECEIPT, place(), &receipt).unwrap();

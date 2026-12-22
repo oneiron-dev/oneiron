@@ -26,7 +26,7 @@ use super::{Beside, EffectReport, LookUp, OutsidePort, SendOutcome, words};
 use crate::Gate;
 use crate::commit;
 use crate::life::{ActMove as M, ActState as S, GATE_LIFE};
-use crate::types::{ActHeader, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
+use crate::types::{ActHeader, CallId, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use core_checkin::{
     Act, AskPlan, AskRow, AskState, AskTo, Asker, Ladder, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence, classes,
 };
@@ -879,7 +879,7 @@ pub(super) fn record(
             .filter_map(|o| o.outcome.clone().map(|out| (o.key.number, out)))
             .collect();
         if let Some(hold) = &row.hold {
-            match hold_move(gate, &view, hold, &outcomes) {
+            match hold_move(gate, &view, &row.key.call, hold, &outcomes) {
                 // Line settled the hold or gave it back: the hold is over, so every try that
                 // carries it leaves Run's index of tries done with a hold in this same commit
                 // (Run's `settled_in`: the entry this batch's close would write is not written).
@@ -917,14 +917,15 @@ pub(super) fn record(
 
 /// The act's one hold once every intent of the act has an outcome: any request sent settles it
 /// (no cost reported pays the whole hold, never zero); one left not confirmed keeps it held
-/// (LN-5); all failed give it back (LN-3: once).
+/// (LN-5); all failed give it back (LN-3: once). A paid read the act made went on the same hold (need WEB-N2): it is
+/// a request sent, unless the far side said that it did not happen.
 // CHOICE[C43]: only the line's issuer writes the hold; on another machine the move is refused here and the issuer makes it when the intent arrives.
-pub(super) fn hold_move(gate: &Gate, view: &dyn View, hold: &HoldId, outcomes: &[(u16, IntentOutcome)]) -> Result<Batch, Refusal> {
+pub(super) fn hold_move(gate: &Gate, view: &dyn View, call: &CallId, hold: &HoldId, outcomes: &[(u16, IntentOutcome)]) -> Result<Batch, Refusal> {
     if crate::meter::metered_hold(view, hold) {
         return Ok(Batch::new());
     }
     let here = this_machine(gate);
-    if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::Sent { .. })) {
+    if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::Sent { .. })) || super::may_have_paid(view, call) {
         return core_line::settle(view, &here, hold, None);
     }
     if outcomes.iter().any(|(_, o)| matches!(o, IntentOutcome::NotConfirmed)) {

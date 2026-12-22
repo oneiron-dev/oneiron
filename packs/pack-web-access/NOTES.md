@@ -6,19 +6,22 @@
 - `cargo check -p pack-web-access` after a one-line edit: 0.25 s; `cargo test -p pack-web-access`: 1.96 s
   (`tools/crate_seconds.sh`, on the builders' machine with other builders running). First check with the three
   brought libraries: 7 s.
-- Tests: 44 (29 of the pure parts, the declaration and the body on a bench; 15 through the Gate in one binary).
+- Tests: 51 (32 of the pure parts, the declaration and the body on a bench; 19 through the Gate in one binary).
 
 ## What it is
-The pack `web`: `web.fetch` (a look: six fields in the call, no row), `web.search` (a paid look at a provider; at
-a shipped provider it does not work yet: refused, nothing sent, WEB-N2),
+The pack `web`: `web.fetch` (a look: six fields in the call, no row), `web.search` (a look at a search provider;
+paid at Tavily and Exa: one request for the act, its cost on the receipt; refused with nothing sent at the four other
+shipped providers),
 `web.keep` (a page landed as a version of a `web.page` Entity), `web.crawl` (a walk of one site landed in one commit),
 `web.source.shipped.describe`, `web.provider.connect` (an admin keeps the handle of a provider's key in custody in a
 `web.provider_account` row; the broker places the key in the provider's own header). It holds no client: a page is read through the port `web.exit` (one GET a hop, each
 redirect judged by the pack first), or through a pack that fills `web.render`; a search through a pack that fills
-`web.source` (`web.exit.search` is declared, an effect outside, and sent by no body until WEB-N2). `web.fetch` and
+`web.source`, or at Tavily and Exa through `web.exit.search`, a paid read outside. `web.fetch` and
 `web.search` write no row and are declared writes of reversible work that leave (`CHOICE[read-leaves]`, until G78);
 both say `answer_not_kept`, so the Gate keeps neither a page nor a hit for a repeat (a kept answer is a row no erase
-reaches). `web.crawl` says it too (its failed list names addresses). `web.keep` answers an id, a hash and a word.
+reaches), but for a PAID search: the Gate keeps that answer with its call whatever the verb says, since a repeat must
+be handed it and not pay again. `web.crawl` says it too (its failed list names addresses). `web.keep` answers an id, a
+hash and a word.
 
 ## The gate (pack brief web-access, section 6)
 
@@ -33,12 +36,12 @@ proved on the filler's path and NOT PASSED on the host's path with G26.
 | 2 | `web.keep` twice: one version, source imported; a changed text a second version | PART: one version row whose stored source is `imported`; a keep of the same text leaves Memory's rows equal; a changed text is a second version row. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole` |
 | 3 | a redirect to a metadata address refused at that hop; the Owner's shortening of the floor leaves a row of changes, a member's not | NOT PASSED: G26 (first half); second half passes, but the member's refusal is the missing power of `setting.set`, not the risky mark | `sentences::an_owner_who_shortens_the_destinations_floor_leaves_a_row_in_the_list_of_changes_and_a_member_cannot`; the hop rule: `address_rules::a_redirect_is_judged_before_it_leaves`; a filler's landing in the floor: `plain_read_on_a_bench::a_fillers_landing_in_the_floor_ends_the_ladder`; the first address on a bench: `plain_read_on_a_bench::an_address_of_the_floor_or_with_a_login_sends_nothing`; the floor's default list: `address_rules::the_default_floor_holds_the_machine_the_loopback_link_local_metadata_and_private_networks` |
 | 4 | a private row's text in a fetch's query is stopped or asked before it leaves | NOT PASSED: G78. The test shows what the Gate answers today: a test pack reads a private kept page and fetches its title in a query; the inner `web.fetch` is neither stopped nor asked, with `web.fetch` declared a read and declared a write of reversible work alike (no route is bound to a call that leaves). So the reads are declared writes, the brief's `CHOICE[read-leaves]`. The vault of this test fills no `web.exit`: the private title reaches only the in-vault renderer pack and nothing leaves the machine, so "not stopped" is shown on the in-vault path only | `private_text::a_private_rows_text_in_a_fetchs_query_is_not_stopped_today` (pins today; it turns round with G78) |
-| 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | NOT PASSED: WEB-N2, G21. Search at a shipped provider does not work yet: refused `web.paid_search_not_sent`, nothing sent. No hold is asked: no money is asked for a request that does not leave to a paid provider (the lead's ruling), so `web.search` declares no quote until WEB-N2; a filler's own price quoted is WEB-N6 | nothing sent: `plain_read_on_a_bench::a_search_at_a_shipped_provider_sends_nothing_and_names_what_is_missing`; no money asked, refused `web.not_connected` with no account: `owed::the_pack_is_installed_and_used_with_no_step_by_hand`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
+| 5 | a paid search: held before, settled at the true cost, nothing at the cap, the key nowhere | PART (WEB-N2 and G21 are built). At Tavily and Exa one `POST /search` leaves for the act, with the connected key placed by the broker; the hits are answered in the call; the act told again, also after a close, is handed the first answer and nothing leaves; the receipt states the cost the reply names (credits at `web.price`, or dollars); the key is in no row, large bytes, file, receipt or answer. NOT HELD BEFORE, and nothing stops at a cap: `web.search` quotes no money, because a quote refuses the act where no line stands and would ask a hold for a filler's search too (WEB-N7); a search no signed limit covers is sent and recorded (the row's money rule), and the provider's own plan stops at its credits. That a hold is settled at the stated cost is proved in the core, on a pack that quotes. A filler's own price quoted is WEB-N6. The four other shipped providers, whose answers state no cost, are refused `web.paid_search_not_sent`, nothing sent | `paid_search::a_search_at_tavily_is_sent_once_answered_in_the_call_and_replayed_with_its_cost`, `paid_search::a_search_at_exa_is_sent_once_with_its_own_header_and_costs_what_the_reply_states`, `paid_search::a_search_nobody_can_tell_the_end_of_is_not_sent_again`, `paid_search::a_provider_that_turns_the_search_away_is_asked_once`; on a bench: `plain_read_on_a_bench::a_paid_search_sends_one_request_that_names_the_login_and_states_what_it_cost`; the hold: core-gate `tests/paid_read.rs`; nothing sent at the others: `plain_read_on_a_bench::a_search_at_a_shipped_provider_sends_nothing_and_names_what_is_missing`; no key in a request: `provider_shapes::every_search_request_is_a_declared_row_of_the_class_pay_and_carries_no_key` |
 | 6 | a walk of three pages lands in one commit; closed in the middle, none or all; a second run writes nothing | PART: one act wrote the three page rows (one commit); a second run leaves Memory's rows equal; a walk after the Owner erased one page lands the others and names the erased one as failed (`memory.row_erased`). The close in the middle is not tried (NOT PASSED: not built). Host path: G26 | `sentences::a_walk_of_three_pages_lands_them_in_one_commit_and_a_second_run_writes_nothing`; `sentences::a_walk_after_one_page_is_erased_lands_the_others_and_names_the_erased_one_as_failed` |
 | 7 | a member who cannot read the place finds the page neither by words nor by address | PART: her search at her place finds nothing; her search and her read by the page's key aimed at the home place are refused (missing power); her read by key at her place answers nothing. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole` |
 | 8 | an erase removes the versions, the text and the words index entry | PART: the Owner's `memory.search` finds the page by two words before the erase and nothing for four words after it; a scan of every stored row holds no word of either version and not the address; erased with no pack compiled in. Host path: G26 | `sentences::a_kept_page_is_one_version_per_text_hidden_from_another_place_and_erased_whole`; kept again after the erase: `sentences::a_page_kept_again_after_its_erase_is_refused_and_the_fence_holds_no_address` |
 
-Custody's proof, not a part of sentence 5 (the search never runs, so it cannot fail for anything the pack does):
+Custody's proof, beside sentence 5 (the search of that test reaches no provider: its host has no way out):
 `owed::a_providers_key_placed_in_its_own_header_is_in_no_stored_row` (a key placed in `x-api-key`; no stored row
 holds it, the account row holds its handle). The provider account's key holds the place:
 `owed::a_provider_connected_at_two_places_keeps_one_row_at_each`.
@@ -97,15 +100,23 @@ the copy, so the versions are the ones in this workspace's lock or cache): `url`
   largest of them (Tavily's 8,000 millionths), so no default hold is under a search's cost.
 
 ## What a caller sees when a fetch or a search is run again
-Their answers are kept nowhere (`answer_not_kept`). The same call run again (the same call id) is done once and not
-sent again: the Gate answers `Done` with the first receipt and an EMPTY output (core `core-gate/src/call.rs`,
+A PAID search (Tavily, Exa) run again under its call id is handed the first answer, its hits, under the first receipt,
+and nothing leaves. A search that was refused after it left (a provider's 429, a stop of the machine) is not sent again
+by that call either: it ends in the same way, or as `gate.send_not_confirmed` when nobody can tell what came back.
+Hits that hold what Secret's scan takes for a secret are handed once and kept nowhere: a repeat is given an empty output.
+A fetch's answer, and a filler's hits, are kept nowhere (`answer_not_kept`). The same call run again (the same call id)
+is done once and not sent again: the Gate answers `Done` with the first receipt and an EMPTY output (core
+`core-gate/src/call.rs`,
 `repeat`, CHOICE[C74]); a body that called `web.fetch` as an inner act is told `InnerCall::DoneNotAtHand(NotKept)`,
 never handed empty bytes in its place (the guide, part 4). A caller that needs the page again fetches it with a new
 call. No body of this pack calls `web.fetch` or `web.search` as an inner act (`web.keep` and `web.crawl` read through
 the ladder themselves), so none of them is handed an empty answer.
 
 ## What stays after an erase
-Of a look, nothing: a fetch's page and a search's hits are kept in no row, not in the Gate's (`answers.rs`).
+Of a look, nothing: a fetch's page and a filler's hits are kept in no row, not in the Gate's (`answers.rs`). Of a PAID
+search, its hits stay in the Gate's row of the call (`gate.call`), so that a repeat pays nothing (WEB-N2): not the
+query, whose digest alone is kept, and not the key. No erase of a page reaches them; they are the provider's public
+results, and an answer that holds what looks like a secret is not kept.
 Of a kept page, nothing of its content: it is an Entity of Memory's with its document and fields, and the erase
 takes them with its lineage and archive mark (the scan and the search of sentence 8). What STAYS is the core's shut
 key of the page (core news page 18): a fingerprint of the writer, the place and the address asked, held by the
@@ -118,18 +129,17 @@ The pack's one table, `web.provider_account`, holds a provider's name and the ha
 no content, and no erase of a page reaches it.
 
 ## NOT done
-- SEARCH AT A SHIPPED PROVIDER DOES NOT WORK YET. `web.search` at Tavily, Exa, Brave, context.dev, Tinyfish or Octen
-  is refused `web.paid_search_not_sent` and nothing leaves: a paid search is an effect outside (a repeat is a second
-  charge), and the core does not hand a paid request's answer back inside the act (WEB-N2). A filler of `web.source`
-  named in `web.search.provider` still answers. `web.search.settle` is not declared: nothing is sent, so nothing
-  settles; it comes with WEB-N2.
+- A SEARCH AT BRAVE, CONTEXT.DEV, TINYFISH OR OCTEN is refused `web.paid_search_not_sent` and nothing leaves: their
+  answers do not state what a search cost, so its receipt could state only a price. Their request and answer shapes are
+  proved on the bench. `web.search.settle` (the brief's entry that would hear a search's outcome) is not declared: the
+  answer comes back inside the act, and the act's own commit settles.
+- No hold is taken for a paid search (WEB-N7), so no line and no cap stops one here.
 - The providers' page calls (Tavily `/extract`, Exa `/contents`, context.dev scrape, Tinyfish fetch, Octen `/extract`):
   not declared and not sent; a page is read by the ladder.
 - "Infrastructure wins over a private network the operator admitted" (`egress.rs`): the floor is one list with no
   exception; it is the broker's (G26).
 - The walk closed in the middle and reopened (sentence 6).
-- A search through a filler of `web.source` asks no money: the filler's own price is not quoted (WEB-N6); a paid
-  provider's search, and `web.price` held for it, wait for WEB-N2.
+- A search through a filler of `web.source` asks no money: the filler's own price is not quoted (WEB-N6).
 - `web.price` is one `Int` for every provider until WEB-N4 (its default the largest shipped price); the floor's
   default is ONE list until WEB-N5: the stricter one (the machine's own addresses, the loopback, link-local, the
   metadata addresses, the private networks); the Owner of an own machine shortens it (the key is risky).
@@ -138,11 +148,12 @@ no content, and no erase of a page reaches it.
 
 ## Names other packs lean on
 In `src/forms.rs` and `src/lib.rs`: the verbs `web.fetch` (`FetchArgs` -> `Page`), `web.search` (`SearchArgs` ->
-`Hits`), both declared writes of reversible work that leave (until G78) whose answers are not kept, `web.search` with
-no money quote (until WEB-N2), `web.keep` (`KeepArgs` -> `Kept`),
-`web.crawl` (`CrawlArgs` -> `Walked`); `web.search` at a shipped provider refuses `web.paid_search_not_sent` (until
-WEB-N2); the port `web.exit` (`web.exit.page`: a read outside; `web.exit.search`: an effect outside, not safe to send
-again); the port `web.render` (operation `web.render.render`: `RenderRequest` -> `RenderAnswer`) that
+`Hits`), both declared writes of reversible work that leave (until G78) whose answers are not kept, but for a paid
+search's, `web.search` with no money quote (until WEB-N7) and its cost on the receipt in `web.unit.micro_usd`,
+`web.keep` (`KeepArgs` -> `Kept`),
+`web.crawl` (`CrawlArgs` -> `Walked`); `web.search` at a shipped provider other than Tavily and Exa refuses
+`web.paid_search_not_sent`; the port `web.exit` (`web.exit.page`: a read outside; `web.exit.search`: a paid read
+outside, sent once for its act); the port `web.render` (operation `web.render.render`: `RenderRequest` -> `RenderAnswer`) that
 `browser-automation` fills, named by its pack name in `web.render.order`; the port `web.source`
 (`web.source.describe`: `Nothing` -> `SourceDescribed`; `web.source.query`: `SourceQuery` -> `Hits`), named by
 `web.search.provider`; the kind `web.page`; the effects `web.page_request`, `web.search_request`, `web.page_rows`,

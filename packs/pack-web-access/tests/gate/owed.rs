@@ -6,8 +6,8 @@ use pack_web_access::forms::{KeepArgs, Kept, Nothing, SourceDescribed};
 use pack_web_access::{verbs, words};
 
 /// Installed by the core's verb and used at once: the Owner and a member by the role preset ask what the search
-/// provider is. A search at a shipped provider asks no money (the lead's ruling: nothing is sent to a paid provider
-/// until WEB-N2): with no account connected it is refused `web.not_connected`, and nothing leaves.
+/// provider is. A search at a shipped provider asks no hold of money: with no account connected it is refused
+/// `web.not_connected`, and nothing leaves.
 #[test]
 fn the_pack_is_installed_and_used_with_no_step_by_hand() {
     let (mut vault, _pages) = vault_with_renderer();
@@ -50,8 +50,8 @@ fn a_second_reader_without_the_power_or_at_another_place_does_not_keep_or_see() 
 /// Custody's proof, not the pack's (no part of sentence 5): the provider's key is in no row, with the key placed in the
 /// provider's own header (`x-api-key`, as Exa takes it): the Owner puts the key in custody bound to the account,
 /// the destination and `web.search`, an admin's connect keeps its handle, and a search is tried. No stored row holds
-/// the key's bytes, and the account row holds the handle alone. (The search itself is refused
-/// `web.paid_search_not_sent` and sends nothing: WEB-N2.)
+/// the key's bytes, and the account row holds the handle alone. (The base host of this test reaches no provider, so
+/// the search itself sends nothing; one that is sent is in `paid_search.rs`.)
 #[test]
 fn a_providers_key_placed_in_its_own_header_is_in_no_stored_row() {
     use core_gate::core_body::part_b::secret::{PutArgs, PutDone};

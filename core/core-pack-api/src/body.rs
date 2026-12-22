@@ -164,6 +164,13 @@ pub struct Answer {
     /// (`gate.made_with_not_declared`). The try keeps the last one, and the receipts that name a model name it
     /// too. It can NOT name a kit for another try, nor put a kit on a receipt that names no model.
     pub handed_kit: Option<Id>,
+    /// What this act paid a far side (needs WEB-N2 and G21); `None` (the default): nothing, or nobody said how much.
+    /// Honoured only for an act that made a PAID READ (a read outside its pack's table of requests sorts as `Pay`),
+    /// or that holds money on a line; from any other act it refuses the whole act (`gate.cost_not_paid`). The Gate
+    /// writes it on the act's receipt (`Receipt::cost`), and settles the act's hold at it when the line counts in the
+    /// same unit (in another unit, or with no cost stated, the whole hold is paid). It can NOT charge more than was
+    /// held (LN-3), nor put a cost on the receipt of an act that is refused or waits.
+    pub cost: Option<Cost>,
     /// The rows pieces of work of [`Answer::work`] are about (need MQ-N2), one entry per piece and row; empty (the
     /// default): about no row. The erase of a named row takes the work's key, bytes and left-over from Run's index
     /// (work still open keeps them until it ends), and the work stays a bare fact that it ran. It can NOT make the work's entry read
@@ -171,6 +178,8 @@ pub struct Answer {
     pub work_about: Vec<WorkAbout>,
 }
 
+/// What an act paid a far side ([`Answer::cost`]).
+pub use core_rows::act::Cost;
 /// What a delete of an entity with children does with them (need TASK-DEL; [`CoreCalls::delete_own_kind_picked`]).
 pub use core_rows::memory::ChildPick;
 

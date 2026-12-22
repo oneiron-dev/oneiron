@@ -37,6 +37,12 @@ impl Provider {
         Provider::ALL.into_iter().find(|p| p.name() == name)
     }
 
+    /// Whether a search's answer states what the search cost: Tavily in credits, Exa in dollars. A search is sent only
+    /// at such a provider (need WEB-N2), so that its receipt states the true cost and not a price.
+    pub fn states_its_cost(self) -> bool {
+        matches!(self, Provider::Tavily | Provider::Exa)
+    }
+
     /// The vendor's facts, as `web.source.describe` answers them. A price `None`: the reply states it.
     pub fn describe(self, price_millionths: u64) -> SourceDescribed {
         let (price, most) = match self {
@@ -47,8 +53,9 @@ impl Provider {
         SourceDescribed { provider: Name::parse(self.name()).expect("a provider's name is a name"), sort: Name::new("search"), price_millionths: price, most_results: most, keeps: "what its terms state; the pack sends the query and nothing else".into() }
     }
 
-    /// The request of one search. Tavily asks for its usage, so the cost is the credits it reports. Sent by no body
-    /// until WEB-N2 (a paid request's answer handed back inside the act); proved on the bench meanwhile.
+    /// The request of one search, with no key and no login: the body names the account's login beside it. Tavily is
+    /// asked for its usage, so the cost is the credits it reports. Tavily's and Exa's are sent
+    /// ([`Provider::states_its_cost`]); the others' are proved on the bench only.
     pub fn search_request(self, query: &str, count: u32) -> RequestFrame {
         let post = |host: &str, path: &str, body: Value| RequestFrame {
             host: host.into(),
@@ -70,7 +77,7 @@ impl Provider {
     }
 
     /// The hits of a search's answer, and its cost where the reply states it (else `fallback`, the price in force;
-    /// Tavily states credits, priced at `fallback` each). Read by no body until WEB-N2; proved on the bench.
+    /// Tavily states credits, priced at `fallback` each).
     pub fn read_search(self, reply: &[u8], count: u32, fallback: u64) -> Option<Hits> {
         let reply: Value = serde_json::from_slice(reply).ok()?;
         let rows = |pointer: &str| reply.pointer(pointer).and_then(Value::as_array).cloned().unwrap_or_default();

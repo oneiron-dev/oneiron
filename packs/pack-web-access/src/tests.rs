@@ -270,13 +270,20 @@ mod plain_read_on_a_bench {
     use core_pack_api::{ActContext, ActInput, CompiledBody, CoreCalls, FarAnswer, PortAnswer, PortCall, RequestFrame};
     use std::cell::RefCell;
 
-    /// The bench's rows: a Tavily account connected at the bench's world, and nothing else.
+    /// The handle of the key each connected account of the bench keeps in custody.
+    fn a_kept_key() -> Id {
+        Id::of(Purpose::new("web.bench"), &[b"a kept key"])
+    }
+
+    /// The bench's rows: a Tavily and a Brave account connected at the bench's world, and nothing else.
     struct NoRows;
     impl View for NoRows {
         fn get(&self, key: &RowKey) -> Option<Row> {
-            let account = crate::forms::ProviderAccount { provider: Name::new("tavily"), login: Id::of(Purpose::new("web.bench"), &[b"a kept key"]) };
+            let is_asked = |name: &&str| key == &crate::body::search::account_key(name, &place());
+            let provider = Name::new(["tavily", "brave"].into_iter().find(is_asked)?);
+            let account = crate::forms::ProviderAccount { provider, login: a_kept_key() };
             let stamp = core_pack_api::rows::store::Stamp { who: person(), when: Moment(1), basis: person(), machine: person() };
-            (key == &crate::body::search::account_key("tavily", &place())).then(|| Row::new(kinds::PROVIDER_ACCOUNT, place(), stamp, core_pack_api::rows::form::encode(&account).expect("plain data")))
+            Some(Row::new(kinds::PROVIDER_ACCOUNT, place(), stamp, core_pack_api::rows::form::encode(&account).expect("plain data")))
         }
         fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
             Vec::new()
@@ -469,15 +476,18 @@ mod plain_read_on_a_bench {
         call(&verbs::FETCH, &FetchArgs { address: address.into() }, &[], answers)
     }
 
-    /// A search at a shipped provider sends NOTHING (the lead's ruling until WEB-N2): with an account connected at
-    /// the place it is refused `web.paid_search_not_sent`, naming the need; with none, `web.not_connected`; with no
-    /// provider named, `web.no_provider` naming the Setting. The exit is asked no time in any of the three.
+    /// A search that cannot be sent sends NOTHING and says why. At a shipped provider whose answer does not state its
+    /// cost (Brave; Tavily and Exa are sent: need WEB-N2), with an account connected at the place, it is refused
+    /// `web.paid_search_not_sent`, naming the need; with none, `web.not_connected`; with no provider named,
+    /// `web.no_provider` naming the Setting. The exit is asked no time in any of the three.
     #[test]
     fn a_search_at_a_shipped_provider_sends_nothing_and_names_what_is_missing() {
         use crate::forms::{Hits, SearchArgs};
         use core_pack_api::decls::setting::Value;
         let asked = SearchArgs { query: "grey herons".into(), results: None };
-        let (paid, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[], vec![FarAnswer { status: 200, body: b"{}".to_vec(), ..Default::default() }]);
+        let brave = (keys::SEARCH_PROVIDER, Value::Text("brave".into()));
+        let unasked = FarAnswer { status: 200, body: b"{}".to_vec(), ..Default::default() };
+        let (paid, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[brave], vec![unasked]);
         let paid = paid.unwrap_err();
         assert!(paid.word == words::PAID_SEARCH_NOT_SENT && paid.why.contains("WEB-N2") && sent.is_empty(), "{paid:?} {sent:?}");
         let (unconnected, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text("exa".into()))], vec![]);
@@ -485,6 +495,57 @@ mod plain_read_on_a_bench {
         let (none, sent) = call::<_, Hits>(&verbs::SEARCH, &asked, &[(keys::SEARCH_PROVIDER, Value::Text(String::new()))], vec![]);
         let none = none.unwrap_err();
         assert!(none.word == words::NO_PROVIDER && none.why.contains(keys::SEARCH_PROVIDER.as_str()) && sent.is_empty(), "{none:?}");
+    }
+
+    /// A search at Tavily on the bench, its exit answering `status` with `body`: the body's whole answer, and what
+    /// was sent.
+    fn search_at_tavily(
+        status: u16,
+        body: &[u8],
+    ) -> (Result<core_pack_api::Answer, Refusal>, Vec<RequestFrame>) {
+        let far = FarAnswer { status, body: body.to_vec(), ..Default::default() };
+        let exit = Exit { answers: RefCell::new(vec![far]), ..Exit::default() };
+        let asked = crate::forms::SearchArgs { query: "grey herons".into(), results: Some(3) };
+        let (answer, exit) = call_on(exit, &verbs::SEARCH, &asked, &[]);
+        (answer, exit.sent.into_inner())
+    }
+
+    /// A paid search (needs WEB-N2 and G21) is one request: the provider's own shape, with the connected account's
+    /// key named by its handle for that provider's host alone. The hits are the call's output, and the act states the
+    /// cost the reply names (two credits at `web.price`).
+    #[test]
+    fn a_paid_search_sends_one_request_that_names_the_login_and_states_what_it_cost() {
+        let reply = br#"{"results":[{"title":"Herons","url":"https://example.com/h","content":"by"}],
+            "usage":{"credits":2}}"#;
+        let (answer, sent) = search_at_tavily(200, reply);
+        let answer = answer.expect("answered in the call");
+        let hits: crate::forms::Hits = postcard::from_bytes(&answer.output).expect("hits");
+        assert_eq!((hits.hits.len(), hits.hits[0].title.as_str()), (1, "Herons"));
+        let cost = core_pack_api::Cost { unit: UNIT_MICRO_USD, amount: 16_000 };
+        assert_eq!((hits.cost_millionths, answer.cost), (Some(16_000), Some(cost)));
+        let [post] = sent.as_slice() else { panic!("one request: {sent:?}") };
+        let login = post.login.clone().expect("the login the broker places");
+        assert_eq!((login.login, login.account), (a_kept_key(), provider_account_id("tavily")));
+        let to = login.destination;
+        assert_eq!((to.host.as_str(), to.subdomains), ("api.tavily.com", false));
+        let unnamed = RequestFrame { login: None, ..post.clone() };
+        let shaped = crate::providers::Provider::Tavily.search_request("grey herons", 3);
+        assert_eq!(unnamed, shaped, "the pack's own request, and no key in it");
+    }
+
+    /// What the provider answers in place of hits ends the search with the pack's word, after one request.
+    #[test]
+    fn a_provider_that_refuses_or_answers_no_hits_ends_the_search_after_one_request() {
+        let cases: [(u16, &[u8], Name); 4] = [
+            (429, b"{}", words::RATE_LIMITED),
+            (401, b"{}", words::STATUS_REFUSED),
+            (500, b"", words::STATUS_REFUSED),
+            (200, b"<html>", words::ANSWER_UNREADABLE),
+        ];
+        for (status, body, word) in cases {
+            let (answer, sent) = search_at_tavily(status, body);
+            assert_eq!((answer.unwrap_err().word, sent.len()), (word, 1), "{status}");
+        }
     }
 
     fn ok(html: &str) -> FarAnswer {

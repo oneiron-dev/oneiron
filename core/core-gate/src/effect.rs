@@ -16,6 +16,8 @@
 //!   Whether a request is safe to send again and the envelope it is bound to come with each request.
 //! - [`read_outside`]`(gate, header, carried, port, operation, number, request, times)`: a read
 //!   outside, sent inside the act; that it leaves is committed first ([`ReadLeft`]).
+//!   [`read_outside_of_act`] is the same with the act's hold and the rows it read, for a PAID read (need WEB-N2):
+//!   sent once for its act, whose row ([`PaidRead`]) hands an act run again the first answer.
 //! - [`work`]`(gate, times)`: once per tick; [`work_report`] gives the same with what waits, what
 //!   is not available here, what the fence stopped, and the count of sends and look-ups.
 //! - [`route_settled`]`(gate, ask, times)`: `tick` calls it FIRST for every `checkin.settled`
@@ -39,6 +41,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 pub mod broker;
+mod paid;
 mod read;
 pub(crate) mod renewal;
 pub mod rows;
@@ -46,6 +49,7 @@ mod step;
 #[cfg(test)]
 mod tests;
 
+pub use paid::{FirstAnswer, PaidRead, paid_read_of};
 pub use rows::{
     AskRef, Bound, Carried, CarriedRow, IntentKey, IntentOutcome, IntentRow, IntentState, LoginUse, ReadLeft, RequestFrame, WireRequest, reads_left_of,
 };
@@ -66,8 +70,10 @@ pub(crate) use broker::{clean_request, declared, declared_by};
 #[cfg(feature = "opened_for_its_tests")]
 #[doc(hidden)]
 pub use read::read_outside;
-#[cfg(not(feature = "opened_for_its_tests"))]
+#[cfg(all(test, not(feature = "opened_for_its_tests")))]
 pub(crate) use read::read_outside;
+pub(crate) use paid::{may_have_paid, paid_read_landed};
+pub(crate) use read::{OfItsAct, read_outside_of_act};
 pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine};
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
@@ -568,7 +574,7 @@ pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> 
     let Some(hold) = act.first().and_then(|r| r.hold) else { return Ok(None) };
     let outcomes: Option<Vec<(u16, IntentOutcome)>> = act.iter().map(|r| r.outcome.clone().map(|o| (r.key.number, o))).collect();
     match outcomes {
-        Some(outcomes) => step::hold_move(gate, view, &hold, &outcomes).map(Some),
+        Some(outcomes) => step::hold_move(gate, view, call, &hold, &outcomes).map(Some),
         None => Ok(None),
     }
 }
@@ -595,7 +601,8 @@ pub(crate) fn mark_ended(gate: &Gate, view: &dyn View, request_key: &[u8]) -> Ba
 /// For an erase's sweep: the request and the answer of every intent bound to the erased row, or made from it
 /// ([`IntentRow::read`]), leave the store, whatever "keep what was sent" says and whether or not the outcome's mark
 /// has ended. An intent not sent yet is not sent after it: its outgoing row is gone, or a row it read does not
-/// stand, which is a changed envelope.
+/// stand, which is a changed envelope. So does the first answer of a paid read made from it, kept for an act that has
+/// not landed ([`PaidRead::read`]).
 pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKey) -> Batch {
     let bound: Vec<IntentKey> = view
         .scan(&crate::kinds::TABLE_INTENT, &[])
@@ -604,7 +611,7 @@ pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKe
         .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased) || intent.read.iter().any(|(read, _)| read == erased))
         .map(|intent| intent.key)
         .collect();
-    drop_kept(view, &bound)
+    drop_kept(view, &bound).and(paid::drop_answers_made_from(view, erased))
 }
 
 /// The batch that leaves of each named intent what proves its send ([`IntentRow::without_content`]) and cuts the

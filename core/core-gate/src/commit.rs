@@ -21,9 +21,9 @@
 //! - [`commit_at`]`(gate, plan, times)`: the same, with the two clocks handed in.
 //! - [`commit_call`]`(gate, plan, request)`, [`commit_call_at`]`(gate, plan, times, request)`: the
 //!   same, and the key of the call is written from `request` ([`request_digest`]).
-//! - [`commit_made_with_at`]`(gate, plan, times, request, made_with)`: the same as `commit_at` or, with a request,
+//! - [`commit_made_with_at`]`(gate, plan, times, request, said)`: the same as `commit_at` or, with a request,
 //!   `commit_call_at`, and the receipt says what made the act's words (need N4).
-//! - [`commit_plain_read_at`]`(gate, plan, times, made_with)`: `commit_made_with_at` with no request, for a plain
+//! - [`commit_plain_read_at`]`(gate, plan, times, said)`: `commit_made_with_at` with no request, for a plain
 //!   read `call` judged: its commit may wait for the disk (`read_wait`).
 //! - [`commit_acts_at`]`(gate, plan, times)`: the same as `commit_at`, and the fold's outcome of
 //!   each of `plan.acts` is given back (`receive`);
@@ -331,20 +331,40 @@ pub(crate) fn commit_acts_at(
     plan: CommitPlan,
     times: Times,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    land_with_outcomes(gate, plan, times, None, None, false)
+    land_with_outcomes(gate, plan, times, None, Said::default(), false)
+}
+
+/// What the receipt of an act a body ran for says beside its plan, as `call` read it from the body's answer. Every
+/// other commit's receipt says neither.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Said {
+    /// What made the act's words (need N4), from the body's answer and the try the act is a step of
+    /// (`call::made_with`).
+    pub made_with: Option<core_rows::act::MadeWith>,
+    /// What the act paid a far side (needs WEB-N2 and G21; `call::paid`).
+    pub cost: Option<core_rows::act::Cost>,
+}
+
+/// What made its words, and no cost: an act that is held, waits or is refused.
+impl From<Option<core_rows::act::MadeWith>> for Said {
+    fn from(made_with: Option<core_rows::act::MadeWith>) -> Said {
+        Said {
+            made_with,
+            cost: None,
+        }
+    }
 }
 
 /// [`commit_at`], or with a `request` [`commit_call_at`], for an act a body ran for: its receipt says what made
-/// the act's words (need N4), as `call` read it from the body's answer and the try the act is a step of
-/// (`call::made_with`). Every other commit's receipt says none.
+/// the act's words and what the act paid ([`Said`]).
 pub(crate) fn commit_made_with_at(
     gate: &mut Gate,
     plan: CommitPlan,
     times: Times,
     request: Option<Id>,
-    made_with: Option<core_rows::act::MadeWith>,
+    said: Said,
 ) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request, made_with, false).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, said, false).map(|(done, _)| done)
 }
 
 /// [`commit_made_with_at`] with no request, for a plain read `call` judged (`call::plain_read`): its commit waits for
@@ -353,9 +373,9 @@ pub(crate) fn commit_plain_read_at(
     gate: &mut Gate,
     plan: CommitPlan,
     times: Times,
-    made_with: Option<core_rows::act::MadeWith>,
+    said: Said,
 ) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, None, made_with, true).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, None, said, true).map(|(done, _)| done)
 }
 
 /// The word the verdict row of `step` carries, when the fold did not count its act
@@ -438,7 +458,7 @@ fn land(
     times: Times,
     request: Option<Id>,
 ) -> Result<CommitDone, Refusal> {
-    land_with_outcomes(gate, plan, times, request, None, false).map(|(done, _)| done)
+    land_with_outcomes(gate, plan, times, request, Said::default(), false).map(|(done, _)| done)
 }
 
 /// The basis the next commit of `call` that ends in `end` stamps its rows with (the id of its receipt): for a row
@@ -452,7 +472,7 @@ fn land_with_outcomes(
     plan: CommitPlan,
     times: Times,
     request: Option<Id>,
-    made_with: Option<core_rows::act::MadeWith>,
+    said: Said,
     may_wait: bool,
 ) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
     // The Gate's own steps read every row, of any kind (store's notes: `snapshot()` stays raw).
@@ -677,11 +697,12 @@ fn land_with_outcomes(
             _ => None,
         },
         proved: plan.header.proved.map(|how| how.says().to_string()),
-        made_with,
+        made_with: said.made_with,
         carried: match &plan.header.origin {
             Origin::Nested { carried, .. } => carried.clone(),
             _ => None,
         },
+        cost: said.cost,
     };
     if with_receipt {
         let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);

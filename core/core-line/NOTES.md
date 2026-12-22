@@ -356,7 +356,8 @@ open questions changes this crate.
 - **LN-1** across machines whose copies have not met (step 3, 1.19 rank 3: a model across machines). Tested: the race on
   one Store, only the issuer writes, the hand-on and a hold racing it.
 - **LN-4** that the effect does not start without its hold is the Gate's (and Secret's, which lends no paid key without
-  it). Tested: `needs_hold`.
+  it). Tested: `needs_hold`. One exception, by the money rule of the row that built it (need WEB-N2): a paid READ outside
+  that no line covers is sent with no hold and recorded (`core_secret::broker::admit_uncovered_paid_read`).
 - **LN-7** "cannot be reached" is the path's. Tested: the request as data, the refusal word, no election, a removed issuer.
 - **LN-8** no pack keeps a count of money of its own: the pack contract (step 2, 5.2, 4.4) and the Gate's checks of tables.
 

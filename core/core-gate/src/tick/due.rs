@@ -492,7 +492,7 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // held act's try is parked and answered later (`answer_started`).
     let closing = match fired {
         Fired::Ended(how) => close(how),
-        Fired::NotRun(cause) => close(EndHow::Failed { cause }).map(|batch| match give_back_taken(gate, &view, hold.as_ref()) {
+        Fired::NotRun(cause) => close(EndHow::Failed { cause }).map(|batch| match give_back_taken(gate, &view, act, hold.as_ref()) {
             Ok(back) => batch.and(back),
             Err(r) => {
                 pass.refuse(r);
@@ -729,13 +729,15 @@ fn refuse_row(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, act: Id) {
 }
 
 /// The give-back of a hold of `act` that is still held when its firing ends with no try. A hold whose act has an
-/// intent stays held: a request of it was bound, and only its outcome says whether anything left (LN-5).
+/// intent stays held: a request of it was bound, and only its outcome says whether anything left (LN-5). So does
+/// the hold of an act whose paid read may have been paid (need WEB-N2).
 fn give_back_left_held(gate: &Gate, view: &dyn View, act: Id) -> Result<Batch, Refusal> {
     let hold = core_line::HeldFor::Act(act).hold_id();
     if core_line::read_hold(view, &hold).is_none_or(|h| h.state != core_line::HoldState::Held) {
         return Ok(Batch::new());
     }
-    if !crate::effect::rows::intents_of_act(view, &crate::types::CallId(act))?.is_empty() {
+    let call = crate::types::CallId(act);
+    if !crate::effect::rows::intents_of_act(view, &call)?.is_empty() || crate::effect::may_have_paid(view, &call) {
         return Ok(Batch::new());
     }
     core_line::give_back(view, &crate::effect::this_machine(gate), &hold, core_line::NotHappened::RefusedBeforeSent)
@@ -751,10 +753,11 @@ struct FiringHold {
 /// For the closing commit of a firing whose act was refused and did not land: the give-back of the hold this tick
 /// took for it. The door gives back the hold its own flight reached; a run refused before the door's hold step
 /// leaves the tick's hold held, and nothing else would give it back. A hold that is no longer held needs nothing.
-/// The give-back names the take the tick took, so it never gives back a later one.
-fn give_back_taken(gate: &Gate, view: &dyn View, hold: Option<&FiringHold>) -> Result<Batch, Refusal> {
+/// The give-back names the take the tick took, so it never gives back a later one. The hold of an act whose paid read
+/// may have been paid stays held, as the door leaves it (need WEB-N2).
+fn give_back_taken(gate: &Gate, view: &dyn View, act: Id, hold: Option<&FiringHold>) -> Result<Batch, Refusal> {
     let Some((hold, take)) = hold.and_then(|h| Some((h.hold.hold, h.taken_now?))) else { return Ok(Batch::new()) };
-    if core_line::read_hold(view, &hold).is_none_or(|h| h.state != core_line::HoldState::Held) {
+    if crate::effect::may_have_paid(view, &crate::types::CallId(act)) || core_line::read_hold(view, &hold).is_none_or(|h| h.state != core_line::HoldState::Held) {
         return Ok(Batch::new());
     }
     core_line::give_back_take(view, &crate::effect::this_machine(gate), &hold, take, core_line::NotHappened::RefusedBeforeSent)

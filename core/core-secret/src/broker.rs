@@ -238,6 +238,33 @@ pub fn admit_bound_use(record: &CustodyRecord, ask: BoundUseAsk, table: &Request
 /// The binding and its purpose are the caller's to name here; [`admit_bound_use`] takes them from
 /// the Grant and the verb's declaration.
 pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> Result<AdmittedUse, Refusal> {
+    let holds = ask.hold.is_some();
+    let (admitted, paid) = judged_but_for_its_hold(record, ask, table)?;
+    if paid && !holds {
+        let why = "a paid use needs a hold on its line (LN-4)";
+        return Err(Refusal::new(words::PAID_WITHOUT_HOLD, why));
+    }
+    Ok(admitted)
+}
+
+/// Admits the use of one PAID READ that no line covers (need WEB-N2: one search a provider charges for). It is the
+/// one paid use that goes with no hold, by the money rule its row states: a search no signed limit covers is not
+/// refused for want of a hold; it is sent and recorded, and the provider's own plan ends it. Every other check is
+/// [`admit_use`]'s, and only a request the pack's table sorts as `Pay` is admitted here: a paid value placed in any
+/// other request needs its hold as before (LN-4). The Gate asks for it at a read outside alone, and places the value
+/// once the record that the read leaves is committed. The use's receipt says what it was: `Pay`, with no hold.
+pub fn admit_uncovered_paid_read(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> Result<AdmittedUse, Refusal> {
+    let (admitted, _) = judged_but_for_its_hold(record, ask, table)?;
+    if admitted.class != Classified::Listed(RequestClass::Pay) {
+        let why = "only a request its pack's table sorts as `Pay` is a paid read; any other paid \
+                   use needs a hold on its line (LN-4)";
+        return Err(Refusal::new(words::PAID_WITHOUT_HOLD, why));
+    }
+    Ok(admitted)
+}
+
+/// Every check of a use but its hold, and whether the use is a paid one: that one word is its callers' to judge.
+fn judged_but_for_its_hold(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> Result<(AdmittedUse, bool), Refusal> {
     must_be_kept(record)?;
     KEPT_VALUE_LIFE.go(record.state, ValueMove::Use, ValueState::Kept)?;
     let binding = ask
@@ -255,9 +282,6 @@ pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> R
     let class = classify_for(table, &ask.request, Some(&binding.destination));
     // TRIAL[secret-6]: a use is paid when the owner marked the value paid, or when the pack's table sorts the request as "pay".
     let paid = record.paid || class == Classified::Listed(RequestClass::Pay);
-    if paid && ask.hold.is_none() {
-        return Err(Refusal::new(words::PAID_WITHOUT_HOLD, "a paid use needs a hold on its line (LN-4)"));
-    }
     let version = record.version();
     let receipt = CustodyReceipt::Used {
         secret: record.id,
@@ -272,7 +296,7 @@ pub fn admit_use(record: &CustodyRecord, ask: UseAsk, table: &RequestTable) -> R
         },
         hold: ask.hold,
     };
-    Ok(AdmittedUse { receipt, class, secret: record.id, version, request: ask.request })
+    Ok((AdmittedUse { receipt, class, secret: record.id, version, request: ask.request }, paid))
 }
 
 /// One request with the value placed in it, for the broker's send. The value is in no field a

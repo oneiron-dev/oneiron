@@ -185,7 +185,8 @@ pub struct VerbDecl {
     pub shows_to: ShownTo,
     /// Present for a verb that can make money leave.
     pub money: Option<MoneyOut>,
-    /// Its answer is not kept for a repeat of the same call (step 2, D2; #7603).
+    /// Its answer is not kept for a repeat of the same call (step 2, D2; #7603). The answer of an act that made a paid
+    /// read is kept all the same (need WEB-N2): a repeat is handed it, and nothing is paid twice.
     // CHOICE[C74]: a verb may say its answer is not kept for a repeat; a hook's end "could not start" stands apart from "failed".
     pub answer_not_kept: bool,
     /// The power a caller's Grant must name (a power is a verb's name: ARCH-0082 `#powers-title`).
@@ -572,6 +573,10 @@ pub enum Reach {
     /// Inside the vault's machines: it answers while the body runs.
     Inside,
     /// A read outside: it changes nothing on the far side and is safe to repeat; sent inside the act.
+    /// A request of it that its pack's table of requests sorts as `Pay` is a PAID READ (need WEB-N2: one search a
+    /// provider charges for), and that is not safe to repeat: it is sent once for its act, on the act's hold where a
+    /// line covers it, and the act run again is handed its first answer. Only a verb declared a write makes one, and
+    /// its body states what it cost ([`crate::Answer::cost`]).
     ReadOutside,
     /// An effect outside (a send, a charge, a key handed out): journalled, sent after the commit, and its outcome
     /// reaches the pack through its entry.

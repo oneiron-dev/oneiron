@@ -142,6 +142,9 @@ PORTS AND REQUESTS (a pack with a wire, or a port between packs):
   A request through a read operation leaves only when a row sorts it as a READ. The base host fills every declared
   port that leaves the vault: you name the far side by host in the request, and no TLS anywhere (the host's row for
   that destination says how the request leaves).
+- A PAID READ (one search a provider charges for): the same call through a read operation, its row of the class `Pay`,
+  from a verb declared a write. It leaves ONCE for its act, and a repeat of the act is given the first answer, kept
+  even when the verb says `answer_not_kept`. State what it cost in `Answer::cost`: the receipt says it.
 - A PORT BETWEEN PACKS (`platforms.rs`) has operations of reach `Reach::Inside`. ONE pack fills an operation for one
   call, and the caller names it: the offering pack keeps the filler's name in a row or a Setting of its own (no call
   of every filler, no default in the core). THE FILLER (`platform_filler.rs`) declares ONE verb per operation it

@@ -533,6 +533,7 @@ mod tests {
             word: None,
             made_with: None,
             carried: None,
+            cost: None,
             changed: Vec::new(),
             acts: Vec::new(),
             outer: None,

@@ -48,7 +48,8 @@ The second pass (wave w6, same day) is the last part of this file, "Second pass"
 - **A use without showing** (`src/broker.rs`): `Binding` (account id, `Destination` with or without subdomains, purpose name) that
   the caller's Grant must name; `RequestTable` of `RequestShape { host, method, path pattern, class }` as pack data (D10) with
   `classify`; `admit_use` (refused: no binding `secret.no_binding`, binding not the value's, wrong destination, paid use without a
-  hold); `place` consumes the admission and puts the value into one request (`Placement::BearerHeader` or a named header);
+  hold); `admit_uncovered_paid_read`, the one paid use with no hold (need WEB-N2: a request sorted as `Pay`, asked by the Gate at
+  a read outside alone, that no line covers), every other check as `admit_use`'s; `place` consumes the admission and puts the value into one request (`Placement::BearerHeader` or a named header);
   `PlacedRequest::strip_answer` and `strip_value` remove the raw value, its JSON escapes, base64 (standard and URL-safe, with and
   without padding) and percent-encoded forms. The send itself is a port of the host and not here.
 - **The lend and SE-7**: `lend` and `renew` give the row bodies, the receipt and a `PendingLend` ticket (not `Clone`, not serde,

@@ -254,6 +254,7 @@ impl Bed {
             proved: None,
             made_with: None,
             carried: None,
+            cost: None,
         }
     }
 
@@ -1101,6 +1102,7 @@ fn property_fold_receipt_range_matches_oracle_across_orders_ties_bounds_and_pred
                 proved: None,
                 made_with: None,
                 carried: None,
+                cost: None,
             };
             let key = RowKey::by_id(TABLE_RECEIPT, receipt.id.0);
             let draft = Draft::in_form(key, TABLE_RECEIPT, place(), &receipt).unwrap();

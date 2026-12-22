@@ -225,6 +225,7 @@ fn lookup(
         made: view.made_by_memory(),
         ends_in: None,
         named: Default::default(),
+        paid: Default::default(),
         floor: view.served_floor(),
         owner_access: None,
     };

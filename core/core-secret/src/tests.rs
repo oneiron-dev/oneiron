@@ -291,6 +291,55 @@ fn se_3_every_use_is_judged_when_it_happens() {
     assert_eq!(admit_use(&record, ask(Some(binding()), "api.example.com"), &pay_table).unwrap_err().word, words::PAID_WITHOUT_HOLD);
 }
 
+/// Need WEB-N2, the one paid use with no hold: a request the pack's table sorts as `Pay`, asked as a paid read no line
+/// covers. Every other check of a use stands for it (the state, the binding, the destination, the path), a paid
+/// value in a request of any other class still needs its hold, and [`admit_use`] refuses the same paid read as before.
+#[test]
+fn se_3_only_a_request_sorted_as_pay_is_admitted_as_a_paid_read_no_line_covers() {
+    let mut ks = Keystore::in_memory();
+    let plain = keep(&mut ks, &fake_openai_key('T'), false);
+    let paid = keep(&mut ks, &fake_openai_key('U'), true);
+    let row = |path: &str, class| RequestShape {
+        host: "api.example.com".into(),
+        method: "POST".into(),
+        path: path.into(),
+        class,
+    };
+    let table = RequestTable {
+        shapes: vec![
+            row("/search", RequestClass::Pay),
+            row("/status", RequestClass::Read),
+            row("/v1/send", RequestClass::Send),
+        ],
+    };
+    let ask = |granted: Option<Binding>, host: &str, path: &str| UseAsk {
+        granted,
+        request: OutsideRequest { host: host.into(), method: "POST".into(), path: path.into() },
+        hold: None,
+    };
+    let bound = |host: &str, path: &str| ask(Some(binding()), host, path);
+    let search = || bound("api.example.com", "/search");
+    for record in [&plain, &paid] {
+        let unheld = admit_use(record, search(), &table).unwrap_err().word;
+        assert_eq!(unheld, words::PAID_WITHOUT_HOLD, "a use of the class pay needs its hold");
+        let read = |ask: UseAsk| admit_uncovered_paid_read(record, ask, &table);
+        let receipt = read(search()).expect("a paid read no line covers").receipt;
+        let CustodyReceipt::Used { class, hold, .. } = receipt else { panic!("{receipt:?}") };
+        assert_eq!((class, hold), (Some(RequestClass::Pay), None), "its receipt says so");
+        let refused = |ask: UseAsk| read(ask).unwrap_err().word;
+        for path in ["/status", "/v1/send", "/unlisted"] {
+            let word = refused(bound("api.example.com", path));
+            assert_eq!(word, words::PAID_WITHOUT_HOLD, "{path} is no paid read");
+        }
+        assert_eq!(refused(ask(None, "api.example.com", "/search")), words::NO_BINDING);
+        assert_eq!(refused(bound("evil.example.org", "/search")), words::WRONG_DESTINATION);
+        assert_eq!(refused(bound("api.example.com", "/%73earch")), words::PATH_NOT_PLAIN);
+        let closed = take_back(record, &[], id("owner")).unwrap().record;
+        let word = admit_uncovered_paid_read(&closed, search(), &table).unwrap_err().word;
+        assert_eq!(word, words::NOT_KEPT);
+    }
+}
+
 #[test]
 fn se_4_a_rotated_or_taken_back_value_stays_masked_also_after_a_restore() {
     let dir = tempfile::tempdir().unwrap();

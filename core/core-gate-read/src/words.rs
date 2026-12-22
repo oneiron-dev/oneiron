@@ -52,6 +52,10 @@ pub const MADE_WITH_NOT_DECLARED: Name = Name::new("gate.made_with_not_declared"
 /// is refused, and no receipt and no try keeps the name (need N4).
 pub const MODEL_NAME_OUT_OF_BOUNDS: Name = Name::new("gate.model_name_out_of_bounds");
 
+/// A body's answer states what its act paid (`core_pack_api::Answer::cost`), and the act made no paid read and holds
+/// no money on a line: nothing was paid, so no receipt says a cost (need G21).
+pub const COST_NOT_PAID: Name = Name::new("gate.cost_not_paid");
+
 /// A held or waiting act that a body started ended because the act of that body ended without waiting on it
 /// (refused, done or dropped): an inner act ends with its outer act, and its ask is withdrawn.
 pub const OUTER_ACT_ENDED: Name = Name::new("gate.outer_act_ended");
@@ -74,6 +78,6 @@ pub fn words() -> Vec<Name> {
         NOT_BUILT, NO_SUCH_VERB, NOT_AVAILABLE_HERE, CALL_ID_REUSED, STALE, POWER_ENDED, COPY_NOT_JOINED,
         NOT_YOUR_TABLE, READ_WROTE, HELD_ACT_GONE, NO_KEY_HERE, SIGN_THIS_FIRST, ROUTE_REFUSED, CANNOT_OPEN,
         NOT_MEMORYS_MOVE, RECEIPT_WORD_NOT_DECLARED, HOOK_REWROTE_OUT_OF_REACH, HOOK_REWROTE_AGAIN,
-        OUTER_ACT_ENDED, MADE_WITH_NOT_DECLARED, MODEL_NAME_OUT_OF_BOUNDS,
+        OUTER_ACT_ENDED, MADE_WITH_NOT_DECLARED, MODEL_NAME_OUT_OF_BOUNDS, COST_NOT_PAID,
     ]
 }

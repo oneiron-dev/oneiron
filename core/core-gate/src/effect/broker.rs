@@ -17,7 +17,10 @@ use core_pack_api::FarAnswer;
 use core_scope::audience::Shown;
 use core_secret::CustodyRecord;
 use core_decls::secret::RequestTable;
-use core_secret::broker::{AdmittedUse, Binding, OutsideRequest as BrokerRequest, PlacedRequest, UseAsk, admit_use};
+use core_secret::broker::{
+    AdmittedUse, Binding, OutsideRequest as BrokerRequest, PlacedRequest, UseAsk,
+    admit_uncovered_paid_read, admit_use,
+};
 use core_secret::custody::{CustodyReceipt, TABLE_CUSTODY};
 use core_rows::store::{RowKey, View};
 
@@ -54,11 +57,14 @@ pub(super) struct Leaving<'a> {
     pub called_by: Option<&'a Name>,
     /// MW-1: the time an awaited send has left, worked out by the Gate at the send; the port gives the request up at it.
     pub within_ms: Option<u64>,
+    /// Need WEB-N2: the request is a paid read (`super::paid`), which goes on its act's hold, or with none where no
+    /// line covers it: its act's row of it stands before it leaves.
+    pub paid_read: bool,
 }
 
 impl<'a> Leaving<'a> {
     pub fn of(row: &'a IntentRow) -> Leaving<'a> {
-        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false, called_by: row.called_by.as_ref(), within_ms: None }
+        Leaving { verb: &row.verb, hold: row.hold, carried: row.carried.as_ref(), request: &row.request, sent_under: row.key.sent_under(), number: row.key.number, may_repeat: row.idempotent_outside, is_look_up: false, called_by: row.called_by.as_ref(), within_ms: None, paid_read: false }
     }
 }
 
@@ -82,7 +88,8 @@ fn route_check(leaving: &Leaving) -> Result<(), Refusal> {
 }
 
 /// Secret's admission of one use: the record as it stands now, the binding the request names, the
-/// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4).
+/// verb's pack's table of requests (D10), the act's hold for a paid use (LN-4). A paid read of an act that holds
+/// nothing is one no line covers: it is admitted as that, and as nothing else (need WEB-N2, its row's money rule).
 fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFrame) -> Result<Option<(CustodyRecord, AdmittedUse)>, Refusal> {
     match leaving.called_by {
         Some(pack) => declared_by(&gate.tables, view, Some(pack), leaving.verb, frame)?,
@@ -98,7 +105,9 @@ fn admission(gate: &Gate, view: &dyn View, leaving: &Leaving, frame: &RequestFra
     // A nested use is admitted, its class (and so its pay) included, under the calling pack's table.
     let table = table_of_pack(&gate.tables, view, leaving.called_by.or_else(|| gate.tables.verbs.owner_of(leaving.verb)));
     let ask = UseAsk { granted: Some(binding), request: asked_of(frame), hold: leaving.hold.map(|h| h.0) };
-    let admitted = admit_use(&record, ask, &table)?;
+    let uncovered = leaving.paid_read && leaving.hold.is_none();
+    let admit = if uncovered { admit_uncovered_paid_read } else { admit_use };
+    let admitted = admit(&record, ask, &table)?;
     Ok(Some((record, admitted)))
 }
 
@@ -170,12 +179,33 @@ pub(crate) fn declared_by(tables: &core_pack::Tables, view: &dyn View, pack: Opt
 /// operation, but the method and the path are the body's: a request of another class, or one no row of the table
 /// covers, does not leave as a read (it would change the far side with no intent and no guard on a repeat).
 pub(super) fn sorted_as_a_read(gate: &Gate, verb: &Name, request: &[u8]) -> Result<(), Refusal> {
+    sorted(gate, verb, request, false).map(|_| ())
+}
+
+/// [`sorted_as_a_read`] at the door of an operation declared a read outside, which a PAID READ passes too (need
+/// WEB-N2): a request the table sorts as `Pay`, as one search a provider charges for. `true`: the request is one, and
+/// it leaves once for its act (`super::paid`). Only of a verb declared a write: a read keeps no answer for a repeat
+/// and asks nobody, so it pays nothing. A look-up's own request is held to [`sorted_as_a_read`], and never pays.
+pub(super) fn sorted_at_the_read_door(gate: &Gate, verb: &Name, request: &[u8]) -> Result<bool, Refusal> {
+    let writes = gate.tables.verbs.get(verb).is_some_and(|entry| entry.decl.is_write());
+    sorted(gate, verb, request, writes)
+}
+
+/// Whether the request is a paid read; refused when it is neither a read nor, where `may_pay`, a paid one.
+fn sorted(gate: &Gate, verb: &Name, request: &[u8], may_pay: bool) -> Result<bool, Refusal> {
     use core_secret::broker::{Classified, RequestClass, classify_for};
-    let not_a_read = |why: String| Err(Refusal::new(words::READ_NOT_A_READ, format!("{why}; a request that changes the far side goes through an operation declared as an effect outside")));
+    let not_a_read = |why: String| {
+        let why = format!(
+            "{why}; a request that changes the far side goes through an operation declared as an \
+             effect outside, and a paid read is a write's"
+        );
+        Err(Refusal::new(words::READ_NOT_A_READ, why))
+    };
     let Some(frame) = RequestFrame::read(request) else { return not_a_read("the request is not in the contract's form, so no row of the pack's table of request classes covers it".into()) };
     let asked = asked_of(&frame);
     match classify_for(&table_of(&gate.tables, &gate.store.snapshot(), verb), &asked, frame.login.as_ref().map(|l| &l.destination)) {
-        Classified::Listed(RequestClass::Read) => Ok(()),
+        Classified::Listed(RequestClass::Read) => Ok(false),
+        Classified::Listed(RequestClass::Pay) if may_pay => Ok(true),
         Classified::Listed(class) => not_a_read(format!("the pack's table of request classes sorts {} {}{} as {class:?}, not as a read", asked.method, asked.host, asked.path)),
         Classified::Unlisted => not_a_read(format!("no row of the pack's table of request classes covers {} {}{}", asked.method, asked.host, asked.path)),
     }

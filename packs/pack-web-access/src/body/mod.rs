@@ -107,7 +107,8 @@ impl CompiledBody for WebBody {
             answer(&account, Batch::new().put(row))
         } else if name == &verbs::SEARCH {
             let asked: crate::forms::SearchArgs = args(&input)?;
-            answer(&search::search(self, cx, view, core, asked)?, Batch::new())
+            let (hits, cost) = search::search(self, cx, view, core, asked)?;
+            Ok(Answer { cost, ..answer(&hits, Batch::new())? })
         } else {
             let _: Nothing = args(&input).unwrap_or(Nothing);
             answer(&search::describe(self, cx)?, Batch::new())

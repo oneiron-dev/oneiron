@@ -1376,7 +1376,7 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
         plan,
         times,
         Some(f.request),
-        super::made_with::kept(&read.snapshot, f),
+        super::made_with::kept(&read.snapshot, f).into(),
     ) {
         Ok(done) => CallAnswer::Held {
             held: row.id,
