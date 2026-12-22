@@ -564,7 +564,7 @@ fn the_key_finds_by_the_rule_of_the_mentions_own_label_and_under_every_label_mea
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.1.0 3fa54441c7739aad458b79a8cef441409f23e95c84162be04a1341b1e5a23562");
+    declaration_pin::holds(&[crate::declaration()], "0.2.0 35edd3465224239887693ec729b6fda576fdb3d2a3c89d69900755e36d236235");
 }
 
 #[path = "../../declaration_pin.rs"]
