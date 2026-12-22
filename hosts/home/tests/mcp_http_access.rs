@@ -1321,6 +1321,16 @@ fn bearer_resolves_only_its_current_scope() {
             serde_json::from_str(&joined).unwrap()
         };
         let mut cm_id = 100;
+        // The text of a finished short `execute` is its program's output and nothing else. The fields
+        // stand in the structured copy, which the reply budget may leave out.
+        let assert_short_says = |val: &Value, told: &str| {
+            assert_eq!(val["result"]["content"][0]["text"], told, "{val}");
+            if let Some(copy) = val["result"].get("structuredContent") {
+                assert_eq!(copy["answer"], "done", "{val}");
+                assert_eq!(copy["output"]["state"], "Finished", "{val}");
+                assert_eq!(copy["output"]["output"], told, "{val}");
+            }
+        };
         for (idx, tool_name) in [(23, "codemode.execute"), (24, "execute")] {
             let exec_args = if tool_name == "execute" {
                 program(nested_code, "", &["notes.create"])
@@ -1336,18 +1346,18 @@ fn bearer_resolves_only_its_current_scope() {
             assert_eq!(resp.status, 200, "{tool_name}: {}", resp.body);
             let val: Value = serde_json::from_str(&resp.body).unwrap();
             assert_eq!(val["result"]["isError"], false, "{tool_name}: {val}");
+            if tool_name == "execute" {
+                assert_short_says(&val, "grant.missing_power");
+                continue;
+            }
             let decoded = read_full(alice_bearer, val, &mut cm_id);
             assert_eq!(decoded["answer"], "done", "{tool_name}: {decoded}");
             assert_eq!(
                 decoded["output"]["state"], "Finished",
                 "{tool_name}: {decoded}"
             );
-            // The short name answers text as text; the dotted name keeps its bytes.
-            let word = if tool_name == "execute" {
-                json!("grant.missing_power")
-            } else {
-                json!(b"grant.missing_power")
-            };
+            // The dotted name keeps its bytes.
+            let word = json!(b"grant.missing_power");
             assert_eq!(decoded["output"]["output"], word, "{tool_name}: {decoded}");
         }
         // Nested read inside Code Mode succeeds under Alice's read grant.
@@ -1370,12 +1380,7 @@ fn bearer_resolves_only_its_current_scope() {
         assert_eq!(read_exec_resp.status, 200, "{}", read_exec_resp.body);
         let read_exec_val: Value = serde_json::from_str(&read_exec_resp.body).unwrap();
         assert_eq!(read_exec_val["result"]["isError"], false, "{read_exec_val}");
-        let read_decoded = read_full(alice_bearer, read_exec_val, &mut cm_id);
-        assert_eq!(
-            read_decoded["output"]["state"], "Finished",
-            "{read_decoded}"
-        );
-        assert_eq!(read_decoded["output"]["output"], "1", "{read_decoded}");
+        assert_short_says(&read_exec_val, "1");
         // Confirm vault still has only the 1 seeded note in home.
         let count_after = owner_call(
             &env.owner_sock,

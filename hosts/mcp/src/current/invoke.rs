@@ -107,11 +107,11 @@ fn dispatch_decision<P>(
 /// inside it), then the budget; the board moves on only with what was handed over.
 fn delivered(server: &Server, pages: &Pages, asked: &Value, mut result: Value) -> Value {
     let mut board = pages.replies.board.borrow_mut();
-    let update = match result["isError"] {
+    let mut update = match result["isError"] {
         Value::Bool(false) => board.build(server),
         _ => None,
     };
-    if let Some(update) = &update {
+    if let Some(update) = &mut update {
         update.attach(&mut result);
     }
     let reply = match server.start_for_reply(pages.replies) {
@@ -268,7 +268,7 @@ impl Pages<'_> {
                 json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
             }
         };
-        let board = result.pointer("/structuredContent/board").cloned();
+        let board = board::in_text(result);
         held.1.push_back(Held { id, text, board });
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();

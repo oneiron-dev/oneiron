@@ -322,6 +322,75 @@ pub(super) fn text_output(tool: &str, answer: &mut Value) {
     }
 }
 
+/// The text of a short tool's reply is its run's own: a finished run's output and nothing else, and
+/// what [`unfinished`] says of any other. The structured copy keeps every field. An answer that tells
+/// no run stays whole in the text (a named call told again: the Gate keeps no output of a run): an
+/// empty text would pass for a program that finished and said nothing.
+pub(super) fn run_text(tool: &str, args: Option<&str>, result: &mut Value) {
+    if target(tool).is_none() {
+        return;
+    }
+    let run = &result["structuredContent"]["output"];
+    let said = if run["state"] == "Finished" {
+        Some(plain(&run["output"]))
+    } else {
+        unfinished(result, &asked_run(tool, args))
+    };
+    if let Some(said) = said {
+        result["content"][0]["text"] = Value::String(said);
+    }
+}
+
+/// A run that did not finish, a line for each thing told: its state, what that state holds (the word
+/// of a failure, the act a hold waits on), and the run id `resume` takes. The Gate's hold or refusal
+/// of the call itself names no run: there it is the one `asked` for, if any. A call the door gave no
+/// answer to is `unknown`: it may have run.
+fn unfinished(result: &Value, asked: &Value) -> Option<String> {
+    let copy = &result["structuredContent"];
+    let run = &copy["output"];
+    let error = &result["content"][0]["text"];
+    let one = |name: &str, value: &Value| Map::from_iter([(name.to_owned(), value.clone())]);
+    let (state, holds) = match &run["state"] {
+        Value::String(state) => (state.as_str(), Map::new()),
+        Value::Object(state) => {
+            let (state, holds) = state.iter().next()?;
+            (state.as_str(), holds.as_object()?.clone())
+        }
+        _ if copy["answer"] == "held" => ("held", one("held", &copy["held"])),
+        _ if copy["error"]["code"].is_number() => ("refused", one("error", error)),
+        _ if copy.get("error").is_some() => ("unknown", one("error", error)),
+        _ => return None,
+    };
+    let run = match &run["run"] {
+        Value::Null => asked,
+        run => run,
+    };
+    let mut told = format!("state: {state}");
+    let holds = holds.iter().map(|(name, value)| (name.as_str(), value));
+    for (name, value) in holds.chain([("run", run)]) {
+        if !value.is_null() {
+            told += &format!("\n{name}: {}", plain(value));
+        }
+    }
+    Some(told)
+}
+
+/// The run a call of `resume` names; null for any other call.
+fn asked_run(tool: &str, args: Option<&str>) -> Value {
+    let args = args.filter(|_| tool == "resume");
+    let args: Option<Value> = args.and_then(|args| serde_json::from_str(args).ok());
+    args.and_then(|args| args.get("run").cloned())
+        .unwrap_or_default()
+}
+
+/// A text as it is; any other value (an output whose bytes are no text) as its JSON.
+fn plain(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
 /// What `help` is asked: one verb or branch, or words to look for, or neither; never both.
 enum Asked {
     Default,

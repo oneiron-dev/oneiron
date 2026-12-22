@@ -8,7 +8,10 @@
 //! `execute` and `resume` take their fields directly (`run_ref` for `run`; `execute` needs its `code`
 //! alone) and speak text where a run's bytes are UTF-8, and beside `execute` the server's own tool
 //! `help` gives the guide to its programs ([`host_node::code_mode_guide`]), the verbs that person's
-//! Grant gives and the fields of one. Without it, or
+//! Grant gives and the fields of one. The text of a reply of the two is the run's own (row
+//! mcp-execute-reply-is-the-programs-text): a finished run's output and nothing else, the state, error
+//! and run id of any other; the structured copy keeps every field, and a board update stands in it
+//! alone. Without Code Mode, or
 //! with `--full`, the list holds all the verbs that person's Grant can call:
 //! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
 //! lists them all. A verb in force whose body is not here (its pack stands under another declaration than the program
@@ -28,7 +31,8 @@
 //! (`--reply-budget`, else `ONEIRON_REPLY_BUDGET`, else 8000; 0 turns it off). The budget counts EVERY byte of the
 //! reply as the harness receives it (row hole-doc-read-inline): the whole JSON-RPC line, its text as escaped there and
 //! the structured copy of the answer beside it (`structuredContent`, the same answer once more). A reply whose line is
-//! over it only by that copy comes whole as its text, the copy left out (row hole-room-newest-door-red-on-head). A reply
+//! over it only by that copy comes whole as its text, the copy left out (row hole-room-newest-door-red-on-head); a board
+//! update that stood in the copy alone comes with the next reply. A reply
 //! whose line without the copy is over it comes back as its first part, FIRST in it one line that says how many bytes are left and names the cursor; the
 //! server's own tool `reply_more` (its one field: the cursor) gives the next part the same way until none is left.
 //! Nothing is dropped, summarized or reordered: the parts joined, each without its first line, are the reply's text
@@ -470,7 +474,7 @@ impl Replies {
                 json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
             }
         };
-        let board = result.pointer("/structuredContent/board").cloned();
+        let board = board::in_text(&result);
         held.1.push_back(Held { id, text, board });
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
@@ -942,11 +946,11 @@ impl Server {
 
     fn tool_reply(&self, replies: &Replies, id: &Value, mut result: Value) -> Value {
         let mut board = replies.board.borrow_mut();
-        let update = match result["isError"] {
+        let mut update = match result["isError"] {
             Value::Bool(false) => board.build(self),
             _ => None,
         };
-        if let Some(update) = &update {
+        if let Some(update) = &mut update {
             update.attach(&mut result);
         }
         // The start given in instructions rides beside the first reply, otherwise inside it.
@@ -1263,7 +1267,7 @@ impl Server {
             request.push_str(&format!(",\"args\":{}", args_text(args.get())));
         }
         request.push('}');
-        Ok(match self.ask(&request) {
+        let mut result = match self.ask(&request) {
             Ok(mut answer) => {
                 // In a harness session, the note the call wrote is noted as that session's, the path `call` takes; a
                 // server started from the kit's config (no session) notes it under its harness's open turn.
@@ -1283,7 +1287,10 @@ impl Server {
                 &format!("host.door: {e}"),
                 json!({"message": format!("host.door: {e}")}),
             ),
-        })
+        };
+        let args = arguments.args.as_deref().map(RawValue::get);
+        projection::run_text(&call.name, args, &mut result);
+        Ok(result)
     }
 
     /// The name the door is told for a call the caller named (`call`, [`CALL_FIELD`]): a text as it is, a number as

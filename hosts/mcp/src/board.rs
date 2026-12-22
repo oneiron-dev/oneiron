@@ -21,16 +21,34 @@ struct Delivered {
     none: bool,
 }
 
-pub(super) struct Update(Value, Delivered);
+pub(super) struct Update {
+    board: Value,
+    next: Delivered,
+    in_text: bool,
+}
 
 impl Update {
-    /// Put the same object in both projections before the reply budget is applied.
-    pub fn attach(&self, result: &mut Value) {
+    /// Put the same object in both projections before the reply budget is applied; in the structured
+    /// copy alone where the text is no copy of it (a short Code Mode tool's text is its run's own).
+    pub fn attach(&mut self, result: &mut Value) {
+        self.in_text = text_is_copy(result);
         let copy = &mut result["structuredContent"];
-        copy["board"] = self.0.clone();
-        let text = copy.to_string();
-        result["content"][0]["text"] = Value::String(text);
+        copy["board"] = self.board.clone();
+        if self.in_text {
+            let text = copy.to_string();
+            result["content"][0]["text"] = Value::String(text);
+        }
     }
+}
+
+fn text_is_copy(result: &Value) -> bool {
+    result["content"][0]["text"] == result["structuredContent"].to_string()
+}
+
+/// The board a reply's text tells, which a cursor of that text gives again.
+pub(super) fn in_text(result: &Value) -> Option<Value> {
+    let board = result.pointer("/structuredContent/board")?;
+    text_is_copy(result).then(|| board.clone())
 }
 
 // A stored Id is the rule byte followed by 32 bytes, all in hex at the door.
@@ -125,14 +143,14 @@ impl Stream {
         // An explicit re-initialize forgets the old reader context, including unfinished pages.
         self.delivered = Delivered::default();
         self.pending = None;
-        let Some(Update(board, delivered)) = self.build(server) else {
+        let Some(Update { board, next, .. }) = self.build(server) else {
             return;
         };
         let instructions = result["instructions"].as_str().unwrap_or_default();
         let text = board["keyframe"].as_str().unwrap_or_default();
         result["instructions"] = Value::String(format!("{instructions}\n\n{text}"));
         result["board"] = board;
-        self.delivered = delivered;
+        self.delivered = next;
     }
 
     pub fn build(&self, server: &Server) -> Option<Update> {
@@ -171,12 +189,19 @@ impl Stream {
             board["keyframe"] = Value::String(frame.state_text);
             board["changes"] = self.delivered.completions(server, &next)?;
         }
-        Some(Update(board, next))
+        Some(Update {
+            board,
+            next,
+            in_text: false,
+        })
     }
 
+    /// The base moves only with a board handed over. Where the text does not tell it, the budget may
+    /// have left it out with the structured copy: the next reply brings it.
     pub fn sent(&mut self, update: Update, reply: &Value) {
-        if reply["isError"] == false {
-            self.advance(update.1, reply);
+        let told = update.in_text || reply.get("structuredContent").is_some();
+        if reply["isError"] == false && told {
+            self.advance(update.next, reply);
         }
     }
 
@@ -191,8 +216,11 @@ impl Stream {
     }
 
     fn advance(&mut self, next: Delivered, reply: &Value) {
-        let text = reply["content"][0]["text"].as_str().unwrap_or_default();
+        // A reply with its structured copy is whole, whatever a program's own text starts with.
+        let cut = reply.get("structuredContent").is_none();
+        let text = reply["content"][0]["text"].as_str().filter(|_| cut);
         let cursor = text
+            .unwrap_or_default()
             .strip_prefix("[reply_more: ")
             .and_then(|line| line.split_once(", cursor "))
             .and_then(|(_, rest)| rest.split_once(':'));
