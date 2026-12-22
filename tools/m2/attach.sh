@@ -5,6 +5,7 @@
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
 #   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] [--vault-host <ssh name>] <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh --definition <REF> [--vault-host <ssh name>] <company>
 #   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh rekey <company>   (same as tools/m3/rekey_resident.sh <company>: re-keys an already-attached resident holding a shared copied key on A and B to a distinct key made on each host, and retires the old shared key; checked by tools/m3/resident_rekey_test.sh)
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
@@ -43,6 +44,15 @@
 # entry runs the server on the vault's host through ssh and whose wrapper runs both hooks there through ssh, as the seat;
 # a host not reached ends a hook with one named line inside its time limit and the turn goes on. The name is the
 # parameter's alone (no host is named in the tree). tools/m3/kits_ssh_form.sh checks them.
+# --definition <REF> (row attach-takes-a-saved-definition; tools/m2/definition_kit.sh) makes the lead from a saved definition
+# in place of an invitation: REF, one JSON argument {"place":<place>,"definition":"<id>","version":<n>}, names the saved
+# version. The version's one admission gives the lead and the place, with no project started and no member role: its key on B
+# is made and enrolled as above when the version's bound holds people.enrol_key; else its one key is A's, which every line of
+# the kit uses, and the kit and the last line say so. The seat and the models of the definition name the harness and the
+# model of the kit, whatever --harness or the environment says. A seat with no kit here is named in the vault's plain lines
+# (attach-<company>.unrendered.txt); the seat loop, the vault's own, is handed its identity (attach-<company>.loop.txt). A
+# company attached so needs no REF to be printed again; one attached before, whose lead has been bound to a definition since,
+# takes its REF once. tools/m2/definition_attach_check.sh checks them.
 # The last line is "attach green: ..." or "attach red: <the first answer that was not the expected one>". Exit 0, 1, 2.
 set -uo pipefail
 M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -50,6 +60,8 @@ M2_HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 declare -F m1_config > /dev/null || . "$M2_HERE/../m1/lib.sh"
 # shellcheck source=company_project.sh
 . "$M2_HERE/company_project.sh"
+# shellcheck source=definition_kit.sh
+. "$M2_HERE/definition_kit.sh"
 
 M2_INVITE='{"kind":"Agent","label":"@NAME@","lasts":86400000,"by_link":false,"asks_account":false}'
 M2_ACCEPT='{"invitation":"@INVITATION@"}'
@@ -160,6 +172,7 @@ print(a["id"])' "$1" 2>/dev/null; }
 # one attached before a company's home was a project)
 attached() {
   local f=$FA/lead-$1.made
+  definition_leave "$1"
   [ -f "$f" ] || { WHY="the company $1 is not attached to this vault (no record lead-$1.made beside it): \`tools/m2/attach.sh $1\` attaches it"; return 1; }
   LEAD=$(sed -n 's/^person=//p' "$f"); COMPANY=$(sed -n 's/^place=//p' "$f"); ROOM=$(sed -n 's/^room=//p' "$f"); KA=$FA/lead-$1; KB=$TB/lead-$1
   PROJECT=$(sed -n 's/^project=//p' "$f")
@@ -172,6 +185,7 @@ speaks() {
   local side=$1 secs=$2 out=$T/$1.speaks t0; t0=$(date +%s)
   while :; do
     M1_CALL_SECS=20 "lead_$side" call people.read --place "$COMPANY" null > "$out" 2> "$out.err" && break
+    definition_bound "$side" "$out" && return 0
     { [ ! -s "$out.err" ] && [ ! -s "$out" ] || grep -q 'people.key_not_bound' "$out.err" "$out"; } && [ $(( $(date +%s) - t0 )) -lt "$secs" ] \
       || { WHY="people.read on ${side^^} with the lead's key was refused: $(first "$out.err" "$out")$( [ -s "$out.err" ] || [ -s "$out" ] || echo "no answer in $secs s")"; return 1; }
     sleep 0.5
@@ -229,20 +243,24 @@ lead_owners_confirm() {
   passed "checkin.answer on A took the Owner's yes (ApproveOnce, ConfirmByHand) and the lead's enrolment of B's key, told again, answers done"
 }
 
-# attach <company>: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and company_project.sh its home)
+# attach <company> [<REF>]: the Owner's acts at A's door (as tools/m2/step5.sh makes a lead, and company_project.sh its home).
+# With the REF of a saved definition (definition_kit.sh) the lead is the agent its version's admission makes, at the place it
+# was saved at: no invited one with the member role, and no project of its own
 attach() {
   local name=$1 k m enrol call enrol_b call_b rc asked
   KA=$FA/lead-$name; KB=$TB/lead-$name
-  if [ -f "$FA/lead-$name.made" ]; then attached "$name" && speaks a 30 && speaks b 60; return; fi
-  [ ! -e "$KA" ] && on_b "[ ! -e $(printf %q "$KB") ]" \
-    || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; return 1; }
+  definition_ref "$@" || return 1
+  if [ -f "$FA/lead-$name.made" ]; then attached "$name" && definition_reprint "$name" && speaks a 30 && { [ -n "$DEFINITION_ONE_KEY" ] || speaks b 60; } && definition_done "$name"; return; fi
+  { [ ! -e "$KA" ] || definition_key "$name" a; } && { on_b "[ ! -e $(printf %q "$KB") ]" || definition_key "$name" b; } \
+    || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; definition_half "$name"; return 1; }
   pack_in notes && pack_in talk || return 1
-  company_lead "$name" && company_home "$name" "$LEAD" || return 1
+  if [ -n "$DEFINITION_REF" ]; then definition_admit "$name" && definition_home || return 1
+  else company_lead "$name" && company_home "$name" "$LEAD" || return 1; fi
   for k in plan decision result; do
     ask "notes.kind.register of the kind $k at the company's place on A" "$T/kind.$k" oa call notes.kind.register --place "$COMPANY" "$(fill "$M2_KIND" KIND "$k" NAME "${k^}")" || return 1
     [ "$(jget "$T/kind.$k" answer)" = done ] || { WHY="notes.kind.register of the kind $k at the company's place on A did not answer done: $(first "$T/kind.$k")"; return 1; }
   done
-  if ! home_did member "$COMPANY"; then
+  if [ -z "$DEFINITION_REF" ] && ! home_did member "$COMPANY"; then   # a definition's lead is a member nowhere, at a table's place neither
     ask "grant.give_role of member at the company's place to the lead on A" "$T/role" oa call grant.give_role --call "$HOME_CALLS-member" "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$COMPANY")" || return 1
     [ "$(jget "$T/role" answer)" = done ] || { WHY="grant.give_role of member at the company's place to the lead on A did not answer done: $(first "$T/role")"; return 1; }
     home_keep member "$COMPANY" || return 1
@@ -254,7 +272,7 @@ attach() {
   asked=$(home_had table_asked); asked=${asked:-$(home_had table)}
   [ -z "$asked" ] || [ "$asked" = "${M2_ALSO_AT:-}" ] \
     || { WHY="an earlier try of $name asked for its lead's role at the table's place $asked, where it may stand, and this one names ${M2_ALSO_AT:-no table} (M2_ALSO_AT): attach it again with M2_ALSO_AT set to that first place ($HOME_STAGES)"; return 1; }
-  if [ -n "${M2_ALSO_AT:-}" ] && [ "$M2_ALSO_AT" != "$COMPANY" ] && ! home_did table "$M2_ALSO_AT"; then
+  if [ -z "$DEFINITION_REF" ] && [ -n "${M2_ALSO_AT:-}" ] && [ "$M2_ALSO_AT" != "$COMPANY" ] && ! home_did table "$M2_ALSO_AT"; then
     [ -n "$asked" ] || home_keep table_asked "$M2_ALSO_AT" || return 1
     ask "grant.give_role of member at the table's place to the lead on A" "$T/role.t" oa call grant.give_role --call "$HOME_CALLS-table" "$(fill "$M2_ROLE" PERSON "$LEAD" PLACE "$M2_ALSO_AT")" \
       || { [ -n "$asked" ] || ! home_refused "$T/role.t" || home_keep table_asked ""; return 1; }
@@ -265,7 +283,7 @@ attach() {
     ask "machine.name_agent of the lead for machine ${m:0:12} on A" "$T/named.$m" oa call machine.name_agent "$(fill "$M2_NAME_AGENT" PERSON "$LEAD" MACHINE "$m")" || return 1
     [ "$(jget "$T/named.$m" answer)" = done ] || { WHY="machine.name_agent of the lead for machine ${m:0:12} on A did not answer done: $(first "$T/named.$m")"; return 1; }
   done
-  ask "\`key new <folder> --person <lead>\` on A" "$T/key" oa key new "$KA" --person "$LEAD" || return 1
+  definition_key "$name" a || { ask "\`key new <folder> --person <lead>\` on A" "$T/key" oa key new "$KA" --person "$LEAD" && definition_keep "$name" a; } || return 1
   chmod 700 "$KA" && chmod g-s "$KA"
   enrol=$(jget "$T/key" args_raw) || { WHY="\`key new --person\` on A printed no args_raw: $(first "$T/key")"; return 1; }
   call="m2-attach-$name-${LEAD:0:12}$AGAIN"
@@ -277,7 +295,7 @@ attach() {
     *) WHY="people.enrol_key of the lead's key on A answered neither done nor held: $(first "$T/a.enrol")"; return 1 ;;
   esac
   speaks a 60 || return 1
-  ask "\`key new <folder> --person <lead>\` on B" "$T/key.b" ob key new "$KB" --person "$LEAD" || return 1
+  definition_key "$name" b || { ask "\`key new <folder> --person <lead>\` on B" "$T/key.b" ob key new "$KB" --person "$LEAD" && definition_keep "$name" b; } || return 1
   on_b "chmod 700 $(printf %q "$KB") && chmod g-s $(printf %q "$KB")" || { WHY="chmod 700 of the lead's key folder on B failed"; return 1; }
   enrol_b=$(jget "$T/key.b" args_raw) || { WHY="\`key new --person\` on B printed no args_raw: $(first "$T/key.b")"; return 1; }
   call_b="m2-attach-$name-b-${LEAD:0:12}$AGAIN"
@@ -287,6 +305,7 @@ attach() {
     rc=0
     lead_a call people.enrol_key --place "$COMPANY" --call "$call_b" --args-raw "$enrol_b" > "$T/b.enrol" 2> "$T/b.enrol.err" || rc=$?
   fi
+  if [ "$rc" != 0 ] && definition_one_key; then definition_made "$name"; return; fi   # the bound gives it no second key: A's is its one
   [ "$rc" = 0 ] || { WHY="people.enrol_key of the lead's key on B (vouched by the lead's key on A) was refused: $(first "$T/b.enrol.err" "$T/b.enrol")"; return 1; }
   case "$(jget "$T/b.enrol" answer)" in
     done) ;;
@@ -295,6 +314,7 @@ attach() {
   esac
   [ "$(actor "$T/b.enrol")" = "$LEAD" ] || { WHY="people.enrol_key of the lead's key on B was answered as $(actor "$T/b.enrol"), not the lead $LEAD"; return 1; }
   speaks a 60 && speaks b 90 || return 1
+  if [ -n "$DEFINITION_REF" ]; then definition_made "$name"; return; fi
   printf '%s\n' "$COMPANY" >> "$FA/places"; printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
   printf 'company=%s\nperson=%s\nproject=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$name" "$LEAD" "$PROJECT" "$COMPANY" "$ROOM" "$(date '+%F %T')" "${M2_ALSO_AT:+table=$M2_ALSO_AT
 }" > "$FA/lead-$name.made" && rm -f "$HOME_STAGES"
@@ -587,8 +607,19 @@ rekey_resident() {
 
 # kit <company> [owner]: the lines an attached lead's harness is wired with, which name the seats' side of the door and
 # never the Owner's; with `owner`, the Owner's two commands instead, which are his alone and are kept apart. HARNESS
-# (claude-code when unset, or antigravity) says in whose form the company's lines are printed
+# (claude-code when unset, or antigravity) says in whose form the company's lines are printed; for a lead of a saved
+# definition its seat does, and the kit has one line of that definition more (definition_kit.sh)
 kit() {
+  local -x M2_DEFINITION_TOLD="" M2_DEFINITION_PLAIN="" M2_DEFINITION_WHO="" M2_DEFINITION_ONE_KEY=""
+  if [ "${2:-}" = owner ]; then definition_owner "$1"
+  else
+    definition_of "$1" || return 1
+    if [ -n "$DEFINITION_ID" ]; then
+      local HARNESS=$DEFINITION_SEAT; local -x ONEIRON_MODEL=$DEFINITION_MODEL
+      definition_told
+      [ "$HARNESS" != loop ] || { definition_loop "$1"; return; }
+    fi
+  fi
   # THE LANE'S KIT NAMES ITS TABLE'S EXPORT (TEAM2-14): with tools/m2/lane.sh loaded (lane_export_to defined), the kit
   # of a builder names the destination of the table's export (M2_TABLE_EXPORT, else the record table-export beside the
   # vault), so that its landing with the two inputs (BUILDER.md step 9) exports the table; a company's kit has no table
@@ -841,6 +872,20 @@ owners = [
     "and the answer to one (TURN: the ask's turn; MESSAGE: its first message; ANSWER: the words):",
     f"ONEIRON_DOOR={q(door)} {q(program)} call talk.turn.post --place {q(place)} {q(answer)}",
 ]
+# a lead of a saved definition (definition_kit.sh): its line after the company's door, and for a seat with no kit here the
+# heading of the plain lines names the seat and no other harness; the Owner's line is after his two commands. Of one that was
+# admitted, the first line says what it is, and with one key where that is: a word of the line that is not there is an error
+told, plain = os.environ.get("M2_DEFINITION_TOLD"), os.environ.get("M2_DEFINITION_PLAIN")
+for invited, own in [("(an agent, the role member at the company's place), ", os.environ.get("M2_DEFINITION_WHO")),
+                     (f"a key of its own on each machine, made there ({key} on A ({host}) and {key_b} on B ({host_b}), B's key enrolled on A by A's key); ",
+                      os.environ.get("M2_DEFINITION_ONE_KEY") and f"its one key {key}, made on A ({host}); ")]:
+    if own:
+        before, after = company[0].split(invited)
+        company[0] = before + own + after
+if plain:
+    company[3] = plain + company[3][company[3].index(", for a harness on A"):]
+if told:
+    company.insert(3, told); owners.append(told)
 for line in owners if part == "owner" else company:
     print(line)
 PY
@@ -941,28 +986,31 @@ if [ "${1:-}" = rekey ]; then
   fi
   echo "rekey red: ${WHY:-no answer}"; exit 1
 fi
-NAME=""; HARNESS=claude-code; VAULT_HOST=""
+NAME=""; HARNESS=claude-code; VAULT_HOST=""; REF=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --harness) [ $# -ge 2 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; HARNESS=$2; shift 2 ;;
+    --definition) [ $# -ge 2 ] && [ -n "$2" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; REF=("$2"); shift 2 ;;
     --vault-host) [ $# -ge 2 ] && [ -n "$2" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; VAULT_HOST=$2; shift 2 ;;
     -*) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
     *) [ -z "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; NAME=$1; shift ;;
   esac
 done
 case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok|sol) KEPT=.$HARNESS ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
-# the ssh form is the wrapper harnesses' (the other two kits print both forms already); kept apart from the host A form
-case "$HARNESS:$VAULT_HOST" in *:) ;; codex:*|grok:*|sol:*) KEPT=$KEPT.ssh ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+# the ssh form is the wrapper harnesses' (the other two kits print both forms already); kept apart from the host A form. The
+# seat of a definition is known once its lead is attached (definition_kept)
+case "$HARNESS:$VAULT_HOST" in *:) ;; codex:*|grok:*|sol:*) KEPT=$KEPT.ssh ;; *) [ "${#REF[@]}" -gt 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; } ;; esac
 [ -n "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m2-attach.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 WHY=""
-if trial_vault && attach "$NAME" && no_key_refused a && no_key_refused b && kit "$NAME" > "$T/kit" && kit "$NAME" owner > "$T/kit.owner"; then
+if trial_vault && attach "$NAME" "${REF[@]}" && definition_kept && no_key_refused a && no_key_refused b && kit "$NAME" > "$T/kit" && kit "$NAME" owner > "$T/kit.owner"; then
   ( umask 077; cp "$T/kit" "$FA/attach-$NAME$KEPT.txt"; cp "$T/kit.owner" "$FA/attach-$NAME.owner.txt" )
   cat "$T/kit" "$T/kit.owner"
-  echo "attach green: the company $NAME is attached to the vault ${A_VAULT:0:12}: its lead ${LEAD:0:12} speaks with its own key at the seats' side of A's door and of B's ($M1_HOST_B), which carries no call without a key; its room is ${ROOM:0:12}; the company's lines above are kept in $FA/attach-$NAME$KEPT.txt (they name no socket of the Owner's) and the Owner's two commands in $FA/attach-$NAME.owner.txt"
+  and_b=" and of B's ($M1_HOST_B)"
+  echo "attach green: the company $NAME is attached to the vault ${A_VAULT:0:12}: its lead ${LEAD:0:12} speaks with its own key at the seats' side of A's door${DEFINITION_ONE_KEY:-$and_b}, which carries no call without a key; its room is ${ROOM:0:12}; the company's lines above are kept in $FA/attach-$NAME$KEPT.txt (they name no socket of the Owner's) and the Owner's two commands in $FA/attach-$NAME.owner.txt${DEFINITION_ID:+; its lead is of the saved definition ${DEFINITION_ID:0:12}, version $DEFINITION_VERSION, for the seat $DEFINITION_SEAT}"
   exit 0
 fi
 echo "attach red: ${WHY:-no answer}"; exit 1

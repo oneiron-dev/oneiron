@@ -117,3 +117,4 @@ room_read_flat bash tools/m2/room_read_flat.sh
 seat_key_at_once bash tools/m2/seat_key_at_once.sh
 pass_deadline bash tools/m2/pass_deadline.sh
 find_flat bash tools/m2/find_flat.sh
+definition_attach_check bash tools/m2/definition_attach_check.sh
