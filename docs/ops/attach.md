@@ -305,6 +305,16 @@ the Owner's two commands at his own side of the door: `oneiron call talk.read.as
 `talk.turn.post` in the ask's thread that names its message answers one.
 `bash tools/m2/rehearse.sh` runs the whole kit once, with the printed lines alone, in a throwaway vault.
 
+Re-keying a resident that was attached before per-host keys (holding the same copied `lead-<resident>` key folder on both
+A and B): `bash tools/m3/rekey_resident.sh <resident>` (or equivalently `bash tools/m2/attach.sh rekey <resident>`) is the
+single Owner command that moves the resident to a distinct key made on each host. It generates a brand-new sealed key on B
+(`key new` on B; no private key is copied between hosts), enrols B's new key on A (vouched by A's held key, Owner confirming
+if T10-held) and checks that B's new key answers `done` as the resident; then generates a fresh sealed key on A, enrols it on
+A and checks it answers `done`, swaps both folders into `lead-<resident>` (mode 700), retires the old shared key in the vault
+(`people.remove_key`, confirming `people.key_not_bound` on both A and B), and removes the old key folders from disk so no
+private key exists on two hosts. Running it again when A and B already hold distinct working keys changes nothing.
+`bash tools/m3/resident_rekey_test.sh` checks the full re-key flow, old-key refusal, idempotency, and enrolment refusal.
+
 `bash tools/m2/attach.sh --harness antigravity <company>` (Claude Code's lines are the default) prints the company's lines
 as Antigravity's files instead, each ready to write into the lead's workspace, and keeps them in
 `attach-<company>.antigravity.txt`: `.agents/plugins/oneiron-vault/plugin.json` and `mcp_config.json`, and

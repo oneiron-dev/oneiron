@@ -5,6 +5,7 @@
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
 #   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] [--vault-host <ssh name>] <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh rekey <company>   (same as tools/m3/rekey_resident.sh <company>: re-keys an already-attached resident holding a shared copied key on A and B to a distinct key made on each host, and retires the old shared key; checked by tools/m3/resident_rekey_test.sh)
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
@@ -289,6 +290,291 @@ attach() {
   printf '%s\n' "$COMPANY" >> "$FA/places"; printf '%s %s\n' "$ROOM" "$COMPANY" >> "$FA/rooms"
   printf 'company=%s\nperson=%s\nplace=%s\nroom=%s\nmade_at=%s\n%s' "$name" "$LEAD" "$COMPANY" "$ROOM" "$(date '+%F %T')" "${M2_ALSO_AT:+table=$M2_ALSO_AT
 }" > "$FA/lead-$name.made"
+}
+
+# lead_a_as / lead_b_as <key folder> <args...>: like lead_a / lead_b, with an explicit key folder (used by rekey_resident)
+lead_a_as() {
+  local k=$1; shift
+  ( cd "$T" && env -i PATH=/usr/bin:/bin ONEIRON_DOOR="$SEAT_A" timeout "${M1_CALL_SECS:-60}" "$PA" --as "$k" "$@" )
+}
+lead_b_as() {
+  local k=$1; shift
+  local q; q=$(printf '%q ' "$@")
+  on_b "cd $(printf %q "$TB") && env -i PATH=/usr/bin:/bin ONEIRON_DOOR=$(printf %q "$SEAT_B") timeout ${M1_CALL_SECS:-60} $(printf %q "$PB") --as $(printf %q "$k") $q"
+}
+
+# read_key_public <a|b> <folder> <out file>: reads <folder>/key.public (public half only, never a private key),
+# validates it as a non-empty JSON string, and writes its canonical JSON form to <out file>.
+read_key_public() {
+  local side=$1 folder=$2 out=$3
+  if [ "$side" = a ]; then
+    [ -s "$folder/key.public" ] && cat "$folder/key.public" > "$out.raw" 2> "$out.err"
+  else
+    on_b "test -s $(printf %q "$folder/key.public") && cat $(printf %q "$folder/key.public")" > "$out.raw" 2> "$out.err"
+  fi || { WHY="key.public is missing or unreadable in $folder on ${side^^}: $(first "$out.err")"; return 1; }
+  python3 -I -c 'import json, sys; v = json.load(open(sys.argv[1])); sys.exit(0 if isinstance(v, str) and v else 1);' "$out.raw" 2>/dev/null     || { WHY="key.public in $folder on ${side^^} did not parse as a public key string"; return 1; }
+  python3 -I -c 'import json, sys; print(json.dumps(json.load(open(sys.argv[1]))))' "$out.raw" > "$out" 2>/dev/null     || { WHY="key.public in $folder on ${side^^} could not be canonicalized"; return 1; }
+}
+
+# speaks_as <a|b> <key folder> <secs>: people.read at the company's place with <key folder> on that machine answers done as LEAD
+speaks_as() {
+  local side=$1 folder=$2 secs=$3 out=$T/$1.speaks_as t0 rc
+  t0=$(date +%s)
+  while :; do
+    rc=0
+    M1_CALL_SECS=20 "lead_${side}_as" "$folder" call people.read --place "$COMPANY" null > "$out" 2> "$out.err" || rc=$?
+    if [ "$rc" = 0 ] && [ "$(jget "$out" answer)" = done ]; then break; fi
+    { [ ! -s "$out.err" ] && [ ! -s "$out" ] || grep -q 'people.key_not_bound' "$out.err" "$out"; } && [ $(( $(date +%s) - t0 )) -lt "$secs" ]       || { WHY="people.read on ${side^^} with key folder $folder did not answer done: $(first "$out.err" "$out")$( [ -s "$out.err" ] || [ -s "$out" ] || echo "no answer in $secs s")"; return 1; }
+    sleep 0.5
+  done
+  [ "$(actor "$out")" = "$LEAD" ] || { WHY="people.read on ${side^^} with key folder $folder was answered as $(actor "$out"), not the lead $LEAD"; return 1; }
+}
+
+# refused_unbound <a|b> <key folder> <secs>: waits until people.read at the company's place with <key folder> on that machine
+# is refused with people.key_not_bound (confirming a key removal has taken effect on that host)
+refused_unbound() {
+  local side=$1 folder=$2 secs=$3 out=$T/$1.unbound t0 rc
+  t0=$(date +%s)
+  while :; do
+    rc=0
+    M1_CALL_SECS=20 "lead_${side}_as" "$folder" call people.read --place "$COMPANY" null > "$out" 2> "$out.err" || rc=$?
+    if { [ "$rc" != 0 ] || [ "$(jget "$out" answer)" = refused ]; } && grep -q 'people.key_not_bound' "$out.err" "$out"; then
+      return 0
+    fi
+    [ $(( $(date +%s) - t0 )) -lt "$secs" ]       || { WHY="retired key folder $folder on ${side^^} was not refused people.key_not_bound within $secs s (exit $rc): $(first "$out.err" "$out")"; return 1; }
+    sleep 0.5
+  done
+}
+
+# rekey_enrol_by_a <label> <call name> <args_raw> <out file>: enrols a new key for LEAD on A vouched by A's held key (KA);
+# if held by the T10 guard, the Owner confirms via checkin.answer and the same lead_a call is retried until done.
+rekey_enrol_by_a() {
+  local label=$1 call=$2 enrol=$3 out=$4 rc id effect i
+  rc=0
+  lead_a call people.enrol_key --place "$COMPANY" --call "$call" --args-raw "$enrol" > "$out" 2> "$out.err" || rc=$?
+  if [ "$rc" = 124 ] && [ ! -s "$out.err" ] && [ ! -s "$out" ]; then
+    rc=0
+    lead_a call people.enrol_key --place "$COMPANY" --call "$call" --args-raw "$enrol" > "$out" 2> "$out.err" || rc=$?
+  fi
+  [ "$rc" = 0 ] || { WHY="people.enrol_key of $label (vouched by the lead's key on A) was refused: $(first "$out.err" "$out")"; return 1; }
+  case "$(jget "$out" answer)" in
+    done) ;;
+    held)
+      id=$(held_ask "$out" people.enrol_key)         || { WHY="people.enrol_key of $label answered held with no receipt of its hold and of the one ask it opened: $(first "$out")"; return 1; }
+      ask "setting.read of $M1_GUARD on A" "$out.guard" oa call setting.read "\"$M1_GUARD\"" || return 1
+      [ "$(jget "$out.guard" value)" = '{"Bool": true}' ]         || { WHY="people.enrol_key of $label was held, and not by the T10 guard: $M1_GUARD does not read on ($(unwrap < "$out.guard" | head -c 200))"; return 1; }
+      passed "people.enrol_key of $label was held by the T10 guard ($M1_GUARD reads on; its receipt ends Held and opened the ask ${id:0:12})" >&2
+      ask "checkin.open_asks on A" "$out.asks" oa call checkin.open_asks null || return 1
+      effect=$(ask_effect "$out.asks" "$id")         || { WHY="checkin.open_asks on A does not show the one ask ${id:0:12} of the held enrolment of $label: $(unwrap < "$out.asks" | head -c 300)"; return 1; }
+      ask "checkin.answer on A" "$out.confirm" oa call checkin.answer "$(fill "$M1_CONFIRM" ASK "$id" EFFECT "$effect")" || return 1
+      [ "$(jget "$out.confirm" answer)" = done ] || { WHY="checkin.answer on A did not take the Owner's yes to the ask ${id:0:12}: $(first "$out.confirm")"; return 1; }
+      for i in $(seq 1 60); do
+        rc=0
+        lead_a call people.enrol_key --place "$COMPANY" --call "$call" --args-raw "$enrol" > "$out" 2> "$out.err" || rc=$?
+        if [ "$rc" != 0 ]; then
+          if [ "$rc" = 124 ] && [ ! -s "$out.err" ] && [ ! -s "$out" ]; then sleep 1; continue; fi
+          WHY="people.enrol_key of $label, the same call told again by the lead's key on A, was refused: $(first "$out.err" "$out")"; return 1
+        fi
+        case "$(jget "$out" answer)" in
+          done) break ;;
+          held) sleep 1 ;;
+          *) WHY="people.enrol_key of $label, the same call told again, answered neither done nor held: $(first "$out")"; return 1 ;;
+        esac
+      done
+      [ "$(jget "$out" answer)" = done ]         || { WHY="people.enrol_key of $label is still held 60 s after checkin.answer took the Owner's yes: $(first "$out")"; return 1; }
+      passed "checkin.answer on A took the Owner's yes and people.enrol_key of $label answered done" >&2
+      ;;
+    *) WHY="people.enrol_key of $label answered neither done nor held: $(first "$out")"; return 1 ;;
+  esac
+  [ "$(actor "$out")" = "$LEAD" ] || { WHY="people.enrol_key of $label was answered as $(actor "$out"), not the lead $LEAD"; return 1; }
+}
+
+# owner_remove_key <call name> <json args> <out file>: the Owner removes a retired key on A (people.remove_key);
+# if held by the T10 guard, the Owner confirms via checkin.answer and retries the same call until done.
+owner_remove_key() {
+  local call=$1 args=$2 out=$3 rc id effect i
+  rc=0
+  oa call people.remove_key --call "$call" "$args" > "$out" 2> "$out.err" || rc=$?
+  if [ "$rc" = 124 ] && [ ! -s "$out.err" ] && [ ! -s "$out" ]; then
+    rc=0
+    oa call people.remove_key --call "$call" "$args" > "$out" 2> "$out.err" || rc=$?
+  fi
+  [ "$rc" = 0 ] || { WHY="people.remove_key on A was refused: $(first "$out.err" "$out")"; return 1; }
+  case "$(jget "$out" answer)" in
+    done) return 0 ;;
+    held)
+      id=$(held_ask "$out" people.remove_key)         || { WHY="people.remove_key on A answered held with no receipt of its hold and of the one ask it opened: $(first "$out")"; return 1; }
+      ask "setting.read of $M1_GUARD on A" "$out.guard" oa call setting.read "\"$M1_GUARD\"" || return 1
+      [ "$(jget "$out.guard" value)" = '{"Bool": true}' ]         || { WHY="people.remove_key on A was held, and not by the T10 guard: $M1_GUARD does not read on ($(unwrap < "$out.guard" | head -c 200))"; return 1; }
+      passed "people.remove_key on A was held by the T10 guard ($M1_GUARD reads on; its receipt ends Held and opened the ask ${id:0:12})" >&2
+      ask "checkin.open_asks on A" "$out.asks" oa call checkin.open_asks null || return 1
+      effect=$(ask_effect "$out.asks" "$id")         || { WHY="checkin.open_asks on A does not show the one ask ${id:0:12} of the held people.remove_key: $(unwrap < "$out.asks" | head -c 300)"; return 1; }
+      ask "checkin.answer on A" "$out.confirm" oa call checkin.answer "$(fill "$M1_CONFIRM" ASK "$id" EFFECT "$effect")" || return 1
+      [ "$(jget "$out.confirm" answer)" = done ] || { WHY="checkin.answer on A did not take the Owner's yes to the ask ${id:0:12}: $(first "$out.confirm")"; return 1; }
+      for i in $(seq 1 60); do
+        rc=0
+        oa call people.remove_key --call "$call" "$args" > "$out" 2> "$out.err" || rc=$?
+        if [ "$rc" != 0 ]; then
+          if [ "$rc" = 124 ] && [ ! -s "$out.err" ] && [ ! -s "$out" ]; then sleep 1; continue; fi
+          WHY="people.remove_key on A, the same call told again, was refused: $(first "$out.err" "$out")"; return 1
+        fi
+        case "$(jget "$out" answer)" in
+          done) return 0 ;;
+          held) sleep 1 ;;
+          *) WHY="people.remove_key on A, the same call told again, answered neither done nor held: $(first "$out")"; return 1 ;;
+        esac
+      done
+      WHY="people.remove_key on A is still held 60 s after checkin.answer took the Owner's yes: $(first "$out")"; return 1
+      ;;
+    *) WHY="people.remove_key on A answered neither done nor held: $(first "$out")"; return 1 ;;
+  esac
+}
+
+# rekey_resident <name>: re-keys an already-attached resident previously holding one shared copied key folder on A and B so
+# host B gets a freshly generated key made on B, host A gets a freshly generated key made on A, both are enrolled on A
+# (vouched by A's held key, Owner confirming if T10-held), both speak (done) as the resident, and the old shared key is
+# retired in the vault (people.remove_key, confirmed refused people.key_not_bound on both A and B) and removed from disk on
+# both hosts. No private key is copied between hosts or printed. Idempotent: if A and B already hold distinct working keys
+# for the resident, nothing is changed (REKEYED="already distinct").
+REKEYED=""
+rekey_resident() {
+  local name=$1 nonce kb_new kb_old ka_new ka_old enrol_b enrol_a call_b call_a call_rm rm_args
+  local pub_old pub_a_new pub_b_new mode_a mode_b
+  REKEYED=""
+  attached "$name" || return 1
+  read_key_public a "$KA" "$T/rekey.pub.a" || return 1
+  read_key_public b "$KB" "$T/rekey.pub.b" || return 1
+  if ! cmp -s "$T/rekey.pub.a" "$T/rekey.pub.b"; then
+    speaks_as a "$KA" 60 && speaks_as b "$KB" 90 || return 1
+    REKEYED="already distinct"
+    return 0
+  fi
+  pub_old=$(cat "$T/rekey.pub.a")
+  speaks_as a "$KA" 60 || return 1
+  nonce=$(python3 -I -c 'import secrets; print(secrets.token_hex(6))')
+  kb_new="$TB/lead-$name.rekey-new-$nonce"
+  kb_old="$TB/lead-$name.rekey-old-$nonce"
+  ka_new="$FA/lead-$name.rekey-new-$nonce"
+  ka_old="$FA/lead-$name.rekey-old-$nonce"
+
+  # 1. Generate a brand-new sealed key on B (never copying private keys between hosts).
+  if ! ask "\`key new <folder> --person <lead>\` on B" "$T/rekey.key.b" ob key new "$kb_new" --person "$LEAD"; then
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+  if ! on_b "chmod 700 $(printf %q "$kb_new") && chmod g-s $(printf %q "$kb_new")"; then
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="chmod 700 of the resident's new key folder on B failed"; return 1
+  fi
+  enrol_b=$(jget "$T/rekey.key.b" args_raw) || {
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="\`key new --person\` on B printed no args_raw"; return 1
+  }
+  if ! read_key_public b "$kb_new" "$T/rekey.pub.b.new"; then
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+  pub_b_new=$(cat "$T/rekey.pub.b.new")
+  if [ "$pub_b_new" = "$pub_old" ]; then
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="the new key made on B has the same public key as the old shared key"; return 1
+  fi
+
+  # 2. Enrol B's new key on A (vouched by A's held key; Owner confirms if T10-held) and verify B's new key speaks (done).
+  call_b="m3-rekey-$name-b-${LEAD:0:12}-$nonce"
+  if ! rekey_enrol_by_a "the resident's new key on B" "$call_b" "$enrol_b" "$T/rekey.b.enrol"; then
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+  if ! speaks_as b "$kb_new" 90; then
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+
+  # 3. Generate a brand-new sealed key on A, enrol it on A (vouched by A's held key), and verify it speaks (done),
+  #    so the old shared key can be cryptographically retired with no private key ever existing on two hosts.
+  if ! ask "\`key new <folder> --person <lead>\` on A" "$T/rekey.key.a" oa key new "$ka_new" --person "$LEAD"; then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+  if ! ( chmod 700 "$ka_new" && chmod g-s "$ka_new" ); then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="chmod 700 of the resident's new key folder on A failed"; return 1
+  fi
+  enrol_a=$(jget "$T/rekey.key.a" args_raw) || {
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="\`key new --person\` on A printed no args_raw"; return 1
+  }
+  if ! read_key_public a "$ka_new" "$T/rekey.pub.a.new"; then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+  pub_a_new=$(cat "$T/rekey.pub.a.new")
+  if [ "$pub_a_new" = "$pub_old" ] || [ "$pub_a_new" = "$pub_b_new" ]; then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="the new key made on A is not distinct from both the old shared key and B's new key"; return 1
+  fi
+  call_a="m3-rekey-$name-a-${LEAD:0:12}-$nonce"
+  if ! rekey_enrol_by_a "the resident's new key on A" "$call_a" "$enrol_a" "$T/rekey.a.enrol"; then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+  if ! speaks_as a "$ka_new" 60; then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+
+  # 4. Swap the new key folders into place on B and A before revoking the old shared key (zero lockout window).
+  if ! on_b "mv $(printf %q "$KB") $(printf %q "$kb_old") && { mv $(printf %q "$kb_new") $(printf %q "$KB") || { mv $(printf %q "$kb_old") $(printf %q "$KB"); exit 1; }; }"; then
+    rm -rf "$ka_new" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="swapping the new key folder into place on B failed"; return 1
+  fi
+  if ! ( mv "$KA" "$ka_old" && { mv "$ka_new" "$KA" || { mv "$ka_old" "$KA"; exit 1; }; } ); then
+    on_b "mv $(printf %q "$KB") $(printf %q "$kb_new") && mv $(printf %q "$kb_old") $(printf %q "$KB") && rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    rm -rf "$ka_new" 2>/dev/null || true
+    WHY="swapping the new key folder into place on A failed"; return 1
+  fi
+
+  # 5. Retire the old shared key in the vault (people.remove_key; Owner confirms if T10-held),
+  #    rolling back the folder swap if removal fails before taking effect.
+  rm_args=$(python3 -I -c 'import json, sys; print(json.dumps({"person": sys.argv[1], "key": json.loads(sys.argv[2])}))' "$LEAD" "$pub_old") || {
+    mv "$KA" "$ka_new" && mv "$ka_old" "$KA" && rm -rf "$ka_new" 2>/dev/null || true
+    on_b "mv $(printf %q "$KB") $(printf %q "$kb_new") && mv $(printf %q "$kb_old") $(printf %q "$KB") && rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    WHY="people.remove_key arguments could not be formatted"; return 1
+  }
+  call_rm="m3-rekey-$name-rm-${LEAD:0:12}-$nonce"
+  if ! owner_remove_key "$call_rm" "$rm_args" "$T/rekey.rm"; then
+    mv "$KA" "$ka_new" && mv "$ka_old" "$KA" && rm -rf "$ka_new" 2>/dev/null || true
+    on_b "mv $(printf %q "$KB") $(printf %q "$kb_new") && mv $(printf %q "$kb_old") $(printf %q "$KB") && rm -rf $(printf %q "$kb_new")" 2>/dev/null || true
+    return 1
+  fi
+
+  # 6. Wait until the retired old shared key is refused people.key_not_bound on BOTH A and B, then delete the old folders.
+  if ! refused_unbound a "$ka_old" 60 || ! refused_unbound b "$kb_old" 90; then
+    rm -rf "$ka_old" 2>/dev/null || true
+    on_b "rm -rf $(printf %q "$kb_old")" 2>/dev/null || true
+    return 1
+  fi
+  rm -rf "$ka_old" || { WHY="could not remove retired key folder $ka_old on A"; return 1; }
+  on_b "rm -rf $(printf %q "$kb_old")" || { WHY="could not remove retired key folder $kb_old on B"; return 1; }
+
+  # 7. Final check: mode 700, distinct keys on A and B (neither the old shared key), both speaking done as LEAD.
+  mode_a=$(stat -c %a "$KA" 2>/dev/null || true)
+  mode_b=$(on_b "stat -c %a $(printf %q "$KB")" 2>/dev/null || true)
+  [ "$mode_a" = 700 ] && [ "$mode_b" = 700 ] || { WHY="rekeyed key folders are not mode 700 (A=$mode_a, B=$mode_b)"; return 1; }
+  read_key_public a "$KA" "$T/rekey.pub.a.final" && read_key_public b "$KB" "$T/rekey.pub.b.final" || return 1
+  ! cmp -s "$T/rekey.pub.a.final" "$T/rekey.pub.b.final" || { WHY="after rekey, A and B still hold the same public key"; return 1; }
+  ! cmp -s "$T/rekey.pub.a.final" "$T/rekey.pub.a" && ! cmp -s "$T/rekey.pub.b.final" "$T/rekey.pub.a"     || { WHY="after rekey, A or B still holds the retired shared key"; return 1; }
+  speaks_as a "$KA" 60 && speaks_as b "$KB" 90 || return 1
+  REKEYED="rekeyed"
 }
 
 # kit <company> [owner]: the lines an attached lead's harness is wired with, which name the seats' side of the door and
@@ -633,6 +919,20 @@ turn_kept() {
 }
 
 [ "${BASH_SOURCE[0]}" = "$0" ] || return 0
+if [ "${1:-}" = rekey ]; then
+  [ $# -eq 2 ] && [ -n "$2" ] && [[ "$2" != -* ]] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
+  NAME=$2
+  exec < /dev/null
+  m1_config
+  T=$(mktemp -d /tmp/m2-rekey.XXXXXX)
+  trap 'rm -rf "$T"' EXIT
+  WHY=""
+  if trial_vault && rekey_resident "$NAME" && no_key_refused a && no_key_refused b; then
+    echo "rekey green: $NAME: person ${LEAD:0:12} on vault ${A_VAULT:0:12}: $REKEYED (distinct per-host keys on A and on B ($M1_HOST_B), both answering done at the seats' side of the door)"
+    exit 0
+  fi
+  echo "rekey red: ${WHY:-no answer}"; exit 1
+fi
 NAME=""; HARNESS=claude-code; VAULT_HOST=""
 while [ $# -gt 0 ]; do
   case "$1" in
