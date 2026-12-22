@@ -773,3 +773,238 @@ fn guarded_table() {
     restored(&mut db);
     unreadable();
 }
+
+#[test]
+fn member_hand_in_cut_and_prior_dispose_try() {
+    let mut db = Table::open(pack_tasks::body(), pack_program::body());
+    db.vault.never_ask_for_reversible_work();
+    let owner: Id = db.vault.owner_person().into();
+
+    let program_decl = pack_program::declaration();
+    let member_preset = program_decl
+        .words
+        .role_presets
+        .iter()
+        .find(|preset| preset.role == core_pack_api::decls::grant::roles::MEMBER)
+        .expect("pack-program declares a MEMBER role preset");
+    assert!(member_preset.powers.contains(&p::HAND_IN_CUT));
+
+    // 1. Non-owner MEMBER direct `program.hand_in_cut` & Owner-only table-cut boundary.
+    let member = db.vault.let_in("Member", Some(place()));
+
+    let member_hand_in_cut = |db: &mut Table, target: Option<Id>| -> HandInCutSeen {
+        let args = HandInCutArgs {
+            work: target.map(|task| task.to_hex()),
+        };
+        let (output, _) = done(
+            db.vault
+                .call_as(&member.key, p::HAND_IN_CUT, &args, place()),
+            &p::HAND_IN_CUT,
+        );
+        decode(&output)
+    };
+
+    assert_eq!(member_hand_in_cut(&mut db, None), db.program(None));
+
+    let task = db.create();
+    let attempt = db.take(task);
+    let before_accept = db.cut(Some(task));
+    let (proof_id, seq) = db.accept(task, &before_accept);
+
+    let place_seen = member_hand_in_cut(&mut db, None);
+    let owner_place_seen = db.program(None);
+    assert_eq!(place_seen, owner_place_seen);
+    assert!(place_seen.cut.revision > 0);
+    assert!(place_seen.history.is_none());
+    assert!(place_seen.current.is_none());
+
+    let task_seen = member_hand_in_cut(&mut db, Some(task));
+    let owner_task_seen = db.program(Some(task));
+    assert_eq!(task_seen, owner_task_seen);
+    let history = task_seen.history.as_ref().expect("task-scoped history");
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].id, proof_id);
+    assert_eq!(history[0].attempt, attempt);
+    assert_eq!(task_seen.current.as_ref().map(|p| p.id), Some(proof_id));
+
+    for query in [
+        ListQuery {
+            cut: true,
+            ..Default::default()
+        },
+        ListQuery {
+            stamp_only: true,
+            ..Default::default()
+        },
+    ] {
+        let before_product = db.product();
+        let refusal = refused(db.vault.call_as(&member.key, t::LIST, &query, place()));
+        assert_eq!(refusal.word.as_str(), "tasks.not_owner");
+        assert_eq!(before_product, db.product());
+    }
+
+    let untaken = db.create();
+    let cut_none = db.cut(None);
+    let cut_untaken = db.cut(Some(untaken));
+    let cut_taken = db.cut(Some(task));
+    let pause_args = PauseArgs {
+        task,
+        attempt,
+        reason: "hold for review".into(),
+        head: hand(task).head,
+        session: "review".into(),
+        session_id: "member-check".into(),
+        via: "kit/pause".into(),
+        hand_in_seq: Some(seq),
+    };
+    for (verb, args) in [
+        (t::CREATE, checked(&create(), &cut_none)),
+        (t::TAKE, checked(&TaskRef { task: untaken }, &cut_untaken)),
+        (t::GIVE_BACK, checked(&give(task, attempt), &cut_taken)),
+        (t::PAUSE, checked(&pause_args, &cut_taken)),
+        (t::FINISH, checked(&finish(task, attempt), &cut_taken)),
+    ] {
+        let before_product = db.product();
+        let before_cut = db.cut(Some(task));
+        let frame = db.frame(&verb, &args);
+        let refusal = refused(db.vault.call(Some(member.key), verb, frame, place()));
+        assert_eq!(refusal.word.as_str(), "tasks.moved_since_read");
+        assert_eq!(before_product, db.product());
+        assert_eq!(before_cut, db.cut(Some(task)));
+    }
+
+    let fresh_taken = db.cut(Some(task));
+    db.call(t::FINISH, checked(&finish(task, attempt), &fresh_taken));
+    assert_eq!(db.get(task).state, TaskState::Done);
+    let fresh_untaken = db.cut(Some(untaken));
+    let untaken_attempt: Moved = serde_json::from_value(
+        db.call(t::TAKE, checked(&TaskRef { task: untaken }, &fresh_untaken)),
+    )
+    .unwrap();
+    assert_eq!(untaken_attempt.state, TaskState::Taken);
+    assert!(untaken_attempt.attempt.is_some());
+
+    // 2. Checked `DisposeTry` on a prior counted try while a later try stands open.
+    let multi = db.create();
+    let attempt_1 = db.take(multi);
+    let while_try_1_open = db.cut(Some(multi));
+    assert_eq!(while_try_1_open["attempt"], json!(attempt_1));
+    db.call(
+        t::GIVE_BACK,
+        checked(&give(multi, attempt_1), &while_try_1_open),
+    );
+    let attempt_2 = db.take(multi);
+    assert_ne!(attempt_1, attempt_2);
+
+    let seen_open = db.get(multi);
+    assert_eq!(seen_open.state, TaskState::Taken);
+    assert_eq!(seen_open.holder, Some(owner));
+    assert_eq!(seen_open.attempt, Some(attempt_2));
+
+    let fresh_open = db.cut(Some(multi));
+    assert_eq!(fresh_open["attempt"], json!(attempt_2));
+
+    let mut stale_attempt = fresh_open.clone();
+    stale_attempt["attempt"] = json!(attempt_1);
+    for (kind, reason) in [
+        (TryDisposition::Continued, "stale continued"),
+        (TryDisposition::RowReceipt, "stale receipt"),
+        (TryDisposition::RefusedStart, "stale refused"),
+    ] {
+        let dispose = SteerArgs::DisposeTry {
+            task: multi,
+            attempt: attempt_1,
+            kind,
+            reason: reason.into(),
+        };
+        db.moved(t::STEER, steer(&dispose, &stale_attempt));
+        db.moved(t::STEER, steer(&dispose, &while_try_1_open));
+    }
+    assert!(db.tries(multi).dispositions.is_empty());
+
+    let unknown_dispose = SteerArgs::DisposeTry {
+        task: multi,
+        attempt: id(b"uncounted-try"),
+        kind: TryDisposition::RowReceipt,
+        reason: "unknown try".into(),
+    };
+    let unknown_frame = db.frame(&t::STEER, &steer(&unknown_dispose, &fresh_open));
+    assert_eq!(
+        db.deny(t::STEER, unknown_frame, place()).as_str(),
+        "tasks.closed_try"
+    );
+
+    let cases = [
+        (TryDisposition::Continued, "continued on second try"),
+        (TryDisposition::RowReceipt, "receipt recorded for first try"),
+        (TryDisposition::RefusedStart, "prior try start refused"),
+    ];
+    let mut previous_cut: Option<Value> = None;
+    for (index, (kind, reason)) in cases.iter().enumerate() {
+        let dispose = SteerArgs::DisposeTry {
+            task: multi,
+            attempt: attempt_1,
+            kind: *kind,
+            reason: (*reason).into(),
+        };
+        if let Some(stale_cut) = &previous_cut {
+            db.moved(t::STEER, steer(&dispose, stale_cut));
+        }
+        let fresh = db.cut(Some(multi));
+        assert_eq!(fresh["attempt"], json!(attempt_2));
+        let steered: Steered =
+            serde_json::from_value(db.call(t::STEER, steer(&dispose, &fresh))).unwrap();
+        assert_eq!(steered.task, multi);
+        assert_eq!(steered.state, TaskState::Taken);
+
+        let after = db.get(multi);
+        assert_eq!(after.state, TaskState::Taken);
+        assert_eq!(after.holder, Some(owner));
+        assert_eq!(after.attempt, Some(attempt_2));
+
+        let dispositions = db.tries(multi).dispositions;
+        assert_eq!(dispositions.len(), index + 1);
+        assert!(dispositions.iter().any(|entry| {
+            entry.attempt == attempt_1
+                && entry.kind == *kind
+                && entry.by == owner
+                && entry.reason == *reason
+        }));
+        previous_cut = Some(fresh);
+    }
+
+    let before_hi = db.cut(Some(multi));
+    let (proof_2, _) = db.accept(multi, &before_hi);
+    let after_hi = db.cut(Some(multi));
+    assert_eq!(after_hi["attempt"], json!(attempt_2));
+    assert_eq!(after_hi["hand_in"], json!(proof_2));
+
+    let extra_receipt = SteerArgs::DisposeTry {
+        task: multi,
+        attempt: attempt_1,
+        kind: TryDisposition::RowReceipt,
+        reason: "post-hand-in receipt".into(),
+    };
+    let mut stale_hand_in = after_hi.clone();
+    stale_hand_in["hand_in"] = Value::Null;
+    db.moved(t::STEER, steer(&extra_receipt, &stale_hand_in));
+
+    let steered: Steered =
+        serde_json::from_value(db.call(t::STEER, steer(&extra_receipt, &after_hi))).unwrap();
+    assert_eq!(steered.task, multi);
+    assert_eq!(steered.state, TaskState::Taken);
+
+    db.vault.reopen();
+    let after_reopen = db.get(multi);
+    assert_eq!(after_reopen.state, TaskState::Taken);
+    assert_eq!(after_reopen.holder, Some(owner));
+    assert_eq!(after_reopen.attempt, Some(attempt_2));
+    let final_dispositions = db.tries(multi).dispositions;
+    assert_eq!(final_dispositions.len(), 4);
+    assert!(
+        final_dispositions
+            .iter()
+            .all(|entry| entry.attempt == attempt_1)
+    );
+    assert_eq!(db.program(Some(multi)).current.map(|p| p.id), Some(proof_2));
+}

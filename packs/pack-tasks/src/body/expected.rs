@@ -280,17 +280,12 @@ impl Act<'_> {
                 attempt,
                 kind,
                 reason,
-            } => {
-                if expected.attempt.is_some_and(|held| held != attempt) {
-                    return Err(moved());
-                }
-                S::DisposeTry {
-                    task,
-                    attempt,
-                    kind,
-                    reason,
-                }
-            }
+            } => S::DisposeTry {
+                task,
+                attempt,
+                kind,
+                reason,
+            },
             A::Resume { task, pause } => S::Resume { task, pause },
             A::CloseWithDone {
                 task,

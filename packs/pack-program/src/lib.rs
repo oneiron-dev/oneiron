@@ -362,6 +362,7 @@ pub fn declaration() -> Declaration {
                 verbs::READ,
                 verbs::RECEIPTS,
                 verbs::HAND_IN,
+                verbs::HAND_IN_CUT,
                 verbs::LAND,
                 verbs::LANDING,
                 verbs::SECOND_READING,
