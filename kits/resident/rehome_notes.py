@@ -5,20 +5,28 @@
 call(who, verb, place, args, *, once=None) tells one call as the person `who` (id text) at `place` (a Place, or None
 for the default one) and returns the decoded output of a done answer. It raises on every other answer, with the door's
 own words in the exception's text. `once` is a stable name for --call: a call that was held or cut off is the same
-call when it is told again.
+call when it is told again, and any other call, a read too, is refused the name.
 
 readers are the ids of all who take part, the Owner among them: a list read as the Owner alone leaves out what another
 writer keeps private. Every note is read and written as its own writer. Nothing at the old place is changed, so its
 ids, history and pins still read there. A run that was cut off is finished by running it again.
+
+A later run brings each copy to what its note is by then: its words, its seal, and whether it is archived. What was done
+to a copy at the new place since stands: it was archived there, or taken back, or somebody wrote in it. Words that the
+note itself had in an earlier run are the one exception, for a run may have written them there late.
 """
 
 import hashlib
+import itertools
 import json
+import re
 
 
 NOTE_ROWS = ("notes.note", "notes.private_note")
 # How a reader is given a note: not at all or without its text, only when its kind or tag is asked for, by default.
 NOT, BY_NAME, BY_DEFAULT = range(3)
+REUSED = "gate.call_id_reused"  # the door's word for a name that another act was told under
+NO_ROW = {"table": "memory.entity", "key": []}
 
 
 class NotCarried(Exception):
@@ -28,7 +36,8 @@ class NotCarried(Exception):
 class Carried(dict):
     """The live notes: {note at the old place: its copy at the new one}.
 
-    `archived` is the same map of the notes that were carried as archived ones, counted apart: they are not live.
+    `archived` is the same map of the notes that were carried as archived ones, counted apart: they are not live. Each
+    map goes by the note: a live note whose copy was archived at the new place is among the live ones.
     """
 
     def __init__(self):
@@ -44,14 +53,13 @@ def copy_notes(call, readers, old, new, *, archived=None):
     if old == new:
         raise ValueError("the old place and the new one are the same")
     readers = list(dict.fromkeys(readers))
-    words = {}  # what each copy is to read, by its note
     while True:
         before, names = _census(call, readers, old, new)
         live = _live(call, before, old)
         _check_hidden(call, before, live, old)
-        laid_by = _laid_by(call, readers, live, old, archived or {})
+        laid_by = _laid_by(call, readers, live, old, new, archived or {})
         kinds = _kinds(call, readers, old, new, [*live.values(), *laid_by.values()])
-        carried = _copies(call, new, kinds, live, laid_by, words)
+        carried, words = _copies(call, new, kinds, live, laid_by)
         if _census(call, readers, old, new) == (before, names):
             break  # else a note was written at the old place meanwhile: the next pass carries that too
     _verify(call, new, before, names, live, laid_by, carried, words)
@@ -69,7 +77,7 @@ def _census(call, readers, old, new):
         # A retired kind is in no list of kinds, and a note given only by name is in no default list: ask the rows.
         for seen in call(who, "memory.read_by_place", old, {"table": "memory.entity", "limit": 0}):
             row = seen["row"]
-            if row["kind"] in NOTE_ROWS and not _inside(row["place"], new):
+            if row["kind"] in NOTE_ROWS and _to_carry(row["place"], old, new):
                 rows[_note_of(seen["key"])] = row["stamp"]["who"], row["body"]["fields"]
     names |= {(fields["kind"], None) for _, fields in rows.values()}
     given = {who: _given(call, who, old, names) for who in readers}
@@ -86,6 +94,12 @@ def _census(call, readers, old, new):
         there = set().union(*(_given(call, who, new, names) for who in readers))
         given = {who: {note: seen for note, seen in notes.items() if note not in there} for who, notes in given.items()}
     return given, names
+
+
+def _to_carry(place, old, new):
+    """Whether a note that stands at this place is one of the old place's to carry. What stands at the new place already
+    is not, where that is a part of the old one. Where the old place is a part of the new one, its notes are."""
+    return _inside(place, old) and not (_inside(new, old) and _inside(place, new))
 
 
 def _listed_kinds(call, who, place):
@@ -113,14 +127,18 @@ def _live(call, census, old):
             for note in oldest_first}
 
 
-def _laid_by(call, readers, live, old, archived):
-    """Each archived note as its own writer reads it, by the one read of an archived note, which is recorded."""
+def _laid_by(call, readers, live, old, new, archived):
+    """Each archived note as its own writer reads it, by the one read of an archived note, which is recorded.
+
+    That read does not tell what the note was written from. A copy of such a note was born while the note was live, or
+    is not born at all.
+    """
     views = {}
     for note, writer in archived.items():
         if note in live:
             continue  # taken back since the inventory: it is carried as the live note it is
         views[note] = _as_writer(call, readers, writer, "notes.archived.view", old, note)
-        if views[note]["carry"]["not_shown"]:
+        if views[note]["carry"]["not_shown"] and _standing(call, new, writer, note) is None:
             raise NotCarried(f"archived note {note}: it was written from rows its copy could not name, and they "
                              "decide who reads it")
     return views
@@ -205,8 +223,9 @@ def _overrides(carry, shown):
 
 # --- the copies -------------------------------------------------------------------------------------------------------
 
-def _copies(call, new, kinds, live, laid_by, words):
-    carried = Carried()
+def _copies(call, new, kinds, live, laid_by):
+    """The copies, and the words each is to read, by its note (None: the copy is left as the new place has it)."""
+    carried, words = Carried(), {}
 
     def copy_of(note):
         # The rows a note was written from decide who reads it, so its copy names them too. One that is carried goes
@@ -215,76 +234,108 @@ def _copies(call, new, kinds, live, laid_by, words):
             view = live[note]
             sources = [key if _note_of(key) not in live else _row_of(copy_of(_note_of(key)))
                        for key in view["carry"]["written_from"]]
-            carried[note], _ = _born(call, new, kinds, view, sources)
-            words[note] = _settle(call, new, view, carried[note], words.get(note))
+            carried[note], words[note] = _carry(call, new, kinds, view, sources, archived=False)
         return carried[note]
 
     for note in live:
         copy_of(note)
     for note, view in laid_by.items():
-        carried.archived[note], pin = _born(call, new, kinds, view, [])
-        _lay_by(call, new, view, carried.archived[note], pin)
-    return carried
+        # Written from other rows, it has a copy that stands (`_laid_by`), and none is born that would not name them.
+        sources = [NO_ROW] if view["carry"]["not_shown"] else []
+        carried.archived[note], words[note] = _carry(call, new, kinds, view, sources, archived=True)
+    return carried, words
+
+
+def _carry(call, new, kinds, view, sources, archived):
+    """The note's copy, brought to what the note is now: its id, and the words it is to read.
+
+    It is archived where its note is (`archived`), and taken back where its note is. A copy that somebody archived at
+    the new place, or took back there, since a run last did is left as they have it: its id is returned, and no words.
+    """
+    note, who = view["note"]["note"], view["note"]["writer"]
+    known = archived and _told(call, new, who, note, view["text"])
+    copy = _tell(call, new, who, note, view["text"])
+    if copy is None:
+        _born(call, new, kinds, view, sources)
+        copy = _tell(call, new, who, note, view["text"])
+    if copy is None:
+        raise NotCarried(f"note {note}: its copy was born at the new place, and stands there no more")
+    held = _read_live(call, new, who, copy)
+    laid_by = held is None
+    if laid_by and archived:  # it is taken back only for words or a seal that it lacks
+        there = call(who, "notes.archived.view", new, {"note": copy})
+        reads = there["text"] == view["text"] or (known and not _told(call, new, who, note, there["text"]))
+        if reads and (there["carry"]["sealed"] or not view["carry"]["sealed"]):
+            return copy, there["text"]
+    turns = list(_taken(call, "archive", copy, new, who)) if laid_by or archived else []
+    left_archived = bool(turns) and _was(call, who, "notes.archive", new, {"note": copy}, turns[-1])
+    if laid_by != archived and laid_by != left_archived:
+        return copy, None
+    if laid_by:
+        _turn(call, "notes.restore", new, who, copy, turns)
+        _tell(call, new, who, note, view["text"])  # it takes them now
+        held = call(who, "notes.brief.view", new, {"note": copy})
+    words = _settle(call, new, view, held, archived, known)
+    if archived:
+        _turn(call, "notes.archive", new, who, copy, turns)
+    return copy, words
 
 
 def _born(call, new, kinds, view, sources):
-    """The copy, born once by the note's own writer: its id, and its pin where its words are still to be written.
-
-    Its origin is the note's id, so the same note is the same copy however often it is told.
-    """
+    """Have the note's own writer give birth to its copy."""
     note = view["note"]
     who, kind = note["writer"], note["kind"]
     args = {
         "kind": kind, "title": note["title"], "text": view["text"], "tags": note["tags"], "about": note["about"],
         "overrides": _overrides(view["carry"], [shown.get(kind) for shown in kinds.values()]),
-        "source": "Imported", "written_from": sources, "origin": list(b"rehome/" + bytes.fromhex(note["note"])),
+        "source": "Imported", "written_from": sources, "origin": _origin(note["note"]),
     }
     name = "create", note["note"], new, who, _heads(view), args["overrides"], sources
     try:
-        return _made(call, who, new, args, _once(*name))["note"], None
+        call(who, "notes.create", new, args, once=_once(*name))
     except Exception as why:
+        if "memory.source_not_shown" in str(why):
+            raise NotCarried(f"note {note['note']}: it was written from a row that the new place does not give. A copy "
+                             "that was archived there is one: take it back first") from why
         if "notes.too_short" not in str(why):
             raise
-    # An agent's note has a shortest length at its birth and none after it: born longer, then written as it reads.
-    floor = call(who, "setting.read", new, "notes.auto.min_chars")["value"]["Int"]
-    longer = f"{view['text']}\n(note {note['note']}, being carried here)".ljust(floor, ".")
-    made = _made(call, who, new, {**args, "text": longer}, _once(*name, floor))
-    return made["note"], made["pin"]
+        # An agent's note has a shortest length at its birth and none after it: born longer, then written as it reads.
+        floor = call(who, "setting.read", new, "notes.auto.min_chars")["value"]["Int"]
+        longer = f"{view['text']}\n(note {note['note']}, being carried here)".ljust(floor, ".")
+        call(who, "notes.create", new, {**args, "text": longer}, once=_once(*name, floor))
 
 
-def _made(call, who, new, args, once):
-    # The answer kept for a repeat is withheld where the note names a row this place is not shown (a claim or a turn
-    # of the old one): done, with no output. The same origin answers the note that stands, and writes nothing.
-    return call(who, "notes.create", new, args, once=once) or call(who, "notes.create", new, args)
+def _read_live(call, new, who, copy):
+    """The copy as its writer reads it, or None where it is archived."""
+    try:
+        return call(who, "notes.brief.view", new, {"note": copy})
+    except Exception as why:
+        if "notes.archived" not in str(why):
+            raise
+        return None
 
 
-def _settle(call, new, view, copy, ours):
-    """Bring a copy that stands to the note's current words (`ours`: what this run wrote in it last).
+def _settle(call, new, view, held, archived, known):
+    """Bring a copy that is not archived (`held`: as it reads) to the note's seal, and to the words returned.
 
-    A copy somebody wrote in at the new place after the note last changed has gone on there: it keeps its own words,
-    and those are returned.
+    They are the note's, unless the copy has gone on at the new place: somebody wrote in it there after the note last
+    changed. When it was last edited does not tell that alone, for a run may write in it, late, what the note read
+    before, and be cut off: words that a run ever told as the note's (`_told`) are no work of the new place. No read
+    tells when an archived note was last edited: it has changed if its words were never told before (`known`), and what
+    another person wrote in its copy is left there all the same.
     """
-    note = view["note"]
-    held = call(note["writer"], "notes.brief.view", new, {"note": copy})
-    there, wanted = held["note"], view["text"]
-    if there["edited"] != there["written"] and held["text"] not in (wanted, ours):
-        if there["edited"] > note["edited"]:
+    note, there, wanted = view["note"], held["note"], view["text"]
+    copy, own = there["note"], there["editor"] == note["writer"]
+    if there["edited"] != there["written"] and held["text"] != wanted and not (
+            own and _told(call, new, note["writer"], note["note"], held["text"])):
+        if (known or not own) if archived else there["edited"] > note["edited"]:
             wanted = held["text"]
-        elif there["editor"] != note["writer"]:
+        elif not own:
             raise NotCarried(f"note {note['note']}: it changed after {there['editor']} wrote in its copy {copy}")
     if held["text"] != wanted:
         _write(call, new, view, copy, there["pin"])
     _seal(call, new, view, copy)
     return wanted
-
-
-def _lay_by(call, new, view, copy, pin):
-    """Archive a copy as soon as it stands. Each step is told by its name, so a later run changes nothing."""
-    if pin:
-        _write(call, new, view, copy, pin)
-    _seal(call, new, view, copy)
-    who = view["note"]["writer"]
-    call(who, "notes.archive", new, {"note": copy}, once=_once("archive", copy, new, who))
 
 
 def _write(call, new, view, copy, pin):
@@ -299,13 +350,92 @@ def _seal(call, new, view, copy):
         call(who, "notes.seal", new, {"note": copy}, once=_once("seal", copy, new, who))
 
 
+# --- what the runs did ------------------------------------------------------------------------------------------------
+# The Gate keeps the name of each act that was done, with a digest of what was asked. The same act told again under it
+# is answered as it was and not done again; any other act is refused the name. So the numbered names of a step are a
+# record that a later run can ask, whether the run before came to its end or not.
+
+def _telling(note, text):
+    """Words told as the note's: a birth that bears nothing, for it names a source that is no row. Where the note's
+    copy stands, that is the answer (its origin is the note's id) and nothing is written; else the birth is refused."""
+    # A note that is never extracted has no shortest length. The level is a second lock: no word is told to anyone else.
+    overrides = {"extraction": "disabled", "level": "writer_only", "retention": None, "archive_after_days": None}
+    return {"kind": "observation", "title": "", "text": text, "tags": [], "about": [], "overrides": overrides,
+            "source": "Imported", "written_from": [NO_ROW], "origin": _origin(note)}
+
+
+def _standing(call, new, who, note, text="", once=None):
+    """The note's copy, archived or not, or None where none stands."""
+    args = _telling(note, text)
+    try:
+        # The answer kept for a repeat is withheld where the copy is private, or archived: done, with no output.
+        return (call(who, "notes.create", new, args, once=once) or call(who, "notes.create", new, args))["note"]
+    except Exception as why:
+        if "memory.source_not_shown" in str(why):
+            return None
+        archived = re.search(r"notes\.archived\b.*?\b([0-9a-f]{66})\b", str(why), re.DOTALL)
+        if not archived:
+            raise
+        return archived[1]
+
+
+def _tell(call, new, who, note, text):
+    """Tell these words as the note's, as is done before they are written in its copy, under the first number that has
+    no others. The answer is the copy, or None where none stands. An archived one is answered too, and told nothing."""
+    for nth in itertools.count():
+        try:
+            return _standing(call, new, who, note, text, _numbered("told", note, new, who, nth))
+        except Exception as why:
+            if REUSED not in str(why):
+                raise
+
+
+def _told(call, new, who, note, text):
+    """Whether a run ever told these words as the note's."""
+    names = _taken(call, "told", note, new, who)
+    return any(_was(call, who, "notes.create", new, _telling(note, text), once) for once in names)
+
+
+def _turn(call, verb, new, who, copy, turns):
+    """Archive the copy or take it back, as the next of the runs' turns of it."""
+    turns.append(_numbered("archive", copy, new, who, len(turns)))
+    call(who, verb, new, {"note": copy}, once=turns[-1])
+
+
+def _taken(call, step, of, new, who):
+    """The names of a numbered step that have been told, in order. A read takes no name, so it finds the free one."""
+    for nth in itertools.count():
+        once = _numbered(step, of, new, who, nth)
+        try:
+            call(who, "notes.kind.list", new, {}, once=once)
+            return
+        except Exception as why:
+            if REUSED not in str(why):
+                raise
+        yield once
+
+
+def _was(call, who, verb, new, args, once):
+    """Whether the act that was told under this name, a taken one, is this act."""
+    try:
+        call(who, verb, new, args, once=once)
+        return True
+    except Exception as why:
+        if REUSED not in str(why):
+            raise
+        return False
+
+
 # --- what stands at the new place -------------------------------------------------------------------------------------
 
 def _verify(call, new, before, names, live, laid_by, carried, words):
-    """Read every copy back by its id: it is the note, for each reader who is given the note and for nobody else."""
+    """Read every copy back by its id: it is the note, for each reader who is given the note and for nobody else. (Not
+    one that was archived at the new place, or taken back there: whether it is given is said there.)"""
     names = names | {(view["note"]["kind"], None) for view in laid_by.values()}
     after = {who: _given(call, who, new, names) for who in before}
     for note, view in live.items():
+        if words[note] is None:
+            continue
         copy, writer = carried[note], view["note"]["writer"]
         _same(view, words[note], call(writer, "notes.brief.view", new, {"note": copy}))
         private = view["carry"]["in_force"]["level"] == "writer_only"
@@ -315,8 +445,10 @@ def _verify(call, new, before, names, live, laid_by, carried, words):
             if now > was or (was and not now):
                 raise NotCarried(f"note {note}: {who} is given its copy {copy} otherwise than the note")
     for note, copy in carried.archived.items():
+        if words[note] is None:
+            continue
         view = laid_by[note]
-        _same(view, view["text"], call(view["note"]["writer"], "notes.archived.view", new, {"note": copy}))
+        _same(view, words[note], call(view["note"]["writer"], "notes.archived.view", new, {"note": copy}))
         if any(copy in given for given in after.values()):
             raise NotCarried(f"archived note {note}: its copy {copy} is given as a live one")
 
@@ -351,8 +483,19 @@ def _heads(view):
     return sorted(view["version"]["heads"]) if view["version"] else None
 
 
+def _origin(note):
+    """What a copy is born under: the note's id, so the same note is the same copy however often it is told."""
+    return list(b"rehome/" + bytes.fromhex(note))
+
+
+def _numbered(step, of, new, who, nth):
+    """The name of the nth telling of a step. The first has no number: it was told so before tellings were counted."""
+    return _once(step, of, new, who, *([nth] if nth else []))
+
+
 def _once(step, of, *what):
     """The stable name of one call: its step, the id it is about, and a digest of the places, ids and values that make
-    it that call. No word of a note is in it, nor a hash of one: a note's version stands for its words."""
+    it that call. No word of a note is in it, nor a hash of one: a note's version stands for its words, or the number of
+    the telling does."""
     digest = hashlib.sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()
     return f"resident-rehome-notes/{step}/{of}/{digest}"

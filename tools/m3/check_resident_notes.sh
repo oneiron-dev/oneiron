@@ -12,6 +12,16 @@
 # is counted apart; a note revised since is revised, and a copy that went on at the new place is left; a kind that
 # stands there with public defaults opens no private note; where a reader would be given more, or a writer is missing,
 # nothing is written.
+# BETWEEN TWO RUNS (row rehome-notes-fix-hold-defects): a copy its writer archived at the new place stays archived and
+# as it is, and the rest of the run is done; an archived note taken back at the old place has its copy taken back, also
+# where a run was cut off at it; a note edited and then archived has its copy edited and then archived, also where the
+# copy was archived with the words before.
+# THE OLD PLACE INSIDE THE NEW ONE (the same row): a note read by name, one of a retired kind and one of a tag no list
+# gives unasked are found and carried, and a private note no reader is given stops the run before it writes. The new
+# place inside the old one: what stands there already is not carried.
+# WORDS WRITTEN TOO LATE (the same row): a run is cut off when it has just written in a copy what the note, edited
+# meanwhile, no longer says: the next run writes the note's own words. What was written at the new place itself is left,
+# also by a run that goes round twice.
 #   [M1_PROGRAM=<oneiron>] bash tools/m3/check_resident_notes.sh
 # With no M1_PROGRAM the program of this tree is built. One line "passed: ..." a part; the last line is "resident note
 # transfer green" (exit 0) or "resident note transfer red: <the first thing not expected>" (exit 1); 2 usage.
@@ -57,7 +67,8 @@ let_in resident && RESIDENT=$WHO
 let_in second && SECOND=$WHO
 
 # The old place is a World of its own; the new one the resident's relationship in the default world, whose id a row
-# written with no place named tells; TAKEN is another World, where the kind memory stands with public defaults.
+# written with no place named tells; TAKEN is another World, where the kind memory stands with public defaults; SHED is
+# the small old place of the runs that follow another; WIDE is the new place where the old one is a relationship in it.
 OLD=$PLACE
 owner notes.create "$(fill "$M1_NOTE" TITLE 'The default world' TEXT 'A note the Owner had here before.')"
 owner memory.read_row "$(entity_key "$(jget "$T/out" note)")"
@@ -66,14 +77,16 @@ import json, sys
 place = json.load(open(sys.argv[1]))["output"]["row"]["place"]
 print(json.dumps({**place, "relationship": {"One": sys.argv[2]}}))' "$T/out" "$RESIDENT") || red "no default world"
 TAKEN=$(oa id | head -n 1)
+SHED=$(oa id | head -n 1)
+WIDE=$(oa id | head -n 1)
 for who in "$RESIDENT" "$SECOND"; do
   holder="{\"kind\":\"Person\",\"id\":\"$who\"}"
-  for place in "$OLD" "$NEW" "$TAKEN"; do
+  for place in "$OLD" "$NEW" "$TAKEN" "$SHED" "$WIDE"; do
     owner grant.give_role "{\"holder\":$holder,\"role\":\"member\",\"reach\":{\"At\":$place}}"
   done
 done
 
-export T M1_PROGRAM OWNER RESIDENT SECOND OLD NEW TAKEN KIT=$ROOT/kits/resident
+export T M1_PROGRAM OWNER RESIDENT SECOND OLD NEW TAKEN SHED WIDE KIT=$ROOT/kits/resident
 python3 -I -B - <<'PY' || { [ $? -eq 3 ] || red 'the run stopped at an answer it did not expect, above'; exit 1; }
 import json
 import os
@@ -84,7 +97,7 @@ sys.path.insert(0, os.environ["KIT"])
 from rehome_notes import NotCarried, copy_notes
 
 T, PROGRAM, OWNER, RESIDENT, SECOND = (os.environ[k] for k in ("T", "M1_PROGRAM", "OWNER", "RESIDENT", "SECOND"))
-OLD, NEW, TAKEN = (json.loads(os.environ[k]) for k in ("OLD", "NEW", "TAKEN"))
+OLD, NEW, TAKEN, SHED, WIDE = (json.loads(os.environ[k]) for k in ("OLD", "NEW", "TAKEN", "SHED", "WIDE"))
 KEYS = {RESIDENT: f"{T}/k.resident", SECOND: f"{T}/k.second"}
 READERS = [OWNER, RESIDENT, SECOND]
 
@@ -282,13 +295,13 @@ need(there[hers] in listed(SECOND, TAKEN, "memory") and not there.archived, "the
 print("passed: a kind that stands there already with public defaults is left as it is and opens no private note")
 
 
-def refuses(readers, what, old=OLD):
-    before = standing(TAKEN)
+def refuses(readers, what, old=OLD, new=TAKEN, archived=None):
+    before = standing(new)
     try:
-        copy_notes(call, readers, old, TAKEN)
+        copy_notes(call, readers, old, new, archived=archived)
         need(False, f"{what}: carried all the same")
     except NotCarried:
-        need(standing(TAKEN) == before, f"{what}: refused, and written all the same")
+        need(standing(new) == before, f"{what}: refused, and written all the same")
 
 
 write(SECOND, "One more", "Another open note of the second writer.")
@@ -299,5 +312,199 @@ refuses([OWNER, RESIDENT], "a private note whose writer does not take part", ALO
 rewrite(RESIDENT, long, OLD, "Now with words out of a private note.", written_from=[key(mine)])
 refuses(READERS, "a note whose current words one reader is not shown")
 print("passed: with a writer missing, or a reader who would be given more, nothing is written")
+
+# What happens between two runs, at a small old place of its own.
+def turn(verb, note, place):
+    call(RESIDENT, f"notes.{verb}", place, {"note": note})
+
+
+def stands(note, place=NEW):
+    """A note of the resident's as it stands: its text, and whether it is archived."""
+    try:
+        return view(RESIDENT, note, place)["text"], False
+    except NotDone as why:
+        need("notes.archived" in str(why), f"{note} is not read: {why}")
+        return view(RESIDENT, note, place, "notes.archived.view")["text"], True
+
+
+def carry(*archived, told=call):
+    return copy_notes(told, READERS, SHED, NEW, archived={note: RESIDENT for note in archived})
+
+
+def cut(told, *archived):
+    try:
+        carry(*archived, told=told)
+        need(False, "the run was not cut off")
+    except Cut:
+        pass
+
+
+JARS, CRATES = "Twelve jars stand on the shelf.\n", "Ten crates stand by the door.\n"
+SECRET = "What the resident keeps.\n"
+jars, crates, spring, plan, other, book = (write(RESIDENT, title, text, place=SHED) for title, text in (
+    ("The jars", JARS), ("The crates", CRATES), ("The spring", "What to do in spring, laid by since."),
+    ("The plan", "The plan before it was changed."), ("The other plan", "The other plan before it was changed."),
+    ("The book", "The book of the shed, as it was.")))
+word = write(RESIDENT, "The word", "The word before it was cut down.", place=SHED)
+rewrite(RESIDENT, word, SHED, "ok")
+secret = write(RESIDENT, "For me", SECRET, level="writer_only", place=SHED)
+drawn = write(RESIDENT, "Drawn from it", "Drawn from what the resident keeps.", written_from=[key(secret)], place=SHED)
+turn("archive", spring, SHED)
+carried = carry(spring)
+need(set(carried) == {jars, crates, plan, other, book, word, secret, drawn}, "not one copy for each live note there")
+
+# Archived at the new place, while the note stays live.
+for note in (jars, crates, secret):
+    turn("archive", carried[note], NEW)
+rewrite(RESIDENT, crates, SHED, "Nine crates stand by the door.\n")
+rewrite(RESIDENT, word, SHED, "up")
+again = carry(spring)
+need(again == carried and again.archived == carried.archived, "copies archived at the new place: a run gives others")
+now = [stands(carried[note]) for note in (jars, crates, secret)]
+need(now == [(JARS, True), (CRATES, True), (SECRET, True)], f"copies archived at the new place read {now} after a run")
+need(stands(carried[word]) == ("up", False), "with copies archived at the new place the rest of the run was not done")
+for note in (jars, crates, secret):
+    turn("restore", carried[note], NEW)
+need(carry(spring) == carried, "copies taken back at the new place: a run gives others")
+now = [stands(carried[note]) for note in (jars, crates, secret)]
+need(now == [(JARS, False), ("Nine crates stand by the door.\n", False), (SECRET, False)],
+     f"copies taken back at the new place read {now} after a run")
+print("passed: a copy archived at the new place stays so, as it is, and every note keeps its copy")
+
+# Carried as an archived note, then taken back at the old place, and laid by once more.
+UP, laid = "What to do in spring, taken up again.", carried.archived[spring]
+turn("restore", spring, SHED)
+rewrite(RESIDENT, spring, SHED, UP)
+cut(cut_after("notes.restore", 1), spring)
+again = carry(spring)  # the inventory was made before, and names it still
+need(again == {**carried, spring: laid} and not again.archived, "a note taken back is no live one with the same copy")
+need(stands(laid) == (UP, False), f"the copy of a note taken back reads {stands(laid)}")
+need(all(laid in listed(who, NEW) for who in READERS), "the copy of a note taken back is not given to all")
+turn("archive", spring, SHED)
+need(carry(spring).archived == {spring: laid} and stands(laid) == (UP, True), "a note laid by again has a live copy")
+turn("restore", laid, NEW)
+need(carry(spring).archived == {spring: laid} and stands(laid) == (UP, False), "a copy taken back there is archived")
+print("passed: a note taken back at the old place has its copy taken back, and laid by again has it archived again")
+
+# Carried live, then edited and archived at the old place.
+DONE, ALSO, ON = "The plan as it was laid by.", "The other plan as it was laid by.", "The book, gone on over there."
+FROM = "Drawn from what the resident keeps, as it was laid by."  # and no read of it, archived, tells from what
+for note, text in ((plan, DONE), (other, ALSO), (drawn, FROM)):
+    rewrite(RESIDENT, note, SHED, text)
+    turn("archive", note, SHED)
+turn("archive", carried[other], NEW)  # with the words before, as a run could leave it that was stopped by them
+rewrite(RESIDENT, carried[book], NEW, ON)
+turn("archive", book, SHED)
+for verb in ("notes.restore", "memory.edit_document", "notes.archive"):
+    cut(cut_after(verb, 1), other, plan, drawn, book, spring)
+for sealed in (False, True):
+    for verb in ("restore", "seal", "archive") if sealed else ():
+        turn(verb, plan, SHED)
+    again = carry(other, plan, drawn, book, spring)
+    need(again.archived == {note: carried[note] for note in (other, plan, drawn, book)} | {spring: laid},
+         "a note edited and laid by is no archived one with the same copy")
+    now = [stands(carried[note]) for note in (plan, other, drawn, book)]
+    need(now == [(DONE, True), (ALSO, True), (FROM, True), (ON, True)],
+         f"notes edited, or gone on, and laid by have copies {now}")
+    read = view(RESIDENT, carried[plan], NEW, "notes.archived.view")
+    need(read["carry"]["sealed"] == sealed, "the copy of a note laid by is not sealed as its note is")
+never = write(RESIDENT, "Never carried", "Drawn from it too, and laid by.", written_from=[key(secret)], place=SHED)
+turn("archive", never, SHED)
+rewrite(RESIDENT, word, SHED, "no")
+refuses(READERS, "an archived note whose copy could not name what it was drawn from", SHED, NEW, {never: RESIDENT})
+print("passed: a note edited and then archived has its copy edited and then archived, whatever a run left there")
+
+
+# Words a run writes too late.
+def overtaken(last):
+    """The adapter of a run that is slow to write: each of these notes is edited to its last words just before its copy
+    is written in, and the run is cut off just after the last of them."""
+    waiting = {carried[note]: (note, text) for note, text in last.items()}
+
+    def told(who, verb, place, args, *, once=None):
+        note, text = waiting.pop(args["entity"], (None, None)) if verb == "memory.edit_document" else (None, None)
+        if note:
+            rewrite(RESIDENT, note, SHED, text)
+        answer = call(who, verb, place, args, once=once)
+        if note and not waiting:
+            raise Cut
+        return answer
+    return told
+
+
+late = {jars: ("Eleven jars stand on the shelf.\n", "Eight jars stand on the shelf.\n"), word: ("in", "out"),
+        secret: ("What the resident keeps, read too soon.\n", "What the resident keeps by now.\n"),
+        other: ("The other plan, taken up again.", "The other plan, changed as soon as it was taken up.")}
+turn("restore", other, SHED)
+for note, (read, _) in late.items():
+    rewrite(RESIDENT, note, SHED, read)
+cut(overtaken({note: last for note, (_, last) in late.items()}))
+for note, (read, last) in late.items():
+    was, now = view(RESIDENT, note, SHED), view(RESIDENT, carried[note], NEW)
+    need((was["text"], now["text"]) == (last, read) and now["note"]["edited"] > was["note"]["edited"],
+         "the run that was cut off left no copy with older words than its note, and a later edit")
+HERE = "Six crates stand at the new place.\n"
+rewrite(RESIDENT, carried[crates], NEW, HERE)
+carry()
+now = {note: stands(carried[note])[0] for note in (*late, crates)}
+need(all(now[note] == last for note, (_, last) in late.items()),
+     f"words written too late were taken for work of the new place: {json.dumps(list(now.values()))}")
+need(now[crates] == HERE, f"work of the new place was written over: {now[crates]}")
+print("passed: words a run wrote too late give way to the note's own, and work of the new place is left")
+
+
+def meanwhile(who, verb, place, args, *, once=None):
+    """The adapter while somebody writes at the old place, so that the run goes round twice."""
+    if verb == "notes.create" and not more:
+        more.append(write(RESIDENT, "Meanwhile", "Written at the old place while a run went on.", place=SHED))
+    return call(who, verb, place, args, once=once)
+
+
+more = []
+again = carry(told=meanwhile)
+need(more and more[0] in again, "a note written while the run went on was not carried")
+need(stands(carried[crates]) == (HERE, False), f"a run that went round twice left {stands(carried[crates])[0]}")
+# A copy with an earlier text of its note, edited later than its note: the words it was born with, once more.
+(fresh,), CHANGED = more, "Written at the old place, and changed since."
+first = view(RESIDENT, fresh, SHED)["text"]
+rewrite(RESIDENT, fresh, SHED, CHANGED)
+rewrite(RESIDENT, again[fresh], NEW, first)
+carry()
+need(stands(again[fresh]) == (CHANGED, False), f"a copy keeps an earlier text of its note: {stands(again[fresh])}")
+print("passed: a run that goes round twice leaves that work too, and a copy with its note's first words gets the last")
+
+# The old place inside the new one: a relationship in a World, carried out to the World itself.
+INSIDE = {**WIDE, "relationship": {"One": RESIDENT}}
+for kind, level in (("aside", "explicit_only"), ("retired", "relationship")):
+    register(INSIDE, kind, level)
+wide = write(OWNER, "Of the World itself", "A note that stands at the wider place already.", place=WIDE)
+inner = [write(RESIDENT, title, f"{title}: a note of the inner place.", place=INSIDE, **has) for title, has in (
+    ("In the lists", {}), ("Read by name", {"kind": "aside"}), ("Map of a start", {"tags": ["start-map"]}),
+    ("Out of use", {"kind": "retired", "level": "explicit_only"}), ("For me", {"level": "writer_only"}))]
+call(OWNER, "notes.kind.archive", INSIDE, {"kind": "retired"})
+stood = standing(INSIDE)
+out = copy_notes(call, READERS, INSIDE, WIDE)
+need(set(out) == set(inner), f"of {len(inner)} notes of a place inside the new one {len(out)} were carried")
+need(set(standing(WIDE)) == {wide, *inner, *out.values()} and standing(INSIDE) == stood, "other notes stand there")
+for note, copy in out.items():
+    old, new = view(RESIDENT, note, INSIDE), view(RESIDENT, copy, WIDE)
+    same = [(read["text"], read["carry"]["in_force"],
+             *(read["note"][field] for field in ("kind", "title", "tags", "writer", "status"))) for read in (old, new)]
+    need(same[0] == same[1], f"the copy of {old['note']['title']} is another note: {json.dumps(same)[:400]}")
+itself, source = {note: note for note in inner}, {copy: note for note, copy in out.items()}
+for who in READERS:
+    need(given(who, INSIDE, itself) == given(who, WIDE, source), f"{who} is given other notes at the wider place")
+written = standing(WIDE)
+need(copy_notes(call, READERS, INSIDE, WIDE) == out and standing(WIDE) == written, "a later run made other copies")
+HERS = {**WIDE, "relationship": {"One": SECOND}}
+write(SECOND, "Alone", "A private note that no reader is given.", level="writer_only", place=HERS)
+refuses([OWNER, RESIDENT], "a private note nobody is given, inside the new place", HERS, WIDE)
+print("passed: out of a place inside the new one every note is carried, and one that nobody is given stops the run")
+
+# And the new place inside the old one: what stands there already, as that private note does, is none to carry.
+into = copy_notes(call, [OWNER, RESIDENT], WIDE, HERS)
+need(set(into) == {wide, *inner, *out.values()}, "into a place inside the old one other notes were carried")
+need(copy_notes(call, [OWNER, RESIDENT], WIDE, HERS) == into, "into a place inside the old one a run carried copies")
+print("passed: into a place inside the old one a run carries nothing that stands there already")
 PY
 echo "resident note transfer green"
