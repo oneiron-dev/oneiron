@@ -39,6 +39,11 @@ pub(crate) fn at_entry(gate: &Gate, view: &dyn View, call: CallId) -> Result<(),
     {
         return Err(conflict());
     }
+    if view.get(&quote_hold_key(&judge::held_of(call))).is_some()
+        && gate.quoted_call.as_ref().map(|a| a.call) != Some(call)
+    {
+        return Err(conflict());
+    }
     Ok(())
 }
 

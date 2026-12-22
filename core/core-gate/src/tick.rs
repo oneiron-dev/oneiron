@@ -368,6 +368,11 @@ impl Pass<'_> {
         self.times.authority
     }
 
+    /// True while at least one step of the budget remains and no door line waits.
+    pub fn has_budget(&self) -> bool {
+        self.used < self.budget && !self.door_waits()
+    }
+
     /// Takes one step of the budget. False when it is used up: the tick says `more`.
     pub fn take(&mut self) -> bool {
         if self.used >= self.budget || self.door_waits() {

@@ -813,6 +813,47 @@ impl Host {
         self.dispatch(req, false).0
     }
 
+    /// Submit a quote-bound metered effect at the Gate check-in boundary.
+    pub fn call_quoted(
+        &mut self,
+        req: CallReq,
+        quoted: &core_gate::meter::QuotedEffect,
+    ) -> CallAnswer {
+        let times = self.clock.now();
+        let asked = self.asked.remove(&req.call).unwrap_or(times);
+        self.speakers_now();
+        self.gate.call_quoted_asked_at(req, quoted, asked, times)
+    }
+
+    /// Reserve an issuer-local metered hold directly at the Gate.
+    pub fn reserve_metered(
+        &mut self,
+        req: &CallReq,
+        quote: &core_gate::meter::Quote,
+    ) -> Result<core_gate::meter::Admission, Refusal> {
+        let times = self.clock.now();
+        self.gate.reserve_metered(req, quote, times)
+    }
+
+    /// Close a metered hold with verified measured or non-send evidence.
+    pub fn finish_metered(
+        &mut self,
+        lease: &core_gate::meter::Lease,
+        end: &core_gate::meter::End,
+    ) -> Result<core_gate::types::Receipt, Refusal> {
+        let times = self.clock.now();
+        self.gate.finish_metered(lease, end, times)
+    }
+
+    /// Read the current metered state of `effect`, when a reservation exists.
+    pub fn read_metered(
+        &self,
+        effect: core_base::fingerprint::Id,
+    ) -> Result<Option<core_gate::meter::Reading>, Refusal> {
+        let times = self.clock.now();
+        self.gate.read_metered(effect, times)
+    }
+
     /// The door's adjacent, separately proved reads. No read can change the
     /// speaking keys or redeem a pairing. Only the answered prefix consumes
     /// challenges; the door dispatches the rest after any nested call.

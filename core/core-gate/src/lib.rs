@@ -194,6 +194,9 @@ pub struct Gate {
     /// The host's call now running whose challenge was handed out before its dispatch, and the moment that
     /// challenge was made for ([`Gate::call_asked_at`]). Only the proof reads it. Memory of this open Gate only.
     pub(crate) metered: Option<core_base::Id>,
+    /// Active quote-bound call context (`Gate::call_quoted` or quote-hold resume).
+    /// Memory of this call only.
+    pub(crate) quoted_call: Option<meter::ActiveQuote>,
     pub(crate) asked_at: Option<(types::CallId, core_rows::scope::Moment)>,
     /// The acts whose body was told, in this run, that an inner act of theirs is held: when such an act ends without
     /// waiting, its held inner acts end with it (`call::end_inner_acts_of`).
@@ -304,6 +307,7 @@ impl Gate {
             nested: 0,
             read_inside: None,
             metered: None,
+            quoted_call: None,
             asked_at: None,
             staged_parts: Vec::new(),
             told_held: Default::default(),

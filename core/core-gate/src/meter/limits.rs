@@ -40,7 +40,7 @@ fn canonical(s: &str) -> bool {
 }
 
 impl Quote {
-    fn check_price(&self, now: Moment) -> Result<(), Refusal> {
+    pub(super) fn check_price(&self, now: Moment) -> Result<(), Refusal> {
         let h = &self.request.hold;
         if h.amount == 0
             || self.quantum_ms == 0
@@ -69,6 +69,9 @@ impl Quote {
             Mode::Measured => None,
             Mode::Turn { slots, .. } | Mode::Job { slots, .. } => Some(slots),
         }
+    }
+    pub(super) fn includes_scope(&self, scope: &Scope, other: &Quote) -> bool {
+        self.includes(scope, other)
     }
     fn includes(&self, scope: &Scope, other: &Quote) -> bool {
         match scope {
@@ -182,10 +185,17 @@ pub(super) fn authorize(
     Ok(line)
 }
 
+pub(super) fn meters_in(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
+    meters(view, q, payer)
+}
+
 fn meters(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
     let mut same = Vec::new();
     for (_, row) in view.scan(&TABLE, b"e") {
         let m: Meter = row.read_in_form().map_err(|_| unavailable())?;
+        if m.admission.lease.line == q.request.hold.line && m.quote.provider != q.provider {
+            return Err(unavailable());
+        }
         if m.payer == payer
             && m.quote.provider == q.provider
             && m.quote.request.hold.unit == q.request.hold.unit
@@ -210,6 +220,9 @@ pub(super) fn slots(view: &dyn View, q: &Quote, payer: Id) -> Result<u32, Refusa
 }
 
 impl Meter {
+    pub(super) fn blocks_quote(&self, q: &Quote) -> bool {
+        self.blocks(q)
+    }
     fn blocks(&self, q: &Quote) -> bool {
         self.suspended()
             && (self.quote.account == q.account
@@ -236,7 +249,15 @@ impl Meter {
         }
         crate::switch::dispatches(gate, view, Some(self.admission.lease.hold), now)?;
         let q = &self.quote;
-        if now < self.reserved || matches!(q.mode,Mode::Turn{until,..} if now>=until) {
+        if now < self.reserved
+            || matches!(q.mode, Mode::Turn { until, .. } if now >= until)
+            || self.absolute_end.is_some_and(|end| now >= end)
+        {
+            return Err(unavailable());
+        }
+        if let Some((ref rk, rev)) = self.price_bound
+            && view.get(rk).is_none_or(|row| row.version() != rev)
+        {
             return Err(unavailable());
         }
         let line = q.line(gate, view)?;
@@ -310,6 +331,10 @@ fn is_other_line_setting(r: &Restriction, line: LineId) -> bool {
         core_setting::slot_of_row_key(&r.row).map(|s| s.place),
         Some(core_setting::SettingPlace::Item(id)) if id != line.0
     )
+}
+
+pub(super) fn retained_in(view: &dyn View, q: &Quote, previous: &Quote) -> bool {
+    retained(view, q, previous)
 }
 
 fn retained(view: &dyn View, q: &Quote, previous: &Quote) -> bool {
@@ -429,13 +454,26 @@ fn require_window(
     id: LineId,
     seen: Option<&RowKey>,
 ) -> Result<(), Refusal> {
-    if bound_window(gate, view, id)?.as_ref() != seen {
+    require_window_in_keys(&gate.tables.keys, view, id, seen)
+}
+
+pub(super) fn require_window_in_keys(
+    keys: &core_setting::KeyTable,
+    view: &dyn View,
+    id: LineId,
+    seen: Option<&RowKey>,
+) -> Result<(), Refusal> {
+    if bound_window_in_keys(keys, view, id)?.as_ref() != seen {
         return Err(unavailable());
     }
     if view.get(&periods_key(id)).is_some() && seen.is_none() {
         return Err(unavailable());
     }
     Ok(())
+}
+
+pub(super) fn scoped_used(all: &[Meter], q: &Quote, scope: &Scope) -> Result<LineCount, Refusal> {
+    scoped(all, q, scope)
 }
 
 fn scoped(all: &[Meter], q: &Quote, scope: &Scope) -> Result<LineCount, Refusal> {
@@ -459,7 +497,19 @@ pub(super) fn reservation(
     call: CallId,
     times: Times,
 ) -> Result<(Batch, budget::Room), Refusal> {
-    q.check_price(times.authority)?;
+    reservation_at(view, q, gate, line, call, times, times.authority)
+}
+
+pub(super) fn reservation_at(
+    view: &dyn View,
+    q: &Quote,
+    gate: &Gate,
+    line: &LineRow,
+    call: CallId,
+    times: Times,
+    price_at: Moment,
+) -> Result<(Batch, budget::Room), Refusal> {
+    q.check_price(price_at)?;
     let fence = refused_effect(q.effect);
     if view.get(&budget::blocked_key(call)).is_some() || view.get(&fence).is_some() {
         return Err(conflict());
@@ -473,7 +523,7 @@ pub(super) fn reservation(
     Ok((live.and(checks).expect(fence, Expected::Absent), room))
 }
 
-fn refused_effect(effect: Id) -> RowKey {
+pub(super) fn refused_effect(effect: Id) -> RowKey {
     budget::key(budget::FACT, b'x', &effect.to_stored())
 }
 
@@ -516,10 +566,12 @@ pub(crate) fn periods_key(line: LineId) -> RowKey {
 }
 
 pub(crate) fn window_keys(gate: &Gate) -> impl Iterator<Item = &Name> {
+    window_keys_in(&gate.tables.keys)
+}
+
+fn window_keys_in(keys: &core_setting::KeyTable) -> impl Iterator<Item = &Name> {
     use core_decls::setting::{PlaceKind, Sync, ValueType};
-    gate.tables
-        .keys
-        .iter()
+    keys.iter()
         .filter(|d| {
             d.name != core_line::KEY_CAP
                 && d.value_type == ValueType::Map
@@ -529,7 +581,11 @@ pub(crate) fn window_keys(gate: &Gate) -> impl Iterator<Item = &Name> {
         .map(|d| &d.name)
 }
 
-fn risky(gate: &Gate, view: &dyn View, name: &Name) -> Result<bool, Refusal> {
+fn risky_in_keys(
+    keys: &core_setting::KeyTable,
+    view: &dyn View,
+    name: &Name,
+) -> Result<bool, Refusal> {
     use core_decls::setting::SetBy;
     // Settings normally reads a corrupt mark as Risky. That default is not
     // proof that this source was subject to an Owner's signature.
@@ -539,8 +595,8 @@ fn risky(gate: &Gate, view: &dyn View, name: &Name) -> Result<bool, Refusal> {
             return Err(unavailable());
         }
     }
-    let mark = core_setting::mark_in_force(view, &gate.tables.keys, name)?;
-    if mark != SetBy::Risky && gate.tables.keys.require(name)?.set_by == SetBy::Risky {
+    let mark = core_setting::mark_in_force(view, keys, name)?;
+    if mark != SetBy::Risky && keys.require(name)?.set_by == SetBy::Risky {
         return Err(unavailable());
     }
     Ok(mark == SetBy::Risky)
@@ -553,10 +609,18 @@ pub(crate) fn bound_window(
     view: &dyn View,
     line: LineId,
 ) -> Result<Option<RowKey>, Refusal> {
+    bound_window_in_keys(&gate.tables.keys, view, line)
+}
+
+fn bound_window_in_keys(
+    keys: &core_setting::KeyTable,
+    view: &dyn View,
+    line: LineId,
+) -> Result<Option<RowKey>, Refusal> {
     use core_decls::setting::Value;
     use core_setting::{RowValue, SettingPlace, ValueRow};
     let mut bound = None;
-    for name in window_keys(gate) {
+    for name in window_keys_in(keys) {
         let rk = core_setting::value_row_key(name, &SettingPlace::Item(line.0));
         let Some(row) = view.get(&rk) else { continue };
         let source: ValueRow = row.read().ok_or_else(unavailable)?;
@@ -566,7 +630,7 @@ pub(crate) fn bound_window(
                 continue;
             }
         }
-        if risky(gate, view, name)? && bound.replace(rk).is_some() {
+        if risky_in_keys(keys, view, name)? && bound.replace(rk).is_some() {
             return Err(unavailable());
         }
     }
@@ -579,6 +643,45 @@ pub(crate) fn parse_window(
     line: LineId,
     row_key: &RowKey,
 ) -> Result<SignedWindow, Refusal> {
+    parse_window_in_keys(&gate.tables.keys, view, line, row_key)
+}
+
+pub(super) fn window_used_in_keys(
+    keys: &core_setting::KeyTable,
+    view: &dyn View,
+    line: LineId,
+    r: &Restriction,
+    provider: &str,
+    now: Moment,
+) -> Result<LineCount, Refusal> {
+    if r.scope != Scope::Provider {
+        return Err(unavailable());
+    }
+    let win = parse_window_in_keys(keys, view, line, &r.row)?;
+    if now < win.from || now >= win.until || win.cap != r.cap || win.provider != provider {
+        return Err(unavailable());
+    }
+    let interval = (win.from, win.until);
+    let Some(period) = lookup_period(view, line, interval)? else {
+        let (count, _) = projected(
+            view,
+            line,
+            interval,
+            &win.provider,
+            &std::collections::BTreeSet::new(),
+        )?;
+        return Ok(count);
+    };
+    let (count, _) = window_count(view, line, period, interval, &win.provider)?;
+    Ok(count)
+}
+
+fn parse_window_in_keys(
+    keys: &core_setting::KeyTable,
+    view: &dyn View,
+    line: LineId,
+    row_key: &RowKey,
+) -> Result<SignedWindow, Refusal> {
     use core_decls::setting::{Sync, Value, ValueType};
     if row_key.table != core_setting::TABLE_VALUE {
         return Err(unavailable());
@@ -587,10 +690,10 @@ pub(crate) fn parse_window(
     if slot.key == core_line::KEY_CAP || slot.place != core_setting::SettingPlace::Item(line.0) {
         return Err(unavailable());
     }
-    let decl = gate.tables.keys.get(&slot.key).ok_or_else(unavailable)?;
+    let decl = keys.get(&slot.key).ok_or_else(unavailable)?;
     if decl.sync != Sync::Vault
         || decl.value_type != ValueType::Map
-        || !risky(gate, view, &slot.key)?
+        || !risky_in_keys(keys, view, &slot.key)?
     {
         return Err(unavailable());
     }

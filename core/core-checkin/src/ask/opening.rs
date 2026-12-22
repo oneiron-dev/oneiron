@@ -156,7 +156,7 @@ pub fn settle(
     if super::replay(&ask, given)?.is_some() {
         return Ok((Batch::new(), false));
     }
-    super::check_answerer(&ask, given)?;
+    super::check_answerer(&ask, given, here.now)?;
     let settlement = ask.cast(given, here.now);
     let batch = super::settle_answer(view, &mut ask, settlement)?;
     Ok((batch.and(super::put_ask(&ask, Some(&prior))), true))

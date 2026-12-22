@@ -730,7 +730,7 @@ impl Flight {
         }
     }
 
-    fn header(&self, place: Place, under: Vec<Id>) -> ActHeader {
+    pub(crate) fn header(&self, place: Place, under: Vec<Id>) -> ActHeader {
         let actor = self.actor.holder();
         ActHeader {
             call: self.call,
@@ -2109,6 +2109,7 @@ fn body_would_answer(
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     let exit = closed_write::Exit::open(read, &judged.verb);
     if opening_answer_preflight {
+        crate::meter::check_quote_reply(read, f, judged, &judged.context(), &f.input)?;
         if let Ok(args) = crate::core_body::part_b::args::<
             crate::core_body::part_b::checkin::AnswerArgs,
         >(&crate::core_body::part_b::checkin::ANSWER, &f.input)
@@ -2435,7 +2436,7 @@ fn to_the_hold(
         // GA-4: only for the exact effect that was asked about.
         let base_effect = judge::effect_of(f.call, &judged.verb.name, &f.input, &judged.input.place);
         let effect = held::expected_resumed_effect(&read.snapshot, held, base_effect);
-        if effect != held.effect {
+        if effect != Some(held.effect) {
             let r = Refusal::new(
                 core_checkin::words::OTHER_EFFECT,
                 "the held act's frozen input is not the effect that was asked about",
@@ -2585,23 +2586,100 @@ fn to_the_end(
     {
         return held::policy_hold(gate, &f, &judged, word, times);
     }
-    if !f.went_on_before()
-        && let Waits::Ask { plan, ladder } = &judged.wait
-    {
-        if let Some(cut) = &f.from_outer.launch_cut {
-            match run_cut::pending_launch_draft(&read, &f, &judged, cut) {
-                Ok(draft) => gate.pending_hold_cut = Some((f.call, draft)),
+    let active_quote = gate
+        .quoted_call
+        .as_ref()
+        .filter(|a| a.call == f.call)
+        .cloned();
+    if let Some(active) = active_quote {
+        if let Err(r) = readable_draw(&f, &judged) {
+            return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+        }
+        let (line, price_pin, price_at) = match crate::meter::validate_quoted_flight(
+            gate,
+            &read,
+            &f,
+            &judged,
+            &active.quoted,
+            active.by_standing,
+            times,
+        ) {
+            Ok(v) => v,
+            Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
+        };
+        let room = match crate::meter::check_quote_room(
+            gate,
+            &read.snapshot,
+            &active.quoted,
+            &line,
+            f.call,
+            times,
+            price_at,
+        ) {
+            Ok(room) => room,
+            Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
+        };
+        if room.short() {
+            match crate::meter::block_quoted_shortfall(
+                gate,
+                &read,
+                &f,
+                &judged,
+                &active.quoted,
+                line,
+                price_pin,
+                price_at,
+                times,
+            ) {
+                Ok((batch, refusal)) => {
+                    return refuse_with(
+                        gate,
+                        &f,
+                        Some(&judged),
+                        refusal,
+                        Stage::Judging,
+                        times,
+                        batch,
+                    );
+                }
                 Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
             }
         }
-        let held_answer = held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
-        gate.pending_hold_cut = None;
-        return held_answer;
-    }
-    match hold_money(gate, &read, &mut f, &mut judged, times) {
-        Ok(Funding::Ready(_)) => {}
-        Ok(Funding::Stopped(answer)) => return answer,
-        Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
+        if !f.went_on_before()
+            && (!crate::meter::is_standing_go(&judged.wait, &f.origin, &f.actor, &read)
+                || judged.power.is_proposal_grant())
+        {
+            return held::hold_quote_act(
+                gate,
+                &read,
+                &f,
+                &judged,
+                &active.quoted,
+                &line,
+                &room,
+                price_pin,
+                times,
+            );
+        }
+    } else {
+        if !f.went_on_before()
+            && let Waits::Ask { plan, ladder } = &judged.wait
+        {
+            if let Some(cut) = &f.from_outer.launch_cut {
+                match run_cut::pending_launch_draft(&read, &f, &judged, cut) {
+                    Ok(draft) => gate.pending_hold_cut = Some((f.call, draft)),
+                    Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
+                }
+            }
+            let held_answer = held::hold_act(gate, &read, &f, &judged, plan, ladder.clone(), times);
+            gate.pending_hold_cut = None;
+            return held_answer;
+        }
+        match hold_money(gate, &read, &mut f, &mut judged, times) {
+            Ok(Funding::Ready(_)) => {}
+            Ok(Funding::Stopped(answer)) => return answer,
+            Err(r) => return refuse(gate, &f, Some(&judged), r, Stage::Judging, times),
+        }
     }
     if !f.went_on_before()
         && let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Go)
@@ -3072,6 +3150,7 @@ fn run_body_with_input(
         VerbBody::Core(body) => {
             if *verb == crate::core_body::part_b::checkin::ANSWER {
                 crate::budget::check_reply(&read, &cx, &f.input)?;
+                crate::meter::check_quote_reply(&read, f, judged, &cx, &f.input)?;
             }
             if *verb == crate::core_body::part_a::memory::OPEN_HELD {
                 return Ok(Ran::Answered(open_held_step(gate, &read, judged, f, times)?));
@@ -4422,6 +4501,10 @@ fn write(
         place,
         Some(f.request),
     ));
+    let by_standing = gate
+        .quoted_call
+        .as_ref()
+        .is_some_and(|a| a.call == f.call && a.by_standing);
     if let Some((held, version)) = &f.resumed {
         let key = held_key(&held.id);
         let here = here(gate, times);
@@ -4430,7 +4513,18 @@ fn write(
         // GA-4, GA-9: the answer is spent in this commit, expecting the ask exactly as read; the
         // held row goes with it. Of two resumes, one lands. For an effect that leaves the Store,
         // `effect::journal_with` binds it (under `Origin::HeldResume`) and the outcome spends it.
-        if out.outside.is_empty() {
+        if by_standing {
+            match core_checkin::close_covered_by_standing(
+                &read.snapshot,
+                held.ask,
+                held.id.0,
+                held.effect,
+                &here,
+            ) {
+                Ok(b) => batch = batch.and(b),
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+            }
+        } else if out.outside.is_empty() {
             if let Some(spend_batch) = once_spend {
                 batch = batch.and(spend_batch);
             } else {
@@ -4441,6 +4535,7 @@ fn write(
             }
         }
         batch = batch.and(opening::release_if_held(&read.snapshot, held));
+        batch = batch.and(crate::meter::release_quote_hold(&read.snapshot, &held.id));
         if held::is_policy_hold(&read.snapshot, held) {
             batch = batch.and(held::clear_policy_hold(&read.snapshot, &held.id));
         }
@@ -4483,6 +4578,42 @@ fn write(
         }
     }
     let mut header = f.header(place, under);
+    let active_quote = gate
+        .quoted_call
+        .as_ref()
+        .filter(|a| a.call == f.call)
+        .cloned();
+    let mut quoted_hold = None;
+    if let Some(active) = active_quote {
+        match crate::meter::prepare_quoted_write(
+            gate,
+            &read,
+            f,
+            judged,
+            &header,
+            &active.quoted,
+            out.outside.len(),
+            active.by_standing,
+            times,
+        ) {
+            Ok(Ok((meter_batch, meter_hold))) => {
+                batch = batch.and(meter_batch);
+                quoted_hold = meter_hold;
+            }
+            Ok(Err((block_batch, refusal))) => {
+                return refuse_with(
+                    gate,
+                    f,
+                    Some(judged),
+                    refusal,
+                    Stage::Write,
+                    times,
+                    block_batch,
+                );
+            }
+            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
+        }
+    }
     let (end, from, by, to) = if out.outside.is_empty() {
         (
             ReceiptEnd::Applied,
@@ -4491,20 +4622,21 @@ fn write(
             ActState::Applied,
         )
     } else {
-        let mut hold = f.hold;
-        if let Some((meter_batch, meter_hold, beneficiary, extra_under)) =
-            match crate::meter::meter_nested_fill(
-                gate,
-                &read,
-                f,
-                judged,
-                &header,
-                &out.outside,
-                times,
-            ) {
-                Ok(found) => found,
-                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
-            }
+        let mut hold = quoted_hold.or(f.hold);
+        if quoted_hold.is_none()
+            && let Some((meter_batch, meter_hold, beneficiary, extra_under)) =
+                match crate::meter::meter_nested_fill(
+                    gate,
+                    &read,
+                    f,
+                    judged,
+                    &header,
+                    &out.outside,
+                    times,
+                ) {
+                    Ok(found) => found,
+                    Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
+                }
         {
             hold = Some(meter_hold);
             header.for_whom = beneficiary;
@@ -4519,11 +4651,11 @@ fn write(
         // `Origin::HeldResume`, the one origin `journal_with` binds a held act's answer for.
         // TRIAL[gate-j1-2]: G6-call bound a resumed act's answer itself and froze the act's first origin, while G7-effect binds it only for `Origin::HeldResume`: both readings bind; the design (C29, step 3 1.17 "bind and journal") gives the bind to the journal step, so `call` hands that origin and binds nothing itself; a resumed nested act's intent then names no outer act.
         let journal_header = match &f.resumed {
-            Some((held, _)) => ActHeader {
+            Some((held, _)) if !by_standing => ActHeader {
                 origin: Origin::HeldResume(held.id),
                 ..header.clone()
             },
-            None => header.clone(),
+            _ => header.clone(),
         };
         let carried = judged.audience.route.clone().map(|route| Carried {
             route,
@@ -4907,9 +5039,11 @@ fn end_awaited_inner(
     let key = held_key(&held.id);
     let close = held::close_ask(&read, held, &here(gate, times)).unwrap_or_default();
     let release_opening = opening::release_if_held(&read.snapshot, held);
+    let release_quote = crate::meter::release_quote_hold(&read.snapshot, &held.id);
     let ended = batch
         .and(close)
         .and(release_opening)
+        .and(release_quote)
         .expect(key.clone(), Expected::Version(*version))
         .delete(key);
     (
@@ -5297,7 +5431,153 @@ fn resume_held_asked(
     if let Err(r) = nested::port_door_again(gate, &read, &flight.origin, &flight.row.owner) {
         return refuse(gate, &flight, None, r, Stage::Judging, times);
     }
+    let quote_hold = match crate::meter::read_quote_hold(&read.snapshot, &held) {
+        Ok(qh) => qh,
+        Err(r) => return refuse(gate, &flight, None, r, Stage::Judging, times),
+    };
+    if let Some((qh, _)) = quote_hold {
+        if times.authority >= qh.quoted.expiry || times.authority >= qh.quoted.absolute_end {
+            let refusal = crate::meter::expired_refusal();
+            return match drop_held_clearing(gate, held, refusal.word.clone(), flight.clear, times) {
+                Ok(receipt) => CallAnswer::Refused {
+                    refusal,
+                    receipt: Some(receipt),
+                },
+                Err(r) => unstored(r),
+            };
+        }
+        let prev = gate.quoted_call.replace(crate::meter::ActiveQuote {
+            call: flight.call,
+            quoted: qh.quoted,
+            by_standing: false,
+        });
+        let answer = go_on(gate, flight, times, asked);
+        gate.quoted_call = prev;
+        return answer;
+    }
     go_on(gate, flight, times, asked)
+}
+
+/// Resume a waiting quote-bound held act when a matching live standing permission now covers it.
+/// Returns `None` if no matching live standing permission covers the act yet (leaving the ask
+/// untouched); returns `Some((answer, asked))` if standing permission attempted resume.
+pub(crate) fn resume_quote_by_standing(
+    gate: &mut Gate,
+    held: HeldId,
+    times: Times,
+) -> Option<(CallAnswer, Vec<AskedToRead>)> {
+    let read = gate.read_state(times);
+    if vault_serves(&read).is_err() {
+        return None;
+    }
+    let (row, version) = read_held(&read.snapshot, &held)?;
+    let (qh, _) = crate::meter::read_quote_hold(&read.snapshot, &held).ok()??;
+    let (ask, _) = core_checkin::read_ask(&read.snapshot, row.ask).ok()?;
+    if !ask.state.is_waiting()
+        || ask.state == core_checkin::AskState::HeldByObjection
+        || !ask.objections.is_empty()
+        || ask.window_ends.is_some()
+        || !ask.votes.is_empty()
+        || ask.settlement.is_some()
+        || ask.cutoff.is_some_and(|c| c <= times.authority)
+        || times.authority >= qh.quoted.expiry
+        || times.authority >= qh.quoted.absolute_end
+    {
+        return None;
+    }
+    let verb = read.verbs.get(&row.verb).cloned()?;
+    if callers_admit(&verb.entry.decl, &verb.owner, &row.origin.thaw()).is_err() {
+        return None;
+    }
+    let probe_flight = Flight {
+        call: row.call,
+        row: verb.clone(),
+        origin: row.origin.thaw(),
+        actor: row.actor.thaw(),
+        request: row.request,
+        input: row.input.clone(),
+        place: row.place,
+        for_whom: row.for_whom,
+        resumed: None,
+        hold: None,
+        clear: Vec::new(),
+        waited: None,
+        notes: Vec::new(),
+        from_outer: FromOuter::of_row(&row.origin),
+        heard: None,
+        hooks_floor: None,
+    };
+    let judged = judge_flight(gate, &read, &probe_flight, true).ok()?;
+    if !crate::meter::is_standing_go(&judged.wait, &probe_flight.origin, &probe_flight.actor, &read)
+        || judged.power.is_proposal_grant()
+    {
+        return None;
+    }
+    if core_checkin::close_covered_by_standing(
+        &read.snapshot,
+        row.ask,
+        row.id.0,
+        row.effect,
+        &here(gate, times),
+    )
+    .is_err()
+    {
+        return None;
+    }
+    let mut asked = Vec::new();
+    if !held_rows_stand(gate, &read, &row) {
+        let refusal = nested::bound_row_changed();
+        let ans = match drop_held_clearing(gate, held, refusal.word.clone(), Vec::new(), times) {
+            Ok(receipt) => CallAnswer::Refused {
+                refusal,
+                receipt: Some(receipt),
+            },
+            Err(r) => unstored(r),
+        };
+        return Some((ans, asked));
+    }
+    if let Err(r) = GATE_LIFE.go(ActState::Held, ActMove::Resume, ActState::Go) {
+        return Some((unstored(r), asked));
+    }
+    let mut clear = Vec::new();
+    for (work, key) in core_checkin::owed_markers(row.ask) {
+        clear.extend(
+            gate.store
+                .markers(&work)
+                .into_iter()
+                .filter(|m| m.key == key),
+        );
+    }
+    let from_outer = FromOuter::of_row(&row.origin);
+    let flight = Flight {
+        call: row.call,
+        row: verb,
+        origin: row.origin.thaw(),
+        actor: row.actor.thaw(),
+        request: row.request,
+        input: row.input.clone(),
+        place: row.place,
+        for_whom: row.for_whom,
+        resumed: Some((row, version)),
+        hold: None,
+        clear,
+        waited: None,
+        notes: Vec::new(),
+        from_outer,
+        heard: None,
+        hooks_floor: None,
+    };
+    if let Err(r) = nested::port_door_again(gate, &read, &flight.origin, &flight.row.owner) {
+        return Some((refuse(gate, &flight, None, r, Stage::Judging, times), asked));
+    }
+    let prev = gate.quoted_call.replace(crate::meter::ActiveQuote {
+        call: flight.call,
+        quoted: qh.quoted,
+        by_standing: true,
+    });
+    let answer = go_on(gate, flight, times, &mut asked);
+    gate.quoted_call = prev;
+    Some((answer, asked))
 }
 
 opened! {
@@ -5531,7 +5811,8 @@ pub(crate) fn drop_held_clearing(
     })?;
     GATE_LIFE.go(ActState::Held, ActMove::Drop, ActState::Dropped)?;
     let close = held::close_ask(&read, &row, &here(gate, times))?
-        .and(opening::release_if_held(&read.snapshot, &row));
+        .and(opening::release_if_held(&read.snapshot, &row))
+        .and(crate::meter::release_quote_hold(&read.snapshot, &row.id));
     let key = held_key(&row.id);
     let actor = row.actor.thaw().holder();
     let header = ActHeader {

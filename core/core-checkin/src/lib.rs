@@ -47,7 +47,7 @@ pub use ask::{
     Settlement, TABLE_ANSWER_GIVEN, TABLE_ASK, WORK_NOTICE, WORK_SETTLED, WithdrawReason, answer, answers_passed_on, ask_id,
     ask_of_due, ask_key, bind, end_objection, erase_person, erased_stand_in, give_more_time, receipt_of, jobs, notice, object, on_due, open,
     ASKS_BY_PERSON, open_asks, owed_markers,
-    pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
+    close_covered_by_standing, pass_answer_on, read_ask, settled_go, spend, withdraw, withdraw_by_gate,
 };
 pub use decide::{
     AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, ask_the_payer, decide, decide_with_guards, own_proofs,
@@ -129,6 +129,8 @@ pub mod words {
     pub const WITHDRAWN_PACK_OFF: Name = Name::new("checkin.withdrawn.pack_off");
     /// The Gate dropped the held act while its ask still waited (gate-g6-12).
     pub const WITHDRAWN_HELD_ACT_DROPPED: Name = Name::new("checkin.withdrawn.held_act_dropped");
+    /// The held act was resumed by a matching live standing permission.
+    pub const WITHDRAWN_STANDING: Name = Name::new("checkin.withdrawn.standing");
     /// Card T23-FIRST-KEY: no sudo mode is in force; a fresh login or a key of the person's own opens one.
     pub const SUDO_LAPSED: Name = Name::new("checkin.sudo_lapsed");
     /// Card T23-FIRST-KEY: a sudo mode is opened by a fresh login or a key of the person's own, by no other proof.
@@ -157,7 +159,7 @@ pub fn words() -> Vec<Name> {
         NOTHING_TO_WITHDRAW, NOT_A_GO, ALREADY_SPENT, NO_WINDOW, NOT_AN_OWNER, FLOOR_NOT_LOOSENED, NEVER_THE_VAULT,
         WIDENING_NEVER_LOOSENED, OWNER_ONLY, NOT_A_POLICY_HOLDER, NOT_YOUR_ROW, NOT_THE_SAME_ROW, STOP_ASKING_BY_ANSWER,
         LOOSENING_OWN_ROW, AGENT_LOOSENING_ASKS, LET_GO, REPLACED, WITHDRAWN_RUN_CANCELLED, WITHDRAWN_FORK_ENDED,
-        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, PAYER_PERMITS_ON_THE_LINE, SUDO_LAPSED, NOT_A_SUDO_PROOF,
+        WITHDRAWN_PACK_OFF, WITHDRAWN_HELD_ACT_DROPPED, WITHDRAWN_STANDING, PAYER_PERMITS_ON_THE_LINE, SUDO_LAPSED, NOT_A_SUDO_PROOF,
         OPENING_REQUEST_WAITS, OPENING_ASKED_TOO_SOON, OPENING_ALREADY_OPEN, OPENING_INVALID_TARGET,
         OPENING_KEY_INVALID, OPENING_CALLER_INELIGIBLE,
     ]

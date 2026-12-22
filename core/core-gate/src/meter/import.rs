@@ -262,6 +262,9 @@ pub(crate) fn bring_in(
         authorizer_verb: None,
         bound_row: None,
         attested: Some(op.attested),
+        absolute_end: None,
+        price_bound: None,
+        unit_divisor: None,
     };
     let (transition, proof) = if paid.is_some() {
         (

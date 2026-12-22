@@ -1186,7 +1186,7 @@ pub fn answer(
             settlement: Some(first),
         });
     }
-    check_answerer(&ask, given)?;
+    check_answerer(&ask, given, here.now)?;
     // The payer's own rung: the answer is about the payer's line, so the payer answers it whether or
     // not it could do the act itself. Everyone else is on no reached rung yet (refused above): no
     // Grantor answers before the payer.
@@ -1285,11 +1285,17 @@ fn replay(ask: &AskRow, given: &AnswerGiven) -> Result<Option<Settlement>, Refus
     ))
 }
 
-fn check_answerer(ask: &AskRow, given: &AnswerGiven) -> Result<(), Refusal> {
+fn check_answerer(ask: &AskRow, given: &AnswerGiven, now: Moment) -> Result<(), Refusal> {
     if ask.state.is_closed() {
         return Err(Refusal::new(
             words::CLOSED,
             "the ask was let go, withdrawn or replaced; a late answer is evidence only",
+        ));
+    }
+    if ask.cutoff.is_some_and(|cutoff| cutoff <= now) {
+        return Err(Refusal::new(
+            words::CLOSED,
+            "the ask's cutoff has come; a late answer is evidence only",
         ));
     }
     if ask.state == AskState::HeldByObjection {
@@ -1782,6 +1788,59 @@ fn withdraw_with(view: &dyn View, id: AskId, word: Name, here: &Here) -> Result<
     Ok(disarm_all(view, &ask, here.now)?
         .and(put_ask(&ask, Some(&prior)))
         .owe(WORK_SETTLED, marker_key(id)))
+}
+
+/// Close a waiting ask whose held act is now resumed directly by a live standing permission.
+/// Checks exact act and effect binding, rejects objected/closed/expired asks, disarms due rows,
+/// expects the exact ask row version, and owes no `WORK_SETTLED` marker because Gate consumes
+/// the held act in the same commit.
+pub fn close_covered_by_standing(
+    view: &dyn View,
+    id: AskId,
+    act: Id,
+    effect: Id,
+    here: &Here,
+) -> Result<Batch, Refusal> {
+    let (mut ask, prior) = read_ask(view, id)?;
+    decides_here(&ask, here)?;
+    if ask.state.is_closed() || ask.cutoff.is_some_and(|cutoff| cutoff <= here.now) {
+        return Err(Refusal::new(
+            words::CLOSED,
+            "the ask was closed or its cutoff has come",
+        ));
+    }
+    if ask.state == AskState::HeldByObjection || !ask.objections.is_empty() {
+        return Err(Refusal::new(
+            words::HELD_BY_OBJECTION,
+            "an Owner's objection holds this ask",
+        ));
+    }
+    if !ask.state.is_waiting()
+        || ask.window_ends.is_some()
+        || !ask.votes.is_empty()
+        || ask.settlement.is_some()
+    {
+        return Err(Refusal::new(
+            words::ALREADY_SETTLED,
+            "this ask is no longer waiting without answers or a veto window",
+        ));
+    }
+    if act != ask.act.held_act {
+        return Err(Refusal::new(
+            words::OTHER_ACT,
+            "this ask is for another act",
+        ));
+    }
+    if effect != ask.act.effect {
+        return Err(Refusal::new(
+            words::OTHER_EFFECT,
+            "this ask is for another effect",
+        ));
+    }
+    ask.state = ASK_LIFE.go(ask.state, AskMove::Withdraw, AskState::Withdrawn)?;
+    ask.closed = Some(words::WITHDRAWN_STANDING);
+    ask.bound_to = Some(act);
+    Ok(disarm_all(view, &ask, here.now)?.and(put_ask(&ask, Some(&prior))))
 }
 
 /// An Owner objects inside the delay window: the ask is held by the objection.

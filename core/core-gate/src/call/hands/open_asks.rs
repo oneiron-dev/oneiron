@@ -28,6 +28,19 @@ pub(super) fn open_ask(
         });
         return owner.then_some(ask);
     }
+    if crate::meter::is_quote_hold(&read.snapshot, &id) {
+        if !owner || !direct {
+            return None;
+        }
+        let (held, _) = super::read_held(&read.snapshot, &id)?;
+        if held.ask != ask.ask {
+            return None;
+        }
+        let quote = crate::meter::quote_preview(read, &held, &row)?;
+        show_held(&mut ask, &held);
+        ask.quote = Some(quote);
+        return Some(ask);
+    }
     if let Some((held, _)) = super::read_held(&read.snapshot, &id)
         && held.ask == ask.ask
     {

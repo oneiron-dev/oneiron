@@ -1,6 +1,7 @@
 //! Issuer-local metering. A reservation authorizes one start, never a charge.
 //! Policy facts in Quote and evidence in End are supplied only by the trusted host.
 mod binding;
+mod checkin;
 mod history;
 mod import;
 mod limits;
@@ -16,11 +17,21 @@ use crate::effect::{IntentOutcome, IntentRow};
 use crate::{ActHeader, CallAnswer, CallReq, Gate, Receipt, ReceiptId, Times};
 use crate::{CallId, CommitPlan, Origin, ReceiptEnd, call, commit, effect, judge};
 pub(crate) use binding::{at_entry, attach, before_send, continuation, metered_hold, transition};
+pub(crate) use checkin::{
+    ActiveQuote, QuoteHold, block_quoted_shortfall, check_quote_reply, check_quote_room,
+    expected_quote_effect_for_held, expired_refusal, is_quote_hold, is_standing_go,
+    pending_quote_holds, prepare_quoted_write, put_quote_hold, quote_ask_effect, quote_hold_key,
+    quote_preview, read_quote_hold, release_quote_hold, validate_quoted_flight,
+};
+pub use checkin::{
+    CeilingError, QuoteAskSeen, QuotedEffect, checked_ceiling, checked_room, fits_room,
+    inputs_digest,
+};
 use core_base::register::Name;
 use core_base::{Id, register::Refusal};
 use core_line::{HeldFor, HoldStage, NotHappened, UnitClass};
 use core_line::{HoldId, HoldRow, IssuerRequest, LineCount, LineId};
-use core_machine::MachineId;
+pub use core_machine::MachineId;
 use core_rows::{scope::Moment, store::RowKey};
 use core_rows::{
     scope::Place,
@@ -144,7 +155,7 @@ fn unavailable() -> Refusal {
         "the quote or its authority does not stand here",
     )
 }
-fn no_room() -> Refusal {
+pub(crate) fn no_room() -> Refusal {
     Refusal::new(
         Name::new("gate.meter_no_room"),
         "the full quote and slot must fit every limit",
@@ -184,6 +195,12 @@ struct Meter {
     bound_row: Option<(RowKey, Id)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     attested: Option<Attested>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    absolute_end: Option<Moment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    price_bound: Option<(RowKey, Id)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unit_divisor: Option<u64>,
 }
 
 fn key(prefix: u8, id: Id) -> RowKey {
@@ -315,6 +332,13 @@ struct Reservation<'a> {
     nested_payer: Option<(Id, &'a judge::Power)>,
     authorizer_verb: Option<Name>,
     bound_row: Option<(RowKey, Id)>,
+    price_at: Option<Moment>,
+    extra_checks: Batch,
+    absolute_end: Option<Moment>,
+    price_bound: Option<(RowKey, Id)>,
+    unit_divisor: Option<u64>,
+    book_joined: bool,
+    mark_started: bool,
 }
 
 enum Proposal {
@@ -332,8 +356,10 @@ impl Reservation<'_> {
     ) -> Result<Proposal, Refusal> {
         let call = self.header.call;
         let times = judged.times;
+        let price_at = self.price_at.unwrap_or(times.authority);
         let (checks, mut room) =
-            limits::reservation(view, self.quote, gate, &self.line, call, times)?;
+            limits::reservation_at(view, self.quote, gate, &self.line, call, times, price_at)?;
+        let checks = checks.and(self.extra_checks.clone());
         if let Some(cap) = self.issuer_cap {
             let used = core_line::read_line_count(view, &self.line.line)?;
             room.include(budget::Bound { used, cap })
@@ -418,7 +444,7 @@ impl Reservation<'_> {
             payer: self.line.payer,
             place: self.header.place,
             reserved: times.authority,
-            started: None,
+            started: (self.mark_started && self.intent.is_none()).then_some(times.authority),
             intent: self.intent,
             closed: None,
             receipts: vec![receipt],
@@ -427,11 +453,18 @@ impl Reservation<'_> {
             authorizer_verb: self.authorizer_verb,
             bound_row: self.bound_row,
             attested: None,
+            absolute_end: self.absolute_end,
+            price_bound: self.price_bound,
+            unit_divisor: self.unit_divisor,
         };
         if self.intent.is_none() {
             meter.booking = Some(meter.book(gate, view, self.header.under.clone())?);
             let stamp = (call, receipt, times.recording);
             batch = batch.and(meter.append(view, stamp, Transition::Reserved)?);
+        } else if self.book_joined {
+            meter.booking = Some(meter.book(gate, view, self.header.under.clone())?);
+            let stamp = (call, receipt, times.recording);
+            batch = batch.and(meter.append(view, stamp, Transition::Intended)?);
         }
         for k in [key(b'c', call.0), key(b'h', row.hold.0)] {
             batch = batch.and(binding::claim(view, &meter, k)?);
@@ -494,6 +527,13 @@ impl Gate {
             nested_payer: None,
             authorizer_verb: None,
             bound_row: None,
+            price_at: None,
+            extra_checks: Batch::new(),
+            absolute_end: None,
+            price_bound: None,
+            unit_divisor: None,
+            book_joined: false,
+            mark_started: false,
         };
         match proposal.propose(self, &read, view, &judged)? {
             Proposal::Reserved(batch, admission) => {
@@ -739,16 +779,27 @@ impl Meter {
             return Err(invalid_end());
         }
         let elapsed = empty.0.checked_sub(start.0).ok_or_else(invalid_end)?;
+        if self.absolute_end.is_some_and(|end| empty > end) {
+            return Err(invalid_end());
+        }
         match self.quote.mode {
             Mode::Job { maximum_ms, .. } if elapsed > maximum_ms => return Err(invalid_end()),
             Mode::Turn { until, .. } if empty > until => return Err(invalid_end()),
             _ => {}
         }
-        elapsed
-            .div_ceil(self.quote.quantum_ms)
-            .checked_mul(self.quote.units)
-            .filter(|n| *n <= self.quote.request.hold.amount)
-            .ok_or_else(invalid_end)
+        let divisor = self.unit_divisor.unwrap_or(1);
+        if divisor == 0 {
+            return Err(invalid_end());
+        }
+        let quanta = elapsed.div_ceil(self.quote.quantum_ms);
+        let sub = u128::from(quanta)
+            .checked_mul(u128::from(self.quote.units))
+            .ok_or_else(invalid_end)?;
+        let cost = u64::try_from(sub.div_ceil(u128::from(divisor))).map_err(|_| invalid_end())?;
+        if cost > self.quote.request.hold.amount {
+            return Err(invalid_end());
+        }
+        Ok(cost)
     }
 }
 
@@ -929,6 +980,13 @@ pub(crate) fn meter_nested_fill(
         nested_payer: Some((person_id, &authorizer_power)),
         authorizer_verb: Some(auth_receipt.verb.clone()),
         bound_row: Some((bound_key.clone(), *bound_rev)),
+        price_at: None,
+        extra_checks: Batch::new(),
+        absolute_end: None,
+        price_bound: None,
+        unit_divisor: None,
+        book_joined: false,
+        mark_started: false,
     };
     match reservation.propose(gate, read, view, &meter_judged)? {
         Proposal::Reserved(batch, admission) => Ok(Some((

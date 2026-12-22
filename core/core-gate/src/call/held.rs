@@ -1134,6 +1134,251 @@ pub(super) fn hold_act(
     open_hold(gate, read, f, judged, plan, ladder, times, None)
 }
 
+/// Within cap, needing Owner consent: hold the exact quoted effect in Gate with ONE open Owner
+/// check-in carrying full quote facts and bindings, taking ZERO Line hold until resumed on exact
+/// authority.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn hold_quote_act(
+    gate: &mut Gate,
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    quoted: &crate::meter::QuotedEffect,
+    line: &core_line::LineRow,
+    room: &crate::budget::Room,
+    price_pin: Batch,
+    times: Times,
+) -> CallAnswer {
+    use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
+    if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
+        return CallAnswer::Refused {
+            refusal: r,
+            receipt: None,
+        };
+    }
+    let mut facts = match super::act_facts(gate, read, f, judged) {
+        Ok(facts) => facts,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    let owners = read.folded.owners().to_vec();
+    if owners.is_empty() {
+        return refuse(
+            gate,
+            f,
+            Some(judged),
+            crate::budget::unavailable(),
+            Stage::Judging,
+            times,
+        );
+    }
+    let qh = crate::meter::QuoteHold {
+        held: facts.held,
+        act: f.call,
+        verb: judged.verb.name.clone(),
+        requester: f.actor.holder(),
+        grants: judged.under(),
+        payer: line.payer,
+        place: judged.input.place,
+        call_place: f.place,
+        inputs: crate::meter::inputs_digest(&f.input),
+        held_at: times.authority,
+        room_at_hold: room.bound.map(|b| u64::try_from(b.left().max(0)).unwrap_or(0)),
+        quoted: quoted.clone(),
+    };
+    facts.act.effect = match crate::meter::quote_ask_effect(&qh) {
+        Ok(id) => id,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    let (to, rungs) = if facts.actor.is_owner {
+        let mut list = vec![Rung {
+            kind: RungKind::Owners,
+            people: vec![facts.actor.person],
+            waits_ms: None,
+        }];
+        let others: Vec<_> = owners
+            .into_iter()
+            .filter(|p| *p != facts.actor.person)
+            .collect();
+        if !others.is_empty() {
+            list.push(Rung {
+                kind: RungKind::Owners,
+                people: others,
+                waits_ms: None,
+            });
+        }
+        (AskTo::OwnProof(facts.actor.person), list)
+    } else {
+        (
+            AskTo::Ladder,
+            vec![Rung {
+                kind: RungKind::Owners,
+                people: owners,
+                waits_ms: None,
+            }],
+        )
+    };
+    let mut window_ms = match &judged.wait {
+        judge::Waits::Ask { plan, .. } => plan.proof.window_ms,
+        judge::Waits::Go(_) => None,
+    };
+    if window_ms.is_none() && read.folded.owners().len() >= 2 {
+        let at = core_setting::ReadAt {
+            chain: judged.power.chain.clone(),
+            person: None,
+            machine: None,
+            item: None,
+            row: None,
+        };
+        if let Ok(found) = core_setting::value_in_force(
+            &read.snapshot,
+            &read.tables.keys,
+            &core_checkin::keys::VETO_WINDOW_MS,
+            &at,
+        ) && let Some(ms) = found.value.as_int()
+            && ms > 0
+        {
+            window_ms = Some(ms as u64);
+        }
+    }
+    let quorum = match &judged.wait {
+        judge::Waits::Ask { plan, .. } => plan.proof.quorum,
+        judge::Waits::Go(_) => None,
+    };
+    let allowed_proofs: BTreeSet<ProofKind> =
+        [ProofKind::ConfirmByHand, ProofKind::HolderKey].into_iter().collect();
+    let answer_proofs = match &judged.wait {
+        judge::Waits::Ask { plan, .. } => match &plan.proof.answer {
+            Some(set) => {
+                let inter: BTreeSet<ProofKind> =
+                    set.intersection(&allowed_proofs).copied().collect();
+                if inter.is_empty() {
+                    Some(set.clone())
+                } else {
+                    Some(inter)
+                }
+            }
+            None => Some(allowed_proofs),
+        },
+        judge::Waits::Go(_) => Some(allowed_proofs),
+    };
+    let plan = AskPlan {
+        to,
+        proof: ProofWanted {
+            answer: answer_proofs,
+            quorum,
+            window_ms,
+        },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    };
+    let ladder = Ladder {
+        rungs,
+        skipped: Vec::new(),
+    };
+    let by_pack = f.from_outer.by_pack.as_ref();
+    let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
+    let callees_view = judged.view(read);
+    let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| {
+        CalleeSight {
+            pack,
+            nameable,
+            others_refused,
+            view: &callees_view,
+        }
+    });
+    let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(
+        &f.input,
+        &judged.callers_view(read, by_pack),
+        core_verb_by_no_pack,
+        callee,
+    ) {
+        Ok(origin) => origin.scoped(super::session::kept(gate, f)),
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    let pack = match &f.actor {
+        ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
+        _ => None,
+    };
+    let asker = Asker {
+        person: facts.actor.person,
+        kind: facts.actor.kind,
+        lineage: BTreeSet::new(),
+        run: None,
+        fork: None,
+        pack,
+        slot: None,
+        longer_wait_ms: None,
+        cutoff: Some(quoted.expiry),
+    };
+    let (ask, ask_batch) = match core_checkin::open(
+        &read.snapshot,
+        &plan,
+        &facts.act,
+        &asker,
+        ladder,
+        &super::here(gate, times),
+    ) {
+        Ok(opened) => opened,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    if let Some(r) = super::refused_for_a_packs_input(read, f) {
+        return refuse(gate, f, Some(judged), r, Stage::Judging, times);
+    }
+    let quote_batch = match crate::meter::put_quote_hold(&read.snapshot, &qh) {
+        Ok(b) => b,
+        Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
+    };
+    let row = HeldAct {
+        id: facts.held,
+        call: f.call,
+        verb: judged.verb.name.clone(),
+        input: f.input.clone(),
+        place: f.place,
+        actor: FrozenActor::freeze(&f.actor),
+        for_whom: f.for_whom,
+        origin,
+        request: f.request,
+        effect: facts.act.effect,
+        ask: ask.id,
+        under: judged.under(),
+        reaches: facts.act.reaches.iter().cloned().collect(),
+        seq: judged.seq,
+    };
+    let key = held_key(&row.id);
+    let batch = ask_batch
+        .and(quote_batch)
+        .and(price_pin)
+        .expect(key.clone(), Expected::Absent)
+        .put(Draft::of(key, KIND_HELD, judged.input.place, &row));
+    let commit_plan = CommitPlan {
+        header: f.header(judged.input.place, judged.under()),
+        end: ReceiptEnd::Held,
+        word: None,
+        batch,
+        arrived: Vec::new(),
+        acts: Vec::new(),
+        clear: f.clear.clone(),
+        keep_answer: None,
+    };
+    match crate::commit::commit_made_with_at(
+        gate,
+        commit_plan,
+        times,
+        Some(f.request),
+        super::made_with::kept(&read.snapshot, f).into(),
+    ) {
+        Ok(done) => CallAnswer::Held {
+            held: row.id,
+            receipt: done.receipt,
+        },
+        Err(r) => CallAnswer::Refused {
+            refusal: r,
+            receipt: None,
+        },
+    }
+}
+
 /// Purpose for deriving a distinct ask effect id when a named-send policy hold opens for an act
 /// whose base effect already has an earlier Check-in ask in `checkin.ask` (for example, an
 /// ordinary Check-in ask spent before hitting a policy hold).
@@ -1220,13 +1465,20 @@ pub(super) fn is_policy_held_or_stopped(view: &dyn View, id: &HeldId) -> bool {
     read_policy_hold(view, id).is_some()
 }
 
-pub(super) fn expected_resumed_effect(view: &dyn View, held: &HeldAct, base_effect: Id) -> Id {
-    match read_policy_hold(view, &held.id) {
+pub(super) fn expected_resumed_effect(
+    view: &dyn View,
+    held: &HeldAct,
+    base_effect: Id,
+) -> Option<Id> {
+    if let Some(expected) = crate::meter::expected_quote_effect_for_held(view, held) {
+        return expected.ok();
+    }
+    Some(match read_policy_hold(view, &held.id) {
         Some(PolicyHoldState::Held { ask, round }) if ask == held.ask => {
             policy_hold_effect(base_effect, round)
         }
         _ => base_effect,
-    }
+    })
 }
 
 pub(super) fn put_policy_hold(
@@ -1439,7 +1691,8 @@ fn open_hold(gate: &mut Gate, read: &ReadState, f: &Flight, judged: &Judged, pla
                 Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
             };
             let release_opening = super::opening::release_if_held(&read.snapshot, prev_held);
-            (spent.and(release_opening), Expected::Version(*prev_version))
+            let release_quote = crate::meter::release_quote_hold(&read.snapshot, &prev_held.id);
+            (spent.and(release_opening).and(release_quote), Expected::Version(*prev_version))
         }
         _ => (Batch::new(), Expected::Absent),
     };

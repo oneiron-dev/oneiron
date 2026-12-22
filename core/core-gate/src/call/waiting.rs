@@ -408,34 +408,56 @@ fn keep_under(gate: &mut Gate, f: &Flight, judged: &Judged, inner: HeldId, rando
             .put(draft),
         None => before,
     };
+    if gate.quoted_call.as_ref().is_some_and(|a| a.call == f.call) {
+        return refuse(gate, f, Some(judged), crate::meter::conflict(), Stage::Write, times);
+    }
     // GA-4, GA-9: the answer of an act resumed from its own ask is spent here, expecting the ask as
     // read, and its held row leaves: of two resumes one lands, and the act is admitted once.
+    let by_standing = gate
+        .quoted_call
+        .as_ref()
+        .is_some_and(|a| a.call == f.call && a.by_standing);
     let before = match &f.resumed {
         None => before,
-        Some((held, version)) => match core_checkin::spend(
-            view,
-            held.ask,
-            held.id.0,
-            held.effect,
-            &super::here(gate, times),
-        ) {
-            Ok(spent) => {
-                let own_row = super::held_key(&held.id);
-                let release_opening = super::opening::release_if_held(view, held);
-                let clear_policy = if super::held::is_policy_hold(view, held) {
-                    super::held::clear_policy_hold(view, &held.id)
-                } else {
-                    Batch::new()
-                };
-                before
-                    .and(spent)
-                    .and(release_opening)
-                    .and(clear_policy)
-                    .expect(own_row.clone(), Expected::Version(*version))
-                    .delete(own_row)
+        Some((held, version)) => {
+            let ask_close = if by_standing {
+                core_checkin::close_covered_by_standing(
+                    view,
+                    held.ask,
+                    held.id.0,
+                    held.effect,
+                    &super::here(gate, times),
+                )
+            } else {
+                core_checkin::spend(
+                    view,
+                    held.ask,
+                    held.id.0,
+                    held.effect,
+                    &super::here(gate, times),
+                )
+            };
+            match ask_close {
+                Ok(spent) => {
+                    let own_row = super::held_key(&held.id);
+                    let release_opening = super::opening::release_if_held(view, held);
+                    let release_quote = crate::meter::release_quote_hold(view, &held.id);
+                    let clear_policy = if super::held::is_policy_hold(view, held) {
+                        super::held::clear_policy_hold(view, &held.id)
+                    } else {
+                        Batch::new()
+                    };
+                    before
+                        .and(spent)
+                        .and(release_opening)
+                        .and(release_quote)
+                        .and(clear_policy)
+                        .expect(own_row.clone(), Expected::Version(*version))
+                        .delete(own_row)
+                }
+                Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
             }
-            Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
-        },
+        }
     };
     let header = f.header(row.at, judged.under());
     // MW-1: the awaited send is journalled in this, the commit that keeps the act waiting on it ("bind and journal"),

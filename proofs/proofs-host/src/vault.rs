@@ -286,7 +286,7 @@ impl Vault {
     }
 
     /// The proof of `key` on the device for the call `call`: its signature over a challenge the host makes for it now.
-    fn proof_of(&mut self, call: CallId, key: &KeyHandle) -> Presented {
+    pub fn proof_of(&mut self, call: CallId, key: &KeyHandle) -> Presented {
         let challenge = self.host().challenge(call);
         self.device_keys().proof(key, &challenge.message())
     }

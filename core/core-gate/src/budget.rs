@@ -57,13 +57,17 @@ fn fence(gate: &Gate, view: &dyn View, line: LineId) -> Batch {
 }
 
 pub(crate) fn limit_in(gate: &Gate, view: &dyn View, line: &LineRow) -> Result<Cap, Refusal> {
+    limit_in_keys(&gate.tables.keys, view, line)
+}
+
+pub(crate) fn limit_in_keys(
+    keys: &core_setting::KeyTable,
+    view: &dyn View,
+    line: &LineRow,
+) -> Result<Cap, Refusal> {
     use core_setting::{ReadAt, SlotStanding, Source};
-    let read = core_setting::value_in_force(
-        view,
-        &gate.tables.keys,
-        &core_line::KEY_CAP,
-        &ReadAt::item(line.line.0),
-    )?;
+    let read =
+        core_setting::value_in_force(view, keys, &core_line::KEY_CAP, &ReadAt::item(line.line.0))?;
     if matches!(
         read.source,
         Source::Unreadable(_) | Source::Conflict | Source::DefaultLost
@@ -76,7 +80,7 @@ pub(crate) fn limit_in(gate: &Gate, view: &dyn View, line: &LineRow) -> Result<C
     ) {
         return Err(unavailable());
     }
-    core_line::cap_in_force(view, &gate.tables.keys, line)
+    core_line::cap_in_force(view, keys, line)
 }
 
 pub(crate) fn unavailable() -> Refusal {

@@ -378,6 +378,36 @@ fn settled_asks(gate: &mut Gate, pass: &mut Pass<'_>) {
             Err(r) => pass.refuse(r),
         }
     }
+    resume_covered_quote_holds(gate, pass);
+}
+
+fn resume_covered_quote_holds(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let pending = crate::meter::pending_quote_holds(&gate.store.snapshot());
+    if pending.is_empty() {
+        return;
+    }
+    for qh in pending {
+        if !pass.has_budget() {
+            return;
+        }
+        let Some((answer, _)) = crate::call::resume_quote_by_standing(gate, qh.held, pass.times)
+        else {
+            continue;
+        };
+        let _ = pass.take();
+        match answer {
+            CallAnswer::Done { receipt, .. } | CallAnswer::Held { receipt, .. } => {
+                pass.receipt(receipt);
+                pass.drained(1);
+            }
+            CallAnswer::Refused { refusal, receipt } => {
+                if let Some(receipt) = receipt {
+                    pass.receipt(receipt);
+                }
+                pass.refuse(refusal);
+            }
+        }
+    }
 }
 
 /// `gate.inner_decided`: each outer act whose held inner act is decided runs again, in the same pass
@@ -573,8 +603,10 @@ pub(crate) fn settle_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) 
                     None if refusal.word == crate::words::HELD_ACT_GONE => Ended::Gone,
                     None => Ended::NotYet,
                 };
+                let keep_suspended = cause == crate::meter::no_room().word;
                 pass.refuse(refusal);
-                (end, Some(core_run::EndHow::Failed { cause }))
+                let how = (!keep_suspended).then_some(core_run::EndHow::Failed { cause });
+                (end, how)
             }
         }
     } else {

@@ -9,11 +9,11 @@ use super::{args, draft, effects, output, person_of, read, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::{classes, effects as guarded};
 use core_base::fingerprint::Id;
-use core_grant::fold::{Give, OwnDataGive, PassMake, TakeBack};
+use core_grant::fold::{OwnDataGive, PassMake};
 use core_decls::grant::{EndChoice, Holder};
 use core_people::PersonId;
 use core_decls::grant::powers;
-use core_grant::{GrantKind, GrantState, PassId, Reach, act_kinds};
+use core_grant::{PassId, act_kinds};
 use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
@@ -25,6 +25,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[path = "grant_openings.rs"]
 mod grant_openings;
 pub use grant_openings::GrantOpening;
+pub use core_grant::fold::{Give, TakeBack};
+pub use core_grant::{GrantId, GrantKind, GrantState, Reach};
 
 pub const GIVE: Name = Name::new("grant.give");
 pub const GIVE_ROLE: Name = Name::new("grant.give_role");

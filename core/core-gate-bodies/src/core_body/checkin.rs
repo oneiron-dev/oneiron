@@ -12,8 +12,8 @@ use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{
-    Actor, AnswerGiven, AnswererNow, AskId, Candidate, ChangeVerdict, Changer, Here, ModeRow,
-    ModeRowId, ProofKind, Reply, RowChange, WithdrawReason, classes, effects as guarded,
+    Actor, AnswerGiven, AnswererNow, AskId, Candidate, ChangeVerdict, Changer, Here, RowChange,
+    classes, effects as guarded,
 };
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo};
@@ -21,6 +21,12 @@ use core_people::{PersonId, PersonKind, Strength};
 use core_rows::store::{Batch, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+pub use core_gate_read::quote::QuoteAskSeen;
+pub use core_checkin::{
+    Author, Mode, ModeRow, ModeRowId, ProofKind, Reply, Subject, Whom, WithdrawReason,
+    keys as checkin_keys, mode_row_id,
+};
 
 pub const HANDOVER: Name = Name::new("checkin.handover");
 pub const ANSWER: Name = Name::new("checkin.answer");
@@ -129,6 +135,9 @@ pub struct OpenAskSeen {
     /// Only for a reached Owner, bound to the current opening reservation and held act.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<core_gate_read::opening::OpeningPreview>,
+    /// Only for a quote-bound spend check-in, showing the quoted terms and exact bindings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<QuoteAskSeen>,
 }
 
 impl Serialize for OpenAskSeen {
@@ -154,8 +163,8 @@ impl Serialize for OpenAskSeen {
             &self.silence_end,
             &self.answer_kinds,
             // Serde implements tuples up to 16 fields. Postcard writes a tuple inline,
-            // so the derived reader consumes these as fields 16 and 17, both tagged.
-            (&self.target, &self.opening),
+            // so the derived reader consumes these as fields 16, 17 and 18, all tagged.
+            (&self.target, &self.opening, &self.quote),
         )
             .serialize(s)
     }
@@ -565,6 +574,7 @@ impl From<core_checkin::OpenAsk> for OpenAskSeen {
             answer_kinds: a.answer_kinds,
             target: None,
             opening: None,
+            quote: None,
         }
     }
 }

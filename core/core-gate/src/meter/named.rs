@@ -190,9 +190,17 @@ pub(crate) fn prepare(
         nested_payer: None,
         authorizer_verb: None,
         bound_row: None,
+        price_at: None,
+        extra_checks: Batch::new(),
+        absolute_end: None,
+        price_bound: None,
+        unit_divisor: None,
+        book_joined: false,
+        mark_started: false,
     };
     let read = gate.read_state(judged.times);
-    let Proposal::Reserved(batch, admission) = reservation.propose(gate, &read, &view, judged)? else {
+    let Proposal::Reserved(batch, admission) = reservation.propose(gate, &read, &view, judged)?
+    else {
         return Err(no_room());
     };
     let record = Record::freeze(facts, issuer, issued);
