@@ -4,6 +4,7 @@ use super::{
     CALL_SAYS, CallParams, Failed, Forms, Server, arguments_text, fields_named, granted,
     input_schema, kind_of, not_here_says, refused_result, takes_nothing, tools_of,
 };
+use host_node::code_mode_guide;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,8 +14,9 @@ const PAIR: [(&str, &str); 2] = [
     ("resume", "codemode.resume"),
 ];
 
-/// The server's own tool beside a short `execute`: the seat's granted verbs, and the fields of one.
-pub(super) const HELP_TOOL: &str = "help";
+/// The server's own tool beside a short `execute`: the guide to its programs, the seat's granted verbs, and the
+/// fields of one.
+pub(super) const HELP_TOOL: &str = code_mode_guide::HELP_TOOL;
 
 /// The verbs this seat's Grant gives, by name. Every view `initialize` and `help` show is made of
 /// one, and only [`Granted::of`] makes one from a listing, so no view can hold another verb.
@@ -83,10 +85,11 @@ pub(super) fn tools(list: &[Value], forms: &Forms, full: bool) -> BTreeMap<Strin
 fn help_tool() -> Value {
     json!({
         "name": HELP_TOOL,
-        "description": "Read this first: the verbs your Grant gives, for the code of execute. With \
-            no field, all of them, as at the start. With path, one verb (notes.find): its fields \
-            and how to call it; or a branch (notes): the verbs under it. With search, the verbs \
-            whose names hold those words. The server's own tool: it reads and changes nothing.",
+        "description": "Read this first: how to write a program for execute, and the verbs your \
+            Grant gives it. With no field, the guide and then all the verbs, as at the start. With \
+            path, one verb (notes.find): its fields and how to call it; or a branch (notes): the \
+            verbs under it. With search, the verbs whose names hold those words. The server's own \
+            tool: it reads and changes nothing.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -108,12 +111,15 @@ fn pair_tool(tool: &str, verb: &Value, forms: &Forms) -> Value {
         rename_run(&mut schema);
         "Resume a run by run_ref (the run id from the earlier answer). Its output is text, or a \
          list of bytes when it is not UTF-8."
+            .to_owned()
     } else {
         schema["required"] = json!(["code"]);
-        "Run code with your own grants. Only code is needed. Left out, input and framed are empty, \
-         source is Vault, and imports are the verbs in force whose dotted names stand in the code: \
-         list them yourself when the code builds a name. input may be text too; output is text, or \
-         a list of bytes when it is not UTF-8."
+        // The guide first: a harness that cuts a long description shows its beginning.
+        code_mode_guide::first_call().join("\n")
+            + "\nRun code with your own grants. Only code is needed. Left out, input and framed are \
+               empty, source is Vault, and imports are the verbs in force whose dotted names stand \
+               in the code: list them yourself when the code builds a name. input may be text too; \
+               output is text, or a list of bytes when it is not UTF-8."
     };
     json!({
         "name": tool,
@@ -303,11 +309,20 @@ impl Server {
         if seat.0.contains_key("talk.turn.post") && seat.0.contains_key("notes.create") {
             setup += &super::lead_instructions();
         }
-        setup + "\n\n" + &self.granted_view(&seat)
+        setup + "\n\n" + &self.guided_view(&seat, full)
     }
 
-    /// The seat's verbs as it is shown them by default: the end of the instructions above and what
-    /// `help` says when asked nothing, one text so that the two cannot drift.
+    /// The end of the instructions above and what `help` says when asked nothing, one text so that
+    /// the two cannot drift: the guide where the list holds `help`, then the seat's verbs.
+    fn guided_view(&self, seat: &Granted, full: bool) -> String {
+        let view = self.granted_view(seat);
+        if !offers_help(seat, full) {
+            return view;
+        }
+        code_mode_guide::lines().join("\n") + "\n\n" + &view
+    }
+
+    /// The seat's verbs as it is shown them by default.
     fn granted_view(&self, seat: &Granted) -> String {
         "Code Mode: use dotted verb names in imports. In JavaScript or TypeScript, await the \
          verb with its input and return text with finish(text). Granted verbs:"
@@ -340,7 +355,7 @@ impl Server {
             return self.call_tool(call);
         }
         let said = Asked::read(call).and_then(|asked| match asked {
-            Asked::Default => Ok(self.granted_view(&seat)),
+            Asked::Default => Ok(self.guided_view(&seat, full)),
             Asked::Path(path) => self.at_path(&seat, &path),
             Asked::Search(words) => Ok(self.found(&seat, &words)),
         });

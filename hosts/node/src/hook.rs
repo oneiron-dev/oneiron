@@ -54,6 +54,11 @@
 //!   slice read there (row m3-long-charter-shown-whole) is read on by further slices at the same version, in ONE more
 //!   request, to its end, and shown whole, in order and once; past [`CHARTER_SHOWN`] characters it is shown to them
 //!   with one last line that says so and names the read that gives the rest.
+//!   THE CODE MODE GUIDE (row code-mode-guide-at-the-start-and-in-verbs): with Code Mode in force, a session's first
+//!   start and its first after a compaction (with a Board, each keyframe) show a seat granted `codemode.execute` at
+//!   its place how to write and run a program ([`crate::code_mode_guide`]), for one read more (`pack.list_verbs`, as
+//!   the seat). A later start neither reads nor shows it; a seat without that grant and a vault without Code Mode are
+//!   shown what they were before, byte for byte.
 //!   THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): in the start's room,
 //!   every Complete turn of another linked to the person's room ask or beginning with the
 //!   [`ANSWER_TO`] ask or request prefix that stands after the person's newest ended turn
@@ -164,6 +169,7 @@ mod standing;
 pub mod stream;
 pub use resumed::INTERRUPTED_TURNS;
 
+use crate::code_mode_guide;
 use crate::door::{self, OwnKey};
 use core_memory::index::channel_terms;
 use end_notice::EndPost;
@@ -3392,6 +3398,23 @@ impl Hook {
         result_of(verb, &self.call_raw(verb, args)?)
     }
 
+    /// The Code Mode guide's lines for a seat that may run programs at its place, by the Gate's own listing: ONE read,
+    /// which a keyframe start asks for where Code Mode is in force. With no listing the start stands as it is, the
+    /// standard error says so, and `help {}` gives the guide.
+    fn code_mode_guide(&self) -> Option<Vec<String>> {
+        let listed = match self.call("pack.list_verbs", "null") {
+            Ok(listed) => listed,
+            Err(e) => {
+                eprintln!("oneiron hook: the Code Mode guide is not shown: {e}");
+                return None;
+            }
+        };
+        let runs = |verb: &Value| verb["name"] == "codemode.execute" && verb["granted"] == true;
+        let guide = code_mode_guide::lines().iter().map(|l| l.to_string());
+        let may_run = listed["output"].as_array()?.iter().any(runs);
+        may_run.then(|| guide.collect())
+    }
+
     /// One call at the door at an explicit place (for reconciling a prior opening in another room).
     fn call_at(&self, place: Option<&str>, verb: &str, args: &str) -> Result<Value, String> {
         let request = self.params_at(place, verb, args, None);
@@ -4842,6 +4865,7 @@ impl Hook {
                     .join(core_base::hex::encode(id.as_bytes()));
                 std::fs::read_to_string(file).unwrap_or_default()
             });
+        let first_start = epoch.as_ref().map(|e| e.first_start(self));
         let mut charter = standing::select(self, &answered, epoch, &mut recalled);
         let charter_id = charter
             .as_ref()
@@ -5457,6 +5481,24 @@ impl Hook {
                 *text = opening_text(&format!("{named}\n"));
             }
         }
+        // THE CODE MODE GUIDE (row code-mode-guide-at-the-start-and-in-verbs): with no Board there is no frame to tell a
+        // keyframe by, so the key folder notes the session's first start and its first after a compaction. The guide
+        // stands first under the recall's head, which counts its lines: a start the door cuts still shows it.
+        let mut noted: Vec<_> = delivery.into_iter().collect();
+        if stream::active(&answered, "codemode")
+            && !first_start.as_ref().is_some_and(standing::Stamp::noted)
+        {
+            if let Some(guide) = self.code_mode_guide() {
+                parts.push(Part {
+                    first: guide[0].clone(),
+                    lines: guide.len(),
+                    name: code_mode_guide::NAME.into(),
+                    call: format!("{READ_AGAIN}{}", code_mode_guide::READ),
+                });
+                lines.splice(0..0, guide);
+            }
+            noted.extend(first_start);
+        }
         // The ONE line that says the picture is partial comes first, before every part the vault gave.
         let mut out: Vec<String> = Vec::new();
         if !unread.is_empty() {
@@ -5503,7 +5545,7 @@ impl Hook {
                 );
             }
         }
-        if let Err(e) = standing::emit(&shown_lines, delivery) {
+        if let Err(e) = standing::emit(&shown_lines, noted) {
             return said(&format!("the start was not written: {e}"));
         }
         // Another session of the key may have opened its turn in the room since the head was read (a builder and its

@@ -150,6 +150,12 @@ impl Unit {
         unit.refs.push(format!("note {id}"));
         unit
     }
+    /// The Code Mode guide. It has no revision: a cursor keeps what the vault holds, and this is the host's own text.
+    fn guide(lines: &[String]) -> Self {
+        let mut unit = Self::new("guide", "codemode", lines, code_mode_guide::READ.into());
+        unit.part.name = code_mode_guide::NAME.into();
+        unit
+    }
     pub fn carried(mut self, named: String) -> Self {
         self.carried = Some(named);
         self
@@ -183,7 +189,8 @@ impl Unit {
     fn priority(&self, shared: bool) -> usize {
         match self.group {
             "charter" => 0,
-            "notice" => 1,
+            // The calls that the units after it print are run as the guide says.
+            "notice" | "guide" => 1,
             "plan" if shared => 1,
             "answer" => 2,
             "outside" => 3,
@@ -203,6 +210,8 @@ pub(super) struct Frame {
     pub pending: Pending,
     pub reserved: BTreeSet<String>,
     pub batch: Option<stream::Batch>,
+    /// Whether Code Mode is in force: a keyframe then asks if this seat may run programs.
+    code_mode: bool,
     judgments: Vec<Value>,
     model_calls: u32,
 }
@@ -238,6 +247,7 @@ impl Frame {
             pending: Pending::default(),
             reserved: BTreeSet::new(),
             batch: None,
+            code_mode: stream::active(answers, "codemode"),
             judgments: Vec::new(),
             model_calls: 0,
         }
@@ -550,6 +560,13 @@ impl Frame {
                     (format!("failed: {reason}"), 0)
                 }
             };
+        // Asked after the ranking, whose time in a sessionless start is counted from its one batch.
+        if base.is_none()
+            && self.code_mode
+            && let Some(guide) = hook.code_mode_guide()
+        {
+            self.add(Unit::guide(&guide));
+        }
         let mut output = self.fit(&unread, mode, shared);
         let refs: Vec<_> = self.shown().flat_map(|u| u.refs.iter().cloned()).collect();
         let names: Vec<_> = self.shown().filter_map(|u| u.carried.as_deref()).collect();

@@ -7,7 +7,8 @@
 //! `tools/list` projects `pack.list_verbs`, asked as that person. With Code Mode installed,
 //! `execute` and `resume` take their fields directly (`run_ref` for `run`; `execute` needs its `code`
 //! alone) and speak text where a run's bytes are UTF-8, and beside `execute` the server's own tool
-//! `help` shows the verbs that person's Grant gives and the fields of one. Without it, or
+//! `help` gives the guide to its programs ([`host_node::code_mode_guide`]), the verbs that person's
+//! Grant gives and the fields of one. Without it, or
 //! with `--full`, the list holds all the verbs that person's Grant can call:
 //! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
 //! lists them all. A verb in force whose body is not here (its pack stands under another declaration than the program

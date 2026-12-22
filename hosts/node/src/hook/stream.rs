@@ -89,6 +89,20 @@ pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, Strin
 }
 
 type Answers<'a> = BTreeMap<&'a str, Result<Value, String>>;
+
+/// Whether the live catalogue names the pack `name` as Active. Linked declarations supply setting defaults even to a
+/// vault which never installed the pack, so only the catalogue tells what is in force.
+pub(super) fn active(answers: &Answers, name: &str) -> bool {
+    let listed = answers
+        .get("pack.list_catalogue")
+        .and_then(|a| a.as_ref().ok())
+        .and_then(|a| a["output"]["packs"].as_array());
+    listed
+        .into_iter()
+        .flatten()
+        .any(|p| p["name"] == name && p["state"] == "Active")
+}
+
 pub(super) struct Policy {
     pub bar: u64,
     pub count: usize,
@@ -104,19 +118,11 @@ pub(super) struct Policy {
 impl Policy {
     pub fn read(hook: &Hook, answers: &Answers, count: usize) -> Option<Self> {
         let read = |key: &str| answers.get(key)?.as_ref().ok()?.get("output");
-        // Linked declarations supply setting defaults even to a vault which
-        // never installed the pack. Only the live catalogue selects this path.
-        let packs = read("pack.list_catalogue")?["packs"].as_array()?;
-        let active = |name: &str| {
-            packs
-                .iter()
-                .any(|p| p["name"] == name && p["state"] == "Active")
-        };
-        if !active("board") {
+        if !active(answers, "board") {
             return None;
         }
         let mut sources = json!({});
-        let installed = active("recall");
+        let installed = active(answers, "recall");
         for key in BOARD
             .into_iter()
             .chain(RECALL.into_iter().filter(|_| installed))

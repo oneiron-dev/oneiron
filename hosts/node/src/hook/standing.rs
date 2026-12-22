@@ -37,7 +37,7 @@ fn replace(path: &Path, value: &str) -> io::Result<()> {
 }
 
 pub(super) struct Epoch {
-    directory: PathBuf,
+    folder: PathBuf,
     session: String,
     generation: String,
 }
@@ -67,7 +67,7 @@ pub(super) fn epoch(folder: Option<&Path>, id: Option<&str>, compact: bool) -> O
         }
     };
     Some(Epoch {
-        directory: folder.join("start-charters"),
+        folder: folder.to_owned(),
         session,
         generation,
     })
@@ -78,15 +78,31 @@ pub(super) struct Stamp {
     value: String,
 }
 
+impl Stamp {
+    /// Whether this same value is noted already.
+    pub(super) fn noted(&self) -> bool {
+        fs::read_to_string(&self.path).is_ok_and(|v| v == self.value)
+    }
+}
+
 impl Epoch {
-    fn path(&self, hook: &Hook, writer: &Value) -> PathBuf {
+    /// Notes that this generation of the session had its first start at this place and room, where no Board keeps a
+    /// cursor of its starts: the one start that shows the Code Mode guide.
+    pub(super) fn first_start(&self, hook: &Hook) -> Stamp {
+        Stamp {
+            path: self.path("start-guides", hook, &Value::Null),
+            value: json!([self.generation]).to_string(),
+        }
+    }
+
+    fn path(&self, kept: &str, hook: &Hook, writer: &Value) -> PathBuf {
         let place = hook
             .place
             .as_deref()
             .and_then(|p| serde_json::from_str::<Value>(p).ok());
         let scope = json!([self.session, writer, place, hook.room]);
         let name = hex::encode(&file_hash(scope.to_string().as_bytes()));
-        self.directory.join(name)
+        self.folder.join(kept).join(name)
     }
 }
 
@@ -147,7 +163,9 @@ pub(super) fn select(
         .and_then(|a| a.as_ref().ok())
         .and_then(|a| a.pointer("/output/value/Text"))
         .and_then(Value::as_str);
-    let path = epoch.as_ref().map(|e| e.path(hook, writer));
+    let path = epoch
+        .as_ref()
+        .map(|e| e.path("start-charters", hook, writer));
     if let (Some("title"), Some(path)) = (policy, &path) {
         let _ = fs::remove_file(path);
     }
@@ -171,7 +189,7 @@ fn delivery(policy: Option<&str>, stamp: Option<Stamp>, note: &Value) -> Deliver
     let Some(stamp) = stamp else {
         return Delivery::Whole(None);
     };
-    if policy == Some("first") && fs::read_to_string(&stamp.path).is_ok_and(|v| v == stamp.value) {
+    if policy == Some("first") && stamp.noted() {
         return Delivery::Reference;
     }
     // An interrupted full delivery must retry even after a policy change.
@@ -289,13 +307,13 @@ fn whole(lines: &mut Vec<String>, note: &Value, read: &Value, text: &str, stoppe
     }
 }
 
-pub(super) fn emit(lines: &[String], pending: Option<Stamp>) -> io::Result<()> {
+pub(super) fn emit(lines: &[String], pending: impl IntoIterator<Item = Stamp>) -> io::Result<()> {
     let mut out = io::stdout().lock();
     for line in lines {
         writeln!(out, "{line}")?;
     }
     out.flush()?;
-    if let Some(stamp) = pending {
+    for stamp in pending {
         // A failed cache write only costs another full delivery; still open the turn.
         let _ = replace(&stamp.path, &stamp.value);
     }

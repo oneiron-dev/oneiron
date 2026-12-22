@@ -45,7 +45,12 @@ Neither grant means neither tool, not the full catalogue. Pass the fields direct
 `run_ref` is the `run` field of `codemode.resume`. Use dotted names in `imports`. The transport tools are
 `reply_more` and, while the key folder holds a start map, `start_map`.
 
-At `initialize`, Code Mode shows the seat's granted verbs. The Owner can set `codemode.setup_detail` with
+THE GUIDE: a seat granted `codemode.execute` is told how to write a program by one text
+(`hosts/node/src/code_mode_guide.rs`): in the first start of its session and the first after a compaction, at the
+top of what `help` says when asked nothing, and at `initialize`. The description of `execute` carries its first
+lines. A later start does not repeat it.
+
+At `initialize`, Code Mode also shows the seat's granted verbs. The Owner can set `codemode.setup_detail` with
 `setting.set`, for example:
 
     {"key":"codemode.setup_detail","place":"Vault","value":{"Map":{"notes":{"Text":"lines"},"notes.find":{"Text":"full"},"talk":{"Text":"names"}}}}
