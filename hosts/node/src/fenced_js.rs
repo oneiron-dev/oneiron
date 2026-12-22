@@ -1,14 +1,19 @@
 //! One QuickJS component instance per guest. Its Wasmtime future suspends only
 //! on a verb import; dropping it drops the suspended stack and Store together.
 
+mod model_view;
+
+pub use model_view::Project;
+
 use crate::fenced_code::GUEST_TRAPPED;
 use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
 use core_pack_api::runner::IMPORT_HELD;
+use model_view::{Call, View};
 use rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256;
-use serde_json::{Value, json, value::RawValue};
+use serde_json::{Value, json};
 use std::future::poll_fn;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -31,12 +36,26 @@ const MESSAGE: usize = 1 << 20;
 const MEMORY: usize = 32 << 20;
 const OUTPUT: usize = 24 << 20;
 
+/// The fence as the host registers it. No projection is bound there yet: a
+/// call that asks for the model view is shown the whole value.
 pub(crate) struct FencedJavaScript(pub Arc<Forms>);
+
+/// The fence of [`QuickJs::fence`].
+struct Projecting {
+    forms: Arc<Forms>,
+    project: Arc<Project>,
+}
 
 /// A component admitted only after the pin, typed links and real JS probe agree.
 pub struct QuickJs(GuestPre<Step>);
 
 impl QuickJs {
+    /// The JavaScript fence over the host's `forms`. `project` writes the answers
+    /// of the calls that ask for the model view; no other call reaches it.
+    pub fn fence(forms: Arc<Forms>, project: Arc<Project>) -> Arc<dyn InProgramFence> {
+        Arc::new(Projecting { forms, project })
+    }
+
     /// The expected digest belongs to the host, never to the supplied bytes.
     pub fn from_component(bytes: &[u8]) -> wasmtime::Result<Self> {
         // Use the host's existing ring SHA-256 provider, without opening a connection.
@@ -67,7 +86,8 @@ impl QuickJs {
         let fence = Self(GuestPre::new(linker.instantiate_pre(&component)?)?);
         let mut fuel = STEP_FUEL;
         let probe = "const inc = x => x + 1n; finish(String(inc(await Promise.resolve(41n))))";
-        let mut guest = fence.program(json!([probe, ""]).to_string(), Arc::default());
+        let request = json!([probe, ""]).to_string();
+        let mut guest = fence.program(request, Arc::default(), Arc::new(|_, _| None));
         wasmtime::ensure!(
             matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"42"),
             "QuickJS probe failed"
@@ -75,9 +95,9 @@ impl QuickJs {
         Ok(fence)
     }
 
-    fn program(&self, request: String, forms: Arc<Forms>) -> Program {
+    fn program(&self, request: String, forms: Arc<Forms>, project: Arc<Project>) -> Program {
         let port = Arc::default();
-        let step = Step::new(request, forms, Arc::clone(&port));
+        let step = Step::new(request, forms, project, Arc::clone(&port));
         Program {
             port,
             run: Box::pin(Self::run(self.0.clone(), step)),
@@ -109,6 +129,8 @@ impl QuickJs {
 // which is not a Denied. The Held thrown for the host's hold is kept in a
 // block the program cannot reach; only that one escaping is told to the host
 // (runnerHeld), which ends the guest on the hold only if it gave one.
+// "model" as the third argument asks to be shown the answer in the model view;
+// a call without it is carried as it always was.
 const RUN: &str = r#"
     const [source, data] = await runnerStart();
     globalThis.Denied = class Denied extends Error {
@@ -127,8 +149,9 @@ const RUN: &str = r#"
     };
     {
         let held = null;
-        globalThis.__callVerb = async (verb, input) => {
-            const [word, value, hold] = await runnerCall([verb, input]);
+        globalThis.__callVerb = async (verb, input, view) => {
+            const call = view === "model" ? [verb, input, view] : [verb, input];
+            const [word, value, hold] = await runnerCall(call);
             if (hold === true) throw (held = new Held(word, value));
             if (word !== null) throw new Denied(word, value);
             return value;
@@ -159,6 +182,17 @@ impl InProgramFence for FencedJavaScript {
         &self,
         code: &[u8],
         input: &[u8],
+        fuel: &mut u64,
+    ) -> Result<Box<dyn InProgramGuest>, Name> {
+        QuickJs::fence(self.0.clone(), Arc::new(|_, _| None)).load(code, input, fuel)
+    }
+}
+
+impl InProgramFence for Projecting {
+    fn load(
+        &self,
+        code: &[u8],
+        input: &[u8],
         _fuel: &mut u64,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
         let request = request(code, input).map_err(|_| GUEST_TRAPPED)?;
@@ -168,7 +202,8 @@ impl InProgramFence for FencedJavaScript {
             .get_or_init(|| QuickJs::from_component(COMPONENT).ok())
             .as_ref()
             .ok_or(crate::child::FENCE_NOT_PROVED)?;
-        Ok(Box::new(fence.program(request, self.0.clone())))
+        let (forms, project) = (self.forms.clone(), self.project.clone());
+        Ok(Box::new(fence.program(request, forms, project)))
     }
 }
 
@@ -219,9 +254,8 @@ impl InProgramGuest for Program {
     }
 }
 
-fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>), String> {
-    let (name, input): (String, &RawValue) =
-        serde_json::from_str(call).map_err(|_| DOOR_FRAME.to_owned())?;
+fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>, View), String> {
+    let Call(name, input, view) = serde_json::from_str(call).map_err(|_| DOOR_FRAME.to_owned())?;
     let verb = Name::parse(&name).map_err(|_| DOOR_FRAME.to_owned())?;
     let args = match forms.args(&verb, input.get(), None) {
         Some(result) => result.map_err(|not| not.to_string())?,
@@ -233,13 +267,18 @@ fn arguments(forms: &Forms, call: &str) -> Result<(Name, Vec<u8>), String> {
             text => text.as_bytes().to_vec(),
         },
     };
-    Ok((verb, args))
+    Ok((verb, args, view))
 }
 
-fn reply(forms: &Forms, verb: &Name, answer: ImportAnswer) -> String {
+fn reply(step: &Step, verb: &Name, view: View, answer: ImportAnswer) -> String {
     match answer {
         ImportAnswer::Answered { output } => {
-            let value = forms.output(verb, &output).unwrap_or_else(|| {
+            let shown = match view {
+                View::Model => (step.project)(verb, &output),
+                View::Whole => None,
+            };
+            let typed = shown.or_else(|| step.forms.output(verb, &output));
+            let value = typed.unwrap_or_else(|| {
                 serde_json::from_slice(&output).unwrap_or_else(|_| {
                     Value::String(String::from_utf8_lossy(&output).into_owned())
                 })
@@ -263,7 +302,7 @@ async fn verb_call(
     if name != "runnerCall" {
         return Ok((store.data_mut().verb_call(name, input),));
     }
-    let (verb, args) = match arguments(&store.data().forms, &input) {
+    let (verb, args, view) = match arguments(&store.data().forms, &input) {
         Ok(call) => call,
         Err(message) => return Ok((Ok(json!([DOOR_FRAME, message]).to_string()),)),
     };
@@ -287,12 +326,13 @@ async fn verb_call(
     store.set_fuel(budget)?;
     let step = store.data_mut();
     step.held |= answer == ImportAnswer::held();
-    Ok((Ok(reply(&step.forms, &verb, answer)),))
+    Ok((Ok(reply(step, &verb, view, answer)),))
 }
 
 struct Step {
     request: Option<String>,
     forms: Arc<Forms>,
+    project: Arc<Project>,
     port: Arc<Mutex<Port>>,
     limits: StoreLimits,
     seed: u64,
@@ -303,10 +343,16 @@ struct Step {
 }
 
 impl Step {
-    fn new(request: String, forms: Arc<Forms>, port: Arc<Mutex<Port>>) -> Self {
+    fn new(
+        request: String,
+        forms: Arc<Forms>,
+        project: Arc<Project>,
+        port: Arc<Mutex<Port>>,
+    ) -> Self {
         Self {
             request: Some(request),
             forms,
+            project,
             port,
             limits: StoreLimitsBuilder::new()
                 .memory_size(MEMORY)

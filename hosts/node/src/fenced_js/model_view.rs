@@ -1,0 +1,29 @@
+//! How one import's answer is shown to the guest. A third argument, "model",
+//! asks for the model view, and the projector the host hands the fence writes
+//! it. The view selects display only: the verb, its arguments and the answer's
+//! bytes are the same in both.
+
+use core_base::register::Name;
+use serde::Deserialize;
+use serde_json::{Value, value::RawValue};
+
+/// Writes a typed answer of a verb as the model reads it. `None`: the answer is
+/// not one it types, and the guest gets the value an ordinary call gets.
+pub type Project = dyn Fn(&Name, &[u8]) -> Option<Value> + Send + Sync;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(super) enum View {
+    /// Every call of two arguments.
+    #[default]
+    Whole,
+    Model,
+}
+
+/// What runnerCall carries in: `[verb, input]`, or `[verb, input, "model"]`.
+#[derive(Deserialize)]
+pub(super) struct Call<'a>(
+    pub String,
+    #[serde(borrow)] pub &'a RawValue,
+    #[serde(default)] pub View,
+);

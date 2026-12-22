@@ -5,7 +5,8 @@ use crate::typed_prepare::ProgramLanguage;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::BlobHash;
-use serde::{Deserialize, Serialize};
+use serde::de::{Error, Unexpected};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// The names of the forms, as the verbs' declarations give them.
 pub mod names {
@@ -49,6 +50,46 @@ pub struct Execute {
 
 fn default_language() -> ProgramLanguage {
     ProgramLanguage::TypeScript
+}
+
+/// What `codemode.execute` reads: an [`Execute`], and `model_ids` when the caller asks for it. The answers a
+/// JavaScript or TypeScript program awaits from its dotted calls then come in the model view of ids; without it they
+/// hold whole ids. A call that does not ask is written exactly as its [`Execute`], in JSON and in postcard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename = "Execute")]
+pub struct ExecuteInput {
+    pub code: String,
+    pub input: Vec<u8>,
+    pub imports: Vec<Name>,
+    pub source: CodeSource,
+    pub framed: Vec<Name>,
+    #[serde(default = "default_language")]
+    pub language: ProgramLanguage,
+    #[serde(
+        default,
+        deserialize_with = "read_model_ids",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub model_ids: bool,
+}
+
+/// The byte after a whole ordinary `Execute` that says `model_ids`: postcard's `true`.
+const MODEL_IDS: u8 = 1;
+
+/// Postcard has no place for a field that is left out, so the ordinary bytes end where the tag would stand. A byte
+/// is unreadable only at that end; one that is there is the tag or no input of this verb.
+fn read_model_ids<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    if from.is_human_readable() {
+        return bool::deserialize(from);
+    }
+    match u8::deserialize(from) {
+        Ok(MODEL_IDS) => Ok(true),
+        Ok(other) => Err(D::Error::invalid_value(
+            Unexpected::Unsigned(other.into()),
+            &"the tag of model_ids",
+        )),
+        Err(_) => Ok(false),
+    }
 }
 
 /// `codemode.resume`, `codemode.cancel`, `codemode.status`: one run, by its id.

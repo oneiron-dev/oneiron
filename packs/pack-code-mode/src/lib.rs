@@ -43,7 +43,7 @@ pub mod kinds {
 /// Its verbs. The power of each is its own name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
-    /// Run a program: input `Execute`, output `RunAnswer`.
+    /// Run a program: input `ExecuteInput`, output `RunAnswer`.
     pub const EXECUTE: Name = Name::new("codemode.execute");
     /// Run a run's stored program again from its journal: input `RunNamed`, output `RunAnswer`.
     pub const RESUME: Name = Name::new("codemode.resume");
@@ -112,8 +112,8 @@ pub mod purposes {
 
 /// Every form the declaration names, with its Rust type: the door reads the verbs' arguments as JSON through them.
 pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
-    use forms::{Execute, ResultRead, ResultSlice, RunAnswer, RunNamed, RunStatus, names};
-    w.form::<Execute>(names::EXECUTE);
+    use forms::{ExecuteInput, ResultRead, ResultSlice, RunAnswer, RunNamed, RunStatus, names};
+    w.form::<ExecuteInput>(names::EXECUTE);
     w.form::<RunNamed>(names::RUN_NAMED);
     w.form::<RunAnswer>(names::RUN_ANSWER);
     w.form::<forms::CheckerRequest>(names::CHECKER_REQUEST);

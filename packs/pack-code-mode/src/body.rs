@@ -2,8 +2,13 @@
 //! applies. A run is a Record of Memory's at the call's place; its calls and its end are rows written FROM it, so
 //! they are shown to its readers and go with its erase. Every read is cut to the call's place.
 
+pub(crate) mod model_view;
+
 use crate::call_journal::{CallAnswer, JournalCursor, JournalEntry, ReplayStop, check_journal};
-use crate::forms::{self, CodeSource, Execute, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd, RunNamed, RunState, RunStatus};
+use crate::forms::{
+    self, CodeSource, ExecuteInput, GuestInput, ResultRead, ResultSlice, RunAnswer, RunEnd,
+    RunNamed, RunState, RunStatus,
+};
 use crate::reach_evidence::{GuestTier, Lane, SourceTrust, lane_for};
 use crate::typed_prepare::{self, ProgramLanguage};
 use crate::{PACK, caller_surface, checker, declaration, keys, kinds, purposes, verbs, words};
@@ -20,6 +25,7 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     InnerCall, Pin, PortCall, read_input,
 };
+use model_view::IdView;
 use std::collections::BTreeMap;
 
 /// The record fields of a run (its text is the program).
@@ -30,6 +36,7 @@ mod field {
     pub const FRAMED: &str = "framed";
     pub const INPUT: &str = "input";
     pub const LANGUAGE: &str = "language";
+    pub const MODEL_IDS: &str = "model_ids";
     pub const CLOCK: &str = "frozen_unix_ms";
     pub const SEED: &str = "seed";
 }
@@ -58,6 +65,7 @@ struct StoredRun {
     starter: Id,
     code: String,
     language: ProgramLanguage,
+    ids: IdView,
     /// The run's program was a record of the Owner's own hand that the body read itself (the old free lane's tier).
     /// It buys nothing while the free lane is closed (CMODE-BODY-WROTE); the record and the status say it.
     vault_own: bool,
@@ -156,7 +164,13 @@ impl CodeModeBody {
     /// the run's end written. Code is the vault's own ONLY when the call names a record of the vault's that the body
     /// reads itself through the act's view; bytes handed in with the call are outside code, whatever label stands
     /// beside them.
-    fn execute(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, mut args: Execute) -> Result<Answer, Refusal> {
+    fn execute(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        mut args: ExecuteInput,
+    ) -> Result<Answer, Refusal> {
         // A program read from a record is written FROM that record: an erase of the record reaches the run's copy.
         let (code, lane, origin, written_from) = match &args.source {
             CodeSource::Record { record } if args.code.is_empty() => {
@@ -197,6 +211,10 @@ impl CodeModeBody {
                 fields.insert(field::LANGUAGE.to_owned(), "typescript".to_owned());
             }
         }
+        let ids = IdView::asked(args.model_ids);
+        if let Some(kept) = ids.kept() {
+            fields.insert(field::MODEL_IDS.to_owned(), kept.to_owned());
+        }
         fields.insert(field::INPUT.to_owned(), hex::encode(&args.input));
         fields.insert(field::CLOCK.to_owned(), cx.at.0.to_string());
         fields.insert(field::SEED.to_owned(), hex::encode(&seed));
@@ -218,6 +236,7 @@ impl CodeModeBody {
             starter: cx.actor.id,
             code,
             language: args.language,
+            ids,
             vault_own,
             imports: args.imports,
             framed: args.framed,
@@ -513,7 +532,7 @@ fn stage_guest(core: &dyn CoreCalls, stored: &StoredRun) -> Result<StagedGuest, 
             let list =
                 core.call_as_caller(&Name::new("pack.list_verbs"), &ActInput::default().encode());
             let surface = match list {
-                InnerCall::Done(bytes) => caller_surface::guest_surface(&bytes).ok(),
+                InnerCall::Done(bytes) => caller_surface::guest_surface(&bytes, stored.ids).ok(),
                 InnerCall::Held(held) => return Ok(StagedGuest::Held(held.0)),
                 InnerCall::Refused(_) | InnerCall::DoneNotAtHand(_) => None,
             };
@@ -700,6 +719,8 @@ fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) ->
         "" => ProgramLanguage::Python,
         name => typed_prepare::parse_language(name).map_err(|_| unreadable("the run's language"))?,
     };
+    let ids = IdView::read(&get(field::MODEL_IDS))
+        .ok_or_else(|| unreadable("the run's view of ids"))?;
     Ok(StoredRun {
         run,
         key,
@@ -707,6 +728,7 @@ fn shown_run(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, run: Id) ->
         starter: body.writer.id,
         code: body.text,
         language,
+        ids,
         vault_own,
         imports,
         framed,

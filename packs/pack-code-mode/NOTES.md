@@ -156,6 +156,11 @@ any digest of them.
   prefix stands in for it (CMODE-REFUSED-BY).
 - The journal's `CallAnswer` gained `AnswerWithheld` at its end (run 2 with a digest; run 3: the marker alone).
 - `Execute` gained `framed: Vec<Name>` at its end (run 3): the imports called with a whole frame.
+- `codemode.execute` reads `ExecuteInput` (row code-mode-uses-vault-ids-inside): the fields of `Execute`, then
+  `model_ids`. In postcard the choice is one byte, 1, after the whole ordinary `Execute`; false writes nothing, so
+  every older input reads as it did, with whole ids. The run's record holds the field `model_ids` only when the caller
+  asked, and a resume reads the choice there. The generated calls of such a run hand `__callVerb` a third argument,
+  `"model"`. The program, its input, its imports and all that a Python guest is handed are the same either way.
 
 ## Not done, each with its reason
 - `codemode.catalog`: no read of the core's catalogue for a body (CMODE-CATALOG); not declared.

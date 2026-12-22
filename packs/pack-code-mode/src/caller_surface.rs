@@ -1,6 +1,7 @@
 //! A caller's view of `pack.list_verbs`. A visible name is not a Grant: the host must
 //! send each call through the Gate as the caller, even if the surface is still in use.
 
+use crate::body::model_view::IdView;
 use core_pack_api::Version;
 use core_pack_api::base::register::Name;
 use serde::Deserialize;
@@ -37,7 +38,8 @@ pub struct NotHereListed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallerSurface {
     pub paths: Vec<Name>,
-    /// Run in a fresh global with a host-supplied `globalThis.__callVerb(name, input)`.
+    /// Run in a fresh global with a host-supplied `globalThis.__callVerb(name, input)`. The calls of a run that
+    /// asked for the model view of ids hand it `"model"` as a third argument.
     pub js_globals: String,
     /// The catalogue names forms but does not describe their shapes, hence `unknown`.
     pub declarations_dts: String,
@@ -72,18 +74,22 @@ pub fn build_caller_surface_from_list_verbs(bytes: &[u8]) -> Result<CallerSurfac
 
 /// Keep the strict builder for callers that need the entire catalogue. A guest can still
 /// use every valid binding when an unrelated verb has a reserved or hyphenated segment.
-pub(crate) fn guest_surface(bytes: &[u8]) -> Result<CallerSurface, SurfaceError> {
-    match build_caller_surface_from_list_verbs(bytes) {
+pub(crate) fn guest_surface(bytes: &[u8], ids: IdView) -> Result<CallerSurface, SurfaceError> {
+    let mut verbs = decode_list_verbs(bytes)?;
+    match surface(&verbs, ids) {
         Err(SurfaceError::InvalidIdentifier(_)) => {
-            let mut kept = decode_list_verbs(bytes)?;
-            kept.retain(|verb| verb.name.as_str().split('.').all(identifier));
-            build_caller_surface(&kept)
+            verbs.retain(|verb| verb.name.as_str().split('.').all(identifier));
+            surface(&verbs, ids)
         }
         result => result,
     }
 }
 
 pub fn build_caller_surface(verbs: &[CatalogVerb]) -> Result<CallerSurface, SurfaceError> {
+    surface(verbs, IdView::Whole)
+}
+
+fn surface(verbs: &[CatalogVerb], ids: IdView) -> Result<CallerSurface, SurfaceError> {
     let mut paths: Vec<_> = verbs
         .iter()
         .filter(|v| v.granted && v.not_here.is_none())
@@ -98,7 +104,7 @@ pub fn build_caller_surface(verbs: &[CatalogVerb]) -> Result<CallerSurface, Surf
     }
     let mut js_globals = String::new();
     let mut declarations_dts = String::new();
-    emit(&root, "", &mut js_globals, &mut declarations_dts);
+    emit(&root, "", ids, &mut js_globals, &mut declarations_dts);
     Ok(CallerSurface {
         paths,
         js_globals,
@@ -192,8 +198,9 @@ fn insert<'a>(mut space: &mut Namespace<'a>, path: &'a Name) -> Result<(), Surfa
     Ok(())
 }
 
-fn emit(space: &Namespace<'_>, indent: &str, js: &mut String, dts: &mut String) {
+fn emit(space: &Namespace<'_>, indent: &str, ids: IdView, js: &mut String, dts: &mut String) {
     let top = indent.is_empty();
+    let view = ids.argument();
     for (key, member) in space {
         if top {
             js.push_str(&format!("const {key} = "));
@@ -206,7 +213,7 @@ fn emit(space: &Namespace<'_>, indent: &str, js: &mut String, dts: &mut String) 
         match member {
             Member::Verb(path) => {
                 js.push_str(&format!(
-                    "async (input) => globalThis.__callVerb(\"{path}\", input)"
+                    "async (input) => globalThis.__callVerb(\"{path}\", input{view})"
                 ));
                 dts.push_str(&format!(
                     "function {key}(input: unknown): Promise<unknown>;\n"
@@ -215,7 +222,7 @@ fn emit(space: &Namespace<'_>, indent: &str, js: &mut String, dts: &mut String) 
             Member::Namespace(child) => {
                 js.push_str("Object.freeze({ __proto__: null,\n");
                 dts.push_str(&format!("namespace {key} {{\n"));
-                emit(child, &format!("{indent}  "), js, dts);
+                emit(child, &format!("{indent}  "), ids, js, dts);
                 js.push_str(&format!("{indent}}})"));
                 dts.push_str(&format!("{indent}}}\n"));
             }
