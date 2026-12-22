@@ -19,7 +19,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 const BODY: &str = "Stand under the amber bough.";
 
@@ -417,6 +417,76 @@ fn slow_shared_search_times_out_without_a_fourth_call() {
         );
         let r = f.end(None, "amber", &out);
         assert!(r.rank.contains("timeout") && r.recall.is_empty());
+    });
+}
+
+/// Row hook-end-gives-up-in-time-and-says-so at a real door: an end reads the start's own deadline
+/// there. Under one too short for any door it keeps no turn, the next start's frame says so once,
+/// and a start does not call a killed session closed when its closing end gave up.
+#[test]
+fn an_end_past_the_start_deadline_is_said_in_the_next_frame_and_closes_no_killed_session() {
+    attached(true, |f| {
+        let mark = f.folder.join(hook::END_NOT_KEPT);
+        let opened = |session: &str| {
+            let input = json!({"session_id":session,"prompt":"amber"});
+            f.hook(&["start"], input)
+        };
+        // A session whose harness is gone, its turn open in the room.
+        opened("gone");
+        let gone = f
+            .folder
+            .join(hook::OPEN_TURNS)
+            .join(hex::encode("gone".as_bytes()));
+        let text = fs::read_to_string(&gone).unwrap();
+        let dead = |line: &str| match line.starts_with("harness ") {
+            true => "harness 999999999/1\n".to_string(),
+            false => format!("{line}\n"),
+        };
+        fs::write(&gone, text.lines().map(dead).collect::<String>()).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(hook::BEAT_BOUND_SECONDS + 30);
+        let file = fs::OpenOptions::new().write(true).open(&gone).unwrap();
+        file.set_modified(old).unwrap();
+
+        f.set("board.start.deadline_ms", 1);
+        let out = opened("next");
+        assert!(out.contains("session gone"), "{out}");
+        assert!(out.contains("could not be closed: "), "{out}");
+        assert!(out.contains(hook::NOT_KEPT_IN_TIME), "{out}");
+        assert!(!out.contains("closed now"), "{out}");
+        assert!(gone.exists() && !mark.exists());
+
+        let mut end = f.program();
+        end.args(["hook", "end", "--session", "next"]);
+        let mut end = end
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let turn = b"asked: amber\ndone and said: finished\n";
+        end.stdin.take().unwrap().write_all(turn).unwrap();
+        let end = end.wait_with_output().unwrap();
+        let err = String::from_utf8(end.stderr).unwrap();
+        assert!(end.status.success() && end.stdout.is_empty(), "{err}");
+        let why = "not kept: timeout: the door did not answer in time \
+                   (the deadline is 1 ms, board.start.deadline_ms): ";
+        let said = format!(
+            "oneiron hook: {}: the turn was {why}",
+            hook::NOT_KEPT_IN_TIME
+        );
+        assert!(err.starts_with(&said), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+
+        // `run` checks the frame against its receipt: the line is counted in both.
+        let line = fs::read_to_string(&mark).unwrap();
+        assert!(line.starts_with(&format!("the last turn's end was {why}")));
+        f.set("board.start.deadline_ms", 10_000);
+        let (out, _) = f.run("later", "amber");
+        assert_eq!(out.matches(line.as_str()).count(), 1, "{out}");
+        assert!(out.contains("session gone") && out.contains("closed now"));
+        assert!(!mark.exists() && !gone.exists());
+        let (out, _) = f.run("last", "amber");
+        assert!(!out.contains("the last turn's end was"), "{out}");
     });
 }
 

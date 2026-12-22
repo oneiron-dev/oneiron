@@ -473,6 +473,7 @@ pub(super) fn run_start(
         for notice in &reconciled {
             println!("{}", notice.line());
         }
+        hook.say_last_end();
         println!(
             "{GIVEN_AT_DOOR}{door}): the hook gives it no second time; the next start gives its own"
         );

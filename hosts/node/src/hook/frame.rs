@@ -688,6 +688,8 @@ impl Frame {
                 cursor.delivered.remove(&unit.id);
             } else if unit.group == "question" {
                 mark_answer_shown(folder, &unit.id);
+            } else if unit.id == END_NOT_KEPT {
+                late_end::clear(folder, &unit.lines[0]);
             }
             if unit.rank.is_none() {
                 state.push(unit.key());

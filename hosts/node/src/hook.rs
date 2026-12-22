@@ -153,6 +153,9 @@
 //! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`.
 //! A hook never blocks its harness: what cannot reach the door, or is refused, is one line on the standard error and
 //! exit 0; only a command line that does not read exits 1 (never 2, which a harness reads as "block").
+//! A SLOW DOOR (row hook-end-gives-up-in-time-and-says-so): an end waits on the door no longer than a start's deadline
+//! (`board.start.deadline_ms`). One that runs out of it keeps no turn, says so ([`NOT_KEPT_IN_TIME`]) and marks the key
+//! folder ([`END_NOT_KEPT`]); the seat's next start says, once, that the last turn's end was not kept.
 //!
 //! A PART REFUSED (row hole-hook-part-refused; ja-ocr's hole of 7 Dec 15:45: talk.read.room was refused
 //! `gate.not_available_here` and its whole start and end failed): when one read of a hook is refused (the room's
@@ -166,12 +169,14 @@
 mod end_notice;
 mod exchange;
 mod frame;
+mod late_end;
 mod linked_answers;
 mod model_start;
 pub mod outcome;
 mod resumed;
 mod standing;
 pub mod stream;
+pub use late_end::{END_NOT_KEPT, NOT_KEPT_IN_TIME};
 pub use resumed::INTERRUPTED_TURNS;
 
 use crate::code_mode_guide;
@@ -906,6 +911,8 @@ struct Hook {
     count_set: bool,
     initial_limit: RefCell<Option<Deadline>>,
     notice: RefCell<Option<String>>,
+    /// Whether the path to the door went silent under the last call.
+    silent: std::cell::Cell<bool>,
     door: PathBuf,
     key: Option<OwnKey>,
     /// The key folder, where `call` noted the notes each session of the key wrote.
@@ -991,6 +998,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         count_set: rest.chunks(2).any(|pair| pair[0] == "--count"),
         initial_limit: RefCell::new(initial_limit),
         notice: RefCell::new(None),
+        silent: Default::default(),
         door: at,
         key,
         folder,
@@ -2085,6 +2093,10 @@ fn end_session(
     let stderr = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
         return Err(one_line(stderr.trim(), 300));
+    }
+    // An end that gave up in time exits 0 too, and closed nothing.
+    if let Some(late) = stderr.lines().find(|l| l.contains(NOT_KEPT_IN_TIME)) {
+        return Err(one_line(late, 300));
     }
     let turn = stdout
         .lines()
@@ -3512,12 +3524,15 @@ impl Hook {
     /// One call at the door, as the hook's person: the door's answer as it came (`result` or `error`).
     fn call_raw(&self, verb: &str, args: &str) -> Result<Value, String> {
         let request = self.params(verb, args, None);
-        match &self.key {
+        let answer = match &self.key {
             None => door::ask_raw(&self.door, "call", &request),
             Some(key) => door::call_as(&self.door, key, &request).map(|(answer, _)| answer),
-        }
-        .inspect(|answer| view::heard(verb, answer))
-        .map_err(|e| format!("{verb}: {e}"))
+        };
+        let silent = |e: &std::io::Error| e.to_string().contains(door::PATH_SILENT);
+        self.silent.set(answer.as_ref().is_err_and(silent));
+        answer
+            .inspect(|answer| view::heard(verb, answer))
+            .map_err(|e| format!("{verb}: {e}"))
     }
 
     /// The room's head as it stands now: its newest page of one turn.
@@ -4385,13 +4400,13 @@ impl Hook {
         reconciled: &[resumed::ReconciledNotice],
     ) -> ExitCode {
         if exchange::sensitive(asked) {
-            return said(&format!(
+            return self.start_failed(&format!(
                 "{NOT_KEPT_WHOLE}: the prompt contains private material"
             ));
         }
         let words: Vec<String> = words_of(asked).into_iter().take(WORDS).collect();
         if !words.is_empty() && self.place.is_none() {
-            return said(&format!(
+            return self.start_failed(&format!(
                 "no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"
             ));
         }
@@ -4496,7 +4511,7 @@ impl Hook {
         };
         let mut told = match self.told(told_n + arrived_n) {
             Ok(told) => told,
-            Err(e) => return said(&e),
+            Err(e) => return self.start_failed(&e),
         };
         let arrived_told = told.split_off(told_n);
         let arrived_args = match (room, arrived_kept) {
@@ -4523,7 +4538,7 @@ impl Hook {
         let reply = door::ask_calls_with(&self.door, &params, arrived_args.as_ref());
         let (answers, arrived_asked) = match reply {
             Ok(answers) => answers,
-            Err(e) => return said(&e.to_string()),
+            Err(e) => return self.start_failed(&e.to_string()),
         };
         let mut answered: BTreeMap<&str, Result<Value, String>> = calls
             .iter()
@@ -4543,6 +4558,7 @@ impl Hook {
             if let Some(line) = &notice {
                 println!("{line}");
             }
+            self.say_last_end();
             if !shared && !words.is_empty() {
                 answered.insert("notes.find", self.call("notes.find", &find_args));
             }
@@ -4559,7 +4575,7 @@ impl Hook {
             && reads().all(Result::is_err)
             && !answered.get("notes.find").is_some_and(Result::is_ok)
         {
-            return said(first);
+            return self.start_failed(first);
         }
         let mut unread: Vec<Unread> = Vec::new();
         // The parts a door call reads again, for the head of a start a harness may cut.
@@ -4580,6 +4596,9 @@ impl Hook {
         if let Some(b) = &mut board {
             if let Some(line) = notice {
                 b.add(Unit::new("notice", "ended", &[line], String::new()));
+            }
+            if let Some(line) = self.folder.as_deref().and_then(late_end::marked) {
+                b.add(Unit::new("notice", END_NOT_KEPT, &[line], String::new()));
             }
             if shared {
                 b.batch = Some(stream::Batch {
@@ -6098,6 +6117,7 @@ impl Hook {
             room,
         );
         let own_open = |t: &Value, person: &Value| matcher.stops_scan(t, person);
+        let limit = late_end::EndLimit::enter(self, handed, session);
         let mut partial = None;
         let (turns, head, person) = match self.room_turns(room, own_open) {
             Ok(read) => read,
@@ -6110,11 +6130,11 @@ impl Hook {
                 )]));
                 (Vec::new(), Value::Null, Value::Null)
             }
-            Err(e) => return (said(&e), false),
+            Err(e) => return (limit.unkept(&e, false), false),
         };
         let open = matcher.pick_open(&turns, &person);
         if restricted {
-            return self.refused_end(room, &head, open, end_notice::PRIVATE);
+            return self.refused_end(room, &head, open, end_notice::PRIVATE, &limit);
         }
         // The writes since the open turn go on with it. With no open turn of its own, the end names
         // the writes its session noted that no turn of the room names (row
@@ -6128,6 +6148,7 @@ impl Hook {
             }
             None => String::new(),
         };
+        let told = !limit.passed();
         let posted = self.post_end(room, &head, open, handed, &wrote, room_refused);
         // Keep the partial-read report, but never prefix a refusal receipt with it.
         if let Some(line) = partial {
@@ -6138,12 +6159,14 @@ impl Hook {
         }
         let turn = match posted {
             EndPost::Kept(turn) => turn,
-            EndPost::Refused(why) => return self.refused_end(room, &head, open, why),
+            EndPost::Refused(why) => return self.refused_end(room, &head, open, why, &limit),
             // The post may stand: it is told no second time, and no turn is named kept.
-            EndPost::Unknown => {
+            EndPost::Unknown if told => {
                 let unknown = format!("{POST} not confirmed: read the room before sending again");
-                return (said(&unknown), false);
+                return (limit.unkept(&unknown, true), false);
             }
+            // The deadline had passed before the post: it never left.
+            EndPost::Unknown => return (limit.unkept(&format!("{POST} not sent"), false), false),
         };
         // An open turn of another session is left as it is; the end says so by its own session's
         // name. With no open turn at all the end is a turn of its own, as ever, and says nothing.

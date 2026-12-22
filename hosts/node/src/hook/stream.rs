@@ -65,7 +65,7 @@ pub struct StartReceipt {
 const FLOOR: &str = "board.recall.push_floor";
 const COUNT: &str = "board.start.count";
 const BYTES: &str = "board.start.bytes";
-const LIMIT: &str = "board.start.deadline_ms";
+pub(super) const LIMIT: &str = "board.start.deadline_ms";
 const RANK: &str = "board.start.rank_ms";
 const PROFILE: &str = "board.start.ranking";
 const JUDGE: &str = "board.start.judge";
@@ -80,6 +80,15 @@ const RECALL: [&str; 3] = [
     "recall.blend.w",
 ];
 pub(super) const DEFAULT_MS: u64 = 10_000;
+
+/// The time a start or an end has at the door, from what the vault holds for [`LIMIT`]: the default
+/// when that was not read.
+pub(super) fn deadline_ms(setting: Option<&Value>) -> u64 {
+    setting
+        .and_then(|s| s["value"]["Int"].as_u64())
+        .filter(|ms| *ms > 0)
+        .unwrap_or(DEFAULT_MS)
+}
 
 pub(super) fn calls() -> impl Iterator<Item = (&'static str, &'static str, String)> {
     std::iter::once(("pack.list_catalogue", "pack.list_catalogue", "null".into())).chain(
@@ -145,7 +154,7 @@ impl Policy {
         }
         let int = |key| read(key).and_then(|s| s["value"]["Int"].as_u64());
         let positive = |key, default| int(key).filter(|n| *n > 0).unwrap_or(default);
-        let deadline_ms = positive(LIMIT, DEFAULT_MS);
+        let deadline_ms = deadline_ms(read(LIMIT));
         let deadline = hook
             .started
             .checked_add(Duration::from_millis(deadline_ms))

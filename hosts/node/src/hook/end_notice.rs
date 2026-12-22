@@ -6,8 +6,8 @@
 //! no word of the reply, so the person's next start names the lost turn. A post whose answer never
 //! came may stand: it is no refusal, and it is not told again.
 use super::{
-    Handed, Hook, NOT_KEPT_WHOLE, POST, RACED, UNREAD, current_seat, parts_args, said, text_of,
-    whole_text,
+    Handed, Hook, NOT_KEPT_WHOLE, POST, RACED, UNREAD, current_seat, late_end::EndLimit,
+    parts_args, said, text_of, whole_text,
 };
 use crate::door::PATH_SILENT;
 use serde_json::Value;
@@ -125,18 +125,20 @@ impl Hook {
     /// on the standard output. The open turn of this session, when there is one, gets ONE line,
     /// told once: [`UNREAD`] and a fixed reason, the same for every refused reply, with no word of
     /// the reply and no speaker, so the next start names the lost turn; the turn stays Incomplete.
-    /// With it, whether that line stands. The standard error never names the reply.
+    /// With it, whether that line stands; when it does not for want of time, `limit` says so. The
+    /// standard error never names the reply.
     pub(super) fn refused_end(
         &self,
         room: &str,
         head: &Value,
         open: Option<&Value>,
         why: &'static str,
+        limit: &EndLimit<'_>,
     ) -> (ExitCode, bool) {
         println!("{NOT_KEPT_WHOLE}");
         let Some(open) = open else {
             let none = format!("{NOT_KEPT_WHOLE}: {why}; no open turn of this session in {room}");
-            return (said(&none), false);
+            return (limit.unkept(&none, false), false);
         };
         // 58 characters: a start that reads only a header's first 60 of a message names it whole.
         let notice = [format!("{UNREAD}{NOT_KEPT_WHOLE}")];
@@ -148,6 +150,9 @@ impl Hook {
         };
         let turn = text_of(&open["turn"]);
         let line = format!("{NOT_KEPT_WHOLE}: {why}; turn {turn} in room {room}: {marked}");
-        (said(&line), matches!(posted, EndPost::Kept(_)))
+        match posted {
+            EndPost::Kept(_) => (said(&line), true),
+            _ => (limit.unkept(&line, false), false),
+        }
     }
 }
