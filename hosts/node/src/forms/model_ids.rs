@@ -87,10 +87,12 @@ impl ModelIds {
             return Ok(None);
         }
         let found = self.read::<T>(call);
-        put(call, &found.open);
         if found.buried.is_empty() {
-            return Ok(found.unknown_in(call));
+            let unknown = found.unknown_in(call);
+            put(call, &found.open);
+            return Ok(unknown);
         }
+        put(call, &found.open);
         self.dig(call, found)
     }
 
@@ -380,10 +382,13 @@ struct Found<T> {
 
 impl<T> Found<T> {
     /// The unknown reference the reading stopped at, if it did stop.
-    fn unknown_in(self, call: &Value) -> Option<Unknown> {
-        let (spot, text) = self.unknown.filter(|_| self.typed.is_none())?;
-        let at = path_to(call, spot, "")?;
-        Some(Unknown { at, text })
+    fn unknown_in(&self, call: &Value) -> Option<Unknown> {
+        let (spot, text) = self.unknown.as_ref().filter(|_| self.typed.is_none())?;
+        let at = path_to(call, *spot, "")?;
+        Some(Unknown {
+            at,
+            text: text.clone(),
+        })
     }
 }
 

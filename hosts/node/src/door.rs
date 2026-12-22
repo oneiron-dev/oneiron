@@ -11,7 +11,9 @@
 //!   field of `args` the caller filled from its standard input; `place` as the JSON of a place; `call`: the call's name;
 //!   `as`: `"this_machine"` or none for the key this machine signs with, else `{key, signature}`, a key's signature
 //!   over the challenge of that call): one call through the Gate. A done call gives its output as the JSON of the
-//!   verb's output form (`output`) and in hex (`output_raw`), and its receipt; a held one its hold; a refused one is
+//!   verb's output form (`output`) and in hex (`output_raw`), and its receipt.
+//!   With `id_view: "model"`, a typed result also has `model_output` with short vault
+//!   references. A held call has its hold; a refused one is
 //!   an error whose `data` is the refusal. Arguments that are not the form are refused at the door
 //!   (`host.door_frame`, with the form's name, the field and serde's sentence without the value) and never reach the
 //!   Gate. No answer of the door quotes a value a line gave that it could not read ([`crate::forms::unquoted`]).
@@ -78,6 +80,7 @@ use crate::forms::unquoted;
 use crate::outside::Given;
 mod company_frame;
 pub mod inherited;
+mod vault_ids;
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -881,10 +884,10 @@ impl Host {
                 None,
             )
         })?;
-        let place: Place = serde_json::from_value(place_val.clone()).map_err(|_| {
+        let place = self.forms.outer_place(place_val.clone()).map_err(|why| {
             (
                 -32602,
-                "`place` of detached_facts is invalid".to_string(),
+                format!("`place` of detached_facts is invalid: {why}"),
                 None,
             )
         })?;
@@ -1455,33 +1458,37 @@ impl Host {
         while let Some((one, tail)) = rest.split_first() {
             let began = Instant::now();
             let before = core_store::rows_read();
-            let reads: Vec<_> = rest
+            let (reads, views): (Vec<_>, Vec<_>) = rest
                 .iter()
                 .take(core_gate::Gate::MAX_RECALL_READS)
                 .take_while(|_| !tail.is_empty())
                 .map_while(|raw| {
                     let p = serde_json::from_str::<Params>(raw.get()).ok()?;
                     p.call.as_ref()?;
+                    let model = p.model_view();
                     let (call, verb, input, place, presented) = self.call_parts(p, side).ok()?;
-                    self.gate.recall_read(&verb).then_some(CallReq {
-                        call,
-                        verb,
-                        input,
-                        place,
-                        presented: presented?,
-                        for_whom: None,
-                    })
+                    self.gate.recall_read(&verb).then_some((
+                        CallReq {
+                            call,
+                            verb,
+                            input,
+                            place,
+                            presented: presented?,
+                            for_whom: None,
+                        },
+                        model,
+                    ))
                 })
-                .collect();
+                .unzip();
             if reads.len() > 1 {
                 if reads.iter().any(|r| needs_report_reconcile(&r.verb)) {
                     self.reconcile_report_intake();
                 }
                 if let Some(done) = self.recall_reads(&reads, &span) {
                     rest = &rest[done.len()..];
-                    for (req, answer) in reads.into_iter().zip(done) {
+                    for ((req, model), answer) in reads.into_iter().zip(views).zip(done) {
                         trace_call(began, before, req.verb.as_str());
-                        answers.push(wrap(self.call_answer(req.verb, answer)));
+                        answers.push(wrap(self.answer_in_view(req.verb, answer, model)));
                     }
                     continue;
                 }
@@ -1616,6 +1623,7 @@ impl Host {
             ));
         }
         let call = call_id(&params);
+        let model = params.model_view();
         let verb = params
             .verb
             .ok_or_else(|| bad("the call names no verb".into()))?;
@@ -1624,12 +1632,16 @@ impl Host {
         let args = match (params.args_raw, params.args) {
             (Some(text), _) => core_base::hex::decode_vec_any_case(&text)
                 .ok_or_else(|| bad("args_raw is not hex".into()))?,
-            (None, Some(args)) => match self.forms.args(&verb, args.get(), params.stdin.as_deref())
-            {
-                Some(Ok(bytes)) => bytes,
-                Some(Err(not)) => return Err(not_the_form(&not)),
-                None => plain_bytes(args.get()).map_err(bad)?,
-            },
+            (None, Some(args)) => {
+                match self
+                    .forms
+                    .args_in_view(&verb, args.get(), params.stdin.as_deref(), model)
+                {
+                    Some(Ok(bytes)) => bytes,
+                    Some(Err(not)) => return Err(not_the_form(&not)),
+                    None => plain_bytes(args.get()).map_err(bad)?,
+                }
+            }
             (None, None) => Vec::new(),
         };
         let place = match params.place {
@@ -1654,6 +1666,7 @@ impl Host {
         params: Params,
         side: Side,
     ) -> Result<Value, (i64, String, Option<Value>)> {
+        let model = params.model_view();
         let (call, verb, input, place, presented) = self.call_parts(params, side)?;
         if needs_report_reconcile(&verb) {
             self.reconcile_report_intake();
@@ -1682,7 +1695,7 @@ impl Host {
         if called.as_str() == "talk.turn.post" && matches!(answer, CallAnswer::Done { .. }) {
             self.reconcile_report_intake();
         }
-        self.call_answer(called, answer)
+        self.answer_in_view(called, answer, model)
     }
 
     fn call_answer(
@@ -1747,6 +1760,7 @@ struct Request<'a> {
 #[derive(serde::Deserialize, Default)]
 struct Params {
     verb: Option<String>,
+    id_view: Option<Value>,
     args: Option<Box<RawValue>>,
     args_raw: Option<String>,
     place: Option<Value>,

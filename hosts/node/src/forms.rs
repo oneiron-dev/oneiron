@@ -68,13 +68,16 @@ impl Typed {
     }
 
     /// The bytes of `value`, whose short references are written out in it first.
-    fn take(&self, model: &ModelIds, value: &mut Value) -> Result<Vec<u8>, NotTaken> {
-        let unknown = (self.write_out)(model, value).map_err(|why| NotTaken {
+    fn take(&self, model: &ModelIds, value: &Value) -> Result<Vec<u8>, NotTaken> {
+        // Only the encoder sees expanded map keys. Diagnostics must use the
+        // caller's field paths, never the whole id behind a short key.
+        let mut expanded = value.clone();
+        let unknown = (self.write_out)(model, &mut expanded).map_err(|why| NotTaken {
             why,
             at: (String::new(), self.fields().clone()),
             unknown: false,
         })?;
-        (self.to_bytes)(value.clone()).map_err(|first| {
+        (self.to_bytes)(expanded).map_err(|first| {
             let (why, unknown) = said(&first, value, unknown);
             let at = crate::wants::place(&first, &why, value, self.fields());
             NotTaken { why, at, unknown }
@@ -380,6 +383,16 @@ impl Forms {
         text: &str,
         from_input: Option<&str>,
     ) -> Option<Result<Vec<u8>, NotTheForm>> {
+        self.args_in_view(verb, text, from_input, false)
+    }
+
+    pub(crate) fn args_in_view(
+        &self,
+        verb: &Name,
+        text: &str,
+        from_input: Option<&str>,
+        model: bool,
+    ) -> Option<Result<Vec<u8>, NotTheForm>> {
         let (form, _) = self.verbs.get(verb)?;
         if self.bytes.contains(form) {
             return Some(raw_bytes(text).map_err(|why| NotTheForm {
@@ -406,11 +419,17 @@ impl Forms {
             }
         };
         canonical_setting_key(verb, &mut value);
+        if model
+            && verb.as_str() == "codemode.execute"
+            && let Some(fields) = value.as_object_mut()
+        {
+            fields.insert("model_ids".into(), Value::Bool(true));
+        }
         let taken = typed
-            .take(&self.model, &mut value)
+            .take(&self.model, &value)
             .or_else(|first| match as_bytes_field(value.clone(), from_input) {
-                Some(mut value) => typed
-                    .take(&self.model, &mut value)
+                Some(value) => typed
+                    .take(&self.model, &value)
                     .map_err(|again| if again.unknown { again } else { first }),
                 None => Err(first),
             })
@@ -471,6 +490,12 @@ impl Forms {
         Some(value)
     }
 
+    pub(crate) fn typed_model_output(&self, verb: &Name, bytes: &[u8]) -> Option<Value> {
+        let (_, output) = self.verbs.get(verb)?;
+        self.typed.get(output)?;
+        self.model_output(verb, bytes)
+    }
+
     /// The place a call is made at, read from the JSON beside the call's arguments as a place inside a form is read:
     /// the object, or the short reference of it or of its ids.
     pub(crate) fn outer_place(&self, mut value: Value) -> Result<Place, String> {
@@ -516,7 +541,7 @@ impl Forms {
         canonical_setting_key(verb, &mut args);
         let schema = typed.fields();
         let taken = typed
-            .take(&self.model, &mut args)
+            .take(&self.model, &args)
             .map_err(|not| refused_form(verb, &binding.input, not.why, not.at));
         Some(stray_or_bytes(verb, &binding.input, &args, schema, taken))
     }

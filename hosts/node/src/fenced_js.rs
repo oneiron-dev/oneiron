@@ -38,10 +38,6 @@ const OUTPUT: usize = 24 << 20;
 /// The component heads the text of an uncaught error with a line of its own: this, then a position.
 const SAID: &str = "oneiron-guest-error/1 ";
 
-/// The fence as the host registers it. No projection is bound there yet: a
-/// call that asks for the model view is shown the whole value.
-pub(crate) struct FencedJavaScript(pub Arc<Forms>);
-
 /// The fence of [`QuickJs::fence`].
 struct Projecting {
     forms: Arc<Forms>,
@@ -212,19 +208,6 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
         std::str::from_utf8(code)?,
         std::str::from_utf8(input)?,
     ))?)
-}
-
-impl InProgramFence for FencedJavaScript {
-    fn load(
-        &self,
-        code: &[u8],
-        input: &[u8],
-        fuel: &mut u64,
-    ) -> Result<Box<dyn InProgramGuest>, Name> {
-        let forms = self.0.clone();
-        let whole = Arc::new(move |verb: &Name, output: &[u8]| forms.output(verb, output));
-        QuickJs::fence(self.0.clone(), whole).load(code, input, fuel)
-    }
 }
 
 impl InProgramFence for Projecting {

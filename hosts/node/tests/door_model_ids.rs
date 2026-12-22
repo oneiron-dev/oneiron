@@ -1,0 +1,342 @@
+//! A number changes neither the input judged by the Gate nor the ordinary answer.
+
+use core_base::{Id, register::Name};
+use core_gate::{Gate, tables::core_decl, types::CallId};
+use core_pack_api::{ContentHash, ImportAnswer, RunnerInstance, RunnerStart, RunnerStep};
+use core_rows::memory::EntityId;
+use core_rows::scope::{Moment, Place};
+use core_rows::store::{Change, Stamp};
+use core_store::{Store, WriteHandle};
+use host_node::door::{ask, door_in};
+use host_node::forms::Forms;
+use proofs_host::Machine;
+use proptest::prelude::*;
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixListener;
+use std::path::Path;
+use std::sync::Arc;
+
+const CLAIM: Name = Name::new("memory.state_claim");
+const READ: Name = Name::new("memory.read_row");
+
+fn subject() -> Id {
+    EntityId::of(&[b"memory.contact", b"garden"]).0
+}
+
+fn place() -> Place {
+    Place::whole_world(EntityId::of(&[b"world"]).0)
+}
+
+fn claim(subject: impl Into<Value>) -> Value {
+    json!({
+        "kind":"memory.claim", "subject":subject.into(), "predicate":"garden.grows",
+        "value":"en1", "holds":{"from":null,"until":null}, "source":"UserStated",
+        "stake":"Ordinary", "level":0, "written_from":[], "origin":[]
+    })
+}
+
+// Apply the parent's proposals, including both halves and the high water.
+fn issue(store: &Store, writer: &mut WriteHandle, entity: Id) {
+    let stamp = Stamp {
+        who: entity,
+        when: Moment(1),
+        basis: entity,
+        machine: entity,
+    };
+    let number = Gate::number_subject(&store.snapshot(), "en", entity, place()).unwrap();
+    writer.apply(Change::from_batch(number, &stamp)).unwrap();
+    let space = Gate::number_place(&store.snapshot(), place()).unwrap();
+    writer.apply(Change::from_batch(space, &stamp)).unwrap();
+    let view = store.snapshot();
+    assert_eq!(Gate::model_id(&view, entity).as_deref(), Some("en1"));
+    assert_eq!(Gate::resolve_model_id(&view, "en1"), Some(entity));
+    assert_eq!(Gate::model_place(&view, place()).as_deref(), Some("sp1"));
+}
+
+fn bound(entity: Id) -> Forms {
+    let (store, mut writer) = Store::open_in_memory();
+    issue(&store, &mut writer, entity);
+    Forms::of(&core_decl().unwrap(), &[], &[]).at_vault(Arc::new(store.snapshot()))
+}
+
+fn bytes(forms: &Forms, verb: &Name, args: &Value) -> Vec<u8> {
+    forms.args(verb, &args.to_string(), None).unwrap().unwrap()
+}
+
+proptest! {
+    #[test]
+    fn issued_subject_is_the_whole_typed_input(origin: [u8; 16]) {
+        let entity = EntityId::of(&[b"memory.contact", &origin]).0;
+        let forms = bound(entity);
+        let full = bytes(&forms, &CLAIM, &claim(entity.to_hex()));
+        prop_assert_eq!(bytes(&forms, &CLAIM, &claim("en1")), full.clone());
+        prop_assert_eq!(forms.rpc_request_bytes(&CLAIM, claim("en1")).unwrap().unwrap(), full);
+    }
+}
+
+#[test]
+fn references_are_local_and_refusals_name_only_what_the_caller_sent() {
+    let here = bound(subject());
+    let there = bound(place().world);
+    let first = bytes(&here, &CLAIM, &claim("en1"));
+    assert_ne!(first, bytes(&there, &CLAIM, &claim("en1")));
+    assert_eq!(first, bytes(&there, &CLAIM, &claim(subject().to_hex())));
+    for unknown in ["en9", "elsewhere:en1", "en1@elsewhere"] {
+        let err = here
+            .rpc_request_bytes(&CLAIM, claim(unknown))
+            .unwrap()
+            .unwrap_err();
+        assert!(err.why.contains(unknown), "{err}");
+    }
+    let bad = json!({
+        "holder": {"kind":"Person", "id":place().world}, "powers":[],
+        "reach":"Vault", "kind":"Ordinary", "line_maxima":{"en1":"not a limit"}
+    });
+    let err = here
+        .rpc_request_bytes(&Name::new("grant.give"), bad)
+        .unwrap()
+        .unwrap_err();
+    assert!(err.why.contains("line_maxima.en1"), "{err}");
+    assert!(!format!("{err:?}").contains(&subject().to_hex()));
+}
+
+/// Put the numbers in this temporary vault while it is closed. No scheduling,
+/// extra host, or production verb that gives out bindings is needed.
+fn numbered_machine() -> Machine {
+    let machine = Machine::new();
+    machine.open().close_durably().unwrap();
+    machine.at(1100);
+    let mut keys = core_secret::Keystore::open(&machine.keys()).unwrap();
+    let (_, key) = keys.file_key_for_folder(&machine.data()).unwrap();
+    let (store, mut writer) =
+        Store::open(&machine.data(), key, core_gate::open::FORMAT_STAMP).unwrap();
+    issue(&store, &mut writer, subject());
+    machine
+}
+
+fn call(door: &Path, params: Value) -> Value {
+    let answer = ask(door, "call", &params).unwrap();
+    assert_eq!(answer["result"]["answer"], "done", "{answer}");
+    answer["result"].clone()
+}
+
+fn through_door(door: &Path, proved: Vec<Value>) -> (Value, Value, Value) {
+    let put = json!({"kind":"memory.contact", "origin":b"garden", "label":"the garden",
+        "fields":{}, "level":0, "written_from":[]});
+    call(
+        door,
+        json!({"verb":"memory.put_entity", "args":put, "place":place()}),
+    );
+    let short = json!({"verb":CLAIM, "args":claim("en1"), "place":"sp1", "call":"en1"});
+    let written = call(door, short);
+    let full =
+        json!({"verb":CLAIM, "args":claim(subject().to_hex()), "place":place(), "call":"en1"});
+    let repeated = call(door, full.clone());
+    let mut marked_write = full;
+    marked_write["id_view"] = json!("model");
+    let mut same = call(door, marked_write);
+    assert_eq!(
+        same.as_object_mut().unwrap().remove("model_output"),
+        Some(written["output"].clone())
+    );
+    assert_eq!(same.to_string(), written.to_string());
+    assert_eq!(written, repeated, "same call, canonical frame and receipt");
+    assert_eq!(written["receipt"]["place"], json!(place()));
+    assert_eq!(written["receipt"]["call"], json!(CallId::of(&[b"en1"])));
+    let key = &written["output"];
+    let read = json!({"verb":READ, "args":key, "place":"sp1", "call":"see"});
+    let plain = call(door, read.clone());
+    assert!(plain.get("model_output").is_none());
+    assert_eq!(
+        plain["output"]["row"]["body"]["subject"],
+        subject().to_hex()
+    );
+    let mut marked = read;
+    marked["id_view"] = json!("model");
+    let mut shown = call(door, marked);
+    let model = shown
+        .as_object_mut()
+        .unwrap()
+        .remove("model_output")
+        .unwrap();
+    assert_eq!(model["row"]["body"]["subject"], "en1");
+    assert_eq!(model["row"]["body"]["value"], "en1");
+    assert_eq!(model["row"]["place"], "sp1");
+    // Unlike the deduplicated write, every plain read gets its own receipt.
+    // Check each against the committed one after serving.
+    assert_ne!(shown["receipt"]["id"], plain["receipt"]["id"]);
+    assert_eq!(shown["output_raw"], plain["output_raw"]);
+    assert_eq!(shown["output"], plain["output"]);
+
+    let batch = ask(door, "calls", &json!({"calls":proved})).unwrap();
+    let answers = &batch["result"]["answers"];
+    for i in 0..2 {
+        let result = &answers[i]["result"];
+        assert_eq!(result["answer"], "done", "{batch}");
+        assert_eq!(result.get("model_output").is_some(), i == 1);
+    }
+    let query = json!({"ticket":subject(), "lead":place().world, "existing_only":true});
+    let detached =
+        |at: Value| ask(door, "detached_facts", &json!({"place":at, "args":query})).unwrap();
+    let whole = detached(json!(place()));
+    assert!(whole.get("result").is_some(), "{whole}");
+    assert_eq!(detached(json!("sp1"))["result"], whole["result"]);
+    for at in ["sp9", "laptop:sp1"] {
+        assert!(
+            detached(json!(at))["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(at)
+        );
+    }
+    let bad = json!({"verb":CLAIM,"args":claim("laptop:en1"),"id_view":"model"});
+    let refused = ask(door, "call", &bad).unwrap();
+    assert_eq!(refused["error"]["data"]["word"], "host.door_frame");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("laptop:en1")
+    );
+    assert!(refused.get("result").is_none());
+    let oracle = ask(door, "resolve_model_id", &json!({"id":"en1"})).unwrap();
+    assert_eq!(oracle["error"]["code"], -32601);
+    (key.clone(), plain, shown)
+}
+
+#[test]
+fn canonical_before_judgment_and_only_the_marked_view_gets_a_second_rendering() {
+    let machine = numbered_machine();
+    let mut host = machine.open();
+    let forms = host.forms().clone();
+    let now = machine.opening().clock.now();
+    let mut proved = Vec::new();
+    let verb = Name::new("memory.read_document_at");
+    assert!(host.gate().recall_read(&verb));
+    for name in ["first", "second"] {
+        let id = CallId::of(&[name.as_bytes()]);
+        host.challenge(id);
+        let proof = host.gate().present_signing_key(id, now).unwrap();
+        let core_people::Presented::Key { key, signature } = proof else {
+            panic!()
+        };
+        let mut params = json!({
+            "verb":verb, "place":"sp1", "call":name, "as":{"key":key,"signature":signature},
+            "args":{"document":{"entity":"en1", "fork":null}, "at":null}
+        });
+        if name == "second" {
+            params["id_view"] = json!("model");
+        }
+        proved.push(params);
+    }
+    let socket = door_in(&machine.keys());
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let client = std::thread::spawn({
+        let door = socket.clone();
+        move || {
+            let result = std::panic::catch_unwind(|| through_door(&door, proved));
+            ask(&door, "stop", &json!({})).unwrap();
+            result.unwrap()
+        }
+    });
+    host.serve_listeners(&socket, None, vec![listener]).unwrap();
+    let (key, plain, shown) = client.join().unwrap();
+    let snapshot = host.gate().store_snapshot();
+    for result in [&plain, &shown] {
+        let id = serde_json::from_value(result["receipt"]["id"].clone()).unwrap();
+        let committed = core_gate::commit::read_receipt(&snapshot, &id).unwrap();
+        assert_eq!(result["receipt"], json!(committed));
+    }
+    let raw = core_base::hex::decode_vec_any_case(plain["output_raw"].as_str().unwrap()).unwrap();
+    assert_eq!(forms.output(&READ, &raw).unwrap(), plain["output"]);
+    program_reads_and_reuses_short_id(forms, key, raw);
+}
+
+fn program_reads_and_reuses_short_id(forms: Forms, key: Value, raw: Vec<u8>) {
+    let code = format!(
+        r#"
+        const row = await __callVerb("memory.read_row", {key}, "model");
+        const claim = {};
+        claim.subject = row.row.body.subject;
+        await __callVerb("memory.state_claim", claim);
+        finish(claim);
+    "#,
+        claim("en1")
+    );
+    let expected = bytes(&forms, &CLAIM, &claim(subject().to_hex()));
+    let row_key = bytes(&forms, &READ, &key);
+    let mut runner = host_node::program::fenced_runner_with_forms(Arc::new(forms.clone())).unwrap();
+    let caller = [1; 32];
+    let start = RunnerStart::new(
+        ContentHash::of(code.as_bytes()),
+        vec![],
+        core_pack_api::runner::FENCE_JS_IN_PROGRAM,
+        vec![READ, CLAIM],
+    );
+    let first = runner.start(
+        caller,
+        RunnerInstance::new([2; 32]),
+        &start,
+        code.as_bytes(),
+    );
+    let answer = ImportAnswer::Answered { output: raw };
+    let second = runner.resume(caller, &first.resume_with(answer).unwrap());
+    let RunnerStep::Import {
+        ref import,
+        ref args,
+        ..
+    } = second
+    else {
+        panic!("program did not call again: {second:?}");
+    };
+    assert_eq!(import, &CLAIM);
+    assert_eq!(args, &expected);
+    let answer = ImportAnswer::Answered { output: row_key };
+    let last = runner.resume(caller, &second.resume_with(answer).unwrap());
+    let RunnerStep::Done { output } = last else {
+        panic!("{last:?}")
+    };
+    let returned: Value = serde_json::from_slice(&output).unwrap();
+    assert_eq!(returned["subject"], "en1");
+    assert_eq!(bytes(&forms, &CLAIM, &returned), expected);
+}
+
+/// Successive immutable snapshots published to an already walked set of forms.
+#[test]
+fn a_pair_arriving_after_binding_is_read_by_key() {
+    use core_rows::store::{Row, RowKey, View};
+    use std::sync::RwLock;
+
+    struct Current(RwLock<core_store::Snapshot>);
+    impl View for Current {
+        fn seq(&self) -> u64 {
+            self.0.read().unwrap().seq()
+        }
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.0.read().unwrap().get(key)
+        }
+        fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            panic!("model lookups must not scan")
+        }
+    }
+
+    let (store, mut writer) = Store::open_in_memory();
+    let current = Arc::new(Current(RwLock::new(store.snapshot())));
+    let forms = Forms::of(&core_decl().unwrap(), &[], &[]).at_vault(current.clone());
+    let rpc = forms.clone();
+    let short = claim("en1");
+    assert!(
+        rpc.rpc_request_bytes(&CLAIM, short.clone())
+            .unwrap()
+            .is_err()
+    );
+    issue(&store, &mut writer, subject());
+    *current.0.write().unwrap() = store.snapshot();
+    let whole = bytes(&forms, &CLAIM, &claim(subject().to_hex()));
+    assert_eq!(
+        rpc.rpc_request_bytes(&CLAIM, short).unwrap().unwrap(),
+        whole
+    );
+}

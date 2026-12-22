@@ -50,6 +50,7 @@ pub mod session_redaction;
 pub mod shape;
 pub mod typecheck;
 pub mod update;
+mod vault_ids;
 pub mod wants;
 pub mod ws;
 
@@ -432,6 +433,7 @@ pub struct Host {
     linked: Vec<Declaration>,
     /// The forms the door reads a verb's arguments and output through, walked once at open.
     forms: Arc<forms::Forms>,
+    vault_ids: vault_ids::VaultIds,
     carriage: Carriage,
     /// The machines the loop offers this machine's units to (the stand-in beside `meet_paired`).
     met: BTreeSet<MachineId>,
@@ -629,7 +631,8 @@ impl Host {
             .filter(|v| v.place == core_pack_api::PlaceFrom::Input)
             .map(|v| v.name.clone())
             .collect();
-        let forms = Arc::new(forms::Forms::of(&core, &compiled, &forms));
+        let vault_ids = vault_ids::VaultIds::default();
+        let forms = Arc::new(vault_ids.bind(forms::Forms::of(&core, &compiled, &forms)));
         configure(&mut ports, forms.clone());
         ports.clock = Some(clock.clone());
         ports.path = Some(Box::new(UnitFrames(path.clone())));
@@ -683,8 +686,10 @@ impl Host {
             file: keys.join(CAME_IN_FILE),
             ..CameInFile::default()
         };
+        vault_ids.refresh(&gate);
         let mut host = Host {
             gate,
+            vault_ids,
             clock,
             path,
             started_as: None,
@@ -754,6 +759,7 @@ impl Host {
     /// The Gate's list cut since, the file over [`core_gate::CAME_IN_MOST`] lines, or an append that fails: written
     /// whole again.
     fn keep_came_in(&mut self) {
+        self.vault_ids.refresh(&self.gate);
         // The last commit on the disk: a plain read's commit that waits is named by no mark outside the Store.
         let through = self.gate.durable_seq();
         if through == self.came_in.through {
@@ -814,14 +820,16 @@ impl Host {
         span: &(impl Fn(CallId, &Name) -> F + Sync),
     ) -> Option<Vec<CallAnswer>> {
         self.speakers_now();
-        self.gate.recall_reads(
+        let answers = self.gate.recall_reads(
             requests,
             |call| {
                 let now = self.clock.now();
                 (self.asked.remove(&call).unwrap_or(now), now)
             },
             span,
-        )
+        );
+        self.vault_ids.refresh(&self.gate);
+        answers
     }
 
     /// The acts the Gate asked the device of the caller of `call` to sign ([`core_gate::Gate::acts_to_sign`]), read by
@@ -860,6 +868,7 @@ impl Host {
             },
             times,
         );
+        self.vault_ids.refresh(&self.gate);
         self.meet_paired(&verb, &answer);
         Some(answer)
     }
@@ -876,7 +885,9 @@ impl Host {
         presented: &core_people::Presented,
     ) -> Result<core_replica::copies::BringInReport, Refusal> {
         let times = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
-        self.gate.bring_in_archive(files, call, presented, times)
+        let report = self.gate.bring_in_archive(files, call, presented, times);
+        self.vault_ids.refresh(&self.gate);
+        report
     }
 
     /// The joining machine's side of a pairing: the offer shown on a machine of the vault is carried in, this machine's
@@ -884,6 +895,7 @@ impl Host {
     // TRIAL[host-6]: the pairing's answer is a door of the Gate beside its four entries (`Gate::answer_pairing`), and without it no second machine ever holds the vault; brief 22 says whether it becomes a verb of `call` or stays a door.
     pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin) -> Result<PairingAnswer, Refusal> {
         let answer = self.gate.answer_pairing(offer, self.clock.now())?;
+        self.vault_ids.refresh(&self.gate);
         self.met.insert(offer.shown_on);
         Ok(answer)
     }
@@ -904,6 +916,7 @@ impl Host {
             .unwrap_or_else(|| std::path::Path::new("."));
         let path = report_intake::journal_path(dir);
         report_intake::reconcile(&mut self.gate, self.clock.now(), &path);
+        self.vault_ids.refresh(&self.gate);
     }
 
     /// Who each key speaks for, read again from the Gate when its commit moved since the last read (row
@@ -1386,6 +1399,7 @@ impl Host {
                 .gate
                 .state_this_machines_keys(self.clock.now())
                 .is_err();
+        self.vault_ids.refresh(&self.gate);
     }
 
     /// The one loop: a turn, then a sleep until the next moment something is due or the path may be tried again

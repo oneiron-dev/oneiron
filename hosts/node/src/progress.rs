@@ -24,6 +24,7 @@ impl Host {
         } else {
             (self.gate.call_asked_at(req, asked, times), None)
         };
+        self.vault_ids.refresh(&self.gate);
         self.meet_paired(&verb, &answer);
         (answer, receiver)
     }

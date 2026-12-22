@@ -313,7 +313,10 @@ fn fenced_runner_admitting(
 
     let mut fences: Vec<(Name, Arc<dyn InProgramFence>)> = vec![(
         FENCE_JS_IN_PROGRAM,
-        Arc::new(crate::fenced_js::FencedJavaScript(forms)),
+        crate::fenced_js::QuickJs::fence(
+            forms.clone(),
+            Arc::new(move |verb, bytes| forms.model_output(verb, bytes)),
+        ),
     )];
     let runs = std::env::temp_dir().join("oneiron-code-runs");
     let python = crate::fenced_code::FencedPython::admitted(runs, crate::sandbox_run::readable());
