@@ -51,6 +51,10 @@ impl ReleaseRecord {
             .filter(|version| !version.trim().is_empty())
             .ok_or_else(|| "missing, empty or non-string version".to_string())?
             .to_string();
+        // Waiting metadata may hold a null here and reads as no changes; a release record may not.
+        if object.get("changes").is_some_and(Value::is_null) {
+            return Err("changes is null, not a JSON array".to_string());
+        }
         let changes = parse_waiting_changes(object)?;
         let mut hashes = Vec::new();
         for field in &HASH_FIELDS {
@@ -124,6 +128,7 @@ fn read_program(path: &Path) -> io::Result<Vec<u8>> {
 mod tests {
     use super::super::ReleaseSource;
     use super::*;
+    use serde_json::json;
 
     /// What `b3sum` and `sha256sum` print for a file that holds `abc`.
     const ABC_BLAKE3: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
@@ -168,5 +173,34 @@ mod tests {
             .verify(b"abd".to_vec())
             .unwrap_err();
         assert!(refused.contains(ABC_BLAKE3), "{refused}");
+    }
+
+    #[test]
+    fn a_record_that_names_its_changes_names_an_array_of_strings() {
+        let read = |changes: Option<Value>| {
+            let mut value = json!({ "version": "1.2.0", "sha256": ABC_SHA256 });
+            if let Some(changes) = changes {
+                value["changes"] = changes;
+            }
+            ReleaseRecord::parse(value.to_string().as_bytes()).map(|parsed| parsed.changes)
+        };
+        for damaged in [
+            Value::Null,
+            json!("one"),
+            json!(1),
+            json!(false),
+            json!({ "one": "two" }),
+            json!([1]),
+            json!([null]),
+            json!(["one", null]),
+            json!([["one"]]),
+        ] {
+            let refused = read(Some(damaged.clone())).unwrap_err();
+            assert!(refused.starts_with("changes "), "{damaged}: {refused}");
+        }
+        let none: [&str; 0] = [];
+        assert_eq!(read(None).unwrap(), none);
+        assert_eq!(read(Some(json!([]))).unwrap(), none);
+        assert_eq!(read(Some(json!(["one", "two"]))).unwrap(), ["one", "two"]);
     }
 }

@@ -365,6 +365,33 @@ fn an_update_record_that_does_not_read_is_refused_and_changes_nothing() {
     assert!(!home.engine().exists(), "a refusal made the engine home");
 }
 
+/// The record's version and both its hashes are true of C, so only its null `changes` can refuse
+/// it.
+#[test]
+fn an_update_record_with_null_changes_leaves_the_installed_and_the_waiting_release_alone() {
+    let home = Home::with_a_installed_and_b_waiting();
+    let c = home.program("C");
+    let mut record = matching(&c, "2.0.0-c", &[]);
+    record["changes"] = Value::Null;
+    let record = home.record(&record.to_string());
+    for mode in ["on-press", "automatic"] {
+        home.ok(&["--mode", mode]);
+        let kept = home.tree();
+        let refused = refusal(&home.offer(&c, &record));
+        let why = "release-record.json: changes is null";
+        assert!(
+            refused.starts_with("cannot parse release record "),
+            "{mode}: {refused}"
+        );
+        assert!(refused.contains(why), "{mode}: {refused}");
+        assert_eq!(home.tree(), kept, "{mode}: a refusal changed the home");
+        home.assert_status(mode, Some(("1.0.0-b", B_CHANGES)));
+        assert_eq!(home.installed(), "marker-A");
+    }
+    assert!(home.ok(&["--now"]).contains("1.0.0-b"));
+    assert_eq!(home.installed(), "marker-B");
+}
+
 /// Each record here is true of the bytes that reading the program's path would give, so only what
 /// the path is can refuse it.
 #[test]
