@@ -1,125 +1,53 @@
+//! The one text of a whole Chat reply, byte for byte, or nothing.
 #[path = "../src/native/reply.rs"]
 mod reply;
 
-use host_home as _;
-use pack_model_routing::forms::{
-    Failure, FailureClass, Finish, ImageContent, Part, ReasoningKind, SlotAnswer, Terminal,
-};
+use pack_model_routing::forms::SlotAnswer;
+use serde_json::{Value, json};
 
-const WIRE: &str = "chat-a";
-const ACTION: &str = " \t{\"action\":\"reply\",\"text\":\"hello\"}\r\n";
+const TEXT: &str = " \t{\"action\":\"reply\"}\r\n";
 
-fn text(value: &str) -> Part {
-    Part::Text {
-        text: value.into(),
-        signature: None,
-    }
+/// What a served answer of these parts gives to the caller of `chat-a`.
+fn whole(parts: Value, terminal: Value) -> Option<String> {
+    let mut end = json!({"finish": "Stop", "usage": null, "model_answered": null, "partial": null});
+    end.as_object_mut()
+        .unwrap()
+        .extend(terminal.as_object().unwrap().clone());
+    let answer: SlotAnswer =
+        serde_json::from_value(json!({"Served": {"parts": parts, "terminal": end}})).unwrap();
+    assert_eq!(reply::whole(&answer, " "), None, "no name of a model");
+    reply::whole(&answer, "chat-a").map(str::to_string)
 }
 
 #[test]
 fn native_reply() {
-    let stop = Terminal {
-        finish: Finish::Stop,
-        usage: None,
-        model_answered: None,
-        partial: None,
-    };
-    let single = |terminal| SlotAnswer::Served {
-        parts: vec![text(ACTION)],
-        terminal,
-    };
-    let plain = single(stop.clone());
-    assert_eq!(reply::whole(&plain, WIRE), Some(ACTION));
-    assert_eq!(reply::whole(&plain, ""), None);
-    assert_eq!(reply::whole(&plain, " \t\n"), None);
-
-    let reasoning = Part::Reasoning {
-        text: "private".into(),
-        signature: None,
-        kind: ReasoningKind::Full,
-        data: None,
-    };
-    let prose = "\n  café  \t";
-    let mixed = SlotAnswer::Served {
-        parts: vec![reasoning.clone(), text(prose), reasoning.clone()],
-        terminal: Terminal {
-            model_answered: Some(WIRE.into()),
-            ..stop.clone()
-        },
-    };
-    assert_eq!(reply::whole(&mixed, WIRE), Some(prose));
-    assert_eq!(reply::whole(&mixed, "chat-b"), None);
-    assert_eq!(reply::whole(&mixed, "chat-a "), None);
-
-    for finish in [
-        Finish::Length,
-        Finish::ToolCalls,
-        Finish::ContentFiltered,
-        Finish::Cancelled,
-        Finish::Other {
-            name: "unreported".into(),
-        },
-        Finish::Incomplete,
-    ] {
-        let answer = single(Terminal {
-            finish,
-            ..stop.clone()
-        });
-        assert_eq!(reply::whole(&answer, WIRE), None, "{answer:?}");
+    let text = |text: &str| json!({"Text": {"text": text, "signature": null}});
+    let thought =
+        json!({"Reasoning": {"text": "private", "signature": null, "kind": "Full", "data": null}});
+    let one = json!([thought, text(TEXT), thought]);
+    for end in [json!({}), json!({"model_answered": "chat-a"})] {
+        assert_eq!(whole(one.clone(), end).as_deref(), Some(TEXT));
     }
-    let failure = Failure::of(FailureClass::CutAfterSend);
-    let partial = single(Terminal {
-        partial: Some(failure.clone()),
-        ..stop.clone()
-    });
-    assert_eq!(reply::whole(&partial, WIRE), None);
-    assert_eq!(reply::whole(&SlotAnswer::Failed(failure), WIRE), None);
-
-    let served = |parts| SlotAnswer::Served {
-        parts,
-        terminal: stop.clone(),
-    };
-    for parts in [vec![], vec![reasoning], vec![text("")], vec![text(" \n\t")]] {
-        let answer = served(parts);
-        assert_eq!(reply::whole(&answer, WIRE), None, "{answer:?}");
-    }
-
-    let image = ImageContent::Base64 {
-        data: "AA==".into(),
-    };
-    for extra in [
-        text("second"),
-        text(""),
-        Part::ToolCall {
-            call_id: "1".into(),
-            name: "lookup".into(),
-            input: "{}".into(),
-            signature: None,
-        },
-        Part::ToolResult {
-            call_id: "1".into(),
-            output: "{}".into(),
-            is_error: false,
-        },
-        Part::Image {
-            media_type: "image/png".into(),
-            image: image.clone(),
-        },
-        Part::ImageMask {
-            media_type: "image/png".into(),
-            image,
-        },
-        Part::Audio {
-            media_type: "audio/wav".into(),
-            data: "AA==".into(),
-        },
-        Part::Vector { values: vec![1.0] },
-        Part::Score {
-            index: 0,
-            score: 1.0,
-        },
+    let failure = pack_model_routing::forms::Failure::of(
+        pack_model_routing::forms::FailureClass::CutAfterSend,
+    );
+    for end in [
+        json!({"model_answered": "chat-b"}),
+        json!({"finish": "Length"}),
+        json!({"finish": "Incomplete"}),
+        json!({ "partial": failure }),
     ] {
-        let answer = served(vec![text(ACTION), extra]);
-        assert_eq!(reply::whole(&answer, WIRE), None, "{answer:?}");
+        assert_eq!(whole(one.clone(), end), None);
+    }
+    let call =
+        json!({"ToolCall": {"call_id": "1", "name": "lookup", "input": "{}", "signature": null}});
+    for parts in [
+        json!([]),
+        json!([thought]),
+        json!([text(" \n")]),
+        json!([text(TEXT), text("")]),
+        json!([text(TEXT), call]),
+    ] {
+        assert_eq!(whole(parts, json!({})), None);
     }
 }

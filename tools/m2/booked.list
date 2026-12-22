@@ -19,7 +19,7 @@ M2-12 python3 -IB tools/review/test_m2_builder.py Builder.test_mcp_retry_names_t
 M2-13 cargo test --locked -p host-home --test m2_batch_pins a_revision_computed_on_an_older_pin_does_not_delete_the_text_written_after_it -- --exact
 M2-14 python3 -IB tools/review/test_m2_builder.py Builder.test_turn_names_an_existing_plan_revised_inside_it
 M2-15 python3 -IB tools/review/test_m2_builder.py Builder.test_start_recalls_recent_work_when_filename_only_matches_old_work
-M2-16 cargo test --locked -p host-home --test m2_batch_talk_recall
+M2-16 cargo test --locked -p host-node --lib hook::tests::a_start_looks_up_the_words_that_carry_the_turn -- --exact
 M2-17 fixture hook_end_room_reads.sh
 M2-18 cargo test --locked -p host-home --test m2_batch_talk_asks the_kit_answer_to_a_room_ask_leaves_a_new_open_ask_of_the_asker -- --exact
 M2-19 cargo test --locked -p host-home --test m2_batch_talk_asks an_ask_addressed_by_the_handle_a_person_is_named_by_is_that_persons_open_ask -- --exact

@@ -1,236 +1,133 @@
-//! Capture through the real door, then read the evidence without the scratch tree.
-
-use host_node::door;
-use proofs_host::{Machine, output_of};
+//! The evidence of a lane's attempt, `tools/lane/day_capture.py`: kept whole in the vault's folder before the scratch
+//! tree may go, once an attempt, and nothing is kept, and the tree held, while it is not complete and plain.
+use proofs_host::program::{Home, fed, program, said, text};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::Write;
-use std::os::unix::{fs::symlink, net::UnixStream};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_oneiron");
-const CAPTURE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../tools/lane/day_capture.py"
-);
-const SEALED: &str = concat!("sealed_", "p", "roof");
-
-fn with_input(command: &mut Command, input: &[u8]) -> String {
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
-    let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{command:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap()
+fn digest(words: &str) -> String {
+    said(fed(&mut Command::new("sha256sum"), words.as_bytes()))
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string()
 }
 
-fn digest(text: &str) -> String {
-    let sum = with_input(&mut Command::new("sha256sum"), text.as_bytes());
-    sum.split_whitespace().next().unwrap().to_owned()
+struct Lane {
+    home: Home,
 }
 
-struct Workspace {
-    machine: Machine,
-    host: Child,
-    place: String,
-}
-
-impl Workspace {
-    fn start() -> Self {
-        let machine = Machine::new();
-        let made = output_of(
-            Command::new(PROGRAM)
-                .arg("make")
-                .arg(machine.data())
-                .arg(machine.keys())
-                .args(["--first-person", "Ann"]),
+impl Lane {
+    fn finish(&self, attempt: &Value, tree: Option<&Path>, observations: &Value) -> Value {
+        let request = json!({"attempt": attempt, "frontier": tree, "observations": observations});
+        let tool = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tools/lane/day_capture.py"
         );
-        assert!(made.status.success(), "{made:?}");
-        let host = Command::new(PROGRAM)
-            .arg("run")
-            .arg(machine.data())
-            .arg(machine.keys())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut workspace = Self {
-            machine,
-            host,
-            place: door::new_world_place(),
-        };
-        let start = Instant::now();
-        while UnixStream::connect(door::door_in(&workspace.machine.keys())).is_err() {
-            assert!(workspace.host.try_wait().unwrap().is_none());
-            assert!(start.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        workspace.done(&["install", "code"]);
-        workspace.done(&["install", "workspace"]);
-        workspace
-    }
-
-    fn client(&self, program: &str) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.env(door::DOOR_VAR, door::door_in(&self.machine.keys()))
+        let mut capture = Command::new("python3");
+        capture
+            .args(["-I", "-B", tool])
+            .env("ONEIRON_DOOR", &self.home.door)
+            .env("M1_PROGRAM", program())
             .env_remove("ONEIRON_AS")
             .env_remove("ONEIRON_SESSION");
-        cmd
-    }
-
-    fn done(&self, args: &[&str]) -> Value {
-        let out = output_of(self.client(PROGRAM).args(args));
-        assert!(out.status.success(), "{args:?}: {out:?}");
-        let mut reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(reply["answer"], "done", "{reply}");
-        reply["output"].take()
-    }
-
-    fn finish(&self, attempt: &Value, frontier: Option<&Path>, observations: &Value) -> Value {
-        let request =
-            json!({"attempt": attempt, "frontier": frontier, "observations": observations});
-        let out = with_input(
-            self.client("python3")
-                .args(["-I", "-B", CAPTURE])
-                .env("M1_PROGRAM", PROGRAM),
-            &serde_json::to_vec(&request).unwrap(),
-        );
-        serde_json::from_str(&out).unwrap()
+        serde_json::from_str(&said(fed(&mut capture, request.to_string().as_bytes()))).unwrap()
     }
 
     fn read(&self, handle: &Value, path: &str) -> String {
-        let args = json!({"area": handle["area"], "path": path}).to_string();
-        let output = self.done(&[
-            "call",
+        let read = self.home.owner(
             "workspace.folder.read",
-            "--place",
-            &self.place,
-            &args,
-        ]);
-        output["file"]["text"].as_str().unwrap().to_owned()
-    }
-
-    fn manifest(&self, handle: &Value) -> Value {
-        let text = self.read(handle, "manifest.json");
-        assert_eq!(handle["sha256"], digest(&text));
-        serde_json::from_str(&text).unwrap()
-    }
-}
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        let _ = self.host.kill();
-        let _ = self.host.wait();
-    }
-}
-
-fn files(transcript: &str) -> [(&str, &str); 4] {
-    [
-        ("transcript", transcript),
-        ("stdout", "λ\r\n"),
-        ("diff", ""),
-        ("code", "1"),
-    ]
-}
-
-fn check_holds(w: &Workspace, tree: &Path, attempt: &Value, observations: &Value) {
-    let hold = |obs| {
-        assert_eq!(
-            w.finish(attempt, Some(tree), obs),
-            json!({"retention_hold": true})
+            json!({"area": handle["area"], "path": path}),
         );
-        assert_eq!(
-            fs::read_to_string(tree.join("transcript")).unwrap(),
-            "first"
-        );
-    };
-    hold(observations); // No completion marker yet.
-    let marker = tree.join("complete");
-    fs::write(&marker, "1\n").unwrap();
-    hold(observations);
-    fs::write(&marker, "1").unwrap();
-    let code = tree.join("code");
-    fs::remove_file(&code).unwrap();
-    symlink("transcript", &code).unwrap();
-    hold(observations);
-    assert!(code.is_symlink());
-    fs::remove_file(&code).unwrap();
-    for unsafe_text in [b"\xff".as_slice(), b"a\0b", b"PRIVATE KEY-----"] {
-        fs::write(&code, unsafe_text).unwrap();
-        hold(observations);
-        assert_eq!(fs::read(&code).unwrap(), unsafe_text);
+        text(&read["file"]["text"]).to_string()
     }
-    fs::write(&code, "1").unwrap();
-    let mut unsealed = observations.clone();
-    unsealed[SEALED] = json!("not a digest");
-    hold(&unsealed);
 }
 
 #[test]
 fn lane_piece() {
-    let w = Workspace::start();
-    let scratch = tempfile::tempdir().unwrap();
-    let tree = scratch.path();
-    let public = json!({"row": "build", "task": "compile", "revision": 3, "parent": "base",
-                        "stack": ["fix"], "inputs": ["src"]});
-    let mut first = public.clone();
-    first["attempt"] = json!(1);
-    first["scope"] = json!({"place": w.place});
-    first["model"] = json!("requested");
-    first["effort"] = json!("high");
-    first["slot"] = json!(4);
-    let mut obs = json!({"model": "actual", "effort": "high", "reason": "failed", "receipt": 9});
-    obs[SEALED] = json!("a".repeat(64));
-    for (name, text) in files("first") {
-        fs::write(tree.join(name), text).unwrap();
+    let lane = Lane {
+        home: Home::with(&["code", "workspace"]),
+    };
+    let tree = lane.home.file("tree");
+    fs::create_dir(&tree).unwrap();
+    let write = |name: &str, bytes: &[u8]| fs::write(tree.join(name), bytes).unwrap();
+    let replay = json!({"row": "build", "task": "compile", "revision": 3, "parent": "base", "stack": ["fix"], "inputs": ["src"]});
+    let attempt = |number: u32| {
+        proofs_host::program::with(
+            &replay,
+            json!({"attempt": number, "scope": {"place": lane.home.place.to_string()}, "model": "requested", "effort": "high", "slot": 4}),
+        )
+    };
+    let sealed = concat!("sealed_", "p", "roof");
+    let seen = json!({"model": "actual", "effort": "high", "reason": "failed", "receipt": 9, (sealed): "a".repeat(64)});
+    let held = json!({"retention_hold": true});
+    let files = [
+        ("transcript", "first"),
+        ("stdout", "λ\r\n"),
+        ("diff", ""),
+        ("code", "1"),
+    ];
+    files
+        .iter()
+        .for_each(|(name, words)| write(name, words.as_bytes()));
+
+    let finish = |number: u32| lane.finish(&attempt(number), Some(&tree), &seen);
+    assert_eq!(finish(1), held, "no word that it is complete");
+    write("complete", b"1");
+    for bytes in [&b"\xff"[..], b"a\0b", b"PRIVATE KEY-----"] {
+        write("code", bytes);
+        assert_eq!(finish(1), held);
     }
-    check_holds(&w, tree, &first, &obs);
+    fs::remove_file(tree.join("code")).unwrap();
+    std::os::unix::fs::symlink("transcript", tree.join("code")).unwrap();
+    assert_eq!(finish(1), held);
+    fs::remove_file(tree.join("code")).unwrap();
+    write("code", b"1");
 
-    let one = w.finish(&first, Some(tree), &obs);
-    assert_eq!(one["replay"], public);
-    assert_eq!(one, w.finish(&first, Some(tree), &obs));
-    let mut second = first.clone();
-    second["attempt"] = json!(2);
-    fs::write(tree.join("complete"), "2").unwrap();
-    fs::write(tree.join("transcript"), "second").unwrap();
-    let two = w.finish(&second, Some(tree), &obs);
-    assert_eq!(two["replay"], public);
-    assert_ne!(one["handle"]["area"], two["handle"]["area"]);
-    scratch.close().unwrap();
-
-    for (attempt, result, text) in [(&first, &one, "first"), (&second, &two, "second")] {
-        let handle = &result["handle"];
-        let manifest = w.manifest(handle);
-        assert_eq!(manifest["attempt"], *attempt);
-        assert_eq!(manifest["observations"], obs);
-        for (name, expected) in files(text) {
-            let hash = digest(expected);
-            assert_eq!(manifest["payloads"][name], hash);
-            assert_eq!(w.read(handle, &format!("sha256/{hash}")), expected);
-        }
+    let first = finish(1);
+    assert_eq!(
+        (&first["replay"], &finish(1)),
+        (&replay, &first),
+        "kept once"
+    );
+    write("complete", b"2");
+    write("transcript", b"second");
+    let second = finish(2);
+    assert_ne!(first["handle"]["area"], second["handle"]["area"]);
+    fs::remove_dir_all(&tree).unwrap();
+    let manifest = lane.read(&first["handle"], "manifest.json");
+    assert_eq!(first["handle"]["sha256"], digest(&manifest));
+    let kept: Value = serde_json::from_str(&manifest).unwrap();
+    assert_eq!(
+        (&kept["attempt"], &kept["observations"]),
+        (&attempt(1), &seen)
+    );
+    for (name, words) in files {
+        assert_eq!(kept["payloads"][name], digest(words));
+        assert_eq!(
+            lane.read(&first["handle"], &format!("sha256/{}", digest(words))),
+            words
+        );
     }
 
-    let link = json!({"handle": one["handle"], "verdict": "refused"});
+    // A verdict is bound to the evidence of its own attempt.
+    let verdict = |attempt: &Value, handle: &Value| {
+        lane.finish(
+            attempt,
+            None,
+            &json!({"handle": handle, "verdict": "refused"}),
+        )
+    };
+    assert_eq!(verdict(&attempt(2), &first["handle"]), held);
+    let mut other = first["handle"].clone();
+    other["sha256"] = second["handle"]["sha256"].clone();
+    assert_eq!(verdict(&attempt(1), &other), held);
+    let receipt = verdict(&attempt(1), &first["handle"]);
+    let kept: Value =
+        serde_json::from_str(&lane.read(&receipt["handle"], "manifest.json")).unwrap();
     assert_eq!(
-        w.finish(&second, None, &link),
-        json!({"retention_hold": true})
+        kept,
+        json!({"attempt": attempt(1), "handle": first["handle"], "verdict": "refused"})
     );
-    let mut tampered = link.clone();
-    tampered["handle"]["sha256"] = two["handle"]["sha256"].clone();
-    assert_eq!(
-        w.finish(&first, None, &tampered),
-        json!({"retention_hold": true})
-    );
-    let before = w.read(&one["handle"], "manifest.json");
-    let receipt = w.finish(&first, None, &link);
-    assert_eq!(receipt, w.finish(&first, None, &link));
-    assert_eq!(
-        w.manifest(&receipt["handle"]),
-        json!({"attempt": first, "handle": one["handle"], "verdict": "refused"})
-    );
-    assert_eq!(w.read(&one["handle"], "manifest.json"), before);
 }

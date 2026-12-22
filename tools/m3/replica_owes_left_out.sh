@@ -37,5 +37,5 @@ if [ "$rc" != 0 ] || ! grep -q '^steady: ' "$T/run.log"; then
   echo "replica_owes_left_out: red: ${why:-the test exited $rc}"
   exit 1
 fi
-per=$(sed -n 's/^steady: rows passed over by a steady commit, before and after each case: \(.*\)$/\1/p' "$T/run.log")
-echo "replica_owes_left_out: green: both replicas hold the same rows after each of the three cases with no restart, and a steady commit passes over only what it changed (rows passed over before and after each case: $per)"
+per=$(sed -n 's/^steady: after each case; \(.*\)$/\1/p' "$T/run.log")
+echo "replica_owes_left_out: green: both replicas hold the same rows after each of the three cases with no restart, and a steady commit passes over only what it changed ($per)"

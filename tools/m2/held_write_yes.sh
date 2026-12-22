@@ -11,9 +11,9 @@
 #      the value reads back (the same call once more gives its first answer); told a third time it is a new ask and the
 #      value stands as it landed; the second stays refused (checkin.ask_exists) and its program lands nothing; the
 #      first's act told by the second seat gets an ask of its own;
-#   2. what stands beside it: one seat's signing round (a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_
-#      again), two writes waiting to be signed at once (two_authorized_writes_waiting_to_be_signed_at_once_are_both_
-#      signed), an agent's held write that needs no signature of its device runs on the Owner's yes by the host's loop
+#   2. what stands beside it: one seat's signing round (a_pending_signing_request_is_read_by_the_seat_that_asked_
+#      for_it_alone), two writes waiting to be signed at once (m2_read_each_signing_prompt_while_both_seats_are_
+#      waiting), an agent's held write that needs no signature of its device runs on the Owner's yes by the host's loop
 #      (an_ask_is_kept_from_a_second_person_by_the_gates_judgement_not_by_a_secret_identifier).
 # It touches no trial vault and no vault of the lane.
 # One line: "held_write_yes: green (...)" or "held_write_yes: red (<the first check not passed>)". Exit 0 green, 1 red,
@@ -27,7 +27,7 @@ T=$(mktemp -d /tmp/m2-held-write-yes.XXXXXX)
 trap 'rm -rf "$T"' EXIT
 red() { echo "held_write_yes: red ($1)"; exit 1; }
 
-TESTS="door::caller_key::a_held_write_the_owner_approved_lands_once_when_its_seat_tells_it_again door::caller_key::a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_again door::caller_key::two_authorized_writes_waiting_to_be_signed_at_once_are_both_signed door::caller_key::an_ask_is_kept_from_a_second_person_by_the_gates_judgement_not_by_a_secret_identifier"
+TESTS="door::caller_key::a_held_write_the_owner_approved_lands_once_when_its_seat_tells_it_again door::caller_key::a_pending_signing_request_is_read_by_the_seat_that_asked_for_it_alone door::caller_key::m2_read_each_signing_prompt_while_both_seats_are_waiting door::caller_key::an_ask_is_kept_from_a_second_person_by_the_gates_judgement_not_by_a_secret_identifier"
 # shellcheck disable=SC2086
 ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo test -q --locked -p host-node --test host -- --exact $TESTS ) > "$T/live" 2>&1
 code=$?

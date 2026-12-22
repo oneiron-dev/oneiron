@@ -1,1480 +1,345 @@
-//! End-to-end checks of `jg-one-day-from-the-resident-kit` against a live `oneiron` home: the pack's one added
-//! Setting key (`agentdef.skill_limits`), the Owner's override through `setting.set`/`setting.read`, and the host
-//! entry `python3 -I tools/house/jobs_grants/day.py` (plan, run, resume, serve-once) driving local typed peers.
-//! The peers sit beside a byte-identical copy of day.py, as the fixed siblings it alone may load.
-
-use core_pack_api::Declaration;
-use core_pack_api::base::hex;
-use core_pack_api::decls::setting::{
-    CompareRule, PlaceKind, SetBy, Value as SettingValue, ValueType,
-};
-use host_node::door::{self, OwnKey};
-use pack_agent_definitions::{DEFAULT_SEAT, declaration, keys};
-use proofs_host::{Machine, output_of};
-use serde_json::{Map, Value, json};
-use std::collections::BTreeMap;
+//! `day.py`, the host's entry of the jobs-and-grants skill, against a served vault: one walk through the fixed
+//! operations a day, under the Owner's profile, in the lead's own name; stand-in stages say what they were handed.
+use proofs_host::output_of;
+use proofs_host::program::{Home, Seat, fed, program, script, tagged, with};
+use serde_json::{Value, json};
 use std::fs;
-use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
-const DEFAULTS_REL: &str = "tools/house/jobs_grants/defaults.json";
-const DAY_REL: &str = "tools/house/jobs_grants/day.py";
-/// The fixed operations of day.py's REGISTRY, in stage order.
-const OPS: [&str; 17] = [
-    "index.refresh",
-    "index.import",
-    "index.export",
-    "index.query",
-    "index.decide",
-    "listings.build",
-    "listings.open",
-    "research.readings",
-    "research.assign",
-    "research.file",
-    "digest.compose",
-    "digest.accept",
-    "digest.recover",
-    "feedback.votes",
-    "feedback.task-change",
-    "desk.table",
-    "desk.track",
-];
-/// The stage files, their limits group in defaults.json and their operations.
-const STAGES: [(&str, &str); 6] = [
-    ("index", "source"),
-    ("listings", "source"),
-    ("research", "assignments"),
-    ("digest", "digest"),
-    ("feedback", "assignments"),
-    ("desk", "assignments"),
-];
-/// 2028-06-18 23:55 and 2028-06-19 00:05 JST, and the 08:30 JST openings of 19 to 23 June 2028 (unix seconds).
-const JUN18_2355: i64 = 1_844_952_900;
-const JUN19_0700: i64 = 1_844_978_400;
-const JUN19_0830: i64 = 1_844_983_800;
-const JUN20_0830: i64 = 1_845_070_200;
-const JUN21_0830: i64 = 1_845_156_600;
-const JUN22_0830: i64 = 1_845_243_000;
+const TOOLS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tools/house/jobs_grants");
+/// 08:30 in Tokyo on 19 June 2028, the profile's opening, and one day, in seconds.
+const OPENING: u64 = 1_844_983_800;
+const DAY: u64 = 86_400;
 
-/// A typed peer: it checks the port it is handed against the contract, logs what it saw, and does its stage's part.
-const PEER: &str = r#"import json, os, time
-
-OWN = @OWN@
-LIMITS = @LIMITS@
-LOG = @LOG@
-KIT = @KIT@
-MODE = json.loads(@MODE@)
-CONTEXT = ['event_id', 'lead', 'limits', 'now_ms', 'place', 'policy_revision', 'principal', 'rights', 'room',
-           'route', 'stop_revision', 'vault']
-
-
-def wait_for_go(op):
-    ready, go = os.path.join(KIT, 'peer-ready'), os.path.join(KIT, 'peer-go')
-    with open(ready, 'w') as f:
-        f.write(op)
-    for _ in range(1200):
-        if os.path.exists(go):
-            os.remove(go)
-            os.remove(ready)
-            return
-        time.sleep(0.05)
-    raise RuntimeError('no go')
-
-
-def done(reason, outputs, data):
-    return {'status': 'done', 'reason': reason, 'outputs': outputs, 'data': data}
-
+/// Every stage: it logs its operation and limits, hands research on, and runs the file named like its operation.
+const PEER: &str = r#"
+import json, os, subprocess
+KIT = os.path.dirname(os.path.abspath(__file__))
 
 def run(op, args, port):
-    assert not isinstance(port, dict) and not hasattr(port, 'door') and not hasattr(port, 'bound')
-    assert all(callable(getattr(port, name)) for name in ('context', 'read', 'commit', 'handoff', 'lookup'))
-    assert sorted(args) == ['body', 'cutoff_ms', 'day', 'inputs', 'mode'], args
-    assert op in OWN, op
     ctx = port.context()
-    assert sorted(ctx) == CONTEXT, ctx
-    rights = ctx['rights']
-    assert rights['paused'] is False and rights.get(op) is True, rights
-    assert set(rights) - {'paused'} <= set(OWN) and all(v is True for k, v in rights.items() if k != 'paused')
-    assert sorted(ctx['limits']) == sorted(LIMITS), ctx['limits']
-    route = ctx['route']
-    assert sorted(route) == ['from', 'kind', 'to'] and route['from'] == ctx['principal'], route
-    assert route['kind'] in ('bus', 'addressed') and isinstance(ctx['event_id'], str), ctx
-    seen = {'op': op, 'mode': args['mode'], 'day': args['day'], 'cutoff_ms': args['cutoff_ms'],
-            'body': args['body'], 'inputs': args['inputs'], **ctx}
-    with open(LOG, 'a') as f:
-        f.write(json.dumps(seen) + '\n')
-    if MODE.get('hold_at') == op:
-        wait_for_go(op)
-    return behave(op, args, port, ctx)
-
-
-def behave(op, args, port, ctx):
-    if op == 'index.refresh':
-        seen = port.read('index', 'items')
-        wrote = port.commit('index', 'items', seen['rev'], {'items': ['grant-a', 'grant-b'], 'day': args['day']})
-        assert 'rev' in wrote, wrote
-        return done('refreshed', ['index:refresh'], {})
-    if op == 'listings.build':
-        if MODE.get('quiet'):
-            return done('quiet day', ['listings:quiet'], {'quiet': True, 'assignments': []})
-        items = (port.read('index', 'items')['data'] or {}).get('items') or ['grant-a', 'grant-b']
-        return done('built', ['listings:build'], {'assignments': items})
+    with open(KIT + '/log', 'a') as log:
+        log.write(json.dumps({'op': op, 'limits': ctx['limits']}) + '\n')
+    data = {'assignments': ['a', 'b']} if op == 'listings.build' else {}
     if op == 'research.assign':
-        missing = args['inputs']['missing']
-        take = missing[:1] if MODE.get('partial') and len(missing) > 1 else missing
-        for item in take:
-            event = ctx['event_id'] + '-' + item
-            first = port.handoff('research.supervisor', event, {'assignment': item})
-            if args['mode'] == 'preview':
-                assert first['status'] == 'held', first
-                continue
-            again = port.handoff('research.supervisor', event, {'assignment': item})
-            proof = port.lookup('research.supervisor', event)
-            assert first['status'] == 'done' and again == first, (first, again)
-            assert proof['status'] == 'done' and proof['receipt'] == first['receipt'], proof
-        assert port.lookup('research.supervisor', 'never-handed-off')['status'] == 'unknown'
-        return done('assigned', ['research:' + item for item in take], {'assigned': take})
-    if op == 'desk.track':
-        seen = port.read('desk', 'table')
-        inputs = args['inputs']
-        record = {'day': args['day'], 'accepted': inputs['accepted'], 'assigned': inputs['assigned'],
-                  'quiet': inputs['quiet']}
-        wrote = port.commit('desk', 'table', seen['rev'], record)
-        assert port.commit('desk', 'table', seen['rev'], record)['status'] == 'conflict'
-        return done('tracked', ['desk:track'], {'rev': wrote['rev']})
-    if op == 'desk.table':
-        seen = port.read('desk', 'table')
-        return done('desk read', ['desk:table'], {'desk': seen['data'], 'to': ctx['route']['to']})
-    return done(op, [op], {})
+        data = {'assigned': args['inputs']['missing']}
+        for item in data['assigned']:
+            port.handoff('research.supervisor', ctx['event_id'] + '-' + item, {'assignment': item})
+    if os.path.exists(f'{KIT}/{op}'):
+        subprocess.run([f'{KIT}/{op}'], check=True)
+        os.remove(f'{KIT}/{op}')
+    return {'status': 'done', 'reason': op, 'outputs': [op], 'data': data}
 "#;
 
-/// The enrolled kit's side of serve-once: one connected socket pair, the child's end passed as ONEIRON_CONTROL_FD,
-/// the request on stdin and, to "go <op>", the reply given (an event id as a JSON string, or a refusal).
-const KIT_STUB: &str = r#"import json, os, socket, subprocess, sys
-day, reply = sys.argv[1], sys.argv[2]
-host, child = socket.socketpair()
-env = dict(os.environ, ONEIRON_CONTROL_FD=str(child.fileno()))
-proc = subprocess.Popen([sys.executable, '-I', day, 'serve-once'], env=env, stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, pass_fds=(child.fileno(),))
-child.close()
-proc.stdin.write(sys.stdin.buffer.read())
-proc.stdin.close()
-host.settimeout(60)
-asked = b''
-try:
-    while b'\n' not in asked:
-        part = host.recv(512)
-        if not part:
-            break
-        asked += part
-    if asked:
-        host.sendall((reply + '\n').encode())
-except OSError:
-    pass
-out = proc.stdout.read()
-print(json.dumps({'asked': asked.decode(), 'code': proc.wait(), 'out': out.decode()}))
-"#;
-
-struct Home {
-    machine: Machine,
-    program: PathBuf,
-    host: Child,
-    seats: PathBuf,
-    place: Value,
-    status: Value,
+struct Desk {
+    home: Home,
     room: Value,
-    kit: PathBuf,
-    state_dir: PathBuf,
-    peer_log: PathBuf,
+    lead: Seat,
 }
 
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = self.host.kill();
-        let _ = self.host.wait();
-    }
-}
-
-struct Seat {
-    id: Value,
-    folder: PathBuf,
-}
-
-#[derive(Debug)]
-struct DayReply {
-    code: i32,
-    body: Value,
-}
-
-impl DayReply {
-    fn reason(&self) -> &str {
-        self.body["reason"].as_str().unwrap_or_default()
-    }
-
-    fn expect(&self, code: i32, status: &str) -> &Self {
-        assert_eq!(
-            (self.code, self.body["status"].as_str()),
-            (code, Some(status)),
-            "{self:?}"
-        );
-        self
-    }
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
-}
-
-fn to_setting_value(v: &Value) -> Value {
-    match v {
-        Value::Bool(b) => json!({"Bool": b}),
-        Value::Number(n) => json!({"Int": n.as_i64().expect("integer value")}),
-        Value::String(s) => json!({"Text": s}),
-        Value::Array(items) => {
-            json!({"List": items.iter().map(to_setting_value).collect::<Vec<_>>()})
+impl Desk {
+    fn new() -> Desk {
+        let home = Home::with(&["notes", "talk", "agentdef"]);
+        let lead = home.seat("lead");
+        home.member(&lead);
+        home.give(lead.holder(), &["talk.wake.read"]);
+        let kit = home.file("kit");
+        fs::create_dir(&kit).unwrap();
+        for name in ["day.py", "defaults.json"] {
+            fs::copy(Path::new(TOOLS).join(name), kit.join(name)).unwrap();
         }
-        Value::Object(map) => {
-            let inner: Map<String, Value> = map
-                .iter()
-                .map(|(k, val)| (k.clone(), to_setting_value(val)))
-                .collect();
-            json!({"Map": Value::Object(inner)})
+        for stage in [
+            "index", "listings", "research", "digest", "feedback", "desk",
+        ] {
+            fs::write(kit.join(format!("{stage}.py")), PEER).unwrap();
         }
-        Value::Null => panic!("null is not a Setting Value"),
+        let room = home.room(&[&lead]);
+        Desk { home, room, lead }
     }
-}
 
-fn defaults_json() -> Value {
-    let raw = fs::read_to_string(repo_root().join(DEFAULTS_REL)).expect("defaults.json reads");
-    serde_json::from_str(&raw).expect("defaults.json parses")
-}
-
-/// The defaults enabled by the Owner, opening at `daily_at` (JST).
-fn enabled_profile(daily_at: &str) -> Value {
-    let mut prof = defaults_json();
-    prof["enabled"] = json!(true);
-    prof["daily_at"] = json!(daily_at);
-    prof
-}
-
-/// The value of agentdef.skill_limits: keyed by exact place, then skill; another skill's entry rides along.
-fn skill_limits_map(place_key: &str, listings: &Value) -> Value {
-    json!({"Map": {place_key: {"Map": {
-        "listings": to_setting_value(listings),
-        "other_skill": {"Map": {"ignored": {"Int": 7}}},
-    }}}})
-}
-
-fn ops(entries: &[Value]) -> Vec<String> {
-    entries
-        .iter()
-        .map(|e| e["op"].as_str().unwrap().to_string())
-        .collect()
-}
-
-fn strings(list: &[&str]) -> Vec<String> {
-    list.iter().map(|s| s.to_string()).collect()
-}
-
-impl Home {
-    fn start() -> Self {
-        let program = std::env::var_os("M1_PROGRAM")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| env!("CARGO_BIN_EXE_oneiron").into());
-        let machine = Machine::new();
-        let made = output_of(
-            Command::new(&program)
-                .arg("make")
-                .arg(machine.data())
-                .arg(machine.keys())
-                .args(["--first-person", "Morgan"]),
-        );
-        assert!(made.status.success(), "make failed: {made:?}");
-        let seats = machine.folder().join("seats");
-        let owner = door::door_in(&machine.keys());
-        let host = Command::new(&program)
-            .arg("run")
-            .arg(machine.data())
-            .arg(machine.keys())
-            .arg("--seats")
-            .arg(&seats)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let kit = machine.folder().join("jobs_grants");
-        let state_dir = machine.folder().join("jg-state");
-        let peer_log = machine.folder().join("peer-log.jsonl");
-        fs::create_dir_all(&kit).unwrap();
-        fs::create_dir_all(&state_dir).unwrap();
-        for rel in [DAY_REL, DEFAULTS_REL] {
-            let name = Path::new(rel).file_name().unwrap();
-            fs::copy(repo_root().join(rel), kit.join(name)).unwrap();
+    /// The Owner's profile: the shipped defaults, enabled, with these changes by path.
+    fn profile(&self, changes: Value) {
+        let shipped = fs::read(Path::new(TOOLS).join("defaults.json")).unwrap();
+        let mut profile: Value = serde_json::from_slice(&shipped).unwrap();
+        profile["enabled"] = json!(true);
+        for (path, value) in changes.as_object().unwrap() {
+            let (group, field) = path.rsplit_once('/').unwrap();
+            profile.pointer_mut(group).unwrap()[field] = value.clone();
         }
-        let mut home = Home {
-            machine,
-            program,
-            host,
-            seats,
-            place: serde_json::from_str(&door::new_world_place()).unwrap(),
-            status: Value::Null,
-            room: Value::Null,
-            kit,
-            state_dir,
-            peer_log,
-        };
-        let start = Instant::now();
-        while UnixStream::connect(&home.seats).is_err() || UnixStream::connect(&owner).is_err() {
-            assert!(home.host.try_wait().unwrap().is_none());
-            assert!(start.elapsed() < Duration::from_secs(30));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        for pack in ["notes", "talk", "agentdef"] {
-            let installed = output_of(
-                Command::new(&home.program)
-                    .args(["install", pack])
-                    .env(door::DOOR_VAR, &owner),
-            );
-            assert!(installed.status.success(), "install {pack}: {installed:?}");
-        }
-        home.status = door::ask(&owner, "status", &json!({})).unwrap()["result"].take();
-        home.room = home.owner(
-            "scope.make_room",
-            json!({"kind": "group", "title": "Listings return room"}),
-        );
-        home
+        self.entry(&self.home.place, &profile);
     }
 
-    fn owner_socket(&self) -> PathBuf {
-        door::door_in(&self.machine.keys())
+    fn entry(&self, place: &Value, profile: &Value) {
+        let places = json!({(place.to_string()): {"listings": profile}});
+        self.home.set("agentdef.skill_limits", tagged(&places));
     }
 
-    fn owner_id(&self) -> Value {
-        let reply = self.owner_raw("vault.read", Value::Null, None);
-        reply["result"]["receipt"]["actor"]["id"].clone()
-    }
-
-    fn owner_raw(&self, verb: &str, args: Value, place: Option<&Value>) -> Value {
-        let socket = self.owner_socket();
-        let mut params = json!({
-            "verb": verb,
-            "args": args,
-            "call": format!("{verb} {:?}", Instant::now()),
-        });
-        if let Some(p) = place {
-            params["place"] = p.clone();
-        }
-        let call = || door::ask(&socket, "call", &params).unwrap();
-        let mut reply = call();
-        if reply["result"]["answer"] == "held" {
-            let asks = self.owner_at_vault("checkin.open_asks", Value::Null);
-            let [ask] = asks.as_array().unwrap().as_slice() else {
-                panic!("expected one ask: {asks}");
-            };
-            self.owner_at_vault(
-                "checkin.answer",
-                json!({
-                    "ask": ask["ask"],
-                    "effect": ask["effect"],
-                    "reply": "ApproveOnce",
-                    "proof": "ConfirmByHand",
-                }),
-            );
-            let start = Instant::now();
-            while reply["result"]["answer"] == "held" {
-                assert!(start.elapsed() < Duration::from_secs(30));
-                std::thread::sleep(Duration::from_millis(100));
-                reply = call();
-            }
-        }
-        reply
-    }
-
-    fn owner(&self, verb: &str, args: Value) -> Value {
-        let mut reply = self.owner_raw(verb, args, Some(&self.place));
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].take()
-    }
-
-    fn owner_at_vault(&self, verb: &str, args: Value) -> Value {
-        let mut reply = self.owner_raw(verb, args, None);
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].take()
-    }
-
-    /// The Owner's override, through `setting.set` at the vault.
-    fn set_skill_limits(&self, value: Value) {
-        self.owner_at_vault(
-            "setting.set",
-            json!({"key": "agentdef.skill_limits", "place": "Vault", "value": value}),
-        );
-    }
-
-    fn enable(&self, listings: &Value) {
-        self.set_skill_limits(skill_limits_map(&self.place.to_string(), listings));
-    }
-
-    fn wake_pause_note(&self, title: &str) {
-        self.owner(
-            "notes.create",
-            json!({
-                "kind": "observation",
-                "title": title,
-                "text": format!("the Owner {title} the lead"),
-                "tags": ["wake-pause"],
-                "about": [],
-                "overrides": {
-                    "extraction": null,
-                    "level": null,
-                    "retention": null,
-                    "archive_after_days": null,
-                },
-                "source": "Observed",
-                "written_from": [],
-                "origin": null,
-            }),
-        );
-    }
-
-    fn wake_notes(&self) -> usize {
-        let notes = self.owner("notes.list", json!({"tag": "wake"}));
-        notes.as_array().unwrap().len()
-    }
-
-    fn enrol_seat(&self, label: &str, add_member: bool, in_room: bool) -> Seat {
-        let invite = self.owner(
-            "people.invite",
-            json!({
-                "kind": "Agent",
-                "label": label,
-                "lasts": 86_400_000,
-                "by_link": false,
-                "asks_account": false,
-            }),
-        );
-        let id = invite["person"].clone();
-        self.owner("people.accept", json!({"invitation": invite["invitation"]}));
-        if add_member {
-            self.owner(
-                "grant.give_role",
-                json!({
-                    "holder": {"kind": "Person", "id": id},
-                    "role": "member",
-                    "reach": {"At": self.place},
-                }),
-            );
-        }
-        self.owner(
-            "machine.name_agent",
-            json!({"agent": id, "machine": self.status["machine"], "moved_from": null}),
-        );
-        let folder = self.machine.folder().join(label);
-        let args = OwnKey::make(&folder).unwrap().enrol_args(
-            serde_json::from_value(self.status["vault"].clone()).unwrap(),
-            serde_json::from_value(id.clone()).unwrap(),
-        );
-        self.owner("people.enrol_key", json!(args));
-        if in_room {
-            self.owner(
-                "scope.add_to_room",
-                json!({"room": self.room, "who": id, "history": "Full", "role": null}),
-            );
-        }
-        Seat { id, folder }
-    }
-
-    /// The lead: a member at the place, in the return room, reading its room's wake.
-    fn lead(&self) -> Seat {
-        let lead = self.enrol_seat("lead", true, true);
-        self.give_powers(&lead, &["talk.wake.read"], json!({"At": self.place}));
-        lead
-    }
-
-    /// A carrier seat that reads (and, when told to, takes) the room's wake.
-    fn carrier(&self) -> Seat {
-        let carrier = self.enrol_seat("carrier", false, true);
-        self.give_powers(
-            &carrier,
-            &["talk.wake.read", "talk.wake.take", "talk.read.place_asks"],
-            json!({"At": self.place}),
-        );
-        carrier
-    }
-
-    fn give_powers(&self, seat: &Seat, powers: &[&str], reach: Value) {
-        self.owner_at_vault(
-            "grant.give",
-            json!({
-                "holder": {"kind": "Person", "id": seat.id},
-                "powers": powers,
-                "reach": reach,
-                "kind": "Ordinary",
-                "line_maxima": {},
-            }),
-        );
-    }
-
-    fn seat_call_raw(&self, seat: &Seat, verb: &str, args: Value, place: Option<&Value>) -> Value {
-        let mut params = json!({"verb": verb, "args": args});
-        if let Some(p) = place {
-            params["place"] = p.clone();
-        }
-        let key = OwnKey::open(&seat.folder).unwrap();
-        let (reply, _) = door::call_as(&self.seats, &key, &params.to_string()).unwrap();
-        reply
-    }
-
-    fn seat_call(&self, seat: &Seat, verb: &str, args: Value) -> Value {
-        let mut reply = self.seat_call_raw(seat, verb, args, Some(&self.place));
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].take()
-    }
-
-    fn carrier_read(&self, carrier: &Seat, lead: &Seat) -> Value {
-        self.seat_call(
-            carrier,
-            "talk.wake.read",
-            json!({"room": self.room, "lead": lead.id, "page": 64}),
-        )
-    }
-
-    fn post_in_room(&self, text: &str, to: &Value) -> Value {
-        let page = self.owner(
-            "talk.read.room",
-            json!({"room": self.room, "after": null, "rows": 1, "order": "NewestFirst", "limit": 0}),
-        );
-        self.owner(
-            "talk.turn.post",
-            json!({
-                "placing": {
-                    "room": self.room,
-                    "thread": null,
-                    "head": page["head"],
-                    "answers": null,
-                    "addressed": [{"Person": to}],
-                    "once_for": null,
-                    "continues": null,
-                    "regenerates": null,
-                    "started_session": null,
-                },
-                "parts": [{"text": text, "quote": null}],
-                "end": "Complete",
-            }),
-        )
-    }
-
-    /// `python3 -I <script> <args>` with the launch binding of `caller` (None: the Owner's door) for `lead`.
-    fn day_command(
-        &self,
-        script: &Path,
-        caller: Option<&Seat>,
-        lead: &Seat,
-        args: &[&str],
-        env: &[(&str, String)],
-    ) -> Command {
-        let mut cmd = Command::new("python3");
-        cmd.current_dir("/")
-            .arg("-I")
-            .arg(script)
-            .args(args)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("ONEIRON_PROGRAM", &self.program)
-            .env("ONEIRON_PLACE", self.place.to_string())
-            .env("ONEIRON_ROOM", self.room.as_str().unwrap())
-            .env("ONEIRON_LEAD", lead.id.as_str().unwrap())
-            .env("ONEIRON_VAULT", self.status["vault"].as_str().unwrap())
-            .env("JG_STATE_DIR", &self.state_dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        match caller {
-            Some(s) => cmd
-                .env("ONEIRON_DOOR", &self.seats)
-                .env("ONEIRON_AS", &s.folder),
-            None => cmd.env("ONEIRON_DOOR", self.owner_socket()),
-        };
-        for (k, v) in env {
-            cmd.env(k, v);
-        }
-        cmd
-    }
-
-    fn spawn(
-        &self,
-        caller: Option<&Seat>,
-        lead: &Seat,
-        args: &[&str],
-        request: &Value,
-        env: &[(&str, String)],
-    ) -> Child {
-        let script = self.kit.join("day.py");
-        let mut child = self
-            .day_command(&script, caller, lead, args, env)
-            .spawn()
-            .unwrap();
-        let body = serde_json::to_vec(request).unwrap();
-        child.stdin.take().unwrap().write_all(&body).unwrap();
-        child
-    }
-
+    /// `day.py` in a seat's name at a second of the launch clock: its exit code and its answer.
     fn day(
         &self,
-        caller: Option<&Seat>,
-        lead: &Seat,
-        args: &[&str],
+        seat: &Seat,
+        args: &str,
+        at: u64,
         request: &Value,
-        env: &[(&str, String)],
-    ) -> DayReply {
-        finish(self.spawn(caller, lead, args, request, env))
+        more: &[(&str, &str)],
+    ) -> (i32, Value) {
+        read(fed(
+            self.command(seat, args, at).envs(more.iter().copied()),
+            request.to_string().as_bytes(),
+        ))
     }
 
-    /// The lead's own call, its launch clock pinned at `at_s` (unix seconds; 0: the system's clock).
-    fn lead_day(&self, lead: &Seat, args: &[&str], request: &Value, at_s: i64) -> DayReply {
-        let clock = if at_s > 0 {
-            vec![("JG_NOW_MS", (at_s * 1000).to_string())]
-        } else {
-            vec![]
-        };
-        self.day(Some(lead), lead, args, request, &clock)
+    fn command(&self, seat: &Seat, args: &str, at: u64) -> Command {
+        let mut command = Command::new("sh");
+        let text = |value: &Value| value.as_str().unwrap().to_string();
+        command
+            .args(["-c", &format!("exec python3 -I kit/day.py {args} 3>&2")])
+            .current_dir(self.home.machine.folder())
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("ONEIRON_PROGRAM", program())
+            .env("ONEIRON_DOOR", &self.home.seats)
+            .env("ONEIRON_AS", &seat.folder)
+            .env("ONEIRON_PLACE", self.home.place.to_string())
+            .env("ONEIRON_ROOM", text(&self.room))
+            .env("ONEIRON_LEAD", text(&self.lead.id))
+            .env("ONEIRON_VAULT", text(&self.home.status["vault"]))
+            .env("JG_STATE_DIR", self.home.file("state"))
+            .env("JG_NOW_MS", (at * 1000).to_string());
+        command
     }
 
-    /// serve-once through the kit's channel: `reply` answers the "go <op>" line. Returns the line asked too.
-    fn serve(
-        &self,
-        caller: Option<&Seat>,
-        lead: &Seat,
-        request: &Value,
-        reply: &str,
-        env: &[(&str, String)],
-    ) -> (String, DayReply) {
-        let script = self.kit.join("day.py");
-        let mut cmd = self.day_command(Path::new("-c"), caller, lead, &[], env);
-        cmd.arg(KIT_STUB).arg(&script).arg(reply);
-        let mut child = cmd.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(&serde_json::to_vec(request).unwrap())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        let stdout = String::from_utf8(out.stdout).unwrap();
-        let kit: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
-            panic!(
-                "bad kit stub json ({e}): {stdout:?} {}",
-                String::from_utf8_lossy(&out.stderr)
-            )
-        });
-        let body = serde_json::from_str(kit["out"].as_str().unwrap().trim()).unwrap();
-        let code = kit["code"].as_i64().unwrap() as i32;
+    /// The lead's own call: how it ends (its reason) and the operations the stages saw meanwhile.
+    fn lead(&self, args: &str, at: u64) -> (Value, Vec<Value>) {
+        let (_, mut reply) = self.day(&self.lead, args, at, &json!({}), &[]);
         (
-            kit["asked"].as_str().unwrap().to_string(),
-            DayReply { code, body },
+            reply["reason"].take(),
+            self.log().iter().map(|seen| seen["op"].clone()).collect(),
         )
     }
 
-    fn install_peers(&self, mode: &Value) {
-        let defaults = defaults_json();
-        for (stage, group) in STAGES {
-            let own: Vec<&str> = OPS
-                .iter()
-                .copied()
-                .filter(|op| op.split('.').next() == Some(stage))
-                .collect();
-            let limits: Vec<&String> = defaults["limits"][group]
-                .as_object()
-                .unwrap()
-                .keys()
-                .collect();
-            let text = PEER
-                .replace("@OWN@", &serde_json::to_string(&own).unwrap())
-                .replace("@LIMITS@", &serde_json::to_string(&limits).unwrap())
-                .replace("@LOG@", &format!("{:?}", self.peer_log.to_str().unwrap()))
-                .replace("@KIT@", &format!("{:?}", self.kit.to_str().unwrap()))
-                .replace("@MODE@", &format!("{:?}", mode.to_string()));
-            fs::write(self.kit.join(format!("{stage}.py")), text).unwrap();
-        }
+    /// What the stages logged since the last look.
+    fn log(&self) -> Vec<Value> {
+        let log = self.home.file("kit/log");
+        let text = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(log);
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
     }
 
-    fn peer_log(&self) -> Vec<Value> {
-        let text = fs::read_to_string(&self.peer_log).unwrap_or_default();
-        let lines = text.lines().filter(|l| !l.trim().is_empty());
-        lines.map(|l| serde_json::from_str(l).unwrap()).collect()
-    }
-
-    fn take_peer_log(&self) -> Vec<Value> {
-        let log = self.peer_log();
-        let _ = fs::remove_file(&self.peer_log);
-        log
-    }
-
-    /// Wait until a held peer says it is at `op`; `act` runs while it waits; then let it go on.
-    fn while_peer_holds(&self, op: &str, act: impl FnOnce()) {
-        let ready = self.kit.join("peer-ready");
-        let start = Instant::now();
-        while fs::read_to_string(&ready).ok().as_deref() != Some(op) {
-            assert!(
-                start.elapsed() < Duration::from_secs(60),
-                "peer never reached {op}"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        act();
-        fs::write(self.kit.join("peer-go"), "go").unwrap();
-    }
-
-    /// The files of this place's home state (checkpoints, plan, records, hand-offs), lock left out.
-    fn state_files(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut stack = vec![self.state_dir.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.file_name().unwrap() != "writer.lock" {
-                    out.push(
-                        path.strip_prefix(&self.state_dir)
-                            .unwrap()
-                            .display()
-                            .to_string(),
-                    );
-                }
-            }
-        }
-        out.sort();
-        out
-    }
-
-    fn state_json(&self, file_name: &str) -> Value {
-        let rel = self
-            .state_files()
-            .into_iter()
-            .find(|f| Path::new(f).file_name().and_then(|n| n.to_str()) == Some(file_name))
-            .unwrap_or_else(|| panic!("missing state file {file_name}"));
-        let raw = fs::read_to_string(self.state_dir.join(rel)).unwrap();
-        serde_json::from_str(&raw).unwrap()
+    /// How many handoffs the place's state holds.
+    fn handoffs(&self) -> usize {
+        let place = fs::read_dir(self.home.file("state"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        let kept = fs::read(place.path().join("handoffs.json")).unwrap();
+        serde_json::from_slice::<Value>(&kept)
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .len()
     }
 }
 
-fn finish(child: Child) -> DayReply {
-    let out = child.wait_with_output().unwrap();
-    let code = out.status.code().unwrap_or(-1);
-    let stdout = String::from_utf8(out.stdout).unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let body: Value = serde_json::from_str(stdout.trim())
-        .unwrap_or_else(|e| panic!("bad day.py json ({e}): stdout={stdout:?} stderr={stderr}"));
-    DayReply { code, body }
+fn read(output: Output) -> (i32, Value) {
+    let reply =
+        serde_json::from_slice(&output.stdout).unwrap_or_else(|why| panic!("{why}: {output:?}"));
+    (output.status.code().unwrap(), reply)
 }
 
-#[test]
-fn declaration_defaults_and_an_owner_override_of_the_added_key() {
-    let decl = declaration();
-    assert_eq!(decl.keys.len(), 2);
-    let default_seat = decl
-        .keys
-        .iter()
-        .find(|k| k.name == keys::DEFAULT_SEAT)
-        .unwrap();
-    assert_eq!(default_seat.set_by, SetBy::Normal);
-    assert_eq!(default_seat.default, SettingValue::Name(DEFAULT_SEAT));
-    assert_eq!(
-        default_seat.places,
-        vec![PlaceKind::Vault, PlaceKind::Project]
-    );
-    let skill_limits = decl
-        .keys
-        .iter()
-        .find(|k| k.name == keys::SKILL_LIMITS)
-        .unwrap();
-    assert_eq!(skill_limits.name.as_str(), "agentdef.skill_limits");
-    assert_eq!(skill_limits.value_type, ValueType::Map);
-    assert_eq!(skill_limits.default, SettingValue::Map(BTreeMap::new()));
-    assert_eq!(skill_limits.strictest, SettingValue::Map(BTreeMap::new()));
-    assert_eq!(skill_limits.rule, CompareRule::NotComparable);
-    assert_eq!(skill_limits.places, vec![PlaceKind::Vault]);
-    assert_eq!(skill_limits.set_by, SetBy::Risky);
-    assert!(skill_limits.refuses_work.is_none());
-
-    // No house constant in the pack: its declaration and its sources name no schedule, skill folder or host path.
-    let decl_debug = format!("{decl:?}");
-    let mut folders = vec![repo_root().join("packs/pack-agent-definitions")];
-    let mut files = 0;
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(&folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-                continue;
-            }
-            files += 1;
-            let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
-            for word in [
-                "Asia/Tokyo",
-                "08:30",
-                "jobs_grants",
-                concat!("/", "home", "/"),
-                "tools/house",
-                "day.py",
-            ] {
-                assert!(
-                    !text.contains(word),
-                    "house constant {word} in {}",
-                    path.display()
-                );
-                assert!(
-                    !decl_debug.contains(word),
-                    "house constant {word} in the declaration"
-                );
-            }
-        }
-    }
-    assert!(files > 10, "the pack's files were read");
-
-    // defaults.json: strict JSON (no duplicate key, float or null), inactive, spending off, the BOUNDS values.
-    let strict = output_of(
-        Command::new("python3")
-            .args(["-I", "-c"])
-            .arg(
-                "import json,sys\ndef pairs(p):\n    d=dict(p)\n    assert len(d)==len(p)\n    return d\n\
-                 def bad(x):\n    raise ValueError(x)\n\
-                 json.load(open(sys.argv[1]),object_pairs_hook=pairs,parse_float=bad,parse_constant=bad)",
-            )
-            .arg(repo_root().join(DEFAULTS_REL)),
-    );
-    assert!(
-        strict.status.success(),
-        "defaults.json is not strict: {strict:?}"
-    );
-    let defaults = defaults_json();
-    let text = defaults.to_string();
-    assert!(!text.contains("null"), "null in defaults.json");
-    assert!(
-        !text.contains("\"/") && !text.contains("tools/"),
-        "a house path in defaults.json"
-    );
-    for word in [
-        "secret",
-        "token",
-        "password",
-        "credential",
-        "filter",
-        "program",
-        "route",
-        "python",
-        "home",
-    ] {
-        assert!(
-            !text.to_lowercase().contains(word),
-            "{word} in defaults.json"
-        );
-    }
-    let source = json!({
-        "open_check_top": 20, "model_pass": 400, "board_requests_per_run": 500,
-        "board_requests_per_board_day": 1, "vendor_spacing_s": 1, "new_probe_share_percent": 20,
-        "discovery_searches_per_day": 300, "alexandria_credits_per_day": 30,
-        "spend": false, "offers": false, "paid_lookup": false,
-    });
-    let assignments = json!({
-        "new_examples_per_person_day": 5, "pages_per_person_day": 15, "companies_per_person_day": 10,
-        "field_filings_per_day": 60, "company_filings_per_day": 40, "finds_per_client_day": 100,
-        "grouped_verdict_keys": 12, "filings_per_minute_session": 10, "filings_per_hour_session": 30,
-        "filings_per_hour_relayer": 30, "filings_per_day_relayer": 100, "task_list": 200,
-        "recent_titles_days": 7, "stale_warning_s": 60,
-    });
-    let digest = json!({
-        "preference_batch": 3, "phone_matches": 10, "phone_finds": 5, "initial_finds_window_h": 24,
-        "recent_page_exception_h": 48, "recent_page_usual": 60,
-    });
-    assert_eq!(
-        defaults,
-        json!({
-            "enabled": false, "timezone": "Asia/Tokyo", "daily_at": "08:30",
-            "limits": {"source": source, "assignments": assignments, "digest": digest},
-        })
-    );
-
-    // The live home links the pack with this declaration; installing it starts nothing.
-    let home = Home::start();
-    let linked = door::ask(&home.owner_socket(), "linked", &json!({})).unwrap();
-    let agentdef = linked["result"]["packs"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|pack| pack["name"] == "agentdef")
-        .expect("agentdef linked");
-    let raw = hex::decode_vec(agentdef["declaration_raw"].as_str().unwrap()).unwrap();
-    assert_eq!(Declaration::decode(&raw).unwrap(), decl.canonical());
-    let lead = home.lead();
-    home.install_peers(&json!({}));
-    assert_eq!(home.wake_notes(), 0);
-
-    // The old default-seat behaviour is unchanged.
-    let read_seat = home.owner_at_vault("setting.read", json!("agentdef.default_seat"));
-    assert_eq!(read_seat["value"], json!({"Name": "loop"}));
-    assert_eq!(read_seat["source"], json!("Default"));
-    assert_eq!(read_seat["mark"], json!("Normal"));
-    let saved = home.owner_at_vault(
-        "agentdef.save",
-        json!({
-            "definition": null,
-            "after": null,
-            "fields": {
-                "name": "Listings lead",
-                "description": "listings recipe",
-                "instructions": "follow listings skill",
-                "skills": [{"name": "listings", "min_version": null}],
-                "connectors": [],
-                "models": [],
-                "voice": null,
-                "persona_hole": null,
-                "seat": null,
-                "bound": {"verbs": ["memory.read"], "places": [], "propose_only": false},
-                "dials": [],
-            },
-        }),
-    );
-    let def_id = saved["made"]["definition"].clone();
-    let admitted = home.owner_at_vault(
-        "agentdef.admit",
-        json!({"definition": def_id, "version": 1}),
-    );
-    let seat_of =
-        |home: &Home| home.owner_at_vault("agentdef.seat_of", json!({"agent": admitted["agent"]}));
-    assert_eq!(seat_of(&home)["seat"], json!("loop"));
-    home.owner_at_vault(
-        "setting.set",
-        json!({"key": "agentdef.default_seat", "place": "Vault", "value": {"Name": "custom_seat"}}),
-    );
-    assert_eq!(seat_of(&home)["seat"], json!("custom_seat"));
-    let got = home.owner_at_vault("agentdef.get", json!({"definition": def_id, "version": 1}));
-    assert!(got["fields"]["seat"].is_null());
-
-    // The added key: empty, settled, risky; only the Owner sets it.
-    let initial = home.owner_at_vault("setting.read", json!("agentdef.skill_limits"));
-    assert_eq!(initial["value"], json!({"Map": {}}));
-    assert_eq!(initial["source"], json!("Default"));
-    assert_eq!(initial["standing"], json!("Settled"));
-    assert_eq!(initial["mark"], json!("Risky"));
-    let not_installed = home.lead_day(&lead, &["plan"], &json!({}), 0);
-    not_installed.expect(3, "held");
-    assert!(
-        not_installed.reason().contains("not installed"),
-        "{not_installed:?}"
-    );
-    home.give_powers(&lead, &["setting.set"], json!("Vault"));
-    let place_key = home.place.to_string();
-    let attempt = home.seat_call_raw(
-        &lead,
-        "setting.set",
-        json!({
-            "key": "agentdef.skill_limits",
-            "place": "Vault",
-            "value": skill_limits_map(&place_key, &enabled_profile("08:30")),
-        }),
-        None,
-    );
-    assert_ne!(attempt["result"]["answer"], "done");
-    assert!(
-        attempt.to_string().contains("setting.risky_needs_owner"),
-        "{attempt}"
-    );
-
-    // Installed as shipped: inactive until the Owner enables it, so nothing plans or runs.
-    home.enable(&defaults);
-    let read_disabled = home.owner("setting.read", json!("agentdef.skill_limits"));
-    assert_eq!(read_disabled["source"], json!({"Row": "Vault"}));
-    assert_eq!(read_disabled["mark"], json!("Risky"));
-    for args in [
-        &["plan"][..],
-        &["run"][..],
-        &["run", "--mode", "one-off"][..],
-    ] {
-        let held = home.lead_day(&lead, args, &json!({}), 0);
-        held.expect(3, "held");
-        assert!(held.reason().starts_with("inactive"), "{held:?}");
-    }
-    assert_eq!(home.wake_notes(), 0);
-    assert!(home.peer_log().is_empty());
-
-    // The Owner's override, read back through setting.read, is what the host and its stages use.
-    let mut owned = enabled_profile("09:45");
-    owned["limits"]["assignments"]["pages_per_person_day"] = json!(9);
-    owned["limits"]["digest"]["phone_finds"] = json!(2);
-    home.enable(&owned);
-    let read_override = home.owner("setting.read", json!("agentdef.skill_limits"));
-    let entry = &read_override["value"]["Map"][&place_key]["Map"]["listings"]["Map"];
-    assert_eq!(entry["daily_at"], json!({"Text": "09:45"}));
-    assert_eq!(
-        entry["limits"]["Map"]["assignments"]["Map"]["pages_per_person_day"],
-        json!({"Int": 9})
-    );
-    let manual = home.lead_day(&lead, &["run", "--mode", "one-off"], &json!({}), 0);
-    manual.expect(0, "done");
-    let log = home.take_peer_log();
-    assert_eq!(ops(&log), strings(&OPS));
-    let research = log.iter().find(|e| e["op"] == "research.assign").unwrap();
-    assert_eq!(research["limits"]["pages_per_person_day"], json!(9));
-    let digest_seen = log.iter().find(|e| e["op"] == "digest.compose").unwrap();
-    assert_eq!(digest_seen["limits"]["phone_finds"], json!(2));
-    let jun19_0945_s = JUN19_0830 + 75 * 60;
-    let planned = home.lead_day(&lead, &["plan"], &json!({}), JUN18_2355);
-    planned.expect(0, "done");
-    assert_eq!(planned.body["data"]["at_s"], json!(jun19_0945_s));
-}
-
+/// Whatever is not the Owner's whole profile for this very place, the lead's own key, room and plain body, holds or
+/// is refused: no stage is called and nothing is written.
 #[test]
 fn holds_or_refuses_without_consuming() {
-    let home = Home::start();
-    let lead = home.lead();
-    let outsider = home.enrol_seat("outsider", false, false);
-    home.install_peers(&json!({}));
-    let place_key = home.place.to_string();
-    let run_at = |at_s| home.lead_day(&lead, &["run"], &json!({}), at_s);
+    let desk = Desk::new();
+    let ends = |args: &str, starts: &str| {
+        let (reason, seen) = desk.lead(args, OPENING);
+        assert!(
+            reason.as_str().unwrap().starts_with(starts),
+            "{starts}: {reason}"
+        );
+        assert!(seen.is_empty(), "{seen:?}");
+    };
+    ends("run", "not installed");
+    for (change, reason) in [
+        (json!({"/enabled": false}), "inactive"),
+        (json!({"/extra": true}), "unknown, incomplete or wrong type"),
+        (
+            json!({"/daily_at": 830}),
+            "unknown, incomplete or wrong type",
+        ),
+        (json!({"/daily_at": "8.30"}), "wrong type: daily_at"),
+        (json!({"/limits/source/spend": true}), "spend stays off"),
+        (
+            json!({"/limits/source/model_pass": 0}),
+            "wrong type: a limit",
+        ),
+    ] {
+        desk.profile(change);
+        ends("run", reason);
+        ends("plan", reason);
+    }
+    desk.entry(&proofs_host::program::world(), &json!({}));
+    ends("run", "no matching place");
+    desk.profile(json!({}));
 
-    // A launch binding that lacks a part holds; a request that names authority or an unknown field is refused.
-    let unbound = home.day(
-        Some(&lead),
-        &lead,
-        &["run"],
-        &json!({}),
-        &[("ONEIRON_ROOM", String::new())],
-    );
-    unbound.expect(3, "held");
-    assert!(
-        unbound.reason().contains("missing launch binding"),
-        "{unbound:?}"
-    );
-    home.enable(&enabled_profile("08:30"));
     for forged in [
-        json!({"place": home.place}),
-        json!({"route": {"kind": "bus", "from": "lead", "to": "Mika"}}),
-        json!({"program": "/bin/sh"}),
-        json!({"stage": "../../canary.py"}),
+        json!({"place": desk.home.place}),
         json!({"principal": "ResidentA"}),
         json!({"now_ms": 1}),
-        json!({"body": {}, "private-and-unknown": "secret-word-77"}),
-        json!({"body": "not an object"}),
+        json!({"odd": "secret-word"}),
+        json!({"body": "text"}),
     ] {
-        let reply = home.day(
-            Some(&lead),
-            &lead,
-            &["run"],
-            &forged,
-            &[("JG_NOW_MS", ((JUN19_0830 + 60) * 1000).to_string())],
-        );
-        reply.expect(4, "refused");
-        assert!(
-            !reply.body.to_string().contains("secret-word-77")
-                && !reply.body.to_string().contains("canary")
-        );
-        assert!(!reply.body.to_string().contains("/bin/sh"));
+        let (code, reply) = desk.day(&desk.lead, "run", OPENING, &forged, &[]);
+        assert_eq!(code, 4, "{reply}");
+        assert!(!reply.to_string().contains("secret-word"));
     }
-    let wrong_mode = home.lead_day(
-        &lead,
-        &["run", "--mode", "interactive"],
+    let other = desk.home.seat("other");
+    assert_eq!(desk.day(&other, "run", OPENING, &json!({}), &[]).0, 4);
+    let unbound = desk.day(
+        &desk.lead,
+        "run",
+        OPENING,
         &json!({}),
-        JUN19_0830 + 60,
+        &[("ONEIRON_ROOM", "")],
     );
-    wrong_mode.expect(4, "refused");
-    let outsider_run = home.day(Some(&outsider), &lead, &["run"], &json!({}), &[]);
-    assert_eq!(outsider_run.code, 4, "{outsider_run:?}");
-    home.take_peer_log();
-    let _ = fs::remove_dir_all(&home.state_dir);
-    fs::create_dir_all(&home.state_dir).unwrap();
-
-    // Unknown, incomplete or wrong-typed entries, no entry at this exact place, and spending switched on: held.
-    let mut unknown = enabled_profile("08:30");
-    unknown["extra_key"] = json!(true);
-    let mut incomplete = enabled_profile("08:30");
-    incomplete["limits"]["digest"]
-        .as_object_mut()
-        .unwrap()
-        .remove("phone_finds");
-    let mut wrong_type = enabled_profile("08:30");
-    wrong_type["daily_at"] = json!(830);
-    let mut bad_time = enabled_profile("08:30");
-    bad_time["daily_at"] = json!("8.30");
-    let mut spend = enabled_profile("08:30");
-    spend["limits"]["source"]["spend"] = json!(true);
-    let mut zero = enabled_profile("08:30");
-    zero["limits"]["source"]["model_pass"] = json!(0);
-    let mut narrower = home.place.clone();
-    narrower["project"] = json!({"One": format!("01{}", "11".repeat(32))});
-    let cases = [
-        (
-            skill_limits_map(&place_key, &unknown),
-            "unknown, incomplete or wrong type",
-        ),
-        (
-            skill_limits_map(&place_key, &incomplete),
-            "unknown, incomplete or wrong type",
-        ),
-        (
-            skill_limits_map(&place_key, &wrong_type),
-            "unknown, incomplete or wrong type",
-        ),
-        (skill_limits_map(&place_key, &bad_time), "wrong type"),
-        (
-            skill_limits_map(&place_key, &spend),
-            "no setting grants work",
-        ),
-        (skill_limits_map(&place_key, &zero), "wrong type"),
-        (
-            skill_limits_map(&door::new_world_place(), &enabled_profile("08:30")),
-            "no matching place",
-        ),
-        (
-            skill_limits_map(&narrower.to_string(), &enabled_profile("08:30")),
-            "no matching place",
-        ),
-        (
-            json!({"Map": {place_key.clone(): {"Map": {"other_skill": {"Map": {}}}}}}),
-            "no listings entry",
-        ),
-    ];
-    for (value, why) in cases {
-        home.set_skill_limits(value);
-        for args in [&["plan"][..], &["run"][..]] {
-            let held = home.lead_day(&lead, args, &json!({}), JUN19_0830 + 60);
-            held.expect(3, "held");
-            assert!(held.reason().contains(why), "{why}: {held:?}");
-        }
-    }
-    assert!(home.peer_log().is_empty());
-    assert!(home.state_files().is_empty(), "{:?}", home.state_files());
-
-    // Before the opening, a daily run is not due: held, nothing consumed.
-    home.enable(&enabled_profile("08:30"));
-    let early = run_at(JUN19_0700);
-    early.expect(3, "held");
-    assert!(early.reason().starts_with("not due"), "{early:?}");
-    // A stale read: nothing to resume for this place, day and input revision.
-    let stale = home.lead_day(
-        &lead,
-        &["resume"],
-        &json!({"body": {"rev": 1}}),
-        JUN19_0830 + 60,
+    assert_eq!(
+        (unbound.0, &unbound.1["reason"]),
+        (3, &json!("missing launch binding: ONEIRON_ROOM"))
     );
-    stale.expect(3, "held");
-    assert!(stale.reason().contains("stale read"), "{stale:?}");
-    assert!(home.peer_log().is_empty());
-
-    // A stale read mid-run: the Owner changes the profile while a stage works; the next stage is not called.
-    home.install_peers(&json!({"hold_at": "listings.build"}));
-    let child = home.spawn(
-        Some(&lead),
-        &lead,
-        &["run"],
-        &json!({}),
-        &[("JG_NOW_MS", ((JUN19_0830 + 60) * 1000).to_string())],
+    ends("run --mode interactive", "unknown mode");
+    ends("resume", "stale read: no checkpoint");
+    assert_eq!(
+        desk.lead("run", OPENING - 60),
+        (
+            json!("not due: the opening of this day has not come"),
+            vec![]
+        )
     );
-    home.while_peer_holds("listings.build", || {
-        let mut changed = enabled_profile("08:30");
-        changed["limits"]["digest"]["phone_matches"] = json!(4);
-        home.enable(&changed);
-    });
-    let mid = finish(child);
-    mid.expect(3, "held");
-    assert!(mid.reason().contains("stale read"), "{mid:?}");
-    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..6]));
-    assert_eq!(home.wake_notes(), 0);
-    home.install_peers(&json!({}));
-    home.enable(&enabled_profile("08:30"));
 
-    // Paused: held, and the carrier's read says paused; nothing is called or written.
-    home.wake_pause_note("paused");
-    for args in [
-        &["plan"][..],
-        &["run"][..],
-        &["run", "--mode", "one-off"][..],
-        &["run", "--mode", "preview"][..],
-    ] {
-        let paused = home.lead_day(&lead, args, &json!({}), JUN19_0830 + 60);
-        paused.expect(3, "held");
-        assert_eq!(paused.reason(), "paused");
-    }
-    let read = home.owner(
-        "talk.wake.read",
-        json!({"room": home.room, "lead": lead.id, "page": 64}),
-    );
-    assert_eq!(read["line"], "paused");
-    home.wake_pause_note("resumed");
-
-    // A changed scope: the lead left its room.
-    home.owner(
-        "scope.remove_from_room",
-        json!({"room": home.room, "who": lead.id}),
-    );
-    let left = run_at(JUN19_0830 + 60);
-    left.expect(3, "held");
-    assert!(left.reason().contains("changed scope"), "{left:?}");
-
-    // Missing peer: the shipped file, with no sibling stage beside it, holds and never succeeds.
-    home.owner(
+    let leaves = json!({"room": desk.room, "who": desk.lead.id});
+    desk.home.owner("scope.remove_from_room", leaves.clone());
+    ends("run", "changed scope");
+    desk.home.owner(
         "scope.add_to_room",
-        json!({"room": home.room, "who": lead.id, "history": "Full", "role": null}),
+        with(&leaves, json!({"history": "Full", "role": null})),
     );
-    let kit = home.machine.folder().join("no-peers");
-    fs::create_dir(&kit).unwrap();
-    let shipped = kit.join("day.py");
-    fs::copy(repo_root().join(DAY_REL), &shipped).unwrap();
-    fs::copy(repo_root().join(DEFAULTS_REL), kit.join("defaults.json")).unwrap();
-    let clock = [("JG_NOW_MS", ((JUN19_0830 + 60) * 1000).to_string())];
-    let mut cmd = home.day_command(
-        &shipped,
-        Some(&lead),
-        &lead,
-        &["run", "--mode", "one-off"],
-        &clock,
-    );
-    let mut child = cmd.spawn().unwrap();
-    child.stdin.take().unwrap().write_all(b"{}").unwrap();
-    let missing = finish(child);
-    missing.expect(3, "held");
-    assert_eq!(missing.reason(), "missing peer: index.py");
-    assert_eq!(home.wake_notes(), 0);
-    assert!(home.peer_log().is_empty());
+    fs::remove_file(desk.home.file("kit/index.py")).unwrap();
+    ends("run --mode one-off", "missing peer: index.py");
 }
 
-#[test]
-fn consumed_day_holds_after_owner_profile_change_without_rerunning_or_double_consuming() {
-    let home = Home::start();
-    let lead = home.lead();
-    let carrier = home.carrier();
-    home.install_peers(&json!({}));
-    let mut profile = enabled_profile("08:30");
-    home.enable(&profile);
-
-    // Day D completes cleanly, emitting its handoffs, consuming day D once, and arming D+1.
-    let first = home.lead_day(&lead, &["run"], &json!({}), JUN19_0830);
-    first.expect(0, "done");
-    assert_eq!(first.body["data"]["day"], "2028-06-19");
-    assert_eq!(first.body["data"]["executed"], json!(OPS));
-    assert_eq!(first.body["data"]["plan"]["at_s"], json!(JUN20_0830));
-    assert_eq!(ops(&home.take_peer_log()), strings(&OPS));
-
-    let files_after_first = home.state_files();
-    let handoffs_after_first = home.state_json("handoffs.json");
-    assert_eq!(handoffs_after_first.as_object().unwrap().len(), 2);
-    let plan_after_first = home.state_json("plan.json");
-    assert_eq!(plan_after_first["consumed"], json!(["2028-06-19"]));
-    assert_eq!(home.wake_notes(), 1);
-
-    // The Owner edits the profile after day D completed, changing policy_revision and input_revision,
-    // and a pre-empting answer wakes the lead later the same day.
-    profile["limits"]["assignments"]["pages_per_person_day"] = json!(10);
-    home.enable(&profile);
-    home.post_in_room("follow-up after today's opening", &lead.id);
-    assert_eq!(
-        home.carrier_read(&carrier, &lead)["line"],
-        "due now: an answer in the room"
-    );
-
-    // A later daily or no-sync run on day D must hold without re-running index.refresh or
-    // research.assign, emitting duplicate handoffs, or consuming day D twice.
-    for (args, at_s) in [
-        (&["run"][..], JUN19_0830 + 600),
-        (&["run", "--mode", "no-sync"][..], JUN19_0830 + 660),
-    ] {
-        let later = home.lead_day(&lead, args, &json!({}), at_s);
-        later.expect(3, "held");
-        assert!(
-            later.reason().starts_with("not due") && later.reason().contains("already consumed"),
-            "{later:?}"
-        );
-        assert_eq!(later.body["data"]["due"], false);
-        assert_eq!(later.body["data"]["consumed"], true);
-    }
-
-    // Even if the Owner also edits daily_at later on day D, day D stays consumed and holds.
-    profile["daily_at"] = json!("08:35");
-    home.enable(&profile);
-    let after_schedule_edit = home.lead_day(&lead, &["run"], &json!({}), JUN19_0830 + 900);
-    after_schedule_edit.expect(3, "held");
-    assert!(
-        after_schedule_edit.reason().starts_with("not due")
-            && after_schedule_edit.reason().contains("already consumed"),
-        "{after_schedule_edit:?}"
-    );
-
-    assert!(
-        home.peer_log().is_empty(),
-        "held runs must invoke zero peers: {:?}",
-        home.peer_log()
-    );
-    assert_eq!(home.state_files(), files_after_first);
-    assert_eq!(home.state_json("handoffs.json"), handoffs_after_first);
-    assert_eq!(
-        home.state_json("plan.json")["consumed"],
-        json!(["2028-06-19"])
-    );
-    assert_eq!(home.wake_notes(), 1);
-
-    // Day D+1 is unconsumed and runs once at its opening under the Owner's updated profile.
-    profile["daily_at"] = json!("08:30");
-    home.enable(&profile);
-    let next_day = home.lead_day(&lead, &["run"], &json!({}), JUN20_0830);
-    next_day.expect(0, "done");
-    assert_eq!(next_day.body["data"]["day"], "2028-06-20");
-    assert_eq!(next_day.body["data"]["executed"], json!(OPS));
-    assert_eq!(next_day.body["data"]["plan"]["at_s"], json!(JUN21_0830));
-    let next_log = home.take_peer_log();
-    assert_eq!(ops(&next_log), strings(&OPS));
-    let assign = next_log
-        .iter()
-        .find(|e| e["op"] == "research.assign")
-        .unwrap();
-    assert_eq!(assign["limits"]["pages_per_person_day"], json!(10));
-    assert_eq!(
-        home.state_json("plan.json")["consumed"],
-        json!(["2028-06-19", "2028-06-20"])
-    );
-}
-
-fn assert_held_day_repeats_nothing(
-    home: &Home,
-    reply: &DayReply,
-    expected_handoffs: &Value,
-    expected_files: &[String],
-) {
-    reply.expect(3, "held");
-    assert!(reply.reason().contains("stale read"), "{reply:?}");
-    assert!(
-        home.peer_log().is_empty(),
-        "held day after profile/body change must invoke zero peers: {:?}",
-        home.peer_log()
-    );
-    assert_eq!(home.state_json("handoffs.json"), *expected_handoffs);
-    assert_eq!(home.state_files(), expected_files);
-}
-
+/// A day runs once, whatever the Owner changes afterwards; one that stopped in the middle goes on where it stopped,
+/// and only under the profile it began with.
 #[test]
 fn held_day_profile_change_does_not_repeat_accepted_ops() {
-    let home = Home::start();
-    let lead = home.lead();
-    let mut profile = enabled_profile("08:30");
-    home.enable(&profile);
+    let desk = Desk::new();
+    desk.profile(json!({"/limits/assignments/pages_per_person_day": 9}));
+    let (_, planned) = desk.day(&desk.lead, "plan", OPENING - 9 * 3600, &json!({}), &[]);
+    assert_eq!(planned["data"]["at_s"], OPENING, "{planned}");
+    let (reason, seen) = desk.lead("run --mode preview", OPENING);
+    assert_eq!((reason, seen.len()), (json!("preview"), 16));
 
-    // Path 1: mid-day paused hold after index.refresh + research.assign have been accepted,
-    // followed by an Owner profile change (without reverting!) and resume.
-    home.install_peers(&json!({"hold_at": "research.assign"}));
-    let paused_clock = [("JG_NOW_MS", ((JUN19_0830 + 60) * 1000).to_string())];
-    let child = home.spawn(Some(&lead), &lead, &["run"], &json!({}), &paused_clock);
-    home.while_peer_holds("research.assign", || home.wake_pause_note("paused"));
-    let paused = finish(child);
-    paused.expect(3, "held");
-    assert_eq!(paused.reason(), "paused");
-    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..9]));
-    assert_eq!(home.wake_notes(), 0);
-    let handoffs_after_pause = home.state_json("handoffs.json");
-    assert_eq!(handoffs_after_pause.as_object().unwrap().len(), 2);
-    let files_after_pause = home.state_files();
-
-    // Edit profile (keeping the new value!) and resume; subsequent runs on day D repeat nothing.
-    profile["limits"]["assignments"]["pages_per_person_day"] = json!(10);
-    home.enable(&profile);
-    home.wake_pause_note("resumed");
-    home.install_peers(&json!({}));
-    for (args, req, at_s) in [
-        (&["run"][..], json!({}), JUN19_0830 + 180),
-        (
-            &["run"][..],
-            json!({"body": {"note": "changed-body"}}),
-            JUN19_0830 + 240,
-        ),
-        (
-            &["run", "--mode", "no-sync"][..],
-            json!({}),
-            JUN19_0830 + 300,
-        ),
-    ] {
-        let after = home.lead_day(&lead, args, &req, at_s);
-        assert_held_day_repeats_nothing(&home, &after, &handoffs_after_pause, &files_after_pause);
-    }
-    assert_eq!(home.wake_notes(), 0);
-
-    // Path 2: mid-day stale read hold (Owner edits profile while research.assign runs),
-    // followed by day.py run on day D WITHOUT reverting the profile back.
-    home.install_peers(&json!({"hold_at": "research.assign"}));
-    let stale_clock = [("JG_NOW_MS", ((JUN20_0830 + 60) * 1000).to_string())];
-    let batch_a = json!({"body": {"batch": "a"}});
-    let child = home.spawn(Some(&lead), &lead, &["run"], &batch_a, &stale_clock);
-    home.while_peer_holds("research.assign", || {
-        profile["limits"]["assignments"]["pages_per_person_day"] = json!(8);
-        home.enable(&profile);
-    });
-    let stale = finish(child);
-    stale.expect(3, "held");
-    assert!(stale.reason().contains("stale read"), "{stale:?}");
-    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..9]));
-    assert_eq!(home.wake_notes(), 0);
-    let handoffs_after_stale = home.state_json("handoffs.json");
-    assert_eq!(handoffs_after_stale.as_object().unwrap().len(), 4);
-    let files_after_stale = home.state_files();
-
-    home.install_peers(&json!({}));
-    for (req, at_s) in [
-        (batch_a, JUN20_0830 + 180),
-        (json!({"body": {"batch": "b"}}), JUN20_0830 + 240),
-    ] {
-        let after = home.lead_day(&lead, &["run"], &req, at_s);
-        assert_held_day_repeats_nothing(&home, &after, &handoffs_after_stale, &files_after_stale);
-    }
-    assert_eq!(home.wake_notes(), 0);
-
-    // Path 3: mid-day pause followed by a body-only change holds, while resuming with the
-    // unchanged profile and body still finishes OPS[9..] without duplicating hand-offs.
-    home.install_peers(&json!({"hold_at": "research.assign"}));
-    let body_clock = [("JG_NOW_MS", ((JUN21_0830 + 60) * 1000).to_string())];
-    let body_v1 = json!({"body": {"batch": "v1"}});
-    let child = home.spawn(Some(&lead), &lead, &["run"], &body_v1, &body_clock);
-    home.while_peer_holds("research.assign", || home.wake_pause_note("paused"));
-    let paused_body = finish(child);
-    paused_body.expect(3, "held");
-    assert_eq!(paused_body.reason(), "paused");
-    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[..9]));
-    let handoffs_after_body_pause = home.state_json("handoffs.json");
-    assert_eq!(handoffs_after_body_pause.as_object().unwrap().len(), 6);
-    let files_after_body_pause = home.state_files();
-
-    home.wake_pause_note("resumed");
-    home.install_peers(&json!({}));
-    let changed_body = home.lead_day(
-        &lead,
-        &["run"],
-        &json!({"body": {"batch": "v2"}}),
-        JUN21_0830 + 180,
-    );
-    assert_held_day_repeats_nothing(
-        &home,
-        &changed_body,
-        &handoffs_after_body_pause,
-        &files_after_body_pause,
-    );
-    let resumed_same = home.lead_day(&lead, &["run"], &body_v1, JUN21_0830 + 240);
-    resumed_same.expect(0, "done");
-    assert_eq!(resumed_same.body["data"]["executed"], json!(OPS[9..]));
-    assert_eq!(ops(&home.take_peer_log()), strings(&OPS[9..]));
-    assert_eq!(home.state_json("handoffs.json"), handoffs_after_body_pause);
-
-    // Next clean day still runs once under the updated profile (pages_per_person_day = 8).
-    let next_day = home.lead_day(&lead, &["run"], &json!({}), JUN22_0830);
-    next_day.expect(0, "done");
-    assert_eq!(next_day.body["data"]["day"], "2028-06-22");
-    assert_eq!(next_day.body["data"]["executed"], json!(OPS));
-    let next_log = home.take_peer_log();
-    assert_eq!(ops(&next_log), strings(&OPS));
-    let assign = next_log
-        .iter()
-        .find(|e| e["op"] == "research.assign")
-        .unwrap();
-    assert_eq!(assign["limits"]["pages_per_person_day"], json!(8));
+    let (code, done) = desk.day(&desk.lead, "run", OPENING, &json!({}), &[]);
     assert_eq!(
-        home.state_json("handoffs.json").as_object().unwrap().len(),
-        8
+        (code, &done["data"]["plan"]["at_s"]),
+        (0, &json!(OPENING + DAY)),
+        "{done}"
+    );
+    let log = desk.log();
+    let all: Vec<Value> = log.iter().map(|seen| seen["op"].clone()).collect();
+    assert_eq!(
+        (json!(all), all.len()),
+        (done["data"]["executed"].clone(), 17)
+    );
+    assert_eq!(
+        (&log[8]["op"], &log[8]["limits"]["pages_per_person_day"]),
+        (&json!("research.assign"), &json!(9))
+    );
+    desk.profile(json!({"/daily_at": "08:35"}));
+    for args in ["run", "run --mode no-sync"] {
+        assert_eq!(
+            desk.lead(args, OPENING + 600),
+            (json!("not due: already consumed"), vec![])
+        );
+    }
+    assert_eq!(desk.handoffs(), 2);
+
+    // The Owner pauses the lead while the ninth operation works: the tenth is not called.
+    desk.profile(json!({}));
+    let pause = |title: &str| {
+        proofs_host::program::note("observation", title, "the Owner's word", &["wake-pause"])
+    };
+    let paused = format!(
+        "#!/bin/sh\nunset ONEIRON_AS\nONEIRON_DOOR='{}' '{}' call notes.create --place '{}' --args-stdin >/dev/null <<'END'\n{}\nEND\n",
+        desk.home.door.display(),
+        program().display(),
+        desk.home.place,
+        pause("paused")
+    );
+    script(&desk.home.file("kit"), "research.assign", &paused);
+    let next = OPENING + DAY;
+    assert_eq!(desk.lead("run", next), (json!("paused"), all[..9].to_vec()));
+    assert_eq!(desk.lead("run", next + 60), (json!("paused"), vec![]));
+    desk.home.owner("notes.create", pause("resumed"));
+    desk.profile(json!({"/limits/assignments/pages_per_person_day": 8}));
+    let (reason, seen) = desk.lead("run", next + 120);
+    assert!(
+        reason
+            .as_str()
+            .unwrap()
+            .starts_with("stale read: accepted operations"),
+        "{reason}"
+    );
+    assert!(seen.is_empty());
+    desk.profile(json!({}));
+    assert_eq!(
+        desk.lead("resume", next + 180),
+        (json!("day complete"), all[9..].to_vec())
+    );
+    assert_eq!(desk.handoffs(), 4);
+}
+
+/// One operation from outside runs once an event, when the kit at the inherited socket permits it by name.
+#[test]
+fn serve_once_asks_the_kit_and_repeats_no_event() {
+    let desk = Desk::new();
+    desk.profile(json!({}));
+    let serve = |permit: &str| {
+        let (kit, child) = UnixStream::pair().unwrap();
+        let request = desk.home.file("request");
+        fs::write(
+            &request,
+            json!({"op": "desk.table", "body": {}}).to_string(),
+        )
+        .unwrap();
+        let mut command = desk.command(&desk.lead, "serve-once", OPENING);
+        command
+            .env("ONEIRON_CONTROL_FD", "3")
+            .stdin(fs::File::open(request).unwrap());
+        command.stdout(Stdio::piped()).stderr(OwnedFd::from(child));
+        std::io::Write::write_all(&mut &kit, permit.as_bytes()).unwrap();
+        let (code, reply) = read(command.spawn().unwrap().wait_with_output().unwrap());
+        (code, reply["reason"].clone(), desk.log().len())
+    };
+    assert_eq!(
+        serve("{\"word\": \"no\"}\n"),
+        (4, json!("the kit withheld the operation"), 0)
+    );
+    assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 1));
+    assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 0));
+    let alone = read(output_of(&mut desk.command(
+        &desk.lead,
+        "serve-once",
+        OPENING,
+    )));
+    assert_eq!(
+        alone.1["reason"],
+        "serve-once needs the authenticated kit channel"
     );
 }

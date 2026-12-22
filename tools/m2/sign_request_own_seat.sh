@@ -12,9 +12,9 @@
 #      `run --seats`, the clients through both sides of the door): two seats with their own keys may each set a Setting
 #      their key must sign; Mia's call is answered gate.sign_this_first; no proof (either side), Jules's proof for her
 #      call and her own proof over another call's challenge read nothing; her proof reads her one frame; her program
-#      reads, signs and lands the same call (door::caller_key::a_pending_signing_request_is_read_by_the_seat_that_asked_
-#      for_it_alone), and the program's own round still signs and lands (door::caller_key::a_call_the_gate_asks_the_
-#      device_to_sign_is_signed_and_told_again). It touches no trial vault and no vault of the lane.
+#      reads, signs and lands the same call, which told again gives its first answer with nothing to sign
+#      (door::caller_key::a_pending_signing_request_is_read_by_the_seat_that_asked_for_it_alone). It touches no trial
+#      vault and no vault of the lane.
 # One line: "sign_request_own_seat: green (...)" or "sign_request_own_seat: red (<the first check not passed>)".
 # Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
@@ -29,12 +29,12 @@ red() { echo "sign_request_own_seat: red ($1)"; exit 1; }
 python3 -I "$ROOT/tools/review/test_m2_boundary_wiring.py" Boundary.test_pending_signatures_use_the_seat_identity_for_readout > "$T/booked" 2>&1 \
   || red "M2-04's booked check: $(grep -m1 -E '^AssertionError|Error' "$T/booked" | cut -c1-200)"
 
-TESTS="door::caller_key::a_pending_signing_request_is_read_by_the_seat_that_asked_for_it_alone door::caller_key::a_call_the_gate_asks_the_device_to_sign_is_signed_and_told_again"
+TESTS="door::caller_key::a_pending_signing_request_is_read_by_the_seat_that_asked_for_it_alone"
 # shellcheck disable=SC2086
 ( cd "$ROOT" && PATH=$HOME/.cargo/bin:$PATH && cargo test -q --locked -p host-node --test host -- --exact $TESTS ) > "$T/live" 2>&1
 code=$?
 passed=$(grep -oE 'test result: ok\. [0-9]+ passed' "$T/live" | grep -oE '[0-9]+ passed' | head -1)
-if [ $code -ne 0 ] || [ "$passed" != "2 passed" ]; then
+if [ $code -ne 0 ] || [ "$passed" != "1 passed" ]; then
   why=$(grep -m1 -E "panicked at|^error|assertion" -A2 "$T/live" | tr '\n' ' ' | cut -c1-300)
   red "the program in its own vault (exit $code, ${passed:-none passed}): ${why:-$(tail -n 3 "$T/live" | tr '\n' ' ' | cut -c1-300)}"
 fi

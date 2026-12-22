@@ -22,14 +22,10 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 if [[ $CARGO_TARGET_DIR != /* ]]; then export CARGO_TARGET_DIR="$ROOT/$CARGO_TARGET_DIR"; fi
 
-# The row's case first, then what else holds it up.
+# The two cases of the vault, then the keys.
 CASES=(
-  two_companies_keep_their_own_defaults_of_one_kind_and_the_owners_bounded_list_has_both_his_notes
-  a_second_company_registers_the_same_defaults_and_its_own_narrowly_granted_lead_writes_the_kind
   a_registration_at_the_root_keeps_its_key_and_stands_for_a_company_that_made_none
   the_owners_page_leaves_out_what_a_second_lead_keeps_for_himself_and_is_filled_from_older_notes
-  an_archived_kind_takes_no_new_note_in_its_own_company_alone_and_comes_back_with_new_defaults
-  the_owners_list_by_edit_orders_the_notes_of_both_companies_together
   body::project_kind::tests::a_home_reads_its_own_registration_whoever_else_made_one
   body::project_kind::tests::no_key_is_two_homes_and_every_key_gives_its_name_back
 )

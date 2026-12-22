@@ -73,12 +73,7 @@ TARGETS = [
         "m3-relayed-words-wake-and-stop-one-place",
         "packs/pack-talk/tests/m3_relayed_words_wake_and_stop_one_place.rs",
         (
-            "relay_words_and_stop_refuse_wrong_binding",
-            "relay_word_is_literal_data_with_relay_source",
-            "relay_words_wake_once_and_replay_same_turn",
-            "relay_stop_pauses_place_until_owner_resume",
-            "relay_permissions_separate_and_end_on_withdrawal",
-            "two_relay_word_ids_read_in_order_same_text",
+            "relayed_words_wake_and_stop_one_place",
         ),
     ),
     (
@@ -94,14 +89,9 @@ TARGETS = [
     ),
     (
         "m3-clock-hands-open-item-to-one-handler",
-        "hosts/home/tests/m3_clock_hands_open_item_to_one_handler.rs",
+        "hosts/home/tests/m3_carried_outcome_reaches_next_opening.rs",
         (
-            "clock_hands_two_tickets_to_two_orders_once",
-            "three_receiver_receipts_are_scoped",
-            "owner_ask_stays_for_relay_read",
-            "reopen_preserves_acceptances",
-            "pause_then_resume_once",
-            "removed_carrier_cannot_handoff",
+            "open_items_go_to_the_one_handler_the_rule_names",
         ),
     ),
     (
@@ -110,8 +100,6 @@ TARGETS = [
         (
             "job_outcome_returns_once_by_named_h7_call",
             "carried_answers_return_once_each_to_entry_lead",
-            "relay_answer_is_not_mirrored",
-            "owed_returns_delivered_once_after_resume",
             "answer_reappears_until_complete_lead_turn_ends",
         ),
     ),

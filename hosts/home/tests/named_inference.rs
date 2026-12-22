@@ -1,322 +1,468 @@
-//! One real Home call from role binding through live delivery, the kept end
-//! and the issuer's view of the send on the next boot.
+//! A model asked by the name of an own server: what it says is heard while it says it, the credit it may take is the
+//! Owner's signed limit at that very moment, and a cut in the middle is neither asked again nor given back.
 #[path = "../src/inference.rs"]
 mod inference;
-use host_home::linked;
-#[path = "named_inference/service.rs"]
-mod service;
-#[path = "named_inference/vault.rs"]
-mod vault;
 
-use core_gate::effect::{IntentKey, rows::read_intent};
+use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome};
+use core_gate::host::named::Job;
 use core_gate::live::Receiver;
-use core_gate::meter::Stage;
-use core_gate::{CallAnswer, CallReq};
+use core_gate::meter::{self, Stage};
+use core_gate::{CallAnswer, CallId, CallReq, ReadState, Times, tick::TickBudget};
+use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::outside::named::{Endpoint, Frame};
-use pack_model_routing::forms::{
-    Bind, CallAnswered, CallAsked, Finish, InputUsage, Message, OutputUsage, Part, Provider, Role,
-    StreamEvent, Usage,
-};
-use pack_model_routing::{verbs, words};
+use core_pack_api::rows::scope::{Moment, Place};
+use host_home::linked::linked;
+use host_node::Host;
+use host_node::outside::{HttpPort, Network, Resolver};
+use pack_budget_presets::policy::{Change, Entry};
+use pack_model_routing::forms::{CallAnswered, StreamEvent};
 use pack_model_wire::Wire;
-use proofs_host::{decode, done, refused};
-use service::{FIRST, Server, WHOLE};
-use std::time::Instant;
-use vault::{Running, TAKE, catalogue, entry, login, provider, servers, set, setup};
+use proofs_host::program::{read, wait_for};
+use proofs_host::seats::{Served, id};
+use proofs_host::{Answer, Authority, Route, Service, decode, done, frame, owner_call, refused};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
-const MODEL: &str = "bud";
-const LOCAL: &str = "peach";
-const PRIVATE: &str = "plum";
+const TAKE: u64 = 7;
+const SERVER: &str = "models.home.arpa";
 
-fn text(s: &str) -> Part {
-    Part::Text {
-        text: s.into(),
-        signature: None,
+/// The events of an answer in two pieces, as each wire writes them, and its end.
+fn events(wire: Wire) -> Vec<Value> {
+    match wire {
+        Wire::Chat => {
+            let delta = |text: &str| json!({"choices": [{"delta": {"content": text}}]});
+            vec![
+                delta("The plum "),
+                delta("flowers."),
+                json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+                json!({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 5}}),
+            ]
+        }
+        Wire::Responses => {
+            let delta = |text: &str| json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": text});
+            let output = json!([{"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "The plum flowers."}]}]);
+            let end = json!({"status": "completed", "output": output, "usage": {"input_tokens": 11, "output_tokens": 5}});
+            vec![
+                delta("The plum "),
+                delta("flowers."),
+                json!({"type": "response.output_text.done", "output_index": 0, "content_index": 0, "text": "The plum flowers."}),
+                json!({"type": "response.completed", "response": end}),
+            ]
+        }
+        _ => {
+            let delta = |text: &str| json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}});
+            let start = json!({"role": "assistant", "content": [], "usage": {"input_tokens": 11, "output_tokens": 0}});
+            vec![
+                json!({"type": "message_start", "message": start}),
+                json!({"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                delta("The plum "),
+                delta("flowers."),
+                json!({"type": "content_block_stop", "index": 0}),
+                json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}}),
+                json!({"type": "message_stop"}),
+            ]
+        }
     }
 }
 
-fn generate(v: &Running, role: &str) -> CallReq {
-    let call = CallAsked {
-        bind: Bind::Role(role.into()),
-        messages: vec![Message {
-            role: Role::User,
-            parts: vec![text("What is flowering?")],
-        }],
-        tools: vec![],
-        params: [("max_output_tokens".into(), "64".into())].into(),
-        schema: None,
-        deadline: None,
-        nobody_waits: false,
-        voice: None,
-    };
-    v.request(verbs::GENERATE, &call)
-}
-
-fn drain(rx: &Receiver, events: &mut Vec<StreamEvent>) {
-    events.extend(rx.drain().iter().map(|bytes| decode::<StreamEvent>(bytes)));
-}
-
-fn visible(events: &[StreamEvent]) -> String {
+fn written(events: &[Value]) -> String {
     events
         .iter()
-        .filter_map(|e| match e {
-            StreamEvent::TextDelta { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
+        .map(|event| format!("data: {event}\n\n"))
         .collect()
 }
 
-fn prefix(v: &mut Running, req: &CallReq, rx: &Receiver, events: &mut Vec<StreamEvent>) {
-    let before = Instant::now();
-    while visible(events).is_empty() {
-        v.tick();
-        drain(rx, events);
+/// An answer that says it holds so many bytes, and these of them.
+fn stream(sent: &str, length: usize) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{sent}"
+    )
+}
+
+/// The own server, which streams its answer whole.
+fn server(wire: Wire, authority: Option<&Authority>) -> Service {
+    let path = match wire {
+        Wire::Chat => "/v1/chat/completions",
+        Wire::Responses => "/v1/responses",
+        _ => "/v1/messages",
+    };
+    let mut sent = written(&events(wire));
+    if wire == Wire::Chat {
+        sent += "data: [DONE]
+
+";
+    }
+    let answer = stream(&sent, sent.len());
+    let routes = vec![Route::new("POST", path, move |_| {
+        Answer::as_written(answer.clone())
+    })];
+    match authority {
+        Some(authority) => Service::start_over_tls(routes, authority.certificate_for(SERVER)),
+        None => Service::start(routes),
+    }
+}
+
+/// An own server that says its first words and breaks off when it is told: its address, and the word.
+fn breaks_off() -> (SocketAddr, mpsc::Sender<()>) {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (address, (breaks, told)) = (listener.local_addr().unwrap(), mpsc::channel());
+    std::thread::spawn(move || {
+        let (mut client, _) = listener.accept().unwrap();
+        let _ = client.read(&mut [0; 1 << 14]);
+        // The comment behind the first words pushes them through.
+        let first = stream(&written(&events(Wire::Chat)[..1]), 1 << 16);
+        write!(client, "{first}:{}\n\n", " ".repeat(1 << 15)).unwrap();
+        let _ = told.recv();
         assert!(
-            before.elapsed() < service::LIMIT,
-            "no live text: {events:?}"
+            listener.set_nonblocking(true).is_ok() && listener.accept().is_err(),
+            "asked once"
         );
-    }
-    assert!(FIRST.starts_with(&visible(events)));
-    assert!(
-        !events
-            .iter()
-            .any(|e| matches!(e, StreamEvent::Done { .. } | StreamEvent::Failed(_)))
-    );
-    assert!(matches!(v.retell(req), CallAnswer::Held { .. }));
+    });
+    (address, breaks)
 }
 
-fn compare(events: &[StreamEvent], reply: &CallAnswered, provider: &str) {
-    let usage = Usage {
-        input: InputUsage {
-            total: 11,
-            ..Default::default()
-        },
-        output: OutputUsage {
-            total: 5,
-            text: 5,
-            reasoning: 0,
-        },
-    };
-    assert_eq!(reply.parts, [text(WHOLE)]);
-    assert_eq!(reply.finish, Finish::Stop);
-    assert_eq!(reply.usage, Some(usage));
-    assert_eq!(reply.partial, None);
-    assert_eq!(reply.served.model, format!("test/{MODEL}"));
-    assert_eq!(reply.served.offer, format!("offer-{provider}"));
-    assert!(reply.served.passed_over.is_empty());
-    assert_eq!(reply.served.cost, None, "free offer, not a money charge");
-    let Some((StreamEvent::Done { message, terminal }, deltas)) = events.split_last() else {
-        panic!("missing terminal: {events:?}")
-    };
-    let [
-        StreamEvent::TextStart { part_id },
-        pieces @ ..,
-        StreamEvent::TextEnd {
-            part_id: end,
-            signature: None,
-        },
-    ] = deltas
-    else {
-        panic!("expected one complete text part: {deltas:?}")
-    };
-    assert_eq!(part_id, end);
-    assert!(
-        pieces.iter().all(
-            |piece| matches!(piece, StreamEvent::TextDelta { part_id: id, .. } if id == part_id)
+/// The port of the wire with a flat quote on one line of credit, whatever is asked.
+struct Quoted {
+    http: HttpPort,
+    wire: Wire,
+    line: Mutex<Option<LineId>>,
+    quoted: Mutex<Option<IntentKey>>,
+}
+
+impl OutsidePort for Quoted {
+    fn meters_operation(&self, operation: Option<&Name>) -> bool {
+        operation == Some(&self.wire.name("provider.named_send"))
+    }
+
+    fn meter_quote(
+        &self,
+        read: &ReadState,
+        call: CallId,
+        person: Id,
+        _: Place,
+        _: Option<&Name>,
+        bytes: &[u8],
+        _: Moment,
+    ) -> Result<meter::Quote, Refusal> {
+        let (key, line) = (
+            IntentKey { call, number: 0 },
+            self.line.lock().unwrap().unwrap(),
+        );
+        *self.quoted.lock().unwrap() = Some(key);
+        let row = core_line::read_line(&read.snapshot, &line).unwrap();
+        let hold = HoldRequest {
+            line,
+            amount: TAKE,
+            unit: row.unit,
+            held_for: HeldFor::Act(call.0),
+        };
+        Ok(meter::Quote {
+            request: IssuerRequest {
+                issuer: row.issuer,
+                generation: row.generation,
+                hold,
+            },
+            effect: key.sent_under(),
+            client: row.issuer,
+            person,
+            provider: Frame::read(bytes)?.name,
+            account: "own".into(),
+            parents: vec![],
+            mode: meter::Mode::Measured,
+            quantum_ms: 1,
+            units: 1,
+            restrictions: vec![],
+        })
+    }
+
+    fn start_named(
+        &self,
+        endpoint: &Endpoint,
+        effect: Id,
+        bytes: &[u8],
+    ) -> Result<Box<dyn Job>, Refusal> {
+        self.http.start_named(endpoint, effect, bytes)
+    }
+
+    fn send(&self, act: Id, bytes: &[u8]) -> SendOutcome {
+        self.http.send(act, bytes)
+    }
+
+    fn look_up(&self, act: Id, bytes: &[u8]) -> LookUp {
+        self.http.look_up(act, bytes)
+    }
+}
+
+/// A home whose role `near` is served by one own server, and what the Owner signed for it.
+struct Desk {
+    home: Served,
+    port: Arc<Quoted>,
+}
+
+impl Desk {
+    fn new(wire: Wire, address: SocketAddr, authority: Option<&Authority>) -> Desk {
+        let network = Network {
+            resolver: Resolver::Fixed([(SERVER.into(), vec![Ipv4Addr::LOCALHOST.into()])].into()),
+            more_trusted_roots: authority.map(Authority::root).into_iter().collect(),
+            deadline: Duration::from_secs(20),
+            largest_answer: 1 << 17,
+            ..Network::reaching_nothing()
+        };
+        let port = Arc::new(Quoted {
+            http: HttpPort::new(network),
+            wire,
+            line: Mutex::default(),
+            quoted: Mutex::default(),
+        });
+        let own = port.clone();
+        let filler = wire.pack();
+        let home = Served::changed(
+            linked,
+            &format!("model {} budget", filler.as_str()),
+            move |opening| {
+                inference::configure_ports(&mut opening.ports);
+                opening
+                    .ports
+                    .outside
+                    .insert(own.wire.provider_port(), own.clone());
+            },
+        );
+        let line = home.owner("line.open", json!({"payer": home.first_person(), "unit": {"class": "Credit", "name": "test.credit"}, "place": home.place, "issuer": null}));
+        home.set_at("line.cap", json!({"Item": line}), json!({"Int": 1000}));
+        *port.line.lock().unwrap() = Some(read(&line));
+
+        // A server with a login is reached over TLS alone, its key kept by the vault.
+        let mut entry = json!({"transport": {"Text": "sse"}});
+        let (mut host, mut login) = (address.to_string(), Value::Null);
+        if authority.is_some() {
+            host = format!("{SERVER}:{}", address.port());
+            let binding = json!({"account": id("own"), "destination": {"host": host, "subdomains": false}, "purpose": wire.serve()});
+            let kept = home.owner("secret.put", json!({"bindings": [binding], "placement": "BearerHeader", "paid": false, "value": b"made-up-key"}));
+            login = json!({"login": kept["secret"], "account": id("own")});
+            entry["login"] = json!({"Text": kept["secret"]});
+            entry["account"] = json!({ "Text": id("own") });
+        }
+        entry["url"] = json!({"Text": format!("{}://{host}/v1", if login.is_null() { "http" } else { "https" })});
+        home.set(
+            wire.name("servers").as_str(),
+            json!({"Map": {"own": {"Map": entry}}}),
+        );
+        let cache = pack_model_routing::forms::CacheWindows::default();
+        home.owner("model.provider.put", json!({"name": "own", "filler": filler, "locality": "OwnServer", "host": host, "base_path": "/v1", "login": login,
+            "codecs": {"Generate": pack_model_wire::codecs(wire)[0]}, "requests_a_minute": 0, "cache": cache, "prepaid": false, "sends_output_cap": true, "max_output_tokens": 0}));
+        home.owner("model.model.put", json!({"id": "test/bud", "kinds": ["Generate"], "takes_images": false, "takes_audio": false, "context_tokens": 32768, "max_output_tokens": 4096,
+            "prices": pack_model_routing::forms::Prices::default(), "descriptions": ["bud", "", "", ""], "scores": [], "retires_at": null, "abilities": ["Streaming"]}));
+        home.owner("model.offer.put", json!({"name": "near", "model": "test/bud", "provider": "own", "wire_model": "bud", "kinds": ["Generate"], "paid": "Free"}));
+        home.set(
+            "model.roles",
+            json!({"Map": {"near": {"List": [{"Text": "near"}]}}}),
+        );
+        home.owner("model.here.report", Value::Null);
+        Desk { home, port }
+    }
+
+    /// The Owner signs how much credit the server may take, one request at a time.
+    fn limit(&mut self, revision: u32, replaces: Value, cap: u64) -> Value {
+        let (owner, place) = (self.home.first_person().clone(), self.home.place.clone());
+        self.home.machine.later(10);
+        let line =
+            json!({"provider": "own", "payer": owner, "class": "Credit", "unit": "test.credit"});
+        let scope = json!({"line": line, "place": place, "account": null, "person": null, "tree": null, "project": null, "purpose": null});
+        let limit = json!({"scope": scope, "aliases": [], "owner": owner, "kind": "Ceiling", "from": 0, "until": u64::MAX / 2, "zone": "UTC", "windows": [], "cap": cap, "max_price": null, "slots": 1, "permission": id("limit")});
+        let change: Change = read(
+            &json!({"source": "own", "place": place, "revision": revision, "replaces": replaces, "words": "The own server's credit.", "spoken_at": self.home.machine.now(), "limits": [limit]}),
+        );
+        let name = format!("limit {revision}");
+        let (signed, _) = owner_call(self.home.stop(), &name, "budget.limits.change", &change);
+        json!(decode::<Entry>(&signed).signed.act)
+    }
+
+    fn turn(&mut self) {
+        self.home.machine.later(10);
+        self.home.stop().tick(TickBudget::default());
+    }
+
+    /// A question to the role: the call, its intent, and what is heard of the answer, when it was let through.
+    fn ask(&mut self) -> (CallReq, IntentKey, Option<Receiver>) {
+        let now = Moment(self.home.machine.now() + 10);
+        self.home.machine.at(now.0);
+        let place = read(&self.home.place);
+        let call = CallId::of(&[&now.0.to_be_bytes()]);
+        let message = json!({"role": "User", "parts": [{"Text": {"text": "What flowers?", "signature": null}}]});
+        let asked: pack_model_routing::forms::CallAsked = read(
+            &json!({"bind": {"Role": "near"}, "messages": [message], "tools": [], "params": {"max_output_tokens": "64"}, "schema": null, "deadline": null, "nobody_waits": false, "voice": null}),
+        );
+        let host = self.home.stop();
+        let presented = host
+            .gate()
+            .present_signing_key(
+                call,
+                Times {
+                    authority: now,
+                    recording: now,
+                },
+            )
+            .unwrap();
+        let request = CallReq {
+            call,
+            verb: pack_model_routing::verbs::GENERATE,
+            input: frame(postcard::to_allocvec(&asked).unwrap()),
+            place,
+            for_whom: None,
+            presented,
+        };
+        let (answer, heard) = host.call_observing(request.clone());
+        assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
+        (request, self.port.quoted.lock().unwrap().unwrap(), heard)
+    }
+
+    fn again(&mut self, asked: &CallReq) -> CallAnswer {
+        let host: &mut Host = self.home.stop();
+        host.call_with_this_machines_key(
+            asked.call,
+            asked.verb.clone(),
+            asked.input.clone(),
+            asked.place,
         )
-    );
-    assert_eq!(visible(deltas), WHOLE);
-    assert_eq!(message.role, Role::Assistant);
-    assert_eq!(message.parts, reply.parts);
-    assert_eq!(terminal.usage, reply.usage);
-    assert_eq!(terminal.finish, reply.finish);
-    assert_eq!(terminal.partial, reply.partial);
-    assert_eq!(terminal.model_answered, reply.served.model_answered);
-}
-
-fn begin(v: &mut Running, req: &CallReq, p: &Provider) -> (IntentKey, Receiver) {
-    let starts = v.starts();
-    let rx = v
-        .observe(req)
-        .expect("a private drain on the generation wait");
-    let key = v.key();
-    let intent = read_intent(&v.host.gate().store_snapshot(), &key)
         .unwrap()
-        .unwrap();
-    assert_eq!(
-        intent.port,
-        Wire::of_pack(&p.filler).unwrap().provider_port()
-    );
-    let frame = Frame::read(&intent.request).unwrap();
-    let endpoint = Endpoint::parse(&entry(p)).unwrap();
-    assert_eq!(frame.name, p.name);
-    assert_eq!(frame.digest, endpoint.digest);
-    assert_eq!(frame.request.host, endpoint.host);
-    assert_eq!(
-        frame.request.login.map(|h| (h.login, h.account)),
-        p.login.map(|h| (h.login, h.account))
-    );
-    assert_eq!(v.starts(), starts, "no send at admission");
-    assert!(rx.drain().is_empty());
-    (key, rx)
-}
-
-fn complete(
-    v: &mut Running,
-    server: &Server,
-    p: &Provider,
-    req: &CallReq,
-    key: IntentKey,
-    rx: Receiver,
-) {
-    let n = server.count();
-    let mut events = Vec::new();
-    v.tick();
-    assert_eq!(v.starts().last(), Some(&key.sent_under()));
-    server.deliver(false, || prefix(v, req, &rx, &mut events));
-    let (bytes, receipt) = done(v.finish(req), &verbs::GENERATE);
-    drain(&rx, &mut events);
-    compare(&events, &decode(&bytes), &p.name);
-    v.tick();
-    let (again, kept) = done(v.retell(req), &verbs::GENERATE);
-    assert_eq!((again, kept.id), (bytes, receipt.id));
-    assert!(rx.drain().is_empty());
-    server.check(n, &key.sent_under().to_hex(), MODEL);
-}
-
-fn roundtrip(wire: Wire) {
-    let clear = Server::new(wire, false);
-    let tls = Server::new(wire, true);
-    let mut v = setup(wire, true);
-    let handle = login(&mut v, wire, &tls.host());
-    let local = provider(wire, LOCAL, clear.host(), None);
-    let private = provider(wire, PRIVATE, tls.host(), Some(handle));
-    set(
-        &mut v,
-        wire.name("servers"),
-        servers(&[local.clone(), private.clone()]),
-    );
-    catalogue(&mut v, MODEL, &[("near", &local), ("far", &private)]);
-    let mut v = Running::new(v, wire, tls.network(), TAKE);
-    let mut keys = Vec::new();
-    for (role, p, server) in [("near", &local, &clear), ("far", &private, &tls)] {
-        v.limit(&p.name, TAKE, None);
-        let req = generate(&v, role);
-        let (key, rx) = begin(&mut v, &req, p);
-        let meter = v.meter(key).unwrap();
-        assert_eq!(meter.stage, Stage::Intended);
-        assert_eq!(meter.hold.amount, TAKE);
-        complete(&mut v, server, p, &req, key, rx);
-        keys.push(key);
     }
-    let v = v.reopen();
-    assert_eq!(
-        v.starts(),
-        keys.iter().map(IntentKey::sent_under).collect::<Vec<_>>()
-    );
-    for key in keys {
-        let reading = v.meter(key).unwrap();
-        assert_eq!(reading.admission.lease.effect, key.sent_under());
-        assert_eq!(reading.stage, Stage::Settled);
-        assert_eq!(reading.hold.charged, TAKE);
-        assert_eq!((reading.count.held, reading.count.spent), (0, 2 * TAKE));
+
+    /// The end of a question, and every event heard on the way.
+    fn end(&mut self, asked: &CallReq, heard: &Receiver) -> (CallAnswer, Vec<StreamEvent>) {
+        let mut events = vec![];
+        let answer = wait_for("the answer's end", || {
+            self.turn();
+            events.extend(
+                heard
+                    .drain()
+                    .iter()
+                    .map(|bytes| decode::<StreamEvent>(bytes)),
+            );
+            Some(self.again(asked)).filter(|answer| !matches!(answer, CallAnswer::Held { .. }))
+        });
+        events.extend(
+            heard
+                .drain()
+                .iter()
+                .map(|bytes| decode::<StreamEvent>(bytes)),
+        );
+        (answer, events)
+    }
+
+    /// Where the credit of a question stands: its stage, what the line holds and what it spent.
+    fn credit(&mut self, key: IntentKey) -> (Stage, u64, u64) {
+        let now = Moment(self.home.machine.now());
+        let read = self.home.stop().gate().read_metered(
+            key.sent_under(),
+            Times {
+                authority: now,
+                recording: now,
+            },
+        );
+        let read = read.unwrap().unwrap();
+        (read.stage, read.count.held, read.count.spent)
     }
 }
 
-#[test]
-fn responses_by_role() {
-    roundtrip(Wire::Responses);
+fn said(events: &[StreamEvent]) -> String {
+    let words = events.iter().filter_map(|event| match event {
+        StreamEvent::TextDelta { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    words.collect()
 }
+
 #[test]
 fn messages_by_role() {
-    roundtrip(Wire::Messages);
-}
-
-fn local(signed_read: bool, amount: u64) -> (Server, Provider, Running) {
-    let wire = Wire::Chat;
-    let server = Server::new(wire, false);
-    let mut v = setup(wire, signed_read);
-    let p = provider(wire, LOCAL, server.host(), None);
-    set(
-        &mut v,
-        wire.name("servers"),
-        servers(std::slice::from_ref(&p)),
-    );
-    catalogue(&mut v, MODEL, &[("near", &p)]);
-    let v = Running::new(v, wire, server.network(), amount);
-    (server, p, v)
-}
-
-fn held(v: &mut Running, role: &str) {
-    let before = v.asks();
-    let req = generate(v, role);
-    assert!(v.observe(&req).is_none());
-    let asks = v.asks();
-    assert_eq!(
-        asks.len(),
-        before.len() + 1,
-        "expected a notice for the held send"
-    );
-    assert!(
-        asks.iter().any(|ask| ask.verb == Some(Wire::Chat.serve())
-            && !before.iter().any(|old| old.ask == ask.ask))
-    );
-    assert!(matches!(v.retell(&req), CallAnswer::Held { .. }));
+    let authority = Authority::new();
+    for (wire, authority) in [(Wire::Responses, None), (Wire::Messages, Some(&authority))] {
+        let service = server(wire, authority);
+        let mut desk = Desk::new(wire, service.address(), authority);
+        desk.limit(1, Value::Null, TAKE);
+        let (asked, key, heard) = desk.ask();
+        assert_eq!(
+            (desk.credit(key), service.seen().len()),
+            ((Stage::Intended, TAKE, 0), 0)
+        );
+        let (answer, events) = desk.end(&asked, &heard.unwrap());
+        let (bytes, _) = done(answer, &asked.verb);
+        let answered: CallAnswered = decode(&bytes);
+        assert_eq!(
+            (said(&events).as_str(), &answered.served.offer),
+            ("The plum flowers.", &"near".to_string())
+        );
+        assert!(
+            matches!(events.last(), Some(StreamEvent::Done { message, .. }) if message.parts == answered.parts)
+        );
+        assert_eq!(answered.usage.unwrap().input.total, 11);
+        assert_eq!(done(desk.again(&asked), &asked.verb).0, bytes, "kept");
+        assert_eq!(desk.credit(key), (Stage::Settled, 0, TAKE));
+        let [request] = &service.seen()[..] else {
+            panic!("one request")
+        };
+        assert_eq!(
+            request.header("authorization"),
+            authority.map(|_| "Bearer made-up-key")
+        );
+    }
 }
 
 #[test]
 fn concurrent_reservation_and_a_signed_tightening_bind_the_next_call() {
-    let (server, p, mut v) = local(true, TAKE);
-    let old = v.limit(LOCAL, 3 * TAKE, None);
-    let first = generate(&v, "near");
-    let (key, rx) = begin(&mut v, &first, &p);
-    assert_eq!(v.meter(key).unwrap().count.held, TAKE);
-    held(&mut v, "near"); // There is credit, but no second slot.
-    assert!(v.starts().is_empty());
-    complete(&mut v, &server, &p, &first, key, rx);
-    assert_eq!(v.meter(key).unwrap().stage, Stage::Settled);
+    let service = server(Wire::Chat, None);
+    let mut desk = Desk::new(Wire::Chat, service.address(), None);
+    let signed = desk.limit(1, Value::Null, 3 * TAKE);
+    let (first, key, heard) = desk.ask();
+    assert!(
+        desk.ask().2.is_none(),
+        "there is credit, and no second place"
+    );
+    done(desk.end(&first, &heard.unwrap()).0, &first.verb);
 
-    // The slot is free again. Tighten between reserving and dispatch so both
-    // that dispatch and a fresh request must use the new signed revision.
-    let pending = generate(&v, "near");
-    let (reserved, rx) = begin(&mut v, &pending, &p);
-    assert_eq!(v.meter(reserved).unwrap().stage, Stage::Intended);
-    v.limit(LOCAL, TAKE, Some(&old));
-    for _ in 0..6 {
-        v.tick();
-    }
-    let returned = v.meter(reserved).unwrap();
-    assert_eq!(returned.stage, Stage::Returned);
-    assert_eq!((returned.count.held, returned.count.spent), (0, TAKE));
-    assert!(rx.drain().is_empty());
-    assert!(matches!(v.retell(&pending), CallAnswer::Held { .. }));
-    held(&mut v, "near");
-    v.tick();
-    assert_eq!(v.starts(), [key.sent_under()]);
-    assert_eq!(server.count(), 1);
+    // Tightened between the reservation and the send, the new limit binds what was reserved under the old one.
+    let (waiting, reserved, _) = desk.ask();
+    assert_eq!(desk.credit(reserved).0, Stage::Intended);
+    desk.limit(2, signed, TAKE);
+    (0..6).for_each(|_| desk.turn());
+    assert_eq!(desk.credit(reserved), (Stage::Returned, 0, TAKE));
+    assert!(matches!(desk.again(&waiting), CallAnswer::Held { .. }) && desk.ask().2.is_none());
+    assert_eq!(
+        (desk.credit(key).0, service.seen().len()),
+        (Stage::Settled, 1)
+    );
 }
 
 #[test]
 fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
-    let (server, p, mut v) = local(true, TAKE);
-    v.limit(LOCAL, TAKE, None);
-    let req = generate(&v, "near");
-    let (key, rx) = begin(&mut v, &req, &p);
-    v.tick();
-    let mut events = vec![];
-    server.deliver(true, || prefix(&mut v, &req, &rx, &mut events));
-    assert_eq!(refused(v.finish(&req)).word, words::NOT_CONFIRMED);
-    drain(&rx, &mut events);
-    assert_eq!(visible(&events), FIRST);
-    assert!(!events.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
-    let mut v = v.reopen();
-    for _ in 0..3 {
-        v.tick();
-    }
-    assert_eq!(refused(v.retell(&req)).word, words::NOT_CONFIRMED);
-    let reading = v.meter(key).unwrap();
-    assert_eq!(reading.stage, Stage::Unknown);
-    assert_eq!((reading.count.held, reading.count.spent), (TAKE, 0));
-    assert_eq!(v.starts(), [key.sent_under()]);
-    server.check(0, &key.sent_under().to_hex(), MODEL);
+    let (address, breaks) = breaks_off();
+    let mut desk = Desk::new(Wire::Chat, address, None);
+    desk.limit(1, Value::Null, TAKE);
+    let (asked, key, heard) = desk.ask();
+    let heard = heard.unwrap();
+    let first = wait_for("the first words", || {
+        desk.turn();
+        let events: Vec<StreamEvent> = heard.drain().iter().map(|bytes| decode(bytes)).collect();
+        Some(said(&events)).filter(|words| !words.is_empty())
+    });
+    assert_eq!(first, "The plum ");
+    assert!(matches!(desk.again(&asked), CallAnswer::Held { .. }));
+    breaks.send(()).unwrap();
+    let (answer, events) = desk.end(&asked, &heard);
+    assert_eq!(
+        refused(answer).word,
+        pack_model_routing::words::NOT_CONFIRMED
+    );
+    assert_eq!(said(&events), "");
+    desk.home.reopen();
+    (0..3).for_each(|_| desk.turn());
+    assert_eq!(
+        refused(desk.again(&asked)).word,
+        pack_model_routing::words::NOT_CONFIRMED
+    );
+    assert_eq!(desk.credit(key), (Stage::Unknown, TAKE, 0));
 }

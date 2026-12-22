@@ -634,7 +634,7 @@ for that person. What each test proves is unchanged and every name is kept.
 - pack-trusted-contact `gate::{a_held_accept_that_ends_done_keeps_no_held_row_past_its_end,
   today_a_contact_who_is_not_shown_their_own_row_is_not_given_the_relation_and_cannot_accept_it}`.
 
-In these nine a member who holds `setting.set` changes a normal key, the control beside the refusal of a risky one. The
+In these eight a member who holds `setting.set` changes a normal key, the control beside the refusal of a risky one. The
 call was not signed, and was held for the Owner's yes before the Gate came to the signature; with no ask the Gate wants
 the signature at once (`gate.sign_this_first`), so the member's own device signs it (`set_signed`, `call_signed`). The
 refusal of the risky key, which each test is there for, is unchanged.
@@ -643,8 +643,7 @@ refusal of the risky key, which each test is there for, is unchanged.
   pack-clipboard `gate`, the test of sentence 8, pack-context-board
   `owed::the_fence_of_outside_text_is_changed_by_the_owner_only_and_the_change_stands_in_a_stored_row`, pack-lens
   `versions::a_tree_whose_leaf_holds_an_address_is_refused_and_names_the_setting_and_a_member_cannot_switch_the_key`,
-  pack-persona `a_member_cannot_set_either_risky_key_and_the_owner_can`, pack-rented-machine-providers
-  `gate::a_member_cannot_change_the_boot_image`, pack-sandbox-runner
+  pack-rented-machine-providers `gate::a_member_cannot_change_the_boot_image`, pack-sandbox-runner
   `gate::the_three_risky_keys_are_changed_by_the_owner_only`, pack-speaker-recognition
   `speaker_enroll_needs_yes_is_changed_by_the_owner_only_and_a_caller_is_matched_and_never_enrolled` and pack-tasks
   `gate`, the test of its sentence 8.

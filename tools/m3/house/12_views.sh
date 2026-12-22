@@ -63,7 +63,7 @@ TARGETS = (
     ),
     (
         "seat-spend-can-be-added-up",
-        "core/core-gate/tests/seat_spend_can_be_added_up.rs",
+        "core/core-gate-tests/tests/seat_spend_can_be_added_up.rs",
         (
             "pages_order_by_time_and_id",
             "scoped_totals_match_receipts",

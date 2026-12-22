@@ -257,4 +257,5 @@ word rule (`core_memory::index::channel_terms`, which the note search scores wit
 and the character n-grams of text written without spaces), not by the hook's own splitter; a turn the hooks kept (opened
 by a start, or an end's own `asked: ... / done and said: ...` turn) is still a line only when no note is found (q41), a
 turn said in the room otherwise is a line whenever it holds the words (q49). The booked check of M2-16 is
-the test `m2_batch_talk_recall` of the crate host-home, as the batch read wrote it.
+the unit test `a_start_looks_up_the_words_that_carry_the_turn` of hosts/node/src/hook.rs: the terms of that task
+find a turn that holds its words and not its clause.

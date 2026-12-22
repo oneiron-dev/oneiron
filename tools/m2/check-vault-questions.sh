@@ -5,7 +5,7 @@
 # columns: the build rows parts and r31; the question q204 about parts, default steel, open; the question q205 about r31,
 # which the table alone says answered), copies it with tools/m2/lane_questions.py (copy), and projects onto the copy the
 # vault's reads of the table's place in the door's form (tasks.list, tasks.brief, tasks.tries, tasks.questions), as
-# packs/pack-tasks/tests/lane_questions.rs drives the vault itself:
+# hosts/home/tests/table_evidence.rs drives the vault itself (the seat's one act that answers a question):
 #   answered  q204 asked by its asker, edited, answered by the seat look in one act (the brief's third revision, the answer
 #             whole): the copy's q204 reads answered, the question as edited, about parts, default steel, the answer whole
 #             byte for byte, its place kept, its asker and its answering seat beside it; q205 reads open, as the vault holds

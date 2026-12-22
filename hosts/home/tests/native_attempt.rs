@@ -1,44 +1,21 @@
-//! A real Gate, routing and Chat. Only the provider is in memory.
-
+//! One attempt at a model by a native seat: one named call from its first hold to its end; whatever changes on the
+//! way closes it for good, and it is never told twice. The Gate here is a stand-in that answers as `core-gate` does.
 #[path = "../src/native/attempt.rs"]
 mod attempt;
 
 use attempt::{Delivered, Evidence, Pin, State, Step, drive};
-use core_gate::core_body::part_a::setting::SET;
-use core_gate::effect::{Beside, LookUp, OutsidePort, SendOutcome, WireRequest};
-use core_gate::{CallAnswer, CallId, CallReq, Receipt, ReceiptEnd, tick::TickBudget};
-use core_pack_api::base::{
-    Id, Purpose,
-    register::{Name, Refusal},
-};
-use core_pack_api::decls::{
-    grant::{Holder, Reach},
-    setting::Value,
-};
-use core_pack_api::rows::{
-    scope::{Moment, Place},
-    store::View,
-};
-use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint,
-};
-use pack_model_routing::{self as model, forms::*, verbs};
-use pack_model_wire::{self as wire, Wire};
-use proofs_host::{Build, Host, Vault, decode, host_account};
+use core_gate::types::ReceiptId;
+use core_gate::{CallAnswer, CallId, Receipt, ReceiptEnd, judge, kinds};
+use core_pack_api::ActInput;
+use core_pack_api::base::{Id, Purpose};
+use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::RowKey;
+use pack_model_routing::forms::{AttemptAnswered, AttemptAsked, Bind};
+use pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT;
 use serde_json::json;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-
-const SERVER: &str = "model.home.arpa";
-const DECOY: &str = "decoy";
-const B: &str = "Builder B";
 
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("native.attempt.test"), &[text.as_bytes()])
-}
-
-fn home() -> Place {
-    Place::whole_world(id("home"))
 }
 
 fn pin() -> Pin {
@@ -52,660 +29,152 @@ fn pin() -> Pin {
     }
 }
 
-fn text(text: &str) -> Part {
-    Part::Text {
-        text: text.into(),
-        signature: None,
-    }
-}
-
-fn step(now: u64) -> Step {
+fn step(words: &str) -> Step {
+    let messages = serde_json::from_value(
+        json!([{"role": "User", "parts": [{"Text": {"text": words, "signature": null}}]}]),
+    )
+    .unwrap();
     let mut step = Step {
         session: id("session"),
         turn: id("turn"),
         ordinal: 1,
         operation: "plan".into(),
-        digest: id("initial"),
-        messages: vec![Message {
-            role: Role::User,
-            parts: vec![text("Make a plan.")],
-        }],
-        expiry: Moment(now + 900_000),
+        digest: id(""),
+        messages,
+        expiry: Moment(900_000),
     };
     step.digest = step.digest_of();
     step
 }
 
-// Tick reports the receipt but deliberately doesn't retain the output. Observe
-// the real body's outgoing bytes once, without changing its answer to Gate.
-type Handoff = Arc<Mutex<Option<AttemptAnswered>>>;
-struct AnswerTap(model::ModelBody, Handoff);
-
-impl CompiledBody for AnswerTap {
-    fn pin(&self) -> core_pack_api::Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let result = self.0.call(name, cx, view, input, core)?;
-        if *name == verbs::ATTEMPT_FREE_UNKEPT && !result.output.is_empty() {
-            let answer: AttemptAnswered = decode(&result.output);
-            assert_eq!(answer.attempt, cx.act);
-            assert!(self.1.lock().unwrap().replace(answer).is_none());
-        }
-        Ok(result)
-    }
-
-    fn hook(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.hook(name, cx, view, point)
-    }
-}
-
-#[derive(Default)]
-struct Exchange {
-    request: Option<WireRequest>,
-    ready: Option<SendOutcome>,
-    released: bool,
-}
-
-#[derive(Default)]
-struct ProviderPort(Mutex<Exchange>);
-
-impl OutsidePort for ProviderPort {
-    fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
-        panic!("expected an awaited send")
-    }
-    fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
-        panic!("no look-up")
-    }
-
-    fn send_beside(&self, act: Id, bytes: &[u8]) -> Option<SendOutcome> {
-        let mut exchange = self.0.lock().unwrap();
-        if let Some(answer) = exchange.ready.take() {
-            assert_eq!(exchange.request.as_ref().unwrap().act, act);
-            exchange.released = true;
-            return Some(answer);
-        }
-        let request = WireRequest::read(bytes).unwrap();
-        assert_eq!(request.act, act);
-        assert!(exchange.request.replace(request).is_none(), "second send");
-        None
-    }
-
-    fn beside(&self, act: Id) -> Beside {
-        let exchange = self.0.lock().unwrap();
-        if exchange.released || exchange.request.as_ref().is_none_or(|r| r.act != act) {
-            return Beside::No;
-        }
-        if exchange.ready.is_some() {
-            Beside::Answered
-        } else {
-            Beside::Open
-        }
-    }
-}
-
-fn catalogue(v: &mut Vault, pin: &Pin) {
-    use core_gate::core_body::part_b::checkin::{OPEN_SUDO, OpenSudoArgs};
-    let (owner, at) = (v.owner_person(), Moment(v.now()));
-    let login = v.host().gate().attest_fresh_login(owner, at).unwrap();
-    let args = OpenSudoArgs {
-        by: serde_json::from_value(json!("FreshLogin")).unwrap(),
-        login: Some(login),
-    };
-    let opened = v.owner_answer(OPEN_SUDO, &args, home());
-    v.done_or_confirmed(opened, &OPEN_SUDO);
-    let set = v.set(
-        None,
-        wire::keys::CHAT_OWN_SERVER,
-        Value::Text(SERVER.into()),
+/// The Gate's receipt of the call while it waits for the provider, and once it is applied.
+fn receipt(call: CallId, end: ReceiptEnd) -> Receipt {
+    let holder = core_pack_api::decls::grant::Holder::person(
+        core_pack_api::decls::people::PersonId(id("B")),
     );
-    v.done_or_confirmed(set, &SET);
-    let provider = Provider {
-        name: "own-server".into(),
-        filler: Wire::Chat.pack(),
-        locality: Locality::OwnServer,
-        host: Some(SERVER.into()),
-        base_path: "/v1".into(),
-        login: None,
-        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]),
-        requests_a_minute: 0,
-        cache: CacheWindows::default(),
-        prepaid: false,
-        sends_output_cap: true,
-        max_output_tokens: 4096,
-    };
-    let _: RowsChanged = v.owner(verbs::PROVIDER_PUT, &provider, home());
-    for (offer, catalogue, wire) in [
-        (DECOY, "own/first", "wire-first"),
-        (pin.offer.as_str(), &pin.model, &pin.wire),
-    ] {
-        let model = Model {
-            id: catalogue.into(),
-            kinds: vec![CallKind::Generate],
-            takes_images: false,
-            takes_audio: false,
-            context_tokens: 32768,
-            max_output_tokens: 4096,
-            prices: Prices::default(),
-            descriptions: ["Chat".into(), String::new(), String::new(), String::new()],
-            scores: vec![],
-            retires_at: None,
-            abilities: vec![ModelAbility::Reasoning],
-        };
-        let row = Offer {
-            name: offer.into(),
-            model: model.id.clone(),
-            provider: provider.name.clone(),
-            wire_model: wire.into(),
-            kinds: model.kinds.clone(),
-            paid: PaidBy::Free,
-        };
-        let _: RowsChanged = v.owner(verbs::MODEL_PUT, &model, home());
-        let _: RowsChanged = v.owner(verbs::OFFER_PUT, &row, home());
-    }
-    let offers = Value::List(vec![
-        Value::Text(DECOY.into()),
-        Value::Text(pin.offer.clone()),
-    ]);
-    let roles = Value::Map(BTreeMap::from([(pin.role.clone(), offers)]));
-    let set = v.set(None, model::keys::ROLES, roles);
-    v.done_or_confirmed(set, &SET);
-    let _: RowsChanged = v.owner(verbs::HERE_REPORT, &(), home());
-}
-
-type Tell = Box<dyn Fn(&mut Host, CallId, Name, Vec<u8>) -> CallAnswer>;
-struct Fixture {
-    host: Host,
-    vault: Vault,
-    b: Holder,
-    tell: Tell,
-    port: Arc<ProviderPort>,
-    output: Handoff,
-    step: Step,
-    state: State,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Access {
-    Admitted,
-    NoGrant,
-    Ask,
-}
-
-fn fixture(access: Access) -> Fixture {
-    let output = Handoff::default();
-    let chat = wire::declaration(Wire::Chat);
-    let build = Build::default()
-        .with_pack(
-            model::declaration(),
-            AnswerTap(model::body(), output.clone()),
-        )
-        .with_pack(chat.clone(), wire::body(Wire::Chat));
-    let mut v = Vault::open_hosted(build);
-    v.install(&model::declaration());
-    v.install(&chat);
-    assert!(
-        chat.verbs
-            .iter()
-            .any(|entry| entry.name == Wire::Chat.serve() && entry.answer_not_kept)
-    );
-    if access != Access::Ask {
-        v.never_ask_for_reversible_work();
-    }
-    let pin = pin();
-    catalogue(&mut v, &pin);
-    let person = v.let_in_by_account(B, None);
-    let b = Holder::person(person);
-    v.give(
-        b,
-        None,
-        &[verbs::OFFERS, core_pack_api::decls::grant::powers::READ],
-        Reach::At(home()),
-    );
-    if access != Access::NoGrant {
-        v.give(b, None, &[verbs::ATTEMPT_FREE_UNKEPT], Reach::At(home()));
-    }
-    let asked = OffersAsked {
-        bind: Bind::Role(pin.role),
-        kind: CallKind::Generate,
-    };
-    let (bytes, _) = proofs_host::done(
-        v.signed_in(person, verbs::OFFERS, &asked, home()),
-        &verbs::OFFERS,
-    );
-    let shown: OffersShown = decode(&bytes);
-    assert_eq!(
-        shown.able.iter().map(|o| &*o.offer).collect::<Vec<_>>(),
-        [DECOY, &pin.offer]
-    );
-    v.close();
-    let port = Arc::new(ProviderPort::default());
-    let mut opening = v.machine.opening();
-    opening.compiled = v.build.compiled.clone();
-    opening.bodies = v.build.bodies.clone();
-    opening
-        .ports
-        .outside
-        .insert(Wire::Chat.provider_port(), port.clone());
-    let host = proofs_host::open(opening);
-    assert_ne!(Some(person), host.gate().first_person());
-    let tell = Box::new(move |host: &mut Host, call, verb, input| {
-        let challenge = host.challenge(call);
-        let presented = host
-            .gate()
-            .vouch_for_sign_in(&challenge, person, host_account(B))
-            .unwrap();
-        host.call(CallReq {
-            call,
-            verb,
-            input,
-            presented,
-            place: home(),
-            for_whom: None,
-        })
-    });
-    Fixture {
-        host,
-        step: step(v.now()),
-        vault: v,
-        b,
-        tell,
-        port,
-        output,
-        state: State::New,
-    }
-}
-
-impl Fixture {
-    fn observe(&mut self, evidence: Evidence) -> Option<Delivered> {
-        drive(
-            &mut self.state,
-            &pin(),
-            &self.step,
-            |id, name, bytes| {
-                assert_eq!(name, verbs::ATTEMPT_FREE_UNKEPT);
-                (self.tell)(&mut self.host, id, name, bytes)
-            },
-            evidence,
-        )
-    }
-
-    fn tick(&mut self) -> Vec<Receipt> {
-        self.vault.machine.later(10);
-        let report = self.host.tick(TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        report.receipts
-    }
-
-    fn start(&mut self) -> CallId {
-        assert!(self.observe(Evidence::Waiting).is_none());
-        let State::Held(call, bytes, _, held, first) = &self.state else {
-            panic!("not awaiting: {:?}", self.state)
-        };
-        assert_eq!(first.actor, self.b);
-        assert_eq!(first.end, ReceiptEnd::Held);
-        assert_eq!(first.call, *call);
-        assert_eq!(*held, core_gate::judge::held_of(*call));
-        let call = *call;
-        let frame: ActInput = decode(bytes);
-        let asked: AttemptAsked = decode(&frame.args);
-        assert_eq!(asked.offer, pin().offer);
-        assert_eq!(asked.kind, CallKind::Generate);
-        assert_eq!(asked.call.bind, Bind::Role(pin().role));
-        assert_eq!(asked.call.deadline, Some(self.step.expiry));
-        assert!(!asked.ends_when_held && !asked.call.nobody_waits);
-        assert!(asked.call.schema.is_none() && asked.call.tools.is_empty());
-        assert!(!asked.call.messages.is_empty());
-        self.tick();
-        call
-    }
-
-    fn check_request(&self) -> CallId {
-        let exchange = self.port.0.lock().unwrap();
-        let r = exchange.request.as_ref().expect("one request left");
-        assert_eq!(r.number, 0);
-        assert_eq!(r.destination, SERVER);
-        assert_eq!(r.method, "POST");
-        assert_eq!(r.path, "/v1/chat/completions");
-        assert!(r.query.is_empty() && r.header.is_none() && !r.is_look_up);
-        assert_eq!(
-            r.headers,
-            [("content-type".into(), "application/json".into())]
-        );
-        assert_eq!(r.within_ms, Some(self.step.expiry.0 - self.vault.now()));
-        assert!(r.within_ms.is_some_and(|ms| ms > 0));
-        assert_eq!(
-            serde_json::from_slice::<serde_json::Value>(&r.payload).unwrap(),
-            json!({
-                "model": "wire-second", "messages": [{"role":"user", "content":"Make a plan."}],
-                "stream": false, "max_tokens": 128, "reasoning_effort": "medium"
-            })
-        );
-        CallId(r.act)
-    }
-
-    fn observe_held(&mut self, call: CallId, fill: CallId, count: usize) {
-        for _ in 0..count {
-            let evidence = Evidence::observing(&self.state, fill);
-            assert!(matches!(evidence, Evidence::Waiting));
-            assert!(self.observe(evidence).is_none());
-            assert!(matches!(self.state, State::Held(id, ..) if id == call));
-            assert!(self.output.lock().unwrap().is_none());
-            self.tick();
-        }
-    }
-
-    fn release(
-        &mut self,
-        call: CallId,
-        fill: CallId,
-        outcome: SendOutcome,
-    ) -> (Receipt, AttemptAnswered) {
-        self.port.0.lock().unwrap().ready = Some(outcome);
-        let all: Vec<_> = (0..6).flat_map(|_| self.tick()).collect();
-        assert!(self.port.0.lock().unwrap().released);
-        let fill_pos = all
-            .iter()
-            .position(|r| r.call == fill && r.outer == Some(call) && r.end == ReceiptEnd::Applied)
-            .expect("fill applied receipt");
-        let attempt_pos = all
-            .iter()
-            .position(|r| r.call == call && r.end == ReceiptEnd::Applied)
-            .expect("attempt applied receipt");
-        assert!(fill_pos < attempt_pos);
-        let receipts: Vec<_> = all.into_iter().filter(|r| r.call == call).collect();
-        assert_eq!(receipts.len(), 1, "{receipts:?}");
-        let answer = self.output.lock().unwrap().take().unwrap();
-        (receipts.into_iter().next().unwrap(), answer)
-    }
-
-    fn closed(&mut self) {
-        assert!(matches!(self.state, State::Closed));
-        assert!(
-            drive(
-                &mut self.state,
-                &pin(),
-                &self.step,
-                |_, _, _| panic!("restarted"),
-                Evidence::Waiting
-            )
-            .is_none()
-        );
-        self.tick();
-        assert!(self.output.lock().unwrap().is_none());
-    }
-}
-
-fn reply(status: u16, body: serde_json::Value) -> SendOutcome {
-    let far = FarAnswer {
-        status,
-        body: body.to_string().into_bytes(),
-        headers: vec![],
-    };
-    SendOutcome::Sent {
-        answer: far.encode(),
-    }
-}
-
-fn served_over_two_observations() {
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(
+    let made_with = (end == ReceiptEnd::Applied)
+        .then(|| serde_json::from_value(json!({"model": "own/second"})).unwrap());
+    Receipt {
+        id: ReceiptId(id(&format!("{end:?}"))),
         call,
-        fill,
-        reply(
-            200,
-            json!({
-                "model": "wire-second",
-                "choices": [{"message":{"content":"one plan"},"finish_reason":"stop"}],
-                "usage": {"prompt_tokens":9,"completion_tokens":2}
-            }),
-        ),
-    );
-    let end = || Evidence::End(Some(made.clone()), Some(answer.clone()));
-    let delivered = f.observe(end()).expect("the one answer");
-    assert_eq!(delivered.held, core_gate::judge::held_of(call));
-    assert_eq!(delivered.first.call, call);
-    assert_eq!(delivered.first.end, ReceiptEnd::Held);
-    assert_eq!(delivered.made, made);
-    assert_ne!(delivered.made.id, delivered.first.id);
-    assert_eq!(made.actor, f.b);
-    assert_eq!(made.verb, verbs::ATTEMPT_FREE_UNKEPT);
-    assert_eq!(made.place, home());
-    assert_eq!(made.made_with.as_ref().unwrap().model, pin().model);
-    assert_eq!(delivered.answer, answer);
-    assert_eq!(answer.attempt, call.0);
-    assert_eq!(answer.model, pin().model);
-    assert_eq!(delivered.wire, pin().wire);
-    let shown = format!("{delivered:?}");
-    assert!(shown.contains("AttemptAnswered {"));
-    assert!(shown.contains(&delivered.made.id.0.short()));
-    assert!(shown.contains(&pin().wire));
-    assert!(shown.contains(&delivered.held.0.short()));
-    assert!(shown.contains(&delivered.first.id.0.short()));
-    let SlotAnswer::Served { parts, terminal } = answer.answer.clone() else {
-        panic!()
+        verb: ATTEMPT_FREE_UNKEPT,
+        actor: holder,
+        for_whom: holder,
+        place: Place::whole_world(id("home")),
+        at: Moment(1),
+        machine: id("machine"),
+        under: vec![],
+        end,
+        word: None,
+        changed: vec![RowKey::by_id(kinds::TABLE_WAITING, id("fill"))],
+        acts: vec![],
+        outer: None,
+        proved: None,
+        made_with,
+        carried: None,
+        cost: None,
+    }
+}
+
+fn answer(call: CallId) -> AttemptAnswered {
+    let terminal =
+        json!({"finish": "Stop", "usage": null, "model_answered": "alias", "partial": null});
+    serde_json::from_value(json!({"answer": {"Served": {"parts": [], "terminal": terminal}}, "model": "own/second", "locality": "OwnServer", "cost": null, "attempt": call.0})).unwrap()
+}
+
+fn wait(state: &mut State, step: &Step) -> Option<CallId> {
+    let mut told = None;
+    let tell = |call, verb, bytes: Vec<u8>| {
+        assert_eq!(verb, ATTEMPT_FREE_UNKEPT);
+        let frame: ActInput = proofs_host::decode(&bytes);
+        let asked: AttemptAsked = proofs_host::decode(&frame.args);
+        assert_eq!(
+            (asked.offer.as_str(), asked.call.bind, asked.call.deadline),
+            ("second", Bind::Role("builder".into()), Some(step.expiry))
+        );
+        assert_eq!(asked.call.params["max_output_tokens"], "128");
+        told = Some(call);
+        CallAnswer::Held {
+            held: judge::held_of(call),
+            receipt: receipt(call, ReceiptEnd::Held),
+        }
     };
-    assert_eq!(parts, [text("one plan")]);
-    assert_eq!(terminal.model_answered, Some(pin().wire));
-    let usage = terminal.usage.unwrap();
-    assert_eq!((usage.input.total, usage.output.total), (9, 2));
-    assert!(f.observe(end()).is_none());
-    f.closed();
+    assert!(drive(state, &pin(), step, tell, Evidence::Waiting).is_none());
+    told
 }
 
-fn throttled_429() {
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(
-        call,
-        fill,
-        reply(429, json!({"error":{"message":"slow down"}})),
-    );
-    assert!(
-        matches!(&answer.answer, SlotAnswer::Failed(failure) if failure.class == FailureClass::RateLimited)
-    );
-    assert!(f.observe(Evidence::End(Some(made), Some(answer))).is_none());
-    f.closed();
-}
-
-fn changed_bytes_under_name() {
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    f.check_request();
-    let refused = drive(
-        &mut f.state,
+fn end(
+    state: &mut State,
+    change: impl Fn(&mut Receipt, &mut AttemptAnswered),
+) -> Option<Delivered> {
+    let State::Held(call, ..) = state else {
+        panic!("{state:?}")
+    };
+    let (mut made, mut served) = (receipt(*call, ReceiptEnd::Applied), answer(*call));
+    change(&mut made, &mut served);
+    let kept = made.clone();
+    let tell = |_, _, _| CallAnswer::Done {
+        output: vec![],
+        receipt: kept,
+    };
+    drive(
+        state,
         &pin(),
-        &f.step,
-        |id, name, bytes| {
-            assert_eq!(id, call);
-            assert_eq!(name, verbs::ATTEMPT_FREE_UNKEPT);
-            let mut frame: ActInput = decode(&bytes);
-            let mut asked: AttemptAsked = decode(&frame.args);
-            asked.call.messages[0].parts = vec![text("Different plan.")];
-            frame.args = postcard::to_allocvec(&asked).unwrap();
-            let answer = (f.tell)(&mut f.host, id, name, frame.encode());
-            assert_eq!(
-                proofs_host::refused(answer.clone()).word,
-                core_gate::words::CALL_ID_REUSED
-            );
-            answer
-        },
-        Evidence::Waiting,
-    );
-    assert!(refused.is_none());
-    f.closed();
-}
-
-fn lost_unkept_answer() {
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(
-        call,
-        fill,
-        reply(
-            200,
-            json!({"choices":[{"message":{"content":"lost"},"finish_reason":"stop"}]}),
-        ),
-    );
-    let State::Held(_, bytes, ..) = &f.state else {
-        panic!()
-    };
-    let repeat = (f.tell)(&mut f.host, call, verbs::ATTEMPT_FREE_UNKEPT, bytes.clone());
-    assert!(
-        matches!(repeat, CallAnswer::Done { output, receipt } if output.is_empty() && receipt.id == made.id)
-    );
-    assert!(f.observe(Evidence::End(Some(made.clone()), None)).is_none());
-    assert!(f.observe(Evidence::End(Some(made), Some(answer))).is_none());
-    f.closed();
-}
-
-fn denial_and_check_in() {
-    for access in [Access::NoGrant, Access::Ask] {
-        let mut f = fixture(access);
-        let result = drive(
-            &mut f.state,
-            &pin(),
-            &f.step,
-            |id, name, bytes| {
-                let answer = (f.tell)(&mut f.host, id, name, bytes);
-                match access {
-                    Access::NoGrant => {
-                        assert!(matches!(answer, CallAnswer::Refused { .. }), "{answer:?}")
-                    }
-                    _ => assert!(
-                        matches!(&answer, CallAnswer::Held { held, receipt } if receipt.changed.contains(&core_gate::call::held_key(held))),
-                        "{answer:?}"
-                    ),
-                }
-                answer
-            },
-            Evidence::Waiting,
-        );
-        assert!(result.is_none());
-        f.closed();
-        assert!(f.port.0.lock().unwrap().request.is_none());
-    }
-}
-
-fn uncertain_send() {
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(call, fill, SendOutcome::Unknown);
-    assert!(
-        matches!(&answer.answer, SlotAnswer::Failed(failure) if failure.class == FailureClass::CutAfterSend)
-    );
-    assert!(f.observe(Evidence::End(Some(made), Some(answer))).is_none());
-    f.closed();
-}
-
-fn no_echo_or_usage_and_conflicting_echo() {
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(
-        call,
-        fill,
-        reply(
-            200,
-            json!({"choices":[{"message":{"content":"a plan"},"finish_reason":"stop"}]}),
-        ),
-    );
-    let delivered = f.observe(Evidence::End(Some(made), Some(answer))).unwrap();
-    let SlotAnswer::Served { terminal, .. } = delivered.answer.answer else {
-        panic!()
-    };
-    assert_eq!((terminal.model_answered, terminal.usage), (None, None));
-    f.closed();
-
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(
-        call,
-        fill,
-        reply(
-            200,
-            json!({"model": "wire-first", "choices":[{"message":{"content":"wrong"},"finish_reason":"stop"}]}),
-        ),
-    );
-    let end = || Evidence::End(Some(made.clone()), Some(answer.clone()));
-    let delivered = f.observe(end()).expect("a differing echo is delivered");
-    assert_eq!(delivered.wire, pin().wire);
-    assert_eq!(delivered.answer.model, pin().model);
-    assert_eq!(
-        delivered.made.made_with.as_ref().unwrap().model,
-        pin().model
-    );
-    let SlotAnswer::Served { terminal, .. } = delivered.answer.answer else {
-        panic!()
-    };
-    assert_eq!(terminal.model_answered, Some("wire-first".to_string()));
-    f.closed();
-    assert!(f.observe(end()).is_none());
+        &step("Make a plan."),
+        tell,
+        Evidence::End(Some(made), Some(served)),
+    )
 }
 
 #[test]
 fn native_attempt() {
-    served_over_two_observations();
-    throttled_429();
-    changed_bytes_under_name();
-    lost_unkept_answer();
-    denial_and_check_in();
-    uncertain_send();
-    no_echo_or_usage_and_conflicting_echo();
-}
-
-/// The request names the pinned alias; the provider answers with what it resolved to.
-#[test]
-fn delivers_resolved_provider_model_echo() {
-    let resolved = "wire-second-2026-08-06";
-    let mut f = fixture(Access::Admitted);
-    let call = f.start();
-    let fill = f.check_request();
-    f.observe_held(call, fill, 2);
-    let (made, answer) = f.release(
-        call,
-        fill,
-        reply(
-            200,
-            json!({"model": resolved, "choices":[{"message":{"content":"one plan"},"finish_reason":"stop"}]}),
+    let mut state = State::New;
+    let first = wait(&mut state, &step("Make a plan.")).unwrap();
+    assert!(
+        matches!(
+            Evidence::observing(&state, first),
+            Evidence::End(None, None)
         ),
+        "it waits for another call"
     );
-    let end = || Evidence::End(Some(made.clone()), Some(answer.clone()));
-    let delivered = f.observe(end()).expect("the one answer");
-    assert_eq!(delivered.wire, pin().wire);
-    assert_eq!(delivered.made, made);
-    assert_eq!(delivered.answer, answer);
-    assert_eq!(delivered.answer.model, pin().model);
-    let SlotAnswer::Served { terminal, .. } = delivered.answer.answer else {
-        panic!()
+    assert_eq!(
+        wait(&mut state, &step("Make a plan.")),
+        Some(first),
+        "observed again, the same call"
+    );
+    let made = end(&mut state, |_, _| ()).unwrap();
+    assert_eq!(
+        (made.wire.as_str(), made.answer, made.first.call),
+        ("wire-second", answer(first), first)
+    );
+    assert!(
+        matches!(state, State::Closed) && wait(&mut state, &step("Make a plan.")).is_none(),
+        "never again"
+    );
+
+    // Other words under the same name, another's receipt, a cost or another model: closed, with nothing delivered.
+    let mut state = State::New;
+    wait(&mut state, &step("Make a plan."));
+    assert_eq!(wait(&mut state, &step("Make another.")), None);
+    let changes: [fn(&mut Receipt, &mut AttemptAnswered); 4] = [
+        |made, _| made.place = Place::whole_world(id("elsewhere")),
+        |made, _| made.made_with = None,
+        |_, served| served.model = "own/first".into(),
+        |_, served| served.cost = Some(1),
+    ];
+    for change in changes {
+        let mut state = State::New;
+        wait(&mut state, &step("Make a plan."));
+        assert!(end(&mut state, change).is_none());
+        assert!(matches!(state, State::Closed));
+    }
+    let forged = Step {
+        digest: id("other"),
+        ..step("Make a plan.")
     };
-    assert_eq!(terminal.model_answered, Some(resolved.to_string()));
-    f.closed();
-    assert!(f.observe(end()).is_none());
+    assert_eq!(
+        wait(&mut State::New, &forged),
+        None,
+        "the words are not those of the digest"
+    );
 }

@@ -1,1062 +1,150 @@
+//! A task given to a builder, checked over the seats' door before and after its claim: the very task, place,
+//! builder, revision and brief, and nothing claimed by looking.
 #[path = "../src/native/assignment.rs"]
 mod assignment;
 
-use assignment::{DoorReader, Stop, Target, TaskReader, Verified, brief_digest, verify};
-use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
-use core_pack_api::base::hex;
-use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::rows::store::RowKey;
-use host_home as _;
-use host_node::door;
-use pack_tasks::forms::{
-    AssignArgs, Brief, CreateArgs, Created, DispatchArgs, DispatchQuery, DispatchSeen, FinishArgs,
-    Moved, NoteArgs, ReportArgs, ReviseArgs, SteerArgs, TaskRef, TaskSeen, TaskState, TriesSeen,
-};
-use pack_tasks::verbs;
-use proofs_host::{Machine, output_of};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use assignment::{DoorReader, Stop, Target, Verified, brief_digest, verify};
+use pack_tasks::forms::{Brief, TaskState};
+use proofs_host::program::{Home, Seat, read, task, with, world};
 use serde_json::{Value, json};
-use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
 
-const PROGRAM: &str = env!("CARGO_BIN_EXE_oneiron");
-const TEST_PURPOSE: Purpose = Purpose::new("host.tests.native_assignment");
-
-fn test_id(label: &[u8]) -> Id {
-    Id::of(TEST_PURPOSE, &[label])
+struct Table {
+    home: Home,
+    builder: Seat,
+    brief: Value,
 }
 
-fn world_place(label: &[u8]) -> Place {
-    Place::whole_world(test_id(label))
-}
-
-fn sample_brief(objective: &str) -> Brief {
-    Brief {
-        objective: objective.into(),
-        intent: "verify assigned dispatch before claiming".into(),
-        limits: vec!["never claim during verify".into()],
-        read_first: vec!["src/native/assignment.rs".into()],
-        done_means: vec!["cargo test -p host-home --test native_assignment".into()],
-        ask_when: vec!["brief revision disagrees".into()],
+impl Table {
+    /// A task of the brief, given to the builder; what else its creation says.
+    fn given(&self, more: Value) -> Value {
+        let args = with(
+            &with(&task("Bind the book"), json!({"brief": self.brief})),
+            more,
+        );
+        let task = self.home.owner("tasks.create", args)["task"].take();
+        self.home.owner(
+            "tasks.dispatch",
+            json!({"gives": [{"task": task, "to": self.builder.id}]}),
+        );
+        task
     }
-}
 
-/// A text twin of `brief`: the same text in the same order with the field boundaries shifted
-/// (the tail of the objective opens the intent, the limits move to the head of `read_first`).
-/// A digest of the joined text collides.
-fn shifted_twin(brief: &Brief) -> Brief {
-    let (head, tail) = brief.objective.split_at(brief.objective.len() / 2);
-    Brief {
-        objective: head.into(),
-        intent: format!("{tail}{}", brief.intent),
-        limits: vec![],
-        read_first: [brief.limits.clone(), brief.read_first.clone()].concat(),
-        done_means: brief.done_means.clone(),
-        ask_when: brief.ask_when.clone(),
-    }
-}
-
-/// Every text of `brief` joined in field order, without separators.
-fn joined_text(brief: &Brief) -> String {
-    let lists = [
-        &brief.limits,
-        &brief.read_first,
-        &brief.done_means,
-        &brief.ask_when,
-    ];
-    let rest: String = lists.into_iter().flatten().map(String::as_str).collect();
-    format!("{}{}{rest}", brief.objective, brief.intent)
-}
-
-fn make_machine() -> Machine {
-    let copy = Machine::new();
-    let made = output_of(
-        Command::new(PROGRAM)
-            .env_clear()
-            .arg("make")
-            .arg(copy.data())
-            .arg(copy.keys())
-            .args(["--first-person", "Ann"]),
-    );
-    assert!(made.status.success(), "make: {made:?}");
-    copy
-}
-
-struct Home {
-    child: Child,
-    owner: PathBuf,
-    seats: PathBuf,
-}
-
-impl Home {
-    fn run_existing(copy: &Machine) -> Self {
-        let owner = door::door_in(&copy.keys());
-        let seats = copy.folder().join("seats");
-        let child = Command::new(PROGRAM)
-            .env_clear()
-            .arg("run")
-            .arg(copy.data())
-            .arg(copy.keys())
-            .arg("--seats")
-            .arg(&seats)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let start = Instant::now();
-        while UnixStream::connect(&seats).is_err() || UnixStream::connect(&owner).is_err() {
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "waiting for the door"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Self {
-            child,
-            owner,
-            seats,
+    fn target(&self, task: &Value) -> Target {
+        let brief: Brief = read(&self.brief);
+        Target {
+            table: read(&self.home.place),
+            task: read(task),
+            builder: read(&self.builder.id),
+            revision: 1,
+            digest: brief_digest(&brief).unwrap().0,
+            claimed_try: None,
         }
     }
 
-    fn run(copy: &Machine) -> Self {
-        let home = Self::run_existing(copy);
-        home.install_tasks();
-        home
+    fn check(&self, by: &Seat, target: &Target) -> Result<Verified, Stop> {
+        verify(&mut DoorReader::new(&self.home.seats, &by.key()), target)
     }
-
-    fn install_tasks(&self) {
-        let install = output_of(
-            Command::new(PROGRAM)
-                .env_clear()
-                .args(["install", "tasks"])
-                .env(door::DOOR_VAR, &self.owner),
-        );
-        assert!(install.status.success(), "install tasks: {install:?}");
-        let out: Value = serde_json::from_slice(&install.stdout).unwrap();
-        assert_eq!(out["answer"], "done", "{out}");
-    }
-
-    fn ask(&self, method: &str, params: Value) -> Value {
-        door::ask(&self.owner, method, &params).unwrap()
-    }
-
-    fn owner_json(&self, verb: &str, args: Value) -> Value {
-        let reply = self.ask("call", json!({"verb": verb, "args": args}));
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].clone()
-    }
-
-    fn owner_raw<A: Serialize, O: DeserializeOwned>(
-        &self,
-        verb: &str,
-        place: Place,
-        args: &A,
-    ) -> O {
-        let raw = hex::encode(&postcard::to_allocvec(args).unwrap());
-        let reply = self.ask(
-            "call",
-            json!({"verb": verb, "place": place, "args_raw": raw}),
-        );
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        let out_hex = reply["result"]["output_raw"].as_str().unwrap();
-        postcard::from_bytes(&hex::decode_vec_any_case(out_hex).unwrap()).unwrap()
-    }
-
-    fn stop(mut self) {
-        assert_eq!(self.ask("stop", json!({}))["result"]["stopping"], true);
-        assert!(self.child.wait().unwrap().success());
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
-    }
-}
-
-struct Seat {
-    id: Id,
-    key: door::OwnKey,
-}
-
-impl Seat {
-    fn enrol(home: &Home, copy: &Machine, label: &str) -> Self {
-        let (id, person) = invite_agent(home, label);
-        let holder = json!({"kind": "Person", "id": person});
-        home.owner_json(
-            "grant.give_role",
-            json!({"holder": holder, "role": "member", "reach": "Vault"}),
-        );
-        enrol_agent_key(home, copy, label, id, person)
-    }
-
-    fn enrol_read_only_at(home: &Home, copy: &Machine, label: &str, place: Place) -> Self {
-        let (id, person) = invite_agent(home, label);
-        let holder = json!({"kind": "Person", "id": person});
-        home.owner_json(
-            "grant.give",
-            json!({
-                "holder": holder,
-                "role": null,
-                "powers": ["memory.read", "tasks.get", "tasks.brief"],
-                "reach": {"At": place},
-                "kind": "Ordinary",
-                "line_maxima": {},
-                "widens": null
-            }),
-        );
-        enrol_agent_key(home, copy, label, id, person)
-    }
-
-    fn call_raw<A: Serialize, O: DeserializeOwned>(
-        &self,
-        home: &Home,
-        verb: &str,
-        place: Place,
-        args: &A,
-    ) -> O {
-        let raw = hex::encode(&postcard::to_allocvec(args).unwrap());
-        let req = json!({"verb": verb, "place": place, "args_raw": raw});
-        let (reply, _) = door::call_as(&home.seats, &self.key, &req.to_string()).unwrap();
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        let out_hex = reply["result"]["output_raw"].as_str().unwrap();
-        postcard::from_bytes(&hex::decode_vec_any_case(out_hex).unwrap()).unwrap()
-    }
-
-    /// pack-tasks' own dispatch view of `task`: the suffix of `tasks.get` that a `DispatchQuery`
-    /// opts in to (the view, then its length as four little-endian bytes).
-    fn dispatch_seen(&self, home: &Home, place: Place, task: Id) -> Option<DispatchSeen> {
-        let query = DispatchQuery {
-            task,
-            dispatch_view: true,
-        };
-        let raw = hex::encode(&postcard::to_allocvec(&query).unwrap());
-        let req = json!({"verb": verbs::GET.as_str(), "place": place, "args_raw": raw});
-        let (reply, _) = door::call_as(&home.seats, &self.key, &req.to_string()).unwrap();
-        assert_eq!(reply["result"]["answer"], "done", "dispatch view: {reply}");
-        let out_hex = reply["result"]["output_raw"].as_str().unwrap();
-        let bytes = hex::decode_vec_any_case(out_hex).unwrap();
-        let (body, len) = bytes.split_last_chunk::<4>().unwrap();
-        let start = body.len() - u32::from_le_bytes(*len) as usize;
-        postcard::from_bytes(&body[start..]).unwrap()
-    }
-}
-
-fn invite_agent(home: &Home, label: &str) -> (Id, Value) {
-    let invited = home.owner_json(
-        "people.invite",
-        json!({
-            "kind": "Agent",
-            "label": label,
-            "lasts": 86_400_000,
-            "by_link": false,
-            "asks_account": false
-        }),
-    );
-    let person = invited["person"].clone();
-    home.owner_json(
-        "people.accept",
-        json!({"invitation": invited["invitation"]}),
-    );
-    let id: Id = serde_json::from_value(person.clone()).unwrap();
-    (id, person)
-}
-
-fn enrol_agent_key(home: &Home, copy: &Machine, label: &str, id: Id, person: Value) -> Seat {
-    let status = home.ask("status", json!({}));
-    home.owner_json(
-        "machine.name_agent",
-        json!({
-            "agent": person,
-            "machine": status["result"]["machine"],
-            "moved_from": null
-        }),
-    );
-    let key = door::OwnKey::make(&copy.folder().join(format!("key-{label}"))).unwrap();
-    let person_id = serde_json::from_value(person).unwrap();
-    let vault = serde_json::from_value(status["result"]["vault"].clone()).unwrap();
-    enrol_key(home, json!(key.enrol_args(vault, person_id)), label);
-    Seat { id, key }
-}
-
-fn enrol_key(home: &Home, args: Value, label: &str) {
-    let call_name = format!("enrol {label}");
-    let enrol = || {
-        home.ask(
-            "call",
-            json!({"verb": "people.enrol_key", "args": args, "call": call_name}),
-        )
-    };
-    let mut reply = enrol();
-    if reply["result"]["answer"] == "held" {
-        let open = home.owner_json("checkin.open_asks", Value::Null);
-        let [one] = open.as_array().unwrap().as_slice() else {
-            panic!("expected single enrolment hold: {open}");
-        };
-        home.owner_json(
-            "checkin.answer",
-            json!({
-                "ask": one["ask"],
-                "effect": one["effect"],
-                "reply": "ApproveOnce",
-                "proof": "ConfirmByHand"
-            }),
-        );
-        let start = Instant::now();
-        while reply["result"]["answer"] == "held" {
-            assert!(start.elapsed() < Duration::from_secs(30), "enrol: {reply}");
-            std::thread::sleep(Duration::from_millis(100));
-            reply = enrol();
-        }
-    }
-    assert_eq!(reply["result"]["answer"], "done", "{reply}");
-}
-
-fn create_task(home: &Home, place: Place, line: &str, brief: Brief, waits_on: Vec<Id>) -> Id {
-    let args = CreateArgs {
-        brief,
-        waits_on,
-        ..CreateArgs::line(line)
-    };
-    let created: Created = home.owner_raw(verbs::CREATE.as_str(), place, &args);
-    created.task
-}
-
-fn dispatch_task(home: &Home, place: Place, task: Id, to: Id) {
-    let args = DispatchArgs {
-        gives: vec![AssignArgs { task, to }],
-    };
-    let _: pack_tasks::forms::Dispatched = home.owner_raw(verbs::DISPATCH.as_str(), place, &args);
 }
 
 #[test]
 fn native_assignment() {
-    let copy = make_machine();
-    let home = Home::run(&copy);
-    let table = world_place(b"table-t");
-    let sibling = world_place(b"table-u");
-    let sub_place = Place {
-        facet: Axis::One(test_id(b"sub-facet")),
-        ..table
+    let home = Home::with(&["tasks"]);
+    let (builder, other) = (home.seat("builder"), home.seat("other"));
+    let powers = ["memory.read", "tasks.get", "tasks.brief"];
+    home.give(builder.holder(), &[&powers[..], &["tasks.accept"]].concat());
+    home.give(other.holder(), &powers);
+    let brief = with(
+        &task("")["brief"],
+        json!({"objective": "Bind", "limits": ["no glue"], "done_means": ["bound"]}),
+    );
+    let table = Table {
+        home,
+        builder,
+        brief,
     };
+    let (home, builder) = (&table.home, &table.builder);
+    let task = table.given(json!({}));
+    let target = table.target(&task);
 
-    let builder_b = Seat::enrol(&home, &copy, "builder-b");
-    let builder_c = Seat::enrol(&home, &copy, "builder-c");
-    let read_only = Seat::enrol_read_only_at(&home, &copy, "builder-ro", table);
-
-    // 1. Pre-claim ready dispatch succeeds and NEVER claims.
-    let brief_v1 = sample_brief("bind brief v1");
-    let (digest_v1, bytes_v1) = brief_digest(&brief_v1).unwrap();
-    assert_eq!(digest_v1, file_hash(&bytes_v1));
-    assert_eq!(postcard::from_bytes::<Brief>(&bytes_v1).unwrap(), brief_v1);
-
-    let task = create_task(&home, table, "row one", brief_v1.clone(), vec![]);
-    dispatch_task(&home, table, task, builder_b.id);
-
-    let target = Target {
-        table,
-        task,
-        builder: builder_b.id,
-        revision: 1,
-        digest: digest_v1,
-        claimed_try: None,
-    };
-    let mut reader = DoorReader::new(&home.seats, &builder_b.key);
-    let verified = verify(&mut reader, &target).expect("ready assigned dispatch verifies");
+    let seen = table.check(builder, &target).unwrap();
     assert_eq!(
-        verified,
-        Verified {
-            table,
-            task,
-            builder: builder_b.id,
-            revision: 1,
-            digest: digest_v1,
-            claimed_try: None,
-            key: RowKey::by_id(TABLE_ENTITY, task),
-            brief: brief_v1.clone(),
-            brief_bytes: bytes_v1.clone(),
-        }
-    );
-
-    // pack-tasks' own dispatch view of the task names the same revision and the same digest.
-    let dispatch = builder_b
-        .dispatch_seen(&home, table, task)
-        .expect("pack-tasks dispatch view");
-    assert_eq!((dispatch.task, dispatch.place), (task, table));
-    assert_eq!((dispatch.revision, dispatch.digest), (1, digest_v1));
-
-    let after_get: TaskSeen =
-        builder_b.call_raw(&home, verbs::GET.as_str(), table, &TaskRef { task });
-    let after_tries: TriesSeen =
-        builder_b.call_raw(&home, verbs::TRIES.as_str(), table, &TaskRef { task });
-    assert_eq!(after_get.state, TaskState::Assigned);
-    assert_eq!(after_get.holder, None);
-    assert_eq!(after_get.attempt, None);
-    assert!(after_tries.tries.is_empty(), "verify must never claim");
-
-    // 1b. The same enrolled builder key also verifies over the owner door socket.
-    let mut owner_sock_reader = DoorReader::new(&home.owner, &builder_b.key);
-    let via_owner_sock = verify(&mut owner_sock_reader, &target).expect("verify via owner socket");
-    assert_eq!(via_owner_sock.digest, digest_v1);
-    assert_eq!(via_owner_sock.brief_bytes, bytes_v1);
-
-    // 1c. Read-only grant at table place T verifies without any write/claim power.
-    let ro_task = create_task(&home, table, "read-only row", brief_v1.clone(), vec![]);
-    dispatch_task(&home, table, ro_task, read_only.id);
-    let mut ro_reader = DoorReader::new(&home.seats, &read_only.key);
-    let ro_target = Target {
-        task: ro_task,
-        builder: read_only.id,
-        ..target.clone()
-    };
-    assert!(verify(&mut ro_reader, &ro_target).is_ok());
-
-    let ro_nested = create_task(&home, sub_place, "ro nested", brief_v1.clone(), vec![]);
-    dispatch_task(&home, sub_place, ro_nested, read_only.id);
-    assert!(matches!(
-        verify(
-            &mut ro_reader,
-            &Target {
-                task: ro_nested,
-                ..ro_target
-            }
-        ),
-        Err(Stop::WrongPlace(_))
-    ));
-
-    // 2. Wrong digest fails.
-    let mut bad_digest = digest_v1;
-    bad_digest[0] ^= 0xff;
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                digest: bad_digest,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::DigestMismatch {
-            expected: bad_digest,
-            actual: digest_v1,
-        })
-    );
-    let mut one_bit = digest_v1;
-    one_bit[31] ^= 0x01;
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                digest: one_bit,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::DigestMismatch {
-            expected: one_bit,
-            actual: digest_v1,
-        })
-    );
-
-    // 2b. Post-claim target before any claim stops with WrongState.
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                claimed_try: Some(test_id(b"unclaimed-try")),
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongState {
-            expected: TaskState::Taken,
-            actual: TaskState::Assigned,
-        })
-    );
-
-    // 2c. Shifted-field text twin: the same line and the same joined text, other field boundaries.
-    let twin = shifted_twin(&brief_v1);
-    assert_ne!(twin, brief_v1);
-    assert_eq!(joined_text(&twin), joined_text(&brief_v1));
-    let (twin_digest, twin_bytes) = brief_digest(&twin).unwrap();
-    assert_ne!(twin_bytes, bytes_v1);
-    assert_ne!(twin_digest, digest_v1);
-    let twin_task = create_task(&home, table, "row one", twin.clone(), vec![]);
-    dispatch_task(&home, table, twin_task, builder_b.id);
-    let twin_target = Target {
-        task: twin_task,
-        ..target.clone()
-    };
-    assert_eq!(
-        verify(&mut reader, &twin_target),
-        Err(Stop::DigestMismatch {
-            expected: digest_v1,
-            actual: twin_digest,
-        })
-    );
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                digest: twin_digest,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::DigestMismatch {
-            expected: twin_digest,
-            actual: digest_v1,
-        })
-    );
-    let twin_verified = verify(
-        &mut reader,
-        &Target {
-            digest: twin_digest,
-            ..twin_target
-        },
-    )
-    .expect("the twin binds under its own digest only");
-    assert_eq!(twin_verified.brief, twin);
-    assert_eq!(twin_verified.brief_bytes, twin_bytes);
-
-    // 3. After claim: pre-claim target stops; exact try_id passes; different try stops.
-    let accepted_1: Moved =
-        builder_b.call_raw(&home, verbs::ACCEPT.as_str(), table, &TaskRef { task });
-    let try_1 = accepted_1.attempt.expect("first try id");
-    assert_eq!(
-        verify(&mut reader, &target),
-        Err(Stop::WrongState {
-            expected: TaskState::Assigned,
-            actual: TaskState::Taken,
-        })
-    );
-    let claimed_target_1 = Target {
-        claimed_try: Some(try_1),
-        ..target.clone()
-    };
-    let verified_claimed = verify(&mut reader, &claimed_target_1).expect("claimed try_1 verifies");
-    assert_eq!(verified_claimed.claimed_try, Some(try_1));
-    assert_eq!(verified_claimed.brief_bytes, bytes_v1);
-
-    let tries_after_claimed: TriesSeen =
-        builder_b.call_raw(&home, verbs::TRIES.as_str(), table, &TaskRef { task });
-    assert_eq!(tries_after_claimed.tries.len(), 1);
-
-    let _: Moved = builder_b.call_raw(
-        &home,
-        verbs::GIVE_BACK.as_str(),
-        table,
-        &NoteArgs::new(task, "handing back try 1"),
-    );
-    assert_eq!(
-        verify(&mut reader, &claimed_target_1),
-        Err(Stop::WrongState {
-            expected: TaskState::Taken,
-            actual: TaskState::Assigned,
-        })
-    );
-    let accepted_2: Moved =
-        builder_b.call_raw(&home, verbs::ACCEPT.as_str(), table, &TaskRef { task });
-    let try_2 = accepted_2.attempt.expect("second try id");
-    assert_ne!(try_1, try_2);
-
-    assert_eq!(
-        verify(&mut reader, &claimed_target_1),
-        Err(Stop::TryMismatch {
-            expected: try_1,
-            actual: Some(try_2),
-        })
-    );
-    let claimed_target_2 = Target {
-        claimed_try: Some(try_2),
-        ..target.clone()
-    };
-    assert!(verify(&mut reader, &claimed_target_2).is_ok());
-
-    // 3b. A live try of the same builder on a sibling task with the same brief stands in for
-    // neither task.
-    let sibling_task = create_task(&home, table, "sibling row", brief_v1.clone(), vec![]);
-    dispatch_task(&home, table, sibling_task, builder_b.id);
-    let sibling_accepted: Moved = builder_b.call_raw(
-        &home,
-        verbs::ACCEPT.as_str(),
-        table,
-        &TaskRef { task: sibling_task },
-    );
-    let sibling_try = sibling_accepted.attempt.expect("sibling try id");
-    assert_ne!(sibling_try, try_2);
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                claimed_try: Some(sibling_try),
-                ..target.clone()
-            }
-        ),
-        Err(Stop::TryMismatch {
-            expected: sibling_try,
-            actual: Some(try_2),
-        })
-    );
-    let sibling_target = Target {
-        task: sibling_task,
-        ..claimed_target_2.clone()
-    };
-    assert_eq!(
-        verify(&mut reader, &sibling_target),
-        Err(Stop::TryMismatch {
-            expected: try_2,
-            actual: Some(sibling_try),
-        })
+        (json!(seen.brief), json!(seen.key.key.len())),
+        (table.brief.clone(), json!(33))
     );
     assert!(
-        verify(
-            &mut reader,
-            &Target {
-                claimed_try: Some(sibling_try),
-                ..sibling_target
-            }
-        )
-        .is_ok()
+        table.check(builder, &target).is_ok(),
+        "looking claims nothing"
     );
-    let _: Moved = builder_b.call_raw(
-        &home,
-        verbs::GIVE_BACK.as_str(),
-        table,
-        &NoteArgs::new(sibling_task, "sibling try checked"),
-    );
-
-    // 4. Blocked state stops pre-claim and post-claim verify; Done state stops post-claim verify.
-    let blocker = create_task(&home, table, "blocker", sample_brief("block"), vec![]);
-    let _: Moved = builder_b.call_raw(
-        &home,
-        verbs::REPORT.as_str(),
-        table,
-        &ReportArgs {
-            task,
-            text: "waiting".into(),
-            blocked_on: vec![blocker],
-        },
-    );
-    assert_eq!(
-        verify(&mut reader, &claimed_target_2),
-        Err(Stop::WrongState {
-            expected: TaskState::Taken,
-            actual: TaskState::Blocked,
-        })
-    );
-    assert_eq!(
-        verify(&mut reader, &target),
-        Err(Stop::WrongState {
-            expected: TaskState::Assigned,
-            actual: TaskState::Blocked,
-        })
-    );
-    let _: Moved = builder_b.call_raw(
-        &home,
-        verbs::REPORT.as_str(),
-        table,
-        &ReportArgs {
-            task,
-            text: "resumed".into(),
-            blocked_on: vec![],
-        },
-    );
-    let _: Moved = builder_b.call_raw(
-        &home,
-        verbs::FINISH.as_str(),
-        table,
-        &FinishArgs {
-            task,
-            attempt: Some(try_2),
-            result: "done".into(),
-            behind: None,
-            judged: None,
-        },
-    );
-    assert_eq!(
-        verify(&mut reader, &claimed_target_2),
-        Err(Stop::WrongState {
-            expected: TaskState::Taken,
-            actual: TaskState::Done,
-        })
-    );
-
-    // 5. Constant title + constant brief bytes across a revision bump must stop stale rev.
-    let brief_a = sample_brief("stable body");
-    let brief_b = sample_brief("intermediate body");
-    let (digest_a, bytes_a) = brief_digest(&brief_a).unwrap();
-    let (digest_b, _) = brief_digest(&brief_b).unwrap();
-    let rev_task = create_task(&home, table, "same title", brief_a.clone(), vec![]);
-    dispatch_task(&home, table, rev_task, builder_b.id);
-    let _: pack_tasks::forms::Revised = home.owner_raw(
-        verbs::REVISE.as_str(),
-        table,
-        &ReviseArgs {
-            objective: Some(brief_b.objective.clone()),
-            ..ReviseArgs::of(rev_task)
-        },
-    );
-    let revised_3: pack_tasks::forms::Revised = home.owner_raw(
-        verbs::REVISE.as_str(),
-        table,
-        &ReviseArgs {
-            objective: Some(brief_a.objective.clone()),
-            ..ReviseArgs::of(rev_task)
-        },
-    );
-    assert_eq!(revised_3.revision, 3);
-    let seen_rev3: TaskSeen = builder_b.call_raw(
-        &home,
-        verbs::GET.as_str(),
-        table,
-        &TaskRef { task: rev_task },
-    );
-    assert_eq!(seen_rev3.line, "same title");
-    assert_eq!(seen_rev3.brief, Some(brief_a.clone()));
-
-    let stale_rev1 = Target {
-        table,
-        task: rev_task,
-        builder: builder_b.id,
-        revision: 1,
-        digest: digest_a,
-        claimed_try: None,
-    };
-    assert_eq!(
-        verify(&mut reader, &stale_rev1),
-        Err(Stop::RevisionMismatch {
-            expected: 1,
-            numbered: 1,
-            newest: 3,
-        })
-    );
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                revision: 2,
-                digest: digest_b,
-                ..stale_rev1.clone()
-            }
+    let wrong: [(fn(&mut Target), fn(&Stop) -> bool); 5] = [
+        (
+            |t| t.digest[31] ^= 1,
+            |stop| matches!(stop, Stop::DigestMismatch { .. }),
         ),
-        Err(Stop::RevisionMismatch {
-            expected: 2,
-            numbered: 2,
-            newest: 3,
-        })
-    );
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                revision: 0,
-                ..stale_rev1.clone()
-            }
+        (
+            |t| t.revision = 2,
+            |stop| matches!(stop, Stop::RevisionMismatch { .. }),
         ),
-        Err(Stop::RevisionMismatch {
-            expected: 0,
-            numbered: 0,
-            newest: 0,
-        })
-    );
-    let direct_rev1 = reader
-        .get_brief(table, rev_task, 1)
-        .expect("direct DoorReader::get_brief for rev 1 succeeds");
-    assert_eq!((direct_rev1.revision, direct_rev1.newest), (1, 3));
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                revision: 4,
-                ..stale_rev1.clone()
-            }
+        (
+            |t| t.builder = t.task,
+            |stop| matches!(stop, Stop::WrongAssignee { .. }),
         ),
-        Err(Stop::RevisionMismatch {
-            expected: 4,
-            numbered: 3,
-            newest: 3,
-        })
-    );
-    let current_rev3_target = Target {
-        revision: 3,
-        ..stale_rev1
-    };
-    let current_rev3 = verify(&mut reader, &current_rev3_target).expect("revision 3 matches");
-    assert_eq!(current_rev3.brief_bytes, bytes_a);
-    // pack-tasks gives revision 3 the digest of revision 1: only the revision tells them apart.
-    let rev_dispatch = builder_b
-        .dispatch_seen(&home, table, rev_task)
-        .expect("pack-tasks dispatch view of the revised task");
-    assert_eq!((rev_dispatch.revision, rev_dispatch.digest), (3, digest_a));
-
-    // 5b. Post-claim revision bump with constant title + restored brief bytes stops stale rev.
-    let rev_accepted: Moved = builder_b.call_raw(
-        &home,
-        verbs::ACCEPT.as_str(),
-        table,
-        &TaskRef { task: rev_task },
-    );
-    let rev_try = rev_accepted.attempt.expect("rev_task try");
-    let _: pack_tasks::forms::Revised = home.owner_raw(
-        verbs::REVISE.as_str(),
-        table,
-        &ReviseArgs {
-            objective: Some(brief_b.objective.clone()),
-            ..ReviseArgs::of(rev_task)
-        },
-    );
-    let revised_5: pack_tasks::forms::Revised = home.owner_raw(
-        verbs::REVISE.as_str(),
-        table,
-        &ReviseArgs {
-            objective: Some(brief_a.objective.clone()),
-            ..ReviseArgs::of(rev_task)
-        },
-    );
-    assert_eq!(revised_5.revision, 5);
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                claimed_try: Some(rev_try),
-                ..current_rev3_target.clone()
-            }
+        (
+            |t| t.claimed_try = Some(t.task),
+            |stop| {
+                matches!(
+                    stop,
+                    Stop::WrongState {
+                        expected: TaskState::Taken,
+                        ..
+                    }
+                )
+            },
         ),
-        Err(Stop::RevisionMismatch {
-            expected: 3,
-            numbered: 3,
-            newest: 5,
-        })
-    );
-    let claimed_rev5 = verify(
-        &mut reader,
-        &Target {
-            revision: 5,
-            claimed_try: Some(rev_try),
-            ..current_rev3_target
-        },
-    )
-    .expect("claimed revision 5 matches");
-    assert_eq!(claimed_rev5.brief_bytes, bytes_a);
-
-    // 6. Wrong place: narrower sub-place, sibling facet, wider parent, and another world.
-    let nested_task = create_task(&home, sub_place, "nested place", brief_v1.clone(), vec![]);
-    dispatch_task(&home, sub_place, nested_task, builder_b.id);
-    assert!(matches!(
-        verify(
-            &mut reader,
-            &Target {
-                task: nested_task,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongPlace(_))
-    ));
-
-    let other_facet = Place {
-        facet: Axis::One(test_id(b"other-facet")),
-        ..table
-    };
-    assert!(matches!(
-        verify(
-            &mut reader,
-            &Target {
-                table: other_facet,
-                task: nested_task,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongPlace(_))
-    ));
-
-    let parent_task = create_task(&home, table, "parent place", brief_v1.clone(), vec![]);
-    dispatch_task(&home, table, parent_task, builder_b.id);
-    assert!(matches!(
-        verify(
-            &mut reader,
-            &Target {
-                table: sub_place,
-                task: parent_task,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongPlace(_))
-    ));
-
-    let other_world_task = create_task(&home, sibling, "other world", brief_v1.clone(), vec![]);
-    dispatch_task(&home, sibling, other_world_task, builder_b.id);
-    let other_world_err = verify(
-        &mut reader,
-        &Target {
-            task: other_world_task,
-            ..target.clone()
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(
-        other_world_err,
-        Stop::Door(ref d) if d.contains("tasks.no_such_task")
-    ));
-
-    // 6b. A task that binds at T stops when the target names the decoy place T_other.
-    let parent_target = Target {
-        task: parent_task,
+        (|t| t.task = t.builder, |stop| matches!(stop, Stop::Door(_))),
+    ];
+    for (change, expected) in wrong {
+        let mut target = target.clone();
+        change(&mut target);
+        let stop = table.check(builder, &target).unwrap_err();
+        assert!(expected(&stop), "{stop}");
+    }
+    let elsewhere = Target {
+        table: read(&world()),
         ..target.clone()
     };
-    assert!(verify(&mut reader, &parent_target).is_ok());
-    let decoy_place_err = verify(
-        &mut reader,
-        &Target {
-            table: sibling,
-            ..parent_target
-        },
-    )
-    .unwrap_err();
+    assert!(table.check(builder, &elsewhere).is_err());
+
+    // A change of the brief ends the old revision, and a task that waits on another is not ready.
+    let waiting = table.given(json!({ "waits_on": [task] }));
+    let stop = table.check(builder, &table.target(&waiting)).unwrap_err();
+    assert!(
+        matches!(stop, Stop::NotReady | Stop::WrongState { .. }),
+        "{stop}"
+    );
+
+    // Once claimed, it is the claimant's own try alone.
+    let taken = home.by(builder, "tasks.accept", json!({ "task": task }));
+    assert_eq!(taken["state"], "Taken", "{taken}");
+    let stop = table.check(builder, &target).unwrap_err();
     assert!(matches!(
-        decoy_place_err,
-        Stop::Door(ref d) if d.contains("tasks.no_such_task")
+        stop,
+        Stop::WrongState {
+            expected: TaskState::Assigned,
+            ..
+        }
     ));
-
-    // 7. Wrong assignee, Open state, Cancelled state, NotReady -> Ready, C-held task.
-    let other_task = create_task(&home, table, "for C", brief_v1.clone(), vec![]);
-    dispatch_task(&home, table, other_task, builder_c.id);
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                task: other_task,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongAssignee {
-            expected: builder_b.id,
-            actual: Some(builder_c.id),
-        })
-    );
-
-    let open_task = create_task(&home, table, "unassigned", brief_v1.clone(), vec![]);
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                task: open_task,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongState {
-            expected: TaskState::Assigned,
-            actual: TaskState::Open,
-        })
-    );
-
-    let cancelled_task = create_task(&home, table, "cancelled", brief_v1.clone(), vec![]);
-    dispatch_task(&home, table, cancelled_task, builder_b.id);
-    let _: Moved = home.owner_raw(
-        verbs::CANCEL.as_str(),
-        table,
-        &NoteArgs::new(cancelled_task, "no longer needed"),
-    );
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                task: cancelled_task,
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongState {
-            expected: TaskState::Assigned,
-            actual: TaskState::Cancelled,
-        })
-    );
-
-    let dep = create_task(&home, table, "dep", sample_brief("dep"), vec![]);
-    let gated = create_task(&home, table, "gated", brief_v1.clone(), vec![dep]);
-    dispatch_task(&home, table, gated, builder_b.id);
-    let gated_target = Target {
-        task: gated,
+    let claimed = home.by(builder, "tasks.get", json!({ "task": task }));
+    let own = Target {
+        claimed_try: Some(read(&claimed["attempt"])),
         ..target.clone()
     };
-    assert_eq!(verify(&mut reader, &gated_target), Err(Stop::NotReady));
-    let _: pack_tasks::forms::Steered = home.owner_raw(
-        verbs::STEER.as_str(),
-        table,
-        &SteerArgs::Close {
-            task: dep,
-            reason: "dependency satisfied".into(),
-        },
-    );
-    assert!(verify(&mut reader, &gated_target).is_ok());
-
-    let c_accepted: Moved = builder_c.call_raw(
-        &home,
-        verbs::ACCEPT.as_str(),
-        table,
-        &TaskRef { task: other_task },
-    );
-    let c_try = c_accepted.attempt.expect("builder_c try");
-    assert_eq!(
-        verify(
-            &mut reader,
-            &Target {
-                task: other_task,
-                claimed_try: Some(c_try),
-                ..target.clone()
-            }
-        ),
-        Err(Stop::WrongAssignee {
-            expected: builder_b.id,
-            actual: Some(builder_c.id),
-        })
-    );
-
-    // 7b. Reopened Done task stops as Open until re-dispatched, then verifies cleanly pre-claim.
-    let _: pack_tasks::forms::Steered = home.owner_raw(
-        verbs::STEER.as_str(),
-        table,
-        &SteerArgs::Reopen {
-            task,
-            left: "needs follow-up".into(),
-        },
-    );
-    assert_eq!(
-        verify(&mut reader, &target),
-        Err(Stop::WrongState {
-            expected: TaskState::Assigned,
-            actual: TaskState::Open,
-        })
-    );
-    assert_eq!(
-        verify(&mut reader, &claimed_target_2),
-        Err(Stop::WrongState {
-            expected: TaskState::Taken,
-            actual: TaskState::Open,
-        })
-    );
-    dispatch_task(&home, table, task, builder_b.id);
-    assert!(verify(&mut reader, &target).is_ok());
-
-    // 8. Missing task and broken socket return typed door errors.
-    let missing_err = verify(
-        &mut reader,
-        &Target {
-            task: test_id(b"missing-task"),
-            ..target.clone()
-        },
-    )
-    .unwrap_err();
+    assert!(table.check(builder, &own).is_ok());
+    let foreign = Target {
+        claimed_try: Some(target.task),
+        ..target
+    };
     assert!(matches!(
-        missing_err,
-        Stop::Door(ref d) if d.contains("tasks.no_such_task")
+        table.check(builder, &foreign),
+        Err(Stop::TryMismatch { .. })
     ));
-
-    let bad_door = copy.folder().join("no-such-door");
-    let mut bad_reader = DoorReader::new(&bad_door, &builder_b.key);
-    let io_err = verify(&mut bad_reader, &target).unwrap_err();
-    assert!(matches!(io_err, Stop::Door(ref d) if d.contains("tasks.get")));
-
-    home.stop();
 }

@@ -1,254 +1,65 @@
-//! Public hooks and MCP against a real door, with a clock we can keep in one second.
-use core_gate::core_body::part_b::people;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::decls::grant::{Holder, Reach, roles};
-use core_pack_api::decls::people::PersonKind;
-use core_pack_api::rows::scope::Place;
-use host_home as _;
-use host_node::{
-    door::{self, OwnKey},
-    hook,
-};
-use proofs_host::{Build, Machine, Vault};
-use serde_json::{Value, json};
-use std::io::{BufRead, Write};
-use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
-
-const BODY: &str = "Stand under the amber bough.";
-const READ: &str = "memory.read_document_at";
-
-fn build() -> Build {
-    Build::default()
-        .with_pack(pack_notes::declaration(), pack_notes::body())
-        .with_pack(pack_talk::declaration(), pack_talk::body())
-}
-
-struct Seat {
-    machine: Machine,
-    place: Place,
-    folder: PathBuf,
-    socket: PathBuf,
-    room: Value,
-}
-
-struct Stop<'a>(&'a Path);
-impl Drop for Stop<'_> {
-    fn drop(&mut self) {
-        let _ = door::ask(self.0, "stop", &json!({}));
-    }
-}
-
-fn attached(test: impl FnOnce(&Seat)) {
-    let place = Place::whole_world(Id::of(Purpose::new("charter.test"), &[b"grove"]));
-    let mut v = Vault::open(build());
-    v.install(&pack_notes::declaration());
-    v.install(&pack_talk::declaration());
-    v.never_ask_for_reversible_work();
-    // Invite without a device key: the CLI seat enrolls its own first key below.
-    let invite = people::InviteArgs {
-        kind: PersonKind::Human,
-        label: "Writer".into(),
-        lasts: 86_400_000,
-        by_link: false,
-        asks_account: false,
-    };
-    let invited: people::Invited = v.owner(people::INVITE, &invite, place);
-    let person = invited.person;
-    let accept = people::InvitationArgs {
-        invitation: invited.invitation,
-    };
-    proofs_host::done(
-        v.owner_answer(people::ACCEPT, &accept, place),
-        &people::ACCEPT,
-    );
-    v.give(
-        Holder::person(person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(place),
-    );
-    let folder = v.machine.folder().join("seat");
-    let vault = v.host().gate().open_report().unwrap().vault;
-    let args = OwnKey::make(&folder).unwrap().enrol_args(vault, person);
-    let answer = v.owner_answer(people::ENROL_KEY, &args, place);
-    v.done_or_confirmed(answer, &people::ENROL_KEY);
-    v.close();
-    let socket = v.machine.folder().join("door");
-    let mut f = Seat {
-        machine: v.machine,
-        place,
-        folder,
-        socket,
-        room: Value::Null,
-    };
-    thread::scope(|s| {
-        let server = s.spawn(|| {
-            let mut opening = f.machine.opening();
-            let b = build();
-            opening.compiled = b.compiled;
-            opening.bodies = b.bodies;
-            opening.forms = vec![pack_notes::forms, pack_talk::forms];
-            proofs_host::open(opening).serve(&f.socket).unwrap();
-        });
-        let at = Instant::now();
-        while UnixStream::connect(&f.socket).is_err() {
-            assert!(!server.is_finished() && at.elapsed() < Duration::from_secs(20));
-            thread::yield_now();
-        }
-        let _stop = Stop(&f.socket);
-        f.owner(
-            "notes.kind.register",
-            json!({"kind":"plan","name":"Plan","level":"vault",
-            "extraction":"allowed","retention":"durable","archive_after_days":null}),
-        );
-        f.room = f.owner("scope.make_room", Value::Null);
-        f.owner(
-            "scope.add_to_room",
-            json!({"room":f.room,"who":person,"history":"Full","role":null}),
-        );
-        test(&f);
-    });
-}
-
-impl Seat {
-    fn owner(&self, verb: &str, args: Value) -> Value {
-        let params = json!({"verb":verb,"args":args,"place":self.place});
-        let reply = door::ask(&self.socket, "call", &params).unwrap();
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].clone()
-    }
-
-    fn call(&self, verb: &str, args: Value) -> Value {
-        let key = OwnKey::open(&self.folder).unwrap();
-        let params = json!({"verb":verb,"args":args,"place":self.place});
-        let (reply, _) = door::call_as(&self.socket, &key, &params.to_string()).unwrap();
-        assert_eq!(reply["result"]["answer"], "done", "{verb}: {reply}");
-        reply["result"]["output"].clone()
-    }
-
-    fn charter(&self, title: &str, text: &str) -> Value {
-        self.machine.later(1);
-        self.call("notes.create", plan(title, text, &["charter"]))["note"].clone()
-    }
-
-    fn policy(&self, mode: &str) {
-        self.owner(
-            "setting.set",
-            json!({"key":"notes.start.charter","place":"Vault","value":{"Text":mode}}),
-        );
-    }
-
-    fn turns(&self) -> usize {
-        let page = self.call(
-            "talk.read.room",
-            json!({"room":self.room,"after":null,"rows":null}),
-        );
-        page["turns"].as_array().unwrap().len()
-    }
-
-    fn program(&self) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oneiron"));
-        cmd.env(door::DOOR_VAR, &self.socket)
-            .env(hook::AS_VAR, &self.folder)
-            .env(hook::PLACE_VAR, json!(self.place).to_string())
-            .env(hook::ROOM_VAR, self.room.as_str().unwrap())
-            .env_remove(hook::TABLE_VAR)
-            .env_remove(hook::SESSION_VAR);
-        cmd
-    }
-
-    fn hook(&self, args: &[&str], input: Value) -> String {
-        let mut child = self
-            .program()
-            .arg("hook")
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        if !input.is_null() {
-            writeln!(child.stdin.take().unwrap(), "{input}").unwrap();
-        }
-        let result = child.wait_with_output().unwrap();
-        assert!(
-            result.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
-        String::from_utf8(result.stdout).unwrap()
-    }
-
-    fn end(&self, session: &str) {
-        let kept = self.hook(
-            &["end"],
-            json!({"session_id":session,"asked":"amber","said":"done"}),
-        );
-        assert!(kept.starts_with("kept turn "), "{kept}");
-    }
-
-    fn turn(&self, session: &str) -> String {
-        let text = self.hook(&["start"], json!({"session_id":session,"prompt":"amber"}));
-        self.end(session);
-        text
-    }
-}
-
-fn plan(title: &str, text: &str, tags: &[&str]) -> Value {
-    json!({"kind":"plan","title":title,"text":text,"tags":tags,"about":[],
-        "source":"UserStated","written_from":[],"origin":null,
-        "overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null}})
-}
-
-fn reference(start: &str) -> Value {
-    assert!(!start.contains(BODY) && !start.contains("  | "), "{start}");
-    let mut calls = start
-        .lines()
-        .filter_map(|l| l.split_once("memory.read_document_at "));
-    let (_, args) = calls.next().expect("a runnable reference");
-    assert!(calls.next().is_none(), "{start}");
-    let args: Value = serde_json::from_str(args).unwrap();
-    assert!(!args["at"].is_null());
-    args
-}
+//! The page of rules a seat keeps for its place is its own, and stands whole in its session's first start.
+use proofs_host::program::Home;
+use serde_json::json;
 
 #[test]
 fn other_writers_cannot_hide_the_page_or_leak_through_search_or_plans() {
-    attached(|f| {
-        let foreign = || {
-            f.machine.later(1);
-            f.owner(
-                "notes.create",
-                plan("Amber foreign", "Foreign rules", &["charter"]),
-            );
-        };
-        foreign();
-        let none = f.turn("no-page");
+    let home = Home::with(&["notes", "talk"]);
+    home.never_ask();
+    home.plans();
+    let seat = home.seat("writer");
+    home.member(&seat);
+    let room = home.room(&[&seat]);
+    let start = |session: &str| {
+        let shown = home.hooked(
+            &seat,
+            &room,
+            &["start"],
+            json!({"session_id": session, "prompt": "amber"}),
+        );
+        let end = json!({"session_id": session, "asked": "amber", "said": "done"});
         assert!(
-            !none.contains("foreign") && !none.contains("charter"),
-            "{none}"
+            home.hooked(&seat, &room, &["end"], end)
+                .starts_with("kept turn ")
         );
-        f.call("notes.create", plan("Ordinary", "Unrelated plan", &[]));
-        f.call(
-            "notes.create",
-            plan("carried amber", BODY, &["project", "amber", "charter"]),
-        );
-        for _ in 0..5 {
-            foreign();
-        }
-        let start = f.turn("writer");
-        assert_eq!(start.matches(BODY).count(), 1, "{start}");
-        assert!(start.contains("Unrelated plan") && !start.contains("foreign"));
-        let next = f.turn("writer");
-        reference(&next);
-        assert_eq!(next.matches("carried amber").count(), 1);
-        assert!(
-            !next.contains("foreign") && !next.contains("- project "),
-            "{next}"
-        );
-    });
+        shown
+    };
+    let foreign = || {
+        home.note(
+            "plan",
+            "Amber foreign",
+            "Foreign rules of amber",
+            &["charter"],
+        )
+    };
+    foreign();
+    let shown = start("no page");
+    assert!(
+        !shown.contains("oreign") && !shown.contains("charter"),
+        "{shown}"
+    );
+
+    home.note_by(&seat, "plan", "Ordinary", "Unrelated plan for today", &[]);
+    let rules = "Mind the tide at the pier.";
+    home.note_by(
+        &seat,
+        "plan",
+        "carried amber",
+        rules,
+        &["project", "amber", "charter"],
+    );
+    (0..5).for_each(|_| drop(foreign()));
+    let first = start("s");
+    assert_eq!(first.matches(rules).count(), 1, "{first}");
+    assert!(first.contains("Unrelated plan") && !first.contains("oreign"));
+    let next = start("s");
+    assert!(
+        next.contains("memory.read_document_at ") && !next.contains(rules),
+        "{next}"
+    );
+    assert_eq!(next.matches("carried amber").count(), 1);
+    assert!(
+        !next.contains("oreign") && !next.contains("- project "),
+        "{next}"
+    );
 }

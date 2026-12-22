@@ -37,7 +37,7 @@ TARGETS = [
      "core/core-gate/tests/seat_one_hold_through_the_paid_effect.rs",
      "issuer_race_and_commit_fault metered_reopen_chain subscription_start_and_end "
      "measured_hold_survives_all_settlers"),
-    ("seat-spend-can-be-added-up", "core/core-gate/tests/seat_spend_can_be_added_up.rs",
+    ("seat-spend-can-be-added-up", "core/core-gate-tests/tests/seat_spend_can_be_added_up.rs",
      "pages_order_by_time_and_id scoped_totals_match_receipts actual_exposure_slots_and_room "
      "evidence_survives_text_removal"),
 ]
