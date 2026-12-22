@@ -32,6 +32,11 @@
 //! - `<program> --as <folder> prove <call>...`: for each call name, the key in that folder's proof over the challenge
 //!   the door gives for that call now, as `call` and `acts_to_sign` take it in `as`; one JSON line each, in their
 //!   order. A harness that speaks the door's lines itself (a readout of the frames waiting for a call) proves with it.
+//! - `<program> [--as <folder>] import <harness> <folder>`: the Owner's whole history with a harness (`claude-code`,
+//!   `codex`, `antigravity`, `cursor` or `copilot`), each session log under that folder sent through the door's
+//!   `import.session`; prints `{"added":<new messages>,"sessions":[<ids>]}`, what the door confirmed
+//!   ([`import_folder`]). Talk and the import pack are installed first when this host links them and they are not in
+//!   force. A log to send again is named on the standard error, and one that was not confirmed makes the exit code 1.
 //! - `<program> [--as <folder>] hook start|end ...`: a turn of an agent in its own harness starts with what the vault
 //!   recalls for it and ends kept in its room ([`crate::hook`]); never blocks the harness.
 //! - `<program> host init launchd render ...`: writes a per-user job plist without loading it.
@@ -72,6 +77,7 @@
 //! A client finds the door by `ONEIRON_DOOR`. A refusal is printed to the standard error with its word, and the exit
 //! code is 1; a command line that does not read gives 2.
 
+mod import_folder;
 mod unit;
 
 use crate::door::{self, DOOR_VAR, OwnKey};
@@ -209,6 +215,8 @@ pub fn main_with_ports(
         ["pair", "answer"] => pair_answer(),
         ["call", verb, rest @ ..] => call(None, verb, rest),
         ["--as", folder, "call", verb, rest @ ..] => call(Some(folder), verb, rest),
+        ["import", harness, dir] => import_folder::main(None, harness, dir),
+        ["--as", folder, "import", harness, dir] => import_folder::main(Some(folder), harness, dir),
         ["--as", folder, "job", "authorize", rest @ ..] => job_authorize(Some(folder), rest),
         ["job", "authorize", rest @ ..] => job_authorize(None, rest),
         ["--kit", file, "call", verb, rest @ ..] => call_by(Some(By::Kit(file)), verb, rest),
@@ -322,6 +330,9 @@ impl Program {
             "usage: {p} make <data> <keys> [--first-person <name>] [--recovery-kit <file>]... [--joining] | run <data> <keys> [--seats <path>] [--hide <folder>]... [--peer <machine>=<door>]... [--reach <name>=<host:port>]... [--deadline-secs <n>] [--largest-answer <bytes>] [--code-fence none] | pair answer < offer | [--as <folder> | --kit <file>] call <verb> [<json> | --args-stdin] [--place <json>] [--stdin <field>] [--args-raw <hex>] [--call <name>] | --as <folder> prove <call>... | [--as <folder>] hook start [--query <words>] [--place <json>] [--room <id>] [--session <id>] | [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] < turn | key new <folder> [--person <id>] | install <pack> | [--as <folder>] accept-upgrade <pack> | seal <machine> <row json> | open < sealed | confine [--hide <folder>]... [--keep <path>]... -- <program> [<args>...] | status | form-schema <form name> | stop | id | <data folder> <keys folder> <turns>"
         );
         eprintln!("usage: {p} run --unit <data> <keys> [--seats <path>]");
+        eprintln!(
+            "usage: {p} [--as <folder>] import claude-code|codex|antigravity|cursor|copilot <folder>"
+        );
         eprintln!(
             "usage: {p} host init launchd render --label <label> --executable <path> \
              --data <path> --keys <path> --seats <path> [--unit] [--no-run-at-load] [--to <file>]"
