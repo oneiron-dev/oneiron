@@ -100,47 +100,93 @@ def hook_group(words):
     return {"hooks": [{"type": "command", "command": "exec " + shlex.join(words)}]}
 
 
-def seat_of(line, env):
+def split_bindings(words):
+    named = list(takewhile(lambda word: re.match(r"[A-Za-z_][A-Za-z_0-9]*=", word), words))
+    return named, words[len(named):]
+
+
+def invocation(line):
+    """Unwrap the kit's commands without executing any of them."""
+    host, named = None, []
+    if isinstance(line, str):
+        named, words = split_bindings(shlex.split(line))
+        if words[:1] == ["exec"]:
+            words = words[1:]
+    else:
+        words = line  # Direct argv starts with a program, even if its path contains '='.
+    while words:
+        if words[0] == "env":
+            bindings, words = split_bindings(words[1:])
+            named.extend(bindings)
+        elif words[:4] == ["python3", "-I", "-c", FAILURE]:
+            words = words[4:]
+        elif words[:3] == ["python3", "-I", "-c"] and len(words) >= 5 and words[3] in ADAPTERS:
+            host = words[4]
+            named, words = split_bindings(words[5:])
+        else:
+            break
+    return host, named, words
+
+
+def is_oneiron(words, program):
+    return bool(words) and (words[0] == program or os.path.basename(words[0]) == "oneiron")
+
+
+def invokes(line, program, verb):
+    """Recognize more forms than we can prove safe to replace, regardless of action."""
+    _, _, words = invocation(line)
+    if not words:
+        return False
+    if is_oneiron(words, program):
+        args = words[3:] if words[1:2] == ["--as"] else words[1:]
+        return args[:1] == [verb]
+
+    # Shell scripts and bare ssh commands are not the kit's trusted adapters.
+    executable = os.path.basename(words[0])
+    if executable in ("sh", "bash", "dash", "zsh") and len(words) >= 3 and words[1] in ("-c", "-lc"):
+        if words[2].startswith('exec "$0" ') and words[3:4] == ["ssh"]:  # attach.sh's far entry
+            return invokes(words[3:], program, verb)
+        return invokes(words[2], program, verb)
+    if executable == "ssh":
+        args = words[1:]
+        while args and args[0].startswith("-"):
+            args = args[2:] if args[0] in ("-o", "-p", "-i", "-l", "-F", "-J") else args[1:]
+        # ssh joins the words after the host for the remote shell.
+        return invokes(" ".join(args[1:]), program, verb)
+    return False
+
+
+def seat_of(line, env, program):
     """The ssh host, if any, and the SEAT values that an Oneiron command line acts with.
 
     The line is shell text or words: what this kit writes or wrote, or a form of
     docs/ops/attach.md. Any other is a ValueError, for it proves no seat.
     """
-    words = shlex.split(line) if isinstance(line, str) else line
-    for prefix in (["exec"], ["python3", "-I", "-c", FAILURE], ["env"]):
-        if words[:len(prefix)] == prefix:
-            words = words[len(prefix):]
-    host = None
-    if words[:4] in [["python3", "-I", "-c", adapter] for adapter in ADAPTERS]:
-        host, *words = words[4:]
+    host, named, words = invocation(line)
+    if not is_oneiron(words, program):
+        raise ValueError("not a known Oneiron executable")
+    if host is not None:
         env = {}  # ssh leaves Claude Code's env behind
-    named = [*takewhile(lambda word: "=" in word, words)]
-    _program, *verb = words[len(named):]
     env = {**env, **assignments(named)}
+    verb = words[1:]
     if verb[:1] == ["--as"]:
         _, env["ONEIRON_AS"], *verb = verb
-    if verb not in (["mcp"], ["hook", "start"], ["hook", "end"], ["hook", "compact"]):
+    if verb not in (["mcp"], ["mcp", "--full"], ["hook", "start"], ["hook", "end"], ["hook", "compact"]):
         raise ValueError("not a known Oneiron command line")
     return host, [env.get(key) for key in SEAT]
 
 
-def claim(name, line, env, mine):
+def claim(name, line, env, mine, program):
     """Refuse an Oneiron entry unless it is provably this seat's, here or at the kit's host."""
     try:
-        host, seat = seat_of(line, env)
+        host, seat = seat_of(line, env, program)
     except ValueError:
         host = seat = None
     if seat != mine[1] or host not in (None, mine[0]):
         raise ValueError(f"conflicting Oneiron {name}")
 
 
-def is_oneiron(hook):
-    # A hook with args runs without a shell. It is found here, but no seat is read from it.
-    text = " ".join([hook.get("command", ""), *hook.get("args", [])])
-    return "oneiron" in text.lower() and re.search(r"\bhook['\"\s]+(start|end|compact)\b", text)
-
-
-def set_hooks(hooks, kit, env, mine):
+def set_hooks(hooks, kit, env, mine, program):
     """Replace this seat's Oneiron hooks, in every event, by the kit's one group an event.
 
     A group goes where the first it replaces stood, else last. Other hooks stay as they are.
@@ -151,8 +197,11 @@ def set_hooks(hooks, kit, env, mine):
         for group in hooks.get(event, []):
             others = []
             for hook in group.get("hooks", []):
-                if is_oneiron(hook):
-                    claim(f"{event} hook", hook.get("command", ""), env, mine)
+                line = hook.get("command", "")
+                if "args" in hook:  # A hook with args runs without a shell.
+                    line = [line, *hook["args"]]
+                if invokes(line, program, "hook"):
+                    claim(f"{event} hook", line, env, mine, program)
                 else:
                     others.append(hook)
             if others == group.get("hooks", []):
@@ -210,10 +259,10 @@ def install(kit, seat, mode):
         server = {"command": run[0], "args": run[1:]}
     mcp = config(mcp_path)
     servers = mcp.setdefault("mcpServers", {})
-    if "oneiron" in servers:
-        old = servers["oneiron"]
-        claim("MCP registration", [old.get("command", ""), *old.get("args", [])],
-              {**inherited, **old.get("env", {})}, mine)
+    for name, old in servers.items():
+        line = [old.get("command", ""), *old.get("args", [])]
+        if name == "oneiron" or invokes(line, program, "mcp"):
+            claim("MCP registration", line, {**inherited, **old.get("env", {})}, mine, program)
     servers["oneiron"] = server
     run = command(host, binding, program, "hook")
     set_hooks(settings.setdefault("hooks", {}), {
@@ -221,7 +270,7 @@ def install(kit, seat, mode):
         "Stop": hook_group([*run, "end"]),
         "StopFailure": hook_group(["python3", "-I", "-c", FAILURE, *run, "end"]),
         "SessionStart": {"matcher": "compact", **hook_group([*run, "compact"])},
-    }, inherited, mine)
+    }, inherited, mine, program)
 
     # Check all bindings and existing registrations before changing any file.
     write(skill, Path(__file__).with_name("SKILL.md").read_bytes())

@@ -768,3 +768,112 @@ fn a_later_kit_replaces_its_own_seat_and_no_other() {
         refusals(seat, &far, "far");
     });
 }
+
+fn refuses_without_writing(seat: &Seat, claude: &Claude) {
+    let before = claude.bytes();
+    let output = seat.installer("local").output().unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        !output.status.success() && said.contains("conflicting Oneiron"),
+        "{said}"
+    );
+    assert_eq!(claude.bytes(), before);
+}
+
+#[test]
+fn a_variable_hook_action_cannot_hide_another_seat() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let mut env = swap(&seat.variables(), "Picker", "Packer");
+        env["ACTION"] = json!("compact");
+        for line in [
+            r#"oneiron hook "$ACTION""#,
+            "exec env oneiron hook unknown",
+            r#"ssh -o BatchMode=yes elsewhere 'oneiron hook "$ACTION"'"#,
+        ] {
+            let hooks = json!({"SessionStart":[group("compact", line)]});
+            claude.leave(
+                &json!({"env":env, "hooks":hooks}),
+                &json!({"oneiron":claude.server}),
+            );
+            refuses_without_writing(seat, &claude);
+        }
+    });
+}
+
+#[test]
+fn oneiron_in_data_does_not_make_a_hook_ours() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let other = json!({"command":"echo", "args":["oneiron", "mcp"]});
+        let kit = &claude.settings["hooks"]["SessionStart"][0];
+        for line in [
+            "env LABEL=oneiron echo hook compact",
+            "echo oneiron hook compact",
+        ] {
+            let unrelated = group("compact", line);
+            let hooks = json!({"SessionStart":[unrelated]});
+            claude.leave(
+                &json!({"env":seat.variables(), "hooks":hooks}),
+                &json!({"other":other}),
+            );
+            run(&mut seat.installer("local"), "");
+            let [settings, mcp, _] = claude.files();
+            assert_eq!(
+                read(&settings)["hooks"]["SessionStart"],
+                json!([unrelated, kit])
+            );
+            assert_eq!(read(&mcp)["mcpServers"]["other"], other);
+        }
+    });
+}
+
+#[test]
+fn a_backup_mcp_server_must_also_match_the_seat() {
+    boarded(|seat| {
+        let local = Claude::install(seat, "local");
+        let far = Claude::install(seat, "far");
+        for server in [&local.server, &far.server] {
+            let backup = swap(server, "Picker", "Packer");
+            local.leave(
+                &local.settings,
+                &json!({"oneiron":local.server, "backup":backup}),
+            );
+            refuses_without_writing(seat, &local);
+        }
+    });
+}
+
+#[test]
+fn a_three_hook_kit_with_full_mcp_upgrades() {
+    boarded(|seat| {
+        let claude = Claude::install(seat, "local");
+        let mut earlier = claude.settings.clone();
+        earlier["hooks"]
+            .as_object_mut()
+            .unwrap()
+            .remove("SessionStart");
+        let mut server = claude.server.clone();
+        server["args"] = json!(["--as", seat.key, "mcp", "--full"]);
+        claude.leave(&earlier, &json!({"oneiron":server}));
+        run(&mut seat.installer("local"), "");
+        let [settings, mcp, _] = claude.files();
+        assert_eq!(read(&settings), claude.settings);
+        assert_eq!(read(&mcp)["mcpServers"], json!({"oneiron":claude.server}));
+    });
+}
+
+#[test]
+fn an_equals_sign_in_the_program_path_survives_reinstall() {
+    boarded(|seat| {
+        let kit = seat.path("kit.txt");
+        let text = fs::read_to_string(&kit).unwrap();
+        fs::create_dir(seat.path("build=2")).unwrap();
+        let program = seat.path("build=2/picker's oneiron");
+        symlink(env!("CARGO_BIN_EXE_oneiron"), &program).unwrap();
+        fs::write(kit, text.replace("/picker", "/build=2/picker")).unwrap();
+        // Claude::install installs twice and compares both configurations.
+        let claude = Claude::install(seat, "local");
+        assert_eq!(claude.server["command"], json!(program));
+    });
+}
