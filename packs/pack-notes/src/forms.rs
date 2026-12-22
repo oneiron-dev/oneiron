@@ -32,6 +32,7 @@ pub mod names {
     pub const DIARY_READ_ARGS: Name = Name::new("notes.form.diary_read_args");
     pub const DIARY_READ: Name = Name::new("notes.form.diary_read");
     pub const READ_RECORDS: Name = Name::new("notes.form.read_records");
+    pub const DIARY_READS_CLEARED: Name = Name::new("notes.form.diary_reads_cleared");
     pub const REVIEW_NEXT_ARGS: Name = Name::new("notes.form.review_next_args");
     pub const NOTES_FOR_REVIEW: Name = Name::new("notes.form.notes_for_review");
     pub const REVIEW_ARGS: Name = Name::new("notes.form.review_args");
@@ -548,7 +549,7 @@ fn read_tail<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(
     from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }
 
-/// `notes.diary.read`: one note of whoever wrote it. `reason` is the reader's to state or to leave out; none is kept.
+/// `notes.diary.read`: one note of whoever wrote it. `reason` is the reader's to state or to leave out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiaryReadArgs {
     pub note: Id,
@@ -563,7 +564,7 @@ pub struct DiaryRead {
     pub text: String,
 }
 
-/// One open of a private note that an older version recorded, as `notes.diary.reads` gives it to the note's writer.
+/// One recorded open of a locked note by another than its writer, as `notes.diary.reads` gives it to the writer.
 /// `reason` is empty where the reader stated none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRecord {
@@ -571,6 +572,13 @@ pub struct ReadRecord {
     pub reader: Id,
     pub at: Moment,
     pub reason: String,
+}
+
+/// What `notes.diary.clear_reads` answers: the note and how many recorded opens were cleared.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiaryReadsCleared {
+    pub note: Id,
+    pub cleared: u64,
 }
 
 /// `notes.review.next`: the notes the Dreamer may read that have no review of their text as it stands, the
@@ -743,6 +751,7 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<DiaryReadArgs>(names::DIARY_READ_ARGS);
     w.form::<DiaryRead>(names::DIARY_READ);
     w.form::<Vec<ReadRecord>>(names::READ_RECORDS);
+    w.form::<DiaryReadsCleared>(names::DIARY_READS_CLEARED);
     w.form::<ReviewNextArgs>(names::REVIEW_NEXT_ARGS);
     w.form::<Vec<NoteForReview>>(names::NOTES_FOR_REVIEW);
     w.form::<ReviewArgs>(names::REVIEW_ARGS);

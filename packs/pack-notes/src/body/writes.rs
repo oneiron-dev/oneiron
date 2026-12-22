@@ -7,7 +7,7 @@ use super::jobs::AgedRow;
 use super::note::{Note, ROW_KINDS, fields_of, hangs_on, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
-use crate::forms::{EditArgs, Edited};
+use crate::forms::{DiaryReadsCleared, EditArgs, Edited};
 use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_edit::changed_span;
 use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
@@ -20,7 +20,7 @@ use core_pack_api::document::{DocumentId, TextChange, TextCursor, Version};
 use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, TABLE_ENTITY, WriterClass, claim_key, entity_id};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, level};
-use core_pack_api::rows::store::{Batch, Draft};
+use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +68,13 @@ pub struct CitationRow {
     pub claims: Vec<ClaimNamed>,
     /// The version (the row's) of each cited claim when it was cited: a claim that moved since is stale.
     pub cited_at: Vec<Id>,
+}
+
+/// Keys in `notes.read_record` cleared by a note's writer when the row itself could not be deleted
+/// outright (an open recorded at a wider place than the clear, or a legacy `notes.review.next` row).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearedReadsRow {
+    pub keys: Vec<Vec<u8>>,
 }
 
 /// The Dreamer's verdict on a note at one text.
@@ -297,4 +304,56 @@ pub fn review_record(act: &Act, args: ReviewArgs) -> Result<Answer, Refusal> {
     }
     let row = ReviewRow { text_read: args.text_read, verdict: verdict_number(args.verdict), importance: args.importance, topic: args.topic };
     wrote(&NoteNamed { note: note.id }, act.put_on_note(kinds::REVIEW, &note, "/review", &row)?)
+}
+
+/// `notes.diary.clear_reads`: clears the recorded opens of one note, for its writer alone. Every
+/// `notes.read_record` row of this note inside the call's place is deleted outright; any record of
+/// this note that cannot be deleted here (an open recorded at a wider place than the clear, or an
+/// older version's shared `notes.review.next` row) is marked cleared on the note itself so
+/// `notes.diary.reads` no longer returns it, leaving every other note's records and every
+/// `notes.archived.view` row untouched.
+pub fn diary_clear_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    let writer = note.row.stamp.who;
+    if writer != act.cx.actor.id {
+        return Err(no_such_note());
+    }
+    let handed_from = act.review_handed_from(&note);
+    let mut cleared_keys = act.cleared_read_keys(note.id);
+    let mut to_delete = Vec::new();
+    let mut cleared: u64 = 0;
+    let mut marked_more = false;
+    for (key, row) in act.view.scan(&kinds::READ_RECORD, b"") {
+        if cleared_keys.contains(&key) {
+            continue;
+        }
+        let seen = super::reads::record_for_the_writer(note.id, writer, handed_from, &row);
+        if seen.is_none() {
+            continue;
+        }
+        cleared += 1;
+        let own_row = super::reads::recorded_read(&row)
+            .is_some_and(|(read_note, reason, _)| read_note == note.id && reason.is_some());
+        if own_row && row.place.is_inside(&act.cx.place) {
+            to_delete.push(RowKey::new(kinds::READ_RECORD, key));
+        } else if cleared_keys.insert(key) {
+            marked_more = true;
+        }
+    }
+    let mut batch = if marked_more {
+        let row = ClearedReadsRow {
+            keys: cleared_keys.into_iter().collect(),
+        };
+        act.put_on_note(kinds::READS_CLEARED, &note, "/reads_cleared", &row)?
+    } else {
+        Batch::new()
+    };
+    for key in to_delete {
+        batch = batch.delete(key);
+    }
+    let answer = DiaryReadsCleared {
+        note: note.id,
+        cleared,
+    };
+    wrote(&answer, batch)
 }

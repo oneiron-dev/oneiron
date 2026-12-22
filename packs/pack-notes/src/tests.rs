@@ -50,10 +50,16 @@ fn the_declaration_pins_the_same_twice_and_every_undo_and_every_job_names_a_decl
     // `notes.create` calls no model and no other pack: it declares no port its body may call, and the Gate lets a
     // body call no port its verb does not declare. The pack declares none at all, and offers none.
     assert!(d.verbs.iter().all(|verb| verb.ports.is_empty()), "no verb of the pack calls a port");
-    // The Gate records EVERY call of a verb it logs, and no open of a note is recorded: it logs the view of an archived
-    // note alone, into the pack's own table.
+    // The Gate records EVERY call of a verb it logs, so the reads that open notes are none of them: it logs the view of
+    // an archived note, and the one verb this pack's own body calls where the log of opens is on. Into the pack's own table.
     let logged: Vec<&Name> = d.verbs.iter().filter(|verb| verb.logged_in.is_some()).map(|verb| &verb.name).collect();
-    assert_eq!(logged, vec![&crate::verbs::ARCHIVED_VIEW]);
+    assert_eq!(
+        logged,
+        vec![
+            &crate::verbs::ARCHIVED_VIEW,
+            &crate::verbs::LOCKED_ACCESS_RECORD,
+        ]
+    );
     assert!(d.verbs.iter().all(|verb| verb.logged_in.as_ref().is_none_or(|kind| kind == &kinds::READ_RECORD)));
     // No job deletes: the pack asks for no power to delete or erase a row of Memory's.
     assert!(d.grant_asked.powers.iter().all(|power| !matches!(power.as_str(), "memory.delete" | "memory.delete_own" | "memory.erase")), "{:?}", d.grant_asked.powers);
@@ -77,8 +83,8 @@ fn a_recorded_read<T: serde::Serialize>(verb: Name, reader: Id, at: u64, asked: 
     a_row(kinds::READ_RECORD, body)
 }
 
-/// The rows an older version left, when every `notes.diary.read` and every `notes.review.next` was recorded, still tell
-/// a writer who read her note; one with no reason is told like any other.
+/// The rows a vault holds from before the record was a Setting's, when every `notes.diary.read` and every
+/// `notes.review.next` was recorded, still tell a writer who read her note; one with no reason is told like any other.
 #[test]
 fn a_writer_is_told_of_each_record_of_her_note_with_or_without_a_reason_and_of_the_rows_an_older_version_left() {
     let (note, writer, reader) = (id(10), id(1), id(20));
@@ -88,12 +94,14 @@ fn a_writer_is_told_of_each_record_of_her_note_with_or_without_a_reason_and_of_t
         Some(ReadRecord { note, reader, at, reason })
     };
     let open = |note, reason: &str| DiaryReadArgs { note, reason: reason.into() };
-    for (stated, kept) in [("", ""), (" to see ", "to see")] {
-        let row = a_recorded_read(crate::verbs::DIARY_READ, reader, 60, &open(note, stated));
-        assert_eq!(told(&row), record(60, kept), "{stated:?}");
+    for verb in [crate::verbs::LOCKED_ACCESS_RECORD, crate::verbs::DIARY_READ] {
+        for (stated, kept) in [("", ""), (" to see ", "to see")] {
+            let row = a_recorded_read(verb.clone(), reader, 60, &open(note, stated));
+            assert_eq!(told(&row), record(60, kept), "{verb}: {stated:?}");
+        }
+        let another = a_recorded_read(verb.clone(), reader, 60, &open(id(11), "to see"));
+        assert_eq!(told(&another), None, "{verb}: a record of another note");
     }
-    let another = a_recorded_read(crate::verbs::DIARY_READ, reader, 60, &open(id(11), "to see"));
-    assert_eq!(told(&another), None, "a record of another note");
     // A review's row names no note: it is a read of this one by another, from the note's seal on.
     let asked = ReviewNextArgs::default();
     let review = |by, at| a_recorded_read(crate::verbs::REVIEW_NEXT, by, at, &asked);
@@ -173,18 +181,26 @@ fn a_read_record_that_does_not_decode_counts_as_a_read_of_every_note_from_its_mo
     assert!(!reads.read_since(id(10), Moment(8)), "a record from before the archive is no read since it");
 }
 
-/// FIX 2419 with a review recorded, as an older version recorded every one: its row names no note, and a review reads
-/// live notes alone, so it is a read of no archived note. A recorded open is a read of the note it names.
+/// FIX 2419 with a review recorded, as every one was before the record was a Setting's: its row names no note, and a
+/// review reads live notes alone, so it is a read of no archived note. A recorded open is a read of the note it names.
 #[test]
 fn an_older_versions_row_of_a_review_is_no_read_of_an_archived_note_and_a_recorded_open_is_one_of_the_note_it_names() {
     let mut reads = crate::body::reads::RecordedReads::default();
     let review = ReviewNextArgs::default();
     reads.count(&a_recorded_read(crate::verbs::REVIEW_NEXT, id(20), 60, &review));
     assert!(!reads.read_since(id(10), Moment(0)), "a review");
-    for note in [10, 11] {
-        let open = DiaryReadArgs { note: id(note), reason: String::new() };
-        reads.count(&a_recorded_read(crate::verbs::DIARY_READ, id(20), 60, &open));
-        assert!(reads.read_since(id(note), Moment(60)) && !reads.read_since(id(note), Moment(61)));
+    let opens = [
+        (crate::verbs::DIARY_READ, 10),
+        (crate::verbs::LOCKED_ACCESS_RECORD, 11),
+    ];
+    for (verb, note) in opens {
+        let open = DiaryReadArgs {
+            note: id(note),
+            reason: String::new(),
+        };
+        reads.count(&a_recorded_read(verb, id(20), 60, &open));
+        assert!(reads.read_since(id(note), Moment(60)));
+        assert!(!reads.read_since(id(note), Moment(61)));
     }
     assert!(!reads.read_since(id(12), Moment(0)), "a note no record names");
 }

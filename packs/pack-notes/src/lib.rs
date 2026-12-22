@@ -72,10 +72,13 @@ pub mod kinds {
     /// A citation: `<the note's id>/cite/<the citation's id>`: an anchor in the note's document and the claims
     /// cited there. Read by the readers of its note; it goes with its note.
     pub const CITATION: Name = Name::new("notes.citation");
-    /// One recorded read: the Gate's own row of `notes.archived.view` (an archived note's words, so that the review of
-    /// the archive proposes no note still read). Keyed by the act; it holds the note's id, no word of it. No open of a
-    /// note is recorded: a row of `notes.diary.read` or `notes.review.next` is one an older version left.
+    /// One recorded read: the Gate's own row of `notes.locked_access.record` (a locked note opened by another than
+    /// its writer, where `notes.locked_access_log` is on) and of `notes.archived.view` (an archived note's words, so
+    /// that the review of the archive proposes no note still read). Keyed by the act; it holds the note's id, no word.
     pub const READ_RECORD: Name = Name::new("notes.read_record");
+    /// Keys of `notes.read_record` cleared by a note's writer when the row itself could not be
+    /// deleted outright: `<the note's id>/reads_cleared`. Read by the note's readers; goes with it.
+    pub const READS_CLEARED: Name = Name::new("notes.reads_cleared");
     /// The Dreamer's verdict on one note at one text: `<the note's id>/review`. It goes with its note.
     pub const REVIEW: Name = Name::new("notes.review");
     /// A note archived by its kind's time: `<the note's id>/aged`: when, and when its deletion was proposed to the
@@ -99,7 +102,12 @@ pub mod verbs {
     /// the archive is not proposed for deletion.
     pub const ARCHIVED_VIEW: Name = Name::new("notes.archived.view");
     pub const DIARY_READ: Name = Name::new("notes.diary.read");
+    /// The record of one open of a locked note by another than its writer (`kinds::READ_RECORD`). This pack's own
+    /// body calls it where `notes.locked_access_log` is on; it answers no other caller.
+    pub const LOCKED_ACCESS_RECORD: Name = Name::new("notes.locked_access.record");
     pub const DIARY_READS: Name = Name::new("notes.diary.reads");
+    /// Clears the recorded opens of one locked note, for its writer alone.
+    pub const DIARY_CLEAR_READS: Name = Name::new("notes.diary.clear_reads");
     pub const REVIEW_NEXT: Name = Name::new("notes.review.next");
     pub const REVIEW_RECORD: Name = Name::new("notes.review.record");
     pub const PAD_OPEN: Name = Name::new("notes.pad.open");
@@ -149,6 +157,10 @@ pub mod keys {
     pub const TOMBSTONE_REVIEW_EVERY: Name = Name::new("notes.tombstone.review.every");
     /// How many times its kind's archive time a note stays archived before it is proposed.
     pub const TOMBSTONE_PROPOSE_AFTER: Name = Name::new("notes.tombstone.propose_after");
+    /// Whether an open of a LOCKED note by another than its writer leaves a record, which the writer reads with
+    /// `notes.diary.reads`. Off as it ships. On for the vault, or at one note's row for that note alone. An open of a
+    /// note that is not locked, and a writer's of their own, leave none either way.
+    pub const LOCKED_ACCESS_LOG: Name = Name::new("notes.locked_access_log");
     /// The most bytes a note's text may have; unset: no cap.
     pub const NOTE_MAX_BYTES: Name = Name::new("notes.note.max_bytes");
     /// Show the charter once per context (`first`), every start (`each`) or by reference (`title`).

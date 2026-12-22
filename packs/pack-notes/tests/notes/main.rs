@@ -6,4 +6,5 @@ mod laboratory;
 
 mod ergonomics;
 mod gate;
+mod locks;
 mod sealed_head;

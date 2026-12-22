@@ -4,7 +4,7 @@
 // PORTED FROM crates/oneiron/src/note/reads.rs, brief_view.rs and memory/diary_read.rs (the cases and the rules).
 
 use super::note::{Note, ROW_KINDS, hangs_on, note_and_part, note_key};
-use super::writes::{CitationRow, ReviewRow};
+use super::writes::{CitationRow, ClearedReadsRow, ReviewRow};
 use super::{Act, by_rule, no_such_note, read};
 use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
 use crate::diary_read_reason::diary_read_reason;
@@ -20,7 +20,7 @@ use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, Query, TABLE_ENTITY, claim_key};
 use core_pack_api::rows::scope::{Moment, Window};
 use core_pack_api::rows::store::Row;
-use core_pack_api::{Answer, ReadLogged};
+use core_pack_api::{ActInput, Answer, InnerCall, ReadLogged};
 
 /// The text of a note as the Dreamer read it, with the mode's name: what a review is bound to.
 const TEXT_READ: Purpose = Purpose::new("notes.text_read");
@@ -73,12 +73,14 @@ pub(super) fn text_read_of(read: &crate::dreamer_note_text::DreamerNoteText) -> 
     Id::of(TEXT_READ, &[read.mode.as_str().as_bytes(), read.text.as_bytes()])
 }
 
-/// One row of `notes.read_record` as the Gate wrote it: the note it was a read of, and the record. The one recorded
-/// read of this pack is `notes.archived.view`, which states no reason. An older version recorded every call of
-/// `notes.diary.read` too, with the reason asked: such a row still reads. A row of neither reads as none.
+/// One row of `notes.read_record` as the Gate wrote it: the note it was a read of, and the record. The two
+/// recorded reads of this pack that name a note are the open of a locked one and `notes.archived.view`; a row of
+/// neither reads as none. The reason is the open's (empty: none was stated); an archived view has none.
+/// Before the record was a Setting's, `notes.diary.read` was itself recorded, at every call: such a row still reads.
 pub(super) fn recorded_read(row: &Row) -> Option<(Id, Option<String>, ReadLogged)> {
     let logged = ReadLogged::read(row)?;
-    let (note, reason) = if logged.verb == verbs::DIARY_READ {
+    let is_open = [verbs::LOCKED_ACCESS_RECORD, verbs::DIARY_READ].contains(&logged.verb);
+    let (note, reason) = if is_open {
         let asked = postcard::from_bytes::<DiaryReadArgs>(&logged.asked).ok()?;
         (asked.note, Some(asked.reason))
     } else if logged.verb == verbs::ARCHIVED_VIEW {
@@ -101,8 +103,8 @@ pub(crate) struct RecordedReads {
 impl RecordedReads {
     /// One row of `notes.read_record` more.
     pub(crate) fn count(&mut self, row: &Row) {
-        // An older version recorded every call of a review (`notes.review.next`). Such a row names no note, but Memory's
-        // plain read gives a review live notes alone: it is a read of no archived note, never of every.
+        // A review (`notes.review.next`) was recorded at every call before the record was a Setting's. Such a row names no
+        // note, but Memory's plain read gives a review live notes alone: it is a read of no archived note, never of every.
         if ReadLogged::read(row).is_some_and(|logged| logged.verb == verbs::REVIEW_NEXT) {
             return;
         }
@@ -546,18 +548,91 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
     })
 }
 
+impl Act<'_> {
+    /// Leaves the ONE record of this open of `note` where the log is on (`notes.locked_access_log`,
+    /// at the note's own row, else at the vault): a locked note, opened by another than its writer.
+    /// Every other open leaves none. No body writes in a read: the record is the Gate's own row of
+    /// a recorded read, which this one calls. Where the log is on and the record cannot be left,
+    /// the open is refused: no text is given past a log that is on.
+    fn record_locked_access(&self, note: &Note, reason: String) -> Result<(), Refusal> {
+        let key = note_key(note.id);
+        let logged = || {
+            let kind = &note.row.kind;
+            let set = self
+                .core
+                .setting_at_row(&keys::LOCKED_ACCESS_LOG, kind, &key, None);
+            set.is_ok_and(|on| on.as_bool() == Some(true))
+        };
+        if !self.opens_anothers_lock(note) || !logged() {
+            return Ok(());
+        }
+        let asked = DiaryReadArgs {
+            note: note.id,
+            reason,
+        };
+        let args = postcard::to_allocvec(&asked)
+            .expect("an id and a line of text are plain data");
+        let input = ActInput {
+            args,
+            ..ActInput::default()
+        }
+        .encode();
+        match self.core.call_verb(&verbs::LOCKED_ACCESS_RECORD, &input) {
+            // An act that runs again finds the record of its first run: one open, one record.
+            InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(()),
+            InnerCall::Refused(refusal) => Err(refusal),
+            InnerCall::Held(_) => Err(by_rule("the record of this open waits for a yes")),
+        }
+    }
+
+    /// The moment from which an older version's `notes.review.next` row counts as a read of `note`
+    /// by another than its writer: the note's seal, where it is locked and the Dreamer may read it.
+    pub(super) fn review_handed_from(&self, note: &Note) -> Option<Moment> {
+        let reviewed = match self.defaults_of(note).extraction {
+            Extraction::Allowed | Extraction::AfterSeal => self.writer_only(note),
+            Extraction::PrivateOnly | Extraction::Disabled => false,
+        };
+        let seal = self
+            .view
+            .get(&hangs_on(kinds::SEAL, note.id, "/seal"))
+            .filter(|_| reviewed);
+        seal.map(|seal| seal.stamp.when)
+    }
+
+    /// Keys in `notes.read_record` that the writer cleared for `note` when a row could not be
+    /// deleted outright (a cross-place open or an older version's shared `notes.review.next` row).
+    pub(super) fn cleared_read_keys(&self, note: Id) -> std::collections::BTreeSet<Vec<u8>> {
+        self.view
+            .get(&hangs_on(kinds::READS_CLEARED, note, "/reads_cleared"))
+            .and_then(|row| row.read_in_form::<ClearedReadsRow>().ok())
+            .map(|row| row.keys.into_iter().collect())
+            .unwrap_or_default()
+    }
+}
+
 /// `notes.diary.read`: one note, whole, of whoever wrote it, where this act's view gives its row; a locked note's row
 /// is given to its writer and to the vault's Owner alone. The Owner is refused nothing and owes no reason (NOTE-I4).
-/// No open leaves a record, of a locked note or of any other, and a reason that is stated is kept nowhere.
+/// A record of it is left only where `notes.locked_access_log` is on ([`Act::record_locked_access`]).
 pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     let note = act.note_whoever_wrote_it(args.note)?;
     let text = act.text_of(note.id)?;
+    act.record_locked_access(&note, diary_read_reason(&args.reason))?;
     read(&DiaryRead { note: act.with_edited_and_version(note.seen(act.status(note.id))), text })
 }
 
-/// What one row of `notes.read_record`, left by an older version, tells the writer of `note`: who opened it, when, with
-/// which reason. A review's own row names no note: it counts as a read of a locked note by another from `handed_from`
-/// on, the note's seal, the first moment `notes.review.next` handed its text to anyone but its writer.
+/// `notes.locked_access.record`: the Gate leaves the row of it, in its own commit. It answers this
+/// pack's own body and nobody else, so no caller makes up a record of an open; it reads no row and
+/// gives nothing of the note.
+pub fn locked_access_record(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
+    if act.core.calling_pack().as_ref() != Some(&crate::PACK) {
+        return Err(super::no_such_entry(&verbs::LOCKED_ACCESS_RECORD));
+    }
+    read(&NoteNamed { note: args.note })
+}
+
+/// What one row of `notes.read_record` tells the writer of `note`: who opened it, when, with which reason. A review's
+/// own row, from before the record was a Setting's, names no note: it counts as a read of a locked note by another from
+/// `handed_from` on, the note's seal, the first moment `notes.review.next` handed its text to anyone but its writer.
 pub(crate) fn record_for_the_writer(note: Id, writer: Id, handed_from: Option<Moment>, row: &Row) -> Option<ReadRecord> {
     let logged = ReadLogged::read(row)?;
     let (reader, at) = (logged.actor.id, logged.at);
@@ -571,8 +646,8 @@ pub(crate) fn record_for_the_writer(note: Id, writer: Id, handed_from: Option<Mo
     Some(ReadRecord { note, reader, at, reason })
 }
 
-/// `notes.diary.reads`: the opens of one note that an older version recorded, for its writer: who opened it, when, with
-/// which reason. None is added: no open is recorded any more, and what was recorded before stays to be read.
+/// `notes.diary.reads`: the recorded opens of one locked note, for its writer: who opened it, when, with which reason.
+/// None is added while `notes.locked_access_log` is off, and what was recorded before stays until cleared.
 pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let note = act.note(args.note)?;
     let writer = note.row.stamp.who;
@@ -581,14 +656,11 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     }
     // COST: one scan of every recorded read of the vault per call. The Gate keys a logged row by the act, so no
     // prefix names the note: need NOTE-N5 asks for the row keyed under the note it is a read of.
-    let reviewed = match act.defaults_of(&note).extraction {
-        Extraction::Allowed | Extraction::AfterSeal => act.writer_only(&note),
-        Extraction::PrivateOnly | Extraction::Disabled => false,
-    };
-    let seal = act.view.get(&hangs_on(kinds::SEAL, note.id, "/seal")).filter(|_| reviewed);
-    let handed_from = seal.map(|seal| seal.stamp.when);
+    let handed_from = act.review_handed_from(&note);
+    let cleared = act.cleared_read_keys(note.id);
     let rows = act.view.scan(&kinds::READ_RECORD, b"").into_iter();
     let mut records: Vec<ReadRecord> = rows
+        .filter(|(key, _)| !cleared.contains(key))
         .filter_map(|(_, row)| record_for_the_writer(note.id, writer, handed_from, &row))
         .collect();
     records.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.reader.cmp(&b.reader)));
@@ -597,7 +669,8 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 
 /// `notes.review.next`: for the Dreamer. A note whose extraction in force keeps the Dreamer out is not read; a
 /// scratch line of a sealed pad is blank and a keep line is always named; a note reviewed at its text is not given again.
-/// A locked note is handed to anyone but its writer only after its seal. No review leaves a record.
+/// A locked note is handed to anyone but its writer only after its seal, and that is an open of it: where the log is on
+/// (`notes.locked_access_log`) it is handed out with its record, named by this verb, or not at all.
 pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
     let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let cap = act.setting_int(&keys::NOTE_MAX_BYTES).and_then(|cap| usize::try_from(cap).ok());
@@ -616,6 +689,10 @@ pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
         let text_read = text_read_of(&read);
         let reviewed = act.view.get(&hangs_on(kinds::REVIEW, note.id, "/review")).and_then(|row| row.read_in_form::<ReviewRow>().ok());
         if reviewed.is_some_and(|review| review.text_read == text_read) {
+            continue;
+        }
+        let review_verb = verbs::REVIEW_NEXT.as_str().to_owned();
+        if act.record_locked_access(&note, review_verb).is_err() {
             continue;
         }
         let mode = match read.mode {
