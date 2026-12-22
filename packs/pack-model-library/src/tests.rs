@@ -446,7 +446,7 @@ fn benign_references_formats_revisions_and_no_weights_metadata_are_accepted() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.1.0 b6f7008c07b6a3fb84d19bdaf3429951d394cfb478b58dc250a02a654847b934",
+        "0.2.0 2e7230b11bd2c129fbe103a1b571d6237552e4bc1454c0d3a648034de68a77a8",
     );
 }
 

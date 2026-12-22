@@ -11,7 +11,7 @@ use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, Valu
 use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, Undo, VerbDecl, Version};
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
