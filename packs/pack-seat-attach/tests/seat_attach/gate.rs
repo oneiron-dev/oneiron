@@ -133,17 +133,16 @@ fn s5_a_member_who_does_not_hold_the_agent_can_neither_attach_nor_take_and_anoth
     let take_args = TakeArgs { agent: a, cursor: 0 };
     assert_eq!(refused(vault.call_as(&member.key, verbs::TAKE, &take_args, home())).word, words::NOT_ATTACHED, "a member who holds the power to take still takes no wake of an agent it did not attach");
     assert_eq!(refused(vault.call_as(&other.key, verbs::TAKE, &take_args, home())).word, words::NOT_ATTACHED, "another agent takes none");
-    // Another agent's ack: a one-way write, held for the Owner's ask; the Owner confirms, and the body refuses it.
+    // Another agent's ack is refused immediately at pre-judgement (`select_power`) with no ask.
     let before = attachment_rows(&mut vault);
     let ack_args = AckArgs { agent: a, run: the_try(a, 1, 0, Vec::new()).id, wakes: vec![id("private")] };
     let answer = vault.call_as(&other.key, verbs::ACK, &ack_args, home());
-    let CallAnswer::Held { held, .. } = answer else { panic!("another agent's ack asks on silence: {answer:?}") };
-    // Its ask reaches the Owner at its next rung, a day on (the agent's own ack reaches him at once: s2).
-    assert!(vault.open_asks().is_empty(), "the ask has not reached the Owner yet");
-    let _ = vault.tick_after(86_400_001);
-    vault.answer_the_ask_of(held);
-    let (_, refusals) = vault.ticks_and_refusals(8);
-    assert!(refusals.iter().any(|r| r.word == words::NOT_ATTACHED), "the confirmed ack is refused by the seat: {refusals:?}");
+    assert_eq!(
+        refused(answer).word,
+        words::NOT_ATTACHED,
+        "another agent's ack is refused immediately"
+    );
+    assert!(vault.open_asks().is_empty(), "another agent's ack opens no Check-in ask");
     assert_eq!(attachment_rows(&mut vault), before, "another agent's ack marks no wake");
     // A reader in another place, with every power: the attachment is not there for him.
     let elsewhere = core_pack_api::rows::scope::Place::whole_world(id("another world"));

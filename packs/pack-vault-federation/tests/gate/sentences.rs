@@ -1,7 +1,6 @@
 //! The doors of the gate's sentences, each named for the part of its sentence that it proves, and the four tests
 //! every pack owes on the pack's own rows.
 
-use core_gate::types::{CallAnswer, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{GuestPower, Holder, PactParty, PactShare, PactTerms, Reach};
@@ -9,8 +8,7 @@ use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_vault_federation::forms::{InviteAnswer, InviteRef, LinkAnswer, LinkArgs, OfferAnswer, OfferArgs, OfferOrigin, OfferRef, OfferState, ReadAnswer};
 use pack_vault_federation::{body, declaration, verbs};
-use proofs_host::{Build, LetIn, Vault, refused};
-use serde::Serialize;
+use proofs_host::{Build, Vault, refused};
 use std::collections::BTreeSet;
 
 pub(crate) const TEST: Purpose = Purpose::new("fed.gate_test");
@@ -75,28 +73,6 @@ pub(crate) fn read(vault: &mut Vault) -> ReadAnswer {
 /// The offers a read shows, as (id, origin, state).
 pub(crate) fn offers(vault: &mut Vault) -> Vec<(Id, OfferOrigin, OfferState)> {
     read(vault).offers.into_iter().map(|offer| (offer.offer, offer.origin, offer.state)).collect()
-}
-
-/// The word `answer` ends refused with: at once, or, when the Gate holds the act for its ask, the word of THIS
-/// call's own refused receipt after the Owner's yes to that ask (found by the held call's id, not by its order).
-pub(crate) fn end_word(vault: &mut Vault, answer: CallAnswer, verb: &Name) -> String {
-    match answer {
-        CallAnswer::Held { held, receipt } => {
-            assert_eq!(&receipt.verb, verb, "the act that is held is the {verb} that was asked for");
-            vault.answer_the_ask_of(held);
-            let receipts = vault.ticks_and_refusals(8).0;
-            let ends: Vec<_> = receipts.iter().filter(|end| end.call == receipt.call && end.end == ReceiptEnd::Refused).collect();
-            assert_eq!(ends.len(), 1, "the held {verb} ends refused once: {receipts:?}");
-            ends[0].word.as_ref().unwrap_or_else(|| panic!("the refused {verb} names its word")).to_string()
-        }
-        other => refused(other).word.to_string(),
-    }
-}
-
-/// The word a call of `who` ends refused with.
-pub(crate) fn refusal_word<T: Serialize>(vault: &mut Vault, who: &LetIn, verb: Name, args: &T) -> String {
-    let answer = vault.call_signed(&who.key, verb.clone(), args, level());
-    end_word(vault, answer, &verb)
 }
 
 /// The Owner withdraws an offer: done at once, or held for his own confirm and then confirmed.
@@ -182,11 +158,14 @@ fn a_member_and_the_linked_person_read_no_offer_no_invite_and_no_link_by_the_pac
     let plain = vault.let_in("member-m", Some(level()));
     let given = vault.let_in("member-n", Some(level()));
     vault.give(Holder::person(given.person), None, &[memory_verbs::READ_BY_KIND, memory_verbs::READ_ROW, verbs::READ], Reach::Vault);
-    for (who, word) in [(&plain, "grant.missing_power"), (&linked, "grant.missing_power"), (&given, "fed.owner_only")] {
-        assert_eq!(refusal_word(&mut vault, who, verbs::READ, &()), word);
+    for who in [&plain, &linked, &given] {
+        let answer = vault.call_signed(&who.key, verbs::READ, &(), level());
+        vault.deny_held_power(answer, &verbs::READ);
     }
     vault.give(Holder::person(linked.person), None, &[verbs::READ], Reach::Vault);
-    assert_eq!(refusal_word(&mut vault, &linked, verbs::READ, &()), "fed.owner_only", "the linked person, given the read by name, is handed nothing");
+    vault.tick_after(86_400_001);
+    let linked_read = vault.call_signed(&linked.key, verbs::READ, &(), level());
+    vault.deny_held_power(linked_read, &verbs::READ);
     // The guard: no read of Memory's gives a row of these tables, to the Owner (None) or to a member.
     for who in [None, Some(plain.key), Some(given.key)] {
         for (key, kind) in &stored {

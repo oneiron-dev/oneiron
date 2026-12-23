@@ -70,7 +70,7 @@ impl CompiledBody for FedBody {
             return Err(Refusal::new(words::UNREADABLE, "unknown federation verb"));
         };
         let _ = read_input(verb, &cx.place, input)?;
-        if !self.reads_input(name, input) {
+        if *name == verbs::READ && !self.reads_input(name, input) {
             return Err(unreadable("federation arguments"));
         }
         Ok(core_pack_api::PowerRequirement::act_power())

@@ -54,6 +54,8 @@ pub mod outside {
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     // NAMES[persona]: the kit that fills a definition's persona hole.
     pub const PERSONA_KIT_COMPILE: Name = Name::new("persona.kit.compile");
+    /// Act power for compiling another person's (the agent's) persona kit inside a try.
+    pub const PERSONA_POWER_KIT_COMPILE: Name = Name::new("persona.power.kit.compile");
     /// The attempt's word when a request may have left and its answer is not at hand: do not send again without looking.
     pub const MODEL_NOT_CONFIRMED: Name = Name::new("model.not_confirmed");
 }

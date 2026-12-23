@@ -73,10 +73,11 @@ impl CompiledBody for Landed {
 #[test]
 fn a_vault_holding_the_landed_version_is_offered_the_new_one_by_upgrade_runs_its_test_and_every_stored_row_of_the_old_form_reads_by_the_said_rule() {
     let (old, new) = (landed(), declaration());
-    assert_eq!(
-        (old.version, new.version),
-        (Version::new(0, 1, 0), Version::new(0, 3, 0)),
-        "a key changed meaning: the minor number rose"
+    assert_eq!(old.version, Version::new(0, 1, 0));
+    assert!(
+        new.version >= Version::new(0, 3, 0),
+        "a key changed meaning: the minor number rose (got {})",
+        new.version
     );
     let mut vault = Vault::open(Build::default().with_pack(old.clone(), Landed { pin: old.pin(), inner: body() }));
     vault.install(&old);

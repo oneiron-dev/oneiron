@@ -1,8 +1,8 @@
 //! The four every pack owes (the guide, part 6).
 
-use crate::harness::{home, notes, open, prepare, refused};
+use crate::harness::{home, notes, open, prepare};
 use pack_model_training::forms::{RunRef, RunSeen, Runs};
-use pack_model_training::{kinds, verbs, words};
+use pack_model_training::{kinds, verbs};
 
 /// Ruling 6: a run is shown to the one who started it and to an Owner. A member at the same place WITH the power to
 /// read (the member preset) who did not start it is told there is no such run, and lists none; its starter reads it.
@@ -11,8 +11,19 @@ fn a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_it
     let mut vault = open();
     let rows = notes(&mut vault, 12, "words of the owner");
     let owners = prepare(&mut vault, rows);
+    // Turn off the shipped `train.power.{read,list}` defaults on `member` so members hold only
+    // ordinary `train.read` and `train.list` for their own runs.
+    for verb in [verbs::READ, verbs::LIST] {
+        vault.set_role_power(
+            &verb,
+            core_pack_api::decls::grant::roles::MEMBER,
+            proofs_host::Reach::Vault,
+            false,
+        );
+    }
     let member = vault.let_in("a member at home", Some(home()));
-    assert_eq!(refused(vault.call_as(&member.key, verbs::READ, &RunRef { run: owners.run }, home())).word, words::NO_SUCH_RUN);
+    let owners_read = vault.call_as(&member.key, verbs::READ, &RunRef { run: owners.run }, home());
+    vault.deny_held_power(owners_read, &verbs::READ);
     let runs: Runs = proofs_host::decode(&crate::harness::done(vault.call_as(&member.key, verbs::LIST, &(), home()), &verbs::LIST).0);
     assert!(runs.runs.is_empty(), "the member lists no run of the Owner's");
     // Nor a part of its set, by the core's own read of Memory's rows.
@@ -38,7 +49,8 @@ fn a_member_with_the_read_power_who_did_not_start_the_run_does_not_see_it_and_it
     // A SECOND member at the same place, with the read power and Memory's read: the first member's run is not there
     // for her, and the core's own read gives her neither of its two parts (the parts are written SEALED).
     let other = vault.let_in("another member at home", Some(home()));
-    assert_eq!(refused(vault.call_as(&other.key, verbs::READ, &RunRef { run: own.run }, home())).word, words::NO_SUCH_RUN);
+    let other_read = vault.call_as(&other.key, verbs::READ, &RunRef { run: own.run }, home());
+    vault.deny_held_power(other_read, &verbs::READ);
     for id in &seen.row.sets {
         let key = core_pack_api::rows::memory::record_key(core_pack_api::rows::memory::RecordId(*id));
         let answer = vault.call_as(&other.key, core_pack_api::base::register::Name::new("memory.read_row"), &key, home());

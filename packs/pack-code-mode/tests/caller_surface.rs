@@ -55,8 +55,8 @@ fn surface(bytes: &[u8]) -> CallerSurface {
         assert_eq!(decoded.class, listed.class);
         assert_eq!(decoded.spends, listed.spends);
     }
-    assert!(mirror.iter().any(|v| v.opening.is_some()));
-    assert!(mirror.iter().any(|v| v.opening.is_none()));
+    // Live `owner_open` keys are retired from `pack.list_verbs`; Grant act powers govern access.
+    assert!(mirror.iter().all(|v| v.opening.is_none()));
     assert!(mirror.iter().any(|v| v.class.is_some()));
     assert!(mirror.iter().any(|v| v.class.is_none()));
     assert!(mirror.iter().any(|v| v.spends));

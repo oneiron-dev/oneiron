@@ -257,6 +257,14 @@ fn versions_keep_their_own_list() {
 
 fn a_widened_or_proposed_list_is_off() {
     let mut v = Vault::new();
+    // Turn off the shipped `agentdef.power.save` role default on `member` so this test exercises
+    // a member who holds only ordinary `agentdef.save`.
+    v.0.set_role_power(
+        &verbs::SAVE,
+        core_pack_api::decls::grant::roles::MEMBER,
+        proofs_host::Reach::Vault,
+        false,
+    );
     let mut made = v.save(None, &listing(&[PLAN])).made;
     let definition = made.definition;
     let member = v.0.let_in("member", Some(home()));

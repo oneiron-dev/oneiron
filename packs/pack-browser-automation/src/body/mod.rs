@@ -151,6 +151,14 @@ impl CompiledBody for BrowserBody {
             .filter(|r| r.kind == kinds::SEAT && r.place.is_inside(&cx.place))
             .and_then(|r| r.read_in_form::<SeatRow>().ok().map(|s| (r, s)))
         else {
+            if name == &SEAT_READ
+                || name == &STEP_LIST
+                || name == &RECORDED_READ
+                || name == &OBSERVE
+                || name == &PICTURE_READ
+            {
+                return Ok(PowerRequirement::ordinary());
+            }
             return Err(no_such_seat());
         };
         let bound = vec![(key, row.version())];

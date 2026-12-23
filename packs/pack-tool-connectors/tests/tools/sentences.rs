@@ -4,7 +4,6 @@
 //! needs the server's reply is NOT PASSED in `NOTES.md`; what the pack itself decides before a request is proved here.
 
 use crate::harness::*;
-use core_gate::types::CallAnswer;
 use pack_tool_connectors::forms::*;
 use pack_tool_connectors::{verbs, words};
 
@@ -76,23 +75,13 @@ fn a_person_who_holds_the_powers_of_attest_and_admit_flagged_is_still_refused_ow
     let flagged = tool(&mut vault, server, "list_notes");
     let member = vault.let_in("member", Some(home()));
     vault.give(Holder::person(member.person), None, &[verbs::ATTEST, verbs::ADMIT_FLAGGED], core_grant::Reach::At(home()));
-    // A member's act may be held for the Owner's yes first: his yes to HER act does not make it his own call.
-    let word_of = |vault: &mut Vault, answer: CallAnswer| match answer {
-        CallAnswer::Refused { refusal, .. } => refusal.word,
-        CallAnswer::Held { .. } => vault.confirm_every_open_ask().1.first().expect("her act ends refused after the yes").word.clone(),
-        other => panic!("her act is not done: {other:?}"),
-    };
+    // Ordinary `tools.attest` and `tools.admit_flagged` grants do not satisfy the shut act powers
+    // `tools.power.attest` and `tools.power.admit_flagged`: both calls hold for the Owner's power
+    // ask, and denying them leaves the server unattested and the flagged tool kept out.
     let attest = vault.call_as(&member.key, verbs::ATTEST, &AttestArgs { server, declaration_hash: registered.declaration_hash }, home());
-    let attest = word_of(&mut vault, attest);
+    vault.deny_held_power(attest, &verbs::ATTEST);
     let lift = vault.call_as(&member.key, verbs::ADMIT_FLAGGED, &AdmitFlaggedArgs { server, tool: "list_notes".into(), hash: flagged.hash }, home());
-    let lift = word_of(&mut vault, lift);
-    assert_eq!(
-        (attest, lift),
-        (
-            core_gate::words::OPENING_REQUIRED,
-            core_gate::words::OPENING_REQUIRED
-        )
-    );
+    vault.deny_held_power(lift, &verbs::ADMIT_FLAGGED);
     assert_eq!(tool(&mut vault, server, "list_notes").state, ToolState::Flagged, "the tool is still kept out");
     assert!(!catalog(&mut vault, server).servers[0].qualified, "and nobody vouched for the server");
 }

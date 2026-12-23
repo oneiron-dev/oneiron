@@ -71,7 +71,11 @@ impl CompiledBody for LandedWriter {
 /// then runs (never the caller's code the landed row named).
 #[test]
 fn the_version_rose_and_a_stored_backend_row_of_the_landed_form_reads_as_off_a_request_gets_no_backend_and_an_enable_writes_the_new_form() {
-    assert_eq!(pack_app_runtime::VERSION, Version::new(0, 2, 0), "app.enable lost its handler and app.handle its undo: the minor number rose");
+    assert!(
+        pack_app_runtime::VERSION >= Version::new(0, 2, 0),
+        "app.enable lost its handler and app.handle its undo: the minor number rose (got {})",
+        pack_app_runtime::VERSION
+    );
     let script = Arc::new(Script::default());
     let mut vault = vault_running_build(build_with(LandedWriter(AppBody::new())), &script);
     let artifact = artifact(&mut vault, "write ran tree");

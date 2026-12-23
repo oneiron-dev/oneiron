@@ -1212,6 +1212,18 @@ impl PowerSelect for PurePowerSelect<'_> {
     }
 
     fn actor_in_lineage_of(&self, person: Id) -> bool {
+        if judge::holders_of(&self.f.actor, self.f.for_whom)
+            .iter()
+            .any(|h| h.kind == HolderKind::Person && h.id == person)
+        {
+            return true;
+        }
+        if self
+            .active_cut
+            .is_some_and(|cut| cut.record.in_actor_lineage(person))
+        {
+            return true;
+        }
         let Some(actor_person) = holder_person(&self.f.actor.holder()) else {
             return false;
         };

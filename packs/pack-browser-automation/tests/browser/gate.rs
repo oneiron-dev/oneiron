@@ -47,14 +47,20 @@ fn a_member_who_is_not_of_the_run_reads_neither_the_seat_nor_its_steps_and_no_ve
     }
     let refusal = refused(vault.call_with(Some(elsewhere_with_the_power), verbs::OBSERVE, &pack_browser_automation::forms::ObserveArgs { seat, full: true, cursor: None }, elsewhere()));
     assert_eq!(refusal.word, words::NO_SUCH_SEAT);
-    // In the SAME place WITH the member's preset, and not of the run: the seat, its steps, the recorder's trail and
-    // the page are not there.
+    // In the SAME place WITH the member's preset, and not of the run: each read requires its
+    // shut act power, so the Gate holds the call and discloses no seat, steps, trail, or page.
     let same_place_with_the_power = vault.let_in("member-c", Some(home())).key;
     for verb in [verbs::SEAT_READ, verbs::STEP_LIST, verbs::RECORDED_READ] {
-        let refusal = refused(vault.call_with(Some(same_place_with_the_power), verb.clone(), &SeatRef { seat }, home()));
-        assert_eq!(refusal.word, words::NO_SUCH_SEAT, "{verb}: {}", refusal.why);
+        let answer = vault.call_with(
+            Some(same_place_with_the_power),
+            verb.clone(),
+            &SeatRef { seat },
+            home(),
+        );
+        vault.deny_held_power(answer, &verb);
     }
-    assert_eq!(refused(vault.observe(Some(same_place_with_the_power), seat)).word, words::NO_SUCH_SEAT);
+    let observe = vault.observe(Some(same_place_with_the_power), seat);
+    vault.deny_held_power(observe, &verbs::OBSERVE);
     // In the same place without the power: the Gate refuses before the body runs.
     let without_the_power = vault.let_in("member-d", None).key;
     let refusal = refused(vault.call_with(Some(without_the_power), verbs::STEP_LIST, &SeatRef { seat }, home()));

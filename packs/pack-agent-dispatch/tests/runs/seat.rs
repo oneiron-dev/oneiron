@@ -118,6 +118,17 @@ pub fn open_vault_with(
             fn pin(&self) -> core_pack_api::Pin {
                 self.0.pin()
             }
+            fn select_power(
+                &self,
+                name: &Name,
+                cx: &core_pack_api::ActContext,
+                view: &dyn core_pack_api::rows::store::View,
+                input: &[u8],
+                pick: &dyn core_pack_api::PowerSelect,
+            ) -> Result<core_pack_api::PowerRequirement, core_pack_api::base::register::Refusal>
+            {
+                self.0.select_power(name, cx, view, input, pick)
+            }
             fn call(
                 &self,
                 name: &Name,

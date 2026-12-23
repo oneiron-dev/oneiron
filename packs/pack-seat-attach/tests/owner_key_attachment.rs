@@ -99,11 +99,16 @@ fn an_opening_binds_the_attacher_alone_and_a_refused_call_renews_no_lease() {
     let agent = v.let_in_agent("Agent", Some(home())).person.0;
     let first = carried(&mut v, Some(attacher), agent, 1);
     v.tick_after(LEASE_MS as u64 * 3 / 4);
-    for verb in BOUND.into_iter().chain([verbs::DETACH]) {
+    for verb in BOUND {
         let frame = call(&verb, &first);
         let refusal = refused(v.call(Some(other.key), verb, frame, home()));
         assert_eq!(refusal.word, words::NOT_ATTACHED);
     }
+    // `other` does not hold `seatattach.power.detach`, so detaching another person's attachment
+    // holds for that act power and neither detaches nor renews the lease when denied.
+    let detach_frame = call(&verbs::DETACH, &first);
+    let detach_answer = v.call(Some(other.key), verbs::DETACH, detach_frame, home());
+    v.deny_held_power(detach_answer, &verbs::DETACH);
     v.tick_after(LEASE_MS as u64 / 2);
     let wake: Id = first.wakes[0].wake;
     let gone = hand(

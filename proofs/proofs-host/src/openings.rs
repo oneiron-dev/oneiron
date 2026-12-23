@@ -1041,6 +1041,41 @@ impl Vault {
         self.answer_power_ask(ask_id, Reply::Deny);
     }
 
+    /// Asserts that `answer` was held waiting on a missing-power ask for `verb`'s registered act
+    /// power (`x.power.y`), denies that ask as Owner, ticks so the denial settles, and confirms
+    /// the held call never applied.
+    pub fn deny_held_power(&mut self, answer: CallAnswer, verb: &Name) {
+        let CallAnswer::Held { held, receipt } = answer else {
+            panic!("expected {verb} to hold for its act power, got {answer:?}");
+        };
+        assert_eq!(&receipt.verb, verb, "held call must be for {verb}");
+        let expected_power = core_pack_api::act_power_name(verb.as_str())
+            .unwrap_or_else(|| panic!("{verb} has a registered act power name"));
+        let snap = self.host().gate().store.snapshot();
+        let (row, _) = core_gate::call::read_held(&snap, &held)
+            .unwrap_or_else(|| panic!("held row missing for {verb} ({held:?})"));
+        let ask_id = row.ask;
+        if !self.open_asks().iter().any(|a| a.ask == ask_id) {
+            self.tick_after(86_400_001);
+        }
+        let ask = self
+            .open_asks()
+            .into_iter()
+            .find(|a| a.ask == ask_id)
+            .unwrap_or_else(|| panic!("open power ask {ask_id:?} missing for {verb}"));
+        assert_eq!(
+            ask.opening.as_ref().map(|o| &o.key),
+            Some(&expected_power),
+            "held ask for {verb} must request {expected_power}"
+        );
+        self.deny_power_ask(ask_id);
+        let (receipts, _) = self.ticks_and_refusals(4);
+        assert!(
+            !receipts.iter().any(|r| r.call == receipt.call && landed(r)),
+            "denied {verb} must not apply: {receipts:?}"
+        );
+    }
+
     /// How a call ended: at once, or, held, after the Owner's confirm of that very act and the ticks that resume it.
     pub fn settled(
         &mut self,

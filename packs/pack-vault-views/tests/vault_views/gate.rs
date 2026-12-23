@@ -83,20 +83,30 @@ fn a_caller_who_names_another_reader_in_agent_inbox_reads_no_mark_and_no_items_s
         keys
     };
 
-    // A member holds the power by her role: her own inbox, and the one word whoever else she names.
+    // Turn off the shipped `views.power.agent_inbox` default on `member` so `ben` holds only
+    // ordinary `views.agent_inbox` (his own inbox alone; naming another reader holds for the act
+    // power and discloses no mark or item state when denied).
+    v.set_role_power(
+        &verbs::AGENT_INBOX,
+        core_pack_api::decls::grant::roles::MEMBER,
+        Reach::Vault,
+        false,
+    );
     for named in [owner, cleo_id, scout_id] {
-        let read = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home()));
-        assert_eq!(read, Err(pack_vault_views::words::NOT_YOUR_MARK.as_str().to_string()), "a member reads no other reader's inbox and no other reader's marks");
+        let answer = v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(named), home());
+        v.deny_held_power(answer, &verbs::AGENT_INBOX);
+        v.tick_after(86_400_001);
     }
     let bens = outcome::<ViewPage>(v.call_as(&ben.key, verbs::AGENT_INBOX, &inbox(ben.person.into()), home())).expect("a member reads her own inbox");
     assert_eq!(sorted(bens), both, "his own inbox: both items, unmarked");
 
-    // An agent the Owner gave the power: its own inbox, and the same word for the Owner's id, a member's and
-    // another agent's (each of whom keeps a seen and a done that a page would tell).
+    // An agent the Owner gave only ordinary `views.agent_inbox`: its own inbox, while naming the
+    // Owner, a member, or another agent holds for `views.power.agent_inbox` and discloses nothing.
     v.give(Holder::person(rover.person), None, &[verbs::AGENT_INBOX], Reach::At(home()));
     for named in [owner, cleo_id, scout_id] {
-        let read = outcome::<ViewPage>(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home()));
-        assert_eq!(read, Err(pack_vault_views::words::NOT_YOUR_MARK.as_str().to_string()), "no mark and no item's state of the reader named");
+        let answer = v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(named), home());
+        v.deny_held_power(answer, &verbs::AGENT_INBOX);
+        v.tick_after(86_400_001);
     }
     let own: ViewPage = outcome(v.call_as(&rover.key, verbs::AGENT_INBOX, &inbox(rover_id), home())).expect("the agent reads its own inbox");
     assert!(own.groups.iter().all(|g| g.items.iter().all(|i| i.mark.is_none())), "with its own marks: it set none");

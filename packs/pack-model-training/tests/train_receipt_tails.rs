@@ -88,6 +88,21 @@ impl CompiledBody for Edited {
         self.pin.clone()
     }
 
+    fn select_power(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+        pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        self.train.select_power(name, cx, view, input, pick)
+    }
+
+    fn reads_input(&self, name: &Name, input: &[u8]) -> bool {
+        self.train.reads_input(name, input)
+    }
+
     fn call(
         &self,
         name: &Name,

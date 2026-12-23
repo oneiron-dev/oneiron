@@ -1720,8 +1720,8 @@ fn sealed_sources_are_absent() {
         assert_eq!(audits[0].end, ReceiptEnd::Refused);
         assert_eq!(
             audits[0].word.as_ref().map(|w| w.as_str()),
-            Some("experiment.audit_is_the_assessors"),
-            "{who_label} must be barred from cases.audit"
+            Some("gate.carry_would_hold"),
+            "{who_label} must be barred from cases.audit (carry refused pre-body on missing act power)"
         );
     }
     vault.reopen();

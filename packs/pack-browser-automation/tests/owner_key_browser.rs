@@ -201,7 +201,10 @@ fn an_opening_forges_no_listing_takes_no_held_seat_and_makes_no_person_of_an_age
         let answer = v.call_as(&person.key, verbs::FILL_SECRET, args, home());
         v.settled(answer).unwrap_err().0.word
     };
-    assert_eq!(word(&mut v, &fill(SITE)), words::NO_SUCH_SEAT);
+    // Without `browser.power.fill_secret`, calling `fill_secret` on the Owner's seat holds for that
+    // shut act power and never reaches the body when denied.
+    let unapproved = v.call_as(&person.key, verbs::FILL_SECRET, &fill(SITE), home());
+    v.deny_held_power(unapproved, &verbs::FILL_SECRET);
     own.extend(opened.iter().map(opening_of));
     for who in [person, agent] {
         v.give(Holder::person(who.person), None, &own, Reach::Vault);
@@ -263,6 +266,14 @@ fn an_opening_forges_no_listing_takes_no_held_seat_and_makes_no_person_of_an_age
 fn a_flagged_step_is_closed_by_a_release_under_the_owners_access_alone() {
     let mut v = harness::Vault::installed();
     v.never_ask_for_reversible_work();
+    // Turn off the shipped `browser.power.takeover.release` default on `member` so
+    // `opened == false` proves a release without the act power leaves the flagged step `unknown`.
+    v.set_role_power(
+        &verbs::TAKEOVER_RELEASE,
+        core_pack_api::decls::grant::roles::MEMBER,
+        Reach::Vault,
+        false,
+    );
     let holder = v.let_in("Holder", Some(home()));
     let seat = v.open_seat(Some(holder.key)).seat;
     done(

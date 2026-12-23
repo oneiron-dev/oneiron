@@ -36,7 +36,19 @@ pub fn declaration() -> Declaration {
     // The core's read power is for the kit alone: `persona.kit.compile` runs inside the try and is shown a row only
     // where every holder on the way may read (a verb held by name shows none). The seat's own body reads no row.
     d.grant_asked = GrantAsked {
-        powers: [verbs::SEAT_DESCRIBE, verbs::SEAT_RUN, verbs::SEAT_NOTE, outside::AGENTDEF_GET, outside::MODEL_OFFERS, outside::MODEL_ATTEMPT_FREE_UNKEPT, outside::PERSONA_KIT_COMPILE, READ].into_iter().collect(),
+        powers: [
+            verbs::SEAT_DESCRIBE,
+            verbs::SEAT_RUN,
+            verbs::SEAT_NOTE,
+            outside::AGENTDEF_GET,
+            outside::MODEL_OFFERS,
+            outside::MODEL_ATTEMPT_FREE_UNKEPT,
+            outside::PERSONA_KIT_COMPILE,
+            outside::PERSONA_POWER_KIT_COMPILE,
+            READ,
+        ]
+        .into_iter()
+        .collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
