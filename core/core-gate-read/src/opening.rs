@@ -1313,6 +1313,7 @@ mod tests {
                 address: "dest@example.test".into(),
             }],
             binds: vec![RowKey::new(Name::new("notes.item"), b"k1".to_vec())],
+            deadline_ms: None,
         }
         .encode();
         OpeningBinding {

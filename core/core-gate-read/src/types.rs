@@ -459,7 +459,9 @@ pub struct Receipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost: Option<core_rows::act::Cost>,
     /// True when a shallow copy answered a search offline from its local rows only because the
-    /// home machine could not be reached (`oneiron-arch-0023b:518,538`). Left out when `false`.
+    /// home machine could not be reached (`oneiron-arch-0023b:518,538`), and when the act's deadline
+    /// cut a read of its body (`core_pack_api::ActInput::deadline_ms`): the answer is of what the
+    /// read found by then. Left out when `false`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub partial: bool,
     /// Keys of rows given to this act that have at least one version beside visible to the caller.

@@ -180,19 +180,13 @@ pub fn document_key(of: &IndexedRow, row: &[u8]) -> RowKey {
     RowKey::new(super::TABLE_DOCUMENT, key)
 }
 
-/// The rows of `table` under `prefix`, for every table of `tables` (empty: every table) whose
-/// encoded row keys follow the prefix.
-pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables: &BTreeSet<Name>) -> Vec<Row> {
+/// Hands `each` the rows of `table` under `prefix`, for every table of `tables` (empty: every table) whose
+/// encoded row keys follow the prefix. False: the act's deadline cut it ([`View::scan_in_time`]).
+pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables: &BTreeSet<Name>, each: &mut dyn FnMut(Row)) -> bool {
     if tables.is_empty() {
-        return view.scan(table, prefix).into_iter().map(|(_, row)| row).collect();
+        return view.scan_in_time(table, prefix, each);
     }
-    let mut out = Vec::new();
-    for t in tables {
-        let mut p = prefix.to_vec();
-        p.extend(table_prefix(t));
-        out.extend(view.scan(table, &p).into_iter().map(|(_, row)| row));
-    }
-    out
+    tables.iter().all(|t| view.scan_in_time(table, &[prefix, table_prefix(t).as_slice()].concat(), each))
 }
 
 use core_rows::words::{Corpus, Impact};
@@ -257,15 +251,15 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
         return kept;
     }
     let mut corpus = Corpus::default();
-    for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.body::<WordDocument>() else { continue };
-        if !super::admitted_now(view, narrowing, &doc.of) {
-            continue;
+    let whole = scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables, &mut |row| {
+        let Some(doc) = row.body::<WordDocument>() else { return };
+        if super::admitted_now(view, narrowing, &doc.of) {
+            add_document(&mut corpus, doc.length);
         }
-        add_document(&mut corpus, doc.length);
-    }
-    if let Some(what) = &what {
-        view.keep(what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
+    });
+    // The sum of a part is no sum to keep: the next search would be scored by it.
+    if let Some(what) = what.filter(|_| whole) {
+        view.keep(&what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
     }
     corpus
 }
@@ -275,8 +269,8 @@ fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) ->
 /// caller or a test that reads counts. Behind a narrowed view, only the rows it gives are counted.
 pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
     let mut by_partition: BTreeMap<Vec<u8>, WordCount> = BTreeMap::new();
-    for row in scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables) {
-        let Some(doc) = row.body::<WordDocument>() else { continue };
+    scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables, &mut |row| {
+        let Some(doc) = row.body::<WordDocument>() else { return };
         let of = &doc.of;
         let count = by_partition.entry(partition_key_of(of)).or_insert_with(|| WordCount {
             table: of.row.table.clone(),
@@ -288,7 +282,7 @@ pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
         });
         count.documents = count.documents.saturating_add(1);
         count.length = count.length.saturating_add(doc.total());
-    }
+    });
     by_partition.into_values().collect()
 }
 
@@ -299,7 +293,8 @@ pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
 ///
 /// Every number is taken over admitted entries only: the document count and each channel's mean
 /// length ([`corpus`]), and each term's document frequency (its admitted postings). Terms are taken
-/// in their sorted order, each once, so the sum is the same on every run.
+/// in their sorted order, each once, so the sum is the same on every run. Past the act's deadline no
+/// posting is read any more: the scores are those of the postings read by then.
 pub(super) fn score(
     view: &dyn View,
     narrowing: Narrowing<'_>,
@@ -317,11 +312,13 @@ pub(super) fn score(
     // has takes no length normalisation.
     let mean = means(&corpus);
     for term in terms.keys() {
-        let postings: Vec<Posting> = scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables)
-            .into_iter()
-            .filter_map(|row| row.body::<Posting>())
-            .filter(|p| super::admitted_now(view, narrowing, &p.of))
-            .collect();
+        let mut postings: Vec<Posting> = Vec::new();
+        scan_by_table(view, &TABLE_POSTING, &term_id(term).to_stored(), tables, &mut |row| {
+            let Some(posting) = row.body::<Posting>() else { return };
+            if super::admitted_now(view, narrowing, &posting.of) {
+                postings.push(posting);
+            }
+        });
         if postings.is_empty() {
             continue;
         }

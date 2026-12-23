@@ -4,8 +4,8 @@
 use super::{Placed, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
-    Candidate, decay_of, fold_into_turns, occurred, read_near_now, rows_under_ceiling,
-    serve_in_budget, served_row,
+    Candidate, TO_ANSWER_MS, decay_of, fold_into_turns, is_late, occurred, read_near_now,
+    rows_under_ceiling, serve_in_budget, served_row,
 };
 use crate::body::refused;
 use crate::effort_plan::NowAnchor;
@@ -390,7 +390,8 @@ impl Run<'_> {
         let mut served: Vec<Served> = served.map(|(row, _)| row).collect();
         let longest = asked.longest;
         let question = self.words.join(" ");
-        let (cut, longer, texts) = serve_in_budget(&mut served, tokens, longest, &question);
+        let late = || is_late(asked.core, asked.named_deadline, TO_ANSWER_MS);
+        let (cut, longer, texts) = serve_in_budget(&mut served, tokens, longest, &question, &late);
         // Where nothing was left to serve, what an earlier pack cut is still why.
         if !(served.is_empty() && cut.is_empty()) {
             self.dropped = served.is_empty().then_some(DroppedFor::TokenBudget);

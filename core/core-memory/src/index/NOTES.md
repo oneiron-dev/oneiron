@@ -44,6 +44,14 @@ ranking is a pack"), 4.1, 4.3 items 4 and 5; S1-Q2 answer A; step 2, 3.7, 3.8, 4
   frequency (its admitted postings), the document count and mean length of the corpus (see TRIAL[memory-index-2]), each
   vector's similarity (its own vector alone). Score = BM25 + cosine similarity where above zero. Order by score, then row key;
   cut to `limit` (0 gives none). Ranking beyond this is a pack's (`OPEN[S1-Q2]`).
+- **An act's deadline** (row `an-acts-deadline-cuts-the-cores-reads`). The word search (over the packed index and over the
+  index rows), the vector search (its scan and its beam), the walk and a page of the newest ask the view for the time
+  (`View::past_deadline`) before each further piece of their work, and only where there is more of it: a lot of 128 rows or
+  postings, a document, a node. On a yes they stop and answer with what they found by then, never with an error. Of that
+  the best 20 are looked at whatever the time (`View::has_time_for`): a search cut short gives its best rows, and a list
+  read page by page goes on. The sum of a part of the corpus is never handed over to be kept. A view that was given no
+  deadline says no each time, and every read is the one it was (`index/tests/deadline.rs`: each read cut at every look it
+  takes).
 - **Tests (16, all pass)**, among them: `me_8_after_removal_no_index_row_names_the_row_and_the_counts_are_as_before`;
   `a_reader_who_may_not_see_a_row_gets_the_hits_and_scores_as_if_it_did_not_exist` (hidden by place, by level and by window;
   for a reader for all time and a reader from a moment on; hits and scores equal bit for bit, the walk too; a reader who sees

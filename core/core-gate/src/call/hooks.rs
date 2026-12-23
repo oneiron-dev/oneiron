@@ -27,6 +27,7 @@ use super::{Flight, judge_flight};
 use crate::Gate;
 use crate::judge::Judged;
 use crate::types::ReadState;
+use crate::verbs::VerbBody;
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_base::register::{Name, Refusal};
 use core_grant::HolderPerson;
@@ -146,13 +147,21 @@ pub(crate) fn body_here(
     if !read.verbs.runs_here(owner) {
         return None;
     }
-    gate.bodies
-        .iter()
-        .find(|b| {
-            let pin = b.pin();
-            &pin.name == owner && read.tables.pins.contains(&pin)
-        })
-        .cloned()
+    // The table of verbs was built with the body of the pin in force. Only a pack without a verb is looked for by its
+    // pin: that hashes the declaration of one linked pack after another, a millisecond of every act a hook runs after.
+    let of_its_verbs = read.verbs.of_pack(owner).find_map(|row| match &row.body {
+        VerbBody::Pack(body) => Some(body.clone()),
+        _ => None,
+    });
+    of_its_verbs.or_else(|| {
+        gate.bodies
+            .iter()
+            .find(|b| {
+                let pin = b.pin();
+                &pin.name == owner && read.tables.pins.contains(&pin)
+            })
+            .cloned()
+    })
 }
 
 /// The hook's view: narrowed to the act's readers, for the hook's own pack.

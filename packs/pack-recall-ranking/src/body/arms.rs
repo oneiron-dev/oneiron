@@ -8,8 +8,8 @@
 
 use super::ask::{
     Gated, Hits, PER_SCAN_CAP_FACTOR, check_ceilings, check_places, first_of_window, holds_enough,
-    kinds_asked, kinds_read, millis_left, nearest_of_window, passes_status_gate, read_until_enough,
-    rows_of_window,
+    is_late, kinds_asked, kinds_read, millis_left, nearest_of_window, passes_status_gate,
+    read_until_enough, rows_of_window,
 };
 use super::run_plan::{Ask, Run};
 use super::walk::{self, Walk};
@@ -110,16 +110,17 @@ pub(super) fn own_words_hold(leg: &Leg) -> Result<(), String> {
     Ok(())
 }
 
-/// What a read verb answers the asker, for arguments of its own form. `Err`: the word it was refused with; a name no verb
-/// of the vault has is a step that is not run.
+/// What a read verb answers the asker, for arguments of its own form, told in its frame what is left of the deadline the
+/// ask's caller named. `Err`: the word it was refused with; a name no verb of the vault has is a step that is not run.
 pub(super) fn asked_as_viewer<T: Serialize>(
-    core: &dyn CoreCalls,
+    asked: &Ask,
     verb: &Name,
     args: &T,
 ) -> Result<Vec<u8>, Name> {
-    let args = postcard::to_allocvec(args).map_err(|_| words::STEP_NOT_RUN)?;
+    let (core, named) = (asked.core, asked.named_deadline);
     let frame = ActInput {
-        args,
+        args: postcard::to_allocvec(args).map_err(|_| words::STEP_NOT_RUN)?,
+        deadline_ms: named.map(|_| millis_left(core, named)),
         ..ActInput::default()
     };
     match core.read_as_viewer(verb, &frame.encode()) {
@@ -160,6 +161,7 @@ pub(super) fn arm(
         return Ok(ArmRows::default());
     };
     let (kinds, embedded) = (kinds_asked(&args.kinds), RefCell::default());
+    let named_deadline = core.reads_end_by(None);
     let ask = Ask {
         cx,
         view,
@@ -168,8 +170,9 @@ pub(super) fn arm(
         keys: &keys,
         effort: keys.effort_default,
         form: None,
-        // It is one leg, and the first leg is made whatever the act has spent.
-        deadline: None,
+        // It is one leg, and the first leg is made whatever the act has spent: a deadline in the frame ends its reads.
+        deadline: named_deadline,
+        named_deadline,
         budget,
         longest: keys.passage_tokens,
         filter_kinds: kinds_read(&args.kinds, &kinds),
@@ -185,7 +188,7 @@ pub(super) fn arm(
     let rows = found.rows.into_iter();
     Ok(ArmRows {
         rows: rows.map(|(key, _, score)| ArmRow { key, score }).collect(),
-        stopped_at_limit: found.stopped,
+        stopped_at_limit: found.stopped || is_late(core, named_deadline, 0),
     })
 }
 
@@ -374,7 +377,8 @@ impl Run<'_> {
         let asked = self.asked;
         let named = else_the_asks(&leg.seeds, &asked.args.seeds);
         self.question_named |= !named.is_empty();
-        walk::seeds(asked.core, asked.view, named, best.to_vec())
+        let deadline = asked.named_deadline;
+        walk::seeds(asked.core, asked.view, deadline, named, best.to_vec())
     }
 
     fn by_words(&mut self, reading: &Reading) -> Option<Listed> {
@@ -403,6 +407,7 @@ impl Run<'_> {
         let (rows, stopped) = read_until_enough(
             asked.core,
             asked.view,
+            asked.named_deadline,
             query,
             reading.wanted,
             (reading.kinds(asked), &wants),
@@ -444,6 +449,7 @@ impl Run<'_> {
             filter: reading.filter(asked),
             wants: &|row: &Row| reading.admits(asked, row),
             limit: reading.limit,
+            deadline: asked.named_deadline,
         };
         let (gated, why) = (&mut self.gated, &mut self.why);
         let rows = walk.rows_from(asked.core, asked.view, &seeds, gated, why);
@@ -452,12 +458,14 @@ impl Run<'_> {
     }
 
     /// The rows the seeds were written from, as far as the reader is given them, those behind most of the seeds first.
+    /// Past the deadline no further seed is asked for its own.
     fn by_sources(&mut self, reading: &Reading, best: &[RowKey]) -> Listed {
         let seeds = self.seeds_of(reading.leg, best);
         let asked = self.asked;
         let mut behind: Vec<(RowKey, f32)> = Vec::new();
         let mut places: HashMap<RowKey, usize> = HashMap::new();
-        for seed in &seeds {
+        let late = || is_late(asked.core, asked.named_deadline, 0);
+        for seed in seeds.iter().take_while(|_| !late()) {
             let sources = asked.core.memory().sources_of(asked.view, seed);
             for source in sources.unwrap_or_default().shown {
                 let at = *places.entry(source).or_insert_with_key(|source| {
@@ -502,6 +510,7 @@ impl Run<'_> {
             effort,
             form: None,
             deadline: asked.deadline,
+            named_deadline: asked.named_deadline,
             budget: tokens,
             longest: if tokens == 0 { 0 } else { asked.longest },
             filter_kinds: kinds_read(&args.kinds, &kinds),
@@ -557,7 +566,7 @@ impl Run<'_> {
         let mut kept: Option<Listed> = None;
         loop {
             arm.rows = u32::try_from(most).ok();
-            let answer = asked_as_viewer(asked.core, &leg.read, &arm);
+            let answer = asked_as_viewer(asked, &leg.read, &arm);
             let handed: ArmRows = match answer.and_then(|answer| read_exactly(&answer)) {
                 Ok(handed) => handed,
                 // It gave rows, and no more of them: those stand.

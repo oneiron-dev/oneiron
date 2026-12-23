@@ -79,15 +79,15 @@ fn neighbours(
     node: &Id,
 ) -> [Vec<(Id, f64)>; 2] {
     let mut groups: [BTreeMap<Id, f64>; 2] = [BTreeMap::new(), BTreeMap::new()];
-    for (_, row) in view.scan(&TABLE_EDGE, &node.to_stored()) {
-        let Some(edge) = row.body::<EdgeEntry>() else { continue };
+    view.scan_in_time(&TABLE_EDGE, &node.to_stored(), &mut |row| {
+        let Some(edge) = row.body::<EdgeEntry>() else { return };
         if super::admitted_now(view, narrowing, &edge.of)
             && ground.holds(|| edge.of.row.clone())
             && ground.holds(|| crate::entity_key(EntityId(edge.other)))
         {
             *groups[usize::from(edge.outward)].entry(edge.other).or_default() += f64::from(edge.weight);
         }
-    }
+    });
     groups.map(|group| group.into_iter().collect())
 }
 
@@ -104,6 +104,9 @@ fn neighbours(
 /// written with and nothing of who reads either end, so it can stand where the reader is not given
 /// the edge's own row (a holders list, a readers field) or the entity at its other end (held,
 /// archived since). Such an edge is not crossed, and a seed that is not given starts nothing.
+///
+/// Past the act's deadline it walks from no further node ([`View::past_deadline`]): the nodes reached by then are the
+/// answer, each with the mass that had reached it.
 pub(super) fn walk(
     view: &dyn View,
     narrowing: Narrowing<'_>,
@@ -113,7 +116,8 @@ pub(super) fn walk(
 ) -> Vec<(Id, f32)> {
     let mut ground = Ground { given, asked: BTreeMap::new() };
     let mut stands = |seed: &Id| ground.holds(|| crate::entity_key(EntityId(*seed)));
-    let seeds: BTreeSet<Id> = seeds.iter().copied().filter(|seed| stands(seed)).collect();
+    let in_time = seeds.iter().enumerate().take_while(|(looked, _)| view.has_time_for(*looked));
+    let seeds: BTreeSet<Id> = in_time.map(|(_, seed)| *seed).filter(|seed| stands(seed)).collect();
     if seeds.is_empty() {
         return Vec::new();
     }
@@ -124,7 +128,12 @@ pub(super) fn walk(
     for _ in 0..steps.min(WALK_STEPS_MAX) {
         let whole: f64 = frontier.values().sum();
         let mut next: BTreeMap<Id, f64> = BTreeMap::new();
+        let mut walked = 0;
         for (node, mass) in &frontier {
+            if view.past_deadline() {
+                break;
+            }
+            walked += 1;
             let around = || neighbours(view, narrowing, &mut ground, node);
             for group in adjacency.entry(*node).or_insert_with(around).iter() {
                 let strength: f64 = group.iter().map(|(_, w)| w).sum();
@@ -140,6 +149,9 @@ pub(super) fn walk(
         }
         for (node, mass) in &next {
             *reached.entry(*node).or_default() += mass;
+        }
+        if walked < frontier.len() {
+            break;
         }
         frontier = next;
     }

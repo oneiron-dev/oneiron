@@ -250,7 +250,9 @@ pub fn read_document(view: &dyn View, entity: EntityId) -> Option<String> {
 // OPEN[S1-Q2]: under answer B the indexes and this search leave the core, and a pack's ranking would read only rows, never counts.
 pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
-    let found = index::search_narrowed(view, &cut).into_iter().filter_map(|hit| read_row(view, &hit.row).map(|row| Found { hit, row }));
+    let hits = index::search_narrowed(view, &cut).into_iter().enumerate();
+    let hits = hits.take_while(|(looked, _)| view.has_time_for(*looked));
+    let found = hits.filter_map(|(_, hit)| read_row(view, &hit.row).map(|row| Found { hit, row }));
     if query.limit == 0 { found.collect() } else { found.take(query.limit).collect() }
 }
 
@@ -259,8 +261,8 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
 pub fn search_each(view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
     let cut = Query { limit: if query.limit == 0 { usize::MAX } else { query.limit }, ..query.clone() };
     let mut given = 0usize;
-    for hit in index::search_narrowed(view, &cut) {
-        if given == cut.limit {
+    for (looked, hit) in index::search_narrowed(view, &cut).into_iter().enumerate() {
+        if given == cut.limit || !view.has_time_for(looked) {
             return;
         }
         let Some(row) = read_row(view, &hit.row) else { continue };

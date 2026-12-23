@@ -1049,6 +1049,18 @@ pub struct ActInput {
     /// Empty for a call that names none (every frame written before it).
     #[serde(default)]
     pub binds: Vec<RowKey>,
+    /// How many milliseconds the act's reads may take from the moment its body runs, on the host's steady clock (row
+    /// an-acts-deadline-cuts-the-cores-reads). Once they are spent, a search, a walk or a list of Memory's stops where
+    /// it is and answers with what it found by then, and the receipt says `partial`; a deadline refuses nothing. A read
+    /// verb of the core's ends by it as it stands here; a pack's body from where it says so
+    /// (`CoreCalls::reads_end_by`); a write reads whole, whatever it says. `None`: the reads run to their end, and the
+    /// frame is byte for byte the one written before this field was here.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::room_binding::read_tail"
+    )]
+    pub deadline_ms: Option<u64>,
 }
 
 /// How an address is named on what is sent.

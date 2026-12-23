@@ -28,7 +28,7 @@ use super::TABLE_VECTOR_NODE;
 use crate::stored::Body;
 use core_base::fingerprint::Id;
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Expectation, Expected, RowKey, View, Want};
+use core_rows::store::{Batch, Expectation, Expected, ROWS_A_LOOK, RowKey, View, Want};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -100,12 +100,12 @@ impl<'v> SpaceGraph<'v> {
         SpaceGraph { view, space, prefix: space.to_stored().to_vec(), lists: BTreeMap::new(), vectors: BTreeMap::new(), places: BTreeMap::new() }
     }
 
-    /// The stored nodes of the space, in key order, at most `most` of them. The range ends at the
-    /// space's last key, so a view reads no row of another space.
-    fn stored_nodes(&self, most: usize) -> Vec<Node> {
+    /// The stored nodes of the space from the key `from` on, in key order, at most `most` of them.
+    /// The range ends at the space's last key, so a view reads no row of another space.
+    fn stored_nodes(&self, from: &[u8], most: usize) -> Vec<Node> {
         let end = range_end(&self.prefix);
         self.view
-            .scan_range(&TABLE_VECTOR_NODE, &self.prefix, end.as_deref(), most)
+            .scan_range(&TABLE_VECTOR_NODE, from, end.as_deref(), most)
             .into_iter()
             .filter_map(|(key, _)| key.strip_prefix(self.prefix.as_slice()).map(<[u8]>::to_vec))
             .collect()
@@ -114,7 +114,10 @@ impl<'v> SpaceGraph<'v> {
     /// The first node by key that the graph holds now, `but` left out.
     fn first_node(&self, but: Option<&[u8]>) -> Option<Node> {
         let live = |node: &[u8]| Some(node) != but;
-        let stored = self.stored_nodes(self.lists.len() + 2).into_iter().find(|node| live(node) && !self.lists.contains_key(node));
+        let stored = self
+            .stored_nodes(&self.prefix, self.lists.len() + 2)
+            .into_iter()
+            .find(|node| live(node) && !self.lists.contains_key(node));
         let changed = self.lists.iter().find(|(node, list)| list.is_some() && live(node)).map(|(node, _)| node.clone());
         match (stored, changed) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -122,9 +125,17 @@ impl<'v> SpaceGraph<'v> {
         }
     }
 
-    /// How many nodes the stored graph holds, counted up to `most`.
+    /// How many nodes the stored graph holds, counted up to `most`; short where the act's deadline cut the count.
     pub(super) fn nodes_up_to(&self, most: usize) -> usize {
-        self.stored_nodes(most).len()
+        let (mut nodes, mut from) = (0, self.prefix.clone());
+        while nodes < most && !self.view.past_deadline() {
+            let asked = ROWS_A_LOOK.min(most - nodes);
+            let lot = self.stored_nodes(&from, asked);
+            nodes += lot.len();
+            let Some(last) = lot.last().filter(|_| lot.len() == asked) else { break };
+            from = [self.prefix.as_slice(), last.as_slice(), &[0]].concat();
+        }
+        nodes
     }
 
     /// The entry point of the stored graph when a search can start there: its vector is of this

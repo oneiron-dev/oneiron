@@ -2,16 +2,20 @@
 //! holds the thousands of rows that meet them (a door there would loop hundreds of puts).
 
 use super::ask::{TIME_READ_ROWS_AT_MOST, ask};
+use crate::forms::ArmRows;
 use crate::forms::{AskArgs, Clock, CutWhy, Mark, Read, Signal, Step, StepArgs, TimeWindow, Why};
+use crate::plan::PlanAsked;
 use crate::turn_fold::{MESSAGE, TURN};
 use crate::time_score::MAX_SEARCH_LIMIT;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
+use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, Hit, MemoryCalls, NewRecord, Query, RecordId, Seen, SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext};
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
+use core_pack_api::{ActInput, ViewRead};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
@@ -50,8 +54,12 @@ pub(super) struct Records {
     document: Option<String>,
     /// The time the act has spent, in microseconds; `None`: this core measures none.
     spent: Option<u64>,
+    /// How much of it each read asked of this core takes.
+    a_read_takes: u64,
     searches: RefCell<Vec<usize>>,
     reads: RefCell<Vec<usize>>,
+    /// The deadline in the frame of each read asked of another pack, which finds nothing.
+    handed_on: RefCell<Vec<Option<u64>>>,
 }
 
 fn stamp(when: u64) -> Stamp {
@@ -68,7 +76,9 @@ impl Records {
         Records::handing(BTreeMap::new(), (0..records).map(record).collect())
     }
     pub(super) fn handing(given: BTreeMap<RowKey, Row>, hits: Vec<(RowKey, Row)>) -> Records {
-        Records { hits, given, sources: Vec::new(), document: None, spent: None, searches: RefCell::new(Vec::new()), reads: RefCell::new(Vec::new()) }
+        let (searches, reads) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
+        let handed_on = RefCell::new(Vec::new());
+        Records { hits, given, sources: Vec::new(), document: None, spent: None, a_read_takes: 0, searches, reads, handed_on }
     }
     fn first(&self, limit: usize) -> impl Iterator<Item = (usize, &(RowKey, Row))> {
         self.hits.iter().enumerate().take(if limit == 0 { usize::MAX } else { limit })
@@ -125,7 +135,17 @@ impl CoreCalls for Records {
         self
     }
     fn act_spent_micros(&self) -> Result<u64, Refusal> {
-        self.spent.ok_or_else(not_made)
+        let made = self.searches.borrow().len() + self.reads.borrow().len();
+        self.spent.map(|spent| spent + made as u64 * self.a_read_takes).ok_or_else(not_made)
+    }
+    fn reads_end_by(&self, deadline_ms: Option<u64>) -> Option<u64> {
+        deadline_ms
+    }
+    fn read_as_viewer(&self, _verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
+        let frame: ActInput = postcard::from_bytes(input).map_err(|_| not_made())?;
+        self.handed_on.borrow_mut().push(frame.deadline_ms);
+        let output = postcard::to_allocvec(&ArmRows::default()).map_err(|_| not_made())?;
+        Ok(ViewRead { output, links: Vec::new() })
     }
 }
 
@@ -341,6 +361,145 @@ fn a_plan_past_its_deadline_makes_no_more_reads_and_is_partial() {
     let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
     assert_eq!(reply.reads.iter().map(|made| made.read).collect::<Vec<_>>(), vec![Read::Words, Read::Vector, Read::Time], "before the deadline, every read");
     assert!(!reply.why.iter().any(|why| matches!(why, Why::Deadline { .. })), "{:?}", reply.why);
+}
+
+/// Past the deadline the reply is made of what the first read found by then, with no more work than that: the read is
+/// not asked again for the results it is short of, and a row too long to serve whole is served as a passage of no more
+/// bytes than a passage may have tokens, around a word asked for: no text is cut into tokens for it.
+#[test]
+fn past_its_deadline_a_read_is_not_asked_again_and_long_rows_are_served_by_their_bytes() {
+    let field = "Water stood in the lower field. ".repeat(60);
+    let said = format!("{field}We saw a heron. {field}");
+    let turn = core_pack_api::base::hex::encode(&id(b"a turn").to_stored());
+    let hit = |n: u32| {
+        let key = RowKey::new(TABLE_ENTITY, id(&n.to_be_bytes()).to_stored().to_vec());
+        (key, entity(MESSAGE, &said, &[("turn", turn.clone())]))
+    };
+    let hits = (0..100).map(hit).collect();
+    let core = Records {
+        spent: Some(5_000),
+        ..Records::handing(BTreeMap::new(), hits)
+    };
+    let settings = BTreeMap::from([(crate::keys::PASSAGE_TOKENS, Value::Int(64))]);
+    let asked = AskArgs {
+        deadline_ms: Some(1),
+        ..light("heron")
+    };
+    let reply = ask(
+        &ActContext { settings, ..cx() },
+        &NoRows,
+        &core,
+        &asked,
+        None,
+    );
+    let reply = reply.expect("a deadline is not an error");
+    assert_eq!(
+        *core.searches.borrow(),
+        [80],
+        "asked once, though its hits are of one turn"
+    );
+    assert_eq!((reply.mark, reply.rows.is_empty()), (Mark::Partial, false));
+    for row in &reply.rows {
+        assert!(
+            row.text.len() <= 64 && row.text.contains("heron"),
+            "{:?}",
+            row.text
+        );
+    }
+}
+
+/// Another pack's read that is a leg of the ask is told in its frame what is left of the deadline the caller named;
+/// where none is named it is told none, whatever the effort's own is.
+#[test]
+fn another_packs_read_is_handed_what_is_left_of_a_named_deadline() {
+    let plan = serde_json::json!({ "Written": { "name": "mine", "rounds": [{
+        "gather": [{ "read": "quotes.find" }],
+        "process": { "Fixed": { "operations": [], "next": "Return" } }
+    }] } });
+    let plan: PlanAsked = serde_json::from_value(plan).expect("a plan reads");
+    for (deadline_ms, left) in [(Some(10), Some(7)), (None, None)] {
+        let core = Records {
+            spent: Some(3_000),
+            ..Records::of(0)
+        };
+        let asked = AskArgs {
+            deadline_ms,
+            plan: Some(plan.clone()),
+            ..light("heron")
+        };
+        ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        assert_eq!(*core.handed_on.borrow(), [left]);
+    }
+}
+
+/// A question no evidence is found for (here a malformed one) is answered `abstained`. Past the deadline the same reply
+/// is `partial` and names the deadline, and does not say that there is no evidence: nobody knows what the reads it cut
+/// would have found.
+#[test]
+fn a_reply_cut_by_its_deadline_does_not_say_that_there_is_no_evidence() {
+    let malformed = "h".repeat(crate::evidence_floors::ANOMALOUS_REPEAT_RUN);
+    let deadline = Why::Deadline { deadline_ms: 1 };
+    let ends = [
+        (0, Mark::Abstained, Why::NoEvidence),
+        (5_000, Mark::Partial, deadline),
+    ];
+    for (spent, mark, why) in ends {
+        let core = Records {
+            spent: Some(spent),
+            ..Records::of(3)
+        };
+        let asked = AskArgs {
+            deadline_ms: Some(1),
+            ..light(&malformed)
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("not an error");
+        assert_eq!((reply.mark, reply.why), (mark, vec![why]));
+    }
+}
+
+/// An ask that names no deadline is cut only between its reads: the 100 ms of call mode keep a further one from being
+/// made, and a reply that takes longer once they are made is whole. One that names those 100 ms keeps to them to its
+/// end.
+#[test]
+fn an_ask_that_names_no_deadline_is_whole_once_its_reads_are_made() {
+    for (deadline_ms, mark) in [(None, Mark::Full), (Some(100), Mark::Partial)] {
+        // The read by words ends at 60 ms, and the one by time, begun before 100, at 120.
+        let core = Records {
+            spent: Some(0),
+            a_read_takes: 60_000,
+            ..Records::of(3)
+        };
+        let asked = AskArgs {
+            effort: Some("call".into()),
+            deadline_ms,
+            ..light("heron")
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        let reads: Vec<Read> = reply.reads.iter().map(|made| made.read).collect();
+        assert_eq!((reply.mark, reads), (mark, vec![Read::Words, Read::Time]));
+    }
+}
+
+/// A reply made with less left to its deadline than the core needs to write the act down and to send the rows is not
+/// with its caller by then: it is `partial` and names the deadline, though its reads were all made.
+#[test]
+fn a_reply_too_late_to_be_sent_by_its_deadline_is_partial_and_has_every_row() {
+    for (deadline_ms, mark, why) in [
+        (8, Mark::Partial, vec![Why::Deadline { deadline_ms: 8 }]),
+        (9, Mark::Full, Vec::new()),
+    ] {
+        let core = Records {
+            spent: Some(4_000),
+            ..Records::of(3)
+        };
+        let asked = AskArgs {
+            deadline_ms: Some(deadline_ms),
+            ..light("heron")
+        };
+        let reply = ask(&cx(), &NoRows, &core, &asked, None).expect("answered");
+        assert_eq!((reply.mark, reply.why), (mark, why));
+        assert_eq!((reply.reads.len(), reply.rows.len()), (2, 3));
+    }
 }
 
 /// A spread over time reads as many times as deep as it has stretches: the rows of one day that match fill a read

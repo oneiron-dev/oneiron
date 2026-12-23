@@ -36,3 +36,21 @@ macro_rules! slot_act_spent_micros {
     };
 }
 pub(super) use slot_act_spent_micros;
+
+macro_rules! slot_reads_end_by {
+    () => {
+        // The other half of need RANK-N2: the act's own view holds the end, on the clock `act_spent_micros` reads and
+        // from the same moment, and asks it within every read of Memory's the body makes from here on.
+        fn reads_end_by(&self, deadline_ms: Option<u64>) -> Option<u64> {
+            let ms = [deadline_ms, self.deadline_ms]
+                .into_iter()
+                .flatten()
+                .min()?;
+            let clock = self.gate.try_borrow().ok()?.ports.step_clock()?;
+            let end = self.started?.saturating_add(ms.saturating_mul(1_000));
+            self.header.memory.act_view().end_reads_at(clock, end);
+            Some(ms)
+        }
+    };
+}
+pub(super) use slot_reads_end_by;

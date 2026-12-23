@@ -228,7 +228,12 @@ pub const GRAPH_FROM: usize = 8_192;
 
 /// The vector leg of the one search. It asks the graph of `space` when the space has one of
 /// [`GRAPH_FROM`] nodes or more and the query asks for no more hits than a beam gives; otherwise
-/// it scans every vector of the space. Nobody chooses the path but this rule.
+/// it scans every vector of the space. Nobody chooses the path but this rule. Behind a view the Gate
+/// narrowed it scans: a node is given to no pack, so there is no graph to ask, and the look for one
+/// read every node of the space, which no deadline cut.
+///
+/// Past the act's deadline neither path reads a further vector ([`View::past_deadline`]): the scan
+/// gives the nearest of those it read, the beam the nearest it met.
 ///
 /// Either way a row's similarity is its own vector's cosine to `wanted`, where that is above zero,
 /// and a vector of another embedding space is never compared (two models' numbers share no meaning,
@@ -240,7 +245,9 @@ pub const GRAPH_FROM: usize = 8_192;
 // CHOICE[T31]: under a beam a hidden row moves no score and no count, but the walk passes over it, so it can move which rows are reached.
 pub(super) fn score(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, limit: usize, scores: &mut BTreeMap<RowKey, f64>) {
     let graph = SpaceGraph::new(view, space);
-    if limit <= BEAM_SEARCH && graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM && graph.usable_entry().is_some() {
+    let has_graph =
+        || graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM && graph.usable_entry().is_some();
+    if limit <= BEAM_SEARCH && matches!(narrowing, Narrowing::Scope(_)) && has_graph() {
         score_by_graph(view, narrowing, tables, wanted, space, scores);
     } else {
         score_by_scan(view, narrowing, tables, wanted, space, scores);
@@ -259,12 +266,12 @@ fn similarity(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>
 
 /// The exact path: every vector of the queried tables.
 pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
-    for row in scan_by_table(view, &TABLE_VECTOR, &[], tables) {
-        let Some(entry) = row.body::<VectorEntry>() else { continue };
+    scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
+        let Some(entry) = row.body::<VectorEntry>() else { return };
         if let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry) {
             *scores.entry(entry.of.row).or_default() += similarity;
         }
-    }
+    });
 }
 
 /// The graph of a space as one search reads it: each vector entry the walk reaches is decoded once,
@@ -290,8 +297,9 @@ impl SearchedGraph<'_> {
 }
 
 impl GraphRead for SearchedGraph<'_> {
+    /// Past the act's deadline a node leads nowhere: the beam ends with the nearest it met.
     fn neighbours(&self, node: &[u8]) -> Option<Vec<Node>> {
-        self.graph.neighbours(node)
+        (!self.view.past_deadline()).then(|| self.graph.neighbours(node)).flatten()
     }
     fn vector(&self, node: &[u8]) -> Option<Vec<f32>> {
         self.vector_entry(node).map(|entry| entry.vector.clone())
@@ -322,8 +330,13 @@ pub(super) fn score_by_graph(view: &dyn View, narrowing: Narrowing<'_>, tables: 
         }
     }
     for row in scores.keys() {
-        if !near.contains_key(row)
-            && let Some(entry) = graph.vector_entry(&encode_row_key(row))
+        if near.contains_key(row) {
+            continue;
+        }
+        if view.past_deadline() {
+            break;
+        }
+        if let Some(entry) = graph.vector_entry(&encode_row_key(row))
             && let Some(similarity) = similarity(view, narrowing, tables, wanted, space, &entry)
         {
             near.insert(row.clone(), similarity);

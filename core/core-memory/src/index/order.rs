@@ -14,7 +14,7 @@ use super::{IndexDoc, IndexedRow, encode_row_key};
 use core_base::register::Name;
 use core_rows::memory::TABLE_ENTITY;
 use core_rows::scope::{Axis, Moment, Place};
-use core_rows::store::{Row, RowKey, View};
+use core_rows::store::{ROWS_A_LOOK, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
 
 /// The entries of the order (kind of the same name).
@@ -152,7 +152,8 @@ fn row_of(entry: &[u8], prefix: &[u8]) -> Option<RowKey> {
 /// One page of the newest rows at `place`: from the entry after `after` (an entry key a page gave), the rows that
 /// `admit` lets through by their entry and that `read` gives, at most `limit`, newest first; with the key of the
 /// last entry read, from which the next page goes on (`None`: no entry is left). With `since`, the entries from before
-/// that moment are none of the page's, and none of them is read.
+/// that moment are none of the page's, and none of them is read. Past the act's deadline the page ends where it is; its
+/// first entries are read whatever the time ([`View::has_time_for`]), so the next page always goes on past them.
 #[allow(clippy::too_many_arguments)]
 pub fn newest_rows(
     view: &dyn View,
@@ -177,8 +178,9 @@ pub fn newest_rows(
     let mut page = Vec::new();
     let mut last: Option<Vec<u8>> = None;
     let want = limit.max(1);
+    let mut looked = 0;
     loop {
-        let asked = (want - page.len()).max(8);
+        let asked = (want - page.len()).clamp(8, ROWS_A_LOOK);
         let entries = view.scan_range(&TABLE_ORDER, &from, Some(&end), asked);
         let ended = entries.len() < asked;
         let mut out_of_prefix = false;
@@ -187,6 +189,10 @@ pub fn newest_rows(
                 out_of_prefix = true;
                 break;
             }
+            if !view.has_time_for(looked) {
+                return (page, last);
+            }
+            looked += 1;
             last = Some(key.clone());
             let admitted = crate::stored::Body::body::<IndexedRow>(&entry).is_some_and(|of| admit(&of));
             if let (true, Some(row_key)) = (admitted, row_of(&key, &prefix))

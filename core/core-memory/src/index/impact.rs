@@ -6,6 +6,9 @@
 //! reader sees whole is counted by its sums; of any other, each document is asked of the view by a row that stands for
 //! it, once, before it is counted, and one the view does not give adds nothing to any number. A hit of a facet seen
 //! whole is asked of the view as it is served.
+//!
+//! Between the documents it counts and the parts of a term's postings it asks the view for the time
+//! ([`View::past_deadline`]). Past the act's deadline it adds up no more, and gives the best of what it scored by then.
 
 use super::words::{add_document, channel_terms, contribution, idf, means, term_id};
 use super::{Hit, Narrowing, Query, admitted_now, entry_of};
@@ -79,6 +82,10 @@ enum Count {
     Each,
 }
 
+/// How many postings are counted or scored between two looks at the clock: a few microseconds of work, or some two
+/// hundred where the view is asked for the row of each.
+const POSTINGS_A_LOOK: usize = 128;
+
 const UNASKED: u8 = 0;
 const GIVEN: u8 = 1;
 const WITHHELD: u8 = 2;
@@ -143,6 +150,9 @@ impl Search<'_> {
         if counts.contains(&Count::Each) {
             for (p, page) in self.pages.iter().enumerate() {
                 for at in (0..PAGE).filter(|at| counted(&counts, page.facet[*at]) == Count::Each) {
+                    if self.view.past_deadline() {
+                        return (counts, corpus);
+                    }
                     let document = (p * PAGE + at) as u32;
                     if self.index.witness(document).is_some_and(|(_, counts)| counts) && self.gives(document) {
                         add_document(&mut corpus, page.length[at]);
@@ -153,9 +163,16 @@ impl Search<'_> {
         (counts, corpus)
     }
 
-    /// The postings of a term that count, one lot a segment.
-    fn kept<'b>(&self, lot: &'b Lot<'_>, counts: &'b [Count]) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
-        lot.documents.iter().zip(lot.frequency.iter()).filter_map(move |(document, frequency)| {
+    /// The postings of a term, one lot a segment, in parts while the act has time.
+    fn parts<'b>(&'b self, lots: &'b [Lot<'_>]) -> impl Iterator<Item = (&'b [u32], &'b [u32])> {
+        lots.iter()
+            .flat_map(|lot| lot.documents.chunks(POSTINGS_A_LOOK).zip(lot.frequency.chunks(POSTINGS_A_LOOK)))
+            .take_while(move |_| !self.view.past_deadline())
+    }
+
+    /// The postings of a part that count.
+    fn kept<'b>(&self, (documents, frequency): (&'b [u32], &'b [u32]), counts: &'b [Count]) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
+        documents.iter().zip(frequency).filter_map(move |(document, frequency)| {
             let (page, at) = (self.pages[*document as usize / PAGE], *document as usize % PAGE);
             let counts = match counted(counts, page.facet[at]) {
                 Count::Not => false,
@@ -173,10 +190,10 @@ impl Search<'_> {
         let mut found = Vec::new();
         for term in terms {
             let lots = self.index.lots(term);
-            let df: usize = lots.iter().map(|lot| self.kept(lot, &counts).count()).sum();
+            let df: usize = self.parts(&lots).map(|part| self.kept(part, &counts).count()).sum();
             let weight = idf(corpus.documents, df as u64);
-            for lot in &lots {
-                for (document, frequency, page, at) in self.kept(lot, &counts) {
+            for part in self.parts(&lots) {
+                for (document, frequency, page, at) in self.kept(part, &counts) {
                     let frequency = match frequency {
                         LARGE => self.index.frequency_in(document, term),
                         packed => unpacked(packed),
@@ -199,12 +216,14 @@ impl Search<'_> {
         self.give(&scores, found, each);
     }
 
-    /// The hits best first: by the score at the answer's precision, then the newest, then the smallest key.
+    /// The hits best first: by the score at the answer's precision, then the newest, then the smallest key. Past the
+    /// act's deadline the first of them alone ([`View::has_time_for`]).
     fn give(&self, scores: &[f64], found: Vec<u32>, each: &mut dyn FnMut(Hit) -> bool) {
         // Positive finite scores have the same order as their bits.
         let ranked = found.into_iter().map(|document| ((scores[document as usize] as f32).to_bits(), document));
         let mut ranked: BinaryHeap<(u32, u32)> = ranked.collect();
         let mut tied: Vec<(Moment, Reverse<&RowKey>, u32)> = Vec::new();
+        let mut looked = 0;
         while let Some((bits, document)) = ranked.pop() {
             tied.clear();
             let mut next = Some(document);
@@ -216,6 +235,10 @@ impl Search<'_> {
             }
             tied.sort_unstable_by(|a, b| b.cmp(a));
             for (_, Reverse(row), document) in &tied {
+                if !self.view.has_time_for(looked) {
+                    return;
+                }
+                looked += 1;
                 if self.gives(*document) && !each(Hit { row: (*row).clone(), score: f32::from_bits(bits) }) {
                     return;
                 }

@@ -18,6 +18,8 @@ mod graph_recall;
 mod graph_selected;
 mod graph_store_time;
 mod removal_after_fill;
+/// Each read of the index cut at every look it takes at the clock.
+mod deadline;
 mod vector_relink;
 mod todays_limit_held_entries;
 

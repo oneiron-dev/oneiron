@@ -9,8 +9,8 @@ mod operations;
 
 use super::arms::{Made, Own};
 use super::ask::{
-    Candidate, Gated, Hits, List, cut_of_the_gate, empty_of, fold_into_turns, kinds_asked,
-    past_deadline, rows_under_ceiling, said_of, turn_of,
+    Candidate, Gated, Hits, List, TO_ANSWER_MS, cut_of_the_gate, empty_of, fold_into_turns,
+    kinds_asked, late_and_named, past_deadline, rows_under_ceiling, said_of, turn_of,
 };
 use super::{Keys, render};
 use crate::effort_plan::Effort;
@@ -53,6 +53,9 @@ pub(super) struct Ask<'a> {
     pub(super) form: Option<ReplyForm>,
     /// In milliseconds; `None`: the act has no deadline.
     pub(super) deadline: Option<u64>,
+    /// The deadline its caller named, where the core holds its reads to it: it binds the act to its end. An effort's own
+    /// only keeps a further leg from being made.
+    pub(super) named_deadline: Option<u64>,
     /// The reader's budget in force, in tokens; 0: no cut.
     pub(super) budget: u64,
     /// The longest a row's words are served whole, in tokens; 0: whole rows.
@@ -313,6 +316,12 @@ impl<'a> Run<'a> {
         past_deadline(self.asked.core, self.asked.deadline, &mut self.why)
     }
 
+    /// Whether this reply comes too late to be with its caller by the deadline it named, which `why` then says.
+    fn too_late(&mut self) -> bool {
+        let (core, named) = (self.asked.core, self.asked.named_deadline);
+        late_and_named(core, named, TO_ANSWER_MS, &mut self.why)
+    }
+
     fn not_run(&mut self, round: u32, step: &str, word: Name) {
         if let Some(ran) = &mut self.ran {
             let step = step.into();
@@ -442,6 +451,8 @@ impl<'a> Run<'a> {
         if !self.packed {
             self.pack(None, true);
         }
+        // The last look: a read cut on its way ends past the deadline, and so does this reply.
+        self.too_late();
         let mut placed = self.placed.take().unwrap_or_default();
         if self.by_time {
             let time_of = |(row, _): &(Served, ServedText)| row.occurred.unwrap_or(row.learned);
@@ -493,15 +504,22 @@ impl<'a> Run<'a> {
         Ok((reply, self.past_budget))
     }
 
-    /// Nothing bears on the question: no row is served. A ceiling a read met is named after the reason of the mark.
-    fn abstained(self) -> Answered {
-        let ceilings = self
-            .why
-            .into_iter()
-            .filter(|why| matches!(why, Why::ReadCeiling { .. }));
+    /// Nothing bears on the question: no row is served. Of reads the deadline cut nobody knows that they hold no
+    /// evidence: that reply is `partial`. That deadline, or a ceiling a read met, is named after the reason of the mark.
+    fn abstained(mut self) -> Answered {
+        let late = self.too_late();
+        let (mark, reason) = match late {
+            true => (Mark::Partial, None),
+            false => (Mark::Abstained, Some(Why::NoEvidence)),
+        };
+        let told = self.why.into_iter().filter(|why| match why {
+            Why::ReadCeiling { .. } => true,
+            Why::Deadline { .. } => late,
+            _ => false,
+        });
         let reply = Reply {
-            mark: Mark::Abstained,
-            why: std::iter::once(Why::NoEvidence).chain(ceilings).collect(),
+            mark,
+            why: reason.into_iter().chain(told).collect(),
             effort: self.asked.effort.name().into(),
             reads: self.reads,
             cut: cut_of_the_gate(self.gated),

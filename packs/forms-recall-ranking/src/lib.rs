@@ -116,8 +116,11 @@ pub struct AskArgs {
     pub reader: Option<String>,
     /// The reader's budget in tokens, which wins over `recall.reader_budget`; `Some(0)`: no cut.
     pub reader_tokens: Option<u64>,
-    /// The deadline in milliseconds; `None`: 5,000 (100 in call mode). It cuts the plan by the time the act has spent.
-    /// Zero is refused; no upper bound refuses one.
+    /// The deadline in milliseconds. Once the act has spent it, the read the core is making stops where it is and no
+    /// further one is made: the reply is of what was found by then, `Partial`, and its rows are served as shorter
+    /// passages. A reply made too late to be with its caller by the deadline is `Partial` too. `None`: 5,000 in light
+    /// effort and 100 in call mode, past which no further read is begun; nothing else is cut. Zero is refused; no upper
+    /// bound refuses one.
     pub deadline_ms: Option<u64>,
     /// The form the reply's text is written in: `toon`, `md`, `json`, `yaml`, `txt`, `openai-compat`,
     /// `anthropic-messages`, `gemini`; `None`: rows only, no text. Another word: `recall.unknown_form`.
@@ -190,7 +193,8 @@ pub struct ArmAsked {
 pub struct ArmRows {
     /// Best first, each row once.
     pub rows: Vec<ArmRow>,
-    /// It stopped at the rows asked, or at a limit of its own: there may be more.
+    /// It stopped at the rows asked, at a limit of its own or at the deadline in the frame it was asked by: there may be
+    /// more.
     pub stopped_at_limit: bool,
 }
 

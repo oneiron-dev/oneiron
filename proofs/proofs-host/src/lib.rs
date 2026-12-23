@@ -68,7 +68,7 @@ pub use steered::{Aside, KEPT_ASIDE, Steered, SteeredCall, Steps};
 pub use vault::{Build, DeviceKeys, Vault};
 
 use core_gate::open::FORMAT_STAMP;
-use core_gate::types::{CallAnswer, CallId, Clock, Receipt, Times};
+use core_gate::types::{CallAnswer, CallId, Clock, Receipt, SteadyClock, Times};
 use core_pack_api::ActInput;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Moment;
@@ -134,6 +134,18 @@ impl Clock for SetClock {
     fn now(&self) -> Times {
         let now = Moment(self.0.load(Ordering::SeqCst));
         Times { recording: now, authority: now }
+    }
+}
+
+/// A steady clock on which a millisecond passes with each look at it, and at no other time. An act's deadline of `n` ms
+/// then ends its reads at the `n`th look they take, on a fast machine and on a slow one. A host reads its time from it
+/// when it is handed in as the opening's `ports.steady` ([`Build::opening_with`]).
+#[derive(Default)]
+pub struct MillisecondALook(AtomicU64);
+
+impl SteadyClock for MillisecondALook {
+    fn micros(&self) -> u64 {
+        self.0.fetch_add(1_000, Ordering::SeqCst)
     }
 }
 

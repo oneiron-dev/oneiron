@@ -265,6 +265,9 @@ pub(crate) struct GateCalls<'g> {
     random: ([u8; 32], Cell<u32>),
     /// Need RANK-N2: the steady clock's reading when the body was handed its act; `None` without a steady clock.
     started: Option<u64>,
+    /// The deadline the act's frame carries, which the body's reads of Memory end by from where it asks
+    /// (`CoreCalls::reads_end_by`).
+    deadline_ms: Option<u64>,
     /// Need TASKS-CALLER-PACK: the pack whose body called this act (`FromOuter::by_pack`).
     calling: Option<Name>,
     /// The pack this act serves when it is a fill of a port (`Origin::Nested { fills: Some(fill), .. }`).
@@ -376,6 +379,7 @@ impl<'g> GateCalls<'g> {
             paid_read: Cell::new(false),
             random: ([0; 32], Cell::new(0)),
             started,
+            deadline_ms: None,
             calling: None,
             fill_for_pack: None,
             run: None,
@@ -447,6 +451,11 @@ impl<'g> GateCalls<'g> {
     /// Whether the act goes on because its ask was answered, which its body may read (`CoreCalls::settled`).
     pub(crate) fn settled_by_an_answer(&mut self, settled: bool) -> &mut Self {
         self.settled = settled;
+        self
+    }
+    /// The deadline the act's frame carries (`ActInput::deadline_ms`).
+    pub(crate) fn with_deadline(&mut self, deadline_ms: Option<u64>) -> &mut Self {
+        self.deadline_ms = deadline_ms;
         self
     }
     /// Row gate-run-session-lanes: the run the act belongs to, which the acts its body starts share.
@@ -1679,6 +1688,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_act::slot_act_random!();
 
     calls_act::slot_act_spent_micros!();
+
+    calls_act::slot_reads_end_by!();
 
     calls_models::slot_made_with_of_version!();
 

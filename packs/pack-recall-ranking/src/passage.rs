@@ -205,12 +205,31 @@ impl Asked {
     /// is: what stands around the place that holds the most of what is asked for. Where the text
     /// holds none of it, its beginning. Empty: not one word of it is so short.
     pub fn passage_of<'t>(&self, text: &'t str, most: usize) -> (&'t str, usize) {
-        let start = text.len() - text.trim_start().len();
         // So few bytes that what stands together in them is likely to be served together.
-        let room = most.saturating_mul(TOKEN_BYTES / 2);
+        let place = self.place_in(text, most.saturating_mul(TOKEN_BYTES / 2));
+        around(text, place, most)
+    }
+
+    /// [`Asked::passage_of`] with no text cut into tokens, which is the most of its work: the piece
+    /// is at most `most` bytes, and the number is its bytes. No token is shorter than a byte, so it
+    /// is no more than `most` tokens either.
+    pub fn passage_in_bytes<'t>(&self, text: &'t str, most: usize) -> (&'t str, usize) {
+        let place = self.place_in(text, most);
+        let before = place
+            .start
+            .saturating_sub(most.saturating_sub(place.len()) / 2);
+        let from = before.min(text.len().saturating_sub(most));
+        let piece = between_words(text, from..from.saturating_add(most));
+        (piece, piece.len())
+    }
+
+    /// Where the most of what is asked for stands in `text` within `room` bytes: the words that
+    /// tell, else the small ones, and where it holds none of them its beginning.
+    fn place_in(&self, text: &str, room: usize) -> Range<usize> {
+        let start = text.len() - text.trim_start().len();
         let place = self.telling.place_in(text, room);
         let place = place.or_else(|| self.small.place_in(text, room));
-        around(text, place.unwrap_or(start..start), most)
+        place.unwrap_or(start..start)
     }
 }
 
@@ -468,6 +487,26 @@ mod tests {
             }
             let within = Some(count(&text)).filter(|all| *all <= most);
             prop_assert_eq!(tokens_within(&text, most), within);
+        }
+
+        /// A passage by bytes is such a piece too, of no more than so many bytes: with room for a word it holds one
+        /// asked for wherever the text does, by the same choice of words.
+        #[test]
+        fn a_passage_in_bytes_is_a_bounded_piece_of_the_text_with_a_word_asked_for(
+            text in texts(),
+            question in texts(),
+            most in 0_usize..400,
+        ) {
+            let asked = Asked::of(&question);
+            let (passage, bytes) = asked.passage_in_bytes(&text, most);
+            prop_assert!(text.contains(passage));
+            prop_assert_eq!(bytes, passage.len());
+            prop_assert!(bytes <= most);
+            let words = [&asked.telling, &asked.small];
+            let words = words.into_iter().find(|words| !words.stands_in(&text).is_empty());
+            if let Some(words) = words && most >= 50 {
+                prop_assert!(!words.stands_in(passage).is_empty(), "{:?}", passage);
+            }
         }
     }
 }

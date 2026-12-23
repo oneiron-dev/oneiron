@@ -43,7 +43,7 @@ impl Run<'_> {
             language: Language::JavaScript,
         };
         let sources = vec![CodeAskedSource::Code(code)];
-        let answer = asked_as_viewer(self.asked.core, &CODE_VIEW, &CodeAsked { sources })?;
+        let answer = asked_as_viewer(self.asked, &CODE_VIEW, &CodeAsked { sources })?;
         let decision: Decision =
             serde_json::from_slice(&ended_by(&answer)?).map_err(|_| words::STEP_NOT_RUN)?;
         let legs = match &decision.next {

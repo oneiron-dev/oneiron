@@ -831,7 +831,8 @@ pub trait MemoryCalls {
     /// One page of [`MemoryCalls::read_rows`]: of the rows of `table` the filter selects, those whose key starts with
     /// `prefix` (empty: every key) and sorts after `after` (`None`: from the first), in key order, at most `limit`
     /// (0: no cut). A list goes on by handing the key of the last row it was given as `after`; one kind's rows are
-    /// asked with `Filter::kinds`. The narrowing comes before the cut: a page is short only where the rows end. It
+    /// asked with `Filter::kinds`. The narrowing comes before the cut: a page is short only where the rows end, or
+    /// where the act's deadline cut it (`View::past_deadline`). It
     /// can NOT reach a row `read_rows` does not give, and it tells nothing of a row before `after` or outside
     /// `prefix`. For Memory's own tables, as `read_rows` is: a claim's, an edge's and an edit's key starts with its
     /// entity's id, so that id is the prefix worth asking; a record's and an entity's key is a hash of its origin

@@ -28,6 +28,17 @@ macro_rules! methods {
             "this core measures no time of an act",
         ))
     }
+    /// The other half of need RANK-N2: from here on, once the act has spent `deadline_ms` (the milliseconds of
+    /// [`CoreCalls::act_spent_micros`]), a search, a walk or a list this body asks of Memory stops where it is and
+    /// answers with what it found by then, never with a refusal, and the act's receipt says `partial`. The act's frame
+    /// may carry a deadline too ([`ActInput::deadline_ms`]): the sooner of the two holds. The answer is the deadline the
+    /// reads are now held to; `None`, and nothing is stopped, where there is neither, where the host filled no steady
+    /// clock, and by the default body. A body that never asks this reads whole whatever its frame says, so ask it only
+    /// where a part of the rows is an answer. It can NOT stop a read of one row by its key, a read through the view, an
+    /// inner act or an answer from outside.
+    fn reads_end_by(&self, _deadline_ms: Option<u64>) -> Option<u64> {
+        None
+    }
     };
 }
 pub(super) use methods;

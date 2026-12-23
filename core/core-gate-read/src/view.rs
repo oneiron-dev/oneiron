@@ -34,7 +34,10 @@ use core_pack::Tables;
 use core_rows::memory::{EntityBody, EntityId, RecordBody};
 use core_rows::scope::level;
 use core_rows::scope::{Moment, Place, Window};
-use core_rows::store::{Batch, Draft, Expectation, ReaderRule, Row, RowIndex, RowKey, View, Want};
+use core_rows::store::{
+    Batch, Draft, Expectation, ROWS_A_LOOK, ReaderRule, Row, RowIndex, RowKey, View, Want,
+};
+use core_rows::time::StepClock;
 use core_scope::audience::Shown;
 use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
@@ -208,6 +211,10 @@ pub struct NarrowedView {
     inputs: inputs::InputsOnly,
     /// Set when the body ran a Memory search (`plain_search` or `search_each`) through this view.
     searched: std::cell::Cell<bool>,
+    /// The act's deadline ([`NarrowedView::end_reads_at`]): the clock, and its reading at which the reads end.
+    ends: RefCell<Option<(StepClock, u64)>>,
+    /// Set when a read was cut there: it had more to do.
+    cut: std::cell::Cell<bool>,
     /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows handed to a hearing entry's stretch (and
     /// one hop to its direct nested pack calls), each paired with its writer strictly from
     /// `row.stamp.who` and exact revision `row.stamp.basis`.
@@ -417,7 +424,37 @@ impl NarrowedView {
     /// entries are read there and each row an entry names is read back through this view, so a body is given no
     /// row and no entry this view does not give.
     pub(crate) fn over_base<T>(&self, f: impl FnOnce(&dyn View) -> T) -> T {
-        f(&*self.base.borrow())
+        f(&InTime { store: &self.base.borrow(), act: self })
+    }
+}
+
+/// The store an act's view narrows, read under the act's deadline ([`NarrowedView::over_base`]).
+struct InTime<'a> {
+    store: &'a Snapshot,
+    act: &'a NarrowedView,
+}
+
+impl View for InTime<'_> {
+    fn past_deadline(&self) -> bool {
+        self.act.past_deadline()
+    }
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.store.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.store.scan(table, prefix)
+    }
+    fn scan_range(
+        &self,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Vec<(Vec<u8>, Row)> {
+        self.store.scan_range(table, from, to, limit)
+    }
+    fn seq(&self) -> u64 {
+        self.store.seq()
     }
 }
 
@@ -454,7 +491,33 @@ impl NarrowedView {
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
             searched: std::cell::Cell::new(false),
+            ends: RefCell::new(None),
+            cut: std::cell::Cell::new(false),
             heard_rows: BTreeMap::new(),
+        }
+    }
+
+    /// The act's deadline: from here on a search, a walk or a list of Memory's read through this view stops where it is
+    /// once `clock` reads `end`, and answers with what it found by then ([`View::past_deadline`]). Of two ends the sooner
+    /// holds. A read of one row by its key, a scan and a range are read whole: a body's own reads and Memory's moves
+    /// build writes on them.
+    pub fn end_reads_at(&self, clock: StepClock, end: u64) {
+        let mut ends = self.ends.borrow_mut();
+        let end = ends.as_ref().map_or(end, |(_, set)| end.min(*set));
+        *ends = Some((clock, end));
+    }
+
+    /// True if a read was cut at the act's deadline: its receipt then says `partial`.
+    pub fn reads_were_cut(&self) -> bool {
+        self.cut.get()
+    }
+
+    /// How many rows a read that would take `most` from the store takes at a time: under a deadline no more than a few,
+    /// so that the clock is asked between them.
+    fn at_once(&self, most: usize) -> usize {
+        match *self.ends.borrow() {
+            Some(_) => most.min(ROWS_A_LOOK),
+            None => most,
         }
     }
 
@@ -1561,7 +1624,7 @@ impl NarrowedView {
 
     /// The rows of a content table `selects` says yes to and this view shows, the last written first, at most `cut`.
     /// Entities written since a moment inside a place are found by the order Memory keeps of them; any other table is
-    /// read to its end. A row past the cut is not judged.
+    /// read to its end, or as far as the act has time. A row past the cut is not judged.
     fn last_written(
         &self,
         table: &Name,
@@ -1586,21 +1649,24 @@ impl NarrowedView {
             if facets.is_empty() {
                 facets.push(String::new());
             }
+            let in_time = InTime { store: &base, act: self };
             for facet in &facets {
                 let any = |_: &index::IndexedRow| true;
                 let since = Some(since);
-                let page =
-                    index::newest_rows(&*base, &place, facet, false, since, None, cut, &any, &read);
+                let page = index::newest_rows(
+                    &in_time, &place, facet, false, since, None, cut, &any, &read,
+                );
                 rows.extend(page.0);
             }
             rows.sort_by_key(written);
             rows.truncate(cut);
             return rows;
         }
+        let at_once = self.at_once(ROWS_AT_ONCE);
         let mut from = Vec::new();
-        loop {
-            let read = base.scan_range(table, &from, None, ROWS_AT_ONCE);
-            let ended = read.len() < ROWS_AT_ONCE;
+        while !self.past_deadline() {
+            let read = base.scan_range(table, &from, None, at_once);
+            let ended = read.len() < at_once;
             if let Some((last, _)) = read.last() {
                 from = [last.as_slice(), &[0]].concat();
             }
@@ -1611,7 +1677,9 @@ impl NarrowedView {
             }
         }
         rows.sort_by_key(written);
-        let shown = rows.into_iter().filter(|(key, row)| self.shows(key, row));
+        let in_time = rows.into_iter().enumerate();
+        let in_time = in_time.take_while(|(looked, _)| self.has_time_for(*looked));
+        let shown = in_time.map(|(_, row)| row).filter(|(key, row)| self.shows(key, row));
         shown.take(cut).collect()
     }
 
@@ -1636,19 +1704,25 @@ impl NarrowedView {
         let to = prefix_end(prefix);
         let mut window = if limit == 0 { usize::MAX } else { limit };
         let mut out: Vec<(RowKey, Row)> = Vec::new();
+        let mut looked = 0;
         while out.len() < cut {
+            let at_once = self.at_once(window);
             let rows = self
                 .base
                 .borrow()
-                .scan_range(table, &cursor, to.as_deref(), window);
+                .scan_range(table, &cursor, to.as_deref(), at_once);
             let Some(last) = rows.last().map(|(k, _)| k.clone()) else {
                 break;
             };
-            let ended = rows.len() < window || !last.starts_with(prefix);
+            let ended = rows.len() < at_once || !last.starts_with(prefix);
             for (k, row) in rows {
                 if !k.starts_with(prefix) || out.len() >= cut {
                     break;
                 }
+                if !self.has_time_for(looked) {
+                    return self.hand_out(out);
+                }
+                looked += 1;
                 if !selects(&row) {
                     continue;
                 }
@@ -1707,6 +1781,44 @@ impl NarrowedView {
 }
 
 impl View for NarrowedView {
+    /// Asked of the clock until it said yes once: that yes cut a read, and every later one is cut with it. A sum that
+    /// was being taken is given up there, so the rows given from then on are recorded as rows and not as parts of it.
+    fn past_deadline(&self) -> bool {
+        let ends = self.ends.borrow();
+        let past = |(clock, end): &(StepClock, u64)| clock() >= *end;
+        if !self.cut.get() && ends.as_ref().is_some_and(past) {
+            self.cut.set(true);
+            self.summing.borrow_mut().take();
+        }
+        self.cut.get()
+    }
+
+    /// Under a deadline the rows are read and narrowed a few at a time, the clock asked before each lot.
+    fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        if self.ends.borrow().is_none() {
+            self.scan(table, prefix).into_iter().for_each(|(_, row)| each(row));
+            return true;
+        }
+        let (mut from, to) = (prefix.to_vec(), prefix_end(prefix));
+        while !self.past_deadline() {
+            let rows = self
+                .base
+                .borrow()
+                .scan_range(table, &from, to.as_deref(), ROWS_A_LOOK);
+            let ended = rows.len() < ROWS_A_LOOK;
+            if let Some((last, _)) = rows.last() {
+                from = [last.as_slice(), &[0]].concat();
+            }
+            for (_, row) in self.narrowed(table, rows) {
+                each(row);
+            }
+            if ended {
+                return true;
+            }
+        }
+        false
+    }
+
     fn find_words(
         &self,
         query: &core_rows::memory::Query,
@@ -2464,6 +2576,110 @@ mod tests {
                     "{table}: what was handed over, and nothing else"
                 );
             }
+        }
+    }
+
+    /// Row an-acts-deadline-cuts-the-cores-reads: a list or a search is cut at EVERY look it takes at the clock, from
+    /// its first on. Each time it gives rows of the whole answer and no other, and the view says it was cut; the first
+    /// one no look cuts gives what a view with no deadline gives, and says nothing. What a cut view gave, before the cut
+    /// and after it, is recorded as served.
+    #[test]
+    fn a_read_is_cut_at_any_look_at_the_clock_and_what_it_gave_is_recorded_as_served() {
+        use core_rows::memory::{ByClocks, EntityBody, Filter, MemoryCalls};
+        use core_rows::memory::{TABLE_ENTITY, TABLE_RECORD};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        const ROWS: usize = ROWS_A_LOOK + 12;
+        let mut v = vault();
+        let page = v.tables.kinds.get(&PAGE).expect("declared").clone();
+        let (who, at) = (id("owner"), Moment(50));
+        let class = WriterClass::Human;
+        let writer = Writer { id: who, class };
+        let cx = WriteContext { writer, at };
+        let stamp = Stamp {
+            who,
+            when: at,
+            basis: id("receipt"),
+            machine: id("this machine"),
+        };
+        let mut note = None;
+        for n in 0..ROWS {
+            let (origin, home) = (format!("origin {n}"), world("home"));
+            let put = put(&mut v, owner(), home, level::PRIVATE, "a heron", &origin);
+            note = Some(put.expect("a note"));
+            let entity = core_memory::entity_id(&PAGE, origin.as_bytes());
+            let body = EntityBody::new(PAGE, "a page");
+            let base = v.store.snapshot();
+            let batch = core_memory::put_entity(&base, &page, &cx, entity, home, &body, &[]);
+            let batch = batch.expect("Memory's put of an entity");
+            v.write
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("applied");
+        }
+        let note = note.expect("the last note");
+        let filter = Filter {
+            inside: Some(world("home")),
+            written: Window {
+                from: Some(Moment(20)),
+                until: None,
+            },
+            ..Filter::default()
+        };
+        let list = |view: &NarrowedView, table: Name, last_written_first| -> Vec<RowKey> {
+            let by = ByClocks {
+                holds: None,
+                last_written_first,
+            };
+            let given = view.memory().read_by_clocks(view, &table, &filter, &by, 0);
+            given.into_iter().map(|seen| seen.key).collect()
+        };
+        let query = Query {
+            words: Some("heron".into()),
+            ..Query::default()
+        };
+        type Reads<'a> = &'a dyn Fn(&NarrowedView) -> Vec<RowKey>;
+        let reads: [(&str, Reads<'_>); 5] = [
+            ("records in key order", &|view| {
+                list(view, TABLE_RECORD, false)
+            }),
+            ("records, the last first", &|view| {
+                list(view, TABLE_RECORD, true)
+            }),
+            ("entities, by the order Memory keeps", &|view| {
+                list(view, TABLE_ENTITY, true)
+            }),
+            ("a search over the index rows", &|view| {
+                let found = narrowed::plain_search(view, &query);
+                found.into_iter().map(|found| found.hit.row).collect()
+            }),
+            ("a search over the packed index", &|view| {
+                let found = view.memory().plain_search(view, &query);
+                found.into_iter().map(|found| found.hit.row).collect()
+            }),
+        ];
+        for (name, read) in reads {
+            let mut cut: Vec<Vec<RowKey>> = Vec::new();
+            let whole = loop {
+                let (view, looks) = (view(&v, owner()), AtomicU64::new(0));
+                let clock = Arc::new(move || looks.fetch_add(1, Ordering::Relaxed));
+                view.end_reads_at(clock, cut.len() as u64);
+                let given = read(&view);
+                if !view.reads_were_cut() {
+                    break given;
+                }
+                view.get(&note).expect("one row is read whatever the time");
+                let served = view.served().into_iter().map(|row| row.key);
+                let served: BTreeSet<RowKey> = served.collect();
+                assert!(served.contains(&note), "{name}: read after the cut");
+                assert!(given.iter().all(|key| served.contains(key)), "{name}");
+                cut.push(given);
+            };
+            assert_eq!(whole.len(), ROWS, "{name}");
+            assert_eq!(whole, read(&view(&v, owner())), "{name}: no deadline");
+            let known: BTreeSet<&RowKey> = whole.iter().collect();
+            let only_known = |given: &Vec<RowKey>| given.iter().all(|key| known.contains(key));
+            assert!(cut.iter().all(only_known), "{name}: rows of the whole");
+            let a_part = |given: &Vec<RowKey>| !given.is_empty() && given.len() < ROWS;
+            assert!(cut.iter().any(a_part), "{name}: some look finds a part");
         }
     }
 

@@ -166,10 +166,14 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
     };
     // The deadline is resolved and a zero refused; it cuts the plan by the time the act has spent
     // (`CoreCalls::act_spent_micros`, whole milliseconds): past it, no read after the first is made and the reply is
-    // `partial`. The core gives an act no deadline of its own, so a deadline shorter than the first read is met only
-    // after it (RANK-N2's other half). The deadline keys are not declared yet: today's values stand in code.
+    // `partial`. One the caller names, here or in the act's frame (the sooner holds), binds the act to its end where the
+    // core holds its reads to it (`CoreCalls::reads_end_by`): the read the core is making stops where it is and gives
+    // what it found, no row is counted in tokens, and a reply too late to be with its caller by then says so. Where none
+    // is named, the effort's own keeps a further read from being made and cuts nothing else. The deadline keys are not
+    // declared yet: today's values stand in code.
     let (effort, deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
+    let named_deadline = core.reads_end_by(args.deadline_ms);
     let (plan, mut ran) = plan_of(args, effort)?;
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
@@ -186,7 +190,8 @@ pub(super) fn ask_with_rows_past_budget(cx: &ActContext, view: &dyn View, core: 
         keys: &keys,
         effort,
         form,
-        deadline,
+        deadline: named_deadline.or(deadline),
+        named_deadline,
         budget,
         longest: keys.passage_tokens,
         filter_kinds: kinds_read(&args.kinds, &kinds),
@@ -243,13 +248,36 @@ pub(super) fn millis_left(core: &dyn CoreCalls, deadline: Option<u64>) -> u64 {
 /// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
 /// names it. A core that measures no time of an act cuts nothing.
 pub(super) fn past_deadline(core: &dyn CoreCalls, deadline: Option<u64>, why: &mut Vec<Why>) -> bool {
+    late_and_named(core, deadline, 0, why)
+}
+
+/// What the core and the door still need once a reply is made, to write the act down and to send the rows: some 4 ms
+/// behind an ask over ten thousand turns.
+pub(super) const TO_ANSWER_MS: u64 = 4;
+
+/// Whether the act has no more left to its deadline than the milliseconds `needed`. One that has not spent a whole
+/// millisecond is late only for a deadline of 0.
+pub(super) fn is_late(core: &dyn CoreCalls, deadline: Option<u64>, needed: u64) -> bool {
     let Some(deadline_ms) = deadline else { return false };
-    let past = core.act_spent_micros().is_ok_and(|spent| spent / 1_000 >= deadline_ms);
-    let named = Why::Deadline { deadline_ms };
-    if past && !why.contains(&named) {
+    core.act_spent_micros().is_ok_and(|spent| match spent / 1_000 {
+        0 => deadline_ms == 0,
+        spent => spent.saturating_add(needed) >= deadline_ms,
+    })
+}
+
+/// [`is_late`]; the first time it is, the reply names the deadline.
+pub(super) fn late_and_named(
+    core: &dyn CoreCalls,
+    deadline: Option<u64>,
+    needed: u64,
+    why: &mut Vec<Why>,
+) -> bool {
+    let late = is_late(core, deadline, needed);
+    let named = deadline.map(|deadline_ms| Why::Deadline { deadline_ms });
+    if let Some(named) = named.filter(|named| late && !why.contains(named)) {
         why.push(named);
     }
-    past
+    late
 }
 
 pub(super) fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
@@ -290,18 +318,23 @@ fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
 /// before they count, so they never fill the list (#10363); so are the claims the status gate keeps out, which go to
 /// `gated`. Messages count as the turns they fold into (`holds_enough`).
 /// It stops at the fold cap (its first limit times `PER_SCAN_CAP_FACTOR`); stopped there still short, it names the
-/// ceiling in `why`. With the rows goes whether the index came back full: it may hold more.
-pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> (Hits, bool) {
+/// ceiling in `why`. Past the deadline it is not asked again, and one cut on its way takes no row from the read before.
+/// With the rows goes whether the index came back full: it may hold more.
+pub(super) fn read_until_enough(core: &dyn CoreCalls, view: &dyn View, deadline: Option<u64>, mut query: Query, wanted: usize, (asked, wants): (&AskedKinds, &dyn Fn(&Row) -> bool), gated: &mut BTreeMap<RowKey, Gated>, (read, why): (Read, &mut Vec<Why>)) -> (Hits, bool) {
     let fold_cap = query.limit.saturating_mul(PER_SCAN_CAP_FACTOR);
+    let mut kept = Hits::new();
     loop {
         let found = core.memory().plain_search(view, &query);
         let full = query.limit != 0 && found.len() >= query.limit;
-        let kept: Hits = found
+        let more: Hits = found
             .into_iter()
             .filter(|f| wants(&f.row) && passes_status_gate(&f.hit.row, &f.row, gated))
             .map(|f| (f.hit.row, f.row, f.hit.score))
             .collect();
-        if !full || holds_enough(&kept, wanted, asked) {
+        if more.len() >= kept.len() {
+            kept = more;
+        }
+        if !full || holds_enough(&kept, wanted, asked) || is_late(core, deadline, 0) {
             return (kept, full);
         }
         if query.limit >= fold_cap {
@@ -779,12 +812,13 @@ pub(super) fn serve_in_budget(
     tokens: u64,
     longest: usize,
     question: &str,
+    late: &dyn Fn() -> bool,
 ) -> (Vec<Cut>, BTreeSet<RowKey>, Vec<ServedText>) {
     let mut passages = HashMap::new();
     let (cut, past_budget) = match (longest, tokens) {
         (0, 0) => (Vec::new(), BTreeSet::new()),
         (0, _) => cut_to_reader_budget(served, tokens, &is_critical),
-        _ => cut_with_passages(served, tokens, longest, question, &mut passages),
+        _ => cut_with_passages(served, tokens, longest, question, late, &mut passages),
     };
     let whole_or_passage = |row: &mut Served| match passages.remove(&row.key) {
         None => ServedText::Whole,
@@ -810,11 +844,14 @@ pub(super) fn said_of(texts: Vec<ServedText>, spread_stretches: Option<u32>) -> 
 /// passage is made only for a row that is then served: one that finds no room for it now is cut with no look at its
 /// words, and the next step offers it again. So the only row longer than the whole budget is one of which not one word
 /// fits it; that one is offered whole.
+/// Once it is `late` no further row is counted in tokens: to count the long rows of one reply takes longer than all its
+/// reads. Each byte counts for a token then, so a row is served as a shorter passage and never past the budget.
 fn cut_with_passages(
     served: &mut Vec<Served>,
     tokens: u64,
     longest: usize,
     question: &str,
+    late: &dyn Fn() -> bool,
     passages: &mut HashMap<RowKey, String>,
 ) -> (Vec<Cut>, BTreeSet<RowKey>) {
     let budget = if tokens == 0 { u64::MAX } else { tokens };
@@ -825,15 +862,23 @@ fn cut_with_passages(
         if tokens == 0 && row.text.len() <= longest {
             return Some(0);
         }
-        if let Some(cost) = tokens_within(&row.text, longest) {
+        let late = late();
+        let whole = match late {
+            true => Some(row.text.len()).filter(|bytes| *bytes <= longest),
+            false => tokens_within(&row.text, longest),
+        };
+        if let Some(cost) = whole {
             return Some(cost as u64);
         }
         if left < longest as u64 {
             return None;
         }
-        let (passage, cost) = asked.passage_of(&row.text, longest);
+        let (passage, cost) = match late {
+            true => asked.passage_in_bytes(&row.text, longest),
+            false => asked.passage_of(&row.text, longest),
+        };
         if passage.is_empty() {
-            return Some(tokens_of(row));
+            return (!late).then(|| tokens_of(row));
         }
         passages.insert(row.key.clone(), passage.to_owned());
         Some(cost as u64)

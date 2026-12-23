@@ -3781,6 +3781,10 @@ fn run_body_with_input(
     }
     let cx = judged.context();
     let verb = &judged.verb.name;
+    // The deadline the act's frame carries. A write has none: it would be made from a part of the rows it must read.
+    let read_frame = (!judged.verb.is_write())
+        .then(|| postcard::from_bytes::<core_pack_api::ActInput>(input).ok());
+    let deadline_ms = read_frame.flatten().and_then(|frame| frame.deadline_ms);
     match &f.row.body {
         // TRIAL[gate-g6-6]: DESIGN.md 4.3 item 12 passes a verb whose body is not here to a machine that has it; passing on is not built, so it is reported as not available here.
         VerbBody::NotHere => Err(Refusal::new(
@@ -3855,6 +3859,10 @@ fn run_body_with_input(
                 grant_basis: judged.power.grant_basis.clone(),
                 heard_rows: f.from_outer.heard_rows.as_deref().map(Vec::as_slice),
             };
+            if let (Some(ms), Some(clock)) = (deadline_ms, gate.ports.step_clock()) {
+                let end = clock().saturating_add(ms.saturating_mul(1_000));
+                view.end_reads_at(clock, end);
+            }
             // Check-in judges whose answer counts by the strength of the proof the Gate took (CK-2, card
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
@@ -3893,7 +3901,9 @@ fn run_body_with_input(
                 };
                 crate::core_body::part_b::vault::receipts(&cx, receipt_view, &f.input, &facts)?
             } else if *verb == crate::core_body::part_a::memory::SEARCH {
-                let embed = |question: &str| gate.question_vector(question, u64::MAX);
+                // The wait for the embedder takes at most half of the frame's deadline: the reads behind it need time too.
+                let within_ms = deadline_ms.map_or(u64::MAX, |ms| ms / 2);
+                let embed = |question: &str| gate.question_vector(question, within_ms);
                 crate::core_body::part_a::memory::search_by_meaning(&cx, &view, &f.input, embed)?
             } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
                 let bound = gate.bound_index_space();
@@ -3971,7 +3981,7 @@ fn run_body_with_input(
                 floor: view.served_floor(),
                 run_facts: Vec::new(),
                 searched: *verb == crate::core_body::part_a::memory::SEARCH,
-                partial: false,
+                partial: view.reads_were_cut(),
             }))
         }
         VerbBody::Pack(body) => {
@@ -4143,7 +4153,8 @@ fn run_body_with_input(
                                 .flatten()
                         }),
                 )
-                .settled_by_an_answer(f.resumed.is_some());
+                .settled_by_an_answer(f.resumed.is_some())
+                .with_deadline(deadline_ms);
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, input, calls.as_ref());
             let answer = body_span(steps.as_ref(), owner, called);
@@ -4295,7 +4306,7 @@ fn run_body_with_input(
                 floor,
                 run_facts,
                 searched: view.was_searched(),
-                partial: false,
+                partial: view.reads_were_cut(),
             }))
         }
     }

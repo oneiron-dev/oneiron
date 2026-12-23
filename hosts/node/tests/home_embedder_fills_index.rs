@@ -456,6 +456,24 @@ fn memory_search_and_recall_ask_find_zero_word_overlap_by_meaning_and_caller_vec
     );
 }
 
+/// A search waits for the embedder no longer than half of the deadline its frame carries: one that leaves less than a
+/// question takes asks it nothing.
+#[test]
+fn a_search_by_a_tight_deadline_does_not_wait_for_the_embedder() {
+    let mut lab = Lab::open();
+    let boat = lab.row(BOAT);
+    lab.name("one");
+    lab.filled();
+    let tight = ActInput {
+        deadline_ms: Some(8),
+        ..plain(&words("harbour"))
+    };
+    lab.call(SEARCH, tight);
+    assert!(!lab.asked().contains(&"harbour".into()));
+    assert_eq!(lab.search(&words("harbour")), [boat]);
+    assert!(lab.asked().contains(&"harbour".into()), "with no deadline");
+}
+
 #[test]
 fn vector_status_read_reports_owed_and_standing_counts_and_receipt_names_vector_read() {
     let mut lab = Lab::open();

@@ -152,6 +152,12 @@ impl Ports {
         self.steady.as_ref().map(|clock| clock.micros())
     }
 
+    /// The steady clock the host filled, for the crates below the Gate, which cannot name [`SteadyClock`].
+    pub(crate) fn step_clock(&self) -> Option<core_rows::time::StepClock> {
+        let steady = self.steady.clone()?;
+        Some(Arc::new(move || steady.micros()))
+    }
+
     /// Fills the step profile's observer over the steady clock the host filled: every mark of a step is a reading of
     /// that clock, in its microseconds. A host that filled no steady clock gets no observer.
     pub fn observe_steps(&mut self) {
@@ -161,9 +167,7 @@ impl Ports {
     /// [`Ports::observe_steps`], with the host's count of the bytes live on its heap: each phase of a start and a
     /// stop then says by how much the heap grew while it ran.
     pub fn observe_steps_and_heap(&mut self, heap: Option<fn() -> u64>) {
-        let steady = self.steady.clone();
-        self.steps = steady.map(|steady| {
-            let clock: core_rows::time::StepClock = Arc::new(move || steady.micros());
+        self.steps = self.step_clock().map(|clock| {
             let observer = core_rows::time::StepObserver::new(clock);
             Arc::new(match heap {
                 Some(heap) => observer.counting_heap(heap),

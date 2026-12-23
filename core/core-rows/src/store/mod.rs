@@ -370,6 +370,12 @@ pub struct RowIndex {
     pub keys: fn(&Row) -> std::collections::BTreeSet<Vec<u8>>,
 }
 
+/// How many rows a scan that may be cut takes at a time: the clock is asked before each lot ([`View::past_deadline`]).
+pub const ROWS_A_LOOK: usize = 128;
+
+/// How many of the rows it found a read looks at whatever the time ([`View::has_time_for`]).
+pub const LOOKED_AT_PAST_DEADLINE: usize = 20;
+
 /// One moment of the vault, for reading. A reader keeps one moment (ST-5).
 ///
 /// The Gate hands a body a view that is already narrowed to what the caller may see; such a
@@ -392,6 +398,31 @@ pub trait View {
     ) -> Option<()> {
         let _ = (query, scope, each);
         None
+    }
+
+    /// Whether the act this view reads for has spent its deadline (`core_pack_api::ActInput::deadline_ms`). A search, a
+    /// walk or a list asks it before each further piece of its work, and only where there is more of it: on a yes it
+    /// stops and answers with what it found by then, never with an error. The view takes that yes for a cut, stays with
+    /// it, and the act's receipt says `partial`. A view that was given no deadline says no.
+    fn past_deadline(&self) -> bool {
+        false
+    }
+    /// Whether a read that has looked at `looked` of the rows it found looks at one more: at the first
+    /// [`LOOKED_AT_PAST_DEADLINE`] whatever the time, so that a search cut short gives the best it found and a list read
+    /// page by page goes on; at each after them while the act has time.
+    fn has_time_for(&self, looked: usize) -> bool {
+        looked < LOOKED_AT_PAST_DEADLINE || !self.past_deadline()
+    }
+    /// [`View::scan`], each row handed to `each` while the act has time. False: the deadline cut it, and the rows
+    /// handed over are the first of them.
+    fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        for (at, (_, row)) in self.scan(table, prefix).into_iter().enumerate() {
+            if at % ROWS_A_LOOK == 0 && self.past_deadline() {
+                return false;
+            }
+            each(row);
+        }
+        true
     }
 
     fn get(&self, key: &RowKey) -> Option<Row>;

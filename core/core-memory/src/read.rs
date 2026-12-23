@@ -490,9 +490,14 @@ pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<F
     narrow_hits(view, scope, index::search(view, scope, &cut), query.limit)
 }
 
-/// Reads hits back through the reader's scope, then cuts at `limit` (0: no cut).
+/// Reads hits back through the reader's scope, then cuts at `limit` (0: no cut). Past the act's deadline the best of
+/// them alone ([`View::has_time_for`]).
 pub fn narrow_hits(view: &dyn View, scope: &ScopeValue, hits: Vec<Hit>, limit: usize) -> Vec<Found> {
     let rosters = Rosters::of(view, scope.reader);
-    let found = hits.into_iter().filter_map(|hit| view.get(&hit.row).filter(|row| shows(view, &rosters, scope, &hit.row, row)).map(|row| Found { hit, row }));
+    let hits = hits.into_iter().enumerate().take_while(|(looked, _)| view.has_time_for(*looked));
+    let found = hits.filter_map(|(_, hit)| {
+        let row = view.get(&hit.row).filter(|row| shows(view, &rosters, scope, &hit.row, row))?;
+        Some(Found { hit, row })
+    });
     if limit == 0 { found.collect() } else { found.take(limit).collect() }
 }
