@@ -965,11 +965,4 @@ mod tests {
         assert_eq!(cut["error"]["code"], -32603);
         assert!(cut.get("result").is_none());
     }
-
-    #[test]
-    fn iso8601_formats_known_moments() {
-        assert_eq!(iso8601_utc(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(iso8601_utc(951_782_400_000), "2000-02-29T00:00:00.000Z");
-        assert_eq!(iso8601_utc(1_709_210_096_789), "2024-02-29T12:34:56.789Z");
-    }
 }

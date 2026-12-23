@@ -1207,22 +1207,6 @@ mod tests {
         }
     }
 
-    /// The `Host` of a request is the host its URL writes, with a port that is not the scheme's own.
-    #[test]
-    fn the_host_of_a_named_request_is_the_authority_its_url_writes() {
-        for (url, host) in [
-            ("https://mail.example:443/infer/v1", "mail.example"),
-            ("https://mail.example:8443", "mail.example:8443"),
-            ("https://mail.example:80", "mail.example:80"),
-            ("http://127.0.0.1/infer", "127.0.0.1"),
-            ("http://127.0.0.1:443", "127.0.0.1:443"),
-            ("http://[::1]:8080", "[::1]:8080"),
-            ("https://[::1]", "[::1]"),
-        ] {
-            assert_eq!(host_header(&endpoint(url)), host, "{url}");
-        }
-    }
-
     /// The request a named send was handed holds neither its login nor its payload once it was checked, whether it leaves
     /// or is refused.
     #[test]

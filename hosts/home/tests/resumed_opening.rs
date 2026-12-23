@@ -1,9 +1,11 @@
 //! A harness session that goes on to another ask, or whose hooks go missing, finishes the turn it opened for that
 //! very ask and no other; what was lost on the way is said at the next start, and stands in the room as not kept.
+use host_node::door::DOOR_VAR;
 use host_node::hook::{
-    BEAT_BOUND_SECONDS, DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, OPEN_TURNS, UNREAD,
+    BEAT_BOUND_SECONDS, DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, OPEN_TURNS,
+    SESSION_VAR, UNREAD, WROTE,
 };
-use proofs_host::program::{Home, Seat, fed, text, world};
+use proofs_host::program::{Home, Seat, fed, note, said, text, with, world};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::PathBuf;
@@ -160,6 +162,21 @@ fn resumed_opening() {
         .find(|turn| turn.to_string().contains("said all the same"))
         .unwrap();
     assert_eq!(own["end"], "Complete");
+
+    // The end of a session that never started names what that session wrote, once.
+    let words = note("observation", "Lock", "The lock of the gate is mended", &[]);
+    let words = with(&words, json!({"source": "Observed"})).to_string();
+    let mut write = desk.home.program();
+    write.env(DOOR_VAR, &desk.home.seats).env(SESSION_VAR, "u");
+    write.arg("--as").arg(&desk.seat.folder);
+    write.args(["call", "notes.create", &words]);
+    let made = write.args(["--place", &desk.place.to_string()]).output();
+    let made: Value = serde_json::from_str(&said(made.unwrap())).unwrap();
+    desk.end("u", "unheard", "it is mended");
+    desk.end("u", "unheard again", "nothing more");
+    let turns = desk.home.turns(&desk.room, 20).to_string();
+    let written = format!("{WROTE}observation {}", text(&made["output"]["note"]));
+    assert_eq!(turns.matches(&written).count(), 1, "{turns}");
 
     // Of two openings for the same ask the newest is ended, also by a harness that does not repeat the ask.
     desk.start("s", "again");

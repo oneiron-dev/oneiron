@@ -552,6 +552,28 @@ mod tests {
         }
         assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
 
+        // A length that is not the body's own, or no plain number, is refused before anybody is looked up.
+        let right = list.len().to_string();
+        let doubled = format!("{right}, {right}");
+        for length in ["", "1", &format!("+{right}"), &doubled, &right] {
+            let mut spy = SpyAccess::with_token_and_seat(Some(valid_token(&host)), None);
+            let headers = [
+                ("Host", "mcp.example.test"),
+                ("Content-Type", "application/json"),
+                ("Authorization", &*auth),
+                ("Content-Length", length),
+            ];
+            let request = Request {
+                method: "POST",
+                target: "/mcp",
+                headers: &headers,
+                body: &list,
+            };
+            let status = handle(&host, request, NOW, &mut spy).status;
+            let looked_up = length == right;
+            assert_eq!((status == 400, spy.lookups > 0), (!looked_up, looked_up));
+        }
+
         let mut wildcard_host = resource();
         wildcard_host.origins = vec!["*".into()];
         let resp = handle(

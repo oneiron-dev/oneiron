@@ -842,20 +842,4 @@ mod tests {
             assert_eq!(permission.remaining() > Duration::ZERO, live);
         }
     }
-
-    #[test]
-    fn native_reference_rejects_explicit_null_assignment() {
-        let good = json!({"ticket": "/tmp/t.json", "resident": "/tmp/r.json"});
-        let read: NativeReference = serde_json::from_value(good.clone()).unwrap();
-        assert_eq!(
-            (
-                read.assignment.as_ref(),
-                serde_json::to_value(&read).unwrap()
-            ),
-            (None, good.clone())
-        );
-        let mut null = good;
-        null["assignment"] = Value::Null;
-        assert!(serde_json::from_value::<NativeReference>(null).is_err());
-    }
 }

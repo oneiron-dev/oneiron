@@ -451,7 +451,7 @@ mod tests {
         let fits = json!({
             "type": "object",
             "properties": {
-                "args": {"type": ["string", "null"], "description": "the args"},
+                "args": {"type": ["string", "null"], "$anchor": "the_args-1"},
                 "place": true,
                 "list": {"type": "array", "prefixItems": [{"type": "integer"}], "items": false},
             },
@@ -473,6 +473,7 @@ mod tests {
             json!({"patternProperties": []}),
             json!({"anyOf": {"type": "string"}}),
             json!({"not": "string"}),
+            json!({"$anchor": "two words"}),
             json!({"$ref": 1}),
             json!({"properties": {"deep": {"additionalProperties": {"type": 5}}}}),
         ] {

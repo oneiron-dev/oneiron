@@ -10,7 +10,7 @@ use core_gate::core_body::part_b::secret::{
 use core_gate::effect::words::{REQUEST_NOT_DECLARED, SEND_OUTCOME_UNKNOWN};
 use core_gate::effect::{IntentOutcome, IntentRow, LookUp, OutsidePort, SendOutcome};
 use core_gate::tick::TickBudget;
-use core_gate::types::{CallAnswer, ReceiptEnd};
+use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::secret::{Destination as At, RequestClass, RequestShape};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
@@ -173,6 +173,45 @@ impl CompiledBody for Body {
         args.request.path = "/send".into();
         frame.args = postcard::to_allocvec(&args).unwrap();
         Ok(vec![HookOutcome::Rewrite(frame.encode())])
+    }
+    fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
+        if answer.status == 200 {
+            LookUpVerdict::Taken(answer.clone())
+        } else {
+            LookUpVerdict::CannotTell
+        }
+    }
+}
+
+/// A body of the same pack under a pin this vault never took: it reads every answer as "taken".
+struct AnotherPin;
+
+impl CompiledBody for AnotherPin {
+    fn pin(&self) -> Pin {
+        let version = Version::new(9, 0, 0);
+        Pin {
+            version,
+            ..wire().pin()
+        }
+    }
+    fn call(
+        &self,
+        verb: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &[u8],
+        _: &dyn CoreCalls,
+    ) -> Result<Done, Refusal> {
+        panic!("{verb}")
+    }
+    fn hook(
+        &self,
+        hook: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        panic!("{hook}")
     }
     fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
         LookUpVerdict::Taken(answer.clone())
@@ -584,22 +623,16 @@ impl OutsidePort for StopsAtTheSend {
     }
 }
 
-/// A send that a stop left without an outcome is not sent again: the pack's own question, kept with the request, is asked
-/// after the reopen, and its answer is the outcome.
-#[test]
-fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
-    let service = Service::start(vec![Route::new("GET", "/messages", |_| {
-        Answer::new(200, "found")
-    })]);
-    let mut build = Build::default().reaching(MAIL, &service);
+/// A send of this vault that a stop left without an outcome, its look-up kept with it.
+fn stopped_at_the_send(service: &Service) -> Vault {
+    let mut build = Build::default().reaching(MAIL, service);
     build.outside.insert(WIRE, Arc::new(StopsAtTheSend));
     let mut vault = opened(build);
     vault.keep_what_was_sent();
-    let query = vec![("q".into(), "id:7".into())];
     let look_up = LookUpFrame {
         method: "GET".into(),
         path: "/messages".into(),
-        query,
+        query: vec![("q".into(), "id:7".into())],
         headers: Vec::new(),
     };
     let send = RequestFrame {
@@ -610,13 +643,20 @@ fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vault.ticks(1)));
     assert!(stopped.is_err());
     vault.build.outside.clear();
+    vault
+}
+
+/// A send that a stop left without an outcome is not sent again: the pack's own question, kept with the request, is asked
+/// after the reopen, and its answer is the outcome.
+#[test]
+fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
+    let found = Route::new("GET", "/messages", |_| Answer::new(200, "found"));
+    let service = Service::start(vec![found]);
+    let mut vault = stopped_at_the_send(&service);
     vault.reopen();
     let receipts = vault.ticks(4);
-    assert!(
-        !receipts
-            .iter()
-            .any(|receipt| receipt.word == Some(SEND_OUTCOME_UNKNOWN))
-    );
+    let unknown = Some(SEND_OUTCOME_UNKNOWN);
+    assert!(!receipts.iter().any(|receipt| receipt.word == unknown));
     let seen = service.seen();
     assert_eq!(
         (seen.len(), seen[0].path.as_str()),
@@ -628,6 +668,31 @@ fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
         ..FarAnswer::default()
     };
     assert_eq!(outcomes(&mut vault), [Ok(found)]);
+}
+
+/// The answer is read by the body that sent, where it runs, and by no other: neither a body of another pin, first in the
+/// build, nor the body of a pack that was switched off meanwhile. Then nobody can tell, and the Owner is asked.
+#[test]
+fn a_look_up_is_read_by_the_body_that_sent_alone() {
+    for (status, switched_off) in [(503, false), (200, true)] {
+        let answer = Route::new("GET", "/messages", move |_| Answer::new(status, "words"));
+        let service = Service::start(vec![answer]);
+        let mut vault = stopped_at_the_send(&service);
+        vault.build.bodies.insert(0, Arc::new(AnotherPin));
+        vault.reopen();
+        if switched_off {
+            let off = Name::new("pack.switch_off");
+            let answer = vault.owner_answer(off.clone(), &WIRE, log_place());
+            vault.done_or_confirmed(answer, &off);
+        }
+        let receipts = vault.ticks(4);
+        let asked = |receipt: &Receipt| {
+            receipt.end == ReceiptEnd::Held && receipt.word == Some(SEND_OUTCOME_UNKNOWN)
+        };
+        assert!(receipts.iter().any(asked), "{receipts:?}");
+        assert!(service.seen().iter().all(|seen| seen.method == "GET"));
+        assert_eq!(outcomes(&mut vault), []);
+    }
 }
 
 /// A login leaves over TLS to the name it is for, or in the clear to this machine alone. Each far side below is refused

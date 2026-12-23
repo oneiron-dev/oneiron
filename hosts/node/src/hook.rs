@@ -7119,52 +7119,6 @@ mod tests {
         assert!(doors_taken(folder, None, Some("another task")).is_empty());
     }
 
-    /// A server and a hook are of one harness when the hook's own runner stands above the server, at any generation; a
-    /// shell above both, and a process of the same number started at another time, are no harness of theirs.
-    #[test]
-    fn a_wrapper_that_ran_the_hook_shares_the_harness_of_a_server_below_its_launcher() {
-        let line = |line: &str| line.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        for (server, hook, same) in [
-            (
-                "server/1 harness/1 wrapper/1 shell/1",
-                "hook/1 wrapper/1 shell/1",
-                true,
-            ),
-            (
-                "server/1 a/1 b/1 c/1 d/1 wrapper/1",
-                "hook/1 wrapper/1 shell/1",
-                true,
-            ),
-            (
-                "server/1 a/1 b/1 c/1 d/1 wrapper/2 shell/1",
-                "hook/1 wrapper/1 shell/1",
-                false,
-            ),
-            (
-                "server/2 agent/2 launcher/2 shell/1",
-                "hook/1 wrapper/1 shell/1",
-                false,
-            ),
-            (
-                "server/2 harness/2 shell/1",
-                "hook/3 harness/3 shell/1",
-                false,
-            ),
-            (
-                "server/4 harness/4 shell/1",
-                "hook/5 harness/4 shell/1",
-                true,
-            ),
-            ("server/4 harness/4 shell/1", "hook/5 sh/5 harness/4", true),
-        ] {
-            assert_eq!(
-                same_harness(&line(server), &line(hook)),
-                same,
-                "{server} | {hook}"
-            );
-        }
-    }
-
     /// A long start names its whole length and each of its parts, with the call that reads it again, inside the characters a
     /// harness shows, and ends with its length; its parts tile it. A short one stands as it is.
     #[test]

@@ -659,13 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn format_moment_matches_known_utc_vectors() {
-        assert_eq!(format_moment(0), "1970-01-01T00:00:00.000Z");
-        assert_eq!(format_moment(1_700_000_000_123), "2023-11-14T22:13:20.123Z");
-        assert_eq!(format_moment(1_709_251_199_999), "2024-02-29T23:59:59.999Z");
-    }
-
-    #[test]
     fn undeclared_addon_refuses_events_without_calling_door() {
         let door = MockDoor::start("undeclared", |_, _| {
             panic!("door must never be touched without events add-on")

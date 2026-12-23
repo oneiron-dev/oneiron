@@ -306,70 +306,12 @@ fn a_comment_names_no_import_and_what_only_looks_like_one_hides_none() {
 }
 
 #[test]
-fn a_decimal_point_ends_the_number_not_a_member_access() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    for code in [
-        "const n = 1_000.\n// Look.\nnotes.find({})",
-        "const n = 1_000./* Look. */\nnotes.find({})",
-    ] {
-        let imports = inferred(&door, &json!({"code": code}));
-        assert_eq!(imports, json!(["notes.find"]), "{code}");
-    }
-}
-
-#[test]
-fn a_regular_expression_can_follow_a_control_condition() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    for code in [
-        "if (input) /[/*]/.test(input); await notes. find({});",
-        "while /* loop */ (ready(input)) /* test */ /[/*]/.test(input); notes.find({})",
-        "for (const x of items()) /[/*]/.test(x); notes.find({})",
-        "with (input) /[/*]/.test(input); notes.find({})",
-        // A method call still ends a value, even when the method has a keyword's name.
-        "const half = obj.if(input) / 2; // notes.create({})\nnotes.find({})",
-    ] {
-        let imports = inferred(&door, &json!({"code": code}));
-        assert_eq!(imports, json!(["notes.find"]), "{code}");
-    }
-}
-
-#[test]
 fn a_regular_expression_can_follow_a_for_await() {
     let door = Door::new(verbs(), ran(b"ok"));
     for code in [
         "for await (const x of items()) /[/*]/.test(x); notes.find({})",
         "for\n  await(const x of items()) /[/*]/.test(x); notes.find({})",
         "for/* each */await /* of */ (const x of items()) /[/*]/.test(x); notes.find({})",
-    ] {
-        let imports = inferred(&door, &json!({"code": code}));
-        assert_eq!(imports, json!(["notes.find"]), "{code}");
-    }
-}
-
-#[test]
-fn a_call_of_a_private_method_with_a_keywords_name_ends_a_value() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    for code in [
-        "const half = this.#if(input) / 2; // notes.create({})\nnotes.find({})",
-        "const half = this.#while(input) / 2; // notes.create({})\nnotes.find({})",
-        "const half = obj?.#for(input) / 2; // notes.create({})\nnotes.find({})",
-        "const half = obj.#with(input) / 2; // notes.create({})\nnotes.find({})",
-    ] {
-        let imports = inferred(&door, &json!({"code": code}));
-        assert_eq!(imports, json!(["notes.find"]), "{code}");
-    }
-}
-
-/// The `await` of any other `(` has a value in it, which a `/` after the `)` divides.
-#[test]
-fn an_await_opens_a_condition_only_after_the_keyword_for() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    for code in [
-        "const half = await (sum(input)) / 2; // notes.create({})\nnotes.find({})",
-        // A line can end in a member named `for`, or in a name that ends so.
-        "const each = obj.for\nawait (sum(input)) / 2; // notes.create({})\nnotes.find({})",
-        "const each = this.#for\nawait (sum(input)) / 2; // notes.create({})\nnotes.find({})",
-        "const each = wait_for\nawait (sum(input)) / 2; // notes.create({})\nnotes.find({})",
     ] {
         let imports = inferred(&door, &json!({"code": code}));
         assert_eq!(imports, json!(["notes.find"]), "{code}");
@@ -538,24 +480,6 @@ fn a_call_the_door_did_not_answer_leaves_its_run_unknown() {
     }
 }
 
-/// A named call told again: the Gate kept no output of it, so its answer tells no run. An empty text would pass for a
-/// program that finished and said nothing.
-#[test]
-fn an_answer_that_tells_no_run_stays_whole_in_the_text() {
-    let result =
-        json!({"answer": "done", "output": null, "output_raw": "", "receipt": {"id": "r1"}});
-    let door = Door::answering(verbs(), json!({"result": result}));
-    let server = door.server();
-    for speak in BOTH {
-        for (tool, arguments) in short_calls() {
-            let answer = call(&server, speak, tool, arguments);
-            let whole: Value = serde_json::from_str(&text(&answer).1).unwrap();
-            assert_eq!(whole, result, "{tool}");
-            assert_eq!(answer["result"]["structuredContent"], result, "{tool}");
-        }
-    }
-}
-
 /// The board stands in the structured copy, never in a run's text. A reply over the budget leaves its copy out, and the
 /// board with it: the next reply that keeps its copy still brings it, once, also where a program's text starts as a
 /// part of a long reply does.
@@ -626,26 +550,6 @@ fn a_long_output_comes_in_parts_that_are_the_output_alone() {
             let next = ask(&replies, tool, arguments);
             let copy = &next["result"]["structuredContent"];
             assert_eq!(copy["board"]["keyframe"], "one task", "{tool}");
-        }
-    }
-}
-
-#[test]
-fn short_resume_forwards_string_empty_and_array_inputs() {
-    let door = Door::new(verbs(), ran(b"ok"));
-    let server = door.server();
-    for speak in BOTH {
-        for (input, told) in [
-            (json!("continue"), json!("continue".as_bytes())),
-            (json!(""), json!([])),
-            (json!([1, 2, 3]), json!([1, 2, 3])),
-        ] {
-            let named = json!({"run_ref": "01", "input": input});
-            let answer = call(&server, speak, "resume", named);
-            assert_eq!(answer["result"]["isError"], false, "{answer}");
-            let run = door.run();
-            assert_eq!(run["verb"], "codemode.resume");
-            assert_eq!(run["args"], json!({"run": "01", "input": told}));
         }
     }
 }

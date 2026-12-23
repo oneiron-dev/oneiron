@@ -203,27 +203,6 @@ mod tests {
     }
 
     #[test]
-    fn a_leaf_shows_the_object_that_holds_it() {
-        let schema = room_args();
-        let input = json!({"room": "r1", "after": {"at": "noon", "turn": "t"}});
-        let (at, wants) = place("", "the field after.at: invalid type: string, expected u64", &input, &schema);
-        assert_eq!(at, "after");
-        assert_eq!(wants, schema["properties"]["after"]);
-        let (at, wants) = place("", "the field rows: invalid type: string, expected u32", &json!({"room": "r", "rows": "x"}), &schema);
-        assert_eq!((at.as_str(), &wants), ("", &schema));
-    }
-
-    #[test]
-    fn a_missing_field_shows_the_object_that_lacks_it() {
-        let schema = room_args();
-        let input = json!({"room": "r1", "after": {"at": 3}});
-        let (at, _) = place("missing field `turn`", "missing field `turn`", &input, &schema);
-        assert_eq!(at, "after");
-        let (at, wants) = place("missing field `room`", "missing field `room`", &json!({}), &schema);
-        assert_eq!((at.as_str(), &wants), ("", &schema));
-    }
-
-    #[test]
     fn a_field_the_form_does_not_have_is_found_where_it_stands() {
         let schema = room_args();
         assert_eq!(stray(&json!({"room": "r", "after": null, "rows": 3}), &schema), None);

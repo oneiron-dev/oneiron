@@ -1,6 +1,6 @@
 //! What became of a lead's requests, jobs and asks wakes that lead and stands in its next opening, once: carried
 //! into the room by the carrier, never as the Owner's word, and shown again until a turn of the lead's is complete.
-use host_node::clock::handoff::{Outcome, Status};
+use host_node::clock::handoff::{Outcome, Request, Status};
 use proofs_host::program::text;
 use proofs_host::seats::clock::{Carrying, Clock};
 use proofs_host::seats::key_of;
@@ -12,6 +12,10 @@ const ANSWER: &str = "an answer in the room";
 /// A lead that keeps its opening and ends its turn, or breaks off while the test says so.
 const HARNESS: &str = "cat > \"../prompt-$ONEIRON_SESSION\"
 if test -f ../interrupt; then exit 1; fi; echo 'Read the outcome.'\n";
+
+/// One that works on until the test lets it go.
+const BUSY: &str =
+    "cat > /dev/null; touch ../at-work; until test -f ../leave; do sleep 0.1; done; echo Done.\n";
 
 /// The clock runs, and each receiver has accepted the request of its kind.
 fn accepted(l: &Carrying) -> (Clock, Vec<Value>) {
@@ -203,4 +207,99 @@ fn open_items_go_to_the_one_handler_the_rule_names() {
     clock.stop();
     assert!(l.is_open(&late) && l.is_open(&ask));
     assert_eq!(l.peers[0].accepted().len(), 1);
+}
+
+/// What finishes while the clock is paused stays open and wakes nobody; after the resume each outcome comes once.
+#[test]
+fn outcomes_of_a_pause_come_once_after_the_resume() {
+    let l = Carrying::to(&KINDS, HARNESS);
+    let (mut clock, requests) = accepted(&l);
+    l.home.wakes("paused");
+    clock.idles();
+    let ends = l.peers.iter().zip(&requests).zip(KINDS);
+    let outcomes: Vec<_> = ends
+        .map(|((peer, item), kind)| peer.finishes(item, Status::Done, &format!("The {kind}")))
+        .collect();
+    clock.idles();
+    assert!(turns_of_the_carrier(&l).is_empty());
+    assert!(requests.iter().all(|item| l.is_open(item)));
+    l.home.wakes("resumed");
+    clock.until("every outcome", || {
+        requests.iter().all(|item| !l.is_open(item)).then_some(())
+    });
+    clock.idles();
+    clock.stop();
+    let ends = l.home.clock_events("end").len();
+    assert_eq!(l.home.wake(&l.team)["takes"], ends);
+    let prompt = |end: &Value| {
+        let name = format!("prompt-{}", text(&end["session"]));
+        std::fs::read_to_string(l.home.file(&name)).unwrap()
+    };
+    let shown: String = l.home.clock_events("end").iter().map(prompt).collect();
+    outcomes
+        .iter()
+        .for_each(|outcome| carried(&l, &shown, outcome));
+    assert_eq!(turns_of_the_carrier(&l).len(), KINDS.len());
+}
+
+/// Two tickets a lead leaves during one turn are two orders after it, and a second clock makes no third.
+#[test]
+fn two_tickets_left_during_a_turn_become_two_orders() {
+    let l = Carrying::to(&[], BUSY);
+    let (home, team) = (&l.home, &l.team);
+    home.wakes("resumed");
+    let wake = ("observation", "wake not before 1", "Review these two sums");
+    home.note_by(&team.lead, wake.0, wake.1, wake.2, &["wake"]);
+    let mut clock = l.start();
+    let at_work = home.file("at-work");
+    clock.until("the turn", || at_work.exists().then_some(()));
+    let tickets = ["alpha", "beta"].map(|label| {
+        let ticket = home.ticket(team, label, 1_000, |_, order| order["wait"] = json!("No"));
+        home.authorized(team, &ticket);
+        ticket
+    });
+    let orders = || home.by(&team.lead, "gpu.order.list", Value::Null);
+    let count = || orders().as_array().unwrap().len();
+    assert_eq!(count(), 0);
+    std::fs::write(home.file("leave"), "").unwrap();
+    clock.until("both orders", || (count() == 2).then_some(()));
+    clock.stop();
+    let of_each = || {
+        tickets.each_ref().map(|ticket| {
+            let key = key_of(&ticket["target"]["request"]);
+            home.by(&team.lead, "gpu.order.by_key", key)["order"].take()
+        })
+    };
+    let made = of_each();
+    assert!(made[0].is_string() && made[1].is_string() && made[0] != made[1]);
+    let mut again = l.start();
+    again.idles();
+    again.stop();
+    assert_eq!((of_each(), count()), (made, 2));
+}
+
+/// A request stays with the one who accepted it when the Owner's rule names another later: it is looked up there, and
+/// the other hears nothing of it.
+#[test]
+fn a_changed_route_keeps_an_earlier_acceptance() {
+    let l = Carrying::to(&["fetch", "picture"], HARNESS);
+    let (lead, [first, second]) = (&l.team.lead, &l.peers[..]) else {
+        panic!("two receivers")
+    };
+    l.home.asks_for(lead, "fetch", "Look in the archive");
+    l.home.wakes("resumed");
+    let one = || (!first.accepted().is_empty()).then_some(());
+    let mut clock = l.start();
+    clock.until("the acceptance", one);
+    clock.stop();
+    let (accepted, before) = (first.accepted(), first.heard().len());
+    let turned = [("fetch", &second.seat), ("picture", &first.seat)];
+    l.home.carries(&l.team.room, lead, &turned);
+    let mut next = l.start();
+    let asked = next.until("a look-up", || first.heard().get(before).cloned());
+    next.idles();
+    next.stop();
+    assert_eq!(asked, Request::Lookup(accepted[0].0.binding.key.clone()));
+    assert_eq!(first.accepted(), accepted);
+    assert!(second.heard().is_empty());
 }

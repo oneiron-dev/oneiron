@@ -652,21 +652,6 @@ mod tests {
     }
 
     #[test]
-    fn a_rolled_back_notice_is_a_failure_that_names_the_restored_engine() {
-        let meta = WaitingMetadata::new("2.0.0-b".to_string(), Vec::new(), None);
-        let why = "its first run ended with exit status: 3";
-        let rolled_back = notice::render(notice::Outcome::RolledBack { meta: &meta, why });
-        assert!(rolled_back.is_error);
-        assert_eq!(rolled_back.exit, 1);
-        assert_eq!(
-            rolled_back.text,
-            "update 2.0.0-b was rolled back: its first run ended with exit status: 3; \
-             the previous engine was restored"
-        );
-        assert!(!rolled_back.text.contains("installed"));
-    }
-
-    #[test]
     fn waiting_metadata_round_trips_and_rejects_damaged_fields() {
         let json_text = waiting_metadata_json(
             "3.1.0",

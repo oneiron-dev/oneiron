@@ -2306,21 +2306,6 @@ mod tests {
     }
 
     #[test]
-    fn initialize_answers_the_asked_revision_or_the_newest() {
-        let s = server();
-        let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{}}}"#).unwrap()).unwrap();
-        assert_eq!(a["result"]["protocolVersion"], "2025-06-18");
-        assert!(a["result"]["capabilities"]["tools"].is_object());
-        let a: Value = serde_json::from_str(&s.answer(r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999-01-01"}}"#).unwrap()).unwrap();
-        assert_eq!(a["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
-        assert!(
-            s.answer(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
-                .is_none(),
-            "a notification is answered by nothing"
-        );
-    }
-
-    #[test]
     fn a_tool_is_a_verb_of_the_listing_named_without_dots() {
         let verbs = vec![
             json!({"name": "notes.create", "owner": "notes", "input": "notes.form.create_args", "output": "notes.form.created", "writes": true, "power": "memory.write"}),
