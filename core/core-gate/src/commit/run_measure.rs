@@ -372,6 +372,17 @@ pub enum ProducerMeasure {
     },
 }
 
+impl ProducerMeasure {
+    pub(super) fn sources(&self) -> &[SourceWitness] {
+        match self {
+            Self::Task { sources, .. }
+            | Self::Start { sources, .. }
+            | Self::Finish { sources, .. }
+            | Self::Plan { sources, .. } => sources,
+        }
+    }
+}
+
 /// Opening widening denial bound exclusively at `kinds::opening::deny` (`Waiting -> Denied`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpeningDenialMeasure {
@@ -862,7 +873,7 @@ pub(crate) fn commit_ops(
             for op in local_ops {
                 if let Op::Put { key, row } = op
                     && !sources::is_transient_lifecycle_table(&key.table)
-                    && !lost.erased.contains(key)
+                    && !lost.affects(key)
                 {
                     raw_deps.push(SourceWitness {
                         key: key.clone(),
@@ -887,6 +898,9 @@ pub(crate) fn commit_ops(
                 normalized
                     .into_iter()
                     .filter(|dep| {
+                        if lost.affects(&dep.key) {
+                            return false;
+                        }
                         if lost.is_empty()
                             && !dep.required_live
                             && matches!(dep.role, DepRole::Served | DepRole::Changed)

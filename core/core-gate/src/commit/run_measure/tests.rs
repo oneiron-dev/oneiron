@@ -4,8 +4,9 @@ use super::joins::{
     classify_wait_event, decode_form_top_map, hold_take_key, start_binding_key, task_standing_key,
 };
 use super::sources::{
-    DepRole, SourceWitness, dep_key_for_index, dep_key_for_measure, has_dependent_measures,
-    measure_dep_ops, normalize_witnesses, sweep_erased_or_redacted,
+    CommitView, DepRole, LostSources, SourceWitness, dep_key_for_index, dep_key_for_measure,
+    has_dependent_measures, invalidation_ops, measure_dep_ops, normalize_witnesses,
+    sweep_erased_or_redacted, witness_stands,
 };
 use super::*;
 use crate::kinds::{KIND_RUN_MEASURE, KIND_RUN_MEASURE_INDEX, TABLE_RECEIPT};
@@ -691,5 +692,148 @@ proptest! {
         prop_assert_eq!(got.role, expected_role);
         prop_assert_eq!(got.required_live, expected_live);
         prop_assert_eq!(normalize_witnesses(normalized.clone()), normalized);
+    }
+
+    #[test]
+    fn prop_erase_and_redaction_metadata_and_side_rows_never_survive_or_leak(
+        raw_bytes in proptest::collection::vec(any::<u8>(), 1..48),
+        role_idx in 0usize..6,
+        required_live in any::<bool>(),
+    ) {
+        let roles = [
+            DepRole::Served,
+            DepRole::InnerRead,
+            DepRole::OuterRead,
+            DepRole::Changed,
+            DepRole::ProducerSource,
+            DepRole::JoinedSource,
+        ];
+        let role = roles[role_idx];
+        let pl = place(401);
+        let ver = id(402);
+        let target = RowKey::new(Name::new("skills.load_row"), raw_bytes);
+        let other = RowKey::by_id(Name::new("stub.other"), id(403));
+
+        // 1. Erase/redaction/delete lifecycle metadata tables are always dropped on normalization
+        // and rejected by `witness_stands`, regardless of key bytes, role, or `required_live`.
+        let mark_key = core_memory::mark_key_of(&target);
+        let target_bytes = postcard::to_allocvec(&target).unwrap();
+        let other_bytes = postcard::to_allocvec(&other).unwrap();
+        let metadata_keys = [
+            mark_key.clone(),
+            RowKey::new(core_memory::shapes::TABLE_ERASE_SWEPT, mark_key.key.clone()),
+            RowKey::new(core_memory::shapes::TABLE_ERASED_BY_KEY, mark_key.key.clone()),
+            RowKey::new(core_replica::TABLE_ERASE_CARRY, target_bytes.clone()),
+            RowKey::new(core_replica::TABLE_ERASE_CONFIRMATION, target_bytes.clone()),
+            RowKey::new(core_replica::TABLE_DELETE_MARK, mark_key.key.clone()),
+        ];
+        let (store, mut writer) = Store::open_in_memory();
+        let stamp = Stamp { who: id(404), when: Moment(500), basis: id(405), machine: id(406) };
+        for meta_key in &metadata_keys {
+            let w = SourceWitness {
+                key: meta_key.clone(),
+                version: ver,
+                place: pl,
+                role,
+                required_live,
+            };
+            prop_assert!(normalize_witnesses(vec![w.clone()]).is_empty());
+            prop_assert!(!witness_stands(&store.snapshot(), &w));
+        }
+
+        // 2. Memory side-rows naming an erased target are matched by `LostSources::affects`,
+        // fail closed under `witness_stands` once erased, and are swept by `invalidation_ops` and
+        // `sweep_erased_or_redacted`.
+        let goes_named = RowKey::new(
+            core_memory::TABLE_GOES_WITH,
+            [target_bytes.as_slice(), other_bytes.as_slice()].concat(),
+        );
+        let goes_entity = RowKey::new(
+            core_memory::TABLE_GOES_WITH,
+            [other_bytes.as_slice(), target_bytes.as_slice()].concat(),
+        );
+        let side_keys = [
+            core_memory::lineage_key(&target),
+            core_memory::archive_key_of(&target),
+            core_memory::holders_key(&target),
+            goes_named,
+            goes_entity,
+        ];
+        let mut lost = LostSources::default();
+        lost.erased.insert(target.clone());
+        let mark = core_memory::Mark::Erased {
+            at: Moment(500),
+            case: target.clone(),
+            stage: core_memory::PresenceState::ErasedSweepOwed,
+            detail: Some(core_memory::EraseCase {
+                reach: vec![target.clone()],
+                ..core_memory::EraseCase::default()
+            }),
+            kind: None,
+        };
+        writer
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::of(
+                    mark_key,
+                    core_memory::shapes::KIND_ERASE_MARK,
+                    pl,
+                    &mark,
+                )),
+                &stamp,
+            ))
+            .unwrap();
+        let snap = store.snapshot();
+        for side_key in &side_keys {
+            prop_assert!(lost.affects(side_key));
+            let w = SourceWitness {
+                key: side_key.clone(),
+                version: ver,
+                place: pl,
+                role,
+                required_live,
+            };
+            prop_assert!(!witness_stands(&snap, &w));
+        }
+
+        // Put a measure whose only dependency is `memory.lineage(&target)` and verify both
+        // `invalidation_ops` and `sweep_erased_or_redacted` delete it.
+        let rec_id = ReceiptId(id(407));
+        let mut m = sample_measure(
+            407,
+            408,
+            500,
+            CallOutcome::Applied,
+            CallKind::Work,
+            TeamRedundancy::Unknown,
+            SettlementStage::Held,
+            None,
+        );
+        m.dependencies = vec![SourceWitness {
+            key: core_memory::lineage_key(&target),
+            version: ver,
+            place: pl,
+            role: DepRole::Changed,
+            required_live: false,
+        }];
+        writer
+            .apply(Change::from_batch(
+                Batch::new().put(Draft::of(measure_key(&rec_id), KIND_RUN_MEASURE, pl, &m)),
+                &stamp,
+            ))
+            .unwrap();
+        let before = store.snapshot();
+        prop_assert!(has_dependent_measures(&before, &target));
+        let after = CommitView::new(&before, &[]);
+        let (inv_ops, _) = invalidation_ops(&before, &after, &lost);
+        let expected_delete = Op::Delete {
+            key: measure_key(&rec_id),
+        };
+        prop_assert!(inv_ops.contains(&expected_delete));
+        let sweep = sweep_erased_or_redacted(&before, std::slice::from_ref(&target));
+        let swept = sweep
+            .wants
+            .iter()
+            .any(|w| matches!(w, core_rows::store::Want::Delete(k) if *k == measure_key(&rec_id)));
+        prop_assert!(swept);
     }
 }

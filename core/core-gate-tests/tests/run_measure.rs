@@ -3561,3 +3561,120 @@ fn test_9_rmw_producer_acts_record_post_write_versions_and_refused_reads_keep_ca
     assert_eq!(cm_unauth.call_kind, CallKind::Read);
     assert!(cm_unauth.is_read);
 }
+
+// -------------------------------------------------------------------------------------------------
+// Test 10: Erase cascade (`written_from`) and redaction sweep all prior measures/indexes atomically
+//          and never re-record erased/redacted/mark/carry keys in `gate.run_measure*`
+// -------------------------------------------------------------------------------------------------
+
+#[test]
+fn test_10_erase_and_redaction_sweep_erased_marks_and_derived_keys_without_rerecording() {
+    let mut tv = TestVault::open(Start::NoRootYet, StoreAt::InMemory);
+    let pl = world("erase-sweep-world");
+
+    // 1. Write a source record and a derived record (`written_from: [src_key]`), then read and
+    //    produce from the derived row so both `gate.run_measure` and `gate.run_measure_index`
+    //    record both keys and `memory.lineage(derived_key)`.
+    let (src_key, rec_src) = tv.put_record(pl, "SOURCE_RECORD_FOR_ERASE", "src-erase-10");
+    let (derived_raw, rec_derived) = tv.owner_done(
+        memory::PUT_RECORD,
+        &PutRecordInput {
+            kind: core_memory::shapes::KIND_RECORD,
+            text: "DERIVED_RECORD_FOR_ERASE".into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            written_from: vec![src_key.clone()],
+            origin: b"derived-erase-10".to_vec(),
+        },
+        pl,
+    );
+    let derived_key: RowKey = postcard::from_bytes(&derived_raw).expect("derived RowKey");
+    let (_, rec_read_derived) = tv.kept_read(VERB_TASK_READ, &derived_key, pl);
+    let task_id = tid("task-derived-erase-10");
+    let (_, rec_task_derived) = tv.owner_done(
+        VERB_TASK_PUT,
+        &PutTaskArgs {
+            task: task_id,
+            attempt: None,
+            result: Some(tid("res-derived-erase-10")),
+            use_entity: false,
+            record_to_read: Some(derived_key.clone()),
+            secret_prose: "TASK_READ_DERIVED".into(),
+        },
+        pl,
+    );
+    assert!(tv.measure(&rec_src.id).is_some());
+    assert!(tv.measure(&rec_derived.id).is_some());
+    assert!(tv.measure(&rec_read_derived.id).is_some());
+    assert!(tv.measure(&rec_task_derived.id).is_some());
+
+    // 2. Erase `src_key` (cascades to `derived_key` via `written_from`): immediately before any
+    //    sweep tick, every prior measure/index referencing either key is deleted and the erase
+    //    commit itself writes neither key nor `memory.mark` / `memory.lineage` into measures.
+    tv.owner_confirmed(memory::ERASE, &src_key, pl, 1);
+    assert!(tv.measure(&rec_src.id).is_none(), "source measure swept");
+    assert!(
+        tv.measure(&rec_derived.id).is_none(),
+        "derived put measure swept"
+    );
+    assert!(
+        tv.measure(&rec_read_derived.id).is_none(),
+        "derived read measure swept"
+    );
+    assert!(
+        tv.measure(&rec_task_derived.id).is_none(),
+        "derived task measure swept"
+    );
+    assert_no_raw_bytes_in_measures(&tv.gate, &[&src_key.key, &derived_key.key]);
+
+    // 3. Run ticks through carry, sweep, and confirmation: none of those commits (`memory.mark`,
+    //    `replica.erase_carry`, `replica.erase_confirmation`) may re-record erased key bytes.
+    for _ in 0..6 {
+        let t = tv.next_time();
+        let rep = tv.gate.tick(t, TickBudget::default());
+        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    }
+    assert_no_raw_bytes_in_measures(&tv.gate, &[&src_key.key, &derived_key.key]);
+
+    // 4. Redacting a record sweeps prior measures and never re-records the redacted target key or
+    //    `memory.redaction_mark` in `gate.run_measure` / `gate.run_measure_index`.
+    let (redact_key, rec_redact_put) = tv.put_record(pl, "REDACT_TARGET_BODY", "redact-target-10");
+    let redact_reader = tv.invite_agent("Redact Reader 10");
+    tv.grant(
+        Holder::person(redact_reader.id),
+        &[core_decls::grant::powers::READ, VERB_TASK_READ],
+        Reach::Vault,
+    );
+    tv.clock += DAY_MS;
+    let rec_redact_read = match tv.dev_call(&redact_reader, VERB_TASK_READ, &redact_key, pl) {
+        CallAnswer::Done { receipt, .. } => receipt,
+        other => panic!("redact read expected Done, got {other:?}"),
+    };
+    assert!(tv.measure(&rec_redact_put.id).is_some());
+    assert!(tv.measure(&rec_redact_read.id).is_some());
+
+    tv.owner_confirmed(
+        memory::REDACT,
+        &Redaction {
+            key: redact_key.clone(),
+            text: "[redacted]".into(),
+        },
+        pl,
+        1,
+    );
+    assert!(
+        tv.measure(&rec_redact_put.id).is_none(),
+        "redacted put measure swept"
+    );
+    assert!(
+        tv.measure(&rec_redact_read.id).is_none(),
+        "redacted read measure swept"
+    );
+    assert_no_raw_bytes_in_measures(&tv.gate, &[&redact_key.key]);
+
+    let t = tv.next_time();
+    let rep = tv.gate.tick(t, TickBudget::default());
+    assert!(rep.refused.is_empty(), "{:?}", rep.refused);
+    assert_no_raw_bytes_in_measures(&tv.gate, &[&redact_key.key]);
+}
