@@ -100,9 +100,12 @@ pub fn declaration() -> Declaration {
         roles::GUEST,
     ]
     .into_iter()
-    .map(|role| RolePreset {
-        role,
-        powers: vec![powers::POST, powers::READ],
+    .map(|role| {
+        let mut powers = vec![powers::POST, powers::READ];
+        if role != roles::GUEST {
+            powers.push(powers::SESSION_INGEST);
+        }
+        RolePreset { role, powers }
     })
     .collect();
     d

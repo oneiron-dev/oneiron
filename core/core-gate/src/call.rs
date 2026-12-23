@@ -76,6 +76,7 @@ mod recall;
 mod receipt_words_tests;
 pub(crate) mod run_cut;
 pub(crate) mod run_proposal;
+pub(crate) mod session_evidence;
 mod shallow_read;
 // Both the reusable connections and the named reply streams belong to this open
 // Gate. A new book on reopen has neither the old readers nor permission to resend.
@@ -2968,6 +2969,9 @@ fn to_the_end(
         if !f.went_on_before()
             && let Waits::Ask { plan, ladder } = &judged.wait
         {
+            if let Err(r) = session_evidence::forbid_hold_with_secret(&judged) {
+                return refuse(gate, &f, Some(&judged), r, Stage::Judging, times);
+            }
             if let Some(cut) = &f.from_outer.launch_cut {
                 match run_cut::pending_launch_draft(&read, &f, &judged, cut) {
                     Ok(draft) => gate.pending_hold_cut = Some((f.call, draft)),
@@ -3000,7 +3004,7 @@ fn to_the_end(
     }
     // Ruling 0015: the shared Closed write exit binds a denial the family signalled on its bound check.
     let exit = closed_write::Exit::open(&read, &judged.verb);
-    let out = match exit.of(shallow_read::run_body_or_fetch(
+    let out = match exit.of(session_evidence::run_body_guarded(
         gate, &read, &f, &judged, times,
     )) {
         Ok(Ran::Answered(out)) => out,
@@ -4907,9 +4911,14 @@ fn write(
     ]
     .contains(&judged.verb.name)
     {
-        heard::marks_going_with(&read.snapshot, &read.tables, &out.batch).and(
-            crate::tick::hear::untold_marks_of_an_erase(gate, &out.batch, times),
-        )
+        heard::marks_going_with(&read.snapshot, &read.tables, &out.batch)
+            .and(crate::tick::hear::untold_marks_of_an_erase(
+                gate, &out.batch, times,
+            ))
+            .and(session_evidence::erased_bindings(
+                &read.snapshot,
+                &out.batch,
+            ))
     } else {
         Batch::new()
     };
@@ -5333,12 +5342,17 @@ fn write(
     match committed {
         Ok(done) => {
             after_commit(gate, &done, times);
+            session_evidence::on_commit(gate, &f.call);
             // SE-7, SE-1: a ticket is spent only now, against the proof of this commit.
             match hands::after_commit(gate, after, output, times) {
-                Ok(output) => CallAnswer::Done {
-                    output,
-                    receipt: done.receipt,
-                },
+                Ok(output) => {
+                    let output =
+                        session_evidence::reconstruct_reply(gate, &read, f, judged, output);
+                    CallAnswer::Done {
+                        output,
+                        receipt: done.receipt,
+                    }
+                }
                 // The act stands; its bytes did not leave (an open lend ends at its cutoff).
                 Err(refusal) => CallAnswer::Refused {
                     refusal,
@@ -5346,8 +5360,14 @@ fn write(
                 },
             }
         }
-        Err(r) if r.word == crate::words::STALE => stale(gate, f, &plan, r, times),
-        Err(r) => refuse(gate, f, Some(judged), r, Stage::Write, times),
+        Err(r) if r.word == crate::words::STALE => {
+            session_evidence::on_rollback(gate, &f.call);
+            stale(gate, f, &plan, r, times)
+        }
+        Err(r) => {
+            session_evidence::on_rollback(gate, &f.call);
+            refuse(gate, f, Some(judged), r, Stage::Write, times)
+        }
     }
 }
 
@@ -5432,6 +5452,7 @@ fn refuse(
     stage: Stage,
     times: Times,
 ) -> CallAnswer {
+    session_evidence::on_rollback(gate, &f.call);
     refuse_with(gate, f, judged, refusal, stage, times, Batch::new())
 }
 

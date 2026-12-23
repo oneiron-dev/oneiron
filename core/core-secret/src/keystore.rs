@@ -856,6 +856,25 @@ impl Keystore {
             .map(|k| Id::of_secret(PURPOSE_KNOWN_VALUE, &[&k.0, value]))
     }
 
+    /// Computes a secret-keyed identifier under this keystore's index key, generating and marking
+    /// the index key unsaved if it does not exist yet.
+    pub(crate) fn keyed_id_from(
+        &mut self,
+        purpose: Purpose,
+        parts: &[&[u8]],
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Option<Id> {
+        if self.index_key.is_none() {
+            self.index_key = Some(Secret32::fresh_from(rng)?);
+            self.unsaved = true;
+        }
+        let key = self.index_key.as_ref()?;
+        let mut all = Vec::with_capacity(parts.len() + 1);
+        all.push(key.0.as_slice());
+        all.extend_from_slice(parts);
+        Some(Id::of_secret(purpose, &all))
+    }
+
     /// Adds a value to the index of known values (for masking, SE-4), or one more reference to its
     /// entry for `secret` when it is known already. Gives the entry's fingerprint: the caller holds
     /// one reference of `secret`.

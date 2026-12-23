@@ -263,7 +263,26 @@ fn pin(session: Id, turn: &RowKey, message: &RowKey, part: u64, kind: &str) -> P
 
 /// Source-local ids can recur on different branches or even twice on one.
 /// A receipt time changing on a repeated parse is not a new source revision.
-fn identity(session: Id, message: &Value, seen: &mut BTreeMap<String, u64>) -> (Id, Id) {
+fn message_spans<'a>(spans: &'a [SealedSpan], msg_index: usize) -> Vec<(Id, &'a str, u64, u64)> {
+    let prefix = format!("/messages/{msg_index}/");
+    let mut out = Vec::new();
+    for span in spans {
+        for (path, offset, length) in &span.fields {
+            if let Some(sub) = path.strip_prefix(&prefix) {
+                out.push((span.reference, sub, *offset, *length));
+            }
+        }
+    }
+    out.sort_unstable();
+    out
+}
+
+fn identity(
+    session: Id,
+    message: &Value,
+    msg_spans: &[(Id, &str, u64, u64)],
+    seen: &mut BTreeMap<String, u64>,
+) -> (Id, Id) {
     let branch = json!([message["branch"], message["branchId"]]);
     let native = json!([branch, message["messageId"]]).to_string();
     let n = seen.entry(native.clone()).or_default();
@@ -271,7 +290,12 @@ fn identity(session: Id, message: &Value, seen: &mut BTreeMap<String, u64>) -> (
     *n += 1;
     let mut source = message.clone();
     source.as_object_mut().unwrap().remove("recordedAt");
-    (local, identify("revision", (local, source.to_string())))
+    let revision = if msg_spans.is_empty() {
+        identify("revision", (local, source.to_string()))
+    } else {
+        identify("revision", (local, source.to_string(), msg_spans))
+    };
+    (local, revision)
 }
 
 struct Evidence {
@@ -285,12 +309,14 @@ fn plan_messages(
     out: &mut Ingested,
     plan: &mut KeepSession,
     messages: &[Value],
+    spans: &[SealedSpan],
 ) -> Result<Vec<Evidence>, Refusal> {
     let conversation = ConversationId(out.conversation);
     let split = size(call)?;
     let mut evidence = Vec::new();
     let mut seen = BTreeMap::new();
     let mut prior = BTreeMap::new();
+    let mut msg_index = 0usize;
     for group in call.body.session_turns(messages) {
         let mut search = group["search"].as_array().ok_or_else(invalid)?.iter();
         let mut turn = None;
@@ -301,7 +327,9 @@ fn plan_messages(
             .enumerate()
         {
             let native = m["messageId"].as_str().ok_or_else(invalid)?.to_owned();
-            let (local, revision) = identity(out.session, m, &mut seen);
+            let msg_spans = message_spans(spans, msg_index);
+            msg_index += 1;
+            let (local, revision) = identity(out.session, m, &msg_spans, &mut seen);
             let turn = *turn.get_or_insert_with(|| {
                 identify(
                     "turn",
@@ -594,7 +622,11 @@ pub(super) fn ingest(call: &Call<'_>, mut args: IngestSession) -> Result<Answer,
     }
     let hash = BlobHash::of(&args.raw);
     let raw = Payload {
-        binding: identify("raw", (&key, hash)),
+        binding: if args.spans.is_empty() {
+            identify("raw", (&key, hash))
+        } else {
+            identify("raw", (&key, hash, &args.spans))
+        },
         length: args.raw.len() as u64,
         hash,
         kind: PayloadKind::Bytes,
@@ -626,7 +658,7 @@ pub(super) fn ingest(call: &Call<'_>, mut args: IngestSession) -> Result<Answer,
         )?;
         History::default()
     };
-    let evidence = plan_messages(call, &mut out, &mut plan, &args.messages)?;
+    let evidence = plan_messages(call, &mut out, &mut plan, &args.messages, &args.spans)?;
     let mut links = BTreeSet::new();
     for &link in &args.links {
         let reverse = RowKey::new(

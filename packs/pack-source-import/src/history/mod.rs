@@ -348,3 +348,18 @@ impl HistorySkips {
         self.unreadable += unreadable;
     }
 }
+
+/// Detects whether a hook transcript belongs to Copilot CLI or Cursor from its first record.
+pub(crate) fn detect_hook_harness(text: &str) -> Option<&'static str> {
+    for line in text.lines().filter(|line| !line.trim().is_empty()) {
+        if let Some(record) = text::json_record(line, usize::MAX) {
+            if copilot::is_event(&record) {
+                return Some("copilot");
+            }
+            if cursor::is_record(&record) || cursor::is_message(&record) {
+                return Some("cursor");
+            }
+        }
+    }
+    None
+}

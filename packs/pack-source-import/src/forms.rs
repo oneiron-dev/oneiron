@@ -33,6 +33,8 @@ pub mod names {
     pub const LISTED: Name = Name::new("import.form.listed");
     pub const READ_ASKED: Name = Name::new("import.form.read_asked");
     pub const ITEM_READ: Name = Name::new("import.form.item_read");
+    pub const SESSION_ASKED: Name = Name::new("import.form.session_asked");
+    pub const SESSION_IMPORTED: Name = Name::new("import.form.session_imported");
 }
 
 /// The kind of export a shipped adapter reads. A new one is added at the end.
@@ -68,6 +70,8 @@ pub enum Format {
     /// A Slack workspace export as a zip archive: one document of turns for each channel, private channel, group
     /// DM and DM, keyed by the source's id of the conversation.
     SlackExport,
+    /// An Antigravity CLI step log (`transcript_full.jsonl`).
+    AntigravityLog,
 }
 
 /// Which adapter reads a source.
@@ -266,21 +270,35 @@ pub struct Undone {
 pub enum Read {
     Sources,
     /// The batches of one source, or of every source.
-    Batches { source: Option<Id> },
+    Batches {
+        source: Option<Id>,
+    },
     /// The items a batch landed, superseded or retracted.
-    Items { batch: Id },
+    Items {
+        batch: Id,
+    },
     /// One document: its text and the stable ids of its segments.
-    Document { document: Id },
+    Document {
+        document: Id,
+    },
     /// The turns of a document that was landed from turns (a history, a transcript).
-    Turns { document: Id },
+    Turns {
+        document: Id,
+    },
     /// The tool calls found in the history a document was landed from: rows of the import's own, inert.
-    Found { document: Id },
+    Found {
+        document: Id,
+    },
     /// The exchanges of a document landed from turns: each owner's turn, the person's reply to it and the owner's next
     /// turn (the reply's approval or correction), by the turns' segment ids.
-    Pairs { document: Id },
+    Pairs {
+        document: Id,
+    },
     /// The versions of a document landed from turns: each import that only grew it is one more version of the one
     /// document, and version N holds the first `turns` turns of the newest.
-    Versions { document: Id },
+    Versions {
+        document: Id,
+    },
 }
 
 /// One tool call found in an imported history: the turn that made it (its place among the document's turns) and
@@ -517,7 +535,10 @@ pub enum ItemContent {
     /// Turns with their stated speakers and times.
     Turns(Vec<SourceTurn>),
     /// Turns, and the model that wrote each turn whose source states it: (the turn's place among `turns`, model).
-    TurnsAndModels { turns: Vec<SourceTurn>, models: Vec<(u32, String)> },
+    TurnsAndModels {
+        turns: Vec<SourceTurn>,
+        models: Vec<(u32, String)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -527,4 +548,145 @@ pub struct ItemRead {
     pub content: ItemContent,
     /// The source's own readers of the item, as the source names them; empty when it names none.
     pub readers: Vec<String>,
+}
+
+// ---- `import.session`: whole coding-agent session ingest --------------------------------------
+
+/// `import.session`: one session log (whole or one piece) from a coding agent harness.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionAsked {
+    pub harness: String,
+    pub native: String,
+    #[serde(default)]
+    pub parent: Option<String>,
+    pub bytes: Vec<u8>,
+    #[serde(default)]
+    pub room: Option<String>,
+    #[serde(default)]
+    pub turn: Option<String>,
+    #[serde(default)]
+    pub snapshot: Option<String>,
+    #[serde(default)]
+    pub offset: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    #[serde(default)]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub task_type_revision: Option<String>,
+    #[serde(default)]
+    pub attempt: Option<String>,
+    #[serde(default)]
+    pub actor: Option<String>,
+    #[serde(default)]
+    pub call: Option<String>,
+}
+
+/// What `import.session` answers: `{session, added}` when a snapshot landed (or replayed), or
+/// `{next}` acknowledging the next byte offset of a piecewise upload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionImported {
+    pub session: Option<Id>,
+    pub added: Option<u64>,
+    pub next: Option<u64>,
+}
+
+impl SessionImported {
+    pub fn landed(session: Id, added: u64) -> Self {
+        Self {
+            session: Some(session),
+            added: Some(added),
+            next: None,
+        }
+    }
+
+    pub fn piece_next(next: u64) -> Self {
+        Self {
+            session: None,
+            added: None,
+            next: Some(next),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SessionImportedWire {
+    #[serde(default)]
+    session: Option<Id>,
+    #[serde(default)]
+    added: Option<u64>,
+    #[serde(default)]
+    next: Option<u64>,
+}
+
+impl Serialize for SessionImported {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            use serde::ser::SerializeMap;
+            let count = usize::from(self.session.is_some())
+                + usize::from(self.added.is_some())
+                + usize::from(self.next.is_some());
+            let mut map = serializer.serialize_map(Some(count))?;
+            if let Some(session) = &self.session {
+                map.serialize_entry("session", session)?;
+            }
+            if let Some(added) = &self.added {
+                map.serialize_entry("added", added)?;
+            }
+            if let Some(next) = &self.next {
+                map.serialize_entry("next", next)?;
+            }
+            map.end()
+        } else {
+            SessionImportedWire {
+                session: self.session,
+                added: self.added,
+                next: self.next,
+            }
+            .serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for SessionImported {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let wire = SessionImportedWire::deserialize(deserializer)?;
+        Ok(Self {
+            session: wire.session,
+            added: wire.added,
+            next: wire.next,
+        })
+    }
+}
+
+/// Walks every form this pack's declaration names, once each, with its Rust type.
+pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<UploadPut>(names::UPLOAD_PUT);
+    w.form::<Uploaded>(names::UPLOADED);
+    w.form::<UploadNamed>(names::UPLOAD_NAMED);
+    w.form::<Attach>(names::ATTACH);
+    w.form::<SourceNamed>(names::SOURCE_NAMED);
+    w.form::<SourceStated>(names::SOURCE_STATED);
+    w.form::<Run>(names::RUN);
+    w.form::<Ran>(names::RAN);
+    w.form::<Planned>(names::PLANNED);
+    w.form::<()>(names::RESCAN_ASKED);
+    w.form::<Rescanned>(names::RESCANNED);
+    w.form::<BatchNamed>(names::BATCH_NAMED);
+    w.form::<Undone>(names::UNDONE);
+    w.form::<Read>(names::READ);
+    w.form::<ReadAnswer>(names::READ_ANSWER);
+    w.form::<ArchiveChecked>(names::ARCHIVE_CHECKED);
+    w.form::<OkfAsked>(names::OKF_ASKED);
+    w.form::<OkfWritten>(names::OKF_WRITTEN);
+    w.form::<DescribeAsked>(names::DESCRIBE_ASKED);
+    w.form::<Described>(names::DESCRIBED);
+    w.form::<ListAsked>(names::LIST_ASKED);
+    w.form::<Listed>(names::LISTED);
+    w.form::<ReadAsked>(names::READ_ASKED);
+    w.form::<ItemRead>(names::ITEM_READ);
+    w.form::<SessionAsked>(names::SESSION_ASKED);
+    w.form::<SessionImported>(names::SESSION_IMPORTED);
 }

@@ -1,0 +1,565 @@
+//! Pure session adapter selection, identity resolution, delta selection (`ImportBody::session_delta`),
+//! metadata extraction, and scan-clean span marker mapping. No Store or Gate calls.
+
+use crate::forms::Format;
+use crate::history::{self, HistoryFile};
+use crate::ingest_error::{IngestError, IngestResult};
+use core_pack_api::ContentHash;
+use core_pack_api::base::fingerprint::Id;
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+/// The five supported coding-agent harnesses.
+pub const HARNESSES: [&str; 5] = ["claude-code", "codex", "cursor", "copilot", "antigravity"];
+
+/// Resolved canonical session identity for `talk.session.ingest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedSession {
+    pub source: String,
+    pub native_session: String,
+    pub root: Option<String>,
+    pub parent_session: Option<String>,
+    pub parent_message_id: Option<String>,
+    pub parent_spawn_id: Option<String>,
+}
+
+/// Gate-supplied metadata for one matched Secret span (zero plaintext bytes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IngressSpanInfo {
+    pub reference: Id,
+    pub offset: u64,
+    pub raw_length: u64,
+    pub decoded_length: u64,
+    pub outer_decoded_length: Option<u64>,
+    pub marker: String,
+}
+
+/// Collected `SealedSpan` fields ready for `talk.session.ingest`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CollectedSpan {
+    pub reference: Id,
+    pub offset: u64,
+    pub length: u64,
+    pub fields: Vec<(String, u64, u64)>,
+}
+
+/// Splits a raw `file_stem` (which may carry a helper path like `<parent>/subagents/<agent>` or
+/// `<parent>/<agent>`) and optional explicit `parent` into a [`HistoryFile`] without dropping the
+/// helper parent.
+pub fn history_file_of(raw_stem: &str, explicit_parent: Option<&str>) -> HistoryFile {
+    if let Some(parent) = explicit_parent.filter(|p| !p.is_empty()) {
+        return HistoryFile {
+            stem: raw_stem.to_owned(),
+            parent: Some(parent.to_owned()),
+        };
+    }
+    let normalized = raw_stem.replace('\\', "/");
+    let parts: Vec<&str> = normalized.split('/').filter(|s| !s.is_empty()).collect();
+    if parts.len() >= 3 && parts[parts.len() - 2] == "subagents" {
+        return HistoryFile {
+            stem: parts[parts.len() - 1].to_owned(),
+            parent: Some(parts[parts.len() - 3].to_owned()),
+        };
+    }
+    if parts.len() >= 2 {
+        return HistoryFile {
+            stem: parts[parts.len() - 1].to_owned(),
+            parent: Some(parts[parts.len() - 2].to_owned()),
+        };
+    }
+    HistoryFile {
+        stem: raw_stem.to_owned(),
+        parent: None,
+    }
+}
+
+/// Maps a shipped agent [`Format`] to its canonical harness name (detecting Copilot vs Cursor for
+/// [`Format::HookTranscript`]). Returns `None` for non-agent formats.
+pub fn detect_format_harness(format: Format, text: &str) -> Option<&'static str> {
+    match format {
+        Format::ClaudeCodeLog => Some("claude-code"),
+        Format::CodexRollout => Some("codex"),
+        Format::AntigravityLog => Some("antigravity"),
+        Format::HookTranscript => history::detect_hook_harness(text),
+        _ => None,
+    }
+}
+
+/// Parses a session log for any of the five registered harnesses (`claude-code`, `codex`,
+/// `cursor`, `copilot`, `antigravity`) into ordered normalized message JSON objects with `parts`.
+pub fn parse_session_messages(
+    harness: &str,
+    file: &HistoryFile,
+    text: &str,
+    recorded_at: u64,
+) -> IngestResult<Vec<Value>> {
+    match harness {
+        "claude-code" | "codex" | "cursor" | "copilot" => {
+            file.agent_messages(harness, text, recorded_at)
+        }
+        "antigravity" => file.antigravity_messages(text, recorded_at),
+        other => Err(IngestError::UnsupportedSchema {
+            source_id: "import.session",
+            expected: "claude-code, codex, cursor, copilot or antigravity",
+            found: other.to_owned(),
+        }),
+    }
+}
+
+/// Resolves the canonical `(source, native_session, root, parent)` identity so batch folder walks
+/// and live seat deliveries agree on the exact same session and conversation id.
+pub fn resolve_identity(
+    harness: &str,
+    file: &HistoryFile,
+    text: &str,
+    messages: &[Value],
+) -> ResolvedSession {
+    let primary = messages
+        .iter()
+        .find(|m| {
+            m["conversationId"]
+                .as_str()
+                .is_some_and(|cid| !cid.contains("/sidechain:"))
+        })
+        .or_else(|| messages.first());
+
+    let mut native_session = primary
+        .and_then(|m| m["conversationId"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut parent_session = primary
+        .and_then(|m| m["parent"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    // For a metadata-only or empty log (0 messages), still extract verified session ids where
+    // the harness states them so batch and live converge.
+    if native_session.is_none() && harness == "codex" {
+        let (sid, pid) = codex_meta_ids(text);
+        native_session = sid;
+        if parent_session.is_none() {
+            parent_session = pid;
+        }
+    }
+    if native_session.is_none() && harness == "copilot" {
+        if let Some(sid) = copilot_meta_session_id(text) {
+            native_session = Some(format!("copilot:{sid}"));
+        }
+    }
+
+    if parent_session.is_none() {
+        parent_session = file
+            .parent
+            .as_deref()
+            .filter(|p| !p.is_empty())
+            .map(|p| match harness {
+                "cursor" if !p.starts_with("cursor:") => format!("cursor:{p}"),
+                "copilot" if !p.starts_with("copilot:") => format!("copilot:{p}"),
+                _ => p.to_owned(),
+            });
+    }
+
+    let native_session = native_session.unwrap_or_else(|| match harness {
+        "cursor" => format!("cursor:{}", file.stem),
+        "copilot" => format!("copilot:{}", file.stem),
+        "claude-code" => match &parent_session {
+            Some(parent) => format!("{parent}/{}", file.stem),
+            None => file.stem.clone(),
+        },
+        _ => file.stem.clone(),
+    });
+
+    let mut parent_spawn_id = None;
+    let mut parent_message_id = None;
+    if parent_session.is_some() {
+        for m in messages {
+            if parent_spawn_id.is_none() {
+                parent_spawn_id = m
+                    .get("parentToolUseID")
+                    .or_else(|| m.get("spawnId"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if parent_message_id.is_none() {
+                parent_message_id = m
+                    .get("parentMessageId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+            }
+            if parent_spawn_id.is_some() && parent_message_id.is_some() {
+                break;
+            }
+        }
+    }
+
+    let root = parent_session.clone();
+    ResolvedSession {
+        source: harness.to_owned(),
+        native_session,
+        root,
+        parent_session,
+        parent_message_id,
+        parent_spawn_id,
+    }
+}
+
+fn codex_meta_ids(text: &str) -> (Option<String>, Option<String>) {
+    let mut session = None;
+    let mut parent = None;
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["type"].as_str() == Some("session_meta") {
+            let payload = &v["payload"];
+            if let Some(id) = payload["id"].as_str().filter(|s| !s.is_empty()) {
+                session = Some(id.to_owned());
+            }
+            if let Some(pid) = payload["parent_thread_id"]
+                .as_str()
+                .or_else(|| {
+                    payload
+                        .pointer("/source/subagent/thread_spawn/parent_thread_id")
+                        .and_then(Value::as_str)
+                })
+                .filter(|s| !s.is_empty())
+            {
+                parent = Some(pid.to_owned());
+            }
+        }
+    }
+    (session, parent)
+}
+
+fn copilot_meta_session_id(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if v["type"].as_str() == Some("session.start")
+            && let Some(id) = v
+                .pointer("/data/sessionId")
+                .or_else(|| v.pointer("/data/session_id"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        {
+            return Some(id.to_owned());
+        }
+    }
+    None
+}
+
+/// Extracts deterministic source-level metadata (never `recordedAt`) so metadata-only changes
+/// and secret matches inside session headers are retained without duplicating speech.
+pub fn extract_session_metadata(harness: &str, text: &str, messages: &[Value]) -> Value {
+    let mut meta = Map::new();
+    match harness {
+        "codex" => {
+            for line in text.lines() {
+                if let Ok(v) = serde_json::from_str::<Value>(line)
+                    && v["type"].as_str() == Some("session_meta")
+                    && let Some(payload) = v.get("payload")
+                    && !payload.is_null()
+                {
+                    meta.insert("session_meta".into(), payload.clone());
+                }
+            }
+        }
+        "copilot" => {
+            for line in text.lines() {
+                if let Ok(v) = serde_json::from_str::<Value>(line)
+                    && v["type"].as_str() == Some("session.start")
+                    && let Some(data) = v.get("data")
+                    && !data.is_null()
+                {
+                    meta.insert("session_start".into(), data.clone());
+                }
+            }
+        }
+        _ => {}
+    }
+    for key in ["cwd", "branch", "startedAt"] {
+        if !meta.contains_key(key)
+            && let Some(val) = messages
+                .iter()
+                .find_map(|m| m.get(key).filter(|v| !v.is_null()))
+        {
+            meta.insert(key.into(), val.clone());
+        }
+    }
+    Value::Object(meta)
+}
+
+// ---- `ImportBody::session_delta` --------------------------------------------------------------
+
+/// Production selection for resumed/growing sessions (`ImportBody::session_delta`).
+///
+/// Keys each message by `(platformSource, id)` resolving `aliases`, and compares `role`,
+/// `speakerId`, `content`, and structured `parts` (including nested tool `input`/`output`,
+/// `reasoning`, etc.) — never `conversationId`, `occurredAt`, or `recordedAt`.
+/// Returns zero-based positions in `incoming` to land, in encounter order.
+pub fn session_delta(known: &[Value], incoming: &[Value]) -> Vec<usize> {
+    let mut current: BTreeMap<(String, String), EvidenceView<'_>> = BTreeMap::new();
+    for msg in known {
+        let src = platform_source(msg);
+        let ev = EvidenceView::of(msg);
+        for id in message_ids(msg) {
+            current.insert((src.to_owned(), id.to_owned()), ev.clone());
+        }
+    }
+
+    let mut to_land = Vec::new();
+    for (idx, msg) in incoming.iter().enumerate() {
+        let src = platform_source(msg);
+        let ids = message_ids(msg);
+        let ev = EvidenceView::of(msg);
+        let matched = ids
+            .iter()
+            .find_map(|id| current.get(&(src.to_owned(), (*id).to_owned())));
+        let unchanged = matched.is_some_and(|prior| prior == &ev);
+        if !unchanged {
+            to_land.push(idx);
+        }
+        for id in ids {
+            current.insert((src.to_owned(), id.to_owned()), ev.clone());
+        }
+    }
+    to_land
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EvidenceView<'a> {
+    role: &'a str,
+    speaker: Option<&'a str>,
+    content: &'a str,
+    parts: &'a [Value],
+}
+
+impl<'a> EvidenceView<'a> {
+    fn of(msg: &'a Value) -> Self {
+        Self {
+            role: msg.get("role").and_then(Value::as_str).unwrap_or(""),
+            speaker: msg.get("speakerId").and_then(Value::as_str),
+            content: msg.get("content").and_then(Value::as_str).unwrap_or(""),
+            parts: msg
+                .get("parts")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
+        }
+    }
+}
+
+fn platform_source(msg: &Value) -> &str {
+    msg.get("platformSource")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+fn message_ids(msg: &Value) -> Vec<&str> {
+    let mut ids = Vec::new();
+    if let Some(primary) = msg.get("messageId").and_then(Value::as_str) {
+        ids.push(primary);
+    }
+    if let Some(aliases) = msg.get("aliases").and_then(Value::as_array) {
+        for alias in aliases.iter().filter_map(Value::as_str) {
+            if !ids.contains(&alias) {
+                ids.push(alias);
+            }
+        }
+    }
+    ids
+}
+
+/// Content-free hashes for one message's `(platformSource, id)` keys (primary + aliases), stored
+/// in the persistent `import.session_ledger` without keeping any words of the material.
+pub fn message_key_hashes(msg: &Value) -> (ContentHash, Vec<ContentHash>) {
+    let src = platform_source(msg);
+    let hash_one = |id: &str| {
+        let mut buf = Vec::with_capacity(src.len() + 1 + id.len());
+        buf.extend_from_slice(src.as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(id.as_bytes());
+        ContentHash::of(&buf)
+    };
+    let ids = message_ids(msg);
+    let primary = ids.first().map_or_else(|| hash_one(""), |id| hash_one(id));
+    let aliases = ids.iter().skip(1).map(|id| hash_one(id)).collect();
+    (primary, aliases)
+}
+
+/// Deterministic content-free evidence digest of one message (comparing the exact same fields as
+/// [`session_delta`] plus any `SealedSpan` references that touch this message, so equal-length
+/// secret edits produce distinct digests).
+pub fn message_evidence_hash(msg: &Value, msg_spans: &[(Id, String, u64, u64)]) -> ContentHash {
+    let ev = EvidenceView::of(msg);
+    let mut buf = Vec::new();
+    let canonical = json!({
+        "role": ev.role,
+        "speakerId": ev.speaker,
+        "content": ev.content,
+        "parts": ev.parts,
+    });
+    write_canonical_json(&canonical, &mut buf);
+    for (reference, ptr, off, len) in msg_spans {
+        buf.push(0);
+        buf.extend_from_slice(&reference.to_stored());
+        buf.extend_from_slice(&(ptr.len() as u64).to_be_bytes());
+        buf.extend_from_slice(ptr.as_bytes());
+        buf.extend_from_slice(&off.to_be_bytes());
+        buf.extend_from_slice(&len.to_be_bytes());
+    }
+    ContentHash::of(&buf)
+}
+
+/// Writes canonical JSON bytes (object keys sorted lexicographically) for deterministic hashing.
+pub fn write_canonical_json(val: &Value, out: &mut Vec<u8>) {
+    match val {
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(true) => out.extend_from_slice(b"true"),
+        Value::Bool(false) => out.extend_from_slice(b"false"),
+        Value::Number(n) => out.extend_from_slice(n.to_string().as_bytes()),
+        Value::String(s) => {
+            out.extend_from_slice(serde_json::to_string(s).expect("string encodes").as_bytes())
+        }
+        Value::Array(items) => {
+            out.push(b'[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(b']');
+        }
+        Value::Object(map) => {
+            out.push(b'{');
+            let sorted: BTreeMap<&str, &Value> = map.iter().map(|(k, v)| (k.as_str(), v)).collect();
+            for (i, (k, v)) in sorted.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(b',');
+                }
+                out.extend_from_slice(serde_json::to_string(k).expect("key encodes").as_bytes());
+                out.push(b':');
+                write_canonical_json(v, out);
+            }
+            out.push(b'}');
+        }
+    }
+}
+
+// ---- Span marker replacement & RFC 6901 field collection --------------------------------------
+
+/// Walks `messages` and `metadata`, replacing every Gate-injected scan-clean marker with `*`
+/// bytes of exact decoded length and collecting `(json_pointer, offset, length)` for each span.
+pub fn replace_markers_and_collect_fields(
+    messages: &mut [Value],
+    metadata: &mut Value,
+    ingress: &[IngressSpanInfo],
+) -> Vec<CollectedSpan> {
+    let mut collected: Vec<CollectedSpan> = ingress
+        .iter()
+        .map(|s| CollectedSpan {
+            reference: s.reference,
+            offset: s.offset,
+            length: s.raw_length,
+            fields: Vec::new(),
+        })
+        .collect();
+    if ingress.is_empty() {
+        return collected;
+    }
+
+    for (i, msg) in messages.iter_mut().enumerate() {
+        let base = format!("/messages/{i}");
+        walk_value(msg, &base, None, ingress, &mut collected);
+    }
+    walk_value(metadata, "/metadata", None, ingress, &mut collected);
+    collected
+}
+
+fn escape_pointer_token(token: &str) -> String {
+    if !token.contains(['~', '/']) {
+        return token.to_owned();
+    }
+    token.replace('~', "~0").replace('/', "~1")
+}
+
+fn walk_value(
+    val: &mut Value,
+    pointer: &str,
+    field_name: Option<&str>,
+    ingress: &[IngressSpanInfo],
+    collected: &mut [CollectedSpan],
+) {
+    match val {
+        Value::String(s) => {
+            replace_in_string(s, pointer, field_name, ingress, collected);
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter_mut().enumerate() {
+                let child = format!("{pointer}/{i}");
+                walk_value(item, &child, None, ingress, collected);
+            }
+        }
+        Value::Object(map) => {
+            for (k, v) in map.iter_mut() {
+                let child = format!("{pointer}/{}", escape_pointer_token(k));
+                walk_value(v, &child, Some(k.as_str()), ingress, collected);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn replace_in_string(
+    s: &mut String,
+    pointer: &str,
+    field_name: Option<&str>,
+    ingress: &[IngressSpanInfo],
+    collected: &mut [CollectedSpan],
+) {
+    // Fast path: markers always start with `~os~`.
+    if !s.contains("~os~") {
+        return;
+    }
+    // Find every occurrence of any marker in `s`, replace left-to-right so every recorded byte
+    // offset reflects the final masked string.
+    let mut out = String::with_capacity(s.len());
+    let mut recorded: Vec<(usize, u64, u64)> = Vec::new();
+    let mut pos = 0usize;
+    let is_json_encoded_field = field_name == Some("arguments");
+    while pos < s.len() {
+        let rest = &s[pos..];
+        let next = ingress
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, span)| rest.find(&span.marker).map(|rel| (rel, idx)))
+            .min_by_key(|(rel, idx)| (*rel, *idx));
+        let Some((rel, idx)) = next else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..rel]);
+        let span = &ingress[idx];
+        let rep_len = if is_json_encoded_field {
+            span.outer_decoded_length.unwrap_or(span.decoded_length)
+        } else {
+            span.decoded_length
+        };
+        let mask_start = out.len() as u64;
+        for _ in 0..rep_len {
+            out.push('*');
+        }
+        recorded.push((idx, mask_start, rep_len));
+        pos += rel + span.marker.len();
+    }
+    *s = out;
+    for (idx, offset, length) in recorded {
+        collected[idx]
+            .fields
+            .push((pointer.to_owned(), offset, length));
+    }
+}

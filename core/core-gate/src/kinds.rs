@@ -114,6 +114,15 @@ pub const KIND_RUN_LAYOUT: Name = Name::new("gate.run_layout");
 /// child, and keyed by the child run. The only stored copy of its text: the run cut and the pack's own row keep its
 /// digest. No verb and no view gives the row. It goes with the erase of the prompt, a version, the caller or the agent.
 pub const TABLE_RUN_FORK: Name = Name::new("gate.run_fork");
+/// Sealed Secret custody records for matched spans in imported session streams. Stays on one machine.
+pub const TABLE_SESSION_SPAN: Name = Name::new("gate.session_span");
+pub const KIND_SESSION_SPAN: Name = Name::new("gate.session_span");
+/// Opaque span-to-session/binding/message pointers for reply-boundary reconstruction. Stays on one machine.
+pub const TABLE_SESSION_BINDING: Name = Name::new("gate.session_binding");
+pub const KIND_SESSION_BINDING: Name = Name::new("gate.session_binding");
+/// Sealed in-flight pieces of piecewise `import.session` uploads. Stays on one machine.
+pub const TABLE_SESSION_UPLOAD: Name = Name::new("gate.session_upload");
+pub const KIND_SESSION_UPLOAD: Name = Name::new("gate.session_upload");
 
 /// The marker a settlement leaves so that `tick` resumes or drops the held act is Check-in's
 /// (`checkin.settled`). The Gate's own markers:
@@ -212,6 +221,12 @@ pub fn kinds() -> Vec<KindDecl> {
             .stays_on_one_machine("a pending launch cut stays on the machine that holds the launch ask"),
         KindDecl::new(KIND_RUN_LAYOUT, TABLE_RUN_LAYOUT, Shape::Table),
         KindDecl::new(TABLE_RUN_FORK, TABLE_RUN_FORK, Shape::Table),
+        KindDecl::new(KIND_SESSION_SPAN, TABLE_SESSION_SPAN, Shape::Table)
+            .stays_on_one_machine("sealed session spans are wrapped by this machine's keystore (SE-2)"),
+        KindDecl::new(KIND_SESSION_BINDING, TABLE_SESSION_BINDING, Shape::Table)
+            .stays_on_one_machine("session span bindings point to this machine's sealed session spans"),
+        KindDecl::new(KIND_SESSION_UPLOAD, TABLE_SESSION_UPLOAD, Shape::Table)
+            .stays_on_one_machine("in-flight piecewise session uploads are sealed to this machine's keystore"),
         model_numbers::declaration(model_numbers::NUMBER),
         model_numbers::declaration(model_numbers::LONG),
         model_numbers::declaration(model_numbers::SHORT),

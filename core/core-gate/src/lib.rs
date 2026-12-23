@@ -88,10 +88,10 @@ pub mod core_body {
 pub mod call; // G6
 pub mod open; // G6
 
+pub mod company_frame;
 pub mod effect; // G7
 pub mod receive; // G7
 mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opened there
-pub mod company_frame;
 pub mod tick; // G7
 
 pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};
@@ -250,6 +250,11 @@ pub struct Gate {
     /// Atomic launch-cut draft staged by `call::to_the_end` right before `held::hold_act` and
     /// consumed by `commit::land_with_outcomes` in the same held commit. Memory of this call only.
     pub(crate) pending_hold_cut: Option<(types::CallId, core_rows::store::Draft)>,
+    /// Active span custody context for an in-flight `import.session` call, consumed by nested `talk.session.ingest`.
+    pub(crate) pending_session_evidence: Option<call::session_evidence::PendingSessionSpans>,
+    /// Wrapping keys to retire on commit or rollback for in-flight session evidence acts.
+    pub(crate) session_commit_wraps:
+        std::collections::BTreeMap<types::CallId, call::session_evidence::CommitWraps>,
     /// Bound home index embedder, `NoAnswer` deferral and pre-prune stale-witness state: memory of
     /// this open Gate only, dropped when the Gate drops.
     pub(crate) index_embedder: IndexEmbedderState,
@@ -339,6 +344,8 @@ impl Gate {
             came_in_from,
             steps_now: None,
             pending_hold_cut: None,
+            pending_session_evidence: None,
+            session_commit_wraps: std::collections::BTreeMap::new(),
             index_embedder: IndexEmbedderState::default(),
         }
     }
@@ -634,7 +641,10 @@ pub fn effective_setting_value(
     key: &core_base::register::Name,
     place: core_rows::scope::Place,
     person: Option<core_base::fingerprint::Id>,
-) -> Option<(core_decls::setting::Value, Option<core_base::fingerprint::Id>)> {
+) -> Option<(
+    core_decls::setting::Value,
+    Option<core_base::fingerprint::Id>,
+)> {
     let chain = match place.project {
         core_rows::scope::Axis::One(project) => {
             core_project::parent_chain(&read.snapshot, core_project::ProjectId(project))

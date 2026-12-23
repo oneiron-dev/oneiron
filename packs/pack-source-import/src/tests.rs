@@ -44,7 +44,24 @@ fn the_declaration_has_one_pin_and_no_word_is_both_a_receipts_and_a_refusals() {
     // Every verb's power is its own name; the presets are the brief's: a Member holds the run and the read, no more,
     // and no other role holds a verb by a preset. The job's verb is in the Grant the pack asks for itself.
     assert!(d.verbs.iter().all(|verb| verb.power == verb.name));
-    assert_eq!(d.words.role_presets.iter().map(|preset| (preset.role.clone(), preset.powers.clone())).collect::<Vec<_>>(), [(core_pack_api::decls::grant::roles::MEMBER, vec![crate::verbs::RUN, crate::verbs::READ])]);
+    use core_pack_api::decls::grant::roles;
+    assert_eq!(
+        d.words
+            .role_presets
+            .iter()
+            .map(|preset| (preset.role.clone(), preset.powers.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (roles::DEPUTY, vec![crate::verbs::SESSION]),
+            (roles::ADMIN, vec![crate::verbs::SESSION]),
+            (roles::STEWARD, vec![crate::verbs::SESSION]),
+            (
+                roles::MEMBER,
+                vec![crate::verbs::RUN, crate::verbs::READ, crate::verbs::SESSION],
+            ),
+            (roles::DELEGATE, vec![crate::verbs::SESSION]),
+        ]
+    );
     assert!(d.jobs.iter().all(|job| d.grant_asked.powers.contains(&job.name) && d.verbs.iter().any(|verb| verb.name == job.name)));
     // No bound the old parsers held is set by default; while the row cannot be read the old number binds.
     let key = |name| {
@@ -326,6 +343,155 @@ proptest! {
         let other = Id::of(purposes::SOURCE, &[b"another source"]);
         prop_assert!(forward.iter().all(|(name, _)| item_id(source, name) != item_id(other, name)));
     }
+}
+
+#[test]
+fn forms_walker_covers_every_declared_form() {
+    struct Seen(std::collections::BTreeSet<core_pack_api::base::register::Name>);
+    impl core_pack_api::FormWalker for Seen {
+        fn form<T: serde::Serialize + serde::de::DeserializeOwned + 'static>(
+            &mut self,
+            name: core_pack_api::base::register::Name,
+        ) {
+            assert!(self.0.insert(name.clone()), "form walked twice: {name}");
+        }
+        fn bytes(&mut self, name: core_pack_api::base::register::Name) {
+            assert!(self.0.insert(name.clone()), "form walked twice: {name}");
+        }
+    }
+    let mut seen = Seen(std::collections::BTreeSet::new());
+    crate::forms(&mut seen);
+    let d = declaration();
+    for verb in &d.verbs {
+        assert!(seen.0.contains(&verb.input), "missing input {}", verb.input);
+        assert!(
+            seen.0.contains(&verb.output),
+            "missing output {}",
+            verb.output
+        );
+    }
+    for port in &d.ports_offered {
+        assert!(
+            seen.0.contains(&port.input),
+            "missing port input {}",
+            port.input
+        );
+        assert!(
+            seen.0.contains(&port.output),
+            "missing port output {}",
+            port.output
+        );
+        for op in &port.operations {
+            assert!(
+                seen.0.contains(&op.request),
+                "missing op request {}",
+                op.request
+            );
+            assert!(
+                seen.0.contains(&op.answer),
+                "missing op answer {}",
+                op.answer
+            );
+        }
+    }
+}
+
+#[test]
+fn session_delta_selects_new_revisions_aliases_and_skips_copies_and_replays() {
+    use serde_json::json;
+
+    let body = crate::body();
+    let base_msg = |id: &str,
+                    conv: &str,
+                    occurred: u64,
+                    recorded: u64,
+                    text: &str,
+                    thought: &str,
+                    out: &str| {
+        json!({
+            "messageId": id,
+            "conversationId": conv,
+            "platformSource": "claude-code",
+            "role": "assistant",
+            "content": text,
+            "speakerId": null,
+            "occurredAt": occurred,
+            "recordedAt": recorded,
+            "characterCard": null,
+            "isGroupChat": false,
+            "model": "claude-sonnet-4",
+            "parts": [
+                {"kind": "reasoning", "text": thought},
+                {"kind": "tool_call", "id": "tc-1", "name": "read", "input": {"path": "a.rs"}},
+                {"kind": "tool_result", "id": "tc-1", "output": {"body": out}, "is_error": false},
+                {"kind": "text", "text": text}
+            ]
+        })
+    };
+
+    let m1 = base_msg("m-1", "file-a", 1_000, 2_000, "done", "think-1", "res-1");
+    let m2_thought_only = json!({
+        "messageId": "m-2",
+        "conversationId": "file-a",
+        "platformSource": "claude-code",
+        "role": "assistant",
+        "content": "",
+        "speakerId": null,
+        "occurredAt": 1_010,
+        "recordedAt": 2_000,
+        "characterCard": null,
+        "isGroupChat": false,
+        "parts": [{"kind": "reasoning", "text": "initial thought"}]
+    });
+    let known = vec![m1.clone(), m2_thought_only.clone()];
+
+    // 0: copied id despite new file/time -> reused (skipped)
+    let copied = base_msg("m-1", "file-fork", 9_999, 8_888, "done", "think-1", "res-1");
+    // 1: result-only edit -> landed as revision
+    let result_edit = base_msg("m-1", "file-fork", 9_999, 8_888, "done", "think-1", "res-2");
+    // 2: reasoning-only edit -> landed as revision
+    let mut reasoning_edit = m2_thought_only.clone();
+    reasoning_edit["parts"][0]["text"] = json!("revised thought");
+    // 3: equal words under a new id -> landed as new
+    let equal_words_new_id = base_msg("m-3", "file-fork", 1_000, 2_000, "done", "think-1", "res-1");
+    // 4: alias matching prior known id with unchanged content -> reused (skipped)
+    let mut aliased = copied.clone();
+    aliased["messageId"] = json!("m-1-canonical");
+    aliased["aliases"] = json!(["m-1"]);
+    aliased["parts"][2]["output"]["body"] = json!("res-2");
+
+    let incoming = vec![
+        copied,
+        result_edit.clone(),
+        reasoning_edit.clone(),
+        equal_words_new_id.clone(),
+        aliased,
+    ];
+    assert_eq!(body.session_delta(&known, &incoming), vec![1, 2, 3]);
+
+    let settled = vec![result_edit, reasoning_edit, equal_words_new_id];
+    assert_eq!(body.session_delta(&settled, &settled), Vec::<usize>::new());
+}
+
+#[test]
+fn history_file_preserves_helper_parent_and_antigravity_format_gathers() {
+    let f = crate::session::history_file_of("sess-parent/subagents/agent-42", None);
+    assert_eq!(f.stem, "agent-42");
+    assert_eq!(f.parent.as_deref(), Some("sess-parent"));
+
+    let step = concat!(
+        r#"{"step_index":0,"source":"user","type":"USER_INPUT","status":"DONE","#,
+        r#""created_at":"2026-09-20T10:00:00Z","content":"hello from antigravity"}"#,
+    );
+    let gathered = gather(
+        Format::AntigravityLog,
+        step.as_bytes(),
+        Some("brain-1"),
+        &BOUNDS,
+    )
+    .expect("antigravity gathered");
+    assert_eq!(gathered.items.len(), 1);
+    assert!(gathered.items[0].text.contains("hello from antigravity"));
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

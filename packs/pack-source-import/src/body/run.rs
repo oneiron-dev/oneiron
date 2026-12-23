@@ -795,18 +795,52 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     );
     let ledger = act.ledger(args.source);
     let mut batch = Batch::new();
-    let (gathered, unchanged, upload) = match sourced(act, &source, &args, &ledger, true)? {
+    let (mut gathered, unchanged, upload) = match sourced(act, &source, &args, &ledger, true)? {
         Ok(sourced) => sourced,
         Err(held) => return Ok(Err(held)),
     };
+    // Route shipped agent histories through the same rich adapters and Talk's keeper when installed;
+    // keep legacy document-only behavior when running as an isolated pack without Talk.
+    let mut keeper_landed_added: Option<u64> = None;
+    if let (Adapter::Shipped(format), Some(handed)) = (&source.adapter, args.upload)
+        && matches!(
+            format,
+            Format::ClaudeCodeLog
+                | Format::CodexRollout
+                | Format::HookTranscript
+                | Format::AntigravityLog
+        )
+    {
+        let (_, raw_bytes) = act.upload_bytes(handed)?;
+        match super::session::ingest_from_run(act, *format, &raw_bytes, args.file_stem.as_deref())?
+        {
+            super::session::RunKeeperOutcome::Landed(ingested, session_batch) => {
+                batch = batch.and(session_batch);
+                keeper_landed_added = Some(ingested.added);
+                // Rich parts (tool calls, tool results, reasoning, images, raw) are now retained
+                // in Talk's keeper, so they are not unlanded bytes, and one file is never a
+                // complete standing rescan that retracts unrelated sessions.
+                gathered.not_landed = crate::forms::NotLanded::default();
+                gathered.complete = false;
+                if gathered.items.is_empty() {
+                    gathered
+                        .left_out
+                        .retain(|(_, _, why)| *why != LeftOutWhy::Empty);
+                }
+            }
+            super::session::RunKeeperOutcome::KeeperAbsent => {}
+            super::session::RunKeeperOutcome::Held(held) => return Ok(Err(held)),
+        }
+    }
     // The run takes the upload only when everything in it landed: its bytes then stay as the originals of the
     // documents. When an item was left out, the read was not complete or the decoder counted bytes it did not
     // land (a tool call's arguments, a result, an attachment), the file handed in is the last copy of those
     // bytes: it is kept, the answer says so, and its importer's discard (which declares the loss) destroys it.
     let not_landed = gathered.not_landed;
-    let holds_unlanded = !gathered.left_out.is_empty()
-        || !gathered.complete
-        || not_landed.tool_calls + not_landed.tool_results + not_landed.other > 0;
+    let holds_unlanded = keeper_landed_added.is_none()
+        && (!gathered.left_out.is_empty()
+            || !gathered.complete
+            || not_landed.tool_calls + not_landed.tool_results + not_landed.other > 0);
     // The documents whose words the upload holds, and whether it holds an item whose document an erase took.
     let (mut held, mut holds_erased) = (BTreeSet::new(), false);
     let tools_land = act.tools_land();
@@ -1044,6 +1078,15 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 grew: false,
             };
             batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
+        }
+    }
+    if let Some(added) = keeper_landed_added
+        && gathered.items.is_empty()
+    {
+        if added > 0 {
+            counts.landed = counts.landed.saturating_add(added as u32);
+        } else {
+            counts.known = counts.known.saturating_add(1);
         }
     }
     counts.left_out = left_out.len() as u32;

@@ -47,3 +47,10 @@ fills (a drive). It lands as evidence at the place its source stands at, never a
 - An erased document does not land again from its source. Nothing made from its words is kept.
 - Erasing a source erases what it brought: each document landed from it, its items and a file a run kept.
 - The job `import.rescan` follows every standing source another pack fills, at the cadence `import.rescan.every`.
+- `import.session` imports or resumes a whole coding-agent session (`claude-code`, `codex`, `cursor`, `copilot` or
+  `antigravity`) through Talk's keeper (`talk.session.ingest`), preserving ordered parts (spoken text, reasoning,
+  tool calls, tool results, images), raw bytes, ancestry and room/turn links at the caller's ingest place. Identical
+  replays add zero; piecewise uploads pass `snapshot`, `offset` and `total` and reassemble before scanning. Only
+  matched Secret spans are sealed under custody for the ingester and Owner; surrounding bytes keep ordinary place
+  visibility. When Talk's keeper is installed, `import.run` routes the shipped agent formats through the same rich
+  adapters and keeper; without a keeper, `import.session` refuses rather than falling back to a document alone.

@@ -6,6 +6,7 @@
 pub(crate) mod adapters;
 mod read;
 mod run;
+pub(crate) mod session;
 
 use crate::declaration::declaration;
 use crate::forms::{
@@ -609,6 +610,18 @@ impl ImportBody {
         &self.declaration
     }
 
+    /// Production delta selection for resumed/growing sessions: compares normalized `ParsedMessage`
+    /// JSON objects extended with `parts` and `model` by `(platformSource, messageId/aliases)`,
+    /// checking `role`, `speakerId`, `content`, and ordered `parts` (not `conversationId`,
+    /// `occurredAt`, or `recordedAt`), returning zero-based incoming positions to land in order.
+    pub fn session_delta(
+        &self,
+        known: &[serde_json::Value],
+        incoming: &[serde_json::Value],
+    ) -> Vec<usize> {
+        crate::session::session_delta(known, incoming)
+    }
+
     /// The verb's own form: the frame read as the verb's declaration says, then its `args` as the form.
     fn args_of<T: DeserializeOwned>(
         &self,
@@ -681,6 +694,8 @@ impl CompiledBody for ImportBody {
             read::okf_write(&act)
         } else if name == &verbs::ARCHIVE_CHECK {
             read::archive_check(&act, self.args_of(name, cx, input)?)
+        } else if name == &verbs::SESSION {
+            session::import_session(&act, input)
         } else {
             Err(no_such_entry(name))
         }

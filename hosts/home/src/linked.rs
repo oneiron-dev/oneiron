@@ -446,7 +446,7 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_source_import::declaration(),
             pack_source_import::body(),
-            no_forms,
+            pack_source_import::forms,
         )
         .pack(
             pack_span_summary::declaration(),

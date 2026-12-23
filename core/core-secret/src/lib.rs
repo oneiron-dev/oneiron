@@ -73,31 +73,47 @@ pub mod renewal;
 pub mod rule;
 pub mod scan;
 pub mod sealed_row;
+pub mod session_evidence;
 pub mod settings;
 pub mod signing;
 pub mod world_key;
 
 pub use custody::{
-    CommitProof, CustodyRecord, Handle, LEND_LIFE, KEPT_VALUE_LIFE, LendRecord, LendState,
+    CommitProof, CustodyRecord, Handle, KEPT_VALUE_LIFE, LEND_LIFE, LendRecord, LendState,
     SecretValue, ValueState, committed_body_digest,
 };
-pub use envelope::{ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for, seal_for_from, seal_for_machine, seal_for_machine_from};
-pub use sealed_row::{PURPOSE_SEALED_ROW, seal_row_for_machine};
-pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
-pub use inventory::{ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, KeyRecordsToOpen, NO_KEY_RECORD_HANDED, KeyCommitment, NamedRecord, OpenContext, Protects, Registered, Registration, StoredKind, capsule_id, declared_class, in_inventory, key_record_reference, ways_to_every_key};
-pub use keystore::file_keys::{FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose};
-pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
+pub use envelope::{
+    ENVELOPE_FORMAT, Envelope, PURPOSE_RECEIVING_KEY, ReceivingKey, Sealing, seal_for,
+    seal_for_from, seal_for_machine, seal_for_machine_from,
+};
+pub use inventory::{
+    ActiveKeyRecords, CapsuleContext, HandedKeyRecord, InInventory, KeyCommitment,
+    KeyRecordsToOpen, NO_KEY_RECORD_HANDED, NamedRecord, OpenContext, Protects, Registered,
+    Registration, StoredKind, capsule_id, declared_class, in_inventory, key_record_reference,
+    ways_to_every_key,
+};
+pub use keystore::file_keys::{
+    FILE_KEY_NAME_FILE, PURPOSE_ARCHIVE_SEAL, PURPOSE_IMAGE_SEAL, SealPurpose,
+};
 pub use keystore::owner_confirm::{ConfirmedOwnerSignature, OwnerActClass, OwnerConfirmError};
-pub use keystore::witness::{CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit};
+pub use keystore::part_keys::{Draw, PURPOSE_PART_KEY};
 pub use keystore::presence::{
     LOCAL_CONFIRM_WINDOW_MINUTES, LOCAL_CONFIRM_WINDOW_SECS, LocalConfirmMethod,
     LocalConfirmStatus, read_local_confirm_status,
 };
+pub use keystore::witness::{
+    CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit,
+};
 pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore, LocalUnlockError, PurposeSigner};
+pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.
 pub use rule::{AlgorithmFacts, AlgorithmId};
-pub use signing::{DualSuite, SIGNATURE_FORMAT_DUAL, SIGNATURE_RULES, SignaturePart, SignatureRule, SignatureUse, SignatureVerdict, SignerKeys, classical_part_verifies, parts_named, rule_of, verify_verdict};
+pub use sealed_row::{PURPOSE_SEALED_ROW, seal_row_for_machine};
+pub use signing::{
+    DualSuite, SIGNATURE_FORMAT_DUAL, SIGNATURE_RULES, SignaturePart, SignatureRule, SignatureUse,
+    SignatureVerdict, SignerKeys, classical_part_verifies, parts_named, rule_of, verify_verdict,
+};
 
 /// The stored form of an [`AlgorithmId`], for a field of a stored or signed form:
 /// `#[serde(with = "core_secret::algorithm_id_form")] algorithm: AlgorithmId`. The leaf's id has no
@@ -160,7 +176,13 @@ pub struct PublicKey {
 }
 
 // Read in pieces no further than its 33 bytes.
-codec::one_binary!(PublicKey, "a public key", PublicKey::to_stored, PublicKey::from_stored, |_: &[u8], _: usize| Some((0, 33)));
+codec::one_binary!(
+    PublicKey,
+    "a public key",
+    PublicKey::to_stored,
+    PublicKey::from_stored,
+    |_: &[u8], _: usize| Some((0, 33))
+);
 
 impl PublicKey {
     pub fn as_bytes(&self) -> &[u8; 32] {
@@ -184,7 +206,10 @@ impl PublicKey {
     /// Reads the stored form. `None` for another length or a format this build does not know.
     pub fn from_stored(stored: &[u8]) -> Option<PublicKey> {
         let (format, bytes) = stored.split_first()?;
-        (*format == SIGNATURE_FORMAT).then_some(PublicKey { format: *format, bytes: bytes.try_into().ok()? })
+        (*format == SIGNATURE_FORMAT).then_some(PublicKey {
+            format: *format,
+            bytes: bytes.try_into().ok()?,
+        })
     }
 }
 
@@ -205,7 +230,12 @@ pub struct Signature {
     bytes: Vec<u8>,
 }
 
-codec::one_binary!(Signature, "a signature", Signature::to_stored, Signature::from_stored);
+codec::one_binary!(
+    Signature,
+    "a signature",
+    Signature::to_stored,
+    Signature::from_stored
+);
 
 impl Signature {
     /// The stored form: the format byte, then the signature record.
@@ -214,7 +244,10 @@ impl Signature {
     }
     /// Reads the stored form. `None` when there is no format byte; [`verify`] judges the rest.
     pub fn from_stored(stored: &[u8]) -> Option<Signature> {
-        stored.split_first().map(|(format, bytes)| Signature { format: *format, bytes: bytes.to_vec() })
+        stored.split_first().map(|(format, bytes)| Signature {
+            format: *format,
+            bytes: bytes.to_vec(),
+        })
     }
     /// The format byte: [`SIGNATURE_FORMAT`] or [`SIGNATURE_FORMAT_DUAL`] for a signature this build makes.
     pub fn format(&self) -> u8 {
@@ -231,7 +264,12 @@ impl Signature {
 
 impl fmt::Debug for Signature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Signature(format {}, {} bytes)", self.format, self.bytes.len())
+        write!(
+            f,
+            "Signature(format {}, {} bytes)",
+            self.format,
+            self.bytes.len()
+        )
     }
 }
 
@@ -256,17 +294,44 @@ pub fn verify(key: &PublicKey, purpose: Purpose, message: &[u8], signature: &Sig
         return false;
     };
     let signer = key.id().to_stored();
-    let policy = leaf_crypto::VerifyPolicy { suite: SIGNING_SUITE, purpose: RECORD_PURPOSE, signer: &signer, min_epoch: RECORD_EPOCH };
-    record.verify(&signed_bytes(purpose, message), &policy, &[(&signer[..], &leaf_key)]).is_ok()
+    let policy = leaf_crypto::VerifyPolicy {
+        suite: SIGNING_SUITE,
+        purpose: RECORD_PURPOSE,
+        signer: &signer,
+        min_epoch: RECORD_EPOCH,
+    };
+    record
+        .verify(
+            &signed_bytes(purpose, message),
+            &policy,
+            &[(&signer[..], &leaf_key)],
+        )
+        .is_ok()
 }
 
 /// Signs with the key made from `seed`, whose public key is `public`.
-pub(crate) fn sign_with(seed: &[u8; 32], public: &PublicKey, purpose: Purpose, message: &[u8]) -> Signature {
+pub(crate) fn sign_with(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    purpose: Purpose,
+    message: &[u8],
+) -> Signature {
     let key = leaf_crypto::SigningKey::ed25519_from_seed(seed);
     let signer = public.id().to_stored();
-    let record = leaf_crypto::sign(SIGNING_SUITE, RECORD_PURPOSE, RECORD_EPOCH, &signer, &signed_bytes(purpose, message), &[(&signer[..], &key)], &mut getrandom::SysRng)
-        .expect("an Ed25519 record of a whole key and a 33-byte signer is signed");
-    Signature { format: SIGNATURE_FORMAT, bytes: record.to_bytes() }
+    let record = leaf_crypto::sign(
+        SIGNING_SUITE,
+        RECORD_PURPOSE,
+        RECORD_EPOCH,
+        &signer,
+        &signed_bytes(purpose, message),
+        &[(&signer[..], &key)],
+        &mut getrandom::SysRng,
+    )
+    .expect("an Ed25519 record of a whole key and a 33-byte signer is signed");
+    Signature {
+        format: SIGNATURE_FORMAT,
+        bytes: record.to_bytes(),
+    }
 }
 
 /// A handle to a private key kept in a [`Keystore`]: for a signing key the id of its public key
@@ -278,8 +343,13 @@ pub struct KeyHandle(pub Id);
 
 /// The public key of the signing key made from `seed`.
 pub(crate) fn public_of(seed: &[u8; 32]) -> PublicKey {
-    let bytes = leaf_crypto::SigningKey::ed25519_from_seed(seed).verifying_key().to_bytes();
-    PublicKey { format: SIGNATURE_FORMAT, bytes: bytes.try_into().expect("an Ed25519 public key is 32 bytes") }
+    let bytes = leaf_crypto::SigningKey::ed25519_from_seed(seed)
+        .verifying_key()
+        .to_bytes();
+    PublicKey {
+        format: SIGNATURE_FORMAT,
+        bytes: bytes.try_into().expect("an Ed25519 public key is 32 bytes"),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -318,6 +388,9 @@ pub fn purposes() -> Vec<Purpose> {
         inventory::PURPOSE_KEY_COMMITMENT,
         inventory::PURPOSE_CAPSULE_BOUND_TO,
         sealed_row::PURPOSE_SEALED_ROW,
+        session_evidence::PURPOSE_SESSION_SPAN_ID,
+        session_evidence::PURPOSE_SESSION_SPAN_SEAL,
+        session_evidence::PURPOSE_SESSION_UPLOAD_SEAL,
     ]
 }
 
@@ -425,7 +498,8 @@ pub mod words {
     /// Nothing was sealed to a public key: the seal waits until the crypto policy is settled.
     pub const SEAL_WAITS_FOR_POLICY: Name = Name::new("secret.seal_waits_for_policy");
     /// A registration of the inventory is of another capsule than the one it was read with.
-    pub const REGISTRATION_OF_ANOTHER_CAPSULE: Name = Name::new("secret.registration_of_another_capsule");
+    pub const REGISTRATION_OF_ANOTHER_CAPSULE: Name =
+        Name::new("secret.registration_of_another_capsule");
     /// A capsule's list and object epoch are not under the crypto policy's "read" or "leaving": nothing was opened.
     pub const CAPSULE_POINT_NOT_READ: Name = Name::new("secret.capsule_point_not_read");
     /// An act on the crypto policy clears it, or writes a value that is no policy.
@@ -435,12 +509,14 @@ pub mod words {
     /// Condition 2: the act is signed below the signature line of the revision before it.
     pub const POLICY_SIGNED_BELOW: Name = Name::new("secret.policy_signed_below");
     /// The act asks the next act for a signature format this build does not make.
-    pub const POLICY_SIGNATURE_FORMAT_NOT_MADE: Name = Name::new("secret.policy_signature_format_not_made");
+    pub const POLICY_SIGNATURE_FORMAT_NOT_MADE: Name =
+        Name::new("secret.policy_signature_format_not_made");
     /// The act asks the next act for a signature line above the one its own signature meets.
     pub const POLICY_LINE_ABOVE_ITS_OWN: Name = Name::new("secret.policy_line_above_its_own");
     /// The act raises the signature line to format 2 while a key of an Owner holds no hash-based pins, or while no
     /// key signs as an Owner (a hosted vault before the Owner's first key is bound and pinned).
-    pub const POLICY_LINE_OWNER_KEY_NOT_PINNED: Name = Name::new("secret.policy_line_owner_key_not_pinned");
+    pub const POLICY_LINE_OWNER_KEY_NOT_PINNED: Name =
+        Name::new("secret.policy_line_owner_key_not_pinned");
     /// The act asks the next act on the policy for a signature line above format 1 and the build allows no raise of
     /// the line (`core_pack::Tables::line_raise_allowed`, off by default): the pins of a second key are not built yet.
     pub const POLICY_LINE_RAISE_NOT_BUILT: Name = Name::new("secret.policy_line_raise_not_built");
@@ -456,7 +532,8 @@ pub mod words {
     /// Condition 6: a point leaves the coverage outside a close.
     pub const POLICY_LEAVES_WITHOUT_CLOSE: Name = Name::new("secret.policy_leaves_without_close");
     /// Condition 7: an algorithm is lifted in an act that is not the Owner's alone, made for that.
-    pub const POLICY_LIFT_NOT_THE_OWNERS_ALONE: Name = Name::new("secret.policy_lift_not_the_owners_alone");
+    pub const POLICY_LIFT_NOT_THE_OWNERS_ALONE: Name =
+        Name::new("secret.policy_lift_not_the_owners_alone");
     /// Condition 8: an act under a Grant does more than tighten.
     pub const POLICY_GRANT_ONLY_TIGHTENS: Name = Name::new("secret.policy_grant_only_tightens");
     /// A login names the secret of its client, and that value is not in custody, or the issuer refused the client.
@@ -474,12 +551,15 @@ pub mod words {
     /// A seal's declared class is neither the class the recipient's role gives nor the raise to "kept for years".
     pub const DECLARED_CLASS_CONFLICTS: Name = Name::new("secret.declared_class_conflicts");
     /// An issuer answered, as a login's short-lived value, the login's kept value or the secret of its client.
-    pub const SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE: Name = Name::new("secret.short_lived_value_repeats_a_kept_one");
+    pub const SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE: Name =
+        Name::new("secret.short_lived_value_repeats_a_kept_one");
     /// The key records handed to a seal are not one active record for each part of the list, of one recipient and purpose.
-    pub const KEY_RECORDS_NOT_ONE_ACTIVE_SET: Name = Name::new("secret.key_records_not_one_active_set");
+    pub const KEY_RECORDS_NOT_ONE_ACTIVE_SET: Name =
+        Name::new("secret.key_records_not_one_active_set");
     /// A part of a capsule names a key record that is not ONE record of the recipient the open expects, for the
     /// key purpose and the algorithm of that part: nothing was opened.
-    pub const KEY_RECORD_NOT_THE_RECIPIENTS: Name = Name::new("secret.key_record_not_the_recipients");
+    pub const KEY_RECORD_NOT_THE_RECIPIENTS: Name =
+        Name::new("secret.key_record_not_the_recipients");
     /// A part of a capsule names a key record of the recipient that opens nothing now (staged, or retired with no
     /// live capsule naming it): nothing was opened.
     pub const KEY_RECORD_OPENS_NOTHING: Name = Name::new("secret.key_record_opens_nothing");
@@ -582,16 +662,46 @@ pub fn words() -> Vec<Name> {
 
 /// The invariants of Secret (step 3, 1.2; SE-7 to SE-9 as card T27 mends them, SE-10 from card T26), by id.
 pub const INVARIANTS: &[Invariant] = &[
-    Invariant { id: "SE-1", says: "Secret bytes exist only in custody, where an open lend says, where a receipted reveal put them, and in the Owner's own archive, unless he left its secrets out." },
-    Invariant { id: "SE-2", says: "Custody rows do not travel between machines as ordinary rows, and a custody row is not closed by another machine's delete mark alone." },
-    Invariant { id: "SE-3", says: "Every use is judged at the Gate when it happens: the Grant live, the binding current." },
-    Invariant { id: "SE-4", says: "A value that was rotated or taken back stays masked wherever it once appeared, also after a restore." },
-    Invariant { id: "SE-5", says: "A take-back ends every open lend. A rotation reaches a process that holds the old value only when its lend is renewed." },
-    Invariant { id: "SE-6", says: "An erased secret leaves no fingerprint anywhere." },
-    Invariant { id: "SE-7", says: "Every move of custody has two phases. A key or a sealed value is saved before the row that names it. A key is destroyed, and bytes are handed over, only after the commit that says so, against the Store's witness of that commit. A step cut between the two is finished at open. A refused commit destroys nothing and lets nothing out." },
-    Invariant { id: "SE-8", says: "The value of a put or a rotation is handed to Secret and never carried in an act's input; a held act holds a handle." },
-    Invariant { id: "SE-9", says: "Only the Store's writer can make the proof of a commit." },
-    Invariant { id: "SE-10", says: "A file key never leaves its machine. What leaves is sealed under a key of its own, wrapped for its readers." },
+    Invariant {
+        id: "SE-1",
+        says: "Secret bytes exist only in custody, where an open lend says, where a receipted reveal put them, and in the Owner's own archive, unless he left its secrets out.",
+    },
+    Invariant {
+        id: "SE-2",
+        says: "Custody rows do not travel between machines as ordinary rows, and a custody row is not closed by another machine's delete mark alone.",
+    },
+    Invariant {
+        id: "SE-3",
+        says: "Every use is judged at the Gate when it happens: the Grant live, the binding current.",
+    },
+    Invariant {
+        id: "SE-4",
+        says: "A value that was rotated or taken back stays masked wherever it once appeared, also after a restore.",
+    },
+    Invariant {
+        id: "SE-5",
+        says: "A take-back ends every open lend. A rotation reaches a process that holds the old value only when its lend is renewed.",
+    },
+    Invariant {
+        id: "SE-6",
+        says: "An erased secret leaves no fingerprint anywhere.",
+    },
+    Invariant {
+        id: "SE-7",
+        says: "Every move of custody has two phases. A key or a sealed value is saved before the row that names it. A key is destroyed, and bytes are handed over, only after the commit that says so, against the Store's witness of that commit. A step cut between the two is finished at open. A refused commit destroys nothing and lets nothing out.",
+    },
+    Invariant {
+        id: "SE-8",
+        says: "The value of a put or a rotation is handed to Secret and never carried in an act's input; a held act holds a handle.",
+    },
+    Invariant {
+        id: "SE-9",
+        says: "Only the Store's writer can make the proof of a commit.",
+    },
+    Invariant {
+        id: "SE-10",
+        says: "A file key never leaves its machine. What leaves is sealed under a key of its own, wrapped for its readers.",
+    },
 ];
 
 /// The declaration of one kind of row of Secret, in the terms this crate can name.
@@ -611,7 +721,11 @@ pub struct KindOfRow {
 /// are not under read" from the same rows; it holds no key byte and no plain byte.
 pub fn kinds() -> Vec<KindOfRow> {
     vec![
-        KindOfRow { name: inventory::KIND_CAPSULE_REGISTRATION, table: inventory::TABLE_CAPSULE_REGISTRATION, stays_on_one_machine: "" },
+        KindOfRow {
+            name: inventory::KIND_CAPSULE_REGISTRATION,
+            table: inventory::TABLE_CAPSULE_REGISTRATION,
+            stays_on_one_machine: "",
+        },
         KindOfRow {
             name: custody::KIND_CUSTODY_RECORD,
             table: custody::TABLE_CUSTODY,

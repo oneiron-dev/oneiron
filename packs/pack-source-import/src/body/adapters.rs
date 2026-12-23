@@ -7,8 +7,12 @@ use super::refuse;
 use crate::archive_precheck::{ArchiveBounds, ArchiveRefusal, CheckedArchive, EntryReader, SkipReason, check_archive};
 use crate::forms::{Format, LeftOutWhy, NotLanded, Turn};
 use crate::history::slack::{self, SlackExport, SlackExportFile};
-use crate::history::{self, HistoryConversation, HistoryFile, HistoryRole};
-use crate::normalized::{DocsExport, IngestSource, JsonlTranscriptSource, MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse, parse_file_drop_transcript};
+use crate::history::{self, HistoryConversation, HistoryRole};
+use crate::normalized::{
+    AntigravitySource, DocsExport, IngestSource, JsonlTranscriptSource,
+    MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire,
+    TranscriptParse, parse_file_drop_transcript,
+};
 use crate::note_markdown::{frontmatter, split_frontmatter};
 use crate::{keys, words};
 use core_pack_api::ContentHash;
@@ -142,6 +146,7 @@ pub(crate) fn gather(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &
         Format::MeetingTranscript => normalized(&MeetingTranscriptSource, bytes, stem, bounds)?,
         Format::DocsExport => docs_export(bytes, bounds)?,
         Format::SlackExport => slack_export(bytes, stem, bounds)?,
+        Format::AntigravityLog => antigravity(bytes, stem, bounds)?,
         Format::ChatgptExport | Format::ClaudeExport | Format::ClaudeCodeLog | Format::CodexRollout | Format::HookTranscript => history(format, bytes, stem, bounds)?,
     };
     if gathered.items.len() + gathered.left_out.len() > ITEMS_CEILING {
@@ -303,7 +308,9 @@ fn note_title(text: &str) -> Option<String> {
 fn history(format: Format, bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
     let unreadable = |_| Refusal::new(words::EXPORT_UNREADABLE, format!("the upload does not read as {format:?}"));
     let file = || match stem {
-        Some(stem) if !stem.is_empty() && stem.len() <= PATH_BYTES_CEILING => Ok(HistoryFile { stem: stem.to_owned(), parent: None }),
+        Some(stem) if !stem.is_empty() && stem.len() <= PATH_BYTES_CEILING => {
+            Ok(crate::session::history_file_of(stem, None))
+        }
         _ => refuse(words::EXPORT_UNREADABLE, format!("a {format:?} names its file (`file_stem`): the ids of its messages are told apart by it")),
     };
     let max = if format == Format::HookTranscript { bounds.hook_log_bytes } else { usize::MAX };
@@ -468,4 +475,25 @@ fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
         }
     }
     Ok(gathered)
+}
+
+/// An Antigravity CLI step log (`transcript_full.jsonl`), for isolated document-only fallback.
+fn antigravity(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
+    let file = match stem {
+        Some(stem) if !stem.is_empty() && stem.len() <= PATH_BYTES_CEILING => {
+            crate::session::history_file_of(stem, None)
+        }
+        _ => {
+            return refuse(
+                words::EXPORT_UNREADABLE,
+                "an AntigravityLog names its session (`file_stem`)",
+            );
+        }
+    };
+    normalized(
+        &AntigravitySource(file),
+        bytes,
+        Some(stem.unwrap_or("antigravity")),
+        bounds,
+    )
 }

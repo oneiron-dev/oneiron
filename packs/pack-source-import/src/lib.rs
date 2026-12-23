@@ -16,6 +16,7 @@ pub mod ingest_error;
 pub mod normalized;
 pub mod note_markdown;
 pub mod okf_form;
+pub mod session;
 pub mod speech_steps;
 
 mod body;
@@ -54,6 +55,8 @@ pub mod kinds {
     pub const LANDED: Name = Name::new("import.landed");
     /// What an item became: an Entity with a text document, its original as large bytes. It is source content.
     pub const DOCUMENT: Name = Name::new("import.document");
+    /// Native session ledger: content-free ids, hashes and room links for `import.session`, staying after an erase.
+    pub const SESSION_LEDGER: Name = Name::new("import.session_ledger");
 }
 
 /// Its verbs. Each is also the power a caller's Grant must name.
@@ -72,6 +75,8 @@ pub mod verbs {
     pub const OKF_WRITE: Name = Name::new("import.okf.write");
     /// The check of an archive before a byte of it is inflated, for a pack that reads an archive itself.
     pub const ARCHIVE_CHECK: Name = Name::new("import.archive.check");
+    /// Import or resume one whole coding-agent session through Talk's keeper.
+    pub const SESSION: Name = Name::new("import.session");
 }
 
 /// Its Setting keys.
@@ -117,6 +122,8 @@ pub mod purposes {
     pub const BATCH: Purpose = Purpose::new("import.batch");
     /// The key of an item: the source and the source's own id of it.
     pub const ITEM_KEY: Purpose = Purpose::new("import.item_key");
+    /// The key of a session ledger row: the harness source and canonical native session id.
+    pub const SESSION_KEY: Purpose = Purpose::new("import.session_key");
 }
 
 /// The words a receipt of this pack ends in.
@@ -168,6 +175,10 @@ pub mod words {
     /// A file holds bytes its run does not land and cannot be kept (it also holds an item erased here, or a document
     /// that cannot be named as its source): the run takes it only on the caller's word (`Run::lose_unlanded`).
     pub const UPLOAD_CANNOT_BE_KEPT: Name = Name::new("import.upload_cannot_be_kept");
+    /// Talk's conversation keeper is not installed or available for `import.session`.
+    pub const KEEPER_UNAVAILABLE: Name = Name::new("import.keeper_unavailable");
+    /// A supplied room/turn or trusted work id does not match the caller or visible work.
+    pub const ATTACH_REFUSED: Name = Name::new("import.attach_refused");
 
     pub const ALL: &[Name] = &[
         INPUT_UNREADABLE,
@@ -188,10 +199,17 @@ pub mod words {
         BATCH_UNDONE_BEFORE,
         NOT_THE_IMPORTERS,
         UPLOAD_CANNOT_BE_KEPT,
+        KEEPER_UNAVAILABLE,
+        ATTACH_REFUSED,
     ];
 }
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> ImportBody {
     ImportBody::new()
+}
+
+/// Walks every form this pack's declaration names, once each, with its Rust type (the FormWalker seam).
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    forms::walk(w)
 }

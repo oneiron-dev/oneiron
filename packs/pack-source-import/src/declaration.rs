@@ -57,11 +57,15 @@ pub fn declaration() -> Declaration {
             .may_be_taken_again()
             .under_power(JOB_RESCAN),
     ];
-    // The Grant it asks for itself: the job, and the core's read, without which the job is shown no source.
+    // The Grant it asks for itself: the job, the core's read, and Talk's session ingest keeper.
     d.grant_asked = GrantAsked {
-        powers: [JOB_RESCAN, core_pack_api::decls::grant::powers::READ]
-            .into_iter()
-            .collect(),
+        powers: [
+            JOB_RESCAN,
+            core_pack_api::decls::grant::powers::READ,
+            Name::new("talk.session.ingest"),
+        ]
+        .into_iter()
+        .collect(),
     };
     d.ports_offered = vec![
         PortDecl::new(port::SOURCE, form::READ_ASKED, form::ITEM_READ)
@@ -138,6 +142,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         source,
         plain(kinds::BATCH),
         plain(kinds::ITEM),
+        plain(kinds::SESSION_LEDGER),
     ]
 }
 
@@ -224,6 +229,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::UPLOAD_NAMED,
             form::ARCHIVE_CHECKED,
         ),
+        write(
+            verbs::SESSION,
+            form::SESSION_ASKED,
+            form::SESSION_IMPORTED,
+            Undo::Unstated,
+        ),
     ]
 }
 
@@ -293,8 +304,26 @@ fn declared_keys() -> Vec<KeyDecl> {
 /// The brief's presets: a Member holds the run and the read, into a place they reach; every other verb is an
 /// Owner's, or a holder's under a Grant that names it.
 fn role_presets() -> Vec<RolePreset> {
-    vec![RolePreset {
-        role: roles::MEMBER,
-        powers: vec![verbs::RUN, verbs::READ],
-    }]
+    vec![
+        RolePreset {
+            role: roles::DEPUTY,
+            powers: vec![verbs::SESSION],
+        },
+        RolePreset {
+            role: roles::ADMIN,
+            powers: vec![verbs::SESSION],
+        },
+        RolePreset {
+            role: roles::STEWARD,
+            powers: vec![verbs::SESSION],
+        },
+        RolePreset {
+            role: roles::MEMBER,
+            powers: vec![verbs::RUN, verbs::READ, verbs::SESSION],
+        },
+        RolePreset {
+            role: roles::DELEGATE,
+            powers: vec![verbs::SESSION],
+        },
+    ]
 }
